@@ -181,9 +181,7 @@ def test_partial_update_rewrites_principals_only(collection: MilvusClient) -> No
     """
     collection.upsert(COLLECTION, [_row(1, principals=("department:3",))])
 
-    collection.upsert(
-        COLLECTION, [{"chunk_id": 1, "principals": ["label:5"]}], partial_update=True
-    )
+    collection.upsert(COLLECTION, [{"chunk_id": 1, "principals": ["label:5"]}], partial_update=True)
 
     rows = collection.query(
         COLLECTION, filter="chunk_id == 1", output_fields=["principals", "text"]
@@ -218,9 +216,7 @@ def test_hybrid_search_with_acl_expression_runs(collection: MilvusClient) -> Non
     """dense + BM25 双路 + RRF 是本项目的检索形状，建表口径必须支撑它。"""
     from pymilvus import AnnSearchRequest, RRFRanker
 
-    collection.upsert(
-        COLLECTION, [_row(1), _row(2, document_id=12, principals=("department:99",))]
-    )
+    collection.upsert(COLLECTION, [_row(1), _row(2, document_id=12, principals=("department:99",))])
     expr = visibility_expression(
         ChunkVisibility.build(tenant_id=7, principal_refs=("department:3",))
     )
@@ -385,9 +381,10 @@ def test_acl_rewrite_narrows_visibility_without_touching_text(collection: Milvus
         collection, collection=COLLECTION, rows=[_row(1, principals=("department:3",))], dim=DIM
     )
 
-    assert vc.rewrite_chunk_principals(
-        collection, collection=COLLECTION, updates={1: ["label:5"]}
-    ) == 1
+    assert (
+        vc.rewrite_chunk_principals(collection, collection=COLLECTION, updates={1: ["label:5"]})
+        == 1
+    )
 
     rows = collection.query(
         COLLECTION, filter="chunk_id == 1", output_fields=[vs.PRINCIPALS_FIELD, vs.TEXT_FIELD]
@@ -412,9 +409,10 @@ def test_delete_by_document_is_scoped_to_the_tenant(collection: MilvusClient) ->
     assert (
         vc.delete_by_document(collection, collection=COLLECTION, tenant_id=8, document_id=11) == 1
     )
-    assert [
-        row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")
-    ] == [1, 3]
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")] == [
+        1,
+        3,
+    ]
 
     # 跨租户的同一 document_id 删不动；1 与 3 都属租户 7，剩下的正是这两行
     assert (
