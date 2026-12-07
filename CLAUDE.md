@@ -34,6 +34,15 @@ make env-example # 由 Settings 反向生成 .env.example
   dev 依赖；服务端自带），缺包时建集合直接报错，不会静默退化成 standard 分词；Lite 的
   BM25 分值取负返回且按 best-first 排序，检索层不要再按 distance 降序重排。
 - `.env` 不入库，`.env.example` 由 `make env-example` 生成，禁止手工维护模板。
+- Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07）：`docker.m.daocloud.io`、
+  `dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建，容器内默认 UTC。因此
+  `make up` / `make migrate` / `alembic check` 都**可以**在本机真跑，只是要走 mirror：
+  临时 override 文件把 image 换成 `docker.m.daocloud.io/library/...`，并且用
+  `DOCKER_CONFIG=<只含 {"auths":{}} 的目录>` 绕开 `credsStore: desktop`（本机
+  `docker-credential-desktop` 不在 PATH，报错像凭据问题而非网络问题）；覆盖了
+  `DOCKER_CONFIG` 就没有 `currentContext`，必须再显式 `-H unix://.../.docker/run/docker.sock`。
+  本机 Docker VM 实测 8 CPU / 4.1 GB，Milvus Standalone（etcd+minio+milvus）仍不在
+  这个内存预算里，权限与分区那条只能留在 Linux 上验。
 
 ## 架构要点
 
@@ -45,22 +54,40 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ### 迁移与模型的一致性怎么证
 
-本机连不上 MySQL，`alembic check`（要反射真库）与 `make migrate` 都不可用，因此
-`tests/test_migrations.py` 改用**两条 DDL 流离线比对**：模型侧在
+门禁不连库：`tests/test_migrations.py` 用**两条 DDL 流离线比对**——模型侧在
 `create_mock_engine("mysql+mysqldb://", …)` 上 `create_all`，迁移侧跑
-`alembic upgrade head --sql`，归一化后逐语句必须等价。三个坑：
+`alembic upgrade head --sql`，归一化后逐语句必须等价。四个坑：
 
 - mock engine 的 executor 收到的是 **DDL 元素**，`str(element)` 会退回默认方言
   （ENUM 变 VARCHAR、丢 AUTO_INCREMENT），必须显式按 MySQL 方言 compile。
 - `op.create_table` 里 `use_alter=True` 的外键被 SQLAlchemy 后置给 metadata 收尾，
   迁移没有 metadata 这一层，**约束会静默消失**。环形外键必须在 upgrade 末尾显式
   `create_foreign_key`，在 downgrade 里先 `drop_constraint`（否则 InnoDB 报 3730）。
+- downgrade 里**不要为将被 DROP TABLE 的表单独 `op.drop_index`**：外键列若只有模型声明的
+  那一个索引，MySQL 报 1553 拒绝删除。这条离线文本比对看不见（语句本身合法），只在真库
+  执行时炸——2026-12-07 在 MySQL 8.4 上实测到，已补一条结构规则拦住同类写法。
 - 别拿空 SQLite 的反射当日常 `alembic check` 的替身：CHECK 与 ENUM 在 SQLite 侧不可见。
+
+真库复核（mirror 起 MySQL 8.4）已跑过一次，结论：`upgrade head` → 21 表 / 259 列 / 32 外键
+/ 91 索引 / 1 CHECK，`downgrade base` 只剩 `alembic_version`，`alembic check` 无待办变更；
+全库 collation 均为 `utf8mb4_0900_ai_ci`，中文列注释往返正常，ENUM 拒非法值（strict），
+环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 都在真实 INSERT 上验证过。
+这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
+
+`utf8mb4_0900_ai_ci` 的代价要记着：实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的唯一索引
+区分不了大小写与重音（`kb-40` 与 `KB-40` 撞 `uq_knowledge_base_tenant_slug`）。需要大小写
+敏感的那一列必须显式声明 `_bin` / `_as_cs` 排序规则，不能指望全局口径。
 
 探针表（`tests/test_db_common.py` 的 `_probe_widget`）注册在 `Base.metadata` 上，用完要
 `metadata.remove`，否则 `create_all` 造幽灵表、autogenerate 把它写进迁移。
-MySQL 是否接受 `DATETIME(6) DEFAULT (now())`、`utf8mb4_0900_ai_ci` 是否随 compose 生效，
-**仍未验证**，需在 `docker/mysql.yml` 上跑一次 `upgrade` + `downgrade`。
+
+时间戳精度是另一个「建出来看着对、其实不对」的点：MySQL 接受 `DATETIME(6) DEFAULT (now())`，
+但 `now()` 无 fsp 参数，**默认值只有秒精度**（实测 `MICROSECOND(created_at)=0`），同一秒批量
+写入的分块会失去排序依据。所以 `TimestampMixin` 同时挂 ORM 侧 `default=utc_now` /
+`onupdate=utc_now`，`server_default` 只是绕过 ORM 写入时的兜底。另外 `now()` 取的是**会话
+时区**：实测把会话设成 `+08:00` 后 `now()` 立刻偏移 8 小时，而 `UTC_TIMESTAMP(6)` 仍是 UTC
+且带微秒。容器默认 `time_zone=SYSTEM`（即 UTC）才让「naive UTC」成立，部署时必须显式钉住
+UTC，否则这个兜底会写错时间。
 
 ### ACL 判定只有一处
 

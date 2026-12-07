@@ -22,7 +22,11 @@ async def liveness(settings: Annotated[Settings, Depends(get_settings)]) -> dict
 
 @router.get("/readyz")
 async def readiness(response: Response) -> dict[str, Any]:
-    """degraded 必须同时体现在状态码上：编排器只看 HTTP code，200 等于继续接流量。"""
+    """degraded 必须同时体现在状态码上：编排器只看 HTTP code，200 等于继续接流量。
+
+    当前唯一真实依赖是 MySQL。`redis_url` 只是配置项，应用侧还没有 Redis 客户端；
+    接入队列/缓存的那天必须在这里补探测，否则 Redis 挂掉实例仍然显示 ready。
+    """
     checks: dict[str, str] = {}
     try:
         async with get_engine().connect() as conn:
