@@ -113,7 +113,42 @@ def test_updated_at_changes_on_update(db_session) -> None:
     db_session.commit()
     db_session.refresh(widget)
 
-    assert widget.updated_at >= first
+    # 必须是严格大于：秒级精度的时间戳在同秒更新下会原地踏步，`>=` 掩盖这一点
+    assert widget.updated_at > first
+
+
+def test_timestamp_columns_carry_python_side_defaults() -> None:
+    """时间列必须同时有 ORM 侧默认值，不能只靠 server_default。
+
+    MySQL 的 `DEFAULT (now())` 只到秒，写进 DATETIME(6) 恒为 .000000——本机
+    MySQL 8.4 上实测如此（`MICROSECOND(created_at)` 为 0）。微秒是「同一秒导入
+    的多个分块要能排序」这条需求的前提，因此它必须由应用侧产出。
+    """
+    table = _Widget.__table__
+    created = table.c.created_at
+    updated = table.c.updated_at
+
+    # 声明式混入会把列复制进目标表，default 对象也随之复制，因此按名字与行为断言
+    assert created.default is not None and created.default.is_callable
+    assert created.default.arg.__name__ == "utc_now"
+    assert updated.default is not None and updated.default.is_callable
+    assert updated.onupdate is not None and updated.onupdate.is_callable
+    assert updated.onupdate.arg.__name__ == "utc_now"
+
+    # server_default 必须保留：绕过 ORM 的写入要有兜底，哪怕它只有秒级精度
+    assert created.server_default is not None
+    assert updated.server_default is not None
+    # naive UTC 与「取到值」这件事由 test_rows_written_in_one_batch_stay_orderable
+    # 和 test_utc_now_is_naive_utc 在真实插入路径上覆盖
+
+
+def test_rows_written_in_one_batch_stay_orderable(db_session) -> None:
+    first = _Widget(name="a", tenant_id=1)
+    second = _Widget(name="b", tenant_id=1)
+    db_session.add_all([first, second])
+    db_session.commit()
+
+    assert second.created_at > first.created_at
 
 
 def test_probe_widget_tables_are_dropped_cleanly(db_session) -> None:

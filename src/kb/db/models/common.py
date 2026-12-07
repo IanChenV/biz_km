@@ -44,13 +44,22 @@ def table_args(*constraints: Any) -> tuple[Any, ...]:
 
 
 class TimestampMixin:
-    """created_at / updated_at。updated_at 由 ORM onupdate 维护，不依赖触发器。"""
+    """created_at / updated_at。updated_at 由 ORM onupdate 维护，不依赖触发器。
+
+    两个默认值缺一不可：`server_default` 让 DDL 和绕过 ORM 的写入有兜底，`default`
+    才提供微秒。MySQL 的 `DEFAULT (now())` 只到秒，写进 DATETIME(6) 恒为 `.000000`
+    （本机 MySQL 8.4 实测 `MICROSECOND(created_at)=0`），同秒批量写入的行会失去排序依据。
+    """
 
     created_at: Mapped[datetime] = mapped_column(
-        UTCDateTime, nullable=False, server_default=func.now()
+        UTCDateTime, nullable=False, default=utc_now, server_default=func.now()
     )
     updated_at: Mapped[datetime] = mapped_column(
-        UTCDateTime, nullable=False, server_default=func.now(), onupdate=func.now()
+        UTCDateTime,
+        nullable=False,
+        default=utc_now,
+        server_default=func.now(),
+        onupdate=utc_now,
     )
 
 
