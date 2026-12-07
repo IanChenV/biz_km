@@ -29,11 +29,16 @@ services:
   # 此处的独立 MinIO 只为让 Standalone 可单独拉起、互不影响业务数据。
   minio:
     image: ${MINIO_IMAGE:-minio/minio:latest}
+    # 变量名与根 compose、Settings 保持一致（S3_*）：一份 .env 供两个编排文件使用，
+    # 避免出现「同一个 MinIO 凭据在两套编排里叫两个名字」的静默错配。
+    # 容器内的 env 键仍是 MinIO 自己要求的 MINIO_*。
     environment:
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set in .env}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?set in .env}
+      MINIO_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
+      MINIO_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
-      - "9001:9001"
+      # 不再复用 9001：根 compose 的 kb-minio 已把 9001 发到宿主机，
+      # 两份编排同时 up 会端口冲突；此处仅本机调试用，绑回环
+      - "127.0.0.1:9002:9001"
     volumes:
       - minio_data:/minio_data
     command: minio server /minio_data --console-address ":9001"
@@ -51,8 +56,8 @@ services:
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: minio:9000
-      MINIO_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY}
-      MINIO_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY}
+      MINIO_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      MINIO_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
     ports:
       - "19530:19530"
       - "9091:9091"

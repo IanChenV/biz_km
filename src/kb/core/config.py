@@ -28,6 +28,10 @@ class Settings(BaseSettings):
     mysql_user: str = "kb"
     mysql_password: str = ""
     mysql_database: str = "kb"
+    # 应用侧不使用 root 凭据；此项只为让本机 compose 初始化容器而存在。
+    # 留在 Settings 里是为了让 .env.example 覆盖到它——否则模板缺字段，
+    # docker-compose.yml 的 ${MYSQL_ROOT_PASSWORD:?} 会在 make up 时才报错。
+    mysql_root_password: str = ""
 
     # --- Redis：任务队列与缓存 ---
     redis_url: str = "redis://127.0.0.1:6379/0"
