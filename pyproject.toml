@@ -27,6 +27,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # Milvus Lite 的中文 BM25 分词器。服务端自带 jieba，只有本机嵌入式路径需要显式装，
+    # 缺包时 Lite 建集合会直接报错（不会静默退化成 standard 分词），所以必须在 dev 里。
+    # jieba 只发 sdist（0.42.1 无 wheel），首次安装会编译，属正常。
+    "jieba>=0.42",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",
@@ -68,6 +72,13 @@ no_implicit_optional = true
 check_untyped_defs = true
 mypy_path = "src"
 packages = ["kb"]
+
+# pymilvus / milvus-lite 都不带 py.typed，mypy 对它们的调用完全不检查。
+# 因此向量库侧的参数名（add_index、CollectionSchema、Function.type 等）只能靠
+# 实测与 tests/test_vectorstore_lite.py 钉住，不能靠类型系统兜底。
+[[tool.mypy.overrides]]
+module = ["pymilvus.*", "milvus_lite.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

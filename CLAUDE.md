@@ -24,8 +24,15 @@ make env-example # 由 Settings 反向生成 .env.example
 
 - Python 固定 3.13（`.python-version`）。3.14 下 langchain-milvus 等包不支持。
 - 本机 Apple Silicon 8GB 内存跑不动 Milvus Standalone：`milvus_uri` 留空即用嵌入式
-  Milvus Lite。**Lite 不支持 RBAC、partition key、schema 变更**，因此权限与分区相关
-  改动必须在 `docker/milvus.yml`（Linux）上验证，不能只在 Lite 上通过就算完成。
+  Milvus Lite（3.2.2，纯 Python 重写，与 2.x 的 C++ segcore 不是同一代，行为差异不能
+  按 2.x 的旧印象推断）。**Lite 不支持 RBAC/认证、schema 变更、单集合并发写**；
+  partition key 语法上支持，但 `describe_collection` 不回显该标记，本机无法证实布局。
+  因此权限与分区相关改动必须在 `docker/milvus.yml`（Linux）上验证，不能只在 Lite 上
+  通过就算完成。Lite 另有三个会静默的坑：ARRAY 字段不能建标量索引（ACL 谓词只能是
+  扫描期过滤）；BM25 的 IDF 只在 segment 内统计，排序与服务端不同；3.x 的 `.db` 是
+  目录，与 2.x 文件不兼容。中文 BM25 依赖 `jieba`（milvus-lite 的 `chinese` extra，已进
+  dev 依赖；服务端自带），缺包时建集合直接报错，不会静默退化成 standard 分词；Lite 的
+  BM25 分值取负返回且按 best-first 排序，检索层不要再按 distance 降序重排。
 - `.env` 不入库，`.env.example` 由 `make env-example` 生成，禁止手工维护模板。
 
 ## 架构要点
