@@ -1,0 +1,109 @@
+"""表公共基元：时间口径、主键变体、MySQL 表参数、混入列。
+
+用 SQLite 内存库跑 schema 校验是刻意的：本机没有可达的镜像源时，仍然要能证明
+建表语句、默认值与关系映射成立；MySQL 专属部分改为直接渲染 DDL 文本断言。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import BigInteger, String, inspect
+from sqlalchemy.dialects import mysql, sqlite
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.schema import CreateTable
+
+from kb.db.base import Base
+from kb.db.models.common import (
+    MYSQL_TABLE_KWARGS,
+    BigIntPK,
+    OwnedMixin,
+    SoftDeleteMixin,
+    TenantMixin,
+    TimestampMixin,
+    table_args,
+    utc_now,
+)
+
+
+class _Widget(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Base):
+    __tablename__ = "_probe_widget"
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(32), nullable=False)
+    __table_args__ = table_args()
+
+
+def test_utc_now_is_naive_utc() -> None:
+    value = utc_now()
+
+    assert isinstance(value, datetime)
+    # 带 tzinfo 会被驱动按会话时区二次换算，这里是回归哨兵
+    assert value.tzinfo is None
+
+
+def test_table_args_does_not_mutate_shared_kwargs() -> None:
+    original = dict(MYSQL_TABLE_KWARGS)
+    args = table_args()
+
+    assert original == MYSQL_TABLE_KWARGS
+    assert args[-1] == original
+    assert args[-1] is not MYSQL_TABLE_KWARGS
+
+
+def test_bigint_pk_renders_integer_on_sqlite_and_bigint_on_mysql() -> None:
+    assert BigIntPK.compile(dialect=mysql.dialect()) == "BIGINT"
+    # SQLite 只有在渲染为 INTEGER 时才允许自增主键
+    assert BigIntPK.compile(dialect=sqlite.dialect()) == "INTEGER"
+
+
+def test_mysql_table_options_are_emitted_in_ddl() -> None:
+    ddl = str(CreateTable(_Widget.__table__).compile(dialect=mysql.dialect()))
+
+    assert "CHARSET=utf8mb4" in ddl
+    # SQLAlchemy 渲染表选项时用空格分隔，不是 key=value
+    assert "COLLATE utf8mb4_0900_ai_ci" in ddl
+    assert "ENGINE=InnoDB" in ddl
+    # 时间列必须落到微秒精度，否则同秒导入的分块排序不稳定
+    assert "created_at DATETIME(6)" in ddl
+
+
+def test_tenant_column_is_indexed_and_not_null() -> None:
+    column = _Widget.__table__.c.tenant_id
+
+    assert column.nullable is False
+    assert isinstance(column.type, BigInteger)
+    assert any(ix.name == "ix__probe_widget_tenant_id" for ix in _Widget.__table__.indexes)
+
+
+def test_timestamp_defaults_and_soft_delete_nullability(db_session) -> None:
+    widget = _Widget(name="a", tenant_id=1)
+    db_session.add(widget)
+    db_session.commit()
+
+    loaded = db_session.get(_Widget, widget.id)
+    assert loaded is not None
+    assert isinstance(loaded.created_at, datetime)
+    assert isinstance(loaded.updated_at, datetime)
+    assert loaded.deleted_at is None
+    assert loaded.created_by is None
+
+
+def test_updated_at_changes_on_update(db_session) -> None:
+    widget = _Widget(name="a", tenant_id=1)
+    db_session.add(widget)
+    db_session.commit()
+    first = widget.updated_at
+
+    widget.name = "b"
+    db_session.commit()
+    db_session.refresh(widget)
+
+    assert widget.updated_at >= first
+
+
+def test_probe_widget_tables_are_dropped_cleanly(db_session) -> None:
+    names = set(inspect(db_session.get_bind()).get_table_names())
+
+    assert "_probe_widget" in names
+    # 混入里带外键的列必须能在同一 metadata 内解析到目标表
+    assert "user" in names

@@ -36,9 +36,7 @@ def include_object(
     _reflected: bool,
     _compare_to: object,
 ) -> bool:
-    if type_ == "table" and name in EXCLUDE_TABLES:
-        return False
-    return True
+    return not (type_ == "table" and name in EXCLUDE_TABLES)
 
 
 def run_migrations_offline() -> None:

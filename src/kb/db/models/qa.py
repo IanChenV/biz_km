@@ -1,0 +1,131 @@
+"""问答会话：会话、消息、反馈。
+
+两处刻意的设计：
+
+1. 模型与降级状态记在**每条消息**上，不是会话上。一次会话里可能前半段走
+   正常档位、后半段熔断降级；「降级不静默」要求能从回答本身看出用了什么模型。
+2. 反馈必须有实名投票人并唯一，否则同一条回答可以被刷成任意好评率，
+   而这些数据将来直接进评测集与排序。
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Boolean,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from ..base import Base
+from .common import BigIntPK, TenantMixin, TimestampMixin, UTCDateTime, table_args
+from .enums import FeedbackTriage, FeedbackVote, MessageRole, SessionChannel, enum_column
+
+COMMENT_MAX_LENGTH = 2000
+
+
+class QaSession(TimestampMixin, TenantMixin, Base):
+    """一次连续问答。owner 用 owner_id 显式命名，不复用 created_by。
+
+    机器人会话按 external_key（企微的会话/群 + 用户维度拼出的键）找回同一线程，
+    因此它必须唯一；网页会话没有外部键，留空。
+    """
+
+    __tablename__ = "qa_session"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    channel: Mapped[str] = mapped_column(
+        enum_column(SessionChannel), nullable=False, default=SessionChannel.WEB.value
+    )
+    owner_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("user.id", ondelete="SET NULL"), index=True
+    )
+    external_key: Mapped[str | None] = mapped_column(String(128))
+    title: Mapped[str | None] = mapped_column(String(255))
+    # 档位与检索范围都存快照：事后改配置不能改写历史答案的成因
+    profile_id: Mapped[str | None] = mapped_column(String(64))
+    kb_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
+    last_message_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    is_closed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    messages: Mapped[list[QaMessage]] = relationship(
+        back_populates="session",
+        cascade="all, delete-orphan",
+        order_by="QaMessage.ordinal",
+        foreign_keys="QaMessage.session_id",
+    )
+
+    __table_args__ = table_args(
+        UniqueConstraint("tenant_id", "external_key", name="uq_qa_session_tenant_external_key"),
+        # 「我的历史会话」列表按人 + 最近活跃排序
+        Index("ix_qa_session_owner_last_message", "owner_id", "last_message_at"),
+    )
+
+
+class QaMessage(TimestampMixin, TenantMixin, Base):
+    """一条消息。用户问与模型答同表，用 role 区分。"""
+
+    __tablename__ = "qa_message"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    session_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("qa_session.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False, comment="会话内序号，从 0 开始")
+    role: Mapped[str] = mapped_column(enum_column(MessageRole), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    # 实际出图的模型名，不是请求的模型名：熔断降级后两者会不一致
+    model: Mapped[str | None] = mapped_column(String(128))
+    requested_model: Mapped[str | None] = mapped_column(String(128))
+    is_degraded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 拒答时给出原因码，前端据此决定是否展示「仅列来源」的答案
+    refusal_reason: Mapped[str | None] = mapped_column(String(64))
+    citations: Mapped[list[dict[str, object]]] = mapped_column(JSON, nullable=False, default=list)
+    tokens_input: Mapped[int | None] = mapped_column(Integer)
+    tokens_output: Mapped[int | None] = mapped_column(Integer)
+    latency_ms: Mapped[int | None] = mapped_column(Integer)
+
+    session: Mapped[QaSession] = relationship(back_populates="messages")
+
+    __table_args__ = table_args(
+        UniqueConstraint("session_id", "ordinal", name="uq_qa_message_session_ordinal"),
+    )
+
+
+class Feedback(TimestampMixin, TenantMixin, Base):
+    """对某条回答的评价。投票人实名，一人一条只能一票，改票走 upsert。"""
+
+    __tablename__ = "feedback"
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("qa_message.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    voter_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("user.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    vote: Mapped[str] = mapped_column(enum_column(FeedbackVote), nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(COMMENT_MAX_LENGTH))
+    triage: Mapped[str] = mapped_column(
+        enum_column(FeedbackTriage), nullable=False, default=FeedbackTriage.NEW.value
+    )
+    triaged_by: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("user.id", ondelete="SET NULL")
+    )
+    triaged_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    # 治理备注与分派结论，进后台展示，不混进 comment（comment 是用户原话）
+    triage_note: Mapped[str | None] = mapped_column(String(COMMENT_MAX_LENGTH))
+
+    __table_args__ = table_args(
+        UniqueConstraint("message_id", "voter_id", name="uq_feedback_message_voter"),
+        # 后台待处理队列：按分派状态 + 时间倒序
+        Index("ix_feedback_triage_created_at", "triage", "created_at"),
+    )
