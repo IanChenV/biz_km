@@ -1,22 +1,27 @@
 """迁移与模型必须描述同一套表，且整个校验过程不连任何数据库。
 
 为什么用「两条 DDL 流比对」而不是 `alembic check`：后者要反射真实 MySQL 才能比对，
-而本机 Docker Hub 不可达（见 CLAUDE.md），拿 SQLite 反射当真相源又会漏掉 CHECK 与
-ENUM（alembic 的 CHECK 比对是 opt-in 插件，本仓库未启用）。这里的做法是：
+门禁不该依赖容器（本机还得靠 mirror 才拉得动镜像）；拿空 SQLite 反射当真相源又会漏掉
+CHECK 与 ENUM（alembic 的 CHECK 比对是 opt-in 插件，本仓库未启用）。这里的做法是：
 
 - 模型侧：`create_mock_engine("mysql+mysqldb://", …)` 上跑 `Base.metadata.create_all`，
   拿到 MySQL 方言下的 DDL 序列；
 - 迁移侧：`alembic upgrade head --sql`（离线模式，伪造 URL，不需要服务端）；
 - 归一化后逐语句比对。
 
-这套比对已经抓到一条真实缺陷：`use_alter=True` 的环形外键在 `op.create_table` 里被
+这套比对抓到过一条真实缺陷：`use_alter=True` 的环形外键在 `op.create_table` 里被
 SQLAlchemy 后置到 metadata 层，而迁移没有 metadata 收尾，**约束会静默消失**。
 所以它不是形式主义：改模型不改进迁移、或者改了迁移但语义跑偏，这里都会红。
 
+它的边界也要写清楚：另一条缺陷——downgrade 里 autogenerate 的 `op.drop_index` 在真实
+MySQL 上报 1553（外键唯一依赖的索引不能先删）——**文本比对看不见**，语句本身合法，
+只有真库执行才拒绝。因此本文件额外钉了一条结构规则（见最后一个测试）拦住同类写法。
+
 仍未覆盖的部分（不要在报告里含糊过去）：
-1. 没有证明 MySQL **接受**这些 DDL——`DATETIME(6) DEFAULT (now())` 的括号形式、
-   `utf8mb4_0900_ai_ci` 是否随 compose 生效，都要在真实 MySQL 上跑一次；
-2. 没有证明 `downgrade` 真能回退，只校验了它的结构完整性（见最后一个测试）。
+1. 本文件全程不连库，`upgrade`/`downgrade` 在真 MySQL 上能否执行、CHECK 与 ENUM 是否落地，
+   由 2026-12-07 的一次手工复核覆盖（结论记在 0001_initial 的 docstring 与 CLAUDE.md），
+   **不是每次提交都重跑**——CI 里没有 MySQL。
+2. Milvus Standalone 侧（partition key、RBAC、BM25 全局 IDF）完全不在本文件的射程内。
 """
 
 from __future__ import annotations
@@ -249,11 +254,33 @@ def test_downgrade_undoes_everything_the_upgrade_creates(
     dropped_tables = set(re.findall(r"op\.drop_table\(\s*'(\w+)'\s*\)", downgrade))
     assert created_tables == dropped_tables == set(Base.metadata.tables)
 
-    created_indexes = set(re.findall(r"op\.create_index\((?:op\.f\()?['\"](\w+)['\"]", upgrade))
-    dropped_indexes = set(re.findall(r"op\.drop_index\((?:op\.f\()?['\"](\w+)['\"]", downgrade))
-    assert created_indexes == dropped_indexes
-
     # 环形约束：先 drop_constraint，再 drop 被引用的 document_version
     assert downgrade.index("drop_constraint('fk_document_current_version'") < downgrade.index(
         "op.drop_table('document_version')"
+    )
+
+
+def test_downgrade_does_not_drop_indexes_of_dropped_tables() -> None:
+    """被 DROP TABLE 连带删除的索引，不要在 downgrade 里显式删——MySQL 会报 1553。
+
+    真实 MySQL 8.4 上第一条就是：
+    `Cannot drop index 'ix_ingest_job_version_id': needed in a foreign key constraint`。
+    外键列若只有模型声明的那一个索引，它必须先于约束消失是不可行的，索引只能随表一起走。
+    """
+    revision = REPO_ROOT / "migrations" / "versions" / "0001_initial.py"
+    source = revision.read_text(encoding="utf-8")
+    downgrade = source.split("def downgrade()", 1)[1]
+
+    dropped_tables = set(re.findall(r"op\.drop_table\(\s*'(\w+)'\s*\)", downgrade))
+    # 每个 drop_index 调用的第二个字面量才是表名（第一个可能是 op.f('ix_...')）
+    indexed_tables = {
+        quoted[1]
+        for call in re.findall(r"op\.drop_index\([^\n]+", downgrade)
+        for quoted in [re.findall(r"'([^']+)'", call)]
+        if len(quoted) > 1
+    }
+
+    assert not (indexed_tables & dropped_tables), (
+        "这些表随后会被 drop_table 连带删掉索引，显式 drop_index 在 MySQL 上触发 1553："
+        f"{sorted(indexed_tables & dropped_tables)}"
     )

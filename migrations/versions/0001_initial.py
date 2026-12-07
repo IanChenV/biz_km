@@ -11,16 +11,21 @@ Create Date: 2026-12-07
 2. 与模型的一致性由 tests/test_migrations.py 离线比对：模型侧 mock engine 编译出的
    MySQL DDL 序列，对上本文件 `alembic upgrade head --sql` 的输出，归一化后逐语句等价
    （建表选项的书写差异与 CREATE TABLE 内约束的书写顺序除外，两边语义相同）；
-3. 两处手改，autogenerate 都做不到，且都是静默失效：
+3. 三处手改，autogenerate 都会留坑，且都是静默失效或到运行时才炸：
    - upgrade 末尾补 `op.create_foreign_key('fk_document_current_version', ...)`。
      document ↔ document_version 是环，document 侧声明为 use_alter；而 op.create_table
      会把 use_alter 约束后置给 metadata 收尾，迁移没有这一层，**离线 SQL 里只剩列、
      没有外键**（比对第一次跑出来就是这条）。补在全部建表之后。
    - downgrade 先 `drop_constraint` 再删 document_version，否则 InnoDB 报 3730
      （被引用的表不能先删）；反向顺序只反转 ops，不认识环形依赖。
-4. **未在真实 MySQL 上验证**：本机 Docker Hub 不可达，`upgrade`/`downgrade` 的实际
-   执行、`DATETIME(6) DEFAULT (now())` 的接受度、utf8mb4_0900_ai_ci 落库、
-   ENUM 与 CHECK 在 information_schema 里的形态，仍需在 docker/mysql.yml 上复核。
+   - downgrade 删掉了 autogenerate 生成的全部 60 条 `op.drop_index`。真实 MySQL 上
+     第一条就报 **1553 Cannot drop index 'ix_ingest_job_version_id': needed in a
+     foreign key constraint**——外键列只有模型声明的那一个索引时，它不能先于表被删；
+     而本 revision 的 downgrade 会 drop 掉全部表，DROP TABLE 本来就连带删除其索引。
+4. 真实 MySQL 8.4（aarch64 容器）上已复核：`upgrade head` 建出 21 表 / 259 列 /
+   32 外键 / 91 索引 / 1 个 CHECK，`alembic check` 报无待办变更，`downgrade base`
+   全清。`DATETIME(6) DEFAULT (now())` 被接受但**只到秒**（实测微秒为 0），
+   因此微秒时间戳必须由 ORM 侧 `utc_now` 产出，见 `kb/db/models/common.py`。
 """
 
 from __future__ import annotations
@@ -552,88 +557,28 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(op.f('ix_ingest_job_version_id'), table_name='ingest_job')
-    op.drop_index(op.f('ix_ingest_job_tenant_id'), table_name='ingest_job')
-    op.drop_index('ix_ingest_job_status_run_after', table_name='ingest_job')
-    op.drop_index(op.f('ix_ingest_job_run_after'), table_name='ingest_job')
-    op.drop_index('ix_ingest_job_kind_status', table_name='ingest_job')
-    op.drop_index(op.f('ix_ingest_job_document_id'), table_name='ingest_job')
     op.drop_table('ingest_job')
-    op.drop_index(op.f('ix_chunk_version_id'), table_name='chunk')
-    op.drop_index(op.f('ix_chunk_tenant_id'), table_name='chunk')
-    op.drop_index('ix_chunk_tenant_document', table_name='chunk')
-    op.drop_index(op.f('ix_chunk_document_id'), table_name='chunk')
     op.drop_table('chunk')
-    op.drop_index(op.f('ix_feedback_voter_id'), table_name='feedback')
-    op.drop_index('ix_feedback_triage_created_at', table_name='feedback')
-    op.drop_index(op.f('ix_feedback_tenant_id'), table_name='feedback')
-    op.drop_index(op.f('ix_feedback_message_id'), table_name='feedback')
     op.drop_table('feedback')
     # document.current_version_id -> document_version.id 是环（use_alter 后置成 ALTER）。
     # 反向顺序会先删 document_version，InnoDB 以 3730 拒绝，因此先显式摘掉这条约束。
     # autogenerate 做不到这一点：它只反转 ops 顺序，不认识环形依赖。
     op.drop_constraint('fk_document_current_version', 'document', type_='foreignkey')
-    op.drop_index(op.f('ix_document_version_tenant_id'), table_name='document_version')
-    op.drop_index(op.f('ix_document_version_document_id'), table_name='document_version')
-    op.drop_index('ix_document_version_document_active', table_name='document_version')
-    op.drop_index(op.f('ix_document_version_content_sha256'), table_name='document_version')
     op.drop_table('document_version')
-    op.drop_index('ix_document_acl_tenant_principal', table_name='document_acl')
-    op.drop_index(op.f('ix_document_acl_tenant_id'), table_name='document_acl')
-    op.drop_index(op.f('ix_document_acl_document_id'), table_name='document_acl')
     op.drop_table('document_acl')
-    op.drop_index(op.f('ix_acl_grant_tenant_id'), table_name='acl_grant')
-    op.drop_index(op.f('ix_acl_grant_document_id'), table_name='acl_grant')
     op.drop_table('acl_grant')
-    op.drop_index(op.f('ix_qa_message_tenant_id'), table_name='qa_message')
-    op.drop_index(op.f('ix_qa_message_session_id'), table_name='qa_message')
     op.drop_table('qa_message')
-    op.drop_index(op.f('ix_document_tenant_id'), table_name='document')
-    op.drop_index(op.f('ix_document_owner_dept_id'), table_name='document')
-    op.drop_index(op.f('ix_document_kb_id'), table_name='document')
-    op.drop_index(op.f('ix_document_file_sha256'), table_name='document')
-    op.drop_index(op.f('ix_document_external_ref'), table_name='document')
     op.drop_table('document')
-    op.drop_index(op.f('ix_qa_session_tenant_id'), table_name='qa_session')
-    op.drop_index('ix_qa_session_owner_last_message', table_name='qa_session')
-    op.drop_index(op.f('ix_qa_session_owner_id'), table_name='qa_session')
     op.drop_table('qa_session')
-    op.drop_index(op.f('ix_label_assignment_tenant_id'), table_name='label_assignment')
-    op.drop_index(op.f('ix_label_assignment_label_id'), table_name='label_assignment')
-    op.drop_index('ix_label_assignment_department_id', table_name='label_assignment')
     op.drop_table('label_assignment')
-    op.drop_index(op.f('ix_knowledge_base_tenant_id'), table_name='knowledge_base')
-    op.drop_index(op.f('ix_knowledge_base_owner_id'), table_name='knowledge_base')
     op.drop_table('knowledge_base')
-    op.drop_index(op.f('ix_external_identity_user_id'), table_name='external_identity')
-    op.drop_index(op.f('ix_external_identity_tenant_id'), table_name='external_identity')
     op.drop_table('external_identity')
-    op.drop_index(op.f('ix_department_membership_user_id'), table_name='department_membership')
-    op.drop_index(op.f('ix_department_membership_tenant_id'), table_name='department_membership')
-    op.drop_index(op.f('ix_department_membership_department_id'), table_name='department_membership')
     op.drop_table('department_membership')
-    op.drop_index(op.f('ix_audit_log_tenant_id'), table_name='audit_log')
-    op.drop_index('ix_audit_log_tenant_created_at', table_name='audit_log')
-    op.drop_index('ix_audit_log_target', table_name='audit_log')
-    op.drop_index(op.f('ix_audit_log_request_id'), table_name='audit_log')
-    op.drop_index(op.f('ix_audit_log_actor_id'), table_name='audit_log')
-    op.drop_index(op.f('ix_audit_log_action'), table_name='audit_log')
     op.drop_table('audit_log')
-    op.drop_index(op.f('ix_user_tenant_id'), table_name='user')
-    op.drop_index(op.f('ix_user_phone_digest'), table_name='user')
-    op.drop_index(op.f('ix_user_email_digest'), table_name='user')
     op.drop_table('user')
-    op.drop_index(op.f('ix_department_closure_tenant_id'), table_name='department_closure')
-    op.drop_index('ix_department_closure_descendant_id', table_name='department_closure')
     op.drop_table('department_closure')
     op.drop_table('tenant')
-    op.drop_index('ix_outbox_event_topic_status', table_name='outbox_event')
-    op.drop_index(op.f('ix_outbox_event_tenant_id'), table_name='outbox_event')
-    op.drop_index('ix_outbox_event_status_retry', table_name='outbox_event')
-    op.drop_index(op.f('ix_outbox_event_next_retry_at'), table_name='outbox_event')
     op.drop_table('outbox_event')
     op.drop_table('model_profile')
-    op.drop_index(op.f('ix_label_tenant_id'), table_name='label')
     op.drop_table('label')
-    op.drop_index(op.f('ix_department_tenant_id'), table_name='department')
     op.drop_table('department')
