@@ -29,6 +29,7 @@ dependencies = [
     # python-docx 已把它带进来，但「依赖某个库的传递依赖」会让 lxml 版本随对方漂移，
     # 而这里用的是它的安全解析器口径，所以必须是直接依赖。
     "lxml>=5,<7",
+    "pdfplumber>=0.11.11",
 ]
 
 [dependency-groups]
@@ -50,11 +51,23 @@ dev = [
     "pytest-cov>=6.0",
     "ruff>=0.8",
     "mypy>=1.13",
+    "reportlab>=5.1.3",
 ]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+# 国内 index 作为唯一默认源。理由不是「更快」这种偏好，而是实测到的故障：
+# 直连 files.pythonhosted.org 下载 Pillow/pypdfium2 这类十 MB 级 wheel 时只有约 18 KB/s，
+# 一次 `uv add pdfplumber` 十五分钟没落盘，同时把 `.venv` 的锁占住，让 `uv run` 系列的
+# 门禁全部排队（现象是 make lint 无任何输出）。PyPI 的 JSON API 本身是通的，卡的是文件下载。
+# 注意代价：uv.lock 里每个 wheel 的 url 会变成镜像域名，这是入库事实，不是本机配置。
+# 不保留 pypi.org 兜底：镜像缺包时要的是立刻报错，不是静默退回 18 KB/s。
+[[tool.uv.index]]
+name = "aliyun"
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/kb"]

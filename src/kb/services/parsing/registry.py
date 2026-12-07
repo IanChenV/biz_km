@@ -28,6 +28,7 @@ from .errors import DecodeFailedError, UnsupportedFormatError
 from .ir import ParsedDocument, SourceFormat
 from .limits import ParseLimits
 from .markdown import parse_markdown, parse_plain_text
+from .pdf import parse_pdf
 
 __all__ = ["Probe", "detect_format", "detect_probe", "parse_document"]
 
@@ -223,12 +224,13 @@ def _without_format_limits(
     return run
 
 
-#: 已实现的适配器。P2-d/e 补 pdf / xlsx：**新适配器直接按 `(raw, limits)` 写，不要套
-#: `_without_format_limits`**——页数与行列数只有适配器自己见得到，套上去就等于放弃上限
+#: 已实现的适配器。P2-e 补 xlsx
 _ADAPTERS: dict[SourceFormat, Callable[[bytes, ParseLimits], ParsedDocument]] = {
     SourceFormat.MARKDOWN: _without_format_limits(parse_markdown_bytes),
     SourceFormat.TEXT: _without_format_limits(parse_plain_text_bytes),
     SourceFormat.DOCX: _without_format_limits(parse_docx),
+    # PDF 直接接协议：页数只有打开文件才见得到，上限必须由适配器自己判定
+    SourceFormat.PDF: parse_pdf,
 }
 
 

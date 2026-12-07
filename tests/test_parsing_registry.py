@@ -259,13 +259,16 @@ def test_parse_document_surfaces_the_decoded_encoding_as_a_warning() -> None:
     assert any("gb18030" in w.detail for w in doc.warnings)
 
 
-#: 已实现的格式不在此列：docx 的正向分派由
-#: `tests/test_parsing_docx.py::test_registry_dispatches_docx_bytes_to_the_adapter` 断言，
-#: 从这里的参数表删掉它不是丢掉那条覆盖，而是「尚未实现」对它已经不成立
+#: 已实现的格式不在此列：docx 与 pdf 的正向分派分别由
+#: `tests/test_parsing_docx.py::test_registry_dispatches_docx_bytes_to_the_adapter` 与
+#: `tests/test_parsing_pdf.py::test_registry_dispatches_pdf_bytes_to_the_adapter` 断言。
+#: 从这里的参数表删掉它们不是丢掉那条覆盖，而是「尚未实现」对它们已经不成立——
+#: 留着反而会让一个真文件的失败被这条假字节的断言掩盖（这里的 `_PDF` 是伪 PDF 头，
+#: 现在会走到适配器并报 `ParseFailedError`，而不是 `UnsupportedFormatError`）
 @pytest.mark.parametrize(
     ("raw", "file_name"),
-    [(_PDF, "制度.pdf"), (_XLSX, "台账.xlsx")],
-    ids=["pdf", "xlsx"],
+    [(_XLSX, "台账.xlsx")],
+    ids=["xlsx"],
 )
 def test_unbuilt_adapters_say_so_instead_of_guessing(raw: bytes, file_name: str) -> None:
     """P2-d/e 之前的诚实做法：认出格式但没有适配器就明说，不退化成文本凑数。"""
