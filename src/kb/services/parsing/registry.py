@@ -1,0 +1,230 @@
+"""格式探测与分派：扩展名、magic bytes、声明的 mime 三者一致才认。
+
+只信扩展名会把 `.pdf` 改名成 `.docx` 的上传当合法输入；只信 magic bytes 会把
+DOCX 和 XLSX 混成一团（两者都是 ZIP）；只信浏览器给的 mime 等于信一个客户端能
+任意伪造的字符串。三条证据各自能定一部分案，合起来才是可辩护的判定：
+
+- 扩展名与 magic bytes 冲突 → 拒收。这不是「格式不支持」，是有人在撒谎或存错了文件；
+- ZIP 家族必须打开 namelist 看 `word/document.xml` 还是 `xl/workbook.xml`，
+  这是唯一能区分 docx/xlsx 的地方；
+- 没有任何结构化证据但能严格解码成文本 → 按 TEXT 处理。**不因为看到 `#` 就猜它是
+  Markdown**：猜错会让一整篇本应平铺的文本被按标题层级切碎，而切错的块看不出错。
+
+探测层不做编码判定（那是 `encoding.py` 的职责，且要留下最终编码名），这里只问
+「能不能严格解码」，用来把二进制和文本分开。
+"""
+
+from __future__ import annotations
+
+import io
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from zipfile import BadZipFile, ZipFile
+
+from .encoding import decode_text
+from .errors import DecodeFailedError, UnsupportedFormatError
+from .ir import ParsedDocument, SourceFormat
+from .limits import ParseLimits
+from .markdown import parse_markdown, parse_plain_text
+
+__all__ = ["Probe", "detect_format", "detect_probe", "parse_document"]
+
+#: PDF 允许签名出现在前 1024 字节内的任意偏移（部分工具会在文件头前置垃圾字节）
+_PDF_MAGIC_WINDOW = 1024
+_PDF_MAGIC = b"%PDF-"
+_ZIP_MAGIC = b"PK\x03\x04"
+#: ZIP 家族内部只有这两个标记值得区分：剩下的 ZIP 不是本层的输入
+_OOXML_MARKERS: tuple[tuple[str, SourceFormat], ...] = (
+    ("word/document.xml", SourceFormat.DOCX),
+    ("xl/workbook.xml", SourceFormat.XLSX),
+)
+
+EXTENSION_FORMATS: dict[str, SourceFormat] = {
+    ".pdf": SourceFormat.PDF,
+    ".md": SourceFormat.MARKDOWN,
+    ".markdown": SourceFormat.MARKDOWN,
+    ".txt": SourceFormat.TEXT,
+    ".text": SourceFormat.TEXT,
+    ".docx": SourceFormat.DOCX,
+    ".xlsx": SourceFormat.XLSX,
+}
+
+MIME_FORMATS: dict[str, SourceFormat] = {
+    "application/pdf": SourceFormat.PDF,
+    "text/markdown": SourceFormat.MARKDOWN,
+    "text/plain": SourceFormat.TEXT,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": SourceFormat.DOCX,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": SourceFormat.XLSX,
+}
+#: 这些 mime 不带格式信息（`octet-stream` 是缺省值，`zip` 分不出 docx/xlsx），只作旁证
+_UNINFORMATIVE_MIMES = frozenset(
+    {
+        "application/octet-stream",
+        "application/zip",
+        "binary/octet-stream",
+        "application/x-zip-compressed",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Probe:
+    """探测结论。`evidence` 是要进日志与报错的判定依据，不是装饰。"""
+
+    format: SourceFormat
+    evidence: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.format, SourceFormat):
+            raise ValueError("探测结果必须携带 SourceFormat")
+        if not isinstance(self.evidence, tuple) or not self.evidence:
+            raise ValueError("探测结果必须留下至少一条判定证据")
+
+
+def _normalized_mime(value: str) -> str:
+    """去掉 `; charset=...` 这类参数并小写，其余原样。"""
+    return value.split(";", 1)[0].strip().lower()
+
+
+def _from_extension(file_name: str) -> SourceFormat | None:
+    return EXTENSION_FORMATS.get(Path(file_name).suffix.lower())
+
+
+def _zip_family(raw: bytes) -> tuple[SourceFormat | None, str]:
+    """ZIP 内部靠 namelist 定性。读不动的包仍然证明它是 ZIP，只是定不了哪一种。"""
+    try:
+        with ZipFile(io.BytesIO(raw)) as archive:
+            names = set(archive.namelist())
+    except (BadZipFile, OSError) as exc:
+        return None, f"magic=zip(无法读取:{type(exc).__name__})"
+    for marker, fmt in _OOXML_MARKERS:
+        if marker in names:
+            return fmt, f"magic=zip({marker})"
+    return None, "magic=zip(无 OOXML 标记)"
+
+
+def _from_magic(raw: bytes) -> tuple[SourceFormat | None, str]:
+    if raw.startswith(_PDF_MAGIC) or _PDF_MAGIC in raw[:_PDF_MAGIC_WINDOW]:
+        return SourceFormat.PDF, "magic=pdf"
+    if raw.startswith(_ZIP_MAGIC):
+        return _zip_family(raw)
+    return None, "magic=无(非 PDF/ZIP)"
+
+
+def _from_mime(declared: str | None) -> tuple[SourceFormat | None, str]:
+    if declared is None or not declared.strip():
+        return None, "mime=未声明"
+    key = _normalized_mime(declared)
+    if key in _UNINFORMATIVE_MIMES:
+        return None, f"mime={key}(无信息)"
+    fmt = MIME_FORMATS.get(key)
+    if fmt is not None:
+        return fmt, f"mime={key}"
+    if key.startswith("text/"):
+        # text/html、text/csv 之类：确实是文本，但不是 Markdown
+        return SourceFormat.TEXT, f"mime={key}(按文本族)"
+    return None, f"mime={key}(未知)"
+
+
+def _conflict(content: SourceFormat, claim: SourceFormat, kind: str, evidence: str) -> None:
+    raise UnsupportedFormatError(
+        f"文件内容判定为 {content.value}，与{kind}声明的 {claim.value} 不一致",
+        detail={"content": content.value, kind: claim.value, "evidence": evidence},
+    )
+
+
+def probe_format(
+    raw: bytes, *, file_name: str, mime_type: str | None = None
+) -> tuple[SourceFormat | None, tuple[str, ...]]:
+    """合并三条证据。返回 None 表示「没有结构性证据」，由调用方决定是否走文本族。"""
+    ext_fmt = _from_extension(file_name)
+    magic_fmt, magic_evidence = _from_magic(raw)
+    mime_fmt, mime_evidence = _from_mime(mime_type)
+    evidence = (
+        f"file_name={Path(file_name).name!r}",
+        f"ext={ext_fmt.value if ext_fmt else '未知'}",
+        magic_evidence,
+        mime_evidence,
+    )
+
+    # 扩展名 vs magic bytes：两者都能定性时不许打架
+    if ext_fmt is not None and magic_fmt is not None and ext_fmt is not magic_fmt:
+        _conflict(magic_fmt, ext_fmt, "扩展名", magic_evidence)
+
+    content_fmt = magic_fmt or ext_fmt or mime_fmt
+    # 声明 mime vs 已定结论：同上，且以内容为准
+    if mime_fmt is not None and content_fmt is not None and mime_fmt is not content_fmt:
+        _conflict(content_fmt, mime_fmt, "声明的 mime", magic_evidence)
+
+    return content_fmt, evidence
+
+
+def detect_probe(raw: bytes, *, file_name: str, mime_type: str | None = None) -> Probe:
+    """探测格式并保留判定依据，供日志与排障使用。"""
+    fmt, evidence = probe_format(raw, file_name=file_name, mime_type=mime_type)
+    if fmt is not None:
+        return Probe(format=fmt, evidence=(*evidence, f"resolved={fmt.value}"))
+    if _looks_like_text(raw):
+        return Probe(format=SourceFormat.TEXT, evidence=(*evidence, "resolved=文本族(可严格解码)"))
+    raise UnsupportedFormatError(
+        "无法识别文件格式",
+        detail={"reason": "no_structural_evidence", "evidence": list(evidence)},
+    )
+
+
+def detect_format(raw: bytes, *, file_name: str, mime_type: str | None = None) -> SourceFormat:
+    """只要结论的便捷入口。"""
+    return detect_probe(raw, file_name=file_name, mime_type=mime_type).format
+
+
+def _looks_like_text(raw: bytes) -> bool:
+    """只问「能不能严格解码成文本」，不问「像哪种文本」。
+
+    判二进制的依据是 NUL 与解码失败，不是统计学猜测：`decode_text` 要么给出结果，
+    要么抛 `DecodeFailedError`，没有第三种出口，所以这里不需要再看编码名。
+    """
+    try:
+        decode_text(raw)
+    except DecodeFailedError:
+        return False
+    return True
+
+
+def parse_markdown_bytes(raw: bytes) -> ParsedDocument:
+    decoded = decode_text(raw)
+    return parse_markdown(decoded.text, decoded=decoded)
+
+
+def parse_plain_text_bytes(raw: bytes) -> ParsedDocument:
+    decoded = decode_text(raw)
+    return parse_plain_text(decoded.text, decoded=decoded)
+
+
+#: 已实现的适配器。P2-c/d/e 补 docx / pdf / xlsx
+_ADAPTERS: dict[SourceFormat, Callable[[bytes], ParsedDocument]] = {
+    SourceFormat.MARKDOWN: parse_markdown_bytes,
+    SourceFormat.TEXT: parse_plain_text_bytes,
+}
+
+
+def parse_document(
+    raw: bytes,
+    *,
+    file_name: str,
+    mime_type: str | None = None,
+    limits: ParseLimits,
+) -> ParsedDocument:
+    """字节 → IR 的唯一入口。
+
+    上限在探测之前生效：一个 2 GB 的文件无论是什么格式都不值得先拆包再说。
+    """
+    limits.require_bytes(len(raw))
+    probe = detect_probe(raw, file_name=file_name, mime_type=mime_type)
+    adapter = _ADAPTERS.get(probe.format)
+    if adapter is None:
+        raise UnsupportedFormatError(
+            f"{probe.format.value} 的适配器尚未实现",
+            detail={"detected": probe.format.value, "reason": "adapter_missing"},
+        )
+    return adapter(raw)

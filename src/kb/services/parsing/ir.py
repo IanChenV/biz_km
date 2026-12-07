@@ -100,6 +100,14 @@ class ParseWarningCode(StrEnum):
     HEADING_INFERRED = "heading_inferred"
     FORMULA_VALUE_MISSING = "formula_value_missing"
     MERGED_CELL_FILLED = "merged_cell_filled"
+    #: 空白块被跳过：节点数因此不等于源文件块数，不留痕就查不到差额去哪了
+    EMPTY_BLOCK_SKIPPED = "empty_block_skipped"
+    #: 超出 `LIST_DEPTH_MAX` 的嵌套被压平。层级信息有损，但内容一个字不少
+    LIST_DEPTH_CLAMPED = "list_depth_clamped"
+    #: 数据行的单元格数超过分隔行声明的列数，多出的单元格**没进 IR**。
+    #: markdown-it 对这类单元格不生成 token（本机实测：两列表头的 `| 1 | 2 | 3 |`
+    #: 里 `3` 在 token 流与 HTML 中都不存在），所以这是真丢字，只能留痕不能找回
+    TABLE_CELL_DROPPED = "table_cell_dropped"
 
 
 def _require_non_blank(value: str, what: str) -> str:

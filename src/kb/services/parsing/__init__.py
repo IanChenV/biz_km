@@ -1,7 +1,8 @@
 """文档解析层：字节 → 结构化 IR。
 
-本包先只导出 IR 的形状、canonical JSON 与两条摘要；格式适配器（markdown/docx/pdf/xlsx）
-与统一入口 `parse_document` 在后续提交里补。分块层依赖这里导出的类型，不依赖任何解析库。
+统一入口是 `parse_document(raw, file_name=..., mime_type=..., limits=...)`；格式探测见
+`registry.py`，已实现的适配器是 Markdown 与纯文本，docx/pdf/xlsx 在 P2-c/d/e 补齐。
+分块层依赖这里导出的类型，不依赖任何解析库。
 
 两条口径要记牢，它们分别落在 `DocumentVersion` 的两列上：
 
@@ -14,6 +15,7 @@
 
 from __future__ import annotations
 
+from .encoding import decode_text
 from .errors import (
     DecodeFailedError,
     EmptyParseError,
@@ -38,6 +40,7 @@ from .ir import (
     Table,
 )
 from .limits import ParseLimits
+from .registry import Probe, detect_format, detect_probe, parse_document
 from .serialize import (
     IR_SCHEMA_VERSION,
     IrDigest,
@@ -68,12 +71,17 @@ __all__ = [
     "ParseWarning",
     "ParseWarningCode",
     "ParsedDocument",
+    "Probe",
     "SourceFormat",
     "Table",
     "UnsupportedFormatError",
     "content_sha256",
+    "decode_text",
+    "detect_format",
+    "detect_probe",
     "digest_document",
     "from_json_bytes",
     "normalized_text",
+    "parse_document",
     "to_json_bytes",
 ]

@@ -1,0 +1,377 @@
+"""Markdown / 纯文本适配器。
+
+结构一律来自 token 树，不来自正则猜行。断言的重心有三处：文档序不能乱、
+链接与强调的语法噪声不能进正文、以及**纯文本不许被猜成 Markdown**。
+第三个是这类适配器最常见的错法：看到 `#` 就当标题，切错的块在检索结果里
+看起来完全正常，只有追溯 `Chunk.section_path` 时才发现章节根本不存在。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from kb.services.parsing import markdown
+from kb.services.parsing.encoding import DecodedText, decode_text
+from kb.services.parsing.errors import EmptyParseError, ParseFailedError
+from kb.services.parsing.ir import (
+    LIST_DEPTH_MAX,
+    Code,
+    Heading,
+    ImagePlaceholder,
+    ListBlock,
+    NodeKind,
+    Paragraph,
+    ParsedDocument,
+    ParseWarningCode,
+    SourceFormat,
+    Table,
+    node_kinds_in,
+)
+from kb.services.parsing.markdown import (
+    MARKDOWN_PARSER_ID,
+    TEXT_PARSER_ID,
+    parse_markdown,
+    parse_plain_text,
+)
+from kb.services.parsing.serialize import digest_document, from_json_bytes, to_json_bytes
+
+
+def _decoded(source: str) -> DecodedText:
+    """构造与源文本一致的解码结果，免得 decoded.text 与实际解析的文本脱节。"""
+    return DecodedText(text=source, encoding="utf-8", fell_back=False)
+
+
+def _md(source: str) -> ParsedDocument:
+    return parse_markdown(source, decoded=_decoded(source))
+
+
+def _txt(source: str) -> ParsedDocument:
+    return parse_plain_text(source, decoded=_decoded(source))
+
+
+def _texts(document: ParsedDocument) -> tuple[str, ...]:
+    return tuple(
+        node.text if isinstance(node, Paragraph) else getattr(node, "text", "")
+        for node in document.nodes
+    )
+
+
+def test_heading_levels_come_from_the_tag_not_from_counting_hashes() -> None:
+    doc = _md("# 一级\n\n###### 六级\n")
+
+    levels = tuple(node.level for node in doc.nodes if isinstance(node, Heading))
+    assert levels == (1, 6)
+
+
+def test_setext_heading_is_recognised_by_the_token_stream() -> None:
+    """`标题\n====` 这种下划线式标题在 CommonMark 里合法：只按行首 `#` 猜就会漏。"""
+    doc = _md("标题\n===\n\n正文\n")
+
+    assert doc.nodes[0] == Heading(text="标题", level=1)
+
+
+@pytest.mark.parametrize(
+    ("source", "language"),
+    [
+        ("```python\nx = 1\n```", "python"),
+        ("```PYTHON\nx = 1\n```", "python"),
+        ("```python title=示例\nx = 1\n```", "python"),
+        ("```\nx = 1\n```", None),
+        ("~~~bash\nmake test\n~~~", "bash"),
+    ],
+)
+def test_fenced_code_keeps_the_body_and_normalises_the_language(
+    source: str, language: str | None
+) -> None:
+    doc = _md(source)
+    node = next(n for n in doc.nodes if isinstance(n, Code))
+
+    assert node.language == language
+    assert "x = 1" in node.text or "make test" in node.text
+
+
+def test_inline_markdown_syntax_does_not_reach_the_text() -> None:
+    """链接的 URL 与加粗星号不是内容：它们进正文会同时污染向量与引用展示。"""
+    doc = _md("详见[差旅制度](https://kb.example.com/lv2)与**附件二**。\n")
+
+    text = _texts(doc)[1] if len(doc.nodes) > 1 else _texts(doc)[0]
+    assert text == "详见差旅制度与附件二。"
+    assert "https://" not in text
+    assert "**" not in text
+
+
+def test_list_blocks_keep_document_order_around_nested_lists() -> None:
+    doc = _md("- 甲\n- 乙\n  - 乙之一\n  - 乙之二\n- 丙\n")
+
+    lists = [node for node in doc.nodes if isinstance(node, ListBlock)]
+    assert [(node.depth, node.items) for node in lists] == [
+        (1, ("甲", "乙")),
+        (2, ("乙之一", "乙之二")),
+        (1, ("丙",)),
+    ]
+
+
+def test_ordered_list_is_marked_ordered() -> None:
+    doc = _md("1. 第一\n2. 第二\n")
+
+    node = next(n for n in doc.nodes if isinstance(n, ListBlock))
+    assert node.ordered is True
+    assert node.items == ("第一", "第二")
+
+
+def test_list_item_with_two_paragraphs_joins_them_into_one_item() -> None:
+    doc = _md("- 首段\n\n  续段\n")
+
+    node = next(n for n in doc.nodes if isinstance(n, ListBlock))
+    assert node.items == ("首段\n续段",)
+
+
+def test_gfm_table_becomes_a_table_node_with_a_header() -> None:
+    doc = _md("| 姓名 | 部门 |\n| --- | --- |\n| 甲 | 研发 |\n| 乙 | 市场 |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.header == ("姓名", "部门")
+    assert table.rows == (("甲", "研发"), ("乙", "市场"))
+    assert doc.warning_codes == ()
+
+
+def test_short_table_rows_keep_their_columns() -> None:
+    """数据行比表头少一格时列不能错位。
+
+    实测：补列是 markdown-it 的表格规则自己做的（短行会多出一个空 inline），
+    `_align` 是第二道保险。这条断言钉的是结果，不钉是谁补的。
+    """
+    doc = _md("| 姓名 | 部门 | 职级 |\n| --- | --- | --- |\n| 甲 | 研发 |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.header == ("姓名", "部门", "职级")
+    assert table.rows == (("甲", "研发", ""),)
+
+
+def test_cells_beyond_the_declared_columns_are_reported_as_lost() -> None:
+    """超出声明列数的单元格被 markdown-it 整格丢弃：IR 找不回来，但必须留痕。
+
+    实测（4.3.0）：两列表头下的 `| 1 | 2 | 3 |`，`3` 不生成 token、也不出现在渲染结果里。
+    """
+    doc = _md("| 姓名 | 部门 |\n| --- | --- |\n| 甲 | 研发 | 杭州 |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.rows == (("甲", "研发"),)
+    assert ParseWarningCode.TABLE_CELL_DROPPED in doc.warning_codes
+    # 告警记的是差额与行号，不抄正文：正文可能任意大，而告警随 IR 一起落库
+    assert "杭州" not in " ".join(w.detail for w in doc.warnings)
+
+
+def test_escaped_pipe_in_a_cell_is_not_counted_as_an_extra_column() -> None:
+    r"""`\|` 是正文里的竖线，不是列分隔：误判会产出一条假告警。"""
+    doc = _md("| 表达式 | 说明 |\n| --- | --- |\n| a \\| b | 按位或 |\n")
+
+    assert ParseWarningCode.TABLE_CELL_DROPPED not in doc.warning_codes
+
+
+def test_header_only_table_keeps_its_text() -> None:
+    """只有表头的表：结构信息没了，但字还在——按单行表保留并留告警。"""
+    doc = _md("| 姓名 | 部门 |\n| --- | --- |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.rows == (("姓名", "部门"),)
+    assert table.header is None
+    assert ParseWarningCode.EMPTY_BLOCK_SKIPPED in doc.warning_codes
+
+
+def test_malformed_table_stays_a_paragraph() -> None:
+    """缺分隔行的「伪表格」在 CommonMark 里就是文本：不能硬造 Table 节点。"""
+    doc = _md("| 姓名 | 部门 |\n| 甲 | 研发 |\n")
+
+    assert not any(isinstance(n, Table) for n in doc.nodes)
+    assert any("姓名" in text for text in _texts(doc))
+
+
+def test_image_only_paragraph_produces_a_placeholder_with_alt() -> None:
+    doc = _md("![报销流程图](https://cdn.example.com/a.png)\n")
+
+    node = doc.nodes[0]
+    assert isinstance(node, ImagePlaceholder)
+    assert node.alt == "报销流程图"
+    assert node.chunk_kind is not None
+
+
+def test_html_block_text_survives_and_is_flagged() -> None:
+    doc = _md("<div>\n<p>外部系统说明</p>\n</div>\n")
+
+    assert "外部系统说明" in " ".join(_texts(doc))
+    assert ParseWarningCode.UNSUPPORTED_OBJECT in doc.warning_codes
+
+
+def test_blockquote_content_is_kept_as_paragraphs() -> None:
+    doc = _md("> 引用的一段话\n")
+
+    assert any("引用的一段话" in text for text in _texts(doc))
+    assert NodeKind.HEADING not in node_kinds_in(doc.nodes)
+
+
+def test_blank_heading_is_skipped_but_counted() -> None:
+    doc = _md("#\n\n正文\n")
+
+    assert ParseWarningCode.EMPTY_BLOCK_SKIPPED in doc.warning_codes
+    assert isinstance(doc.nodes[0], Paragraph)
+
+
+def test_markdown_without_text_nodes_is_not_a_successful_parse() -> None:
+    with pytest.raises(EmptyParseError, match="Markdown"):
+        _md("   \n\n<!-- 只有注释 -->\n")
+
+
+def test_title_is_the_first_heading() -> None:
+    assert _md("# 差旅报销制度\n\n正文\n").title == "差旅报销制度"
+    assert _md("没有标题的正文\n").title is None
+
+
+def test_plain_text_does_not_guess_any_structure() -> None:
+    """纯文本里出现 `#` 与 `|` 不构成标题或表格：那是猜，猜错不可见。"""
+    doc = _txt("# 一、总则\n\n| 姓名 | 部门 |\n\n本公司员工出差需提前申请。\n")
+
+    assert all(isinstance(node, Paragraph) for node in doc.nodes)
+    assert doc.source_format is SourceFormat.TEXT
+    assert doc.title is None
+
+
+def test_plain_text_keeps_line_breaks_inside_a_block() -> None:
+    doc = _txt("第一行\n第二行\n\n空行后的段落\n")
+
+    assert doc.nodes[0].text == "第一行\n第二行"  # type: ignore[attr-defined]
+    assert len(doc.nodes) == 2
+
+
+def test_parser_identity_is_recorded_for_reparse_selection() -> None:
+    """DocumentVersion.parser/parser_version 是「哪些版本需要重解析」的筛子。"""
+    doc = _md("# 标题\n")
+
+    assert doc.parser == MARKDOWN_PARSER_ID
+    assert doc.source_format is SourceFormat.MARKDOWN
+    assert _txt("正文\n").parser == TEXT_PARSER_ID
+
+
+def test_fallback_encoding_warning_names_the_encoding() -> None:
+    decoded = decode_text("差旅报销需发票。\n".encode("gb18030"))
+
+    doc = parse_plain_text(decoded.text, decoded=decoded)
+
+    assert ParseWarningCode.FALLBACK_ENCODING in doc.warning_codes
+    assert "gb18030" in doc.warnings[0].detail
+
+
+def test_inline_html_is_stripped_from_the_text_and_flagged() -> None:
+    """段内 `<b>` 这类标记不是内容，但也不能连带把词吞掉。"""
+    doc = _md("请查看<b>附录</b>中的说明。\n")
+
+    assert any("附录" in t and "<b>" not in t for t in _texts(doc))
+    assert ParseWarningCode.UNSUPPORTED_OBJECT in doc.warning_codes
+
+
+def test_deeply_nested_lists_are_clamped_without_losing_a_single_item() -> None:
+    """depth 夹到 `LIST_DEPTH_MAX`，但每一项的文字必须都还在。
+
+    实测（markdown-it-py 4.3.0）：`maxNesting` 默认 20，超限的正文**连 token 都不生成**，
+    12 层缩进列表只回 9 个带文字的项，第 10 层起整段消失且无任何告警。这正是本项目
+    最不能接受的失败模式（静默丢失），所以解析器构造时把上限显式抬高，本条测试钉住结果。
+    """
+    depth = 12
+    source = "".join(f"{'  ' * i}- 第 {i + 1} 层\n" for i in range(depth))
+
+    doc = _md(source)
+
+    lists = [node for node in doc.nodes if isinstance(node, ListBlock)]
+    assert max(node.depth for node in lists) == LIST_DEPTH_MAX
+    assert ParseWarningCode.LIST_DEPTH_CLAMPED in doc.warning_codes
+    assert sum(len(node.items) for node in lists) == depth
+    for index in range(depth):
+        assert any(f"第 {index + 1} 层" in item for node in lists for item in node.items)
+
+
+def test_deeply_nested_blockquotes_do_not_drop_their_text() -> None:
+    """引用块嵌套同样会撞 `maxNesting`：每层正文都必须留下。"""
+    depth = 15
+    source = "".join(f"{'> ' * i}引用 {i}\n" for i in range(1, depth + 1))
+
+    doc = _md(source)
+
+    texts = " ".join(_texts(doc))
+    for index in range(1, depth + 1):
+        assert f"引用 {index}" in texts
+
+
+def test_blank_list_item_is_counted() -> None:
+    doc = _md("-\n- 甲\n")
+
+    lists = [node for node in doc.nodes if isinstance(node, ListBlock)]
+    assert [node.items for node in lists] == [("甲",)]
+    assert ParseWarningCode.EMPTY_BLOCK_SKIPPED in doc.warning_codes
+
+
+def test_empty_code_fence_is_counted_instead_of_becoming_a_blank_chunk() -> None:
+    doc = _md("```\n```\n\n正文\n")
+
+    assert not any(isinstance(node, Code) for node in doc.nodes)
+    assert ParseWarningCode.EMPTY_BLOCK_SKIPPED in doc.warning_codes
+
+
+def test_parser_exception_becomes_a_parse_failure_with_the_original_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """库内异常不外泄成 500，但原因链要留下，否则「为什么失败」无从查。"""
+
+    def boom() -> None:
+        raise RuntimeError("内部炸了")
+
+    monkeypatch.setattr(markdown, "_new_parser", boom)
+    with pytest.raises(ParseFailedError) as raised:
+        _md("# 标题\n")
+
+    assert isinstance(raised.value.__cause__, RuntimeError)
+
+
+def test_parser_version_carries_our_config_revision() -> None:
+    """只记第三方版本号会漏掉「我们改了配置」这一类变更：`maxNesting` 决定哪些正文进得来。"""
+    doc = _md("# 标题\n")
+
+    assert doc.parser_version.endswith(f"-r{markdown._RULES_REVISION}")
+
+
+def test_repo_claude_md_parses_without_warnings() -> None:
+    """拿仓库自己的文档当真实样本：中文 + 多层标题 + 表格 + 代码块都有。
+
+    断言的是「结构与源文件对得上、没有丢内容」，不锁节点数——文档一改这里就该变，
+    所以只钉住可核对的事实。
+    """
+    path = Path(__file__).resolve().parents[1] / "CLAUDE.md"
+    if not path.exists():  # pragma: no cover - 只在缺文件的非常规环境下跳过
+        pytest.skip("仓库根 CLAUDE.md 不存在")
+    decoded = decode_text(path.read_bytes())
+
+    doc = parse_markdown(decoded.text, decoded=decoded)
+
+    source_levels = tuple(
+        len(line) - len(line.lstrip("#"))
+        for line in decoded.text.splitlines()
+        if line.startswith("#")
+    )
+    parsed_levels = tuple(node.level for node in doc.nodes if isinstance(node, Heading))
+    assert parsed_levels == source_levels
+    assert doc.warning_codes == ()
+    assert any(isinstance(node, Code) for node in doc.nodes)
+    assert doc.char_count > 1000
+
+
+def test_parsing_is_idempotent_and_round_trips() -> None:
+    source = "# 制度\n\n- 甲\n- 乙\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+
+    first = digest_document(_md(source))
+    second = digest_document(_md(source))
+    assert first.sha256 == second.sha256
+    assert first.content_sha256 == second.content_sha256
+
+    restored = from_json_bytes(to_json_bytes(_md(source)))
+    assert restored == _md(source)

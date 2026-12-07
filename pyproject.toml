@@ -23,6 +23,7 @@ dependencies = [
     "langchain-community>=0.4",
     "langchain-milvus>=0.4,<1.0",
     "dashscope>=2.1",
+    "markdown-it-py>=4.3,<5",
 ]
 
 [dependency-groups]
