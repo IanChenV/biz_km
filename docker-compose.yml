@@ -1,0 +1,61 @@
+# 本机核心依赖。Milvus Standalone 不放这里：官方推荐 8 核 16G，
+# 本机为 Apple Silicon + 8G，跑不动；开发期使用嵌入式 Milvus Lite，
+# Standalone 验证放到 docker/milvus.yml（Linux x86 机器）。
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: kb-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-kb}
+      MYSQL_USER: ${MYSQL_USER:-kb}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set in .env}
+    command:
+      # 全库统一排序规则：join 列 collation 不一致会让索引静默失效
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: kb-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+
+  minio:
+    # 上线时在 .env 里 pin 具体 RELEASE tag，latest 仅限本机开发
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    container_name: kb-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set in .env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set in .env}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  mysql-data:
+  redis-data:
+  minio-data:

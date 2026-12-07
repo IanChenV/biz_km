@@ -1,0 +1,99 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## 常用命令
+
+```bash
+make sync        # uv 安装全部依赖（含 dev）
+make up          # 起本机依赖：MySQL / Redis / MinIO（colima 需先启动）
+make lint        # ruff check
+make fmt         # ruff format + --fix
+make type        # mypy
+make test        # pytest -q
+make test-cov    # 覆盖率报告
+make run         # uvicorn 热重载
+make revision m=xxx  # 依据模型变更生成 Alembic 迁移
+make migrate     # 迁移到 head
+make env-example # 由 Settings 反向生成 .env.example
+```
+
+单个测试：`uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies -q`
+
+## 环境约束
+
+- Python 固定 3.13（`.python-version`）。3.14 下 langchain-milvus 等包不支持。
+- 本机 Apple Silicon 8GB 内存跑不动 Milvus Standalone：`milvus_uri` 留空即用嵌入式
+  Milvus Lite。**Lite 不支持 RBAC、partition key、schema 变更**，因此权限与分区相关
+  改动必须在 `docker/milvus.yml`（Linux）上验证，不能只在 Lite 上通过就算完成。
+- `.env` 不入库，`.env.example` 由 `make env-example` 生成，禁止手工维护模板。
+
+## 架构要点
+
+### 数据分层的第一原则
+
+**MySQL 是唯一真相源，Milvus 是可随时重建的派生索引。** 任何内容变更先在 MySQL 落库，
+再同步到向量索引；索引丢失或 schema 变更的重建成本是可接受的，因此不做「先写向量库」
+的优化。
+
+### ACL 判定只有一处
+
+权限判定逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台、机器人入口一律调用它，
+不得各自实现过滤条件。曾出现的风险是同一套权限在多处拼装 filter 表达式，改动漏掉一处即
+造成越权可见。检索结果必须严格过滤，无「管理员调试绕过」路径进生产。
+
+权限来源是**企业微信通讯录**同步下来的组织树 + 导入时上传者打的标签，而不是第三方文档平台
+的文档级权限（企微/钉钉/飞书均不提供企业内全量文档 ACL，外部文档导入已从范围中移除）。
+
+### RAG 链路
+
+```
+导入 → services/parsing（结构化 IR）→ services/chunking
+     → services/indexing（Embedding + Milvus upsert）
+查询 → services/retrieval（dense + BM25 → RRF → rerank）→ services/generation（引用 + 拒答）
+```
+
+IR 先行：解析层输出结构化中间表示（标题层级、表格、代码块、页码），分块只看 IR，
+不直接碰原始 PDF/DOCX。这样替换解析器不影响分块与检索。
+
+Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`insert` 对重复主键不去重（用
+`upsert`）；批量写入后不要手动 flush（产生大量小 segment）；segment 行数 < 1024 时走
+暴力扫描；compatible-mode 的 sparse 输出在配置错误时可能返回 200 + 空向量。
+
+### 模型接入
+
+统一走阿里云百炼。LLM 用 `langchain-openai` 的 ChatOpenAI 打 compatible-mode；
+Embedding / Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
+`Settings.require_dashscope_key()` 在调用点显式失败。
+
+**可切换范围是刻意的边界**：`ModelProfile`（`domain/model_profile.py`）只包含生成模型与
+Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间，老向量立刻失效且不会报错，
+因此全系统只有一套向量口径。将来真要多种向量，做法是「一 embedding profile 一个 collection」
+的并行索引，不是把 embedding_model 塞进 profile。
+
+档位绑定在**知识库**上，由管理员配置（P1 建 `model_profile` 表 + `knowledge_base.profile_id`）；
+用户不可自选。没绑定时用 `llm/wiring.py: default_profile_from_settings()`。
+
+### 模型失败控制只有一个入口
+
+分类与决策在 `llm/policy.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`。
+调用点不得自行拼 try/except + sleep 重试。三条已定的规则容易写错，改动前先读这三个文件：
+
+- **已经向用户吐过 token 就不重试**——重复输出比缺一截更糟，此时只能走降级或拒答。
+- **降级不静默**：响应要能看出实际用了哪个模型、是否 degraded，否则用户拿到弱答案会当成正常答案。
+- **没退路时给来源，不给编造的答案**（`Action.REFUSE_WITH_SOURCES`）。
+
+### HTTP 层约定
+
+所有响应走统一信封 `{success, data, error{code,message}, meta?}`，构造入口是
+`core/errors.py: error_envelope()`。异常到响应的映射由 `register_error_handlers` 完成：
+`AppError` 子类携带 code/http_status；校验失败只回传字段路径与原因，**不回显提交值**；
+未知异常统一 `internal_error`，不泄漏内部结构。就绪探针 `/readyz` 真实探测依赖，
+degraded 时同时返回 **HTTP 503**——编排器只看状态码，200 + degraded 的 body 等于让故障实例
+继续接流量；`/healthz` 不探测依赖，永远 200。
+
+## 阶段划分
+
+P0 基座 → P1 数据模型 → P2 解析 IR → P3 分块/向量化/入库 → P4 检索与生成 →
+P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 → P8 企微机器人入口。
+后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。

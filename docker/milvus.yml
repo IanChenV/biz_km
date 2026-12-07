@@ -1,0 +1,96 @@
+# Milvus Standalone —— 用于 Linux 服务器 / CI，不在本机 8GB 内存的 Apple Silicon 上运行。
+# 本机开发使用嵌入式 Milvus Lite（见 config 中 milvus_uri 留空），
+# 但 Lite 不支持 RBAC、partition key 与 schema 变更，权限与分区逻辑必须在本配置上验证。
+#
+# 启动：MILVUS_IMAGE=milvusdb/milvus:<已核实版本> docker compose -f docker/milvus.yml up -d
+# 上线前先核实镜像架构：docker manifest inspect $MILVUS_IMAGE | grep -i architecture
+
+services:
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.18
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    volumes:
+      - etcd_data:/etcd
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - kb
+
+  # 与根目录 docker-compose.yml 里的 kb-minio 是两个实例。
+  # 生产部署应合并为一份：把 Milvus 的 MINIO_ADDRESS 指向共享 MinIO 的服务名与桶，
+  # 此处的独立 MinIO 只为让 Standalone 可单独拉起、互不影响业务数据。
+  minio:
+    image: ${MINIO_IMAGE:-minio/minio:latest}
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?set in .env}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?set in .env}
+    ports:
+      - "9001:9001"
+    volumes:
+      - minio_data:/minio_data
+    command: minio server /minio_data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - kb
+
+  standalone:
+    image: ${MILVUS_IMAGE:?pin an explicit milvusdb/milvus tag}
+    command: ["milvus", "run", "standalone"]
+    environment:
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+      MINIO_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_SECRET_KEY}
+    ports:
+      - "19530:19530"
+      - "9091:9091"
+    volumes:
+      - milvus_data:/var/lib/milvus
+    depends_on:
+      etcd:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      start_period: 90s
+      timeout: 20s
+      retries: 3
+    networks:
+      - kb
+
+  # 可选：管理界面，仅内网开放，禁止暴露公网
+  attu:
+    profiles: ["gui"]
+    image: zilliz/attu:latest
+    environment:
+      MILVUS_URL: standalone:19530
+    ports:
+      # 不用 8000，避免与 API 端口抢占
+      - "8088:3000"
+    depends_on:
+      - standalone
+    networks:
+      - kb
+
+volumes:
+  etcd_data:
+  minio_data:
+  milvus_data:
+
+networks:
+  kb:
+    name: kb

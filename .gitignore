@@ -1,0 +1,33 @@
+# 环境与密钥
+.env
+.env.*
+# 模板由 make env-example 从 Settings 反向生成，凭据字段强制留空，需要入库
+!.env.example
+.env.example.tmp
+*.pem
+*.key
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 本地数据与嵌入式向量库
+data/
+*.db
+*.db.*
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
+
+# 前端
+frontend/node_modules/
+frontend/dist/

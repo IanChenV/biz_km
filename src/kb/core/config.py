@@ -1,0 +1,148 @@
+"""应用配置。所有外部依赖的地址与凭据只从环境变量读取，禁止硬编码。"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, computed_field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        frozen=True,
+    )
+
+    app_env: Literal["local", "staging", "production"] = "local"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+    log_level: str = "INFO"
+
+    # --- MySQL：唯一真相源 ---
+    mysql_host: str = "127.0.0.1"
+    mysql_port: int = 3306
+    mysql_user: str = "kb"
+    mysql_password: str = ""
+    mysql_database: str = "kb"
+
+    # --- Redis：任务队列与缓存 ---
+    redis_url: str = "redis://127.0.0.1:6379/0"
+
+    # --- Milvus：派生索引，任何时候可由 MySQL 重灌 ---
+    milvus_uri: str = ""
+    milvus_lite_path: str = "./data/milvus_kb.db"
+    milvus_token: str = ""
+    milvus_collection: str = "kb_chunks"
+
+    # --- 对象存储：原始文件 ---
+    s3_endpoint: str = "127.0.0.1:9000"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_bucket: str = "kb-documents"
+    s3_secure: bool = False
+
+    # --- 阿里云百炼 ---
+    dashscope_api_key: str = ""
+    dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    llm_model: str = "qwen3.7-plus"
+    embedding_model: str = "qwen3.7-text-embedding"
+    embedding_dim: int = Field(default=1024, gt=0)
+    rerank_model: str = "qwen3.7-text-rerank"
+    ocr_model: str = "qwen3.5-ocr"
+
+    # --- 模型调用的失败控制（默认档位的兜底，档位级覆盖见 model_profile 表）---
+    # 分段超时：整段生成不设上限，改用「块间隔超时」，否则长答案会被误杀
+    llm_connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    llm_first_token_timeout_seconds: float = Field(default=15.0, gt=0)
+    llm_inter_chunk_timeout_seconds: float = Field(default=10.0, gt=0)
+    llm_total_budget_seconds: float = Field(default=45.0, gt=0)
+    llm_fallback_model: str = ""
+    llm_max_attempts: int = Field(default=3, ge=1, le=5)
+    llm_retry_base_ms: int = Field(default=200, gt=0)
+    llm_retry_cap_ms: int = Field(default=4000, gt=0)
+    breaker_failure_threshold: int = Field(default=5, ge=1)
+    breaker_min_calls: int = Field(default=10, ge=1)
+    breaker_open_seconds: float = Field(default=30.0, gt=0)
+    breaker_max_open_seconds: float = Field(default=300.0, gt=0)
+
+    # --- 企业微信 ---
+    wecom_corp_id: str = ""
+    wecom_agent_id: str = ""
+    wecom_corp_secret: str = ""
+    wecom_contact_secret: str = ""
+    wecom_callback_token: str = ""
+    wecom_callback_aes_key: str = ""
+
+    @field_validator("log_level")
+    @classmethod
+    def _normalize_log_level(cls, value: str) -> str:
+        normalized = value.strip().upper()
+        if normalized not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"invalid LOG_LEVEL: {value}")
+        return normalized
+
+    @field_validator("embedding_dim")
+    @classmethod
+    def _validate_embedding_dim(cls, value: int) -> int:
+        # 维度决定 Milvus 集合 schema，变更后必须重建集合并重灌全部向量
+        if value not in {256, 512, 768, 1024, 1536, 2048, 2560}:
+            raise ValueError(f"unsupported EMBEDDING_DIM: {value}")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_model_resilience(self) -> Settings:
+        # 这些数值互相制约：预算小于首 token 超时等于永远等不到结果，
+        # 熔断阈值高于样本门槛等于熔断器形同虚设
+        if self.llm_total_budget_seconds <= self.llm_first_token_timeout_seconds:
+            raise ValueError("LLM_TOTAL_BUDGET_SECONDS 必须大于 LLM_FIRST_TOKEN_TIMEOUT_SECONDS")
+        if self.llm_retry_cap_ms < self.llm_retry_base_ms:
+            raise ValueError("LLM_RETRY_CAP_MS 必须不小于 LLM_RETRY_BASE_MS")
+        if self.breaker_min_calls < self.breaker_failure_threshold:
+            raise ValueError("BREAKER_MIN_CALLS 必须不小于 BREAKER_FAILURE_THRESHOLD")
+        if self.breaker_max_open_seconds < self.breaker_open_seconds:
+            raise ValueError("BREAKER_MAX_OPEN_SECONDS 必须不小于 BREAKER_OPEN_SECONDS")
+        if self.llm_fallback_model and self.llm_fallback_model.strip() == self.llm_model:
+            raise ValueError("LLM_FALLBACK_MODEL 不能与 LLM_MODEL 相同")
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def use_milvus_lite(self) -> bool:
+        """未显式配置服务端地址时，回落到嵌入式 Milvus Lite（本机开发）。"""
+        return not self.milvus_uri.strip()
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def milvus_target(self) -> str:
+        return self.milvus_lite_path if self.use_milvus_lite else self.milvus_uri
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def mysql_async_dsn(self) -> str:
+        return (
+            f"mysql+aiomysql://{self.mysql_user}:{self.mysql_password}"
+            f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def mysql_sync_dsn(self) -> str:
+        """Alembic 迁移用同步驱动，与运行时连接池互不干扰。"""
+        return (
+            f"mysql+pymysql://{self.mysql_user}:{self.mysql_password}"
+            f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
+        )
+
+    def require_dashscope_key(self) -> str:
+        if not self.dashscope_api_key.strip():
+            raise RuntimeError("DASHSCOPE_API_KEY is not configured")
+        return self.dashscope_api_key
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

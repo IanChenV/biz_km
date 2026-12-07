@@ -1,0 +1,80 @@
+"""Alembic 运行环境。DSN 来自 Settings，凭据不进仓库。
+
+表字符集依赖服务端默认值（docker-compose 中显式设为 utf8mb4 /
+utf8mb4_0900_ai_ci）。若某张表需要不同排序规则，必须在模型里显式声明，
+否则 join 列排序规则不一致会让索引静默失效。
+"""
+
+from __future__ import annotations
+
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy import engine_from_config, pool
+
+from kb.core.config import get_settings
+from kb.db import models  # noqa: F401  # 导入即注册全部模型到 Base.metadata
+from kb.db.base import Base
+
+config = context.config
+
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+config.set_main_option("sqlalchemy.url", get_settings().mysql_sync_dsn)
+
+target_metadata = Base.metadata
+
+# 需要排除自动生成的对象时在此补充，避免 autogenerate 产生噪音迁移
+EXCLUDE_TABLES: frozenset[str] = frozenset({"alembic_version"})
+
+
+def include_object(
+    _obj: object,
+    name: str | None,
+    type_: str,
+    _reflected: bool,
+    _compare_to: object,
+) -> bool:
+    if type_ == "table" and name in EXCLUDE_TABLES:
+        return False
+    return True
+
+
+def run_migrations_offline() -> None:
+    context.configure(
+        url=config.get_main_option("sqlalchemy.url"),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+        compare_type=True,
+        compare_server_default=True,
+        include_object=include_object,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    connectable = engine_from_config(
+        config.get_section(config.config_ini_section, {}),
+        prefix="sqlalchemy.",
+        poolclass=pool.NullPool,
+    )
+
+    with connectable.connect() as connection:
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=True,
+            compare_server_default=True,
+            include_object=include_object,
+        )
+        with context.begin_transaction():
+            context.run_migrations()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()
