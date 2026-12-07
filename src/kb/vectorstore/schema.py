@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from pymilvus import CollectionSchema, DataType, FieldSchema, Function, FunctionType
 
 from kb.db.models.acl import PRINCIPAL_REF_MAX_LENGTH
+from kb.db.models.content import SHA256_HEX_MAX_LENGTH
 from kb.services.acl.principals import PRINCIPAL_SEPARATOR
 
 if TYPE_CHECKING:
@@ -167,7 +168,7 @@ def build_fields(*, dim: int) -> tuple[FieldSchema, ...]:
         FieldSchema(
             name="embedding_model", dtype=DataType.VARCHAR, max_length=MODEL_NAME_MAX_LENGTH
         ),
-        FieldSchema(name="text_sha256", dtype=DataType.VARCHAR, max_length=64),
+        FieldSchema(name="text_sha256", dtype=DataType.VARCHAR, max_length=SHA256_HEX_MAX_LENGTH),
         FieldSchema(
             name="acl_version", dtype=DataType.INT64, description="主体集合版本，用于幂等重写"
         ),
@@ -290,9 +291,16 @@ def _dtype_name(value: object) -> str:
 
 
 def required_write_fields() -> Sequence[str]:
-    """写入时必须由调用方提供的列（主键 + 过滤所需标量 + 正文 + 稠密向量）。
+    """写入时必须由调用方提供的列（除函数输出列以外的全部列）。
 
     sparse 是 BM25 函数输出，不由调用方提供，因此不在这里出现。
+    其余列都在：schema 没给任何列设 default_value 或 nullable，实测缺列直接报
+    `Insert missed an field ... without set nullable==true or set default_value`。
+    宁可在这里列出全部，也不要让「哪个字段能省」变成调用方的猜测。
+
+    text_sha256 与 acl_version 不给默认值有实质原因：前者用于判断正文是否变化，
+    默认空串会把「没算过」与「算出来是空」混为一谈；后者用于幂等重写，默认 0 会让
+    第一轮重写被当成「已经是最新」跳过。
     """
     return (
         CHUNK_PK_FIELD,
@@ -306,6 +314,8 @@ def required_write_fields() -> Sequence[str]:
         PRINCIPALS_FIELD,
         "is_active",
         "embedding_model",
+        "text_sha256",
+        "acl_version",
     )
 
 

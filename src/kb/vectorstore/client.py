@@ -1,0 +1,402 @@
+"""Milvus 连接、集合生命周期与写入入口。
+
+分工：schema.py 声明「应该长什么样」，本模块负责「造出来并校验一致」，
+filters.py 负责表达式。上层拿到的是这几个函数，不是 pymilvus 对象。
+
+为什么校验要放在这里而不是依赖服务端报错（以下都是 Lite 3.2.2 实测）：
+
+1. pymilvus 的行级报错不带主键。一批 500 行里第 400 行拼错字段，它只说
+   `Attempt to insert an unexpected field ...`，导入作业无法定位是哪个 chunk，
+   也就无法把失败写回 chunk 状态。这里逐行校验并带上 chunk_id。
+2. **两侧对 ARRAY 元素宽度的口径不一样**：`principals` 里放一个 210 字符的主体
+   标识，Lite 原样存回（不校验 element max_length），而 `text` 超长会立刻报
+   `VARCHAR field 'text' value length ... exceeds max_length`。容量倒是两侧都校验
+   （300 个元素报 `exceeds max_capacity=256`）。也就是说唯一不在本机暴露的错误
+   恰好落在 ACL 列上——服务端把它截断或拒绝，两侧就出现「MySQL 说能看见、索引里
+   查不到」这种最难定位的分歧。`normalize_principals` 因此是这条链路上唯一的防线。
+3. **文本长度按字节而不是字符校验**。schema 里 max_length=16384 是按字节定的
+   （中文 3 字节），Lite 却按字符数比对：16000 个中文字符本机过得去，服务端
+   （48000 字节）必然拒绝。本机通过、重建时失败的批次等于把故障推到上线当天。
+
+不自动 flush：写入后手动 flush 会制造大量小 segment，反而拖慢检索。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from kb.core.errors import AppError, ConflictError, ValidationError
+from kb.db.models.content import SHA256_HEX_MAX_LENGTH
+from kb.vectorstore.schema import (
+    CHUNK_PK_FIELD,
+    DENSE_FIELD,
+    INDEX_PLANS,
+    MODEL_NAME_MAX_LENGTH,
+    PRINCIPALS_FIELD,
+    SPARSE_FIELD,
+    TEXT_FIELD,
+    TEXT_MAX_LENGTH,
+    build_schema,
+    declared_field_names,
+    drift_issues,
+    normalize_principals,
+    required_write_fields,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from pymilvus import MilvusClient
+
+    from kb.core.config import Settings
+
+#: 可选列：缺失即报错，不给默认值。
+#: text_sha256 用于判断正文是否变化，默认空串会让「没算过」与「算出来是空」混在一起；
+#: acl_version 用于幂等重写，默认 0 会让第一轮重写被当成「已经是最新」。
+_BYTE_FIELD_LIMITS = {
+    TEXT_FIELD: TEXT_MAX_LENGTH,
+    "embedding_model": MODEL_NAME_MAX_LENGTH,
+    "text_sha256": SHA256_HEX_MAX_LENGTH,
+}
+
+
+class CollectionDriftError(AppError):
+    """已存在的集合与声明的 schema 不一致。
+
+    Lite 与服务端都不支持给已有集合加字段，因此唯一正确的动作是「从 MySQL 重灌」，
+    而不是就地修补。这里只抛不删：删除索引是重灌作业的第一步，属于编排层，
+    让「启动服务」顺手 drop 掉一张有数据的集合，等于把可重建索引变成会丢数据的服务。
+    """
+
+    code = "vectorstore_schema_drift"
+    http_status = 409
+
+    def __init__(self, collection: str, issues: Sequence[str]) -> None:
+        self.collection = collection
+        self.issues = tuple(issues)
+        # 面向调用方只说「要重建」，字段级差异进 detail（由错误处理器写日志）：
+        # 把内部列名原样回显到响应体，等于用一次检索失败换一个结构泄露
+        super().__init__(
+            "检索索引结构与声明不一致，需要管理员从数据库重建索引",
+            detail={"collection": collection, "issues": list(self.issues)},
+        )
+
+
+def open_client(settings: Settings) -> MilvusClient:
+    """按配置连上 Milvus。uri 为空即嵌入式 Lite，与项目级约束一致。"""
+    from pymilvus import MilvusClient
+
+    if settings.use_milvus_lite:
+        path = Path(settings.milvus_lite_path).expanduser()
+        if settings.milvus_token.strip():
+            # Lite 没有任何认证，传了 token 也会被静默忽略（实测 "u:p" 照连不误）。
+            # 与其让运维以为「本机也在测认证路径」，不如在这里拒绝这个配置组合。
+            raise ValidationError("milvus_uri 为空（Lite 模式）时不能配置 milvus_token")
+        # Lite 在父目录不存在时直接抛 ConnectionConfigException，而默认值 ./data/...
+        # 的 data 目录通常还没建；嵌入式路径不该把「目录没建」当成用户错误。
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return MilvusClient(uri=str(path))
+
+    uri = settings.milvus_uri.strip()
+    if not uri:
+        raise ValidationError("milvus_uri 为空时会走 Lite，Lite 模式下不应调用服务端连接")
+    token = settings.milvus_token.strip()
+    return MilvusClient(uri=uri, token=token) if token else MilvusClient(uri=uri)
+
+
+def build_index_params(client: MilvusClient) -> Any:
+    """把 INDEX_PLANS 翻译成 pymilvus 的索引参数。
+
+    稀疏那一路必须显式写 metric BM25：实测 Lite 对 BT_MAX 直接拒，
+    而 langchain-milvus 的默认稀疏 search_params 用 IP，同样被拒。
+    """
+    params = client.prepare_index_params()
+    for plan in INDEX_PLANS:
+        kwargs: dict[str, object] = dict(plan.params)
+        if plan.metric_type:
+            kwargs["metric_type"] = plan.metric_type
+        params.add_index(field_name=plan.field_name, index_type=plan.index_type, **kwargs)
+    return params
+
+
+def ensure_collection(client: MilvusClient, *, collection: str, dim: int) -> bool:
+    """建集合（若不存在）并校验一致，返回是否新建。
+
+    真正执行的是生产代码，不是测试里另写一遍的建索引流程——否则「创建路径」从来没
+    被跑过，测试只证明了声明本身自洽。
+    """
+    if client.has_collection(collection_name=collection):
+        existing_issues = schema_drift_issues(client, collection, dim=dim)
+        existing_issues += index_drift_issues(client, collection)
+        if existing_issues:
+            raise CollectionDriftError(collection, existing_issues)
+        ensure_loaded(client, collection=collection)
+        return False
+
+    client.create_collection(
+        collection_name=collection,
+        schema=build_schema(dim=dim),
+        index_params=build_index_params(client),
+    )
+    created_issues = schema_drift_issues(client, collection, dim=dim)
+    if created_issues:
+        # 刚建完就不一致，说明声明与 pymilvus 的翻译对不上，绝不能继续写入
+        raise CollectionDriftError(collection, created_issues)
+    ensure_loaded(client, collection=collection)
+    return True
+
+
+def schema_drift_issues(client: MilvusClient, collection: str, *, dim: int) -> tuple[str, ...]:
+    return drift_issues(client.describe_collection(collection_name=collection), dim=dim)
+
+
+def index_drift_issues(client: MilvusClient, collection: str) -> tuple[str, ...]:
+    """比对已建索引与 INDEX_PLANS。
+
+    只报「声明里有而实际没有」与「类型/度量不符」，不报多余索引：多一个索引是性能
+    选择，少一个或度量写错则会让检索直接失败（例如稀疏索引建成 IP）。
+    """
+    names = client.list_indexes(collection_name=collection)
+    described: dict[str, dict[str, Any]] = {}
+    for name in names:
+        info = client.describe_index(collection_name=collection, index_name=name)
+        described[str(info.get("field_name") or name)] = info
+
+    issues: list[str] = []
+    for plan in INDEX_PLANS:
+        info = described.get(plan.field_name)
+        if info is None:
+            issues.append(f"{plan.field_name} 缺少索引（声明为 {plan.index_type}）")
+            continue
+        actual_type = str(info.get("index_type", ""))
+        if actual_type and actual_type != plan.index_type:
+            issues.append(
+                f"{plan.field_name} 索引类型不符：期望 {plan.index_type}，实际 {actual_type}"
+            )
+        actual_metric = str(info.get("metric_type") or "")
+        if plan.metric_type and actual_metric != plan.metric_type:
+            shown = actual_metric or "未设置"
+            issues.append(f"{plan.field_name} 度量不符：期望 {plan.metric_type}，实际 {shown}")
+    return tuple(issues)
+
+
+def ensure_loaded(client: MilvusClient, *, collection: str) -> None:
+    """集合处于 released 时所有检索都会报 code=101，服务端重启后就会停在这个状态。
+
+    Lite 建完即 loaded，调用是幂等的；服务端不 load 就查不到，且报错发生在检索链路上，
+    排查时很难想到是「没 load」。
+    """
+    state = client.get_load_state(collection_name=collection)
+    loaded = getattr(state, "state", None) if not isinstance(state, dict) else state.get("state")
+    name = getattr(loaded, "name", str(loaded))
+    if name != "Loaded":
+        client.load_collection(collection_name=collection)
+
+
+def drop_collection(client: MilvusClient, *, collection: str) -> None:
+    """显式删集合。只给重灌作业调用：删掉之后数据只能从 MySQL 重建。"""
+    if client.has_collection(collection_name=collection):
+        client.drop_collection(collection_name=collection)
+
+
+def prepared_row(row: Mapping[str, object], *, dim: int) -> dict[str, object]:
+    """校验并规范化单行，返回可写入的新字典（不修改入参）。
+
+    抛错都带 chunk_id：导入作业要能把失败落到具体分块上。
+    """
+    where = row.get(CHUNK_PK_FIELD)
+    label = f"chunk_id={where}" if where is not None else "该行"
+
+    declared = set(declared_field_names())
+    unknown = sorted(set(row) - declared)
+    if unknown:
+        raise ValidationError(f"{label} 含未声明字段 {unknown}")
+    if SPARSE_FIELD in row:
+        raise ValidationError(
+            f"{label} 自带 {SPARSE_FIELD}：它是 BM25 函数的输出列，不能由写入方提供"
+        )
+
+    missing = [name for name in required_write_fields() if name not in row]
+    if missing:
+        raise ValidationError(f"{label} 缺少必填字段 {missing}")
+
+    chunk_id = _positive_int(row[CHUNK_PK_FIELD], what=CHUNK_PK_FIELD, label=label)
+    for field_name in ("tenant_id", "kb_id", "document_id", "version_id"):
+        _positive_int(row[field_name], what=field_name, label=label)
+    # ordinal 从 0 开始（见 db/models/content.py），不能按正整数校验，否则每个版本的
+    # 第一个分块都写不进去
+    _nonneg_int(row["ordinal"], what="ordinal", label=label)
+    _nonneg_int(row["acl_version"], what="acl_version", label=label)
+
+    _require_vector(row[DENSE_FIELD], dim=dim, label=label)
+
+    payload: dict[str, object] = {key: value for key, value in row.items() if key != SPARSE_FIELD}
+    payload[CHUNK_PK_FIELD] = chunk_id
+
+    for field_name, limit in _BYTE_FIELD_LIMITS.items():
+        if field_name in payload:
+            _require_byte_length(payload[field_name], field_name, limit=limit, label=label)
+
+    if not isinstance(row["is_active"], bool):
+        raise ValidationError(f"{label} 的 is_active 必须是布尔值")
+
+    payload[PRINCIPALS_FIELD] = _principals_payload(row[PRINCIPALS_FIELD], label=label)
+    return payload
+
+
+def _principals_payload(value: object, *, label: str) -> list[str]:
+    """主体集合规范化。
+
+    `normalize_principals` 抛的是 ValueError，缺 chunk_id 上下文；包一层让写入失败的
+    日志能直接指到分块。传成字符串（而非列表）也要在这里拦住——否则逐字符校验，
+    报出来的是「主体标识形状不合法：'d'」这种完全看不出问题的信息。
+    """
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes):
+        raise ValidationError(f"{label} 的 {PRINCIPALS_FIELD} 应为字符串序列")
+    try:
+        return list(normalize_principals(value))
+    except ValueError as exc:
+        raise ValidationError(f"{label} 的主体集合不合法：{exc}") from exc
+
+
+def upsert_chunks(
+    client: MilvusClient,
+    *,
+    collection: str,
+    rows: Sequence[Mapping[str, object]],
+    dim: int,
+) -> int:
+    """整批 upsert（不是 insert：重复主键不去重），返回写入行数。
+
+    调用方负责分批；这里不 flush，小 segment 的代价由写入节奏决定，不由这里决定。
+    """
+    if not rows:
+        return 0
+    prepared = [prepared_row(row, dim=dim) for row in rows]
+    result = client.upsert(collection_name=collection, data=prepared)
+    # 实测 Lite 返回 {'upsert_count': n, 'ids': [...]}；服务端字段名一致但形态更松，
+    # 拿不到计数时按提交行数放行，但计数对不上一定抛错——静默少写几行是检索缺块的头号成因
+    count = len(prepared)
+    if isinstance(result, dict) and "upsert_count" in result:
+        count = int(str(result["upsert_count"]))
+    if count != len(prepared):
+        raise ConflictError(f"写入 {collection} 期望 {len(prepared)} 行，实际 {count} 行")
+    return count
+
+
+def rewrite_chunk_principals(
+    client: MilvusClient,
+    *,
+    collection: str,
+    updates: Mapping[int, Iterable[str]],
+) -> int:
+    """权限重算的写入面：只改 principals，不碰正文与向量。
+
+    走 partial_update，前提是主键由 MySQL 的 chunk.id 提供（auto_id=True 时
+    partial_update 会被拒）。空主体集合在这里一定抛错——它意味着「谁都看不见」，
+    与「这条授权还没同步过来」在检索结果上无法区分，必须由调用方显式处理。
+    """
+    payload: list[dict[str, object]] = []
+    for chunk_id, refs in updates.items():
+        label = f"chunk_id={chunk_id}"
+        _positive_int(chunk_id, what=CHUNK_PK_FIELD, label=label)
+        payload.append(
+            {
+                CHUNK_PK_FIELD: chunk_id,
+                PRINCIPALS_FIELD: _principals_payload(refs, label=label),
+            }
+        )
+    if not payload:
+        return 0
+    client.upsert(collection_name=collection, data=payload, partial_update=True)
+    return len(payload)
+
+
+def delete_by_document(
+    client: MilvusClient, *, collection: str, tenant_id: int, document_id: int
+) -> int:
+    """按文档批删。
+
+    带 tenant_id 不是因为 document_id 会跨租户撞车（它是 MySQL 全局主键），而是为了
+    守住一条纪律：**向量库上没有不带租户范围的批量操作**。一旦开了「按 id 直接删」的
+    口子，下一个调用点就会漏掉范围，而删掉的行只能靠重灌回来。
+    """
+    _positive_int(tenant_id, what="tenant_id", label="删除条件")
+    _positive_int(document_id, what="document_id", label="删除条件")
+    expr = f"tenant_id == {tenant_id} and document_id == {document_id}"
+    removed = client.delete(collection_name=collection, filter=expr)
+    return len(removed) if isinstance(removed, list) else 0
+
+
+def count_chunks(client: MilvusClient, *, collection: str, tenant_id: int) -> int:
+    """重灌后的对账：MySQL chunk 数与索引行数是否一致。"""
+    _positive_int(tenant_id, what="tenant_id", label="统计条件")
+    rows = client.query(
+        collection_name=collection,
+        filter=f"tenant_id == {tenant_id}",
+        output_fields=["count(*)"],
+    )
+    if not rows:
+        return 0
+    first = rows[0]
+    return int(first.get("count(*)", 0)) if isinstance(first, dict) else 0
+
+
+def _positive_int(value: object, *, what: str, label: str) -> int:
+    number = _as_int(value, what=what, label=label)
+    if number <= 0:
+        raise ValidationError(f"{label} 的 {what} 必须为正整数，收到 {number}")
+    return number
+
+
+def _nonneg_int(value: object, *, what: str, label: str) -> int:
+    number = _as_int(value, what=what, label=label)
+    if number < 0:
+        raise ValidationError(f"{label} 的 {what} 不能为负，收到 {number}")
+    return number
+
+
+def _as_int(value: object, *, what: str, label: str) -> int:
+    # bool 是 int 的子类，True 写进 tenant_id 拼出的表达式是 `tenant_id == 1`，
+    # 语义上完全错位，因此显式拦住
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValidationError(f"{label} 的 {what} 应为整数，收到 {type(value).__name__}")
+    return value
+
+
+def _require_vector(value: object, *, dim: int, label: str) -> None:
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        raise ValidationError(f"{label} 的 {DENSE_FIELD} 应为数字序列")
+    if len(value) != dim:
+        raise ValidationError(f"{label} 的 {DENSE_FIELD} 维度为 {len(value)}，期望 {dim}")
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int | float):
+            raise ValidationError(f"{label} 的 {DENSE_FIELD} 含非数字元素")
+
+
+def _require_byte_length(value: object, field_name: str, *, limit: int, label: str) -> None:
+    if not isinstance(value, str):
+        raise ValidationError(f"{label} 的 {field_name} 应为字符串")
+    # 字节数：Milvus 的 max_length 在服务端按字节比对，Lite 按字符比对，取严的那一侧
+    size = len(value.encode("utf-8"))
+    if size > limit:
+        raise ValidationError(f"{label} 的 {field_name} 占 {size} 字节，超过上限 {limit}")
+
+
+__all__ = [
+    "CollectionDriftError",
+    "build_index_params",
+    "count_chunks",
+    "delete_by_document",
+    "drop_collection",
+    "ensure_collection",
+    "ensure_loaded",
+    "index_drift_issues",
+    "open_client",
+    "prepared_row",
+    "rewrite_chunk_principals",
+    "schema_drift_issues",
+    "upsert_chunks",
+]

@@ -58,6 +58,9 @@ if TYPE_CHECKING:
 
 # 对象存储里的 key 允许带前缀与原始文件名，长度上限按 S3 规格取
 OBJECT_KEY_MAX_LENGTH = 1024
+# 十六进制 sha256 恒为 64 字符。向量侧的 text_sha256 用同一个口径，
+# 避免「MySQL 存得下、Milvus 装不下」这类只在重灌时暴露的分歧
+SHA256_HEX_MAX_LENGTH = 64
 
 
 class ModelProfileRecord(TimestampMixin, Base):
@@ -170,7 +173,7 @@ class Document(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Base):
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     # 原文件在对象存储里的位置；MySQL 只存坐标，不存内容
     object_key: Mapped[str | None] = mapped_column(String(OBJECT_KEY_MAX_LENGTH))
-    file_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    file_sha256: Mapped[str | None] = mapped_column(String(SHA256_HEX_MAX_LENGTH), index=True)
     # 指向当前对外生效的版本。与 document_version.document_id 成环，需 use_alter
     current_version_id: Mapped[int | None] = mapped_column(
         BigInteger,
@@ -212,14 +215,14 @@ class DocumentVersion(TimestampMixin, TenantMixin, OwnedMixin, Base):
         enum_column(VersionStatus), nullable=False, default=VersionStatus.PENDING.value
     )
     # 解析器标识与版本：IR 结构变更后要能筛出需要重解析的版本
-    parser: Mapped[str | None] = mapped_column(String(64))
+    parser: Mapped[str | None] = mapped_column(String(SHA256_HEX_MAX_LENGTH))
     parser_version: Mapped[str | None] = mapped_column(String(32))
-    ir_bucket: Mapped[str | None] = mapped_column(String(64))
+    ir_bucket: Mapped[str | None] = mapped_column(String(SHA256_HEX_MAX_LENGTH))
     ir_object_key: Mapped[str | None] = mapped_column(String(OBJECT_KEY_MAX_LENGTH))
-    ir_sha256: Mapped[str | None] = mapped_column(String(64))
+    ir_sha256: Mapped[str | None] = mapped_column(String(SHA256_HEX_MAX_LENGTH))
     ir_size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     # 正文规范化后的摘要：内容没变就跳过重新 embedding
-    content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
+    content_sha256: Mapped[str | None] = mapped_column(String(SHA256_HEX_MAX_LENGTH), index=True)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 对外可见开关。重建索引时新建版本置 active、旧版本置 inactive，不删行
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -268,7 +271,7 @@ class Chunk(TimestampMixin, TenantMixin, Base):
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # 该行的向量属于哪个语义空间；换模型时靠它区分可复用与需重算
     embedding_model: Mapped[str] = mapped_column(String(128), nullable=False)
-    text_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    text_sha256: Mapped[str] = mapped_column(String(SHA256_HEX_MAX_LENGTH), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     # 层级检索（小块召回、大块喂模型）指回父块；不设级联删除，父块独立管理
     parent_id: Mapped[int | None] = mapped_column(
