@@ -202,11 +202,33 @@ def parse_plain_text_bytes(raw: bytes) -> ParsedDocument:
     return parse_plain_text(decoded.text, decoded=decoded)
 
 
-#: 已实现的适配器。P2-d/e 补 pdf / xlsx
-_ADAPTERS: dict[SourceFormat, Callable[[bytes], ParsedDocument]] = {
-    SourceFormat.MARKDOWN: parse_markdown_bytes,
-    SourceFormat.TEXT: parse_plain_text_bytes,
-    SourceFormat.DOCX: parse_docx,
+#: 适配器协议的第二参数是 `ParseLimits`，理由是**只有适配器自己拿得到这些数**：页数要打开
+#: PDF 才见得到，行列数要遍历 sheet 才见得到。若分派时不传 limits，
+#: `ParseLimits.require_pdf_pages` / `require_xlsx_rows` / `require_xlsx_cols` 就是三个
+#: 没有调用点的方法——改了配置不起作用，而代码看上去完全正确。
+def _without_format_limits(
+    parse: Callable[[bytes], ParsedDocument],
+) -> Callable[[bytes, ParseLimits], ParsedDocument]:
+    """把「没有格式内部上限」的适配器接到协议上。
+
+    Markdown / 纯文本 / DOCX 适用的上限只有字节数，而它在进入适配器之前就被
+    `parse_document` 的 `limits.require_bytes` 拦下了。这里显式接住 `_limits` 而不是写
+    `**kwargs`，是为了让「这个格式不需要内部上限」成为读得出来的事实，将来给它加
+    上限时签名必须改，不会悄悄漏接。
+    """
+
+    def run(raw: bytes, _limits: ParseLimits) -> ParsedDocument:
+        return parse(raw)
+
+    return run
+
+
+#: 已实现的适配器。P2-d/e 补 pdf / xlsx：**新适配器直接按 `(raw, limits)` 写，不要套
+#: `_without_format_limits`**——页数与行列数只有适配器自己见得到，套上去就等于放弃上限
+_ADAPTERS: dict[SourceFormat, Callable[[bytes, ParseLimits], ParsedDocument]] = {
+    SourceFormat.MARKDOWN: _without_format_limits(parse_markdown_bytes),
+    SourceFormat.TEXT: _without_format_limits(parse_plain_text_bytes),
+    SourceFormat.DOCX: _without_format_limits(parse_docx),
 }
 
 
@@ -219,7 +241,9 @@ def parse_document(
 ) -> ParsedDocument:
     """字节 → IR 的唯一入口。
 
-    上限在探测之前生效：一个 2 GB 的文件无论是什么格式都不值得先拆包再说。
+    上限分两段执行，缺一都有后果：字节上限在探测之前生效（一个 2 GB 的文件无论什么格式都
+    不值得先拆包再说），格式内部上限由适配器用**同一个 `ParseLimits`** 判定（页数、行列数）。
+    两段都只抛 `ParseTooLargeError`，不截断——截断等于让一部分内容永久检索不到且无人报告。
     """
     limits.require_bytes(len(raw))
     probe = detect_probe(raw, file_name=file_name, mime_type=mime_type)
@@ -229,4 +253,4 @@ def parse_document(
             f"{probe.format.value} 的适配器尚未实现",
             detail={"detected": probe.format.value, "reason": "adapter_missing"},
         )
-    return adapter(raw)
+    return adapter(raw, limits)

@@ -19,9 +19,10 @@ from kb.services.parsing.errors import (
     ParseTooLargeError,
     UnsupportedFormatError,
 )
-from kb.services.parsing.ir import ParsedDocument, SourceFormat
+from kb.services.parsing.ir import Paragraph, ParsedDocument, SourceFormat
 from kb.services.parsing.limits import ParseLimits
 from kb.services.parsing.registry import (
+    _ADAPTERS,  # 白盒：分派契约本身是被测对象
     EXTENSION_FORMATS,
     MIME_FORMATS,
     Probe,
@@ -197,6 +198,37 @@ def test_parse_document_enforces_the_byte_limit_before_detection() -> None:
 
     with pytest.raises(ParseTooLargeError):
         parse_document(b"x" * 9, file_name="a.txt", limits=limits)
+
+
+def test_dispatch_hands_the_same_limits_to_the_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """分派必须把 `limits` 交给适配器。这条钉的是协议，不是某个格式的行为。
+
+    为什么要抢在 pdf / xlsx 适配器之前写：`ParseLimits.require_pdf_pages`、
+    `require_xlsx_rows`、`require_xlsx_cols` 的数据（页数、行列数）只有适配器内部才拿得到。
+    若协议里没有 limits 这一位，那三个方法就安静地没有调用点——后台调大配置、线上照旧放行，
+    而 `make type` 与全部门禁都是绿的。
+
+    这里直接换掉 `_ADAPTERS` 的一项，是有意为之的白盒：被测对象就是那张表的分派契约。
+    """
+    seen: list[ParseLimits] = []
+
+    def spy(raw: bytes, limits: ParseLimits) -> ParsedDocument:
+        seen.append(limits)
+        return ParsedDocument(
+            source_format=SourceFormat.TEXT,
+            parser="registry-spy",
+            parser_version="1-r1",
+            nodes=(Paragraph(text="桩件"),),
+        )
+
+    monkeypatch.setitem(_ADAPTERS, SourceFormat.TEXT, spy)
+    limits = ParseLimits(max_bytes=4_096)
+
+    doc = parse_document("制度".encode(), file_name="a.txt", limits=limits)
+
+    assert doc.parser == "registry-spy"
+    assert len(seen) == 1
+    assert seen[0] is limits  # 同一份上限，不是又构造了一个默认值
 
 
 @pytest.mark.parametrize(
