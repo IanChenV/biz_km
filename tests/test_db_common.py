@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime
 
+import pytest
 from sqlalchemy import BigInteger, String, inspect
 from sqlalchemy.dialects import mysql, sqlite
 from sqlalchemy.orm import Mapped, mapped_column
@@ -31,6 +33,19 @@ class _Widget(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Base):
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(32), nullable=False)
     __table_args__ = table_args()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _deregister_probe_table() -> Iterator[None]:
+    """探针表用完必须从 Base.metadata 摘掉。
+
+    混入里的 `created_by` 写的是字符串外键 `user.id`，只有挂在同一个 metadata 上才解析得到，
+    所以没法另建一套 metadata。但留着它有两个后果：`Base.metadata.create_all` 会造出一张
+    生产里不存在的表，`make revision`（autogenerate）会把 `_probe_widget` 写进迁移。
+    test_migrations.py 的比对就是这条泄漏的显式哨兵。
+    """
+    yield
+    Base.metadata.remove(_Widget.__table__)
 
 
 def test_utc_now_is_naive_utc() -> None:

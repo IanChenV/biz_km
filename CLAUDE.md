@@ -43,6 +43,25 @@ make env-example # 由 Settings 反向生成 .env.example
 再同步到向量索引；索引丢失或 schema 变更的重建成本是可接受的，因此不做「先写向量库」
 的优化。
 
+### 迁移与模型的一致性怎么证
+
+本机连不上 MySQL，`alembic check`（要反射真库）与 `make migrate` 都不可用，因此
+`tests/test_migrations.py` 改用**两条 DDL 流离线比对**：模型侧在
+`create_mock_engine("mysql+mysqldb://", …)` 上 `create_all`，迁移侧跑
+`alembic upgrade head --sql`，归一化后逐语句必须等价。三个坑：
+
+- mock engine 的 executor 收到的是 **DDL 元素**，`str(element)` 会退回默认方言
+  （ENUM 变 VARCHAR、丢 AUTO_INCREMENT），必须显式按 MySQL 方言 compile。
+- `op.create_table` 里 `use_alter=True` 的外键被 SQLAlchemy 后置给 metadata 收尾，
+  迁移没有 metadata 这一层，**约束会静默消失**。环形外键必须在 upgrade 末尾显式
+  `create_foreign_key`，在 downgrade 里先 `drop_constraint`（否则 InnoDB 报 3730）。
+- 别拿空 SQLite 的反射当日常 `alembic check` 的替身：CHECK 与 ENUM 在 SQLite 侧不可见。
+
+探针表（`tests/test_db_common.py` 的 `_probe_widget`）注册在 `Base.metadata` 上，用完要
+`metadata.remove`，否则 `create_all` 造幽灵表、autogenerate 把它写进迁移。
+MySQL 是否接受 `DATETIME(6) DEFAULT (now())`、`utf8mb4_0900_ai_ci` 是否随 compose 生效，
+**仍未验证**，需在 `docker/mysql.yml` 上跑一次 `upgrade` + `downgrade`。
+
 ### ACL 判定只有一处
 
 权限判定逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台、机器人入口一律调用它，
