@@ -104,6 +104,9 @@ class ParseWarningCode(StrEnum):
     EMPTY_BLOCK_SKIPPED = "empty_block_skipped"
     #: 超出 `LIST_DEPTH_MAX` 的嵌套被压平。层级信息有损，但内容一个字不少
     LIST_DEPTH_CLAMPED = "list_depth_clamped"
+    #: 超出 `HEADING_LEVEL_MAX` 的标题被压平。Word 的内置标题样式到 9 级，IR 只到 6 级，
+    #: 7-9 级的标题若不落痕就会与 6 级混在一起，分块层的章节栈因此无从区分
+    HEADING_LEVEL_CLAMPED = "heading_level_clamped"
     #: 数据行的单元格数超过分隔行声明的列数，多出的单元格**没进 IR**。
     #: markdown-it 对这类单元格不生成 token（本机实测：两列表头的 `| 1 | 2 | 3 |`
     #: 里 `3` 在 token 流与 HTML 中都不存在），所以这是真丢字，只能留痕不能找回

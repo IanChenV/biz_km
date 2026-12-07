@@ -227,13 +227,16 @@ def test_parse_document_surfaces_the_decoded_encoding_as_a_warning() -> None:
     assert any("gb18030" in w.detail for w in doc.warnings)
 
 
+#: 已实现的格式不在此列：docx 的正向分派由
+#: `tests/test_parsing_docx.py::test_registry_dispatches_docx_bytes_to_the_adapter` 断言，
+#: 从这里的参数表删掉它不是丢掉那条覆盖，而是「尚未实现」对它已经不成立
 @pytest.mark.parametrize(
     ("raw", "file_name"),
-    [(_PDF, "制度.pdf"), (_DOCX, "制度.docx"), (_XLSX, "台账.xlsx")],
-    ids=["pdf", "docx", "xlsx"],
+    [(_PDF, "制度.pdf"), (_XLSX, "台账.xlsx")],
+    ids=["pdf", "xlsx"],
 )
 def test_unbuilt_adapters_say_so_instead_of_guessing(raw: bytes, file_name: str) -> None:
-    """P2-c/d/e 之前的诚实做法：认出格式但没有适配器就明说，不退化成文本凑数。"""
+    """P2-d/e 之前的诚实做法：认出格式但没有适配器就明说，不退化成文本凑数。"""
     with pytest.raises(UnsupportedFormatError, match="尚未实现"):
         parse_document(raw, file_name=file_name, limits=ParseLimits())
 

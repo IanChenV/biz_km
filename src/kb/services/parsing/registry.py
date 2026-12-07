@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from .docx import parse_docx
 from .encoding import decode_text
 from .errors import DecodeFailedError, UnsupportedFormatError
 from .ir import ParsedDocument, SourceFormat
@@ -201,10 +202,11 @@ def parse_plain_text_bytes(raw: bytes) -> ParsedDocument:
     return parse_plain_text(decoded.text, decoded=decoded)
 
 
-#: 已实现的适配器。P2-c/d/e 补 docx / pdf / xlsx
+#: 已实现的适配器。P2-d/e 补 pdf / xlsx
 _ADAPTERS: dict[SourceFormat, Callable[[bytes], ParsedDocument]] = {
     SourceFormat.MARKDOWN: parse_markdown_bytes,
     SourceFormat.TEXT: parse_plain_text_bytes,
+    SourceFormat.DOCX: parse_docx,
 }
 
 

@@ -24,6 +24,11 @@ dependencies = [
     "langchain-milvus>=0.4,<1.0",
     "dashscope>=2.1",
     "markdown-it-py>=4.3,<5",
+    "python-docx>=1.2,<2",
+    # DOCX 适配器直接用它解析 styles.xml / numbering.xml（要显式关 DTD 与实体展开）。
+    # python-docx 已把它带进来，但「依赖某个库的传递依赖」会让 lxml 版本随对方漂移，
+    # 而这里用的是它的安全解析器口径，所以必须是直接依赖。
+    "lxml>=5,<7",
 ]
 
 [dependency-groups]
@@ -32,6 +37,14 @@ dev = [
     # 缺包时 Lite 建集合会直接报错（不会静默退化成 standard 分词），所以必须在 dev 里。
     # jieba 只发 sdist（0.42.1 无 wheel），首次安装会编译，属正常。
     "jieba>=0.42",
+    # 实测 `docx` 自带 py.typed（python-docx 1.2.0），但 `lxml` 没有（lxml 6.2.1）。
+    # 解析层直接 from lxml import etree，所以缺存根会让 make type 在自己的 import 行报
+    # import-untyped。这里装存根而不是给 lxml.* 开 ignore_missing_imports：后者等于对刚写的
+    # XML 遍历彻底放弃类型检查，而存根会逼我们把 find() 的 `ElementBase | None` 显式处理掉——
+    # 那些 None 分支本来就该存在。
+    # 不写下界：它是 CalVer，我没有可引用的出处来证明某个日期是最低可用版本。
+    # 存根包只影响 make type，精确版本由 uv.lock 钉住即可。
+    "types-lxml",
     "pytest>=8.3",
     "pytest-asyncio>=0.25",
     "pytest-cov>=6.0",
