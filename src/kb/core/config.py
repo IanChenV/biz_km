@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     s3_bucket: str = "kb-documents"
     s3_secure: bool = False
 
+    # --- 文档解析上限：超限即失败，不截断（截断等于让一部分内容静默不可检索）---
+    parse_max_bytes: int = Field(default=52_428_800, gt=0)
+    parse_pdf_max_pages: int = Field(default=800, gt=0)
+    parse_xlsx_max_rows: int = Field(default=20_000, gt=0)
+    parse_xlsx_max_cols: int = Field(default=200, gt=0)
+
     # --- 阿里云百炼 ---
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
