@@ -21,6 +21,9 @@
 「什么叫有正文」也只在这里定义一次（`has_retrievable_text`）：适配器判空必须与
 `content_sha256` 同源，否则会出现「解析成功、正文为空」的 version——它的摘要等于空串摘要，
 而检索里一条 chunk 都没有。
+
+`node_lines` 是同一套口径的**行级**入口，导出给 `services/chunking` 用：分块文本按它拼接，
+因此「块拼回正文」恒等于 `normalized_text`。这条跨层等式由 chunking 侧的拼接测试钉住。
 """
 
 from __future__ import annotations
@@ -57,6 +60,7 @@ __all__ = [
     "document_to_payload",
     "from_json_bytes",
     "has_retrievable_text",
+    "node_lines",
     "node_to_payload",
     "normalized_text",
     "to_json_bytes",
@@ -324,8 +328,17 @@ def _normalized_line(text: str) -> str:
     return _WHITESPACE.sub(" ", text).strip()
 
 
-def _node_lines(node: IRNode) -> list[str]:
-    """节点贡献的正文行。顺序即文档序，标题计入正文（它是内容，不是元数据）。"""
+def node_lines(node: IRNode) -> list[str]:
+    """节点贡献的正文行。顺序即文档序，标题计入正文（它是内容，不是元数据）。
+
+    公开给 `services/chunking` 复用，**不是**顺手为之：分块后的文本要能拼回
+    `normalized_text`，两份「节点 → 行」的实现迟早分叉，而分叉会让 `text_sha256` 圈定的正文与
+    `content_sha256` 圈定的正文不再是同一批字（行身份与向量复用由此脱钩）。
+
+    表格的**行序也是契约**：表头（若有）在第一行，然后每个数据行一行，caption（若有）在最后。
+    分块侧靠这个顺序切出数据行并断言行数等于 `len(table.rows)`，规则改了会在构造期就报错，
+    而不是让某些行静默地进不了检索。返回的是新列表，调用方就地改它不影响 IR。
+    """
     if isinstance(node, Table):
         lines: list[str] = []
         if node.header:
@@ -352,7 +365,7 @@ def normalized_text(document: ParsedDocument) -> str:
     """
     lines: list[str] = []
     for node in document.nodes:
-        lines.extend(_normalized_line(line) for line in _node_lines(node))
+        lines.extend(_normalized_line(line) for line in node_lines(node))
     return _LINE_JOINER.join(line for line in lines if line)
 
 
@@ -362,13 +375,13 @@ def content_sha256(document: ParsedDocument) -> str:
 
 
 def _node_has_text(node: IRNode) -> bool:
-    return any(_normalized_line(line) for line in _node_lines(node))
+    return any(_normalized_line(line) for line in node_lines(node))
 
 
 def has_retrievable_text(nodes: Sequence[IRNode]) -> bool:
     """适配器判「空文档」的唯一口径。空节点序列自然是 False，不必另外判。
 
-    与 `content_sha256` 同源（同一套 `_node_lines` + `_normalized_line`），所以「判为有内容」
+    与 `content_sha256` 同源（同一套 `node_lines` + `_normalized_line`），所以「判为有内容」
     与「正文摘要不是空串摘要」不会各漂各的。两个看起来等价的写法其实各有漏法（本机实测）：
     按**节点数**判会放过 `|   |   |` 这种全空白表格——它是一张合法的表，节点数 1、正文 0；
     按 **`char_count`** 判会放过 `(" ", "\t")` 这类单元格——空白也有字符数，但没有可检索性。

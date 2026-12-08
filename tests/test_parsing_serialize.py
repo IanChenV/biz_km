@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
 
+from kb.services import parsing as parsing_pkg
 from kb.services.parsing.errors import IrUnreadableError
 from kb.services.parsing.ir import (
     Code,
@@ -37,6 +39,7 @@ from kb.services.parsing.serialize import (
     digest_document,
     from_json_bytes,
     has_retrievable_text,
+    node_lines,
     node_to_payload,
     normalized_text,
     to_json_bytes,
@@ -409,3 +412,83 @@ def test_digest_rejects_non_sha256_length() -> None:
 
     with pytest.raises(ValueError, match="sha256"):
         IrDigest(payload=payload, sha256="abc", size_bytes=len(payload), content_sha256="1" * 64)
+
+
+#: 金标准摘要，取自 `_node_lines` 改名导出之前的实现
+_GOLDEN_IR_SHA = "e1e4f4321e435e2bae481179b2864d4a19da928c39044fd0618a72f7947d0f3b"
+_GOLDEN_CONTENT_SHA = "c2c2e5884a678b6b6b97062f0adffda546b7a7ae2c64683b5084cc07882eb77a"
+
+
+def _all_shapes() -> ParsedDocument:
+    """每种节点类型出现一次，并带上会被行渲染规则碰到的空白。"""
+    return _doc(
+        Heading(text="差旅报销制度", level=1, page=1),
+        Paragraph(text="国内出差 需提前申请。", page=1),
+        ListBlock(items=("提前三天提交", "附行程单"), ordered=True, depth=1),
+        Table(header=("姓名", "部门"), rows=(("甲", " 研发 "),), caption="人员名单"),
+        Code(text="print('已发')", language="python"),
+        ImagePlaceholder(
+            page=2, reason=NoTextReason.NO_TEXT_LAYER, alt="流程图", caption="图 1 流程"
+        ),
+    )
+
+
+def _collapse(line: str) -> str:
+    """测试侧自己实现「折叠空白」，因为它本身就是被钉的对象。"""
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def test_node_lines_is_the_shared_line_renderer_for_every_shape() -> None:
+    """「节点 → 正文行」是公开函数：分块层必须复用同一套渲染，不能再写一份。
+
+    表格逐格 strip 后单空格连接、占位节点只取 caption 不取 alt、标题计入正文——这三条规则
+    一旦有两份实现就会分叉，而分叉的后果是 `text_sha256` 圈定的正文与 `content_sha256`
+    圈定的正文不再是同一批字，「正文没变就复用向量」的判断随之失效。
+    """
+    assert node_lines(Table(header=("姓名", "部门"), rows=(("甲", " 研发 "),), caption="名单")) == [
+        "姓名 部门",
+        "甲 研发",
+        "名单",
+    ]
+    assert node_lines(Heading(text="标题", level=1)) == ["标题"]
+    assert node_lines(Paragraph(text="正文")) == ["正文"]
+    assert node_lines(ListBlock(items=("一项", "两项"))) == ["一项", "两项"]
+    assert node_lines(Code(text="int x;")) == ["int x;"]
+    # 只有 alt 的占位节点不贡献行：alt 是装饰性的（见上一条关于 alt 的用例）
+    assert (
+        node_lines(ImagePlaceholder(page=1, reason=NoTextReason.NO_TEXT_LAYER, alt="流程图")) == []
+    )
+
+
+def test_the_package_surface_reexports_the_line_renderer() -> None:
+    """分块层从包面取 `node_lines`，不该伸进 `serialize` 的深路径。
+
+    这条钉的是导出表而不是行为：包面漏掉它，分块层要么写第二份行渲染，要么依赖内部路径——
+    两种都会让「改 serialize 不必改 chunking」这个假设失效。
+    """
+    assert parsing_pkg.node_lines is node_lines
+    assert "node_lines" in parsing_pkg.__all__
+
+
+def test_normalized_text_is_exactly_the_joined_node_lines() -> None:
+    """正文 == 各节点行逐条折叠空白后按文档序拼接、丢掉空行——两个函数不许各漂各的。"""
+    doc = _all_shapes()
+    rendered = "\n".join(
+        _collapse(line) for node in doc.nodes for line in node_lines(node) if _collapse(line)
+    )
+
+    assert normalized_text(doc) == rendered
+
+
+def test_exposing_the_line_renderer_does_not_move_the_digests() -> None:
+    """改名导出 `_node_lines` 不许动任何一字节摘要。
+
+    金标准值变了说明顺手改了渲染规则，那是策略变更（要走适配器的 `_RULES_REVISION`，
+    后果是全库重解析），不是这次改名该有的产物。
+    """
+    doc = _all_shapes()
+    digest = digest_document(doc)
+
+    assert digest.sha256 == _GOLDEN_IR_SHA
+    assert digest.content_sha256 == _GOLDEN_CONTENT_SHA
+    assert content_sha256(doc) == _GOLDEN_CONTENT_SHA

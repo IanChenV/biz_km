@@ -253,7 +253,7 @@ class Table:
         for index, row in enumerate(self.rows):
             # 行漏成字符串（`(("a", "b"), "cd")`）时 `len` 与 `for cell in row` 都能跑，
             # 于是列宽「对得上」而每个单元格是单个字符。不拦住的话，第一处报错点在
-            # `serialize._node_lines`（`cell.strip()` 撞到 int），那已经在索引链路上了。
+            # `serialize.node_lines`（`cell.strip()` 撞到 int），那已经在索引链路上了。
             # 只逐行判、不逐格判 `isinstance(cell, str)`：满上限的 sheet 是 400 万格，
             # 而格子的类型由声明 `tuple[tuple[str, ...], ...]` 在 mypy 层就把住
             if not isinstance(row, tuple):

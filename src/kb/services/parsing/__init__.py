@@ -5,6 +5,9 @@
 `xlsx.py`。适配器本身不从本包导出——分块层与上层只依赖这里导出的 IR 类型与 `parse_document`，
 不依赖任何解析库。
 
+例外是 `node_lines`：它是「节点 → 正文行」的唯一渲染口径，导出给 `services/chunking` 复用。
+分块文本必须能拼回 `normalized_text`，所以这个函数不许有第二份实现（详见 `serialize.py`）。
+
 两条口径要记牢，它们分别落在 `DocumentVersion` 的两列上：
 
 - `ir_sha256`（`serialize.digest_document().sha256`）含解析器标识与 schema 版本，
@@ -49,6 +52,7 @@ from .serialize import (
     digest_document,
     from_json_bytes,
     has_retrievable_text,
+    node_lines,
     normalized_text,
     to_json_bytes,
 )
@@ -84,6 +88,7 @@ __all__ = [
     "digest_document",
     "from_json_bytes",
     "has_retrievable_text",
+    "node_lines",
     "normalized_text",
     "parse_document",
     "to_json_bytes",
