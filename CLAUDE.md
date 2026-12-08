@@ -468,7 +468,7 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 **本轮未跑真 MySQL 8.4**：`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际执行、以及
 「有数据的表上重建唯一索引」是否 INPLACE 都还是待验，见该 revision 的 docstring。
 
-### 领取循环的三条跨层规矩（`workers/`）
+### 领取循环的跨层规矩（`workers/`）
 
 - **要读「库里现在是什么」就必须 `populate_existing=True`。** SQLAlchemy 在 identity map 命中时
   不会用新读到的列值覆盖内存对象（`loading.py:1135-1142` 只在 refresh 路径上强制），而常驻
@@ -476,16 +476,20 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   `settle._lock_job` / `reclaim_stale` 四处一律 `FOR UPDATE` + `populate_existing`：**锁挡的是
   「别人同时改」，挡不住「别人已经改完」**。少那一处的实测形状是易主后 `renew` 仍返回 True、
   僵尸 worker 能把别人正在跑的行判成自己的终态。
-- **提交点只在 `runner.run_once`，共两处：领取之后、每条 job 结算之后。** 其余入口只 `flush`，
-  好让调用方把它们拼进自己的 unit of work（`enqueue` 尤其必须）。由
-  `test_only_the_step_driver_opens_a_transaction` 按**数量**钉（runner 2 commit + 1 rollback，
-  heartbeat 1 commit + 0 rollback，其余文件两个都是 0）——只钉位置挡不住「顺手再加一处提交」。
+- **一条 job 的原子单位只在 `runner.run_once` 里提交，共两处：领取之后、每条 job 结算之后。**
+  其余入口只 `flush`，好让调用方把它们拼进自己的 unit of work（`enqueue` 尤其必须）。由
+  `test_only_the_step_driver_opens_a_transaction` 按**数量**钉，配额写成
+  `tests/test_workers_claim.py::_TRANSACTION_QUOTA`（runner `(2,1)`、heartbeat `(1,0)`、
+  loop `(1,1)`，其余文件 `(0,0)`，且核对表里没有幽灵文件名）——只钉位置挡不住「顺手再加一处
+  提交」。**计数走 AST 而不是子串**：这一层的 docstring 成段在讲「唯一的 `session.rollback()`
+  调用点」这种话，按文本数会把解释本身数成违规（上一版就是这么红的）。
   领取为什么要单独提交：不提交则 running 与 `attempts` 在 handler 跑完前对谁都不可见，于是
   崩溃型 handler 无限重跑（连接一断服务端回滚，`attempts` 归零，`max_attempts` 形同虚设），
   挂死的行连 `reclaim_stale` 都够不到（它只扫 running）。handler 抛异常时**先 rollback 再
   `fail`**：失败的 flush 把 Session 置成必须回滚态，不回滚直接结算抛 `PendingRollbackError`，
   原始异常一起丢（2026-12-08 实测）。原子单位因此是「一条 job」，不是「一次调用」。
-- **心跳是第二条唯一的例外，也是刻意开的那个口子**（`workers/heartbeat.py`）。直接拿 worker
+- **心跳是第一个例外，也是刻意开的那个口子**（`workers/heartbeat.py`）：它提交在**另一条连接**
+  上，因此上面那句「一条 job 的原子单位」的边界一条都没被触及。直接拿 worker
   手里的 Session 调 `renew` 是**无效形状**：改动停在未提交的事务里，对别的连接与回收器都
   不可见（`test_renewing_on_the_handlers_own_session_stays_invisible` 钉的就是它，别「修好」）。
   有用的心跳必须同时满足**另开连接 + 自己提交 + 与 handler 并行**，所以它是
@@ -498,6 +502,31 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   顺序是硬的：`with` 的退出必须在 `succeed` / `fail` **之前**——结算走阻塞的 `FOR UPDATE` 而
   `renew` 走 `SKIP LOCKED`，两者并发时最后那拍会拿到一个**假**的 `False`（行还是我的，只是正在
   被我自己结算），所以由 AST 用例钉结构而不是靠时序（时序断言在 SQLite 上本就是 flaky 的）。
+
+- **常驻循环的出口只有一个返回值**（`workers/loop.py:run_worker` → `LoopSummary`）。它是
+  `while True` 的可测内核，不是入口脚本：不 `import signal/os/sys/logging`、不 `raise SystemExit`、
+  不调 `print`，退出码与日志去向归部署侧。六条口径里最容易写反的四条：**一轮只读一次时钟**
+  （分两次读，同一轮里就会「按 A 时刻判某行租约已过期，却按 B 时刻给它盖新的 `locked_at`」，
+  租期被自己刚写的值抹平且零报错；构造期不探测时钟就是为了让调用次数可数）；
+  **回收按节奏不按轮**（启动第一轮必扫——重启最常见的场景就是「上次崩了」；之后每
+  `WORKER_RECLAIM_EVERY_SECONDS` 扫一次，比例由用例钉 `* 5 <= CLAIM_TIMEOUT_SECONDS`，
+  不留第二个 900 字面量；每轮都扫等于把一条带 filesort 的全表维护动作塞进每条任务的延迟路径）；
+  **空转才睡轮询、有活立刻进下一轮**（写成每轮都睡，一次导入 5000 条要 5000 x 间隔才排空，
+  吞吐被一个与负载无关的常数钉死；睡之前还要确认「还有下一轮」，因为被 stop 打断是常驻进程
+  最常见的退出方式，每次白等一个间隔就是 shutdown 的延迟上界）；
+  **`AppError` 不算基础设施故障**（`LeaseLostError` 穿过 `run_once` 是常规竞争结果，计入故障预算
+  会让长任务密集的队列把 worker 判死重启）——但两类失败**都必须先回滚**（`_discard` 是整层唯一的
+  `session.rollback()` 调用点）：`run_once` 让 `AppError` 原样穿出，handler 半途的写入还挂在事务里，
+  不回滚就会在下一轮的 claim 里被 flush 出去，**我们替别人正在跑的那一行改写了持有者**；
+  不滚则一次失败的 flush 把 Session 标成待回滚，下一轮每条语句抛 `PendingRollbackError`，
+  「一次抖动」变成「这台 worker 从此废掉」。故障预算数的是**连续**失败，一次跑成的轮次清零它。
+  `handlers={}` 在构造期就拒：那不是「什么都不干」而是**永远空转且看起来健康**
+  （`run_once` 的 `kinds` 取键集，队列全在 pending 里烂掉而进程安静）。
+  它在 SQLite + 注入时钟上证的是**顺序语义**（节奏、各类计数、回滚、退出原因）；
+  「两个常驻 worker 并跑会不会互相抢行、抢输的一方是不是只算易主」不在 `make test` 证明范围内，
+  与并发领取同属 `tests/test_workers_claim_mysql.py`（受环境变量门控，见下一段）。
+  循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
+  「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
 
 **心跳的可证边界（2026-12-08 本机探针实测，不是推断）**：文件库 SQLite（`sqlite:///…`）是
 QueuePool，同线程两个 `Session(engine)` 拿到**不同物理连接**，跨线程 `renew` + `commit` 后主
@@ -673,11 +702,13 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   `version.chunk_count` 回填，迁移门禁升级为「遍历全部 revision + 列级 ALTER 折叠」。零新增依赖，
   每条断言在现有同步 `db_session` fixture 上真跑，另加一轮真 MySQL 8.4 复核。
 - **P3-2 第二轮 = 向量半边 + job，其中 job 领取层已落地**：`workers/` 交付了
-  `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` / `run_once`
-  与租约心跳，复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
+  `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` / `run_once` /
+  `run_worker`、租约心跳与常驻循环（回收节奏 + 按结果定间隔 + 故障预算 + `LoopSummary` 账目），
+  复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
   `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列、不引入 APScheduler**
-  （口径见上面「领取循环的三条跨层规矩」）。仍属本轮：Embedding 通路实测
+  （口径见上面「领取循环的跨层规矩」）。仍属本轮：Embedding 通路实测
   （compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度，本机无凭据只有 401）、
-  Milvus upsert、版本就绪判定（`status=READY` / `indexed_at`）、**worker 常驻循环**
-  （`while True` + 按结果定间隔 + 周期回收，属部署轮），以及真 MySQL 8.4 上对 `0003` 与心跳
-  三条并行用例的复验（`RUN_INTEGRATION=1`，默认路径里跑不到）。
+  Milvus upsert、版本就绪判定（`status=READY` / `indexed_at`），以及真 MySQL 8.4 上对 `0003`、
+  心跳三条并行用例与「两个常驻 worker 并跑」的复验（`RUN_INTEGRATION=1`，默认路径里跑不到）。
+  入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册 handler）
+  随 P6 的 worker 进程一起交付，本轮只给可测内核。

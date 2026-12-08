@@ -1726,8 +1726,39 @@ def test_the_worker_layer_never_imports_settings() -> None:
     assert offenders == []
 
 
+#: 每个文件允许的「提交 / 回滚」**调用**数。改这张表就是重新裁决事务边界，要人的判断，
+#: 不该由一次顺手改动代劳，所以它写成字面量而不是从别处推导。
+_TRANSACTION_QUOTA: dict[str, tuple[int, int]] = {
+    # 领取一处 + 结算一处；回滚只在 handler 失败分支
+    "runner.py": (2, 1),
+    # 续租必须落库才有效；回滚为零（with 关闭时未提交的部分已经回滚掉了）
+    "heartbeat.py": (1, 0),
+    # 回收那一步（`reclaim_stale` 只 flush）；回滚在两条轮级失败分支共用的 `_discard`
+    "loop.py": (1, 1),
+}
+
+
+def _transaction_calls(source: str) -> tuple[int, int]:
+    """按 AST 数真调用，**不数文本**。
+
+    本层的 docstring 有成段的口径叙述，其中就有「整层只有那一个 `session.rollback()` 调用点」
+    这种句子；按子串计数会把解释本身算成一处违规（上一版就是这么写着的，靠运气才没红）。
+    只看属性名而不看接收者：这一层的 Session 变量一律叫 `session`，真要出现第二个持有者，
+    「多了一处提交」这件事本身就该被数到。
+    """
+    commits = rollbacks = 0
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr == "commit":
+            commits += 1
+        elif node.func.attr == "rollback":
+            rollbacks += 1
+    return commits, rollbacks
+
+
 def test_only_the_step_driver_opens_a_transaction() -> None:
-    """提交点只允许出现在 `runner.py`（两处）与 `heartbeat.py`（一处）。
+    """提交点只允许出现在 `runner.py`（两处）、`heartbeat.py`（一处）与 `loop.py`（一处）。
 
     分工是「原语只 flush，单步驱动器管事务」：`claim_next_jobs` / `succeed` / `fail` /
     `reclaim_stale` / `enqueue` 要能被调用方拼进自己的 unit of work（`enqueue` 尤其必须——
@@ -1743,22 +1774,25 @@ def test_only_the_step_driver_opens_a_transaction() -> None:
     配额给死是一处而不是「允许若干」——第二处提交（例如「顺手提交业务写入」）就是越界。
     回滚继续为零：`with self._factory() as session` 关闭时已经回滚了未提交的部分，
     显式回滚只会掩盖「这一拍到底写没写进去」。
+
+    `loop.py` 的一进一退同样已裁决，且都只在「一条 job 的原子单位」之外：提交归给回收那一步
+    （`reclaim_stale` 是全局维护动作，原语只 flush，不提交就等于「回收要等下一条任务的结算
+    才生效」，而队里可能根本没有下一条）；回滚归给两条轮级失败分支共用的 `_discard`
+    （一次失败的 flush 会把 Session 标成待回滚，不回滚则下一轮每条语句都抛
+    `PendingRollbackError`）。**领取与结算仍然一处都不许在 loop.py 里提交**——那是 runner 的边界，
+    挪上来就等于把 job 的原子单位拆成两半。
     """
     root = Path(workers_pkg.__file__).resolve().parent
+    present: set[str] = set()
     for path in sorted(root.glob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if path.name not in {"runner.py", "heartbeat.py"}:
-            assert ".commit(" not in source, f"{path.name} 里出现了提交"
-            assert ".rollback(" not in source, f"{path.name} 里出现了回滚"
-            continue
-        # 注释里讲口径会出现这两个字样，所以按真调用数：runner 领取一处 + 结算一处
-        expected = 2 if path.name == "runner.py" else 1
-        assert source.count("session.commit()") == expected, f"{path.name} 的提交点数量变了"
-        rollbacks = source.count("session.rollback()")
-        if path.name == "runner.py":
-            assert rollbacks == 1, "只有 handler 失败那一条分支回滚"
-        else:
-            assert rollbacks == 0, "心跳不回滚：with 关闭时未提交的部分已经回滚掉了"
+        present.add(path.name)
+        quota = _TRANSACTION_QUOTA.get(path.name, (0, 0))
+        actual = _transaction_calls(path.read_text(encoding="utf-8"))
+        assert actual == quota, f"{path.name} 的事务调用是 {actual}，配额是 {quota}"
+    # 配额表里的文件被改名或删掉时，那条配额会静默失效（(0, 0) 的默认值顶上去），
+    # 于是「loop 有一处提交」这条裁决不再被任何断言守着。显式核对表本身还在覆盖真实文件。
+    stale = set(_TRANSACTION_QUOTA) - present
+    assert not stale, f"配额表里有不存在的文件：{stale}"
 
 
 def test_the_claim_lease_constant_comes_from_the_model() -> None:

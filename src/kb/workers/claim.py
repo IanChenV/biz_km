@@ -6,7 +6,8 @@
    描述的是索引形状，不是领取条件。把 running 纳进来就需要第二个租期判定，而
    `reclaim_stale` 已经有一个——两处判同一件事，迟早分叉，分叉的方向是「第二个 worker
    领走了正在跑的任务」。代价是「崩溃过、租约已到期的任务」必须先被 `reclaim_stale` 退回
-   pending 才可能被再领，所以**部署循环必须周期调用回收**，否则那条任务永远躺在 running。
+   pending 才可能被再领，所以**常驻循环必须周期调用回收**（`loop.py` 的
+   `WORKER_RECLAIM_EVERY_SECONDS`，启动第一轮必扫），否则那条任务永远躺在 running。
 2. **`run_after IS NULL` 必须可领。** 列默认就是 NULL（`job.py:60`），漏掉 `OR ... IS NULL`
    分支时 `NULL <= now` 求值为 UNKNOWN，**新入队的任务一条都领不到**，且不报错、不超时、
    后台里只是一排安静的 pending。这是本模块最贵的一行。

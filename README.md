@@ -20,7 +20,7 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 的 MySQL 半边完成 | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核。**余下**：Embedding 通路实测、Milvus upsert、版本就绪判定、`ingest_job` claim 循环（P3-2 第二轮） |
+| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 的 MySQL 半边完成 | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）。**余下**：Embedding 通路实测、Milvus upsert、版本就绪判定、入口脚本（P6） |
 | P4 | 检索与 RAG 生成 | 未开始（失败控制已就位） | `llm/` 三个模块有测试，但没有调用方 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |

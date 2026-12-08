@@ -1,6 +1,6 @@
 """入口校验：把「写坏一列」的错误挡在触库之前。
 
-三件事都在这一层做，理由各不相同，但都属于同一个 doctrine——**能在这里报错的就不要交给
+四件事都在这一层做，理由各不相同，但都属于同一个 doctrine——**能在这里报错的就不要交给
 数据库报错**：数据库的报错形状与我们的语义无关（1406 是「行太长」，不是「谁写坏的」），
 而非 strict 模式下它还会静默截断。
 
@@ -9,12 +9,15 @@
   时刻差 8 小时」的租约与退避——那类错在元数据上完全看不出来。
 - 正整数 id 与非空 worker_id：`locked_by` 是持有者校验的唯一凭据，两个 worker 的标识
   撞成同一个（空白串、或被非 strict 模式截断的超长进程名）时，`renew` / `fail` 会替对方改写行。
+- 有限的正秒数：`heartbeat` 的拍间隔与 `loop` 的轮询 / 回收 / 退避间隔共用同一份判据，
+  因为 NaN 与 inf 的坏法完全不同（一个是死循环、一个是永不停摆），两份实现迟早分叉。
 - `last_error` 截断：它是 `String(1024)`，一条完整 traceback 远超它。截断要留痕，
   不能悄悄吃掉尾巴。
 """
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 
 __all__ = [
@@ -23,6 +26,7 @@ __all__ = [
     "require_limit",
     "require_naive_utc",
     "require_positive_id",
+    "require_seconds",
     "require_worker_id",
     "truncate_error_text",
 ]
@@ -91,6 +95,30 @@ def require_limit(value: object, name: str = "limit") -> int:
     重复的分支只会让同一件事有两个可能分叉的口径。
     """
     return require_positive_id(name, value)
+
+
+def require_seconds(value: object, name: str) -> float:
+    """必须是**有限的正秒数**。NaN 与 inf 各自挡一次，因为坏法完全不同。
+
+    `Event.wait(nan)` / `sleep(nan)` 立刻返回——NaN 会把心跳或空转轮询变成不留空隙的数据库
+    死循环，把「按时敲」做成对队列表的压测；inf 则**永远等不到下一拍**，心跳不再续租、
+    常驻循环直接停摆。两种在运行期都只表现为「什么都没发生」，所以只能在入口挡掉。
+
+    `bool` 是 `int` 的子类：不显式挡掉就会让 `interval_seconds=True` 安静变成 1 秒一拍。
+
+    放在 `checks` 而不是各模块自己写一份，是因为 `heartbeat.py`（拍间隔）与 `loop.py`
+    （轮询 / 回收 / 退避）消费的是同一个口径；两份实现早晚会在 NaN 那一档分叉。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} 必须是秒数（收到 {value!r}）")
+    seconds = float(value)
+    if math.isnan(seconds):
+        raise ValueError(f"{name} 不能是 NaN（NaN 会让 wait 立刻返回，节拍退化成数据库死循环）")
+    if math.isinf(seconds):
+        raise ValueError(f"{name} 不能是无穷（无穷等于永远等不到下一拍，节拍就此停摆）")
+    if seconds <= 0:
+        raise ValueError(f"{name} 必须是正秒数（收到 {seconds}）")
+    return seconds
 
 
 def truncate_error_text(error: str) -> str:

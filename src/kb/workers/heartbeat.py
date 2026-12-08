@@ -28,6 +28,9 @@ Session 是两条物理连接，心跳提交后第三条连接立刻读得到，
 条连接持有未提交的写时本线程 UPDATE 等满 5.22 秒后报 `database is locked`），MySQL 的行锁 +
 MVCC 下才成立，那条在 `tests/test_workers_claim_mysql.py`。
 
+`interval_seconds` 与 `join_timeout_seconds` 的「有限正秒数」判据住在 `checks.require_seconds`，
+与 `loop.py` 的轮询 / 回收 / 退避间隔共用同一份——两个 NaN 各写一次判据迟早分叉。
+
 两个新引入的取舍要认账：
 
 - **挂了不再由租约兜底。** 以前「handler 挂死但进程还活着」的上界是 `CLAIM_TIMEOUT_SECONDS`
@@ -42,7 +45,6 @@ MVCC 下才成立，那条在 `tests/test_workers_claim_mysql.py`。
 
 from __future__ import annotations
 
-import math
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -53,7 +55,12 @@ from sqlalchemy.orm import Session
 
 from ..db.models.common import utc_now
 from ..db.models.job import CLAIM_TIMEOUT_SECONDS
-from .checks import require_naive_utc, require_positive_id, require_worker_id
+from .checks import (
+    require_naive_utc,
+    require_positive_id,
+    require_seconds,
+    require_worker_id,
+)
 from .claim import ClaimedJob, renew
 
 __all__ = [
@@ -88,25 +95,6 @@ _TRUNCATION_NOTE = "…后续失败不再逐条记录（累计 {count} 次，最
 
 SessionFactory = Callable[[], Session]
 """每拍用来换一条独立连接的工厂。**不是**一个现成的 Session：给它 Session 就等于共享连接。"""
-
-
-def _require_seconds(value: object, name: str) -> float:
-    """必须是有限的正秒数。NaN 与 inf 各自挡一次，因为坏法完全不同。
-
-    `Event.wait(nan)` 立刻返回——NaN 会把心跳变成不留空隙的 UPDATE 死循环，把「续租」做成
-    对队列表的压测；inf 则**永远不续**，租约照旧到点被回收。两种在测试里都只表现为
-    「什么都没发生」，所以只能在构造期挡。
-    """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} 必须是秒数（收到 {value!r}）")
-    seconds = float(value)
-    if math.isnan(seconds):
-        raise ValueError(f"{name} 不能是 NaN（NaN 会让 wait 立刻返回，心跳退化成 UPDATE 死循环）")
-    if math.isinf(seconds):
-        raise ValueError(f"{name} 不能是无穷（无穷等于永远不续租，租约照旧到点被回收）")
-    if seconds <= 0:
-        raise ValueError(f"{name} 必须是正秒数（收到 {seconds}）")
-    return seconds
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,8 +139,8 @@ class LeaseHeartbeat:
     ) -> None:
         self._job_id = require_positive_id("job_id", job_id)
         self._worker_id = require_worker_id(worker_id)
-        self._interval = _require_seconds(interval_seconds, "interval_seconds")
-        self._join_timeout = _require_seconds(join_timeout_seconds, "join_timeout_seconds")
+        self._interval = require_seconds(interval_seconds, "interval_seconds")
+        self._join_timeout = require_seconds(join_timeout_seconds, "join_timeout_seconds")
         self._factory = session_factory
         self._clock = clock
         # 计数器被两条线程读写：主线程 snapshot()/stop()，心跳线程 tick()

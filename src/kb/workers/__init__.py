@@ -11,9 +11,12 @@
 locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 `ix_ingest_job_status_run_after` 这条索引，`CLAIM_TIMEOUT_SECONDS = 900` 也定义在模型里——
 队列需要的列早就建好了，再引入一个中间件只会多出「Redis 里的任务与 MySQL 里的 job 行谁说了算」
-这个问题，而我们已经有一条答案：**MySQL 是唯一真相源**。同理不引入 APScheduler：常驻循环
-属于部署轮（supervisor / systemd / k8s Job 的 `while True`），本轮只交付
-「一次调用推进一步」的可测语义（见 `runner.py`）。
+这个问题，而我们已经有一条答案：**MySQL 是唯一真相源**。同理不引入 APScheduler / Celery beat：
+「多久敲一次队列」是进程管理的一部分，而 supervisor / systemd / k8s 已经在管「这个进程死了怎么
+再起来」，再装一个调度器就有了第二个调度口径——谁重启谁、重启几次、退避多久各说各话。
+`loop.py:run_worker` 交付的是那个 `while True` 的**可测内核**：时钟与 sleeper 可注入，一轮一个
+时刻，退出只给一份 `LoopSummary`。它不注册信号、不 `sys.exit`、不打日志，所以部署侧仍然是唯一
+决定退出码与日志去向的地方（见 `loop.py` docstring 第 6 条）。
 
 三个决定要留在这里，别当成疏漏「顺手改掉」：
 
@@ -27,15 +30,24 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    由调用方显式传入、写路径不 `from_settings`」是同一条边界。把它接上 Settings 会让这一层
    在 import 期就需要一份可用配置，而 worker 进程的配置恰恰是最容易缺的那一份。
    `tests/test_workers_claim.py::test_the_worker_layer_never_imports_settings` 钉着这条。
-3. **提交点只在 `runner.run_once`，共两处：领取之后、每条 job 结算之后。** 其余入口
-   （`enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale`）一律只
-   `flush`——它们要能被调用方拼进自己的 unit of work，`enqueue` 尤其必须（它通常与「落 version
-   行」「记审计」同事务）。分工由 `test_only_the_step_driver_opens_a_transaction` 按**数量**钉住。
-   为什么不是「整步一个事务」：那会让租约与 `attempts` 在 handler 跑完前对谁都不可见，于是
-   崩溃型 handler 无限重跑、挂死的行连回收都够不到。`reclaim_stale` 不在提交范围内（它是全局
-   维护动作，与「推进一步」的账目不同），部署循环要自己提交它。
+3. **`runner.run_once` 管一条 job 的原子单位，共两处提交：领取之后、每条 job 结算之后。**
+   其余入口（`enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale`）一律
+   只 `flush`——它们要能被调用方拼进自己的 unit of work，`enqueue` 尤其必须（它通常与「落 version
+   行」「记审计」同事务）。为什么不是「整步一个事务」：那会让租约与 `attempts` 在 handler 跑完前
+   对谁都不可见，于是崩溃型 handler 无限重跑、挂死的行连回收都够不到。
+   分工由 `test_only_the_step_driver_opens_a_transaction` 按**数量**钉住，配额表现在有三个键：
 
-   **`heartbeat.py` 是这一条唯一的例外，也是刻意开的那个口子**：心跳在自己的连接上提交一次，
+   - `runner.py` (2, 1)——那两处提交，加 handler 失败分支唯一一次回滚（前提是领取已提交）。
+   - `heartbeat.py` (1, 0)——见下面那段「刻意开的口子」。
+   - `loop.py` (1, 1)——**两处都在一条 job 的原子单位之外**：提交归给回收那一步
+     （`reclaim_stale` 是全局维护动作，原语只 flush，不提交就等于「回收要等下一条任务的结算
+     才生效」，而队里可能根本没有下一条）；回滚归给两条轮级失败分支共用的 `_discard`
+     （一次失败的 flush 会把 Session 标成待回滚，不回滚则下一轮每条语句都抛
+     `PendingRollbackError`，「一次抖动」就此变成「这台 worker 从此废掉」）。
+     **领取与结算的提交不许上移到 loop.py**：拆开的代价不是性能，是「租约已写但 job 未结算」
+     这种半截状态会从异常路径变成每轮的常态。
+
+   **`heartbeat.py` 是刻意开的另一个口子**：心跳在自己的连接上提交一次，
    不提交它就没有任何效果（见 `claim.renew` 与 `heartbeat.py` 的开头）。例外之所以不破坏上面
    那套说法，是因为它**从不碰调用方的 Session**——那两处提交的原子单位、回滚语义、unit of work
    的边界一条都没动。同一个理由决定了心跳**默认关**：它每条 job 多占一条连接，只在 handler
@@ -55,6 +67,9 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 退避、回收、幂等与持有者校验；「两个 worker 不重领同一行」只能由
 `tests/test_workers_claim_mysql.py`（受环境变量门控、默认 skip）在真 MySQL 8.4 上证。
 拿「同一 SQLite 文件上开两个 Session 交错 claim」当并发证明是假绿——那测到的是文件锁。
+`loop.py` 同属这个能力边界之外的一半：它在 SQLite + 注入时钟上证的是**顺序语义**（回收节奏、
+各类计数、回滚、退出原因），「两个常驻 worker 并跑时会不会互相抢行、抢输的一方是否只是易主」
+仍要靠上面那个 MySQL 模块。
 该模块 2026-12-08 在容器化 MySQL 8.4.13 上跑过 12 条全绿（两条独立连接、A 领而不提交、
 B 1.9ms 拿到**零重叠**的另一批；去掉 `SKIP LOCKED` 则 B 等满超时被拒成 1205）。**但它不在
 `make test` 的默认路径里，也不在 CI 里**——改领取谓词后仍要手工带 `RUN_INTEGRATION=1` 重跑，
@@ -89,6 +104,15 @@ from .heartbeat import (
     SessionFactory,
     open_lease,
 )
+from .loop import (
+    WORKER_FAILURE_BACKOFF_SECONDS,
+    WORKER_IDLE_POLL_SECONDS,
+    WORKER_MAX_CONSECUTIVE_FAILURES,
+    WORKER_RECLAIM_EVERY_SECONDS,
+    LoopStop,
+    LoopSummary,
+    run_worker,
+)
 from .queue import DEDUPE_KEY_MAX_LENGTH, enqueue
 from .runner import JobHandler, JobRunResult, run_once, unhandled_kinds
 from .settle import ReclaimResult, fail, reclaim_stale, succeed
@@ -104,7 +128,11 @@ __all__ = [
     "HEARTBEAT_FAILURE_HISTORY_LIMIT",
     "HEARTBEAT_JOIN_TIMEOUT_SECONDS",
     "LEASE_HEARTBEAT_INTERVAL_SECONDS",
+    "WORKER_FAILURE_BACKOFF_SECONDS",
+    "WORKER_IDLE_POLL_SECONDS",
     "WORKER_ID_MAX_LENGTH",
+    "WORKER_MAX_CONSECUTIVE_FAILURES",
+    "WORKER_RECLAIM_EVERY_SECONDS",
     "ClaimedJob",
     "HeartbeatReport",
     "JobHandler",
@@ -113,6 +141,8 @@ __all__ = [
     "Lease",
     "LeaseHeartbeat",
     "LeaseLostError",
+    "LoopStop",
+    "LoopSummary",
     "NullHeartbeat",
     "ReclaimResult",
     "SessionFactory",
@@ -124,6 +154,7 @@ __all__ = [
     "reclaim_stale",
     "renew",
     "run_once",
+    "run_worker",
     "succeed",
     "unhandled_kinds",
 ]
