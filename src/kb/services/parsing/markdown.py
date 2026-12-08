@@ -5,10 +5,11 @@
 就按错误的层级切成了章节，`Chunk.section_path` 里留下一串不存在的面包屑，而这种错
 在检索结果里看不出来（内容都在，只是归属错了）。
 
-五条口径，都是容易写错、所以在这里说明白的地方：
+六条口径，都是容易写错、所以在这里说明白的地方：
 
 1. **节点数组序必须是文档序**。列表里出现嵌套列表时，父层的 ListBlock 会在嵌套块
-   之前先落地（`_push_list`），否则「同层级连续项」会排到子项后面去。
+   之前先落地（`_break_list_context`，`_push_list` 也走它），否则「同层级连续项」会排到
+   子项后面去；代码块与图片占位符这类装不进 `ListBlock.items` 的节点，插入前同样要先落地。
 2. **表格列宽不齐要对齐，而不是丢弃整张表**。markdown-it 允许数据行的单元格数与
    表头不同，而 IR 的 `Table` 要求全表同宽；这里补齐/截断并留下可数的告警。
    数「源里有几个格」必须**先剥掉行首的 `>` 与列表记号**（表格规则看到的就是剥完的行），
@@ -20,7 +21,11 @@
    都不丢，但「这里本来是张表」的事实从 IR 里消失，分块层只能当散文切。所以补一条
    `table_not_recovered`，判据是「第二行像分隔行且各行都有竖线」——不带这个判据的宽判据
    会把对齐的命令输出也说成表格，误报比不发更可害。
-5. **上游的深度截断要自己堵**。markdown-it 在嵌套超过 `maxNesting` 之后不产出 token、
+5. **上游产出的每种块级 token 都要有落点**。`fence` 与 `code_block` 是两种 token——
+   四空格缩进的代码走后者，只认前者的话整段代码不进 IR 且**零告警**（本机实测过这个错）。
+   反过来「认得出结构但 IR 里没有对应容器」的形态（表格格子里的图片）也不能静默消失：
+   并入最近的文本，再留一条 `unsupported_object` 写明位置。
+6. **上游的深度截断要自己堵**。markdown-it 在嵌套超过 `maxNesting` 之后不产出 token、
    不报错、渲染出的 HTML 里正文直接少一截（4.3.0 实测：默认上限下 12 层列表只有前 9 项
    有正文）。因此 `_new_parser` 显式抬高该上限，并把本模块的配置代次拼进
    `parser_version`——只换配置不换版本号，需要重解析的旧版本就筛不出来。
@@ -88,7 +93,7 @@ _TABLE_DELIM_CELL = re.compile(r":?-+:?")
 _PARSER_MAX_NESTING = 300
 #: 本模块配置/规则的代次，拼进 `parser_version`。第三方版本号不会替我们的配置变更
 #: 说话，而 `parser_version` 正是「哪些版本需要重解析」的筛子
-_RULES_REVISION = 2
+_RULES_REVISION = 3
 
 
 def _new_parser() -> MarkdownIt:
@@ -211,8 +216,7 @@ def _flush_list(state: _State) -> None:
 
 def _push_list(state: _State, ordered: bool) -> None:
     # 嵌套打断父项：父层当前项先收尾、已累积的项先落地，子块才排在其后
-    _close_item(state)
-    _flush_list(state)
+    _break_list_context(state)
     depth = len(state.list_stack) + 1
     if depth > LIST_DEPTH_MAX:
         state.warn(
@@ -240,12 +244,53 @@ def _close_item(state: _State) -> None:
     state.list_stack[-1].items.append(cleaned)
 
 
+def _break_list_context(state: _State) -> None:
+    """结束当前列表项并落地已累积的项，供「装不进 ListBlock 的块级节点」插入前调用。
+
+    `ListBlock.items` 只能是字符串：代码块、图片占位符、HTML 抽出的正文都没法塞进去。
+    不先落地就直接 emit，节点会排在整份列表**之前**（本机实测：`- 项目一` 里的围栏块
+    排到了 ListBlock 前面），IR 读起来变成「先代码、后项目」，与源文件顺序相反——
+    分块层据此建的相邻关系与章节栈都是错的。拆成两段列表换回阅读顺序，代价是「原本
+    是一个列表」这个事实变淡；这与 `_push_list` 处理嵌套列表时的是同一条取舍。
+    """
+    _close_item(state)
+    _flush_list(state)
+
+
 def _emit_images(state: _State, alts: tuple[str, ...]) -> None:
     """Markdown 里的图片 P2 不取内容（不下载、不 OCR），只留占位与 alt。"""
+    if not alts:
+        return
+    _break_list_context(state)
     for alt in alts:
         state.emit(
             ImagePlaceholder(page=None, reason=NoTextReason.UNSUPPORTED_OBJECT, alt=alt or None)
         )
+
+
+def _merge_cell_text(state: _State, table: _TableState, cell: list[str], inline: _Inline) -> None:
+    """压出一格的内容。格子里的图片没有别的落点，只能并文本 + 留痕。
+
+    `Table` 的单元格类型是字符串，装不下 `ImagePlaceholder`。alt 是源文件里唯一还能
+    检索的那段字，因此并入格子；没有 alt 时格子仍是空。两种情况都要留一条带源行号与
+    列号的告警，否则「这一格原本有一张图」在 IR 与告警里都不存在，而表格看起来完好——
+    本机实测修复前 `| ![](a.png) |` 既不解出文字，也不发任何告警。
+    文本与 alt 之间补空格，免得「说明」加一张 alt 为「图片」的图粘成「说明图片」。
+    """
+    alts = " ".join(alt for alt in inline.images if alt)
+    cell.append(" ".join(part for part in (inline.text.strip(), alts) if part))
+    if not inline.images:
+        return
+    line = table.row_start
+    if line is None or line >= len(state.lines):  # pragma: no cover - token.map 不会越出源文本
+        where = "表头" if table.in_thead else f"数据第 {len(table.rows)} 行"
+    else:
+        where = f"源文件第 {line + 1} 行"
+    tail = "alt 已并入该格" if alts else "且无 alt 可用"
+    state.warn(
+        ParseWarningCode.UNSUPPORTED_OBJECT,
+        f"{where} 第 {len(cell)} 列的图片未取内容，{tail}",
+    )
 
 
 def _handle_inline(state: _State, token: Token) -> None:
@@ -254,23 +299,27 @@ def _handle_inline(state: _State, token: Token) -> None:
         state.warn(ParseWarningCode.UNSUPPORTED_OBJECT, "正文含内联 HTML，标签已剥离")
     text = inline.text.strip()
 
-    if state.table is not None and state.table.cell is not None:
-        state.table.cell.append(text)
+    table = state.table
+    cell = table.cell if table is not None else None
+    if table is not None and cell is not None:
+        _merge_cell_text(state, table, cell, inline)
         return
 
+    # 图片会被收成 ImagePlaceholder 节点（`_emit_images`），那种块并非「空」，
+    # 再报一次 empty_block_skipped 等于把有产出的块说成丢了
     if state.heading_level is not None:
         level = state.heading_level
         state.heading_level = None
         if text:
             state.emit(Heading(text=text, level=level))
-        else:
+        elif not inline.images:
             state.skip_empty(f"{level} 级标题")
     elif state.in_paragraph:
         state.in_paragraph = False
         if text:
             _warn_broken_table(state, text)
             state.emit(Paragraph(text=text))
-        else:
+        elif not inline.images:
             state.skip_empty("段落")
     elif state.item_text is not None:
         if text:
@@ -454,13 +503,18 @@ def _handle_close(state: _State, token: Token) -> None:
 
 
 def _handle_standalone(state: _State, token: Token) -> None:
-    if token.type == "fence":
+    if token.type in {"fence", "code_block"}:
+        # 四空格缩进与围栏都是代码块，markdown-it 分给两种 token 类型：缩进式没有
+        # info 串（实测 `info == ""`），`_code_language` 因此自然返回 None。
+        # 漏掉 `code_block` 的后果是整段代码不进 IR 且零告警，只有 char_count 少一截。
+        _break_list_context(state)
         text = token.content.strip("\n")
         if text.strip():
             state.emit(Code(text=text, language=_code_language(token.info)))
         else:
             state.skip_empty("代码块")
     elif token.type == "html_block":
+        _break_list_context(state)
         state.warn(ParseWarningCode.UNSUPPORTED_OBJECT, "含 HTML 块，标签已剥离")
         stripped = _strip_html(token.content)
         if stripped:

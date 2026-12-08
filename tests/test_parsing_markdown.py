@@ -92,6 +92,63 @@ def test_fenced_code_keeps_the_body_and_normalises_the_language(
     assert "x = 1" in node.text or "make test" in node.text
 
 
+#: 四空格缩进是 CommonMark 合法的代码块写法，与围栏等价；markdown-it 为它产出
+#: `code_block` token，本模块此前不处理该类型——整段代码既不进 IR 也不发告警。
+def test_indented_code_block_reaches_the_ir() -> None:
+    doc = _md("前文\n\n    int x = 1;\n    int y = 2;\n\n后文\n")
+
+    codes = [node for node in doc.nodes if isinstance(node, Code)]
+    assert len(codes) == 1
+    assert codes[0].text == "int x = 1;\nint y = 2;"
+    assert codes[0].language is None  # 缩进式没有 info 串，语言无从得知
+    assert [type(node).__name__ for node in doc.nodes] == ["Paragraph", "Code", "Paragraph"]
+
+
+def test_indented_code_block_inside_a_blockquote_is_kept() -> None:
+    """引用块里的 `code_block` 与顶层同性质：`>` 前缀已被剥掉，节点照旧要留。"""
+    doc = _md("> 引用中的代码：\n>\n>     echo hi\n>\n> 收尾\n")
+
+    codes = [node for node in doc.nodes if isinstance(node, Code)]
+    assert [node.text for node in codes] == ["echo hi"]
+    assert [type(node).__name__ for node in doc.nodes] == [
+        "Paragraph",
+        "Code",
+        "Paragraph",
+    ]
+
+
+def test_fenced_code_inside_a_list_item_does_not_jump_ahead_of_it() -> None:
+    """块级独立节点不能排在「包含它的那个列表」之前。
+
+    `ListBlock.items` 只装字符串，塞不下代码块，所以插入前必须先落地上文：否则实测
+    `- 项目一` 里的围栏块排到了整个列表前面，IR 读起来变成「先代码、后两个项目」，
+    与源文件顺序相反，分块层据此推出的章节面包屑与相邻关系都是错的。
+    拆成两段 ListBlock 换回阅读顺序，与本模块处理嵌套列表的取舍（`_push_list`）同一条。
+    """
+    doc = _md("- 项目一\n\n  ```bash\n  echo hi\n  ```\n\n- 项目二\n")
+
+    assert [type(node).__name__ for node in doc.nodes] == ["ListBlock", "Code", "ListBlock"]
+    first, last = doc.nodes[0], doc.nodes[2]
+    assert isinstance(first, ListBlock) and first.items == ("项目一",)
+    assert isinstance(last, ListBlock) and last.items == ("项目二",)
+    assert isinstance(doc.nodes[1], Code) and doc.nodes[1].language == "bash"
+
+
+def test_image_placeholder_inside_a_list_item_stays_after_that_item() -> None:
+    """审查报告的 HIGH-6：`_emit_images` 之前没有 `_flush_list`，图片占位符插到了列表前。"""
+    doc = _md("- 项目一\n\n  ![流程图](a.png)\n\n- 项目二\n")
+
+    assert [type(node).__name__ for node in doc.nodes] == [
+        "ListBlock",
+        "ImagePlaceholder",
+        "ListBlock",
+    ]
+    first = doc.nodes[0]
+    assert isinstance(first, ListBlock) and first.items == ("项目一",)
+    holder = doc.nodes[1]
+    assert isinstance(holder, ImagePlaceholder) and holder.alt == "流程图"
+
+
 def test_inline_markdown_syntax_does_not_reach_the_text() -> None:
     """链接的 URL 与加粗星号不是内容：它们进正文会同时污染向量与引用展示。"""
     doc = _md("详见[差旅制度](https://kb.example.com/lv2)与**附件二**。\n")
@@ -169,6 +226,44 @@ def test_escaped_pipe_in_a_cell_is_not_counted_as_an_extra_column() -> None:
     doc = _md("| 表达式 | 说明 |\n| --- | --- |\n| a \\| b | 按位或 |\n")
 
     assert ParseWarningCode.TABLE_CELL_DROPPED not in doc.warning_codes
+
+
+def test_image_in_a_table_cell_keeps_its_alt_and_leaves_a_trace() -> None:
+    """格子里的图片没有落点：`Table` 的单元格是字符串，装不下占位节点。
+
+    alt 是源文件里唯一还能检索的那段字，必须并入格子；同时留一条带源行号与列号的
+    告警。修复前两者都没有：`| ![](a.png) |` 解出一个空字符串，告警列表为空，
+    表格看起来完好，而那一格原本的说明整块消失。
+    """
+    doc = _md("| 甲 | 乙 |\n| --- | --- |\n| ![票样](a.png) | 无 |\n")
+
+    table = next(node for node in doc.nodes if isinstance(node, Table))
+    assert table.rows == (("票样", "无"),)
+    assert ParseWarningCode.UNSUPPORTED_OBJECT in doc.warning_codes
+    detail = " ".join(w.detail for w in doc.warnings)
+    assert "第 3 行" in detail
+    assert "第 1 列" in detail
+
+
+def test_image_without_alt_in_a_cell_is_counted_as_lost_content() -> None:
+    """无 alt 时格子仍是空，但「这里有一张图」必须可数——否则丢失面无从核对。"""
+    doc = _md("| 甲 | 乙 |\n| --- | --- |\n| ![](a.png) | 无 |\n")
+
+    table = next(node for node in doc.nodes if isinstance(node, Table))
+    assert table.rows == (("", "无"),)
+    assert table.header == ("甲", "乙")
+    detail = " ".join(
+        w.detail for w in doc.warnings if w.code is ParseWarningCode.UNSUPPORTED_OBJECT
+    )
+    assert "无 alt" in detail
+
+
+def test_cell_text_and_image_alt_do_not_get_glued_together() -> None:
+    """同格里既有正文又有图：两段之间要有分隔，粘成「说明图片」就改变了词。"""
+    doc = _md("| 甲 |\n| --- |\n| 说明 ![图片](a.png) |\n")
+
+    table = next(node for node in doc.nodes if isinstance(node, Table))
+    assert table.rows == (("说明 图片",),)
 
 
 def test_header_only_table_keeps_its_text() -> None:
@@ -292,6 +387,17 @@ def test_image_only_paragraph_produces_a_placeholder_with_alt() -> None:
     assert isinstance(node, ImagePlaceholder)
     assert node.alt == "报销流程图"
     assert node.chunk_kind is not None
+    # 占位符本身就是这一块的落点，再说「段落为空，已跳过」等于把有产出的块报成丢了
+    assert doc.warning_codes == ()
+
+
+def test_image_alone_does_not_produce_a_false_empty_block_alarm() -> None:
+    """标题与段落里只有一张图时，节点已产出，不该再计入空白块。"""
+    for source in ("![图一](a.png)\n", "# ![图一](a.png)\n"):
+        doc = _md(source)
+
+        assert isinstance(doc.nodes[-1], ImagePlaceholder)
+        assert ParseWarningCode.EMPTY_BLOCK_SKIPPED not in doc.warning_codes
 
 
 def test_html_block_text_survives_and_is_flagged() -> None:

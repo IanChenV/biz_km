@@ -138,7 +138,16 @@ IR 先行：解析层输出结构化中间表示（标题层级、表格、代�
   `token.map` 的行号整体错位，实测结果是该报的丢字告警**一条都不发**（拿分隔行数了格子）。
   表头与分隔行列数不符时 markdown-it 整块退回段落，字不丢但形状丢了，这里发
   `table_not_recovered`；PDF 侧刻意**不发**同名告警（无框线表没有可靠触发条件），两边不一致
-  是有意为之，别互相"对齐"。`_RULES_REVISION` 已抬到 r2。
+  是有意为之，别互相"对齐"。代码块有**两种** token：围栏是 `fence`，四空格缩进是
+  `code_block`，只认前者的话整段缩进代码不进 IR 且**零告警**（实测过）。改适配器时把
+  `parser.parse()` 出现过的 token 类型与 `_handle_*` 的分支对一遍，别只测自己记得的写法。
+  「IR 里没有对应容器」的形态也要留痕：表格格子只能是字符串，装不下 `ImagePlaceholder`，
+  所以格子里的图按 alt 并入正文并发一条带源行号与列号的 `unsupported_object`（无 alt 时
+  格子仍是空，但告警照发）。反过来，产出了 `ImagePlaceholder` 的块**不能**再报
+  `empty_block_skipped`——那是把有产出的块说成丢了，会让运维去查一段没丢的内容。
+  列表项里的代码块 / 图片 / HTML 必须先 `_break_list_context` 落地父层再 emit，否则节点排在
+  整个列表之前（实测：`- 项目一` 里的围栏块跑到了 ListBlock 前面），拆成两段列表换回阅读顺序
+  是刻意的取舍。`_RULES_REVISION` 已抬到 r3。
 - **PDF**：无 ToUnicode 的 Identity-H 子集字体有两种静默失败。映射不到的 CID 被 pdfminer 吐成
   字面量 `(cid:N)`（文本非空、不报错），已按占位符出现次数聚合成一条 `glyph_not_mapped` 告警，
   占位符原样留在 IR 里；**错位映射判不出来**——实测 GB1 排序下 CID 4664/5445 抽成「综啐」，
