@@ -413,6 +413,23 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 要求 ordinal 从 0 稠密，摘一块就破坏稠密性且节点覆盖不再完整。版本行不存在/跨租户/库里 ordinal
 不稠密都报 `ChunkWriteStateError`（409，与 `storage.load_ir` 的「两侧不一致指向该修的那一侧」同族）。
 
+**枚举列的读路径是一条跨层规矩（2026-12-08 在 indexing 与 retrieval 各撞一次）**：`enum_column`
+读路径把 `Enum` 结果处理器挂在**行加载期**，取值落在枚举外就抛裸 `LookupError`
+（`sqlalchemy/sql/sqltypes.py:1895`），而 `core/errors.py` 只映射 `AppError`——用户侧是 500
+「未知异常」，worker 侧是一条没有「这是数据坏了」形状的失败，**它挡不住任何 fail-closed 分支，
+因为它比那些分支更早发生**。脏值进库有两条真路径，都不必假设：SQLite 侧 `Enum` 默认不生成 CHECK
+（实测建表 DDL 里没有）；MySQL 侧列定义虽是 ENUM 且 strict 拒非法值，但**枚举成员被删或改名**后
+旧行立刻落在代码枚举外——回滚一次部署即可复现。三种出路按需要多少列来选：
+**逐列取数**（`select(Model.a, Model.b)` 不碰枚举列）、`type_coerce(col, String())` /
+`cast(col, String())` 拿原始串再自己判读（`citations_rows.py` 与 `_require_readable_enums` 都是这条），
+或**别读**（deferred 列，但注意随后 `setattr` 会触发一次延迟加载，把炸点搬到 flush）。
+`indexing/chunks.py` 的 `_require_readable_enums` 是「必须整实体加载」时的标准做法：加载**之前**
+按 mapper 元数据推导出所有 `Enum` 列（实测当前只有 `kind`），一条 `NOT IN` 谓词把脏行报成 409 并
+指出 ordinal。三条要记住的口径：谓词里的合法取值取 `col.type.enums`（就是 `values_callable` 落出来
+的那串），别再抄一份 `ChunkKind` 成员表；`NULL NOT IN (...)` 是 UNKNOWN，可空枚举列的 NULL 不会被
+误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
+（`detail` 仅进日志，见 `errors.py:75-77`）。
+
 ### IR 落库与回读（`services/storage`）
 
 `DocumentVersion.ir_bucket / ir_object_key / ir_sha256 / ir_size_bytes` 四列的唯一生产者与消费者。
