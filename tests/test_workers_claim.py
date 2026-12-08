@@ -106,6 +106,20 @@ def _get(session: Session, job_id: int) -> IngestJob | None:
     return session.get(IngestJob, job_id)
 
 
+def _handed_over(session: Session, job_id: int, new_holder: str) -> None:
+    """把行的持有者在**本 Session 不知情**的情况下换人。
+
+    这模拟的是生产里真实存在的一条时序：领取已提交、本 worker 卡死过租期、回收器把行退回、
+    另一个 worker 领走。此时本 Session 的 identity map 里还留着「我持有」那份旧副本。
+    必须走裸 SQL：`row.locked_by = ...` 会同时改掉内存副本，那就把要测的分叉抹平了。
+    也不换连接——SQLite 单写者，另开连接会撞文件锁而不是行锁（见模块 docstring）。
+    """
+    session.execute(
+        text("UPDATE ingest_job SET locked_by = :who WHERE id = :i"),
+        {"who": new_holder, "i": job_id},
+    )
+
+
 def _target(session: Session, slug: str = "acme") -> tuple[int, int, int]:
     """建一条真实的 tenant / document / version 链，返回三个 id。
 
@@ -744,6 +758,32 @@ def test_dirty_attempts_do_not_make_a_job_unclaimable(db_session: Session) -> No
     assert _reload(db_session, job.id).attempts == 100
 
 
+def test_claim_counts_from_the_stored_attempts_not_the_memory_copy(
+    db_session: Session,
+) -> None:
+    """领取时的 `attempts + 1` 必须加在**库里的值**上，不是本 Session 那份旧副本上。
+
+    常驻 worker 复用同一个 Session，所以「上一轮我自己结算过的那行」会留在 identity map 里。
+    中间别的 worker 烧掉一轮重试，本 Session 再领它就会把 2 写回成 2（内存是 1，+1=2）而不是
+    3——重试预算被静默低估，`max_attempts` 这道闸就多放行几轮。与 `test_a_row_taken_over_...`
+    同一族：读要权威，不能信内存。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=5)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="第一轮")
+
+    # 另一个进程领走又退回：库里的 attempts 变成 2，本 Session 不知情
+    db_session.execute(
+        text(
+            "UPDATE ingest_job SET attempts = 2, locked_by = NULL, locked_at = NULL WHERE id = :i"
+        ),
+        {"i": job.id},
+    )
+
+    claim_next_jobs(db_session, worker_id="worker-b", now=T0 + timedelta(minutes=1))
+    assert _reload(db_session, job.id).attempts == 3, "要在库里的 2 之上 +1，不是内存的 1"
+
+
 def test_sqlite_drops_the_row_lock_clause(db_session: Session) -> None:
     """把「SQLite 上没有 SKIP LOCKED 对应物」这条事实钉进测试里。
 
@@ -843,6 +883,56 @@ def test_a_zombie_worker_cannot_settle(db_session: Session) -> None:
     fresh = _reload(db_session, job.id)
     assert fresh.status == JobStatus.RUNNING.value
     assert fresh.locked_by == WORKER
+
+
+def test_a_row_taken_over_behind_our_back_is_not_settleable(db_session: Session) -> None:
+    """**行真的易主**时持有者校验必须拦住——上一那条只是换了个 worker_id 字符串，没让库里的
+    真值变过，所以它证不到这里。
+
+    踩的坑是 SQLAlchemy 的 identity map：`SELECT ... FOR UPDATE` 命中已在 session 里的行时
+    **不会**用新读到的列值覆盖内存对象（要 `populate_existing`）。于是 `_lock_job` 比的是本
+    Session 上次自己写的那个值，不是库里的真值——僵尸 worker 会把别人正在跑的行判成自己的
+    终态，而且不报错。`renew` 更直接：它原本用 `session.get`，那是**连 SQL 都不发**的纯内存查表。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=3)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    _handed_over(db_session, job.id, "worker-b")
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=2)) is (
+        False
+    )
+    with pytest.raises(LeaseLostError):
+        succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=3))
+    with pytest.raises(LeaseLostError):
+        fail(
+            db_session,
+            job_id=job.id,
+            worker_id=WORKER,
+            now=T0 + timedelta(minutes=3),
+            error="僵尸的失败不该被记账",
+        )
+
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.RUNNING.value, "别人在跑的行不能被僵尸判成终态"
+    assert fresh.locked_by == "worker-b"
+    assert fresh.attempts == 1, "重领那一次归 worker-b，本 Session 不该再动计数"
+
+
+def test_the_authoritative_read_still_sees_our_own_pending_change(db_session: Session) -> None:
+    """与上一条配对：修「读旧副本」不能顺手把正常路径改成永远 LeaseLost。
+
+    `populate_existing` 用库里的值覆盖内存值，而 `claim_next_jobs` 在返回前就 flush 过，
+    所以正常路径的自持行读回来仍是自己。若哪天有人把那句 flush 挪到快照之后，这一条会红，
+    而只测「易主被拦」的那一条测不到——它会一起变绿。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    later = T0 + timedelta(seconds=5)
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=later) is True
+    settled = succeed(db_session, job_id=job.id, worker_id=WORKER, now=later)
+    assert settled.status == JobStatus.SUCCEEDED.value
+    assert settled.locked_at == later
 
 
 @pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED])
@@ -1160,6 +1250,29 @@ def test_reclaim_takes_the_exhausted_branch_at_the_cap(db_session: Session) -> N
     assert fresh.status == JobStatus.FAILED.value
     assert fresh.finished_at == at
     assert fresh.run_after is None
+
+
+def test_reclaim_judges_the_branch_from_the_stored_attempts(db_session: Session) -> None:
+    """回收的「判死还是退回」也要按库里的 attempts 算——否则过期任务会永远退不回终态。
+
+    形状与本 Session 认领过的那行相同：谓词在 SQL 里求值，所以**选不选得中**不受内存影响；
+    受影响的是选中之后那一句 `attempts >= max_attempts`。别的 worker 把预算烧光了而本
+    Session 的副本还停在 1，回收就会一直「退回 pending」，一条该判死的任务在队列里无限转圈。
+    """
+    job = _job(
+        db_session,
+        status=JobStatus.RUNNING,
+        attempts=1,
+        max_attempts=3,
+        locked_by=WORKER,
+        locked_at=T0,
+    )
+    db_session.execute(text("UPDATE ingest_job SET attempts = 3 WHERE id = :i"), {"i": job.id})
+    at = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS, microseconds=1)
+
+    result = reclaim_stale(db_session, now=at)
+    assert result.exhausted == (job.id,), "库里预算已用尽，不能按内存里的 1 退回 pending"
+    assert _reload(db_session, job.id).status == JobStatus.FAILED.value
 
 
 def test_reclaim_reports_both_lists_in_ascending_order(db_session: Session) -> None:

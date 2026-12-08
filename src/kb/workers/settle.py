@@ -69,16 +69,25 @@ class ReclaimResult:
 
 
 def _lock_job(session: Session, job_id: int) -> IngestJob:
-    """按 id 锁一行再改。行不存在要报 409，不能悄悄当 no-op。
+    """按 id 锁一行再改，并且**读的是库里的真值**。行不存在要报 409，不能悄悄当 no-op。
 
     用 `SELECT ... FOR UPDATE` 而不是 `session.get`：结算与回收可能同时盯着同一行
     （僵尸 worker 回来了，回收器刚把它退回 pending），先读后写的窗口必须被行锁盖住，
     否则僵尸那一次 `fail` 会在回收器写好的 pending 行上再退一次避。
+
+    `populate_existing=True` 与那把行锁**各管一半，少一半就是错的**：锁保证「别人不能同时改」，
+    但它挡不住「别人已经改完了」。SQLAlchemy 在 identity map 命中时不会用新读到的列值覆盖内存
+    对象（`loading.py:1135-1142` 只在 refresh 路径上强制），而常驻 worker 的 Session 里几乎
+    一定留着这一行——领取就是它自己写的。不 populate_existing，`_require_holder` 比的就是
+    「我上次写的持有者」，永远等于我自己：租约过期、行被回收重领之后，僵尸照样能把别人正在跑的
+    行判成自己的终态。用例 `test_a_row_taken_over_behind_our_back_is_not_settleable` 是这一条
+    的 RED 帧（2026-12-08 实测：不加时 `renew` 返回 True、`succeed` 无异常）。
     """
     row = session.scalars(
         select(IngestJob)
         .where(IngestJob.id == require_positive_id("job_id", job_id))
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).one_or_none()
     if row is None:
         raise JobStateError(
@@ -213,6 +222,10 @@ def reclaim_stale(
             .order_by(IngestJob.locked_at.asc(), IngestJob.id.asc())
             .limit(count)
             .with_for_update(skip_locked=True)
+            # 谓词在 SQL 里求值，所以「选不选得中」不受内存副本影响；影响的是选中之后那句
+            # `attempts >= max_attempts`。副本停在旧值就会把该判死的任务一直退回 pending，
+            # 队列里多一条永远到不了终态的行——同 `_lock_job` 那一族。
+            .execution_options(populate_existing=True)
         )
     )
 

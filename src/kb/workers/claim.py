@@ -160,6 +160,10 @@ def claim_next_jobs(
             .order_by(IngestJob.run_after.asc(), IngestJob.id.asc())
             .limit(count)
             .with_for_update(skip_locked=True)
+            # 常驻 worker 复用同一个 Session，上一轮自己结算过的那行还在 identity map 里。
+            # 不 populate_existing，下面的 `attempts + 1` 就是加在内存旧值上：别的进程烧掉的
+            # 那一轮被抹平，`max_attempts` 因此静默多放行几轮。
+            .execution_options(populate_existing=True)
         )
     )
 
@@ -187,11 +191,23 @@ def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bo
     放弃这条任务），做成异常会让每个正常竞争结果都要 try/except。但调用方**必须**检查返回值：
     `False` 意味着你已经不是持有者，接下来既不该 `succeed` 也不该 `fail`（那两者会抛
     `LeaseLostError`），只该丢弃自己手里的工作结果。
+
+    读法与 `settle._lock_job` 一致：`FOR UPDATE` + `populate_existing`。这里原来用的是
+    `session.get`——那是**连 SQL 都不发**的纯 identity map 查表，于是「行已被别人领走」在
+    本 Session 里根本读不出来，续租会把租约从新持有者手里抢回来（实测：易主后仍返回 True）。
+    加锁不只是顺手：`renew` 与 `reclaim_stale` 之间存在读后写窗口，无锁的续租会在回收器
+    刚写好的那一行上再盖一次 `locked_at`。
     """
     worker = require_worker_id(worker_id)
     moment = require_naive_utc(now, "now")
-    row = session.get(IngestJob, require_positive_id("job_id", job_id))
+    row = session.scalars(
+        select(IngestJob)
+        .where(IngestJob.id == require_positive_id("job_id", job_id))
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if row is None:
+        # 不存在，或正被别的事务锁着（`SKIP LOCKED` 直接跳过）——两种都不是「我该继续跑」
         return False
     if row.status != JobStatus.RUNNING or row.locked_by != worker:
         return False
