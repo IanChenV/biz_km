@@ -74,6 +74,17 @@ make env-example # 由 Settings 反向生成 .env.example
 环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 都在真实 INSERT 上验证过。
 这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
 
+离线侧同一批对象数出来是 **21 表 / 258 列 / 32 外键**（`Base.metadata` 直接累加，`kb.db.base`，
+另 `import kb.db.models` 才注册全）。与真库的 259 列差的那 1 列就是 `alembic_version.version_num`
+——alembic 建的版本表只有这一列（`Impl.version_table_impl`，`.venv/.../alembic/ddl/impl.py:166-179`
+只声明了它一个 `Column`；该方法在 alembic 各方言与本项目内都没有被覆盖，实测只有一处定义一处调用），
+而它不在 `Base.metadata` 里。所以这不是模型与迁移漂移（两条 DDL 流逐语句等价已由门禁证明），而是两次统计的**口径**不同：
+真库那条把版本表算进了列数却没算进表数。原查询文本没留档，无法复核它的 WHERE，改模型后重跑真库时
+请显式分列「模型表」与「含 alembic_version」两组数，别再留一个孤零零的 259。索引那一栏（真库 91）
+**没有**对上：离线只有 60 个 `Index` 对象 + 20 个 `UniqueConstraint` + 21 个主键，凑不出 91，且
+`information_schema.statistics` 是按索引的**列**出行而非按索引出行，多列索引会重复计数。因此 91 这个
+数只能当作「当时那条查询的真实返回」，不能拿来跟模型侧比对——要比就重跑真库并同时留下 SQL 文本。
+
 `utf8mb4_0900_ai_ci` 的代价要记着：实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的唯一索引
 区分不了大小写与重音（`kb-40` 与 `KB-40` 撞 `uq_knowledge_base_tenant_slug`）。需要大小写
 敏感的那一列必须显式声明 `_bin` / `_as_cs` 排序规则，不能指望全局口径。
