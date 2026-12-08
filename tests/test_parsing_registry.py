@@ -84,6 +84,48 @@ def test_zip_magic_alone_does_not_decide_docx_or_xlsx() -> None:
     assert detect_format(_XLSX, file_name="a.bin") is SourceFormat.XLSX
 
 
+def test_a_pdf_signature_inside_a_text_document_does_not_hijack_it() -> None:
+    """正文里**引用** `%PDF-` 的说明文档不是 PDF。
+
+    窗口规则（签名允许出现在前 1024 字节的任意偏移）本是为了容忍前置垃圾字节的真件，
+    但它顺手把「一篇讲 PDF 格式的 Markdown」判成了 PDF：与 `.md` 扩展名冲突后直接 415，
+    用户看到的是一句「内容与扩展名不一致」。修复前的实测就是这样两条 415（审查项 HIGH-5）。
+    """
+    md = "# PDF 头\n\n示例：`%PDF-1.7` 是签名首行，`%%EOF` 是结尾标记。\n".encode()
+    txt = "排查记录：文件头应当是 %PDF-1.4，但本件被截断。\n".encode()
+
+    assert detect_format(md, file_name="pdf-spec.md") is SourceFormat.MARKDOWN
+    assert detect_format(txt, file_name="note.txt") is SourceFormat.TEXT
+
+
+def test_a_prefixed_pdf_is_still_claimed_because_it_has_the_trailer() -> None:
+    """窗口规则要保住的那一侧：前置垃圾字节的真 PDF，靠 `%%EOF` 结尾才算数。"""
+    raw = b"\x00\x00\x01\x02" * 40 + _PDF
+
+    assert detect_format(raw, file_name="upload") is SourceFormat.PDF
+
+
+def test_a_signature_at_offset_zero_is_decisive_without_the_trailer() -> None:
+    """截断件也要交给 PDF 适配器：它报「不是合法 PDF」比探测层报「认不出格式」更有用。
+
+    偏移 0 的签名按规范就是文件的第一行，出现即定性；结尾标记只用来给「窗口里偶然出现的
+    字面量」定可信度。
+    """
+    raw = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n"
+
+    assert detect_format(raw, file_name="broken.pdf") is SourceFormat.PDF
+
+
+def test_a_window_hit_without_trailer_says_why_it_was_not_claimed() -> None:
+    """探测的证据要能回答「为什么没按 PDF 走」，否则排障只能重读源码。"""
+    raw = ("# 标题\n\n%PDF-1.7 是签名\n\n" + "正文" * 200).encode()
+
+    probe = detect_probe(raw, file_name="说明.bin", mime_type="application/octet-stream")
+
+    assert probe.format is SourceFormat.TEXT
+    assert any("无%%EOF" in item for item in probe.evidence)
+
+
 def test_plain_zip_is_not_claimed_as_office() -> None:
     """没有 OOXML 标记的 ZIP 不该被硬塞进 docx，否则适配器只会读到一半崩。"""
     with pytest.raises(UnsupportedFormatError, match="无法识别"):

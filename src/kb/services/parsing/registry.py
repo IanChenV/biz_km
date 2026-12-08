@@ -7,6 +7,9 @@ DOCX 和 XLSX 混成一团（两者都是 ZIP）；只信浏览器给的 mime �
 - 扩展名与 magic bytes 冲突 → 拒收。这不是「格式不支持」，是有人在撒谎或存错了文件；
 - ZIP 家族必须打开 namelist 看 `word/document.xml` 还是 `xl/workbook.xml`，
   这是唯一能区分 docx/xlsx 的地方；
+- PDF 签名**在偏移 0 才算定性**，出现在前 1024 字节的别处必须有 `%%EOF` 结尾背书：
+  `%PDF-` 只是五个 ASCII 字符，一篇讲 PDF 格式的 md/txt 会引用它，照单认领会让它被自己的
+  扩展名冲突顶成 415（见 `_from_magic`）；
 - 没有任何结构化证据但能严格解码成文本 → 按 TEXT 处理。**不因为看到 `#` 就猜它是
   Markdown**：猜错会让一整篇本应平铺的文本被按标题层级切碎，而切错的块看不出错。
 
@@ -36,6 +39,10 @@ __all__ = ["Probe", "detect_format", "detect_probe", "parse_document"]
 #: PDF 允许签名出现在前 1024 字节内的任意偏移（部分工具会在文件头前置垃圾字节）
 _PDF_MAGIC_WINDOW = 1024
 _PDF_MAGIC = b"%PDF-"
+#: PDF 的必需结尾。窗口里偶然出现的字面量只靠它定可信度，见 `_from_magic`
+_PDF_TRAILER = b"%%EOF"
+#: `%%EOF` 之后允许的尾随字节：部分导出器补换行，部分容器补 NUL 填充
+_PDF_TRAILING_JUNK = b"\r\n \t\x00"
 _ZIP_MAGIC = b"PK\x03\x04"
 #: ZIP 家族内部只有这两个标记值得区分：剩下的 ZIP 不是本层的输入
 _OOXML_MARKERS: tuple[tuple[str, SourceFormat], ...] = (
@@ -107,11 +114,38 @@ def _zip_family(raw: bytes) -> tuple[SourceFormat | None, str]:
     return None, "magic=zip(无 OOXML 标记)"
 
 
+def _ends_with_pdf_trailer(raw: bytes) -> bool:
+    """`%%EOF` 必须**收在文件末尾**，不是「文件里出现过」。
+
+    只判「出现过」会被打回原形：一篇讲 PDF 结构的说明文档就把 `%%EOF` 抄在代码块里
+    （本机实测，这条规则要救的正是这类件）。真件的结尾按规范是
+    `startxref … %%EOF`，后面顶多跟换行或填充。
+    """
+    return raw.rstrip(_PDF_TRAILING_JUNK).endswith(_PDF_TRAILER)
+
+
 def _from_magic(raw: bytes) -> tuple[SourceFormat | None, str]:
-    if raw.startswith(_PDF_MAGIC) or _PDF_MAGIC in raw[:_PDF_MAGIC_WINDOW]:
-        return SourceFormat.PDF, "magic=pdf"
+    """PDF 的签名分两档：偏移 0 直接定性，窗口内命中还要看有没有 `%%EOF`。
+
+    窗口规则的本意是容忍「真件被前置了垃圾字节」。但签名只是五个 ASCII 字符，任何一篇讲
+    PDF 格式的说明文档都会**引用**它：按「窗口内出现即 PDF」判，这类 md/txt 会与自己的
+    扩展名冲突并被拒成 415（本机实测两种都是 415，审查项 HIGH-5）。真件与引用之间可区分的
+    事实是结尾：PDF 必须有 `%%EOF`，引用它的文档几乎不可能以它收尾。
+
+    偏移 0 不设这个要求：规范上签名就是文件的第一行，出现即定性；截断件也要交给 PDF 适配器
+    去报「不是合法 PDF」，比探测层报「认不出格式」对用户有用。
+    """
     if raw.startswith(_ZIP_MAGIC):
+        # 先判 ZIP：`PK\x03\x04` 与 `%PDF-` 不可能同时占住偏移 0，但压缩流里偶然出现
+        # 这五个字节是有可能的，让 ZIP 先走就不会把一个包误判成 PDF
         return _zip_family(raw)
+    if raw.startswith(_PDF_MAGIC):
+        return SourceFormat.PDF, "magic=pdf"
+    index = raw.find(_PDF_MAGIC, 1, _PDF_MAGIC_WINDOW)
+    if index > 0:
+        if _ends_with_pdf_trailer(raw):
+            return SourceFormat.PDF, f"magic=pdf(偏移{index})"
+        return None, f"magic=pdf字面量(偏移{index},无%%EOF结尾,不作数)"
     return None, "magic=无(非 PDF/ZIP)"
 
 
