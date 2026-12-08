@@ -5,15 +5,22 @@
 就按错误的层级切成了章节，`Chunk.section_path` 里留下一串不存在的面包屑，而这种错
 在检索结果里看不出来（内容都在，只是归属错了）。
 
-四条口径，都是容易写错、所以在这里说明白的地方：
+五条口径，都是容易写错、所以在这里说明白的地方：
 
 1. **节点数组序必须是文档序**。列表里出现嵌套列表时，父层的 ListBlock 会在嵌套块
    之前先落地（`_push_list`），否则「同层级连续项」会排到子项后面去。
 2. **表格列宽不齐要对齐，而不是丢弃整张表**。markdown-it 允许数据行的单元格数与
    表头不同，而 IR 的 `Table` 要求全表同宽；这里补齐/截断并留下可数的告警。
+   数「源里有几个格」必须**先剥掉行首的 `>` 与列表记号**（表格规则看到的就是剥完的行），
+   并按 markdown-it 的换行口径切行（只有 CR+LF/CR 算换行）——否则引用块里的表格会收到
+   假告警，正文里的 U+2028 会让告警指错行甚至整条漏报。
 3. **空白块跳过但必须计数**。空标题、空列表项不该产出节点（IR 会拒），但也不能
    静默消失——那是「这篇少了一段」的唯一线索。
-4. **上游的深度截断要自己堵**。markdown-it 在嵌套超过 `maxNesting` 之后不产出 token、
+4. **退化的表格要留痕**。表头与分隔行的列数不符时 markdown-it **整块退回段落**：一个字
+   都不丢，但「这里本来是张表」的事实从 IR 里消失，分块层只能当散文切。所以补一条
+   `table_not_recovered`，判据是「第二行像分隔行且各行都有竖线」——不带这个判据的宽判据
+   会把对齐的命令输出也说成表格，误报比不发更可害。
+5. **上游的深度截断要自己堵**。markdown-it 在嵌套超过 `maxNesting` 之后不产出 token、
    不报错、渲染出的 HTML 里正文直接少一截（4.3.0 实测：默认上限下 12 层列表只有前 9 项
    有正文）。因此 `_new_parser` 显式抬高该上限，并把本模块的配置代次拼进
    `parser_version`——只换配置不换版本号，需要重解析的旧版本就筛不出来。
@@ -64,6 +71,16 @@ _HTML_TAG = re.compile(r"<[^>]*>")
 _CELL_TOKENS = frozenset({"th_open", "th_close", "td_open", "td_close"})
 #: 只按未转义的竖线切源行，用于数出「源里几个格、IR 里几个格」
 _PIPE = re.compile(r"(?<!\\)\|")
+#: 源行行首的块级记号。markdown-it 是把它们剥掉之后才把行交给表格规则的（实测：引用块
+#: 里的 `>|---|` 连 `>` 后没有空格也照剥），所以数竖线前必须剥同一套前缀，
+#: 否则 `> | 甲 | 乙 |` 会被数成 3 格，对一份没丢字的表格发一条 `table_cell_dropped`
+_LINE_MARKER = re.compile(r"[ \t]*(?:>[ \t]?|(?:[-*+]|\d{1,9}[.)])[ \t]+)")
+#: 与 markdown-it 的换行口径一致：只有 CR+LF 与 CR 是换行。`str.splitlines()` 还把
+#: U+000B、U+000C、U+001C-001E、U+0085、U+2028、U+2029 当换行，这些字符一旦混进正文，
+#: `token.map` 的行号就会指到别的行上，丢字告警随之漏报或误报
+_LINE_BREAK = re.compile("\r\n?")
+#: GFM 表格分隔行里的一个格子：只由 `-` 与首尾可选的 `:` 组成
+_TABLE_DELIM_CELL = re.compile(r":?-+:?")
 #: 嵌套深度上限。markdown-it 超过这个深度后**不生成 token 也不报错**（4.3.0 实测：
 #: 默认值下 12 层缩进列表只有前 9 项带正文，第 10 层起整段静默消失）。取一个企业文档
 #: 够不到的深度，把「丢正文」换成「多几十层栈」。要记着这不是消除风险而是推远边界：
@@ -71,7 +88,7 @@ _PIPE = re.compile(r"(?<!\\)\|")
 _PARSER_MAX_NESTING = 300
 #: 本模块配置/规则的代次，拼进 `parser_version`。第三方版本号不会替我们的配置变更
 #: 说话，而 `parser_version` 正是「哪些版本需要重解析」的筛子
-_RULES_REVISION = 1
+_RULES_REVISION = 2
 
 
 def _new_parser() -> MarkdownIt:
@@ -251,6 +268,7 @@ def _handle_inline(state: _State, token: Token) -> None:
     elif state.in_paragraph:
         state.in_paragraph = False
         if text:
+            _warn_broken_table(state, text)
             state.emit(Paragraph(text=text))
         else:
             state.skip_empty("段落")
@@ -351,14 +369,71 @@ def _check_row_width(state: _State) -> None:
     start = table.row_start
     if start >= len(state.lines):  # pragma: no cover - token.map 不会越出源文本
         return
-    raw_cells = len(_PIPE.split(state.lines[start].strip().strip("|").strip()))
+    row_line = _strip_line_markers(state.lines[start]).strip()
+    raw_cells = len(_PIPE.split(row_line.strip("|").strip()))
     current = table.header if table.in_thead else (table.rows[-1] if table.rows else [])
     if raw_cells > len(current):
         state.warn(
             ParseWarningCode.TABLE_CELL_DROPPED,
-            f"第 {start + 1} 行有 {raw_cells} 个单元格，"
+            f"源文件第 {start + 1} 行有 {raw_cells} 个单元格，"
             f"超出声明列数的 {raw_cells - len(current)} 个未进入 IR",
         )
+
+
+def _source_lines(text: str) -> tuple[str, ...]:
+    """按 **markdown-it 的换行口径** 切行，让 `token.map` 的行号能回查源行。
+
+    不能用 `str.splitlines()`：它多认六种换行符（见 `_LINE_BREAK` 注释），一旦正文里
+    出现 U+2028 之类，`state.lines[n]` 就不是 `token.map` 指的那一行，
+    `_check_row_width` 于是拿别的行数格子——该报的不报、不该报的报。
+    """
+    return tuple(_LINE_BREAK.sub("\n", text).split("\n"))
+
+
+def _strip_line_markers(line: str) -> str:
+    """反复剥掉行首的 `>` 与列表记号，回到表格规则实际看到的那段文本。
+
+    markdown-it 在 blockquote / list 规则里把前缀剥掉后才把内层交给表格规则，
+    所以「源里有几格」必须按剥完之后的样子数。循环而不是一次性匹配，是因为
+    `> > |` 这类嵌套前缀要一层层剥，而第二层可能紧跟着竖线没有空格。
+    """
+    rest = line
+    while (match := _LINE_MARKER.match(rest)) is not None:
+        rest = rest[match.end() :]
+    return rest
+
+
+def _is_table_delimiter(line: str) -> bool:
+    """形如 `| --- | :-: |` 的分隔行。GFM 只认「表头行 + 分隔行」这一组合。"""
+    if "|" not in line:
+        return False
+    cells = _PIPE.split(_strip_line_markers(line).strip().strip("|").strip())
+    return bool(cells) and all(_TABLE_DELIM_CELL.fullmatch(cell.strip()) for cell in cells)
+
+
+def _warn_broken_table(state: _State, text: str) -> None:
+    """段落里第二行是分隔行、各行都有竖线，却没能解析成表格：形状丢了必须留痕。
+
+    markdown-it 在表头与分隔行的列数不符时**整块退回段落**，一个字都不丢，但表格
+    这个事实从 IR 里消失了——分块层会把这段当散文切，问「这列是什么」也拿不到列名。
+    判据要求「有分隔行」，否则任何带竖线的正文（对齐的命令输出、`a | b` 式的行内枚举）
+    都会被说成表格没还原，误报比不发更可害。**列表项内的这种退化不在本条覆盖内**：
+    `item_text` 会把多个段落拼成一串，行序不再与源行一一对应。
+
+    只数「表头行起、连续带竖线的行」，不数整段：表格退化后 markdown-it 把后续正文一并吞进
+    同一个段落（实测 `表头\\n分隔行\\n数据行\\n补充说明。` 是一个 inline），而那行正文本来
+    就不属于表格。要求整段都有竖线会让这种最常见的形态（表格后面紧跟一段说明）漏报。
+    """
+    lines = text.split("\n")
+    if len(lines) < 2 or not _is_table_delimiter(lines[1]):
+        return
+    rows = 2
+    while rows < len(lines) and _PIPE.search(lines[rows]):
+        rows += 1
+    state.warn(
+        ParseWarningCode.TABLE_NOT_RECOVERED,
+        f"疑似表格的 {rows} 行未被识别为表格（多为表头与分隔行列数不符），已按正文保留",
+    )
 
 
 def _handle_close(state: _State, token: Token) -> None:
@@ -460,7 +535,7 @@ def _source_version() -> str:
 
 def parse_markdown(text: str, *, decoded: DecodedText) -> ParsedDocument:
     """Markdown 文本 → IR。结构来自 token 树，不来自正则猜行。"""
-    state = _State(warnings=_encoding_warnings(decoded), lines=tuple(text.splitlines()))
+    state = _State(warnings=_encoding_warnings(decoded), lines=_source_lines(text))
     try:
         tokens = _new_parser().parse(text)
     except Exception as exc:  # 第三方异常不外泄，但保留原因链

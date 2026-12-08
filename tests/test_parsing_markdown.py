@@ -182,11 +182,107 @@ def test_header_only_table_keeps_its_text() -> None:
 
 
 def test_malformed_table_stays_a_paragraph() -> None:
-    """缺分隔行的「伪表格」在 CommonMark 里就是文本：不能硬造 Table 节点。"""
+    """缺分隔行的「伪表格」在 CommonMark 里就是文本：不能硬造 Table 节点，也不许告警。
+
+    判据里「必须有分隔行」是这条用例存在的理由：没有它，任何两行带竖线的正文
+    （对齐的命令输出、`a | b` 式的行内列表）都会被说成「表格没还原出来」。
+    """
     doc = _md("| 姓名 | 部门 |\n| 甲 | 研发 |\n")
 
     assert not any(isinstance(n, Table) for n in doc.nodes)
     assert any("姓名" in text for text in _texts(doc))
+    assert doc.warning_codes == ()
+
+
+def test_table_with_a_delimiter_row_is_flagged_when_it_is_not_parsed() -> None:
+    """表头与分隔行列数不符时 markdown-it 直接不认表格，整块退成正文：字没丢，形状丢了。
+
+    零告警的退化正是本层最反对的形态——下游看 IR 只会以为这段本来就是散文。
+    """
+    doc = _md("| 姓名 | 部门 | 职级 |\n| --- | --- |\n| 甲 | 研发 | P8 |\n")
+
+    assert not any(isinstance(n, Table) for n in doc.nodes)
+    assert ParseWarningCode.TABLE_NOT_RECOVERED in doc.warning_codes
+    assert "姓名" in " ".join(_texts(doc))  # 正文一个字不少
+
+
+def test_broken_table_is_flagged_when_prose_follows_it() -> None:
+    """退化表格后面紧跟正文：那些行被 markdown-it 并进了同一个段落，不能因此不报。
+
+    实测（4.3.0）：`表头 / 分隔行 / 数据行 / 补充说明。` 只有一个 inline；而列数匹配的
+    表 + 正文会拆成 `table` 与独立段落。所以「段落里有一行不带竖线」不是「这里不是表格」
+    的证据——按整段每行都得带竖线来判，最常见的形态（表格后紧跟一句说明）就会漏报。
+    """
+    doc = _md("| 姓名 | 部门 | 职级 |\n| --- | --- |\n| 甲 | 研发 | P8 |\n补充说明。\n")
+
+    assert not any(isinstance(node, Table) for node in doc.nodes)
+    details = [w.detail for w in doc.warnings if w.code is ParseWarningCode.TABLE_NOT_RECOVERED]
+    assert len(details) == 1, details
+    assert "疑似表格的 3 行" in details[0]  # 第四行是正文，不计进表格
+    assert "补充说明" in " ".join(_texts(doc))
+
+    matched = _md("| 姓名 | 部门 |\n| --- | --- |\n| 甲 | 研发 |\n补充说明。\n")
+    assert matched.warning_codes == ()
+
+
+def test_blockquote_table_loses_nothing_and_claims_no_loss() -> None:
+    """引用块里的表格：markdown-it 会剥掉 `> ` 再走表格规则，所以 IR 是完整的。
+
+    但数「源里几个格」的那道检查读的是**原始行**，不剥前缀就把 `> ` 当成一格，
+    于是对一份没丢字的表格发出一条 `table_cell_dropped`——丢字账目造假比不记更坏，
+    后台据此显示「本篇丢了 N 个单元格」而实际一个字都没丢。
+    """
+    doc = _md("> | 姓名 | 部门 |\n>| --- | --- |\n> | 甲 | 研发 |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.header == ("姓名", "部门")
+    assert table.rows == (("甲", "研发"),)
+    assert ParseWarningCode.TABLE_CELL_DROPPED not in doc.warning_codes
+
+
+def test_nested_blockquote_and_list_markers_are_stripped_before_counting_columns() -> None:
+    """嵌套引用（`> >`）与列表项（`- ` / `1. `）里的表格同样不许产假账。"""
+    nested = _md("> > | 姓名 | 部门 |\n> >| --- | --- |\n> >| 甲 | 研发 |\n")
+    bulleted = _md("- | 姓名 | 部门 |\n  | --- | --- |\n  | 甲 | 研发 |\n")
+    numbered = _md("1. | 姓名 | 部门 |\n   | --- | --- |\n   | 甲 | 研发 |\n")
+
+    for doc in (nested, bulleted, numbered):
+        table = next(n for n in doc.nodes if isinstance(n, Table))
+        assert table.header == ("姓名", "部门")
+        assert ParseWarningCode.TABLE_CELL_DROPPED not in doc.warning_codes
+
+
+def test_dropped_cell_inside_a_blockquote_is_still_counted() -> None:
+    """剥前缀不能把**真的**丢字一起剥掉：引用块里多出来的那格照样要记账。"""
+    doc = _md("> | 姓名 | 部门 |\n> | --- | --- |\n> | 甲 | 研发 | 杭州 |\n")
+
+    table = next(n for n in doc.nodes if isinstance(n, Table))
+    assert table.rows == (("甲", "研发"),)
+    assert ParseWarningCode.TABLE_CELL_DROPPED in doc.warning_codes
+    # 差额必须是真丢的那一格：不剥前缀会数成 4 格、谎报「丢了 2 个」
+    assert "超出声明列数的 1 个" in " ".join(w.detail for w in doc.warnings)
+
+
+#: `str.splitlines()` 把它当换行，markdown-it 不当——两者必须按后者的口径数行
+LINE_SEPARATOR = "\u2028"
+
+
+def test_row_numbers_follow_the_parser_not_splitlines() -> None:
+    """正文里混进 U+2028 时，丢字告警仍要指到真正的源行。
+
+    本机实测（改动前）：按 `str.splitlines()` 切行会比 markdown-it 多切出一行，
+    `token.map` 的行号因此整体错位，`_check_row_width` 拿**分隔行**去数格子（2 格 = 声明
+    列数，判定「没丢」），于是对真丢了一格的表格一条告警都不发。漏报比误报更坏：
+    IR 看起来干干净净，实际那一格再也没进来。
+    """
+    doc = _md(
+        f"段落甲{LINE_SEPARATOR}段落乙\n\n| 姓名 | 部门 |\n| --- | --- |\n| 甲 | 研发 | 杭州 |\n"
+    )
+
+    dropped = [w.detail for w in doc.warnings if w.code is ParseWarningCode.TABLE_CELL_DROPPED]
+    assert len(dropped) == 1, dropped
+    # 源行号：1 段落 / 2 空行 / 3 表头 / 4 分隔行 / 5 数据行
+    assert "第 5 行" in dropped[0]
 
 
 def test_image_only_paragraph_produces_a_placeholder_with_alt() -> None:
