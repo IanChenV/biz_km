@@ -15,7 +15,7 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 属于部署轮（supervisor / systemd / k8s Job 的 `while True`），本轮只交付
 「一次调用推进一步」的可测语义（见 `runner.py`）。
 
-两个决定要留在这里，别当成疏漏「顺手改掉」：
+三个决定要留在这里，别当成疏漏「顺手改掉」：
 
 1. **同步 `Session`，不是 `AsyncSession`。** 理由与 `services/indexing/__init__.py` 同一条：
    `aiosqlite` 未安装（`uv.lock` 零命中），异步 DB 代码在现有 `db_session` fixture 上一行都
@@ -27,6 +27,13 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    由调用方显式传入、写路径不 `from_settings`」是同一条边界。把它接上 Settings 会让这一层
    在 import 期就需要一份可用配置，而 worker 进程的配置恰恰是最容易缺的那一份。
    `tests/test_workers_claim.py::test_the_worker_layer_never_imports_settings` 钉着这条。
+3. **提交点只在 `runner.run_once`，共两处：领取之后、每条 job 结算之后。** 其余入口
+   （`enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale`）一律只
+   `flush`——它们要能被调用方拼进自己的 unit of work，`enqueue` 尤其必须（它通常与「落 version
+   行」「记审计」同事务）。分工由 `test_only_the_step_driver_opens_a_transaction` 按**数量**钉住。
+   为什么不是「整步一个事务」：那会让租约与 `attempts` 在 handler 跑完前对谁都不可见，于是
+   崩溃型 handler 无限重跑、挂死的行连回收都够不到。`reclaim_stale` 不在提交范围内（它是全局
+   维护动作，与「推进一步」的账目不同），部署循环要自己提交它。
 
 另外两条口径值得在改代码前读一遍，因为它们都属于「错了也不报错」的形状：
 

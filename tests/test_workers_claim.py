@@ -23,8 +23,9 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
 6. 退避纯函数：单调不减、有上限、天文数字的 attempts 不溢出
 7. 超时回收：租约未到不得回收，`locked_at IS NULL` 的 running 行必须能回收（同 3 那一类）
-8. 单步执行器：异常走退避而不是掀掉事务；`BaseException` 不属于任务失败
-9. 层边界：不 import `Settings`、不 commit
+8. 单步执行器：异常走退避而不是掀掉事务；`BaseException` 不属于任务失败；**提交点在这一层
+   且在领取之后**（否则进程一崩连「跑过几轮」都归零，`max_attempts` 拦不住崩溃型 handler）
+9. 层边界：不 import `Settings`；原语只 flush，只有单步驱动器管事务，提交点数量由源码钉住
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from sqlalchemy.orm import Session
 
 import kb.workers as workers_pkg
 from factories import make_document, make_kb, make_tenant, make_version
-from kb.db.models import IngestJob
+from kb.db.models import IngestJob, Tenant
 from kb.db.models.enums import JobKind, JobStatus
 from kb.db.models.job import CLAIM_TIMEOUT_SECONDS, DEFAULT_MAX_ATTEMPTS
 from kb.workers import (
@@ -101,9 +102,12 @@ def _reload(session: Session, job_id: int) -> IngestJob:
     return row
 
 
-def _get(session: Session, job_id: int) -> IngestJob | None:
-    session.expire_all()
-    return session.get(IngestJob, job_id)
+def _slug_count(session: Session, slug: str) -> int:
+    """按 slug 数 tenant 行。handler 的业务写入用这个查，断言才落在「库里有没有」而不是
+    「内存对象列表里有没有」。"""
+    return int(
+        session.scalar(select(func.count()).select_from(Tenant).where(Tenant.slug == slug)) or 0
+    )
 
 
 def _handed_over(session: Session, job_id: int, new_holder: str) -> None:
@@ -1425,26 +1429,140 @@ def test_a_base_exception_is_not_a_task_failure(db_session: Session) -> None:
     assert _reload(db_session, job.id).attempts == 1
 
 
-def test_run_once_flushes_but_does_not_commit(db_session: Session) -> None:
-    """事务边界属于调用方：run_once 只 flush，回滚一个存盘点就能把这一次推进整体作废。
+def test_the_step_is_durable_so_a_later_rollback_cannot_undo_it(db_session: Session) -> None:
+    """`run_once` 返回后这一步已经落住，调用方随后的 rollback 抹不掉账目。
 
-    与 `services/indexing/chunks.py` 同一口径——worker 要把「跑任务」与「记 job 进度」放进
-    同一个 unit of work。用 `begin_nested` 而不是直接 `rollback`：外层 fixture 从没 commit 过，
-    整件事都在一个事务里，回滚外层会把「job 存在」这个前提一起抹掉，什么也证不了。
-    存盘点只圈住 run_once 之后的写入，它能撤销就证明 `run_once` 确实没提交。
+    取代原来的 `test_run_once_flushes_but_does_not_commit`：那条钉的是「run_once 不提交」，
+    而不提交正是这一层最贵的一处静默。事务边界从此**只属于单步驱动器**：`runner.py` 里两个
+    提交点（领取之后、每条 job 结算之后），原语层（claim / settle / queue）照旧只 flush。
     """
     job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
-    savepoint = db_session.begin_nested()
 
-    run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()})
+    results = run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()})
+    assert results[0].succeeded
 
-    assert db_session.in_transaction()
-    assert _reload(db_session, job.id).status == JobStatus.SUCCEEDED.value
-    savepoint.rollback()
-    fresh = _get(db_session, job.id)
-    assert fresh is not None
-    assert fresh.status == JobStatus.PENDING.value
-    assert fresh.attempts == 0
+    db_session.rollback()
+    row = _reload(db_session, job.id)
+    assert row.status == JobStatus.SUCCEEDED.value
+    assert row.attempts == 1
+    assert row.finished_at == T0
+
+
+def test_a_crashed_step_leaves_a_reclaimable_lease_behind(db_session: Session) -> None:
+    """进程被打断之后，那行必须停在**已提交的** running 上等回收，而不是悄悄回到 pending。
+
+    模块 docstring 第 2 条与 `settle.py` 都写着这条处置（「让 job 留在 running、由
+    `reclaim_stale` 在租约到期后捞回来」），而领取与结算同处一个未提交事务时它是**假的**：
+    进程一崩，连接被服务端回滚，`running` / `locked_by` / `attempts` 一起消失，那一行回到
+    pending 且计数归零——于是「每次把进程搞崩的 handler」永远重跑，`max_attempts` 永远碰不到，
+    而 `claim.py` 把自增挂在领取上那条理由（正是为了拦住这种 handler）也就一并失效。
+    2026-12-08 实测：改之前这条是 pending / attempts=0 / locked_by=None。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    def interrupt(_session: Session, _claimed: ClaimedJob) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: interrupt})
+    db_session.rollback()  # 调用方在进程被信号打断后能做的就只有这个
+
+    row = _reload(db_session, job.id)
+    assert row.status == JobStatus.RUNNING.value
+    assert row.attempts == 1
+    assert row.locked_by == WORKER
+    assert row.locked_at == T0
+
+    # 回收器因此真能把它捞回来（租约未到之前不能，到了必须能）
+    assert reclaim_stale(db_session, now=T0).total == 0
+    past = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS, microseconds=1)
+    assert reclaim_stale(db_session, now=past).requeued == (job.id,)
+
+
+def test_a_handler_that_breaks_the_flush_still_gets_settled(db_session: Session) -> None:
+    """handler 撞唯一索引之后，结算必须照样跑得下去，而不是把整批掀掉。
+
+    这是 `fail()` 之前少一道存盘/回滚的直接后果：失败的 flush 会把 Session 置成
+    「必须 rollback」的状态，于是 `fail` 的 UPDATE 抛 `PendingRollbackError` 而不是
+    `IntegrityError`，异常从 `run_once` 外掀——这一批里已经跑完的那些 job 的结算跟着作废，
+    报错文本还是「pending rollback」这种看不出是谁弄坏的话。
+    2026-12-08 实测：改之前这条抛 `PendingRollbackError`。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    seen: list[BaseException] = []
+
+    def break_the_flush(session: Session, _claimed: ClaimedJob) -> None:
+        try:
+            session.add(Tenant(name="甲", slug="dup-slug"))
+            session.flush()
+            session.add(Tenant(name="乙", slug="dup-slug"))
+            session.flush()  # IntegrityError：slug 上是 UNIQUE
+        except IntegrityError as exc:  # 抓住只是为了留下原始异常，随后原样交回 run_once
+            seen.append(exc)
+            raise
+
+    results = run_once(
+        db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: break_the_flush}
+    )
+
+    assert len(seen) == 1 and isinstance(seen[0], IntegrityError)
+    assert len(results) == 1
+    assert not results[0].succeeded
+    assert results[0].error is seen[0]
+    row = _reload(db_session, job.id)
+    assert row.status == JobStatus.PENDING.value
+    assert "IntegrityError" in (row.last_error or "")
+    assert row.attempts == 1
+    assert row.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+
+
+def test_a_failed_handler_leaves_no_partial_business_write(db_session: Session) -> None:
+    """handler 没跑完，它的业务写入一条都不该落住——结算照常退避。
+
+    「跑失败了却把半个 handler 的写入提交掉，然后重跑一遍」是把幂等责任推给每一个 handler，
+    而这一层的重跑是**常态路径**（`attempts` / `max_attempts` 就在为此服务）。所以口径是：
+    handler 的写入只有在 handler 返回之后才随结算一起提交；「抛异常」与「进程崩溃」两种形状
+    因此得到同一种结果（都不留业务写入），不再有今天这种「崩溃全丢、抛异常全留」的不一致。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    marker = "handler-partial-write"
+
+    def half_done(session: Session, _claimed: ClaimedJob) -> None:
+        session.add(Tenant(name="半成品", slug=marker))
+        session.flush()  # 落库了，但 handler 还没返回
+        raise RuntimeError("第二步炸了")
+
+    results = run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: half_done})
+
+    assert not results[0].succeeded
+    assert results[0].settled_as == JobStatus.PENDING
+    assert _slug_count(db_session, marker) == 0
+    assert _reload(db_session, job.id).attempts == 1
+
+
+def test_a_successful_handler_is_committed_together_with_the_settlement(
+    db_session: Session,
+) -> None:
+    """配对用例：handler 返回之后，它的写入与结算落在同一个事务里，一起可见。
+
+    只钉「失败丢弃」会把这条也一起改掉——那等于把 `JobHandler` 协议里
+    「handler 用同一个 Session 写业务表，跑成功才记账」那句承诺废掉。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    marker = "handler-committed-write"
+
+    def write_business_row(session: Session, _claimed: ClaimedJob) -> None:
+        session.add(Tenant(name="写成功", slug=marker))
+
+    results = run_once(
+        db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: write_business_row}
+    )
+
+    assert results[0].succeeded
+    assert _slug_count(db_session, marker) == 1
+    row = _reload(db_session, job.id)
+    assert row.status == JobStatus.SUCCEEDED.value
+    assert row.finished_at == T0
 
 
 def test_run_once_passes_the_row_snapshot_to_the_handler(db_session: Session) -> None:
@@ -1570,13 +1688,28 @@ def test_the_worker_layer_never_imports_settings() -> None:
     assert offenders == []
 
 
-def test_the_worker_layer_does_not_open_a_transaction() -> None:
-    """`session.commit` 不许出现在这一层：只 flush 的口径由源码钉住（运行时由上一条回滚用例钉）。"""
+def test_only_the_step_driver_opens_a_transaction() -> None:
+    """提交点只允许出现在 `runner.py`，且恰好两处；原语层连 `.commit(` 这个字样都不许有。
+
+    分工是「原语只 flush，单步驱动器管事务」：`claim_next_jobs` / `succeed` / `fail` /
+    `reclaim_stale` / `enqueue` 要能被调用方拼进自己的 unit of work（`enqueue` 尤其必须——
+    它通常与「落 version 行」「记审计」同事务），一旦它们在内部提交，调用方的原子性就被
+    悄悄废掉，而这不会有任何报错。
+    钉**数量**而不是只钉位置：今天往 runner 里再加一处提交（例如「结算前先提交」）就会红，
+    那正是需要重新裁决边界的时候，不该由一次顺手改动代劳。
+    `session.rollback()` 也只在 runner 的失败分支成立，且前提是领取已经提交——原样搬到
+    原语层就会把调用方的工作一起回滚掉，所以那一侧继续全禁。
+    """
     root = Path(workers_pkg.__file__).resolve().parent
     for path in sorted(root.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        assert ".commit(" not in source, f"{path.name} 里出现了 commit"
-        assert ".rollback(" not in source, f"{path.name} 里出现了 rollback"
+        if path.name != "runner.py":
+            assert ".commit(" not in source, f"{path.name} 里出现了提交"
+            assert ".rollback(" not in source, f"{path.name} 里出现了回滚"
+            continue
+        # 注释里讲口径会出现这两个字样，所以按真调用数：`session.commit()` 两处、`rollback` 一处
+        assert source.count("session.commit()") == 2, "领取后一处、每条结算后一处"
+        assert source.count("session.rollback()") == 1, "只有 handler 失败那一条分支回滚"
 
 
 def test_the_claim_lease_constant_comes_from_the_model() -> None:

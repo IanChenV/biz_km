@@ -138,8 +138,12 @@ def claim_next_jobs(
     另外 10 条、与 A **零重叠**；把 `SKIP LOCKED` 去掉后 B 等满 `innodb_lock_wait_timeout`
     被服务端拒成 1205——这一句才是「不重领」的真正来源，`FOR UPDATE` 单独存在只保证互斥。
 
-    只 `flush` 不 `commit`：租约要与 handler 的写入落在同一个事务里，否则「领取已提交、
-    进程在跑 handler 前挂掉」会留下一条没人持有的 running 任务，等满整个租期才被回收。
+    只 `flush` 不 `commit`：本函数是原语，要能被调用方拼进自己的 unit of work。**提交点由
+    `runner.run_once` 负责**（领取之后一处）。这不是细节偏好：租约若不与 handler 的写入拆开
+    落库，别的 worker 与 `reclaim_stale` 都看不见这条 running，于是「进程崩了靠回收捞回来」
+    退化成「连崩几次都不会被捞回来」，而下面那句「`attempts` 挂在领取上」也就拦不住任何崩溃。
+    先提交换来的一条「没人持有、等满整个租期（900 秒）才被回收」的 running **不是缺陷**，
+    而是我们对「handler 挂死但进程还活着」唯一能有的上界——`renew` 停下来就是租约到期的信号。
     """
     worker = require_worker_id(worker_id)
     moment = require_naive_utc(now, "now")
@@ -197,6 +201,16 @@ def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bo
     本 Session 里根本读不出来，续租会把租约从新持有者手里抢回来（实测：易主后仍返回 True）。
     加锁不只是顺手：`renew` 与 `reclaim_stale` 之间存在读后写窗口，无锁的续租会在回收器
     刚写好的那一行上再盖一次 `locked_at`。
+
+    **别在 handler 里用同一个 Session 心跳续租，那样是无效的。** `runner.run_once` 把
+    「handler 的写入 + 结算」圈在一个事务里、跑完才提交，所以 handler 中途写的 `locked_at`
+    在 job 结束前对别的连接根本不可见——回收器照旧按领取那一刻的租约判过期。真正能挡住
+    误回收的心跳必须**自己提交**，也就是另开一条连接（独立 Session / 独立线程）+ 独立的
+    `commit`，那属于部署轮（常驻循环）的范围，且只能在真 MySQL 上证（SQLite 丢掉
+    `SKIP LOCKED`，同线程还共用一条连接，本机连「看不见」这件事都复现不出来）。
+    同一族的诱惑是「给长任务（embed）单独放宽租期」：没有真心跳时，把 900 秒调到 30 分钟
+    只是把「误回收一条还在跑的任务」换成「一条真死掉的行要等 30 分钟才被捞回来」，
+    方向同样是错的。有心跳之后这个常数就不敏感了，所以先做心跳，不动 `CLAIM_TIMEOUT_SECONDS`。
     """
     worker = require_worker_id(worker_id)
     moment = require_naive_utc(now, "now")
