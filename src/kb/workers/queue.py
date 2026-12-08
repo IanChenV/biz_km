@@ -46,6 +46,7 @@ from ..db.models.enums import JobKind
 from ..db.models.job import DEFAULT_MAX_ATTEMPTS
 from .checks import require_naive_utc, require_positive_id
 from .errors import JobStateError
+from .payload import copy_payload
 
 __all__ = ["enqueue"]
 
@@ -216,7 +217,9 @@ def _insert(
     job = IngestJob(
         tenant_id=tenant_id,
         kind=kind,
-        payload=dict(payload or {}),  # 拷贝：调用方之后再改它那个 dict 改不到这一行
+        # 深拷贝：调用方之后再改它那个 dict（含**内层** list / dict）改不到这一行。
+        # 浅拷贝只隔开顶层，内层还是同一个对象——而 JSON 列没有变更跟踪，改动既不落库也不报错。
+        payload=copy_payload(payload),
         dedupe_key=dedupe_key,
         document_id=document_id,
         version_id=version_id,

@@ -21,7 +21,8 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
    （MySQL 的 UNIQUE 不管多个 NULL）；`document_id` / `version_id` 的引用校验走 409
    而不是让外键炸成 500；`kind` / `dedupe_key` 的形状错误走 ValueError；
    兜底回读也解释不了的冲突原样外抛
-3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞
+3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞；
+   交出去的 payload 快照逐层只读，非 Mapping 的 payload 在触库前就拒
 4. 续租：只有当前持有者能续，其余一律 False 且不改行
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
 6. 退避纯函数：单调不减、有上限、天文数字的 attempts 不溢出
@@ -41,7 +42,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
 
 import kb.workers as workers_pkg
@@ -407,10 +408,64 @@ def test_the_payload_is_copied_not_aliased(db_session: Session) -> None:
     assert dict(_reload(db_session, job.id).payload) == {"attempt": 1}
 
 
+def test_a_nested_payload_is_copied_too(db_session: Session) -> None:
+    """深到**内层容器**才算拷贝过：改调用方那个 list，已入队的那一行不能动。
+
+    上一条只比顶层，`dict(payload)` 那样的浅拷贝也算通过。而浅拷贝恰恰是真实故障形状——
+    `payload["ids"]` 仍是同一个 list 对象，调用方 append 之后这一行的内存副本就跟着变，
+    但 JSON 列没有变更跟踪，于是库里那一行与内存里那一行悄悄分叉（既不 UPDATE 也不报错）。
+    """
+    payload: dict[str, Any] = {"ids": [1, 2], "opts": {"separator": "/"}}
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.CHUNK, payload=payload)
+
+    payload["ids"].append(3)
+    payload["opts"]["separator"] = "::"
+    assert job.payload is not payload
+    assert job.payload["ids"] is not payload["ids"]
+    assert dict(_reload(db_session, job.id).payload) == {
+        "ids": [1, 2],
+        "opts": {"separator": "/"},
+    }
+
+
+def test_the_snapshot_reaches_the_written_payload_after_a_commit(db_session: Session) -> None:
+    """快照里的 payload 取的是**列里那一份**，不是调用方手里那个 dict 的现值。
+
+    入队后先落库再领取，中途把原 dict 改成别的形状，领取到的仍是库里那一条——这条与上一条
+    合起来才说明「拷贝」发生在入队那一刻，而不是靠后面的复制补救。
+    """
+    payload: dict[str, Any] = {"ids": [7]}
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, payload=payload)
+    db_session.commit()
+    payload["ids"] = [8]
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=1)
+    assert [c.job_id for c in claimed] == [job.id]
+    assert claimed[0].payload["ids"] == (7,)
+
+
 def test_missing_payload_becomes_an_empty_dict(db_session: Session) -> None:
     """`payload` 列 NOT NULL：不传要落 `{}` 而不是 None（None 会在 MySQL 上撞 1048）。"""
     job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
     assert _reload(db_session, job.id).payload == {}
+
+
+def test_a_set_inside_the_payload_dies_at_the_flush(db_session: Session) -> None:
+    """`payload.py` 那句「set 不递归」的前提在这里，别让它变成民间说法。
+
+    两个拷贝函数只认 Mapping 与 list/tuple，`set` 原样透出。之所以敢这样，是因为 JSON 列的
+    序列化器就是 `json.dumps`，它遇到 set 在 flush 期就炸——于是「库里的 payload 含 set」这个
+    形状经本层写入路径不存在，领取侧也就永远冻不到一个 set。**如果哪天这个前提变了**（比如换
+    了自定义 serializer 或 SQLAlchemy 开始把 set 串化），`freeze_payload` 会悄悄交出一个可变的
+    set，那条只读承诺就漏了一个洞——所以这一条要红给人看。
+    """
+    job = IngestJob(tenant_id=1, kind=JobKind.PARSE, payload={"ids": {1, 2}})
+    db_session.add(job)
+
+    with pytest.raises(StatementError) as exc_info:
+        db_session.flush()
+    assert isinstance(exc_info.value.orig, TypeError)
+    assert "set" in str(exc_info.value.orig)
 
 
 @pytest.mark.parametrize(
@@ -772,6 +827,42 @@ def test_limit_caps_the_batch_and_defaults_to_the_module_constant(db_session: Se
         .where(IngestJob.status == JobStatus.PENDING.value)
     )
     assert remaining == total - len(first) - len(second)
+
+
+def test_the_snapshot_payload_is_read_only_at_every_depth(db_session: Session) -> None:
+    """handler 往 payload 里塞中间结果，必须在**任何深度**都是 TypeError，而不是静默丢弃。
+
+    只冻顶层时 `job.payload["opts"]["stage"] = "done"` 会写进库里的内层 dict 却不会 UPDATE
+    （JSON 列没有变更跟踪），于是 handler 以为记上了、下一轮领取又看不见——比报错难查一个数量级。
+    list 冻成 tuple 因此不是洁癖：它是「这一份是只读快照」唯一的机器证据。
+    """
+    enqueue(
+        db_session,
+        tenant_id=1,
+        kind=JobKind.PARSE,
+        payload={"opts": {"stage": "start"}, "ids": [1, 2]},
+    )
+
+    snapshot = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=1)[0]
+    with pytest.raises(TypeError):
+        snapshot.payload["added"] = 1  # type: ignore[index]
+    with pytest.raises(TypeError):
+        snapshot.payload["opts"]["stage"] = "done"  # type: ignore[index]
+    with pytest.raises(AttributeError):
+        snapshot.payload["ids"].append(3)  # type: ignore[attr-defined]
+    assert snapshot.payload["ids"] == (1, 2)
+    assert _reload(db_session, snapshot.job_id).payload["opts"] == {"stage": "start"}
+
+
+def test_a_non_string_payload_is_refused_before_the_flush(db_session: Session) -> None:
+    """payload 的形状是 JSON **对象**：给 list / 字符串要在触库前报 ValueError。
+
+    不挡的话，报错会落到 SQLAlchemy 的 JSON 序列化或 MySQL 1525 那一族，栈顶离入队点很远，
+    而事实只是「调用方传错了形状」——与本层「形状错误走 ValueError 且挡在触库之前」同一条。
+    """
+    with pytest.raises(ValueError, match="payload"):
+        enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, payload=["a", "b"])  # type: ignore[arg-type]
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
 
 
 def test_a_negative_worker_id_shape_is_rejected(db_session: Session) -> None:

@@ -29,10 +29,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from types import MappingProxyType
 
 from sqlalchemy import ColumnElement, or_, select
 from sqlalchemy.orm import Session
@@ -41,6 +40,7 @@ from ..db.models import IngestJob
 from ..db.models.enums import JobKind, JobStatus
 from ..db.models.job import CLAIM_TIMEOUT_SECONDS
 from .checks import require_limit, require_naive_utc, require_positive_id, require_worker_id
+from .payload import freeze_payload
 
 __all__ = [
     "CLAIM_BATCH_LIMIT",
@@ -59,8 +59,12 @@ class ClaimedJob:
     """领取到那一刻的行快照。
 
     给 handler 的是 DTO 而不是 ORM 实体：实体在 session 里，handler 顺手 `job.status = ...`
-    就能把状态机改掉，而状态机只允许本模块写。`payload` 用 `MappingProxyType` 罩住——
-    它是 JSON 列的 dict，handler 往里塞中间结果会连同 job 一起被 flush 掉。
+    就能把状态机改掉，而状态机只允许本模块写。
+
+    `payload` 走 `freeze_payload`（`payload.py`）——**逐层**只读的深拷贝。只拷顶层不够：
+    内层那个 list 还是库里那一行的同一个对象，handler `append` 一下就写进了 JSON 列的内存副本，
+    而 JSON 列不带变更跟踪，于是那次写入既不会落库、也不会出现在下一次领取里，两侧静默分叉。
+    反过来，只深拷贝不冻结也不够：写进去会「成功」再被丢掉。冻结后 handler 拿到的是 `TypeError`。
 
     `attempts` 是**本次领取之后**的计数（与库里那一行一致），所以「第 1 次跑」是 1。
     """
@@ -70,7 +74,7 @@ class ClaimedJob:
     kind: JobKind
     document_id: int | None
     version_id: int | None
-    payload: object
+    payload: Mapping[str, object]
     attempts: int
     max_attempts: int
     dedupe_key: str | None
@@ -86,7 +90,7 @@ def _snapshot(row: IngestJob, worker_id: str, now: datetime) -> ClaimedJob:
         kind=JobKind(row.kind),
         document_id=row.document_id,
         version_id=row.version_id,
-        payload=MappingProxyType(dict(row.payload or {})),
+        payload=freeze_payload(row.payload),
         attempts=row.attempts,
         max_attempts=row.max_attempts,
         dedupe_key=row.dedupe_key,

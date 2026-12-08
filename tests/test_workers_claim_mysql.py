@@ -413,9 +413,11 @@ def test_the_payload_round_trips_chinese_and_numbers(sessions: tuple[Session, Se
     claimed = claim_next_jobs(first, worker_id=WORKER_A, now=T0, kinds=[JobKind.CHUNK], limit=1)
     assert [c.job_id for c in claimed] == [job_id]
     snapshot = claimed[0]
-    assert dict(snapshot.payload) == payload
+    assert dict(snapshot.payload) == {**payload, "标记": ("甲", "乙")}
     assert isinstance(snapshot.payload["max_tokens"], int)
-    assert snapshot.payload["标记"] == ["甲", "乙"]
+    # list 在快照里是 tuple：领取层逐层冻结（`workers/payload.py`），不是 MySQL 的 JSON 规范化。
+    # 写在这里是因为它会以「类型对不上」的形态出现在 handler 侧，而那时没人会往这里想。
+    assert snapshot.payload["标记"] == ("甲", "乙")
 
 
 # ---------------------------------------------------------------------------
