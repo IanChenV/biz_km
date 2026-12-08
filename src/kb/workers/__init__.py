@@ -54,7 +54,7 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    可能长过租期时才值得打开，而「长过租期」这件事只有 handler 自己的 deadline 说得清。
 
 另外四条口径值得在改代码前读一遍。前两条是**同一条边界的两侧**——交给调用方的是快照，不是行
-本身；后两条属于「错了也不报错」的三值逻辑 / 时钟形状：
+本身；后两条属于「不写守卫就会悄悄错」的形状——SQL 三值逻辑与时钟方向：
 
 - **`payload` 的两个方向各拷一次，形状不同**（`payload.py`）：入队时深拷贝进列（调用方之后再
   改它那个 dict，含内层 list / dict，都改不到这一行）；领取时逐层冻结进快照（handler 往里塞
@@ -72,6 +72,12 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 - **时间一律用调用方传入的 naive UTC，不用 `func.now()`。** `now()` 取会话时区（实测设成
   `+08:00` 立刻偏 8 小时），而租约判定拿这一列跟应用侧时间比——混用会让租期凭空差 8 小时。
   入口用 `require_naive_utc` 直接拒掉 tz-aware 的入参，宁可炸也不要悄悄错。
+  同一件事的另一半是**方向**：`ingest_job.locked_at` 只许变新（`claim.renew` 里的
+  `_require_clock_moves_forward`，相等放过）。因为写它的是**两个时钟**——注入的 `now` 与心跳的
+  `clock`——而回拨在数据库那一层毫无异常（只是一句写入更小值的 UPDATE），它只是喂给
+  `reclaim_stale` 一条「早就过期」的 running 行，于是正在跑的任务被抢走、`attempts` 白烧一轮。
+  心跳把 `ValueError` 族分诊成**永久**失败并停线程（`heartbeat._beat`），其余异常当抖动继续敲。
+
 - **`run_after IS NULL` 可领，`locked_at IS NULL` 的 running 行可回收。** 两处都是 SQL 三值
   逻辑：漏掉 `OR ... IS NULL` 分支会让新入队的任务永远领不到、或让一条脏行永远卡在 running，
   两种都零报错、零超时。见 `claim._due_clause` 与 `settle._stale_predicate`。

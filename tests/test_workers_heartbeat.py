@@ -25,8 +25,9 @@
    tz-aware 的 clock、坏 job_id / worker_id 一律在触库之前拒
 2. 一次 tick：提交后别的连接立刻读得到（核心性质）；**同 Session 续租读不到**（反向对照，
    就是本轮修掉的形态）；心跳不提交调用方的事务；易主 / 已结算的行返回 False 且不写任何东西
-3. 线程：会持续续租且 `stop()` 后线程真退出；单轮异常只记账不杀循环；发现易主就不再敲库；
-   被卡住的那一拍要如实报「没停下来」
+3. 线程：会持续续租且 `stop()` 后线程真退出；失败按**永久 / 瞬时**分诊——`ValueError` 族（时钟、
+   入参这类调用方 bug）记账后停心跳，其余异常（抖动）记账后继续敲，两个方向各一条用例；
+   发现易主就不再敲库；被卡住的那一拍要如实报「没停下来」
 4. 与 `run_once` 的接线：handler 还在跑时租约已在动；不传工厂则一条线程都不起；失败分支不留
    线程；结算必须排在心跳停下之后；账目随 `JobRunResult` 交给调用方
 """
@@ -153,6 +154,23 @@ class _Clock:
         current = self._moment
         self._moment = current + self._step
         return current
+
+
+class _RewindingClock:
+    """第一拍新于领取时刻、第二拍回到过去：正好命中 `renew` 的时钟方向守卫。
+
+    不能只用一个固定旧时刻——那样第一拍就失败，测到的是「一拍都没打成」，
+    而这里要的是「续上过，然后撞上形状错」。
+    """
+
+    def __init__(self) -> None:
+        self._ticks = 0
+
+    def __call__(self) -> datetime:
+        self._ticks += 1
+        if self._ticks == 1:
+            return T0 + timedelta(minutes=9)
+        return T0 + timedelta(minutes=1)
 
 
 def _heartbeat(
@@ -434,6 +452,44 @@ def test_a_failing_tick_is_recorded_and_the_loop_keeps_trying(
     assert len(attempts) >= 2, "第一轮失败后循环必须继续"
     assert report.failures, "第一轮失败要留下痕迹，否则运维不知道租约曾悬空过一整个间隔"
     assert "connection reset by peer" in report.failures[0]
+    assert report.stopped is True
+
+
+def test_a_shape_error_stops_the_loop_instead_of_hammering_the_db(
+    queue_engine: Engine, job_id: int
+) -> None:
+    """**永久性**失败（`ValueError` 族）停心跳，**瞬时性**失败（其余异常）继续敲——两者必须分开。
+
+    与上面那条 `RuntimeError` 的用例成对。形状错不会自愈：时钟回拨、时钟带时区、worker_id 坏掉，
+    每一拍的输入都一样，于是「记账之后继续」会把心跳变成一条**永远失败、每 10 毫秒敲一次库**的
+    循环，把续租做成对 `ingest_job` 的压测，而账目里只有一堆重复文本。
+
+    停掉是严格更安全的方向：租约不再被推前，那一行回到「到期由 `reclaim_stale` 捞回」这个旧兜底
+    ——也就是心跳没开时的行为。反过来若把形状错也当抖动，唯一的表现是「日志里多了几行」，
+    而队列里躺着一卡到底的行。
+    """
+    calls: list[int] = []
+
+    def factory() -> Session:
+        calls.append(1)
+        return Session(queue_engine)
+
+    beat = LeaseHeartbeat(
+        factory,
+        job_id=job_id,
+        worker_id=WORKER,
+        interval_seconds=FAST_INTERVAL,
+        clock=_RewindingClock(),
+    )
+    beat.start()
+    _wait_for(lambda: len(calls) >= 2)
+    report = beat.stop()
+
+    assert report.renewals == 1, "第一拍必须真的续上，否则测的是连不上库而不是时钟坏了"
+    assert report.lost is False, "形状错不是易主——记成 lost 会把调用方引向「放弃这条任务」"
+    assert report.failures, "停掉之前必须留痕，否则运维只看到一个不再动的租约"
+    assert "locked_at" in report.failures[0]
+    assert len(calls) == 2, "形状错不会自愈，还继续开连接就是对队列表压测"
     assert report.stopped is True
 
 

@@ -25,7 +25,8 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
    交出去的 payload 快照逐层只读，非 Mapping 的 payload 在触库前就拒；`limit` 有**上下**两界
    （批量入口锁的是行，不是读几列）；三个复制进本层的列宽常量按**列名**与模型比对——
    注释里不写 `job.py` 的行号，那种坐标自己会烂
-4. 续租：只有当前持有者能续，其余一律 False 且不改行
+4. 续租：只有当前持有者能续，其余一律 False 且不改行；时钟**只许变新不许变旧**（相等放过），
+   判序是先持有者后方向——把回拨伪装成易主会让 worker 白丢一次已跑完的结果
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`；出口是
    `JobSettlement` 快照而不是实体，因此凡要断言列值（`run_after` / `last_error` / `locked_by`）
    一律走 `_reload` 回库读
@@ -1044,6 +1045,77 @@ def test_renew_only_works_on_a_running_row(db_session: Session, status: JobStatu
         status is JobStatus.RUNNING
     )
     assert _reload(db_session, job.id).locked_at == (at if status is JobStatus.RUNNING else T0)
+
+
+def test_a_backwards_clock_cannot_rewind_the_lease(db_session: Session) -> None:
+    """`renew` 只许把 `locked_at` 写**新**，写旧要报错，不能静默回拨。
+
+    要挡的形态：`run_once` 的 `now` 由调用方注入，心跳用的是自己的 `clock`（默认 `utc_now`），
+    于是**两个时钟在写同一列**。后一拍若拿到更旧的值，租约就被往回拨——而 `reclaim_stale` 的谓词
+    是 `locked_at < now - CLAIM_TIMEOUT`，一次回拨能让一条**正在跑**的行立刻被判过期并被别人抢走，
+    两个 worker 各跑一遍同一个 handler，账面上一切正常。
+
+    三个选项里为什么选报错：
+
+    - **返回 False 不行**：False 的语义是「我已不是持有者，放弃这条任务」，而此刻我确实是持有者，
+      只是手里的时钟坏了。伪装成易主会让 worker 丢弃已经跑出来的结果去重跑一遍。
+    - **照旧写进去不行**：那是把故障推迟成误回收，而误回收在这里不可逆（`attempts` 挂在领取上，
+      抢一次烧一次预算）。
+    - **不用 `AppError`/409**：409 那一族在本层说的是「两侧不一致 / 租约真的没了」，那是可恢复的
+      运行期状态；注入一个过去的时间是**调用方的 bug**，与 `checks.require_*` 同族走 ValueError。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    ahead = T0 + timedelta(minutes=5)
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=ahead) is True
+
+    earlier = T0 + timedelta(minutes=1)
+    with pytest.raises(ValueError, match="locked_at") as exc_info:
+        renew(db_session, job_id=job.id, worker_id=WORKER, now=earlier)
+    # 报错要点名两侧，调用方才分得清是心跳的时钟坏了还是注入的 now 坏了
+    assert ahead.isoformat() in str(exc_info.value)
+    assert earlier.isoformat() in str(exc_info.value)
+    # 而且是**先判后写**：半截回拨比干脆拒绝难查得多
+    assert _reload(db_session, job.id).locked_at == ahead
+
+
+def test_the_lease_clock_may_stay_put_rather_than_rewind(db_session: Session) -> None:
+    """与上一条成对：判据是「不许变旧」，不是「必须严格变新」，所以相等必须放过。
+
+    写成 `<=` 会挡掉正常路径——`run_once` 用同一个注入的 `now` 走完领取，测试里也常拿固定时刻
+    连打几拍。而报错的样子与「时钟真的坏了」完全一样，那种假故障比漏判更难归因。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=T0) is True
+    assert _reload(db_session, job.id).locked_at == T0
+
+
+def test_a_backwards_clock_from_a_non_holder_is_still_just_false(db_session: Session) -> None:
+    """顺序是刻意的：**先判持有者，再判时钟方向**。
+
+    反过来会让「行早被别人领走 + 我手里的时钟也旧」这个组合抛 ValueError——把一个常规的竞争结果
+    变成异常路径，而 `renew` 返回 False 的整条契约就是「正常竞争不该 try/except」。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    _handed_over(db_session, job.id, "worker-b")
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=T0 - timedelta(hours=1)) is False
+
+
+def test_a_running_row_without_a_lease_stamp_still_accepts_any_clock(db_session: Session) -> None:
+    """`locked_at IS NULL` 的 running 行没有基准可比，不能因为比不出来就拒绝续租。
+
+    这种行只可能来自库外写入（`_job` 直接造），`reclaim_stale` 已把 NULL 当「最该回收」处理。
+    续租这一侧若拿 NULL 报 ValueError，那条脏行就**永远修不好**：持有者每敲一拍都被拒，
+    `locked_at` 照旧是 NULL。没有基准时的正确做法是接受并写下第一个值。
+    """
+    job = _job(db_session, status=JobStatus.RUNNING, locked_by=WORKER, locked_at=None)
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=T0) is True
+    assert _reload(db_session, job.id).locked_at == T0
 
 
 def test_renew_on_an_absent_job_is_false(db_session: Session) -> None:

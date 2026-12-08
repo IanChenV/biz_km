@@ -193,6 +193,38 @@ def claim_next_jobs(
     return tuple(claimed)
 
 
+def _require_clock_moves_forward(row: IngestJob, moment: datetime) -> None:
+    """同一行的 `locked_at` 只许变新。写旧是调用方的 bug，当场拒。
+
+    为什么这一列必须单调：**两个时钟在写它**。`run_once` 的 `now` 由调用方注入，心跳用的是自己的
+    `clock`（默认 `utc_now`）——生产里两者是同一个墙上时钟，测试与任何「注入过去时刻」的调用方会
+    让它们分叉。后果不是「时间不好看」：`reclaim_stale` 的谓词是 `locked_at < now - 租期`，一次
+    回拨能让一条**正在跑**的行立刻被判过期并被别的 worker 抢走，两个进程各跑一遍同一个 handler，
+    而 `attempts` 挂在领取上，抢一次烧一次重试预算。
+
+    三个口径：
+
+    - **相等放过**（严格 `<` 才拒）。判据是「不许变旧」不是「必须变新」：`run_once` 用同一个注入
+      的 `now` 走完领取，测试里也常拿固定时刻连打几拍，写成 `<=` 会把正常路径变成假故障。
+    - **NULL 没有基准**，直接接受。`locked_at IS NULL` 的 running 行只来自库外写入，
+      拿它报错等于让那条脏行永远修不好（每拍都被拒，列照旧是 NULL）。
+    - **抛 ValueError 而不是返回 False / 不是 AppError**。False 说的是「我已不是持有者」，而此刻
+      持有者就是我；409 那一族在本层说的是「两侧不一致 / 租约真的没了」，那是可恢复的运行期状态。
+      注入一个过去的时间是调用方的 bug，与 `checks.require_*` 同族。心跳据此把它分诊成**永久**
+      失败并停下线程（`heartbeat._beat`）。
+
+    放在持有者校验**之后**：别人已经领走的行不该因为我的时钟旧而抛异常，那会把常规竞争结果
+    做成异常路径。
+    """
+    current = row.locked_at
+    if current is not None and moment < current:
+        raise ValueError(
+            f"续租时刻 {moment.isoformat()} 早于任务 {row.id} 现有的 locked_at "
+            f"{current.isoformat()}：租约只许变新。注入的 now 与心跳的 clock 在写同一列，"
+            "往回拨会让正在跑的行被 reclaim_stale 立刻判过期并被抢走"
+        )
+
+
 def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bool:
     """把租约推前到 `now`。返回是否续上了。
 
@@ -219,6 +251,10 @@ def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bo
     `run_once(..., heartbeat_session_factory=...)` 打开。本函数仍是它的内部实现：
     判断「我还持有吗」的口径只有这一处，心跳不另写一套。
 
+    **时钟方向**：本函数也是 `locked_at` 的唯一权威写入点，所以「只许变新」这条不变式写在它
+    身上（`_require_clock_moves_forward`）。领取那一步不判——它建立的正是基准，而且重领时
+    `locked_at` 要么已被退回逻辑清成 NULL，要么本来就该被新持有者覆盖。
+
     同一族的诱惑是「给长任务（embed）单独放宽租期」：心跳没开时，把 900 秒调到 30 分钟只是
     把「误回收一条还在跑的任务」换成「一条真死掉的行要等 30 分钟才被捞回来」，方向同样是错的。
     开了心跳之后这个常数就不敏感了（它只决定「多久没拍算死」），所以要动长任务的租期，
@@ -237,6 +273,7 @@ def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bo
         return False
     if row.status != JobStatus.RUNNING or row.locked_by != worker:
         return False
+    _require_clock_moves_forward(row, moment)
     row.locked_at = moment
     session.flush()
     return True

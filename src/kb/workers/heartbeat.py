@@ -14,9 +14,12 @@ Session，而 `runner.run_once` 把「handler 的业务写入 + 结算」圈在*
    错过一次易主（见 `claim.py` 里 `session.get` 那段实测）。
 2. **第一拍立刻打**，不等一个间隔。理由不是快，是早失败：如果这条连接根本连不上库，
    现在就知道，而不是等满 300 秒后才发现租约早就被回收了。
-3. **丢行即停，失败不停**。`renew` 返回 False 是终局判定（行不存在 / 不是我的 / 已结算），
-   继续敲库只是给队列表加锁压力；一次异常则只是抖动，把它当「租约没了」会把**进程还活着**的
-   任务交给回收器判死——那正是本轮要消除的误回收。真正的止损条件是租约到期。
+3. **停与不停按永久性分诊，不按「出没出异常」。** 三种形状三个答案：`renew` 返回 False 是终局
+   判定（行不存在 / 不是我的 / 已结算），停；`ValueError` 族（时钟回拨、时钟带时区、入参坏）
+   是调用方的 bug，下一拍的输入一模一样，所以也停——继续敲只是把续租做成压测；其余异常只是抖动，
+   把它当「租约没了」会把**进程还活着**的任务交给回收器判死，那正是本轮要消除的误回收，所以不停。
+   两个方向各有一条用例（`test_a_failing_tick_is_recorded_and_the_loop_keeps_trying` /
+   `test_a_shape_error_stops_the_loop_instead_of_hammering_the_db`），只测一边挡不住分诊写反。
 
 **能证到哪一步（2026-12-08 本机实测，不是推断）**：文件库 + 默认 `QueuePool` 下同进程两个
 Session 是两条物理连接，心跳提交后第三条连接立刻读得到，所以「独立连接 + 提交即可见」这一维
@@ -38,9 +41,10 @@ MVCC 下才成立，那条在 `tests/test_workers_claim_mysql.py`。
   handler **自己的超时**（LLM 走 `llm_total_budget_seconds`，embedding 与 HTTP 同理），
   所以「没有超时就没有心跳」不是矛盾句而是前置条件：handler 不带 deadline 时别开心跳。
 - **两个时钟在写同一列。** `run_once` 的 `now` 由调用方注入，心跳用的是 `clock`（默认
-  `utc_now`）。生产里两者是同一个墙上时钟；测试与任何「注入过去时刻」的调用方会让两者分叉，
-  而 `renew` 目前**不判方向**——后一拍若拿到更旧的值，会把租约往回拨。这是已登记的隐患，
-  不是这里的决定，见 MEDIUM 批次的「时钟方向守卫」。
+  `utc_now`）。生产里两者是同一个墙上时钟；测试与任何「注入过去时刻」的调用方会让两者分叉。
+  防线在 `claim.renew`：`_require_clock_moves_forward` 拒绝把 `locked_at` 写旧（相等放过），
+  抛 `ValueError`。本模块据此把那种失败分诊成**永久**并停线程——于是「租约被回拨」变成
+  「心跳提前收摊 + 一行 `failures`」，而不是「正在跑的行被回收器抢走」。
 """
 
 from __future__ import annotations
@@ -107,7 +111,8 @@ class HeartbeatReport:
     - `lost`：是否中途发现已不是持有者。为 True 时**这一条 job 的结果不该被采纳**，
       结算会抛 `LeaseLostError`，而这里给的是「为什么抛」的前因。
     - `failures`：拍与拍之间的异常文本（有上限，见 `_TRUNCATION_NOTE`）。非空但 `lost` 为
-      False 表示「悬空过一段时间」，是排查误回收时的第一手线索。
+      False 表示「悬空过一段时间」，是排查误回收时的第一手线索。类型名在文本里，所以判读要看着
+      它：`ValueError` 打头说明心跳**已因形状错提前停**（那一拍之后不再敲库），其余类型才是抖动。
     - `stopped`：线程是否在 join 时限内真退出。False 意味着后面可能**还有一拍在写**
       `locked_at`，而结算已经在路上——那是本模块最需要被看见的一种不干净。
     - `started`：`start()` 是否被调用过。用来区分「没开心跳」与「开了但一拍都没打成」。
@@ -256,13 +261,28 @@ class LeaseHeartbeat:
                 return
 
     def _beat(self) -> bool:
-        """一拍，返回「是否还要继续」。
+        """一拍，返回「是否还要继续」。分诊看的是**永久性**，不是「有没有出异常」。
 
-        后台线程没有可以抛回去的调用方，所以异常只能记账——但记账之后要继续，理由见模块
-        docstring 第 3 条：把一次抖动当成「租约没了」，等于自己制造了本轮要消除的误回收。
+        - `ValueError` 族 = 形状 / 时钟错（`checks.require_*` 与 `renew` 的方向守卫都走这一族）。
+          下一拍的输入一模一样，它不会自愈；继续敲等于把续租做成对 `ingest_job` 的压测，而账目里
+          只剩一串重复文本。所以**留痕之后停线程**：租约不再被推前，那一行回到「到期由
+          `reclaim_stale` 捞回」这个旧兜底——也就是心跳压根没开时的行为，严格更安全的一侧。
+        - 其余异常 = 抖动（连不上、撞锁、驱动层报错）。把它当「租约没了」会自己制造本轮要消除的
+          误回收，所以只记账、继续敲。理由见模块 docstring 第 3 条。
+
+        丢行不经过这里：`renew` 返回 False 本身就是终局判定。
         """
         try:
             return self.tick()
+        except ValueError as exc:
+            # 必须排在 `except Exception` 之前，否则永远进不来。
+            # 判据成立的前提是「库侧的坏不到 ValueError 这一族」：2026-12-09 逐个查过
+            # `sqlalchemy.exc`（SQLAlchemyError / DBAPIError / StatementError / OperationalError /
+            # InterfaceError / ProgrammingError / DisconnectionError / TimeoutError）、
+            # `sqlite3` 与 `pymysql.err` 的整套 DBAPI 异常，`issubclass(x, ValueError)` 全为 False。
+            # 所以这一支不会把一次抖动误判成坏配置；真误判了，代价也只是心跳早停，由租约兜住。
+            self._record_failure(exc)
+            return False
         except Exception as exc:
             self._record_failure(exc)
             return True
