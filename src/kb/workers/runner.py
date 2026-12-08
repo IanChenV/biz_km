@@ -91,6 +91,9 @@ class JobRunResult:
     `settled_as` 是结算后那一行的真实状态，不是本函数的意图：失败可能退回 pending（还能重试），
     也可能直接 failed（预算用尽）。把两者合成一个 bool 就没法回答「这条还要不要等」。
 
+    `settled_as` 直接取 `JobSettlement.status`（`settle.py`）——那已经是枚举成员，边界上归一
+    一次即可，不必在这里再包一层 `JobStatus(...)`。原先三处各包一次，等于三个可能分叉的口径。
+
     `error` 存的是异常对象本身而不是文案：调用方要的是能 `logger.exception` 的 traceback，
     而 `last_error` 那一列已经被裁到 1024 字符了。
 
@@ -195,7 +198,7 @@ def _run_one(
             job_id=job.job_id,
             kind=job.kind,
             succeeded=False,
-            settled_as=JobStatus(settled.status),
+            settled_as=settled.status,
             error=LookupError(f"kind {job.kind} 没有 handler"),
         )
 
@@ -217,7 +220,7 @@ def _run_one(
             job_id=job.job_id,
             kind=job.kind,
             succeeded=False,
-            settled_as=JobStatus(settled.status),
+            settled_as=settled.status,
             error=exc,
             heartbeat=lease.report,
         )
@@ -227,7 +230,7 @@ def _run_one(
         job_id=job.job_id,
         kind=job.kind,
         succeeded=True,
-        settled_as=JobStatus(settled.status),
+        settled_as=settled.status,
         error=None,
         heartbeat=lease.report,
     )

@@ -26,7 +26,9 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
    （批量入口锁的是行，不是读几列）；三个复制进本层的列宽常量按**列名**与模型比对——
    注释里不写 `job.py` 的行号，那种坐标自己会烂
 4. 续租：只有当前持有者能续，其余一律 False 且不改行
-5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
+5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`；出口是
+   `JobSettlement` 快照而不是实体，因此凡要断言列值（`run_after` / `last_error` / `locked_by`）
+   一律走 `_reload` 回库读
 6. 退避纯函数：单调不减、有上限、天文数字的 attempts 不溢出
 7. 超时回收：租约未到不得回收，`locked_at IS NULL` 的 running 行必须能回收（同 3 那一类）
 8. 单步执行器：异常走退避而不是掀掉事务；`BaseException` 不属于任务失败；**提交点在这一层
@@ -37,15 +39,19 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
 from __future__ import annotations
 
 import ast
+import dataclasses
 from collections.abc import Iterator
+from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlalchemy
 from sqlalchemy import UniqueConstraint, func, select, text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import DetachedInstanceError
 
 import kb.workers as workers_pkg
 from factories import make_document, make_kb, make_tenant, make_version
@@ -63,6 +69,7 @@ from kb.workers import (
     WORKER_ID_MAX_LENGTH,
     ClaimedJob,
     JobHandler,
+    JobSettlement,
     JobStateError,
     LeaseLostError,
     ReclaimResult,
@@ -1053,9 +1060,78 @@ def test_succeed_lands_the_terminal_state(db_session: Session) -> None:
     claim_next_jobs(db_session, worker_id=WORKER, now=T0)
 
     done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(seconds=30))
-    assert done.status == JobStatus.SUCCEEDED.value
-    assert done.finished_at == T0 + timedelta(seconds=30)
+    assert done.status is JobStatus.SUCCEEDED
     assert done.attempts == 1
+    row = _reload(db_session, job.id)
+    assert row.finished_at == T0 + timedelta(seconds=30)
+
+
+def test_the_settlement_is_a_snapshot_not_the_row(db_session: Session) -> None:
+    """`succeed` / `fail` 交出去的是结算 DTO，不是 `IngestJob` 实体。
+
+    返回实体时调用方 `settled.status = JobStatus.PENDING` 就能把状态机改掉——而「谁能写状态」
+    正是 `settle.py` 与 `claim.py` 分工的全部内容（领取只写 running，结算只写终态或退回）。
+    与 `ClaimedJob` 是同一条边界，只是这一半之前漏了。
+
+    第二个理由是「提交之后还读不读得动」：`run_once` 结算完就 commit，SQLAlchemy 会 expire
+    实例，之后再碰实体属性要么触发一次没人预期的 reload、要么在 Session 已关时直接
+    `DetachedInstanceError`。结算结果恰恰是调用方最想在跑完一批之后拿着做账的东西。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    settled = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0)
+    assert isinstance(settled, JobSettlement)
+    assert not isinstance(settled, IngestJob)
+    # 没有任何 ORM 仪表：它不是被 instrumented 的行，读它永远不会回库
+    assert sqlalchemy.inspect(settled, raiseerr=False) is None
+
+    with pytest.raises(FrozenInstanceError):
+        settled.status = JobStatus.PENDING  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        settled.attempts = 99  # type: ignore[misc]
+    assert _reload(db_session, job.id).status == JobStatus.SUCCEEDED.value
+
+
+def test_the_settlement_still_reads_after_the_row_leaves_the_session(
+    db_session: Session,
+) -> None:
+    """提交并逐出实例之后，结算快照必须照样读得动——这正是不返回实体的可观测差别。
+
+    `commit()` 默认 expire 所有实例，`expunge_all()` 再把它们与 Session 脱钩：换成返回实体，
+    此处读 `.status` 就是 `DetachedInstanceError`。这条不是洁癖：`run_once` 每条 job 结算后
+    都提交一次，调用方拿到返回值时行**必然**已经处于这个状态。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=1)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    job_id = job.id  # 后面 job 会与 Session 脱钩，那时连 `.id` 都读不动
+    settled = fail(db_session, job_id=job_id, worker_id=WORKER, now=T0, error="上游 502")
+    db_session.commit()
+    db_session.expunge_all()
+
+    # 同一时刻读实体就是 DetachedInstanceError——本用例第一版把 `job.id` 读在了逐出之后，
+    # 当场炸出这个错（2026-12-09 实测）。快照不受影响，因为它压根没有可 reload 的列。
+    with pytest.raises(DetachedInstanceError):
+        _ = job.status
+    assert settled.job_id == job_id
+    assert settled.status is JobStatus.FAILED
+    assert settled.attempts == 1
+
+
+def test_the_settlement_carries_only_the_columns_someone_actually_consumes() -> None:
+    """字段集是钉死的三个：`job_id / status / attempts`。
+
+    刻意**不加** `is_terminal` / `will_retry` / `finished_at` 这类「看起来总会用到」的属性——
+    生产代码只消费 `status`（`runner.py` 的 `settled_as`）与 `attempts`，多出来的每一个属性都
+    是一处「改错了也不会红」的死表面。同样的裁决见 `heartbeat.py` 的 `HeartbeatReport`。
+
+    列值（`run_after` / `last_error` / `locked_by` / `finished_at`）**不在**这里：那些要断言
+    「写进库了吗」，而断言快照对象的字段证不了这件事——重新读库才是证据，见本文件其余结算用例
+    一律走 `_reload`。
+    """
+    names = tuple(field.name for field in dataclasses.fields(JobSettlement))
+    assert names == ("job_id", "status", "attempts")
 
 
 def test_a_zombie_worker_cannot_settle(db_session: Session) -> None:
@@ -1123,8 +1199,9 @@ def test_the_authoritative_read_still_sees_our_own_pending_change(db_session: Se
     later = T0 + timedelta(seconds=5)
     assert renew(db_session, job_id=job.id, worker_id=WORKER, now=later) is True
     settled = succeed(db_session, job_id=job.id, worker_id=WORKER, now=later)
-    assert settled.status == JobStatus.SUCCEEDED.value
-    assert settled.locked_at == later
+    assert settled.status is JobStatus.SUCCEEDED
+    # locked_at 只能回库读：快照字段证明不了库里写住了
+    assert _reload(db_session, job.id).locked_at == later
 
 
 @pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED])
@@ -1150,14 +1227,17 @@ def test_fail_below_the_attempt_cap_requeues_with_backoff(db_session: Session) -
     claim_next_jobs(db_session, worker_id=WORKER, now=T0)
 
     again = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="embedding 上游 502")
-    assert again.status == JobStatus.PENDING.value
-    assert again.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
-    assert again.locked_by is None
-    assert again.locked_at is None
-    assert again.last_error == "embedding 上游 502"
+    assert again.status is JobStatus.PENDING
     assert again.attempts == 1
+    # 列一律回库读：`fail` 返回的是 `JobSettlement` 快照，不带这些列
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert fresh.locked_by is None
+    assert fresh.locked_at is None
+    assert fresh.last_error == "embedding 上游 502"
     # started_at 留着：它说的是「第一次开跑的时刻」，不是「现在在跑」
-    assert again.started_at == T0
+    assert fresh.started_at == T0
 
 
 def test_the_attempt_cap_boundary_is_a_pair(db_session: Session) -> None:
@@ -1171,16 +1251,19 @@ def test_the_attempt_cap_boundary_is_a_pair(db_session: Session) -> None:
 
     claim_next_jobs(db_session, worker_id=WORKER, now=T0)
     first = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="第一次")
-    assert first.status == JobStatus.PENDING.value, "attempts=1 < max_attempts=2 必须还能重试"
+    assert first.status is JobStatus.PENDING, "attempts=1 < max_attempts=2 必须还能重试"
+    first_run_after = _reload(db_session, job.id).run_after
 
     claim_next_jobs(db_session, worker_id=WORKER, now=T0 + timedelta(minutes=1))
     second = fail(
         db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=1), error="第二次"
     )
-    assert second.status == JobStatus.FAILED.value, "attempts=2 >= max_attempts=2 必须落终态"
-    assert second.run_after == first.run_after, "落终态不该再改 run_after，它是上次退避的历史值"
-    assert second.finished_at == T0 + timedelta(minutes=1)
-    assert second.last_error == "第二次"
+    assert second.status is JobStatus.FAILED, "attempts=2 >= max_attempts=2 必须落终态"
+    assert second.attempts == 2
+    fresh = _reload(db_session, job.id)
+    assert fresh.run_after == first_run_after, "落终态不该再改 run_after，它是上次退避的历史值"
+    assert fresh.finished_at == T0 + timedelta(minutes=1)
+    assert fresh.last_error == "第二次"
 
 
 def test_a_crash_loop_still_terminates(db_session: Session) -> None:
@@ -1212,10 +1295,11 @@ def test_the_error_text_is_capped_at_the_column_width(db_session: Session) -> No
     claim_next_jobs(db_session, worker_id=WORKER, now=T0)
     huge = "上游炸了：" + "x" * 5000
 
-    settled = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error=huge)
-    assert len(settled.last_error or "") <= 1024
-    assert (settled.last_error or "").startswith("上游炸了：")
-    assert "截断" in (settled.last_error or "")
+    fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error=huge)
+    stored = _reload(db_session, job.id).last_error or ""
+    assert len(stored) <= 1024
+    assert stored.startswith("上游炸了：")
+    assert "截断" in stored
 
 
 def test_last_error_survives_a_later_success(db_session: Session) -> None:
@@ -1230,8 +1314,8 @@ def test_last_error_survives_a_later_success(db_session: Session) -> None:
     claim_next_jobs(db_session, worker_id=WORKER, now=T0 + timedelta(minutes=1))
     done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=1))
 
-    assert done.status == JobStatus.SUCCEEDED.value
-    assert done.last_error == "第一次错了"
+    assert done.status is JobStatus.SUCCEEDED
+    assert _reload(db_session, job.id).last_error == "第一次错了"
 
 
 def test_settlement_leaves_the_lease_columns_as_forensics_on_a_terminal_row(
@@ -1245,7 +1329,8 @@ def test_settlement_leaves_the_lease_columns_as_forensics_on_a_terminal_row(
     claim_next_jobs(db_session, worker_id=WORKER, now=T0)
     done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0)
 
-    assert done.locked_by == WORKER
+    assert done.status is JobStatus.SUCCEEDED
+    assert _reload(db_session, job.id).locked_by == WORKER
     assert claim_next_jobs(db_session, worker_id="worker-b", now=T0 + timedelta(hours=1)) == ()
     assert reclaim_stale(db_session, now=T0 + timedelta(days=30)).requeued == ()
 

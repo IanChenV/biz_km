@@ -15,6 +15,11 @@
 最终成功的重试任务来说是「曾经错在哪」的唯一线索。清掉它们换来的是一张干净的表和一摊
 无法归因的重试。
 
+出参与 `claim.py` 是同一条边界：`succeed` / `fail` 返回 `JobSettlement` 快照，不是那一行本身
+（两条理由写在 `JobSettlement` 的 docstring 里）。后果要记着：**断言列值必须回库重读**——
+快照里的 `status` / `attempts` 是刚写完的值，而 `run_after` / `last_error` 压根不在快照里，
+「我们给它赋过值」不等于「库里写住了」。
+
 回收不再给 `attempts` +1：领取时已经记过一次，再加一次会让「进程被 OOM 杀掉」比
 「handler 正常抛异常」多消耗一倍重试预算——两种失败在账目上不该有区别。
 """
@@ -42,6 +47,7 @@ from .claim import CLAIM_BATCH_LIMIT
 from .errors import JobStateError, LeaseLostError
 
 __all__ = [
+    "JobSettlement",
     "ReclaimResult",
     "fail",
     "reclaim_stale",
@@ -50,6 +56,32 @@ __all__ = [
 
 #: 回收时写进 `last_error` 的话。要点名「租约」与「秒数」，否则运维只会看到一条莫名重试的任务
 _STALE_ERROR = "租约超时：超过 {seconds} 秒未结算，由回收器退回重试"
+
+
+@dataclass(frozen=True, slots=True)
+class JobSettlement:
+    """一次结算的落点。与 `ClaimedJob` 同一条边界：**给调用方快照，不给行本身**。
+
+    原先 `succeed` / `fail` 直接返回 `IngestJob` 实体，于是有两个坏处：
+
+    1. 调用方 `settled.status = ...` 就能改状态机，而「谁能写状态」正是本模块与 `claim.py`
+       分工的全部内容。实体在 Session 里，赋值就是一次待 flush 的 UPDATE。
+    2. `run_once` 每条 job 结算后都提交一次，而提交会 expire 实例——调用方之后读 `.status`
+       要么触发一次没人预期的 reload，要么在连接已关时直接 `DetachedInstanceError`。
+       结算结果恰恰是调用方最想在跑完一批之后拿来对账的东西。
+
+    只带**被消费的**三列：`status` 是唯一的落点，`attempts` 是「还剩几次预算」，
+    `job_id` 用于对回调用方自己的账。刻意不加 `is_terminal` / `will_retry` 这类
+    「以后大概用得上」的派生属性——那都是改错了也不会红的死表面。
+
+    列值（`run_after` / `last_error` / `locked_by` / `finished_at`）**不在**这里，这是有意为之
+    而不是嫌麻烦：快照字段只能证明「我们刚给它赋过值」，证明不了「库里写住了」。要断言后者
+    就得重新读库，本文件的结算用例因此一律走 `_reload`。
+    """
+
+    job_id: int
+    status: JobStatus
+    attempts: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,13 +148,25 @@ def _require_holder(row: IngestJob, worker_id: str, action: str) -> None:
         )
 
 
-def succeed(session: Session, *, job_id: int, worker_id: str, now: datetime) -> IngestJob:
+def _settlement(row: IngestJob) -> JobSettlement:
+    """把刚写完的行折成结算快照。唯一一处「行 → 状态」的转换点。
+
+    `JobStatus(row.status)` 不是多余的包装：列是 `enum_column`，读路径给的是成员，但调用方
+    也可能拿裸串赋过值（`row.status = "running"` 在 ORM 里合法且不会报错）。在**边界**上归一
+    一次，消费侧就不必各自再包一层——原先 `runner.py` 有三处 `JobStatus(settled.status)`。
+    """
+    return JobSettlement(job_id=row.id, status=JobStatus(row.status), attempts=row.attempts)
+
+
+def succeed(session: Session, *, job_id: int, worker_id: str, now: datetime) -> JobSettlement:
     """跑完了：落 succeeded 终态并写 `finished_at`。
 
     不清 `locked_by` / `locked_at`——终态上它们是「谁在什么时候做成的」的最后一手线索，
     而 claim 只认 pending、reclaim 只认 running，留着不会让这一行被误领。
     不碰 `DocumentVersion.status` / `indexed_at`：一条 job 成功不等于版本就绪，
     那是编排层在整条链跑完后判定的事。
+
+    返回 `JobSettlement` 而不是那一行本身，理由见该类的 docstring。
     """
     worker = require_worker_id(worker_id)
     moment = require_naive_utc(now, "now")
@@ -132,7 +176,7 @@ def succeed(session: Session, *, job_id: int, worker_id: str, now: datetime) -> 
     row.status = JobStatus.SUCCEEDED
     row.finished_at = moment
     session.flush()
-    return row
+    return _settlement(row)
 
 
 def fail(
@@ -142,7 +186,7 @@ def fail(
     worker_id: str,
     now: datetime,
     error: str,
-) -> IngestJob:
+) -> JobSettlement:
     """没跑成：未到上限就带退避退回 pending，到上限就落 failed 终态。
 
     边界是 `attempts >= max_attempts`（不是 `>`）。`attempts` 在领取时 +1，所以
@@ -168,7 +212,7 @@ def fail(
         row.locked_at = None
         row.run_after = next_run_after(moment, row.attempts)
     session.flush()
-    return row
+    return _settlement(row)
 
 
 def _stale_predicate(moment: datetime) -> ColumnElement[bool]:

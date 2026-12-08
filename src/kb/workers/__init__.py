@@ -53,12 +53,21 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    的边界一条都没动。同一个理由决定了心跳**默认关**：它每条 job 多占一条连接，只在 handler
    可能长过租期时才值得打开，而「长过租期」这件事只有 handler 自己的 deadline 说得清。
 
-另外三条口径值得在改代码前读一遍，因为它们都属于「错了也不报错」的形状：
+另外四条口径值得在改代码前读一遍。前两条是**同一条边界的两侧**——交给调用方的是快照，不是行
+本身；后两条属于「错了也不报错」的三值逻辑 / 时钟形状：
 
 - **`payload` 的两个方向各拷一次，形状不同**（`payload.py`）：入队时深拷贝进列（调用方之后再
   改它那个 dict，含内层 list / dict，都改不到这一行）；领取时逐层冻结进快照（handler 往里塞
   中间结果必须是 `TypeError`）。两侧都刻意不用浅拷贝：JSON 列**没有变更跟踪**，改动既不落库
   也不报错，两侧就此悄悄分叉。代价是快照里的 list 是 tuple，往返用例把这一点写成字面断言。
+
+- **两个出口都只给快照，不给 `IngestJob` 实体**（`ClaimedJob` / `JobSettlement`）。返回实体等于
+  把状态机的写权限一起交出去：调用方 `settled.status = ...` 就是一次待 flush 的 UPDATE，而
+  「谁能改状态」正是 `claim.py` 与 `settle.py` 分工的全部内容。另一半是生命周期：`run_once`
+  每条 job 结算后提交一次，提交会 expire 实例，调用方之后读返回实体要么触发意外 reload，
+  要么在连接已关时 `DetachedInstanceError`——而结算结果恰恰是跑完一批后最想拿来对账的东西。
+  代价要认：快照不带列值，**要断言「库里写住了」必须重新读库**（用例里的 `_reload`），
+  不能拿 `settled.run_after` 这种「我们刚赋过的值」当落库证明。
 
 - **时间一律用调用方传入的 naive UTC，不用 `func.now()`。** `now()` 取会话时区（实测设成
   `+08:00` 立刻偏 8 小时），而租约判定拿这一列跟应用侧时间比——混用会让租期凭空差 8 小时。
@@ -120,7 +129,7 @@ from .loop import (
 )
 from .queue import DEDUPE_KEY_MAX_LENGTH, enqueue
 from .runner import JobHandler, JobRunResult, run_once, unhandled_kinds
-from .settle import ReclaimResult, fail, reclaim_stale, succeed
+from .settle import JobSettlement, ReclaimResult, fail, reclaim_stale, succeed
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
@@ -143,6 +152,7 @@ __all__ = [
     "HeartbeatReport",
     "JobHandler",
     "JobRunResult",
+    "JobSettlement",
     "JobStateError",
     "Lease",
     "LeaseHeartbeat",
