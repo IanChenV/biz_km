@@ -38,9 +38,9 @@ RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆�
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认 PyPI 源已指向国内镜像，理由与代价写在 `pyproject.toml` 注释里 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}` |
-| 关系库 | MySQL 8.4 + SQLAlchemy 2 async + Alembic | **唯一真相源**；排序规则全库 `utf8mb4_0900_ai_ci` |
+| 关系库 | MySQL 8.4 + SQLAlchemy 2 async + Alembic | **唯一真相源**；排序规则全库 `utf8mb4_0900_ai_ci`；容器显式钉 `--default-time-zone=+00:00`——`server_default=now()` 取会话时区而列存 naive UTC，容器时区不是 UTC 时会写错时间（实测差 8 小时） |
 | 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文。服务端 tag 需 ≥2.6（2.5.x 拒绝 `schema.py` 的分词参数写法）；服务端读取有约 0.2s 的撤销可见性窗口，检索侧要显式 `Strong` 一致性，Lite 复现不出来 |
-| 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
+| 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点。健康检查是 `redis-cli ping`——原先只有 Started，验不出「进程活着但服务不可用」 |
 | 对象存储 | RustFS 1.0.7（IR 落盘处），客户端沿用 `minio` SDK 打 SigV4 | 本机已真跑通：healthcheck、桶、put/get/list/remove、作为 Milvus 的存储后端。两条静默坑：**etag 是 MD5**（不能当 sha256 校验），**删不存在的 key 不报错**；缺凭据只 WARN 并回落到内置账号，所以编排里必须用必填插值 |
 | 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，已改判、P3-2 实施），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**本机未实测**（这台机器没有可用凭据，探测直接 401），P3-2 第一件事就是带 key 测出来再定批量 |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl`（+ dev 侧 `reportlab` 造夹具、`types-openpyxl` 补类型） | 每个格式一个单一职责的小库 + 一个适配器，不用一体化解析器。openpyxl 走**非只读**模式（只读没有 `merged_cells`），代价已实测：满上限单张表（20000 行 x 200 列）约 45s / 1.1GB，而 `xlsx_max_rows`/`xlsx_max_cols` 是每 sheet 口径，没有工作簿总量闸门 |
@@ -63,22 +63,31 @@ make sync          # 等价于 uv sync --all-groups
 ### 2. 起本机依赖
 
 ```bash
-make up            # MySQL / Redis / RustFS；Milvus 不在这里
+make up-local      # MySQL / Redis / RustFS；Milvus 不在这里（本机走 mirror，见下）
+make ps-local      # 看容器与健康检查状态
+make down-local    # 停止（必须与 up-local 同一套 config/socket）
 ```
 
 Milvus 默认走嵌入式 Lite（`milvus_uri` 留空即启用），不需要容器。服务端 Milvus 的编排放在
 `docker/milvus.yml`，供 Linux / CI 与「要验服务端行为」时使用——本机也已实测跑得起来
 （etcd + RustFS + standalone 约 600 MiB 常驻，但那只是空集合 + 4 行的数，不是容量结论）。
 
-如果 `make up` 拉不到镜像：Docker Hub 本体在本机网络下不可达，但 mirror 可达。两份编排里的
-镜像本来就是变量（`RUSTFS_IMAGE` / `MILVUS_IMAGE`），这两个直接给值就行，不用写 override：
-`RUSTFS_IMAGE=docker.m.daocloud.io/rustfs/rustfs:1.0.7`（非官方库不在 `library/` 下）。
-mysql / redis 的镜像名写死在文件里，那几个才需要临时 override 换成
-`docker.m.daocloud.io/library/...`。另外用
-`DOCKER_CONFIG=<最小 config.json 的目录>` 绕开 `credsStore: desktop`（`docker-credential-desktop`
-不在 PATH 时的报错看着像凭据问题，其实是网络）；这个目录里要补 `cliPluginsExtraDirs`，否则
-`docker compose` 会报 `unknown command`；覆盖了 `DOCKER_CONFIG` 就没有 `currentContext`，
-必须再显式 `-H unix://.../.docker/run/docker.sock`。
+`docker-compose.yml` 用官方镜像名，部署侧照它跑。本机 Docker Hub 不可达（mirror 可达），
+所以起依赖用 `make up-local`：它叠 `docker/mirror.override.yml`（把三个镜像换成
+`docker.m.daocloud.io` 上的同名构建——注意 RustFS 不在 `library/` 下），并带上两个本机必需的
+非镜像前置：`DOCKER_CONFIG` 指一个不含 `credsStore` 的目录（`docker-credential-desktop`
+不在 PATH 时的报错看着像凭据问题，其实是网络；该目录里必须有 `cliPluginsExtraDirs`，
+否则 `docker compose` 报 `unknown command`——这一段由目标自己写出来，不用手攒），
+以及显式 `-H unix://.../.docker/run/docker.sock`（覆盖了 `DOCKER_CONFIG` 就没有
+`currentContext`）。三处路径都可被环境变量覆盖，见 Makefile 顶部的 `LOCAL_DOCKER_*`。
+
+再写自己的 override 时记一条：compose v2 对 `ports` 是**追加**而不是替换（实测会同时渲染出
+`3306` 与你的临时端口），要顶掉基础文件的映射得写 `ports: !override`；`environment` 这类
+映射才是按键合并。
+
+诚实边界：`make up-local` 这条完整链路**还没在这台机器上端到端跑过一次**——写它时本机已有一个
+运行中的 `kb-rustfs`（并行任务起的，`container_name` 固定，两个 `up` 必撞）。已分段的证据见
+CLAUDE.md 的环境约束节；第一次真跑通的人请回看那里并更新结论。
 
 ### 3. 配置
 
@@ -115,8 +124,9 @@ curl -s localhost:8000/readyz | jq
 | 命令 | 作用 |
 |---|---|
 | `make sync` | uv 安装全部依赖（含 dev） |
-| `make up` / `make down` | 起 / 停本机依赖容器（`down-volumes` 会清数据，不可恢复） |
-| `make lint` | ruff check（`src` 与 `tests` 都查） |
+| `make up` / `make down` | 起 / 停依赖（官方镜像名，部署侧那套）；`down-volumes` 会清数据，不可恢复 |
+| `make up-local` / `down-local` / `ps-local` | 本机版：叠 mirror override + `DOCKER_CONFIG`/`-H` 两个前置，`ps-local` 顺带看健康检查状态 |
+| `make lint` | ruff check（查 `src` 与 `tests`；**不含 `migrations/`**——两个 revision 是 alembic 模板的 import 形状，单查会报既存 I001，要不要纳入另行裁决） |
 | `make fmt` | ruff format + `check --fix` |
 | `make type` | mypy（**只跑 `src`**，tests 不在类型检查范围内） |
 | `make test` | pytest -q |
@@ -219,8 +229,8 @@ SQLite fixture 真跑真断，可达）。
 靠真库补：`downgrade` 里对将被 `DROP TABLE` 的表单独 `drop_index`（语句合法但 MySQL 报 1553）、
 ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的默认值其实只有秒精度。
 
-改模型后需要手工重跑一次真库复核（起 MySQL 8.4 → `upgrade head` → `downgrade base` →
-`alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。最近一次是 2026-12-08 随 `0002` 跑的：
+改模型后需要手工重跑一次真库复核（本机 `make up-local` 起 MySQL 8.4，再走
+`make migrate` → `downgrade base` → `alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。最近一次是 2026-12-08 随 `0002` 跑的：
 8.4.13 上 `ADD COLUMN node_indices JSON NULL` 直接通过、`chunk` 有数据时 `downgrade base` 只剩
 `alembic_version`、`alembic check` 无待办变更，对象数「仅模型表 21 张 / 260 列」与离线侧逐字对上
 （口径与残留盲区见 CLAUDE.md 的「迁移与模型的一致性怎么证」）。
@@ -236,9 +246,18 @@ ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的
   standard 分词——这是好事。
 - **`utf8mb4_0900_ai_ci` 不区分大小写与重音。** 实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的
   唯一索引区分不了 `kb-40` 与 `KB-40`。需要大小写敏感的列必须显式声明 `_bin` 排序规则。
-- **容器默认 `time_zone=SYSTEM`（即 UTC）才让「naive UTC」成立。** 部署时要显式钉住 UTC，
-  否则 `now()` 会按会话时区写错时间；模型侧同时挂了 ORM 的 `default` / `onupdate`，
+- **`time_zone=SYSTEM` 不等于 UTC。** 系统时区是什么，`now()` 就按什么写，而列里存的是 naive UTC。
+  实测给容器加 `TZ=Asia/Shanghai` 后 `@@system_time_zone=CST`，`NOW(6)` 与 `UTC_TIMESTAMP(6)`
+  差 8 小时。所以 `docker-compose.yml` 已显式钉 `--default-time-zone=+00:00`（加回验证过：同一
+  非 UTC 时区下 `NOW(6)=UTC_TIMESTAMP(6)` 成立）。不钉的故障形状是「绕过 ORM 的写入按本地时间落库」，
+  只在排查时间线时才看得见；模型侧同时挂了 ORM 的 `default` / `onupdate`，
   `server_default` 只是绕过 ORM 写入时的兜底。
+- **`mysqladmin ping` 会把健康的假绿交出去。** 实测 8.4.13 下它不带凭据也退出 0，输出是
+  `Access denied for user 'root'@'127.0.0.1'`——「服务在说话」就算健康。于是复用旧卷换口令时
+  容器照样 healthy，故障推迟到应用报 1045 才暴露。mysql 的健康检查已改成用**应用账号**真连
+  一次指定的库：对照实验里正常态转 `healthy`（探针输出 `1`），把口令改成与卷里的不一致后
+  约 90 秒转 `unhealthy`（`retries: 10` × `interval: 10s` 的量级），而旧写法在同样漂移下
+  30 秒就报 `healthy`。
 - **依赖下载。** 直连 `files.pythonhosted.org` 下十 MB 级 wheel 实测约 18 KB/s，会把 `.venv` 的锁
   占住让所有门禁排队。默认源已改走国内镜像，代价是 `uv.lock` 里的下载地址全部变成镜像域名。
 

@@ -6,7 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 make sync        # uv 安装全部依赖（含 dev）
-make up          # 起本机依赖：MySQL / Redis / RustFS（Docker 运行时需先起，见环境约束）
+make up          # 起依赖（官方镜像名；本机 Docker Hub 不可达，用下面那条）
+make up-local    # 本机起依赖：叠 mirror override + 绕 credsStore，见环境约束
+make down-local  # 停本机依赖（与 up-local 同一套 config/socket）
+make ps-local    # 看本机依赖容器与健康检查状态
 make lint        # ruff check
 make fmt         # ruff format + --fix
 make type        # mypy
@@ -72,21 +75,41 @@ make env-example # 由 Settings 反向生成 .env.example
   （实测 `list_type` 报错），反过来只测 initargs 就会漏掉 DotEnv 那条真路径。因此
   `test_the_template_loads_through_a_real_env_file` 真写临时文件并 `_env_file=` 加载，
   `test_collection_defaults_render_as_json_not_python_repr` 也走同一条路回喂。
-- Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07）：`docker.m.daocloud.io`、
-  `dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建，容器内默认 UTC。因此
-  `make up` / `make migrate` / `alembic check` 都**可以**在本机真跑，只是要走 mirror：
-  临时 override 文件把 image 换成 `docker.m.daocloud.io/library/...`，并且用
-  `DOCKER_CONFIG=<只含 {"auths":{}} 的目录>` 绕开 `credsStore: desktop`（本机
-  `docker-credential-desktop` 不在 PATH，报错像凭据问题而非网络问题）；覆盖了
-  `DOCKER_CONFIG` 就没有 `currentContext`，必须再显式 `-H unix://.../.docker/run/docker.sock`
-  （本机实际运行时是 Docker Desktop 的那个 socket，colima 未启动；别照旧文档假设是 colima）。
-  覆盖 `DOCKER_CONFIG` 还会连带藏掉 CLI 插件，`docker compose` 会报 `unknown command`——
-  最小 config.json 里要补 `"cliPluginsExtraDirs": ["~/.docker/cli-plugins", ...]` 才能用。
+- Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07，2026-12-08 复用）：
+  `docker.m.daocloud.io`、`dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建。因此
+  `make up-local` / `make migrate` / `alembic check` 都**可以**在本机真跑。以前这套绕行是
+  一段每次手敲、只活在本文里的临时 override，现已落成 `docker/mirror.override.yml` +
+  `make up-local` / `down-local` / `ps-local`（compose v5.8.1 实测）；`make up` 仍走官方镜像名，
+  因为把 mirror 前缀写进 `docker-compose.yml` 会让部署侧拉到第三方仓库的副本。
+  `up-local` 需要两个非镜像的前置条件，缺任何一个的报错都**长得像凭据或网络问题而不是它自己**：
+  `DOCKER_CONFIG=<只含 auths 与 cliPluginsExtraDirs 的目录>` 绕开 `credsStore: desktop`
+  （本机 `docker-credential-desktop` 不在 PATH）；以及显式
+  `-H unix://.../.docker/run/docker.sock`（覆盖 `DOCKER_CONFIG` 就没有 `currentContext`；
+  本机实际运行时是 Docker Desktop 的那个 socket，colima 未启动，别照旧文档假设是 colima）。
+  两条都在 2026-12-08 反证过：给一份**不含** `cliPluginsExtraDirs` 的最小 config.json，
+  `docker compose version` 直接 `unknown command`；config 文件本身由 `up-local` 现写。
+  **但整条 `make up-local` 没有端到端跑过**：本机已有一个运行中的 `kb-rustfs`（另一条并行轨道起的，
+  `container_name` 固定，两个 `up` 必撞，而我不改别人的容器）。所以已证的是分段——`config.json`
+  现写、`make -n` 渲染、`compose config` 叠 override 后三个镜像名都换成 mirror，
+  healthcheck 与时区在一个独立 probe 容器（project `probekm`，用完 `down -v`）里真跑；
+  未证的是「三个服务一起 `up` 之后项目自己能连上」。第一次真跑通时要回看这一条。
+  **写 override 文件时的一个坑**：compose v2 对 `ports` 是**追加**而不是替换（实测渲染出
+  `3306` 与临时端口同时存在），要顶掉基础文件的映射必须用 `ports: !override`；
+  `environment` 这类映射才是按键合并。入库那份 `docker/mirror.override.yml` **只换镜像**，
+  端口与容器名照基础文件；临时对照实验用的那份（改端口、改名以避开已在跑的
+  `kb-rustfs`）放 `/tmp`，不提交。
   mirror 上非官方库的镜像不在 `library/` 下：RustFS 是
   `docker.m.daocloud.io/rustfs/rustfs:1.0.7`，etcd 直接走 `quay.io/coreos/etcd:v3.5.18`
   （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
   Milvus Standalone 在这台机器上跑得起来（见上一条的实测内存），
   权限与分区相关的复核不再需要先借一台 Linux 机器。
+- mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
+  （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
+  于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，
+  那时已经分不清是编排、卷还是配置。现在改成用应用账号真连一次指定的库
+  （`MYSQL_PWD` 走环境变量，不进进程参数）。同一漂移状态下实测：新检查约 90s 转
+  `unhealthy`，旧检查 30s 就 `healthy`——这条差别就是改它的理由。redis 也补了
+  `redis-cli ping`（原先只有 Started，验不出「进程活着但服务不可用」）。
 
 ## 架构要点
 
@@ -200,8 +223,12 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
 写入的分块会失去排序依据。所以 `TimestampMixin` 同时挂 ORM 侧 `default=utc_now` /
 `onupdate=utc_now`，`server_default` 只是绕过 ORM 写入时的兜底。另外 `now()` 取的是**会话
 时区**：实测把会话设成 `+08:00` 后 `now()` 立刻偏移 8 小时，而 `UTC_TIMESTAMP(6)` 仍是 UTC
-且带微秒。容器默认 `time_zone=SYSTEM`（即 UTC）才让「naive UTC」成立，部署时必须显式钉住
-UTC，否则这个兜底会写错时间。
+且带微秒。容器默认 `time_zone=SYSTEM` **不等于 UTC**：本机 compose 此前靠「Docker Desktop 的
+容器默认是 UTC」兜着，2026-12-08 实测把 `TZ=Asia/Shanghai` 传进去后
+`@@system_time_zone=CST`、`NOW(6)` 与 `UTC_TIMESTAMP(6)` 差 8 小时，也就是这个兜底会写错时间。
+所以 `docker-compose.yml` 的 mysql `command` 现在显式带 `--default-time-zone=+00:00`：
+同一台非 UTC 时区的容器里实测 `@@global.time_zone='+00:00'` 且 `NOW(6)=UTC_TIMESTAMP(6)` 成立。
+部署侧照抄这条，别指望宿主时区。
 
 ### ACL 判定只有一处
 
