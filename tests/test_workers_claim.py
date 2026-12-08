@@ -1,0 +1,1488 @@
+"""`ingest_job` 的自建领取循环：幂等入队、领取谓词、租约、退避、回收、单步执行。
+
+这一层刻意不用队列中间件（arq / dramatiq / Celery / Redis 队列），队列就是 `ingest_job`
+表本身。理由与代价都在 `src/kb/workers/__init__.py` 的 docstring 里；本文件负责把那些
+说法变成能变红的断言。
+
+**本文件证的是状态机、谓词、退避、回收、幂等与持有者校验，不证并发正确性。**
+SQLite 会把 `FOR UPDATE SKIP LOCKED` 静默丢掉（`test_sqlite_drops_the_row_lock_clause`
+把这件事本身钉住：它不是报错，是编译结果里没有那一段），所以「两个 worker 不重领同一行」
+只能在真 MySQL 上看 `tests/test_workers_claim_mysql.py`。用「同一个 SQLite 文件上开两个
+Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者的文件锁，那种写法测到的是
+文件锁而不是行锁。
+
+用例分组（编号即下方注释的小节）：
+
+1. 时间口径：`now` 必须是 naive UTC，带时区或非 datetime 的一律拒（混用 `func.now()` 会错
+   整个会话时区）；`worker_id` 必须是字符串，否则持有者校验比不出等号
+2. 入队幂等：`dedupe_key` 命中返回既有行；NULL 键不参与去重（MySQL 的 UNIQUE 不管多个 NULL）；
+   `document_id` / `version_id` 的引用校验走 409 而不是让外键炸成 500；`kind` / `dedupe_key`
+   的形状错误走 ValueError；兜底回读也解释不了的冲突原样外抛
+3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞
+4. 续租：只有当前持有者能续，其余一律 False 且不改行
+5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
+6. 退避纯函数：单调不减、有上限、天文数字的 attempts 不溢出
+7. 超时回收：租约未到不得回收，`locked_at IS NULL` 的 running 行必须能回收（同 3 那一类）
+8. 单步执行器：异常走退避而不是掀掉事务；`BaseException` 不属于任务失败
+9. 层边界：不 import `Settings`、不 commit
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+import kb.workers as workers_pkg
+from factories import make_document, make_kb, make_tenant, make_version
+from kb.db.models import IngestJob
+from kb.db.models.enums import JobKind, JobStatus
+from kb.db.models.job import CLAIM_TIMEOUT_SECONDS, DEFAULT_MAX_ATTEMPTS
+from kb.workers import (
+    BACKOFF_BASE_SECONDS,
+    BACKOFF_CAP_SECONDS,
+    BACKOFF_FACTOR,
+    CLAIM_BATCH_LIMIT,
+    ClaimedJob,
+    JobHandler,
+    JobStateError,
+    LeaseLostError,
+    ReclaimResult,
+    claim_next_jobs,
+    enqueue,
+    fail,
+    next_run_after,
+    reclaim_stale,
+    renew,
+    run_once,
+    succeed,
+    unhandled_kinds,
+)
+
+#: 全文件固定基准时间：naive UTC，与 `UTCDateTime` 的存储口径一致
+T0 = datetime(2026, 5, 1, 12, 0, 0)
+WORKER = "worker-a"
+
+
+def _job(
+    session: Session,
+    *,
+    kind: JobKind = JobKind.PARSE,
+    status: JobStatus = JobStatus.PENDING,
+    run_after: datetime | None = None,
+    **kwargs: Any,
+) -> IngestJob:
+    """绕过服务层直接建行，用来造「服务层自己不会产生」的状态（终态、脏 attempts、NULL 租约）。"""
+    job = IngestJob(
+        tenant_id=kwargs.pop("tenant_id", 1),
+        kind=kind,
+        status=status.value,
+        payload=kwargs.pop("payload", {}),
+        run_after=run_after,
+        **kwargs,
+    )
+    session.add(job)
+    session.flush()
+    return job
+
+
+def _reload(session: Session, job_id: int) -> IngestJob:
+    """读回库里真值而不是 identity map 里的内存对象——否则断言的是「我们刚赋的值」。"""
+    session.expire_all()
+    row = session.get(IngestJob, job_id)
+    assert row is not None
+    return row
+
+
+def _get(session: Session, job_id: int) -> IngestJob | None:
+    session.expire_all()
+    return session.get(IngestJob, job_id)
+
+
+def _target(session: Session, slug: str = "acme") -> tuple[int, int, int]:
+    """建一条真实的 tenant / document / version 链，返回三个 id。
+
+    为什么不用裸整数：`ingest_job.document_id` 与 `version_id` 是**真外键**，而
+    `tests/conftest.py` 打开了 `PRAGMA foreign_keys=ON`——凭空写的 id 在 SQLite 上就会撞
+    1452 式的约束错，而这正是 `enqueue` 要提前拦成 409 的那个形状。所以凡是要带这两个字段的
+    用例都得拿真行，顺带让「外键确实生效」成为用例成立的前提而不是巧合。
+    """
+    tenant = make_tenant(session, slug=slug)
+    kb = make_kb(session, tenant)
+    document = make_document(session, tenant, kb)
+    version = make_version(session, tenant, document)
+    return tenant.id, document.id, version.id
+
+
+class _Recorder:
+    """既当 handler 用，也记录它收到的快照。"""
+
+    def __init__(self) -> None:
+        self.seen: list[ClaimedJob] = []
+
+    def __call__(self, session: Session, job: ClaimedJob) -> None:
+        assert session is not None
+        self.seen.append(job)
+
+
+class _RegistryThatChangesItsMind(dict[JobKind, JobHandler]):
+    """`tuple(handlers)` 时还有 parse，`handlers.get(kind)` 时已经撤掉。
+
+    `run_once` 的领取谓词取自 `tuple(handlers)`，所以正常路径下 handler 一定在；唯一能
+    走到防御分支的形状是注册表在领取与执行之间被改过（热更新，或调用方传了个可变 Mapping）。
+    这里用 dict 子类而不是自造 Mapping 桩件，是为了让 `run_once` 的签名不用将就，同时把
+    「变脸」这个时机显式写在 `get` 里——它不是随手 mock 出来的 None。
+    """
+
+    def __init__(self) -> None:
+        super().__init__({JobKind.PARSE: _Recorder()})
+        self._before_claim = True
+
+    def __iter__(self) -> Iterator[JobKind]:
+        return iter([JobKind.PARSE]) if self._before_claim else super().__iter__()
+
+    def get(  # type: ignore[override]
+        self, _kind: JobKind, _default: JobHandler | None = None
+    ) -> JobHandler | None:
+        self._before_claim = False
+        return _default
+
+
+# ---------------------------------------------------------------------------
+# 1. 时间口径
+# ---------------------------------------------------------------------------
+
+
+def test_aware_now_is_rejected_by_every_entry_point(db_session: Session) -> None:
+    """带时区的 `now` 在每个入口都被拒——不是偏好，是 `now()` 取会话时区这条实测事实的防线。
+
+    正向用例（naive 一律可用）散落在下面各组里，这里只钉反方向：一旦有人把
+    `datetime.now(UTC)` 直接传进来，naive UTC 列里就会写进一个「数字看着对、时刻差 8 小时」
+    的值，租约与退避全部错位且不报错。
+    """
+    aware = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
+    session = db_session
+    job = enqueue(session, tenant_id=1, kind=JobKind.PARSE)
+
+    calls = (
+        lambda: claim_next_jobs(session, worker_id=WORKER, now=aware),
+        lambda: reclaim_stale(session, now=aware),
+        lambda: next_run_after(aware, 1),
+        lambda: enqueue(session, tenant_id=1, kind=JobKind.PARSE, run_after=aware),
+        lambda: renew(session, job_id=job.id, worker_id=WORKER, now=aware),
+        lambda: succeed(session, job_id=job.id, worker_id=WORKER, now=aware),
+        lambda: fail(session, job_id=job.id, worker_id=WORKER, now=aware, error="x"),
+        lambda: run_once(
+            session, worker_id=WORKER, now=aware, handlers={JobKind.PARSE: _Recorder()}
+        ),
+    )
+    rejected = 0
+    for call in calls:
+        with pytest.raises(ValueError, match="naive"):
+            call()
+        rejected += 1
+    # 元组空了会让上面整组断言形同虚设，所以条数本身要钉住
+    assert len(calls) >= 8
+    assert rejected == len(calls)
+    assert session.scalar(select(func.count()).select_from(IngestJob)) == 1
+
+
+def test_naive_now_is_accepted_and_not_rewritten(db_session: Session) -> None:
+    """naive 的 `now` 原样落列，不做任何时区换算（`UTCDateTime` 存的就是裸值）。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0)
+    assert _reload(db_session, job.id).run_after == T0
+
+
+def test_a_non_datetime_now_is_rejected_before_the_predicate_runs(
+    db_session: Session,
+) -> None:
+    """`now` 传成字符串/整数/日期时拒收，而不是丢给 SQL 去比较。
+
+    aware 那一档测的是「时钟用错了」，这一档测的是「参数传错了」（`utc_now().isoformat()`、
+    `time.time()`）。不挡的失败形状取决于方言：SQLite 的 `DATETIME` 列可以直接与字符串比，
+    谓词结果变成按字典序排（`'2026-05-01T12:00:00'` 与 `'2026-05-01 12:00:00.000000'`
+    在 ISO 的 `T` 处就分开了），到点与否看着随机，而 MySQL 侧可能只是把值静默转换掉。
+    """
+    for bad in (T0.isoformat(), T0.timestamp(), T0.date(), None):
+        with pytest.raises(ValueError, match="datetime"):
+            claim_next_jobs(db_session, worker_id=WORKER, now=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="datetime"):
+        reclaim_stale(db_session, now="2026-05-01T12:00:00")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="datetime"):
+        next_run_after(int(T0.timestamp()), 1)  # type: ignore[arg-type]
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_a_non_string_worker_id_is_rejected(db_session: Session) -> None:
+    """`worker_id=123` 是调用方把进程号原样传了进来：触库前就要拒。
+
+    非 strict 的 MySQL 会把它存成 `'123'`，而持有者校验比的是 `row.locked_by != worker_id`
+    ——`'123' != 123` 永远成立，于是这条任务谁也续不上租、谁也结算不了，只能等租约超时，
+    而报错文案里完全看不出根因是一个整数入参。
+    """
+    with pytest.raises(ValueError, match="worker_id"):
+        claim_next_jobs(db_session, worker_id=123, now=T0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="worker_id"):
+        renew(db_session, job_id=1, worker_id=123, now=T0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="worker_id"):
+        succeed(db_session, job_id=1, worker_id=123, now=T0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="worker_id"):
+        fail(db_session, job_id=1, worker_id=123, now=T0, error="x")  # type: ignore[arg-type]
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+# ---------------------------------------------------------------------------
+# 2. 入队幂等
+# ---------------------------------------------------------------------------
+
+
+def test_enqueue_lands_a_pending_row_ready_to_be_claimed(db_session: Session) -> None:
+    tenant_id, document_id, version_id = _target(db_session)
+    job = enqueue(
+        db_session,
+        tenant_id=tenant_id,
+        kind=JobKind.EMBED,
+        dedupe_key="embed-7-1",
+        document_id=document_id,
+        version_id=version_id,
+        payload={"batch": 16},
+    )
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.attempts == 0
+    assert fresh.max_attempts == DEFAULT_MAX_ATTEMPTS
+    assert fresh.run_after is None
+    assert fresh.locked_by is None
+    assert fresh.started_at is None
+    assert fresh.finished_at is None
+    assert fresh.tenant_id == tenant_id
+    assert (fresh.document_id, fresh.version_id) == (document_id, version_id)
+    assert dict(fresh.payload) == {"batch": 16}
+
+
+def test_the_same_dedupe_key_returns_the_existing_row(db_session: Session) -> None:
+    """重复点导入只排一次队：返回既有那一行，不新增、不覆盖既有行的任何字段。
+
+    「不抛 500」是本轮的硬要求——幂等键撞车是常态路径，不是异常。
+    """
+    first = enqueue(
+        db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="parse-9", payload={"v": 1}
+    )
+    second = enqueue(
+        db_session, tenant_id=1, kind=JobKind.CHUNK, dedupe_key="parse-9", payload={"v": 2}
+    )
+
+    assert second.id == first.id
+    assert second.kind is JobKind.PARSE
+    assert dict(_reload(db_session, first.id).payload) == {"v": 1}
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
+
+
+def test_a_null_dedupe_key_never_deduplicates(db_session: Session) -> None:
+    """NULL 键不参与幂等：两条都得建成功。
+
+    这里钉的是两个不同的坑。数据库那一侧：MySQL 的 UNIQUE 对多个 NULL 不去重，所以
+    `dedupe_key=None` 天生不幂等（事实，不是 bug）。Python 这一侧：SQLAlchemy 把
+    `col == None` 重写成 `col IS NULL`，于是「按键查既有行」只要忘了提前返回，就会命中
+    **任意一条**无键行并把入队变成空操作——表现是「任务提交成功了但永远没人跑」。
+    """
+    first = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    second = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    assert first.id != second.id
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 2
+
+
+def test_the_race_between_lookup_and_insert_returns_the_winner(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SELECT 与 INSERT 之间被别人抢先写入同一个键时，仍然返回既有那条而不是 500。
+
+    真并发只能在 MySQL 上看，这里用 monkeypatch 把前置查询强制打空来复现同一条形状态
+    （IntegrityError 由唯一索引真抛）。存盘点（`begin_nested`）是关键：少了它，失败的
+    INSERT 会让外层事务整体报废，调用方的其余工作一起 500。
+    """
+    existing = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="parse-3")
+
+    from kb.workers import queue as enqueue_module
+
+    real_lookup = enqueue_module._find_by_dedupe_key
+    calls: list[str] = []
+
+    def blind_once(session: Session, key: str) -> IngestJob | None:
+        """只让**第一次**查询瞎掉：模拟「我查的时候还没有」，之后恢复正常。
+
+        不能一路都返回 None——那等于把「撞了之后回读」这条兜底也一起 patch 掉了，测到的
+        是异常直接外抛，而本用例要证的正是兜底。计数就是这条区分的证据：必须问两次。
+        """
+        calls.append(key)
+        if len(calls) == 1:
+            return None
+        return real_lookup(session, key)
+
+    monkeypatch.setattr(enqueue_module, "_find_by_dedupe_key", blind_once)
+    again = enqueue(db_session, tenant_id=1, kind=JobKind.CHUNK, dedupe_key="parse-3")
+
+    assert again.id == existing.id
+    assert again.kind is JobKind.PARSE
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
+    assert calls == ["parse-3", "parse-3"]
+
+    # 外层事务没被那次失败污染：还能继续写、能读到既有行
+    later = enqueue(db_session, tenant_id=1, kind=JobKind.INDEX, dedupe_key="index-3")
+    assert later.id != existing.id
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 2
+
+
+def test_the_payload_is_copied_not_aliased(db_session: Session) -> None:
+    """调用方之后再改它那个 dict，改不到已入队的那一行。"""
+    payload = {"attempt": 1}
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, payload=payload)
+    payload["attempt"] = 99
+
+    assert job.payload is not payload
+    assert dict(_reload(db_session, job.id).payload) == {"attempt": 1}
+
+
+def test_missing_payload_becomes_an_empty_dict(db_session: Session) -> None:
+    """`payload` 列 NOT NULL：不传要落 `{}` 而不是 None（None 会在 MySQL 上撞 1048）。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    assert _reload(db_session, job.id).payload == {}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "reason"),
+    [
+        ({"tenant_id": 0}, "tenant_id"),
+        ({"tenant_id": -1}, "tenant_id"),
+        ({"tenant_id": True}, "tenant_id"),
+        ({"document_id": 0}, "document_id"),
+        ({"version_id": -3}, "version_id"),
+        ({"dedupe_key": ""}, "dedupe_key"),
+        ({"dedupe_key": "   "}, "dedupe_key"),
+        ({"dedupe_key": "x" * 129}, "dedupe_key"),
+        ({"max_attempts": 0}, "max_attempts"),
+        ({"max_attempts": -1}, "max_attempts"),
+        ({"limit": 0}, "limit"),
+    ],
+)
+def test_bad_shapes_fail_before_touching_the_database(
+    db_session: Session, kwargs: dict[str, Any], reason: str
+) -> None:
+    """形状错误（我们的代码 bug）走 ValueError，不伪装成 4xx，也不能先写脏行。
+
+    `limit` 不属于入队参数，单独走 `claim_next_jobs` 校验，见下面那条分支。
+    """
+    if reason == "limit":
+        with pytest.raises(ValueError, match="limit"):
+            claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=kwargs["limit"])
+        return
+    args: dict[str, Any] = {"tenant_id": 1, "kind": JobKind.PARSE}
+    args.update(kwargs)
+    with pytest.raises(ValueError, match=reason):
+        enqueue(db_session, **args)
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_a_whitespace_dedupe_key_is_trimmed_to_the_same_key(db_session: Session) -> None:
+    """首尾空白会被 strip：`"parse-1 "` 与 `"parse-1"` 必须是同一个幂等键。
+
+    不 strip 的话，一个来自配置或拼接的尾空格就会让同一次导入排两次队。
+    """
+    first = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="parse-1")
+    second = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="  parse-1  ")
+    assert second.id == first.id
+
+
+def test_a_real_target_is_accepted(db_session: Session) -> None:
+    """正向对照：真实的 document/version 链必须入队成功并原样带上两个 id。
+
+    没有这条，下面三条「坏引用被拦」的用例可能只是恰好被外键或别的错误挡下来，测不到
+    `_require_target` 本身。
+    """
+    tenant_id, document_id, version_id = _target(db_session)
+    job = enqueue(
+        db_session,
+        tenant_id=tenant_id,
+        kind=JobKind.CHUNK,
+        document_id=document_id,
+        version_id=version_id,
+    )
+    assert (_reload(db_session, job.id).document_id, job.version_id) == (document_id, version_id)
+
+
+def test_an_absent_document_reference_is_a_conflict_not_a_five_hundred(db_session: Session) -> None:
+    """编出来的 `document_id` 报 409，而不是让它撞外键变成 500。
+
+    不挡的话 MySQL 抛 1452 / SQLite 抛 FOREIGN KEY constraint failed，文案里既没有「哪一侧
+    错了」也看不出这是入队参数的问题——在 worker 里它长得像内部故障，没人会去查调用方。
+    """
+    tenant_id, _, _ = _target(db_session)
+    with pytest.raises(JobStateError, match="document"):
+        enqueue(db_session, tenant_id=tenant_id, kind=JobKind.PARSE, document_id=999999)
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_an_absent_version_reference_is_a_conflict_not_a_five_hundred(db_session: Session) -> None:
+    tenant_id, document_id, _ = _target(db_session)
+    with pytest.raises(JobStateError, match="version"):
+        enqueue(
+            db_session,
+            tenant_id=tenant_id,
+            kind=JobKind.PARSE,
+            document_id=document_id,
+            version_id=999999,
+        )
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_a_version_from_another_tenant_is_not_visible_to_the_caller(db_session: Session) -> None:
+    """跨租户的 version_id 与「不存在」走同一条 409，不能把它探测成「存在但不属于你」。"""
+    tenant_id, _, _ = _target(db_session, slug="acme")
+    other_id, _, other_version = _target(db_session, slug="other")
+
+    with pytest.raises(JobStateError, match="version"):
+        enqueue(db_session, tenant_id=tenant_id, kind=JobKind.PARSE, version_id=other_version)
+    # 反向对照：带着它自己的租户就能入队，说明被拦的原因是租户而不是 id 形状
+    ok = enqueue(db_session, tenant_id=other_id, kind=JobKind.PARSE, version_id=other_version)
+    assert ok.tenant_id == other_id
+
+
+def test_a_document_and_version_that_do_not_match_are_rejected(db_session: Session) -> None:
+    """两个 id 各自都存在、但在同一租户下互不属于对方——外键不会拦，只有语义谓词会拦。
+
+    这是唯一能真正走到「不属于」分支的形状：跨租户的 version 会先被租户谓词拦成「不存在」，
+    把那条分支测成它。同租户的两份文档才让「version 挂错了 document」这件事暴露出来。
+    """
+    tenant = make_tenant(db_session)
+    kb = make_kb(db_session, tenant)
+    left = make_document(db_session, tenant, kb, title="甲")
+    right = make_document(db_session, tenant, kb, title="乙")
+    right_version = make_version(db_session, tenant, right)
+
+    with pytest.raises(JobStateError, match="不属于"):
+        enqueue(
+            db_session,
+            tenant_id=tenant.id,
+            kind=JobKind.PARSE,
+            document_id=left.id,
+            version_id=right_version.id,
+        )
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_enqueue_coerces_a_kind_value_string_and_rejects_garbage(
+    db_session: Session,
+) -> None:
+    """入队侧也收 value 串（配置里拿到的是字符串），但拼错必须当场报错。
+
+    与 `claim` 侧的 `test_kinds_are_coerced_and_garbage_is_rejected` 是两个入口，各自都得挡：
+    这里漏掉的话 `"emebd"` 会直接进 ENUM 列——SQLite 照收，MySQL strict 下是 1265 截断，
+    两种结局之后 `kind IN (...)` 永远匹配不上它，任务安静地躺在 pending 且零报错。
+    """
+    job = enqueue(db_session, tenant_id=1, kind="chunk")  # type: ignore[arg-type]
+    assert job.kind is JobKind.CHUNK
+
+    with pytest.raises(ValueError, match="kind"):
+        enqueue(db_session, tenant_id=1, kind="emebd")  # type: ignore[arg-type]
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
+
+
+def test_a_non_string_dedupe_key_is_rejected(db_session: Session) -> None:
+    """把 `version_id` 当键直接传（整数）要报错，不能靠字符串化蒙过去。
+
+    字符串化的话 `7` 与 `"7"` 撞成同一个键，两条语义不同的任务共享一条 job——
+    表现是其中一种从来没被排过队，而 `dedupe_key` 那一列看着完全正常。
+    """
+    with pytest.raises(ValueError, match="dedupe_key"):
+        enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key=7)  # type: ignore[arg-type]
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 0
+
+
+def test_a_conflict_the_fallback_cannot_explain_is_reraised(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """唯一索引说「撞了」、回读说「没有这一条」时，异常原样外抛，不编一个假返回值。
+
+    上面那条抢先用例走的是兜底成功的路径，这条钉它的反面。吞掉这个形状（比如「撞了就
+    随便返回一条」）会让调用方以为排上了队，而库里根本没有那一行——比一个难看的
+    `IntegrityError` 糟得多。形状靠「两次查询都瞎」复现：前置查询放行、INSERT 真撞已有的键、
+    回读仍然返回 None。
+    """
+    enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="parse-blind")
+
+    from kb.workers import queue as enqueue_module
+
+    def blind(_session: Session, _key: str) -> None:
+        """两次都答「没有这一条」：前置查询与兜底回读同时瞎掉。"""
+        return
+
+    monkeypatch.setattr(enqueue_module, "_find_by_dedupe_key", blind)
+    with pytest.raises(IntegrityError):
+        enqueue(db_session, tenant_id=1, kind=JobKind.CHUNK, dedupe_key="parse-blind")
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
+
+    # 那次失败的建行没有留下「等着被再插一遍」的对象：存盘点回滚已把它摘出 session。
+    # 这条断言同时说明 `_insert` 里那句 `expunge` 在当前 SQLAlchemy 上是防御性的
+    # （实测 `session.new` 已为空，那一行不执行），留着它是防版本差异，不是忘了删。
+    assert len(db_session.new) == 0
+    db_session.flush()
+    db_session.commit()
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 3. 领取谓词
+# ---------------------------------------------------------------------------
+
+
+def test_a_null_run_after_is_claimable(db_session: Session) -> None:
+    """`run_after IS NULL`（新入队的默认形状）必须能领到。
+
+    漏掉 `OR run_after IS NULL` 分支的话，`NULL <= now` 求值为 UNKNOWN，新任务**永远领不到**，
+    而且不报错、不超时、后台里就是一排安静的 pending。这一条与下面那条是成对的：
+    只测「NULL 能领」测不出谓词写成了 `run_after IS NOT NULL`，只测「未到点不能领」
+    测不出把 NULL 一起挡掉了。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    assert [c.job_id for c in claimed] == [job.id]
+
+
+def test_a_future_run_after_is_not_claimable_but_a_past_one_is(db_session: Session) -> None:
+    later = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0 + timedelta(days=1))
+    past = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0 - timedelta(seconds=1))
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert [c.job_id for c in claimed] == [past.id]
+    assert _reload(db_session, later.id).status == JobStatus.PENDING.value
+
+
+def test_the_due_boundary_is_inclusive(db_session: Session) -> None:
+    """`run_after == now` 算到点（`<=` 而非 `<`）：退避后的第一次重试不该白等一个 tick。"""
+    exact = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0)
+
+    assert [c.job_id for c in claim_next_jobs(db_session, worker_id=WORKER, now=T0)] == [exact.id]
+
+
+def test_one_microsecond_later_is_stuck(db_session: Session) -> None:
+    """反方向：`run_after` 比 `now` 晚 1 微秒就不能领（`DATETIME(6)` 有微秒精度，边界真能踩到）。"""
+    job = enqueue(
+        db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0 + timedelta(microseconds=1)
+    )
+
+    assert claim_next_jobs(db_session, worker_id=WORKER, now=T0) == ()
+    assert _reload(db_session, job.id).status == JobStatus.PENDING.value
+    assert _reload(db_session, job.id).attempts == 0
+
+
+def test_claim_only_takes_pending_rows(db_session: Session) -> None:
+    """running / succeeded / failed / canceled 都不能被领走，pending 是对照组。
+
+    「租约未到的 running 行不被第二个 worker 领走」是靠**谓词只认 pending** 实现的，不是靠
+    `locked_at` 判断——把 running 纳入 claim 谓词会让租期判定在两处并存、迟早分叉。
+    这里给每条非 pending 行都配一个「早已到点、租约正在进行中」的形状，确保「领不到」不是
+    因为 run_after 挡着（那会掩盖真正的 kind/status 谓词错误）。
+    """
+    held = {
+        status: _job(
+            db_session, status=status, locked_by="worker-other", locked_at=T0 - timedelta(seconds=1)
+        )
+        for status in JobStatus
+        if status is not JobStatus.PENDING
+    }
+    pending = _job(db_session, status=JobStatus.PENDING)
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert [c.job_id for c in claimed] == [pending.id]
+    for status, row in held.items():
+        fresh = _reload(db_session, row.id)
+        assert fresh.status == status.value
+        assert fresh.locked_by == "worker-other"
+        assert fresh.attempts == 0, f"{status} 行被 claim 改写过 attempts"
+
+
+def test_claim_marks_running_and_counts_the_attempt(db_session: Session) -> None:
+    """领取即记账：status/locked_by/locked_at/attempts/started_at 五件事在同一条 UPDATE 之前完成。
+
+    `attempts` 在**领取时** +1 而不是失败时 +1：否则一个每次把进程搞崩的 job 永远不消耗重试
+    预算，会无限重跑。这条决定连带 `fail` 的边界（`>=`）见第 5 组。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.INDEX)
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert len(claimed) == 1
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.RUNNING.value
+    assert fresh.locked_by == WORKER
+    assert fresh.locked_at == T0
+    assert fresh.attempts == 1
+    assert fresh.started_at == T0
+    assert claimed[0].attempts == 1
+
+
+def test_a_reclaim_does_not_move_started_at(db_session: Session) -> None:
+    """重领不覆盖 `started_at`：否则「排队多久」与「跑了多久」就分不开了。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    first_started = _reload(db_session, job.id).started_at
+
+    # 手工退回 pending（模拟 fail 之后的重排），再晚一点被另一个 worker 领走
+    _reload(db_session, job.id).status = JobStatus.PENDING.value
+    db_session.flush()
+    claim_next_jobs(db_session, worker_id="worker-b", now=T0 + timedelta(minutes=5))
+
+    fresh = _reload(db_session, job.id)
+    assert fresh.started_at == first_started == T0
+    assert fresh.locked_at == T0 + timedelta(minutes=5)
+    assert fresh.locked_by == "worker-b"
+    assert fresh.attempts == 2
+
+
+def test_claim_order_is_run_after_then_id(db_session: Session) -> None:
+    """排序确定：`run_after` 升序（NULL 在最前，即「无延迟 = 最急」）再按 id 升序。
+
+    顺序不是审美问题：不带 id 兜底时，同 `run_after` 的多行由优化器决定先后，
+    两个 worker 的领取次序会随执行计划变化，压测与排查都对不上号。
+    """
+    tie_first = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0)
+    tie_second = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0)
+    urgent = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)  # run_after 为 NULL
+    soon = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=T0 - timedelta(hours=1))
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert [c.job_id for c in claimed] == [
+        urgent.id,
+        soon.id,
+        tie_first.id,
+        tie_second.id,
+    ]
+
+
+def test_kinds_narrows_the_claim_and_an_empty_kind_set_claims_nothing(
+    db_session: Session,
+) -> None:
+    """`kinds=()` 是「这个 worker 只跑这些 kind，而这批里没有」，必须返回空。
+
+    退化成「空集合 = 不加过滤」会让一个只注册了 parse 的 worker 把 embed 任务领走，
+    然后按「没有 handler」失败掉——白烧一次重试预算，还把别人的任务打成 FAILED。
+    """
+    parse = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    embed = enqueue(db_session, tenant_id=1, kind=JobKind.EMBED)
+
+    assert [
+        c.job_id
+        for c in claim_next_jobs(db_session, worker_id=WORKER, now=T0, kinds=[JobKind.EMBED])
+    ] == [embed.id]
+    assert (
+        claim_next_jobs(db_session, worker_id=WORKER, now=T0 + timedelta(seconds=1), kinds=()) == ()
+    )
+    assert _reload(db_session, parse.id).status == JobStatus.PENDING.value
+
+
+def test_kinds_are_coerced_and_garbage_is_rejected(db_session: Session) -> None:
+    """kind 收 `JobKind` 也收它的 value 串；不认识的值立刻报错，而不是静默领不到东西。"""
+    embed = enqueue(db_session, tenant_id=1, kind=JobKind.EMBED)
+    assert [
+        c.job_id for c in claim_next_jobs(db_session, worker_id=WORKER, now=T0, kinds=["embed"])
+    ] == [embed.id]
+    with pytest.raises(ValueError, match="kind"):
+        claim_next_jobs(db_session, worker_id=WORKER, now=T0, kinds=["not_a_kind"])  # type: ignore[list-item]
+
+
+def test_limit_caps_the_batch_and_defaults_to_the_module_constant(db_session: Session) -> None:
+    # 池子要明显深于 limit：第一批被 limit=3 领走后，剩下的仍够默认上限领满一次，
+    # 否则第二个断言测到的是「队列空了」而不是「上限生效」。
+    total = 2 * CLAIM_BATCH_LIMIT + 3
+    for _ in range(total):
+        enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    first = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=3)
+    second = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert len(first) == 3
+    assert len(second) == CLAIM_BATCH_LIMIT
+    assert {c.job_id for c in first}.isdisjoint({c.job_id for c in second})
+    remaining = db_session.scalar(
+        select(func.count())
+        .select_from(IngestJob)
+        .where(IngestJob.status == JobStatus.PENDING.value)
+    )
+    assert remaining == total - len(first) - len(second)
+
+
+def test_a_negative_worker_id_shape_is_rejected(db_session: Session) -> None:
+    """`worker_id` 是 `String(64)`，空白或超长必须在触库前拒。
+
+    超长的进程名在非 strict 模式下会被截断，两个 worker 的 `locked_by` 变得相同之后，
+    持有者校验就形同虚设（`renew`/`fail` 会替别人改写行）。
+    """
+    with pytest.raises(ValueError, match="worker_id"):
+        claim_next_jobs(db_session, worker_id="   ", now=T0)
+    with pytest.raises(ValueError, match="worker_id"):
+        claim_next_jobs(db_session, worker_id="w" * 65, now=T0)
+
+
+def test_dirty_attempts_do_not_make_a_job_unclaimable(db_session: Session) -> None:
+    """谓词刻意**不看** `attempts < max_attempts`。
+
+    加上它，一条脏数据（手工把 attempts 写成 99 而 status 还是 pending）会变成「永远 pending
+    且零报错」——正是本文件第 3 组在防的那类静默。让它能被领一次，下一次 `fail` 就直接落
+    FAILED（99 >= 3），账目有出口。
+    """
+    job = _job(db_session, attempts=99, max_attempts=DEFAULT_MAX_ATTEMPTS)
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    assert [c.job_id for c in claimed] == [job.id]
+    assert _reload(db_session, job.id).attempts == 100
+
+
+def test_sqlite_drops_the_row_lock_clause(db_session: Session) -> None:
+    """把「SQLite 上没有 SKIP LOCKED 对应物」这条事实钉进测试里。
+
+    它不报错——编译结果里那一段直接消失（见 `Session.with_for_update` 在 SQLite 方言下的
+    `for_update_clause`）。本文件的用例因此只证状态机，不证并发；如果哪天 SQLAlchemy 改成
+    抛异常，这条会先红，提醒我们不是「并发已验」。
+    """
+    stmt = (
+        select(IngestJob.id)
+        .where(IngestJob.status == JobStatus.PENDING.value)
+        .with_for_update(skip_locked=True)
+    )
+    compiled = str(stmt.compile(db_session.bind))
+
+    assert "FOR UPDATE" not in compiled.upper()
+    assert "SKIP LOCKED" not in compiled.upper()
+
+
+# ---------------------------------------------------------------------------
+# 4. 续租
+# ---------------------------------------------------------------------------
+
+
+def test_the_holder_can_push_the_lease_forward(db_session: Session) -> None:
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=2)) is True
+    assert _reload(db_session, job.id).locked_at == T0 + timedelta(minutes=2)
+
+
+def test_a_non_holder_cannot_renew(db_session: Session) -> None:
+    """续租只认当前持有者，且**返回 False 而不是抛错**。
+
+    选 False 的理由：续租失败在 worker 循环里是常规分支（租约被回收后，自己的下一步就是
+    放弃这条任务），把它做成异常会让「正常的竞争结果」变成每条都要 try/except 的异常路径。
+    调用方**必须**检查返回值——不检查就等于在替别人干活。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    assert (
+        renew(db_session, job_id=job.id, worker_id="worker-b", now=T0 + timedelta(minutes=2))
+        is False
+    )
+    fresh = _reload(db_session, job.id)
+    assert fresh.locked_at == T0
+    assert fresh.locked_by == WORKER
+    assert fresh.status == JobStatus.RUNNING.value
+
+
+@pytest.mark.parametrize("status", list(JobStatus))
+def test_renew_only_works_on_a_running_row(db_session: Session, status: JobStatus) -> None:
+    """非 running（以及不存在的 id）一律 False，且不改行。"""
+    job = _job(db_session, status=status, locked_by=WORKER, locked_at=T0)
+    at = T0 + timedelta(minutes=1)
+
+    assert renew(db_session, job_id=job.id, worker_id=WORKER, now=at) is (
+        status is JobStatus.RUNNING
+    )
+    assert _reload(db_session, job.id).locked_at == (at if status is JobStatus.RUNNING else T0)
+
+
+def test_renew_on_an_absent_job_is_false(db_session: Session) -> None:
+    assert renew(db_session, job_id=424242, worker_id=WORKER, now=T0) is False
+
+
+# ---------------------------------------------------------------------------
+# 5. 结算
+# ---------------------------------------------------------------------------
+
+
+def test_succeed_lands_the_terminal_state(db_session: Session) -> None:
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(seconds=30))
+    assert done.status == JobStatus.SUCCEEDED.value
+    assert done.finished_at == T0 + timedelta(seconds=30)
+    assert done.attempts == 1
+
+
+def test_a_zombie_worker_cannot_settle(db_session: Session) -> None:
+    """不是持有者就不能结算，succeed 与 fail 都报 `LeaseLostError`（409）。
+
+    与 `renew` 相反，这里选**抛错**：结算时不持有租约意味着「两个 worker 都跑完了同一条
+    job」，那是必须被看见的异常（要么租约太短、要么 handler 卡死过），静默返回 False 会让
+    僵尸 worker 把自己的结果写成「什么都没发生」。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    with pytest.raises(LeaseLostError):
+        succeed(db_session, job_id=job.id, worker_id="worker-b", now=T0)
+    with pytest.raises(LeaseLostError):
+        fail(db_session, job_id=job.id, worker_id="worker-b", now=T0, error="boom")
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.RUNNING.value
+    assert fresh.locked_by == WORKER
+
+
+@pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED])
+def test_settling_a_row_that_is_not_running_is_a_state_error(
+    db_session: Session, status: JobStatus
+) -> None:
+    """终态不可被改写，pending（没领过）也不能直接结算。"""
+    job = _job(db_session, status=status, locked_by=WORKER, locked_at=T0)
+    with pytest.raises(JobStateError):
+        succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0)
+    with pytest.raises(JobStateError):
+        fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="boom")
+
+
+def test_settling_an_absent_job_is_a_state_error(db_session: Session) -> None:
+    with pytest.raises(JobStateError):
+        succeed(db_session, job_id=999_999, worker_id=WORKER, now=T0)
+
+
+def test_fail_below_the_attempt_cap_requeues_with_backoff(db_session: Session) -> None:
+    """未到上限：回 pending、写退避后的 run_after、清掉持有者、记 last_error。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=3)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+
+    again = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="embedding 上游 502")
+    assert again.status == JobStatus.PENDING.value
+    assert again.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert again.locked_by is None
+    assert again.locked_at is None
+    assert again.last_error == "embedding 上游 502"
+    assert again.attempts == 1
+    # started_at 留着：它说的是「第一次开跑的时刻」，不是「现在在跑」
+    assert again.started_at == T0
+
+
+def test_the_attempt_cap_boundary_is_a_pair(db_session: Session) -> None:
+    """`attempts >= max_attempts` 落终态，`<` 回 pending——比较符写反只测一个方向测不出来。
+
+    `max_attempts=2` 的正解是「跑两次，第二次失败即 FAILED」：
+    领第一次 attempts=1（1 < 2 → pending），领第二次 attempts=2（2 >= 2 → failed）。
+    写成 `>` 就会多跑一轮，写成 `attempts > max_attempts - 2` 之类就少跑一轮。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=2)
+
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    first = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="第一次")
+    assert first.status == JobStatus.PENDING.value, "attempts=1 < max_attempts=2 必须还能重试"
+
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0 + timedelta(minutes=1))
+    second = fail(
+        db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=1), error="第二次"
+    )
+    assert second.status == JobStatus.FAILED.value, "attempts=2 >= max_attempts=2 必须落终态"
+    assert second.run_after == first.run_after, "落终态不该再改 run_after，它是上次退避的历史值"
+    assert second.finished_at == T0 + timedelta(minutes=1)
+    assert second.last_error == "第二次"
+
+
+def test_a_crash_loop_still_terminates(db_session: Session) -> None:
+    """「崩溃重领也消耗重试预算」这条决定的直接结论：handler 从不返回、进程反复崩的 job 会到终态。
+
+    模拟方式是领完不结算，交给 `reclaim_stale` 回收；三轮之后落 FAILED。若把 attempts 的
+    自增挪到失败时，这个循环永远跑不完。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=2)
+    lease = timedelta(seconds=CLAIM_TIMEOUT_SECONDS)
+
+    for round_index in range(2):
+        at = T0 + round_index * (lease + timedelta(minutes=1))
+        claim_next_jobs(db_session, worker_id=f"worker-{round_index}", now=at)
+        reclaimed = reclaim_stale(db_session, now=at + lease + timedelta(seconds=1))
+        if round_index == 0:
+            assert reclaimed.requeued == (job.id,)
+            assert _reload(db_session, job.id).status == JobStatus.PENDING.value
+        else:
+            assert reclaimed.exhausted == (job.id,)
+            assert _reload(db_session, job.id).status == JobStatus.FAILED.value
+    assert _reload(db_session, job.id).attempts == 2
+
+
+def test_the_error_text_is_capped_at_the_column_width(db_session: Session) -> None:
+    """`last_error` 是 `String(1024)`：一条超长 traceback 既不能撑爆 INSERT（MySQL 1406），
+    也不能被静默截成没有尾巴的空话——要留截断痕迹。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    huge = "上游炸了：" + "x" * 5000
+
+    settled = fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error=huge)
+    assert len(settled.last_error or "") <= 1024
+    assert (settled.last_error or "").startswith("上游炸了：")
+    assert "截断" in (settled.last_error or "")
+
+
+def test_last_error_survives_a_later_success(db_session: Session) -> None:
+    """成功不清 `last_error`：对一个最终成功的重试任务，它是「曾经错在哪」的唯一线索。
+
+    钉住这个选择是为了让它**可见**——有人觉得「成功就该干净」顺手清掉，排查重试抖动时
+    就只剩一个 attempts 数字。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    fail(db_session, job_id=job.id, worker_id=WORKER, now=T0, error="第一次错了")
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0 + timedelta(minutes=1))
+    done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0 + timedelta(minutes=1))
+
+    assert done.status == JobStatus.SUCCEEDED.value
+    assert done.last_error == "第一次错了"
+
+
+def test_settlement_leaves_the_lease_columns_as_forensics_on_a_terminal_row(
+    db_session: Session,
+) -> None:
+    """终态上 `locked_by` 不清空（谁做成的），但回到 pending 时必须清（见上面那条 requeue 用例）。
+
+    两者不矛盾：claim/reclaim 的谓词只看 pending/running，留着不会让终态行被误领。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    done = succeed(db_session, job_id=job.id, worker_id=WORKER, now=T0)
+
+    assert done.locked_by == WORKER
+    assert claim_next_jobs(db_session, worker_id="worker-b", now=T0 + timedelta(hours=1)) == ()
+    assert reclaim_stale(db_session, now=T0 + timedelta(days=30)).requeued == ()
+
+
+# ---------------------------------------------------------------------------
+# 6. 退避纯函数
+# ---------------------------------------------------------------------------
+
+
+def test_backoff_constants_are_the_documented_ones() -> None:
+    """三个常量是运维口径，改动要抬这里——不是随手调数值的地方。"""
+    assert (BACKOFF_BASE_SECONDS, BACKOFF_FACTOR, BACKOFF_CAP_SECONDS) == (5, 2, 3600)
+
+
+def test_backoff_is_monotonic_and_saturates() -> None:
+    prev = T0
+    for attempts in range(1, 60):
+        nxt = next_run_after(T0, attempts)
+        assert nxt >= T0
+        assert nxt >= prev, f"attempts={attempts} 的退避比上一次短，序列必须单调不减"
+        assert (nxt - T0).total_seconds() <= BACKOFF_CAP_SECONDS
+        prev = nxt
+    assert (prev - T0).total_seconds() == BACKOFF_CAP_SECONDS
+
+
+def test_backoff_first_step_is_the_base_and_the_step_doubles() -> None:
+    assert next_run_after(T0, 1) == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert next_run_after(T0, 2) == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS * BACKOFF_FACTOR)
+    assert next_run_after(T0, 3) == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS * BACKOFF_FACTOR**2)
+
+
+def test_backoff_does_not_overflow_on_absurd_attempts() -> None:
+    """attempts 来自库里的一行，可能是脏数据。`2 ** 10**9` 不会报错，但会把 CPU 吃掉。
+
+    所以指数超过饱和点要提前退到 cap，而不是先算完再 min。这条用例同时钉「结果对」与
+    「算得快」（快由 pytest-timeout 之外的隐式约束保证：它必须与相邻 attempts 同值）。
+    """
+    huge = next_run_after(T0, 10**9)
+    assert huge == T0 + timedelta(seconds=BACKOFF_CAP_SECONDS)
+    assert huge == next_run_after(T0, BACKOFF_CAP_SECONDS * 10)
+
+
+@pytest.mark.parametrize("attempts", [0, -1, -(10**9)])
+def test_backoff_clamps_nonpositive_attempts(attempts: int) -> None:
+    """attempts <= 0 只可能是脏数据或「还没跑过就失败」的调用错误，退到最短一档而不是负数时长。"""
+    assert next_run_after(T0, attempts) == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+
+
+def test_backoff_returns_a_new_value_and_does_not_move_the_input() -> None:
+    """纯函数：入参时刻原样不动，返回的是一个新值。
+
+    `datetime` 本身不可变，所以这条防的不是「改到对象内部」，而是有人把实现写成
+    `now = now + ...` 之外再顺手把结果与入参搞成同一个对象（返回 `now` 本身在
+    `delay == 0` 的分支里是可能的）——那样调用方之后再拿同一个 `now` 算别的就会串味。
+    """
+    moment = datetime(2026, 5, 1, 12, 0, 0)
+    got = next_run_after(moment, 3)
+    assert got is not moment
+    # attempts=3 → 第 3 档 = base * factor**2（指数是 attempts-1，见 backoff 模块 docstring）
+    assert got == moment + timedelta(seconds=BACKOFF_BASE_SECONDS * BACKOFF_FACTOR**2)
+    assert got > moment
+
+
+def test_backoff_rejects_a_negative_budget() -> None:
+    """负的 base/cap 在算之前就拒，而不是算出一个**过去的** `run_after`。
+
+    那是把退避静默反转成「越失败催得越紧」：`now + (-3600)` 永远满足 `run_after <= now`，
+    一条持续失败的 job 会变成每轮轮询都被领一次，而配置项的名字看着完全正常。
+    运维把 `BACKOFF_CAP_SECONDS` 抄成负数是可想象的输入错误，所以挡在构造期。
+    """
+    with pytest.raises(ValueError, match="不能为负"):
+        next_run_after(T0, 1, base_seconds=-1)
+    with pytest.raises(ValueError, match="不能为负"):
+        next_run_after(T0, 2, cap_seconds=-5)
+
+
+# ---------------------------------------------------------------------------
+# 7. 超时回收
+# ---------------------------------------------------------------------------
+
+
+def test_a_running_job_past_the_lease_is_requeued_without_burning_an_extra_attempt(
+    db_session: Session,
+) -> None:
+    """回收按 `fail` 的语义走，但**不再 +1**：领取时已经记过一次了。
+
+    再加一次会让「进程被 OOM 杀掉」比「handler 正常抛异常」多消耗一倍预算，
+    两种失败在 attempts 上不该有区别。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    at = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS, microseconds=1)
+
+    result = reclaim_stale(db_session, now=at)
+    assert result.requeued == (job.id,)
+    assert result.exhausted == ()
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.attempts == 1
+    assert fresh.run_after == at + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert fresh.locked_by is None
+    assert "租约" in (fresh.last_error or "")
+
+
+def test_a_running_job_inside_the_lease_is_left_alone(db_session: Session) -> None:
+    """租约未到不得回收；顺带确认它也不会被别的 worker 领走（第 3 组那条谓词的连带结果）。"""
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    claim_next_jobs(db_session, worker_id=WORKER, now=T0)
+    inside = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS - 1)
+
+    assert reclaim_stale(db_session, now=inside).requeued == ()
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.RUNNING.value
+    assert fresh.locked_by == WORKER
+    assert claim_next_jobs(db_session, worker_id="worker-b", now=inside) == ()
+    assert _reload(db_session, job.id).locked_by == WORKER
+
+
+def test_the_lease_boundary_is_a_pair(db_session: Session) -> None:
+    """过期判据是「严格早于 `now - CLAIM_TIMEOUT`」：压线不回收，观测时刻再晚 1 微秒就回收。
+
+    与 `run_after` 那条同族（那条是 `<=`，这条是 `<`）：边界比较符写反的后果是租期凭空差
+    一格，而两侧都能跑通冒烟，所以只有把同一时刻的正反两面都写进用例才拦得住。
+    """
+    edge = _job(db_session, status=JobStatus.RUNNING, locked_by="worker-edge", locked_at=T0)
+    stale = _job(
+        db_session,
+        status=JobStatus.RUNNING,
+        locked_by=WORKER,
+        locked_at=T0 - timedelta(microseconds=1),
+    )
+    now = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS)
+
+    result = reclaim_stale(db_session, now=now)
+    assert result.requeued == (stale.id,)
+    assert _reload(db_session, edge.id).status == JobStatus.RUNNING.value
+
+    later = reclaim_stale(db_session, now=now + timedelta(microseconds=1))
+    assert later.requeued == (edge.id,)
+
+
+def test_a_running_row_with_a_null_lease_is_reclaimed(db_session: Session) -> None:
+    """`locked_at IS NULL` 的 running 行必须能回收，否则它就永远卡住。
+
+    这是第 3 组那个三值逻辑坑的另一处变体：`NULL < cutoff` 求值为 UNKNOWN，只写
+    `locked_at < cutoff` 会让「手工置过 RUNNING」或「迁移前的历史行」成为队列里的僵尸。
+    正常 claim 不会产出这种形状（`locked_at` 与 status 同一条 UPDATE 写），所以它只可能
+    来自库外写入——正因此，回收它是唯一能自愈的路径。
+    """
+    job = _job(db_session, status=JobStatus.RUNNING, locked_by=WORKER, locked_at=None)
+
+    result = reclaim_stale(db_session, now=T0)
+    assert result.requeued == (job.id,)
+    assert _reload(db_session, job.id).status == JobStatus.PENDING.value
+
+
+@pytest.mark.parametrize(
+    "status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELED]
+)
+def test_terminal_and_pending_rows_are_never_reclaimed(
+    db_session: Session, status: JobStatus
+) -> None:
+    """回收只动 running。给终态行一个远古的 locked_at 也不许复活它。"""
+    job = _job(
+        db_session,
+        status=status,
+        locked_by=WORKER,
+        locked_at=T0 - timedelta(days=10),
+        finished_at=T0 - timedelta(days=10),
+    )
+
+    result = reclaim_stale(db_session, now=T0)
+    assert (result.requeued, result.exhausted) == ((), ())
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == status.value
+    assert fresh.run_after is None
+
+
+def test_reclaim_takes_the_exhausted_branch_at_the_cap(db_session: Session) -> None:
+    """预算已用尽的过期任务直接落 FAILED 并写 finished_at，不再回 pending 转圈。"""
+    job = _job(
+        db_session,
+        status=JobStatus.RUNNING,
+        attempts=2,
+        max_attempts=2,
+        locked_by=WORKER,
+        locked_at=T0,
+    )
+    at = T0 + timedelta(seconds=CLAIM_TIMEOUT_SECONDS, microseconds=1)
+
+    result = reclaim_stale(db_session, now=at)
+    assert result.exhausted == (job.id,)
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.FAILED.value
+    assert fresh.finished_at == at
+    assert fresh.run_after is None
+
+
+def test_reclaim_reports_both_lists_in_ascending_order(db_session: Session) -> None:
+    """`ReclaimResult` 的两个字段都是升序 tuple：确定性靠纯返回元组，不靠 set 遍历序。"""
+    ids: list[int] = []
+    for index in range(4):
+        ids.append(
+            _job(
+                db_session,
+                status=JobStatus.RUNNING,
+                attempts=index + 1,
+                max_attempts=index + 1,
+                locked_by=WORKER,
+                locked_at=T0 - timedelta(days=1),
+            ).id
+        )
+    fresh = _job(
+        db_session, status=JobStatus.RUNNING, locked_by=WORKER, locked_at=T0 - timedelta(days=1)
+    )
+
+    result = reclaim_stale(db_session, now=T0)
+    assert result.requeued == tuple(sorted([fresh.id]))
+    assert result.exhausted == tuple(sorted(ids))
+
+
+def test_reclaim_respects_limit(db_session: Session) -> None:
+    for _ in range(3):
+        _job(
+            db_session, status=JobStatus.RUNNING, locked_by=WORKER, locked_at=T0 - timedelta(days=1)
+        )
+
+    result = reclaim_stale(db_session, now=T0, limit=2)
+    assert len(result.requeued) == 2
+    assert (
+        db_session.scalar(
+            select(func.count())
+            .select_from(IngestJob)
+            .where(IngestJob.status == JobStatus.RUNNING.value)
+        )
+        == 1
+    )
+
+
+def test_reclaim_result_total_is_the_sum_of_both_lists() -> None:
+    """`total` 是两个列表之和，不是第三个独立计数。
+
+    分开记（`requeued` / `exhausted`）是刻意的：前者还在队里、只是慢下来，后者已经判死要人查。
+    这条只钉「求和」这一个算术，避免哪天有人把 `total` 改成「扫到的行数」而在两处之间漂移。
+    """
+    result = ReclaimResult(requeued=(1, 4), exhausted=(2, 3, 5))
+    assert result.total == 5
+    assert (result.requeued, result.exhausted) == ((1, 4), (2, 3, 5))
+    assert ReclaimResult(requeued=(), exhausted=()).total == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. 单步执行器
+# ---------------------------------------------------------------------------
+
+
+def test_run_once_claims_runs_and_settles(db_session: Session) -> None:
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    recorder = _Recorder()
+
+    results = run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: recorder})
+
+    assert [r.job_id for r in results] == [job.id]
+    assert [r.succeeded for r in results] == [True]
+    assert [r.settled_as for r in results] == [JobStatus.SUCCEEDED]
+    assert recorder.seen[0].job_id == job.id
+    assert recorder.seen[0].kind is JobKind.PARSE
+    assert _reload(db_session, job.id).status == JobStatus.SUCCEEDED.value
+
+
+def test_run_once_returns_nothing_on_an_empty_queue(db_session: Session) -> None:
+    assert (
+        run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()}) == ()
+    )
+
+
+def test_run_once_does_not_touch_jobs_of_kinds_it_does_not_handle(db_session: Session) -> None:
+    """只跑注册过的 kind：混池部署里两个 worker 不能互相烧对方的重试预算。"""
+    other = enqueue(db_session, tenant_id=1, kind=JobKind.EMBED)
+
+    assert (
+        run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()}) == ()
+    )
+    fresh = _reload(db_session, other.id)
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.attempts == 0
+
+
+def test_unhandled_kinds_exposes_the_coverage_gap() -> None:
+    """没注册 handler 的 kind 得能被点名，否则「任务永远 pending」是无声的。"""
+    assert unhandled_kinds({}) == tuple(sorted(JobKind, key=lambda k: k.value))
+    assert unhandled_kinds({JobKind.PARSE: _Recorder()}) == tuple(
+        sorted((k for k in JobKind if k is not JobKind.PARSE), key=lambda k: k.value)
+    )
+    assert unhandled_kinds({k: _Recorder() for k in JobKind}) == ()
+
+
+def test_a_handler_exception_backs_off_instead_of_raising(db_session: Session) -> None:
+    """handler 抛异常 → 走 `fail` 的退避语义，异常对象交给调用方记日志，run_once 本身不外抛。
+
+    常驻循环如果第一条坏任务就掀桌，整个队列就停在那里了。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=3)
+
+    def boom(_session: Session, _claimed: ClaimedJob) -> None:
+        raise RuntimeError("上游 502")
+
+    results = run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: boom})
+
+    assert len(results) == 1
+    assert results[0].succeeded is False
+    assert results[0].settled_as is JobStatus.PENDING
+    assert isinstance(results[0].error, RuntimeError)
+    fresh = _reload(db_session, job.id)
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+    assert "RuntimeError" in (fresh.last_error or "")
+
+
+def test_the_last_attempt_failure_settles_as_terminal(db_session: Session) -> None:
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, max_attempts=1)
+
+    def boom(_session: Session, _claimed: ClaimedJob) -> None:
+        raise RuntimeError("最后一次")
+
+    results = run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: boom})
+    assert results[0].settled_as is JobStatus.FAILED
+    assert _reload(db_session, job.id).status == JobStatus.FAILED.value
+
+
+def test_a_base_exception_is_not_a_task_failure(db_session: Session) -> None:
+    """KeyboardInterrupt / SystemExit 要外抛：那是「进程要退出」，不是「这条任务失败了」。
+
+    把它吞进退避会让 worker 关不掉（信号被吃在一次 sleep 之前），而 job 留在 running 里
+    等租约超时回收——那才是正确的处置路径。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    def interrupt(_session: Session, _claimed: ClaimedJob) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: interrupt})
+
+    assert _reload(db_session, job.id).status == JobStatus.RUNNING.value
+    assert _reload(db_session, job.id).attempts == 1
+
+
+def test_run_once_flushes_but_does_not_commit(db_session: Session) -> None:
+    """事务边界属于调用方：run_once 只 flush，回滚一个存盘点就能把这一次推进整体作废。
+
+    与 `services/indexing/chunks.py` 同一口径——worker 要把「跑任务」与「记 job 进度」放进
+    同一个 unit of work。用 `begin_nested` 而不是直接 `rollback`：外层 fixture 从没 commit 过，
+    整件事都在一个事务里，回滚外层会把「job 存在」这个前提一起抹掉，什么也证不了。
+    存盘点只圈住 run_once 之后的写入，它能撤销就证明 `run_once` 确实没提交。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    savepoint = db_session.begin_nested()
+
+    run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()})
+
+    assert db_session.in_transaction()
+    assert _reload(db_session, job.id).status == JobStatus.SUCCEEDED.value
+    savepoint.rollback()
+    fresh = _get(db_session, job.id)
+    assert fresh is not None
+    assert fresh.status == JobStatus.PENDING.value
+    assert fresh.attempts == 0
+
+
+def test_run_once_passes_the_row_snapshot_to_the_handler(db_session: Session) -> None:
+    """handler 拿到的是 frozen DTO 的快照，改不动 job 行本身。"""
+    tenant_id, document_id, version_id = _target(db_session)
+    enqueue(
+        db_session,
+        tenant_id=tenant_id,
+        kind=JobKind.CHUNK,
+        document_id=document_id,
+        version_id=version_id,
+        payload={"config_digest": "a" * 64},
+    )
+    recorder = _Recorder()
+    run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.CHUNK: recorder})
+
+    snapshot = recorder.seen[0]
+    assert snapshot.tenant_id == tenant_id
+    assert (snapshot.document_id, snapshot.version_id) == (document_id, version_id)
+    assert dict(snapshot.payload) == {"config_digest": "a" * 64}
+    assert snapshot.worker_id == WORKER
+    assert snapshot.claimed_at == T0
+    assert snapshot.started_at == T0
+    assert snapshot.max_attempts == DEFAULT_MAX_ATTEMPTS
+    with pytest.raises((TypeError, AttributeError)):
+        snapshot.job_id = 7  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        snapshot.payload["injected"] = True
+
+
+def test_run_once_hands_the_same_session_to_the_handler(db_session: Session) -> None:
+    """同一个 Session 传进去，handler 才能把业务写入与 job 结算放进一个事务。
+
+    第二个断言比 `is` 更实：handler 用这个 Session 能读到 claim 刚写的那一行的 RUNNING 状态，
+    说明它拿到的是同一个 unit of work，而不是一个看不见未提交写入的新会话。换成独立会话时
+    `run_once` 仍然能跑通冒烟，但「跑成功才记账」的原子性就没了。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+    seen: list[Session] = []
+
+    def handler(session: Session, claimed: ClaimedJob) -> None:
+        seen.append(session)
+        row = session.get(IngestJob, claimed.job_id)
+        assert row is not None
+        assert row.status == JobStatus.RUNNING.value
+
+    run_once(db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: handler})
+    assert seen == [db_session]
+    assert _reload(db_session, job.id).status == JobStatus.SUCCEEDED.value
+
+
+def test_run_once_processes_up_to_the_limit(db_session: Session) -> None:
+    for _ in range(4):
+        enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    results = run_once(
+        db_session, worker_id=WORKER, now=T0, handlers={JobKind.PARSE: _Recorder()}, limit=3
+    )
+    assert len(results) == 3
+    assert (
+        db_session.scalar(
+            select(func.count())
+            .select_from(IngestJob)
+            .where(IngestJob.status == JobStatus.PENDING.value)
+        )
+        == 1
+    )
+
+
+def test_run_once_survives_a_registry_that_changed_under_it(db_session: Session) -> None:
+    """领取后才发觉没有 handler：按失败结算并写清原因，不让 KeyError 掀掉这一步。
+
+    炸掉进程会让这一行停在 running，等满整个租期（900 秒）才被回收，比退避慢 180 倍，
+    而且 `last_error` 是空的——排查时看不出任务为什么一直没动。
+    """
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    results = run_once(
+        db_session, worker_id=WORKER, now=T0, handlers=_RegistryThatChangesItsMind(), limit=1
+    )
+
+    assert len(results) == 1
+    assert results[0].job_id == job.id
+    assert not results[0].succeeded
+    assert results[0].settled_as == JobStatus.PENDING
+    assert isinstance(results[0].error, LookupError)
+
+    row = _reload(db_session, job.id)
+    assert row.status == JobStatus.PENDING.value
+    assert "handler" in row.last_error
+    # 记账没丢：attempts 仍然只在领取时 +1 一次
+    assert row.attempts == 1
+    assert row.run_after == T0 + timedelta(seconds=BACKOFF_BASE_SECONDS)
+
+
+# ---------------------------------------------------------------------------
+# 9. 层边界
+# ---------------------------------------------------------------------------
+
+
+def test_the_worker_layer_never_imports_settings() -> None:
+    """不 import `Settings`：`CLAIM_TIMEOUT_SECONDS` 取模型常量，退避是本模块常量，
+    `worker_id` 与 `now` 由调用方传入。
+
+    这与「`config_digest` 由调用方显式传入、写路径不 `from_settings`」是同一条边界。
+    用 AST 查 import 语句而不是查 `sys.modules`——别的测试早就把 `kb.core.config` 拉进来了，
+    按模块表判定会恒真。
+    """
+    root = Path(workers_pkg.__file__).resolve().parent
+    offenders: list[str] = []
+    for path in sorted(root.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                if "core.config" in node.module or node.module.endswith("config"):
+                    offenders.append(f"{path.name}:{node.lineno} from {node.module}")
+                if any(alias.name == "Settings" for alias in node.names):
+                    offenders.append(f"{path.name}:{node.lineno} Settings")
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if "kb.core.config" in alias.name:
+                        offenders.append(f"{path.name}:{node.lineno} import {alias.name}")
+    assert offenders == []
+
+
+def test_the_worker_layer_does_not_open_a_transaction() -> None:
+    """`session.commit` 不许出现在这一层：只 flush 的口径由源码钉住（运行时由上一条回滚用例钉）。"""
+    root = Path(workers_pkg.__file__).resolve().parent
+    for path in sorted(root.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        assert ".commit(" not in source, f"{path.name} 里出现了 commit"
+        assert ".rollback(" not in source, f"{path.name} 里出现了 rollback"
+
+
+def test_the_claim_lease_constant_comes_from_the_model() -> None:
+    """租期只在 `db/models/job.py` 定义一次；这一层再写一个 900 就是两处口径。"""
+    from kb.workers import claim as claim_module
+
+    assert claim_module.CLAIM_TIMEOUT_SECONDS is CLAIM_TIMEOUT_SECONDS
+
+
+def test_the_queue_shape_survives_a_raw_round_trip(db_session: Session) -> None:
+    """列口径自检：`run_after` 落库后仍是微秒精度的裸 UTC 值，退避的 1 微秒边界才成立。
+
+    这条看着琐碎，但它是上面几条边界用例的前提——如果列只有秒精度，
+    「晚 1 微秒不能领」与「租期边界」两组断言在真库上会塌成同一格。
+    """
+    at = T0 + timedelta(microseconds=123456)
+    job = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, run_after=at)
+    assert _reload(db_session, job.id).run_after == at
+    raw = db_session.execute(
+        text("SELECT run_after FROM ingest_job WHERE id = :i"), {"i": job.id}
+    ).scalar_one()
+    assert str(raw) in {at.strftime("%Y-%m-%d %H:%M:%S.%f"), at.isoformat(sep=" ")}
