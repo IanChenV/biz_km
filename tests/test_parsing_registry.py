@@ -259,21 +259,21 @@ def test_parse_document_surfaces_the_decoded_encoding_as_a_warning() -> None:
     assert any("gb18030" in w.detail for w in doc.warnings)
 
 
-#: 已实现的格式不在此列：docx 与 pdf 的正向分派分别由
-#: `tests/test_parsing_docx.py::test_registry_dispatches_docx_bytes_to_the_adapter` 与
-#: `tests/test_parsing_pdf.py::test_registry_dispatches_pdf_bytes_to_the_adapter` 断言。
-#: 从这里的参数表删掉它们不是丢掉那条覆盖，而是「尚未实现」对它们已经不成立——
-#: 留着反而会让一个真文件的失败被这条假字节的断言掩盖（这里的 `_PDF` 是伪 PDF 头，
-#: 现在会走到适配器并报 `ParseFailedError`，而不是 `UnsupportedFormatError`）
-@pytest.mark.parametrize(
-    ("raw", "file_name"),
-    [(_XLSX, "台账.xlsx")],
-    ids=["xlsx"],
-)
-def test_unbuilt_adapters_say_so_instead_of_guessing(raw: bytes, file_name: str) -> None:
-    """P2-d/e 之前的诚实做法：认出格式但没有适配器就明说，不退化成文本凑数。"""
+#: P2 的五种输入（md / txt / docx / pdf / xlsx）到此全部就位，正向分派各有归属：
+#: markdown 与 text 在 `test_parse_document_end_to_end_is_a_valid_ir`，docx / pdf / xlsx 分别在
+#: `test_parsing_docx.py`、`test_parsing_pdf.py`、`test_parsing_xlsx.py` 的
+#: `test_registry_dispatches_*_bytes_to_the_adapter`。这里只剩「缺适配器」那一条，只能白盒造。
+def test_a_missing_adapter_says_so_instead_of_guessing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """认出格式但没有适配器 → 明说，不退化成文本凑数。
+
+    摘掉一项再打是有意为之的白盒：被测对象就是分派表缺项时的行为。保留这个分支而不是删掉，
+    是因为下一个格式（PPTX 一类）必然先进 `SourceFormat` 再进分派表——没有它，未实现的格式会
+    在 `_ADAPTERS[fmt]` 上抛 KeyError，用户收到 500 而不是 415，日志里也看不到「哪种格式没做」。
+    """
+    monkeypatch.delitem(_ADAPTERS, SourceFormat.XLSX)
+
     with pytest.raises(UnsupportedFormatError, match="尚未实现"):
-        parse_document(raw, file_name=file_name, limits=ParseLimits())
+        parse_document(_XLSX, file_name="台账.xlsx", limits=ParseLimits())
 
 
 def test_empty_upload_is_refused_as_empty_not_parsed_into_nothing() -> None:

@@ -29,6 +29,7 @@ from .ir import ParsedDocument, SourceFormat
 from .limits import ParseLimits
 from .markdown import parse_markdown, parse_plain_text
 from .pdf import parse_pdf
+from .xlsx import parse_xlsx
 
 __all__ = ["Probe", "detect_format", "detect_probe", "parse_document"]
 
@@ -224,13 +225,15 @@ def _without_format_limits(
     return run
 
 
-#: 已实现的适配器。P2-e 补 xlsx
+#: 已实现的适配器。P2 的五种输入（md / txt / docx / pdf / xlsx）到此齐了
 _ADAPTERS: dict[SourceFormat, Callable[[bytes, ParseLimits], ParsedDocument]] = {
     SourceFormat.MARKDOWN: _without_format_limits(parse_markdown_bytes),
     SourceFormat.TEXT: _without_format_limits(parse_plain_text_bytes),
     SourceFormat.DOCX: _without_format_limits(parse_docx),
     # PDF 直接接协议：页数只有打开文件才见得到，上限必须由适配器自己判定
     SourceFormat.PDF: parse_pdf,
+    # XLSX 同理：行列数要遍历 sheet 才见得到，套 `_without_format_limits` 会让两个上限没有调用点
+    SourceFormat.XLSX: parse_xlsx,
 }
 
 

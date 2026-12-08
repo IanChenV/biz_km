@@ -1,8 +1,9 @@
 """文档解析层：字节 → 结构化 IR。
 
 统一入口是 `parse_document(raw, file_name=..., mime_type=..., limits=...)`；格式探测见
-`registry.py`，已实现的适配器是 Markdown、纯文本与 DOCX，pdf/xlsx 在 P2-d/e 补齐。
-分块层依赖这里导出的类型，不依赖任何解析库。
+`registry.py`，P2 的五种输入各有适配器：`markdown.py`（含纯文本）、`docx.py`、`pdf.py`、
+`xlsx.py`。适配器本身不从本包导出——分块层与上层只依赖这里导出的 IR 类型与 `parse_document`，
+不依赖任何解析库。
 
 两条口径要记牢，它们分别落在 `DocumentVersion` 的两列上：
 

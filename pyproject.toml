@@ -30,6 +30,7 @@ dependencies = [
     # 而这里用的是它的安全解析器口径，所以必须是直接依赖。
     "lxml>=5,<7",
     "pdfplumber>=0.11.11",
+    "openpyxl>=3.1.5",
 ]
 
 [dependency-groups]
@@ -52,6 +53,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "reportlab>=5.1.3",
+    "types-openpyxl>=3.1.5.20261204",
 ]
 
 [build-system]
