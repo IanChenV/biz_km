@@ -1,8 +1,11 @@
-"""单步执行器：领取 -> 调 handler -> 结算。不做常驻 daemon 循环，**但它是这一层唯一管事务的地方**。
+"""单步执行器：领取 -> 调 handler -> 结算。不做常驻 daemon 循环。
+
+**它是这一层唯一管「调用方那条连接」事务的地方**——提交点见下面第 3 条，唯一例外是心跳。
 
 本轮要的是「一次调用推进一步」的可测语义，所以这里**不 sleep、不轮询、不管信号**。
 常驻循环属于部署轮（supervisor / systemd / k8s Job），它需要的只是把本函数放在一个
-`while True` 里，并按 `RunOutcome` 决定下一轮的间隔。
+`while True` 里，并按 `RunOutcome` 决定下一轮的间隔。（心跳线程不算「常驻循环」：它只活到
+这一条 job 结算之前，且从不决定下一步做什么。）
 
 四条口径：
 
@@ -13,9 +16,12 @@
 2. **只捕 `Exception`。** `KeyboardInterrupt` / `SystemExit` 是「进程要退出」，不是「这条任务
    失败了」。吞掉它会让 worker 关不掉，而正确处置是让 job 留在 running、由 `reclaim_stale`
    在租约到期后捞回来。
-3. **提交点在这里，共两处：领取之后、每条 job 结算之后。** 原语层（`claim` / `settle` /
-   `queue`）继续只 flush——它们要能被调用方拼进自己的 unit of work。这条分工是 2026-12-08
-   从「run_once 也只 flush」改过来的，因为原来那个边界让本模块第 2 条与 `claim.py` 关于
+3. **提交点在调用方那条连接上一共两处：领取之后、每条 job 结算之后。** 原语层（`claim` /
+   `settle` / `queue`）继续只 flush——它们要能被调用方拼进自己的 unit of work。
+   **唯一例外是心跳**（`heartbeat.py`，由 `heartbeat_session_factory` 显式打开）：它在
+   **另一条连接**上自己提交，不提交就等于没续租；因为它不碰调用方的 Session，那两处提交
+   的语义与原子单位都没变。这条分工 2026-12-08 从「run_once 也只 flush」改过来，因为原来
+   那个边界让本模块第 2 条与 `claim.py` 关于
    「attempts 挂在领取上」的整套说法**都不成立**：领取没提交，别的 worker 就看不见 running，
    `reclaim_stale` 也就永远够不到那条卡死的行（它只扫 running）；而进程一崩，连接被服务端
    回滚，`attempts` 归零，于是崩溃型 handler 无限重跑，`max_attempts` 形同虚设。
@@ -46,6 +52,7 @@ from sqlalchemy.orm import Session
 
 from ..db.models.enums import JobKind, JobStatus
 from .claim import ClaimedJob, claim_next_jobs
+from .heartbeat import HeartbeatReport, Lease, SessionFactory, open_lease
 from .settle import fail, succeed
 
 __all__ = ["JobHandler", "JobRunResult", "run_once", "unhandled_kinds"]
@@ -63,6 +70,10 @@ class JobHandler(Protocol):
     半完成的业务状态不会被提交掉再重跑一遍。
     handler **不得**自己 commit 或 rollback：那会拆掉上面这个原子单位，还会把别的 job 的
     未结算写入一起落住。
+
+    开心跳时（`heartbeat_session_factory`）还有一条要认：`ingest_job.locked_at` 会在 handler
+    跑动中被**另一条连接**推前。所以别把这一列当「本轮的领取时刻」读，更别整行 refresh——
+    本轮要跑多久由 handler 自己的 deadline 决定，租约那一列现在是心跳的输出，不是输入。
     """
 
     def __call__(self, session: Session, job: ClaimedJob) -> None: ...
@@ -77,6 +88,10 @@ class JobRunResult:
 
     `error` 存的是异常对象本身而不是文案：调用方要的是能 `logger.exception` 的 traceback，
     而 `last_error` 那一列已经被裁到 1024 字符了。
+
+    `heartbeat` 是这条 job 期间心跳的账目，没开心跳则为 None（不是「零拍的报告」——那两种情况
+    在日志里必须能分开）。`settled_as` 再正常，`heartbeat.lost` 为 True 也说明中途被抢过，
+    `stopped` 为 False 说明结算时可能还有一拍在写；两者都不改结算结果，但都必须进日志。
     """
 
     job_id: int
@@ -84,6 +99,7 @@ class JobRunResult:
     succeeded: bool
     settled_as: JobStatus
     error: BaseException | None
+    heartbeat: HeartbeatReport | None = None
 
 
 def unhandled_kinds(handlers: Mapping[JobKind, JobHandler]) -> tuple[JobKind, ...]:
@@ -103,6 +119,7 @@ def run_once(
     now: datetime,
     handlers: Mapping[JobKind, JobHandler],
     limit: int = RUN_ONCE_BATCH,
+    heartbeat_session_factory: SessionFactory | None = None,
 ) -> tuple[JobRunResult, ...]:
     """推进一步：领最多 `limit` 条、逐条跑掉、按结果结算。返回每条的落点（领取顺序）。
 
@@ -113,6 +130,12 @@ def run_once(
     有任务时的两处提交见模块 docstring 第 3 条。领取先提交，因此 handler 跑到一半被回收器
     抢走是**可能**的（租约到期），此时 `succeed` 抛 `LeaseLostError` 外泄，那一条的 handler
     写入随调用方的回滚丢弃——把我们的结果写在别人正在跑的那一行上才是更坏的选择。
+
+    `heartbeat_session_factory` 给了才开心跳，**默认关**：心跳每条 job 占一条连接，短任务上
+    它只是开销。工厂是「每拍造一个 Session」的 callable，不是现成的 Session——传 Session 就
+    退化成 `claim.renew` 那个无效形状（同一连接、跟着调用方的事务走，别的连接什么都看不见）。
+    开工前先读 `heartbeat.py` 的两条取舍，尤其「挂了不再由租约兜底」：没有 deadline 的 handler
+    配上心跳，会把「一条卡死的行 900 秒后被捞回来」换成「它永远卡在那儿且看起来活着」。
     """
     claimed = claim_next_jobs(
         session,
@@ -127,7 +150,7 @@ def run_once(
 
     results: list[JobRunResult] = []
     for job in claimed:
-        results.append(_run_one(session, job, handlers, now))
+        results.append(_run_one(session, job, handlers, now, heartbeat_session_factory))
         # 一条一个原子单位：业务写入 + 结算一起落住，后面那条怎么坏都掀不掉已经跑完的
         session.commit()
     return tuple(results)
@@ -138,11 +161,19 @@ def _run_one(
     job: ClaimedJob,
     handlers: Mapping[JobKind, JobHandler],
     now: datetime,
+    heartbeat: SessionFactory | None,
 ) -> JobRunResult:
     """跑一条并结算。handler 的异常在这里被接住，转换成一等公民的返回值。
 
     只 flush，提交在外层循环。失败分支先回滚：那次失败的 flush 已经把 Session 标成
     「等 rollback」，不回滚就结算会撞 `PendingRollbackError`，原始异常也就丢了。
+
+    心跳的 `with` 块**只包 handler**：`__exit__` 里的 `stop()` 因此一定早于 `succeed` /
+    `fail`。这不是排版偏好——结算走 `_lock_job`（`FOR UPDATE`，阻塞），心跳走 `SKIP LOCKED`
+    （不阻塞），两者并发时最后一拍拿不到锁就返回 False，于是账目里多出一条**假**的 `lost`，
+    而真实后果是 `succeed` 拒绝结算。顺序在 SQLite 上只能靠时序撞运气，所以它由
+    `tests/test_workers_heartbeat.py::test_the_step_settles_only_after_the_heartbeat_stopped`
+    按源码结构钉住。
     """
     handler = handlers.get(job.kind)
     if handler is None:
@@ -162,8 +193,10 @@ def _run_one(
             error=LookupError(f"kind {job.kind} 没有 handler"),
         )
 
+    lease: Lease = open_lease(heartbeat, job=job)
     try:
-        handler(session, job)
+        with lease:
+            handler(session, job)
     except Exception as exc:
         # 只捕 Exception：单步执行器的职责就是把一条坏任务关在原地，见模块 docstring 第 2 条
         session.rollback()
@@ -180,6 +213,7 @@ def _run_one(
             succeeded=False,
             settled_as=JobStatus(settled.status),
             error=exc,
+            heartbeat=lease.report,
         )
 
     settled = succeed(session, job_id=job.job_id, worker_id=job.worker_id, now=now)
@@ -189,4 +223,5 @@ def _run_one(
         succeeded=True,
         settled_as=JobStatus(settled.status),
         error=None,
+        heartbeat=lease.report,
     )

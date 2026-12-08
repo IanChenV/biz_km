@@ -35,6 +35,12 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    崩溃型 handler 无限重跑、挂死的行连回收都够不到。`reclaim_stale` 不在提交范围内（它是全局
    维护动作，与「推进一步」的账目不同），部署循环要自己提交它。
 
+   **`heartbeat.py` 是这一条唯一的例外，也是刻意开的那个口子**：心跳在自己的连接上提交一次，
+   不提交它就没有任何效果（见 `claim.renew` 与 `heartbeat.py` 的开头）。例外之所以不破坏上面
+   那套说法，是因为它**从不碰调用方的 Session**——那两处提交的原子单位、回滚语义、unit of work
+   的边界一条都没动。同一个理由决定了心跳**默认关**：它每条 job 多占一条连接，只在 handler
+   可能长过租期时才值得打开，而「长过租期」这件事只有 handler 自己的 deadline 说得清。
+
 另外两条口径值得在改代码前读一遍，因为它们都属于「错了也不报错」的形状：
 
 - **时间一律用调用方传入的 naive UTC，不用 `func.now()`。** `now()` 取会话时区（实测设成
@@ -53,6 +59,11 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 B 1.9ms 拿到**零重叠**的另一批；去掉 `SKIP LOCKED` 则 B 等满超时被拒成 1205）。**但它不在
 `make test` 的默认路径里，也不在 CI 里**——改领取谓词后仍要手工带 `RUN_INTEGRATION=1` 重跑，
 否则「并发已验」只是上一次的事实。
+
+后来为心跳补的三条（同文件第 3 节）**还没带凭据跑过**，所以「心跳在真库上与 handler 的写互
+不相干」目前是**推断**而不是实测：它沿用同一套 `NullPool` 双连接夹具，但前 12 条的那次绿灯
+不包含它们。在这三条真跑绿之前，`heartbeat.py` 的口径只能声明到「SQLite 上证了独立连接 +
+自己提交即对第三方可见」这一层，并行续租那一半要等下一次带 `RUN_INTEGRATION=1` 的复核。
 """
 
 from __future__ import annotations
@@ -67,6 +78,17 @@ from .backoff import (
 from .checks import ERROR_TEXT_MAX_LENGTH, WORKER_ID_MAX_LENGTH
 from .claim import CLAIM_BATCH_LIMIT, ClaimedJob, claim_next_jobs, renew
 from .errors import JobStateError, LeaseLostError
+from .heartbeat import (
+    HEARTBEAT_FAILURE_HISTORY_LIMIT,
+    HEARTBEAT_JOIN_TIMEOUT_SECONDS,
+    LEASE_HEARTBEAT_INTERVAL_SECONDS,
+    HeartbeatReport,
+    Lease,
+    LeaseHeartbeat,
+    NullHeartbeat,
+    SessionFactory,
+    open_lease,
+)
 from .queue import DEDUPE_KEY_MAX_LENGTH, enqueue
 from .runner import JobHandler, JobRunResult, run_once, unhandled_kinds
 from .settle import ReclaimResult, fail, reclaim_stale, succeed
@@ -79,17 +101,26 @@ __all__ = [
     "CLAIM_TIMEOUT_SECONDS",
     "DEDUPE_KEY_MAX_LENGTH",
     "ERROR_TEXT_MAX_LENGTH",
+    "HEARTBEAT_FAILURE_HISTORY_LIMIT",
+    "HEARTBEAT_JOIN_TIMEOUT_SECONDS",
+    "LEASE_HEARTBEAT_INTERVAL_SECONDS",
     "WORKER_ID_MAX_LENGTH",
     "ClaimedJob",
+    "HeartbeatReport",
     "JobHandler",
     "JobRunResult",
     "JobStateError",
+    "Lease",
+    "LeaseHeartbeat",
     "LeaseLostError",
+    "NullHeartbeat",
     "ReclaimResult",
+    "SessionFactory",
     "claim_next_jobs",
     "enqueue",
     "fail",
     "next_run_after",
+    "open_lease",
     "reclaim_stale",
     "renew",
     "run_once",

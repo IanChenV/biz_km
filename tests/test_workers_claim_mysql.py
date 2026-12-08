@@ -16,6 +16,16 @@
 - 这里证：行锁确实生效、`SKIP LOCKED` 确实不阻塞、ENUM / `datetime(6)` / 排序规则这些
   SQLite 上根本不存在的类型语义。
 
+心跳那三条（上面第 3 节）属于第二类，而且是**结构上给不出**而不是「没写」：SQLite 是库级写锁，
+「handler 正在写、心跳照常续租」这个形状在 SQLite 上表现为 UPDATE 等满 busy timeout 后报
+`database is locked`（2026-12-08 实测 5.22 秒），所以在单元测试里把它写成用例只会测到文件锁。
+`tests/test_workers_heartbeat.py` 因此只证「独立连接 + 自己提交即对第三方可见」，
+并行性与假丢租这两件事留在这里。
+
+**口径：本文件第 3 节的三条在写入时代码未带凭据跑过**（`.env` 里的 `MYSQL_PASSWORD` 为空，
+代理读不到凭据）。1-2 节 2026-12-08 在容器化 MySQL 8.4.13 上真跑过并全绿，第 3 节沿用同一套
+夹具与前提，但「跑过」这件事要等带 `RUN_INTEGRATION=1` 重跑才能声明。
+
 **严禁**用「同一 SQLite 文件上开两个 Session 交错 claim」冒充并发证明：SQLite 是单写者的
 文件锁，那种写法测到的是文件锁。所以本文件的并发用例必须是**两条真连接**，且第一条的事务
 保持未提交（锁还在手上，才是那条被防住的竞态）。
@@ -43,7 +53,16 @@ from kb.core.config import Settings
 from kb.db.models import IngestJob
 from kb.db.models.enums import JobKind, JobStatus
 from kb.db.models.job import CLAIM_TIMEOUT_SECONDS
-from kb.workers import BACKOFF_BASE_SECONDS, claim_next_jobs, enqueue, reclaim_stale
+from kb.workers import (
+    BACKOFF_BASE_SECONDS,
+    ClaimedJob,
+    LeaseHeartbeat,
+    claim_next_jobs,
+    enqueue,
+    reclaim_stale,
+    run_once,
+    succeed,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -70,6 +89,11 @@ _LOCK_WAIT_SECONDS = 3
 
 #: 「多行不重领」的池子深度，必须明显大于两次领取的 limit 之和
 _SEED_ROWS = 12
+
+#: 开心跳那条用例里 handler 的时长。要盖住的只有「立即的第一拍」（建连接 + 两条语句的量级），
+#: 取 1 秒是慢机器上的余量，不是「等多拍」——`LEASE_HEARTBEAT_INTERVAL_SECONDS` 是 300 秒，
+#: 照它等会把一份集成门禁变成五分钟，而等到的还是同一拍。
+_HANDLER_SECONDS = 1.0
 
 
 def _wipe_tenants(eng: Engine) -> None:
@@ -392,6 +416,157 @@ def test_the_payload_round_trips_chinese_and_numbers(sessions: tuple[Session, Se
     assert dict(snapshot.payload) == payload
     assert isinstance(snapshot.payload["max_tokens"], int)
     assert snapshot.payload["标记"] == ["甲", "乙"]
+
+
+# ---------------------------------------------------------------------------
+# 3. 心跳（`heartbeat.py`）——SQLite 结构上给不出的那半边
+# ---------------------------------------------------------------------------
+
+
+def test_a_tick_sails_past_an_open_write_on_another_row(
+    sessions: tuple[Session, Session], engine: Engine
+) -> None:
+    """调用方的事务里有一条未提交的写入时，心跳照样把租约续上了，且第三方立刻看得见。
+
+    **这条是 SQLite 给不出来的**：那边是库级写锁，同样的形状实测等满 busy timeout 后报
+    `database is locked`（2026-12-08，5.22 秒），所以 `tests/test_workers_heartbeat.py` 只能
+    证「独立连接 + 提交即可见」，证不了「与调用方的写并行」。InnoDB 的行锁 + MVCC 下两行
+    互不相干，这才是生产里 handler 的真实处境——它一边写 chunk / document_version，
+    心跳一边动 ingest_job 那一行。
+
+    写入刻意落在**同一张表的另一行**：换表反而测不到点子上，行锁按行生效，同表不同行才是
+    最容易误判成「会撞」的形状。`elapsed` 那条界限是给「锁粒度」看的：这里被等到的不该有任何东西，
+    一旦等到就说明锁的不是那一行而是整张表（或心跳被改回去共用了调用方的连接）——SQLite 上
+    那个形状实测要等满 5.22 秒，而本用例连 3 秒的 `innodb_lock_wait_timeout` 都不该碰。
+    """
+    first, second = sessions
+    job_id = _seed(first, 1)[0]
+    claim_next_jobs(first, worker_id=WORKER_A, now=T0, limit=1)
+    first.commit()
+
+    # handler 跑在一半时的锁局面：同一个事务里已有一条未提交的写入。
+    # 走 `enqueue` 而不是手写 INSERT——列清单是模型的私有事，抄一份在这里只会随模型漂移。
+    enqueue(first, tenant_id=_TENANT_OTHER, kind=JobKind.PARSE)
+
+    beat = LeaseHeartbeat(
+        lambda: _session_with_short_lock_wait(engine),
+        job_id=job_id,
+        worker_id=WORKER_A,
+        clock=lambda: T0 + timedelta(seconds=120),
+    )
+    started = time.monotonic()
+    renewed = beat.tick()
+    elapsed = time.monotonic() - started
+
+    assert renewed is True, "心跳被调用方在另一行上的写挡住了：那意味着锁的是表不是行"
+    assert elapsed < 1.0, f"续租等了 {elapsed:.2f}s：它把别行上的写当成了要等的锁"
+
+    # 先收尾再读：REPEATABLE READ 的快照在事务第一条语句时就定下了（本文件上面那条
+    # 「非阻塞领取读不到对方未提交的写入」正是同一件事的另一面），不先结束事务就可能
+    # 拿着心跳提交**之前**的快照，把「可见」判成「不可见」。
+    second.commit()
+    assert _locked_at(second, job_id) == T0 + timedelta(seconds=120), (
+        "续上了租，另一条连接读到的还是领取那一刻"
+    )
+
+
+def test_a_tick_against_a_settling_row_reports_lost_instead_of_raising(
+    sessions: tuple[Session, Session], engine: Engine
+) -> None:
+    """结算正锁着那一行时，心跳返回 False 而**不报错**——所以「先停心跳再结算」是硬要求。
+
+    `succeed` / `fail` 走 `FOR UPDATE`（阻塞），`renew` 走 `SKIP LOCKED`（不阻塞）：两者并发时
+    心跳拿不到锁就当成「不是我的了」。SQLite 上这个区别看不见（那句被整段丢掉），只有真库能证
+    「它不阻塞、不抛错、只给你一个 False」。
+    这个 False 是**假**的丢失——行还是我的，只是正在被我自己结算。所以顺序由
+    `tests/test_workers_heartbeat.py::test_the_step_settles_only_after_the_heartbeat_stopped`
+    在源码层钉死，这条只负责说明那条纪律防的是真枪。
+    """
+    first, _ = sessions
+    job_id = _seed(first, 1)[0]
+    claim_next_jobs(first, worker_id=WORKER_A, now=T0, limit=1)
+    first.commit()
+
+    # 真实结算路径：`_lock_job` 的 FOR UPDATE 已拿到，但事务**尚未提交**
+    succeed(first, job_id=job_id, worker_id=WORKER_A, now=T0)
+
+    beat = LeaseHeartbeat(
+        lambda: _session_with_short_lock_wait(engine),
+        job_id=job_id,
+        worker_id=WORKER_A,
+        clock=lambda: T0 + timedelta(seconds=60),
+    )
+    started = time.monotonic()
+    renewed = beat.tick()
+    elapsed = time.monotonic() - started
+
+    assert renewed is False
+    assert elapsed < 1.0, f"心跳等了 {elapsed:.2f}s：它没有跳过被锁的行，而是去等锁了"
+    assert beat.snapshot().lost is True
+
+
+def test_a_live_heartbeat_lets_the_step_settle_without_losing_the_lease(
+    sessions: tuple[Session, Session], engine: Engine
+) -> None:
+    """接线：开心跳跑完一条 job，租约列上是心跳写的那一刻，且 `lost is False`。
+
+    前两条测零件，这条测整条 `run_once(..., heartbeat_session_factory=...)`。两个断言各自防的
+    是不同的坏法：
+
+    - `locked_at > T0`：续租真的一次性写到了服务端，而不是停在 handler 自己的事务里
+      （SQLite 那半边只能证「工厂给的连接上提交了」，这里证的是它经由 runner 也照样成立）。
+    - `lost is False`：**这是「先停心跳再结算」这条纪律在真库上的运行时证据**。上一条用例说明
+      结算进行中打一拍必然得到假的 False；跑完整条 job 仍然是 False，才说明顺序确实对。
+      哪天有人把 `with` 挪到结算里面，这条会在真库上红，而不只在源码形状上红。
+
+    handler 只等 `_HANDLER_SECONDS`：默认的间隔是 `LEASE_HEARTBEAT_INTERVAL_SECONDS`
+    （= 租期的三分之一，300 秒），所以等的是**立即那一拍**，不是等多拍——`renewals` 断 `>= 1`
+    而不是等于 1，是给慢机器留余地。
+    """
+    first, second = sessions
+    job_id = _seed(first, 1)[0]
+
+    def handler(session: Session, claimed: ClaimedJob) -> None:
+        del session, claimed  # 不写业务表：这一条要看的只有租约那一列
+        time.sleep(_HANDLER_SECONDS)
+
+    results = run_once(
+        first,
+        worker_id=WORKER_A,
+        now=T0,
+        handlers={JobKind.PARSE: handler},
+        heartbeat_session_factory=lambda: _session_with_short_lock_wait(engine),
+    )
+    first.commit()
+
+    assert [r.job_id for r in results] == [job_id]
+    assert results[0].succeeded is True
+    heartbeat = results[0].heartbeat
+    assert heartbeat is not None
+    assert heartbeat.renewals >= 1
+    assert heartbeat.failures == ()
+    assert heartbeat.lost is False, "跑完整条 job 却报了丢租：with 的退出顺序可能挪到了结算之后"
+    assert heartbeat.stopped is True
+
+    # 心跳用的是注入的 `utc_now`（墙上时钟），不是 runner 的注入时间，所以这一刻远晚于 T0
+    second.commit()
+    assert _locked_at(second, job_id) > T0
+
+
+def _session_with_short_lock_wait(engine: Engine) -> Session:
+    """心跳用的 Session：每拍一条新连接，且锁等待压到 `_LOCK_WAIT_SECONDS`。
+
+    与生产的 `LeaseHeartbeat(heartbeat_session_factory)` 同形——工厂每拍被调一次，不共用连接。
+    设超时是防卡死：本文件的断言要么快要么干净地红，不能挂 50 秒。
+    """
+    session = Session(engine)
+    _short_lock_wait(session)
+    return session
+
+
+def _locked_at(session: Session, job_id: int) -> datetime | None:
+    """只取那一列：绕开 identity map，读到的就是服务端可见的值（同 `_status_of`）。"""
+    return session.scalar(select(IngestJob.locked_at).where(IngestJob.id == job_id))
 
 
 def test_reclaim_reports_the_backoff_step_on_the_real_server(

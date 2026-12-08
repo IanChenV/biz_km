@@ -202,15 +202,19 @@ def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bo
     加锁不只是顺手：`renew` 与 `reclaim_stale` 之间存在读后写窗口，无锁的续租会在回收器
     刚写好的那一行上再盖一次 `locked_at`。
 
-    **别在 handler 里用同一个 Session 心跳续租，那样是无效的。** `runner.run_once` 把
-    「handler 的写入 + 结算」圈在一个事务里、跑完才提交，所以 handler 中途写的 `locked_at`
-    在 job 结束前对别的连接根本不可见——回收器照旧按领取那一刻的租约判过期。真正能挡住
-    误回收的心跳必须**自己提交**，也就是另开一条连接（独立 Session / 独立线程）+ 独立的
-    `commit`，那属于部署轮（常驻循环）的范围，且只能在真 MySQL 上证（SQLite 丢掉
-    `SKIP LOCKED`，同线程还共用一条连接，本机连「看不见」这件事都复现不出来）。
-    同一族的诱惑是「给长任务（embed）单独放宽租期」：没有真心跳时，把 900 秒调到 30 分钟
-    只是把「误回收一条还在跑的任务」换成「一条真死掉的行要等 30 分钟才被捞回来」，
-    方向同样是错的。有心跳之后这个常数就不敏感了，所以先做心跳，不动 `CLAIM_TIMEOUT_SECONDS`。
+    **本函数是原语，不是心跳。** 直接拿 worker 手里的 Session 调它只能同步改内存副本：
+    `runner.run_once` 把「handler 的写入 + 结算」圈在一个事务里、跑完才提交，于是这次
+    `locked_at` 更新在 job 结束前对别的连接根本不可见，回收器照旧按领取那一刻判过期
+    （`tests/test_workers_heartbeat.py::test_renewing_on_the_handlers_own_session_stays_invisible`
+    钉的就是这个无效形状，别把它「修好」）。真正会动租约的是 `heartbeat.py: LeaseHeartbeat`
+    ——另开连接 + 自己提交 + 一条与 handler 并行的线程，由
+    `run_once(..., heartbeat_session_factory=...)` 打开。本函数仍是它的内部实现：
+    判断「我还持有吗」的口径只有这一处，心跳不另写一套。
+
+    同一族的诱惑是「给长任务（embed）单独放宽租期」：心跳没开时，把 900 秒调到 30 分钟只是
+    把「误回收一条还在跑的任务」换成「一条真死掉的行要等 30 分钟才被捞回来」，方向同样是错的。
+    开了心跳之后这个常数就不敏感了（它只决定「多久没拍算死」），所以要动长任务的租期，
+    先确认那一类 handler 带了 deadline 并开了心跳，而不是抬这个数。
     """
     worker = require_worker_id(worker_id)
     moment = require_naive_utc(now, "now")

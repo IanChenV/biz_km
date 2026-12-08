@@ -1727,7 +1727,7 @@ def test_the_worker_layer_never_imports_settings() -> None:
 
 
 def test_only_the_step_driver_opens_a_transaction() -> None:
-    """提交点只允许出现在 `runner.py`，且恰好两处；原语层连 `.commit(` 这个字样都不许有。
+    """提交点只允许出现在 `runner.py`（两处）与 `heartbeat.py`（一处）。
 
     分工是「原语只 flush，单步驱动器管事务」：`claim_next_jobs` / `succeed` / `fail` /
     `reclaim_stale` / `enqueue` 要能被调用方拼进自己的 unit of work（`enqueue` 尤其必须——
@@ -1737,17 +1737,28 @@ def test_only_the_step_driver_opens_a_transaction() -> None:
     那正是需要重新裁决边界的时候，不该由一次顺手改动代劳。
     `session.rollback()` 也只在 runner 的失败分支成立，且前提是领取已经提交——原样搬到
     原语层就会把调用方的工作一起回滚掉，所以那一侧继续全禁。
+
+    `heartbeat.py` 的那一处是**已裁决的例外**（见 `workers/__init__.py` 决定 3）：心跳不提交
+    就等于没续租，而它跑在另一条连接上，因此调用方 unit of work 的边界一条都没被触及。
+    配额给死是一处而不是「允许若干」——第二处提交（例如「顺手提交业务写入」）就是越界。
+    回滚继续为零：`with self._factory() as session` 关闭时已经回滚了未提交的部分，
+    显式回滚只会掩盖「这一拍到底写没写进去」。
     """
     root = Path(workers_pkg.__file__).resolve().parent
     for path in sorted(root.glob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if path.name != "runner.py":
+        if path.name not in {"runner.py", "heartbeat.py"}:
             assert ".commit(" not in source, f"{path.name} 里出现了提交"
             assert ".rollback(" not in source, f"{path.name} 里出现了回滚"
             continue
-        # 注释里讲口径会出现这两个字样，所以按真调用数：`session.commit()` 两处、`rollback` 一处
-        assert source.count("session.commit()") == 2, "领取后一处、每条结算后一处"
-        assert source.count("session.rollback()") == 1, "只有 handler 失败那一条分支回滚"
+        # 注释里讲口径会出现这两个字样，所以按真调用数：runner 领取一处 + 结算一处
+        expected = 2 if path.name == "runner.py" else 1
+        assert source.count("session.commit()") == expected, f"{path.name} 的提交点数量变了"
+        rollbacks = source.count("session.rollback()")
+        if path.name == "runner.py":
+            assert rollbacks == 1, "只有 handler 失败那一条分支回滚"
+        else:
+            assert rollbacks == 0, "心跳不回滚：with 关闭时未提交的部分已经回滚掉了"
 
 
 def test_the_claim_lease_constant_comes_from_the_model() -> None:
