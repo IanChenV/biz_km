@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 make sync        # uv 安装全部依赖（含 dev）
-make up          # 起本机依赖：MySQL / Redis / MinIO（colima 需先启动）
+make up          # 起本机依赖：MySQL / Redis / RustFS（Docker 运行时需先起，见环境约束）
 make lint        # ruff check
 make fmt         # ruff format + --fix
 make type        # mypy
@@ -23,12 +23,17 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 环境约束
 
 - Python 固定 3.13（`.python-version`）。3.14 下 langchain-milvus 等包不支持。
-- 本机 Apple Silicon 8GB 内存跑不动 Milvus Standalone：`milvus_uri` 留空即用嵌入式
-  Milvus Lite（3.2.2，纯 Python 重写，与 2.x 的 C++ segcore 不是同一代，行为差异不能
-  按 2.x 的旧印象推断）。**Lite 不支持 RBAC/认证、schema 变更、单集合并发写**；
-  partition key 语法上支持，但 `describe_collection` 不回显该标记，本机无法证实布局。
-  因此权限与分区相关改动必须在 `docker/milvus.yml`（Linux）上验证，不能只在 Lite 上
-  通过就算完成。Lite 另有三个会静默的坑：ARRAY 字段不能建标量索引（ACL 谓词只能是
+- `milvus_uri` 留空即用嵌入式 Milvus Lite（3.2.2，纯 Python 重写，与 2.x 的 C++ segcore
+  不是同一代，行为差异不能按 2.x 的旧印象推断）。**「本机跑不动 Standalone」是旧结论，
+  2026-12-08 已推翻**：`docker/milvus.yml`（对象存储换成 RustFS 后）在本机 Docker VM
+  实测能起，空集合 + 4 行的常驻内存约 600MiB（standalone 556MiB + rustfs 25.6MiB +
+  etcd 20.6MiB），项目自己的 `ensure_collection` / `upsert_chunks` / `search` 全通。
+  所以服务端行为在本机就能验，不必等 Linux 机器——但那个内存数**不是容量结论**，
+  真实数据量下的显存/内存预算仍要单独测。
+  **Lite 不支持 RBAC/认证、schema 变更、单集合并发写**；
+  partition key 语法上支持，但 `describe_collection` 不回显该标记，本机 Lite 无法证实布局。
+  因此权限与分区相关改动必须在**真服务端**（本机 `docker/milvus.yml` 或 Linux）上验证，
+  不能只在 Lite 上通过就算完成。Lite 另有三个会静默的坑：ARRAY 字段不能建标量索引（ACL 谓词只能是
   扫描期过滤）；BM25 的 IDF 只在 segment 内统计，排序与服务端不同；3.x 的 `.db` 是
   目录，与 2.x 文件不兼容。中文 BM25 依赖 `jieba`（milvus-lite 的 `chinese` extra，已进
   dev 依赖；服务端自带），缺包时建集合直接报错，不会静默退化成 standard 分词；Lite 的
@@ -40,9 +45,15 @@ make env-example # 由 Settings 反向生成 .env.example
   临时 override 文件把 image 换成 `docker.m.daocloud.io/library/...`，并且用
   `DOCKER_CONFIG=<只含 {"auths":{}} 的目录>` 绕开 `credsStore: desktop`（本机
   `docker-credential-desktop` 不在 PATH，报错像凭据问题而非网络问题）；覆盖了
-  `DOCKER_CONFIG` 就没有 `currentContext`，必须再显式 `-H unix://.../.docker/run/docker.sock`。
-  本机 Docker VM 实测 8 CPU / 4.1 GB，Milvus Standalone（etcd+minio+milvus）仍不在
-  这个内存预算里，权限与分区那条只能留在 Linux 上验。
+  `DOCKER_CONFIG` 就没有 `currentContext`，必须再显式 `-H unix://.../.docker/run/docker.sock`
+  （本机实际运行时是 Docker Desktop 的那个 socket，colima 未启动；别照旧文档假设是 colima）。
+  覆盖 `DOCKER_CONFIG` 还会连带藏掉 CLI 插件，`docker compose` 会报 `unknown command`——
+  最小 config.json 里要补 `"cliPluginsExtraDirs": ["~/.docker/cli-plugins", ...]` 才能用。
+  mirror 上非官方库的镜像不在 `library/` 下：RustFS 是
+  `docker.m.daocloud.io/rustfs/rustfs:1.0.7`，etcd 直接走 `quay.io/coreos/etcd:v3.5.18`
+  （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
+  Milvus Standalone 在这台机器上跑得起来（见上一条的实测内存），
+  权限与分区相关的复核不再需要先借一台 Linux 机器。
 
 ## 架构要点
 
@@ -51,6 +62,44 @@ make env-example # 由 Settings 反向生成 .env.example
 **MySQL 是唯一真相源，Milvus 是可随时重建的派生索引。** 任何内容变更先在 MySQL 落库，
 再同步到向量索引；索引丢失或 schema 变更的重建成本是可接受的，因此不做「先写向量库」
 的优化。
+
+### 对象存储（RustFS）与 Milvus 服务端的实测口径
+
+RustFS 1.0.7（2026-12-08 本机真跑，`docker-compose.yml` 的 kb-rustfs 与 `docker/milvus.yml`
+的 rustfs 都起过，healthcheck 在 `docker ps` 里显示 healthy）：
+
+- 凭据 env 是 `RUSTFS_ACCESS_KEY` / `RUSTFS_SECRET_KEY`（也兼容 `MINIO_ROOT_USER/PASSWORD`）。
+  **缺凭据只打 WARN**，服务会用内置账号 `rustfsadmin` 照常起、照常 healthy，所以编排里必须用
+  `:?` 必填插值把缺口在 `compose config` 阶段炸出来；空串或多来源冲突才是硬错误（退出 1）。
+  长度下限是启动时校验的：access key ≥ 3 字节、secret ≥ 8 字节，短了直接 FATAL 退出。
+- 健康检查只能打 `GET :9000/health`（200 + JSON，带 version）；`/healthz`、`/readyz`、
+  `/cluster/health` 和 `/` 全是 403。镜像基于 Alpine 3.24，自带 `curl` 与 `wget`，**没有 mc**，
+  所以 MinIO 那套 `["CMD","mc","ready","local"]` 在这里是 127。
+- 控制台 `:9001` 默认开启；`RUSTFS_CONSOLE_ENABLE=false` 是端口直接不监听（不是 404）。
+  `RUSTFS_SERVER_DOMAINS` 不设就是纯 path-style。
+- 仓库原有的 `minio` SDK 走 SigV4 与它完全互通（make/exists/put/stat/get/list/remove 全实测）。
+  两条必须记住：**etag 是 MD5**，不能当 sha256 用，回读的完整性校验要自己算摘要；
+  **remove 不存在的 key 不报错**（幂等），因此「删除成功」证明不了对象曾经存在。
+  用户 metadata（`x-amz-meta-*`）与 0 字节对象都能往返；缺 key 抛 `S3Error`（`NoSuchKey`）；
+  未开版本控制，`version_id` 恒为 `None`。
+
+Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项目自己的 vectorstore 代码）：
+
+- `schema.py` 的细粒度 jieba 参数 `{"tokenizer": {"type": "jieba"}}` 在 **2.5.10 上被拒**
+  （`code=2000 Tokenizer creation failed ... tokenizer name should be string param`），2.6.8
+  接受。这是建集合时炸、不是静默退化，但 `MILVUS_IMAGE` 别钉 2.5.x。
+- ARRAY 字段只能用 `array_contains` / `array_contains_any`；写成 `"x" in principals` 会被判成
+  常量表达式（`code=1100 'term' can only be used on non-const expression`）。`filters.py` 用的
+  是前者，已在真服务端跑通（含租户隔离：不属于本租户的主体集合召回为空）。
+- 检索结果的 hit 形状：主键挂在**字段名**下（`hit["chunk_id"]`），**没有 `id` 别名**；且
+  `output_fields` 不含主键时它照样返回。P4 写 retrieval 时按这个取，别按 Lite 的旧印象写。
+- **撤销可见性窗口（直接关系权限）**：把某行的 `is_active` 改 `False` 后，用客户端默认一致性
+  紧接着 `search`，**会读回整行旧快照**（连 `acl_version` 与 principals 都是撤销前的）。
+  实测 `query` 在 Bounded 下连续 21 次读到旧值、窗口约 0.2s；`Strong` 首读即新值。
+  `Session` 只在**同一会话自己写过**时保证，跨进程撤销不算，所以检索侧要显式 `Strong`。
+  第二层 `is_visible()` 挡不住这个——它读的是那一行自带的 principals。
+- Lite 三档一致性都是「写完立刻读到新值」，**这个窗口在 Lite 上复现不出来**，只能靠
+  `docker/milvus.yml`。所以「本机 Lite 测试全绿」不等于撤销语义正确。
 
 ### 迁移与模型的一致性怎么证
 
@@ -119,6 +168,69 @@ UTC，否则这个兜底会写错时间。
 
 IR 先行：解析层输出结构化中间表示（标题层级、表格、代码块、页码），分块只看 IR，
 不直接碰原始 PDF/DOCX。这样替换解析器不影响分块与检索。
+
+### 分块口径（P3-1，改切分/渲染/合并前先读对应模块 docstring）
+
+`chunking` 是纯函数层：只吃 `ParsedDocument`、只吐 `ChunkDraft`，不 import SQLAlchemy /
+Milvus，运行时也不 import `Settings`（`from_settings` 走鸭子类型）。因此「只重切块不重解析」
+的重建路径就是 `parsing.from_json_bytes` + `chunk_document`，在没有数据库的环境里也能重放。
+正文渲染**只允许**走 `parsing.node_lines`：分块侧另写一份「strip 每格 + 单空格连接 / 占位节点
+只取 caption / 标题计入正文」的规则，`text_sha256` 圈定的正文就会与 `content_sha256` 悄悄分叉，
+而「行身份判定走 `Chunk.text_sha256`」这条链就断了——`tests/test_chunking_serialize_parity.py`
+与引擎的拼接回归是这一分叉的探测器。
+
+几条会被人改错的口径：`ordinal` 从 0 稠密（`uq_chunk_version_ordinal` 最自然的满足方式），
+`parent_ordinal < ordinal` 由构造防环，本轮 `parent_ordinal` 恒为 `None`；`text` 的前缀只带
+**叶子标题一行**，上级标题变更只改 `section_path` 列、`text_sha256` 不变（否则调整一次文档
+层级就触发全库重嵌）；表格与代码**不加**前缀；表格每组重复表头、caption 只在首组、跨页组
+一律继承节点的 `(page_start, page_end)`（IR 没有逐行页码，按行数猜页是引用页码的静默错误源）；
+列表前缀的序号是**项在源 ListBlock 内的 1 基下标**（跨块续编号是还原信息、块内重排才是错）；
+短块合并永不跨 kind、永不跨 section，孤儿尾巴并入**下一节**的首个文本块（挂到自己节尾会误导引用）。
+
+三个「建出来看着对、其实不对」的实测坑（都已在 `CHUNK_RULES_REVISION=2` 修掉，改回去金标准
+指纹会炸）：表格首组的 caption 从未计入 token 预算，带 caption 的表能整组超一个 caption
+（2026-12-08 实测：计入 → 组形状 (1,3)，不计 → (3,1) 且首组 79 token / 预算 60）；超长标题在
+「`heading` 列 / 正文前缀 / 前缀预算」三处各算一次，列截到 512 而前缀不截，600 字标题配
+`max_tokens=200` 会产出 160 个 601 token 的块（预算闸门形同虚设），现在 `SectionStack.push`
+规范化一次、三处读同一个值，且前缀吃掉超过一半预算就退化为不加前缀；**先截断后 strip**
+会让 `' '*600 + '甲'` 变成 512 个空格的标题列，用户文件里一个怪标题就是装配期 500。
+
+token 是估算不是真分词：本机无 Qwen 词表，`dashscope` 的 `tokenization.count` 是逐条远程 HTTP，
+所以 `ESTIMATOR_V1` 用纯整数规则（ASCII 字母数字连续段每 4 字符 1 token、空白 0、其余码位 1）。
+中文真实约 0.6-0.9 token/字，本估算**高估 1.2-1.6 倍**，方向是刻意的（块只会切小不会撑爆）；
+它是切块预算的唯一单位、**不是计费口径**，`Chunk.token_count` 存估算值不留 0。换真分词器只改
+`estimate_token_count` 一个函数并把 `ESTIMATOR_VERSION` +1（进 digest ⇒ 需全库重切）。
+
+重切闸是 `ChunkConfig.digest()`，只覆盖影响 text 内容的字段（`_RECUT_FIELDS` +
+`CHUNK_RULES_REVISION` + 估算器版本）；`path_separator` 只改一列、`max_text_bytes` 只影响告警，
+两者**不入** digest。**本轮零迁移**：digest 由编排层写进 `ingest_job.payload` 与日志，
+`chunking_config_sha256` 列留给下一轮与 `Chunk` 的其他列需求一起走。超 `max_text_bytes` 的块
+**不截断不丢弃**，照常发射并挂 `OVER_MILVUS_TEXT_CAP` note——分块只留痕，拒整版还是放行由编排裁决。
+确定性靠「全返回元组、`set`/`dict` 不参与影响输出的遍历、纯整数运算」，金标准指纹字面量
+（`test_chunking_engine.py`）是跨进程哈希序漂移的唯一抓手，失败即人审重新取值。
+
+本轮新增的有损项：`Code.language` 不进 `text`（污染 BM25）也不加列；`merged_ranges` 不参与表格
+渲染（回填值已在行内，去解析两套适配器专有格式会引入新的漂移链，留后台展示）；源文件从 7 开始
+编号这类列表起始值 IR 没记，不猜；v1 不做 overlap（相邻块拼接顶替，P5 评测显示跨块断裂再加
+`overlap_tokens`）。
+
+### IR 落库与回读（`services/storage`）
+
+`DocumentVersion.ir_bucket / ir_object_key / ir_sha256 / ir_size_bytes` 四列的唯一生产者与消费者。
+对象键只由整数 id 组成（`ir/{tenant}/{document}/{version}/ir.json`），不含原始文件名——文件名进
+key 同时带来路径穿越面与日志泄漏面，且换名重传会落两个对象让「重跑覆盖同一对象」变成「留孤儿」。
+错误分类与 `s3.py` 刻意不同：`load_ir` 把「对象不存在」也报成 `IrIntegrityError`（409）而不是 404，
+因为走到这里意味着 MySQL 已记录位置，「存储说没有」是**两侧不一致**，409 才指向该修的那一侧；
+传输失败仍透传 `UpstreamError`（502）。校验顺序固定「长度 → 摘要 → `from_json_bytes`」——读回半个
+IR 交给分块会先静默产出一批缺块草案，再在最难归因的地方炸。完整性摘要用 `ir_sha256`，
+**不是** `content_sha256`（后者两份不同解析器产出的同正文会互通过），也**不是** RustFS 的 etag
+（实测是 MD5）。RustFS 的真跑通冒烟在 `tests/test_storage_rustfs.py`，默认 skip 且受环境变量门控，
+不进 `make test` 的默认路径。**它 skip 得没有声音**：`RUN_INTEGRATION=1` 之外还要 `Settings` 读得到
+`s3_access_key / s3_secret_key`，缺一律 module-level skip（不是 fail），所以「集成已跑」必须看 pytest
+摘要里的 `9 passed` 而不是「没红」。2026-12-08 的 9 条全绿是临时起一个测试专用 RustFS 容器
+（`127.0.0.1:19000`，凭据只在进程 env 里给）跑出来的——`.env` 里那两条是空的，容器自己的凭据我也读不到
+（`.env*` 对代理禁读）。走的是 `Settings` → `from_settings` 这条生产路径，环境变量压过 `.env`
+（pydantic-settings 的 os env 源优先级高于 env 文件），所以被验证的是客户端与语义，不是某个固定桶。
 
 ### 解析层的口径与静默坑（P2 实测，改适配器前先读对应模块 docstring）
 
@@ -208,8 +320,16 @@ Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`inser
 ### 模型接入
 
 统一走阿里云百炼。LLM 用 `langchain-openai` 的 ChatOpenAI 打 compatible-mode；
-Embedding / Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
+Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
 `Settings.require_dashscope_key()` 在调用点显式失败。
+
+**Embedding 通路已改判（2026-12-07 拍板，P3-2 实施）**：下一轮入库走
+`langchain_openai.OpenAIEmbeddings` 打 compatible-mode，不再用 `langchain-community` 的
+DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / 一把 key / 一套 HTTP 语义），
+失败控制天然复用 `llm/policy` + `llm/breaker`，且支持 `dimensions`。两个前提**本机未实测**：
+compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受 `dimensions`（这台机器上
+`Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。P3-2 开工第一件事就是
+带凭据把这两条测出来再定批量大小，测完把结论回填这里；不要把「文档说支持」当「实测过」。
 
 **可切换范围是刻意的边界**：`ModelProfile`（`domain/model_profile.py`）只包含生成模型与
 Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间，老向量立刻失效且不会报错，
@@ -242,3 +362,9 @@ degraded 时同时返回 **HTTP 503**——编排器只看状态码，200 + degr
 P0 基座 → P1 数据模型 → P2 解析 IR → P3 分块/向量化/入库 → P4 检索与生成 →
 P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 → P8 企微机器人入口。
 后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。
+
+P3 分两轮：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成；
+**P3-2 = ingestion 编排**，含 `ChunkDraft → Chunk` 的两遍 ORM 写入（父行先 flush 才拿得到 id）、
+自建 `ingest_job` claim 循环（复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900`
++ `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列**）、Embedding 通路实测
+与 Milvus upsert。`chunking_config_sha256` 列也在 P3-2 随 `Chunk` 的其他列需求一起走迁移。

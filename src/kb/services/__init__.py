@@ -1,5 +1,6 @@
-"""业务编排层。磁盘上已有 `parsing`（P2：字节 → 结构化 IR）与 `acl`（P1：权限判定）两个子包；
-`ingestion / chunking / indexing / retrieval / generation / identity` 按 P3-P8 的先后落地，
+"""业务编排层。磁盘上已有 `acl`（P1：权限判定）、`parsing`（P2：字节 → 结构化 IR）与
+`chunking` 与 `storage`（P3-1：IR → 分块草案是纯函数；IR 字节的落库与回读）四个子包；
+`ingestion / indexing / retrieval / generation / identity` 按 P3-2 至 P8 的先后落地，
 在它们存在之前不要凭目录名推测行为。
 
 约定：ACL 判定只允许存在于 services/acl，其他层一律调用它，避免多处实现漂移。

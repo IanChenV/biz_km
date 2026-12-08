@@ -19,15 +19,16 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | 未开始 | — |
+| P3 | 分块、向量化与入库编排 | P3-1 完成（分块纯函数层 + IR 落库/回读 + RustFS） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿。入库编排（ORM 写 `Chunk`、worker claim 循环、Embedding + Milvus upsert）是 P3-2，尚未开始 |
 | P4 | 检索与 RAG 生成 | 未开始（失败控制已就位） | `llm/` 三个模块有测试，但没有调用方 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 711 条测试通过、语句覆盖率 98%（`make test-cov`）。这两个数字只覆盖已写出来的
-部分，不代表产品链路可用。
+门禁口径是 **1087 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
+RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆盖已写出来的部分，
+不代表产品链路可用，也不是契约——加用例它就会变，别拿它当断言。
 
 ## 技术栈
 
@@ -37,10 +38,10 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认 PyPI 源已指向国内镜像，理由与代价写在 `pyproject.toml` 注释里 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}` |
 | 关系库 | MySQL 8.4 + SQLAlchemy 2 async + Alembic | **唯一真相源**；排序规则全库 `utf8mb4_0900_ai_ci` |
-| 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文 |
+| 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文。服务端 tag 需 ≥2.6（2.5.x 拒绝 `schema.py` 的分词参数写法）；服务端读取有约 0.2s 的撤销可见性窗口，检索侧要显式 `Strong` 一致性，Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
-| 对象存储 | MinIO（IR 落盘处） | 本机镜像拉不动，计划换 RustFS，尚未实测 |
-| 模型 | 阿里云百炼：生成走 `langchain-openai` 的 compatible-mode，Embedding / Rerank 走 DashScope 原生类 | 凭据只从环境变量读 |
+| 对象存储 | RustFS 1.0.7（IR 落盘处），客户端沿用 `minio` SDK 打 SigV4 | 本机已真跑通：healthcheck、桶、put/get/list/remove、作为 Milvus 的存储后端。两条静默坑：**etag 是 MD5**（不能当 sha256 校验），**删不存在的 key 不报错**；缺凭据只 WARN 并回落到内置账号，所以编排里必须用必填插值 |
+| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，已改判、P3-2 实施），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**本机未实测**（这台机器没有可用凭据，探测直接 401），P3-2 第一件事就是带 key 测出来再定批量 |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl`（+ dev 侧 `reportlab` 造夹具、`types-openpyxl` 补类型） | 每个格式一个单一职责的小库 + 一个适配器，不用一体化解析器。openpyxl 走**非只读**模式（只读没有 `merged_cells`），代价已实测：满上限单张表（20000 行 x 200 列）约 45s / 1.1GB，而 `xlsx_max_rows`/`xlsx_max_cols` 是每 sheet 口径，没有工作簿总量闸门 |
 | 日志 | structlog | 请求上下文带 `request_id` |
 
@@ -48,7 +49,8 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 
 ### 前置
 
-- macOS 或 Linux；`uv`；Docker 运行时（本机用 colima，需先启动）。
+- macOS 或 Linux；`uv`；Docker 运行时（本机实测在用的是 Docker Desktop 的 socket，不是 colima，
+  见下面 override 那段的路径说明）。
 - Python 3.13 由 `uv` 按 `.python-version` 自动选择，不要手工换版本。
 
 ### 1. 装依赖
@@ -60,16 +62,22 @@ make sync          # 等价于 uv sync --all-groups
 ### 2. 起本机依赖
 
 ```bash
-make up            # MySQL / Redis / MinIO；Milvus 不在这里
+make up            # MySQL / Redis / RustFS；Milvus 不在这里
 ```
 
-Milvus 走的是嵌入式 Lite（`milvus_uri` 留空即启用），不需要容器。服务端 Milvus 的编排放在
-`docker/milvus.yml`，供 Linux / CI 使用——本机 Apple Silicon 8 GB 内存跑不动 Standalone。
+Milvus 默认走嵌入式 Lite（`milvus_uri` 留空即启用），不需要容器。服务端 Milvus 的编排放在
+`docker/milvus.yml`，供 Linux / CI 与「要验服务端行为」时使用——本机也已实测跑得起来
+（etcd + RustFS + standalone 约 600 MiB 常驻，但那只是空集合 + 4 行的数，不是容量结论）。
 
-如果 `make up` 拉不到镜像：Docker Hub 本体在本机网络下不可达，但 mirror 可达。做法是临时
-override 把 image 换成 `docker.m.daocloud.io/library/...`，并用
-`DOCKER_CONFIG=<只含 {"auths":{}} 的目录>` 绕开 `credsStore: desktop`（`docker-credential-desktop`
-不在 PATH 时的报错看着像凭据问题，其实是网络），同时显式 `-H unix://.../.docker/run/docker.sock`。
+如果 `make up` 拉不到镜像：Docker Hub 本体在本机网络下不可达，但 mirror 可达。两份编排里的
+镜像本来就是变量（`RUSTFS_IMAGE` / `MILVUS_IMAGE`），这两个直接给值就行，不用写 override：
+`RUSTFS_IMAGE=docker.m.daocloud.io/rustfs/rustfs:1.0.7`（非官方库不在 `library/` 下）。
+mysql / redis 的镜像名写死在文件里，那几个才需要临时 override 换成
+`docker.m.daocloud.io/library/...`。另外用
+`DOCKER_CONFIG=<最小 config.json 的目录>` 绕开 `credsStore: desktop`（`docker-credential-desktop`
+不在 PATH 时的报错看着像凭据问题，其实是网络）；这个目录里要补 `cliPluginsExtraDirs`，否则
+`docker compose` 会报 `unknown command`；覆盖了 `DOCKER_CONFIG` 就没有 `currentContext`，
+必须再显式 `-H unix://.../.docker/run/docker.sock`。
 
 ### 3. 配置
 
@@ -133,7 +141,9 @@ src/kb/
 ├── llm/                模型接入与失败控制（policy 判定 / breaker 熔断 / wiring 配置翻译）
 ├── services/
 │   ├── acl/            权限判定，全仓唯一的一处
-│   └── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
+│   ├── chunking/       IR → 分块草案（纯函数：config 预算 / tokens 估算 / split 切分 / engine 装配）
+│   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
+│   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
 ├── vectorstore/        Milvus 连接、集合 schema、过滤表达式
 ├── tools/env_example.py  模板生成器
 └── workers/            入库与同步任务（P3 起）
@@ -171,14 +181,25 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 查询 → services/retrieval（dense + BM25 → RRF → rerank）→ services/generation（引用 + 拒答）
 ```
 
-`chunking` 与 `indexing` 尚未存在（P3）。P1 已经把 IR 的落点钉进表结构：
-`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key / ir_sha256`，
-以及 `Chunk.kind / section_path / heading / page_start / page_end`。
+`services/chunking` 与 `services/storage` 已就位（P3-1），`services/indexing` 是 P3-2。P1 早就把
+IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
+ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
+
+分块层是**纯函数**：只吃 `ParsedDocument`、只吐 `ChunkDraft`，不 import ORM / Milvus，也不在运行时
+import `Settings`。因此「重切块不重解析」= `parsing.from_json_bytes` + `chunk_document`，在没有
+数据库的环境里就能重放。正文渲染只有一处口径——`parsing.node_lines`，分块侧不重写第二套「表格怎么
+拼一行」的规则，否则 `text_sha256` 与 `content_sha256` 圈定的正文会悄悄分叉。`ChunkDraft` 上的
+`char_count / token_count / text_bytes / text_sha256` 是 property 而不是字段：它们是 text 的纯函数，
+存成字段就会出现在合并改写后忘重算的 bug 面。
 
 ## 测试与门禁
 
 五道都要绿：`make lint`、`make fmt`、`make type`、`make test`、`make test-cov`。
-覆盖率下限 80%，解析层要求 90%（纯函数、无外部依赖，可达）。
+覆盖率下限 80%，解析层与分块层要求 90%（纯函数、无外部依赖，可达）。
+
+`@pytest.mark.integration` 标记的用例默认 skip（`RUN_INTEGRATION=1` 才跑），所以 `make test` 不依赖
+容器在跑。这与「离线 DDL 比对」和「真库复核」分两层是同一个口径：混在一层里就会变成 CI 绿了但其实
+没验过。RustFS 那一条要真容器，见 `tests/test_storage_rustfs.py`。
 
 **门禁不连库。** `tests/test_migrations.py` 用两条 DDL 流离线比对：模型侧在 mock engine 上
 `create_all`，迁移侧跑 `alembic upgrade head --sql`，归一化后逐语句必须等价。三个已知盲区要
@@ -193,7 +214,8 @@ ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的
 - **Milvus Lite 不是服务端的小号。** 不支持 RBAC / 认证、schema 变更、单集合并发写；ARRAY 字段
   建不了标量索引（ACL 谓词只能扫描期过滤）；BM25 的 IDF 只在 segment 内统计，排序与服务端不同；
   3.x 的 `.db` 是目录，与 2.x 文件不兼容。因此**权限与分区相关改动不能只在 Lite 上通过就算完成**，
-  必须在 `docker/milvus.yml`（Linux）上复核。
+  必须在 `docker/milvus.yml` 上复核——本机 Docker VM 已实测起得来（约 600 MiB 常驻，
+  空集合 + 4 行的数，不是容量结论），不必先借一台 Linux 机器。
 - **中文 BM25 依赖 `jieba`**（dev 依赖，服务端自带）。缺包时建集合直接报错，不会静默退化成
   standard 分词——这是好事。
 - **`utf8mb4_0900_ai_ci` 不区分大小写与重音。** 实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的
