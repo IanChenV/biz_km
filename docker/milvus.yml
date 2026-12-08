@@ -1,9 +1,16 @@
-# Milvus Standalone —— 用于 Linux 服务器 / CI，不在本机 8GB 内存的 Apple Silicon 上运行。
-# 本机开发使用嵌入式 Milvus Lite（见 config 中 milvus_uri 留空），
-# 但 Lite 不支持 RBAC、partition key 与 schema 变更，权限与分区逻辑必须在本配置上验证。
+# Milvus Standalone —— 服务端形态，用于 Linux 服务器 / CI。
+# 本机开发默认用嵌入式 Milvus Lite（config 中 milvus_uri 留空），但 Lite 不支持 RBAC、
+# partition key 与 schema 变更，权限与分区逻辑必须在本配置上验证。
+# 2026-12-08 实测：本机 Docker VM（8 CPU / 4.1 GB）也能起这套（约 600MiB），
+# 所以 Lite 之外在本机就能验服务端行为；但那个内存数只是空集合 + 4 行，不是容量结论。
 #
 # 启动：MILVUS_IMAGE=milvusdb/milvus:<已核实版本> docker compose -f docker/milvus.yml up -d
 # 上线前先核实镜像架构：docker manifest inspect $MILVUS_IMAGE | grep -i architecture
+#
+# tag 不要选 2.5.x：schema.py 的 jieba 分词参数用的是细粒度对象形式
+# {"tokenizer": {"type": "jieba"}}，实测 v2.5.10 在建集合时直接拒绝
+# （code=2000 Tokenizer creation failed ... tokenizer name should be string param），
+# v2.6.8 接受。这是建集合时报错、不是静默退化，但会让首次启动直接失败，别踩。
 
 services:
   etcd:
@@ -24,26 +31,28 @@ services:
     networks:
       - kb
 
-  # 与根目录 docker-compose.yml 里的 kb-minio 是两个实例。
-  # 生产部署应合并为一份：把 Milvus 的 MINIO_ADDRESS 指向共享 MinIO 的服务名与桶，
-  # 此处的独立 MinIO 只为让 Standalone 可单独拉起、互不影响业务数据。
-  minio:
-    image: ${MINIO_IMAGE:-minio/minio:latest}
-    # 变量名与根 compose、Settings 保持一致（S3_*）：一份 .env 供两个编排文件使用，
-    # 避免出现「同一个 MinIO 凭据在两套编排里叫两个名字」的静默错配。
-    # 容器内的 env 键仍是 MinIO 自己要求的 MINIO_*。
+  # 与根目录 docker-compose.yml 里的 kb-rustfs 是两个实例。
+  # 生产部署应合并为一份：把 Milvus 的 MINIO_ADDRESS 指向共享对象存储的服务名与桶，
+  # 此处的独立实例只为让 Standalone 可单独拉起、互不影响业务数据。
+  rustfs:
+    image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
+    # 宿主侧变量名与根 compose、Settings 保持一致（S3_*）：一份 .env 供两个编排文件使用，
+    # 避免出现「同一套凭据在两套编排里叫两个名字」的静默错配。
+    # 容器内的 env 键是 RustFS 自己要求的 RUSTFS_*。
     environment:
-      MINIO_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
-      MINIO_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
+      # 缺失时 RustFS 只 WARN 并回落到内置账号 rustfsadmin，所以必须 :? 插值
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
-      # 不再复用 9001：根 compose 的 kb-minio 已把 9001 发到宿主机，
-      # 两份编排同时 up 会端口冲突；此处仅本机调试用，绑回环
+      # 不复用 9001：根 compose 的 kb-rustfs 已把控制台发到宿主机 9001，
+      # 两份编排同时 up 会端口冲突；此处仅本机调试用（9001 是控制台），绑回环
       - "127.0.0.1:9002:9001"
     volumes:
-      - minio_data:/minio_data
-    command: minio server /minio_data --console-address ":9001"
+      # 镜像默认 RUSTFS_VOLUMES=/data，且声明了 VOLUME /data，不写 command
+      - rustfs_data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      # 实测 1.0.7：镜像带 curl；GET :9000/health 返回 200，/healthz 与 / 是 403
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
       interval: 30s
       timeout: 20s
       retries: 3
@@ -55,9 +64,12 @@ services:
     command: ["milvus", "run", "standalone"]
     environment:
       ETCD_ENDPOINTS: etcd:2379
-      MINIO_ADDRESS: minio:9000
-      MINIO_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
-      MINIO_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      # 这三个键名是 Milvus 自己的配置名（不是 MinIO 独占）：RustFS 走 S3 兼容协议，
+      # 实测 2.6.8 + RustFS 1.0.7 可正常建集合、写入、检索，桶缺失时 Milvus 自建 a-bucket。
+      MINIO_ADDRESS: rustfs:9000
+      # 同样必须 :? 插值——凭据为空时 Milvus 会在首次写对象时报错，离原因更远
+      MINIO_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set in .env}
+      MINIO_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
       - "19530:19530"
       - "9091:9091"
@@ -66,7 +78,7 @@ services:
     depends_on:
       etcd:
         condition: service_healthy
-      minio:
+      rustfs:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
@@ -93,7 +105,7 @@ services:
 
 volumes:
   etcd_data:
-  minio_data:
+  rustfs_data:
   milvus_data:
 
 networks:

@@ -54,6 +54,11 @@ dev = [
     "mypy>=1.13",
     "reportlab>=5.1.3",
     "types-openpyxl>=3.1.5.20261204",
+    # `tests/test_compose_env.py` 直接 `import yaml` 解析两份编排文件。此前它一直是
+    # langchain / pymilvus 的传递依赖，能被 import 不代表可依赖：任何一个上游把 PyYAML
+    # 换掉或收紧，门禁会在一条与业务无关的测试上红，而 `uv sync` 看不出原因。
+    # 与 lxml 同理（见上面 dependencies 里的注释）——直接被 import 就必须是直接依赖。
+    "pyyaml>=6.0",
 ]
 
 [build-system]
@@ -116,3 +121,9 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
 pythonpath = ["src"]
+# --strict-markers 会拒未注册的标记，所以集成测试的标记必须在此登记。
+# `integration` 默认 skip：门禁不能依赖容器在跑（见 CLAUDE.md「迁移与模型的一致性怎么证」
+# 的同一口径——离线门禁与真服务端复核是两层，混在一层里就会变成「CI 绿了但没验过」）。
+markers = [
+    "integration: 需要真容器（RustFS / Milvus 服务端等），默认 skip，用 RUN_INTEGRATION=1 开启",
+]

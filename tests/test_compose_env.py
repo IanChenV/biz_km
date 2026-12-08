@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import Any
+
+import yaml
 
 from kb.core.config import Settings
 from kb.tools.env_example import render
@@ -21,7 +24,7 @@ COMPOSE_FILES = (PROJECT_ROOT / "docker-compose.yml", PROJECT_ROOT / "docker/mil
 REQUIRED_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+):\?")
 OPTIONAL_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+):-")
 # 镜像 tag 由运维在 .env 里 pin，不是应用配置项
-IMAGE_OVERRIDES = frozenset({"MILVUS_IMAGE", "MINIO_IMAGE"})
+IMAGE_OVERRIDES = frozenset({"MILVUS_IMAGE", "RUSTFS_IMAGE"})
 
 
 def _placeholders(path: Path) -> tuple[set[str], set[str]]:
@@ -66,6 +69,74 @@ def test_compose_optional_variables_have_defaults_in_settings() -> None:
         _, optional = _placeholders(path)
         unknown = optional - known
         assert not unknown, f"{path.name} 存在未知可选变量: {sorted(unknown)}"
+
+
+#: 只看这几个后缀的 env 键：它们的值是「服务名[:端口]」，写错就是容器内解析失败
+_ENDPOINT_KEY = re.compile(r"(?:ADDRESS|ENDPOINTS?|URL|HOST)$")
+#: 服务名形态。`${S3_ACCESS_KEY}` 这类插值不会匹配，因此不必先展开变量
+_SERVICE_REF = re.compile(r"\A([A-Za-z][A-Za-z0-9_-]*)(?::\d+)?\Z")
+
+
+def _depends_on(spec: dict[str, Any]) -> list[str]:
+    raw = spec.get("depends_on")
+    if isinstance(raw, dict):
+        return list(raw)
+    if isinstance(raw, (list, tuple)):
+        return [str(item) for item in raw]
+    return []
+
+
+def _dangling_refs(services: dict[str, Any]) -> list[str]:
+    """列出「指向本文件里不存在的服务」的引用。
+
+    换对象存储这类改名最容易漏的就是它：compose 语法照样通过，`up` 之后才以 DNS 或
+    依赖不满足的形式暴露，报错点离写错的那一行隔着两台容器。
+    """
+    defined = set(services)
+    dangling: list[str] = []
+
+    for name, spec in services.items():
+        if not isinstance(spec, dict):
+            continue
+        for target in _depends_on(spec):
+            if target not in defined:
+                dangling.append(f"{name}.depends_on -> {target}")
+        environment = spec.get("environment")
+        if isinstance(environment, dict):
+            for key, value in environment.items():
+                if not _ENDPOINT_KEY.search(str(key)) or not isinstance(value, str):
+                    continue
+                match = _SERVICE_REF.match(value)
+                if match and match.group(1) not in defined:
+                    dangling.append(f"{name}.environment.{key} -> {match.group(1)}")
+
+    return sorted(dangling)
+
+
+def test_compose_service_references_resolve_within_the_file() -> None:
+    for path in COMPOSE_FILES:
+        services = yaml.safe_load(path.read_text(encoding="utf-8"))["services"]
+        dangling = _dangling_refs(services)
+        assert not dangling, f"{path.name} 引用了未定义的服务: {dangling}"
+
+
+def test_dangling_reference_detector_fires_on_a_renamed_service() -> None:
+    """探测器自身的哨兵：把服务名改坏它必须报出来，否则上一条测试就是个空断言。
+
+    这里刻意用 `minio` 当被删掉的服务名——正是本轮 RustFS 替换掉的形态。
+    """
+    broken: dict[str, Any] = {
+        "standalone": {
+            "depends_on": ["minio"],
+            "environment": {"MINIO_ADDRESS": "minio:9000", "ETCD_ENDPOINTS": "etcd:2379"},
+        },
+        "etcd": {},
+    }
+
+    assert _dangling_refs(broken) == [
+        "standalone.depends_on -> minio",
+        "standalone.environment.MINIO_ADDRESS -> minio",
+    ]
 
 
 def test_compose_files_do_not_share_host_ports() -> None:

@@ -1,6 +1,9 @@
-# 本机核心依赖。Milvus Standalone 不放这里：官方推荐 8 核 16G，
-# 本机为 Apple Silicon + 8G，跑不动；开发期使用嵌入式 Milvus Lite，
-# Standalone 验证放到 docker/milvus.yml（Linux x86 机器）。
+# 本机核心依赖。Milvus Standalone 不放这里，但不是因为起不来：
+# 2026-12-08 在本机 Docker VM（8 CPU / 4.1 GB）实测 etcd 20.6MiB + RustFS 25.6MiB +
+# standalone 556MiB 就跑起来了，项目自己的 ensure_collection / upsert / search 也通了。
+# 不放进来是两个独立理由：一是这个内存数只是空集合 + 4 行，不能当容量结论用；
+# 二是开发期默认嵌入式 Milvus Lite（milvus_uri 留空），Standalone 属于「要验服务端行为时
+# 才起」的东西，走 docker/milvus.yml。RBAC 与 partition key 仍须在真环境复核。
 services:
   mysql:
     image: mysql:8.4
@@ -35,22 +38,30 @@ services:
     volumes:
       - redis-data:/data
 
-  minio:
-    # 上线时在 .env 里 pin 具体 RELEASE tag，latest 仅限本机开发
-    image: ${MINIO_IMAGE:-minio/minio:latest}
-    container_name: kb-minio
+  rustfs:
+    # 上线时在 .env 里 pin 具体 tag。1.0.7 是本机实测过的版本（有 aarch64 构建）。
+    image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
+    container_name: kb-rustfs
     restart: unless-stopped
-    command: ["server", "/data", "--console-address", ":9001"]
+    # 不写 command：镜像的 entrypoint 已按 RUSTFS_VOLUMES=/data 起服务，重复声明只会
+    # 在镜像改参数时静默失效。数据目录靠下面的卷。
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?set in .env}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?set in .env}
+      # 必须用「必填插值」形式（`:?`）而不是给默认值：凭据缺失时 RustFS 只打 WARN 并
+      # 回落到内置账号 rustfsadmin，容器照常 healthy——静默的凭据漂移比起不来难发现得多。
+      # 控制台（:9001）默认开着，要关就设 RUSTFS_CONSOLE_ENABLE=false——端口直接不监听。
+      # 不在此声明该变量：它不是应用配置项，进了 compose 就得在 Settings 里配一个用不上的字段。
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
       - "9000:9000"
       - "9001:9001"
     volumes:
-      - minio-data:/data
+      - rustfs-data:/data
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      # 实测（1.0.7，2026-12-08）：镜像基于 Alpine 3.24，自带 curl 与 wget，不需要 mc；
+      # GET :9000/health 返回 200 + {"status":"ok","version":"1.0.7"}，而 /healthz、
+      # /readyz、/cluster/health 与 / 都是 403。MinIO 那套 mc ready 在这里直接 127。
+      test: ["CMD", "curl", "-fsS", "http://localhost:9000/health"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -58,4 +69,4 @@ services:
 volumes:
   mysql-data:
   redis-data:
-  minio-data:
+  rustfs-data:

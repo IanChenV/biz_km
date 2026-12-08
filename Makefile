@@ -10,7 +10,7 @@ help: ## 显示可用命令
 sync: ## 安装/更新依赖（锁定 uv.lock）
 	$(UV) sync --all-groups
 
-up: ## 启动本地依赖：MySQL / Redis / MinIO
+up: ## 启动本地依赖：MySQL / Redis / RustFS
 	docker compose up -d
 
 down: ## 停止本地依赖
