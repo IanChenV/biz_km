@@ -8,7 +8,8 @@
    领走了正在跑的任务」。代价是「崩溃过、租约已到期的任务」必须先被 `reclaim_stale` 退回
    pending 才可能被再领，所以**常驻循环必须周期调用回收**（`loop.py` 的
    `WORKER_RECLAIM_EVERY_SECONDS`，启动第一轮必扫），否则那条任务永远躺在 running。
-2. **`run_after IS NULL` 必须可领。** 列默认就是 NULL（`job.py:60`），漏掉 `OR ... IS NULL`
+2. **`run_after IS NULL` 必须可领。** 列默认就是 NULL（`IngestJob.run_after`），漏掉
+   `OR ... IS NULL`
    分支时 `NULL <= now` 求值为 UNKNOWN，**新入队的任务一条都领不到**，且不报错、不超时、
    后台里只是一排安静的 pending。这是本模块最贵的一行。
 3. **`ORDER BY run_after, id`。** `run_after` 升序时 NULL 排在最前（2026-12-08 在 MySQL 8.4
@@ -50,7 +51,9 @@ __all__ = [
     "renew",
 ]
 
-#: 一次轮询最多领几条。不是并发度——并发度由进程数与 `run_once(limit=...)` 决定
+#: 一次轮询最多领几条。不是并发度——并发度由进程数与 `run_once(limit=...)` 决定。
+#: 它是**默认值**；调用方能显式传到多大由 `checks.BATCH_LIMIT_MAX` 那个上界决定，两者不是一回事：
+#: 领取带 `FOR UPDATE`，上界挡的是「一条语句锁多少行」，不是「默认领几条」。
 CLAIM_BATCH_LIMIT = 10
 
 

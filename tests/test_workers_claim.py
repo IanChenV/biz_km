@@ -22,7 +22,9 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
    而不是让外键炸成 500；`kind` / `dedupe_key` 的形状错误走 ValueError；
    兜底回读也解释不了的冲突原样外抛
 3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞；
-   交出去的 payload 快照逐层只读，非 Mapping 的 payload 在触库前就拒
+   交出去的 payload 快照逐层只读，非 Mapping 的 payload 在触库前就拒；`limit` 有**上下**两界
+   （批量入口锁的是行，不是读几列）；三个复制进本层的列宽常量按**列名**与模型比对——
+   注释里不写 `job.py` 的行号，那种坐标自己会烂
 4. 续租：只有当前持有者能续，其余一律 False 且不改行
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
 6. 退避纯函数：单调不减、有上限、天文数字的 attempts 不溢出
@@ -41,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import UniqueConstraint, func, select, text
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Session
 
@@ -54,7 +56,11 @@ from kb.workers import (
     BACKOFF_BASE_SECONDS,
     BACKOFF_CAP_SECONDS,
     BACKOFF_FACTOR,
+    BATCH_LIMIT_MAX,
     CLAIM_BATCH_LIMIT,
+    DEDUPE_KEY_MAX_LENGTH,
+    ERROR_TEXT_MAX_LENGTH,
+    WORKER_ID_MAX_LENGTH,
     ClaimedJob,
     JobHandler,
     JobStateError,
@@ -829,6 +835,35 @@ def test_limit_caps_the_batch_and_defaults_to_the_module_constant(db_session: Se
     assert remaining == total - len(first) - len(second)
 
 
+def test_the_batch_limit_has_a_ceiling_and_the_boundary_still_passes(
+    db_session: Session,
+) -> None:
+    """`limit` 只有下界是不够的：`limit=10**6` 会把「一条语句锁一百万行」当成合法请求。
+
+    领取不是只读查询——它同时 `UPDATE ... status=running`，所以过大的批量意味着长时间持有
+    大量行锁与一个巨大的事务，直接把 `SKIP LOCKED` 想解决的争用变成全表级别的。原先只有
+    `require_positive_id` 挡得住 0 和负数。
+
+    两个方向都测：只测超限**测不出比较符写反**（`>=` 与 `>` 一错就把合法值挡在外面），
+    所以恰好等于上界必须真领得到。
+    """
+    for _ in range(BATCH_LIMIT_MAX):
+        enqueue(db_session, tenant_id=1, kind=JobKind.PARSE)
+
+    at_ceiling = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=BATCH_LIMIT_MAX)
+    assert len(at_ceiling) == BATCH_LIMIT_MAX
+
+    with pytest.raises(ValueError, match="limit") as exc_info:
+        claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=BATCH_LIMIT_MAX + 1)
+    # 报错要说清上限是谁、收到的是多少——只说「too large」等于让调用方去猜该改哪一侧
+    assert str(BATCH_LIMIT_MAX) in str(exc_info.value)
+    assert str(BATCH_LIMIT_MAX + 1) in str(exc_info.value)
+
+    # 回收走同一个上界：它同样是一次带谓词的批量 UPDATE
+    with pytest.raises(ValueError, match="limit"):
+        reclaim_stale(db_session, now=T0, limit=BATCH_LIMIT_MAX + 1)
+
+
 def test_the_snapshot_payload_is_read_only_at_every_depth(db_session: Session) -> None:
     """handler 往 payload 里塞中间结果，必须在**任何深度**都是 TypeError，而不是静默丢弃。
 
@@ -875,6 +910,30 @@ def test_a_negative_worker_id_shape_is_rejected(db_session: Session) -> None:
         claim_next_jobs(db_session, worker_id="   ", now=T0)
     with pytest.raises(ValueError, match="worker_id"):
         claim_next_jobs(db_session, worker_id="w" * 65, now=T0)
+
+
+def test_the_copied_column_widths_still_match_the_orm() -> None:
+    """三个列宽常量是**复制**进本层的，这一条就是那次复制的承诺（沿用 `draft.py:9-13` 那套）。
+
+    脱钩的形状不是报错而是走到 INSERT 才炸（MySQL strict 下 1406），或更坏：常量被调小后
+    本层提前拒了一个模型其实收得下的值，谁都不知道宽容量白扣了一份。
+
+    注释里刻意**不写 `job.py` 的行号**——本轮清掉的四条旧引用正是这种自己会烂的坐标
+    （`locked_by` 早已不在第 62 行）。列名不会腐，而这里正是把它变成机器断言的地方。
+    """
+    table = IngestJob.__table__
+
+    assert table.c.locked_by.type.length == WORKER_ID_MAX_LENGTH
+    assert table.c.last_error.type.length == ERROR_TEXT_MAX_LENGTH
+    assert table.c.dedupe_key.type.length == DEDUPE_KEY_MAX_LENGTH
+    # 幂等键的列宽必须与 `uq_ingest_job_tenant_dedupe_key` 指认的是同一列：
+    # 常量对上了列、列却不是唯一索引那一列，`enqueue` 的前置查询就在替另一列把关
+    assert "dedupe_key" in {
+        column.name
+        for constraint in table.constraints
+        if isinstance(constraint, UniqueConstraint)
+        for column in constraint.columns
+    }
 
 
 def test_dirty_attempts_do_not_make_a_job_unclaimable(db_session: Session) -> None:

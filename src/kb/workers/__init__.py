@@ -95,7 +95,7 @@ from .backoff import (
     BACKOFF_FACTOR,
     next_run_after,
 )
-from .checks import ERROR_TEXT_MAX_LENGTH, WORKER_ID_MAX_LENGTH
+from .checks import BATCH_LIMIT_MAX, ERROR_TEXT_MAX_LENGTH, WORKER_ID_MAX_LENGTH
 from .claim import CLAIM_BATCH_LIMIT, ClaimedJob, claim_next_jobs, renew
 from .errors import JobStateError, LeaseLostError
 from .heartbeat import (
@@ -126,6 +126,7 @@ __all__ = [
     "BACKOFF_BASE_SECONDS",
     "BACKOFF_CAP_SECONDS",
     "BACKOFF_FACTOR",
+    "BATCH_LIMIT_MAX",
     "CLAIM_BATCH_LIMIT",
     "CLAIM_TIMEOUT_SECONDS",
     "DEDUPE_KEY_MAX_LENGTH",

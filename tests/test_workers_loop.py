@@ -41,6 +41,7 @@ from kb.db.models.enums import JobKind, JobStatus
 from kb.db.models.job import CLAIM_TIMEOUT_SECONDS, DEFAULT_MAX_ATTEMPTS
 from kb.workers import (
     BACKOFF_BASE_SECONDS,
+    BATCH_LIMIT_MAX,
     CLAIM_BATCH_LIMIT,
     WORKER_FAILURE_BACKOFF_SECONDS,
     WORKER_IDLE_POLL_SECONDS,
@@ -270,6 +271,27 @@ def test_an_absurd_knob_is_refused_before_touching_the_database() -> None:
                 )
     with pytest.raises(ValueError, match="worker_id"):
         run_worker(_NoTouchSession(), worker_id="   ", handlers=registered)  # type: ignore[arg-type]
+
+
+def test_an_over_cap_batch_is_refused_without_touching_the_database() -> None:
+    """批量旋钮有上界，且与 `limit=0` 那一族共用 `_NoTouchSession` 证「不碰库」。
+
+    上界的理由不是性能而是锁：`run_once` 里的领取是 `SELECT ... FOR UPDATE` 紧跟一次
+    `UPDATE status=running`，所以 `limit=10**6` 不是「一次多拿点」，是**一条语句锁住一百万行**
+    并把它包进一个事务——`SKIP LOCKED` 想解决的 worker 争用被换成了全表级别的阻塞。
+    常驻循环里这两个数还是运维旋钮（写进部署配置的那种），拼错一个 0 就能把队列打死，
+    而进程看起来完全正常。
+    """
+    registered = {JobKind.PARSE: _noop_handler}
+    for name in ("limit", "reclaim_limit"):
+        with pytest.raises(ValueError, match=name) as exc_info:
+            run_worker(
+                _NoTouchSession(),  # type: ignore[arg-type]
+                worker_id=WORKER,
+                handlers=registered,
+                **{name: BATCH_LIMIT_MAX + 1},
+            )
+        assert str(BATCH_LIMIT_MAX) in str(exc_info.value)
 
 
 def test_an_empty_handler_table_is_refused_because_it_spins_forever(

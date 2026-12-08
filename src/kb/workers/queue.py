@@ -50,7 +50,8 @@ from .payload import copy_payload
 
 __all__ = ["enqueue"]
 
-#: 对齐 `db/models/job.py:56` 的 `String(128)`
+#: 对齐 `db/models/job.py` 里 `IngestJob.dedupe_key` 的 `String(128)`（不写行号：它会自己烂，
+#: 列名不会。比对用例见 `tests/test_workers_claim.py`）
 DEDUPE_KEY_MAX_LENGTH = 128
 
 

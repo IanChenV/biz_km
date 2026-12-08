@@ -1,8 +1,9 @@
 """入口校验：把「写坏一列」的错误挡在触库之前。
 
-四件事都在这一层做，理由各不相同，但都属于同一个 doctrine——**能在这里报错的就不要交给
+五件事都在这一层做，理由各不相同，但都属于同一个 doctrine——**能在这里报错的就不要交给
 数据库报错**：数据库的报错形状与我们的语义无关（1406 是「行太长」，不是「谁写坏的」），
-而非 strict 模式下它还会静默截断。
+而非 strict 模式下它还会静默截断。批量上界那条是 doctrine 的镜像面——数据库**不会**替你挡
+（`LIMIT 1000000` 完全合法），而它的代价是行锁与事务体积，只能在入口挡。
 
 - naive UTC：`UTCDateTime` 存的是裸值，而 `now()` 取的是**会话时区**（实测把会话设成
   `+08:00` 后立刻偏移 8 小时）。所以这一层所有时间入参都拒绝 tz-aware，避免「数字看着对、
@@ -13,6 +14,8 @@
   因为 NaN 与 inf 的坏法完全不同（一个是死循环、一个是永不停摆），两份实现迟早分叉。
 - `last_error` 截断：它是 `String(1024)`，一条完整 traceback 远超它。截断要留痕，
   不能悄悄吃掉尾巴。
+- 批量的上下界：`limit` 只有下界时 `limit=10**6` 是合法入参，而领取是 `FOR UPDATE` 加一次
+  批量 UPDATE，于是那变成「一条语句锁一百万行」。见 `BATCH_LIMIT_MAX`。
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import math
 from datetime import datetime
 
 __all__ = [
+    "BATCH_LIMIT_MAX",
     "ERROR_TEXT_MAX_LENGTH",
     "WORKER_ID_MAX_LENGTH",
     "require_limit",
@@ -31,11 +35,24 @@ __all__ = [
     "truncate_error_text",
 ]
 
-#: 对齐 `db/models/job.py:62` 的 `String(64)`
+#: 对齐 `db/models/job.py` 里 `IngestJob.locked_by` 的 `String(64)`
+#: 不写行号：那是会自己腐烂的坐标（`locked_by` 早已不在被引用的那一行），列名不会。
+#: 「常量确实等于列宽」由 `tests/test_workers_claim.py` 的
+#: `test_the_copied_column_widths_still_match_the_orm` 按列名机器比对。
 WORKER_ID_MAX_LENGTH = 64
 
-#: 对齐 `db/models/job.py:66` 的 `String(1024)`
+#: 对齐 `IngestJob.last_error` 的 `String(1024)`
 ERROR_TEXT_MAX_LENGTH = 1024
+
+#: 一次批量入口最多几条。**这是上界，不是默认值**（默认值在 `claim.py` / `runner.py`）。
+#:
+#: 领取与回收都不是只读查询：`claim_next_jobs` 是 `SELECT ... FOR UPDATE SKIP LOCKED` 紧跟
+#: 一次 `UPDATE status=running`，`reclaim_stale` 是一条批量 UPDATE。没有上界时
+#: `limit=10**6` 是合法入参，而它的实际含义是「一条语句锁一百万行 + 一个巨大的事务」——
+#: `SKIP LOCKED` 辛苦避开的 worker 争用被换成全表级别的阻塞。运维旋钮写错一个 0 就能把
+#: 队列打死，而进程看起来完全正常，所以挡在入口而不是指望调用方自觉。
+#: 100 = 默认批量（`CLAIM_BATCH_LIMIT`）的十倍，留足手动补跑的空间又远不到锁表的量级。
+BATCH_LIMIT_MAX = 100
 
 #: 截断后保留的头部长度，剩下的位置留给「被截断了」这句话与原始长度
 _ERROR_KEEP_LENGTH = 900
@@ -87,14 +104,24 @@ def require_worker_id(value: object) -> str:
     return worker_id
 
 
-def require_limit(value: object, name: str = "limit") -> int:
-    """批量上限必须是正整数。`limit=0` 会让「什么都领不到」变成正常结果，掩盖调度故障。
+def require_limit(value: object, name: str = "limit", ceiling: int = BATCH_LIMIT_MAX) -> int:
+    """批量必须是 **1..ceiling** 的正整数。
+
+    下界：`limit=0` 会让「什么都领不到」变成正常结果，掩盖调度故障。
+    上界：见 `BATCH_LIMIT_MAX`——批量入口锁的是行，不是读几列。
 
     校验本身完全复用 `require_positive_id`，不在此重写「<= 0 / bool / 非 int」那三条——
     先前这里额外挂了一次 `limit <= 0`，实测那行永远不执行（正整数判定已经挡掉），
     重复的分支只会让同一件事有两个可能分叉的口径。
+
+    `ceiling` 是入参而不是写死在这里：`claim.py` import 本模块，反向去取 `CLAIM_BATCH_LIMIT`
+    就成环了，所以上界的**数值**由本模块自己拿，默认批量仍留在 `claim.py`。
+    报错同时点名收到值与上限，调用方才不用猜该改哪一侧。
     """
-    return require_positive_id(name, value)
+    count = require_positive_id(name, value)
+    if count > ceiling:
+        raise ValueError(f"{name} 超过批量上界 {ceiling}（收到 {count}）")
+    return count
 
 
 def require_seconds(value: object, name: str) -> float:
