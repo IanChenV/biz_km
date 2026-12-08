@@ -7,10 +7,15 @@
    却忘了重算摘要」的 bug 面——那三列会带着旧值进 MySQL，而旧 `text_sha256` 意味着
    旧向量被当成仍然有效。
 2. **列宽在这里拦**。`heading` / `section_path` 的长度上限来自 `db/models/content.py` 的
-   `String(512)` 与 `String(1024)`，但本模块不 import ORM：分块层运行时不该把 SQLAlchemy
-   拉进 import 图（`ChunkKind` 是个例外，它与 IR 同源，见下）。复制常量就得有人比对，
+   `String(512)` 与 `String(1024)`，但本模块**不把 ORM 类型带进签名**——照数值复制常量，
+   否则「列宽」这个事实就有了两份定义。复制常量就得有人比对，
    这条由 `tests/test_chunking_draft.py::test_the_column_widths_match_the_orm` 钉住。
    MySQL strict 下越界是插入 500，不是告警，而且炸在入库那一步——离原因已经很远了。
+   第三个列宽事实（`Chunk.text` 的 65535 字节容量）刻意**不在本模块定义**，而在 `config.py`
+   与 `MILVUS_TEXT_SAFE_BYTES` 并列：`ChunkConfig` 要按它校验舒适区，而本模块已经 import
+   `config`，反向 import 就是循环；两个字节数摆在一起也是为了别被互相顶替。
+   （注意：`ChunkKind` 那条 import 实际上仍把 SQLAlchemy 拉进了 import 图，
+   见 `__init__.py` 的分层说明，不要反过来用本段话否认它。）
 3. **只留痕，不裁决**。`ChunkNote` 记录「这一块超了字节闸」这类事实，拒不拒、截不截由编排层
    决定。分块层拿不到租户、版本和用户意图，它做裁决只会把策略硬编码进纯函数。
 
@@ -30,7 +35,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from ...db.models.enums import ChunkKind
-from .config import CHUNK_RULES_REVISION
+from .config import CHUNK_RULES_REVISION, CHUNK_TEXT_MAX_STORE_BYTES
 from .tokens import estimate_token_count
 
 __all__ = [
@@ -165,6 +170,19 @@ class ChunkDraft:
         return len(self.text.encode("utf-8"))
 
     @property
+    def is_storable(self) -> bool:
+        """这一块能否**原样**写进 `Chunk.text`（MySQL `TEXT`，`CHUNK_TEXT_MAX_STORE_BYTES`）。
+
+        不看 `ChunkConfig.max_text_bytes`：那个数是索引侧的舒适区（超了会怎样本机没实测），
+        这一条是红线，越过去 MySQL INSERT 就是 1406。两者唯一的联系是 `ChunkConfig` 拒绝把
+        舒适区配到红线之上，于是 `is_storable is False` 的块必然也超舒适区、必然带 note。
+        分块层照旧不裁决（契约 3），它只负责在编排层问之前把答案算对——编排层拿到
+        `over_milvus_text_cap` 时如果还要自己记 65535 这个数，就会有第二份口径，
+        而第二份口径迟早与列型脱钩。
+        """
+        return self.text_bytes <= CHUNK_TEXT_MAX_STORE_BYTES
+
+    @property
     def text_sha256(self) -> str:
         """行身份：`text` 的确切字节摘要（含标题前缀），不做规范化。
 
@@ -248,11 +266,18 @@ class ChunkPlan:
         每次都新建 dict：它是可变的，返回内部状态就等于把 frozen 的承诺漏出去。
         """
         by_kind: dict[str, int] = {}
+        not_storable = 0
         for draft in self.drafts:
             by_kind[draft.kind.value] = by_kind.get(draft.kind.value, 0) + 1
+            if not draft.is_storable:
+                not_storable += 1
         return {
             "drafts": len(self.drafts),
             "notes": len(self.notes),
+            # 与 `notes` 分列：超索引舒适区的处置还没实测（Milvus 那一侧的单位歧义），
+            # 超列宽则是已知必然失败——照原样插就是 1406。混成一个数，编排层就没法区分
+            # 「取舍待定」与「必须先拆或判失败」。
+            "not_storable": not_storable,
             "by_kind": by_kind,
             "fingerprint": self.fingerprint(),
         }

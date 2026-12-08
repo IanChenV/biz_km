@@ -69,3 +69,70 @@ def test_settings_are_immutable() -> None:
 
     with pytest.raises(ValidationError):
         settings.app_port = 9000  # type: ignore[misc]
+
+
+#: 互相制约的配置对：(overrides, 报错里必须同时出现的**两个** env 键名)
+_CONSTRAINED_PAIRS: tuple[tuple[dict[str, object], tuple[str, ...]], ...] = (
+    (
+        {"llm_total_budget_seconds": 5, "llm_first_token_timeout_seconds": 15},
+        ("LLM_TOTAL_BUDGET_SECONDS", "LLM_FIRST_TOKEN_TIMEOUT_SECONDS"),
+    ),
+    (
+        {"llm_retry_cap_ms": 100, "llm_retry_base_ms": 200},
+        ("LLM_RETRY_CAP_MS", "LLM_RETRY_BASE_MS"),
+    ),
+    (
+        {"breaker_min_calls": 2, "breaker_failure_threshold": 5},
+        ("BREAKER_MIN_CALLS", "BREAKER_FAILURE_THRESHOLD"),
+    ),
+    (
+        {"breaker_open_seconds": 60, "breaker_max_open_seconds": 30},
+        ("BREAKER_MAX_OPEN_SECONDS", "BREAKER_OPEN_SECONDS"),
+    ),
+    (
+        {"llm_model": "qwen-x", "llm_fallback_model": "qwen-x"},
+        ("LLM_FALLBACK_MODEL", "LLM_MODEL"),
+    ),
+    (
+        {"chunk_max_tokens": 80, "chunk_min_tokens": 512},
+        ("CHUNK_MIN_TOKENS", "CHUNK_MAX_TOKENS"),
+    ),
+)
+
+
+@pytest.mark.parametrize(("overrides", "mentions"), _CONSTRAINED_PAIRS)
+def test_contradictory_budgets_fail_at_construction(
+    overrides: dict[str, object], mentions: tuple[str, ...]
+) -> None:
+    """互相矛盾的数值必须在 `Settings()` 当场炸，而不是等到第一次调用。
+
+    这些分支此前一句测试都没有（`--cov` 显示 `_validate_model_resilience` 的五个 `if`
+    全是 miss）——「有校验」与「校验会触发」是两件事，后者只有测过才知道没写反方向。
+
+    报错文本必须点出**两个** env 键名，所以这里逐个 assert，而不是把第一个名字塞进
+    `pytest.raises(match=...)` 就完事：只提一侧的报错会把排障推回读源码那一层——运维看着
+    `BREAKER_MIN_CALLS 太小`去翻 `.env`，而真正该改的是 `BREAKER_FAILURE_THRESHOLD`。
+    原先 `match=` 只 checked 一个名字，docstring 却写着「必须点出两个」，那条承诺是空的。
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        build(**overrides)
+
+    message = str(excinfo.value)
+    for key in mentions:
+        assert key in message, f"报错文本没点出 {key}：{message}"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"llm_total_budget_seconds": 60, "llm_first_token_timeout_seconds": 15},
+        {"llm_retry_cap_ms": 4000, "llm_retry_base_ms": 200},
+        {"breaker_min_calls": 10, "breaker_failure_threshold": 5},
+        {"breaker_open_seconds": 30, "breaker_max_open_seconds": 300},
+        {"llm_model": "qwen-x", "llm_fallback_model": "qwen-y"},
+        {"chunk_max_tokens": 512, "chunk_min_tokens": 80},
+    ],
+)
+def test_matching_budgets_are_accepted(overrides: dict[str, object]) -> None:
+    """反方向也要测：把 `<=` 写成 `>=` 时，只有正例能让它变红。"""
+    build(**overrides)  # 不抛即通过

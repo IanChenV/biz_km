@@ -548,6 +548,42 @@ def test_an_over_byte_chunk_is_emitted_with_a_note_rather_than_dropped() -> None
     assert "1024" in plan.notes[0].detail
 
 
+def test_a_block_too_big_for_the_column_says_so_in_the_note() -> None:
+    """超舒适区与超列宽是两档，日志必须能分开读。
+
+    只写「超过 Milvus text 列安全上限 12288」的 note，读日志的人会以为「稍超一点，放行没事」，
+    而 120000 字节的块照原样 INSERT 进 `chunk.text` 就是 MySQL 1406 → 未映射异常 → 500。
+    这一档必须点名 65535，因为它是列宽这个已知量，而 Milvus 那侧的单位歧义本机没测。
+    """
+    huge = Code(text="x = 1\n" * 20_000)
+
+    plan = chunk_document(_doc(huge), ChunkConfig())
+
+    assert len(plan.drafts) == 1
+    assert plan.drafts[0].is_storable is False
+    assert plan.summary()["not_storable"] == 1
+    detail = plan.notes[0].detail
+    assert "120000" in detail and "65535" in detail
+
+
+def test_a_block_over_the_comfort_zone_but_storable_is_not_marked_uninsertable() -> None:
+    """舒适区与红线之间（例如 20000 字节）只发 note，不谎报「MySQL 插不进去」。
+
+    谎报的代价是编排层去拆一个本可以直接落库的块，或者把整版判失败。Milvus 那侧能不能收
+    这一档仍未实测，所以这条只否掉「不可入库」的说法，不否掉「需不需要拆」的问题。
+    """
+    body = "很长的单元格内容" * 700  # 每字 3 字节 → 远超 12288，仍小于 65535
+    table = Table(rows=((body, "乙"),), header=("列一", "列二"))
+
+    plan = chunk_document(_doc(table), ChunkConfig())
+
+    draft = plan.drafts[0]
+    assert 12_288 < draft.text_bytes <= 65_535
+    assert draft.is_storable is True
+    assert plan.summary()["not_storable"] == 0
+    assert "65535" not in plan.notes[0].detail
+
+
 def test_lowering_the_byte_gate_changes_only_the_notes() -> None:
     document = _doc(_para(_long_prose(3)))
     strict = chunk_document(document, ChunkConfig(max_text_bytes=64))

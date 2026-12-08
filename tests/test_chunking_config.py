@@ -8,6 +8,10 @@
 字段与 digest 的关系由 `_RECUT_FIELDS` / `_DISPLAY_FIELDS` 两个登记元组决定，
 而 `ChunkConfig.__post_init__` 要求每个字段都被登记且只登记一次——注释里的约定挡不住
 「加了字段忘了分类」，构造期报错才挡得住。
+
+另有一条跨字段的不变式：索引舒适区 `max_text_bytes` 不得高于 `Chunk.text` 的列容量红线
+`CHUNK_TEXT_MAX_STORE_BYTES`。它撑的是「不可入库的块必然带 note」这条留痕承诺——两个数各自
+合法、合起来却让 note 静默，是本文件里唯一不是「一个字段一个断言」的那类用例。
 """
 
 from __future__ import annotations
@@ -21,7 +25,12 @@ import pytest
 
 from kb.core.config import Settings
 from kb.services.chunking import config as config_module
-from kb.services.chunking.config import CHUNK_RULES_REVISION, ChunkConfig
+from kb.services.chunking.config import (
+    CHUNK_RULES_REVISION,
+    CHUNK_TEXT_MAX_STORE_BYTES,
+    MILVUS_TEXT_SAFE_BYTES,
+    ChunkConfig,
+)
 from kb.services.chunking.tokens import ESTIMATOR_VERSION
 
 
@@ -140,15 +149,51 @@ def test_the_recut_digest_changes_when_a_recut_field_changes(field: str, value: 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("path_separator", " / "), ("max_text_bytes", 8_192), ("max_text_bytes", 65_536)],
+    [("path_separator", " / "), ("max_text_bytes", 8_192), ("max_text_bytes", 65_535)],
 )
 def test_the_recut_digest_ignores_the_display_fields(field: str, value: object) -> None:
     """`path_separator` 只改一列、`max_text_bytes` 只决定要不要挂 note，都不该触发重切。
 
     漏了这条，调整一次面包屑样式就会被算成「全库重切 + 按 text_sha256 差异重嵌」，
     而实际进 embedding 的文本一个字没变。
+
+    `max_text_bytes` 取 65_535 而不是任意大数：它同时是列容量红线的**合法上界**（见
+    `test_the_comfort_zone_cannot_be_raised_past_the_column_capacity`），所以这条也顺带钉住
+    「调满到红线仍然不触发重切」。越过红线的那个值在这里构造不出来，不是漏测。
     """
     assert _replaced(**{field: value}).digest() == ChunkConfig().digest()
+
+
+@pytest.mark.parametrize("value", [65_536, 200_000])
+def test_the_comfort_zone_cannot_be_raised_past_the_column_capacity(value: int) -> None:
+    """`max_text_bytes` 是索引侧舒适区，不得配到 `Chunk.text` 的列容量红线之上。
+
+    这不是「配置更严一点」的品味问题，而是留痕通道会不会失效：`engine._over_cap_notes` 只在
+    `text_bytes > max_text_bytes` 时发 note，而「插不进去」是按 65535 判的。把舒适区抬到
+    200_000，一块 70_000 字节的代码就**既不挂 note 又插不进 MySQL**——note 是唯一会被运维
+    读的那一档，剩下一个 `summary()["not_storable"]` 计数没人看。
+
+    反方向由 `test_raising_the_comfort_zone_to_the_column_capacity_is_allowed` 钉。
+    """
+    with pytest.raises(ValueError, match="max_text_bytes"):
+        _config(max_text_bytes=value)
+
+
+def test_raising_the_comfort_zone_to_the_column_capacity_is_allowed() -> None:
+    """恰好等于红线必须放行：那只是把告警线与列宽齐平，仍满足「不可入库 ⇒ 有 note」。
+
+    只测超限测不出比较符写反——写成 `>=` 会让满格配置直接构造不出来，而它是个合法配置。
+    与 `tests/test_config.py::_CONSTRAINED_PAIRS` 成对写反方向用例是同一族口径。
+    """
+    assert _config(max_text_bytes=CHUNK_TEXT_MAX_STORE_BYTES).max_text_bytes == (
+        CHUNK_TEXT_MAX_STORE_BYTES
+    )
+
+
+def test_the_default_comfort_zone_is_inside_the_column_capacity() -> None:
+    """默认值自己也得满足那条不变式——否则「不带配置跑」当场就炸。"""
+    assert MILVUS_TEXT_SAFE_BYTES < CHUNK_TEXT_MAX_STORE_BYTES
+    assert ChunkConfig().max_text_bytes == MILVUS_TEXT_SAFE_BYTES
 
 
 def test_the_digest_is_a_stable_sha256() -> None:
@@ -189,6 +234,24 @@ def test_every_field_is_classified_once() -> None:
 
     assert registered == declared
     assert len(config_module._RECUT_FIELDS) + len(config_module._DISPLAY_FIELDS) == len(registered)
+
+
+def test_a_double_registration_breaks_construction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """重复登记也拒。这一支排在「未登记」之前，是三个登记校验里唯一靠顺序取胜的。
+
+    两个元组的**并集**仍然完整覆盖全部字段（把 `path_separator` 同时列进重切与显示），所以
+    unclassified 是空的——命中的只能是重复分支。漏掉它，`digest()` 就会为同一字段拼出两行
+    `k=v`：不改任何行为，但改一次该字段会让 digest 动两处，「谁改了它」从指纹反推不回来。
+    """
+    monkeypatch.setattr(
+        config_module,
+        "_RECUT_FIELDS",
+        ("max_tokens", "min_tokens", "table_max_rows", "embed_heading_prefix", "path_separator"),
+    )
+    monkeypatch.setattr(config_module, "_DISPLAY_FIELDS", ("path_separator", "max_text_bytes"))
+
+    with pytest.raises(ValueError, match="同一个字段出现了两次"):
+        ChunkConfig()
 
 
 def test_an_unregistered_field_breaks_construction(monkeypatch: pytest.MonkeyPatch) -> None:

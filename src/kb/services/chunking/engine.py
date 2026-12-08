@@ -32,8 +32,14 @@ from ...services.parsing.ir import (
     ParsedDocument,
     Table,
 )
-from .config import ChunkConfig
-from .draft import HEADING_MAX_CHARS, ChunkDraft, ChunkNote, ChunkNoteCode, ChunkPlan
+from .config import CHUNK_TEXT_MAX_STORE_BYTES, ChunkConfig
+from .draft import (
+    HEADING_MAX_CHARS,
+    ChunkDraft,
+    ChunkNote,
+    ChunkNoteCode,
+    ChunkPlan,
+)
 from .split import (
     KINDS_WITH_HEADING_PREFIX,
     clip_to_width,
@@ -413,6 +419,13 @@ def _over_cap_notes(drafts: tuple[ChunkDraft, ...], config: ChunkConfig) -> tupl
                 f"正文 {draft.text_bytes} 字节，超过 Milvus text 列安全上限 "
                 f"{config.max_text_bytes}（估算 token {draft.token_count}）"
             )
+            if not draft.is_storable:
+                # 只在「照原样插必然报 1406」时追加这一档：舒适区与列宽是两个不同的决定，
+                # 让读日志的人自己去做 12288 与 65535 的减法，就等于没写。
+                detail += (
+                    f"，且超过 Chunk.text 的列容量 {CHUNK_TEXT_MAX_STORE_BYTES} 字节，"
+                    "原样入库必然失败"
+                )
             note = ChunkNote(
                 code=ChunkNoteCode.OVER_MILVUS_TEXT_CAP, detail=detail, ordinal=draft.ordinal
             )

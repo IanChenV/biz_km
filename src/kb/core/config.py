@@ -127,6 +127,22 @@ class Settings(BaseSettings):
             raise ValueError("LLM_FALLBACK_MODEL 不能与 LLM_MODEL 相同")
         return self
 
+    @model_validator(mode="after")
+    def _validate_chunk_budget(self) -> Settings:
+        """分块预算的矛盾必须在启动期结束，而不是等第一篇文档切到一半。
+
+        `ChunkConfig.from_settings` 也挡这一条，但那是运行期：应用照常起、`/readyz` 绿，
+        第一份文档 ingest 才失败，且报错文本指向 `ChunkConfig` 而不是 `CHUNK_MIN_TOKENS`
+        ——排障方向被推后三层，而 `ValueError` 在 HTTP 侧没有 4xx 映射，就是 500。
+        两处都留着是有意的：这里管部署期配置，`from_settings` 管绕过 Settings 直接构造的对象。
+        """
+        if self.chunk_min_tokens > self.chunk_max_tokens:
+            raise ValueError(
+                "CHUNK_MIN_TOKENS 不能大于 CHUNK_MAX_TOKENS"
+                f"（收到 min={self.chunk_min_tokens}, max={self.chunk_max_tokens}）"
+            )
+        return self
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def use_milvus_lite(self) -> bool:

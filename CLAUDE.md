@@ -38,7 +38,40 @@ make env-example # 由 Settings 反向生成 .env.example
   目录，与 2.x 文件不兼容。中文 BM25 依赖 `jieba`（milvus-lite 的 `chinese` extra，已进
   dev 依赖；服务端自带），缺包时建集合直接报错，不会静默退化成 standard 分词；Lite 的
   BM25 分值取负返回且按 best-first 排序，检索层不要再按 distance 降序重排。
-- `.env` 不入库，`.env.example` 由 `make env-example` 生成，禁止手工维护模板。
+- `.env` 不入库，`.env.example` 由 `make env-example` 生成，禁止手工维护模板。生成器的「凭据一律留空」
+  判定是**名字标记 + 字段型两者都命中**（`tools/env_example.py: is_secret`）：只按名字判会把
+  `CHUNK_MAX_TOKENS` / `LLM_FIRST_TOKEN_TIMEOUT_SECONDS` 这类**以 token 命名的数值预算**也清空，
+  `cp .env.example .env` 后 Settings 构造直接拒（int 收空串）——模板看着齐、实际起不来。反过来，
+  类型限定让 `SecretStr | None` 这类可空凭据仍留空（按联合分支逐个收窄），而必填字段渲染成空行
+  而不是 `PydanticUndefined`（pydantic v2 的哨件不是 `...`，回显哨件会被 str 静默收下）。
+  `is_secret` 的 `annotation` **没有默认值**：给了默认值就允许 `is_secret(name)` 这种写法，
+  而它对每条真凭据恒返回 False，模板会安静地把 `.env` 里的真值带出去。marker 集合里
+  `access_key` 是本轮补的——`S3_ACCESS_KEY` 此前留空**纯属默认值恰好是空串**，只靠 `api_key`
+  子串匹配不到它；补 marker 与补类型判定是两件独立的事。
+  递归只沿联合分支与 `Annotated` 首参走，**不沿容器元素**：`list[str]` / `dict` 装的是配置项，
+  算成凭据就又把本轮那个 bug 犯了一遍；`Literal` 也不递归（它的 `get_args` 是取值不是类型）。
+  `tests/test_env_example.py::test_the_template_actually_boots_the_app` 钉「照模板能冷构造」，
+  `test_the_committed_template_matches_the_generator` 钉「入库那份 == 生成器现在的输出」，
+  并且它在模板缺失时**失败而非 skip**（模板已入库，「不见了」正是这条要抓的事故）。
+  渲染默认值时先解 `default_factory` 再决定留空还是取值：`Field(default_factory=...)` 的
+  `field.default` 也是那个哨件而 `is_required()` 是 False，只挡必填就会漏掉它（实测渲染出
+  `CORS_ORIGINS=PydanticUndefined`）；但**不能一留空了之**——留空只对标量安全，集合型在
+  DotEnv 源里是 `SettingsError: error parsing value`（实测），所以工厂要提前调一次、渲染真值。
+  调工厂走 `field.get_default(call_default_factory=True, validated_data={})`，**不要**自己
+  `field.default_factory()`：pydantic 允许 `Callable[[], Any]` 与 `Callable[[dict], Any]` 两种
+  签名（`fields.py:55`），后者按已校验的兄弟字段算默认值，零参调用它是 TypeError（mypy 也直接报
+  call-arg）。代价是这类字段的模板行**写死了冷启动值**，而 env 文件优先级高于工厂——实测
+  `DATA_AWARE_HOST` 加载后是模板里的 `h-fallback` 而不是跟着 `SEED_HOST` 重算。这个取舍绕不开
+  （留空对 `str` 是 `""`、对 `int` 直接拒，更糟），今天 `Settings` 里没有一参工厂字段；
+  要加的人得先决定是豁免该行，还是接受派生失效。
+  非标量默认值走 `json.dumps(..., sort_keys=True)` 而不是 f-string：`f"{['a','b']}"` 得
+  `['a', 'b']`，单引号不是 JSON，而 pydantic-settings 对复杂类型正是 `json.loads`。
+  「initargs 与真实 `.env` 两条路径**不等价**」这条也已被用例覆盖，别再当已知缺口：
+  `Settings(**values)` 把值当普通 initarg 交给 pydantic，而 env 文件那条对复杂类型走
+  `json.loads`、对空串走「Optional 收成 None」——用 initargs 测集合型渲染会**假失败**
+  （实测 `list_type` 报错），反过来只测 initargs 就会漏掉 DotEnv 那条真路径。因此
+  `test_the_template_loads_through_a_real_env_file` 真写临时文件并 `_env_file=` 加载，
+  `test_collection_defaults_render_as_json_not_python_repr` 也走同一条路回喂。
 - Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07）：`docker.m.daocloud.io`、
   `dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建，容器内默认 UTC。因此
   `make up` / `make migrate` / `alembic check` 都**可以**在本机真跑，只是要走 mirror：
@@ -171,9 +204,15 @@ IR 先行：解析层输出结构化中间表示（标题层级、表格、代�
 
 ### 分块口径（P3-1，改切分/渲染/合并前先读对应模块 docstring）
 
-`chunking` 是纯函数层：只吃 `ParsedDocument`、只吐 `ChunkDraft`，不 import SQLAlchemy /
-Milvus，运行时也不 import `Settings`（`from_settings` 走鸭子类型）。因此「只重切块不重解析」
+`chunking` 是纯函数层：只吃 `ParsedDocument`、只吐 `ChunkDraft`，签名里没有 ORM 类型 /
+Milvus 客户端，运行时也不 import `Settings`（`from_settings` 走鸭子类型）。因此「只重切块不重解析」
 的重建路径就是 `parsing.from_json_bytes` + `chunk_document`，在没有数据库的环境里也能重放。
+这句话的边界要说准：`ChunkKind` 从 `db/models/enums.py` 取，那条 import 会执行
+`db/models/__init__.py`（Alembic autogenerate 依赖它）并连带 `from sqlalchemy import Enum`，
+实测 import `kb.services.chunking` 带进 143 个 sqlalchemy 模块与 `kb.db.models.content`，
+但**不带进** `kb.core.config`——成立的是「无连接、无建表、无配置也能跑」，不是「图里没有
+SQLAlchemy」。要把这条边界变成字面事实，得把枚举挪出 ORM 包（动 `db/models/__init__.py`，
+与迁移门禁同处，故单列一轮），挪之前别拿「纯函数层」推断分块层可独立打包。
 正文渲染**只允许**走 `parsing.node_lines`：分块侧另写一份「strip 每格 + 单空格连接 / 占位节点
 只取 caption / 标题计入正文」的规则，`text_sha256` 圈定的正文就会与 `content_sha256` 悄悄分叉，
 而「行身份判定走 `Chunk.text_sha256`」这条链就断了——`tests/test_chunking_serialize_parity.py`
@@ -206,8 +245,44 @@ token 是估算不是真分词：本机无 Qwen 词表，`dashscope` 的 `tokeni
 两者**不入** digest。**本轮零迁移**：digest 由编排层写进 `ingest_job.payload` 与日志，
 `chunking_config_sha256` 列留给下一轮与 `Chunk` 的其他列需求一起走。超 `max_text_bytes` 的块
 **不截断不丢弃**，照常发射并挂 `OVER_MILVUS_TEXT_CAP` note——分块只留痕，拒整版还是放行由编排裁决。
+
+**两个字节数不是一回事，别互相顶替**：`MILVUS_TEXT_SAFE_BYTES=12288` 是索引侧舒适区（按 Milvus
+`VARCHAR(16384)` 的两种单位解释都留了余量；超了究竟是被拒还是只降 BM25 **本机未测**，P3-2 不能
+拿「照样能入索引」当事实），`CHUNK_TEXT_MAX_STORE_BYTES=65535` 是 `chunk.text` 的 MySQL `TEXT`
+红线（列宽是我们自己声明的，越过去 INSERT 必然 1406）。后者定义在 `chunking/config.py` 而不是
+`draft.py`（那里放着另外两个列宽常量）：`ChunkConfig` 要按它校验舒适区，而 `draft.py` 已经
+import `config`，反向就是循环；两个字节数并列也为了让「别互相顶替」在源码里就看得出来。
+它由 `ChunkDraft.is_storable` 与 `ChunkPlan.summary()["not_storable"]` 标出，并在 note 文案里
+点名 65535——一个 120KB 的代码块是普通用户内容（实测 `Code(text="x = 1\n" * 20000)`），
+`parse_max_bytes` 默认 50MB，分块层拦不住这种形状，所以**「有 note」推不出「能入库」**。
+反方向由一条构造期不变式保证：`max_text_bytes > CHUNK_TEXT_MAX_STORE_BYTES` 直接拒
+（`ChunkConfig.__post_init__`）。不挡就会破留痕承诺——note 只在 `text_bytes > max_text_bytes`
+时发，把舒适区抬到红线之上就产出一块「`is_storable is False` 而 notes 为空」的计划，唯一的
+运维线索静默，只剩一个没人读的计数字段。`by_kind` / `not_storable` / `notes` 三列分开计数，
+混成一个数就让编排层分不清「取舍待定」与「已知必然失败」。
+
+`chunk_max_tokens` 与 `chunk_min_tokens` 的矛盾在 **Settings 构造期**就拒（`_validate_chunk_budget`，
+与 `_validate_model_resilience` 里的 `llm_total_budget_seconds > llm_first_token_timeout_seconds`、
+`llm_retry_cap_ms ≥ llm_retry_base_ms`、`breaker_min_calls ≥ breaker_failure_threshold`、
+`breaker_max_open_seconds ≥ breaker_open_seconds` 同一族）：原先只在
+`ChunkConfig.from_settings` 才炸，于是坏配置能构造成功、一路走到入库 worker 里才失败——
+而 worker 的失败没有「这是运维配错」这个形状。跨字段校验的通用教训是「加了校验不等于校验会触发」，
+`tests/test_config.py::_CONSTRAINED_PAIRS` 因此成对写反方向用例（只测超限测不出比较符写反），
+并按**两个** env 键名逐个断言报错文本——只 `match=` 一侧等于没钉住「报错要说清另一侧该改谁」。
+`tests/test_chunking_serialize_parity.py::_body` 的剥前缀判据取引擎自己的 `_prefix_of`，
+不按「heading 列非空」推断：`heading` 列无条件写，前缀还要过退化档，两者在长标题下分叉，
+按列推断会让一条正确的等式失败并把故障指向引擎（`test_the_degenerate_prefix_still_concatenates_back`
+是这一条的回归探测器，删掉判据它就红）。
 确定性靠「全返回元组、`set`/`dict` 不参与影响输出的遍历、纯整数运算」，金标准指纹字面量
 （`test_chunking_engine.py`）是跨进程哈希序漂移的唯一抓手，失败即人审重新取值。
+指纹的编码口径要分清两级：**note 的 `detail` 文本参与 `fingerprint()`**（`_encode("note", code,
+ordinal, detail)`），而 `_FINGERPRINT_FORMAT` 只掺在首段里代表「字段集合与编码方式」这一级。
+于是改 note 文案会改变**受影响那批文档**的指纹而不必抬 `_FINGERPRINT_FORMAT`（抬号是让
+**所有**文档一起变，两者范围不同），改文案的人要预期金标准炸一次。反过来，本轮加的那条
+65535 分支没有让金标准 `93b41cd1af18ce1d` 移动——不是它不影响指纹，而是金标准样本在
+`max_text_bytes=150` 下最大草案才 182 字节，**永远走不到**那一支；新分支由
+`test_a_block_too_big_for_the_column_says_so_in_the_note` 一类用例单独钉。
+「金标准没动」不等于「新代码路径不进指纹」，这两件事在不同样本上。
 
 本轮新增的有损项：`Code.language` 不进 `text`（污染 BM25）也不加列；`merged_ranges` 不参与表格
 渲染（回填值已在行内，去解析两套适配器专有格式会引入新的漂移链，留后台展示）；源文件从 7 开始

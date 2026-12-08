@@ -26,7 +26,7 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **1087 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
+门禁口径是 **1158 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
 RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆盖已写出来的部分，
 不代表产品链路可用，也不是契约——加用例它就会变，别拿它当断言。
 
@@ -185,10 +185,14 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
-分块层是**纯函数**：只吃 `ParsedDocument`、只吐 `ChunkDraft`，不 import ORM / Milvus，也不在运行时
-import `Settings`。因此「重切块不重解析」= `parsing.from_json_bytes` + `chunk_document`，在没有
-数据库的环境里就能重放。正文渲染只有一处口径——`parsing.node_lines`，分块侧不重写第二套「表格怎么
-拼一行」的规则，否则 `text_sha256` 与 `content_sha256` 圈定的正文会悄悄分叉。`ChunkDraft` 上的
+分块层是**纯函数**：只吃 `ParsedDocument`、只吐 `ChunkDraft`，签名里没有 ORM 类型、没有 Session、
+没有 Milvus 客户端，运行时也不 import `Settings`。因此「重切块不重解析」= `parsing.from_json_bytes`
++ `chunk_document`，在没有数据库的环境里就能重放。但这句话的边界要说准：`ChunkKind` 取自
+`db/models/enums.py`，那条 import 会把 SQLAlchemy 带进 import 图（实测 143 个 sqlalchemy 模块），
+所以成立的是「不建连接、不建表、不读配置也能跑」，不是「图里没有 SQLAlchemy」。
+
+正文渲染只有一处口径——`parsing.node_lines`，分块侧不重写第二套「表格怎么拼一行」的规则，
+否则 `text_sha256` 与 `content_sha256` 圈定的正文会悄悄分叉。`ChunkDraft` 上的
 `char_count / token_count / text_bytes / text_sha256` 是 property 而不是字段：它们是 text 的纯函数，
 存成字段就会出现在合并改写后忘重算的 bug 面。
 

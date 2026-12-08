@@ -11,7 +11,8 @@
 白名单——两处刻意不同源的口径，逐条列出而不是「差不多就行」：
 
 - **叶子标题前缀**：`Chunk.text` 首行是标题，它在 IR 里是**另一个节点**（`Heading`），
-  所以比较前剥掉前缀；剥的动作本身就是契约（`_body` 里带断言）。
+  所以比较前剥掉前缀；剥的动作本身就是契约（`_body` 里带断言）。剥不剥由引擎自己的
+  `_prefix_of` 决定，不按「heading 列非空」推断——退化档（长标题吃掉大半预算）下两者是分叉的。
 - **祖先标题**：只进 `section_path` 列，不进任何 `text`。于是 `normalized_text` 里那几行
   标题在草案中拼不回来——这是拍板的口径（改面包屑不能让全库 `text_sha256` 漂），
   由 `test_headings_live_only_in_the_path_column` 钉住，而不是默默忽略。
@@ -32,8 +33,8 @@ import pytest
 from kb.db.models.enums import ChunkKind
 from kb.services.chunking.config import ChunkConfig
 from kb.services.chunking.draft import ChunkPlan
-from kb.services.chunking.engine import chunk_document
-from kb.services.chunking.split import KINDS_WITH_HEADING_PREFIX
+from kb.services.chunking.engine import _prefix_of, chunk_document
+from kb.services.chunking.split import _HEADING_GAP
 from kb.services.parsing import has_retrievable_text, node_lines, normalized_text
 from kb.services.parsing.encoding import DecodedText
 from kb.services.parsing.ir import (
@@ -75,13 +76,21 @@ def _strip_markers(body: str) -> str:
 
 
 def _body(draft, config: ChunkConfig) -> str:
-    """草案正文去掉标题前缀、去掉列表记号后的样子——与 IR 可比的那一半。"""
+    """草案正文去掉标题前缀、去掉列表记号后的样子——与 IR 可比的那一半。
+
+    判据是「正文里真的有这段前缀」，取的是引擎自己的 `_prefix_of`，而不是「heading 列非空」。
+    两者可以分叉：`heading` 列无条件写，前缀还要过退化档（标题吃掉大半预算时不进正文，
+    否则一个 512 字的长标题会把每块正文压成一两个字）。按 heading 推断的后果不是测不到，
+    而是**报反**——一条本来正确的等式失败，并把故障指向引擎。反向也仍被覆盖：若引擎在
+    `_prefix_of` 说不加的时候加了前缀，这里不剥，折叠拼接就会多出标题那几个字而失败。
+    """
     text = draft.text
-    strips_heading = draft.kind in KINDS_WITH_HEADING_PREFIX and draft.heading is not None
-    if strips_heading and config.embed_heading_prefix:
-        head, gap, rest = text.partition("\n\n")
-        assert gap, f"第 {draft.ordinal} 块声称有标题却没有前缀分隔：{text[:40]!r}"
-        assert head == draft.heading, f"第 {draft.ordinal} 块的前缀与 heading 列不一致"
+    prefix = _prefix_of(draft.kind, draft.heading, config)
+    if prefix is not None:
+        head, gap, rest = text.partition(_HEADING_GAP)
+        assert gap and head == prefix, (
+            f"第 {draft.ordinal} 块的前缀判据说该带标题，而正文里没有：{text[:40]!r}"
+        )
         text = rest
     return _strip_markers(text) if draft.kind is ChunkKind.LIST else text
 
@@ -255,6 +264,35 @@ def test_a_node_split_across_drafts_loses_nothing_between_pieces() -> None:
     assert len(pieces) > 1, "夹具没被切开，这条就成了空断言"
     source = "".join(node_lines(document.nodes[_LONG_PARAGRAPH_INDEX]))
     assert _collapsed("".join(_body(draft, config) for draft in pieces)) == _collapsed(source)
+
+
+def test_the_degenerate_prefix_still_concatenates_back() -> None:
+    """长标题吃掉大半预算时引擎不加前缀，但 `heading` 列照写——`_body` 必须跟上这个分叉。
+
+    这条是 `_body` 判据的回归探测器：按「heading 非空」推断就会去剥一个不存在的前缀，于是一
+    条本来成立的等式失败，并把故障指向引擎（实际错的是测试自己的假设）。反向也钉住：正文里
+    确实没有标题那几个字，所以拼接等式只在「不剥」时才闭合。
+    """
+    long_heading = "关于跨部门差旅报销中需要额外说明的审批权限与例外情形的补充规定"
+    document = ParsedDocument(
+        source_format=SourceFormat.MARKDOWN,
+        parser="markdown-it-py",
+        parser_version="3.0.0",
+        nodes=(
+            Heading(text=long_heading, level=2, page=1),
+            Paragraph(text="市内交通按实报，超标部分需提供说明。", page=1),
+        ),
+        page_count=1,
+    )
+    # 前缀估算 token * 2 > max_tokens 即退化：这条标题 30 字对 40 的预算正好越界
+    config = ChunkConfig(max_tokens=40, min_tokens=20)
+
+    plan = chunk_document(document, config)
+
+    assert [draft.heading for draft in plan.drafts] == [long_heading], "夹具没走进退化档"
+    assert _prefix_of(ChunkKind.TEXT, long_heading, config) is None
+    assert not plan.drafts[0].text.startswith(long_heading)
+    assert _collapsed(_bodies(document, config)) == _collapsed(_rendered(document))
 
 
 def test_claimed_nodes_are_exactly_the_nodes_with_body_text() -> None:

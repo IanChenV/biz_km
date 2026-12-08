@@ -206,7 +206,7 @@ def test_open_client_passes_endpoint_credentials_and_tls_flag(
     monkeypatch.setattr("kb.services.storage.s3.Minio", _Recorder)
     config = _config(endpoint="rustfs:9000", secure=True)
 
-    open_client(config)  # type: ignore[arg-type]
+    open_client(config)
 
     assert seen["endpoint"] == "rustfs:9000"
     assert seen["access_key"] == "akdemo123"

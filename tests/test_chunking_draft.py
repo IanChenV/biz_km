@@ -4,8 +4,11 @@
 字段，短块合并改写 text 之后就会有一处忘重算，而那三列会带着旧值静默入库。所以这里一半的用例
 在钉 property，另一半在钉构造期校验（列宽、页码口径、`parent_ordinal < ordinal`）。
 
-`test_the_column_widths_match_the_orm` 是唯一跨层的那条：常量在本层复制而不是 import
-`db.models`（分块层运行时不该把 SQLAlchemy 拉进 import 图），复制就必须有人比对。
+`test_the_column_widths_match_the_orm` 是唯一跨层的那条：列宽常量在本层按数值复制而不是 import
+`db.models`，否则「列宽」这个事实就有两份定义；复制就必须有人比对，这条断言就是那个比对。
+注意分层口径要说准——`ChunkKind` 那条 import **确实**把 SQLAlchemy 带进了 import 图（见
+`kb.services.chunking.__init__` 的模块 docstring），成立的是「不建连接、不建表、不读配置也能跑」，
+不是「图里没有 SQLAlchemy」。
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import pytest
 
 from kb.db.models.content import Chunk
 from kb.db.models.enums import ChunkKind
+from kb.services.chunking.config import CHUNK_TEXT_MAX_STORE_BYTES
 from kb.services.chunking.draft import (
     HEADING_MAX_CHARS,
     SECTION_PATH_MAX_CHARS,
@@ -54,7 +58,13 @@ def test_the_derived_quantities_are_not_fields() -> None:
     """存成字段就等于允许「改了 text 忘了重算」，那三列会带着旧值入库。"""
     names = {field.name for field in dataclasses.fields(ChunkDraft)}
 
-    assert {"char_count", "token_count", "text_bytes", "text_sha256"} & names == set()
+    assert {
+        "char_count",
+        "token_count",
+        "text_bytes",
+        "text_sha256",
+        "is_storable",
+    } & names == set()
 
 
 def test_changing_the_text_recomputes_every_derived_quantity() -> None:
@@ -72,6 +82,51 @@ def test_the_column_widths_match_the_orm() -> None:
 
     assert columns["heading"].type.length == HEADING_MAX_CHARS
     assert columns["section_path"].type.length == SECTION_PATH_MAX_CHARS
+
+
+def test_the_store_byte_bound_matches_the_orm_column() -> None:
+    """`chunk.text` 是 MySQL `TEXT`，容量 65535 **字节**（不是字符）。
+
+    这条断言比的是列型的渲染结果：有人把列改成 `MEDIUMTEXT` / `LONGTEXT` 时这里会红，
+    逼着人重看那个常量——字节闸门一旦与实际列宽脱钩，「不可入库」的判定就成了假信号。
+    """
+    from sqlalchemy.dialects import mysql
+
+    rendered = str(Chunk.__table__.columns["text"].type.compile(dialect=mysql.dialect()))
+
+    assert rendered == "TEXT"
+    assert CHUNK_TEXT_MAX_STORE_BYTES == 65_535
+
+
+@pytest.mark.parametrize(
+    ("size", "storable"),
+    [(10, True), (65_535, True), (65_536, False), (120_000, False)],
+)
+def test_is_storable_follows_the_text_byte_count(size: int, storable: bool) -> None:
+    """原子单元可以远大于列宽（超长代码块、单行表格），编排层需要一眼能问的布尔。
+
+    边界按 `>` 而不是 `>=`：恰好 65535 字节仍然放得下。写成 `>=` 会把合法块说成不可入库，
+    而这条错法只在满格的那一个尺寸上暴露，所以 65_535 与 65_536 都得在表里。
+    """
+    draft = _draft(text="a" * size)
+
+    assert draft.text_bytes == size
+    assert draft.is_storable is storable
+
+
+def test_summary_counts_the_drafts_that_cannot_be_stored() -> None:
+    """`summary()` 是编排层写进 `ingest_job.payload` 的那一份，必须能看出「有几块插不进去」。
+
+    与 `notes` 计数分开：超 Milvus 舒适区的块**处置未知**（本机没测过 Milvus 到底拒不拒），
+    超列宽的块是**已知必然失败**——MySQL strict 下照原样 INSERT 就是 1406 → 未映射异常 → 500。
+    两个数混成一个就会让编排层把「已知失败」与「待实测的取舍」当成同一件事。
+    """
+    plan = ChunkPlan(
+        drafts=(_draft(ordinal=0, text="a" * 70_000), _draft(ordinal=1, text="正常正文")),
+    )
+
+    assert plan.summary()["not_storable"] == 1
+    assert ChunkPlan().summary()["not_storable"] == 0
 
 
 @pytest.mark.parametrize("field", ["heading", "section_path"])
@@ -281,6 +336,7 @@ def test_a_plan_reports_its_own_shape() -> None:
     assert summary() == {
         "drafts": 2,
         "notes": 1,
+        "not_storable": 0,
         "by_kind": {"text": 1, "table": 1},
         "fingerprint": plan.fingerprint(),
     }

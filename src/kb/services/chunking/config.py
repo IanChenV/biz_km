@@ -16,6 +16,10 @@
 
 `max_text_bytes` 是代码常量而不是 env 项：它来自 Milvus `text` 列的宽度事实
 （`vectorstore/schema.py`），改它应该与改 schema 同一笔提交，而不是运维手抖。
+
+两个字节数放在一起是有意的，因为它们**最容易被互相顶替**（`MILVUS_TEXT_SAFE_BYTES` 是舒适区、
+`CHUNK_TEXT_MAX_STORE_BYTES` 是列容量红线）。`__post_init__` 因此有一条跨两者的不变式：舒适区
+不得高于红线——否则会出现「没挂 note 却插不进去」的块，而 note 是分块层唯一的留痕通道。
 """
 
 from __future__ import annotations
@@ -29,7 +33,12 @@ from . import tokens as _tokens
 if TYPE_CHECKING:
     from ...core.config import Settings
 
-__all__ = ["CHUNK_RULES_REVISION", "MILVUS_TEXT_SAFE_BYTES", "ChunkConfig"]
+__all__ = [
+    "CHUNK_RULES_REVISION",
+    "CHUNK_TEXT_MAX_STORE_BYTES",
+    "MILVUS_TEXT_SAFE_BYTES",
+    "ChunkConfig",
+]
 
 #: 切块算法的修订号。改了切分/渲染/合并规则却忘了抬号，digest 会骗下游说「不用重切」。
 #: r2（2026-12-08）两处静默错：表格首组的 caption 从未计入 token 预算（带 caption 的表能超预算
@@ -42,6 +51,18 @@ CHUNK_RULES_REVISION = 2
 #: 还是字符」自相矛盾（同一文件里既按字节算宽度又按字符描述）。12_288 = 16384 * 3/4，
 #: 按字节看留了非 ASCII 的余量，按字符看更是远低于上限，两种解释下都安全。
 MILVUS_TEXT_SAFE_BYTES = 12_288
+
+#: `Chunk.text` 是 MySQL `TEXT`，容量 65535 **字节**（不是字符）。与上面那个数是**两件事**：
+#: `MILVUS_TEXT_SAFE_BYTES` 是索引侧的舒适区（超了 BM25 质量变差；**能否真写进去本机未证**——
+#: 单位歧义没实测，所以 P3-2 不能把「超了照样入索引」当事实）；这一条是红线，因为列宽是我们
+#: 自己声明的：越过去 MySQL strict 下 INSERT 必然报 1406 Data too long。
+#: 原子单元可以远超它——一个 120KB 的代码块、一格粘了长文本的 xlsx 都是普通用户内容
+#: （实测 `Code(text="x = 1\n" * 20000)` → 120000 字节），而 `parse_max_bytes` 默认 50MB，
+#: 分块层拦不住这种形状。由 ORM 列型的渲染结果钉住，
+#: 见 `tests/test_chunking_draft.py::test_the_store_byte_bound_matches_the_orm_column`。
+#: 定义在本模块而不是 `draft.py`（那里放着另外两个列宽常量）是为了破环：`ChunkConfig` 要按
+#: 它校验 `max_text_bytes`，而 `draft.py` 已经 import 本模块，反向 import 就是循环。
+CHUNK_TEXT_MAX_STORE_BYTES = 65_535
 
 
 #: 重切拨字段：**必须**与 `digest()` 覆盖的字段一致。新增字段时二选一登记，否则
@@ -75,7 +96,7 @@ class ChunkConfig:
     min_tokens: int = 80
     #: 表格一组最多几行数据行。按行而非按 token 是因为「表头重复」的稀释只能按行算
     table_max_rows: int = 60
-    #: UTF-8 字节硬闸，见 `MILVUS_TEXT_SAFE_BYTES`
+    #: UTF-8 字节硬闸，见 `MILVUS_TEXT_SAFE_BYTES`；不得高于 `CHUNK_TEXT_MAX_STORE_BYTES`
     max_text_bytes: int = MILVUS_TEXT_SAFE_BYTES
     #: 是否在块首拼叶子标题。关掉它只影响文本内容本身（前缀进 `text_sha256`）
     embed_heading_prefix: bool = True
@@ -101,6 +122,18 @@ class ChunkConfig:
             raise ValueError(
                 "ChunkConfig.min_tokens 不能大于 max_tokens"
                 f"（收到 min={self.min_tokens}, max={self.max_tokens}）"
+            )
+
+        # 舒适区必须不高于列容量红线，否则留痕会失效：`engine._over_cap_notes` 只在
+        # `text_bytes > max_text_bytes` 时才发 note，而「插不进去」是按 65535 判的。把闸提到
+        # 红线之上，就会出现一块 `is_storable is False` 而 `notes` 为空、`not_storable` 为 1 的
+        # 计划——唯一的运维线索（note）静默了，只剩一个没人看的计数字段。
+        # 反过来（舒适区低于红线）是安全的：不可入库的块必然也超舒适区，必然带 note。
+        if self.max_text_bytes > CHUNK_TEXT_MAX_STORE_BYTES:
+            raise ValueError(
+                "ChunkConfig.max_text_bytes 不能高于 Chunk.text 的列容量 "
+                f"{CHUNK_TEXT_MAX_STORE_BYTES} 字节（收到 {self.max_text_bytes}）："
+                "超红线的块会既挂不上 note 又插不进 MySQL"
             )
 
     @classmethod

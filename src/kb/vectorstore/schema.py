@@ -37,8 +37,13 @@ if TYPE_CHECKING:
 
 COLLECTION_DESCRIPTION = "RAG 检索单位：分块正文、稠密向量、稀疏向量与生效主体集合"
 
-#: 分块正文上限。Milvus VARCHAR 的 max_length 以字节计，中文按 3 字节折算，
-#: 16384 字符约 49KB，仍低于 65535 的硬上限；分块层自身的上限应更小。
+#: 分块正文列宽。Milvus `max_length` 的单位（字节还是字符）本机没有实测过越界写入，
+#: 因此按最坏口径「字节」记账：16384 字节约合 5400 个汉字。
+#: 别把分块侧的 `MILVUS_TEXT_SAFE_BYTES=12288` 当成保证——那是**舒适区告警线**：单个原子单元
+#: （超长代码块、单行整表）可以远超它，分块层只发 note、不截断不丢弃（`chunking/draft.py` 契约 3）。
+#: 真正的红线是 MySQL `chunk.text` 的 65535 字节，越过去 INSERT 直接 1406；那一档由
+#: `ChunkDraft.is_storable` 与 `ChunkPlan.summary()["not_storable"]` 标出，
+#: 处置由编排层裁决（P3-2）。
 TEXT_MAX_LENGTH = 16_384
 #: 标量短文本列的宽度，与 MySQL 侧口径保持一致
 MODEL_NAME_MAX_LENGTH = 128
