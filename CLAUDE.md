@@ -109,6 +109,37 @@ UTC，否则这个兜底会写错时间。
 IR 先行：解析层输出结构化中间表示（标题层级、表格、代码块、页码），分块只看 IR，
 不直接碰原始 PDF/DOCX。这样替换解析器不影响分块与检索。
 
+### 解析层的口径与静默坑（P2 实测，改适配器前先读对应模块 docstring）
+
+公开入口只有 `parse_document(raw, file_name=..., mime_type=..., limits=...)`，适配器不从
+`services/parsing` 导出。四条契约是刻意的：页码**从 1 开始**，`None` 表示该格式没有页概念
+（md / txt / docx / xlsx）；两条摘要不能合并（`ir_sha256` 含解析器标识，用来筛「需重解析」，
+`content_sha256` 只含规范化正文，用来判「向量可复用」）；超限抛 `ParseTooLargeError`
+**不截断**；零可检索内容抛 `EmptyParseError`，不返回「解析成功的空文档」。上限来自
+`Settings.parse_*`，与 `ParseLimits` 默认值的一致性由 `tests/test_parsing_limits.py` 钉住。
+
+会静默出错的形态（每条都是本机实测，不是旧印象）：
+
+- **PDF**：CID / 无 ToUnicode 字体会抽成乱码且不报错；无框线表格（只有对齐或只有横线）
+  `find_tables()` 返回空，只能退化成正文——因此 PDF 侧刻意**不发** `table_not_recovered`
+  告警（没有可靠触发条件，误报比不发更可害）；表格 bbox 内的行**也在** `extract_text_lines()`
+  里，不按 bbox 剔除就是同一份文字既进 `Table` 又进 `Paragraph`；扫描件判据是「字符数为 0 且
+  有图像或矩形」，只有线条的页不产占位节点。
+- **XLSX**：不能用 `read_only=True`（该模式的 workbook 没有 `merged_cells`，且 `max_column`
+  会被只设格式没赋值的格子撑大）；`merged_cells.ranges` 是 `set`，不排序展开会让 `ir_sha256`
+  随进程哈希漂；`ws.max_row` 会因纯格式单元格虚高，所以行列上限只能按**扫描进度**判；公式按
+  `data_type == 'f'` 认（写成文本的 `=1+1` 是 `'s'`），数组公式的 value 是对象必须取 `.text`
+  （`str()` 带内存地址，会让同一文件两次解析摘要不同）；`dt.date` 读回带午夜、`dt.timedelta`
+  读回是对象，两者都要显式渲染，否则一格有值的数据会变成空串；百分比格存的是 `0.5` 不是 `50%`。
+- **文本类**：GBK 文件必须走 `gb18030` 回退并把最终编码名记进告警；禁止 `errors="ignore"`
+  （静默吃汉字）；含 NUL 判二进制拒收。
+- **内存**：XLSX 满上限单张表（20000 行 x 200 列）实测 43.5-46.6s、峰值 RSS 1.09-1.11GB，
+  而 `parse_xlsx_max_rows/cols` 是**每 sheet** 口径，工作簿没有总格数闸门——P3 排 worker 并发
+  预算必须按这个数算，或下调默认上限。
+- **只能拿真文件复核的部分**：真实 Excel/WPS 的 sharedStrings 与自定义数字格式、真实企业 PDF 的
+  CID 字体与自定义 Word 中文样式名，测试夹具全是同一批库自写自读（自证风险）。批注、图表、
+  透视表不进 IR 也不逐格检测（满上限时逐格读属性是四百万次访问），属已知有损项。
+
 Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`insert` 对重复主键不去重（用
 `upsert`）；批量写入后不要手动 flush（产生大量小 segment）；segment 行数 < 1024 时走
 暴力扫描；compatible-mode 的 sparse 输出在配置错误时可能返回 200 + 空向量。
