@@ -126,8 +126,12 @@ IR 先行：解析层输出结构化中间表示（标题层级、表格、代�
 `services/parsing` 导出。四条契约是刻意的：页码**从 1 开始**，`None` 表示该格式没有页概念
 （md / txt / docx / xlsx）；两条摘要不能合并（`ir_sha256` 含解析器标识，用来筛「需重解析」，
 `content_sha256` 只含规范化正文，用来判「向量可复用」）；超限抛 `ParseTooLargeError`
-**不截断**；零可检索内容抛 `EmptyParseError`，不返回「解析成功的空文档」。上限来自
-`Settings.parse_*`，与 `ParseLimits` 默认值的一致性由 `tests/test_parsing_limits.py` 钉住。
+**不截断**；零可检索内容抛 `EmptyParseError`，不返回「解析成功的空文档」。判空的口径是
+`serialize.has_retrievable_text`（与 `content_sha256` 同源，只有占位节点算**有**内容——扫描件
+不是解析失败），**不能按节点数或 `char_count` 判**：`|   |   |` 是一张合法的空白表，节点数 1、
+`char_count` 也可能非零，而正文为 0；按它判会让 version 落成「解析成功但检索不到」，且
+`content_sha256` 等于空串摘要（与任何另一份空正文同摘要）。上限来自 `Settings.parse_*`，
+与 `ParseLimits` 默认值的一致性由 `tests/test_parsing_limits.py` 钉住。
 
 会静默出错的形态（每条都是本机实测，不是旧印象）：
 

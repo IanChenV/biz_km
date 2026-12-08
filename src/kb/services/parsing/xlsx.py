@@ -68,6 +68,7 @@ from .ir import (
     Table,
 )
 from .limits import ParseLimits
+from .serialize import has_retrievable_text
 
 __all__ = ["parse_xlsx"]
 
@@ -405,7 +406,7 @@ def parse_xlsx(raw: bytes, limits: ParseLimits) -> ParsedDocument:
         _emit_sheet(state, data)
     _aggregate_warnings(state)
 
-    if not state.nodes:
+    if not has_retrievable_text(state.nodes):
         raise EmptyParseError("XLSX 解析后没有任何可检索内容")
     nodes = tuple(state.nodes)
     return ParsedDocument(

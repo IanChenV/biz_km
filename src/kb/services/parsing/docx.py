@@ -76,6 +76,7 @@ from .ir import (
     SourceFormat,
     Table,
 )
+from .serialize import has_retrievable_text
 
 __all__ = ["DOCX_PARSER_ID", "parse_docx"]
 
@@ -578,7 +579,7 @@ def parse_docx(raw: bytes) -> ParsedDocument:
     _flush_list(state)
     _aggregate_warnings(state)
 
-    if not state.nodes:
+    if not has_retrievable_text(state.nodes):
         raise EmptyParseError("DOCX 解析后没有任何可检索内容")
     # 转成 tuple 一次并复用：既满足 ParsedDocument 的不可变契约，也让 _title_of 拿到
     # 同一个元组而不是又一份等价副本

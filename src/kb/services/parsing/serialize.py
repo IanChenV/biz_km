@@ -17,6 +17,10 @@
 代价要写清楚：`content_sha256` 对结构与空白不敏感，`("甲 乙",)` 与 `("甲", "乙")` 会同摘要。
 这是可接受的，因为它门控的是**向量能否复用**，而两种切法的嵌入文本本就等价；
 行身份的判定走 `Chunk.text_sha256`，不依赖这里。
+
+「什么叫有正文」也只在这里定义一次（`has_retrievable_text`）：适配器判空必须与
+`content_sha256` 同源，否则会出现「解析成功、正文为空」的 version——它的摘要等于空串摘要，
+而检索里一条 chunk 都没有。
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -51,6 +56,7 @@ __all__ = [
     "digest_document",
     "document_to_payload",
     "from_json_bytes",
+    "has_retrievable_text",
     "node_to_payload",
     "normalized_text",
     "to_json_bytes",
@@ -353,6 +359,24 @@ def normalized_text(document: ParsedDocument) -> str:
 def content_sha256(document: ParsedDocument) -> str:
     """正文摘要：换解析器不变，正文改了才变。"""
     return hashlib.sha256(normalized_text(document).encode("utf-8")).hexdigest()
+
+
+def _node_has_text(node: IRNode) -> bool:
+    return any(_normalized_line(line) for line in _node_lines(node))
+
+
+def has_retrievable_text(nodes: Sequence[IRNode]) -> bool:
+    """适配器判「空文档」的唯一口径。空节点序列自然是 False，不必另外判。
+
+    与 `content_sha256` 同源（同一套 `_node_lines` + `_normalized_line`），所以「判为有内容」
+    与「正文摘要不是空串摘要」不会各漂各的。两个看起来等价的写法其实各有漏法（本机实测）：
+    按**节点数**判会放过 `|   |   |` 这种全空白表格——它是一张合法的表，节点数 1、正文 0；
+    按 **`char_count`** 判会放过 `(" ", "\t")` 这类单元格——空白也有字符数，但没有可检索性。
+
+    只有占位节点的序列算**有**内容：扫描件不是解析失败，`ImagePlaceholder` 存在的意义就是让
+    「这篇有 7 页没进检索」可回答。把它判成空会让整本扫描图集被拒收成「文件无法解析」。
+    """
+    return any(isinstance(node, ImagePlaceholder) or _node_has_text(node) for node in nodes)
 
 
 def digest_document(document: ParsedDocument) -> IrDigest:

@@ -250,6 +250,17 @@ class Table:
         _require_tuple(self.rows, "表格行")
         if not self.rows:
             raise ValueError("表格至少一行，空表不应产出节点")
+        for index, row in enumerate(self.rows):
+            # 行漏成字符串（`(("a", "b"), "cd")`）时 `len` 与 `for cell in row` 都能跑，
+            # 于是列宽「对得上」而每个单元格是单个字符。不拦住的话，第一处报错点在
+            # `serialize._node_lines`（`cell.strip()` 撞到 int），那已经在索引链路上了。
+            # 只逐行判、不逐格判 `isinstance(cell, str)`：满上限的 sheet 是 400 万格，
+            # 而格子的类型由声明 `tuple[tuple[str, ...], ...]` 在 mypy 层就把住
+            if not isinstance(row, tuple):
+                raise ValueError(
+                    f"表格第 {index} 行必须是元组（收到 {type(row).__name__}），"
+                    "字符串会被当成一行单元格，每格一个字符"
+                )
         widths = {len(row) for row in self.rows}
         if len(widths) != 1:
             raise ValueError(f"表格各行列数不一致：{sorted(widths)}")
@@ -273,7 +284,12 @@ class Table:
 
     @property
     def char_count(self) -> int:
-        """含表头的全部单元格字符数，与 `serialize.normalized_text` 的口径一致。"""
+        """含表头的全部单元格字符数。
+
+        **不能用它判空**：空白单元格也有字符数（`" "` 记 1），而
+        `serialize.normalized_text` 会把它折叠掉。判「有没有正文」走
+        `serialize.has_retrievable_text`，这里只作体积统计。
+        """
         header = sum(len(cell) for cell in self.header) if self.header else 0
         return header + sum(len(cell) for row in self.rows for cell in row)
 

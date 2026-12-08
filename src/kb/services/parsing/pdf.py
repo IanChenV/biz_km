@@ -79,6 +79,7 @@ from .ir import (
     Table,
 )
 from .limits import ParseLimits
+from .serialize import has_retrievable_text
 
 __all__ = ["PDF_PARSER_ID", "parse_pdf"]
 
@@ -588,7 +589,7 @@ def parse_pdf(raw: bytes, limits: ParseLimits) -> ParsedDocument:
         _emit_draft(state, draft, levels)
     _aggregate_warnings(state)
 
-    if not state.nodes:
+    if not has_retrievable_text(state.nodes):
         raise EmptyParseError("PDF 解析后没有任何可检索内容")
     return ParsedDocument(
         source_format=SourceFormat.PDF,

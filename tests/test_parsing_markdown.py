@@ -426,6 +426,25 @@ def test_markdown_without_text_nodes_is_not_a_successful_parse() -> None:
         _md("   \n\n<!-- 只有注释 -->\n")
 
 
+def test_a_document_that_is_only_a_blank_table_is_not_a_successful_parse() -> None:
+    """表格节点只要有一个字算正文，「节点数 > 0」就不能当作「解析成功」的依据。
+
+    `|   |   |` 过 markdown-it 是一张合法的空白表：单元格全是空串，节点照建，
+    于是修复前这是一次**成功**的解析，落库后 `content_sha256` 等于空串摘要，
+    检索里一条 chunk 都没有（审查项 HIGH-1，本机实测）。
+    """
+    with pytest.raises(EmptyParseError, match="Markdown"):
+        _md("|   |   |\n| - | - |\n|   |   |\n")
+
+
+def test_a_blank_row_inside_a_real_table_keeps_the_document_parseable() -> None:
+    """判空按**全篇**正文，不按单格：有空行是常态，不是失败。"""
+    doc = _md("| 甲 | 乙 |\n| - | - |\n|   |   |\n")
+
+    assert isinstance(doc.nodes[0], Table)
+    assert doc.nodes[0].rows == (("", ""),)
+
+
 def test_title_is_the_first_heading() -> None:
     assert _md("# 差旅报销制度\n\n正文\n").title == "差旅报销制度"
     assert _md("没有标题的正文\n").title is None

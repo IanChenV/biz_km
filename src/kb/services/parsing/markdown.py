@@ -56,6 +56,7 @@ from .ir import (
     SourceFormat,
     Table,
 )
+from .serialize import has_retrievable_text
 
 __all__ = ["MARKDOWN_PARSER_ID", "TEXT_PARSER_ID", "parse_markdown", "parse_plain_text"]
 
@@ -553,7 +554,7 @@ def _title_of(nodes: list[IRNode]) -> str | None:
 def _document(
     state: _State, *, source_format: SourceFormat, parser: str, parser_version: str, what: str
 ) -> ParsedDocument:
-    if not state.nodes:
+    if not has_retrievable_text(state.nodes):
         raise EmptyParseError(f"{what}解析后没有任何可检索内容")
     return ParsedDocument(
         source_format=source_format,

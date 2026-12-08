@@ -36,6 +36,7 @@ from kb.services.parsing.serialize import (
     content_sha256,
     digest_document,
     from_json_bytes,
+    has_retrievable_text,
     node_to_payload,
     normalized_text,
     to_json_bytes,
@@ -312,6 +313,79 @@ def test_image_caption_counts_as_text_but_alt_does_not() -> None:
     assert "流程图" not in normalized_text(with_caption)
     # 只有 alt 的占位节点没有可检索文本：alt 是装饰性的，换一张同 alt 的图不算内容变更
     assert normalized_text(alt_only) == ""
+
+
+#: 空正文的摘要：一件 `content_sha256` 等于它的 version，说明它什么都没进检索
+_EMPTY_BODY_SHA = hashlib.sha256(b"").hexdigest()
+
+
+def test_a_table_of_blank_cells_is_not_retrievable_text() -> None:
+    """「有节点」不等于「有正文」，判据必须是正文本身。
+
+    两个错法各有自身的放过方式：按节点数判会放过全空白表格（节点数 1），
+    按 `char_count` 判会放过 `(" ", "\\t")`（字符数是 2，可检索性是 0）。
+    """
+    assert not has_retrievable_text(
+        (
+            Table(
+                rows=(("", ""),),
+            ),
+        )
+    )
+    assert (
+        content_sha256(
+            _doc(
+                Table(
+                    rows=(("", ""),),
+                )
+            )
+        )
+        == _EMPTY_BODY_SHA
+    )
+    assert has_retrievable_text(
+        (
+            Table(
+                rows=(("甲", " "),),
+            ),
+        )
+    )
+
+
+def test_no_nodes_at_all_is_not_retrievable_text() -> None:
+    assert not has_retrievable_text(())
+
+
+def test_a_placeholder_only_document_still_counts_as_content() -> None:
+    """扫描件只有占位节点，不能判成空——「有 7 页没 OCR」是事实，不是解析失败。
+
+    漏了这半条，整本扫描图集会被拒收成「文件无法解析」，用户看不到缺了哪几页。
+    """
+    placeholder = ImagePlaceholder(page=1, reason=NoTextReason.NO_TEXT_LAYER, alt="流程图")
+
+    assert normalized_text(_doc(placeholder)) == ""  # alt 不进正文（见上一条用例）
+    assert has_retrievable_text((placeholder,))
+
+
+def test_the_predicate_agrees_with_the_content_digest() -> None:
+    """判空与 `content_sha256` 必须同源，否则「有正文」与「正文摘要非空」各漂各的。
+
+    覆盖的是除占位节点外的每种节点类型：占位节点的 alt 是刻意不计正文的，
+    所以它是唯一允许「摘要为空但仍算有内容」的形态。
+    """
+    shapes: tuple[tuple[IRNode, ...], ...] = (
+        (Paragraph(text="正文"),),
+        (Heading(text="第一章"),),
+        (ListBlock(items=("一项",)),),
+        (Code(text="int x = 1;"),),
+        (Table(header=("甲", "乙"), rows=(("", ""),)),),
+        (
+            Table(
+                rows=(("",), (" ",)),
+            ),
+        ),
+    )
+    for nodes in shapes:
+        assert has_retrievable_text(nodes) is bool(normalized_text(_doc(*nodes)))
 
 
 def test_digest_matches_manual_hash_of_payload() -> None:

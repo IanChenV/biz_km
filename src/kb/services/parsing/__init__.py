@@ -48,6 +48,7 @@ from .serialize import (
     content_sha256,
     digest_document,
     from_json_bytes,
+    has_retrievable_text,
     normalized_text,
     to_json_bytes,
 )
@@ -82,6 +83,7 @@ __all__ = [
     "detect_probe",
     "digest_document",
     "from_json_bytes",
+    "has_retrievable_text",
     "normalized_text",
     "parse_document",
     "to_json_bytes",

@@ -104,6 +104,8 @@ def test_table_rows_must_share_one_width() -> None:
         Table(header=("姓名", "部门", "职级"), rows=(("甲", "乙"),))
     with pytest.raises(ValueError, match="至少一行"):
         Table(rows=())
+    with pytest.raises(ValueError, match="行必须是元组"):
+        Table(rows=(("a", "b"), "cd"))  # type: ignore[arg-type]
     # 空单元格是合法的：表格里的空格子有信息量
     Table(header=("姓名", "部门"), rows=(("甲", ""),))
 
