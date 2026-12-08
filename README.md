@@ -64,6 +64,7 @@ make sync          # 等价于 uv sync --all-groups
 
 ```bash
 make up-local      # MySQL / Redis / RustFS；Milvus 不在这里（本机走 mirror，见下）
+make up-local SVC="mysql redis"   # 端口或容器名被别的 worktree 占了就只起需要的
 make ps-local      # 看容器与健康检查状态
 make down-local    # 停止（必须与 up-local 同一套 config/socket）
 ```
@@ -78,16 +79,26 @@ Milvus 默认走嵌入式 Lite（`milvus_uri` 留空即启用），不需要容�
 非镜像前置：`DOCKER_CONFIG` 指一个不含 `credsStore` 的目录（`docker-credential-desktop`
 不在 PATH 时的报错看着像凭据问题，其实是网络；该目录里必须有 `cliPluginsExtraDirs`，
 否则 `docker compose` 报 `unknown command`——这一段由目标自己写出来，不用手攒），
-以及显式 `-H unix://.../.docker/run/docker.sock`（覆盖了 `DOCKER_CONFIG` 就没有
-`currentContext`）。三处路径都可被环境变量覆盖，见 Makefile 顶部的 `LOCAL_DOCKER_*`。
+以及 `DOCKER_HOST=unix://.../.docker/run/docker.sock`（覆盖了 `DOCKER_CONFIG` 就没有
+`currentContext`）。这里有个自己踩的坑：daemon 地址**不能**写成 `docker compose -H …`——
+`-H` 是 `docker` 的全局旗标，得排在 `compose` 前面，否则 `unknown shorthand flag: 'H' in -H`。
+`make -n` 只打印不执行，看不出这个错，所以别拿「渲染对」当「能跑」。
+三处路径都可被环境变量覆盖，见 Makefile 顶部的 `LOCAL_DOCKER_*` 与 `SVC`。
+
+容器名与宿主端口是旋钮：`KB_STACK_PREFIX`（默认 `kb`）、`KB_MYSQL_PORT` / `KB_REDIS_PORT` /
+`KB_RUSTFS_PORT` / `KB_RUSTFS_CONSOLE_PORT`（默认 3306 / 6379 / 9000 / 9001）。不设就是原来的
+形态，部署侧不受影响；要它们是因为 `container_name` 写死时**连已退出的容器都占着名字**，
+两个 worktree 并跑（或上一会话没清干净）会直接 Conflict。
 
 再写自己的 override 时记一条：compose v2 对 `ports` 是**追加**而不是替换（实测会同时渲染出
 `3306` 与你的临时端口），要顶掉基础文件的映射得写 `ports: !override`；`environment` 这类
 映射才是按键合并。
 
-诚实边界：`make up-local` 这条完整链路**还没在这台机器上端到端跑过一次**——写它时本机已有一个
-运行中的 `kb-rustfs`（并行任务起的，`container_name` 固定，两个 `up` 必撞）。已分段的证据见
-CLAUDE.md 的环境约束节；第一次真跑通的人请回看那里并更新结论。
+实测边界（2026-12-08 真跑，凭据走临时环境变量，未读 `.env`）：`KB_STACK_PREFIX=kbw make up-local
+SVC="mysql redis"` 起得来，`make ps-local` 两个都 `Up (healthy)`；容器内 `@@global.time_zone='+00:00'`、
+`NOW(6)=UTC_TIMESTAMP(6)`、`utf8mb4_0900_ai_ci`；照这套 `make migrate` 真建出 0001 + 0002，
+`alembic check` 报 `No new upgrade operations detected`，库里 22 张表（21 模型表 + `alembic_version`）。
+**没验到的**：rustfs 服务本身（复用的是已在跑的 `kb-rustfs`），以及拿 `.env` 里真凭据起整套。
 
 ### 3. 配置
 
@@ -125,7 +136,7 @@ curl -s localhost:8000/readyz | jq
 |---|---|
 | `make sync` | uv 安装全部依赖（含 dev） |
 | `make up` / `make down` | 起 / 停依赖（官方镜像名，部署侧那套）；`down-volumes` 会清数据，不可恢复 |
-| `make up-local` / `down-local` / `ps-local` | 本机版：叠 mirror override + `DOCKER_CONFIG`/`-H` 两个前置，`ps-local` 顺带看健康检查状态 |
+| `make up-local` / `down-local` / `ps-local` | 本机版：叠 mirror override + `DOCKER_CONFIG`/`DOCKER_HOST` 两个前置，`ps-local` 顺带看健康检查状态；`SVC="mysql redis"` 只起部分服务，`KB_STACK_PREFIX=…` 换容器名前缀（并行 worktree 各起一套） |
 | `make lint` | ruff check（查 `src` 与 `tests`；**不含 `migrations/`**——两个 revision 是 alembic 模板的 import 形状，单查会报既存 I001，要不要纳入另行裁决） |
 | `make fmt` | ruff format + `check --fix` |
 | `make type` | mypy（**只跑 `src`**，tests 不在类型检查范围内） |

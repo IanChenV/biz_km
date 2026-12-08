@@ -7,10 +7,17 @@
 #
 # 本文件用的是官方镜像名，部署侧照它跑。本机 Docker Hub 不可达，起依赖走
 # `make up-local`（叠 docker/mirror.override.yml），原因与前置条件写在 CLAUDE.md 环境约束节。
+# 栈前缀与宿主端口是可覆盖的，默认值就是原来的 `kb-*` 与 3306/6379/9000/9001——
+# 不设变量时本文件的对外形态一字未改。给它们两个理由都是实测过的：
+#   - container_name 写死时，**已退出的**容器照样占着名字，于是「再起一套」直接
+#     Conflict（2026-12-08 撞到上一会话留下的 Exited kb-mysql 上）；
+#   - 端口是宿主级独占，并行 worktree 各起一套时后起的那个绑不上。
+# 不引入 profile / 多份 compose 文件：那会让部署侧看到两套形态，而这里要的只是「同一份
+# 定义，换个名字与端口再跑一遍」。
 services:
   mysql:
     image: mysql:8.4
-    container_name: kb-mysql
+    container_name: ${KB_STACK_PREFIX:-kb}-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
@@ -28,7 +35,7 @@ services:
       # 写入按本地时间落库」，只在排查时间线时才看得见。
       - --default-time-zone=+00:00
     ports:
-      - "3306:3306"
+      - "${KB_MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
@@ -50,11 +57,11 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: kb-redis
+    container_name: ${KB_STACK_PREFIX:-kb}-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "${KB_REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -68,7 +75,7 @@ services:
   rustfs:
     # 上线时在 .env 里 pin 具体 tag。1.0.7 是本机实测过的版本（有 aarch64 构建）。
     image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
-    container_name: kb-rustfs
+    container_name: ${KB_STACK_PREFIX:-kb}-rustfs
     restart: unless-stopped
     # 不写 command：镜像的 entrypoint 已按 RUSTFS_VOLUMES=/data 起服务，重复声明只会
     # 在镜像改参数时静默失效。数据目录靠下面的卷。
@@ -80,8 +87,8 @@ services:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${KB_RUSTFS_PORT:-9000}:9000"
+      - "${KB_RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs-data:/data
     healthcheck:
