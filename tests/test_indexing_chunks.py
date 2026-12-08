@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from factories import make_chunk, make_document, make_kb, make_tenant, make_version
@@ -583,6 +583,89 @@ def test_non_dense_existing_ordinals_are_refused(db_session: Session) -> None:
         _write(
             db_session, _plan(_draft("甲", 0), _draft("乙", 1)), _target(tenant, document, version)
         )
+
+
+def _dirty_kind(session: Session, chunk_id: int) -> None:
+    """把一行的 `kind` 改成代码枚举之外的串，绕过 ORM（它是唯一能把脏值写进去的路径）。
+
+    走 `row.kind = "ghost"` 不行：`Enum` 的**绑定**处理器按同一张合法取值表拒掉它
+    （实测 `'ghost' in enum_column(ChunkKind)._valid_lookup` 为 False）。也就是说
+    **读**的那一档脏值只能来自库里已有行（历史行 / 手工修数据 / 枚举成员改名后回滚），
+    写路径自己造不出它——这正是守卫必须查库、而不是查草案的原因。
+    """
+    session.execute(
+        text("UPDATE chunk SET kind = 'ghost' WHERE chunk.id = :i"),
+        {"i": chunk_id},
+    )
+    session.expire_all()
+
+
+def _bare_ids(session: Session) -> list[int]:
+    """脏枚举行**在库里**时唯一安全的取号方式：只 select 标量列。
+
+    本文件其余用例用 `_ids`（`select(Chunk)` 整实体），它对脏 `kind` 会先炸在行加载期——
+    那正是下面两条用例要抓的故障，所以探针自己不能走那条路，否则测试还没断言就红了。
+    """
+    return list(session.scalars(select(Chunk.id).order_by(Chunk.ordinal)))
+
+
+def test_a_row_whose_kind_fell_out_of_the_enum_is_a_state_error(db_session: Session) -> None:
+    """库里 `kind` 落在代码枚举外，必须报 409，而不是 `LookupError`。
+
+    `_existing_rows` 加载的是 `Chunk` 实体，而 `enum_column` 的结果处理器在**行加载期**就把
+    枚举外的取值抛成 `LookupError`（实测）。那一档异常不在 `core/errors.py` 的映射表里：
+    HTTP 侧是 500「未知异常」，worker 侧是一条没有任何「这是数据坏了」形状的失败——
+    而同层已经用 `ChunkWriteStateError`（409）承接「库里 ordinal 不稠密」这一族，
+    脏枚举是它的同一种问题：两侧不一致，该修的是那一行。
+
+    「脏值怎么进库」不需要假设：SQLite 侧 `enum_column` 不生成 CHECK（实测建表 DDL 里没有），
+    MySQL 侧则是**枚举成员被删或改名**而列定义还是旧的取值集——回滚一次部署就有了。
+    """
+    tenant, _kb, document, version = _fixture(db_session)
+    _write(
+        db_session,
+        _plan(_draft("甲", 0), _draft("乙", 1)),
+        _target(tenant, document, version),
+    )
+    _dirty_kind(db_session, _bare_ids(db_session)[1])
+
+    with pytest.raises(ChunkWriteStateError, match="kind") as raised:
+        _write(
+            db_session,
+            _plan(_draft("甲", 0), _draft("乙", 1)),
+            _target(tenant, document, version),
+        )
+
+    # message 面向用户，不回显库里的原始串；detail 只进日志，那里越具体越好
+    assert "ghost" not in str(raised.value)
+    assert raised.value.detail == {"column": "kind", "ordinals": [1], "seen": ["ghost"]}
+
+
+def test_the_enum_guard_refuses_before_touching_a_single_row(db_session: Session) -> None:
+    """守卫必须排在删尾段之前：拒绝之后库里一行都不许少。
+
+    把守卫挪到 `_existing_rows` 之后（或写路径更后面）它仍然会失败，但那时 `LookupError`
+    已经在加载期炸过一遍，「拒绝但不留痕」就变成了「拒绝并留下半截状态」——前缀复用的
+    账目（`deleted` / `inserted_ordinals`）也就无从可信。
+    """
+    tenant, _kb, document, version = _fixture(db_session)
+    _write(
+        db_session,
+        _plan(_draft("甲", 0), _draft("乙", 1)),
+        _target(tenant, document, version),
+    )
+    before = _bare_ids(db_session)
+    _dirty_kind(db_session, before[0])
+
+    # 正文与第一轮**不同**，所以若守卫不在前面，ordinal 0 那行会被当成分歧点删掉
+    with pytest.raises(ChunkWriteStateError):
+        _write(
+            db_session,
+            _plan(_draft("甲改", 0), _draft("乙", 1)),
+            _target(tenant, document, version),
+        )
+
+    assert _bare_ids(db_session) == before
 
 
 # --- 11 / 12：入参形状 ----------------------------------------------------

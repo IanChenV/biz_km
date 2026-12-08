@@ -34,7 +34,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, cast
 
-from sqlalchemy import select, update
+from sqlalchemy import Column, Enum, String, select, type_coerce, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -52,6 +52,27 @@ __all__ = ["ChunkWriteResult", "write_chunks"]
 
 #: 与 `storage/ir_store.py:53` 同一写法：列宽是 String(64)，摘要口径换算法就得同时改模型
 _SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
+def _enum_columns_of_chunk() -> tuple[tuple[Column[Any], tuple[str, ...]], ...]:
+    """`chunk` 上会走 `Enum` 结果处理器的列，连同各自的合法取值。
+
+    **从 mapper 元数据推导，不手写名单**：漏掉一列的形态正是下面那条守卫要抓的
+    `LookupError`，而漏的人永远是「以后加枚举列的人」，不是本轮写它的人。
+    取值也一并从元数据拿（`Enum.enums` 就是 `values_callable` 落出来的那串），
+    免得这里再抄一份 `ChunkKind` 成员表变成第二口径。
+    """
+    found: list[tuple[Column[Any], tuple[str, ...]]] = []
+    for column in Chunk.__mapper__.columns:
+        column_type = column.type
+        if isinstance(column_type, Enum):
+            found.append((column, tuple(column_type.enums)))
+    return tuple(found)
+
+
+#: 模块加载期算一次：mapper 元数据在进程内不变，且这条推导本身就是「当前只有 `kind` 一列」
+#: 的证据（实测 `('kind',)`），加列时会连带出现在这里，不需要有人记得回来补
+_CHUNK_ENUM_COLUMNS = _enum_columns_of_chunk()
 
 #: 「命中即相同」的两列，就地更新时必须跳过。
 #:
@@ -146,6 +167,50 @@ def _require_version(session: Session, target: ChunkWriteTarget) -> None:
         )
 
 
+def _require_readable_enums(session: Session, target: ChunkWriteTarget) -> None:
+    """库里枚举列的取值必须仍在代码枚举内，否则报 409，**不要**让行加载去抛 `LookupError`。
+
+    `_existing_rows` 加载的是 `Chunk` 实体，而 `enum_column` 的结果处理器在行加载期就把枚举外的
+    取值抛成 `LookupError`（实测 `sqlalchemy/sql/sqltypes.py:1895`）。`core/errors.py` 只把
+    `AppError` 映射成 4xx，所以那一档异常在 HTTP 侧是 500「未知异常」、在 worker 侧是一条没有
+    「数据坏了」这个形状的失败——而它明明是「两侧不一致，该修的是那一行」，与 ordinal 不稠密同族，
+    所以走 `ChunkWriteStateError`（409）。
+
+    脏值怎么进库有两条真路径，都不需要假设：SQLite 侧 `Enum` 默认不生成 CHECK（实测建表 DDL 里没有，
+    `make_chunk` 写什么都收）；MySQL 侧列定义是 ENUM('text','table',...)，strict 模式拒非法值，
+    但**枚举成员被删或改名**后旧行就落在代码枚举之外——回滚一次部署即可复现。
+
+    谓词用 `type_coerce(..., String())` 而不是 `cast(..., String())`：要的是「别套 Enum
+    结果处理器」，不是「让数据库做一次类型转换」。后者在两种方言上是两串不同的 SQL，
+    前者是一行的取数口径。
+    NULL 不会被这套谓词捞出（`NULL NOT IN (...)` 求值为 UNKNOWN），而 `None` 过一个 Enum 结果处理器
+    本来就不报错——只在「非空但读不懂」上失败，与可空列的现状一致。
+    """
+    for column, allowed in _CHUNK_ENUM_COLUMNS:
+        raw = type_coerce(column, String())
+        offending = session.execute(
+            select(Chunk.ordinal, raw)
+            .where(
+                Chunk.version_id == target.version_id,
+                raw.notin_(allowed),
+            )
+            .order_by(Chunk.ordinal.asc())
+        ).all()
+        if not offending:
+            continue
+        raise ChunkWriteStateError(
+            f"版本 {target.version_id} 已有分块的 {column.key} 取值不在代码枚举内，"
+            "这些行读不出来：先修那几行，或把取值补回枚举",
+            # message 面向用户，不回显库里的原始串；detail 只进日志（`errors.py:75-77`），
+            # 那里越具体越好——排查的人要的就是「缺了哪个成员名」
+            detail={
+                "column": column.key,
+                "ordinals": [int(ordinal) for ordinal, _ in offending],
+                "seen": sorted({str(value) for _, value in offending}),
+            },
+        )
+
+
 def _existing_rows(session: Session, target: ChunkWriteTarget) -> list[Chunk]:
     """该版本已有的行，按 ordinal 升序，且必须恰为 `range(len(rows))`。
 
@@ -235,6 +300,8 @@ def write_chunks(
     drafts = plan.drafts
     _require_all_storable(drafts)
     _require_version(session, target)
+    # 必须排在 `_existing_rows` 之前：加载实体本身就是会炸的那一步，守卫晚一步就没机会说话
+    _require_readable_enums(session, target)
     rows = _existing_rows(session, target)
 
     kept = _divergence_point(rows, drafts)
