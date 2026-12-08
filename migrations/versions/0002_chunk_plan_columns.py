@@ -29,9 +29,20 @@ P3-2 第一轮。分块层（`services/chunking`）的产物 `ChunkDraft` 有两
 与模型的一致性仍由 `tests/test_migrations.py` 的两条 DDL 流离线比对把关——
 该文件本轮为此从「单 revision」升级成「遍历全部 revision」。
 
-仍未验证（不要当成已过）：本文件在真实 MySQL 8.4 上能否执行——`ADD COLUMN ... JSON NULL`
-与 `ALTER TABLE` 在**有数据**的表上删列都是 MySQL 侧行为，需要按 CLAUDE.md 的 mirror
-办法起库跑一轮 `upgrade head` → `downgrade base` → `upgrade head` → `alembic check`。
+真实 MySQL 8.4 复核（2026-12-08，mirror 起库，实测 8.4.13）——本文件**已真跑过，不再是未验证**：
+
+- `upgrade head` → `downgrade base` → `upgrade head` → `alembic check` 全通过，最后一句报
+  `No new upgrade operations detected`；`downgrade base` 之后库里只剩 `alembic_version`。
+- `downgrade` 是在**表里已有数据**（`chunk` 2 行）的前提下跑的，不是空表——「`ALTER TABLE`
+  在有数据的表上删列」这一条原本是本文件最后剩下的未验证项，现在结清。
+- `ALTER TABLE chunk ADD COLUMN node_indices JSON NULL` 在 8.4 上直接执行通过；写回 `[0]`
+  后 `json_type` 为 `ARRAY`。这确认了「可空 JSON 是唯一能在两侧 DDL 流都成立的形状」，
+  而不只是「没炸」。
+- `chunking_config_sha256` 的中文列注释从 `information_schema` 逐字回来（MySQL 客户端直连
+  会显示成 `?????`，那是客户端字符集问题不是库的问题——复核要走带 `charset=utf8mb4` 的连接）。
+
+这批**不随提交重跑**（CI 无 MySQL）。改模型或改本文件后需按 CLAUDE.md 环境约束节那一套
+（mirror 镜像 + `DOCKER_CONFIG` + 显式 socket）手工再跑一轮。
 """
 
 from __future__ import annotations
