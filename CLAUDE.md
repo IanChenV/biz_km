@@ -205,11 +205,28 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
 会被归一化洗掉。因此配套三条：`test_folding_does_not_hide_a_column_spec_drift`（改定义必红）、
 `test_chunk_column_order_is_pinned`（模型侧声明序写成 21 个列名字面量钉住，只有被 ALTER 动过的表
 需要，其余表的列序仍由逐字符相等约束）、认不出的 ALTER 形状一律 `AssertionError`（与
-`_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟）。`ALTER TABLE ... ADD
-CONSTRAINT` **不折**——两侧各有一条独立语句，折了会让两侧同时缺失，变成假绿。另有一条反假绿守卫：
+`_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟）。外键那类
+`ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY` **不折**——两侧各有一条独立语句
+（模型侧靠 `use_alter=True`，迁移侧靠显式 `op.create_foreign_key`），折了会让两侧同时缺失，变成假绿。
+另有一条反假绿守卫：
 `_ops()` 核对「`op.<verb>(` 出现次数 == 正则命中组数」，因为失配返回空集会让「空集 == 空集」恒真
 （实测把引号判定写成只认单引号 + 去掉次数核对，门禁就变成 2 passed 的静默假绿）。迁移文件本身
 引号风格不一致（0001 是 alembic 模板的单引号，0002 经 ruff format 是双引号），判定式两者都要认。
+
+第三个 revision（`0003_tenant_scoped_dedupe_key`）让折叠器多认两种形状，**折法与列刻意不对称**：
+模型把复合唯一渲染成 `CREATE TABLE` 的内联列表项，迁移侧是 `DROP INDEX` + `ADD CONSTRAINT ...
+UNIQUE (...)` 两条独立 ALTER，不折必然红。`ADD CONSTRAINT ... UNIQUE` 的折叠是**剥掉
+`ALTER TABLE t ADD ` 前缀后逐字符搬进列表**，且**只作用在迁移侧**——定义文本没被改写，所以
+「模型说 (tenant_id, dedupe_key) 而迁移加的是 (dedupe_key)」仍然红；模型侧不折，否则「模型漏了
+某条约束」会让两侧同时消失而假绿。`DROP INDEX` 摘掉那条内联项（MySQL 上 UNIQUE 约束就是
+UNIQUE 索引，`sqlalchemy/dialects/mysql/base.py:2318`，不存在「约束没了索引还留着」），
+并带一条**这条折叠独有的守卫**：撤的名字必须是该表 CREATE TABLE 里真内联过的、或本流先前
+加过的，否则 `AssertionError`——列的 DROP 有「模型侧也不该再有那一列」兜着，约束的 DROP 没有，
+静默吃掉一条不认识的 `DROP INDEX ix_note` 正是假绿的入口。三种变异在真实两侧验过会红
+（2026-12-08，82 条语句基线）：迁移里把列清单写窄 → 2 条不等；漏 ADD → 1 条；漏 DROP → 1 条
+（最后一种**数量不变**，只看「语句条数对不上」查不出来）。同一轮把对称性检查从表级/列级扩到
+**约束级**（`create_unique_constraint` ↔ `downgrade` 的 `drop_constraint`，两个方向都查，按
+`type_='unique'` 过滤以免把 0001 的环形外键算进来）。
 
 真库复核（mirror 起 MySQL 8.4，实测 8.4.13）在 P3-2 第一轮又跑了一遍，对象数**分两栏写清口径**：
 **仅模型表 21 张 / 260 列 / 32 外键 / 1 CHECK**，**含 `alembic_version` 则 22 张 / 261 列**——版本表只有
@@ -429,6 +446,30 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 的那串），别再抄一份 `ChunkKind` 成员表；`NULL NOT IN (...)` 是 UNKNOWN，可空枚举列的 NULL 不会被
 误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
 （`detail` 仅进日志，见 `errors.py:75-77`）。
+
+### 队列的幂等键作用域在租户内（`workers/queue.py` + `db/models/job.py`）
+
+`ingest_job` 与 `outbox_event` 的 `dedupe_key` 都是 **(tenant_id, dedupe_key) 唯一**（迁移
+`0003_tenant_scoped_dedupe_key`，此前 0001 是**全库唯一**，是个跨租户越权缺陷而非风格问题）。
+键由调用方拼，而调用方手里只有本租户的 id，所以两个租户出现同一个形状（`parse-1`）是必然。
+**两半必须一起改，只改一侧各有一种坏法**：索引是全局的而谓词不带 tenant → B 租户入队
+**取回 A 的那一行**（B 永远没人跑，A 的行被 B 侧 worker 按 A 的 payload 执行，顺带把别的租户
+「有没有排过这个键」做成可探测的）；谓词带了 tenant 而索引是全局的 → B 的 INSERT 撞成
+`IntegrityError`（500）。因此这是**一条跨层规矩**：凡按 `dedupe_key` 查既有行的地方，
+tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里而不是取回来再比」同一族。
+
+三处探测器分工，别把它们合成一条：`tests/test_db_ops.py` 的两条按列直接撞（同租户仍撞 /
+跨租户两行 / 声明层核对约束**集合**——只测行为挡不住「全局与复合两条同时留着」），
+`tests/test_workers_claim.py::test_the_same_dedupe_key_in_two_tenants_is_two_jobs` 走 `enqueue`
+证查询侧，`tests/test_migrations.py` 证模型与迁移两侧描述同一套索引。
+`NULL` 不参与去重（MySQL 唯一索引容纳多个 NULL）这条**没变**；`utf8mb4_0900_ai_ci` 折叠
+大小写也没变（同租户内 `parse-1` 与 `PARSE-1` 是同一个键，实测 `'a'='A'` 为真），所以键只能
+由整数 id / 枚举 value 拼，不要拿原始文件名当键。
+**本轮未跑真 MySQL 8.4**：`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际执行、以及
+「有数据的表上重建唯一索引」是否 INPLACE 都还是待验，见该 revision 的 docstring。
+领取循环其余两条跨层规矩（identity-map 权威读用 `populate_existing=True`；提交点只在
+单步驱动器且在领取之后）已落在 `b847a51` / `e02c238` 的代码与用例里，
+**其 CLAUDE.md 段落与 P3-2b 状态回填仍未做**。
 
 ### IR 落库与回读（`services/storage`）
 

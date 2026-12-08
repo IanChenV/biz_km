@@ -4,7 +4,8 @@
 `from .enqueue import enqueue` 会让 `kb.workers.enqueue` 指向函数而不是子模块，
 既难读也没法 monkeypatch（本模块那条「抢先写入」的用例需要）。
 
-幂等靠 `dedupe_key` 上的 UNIQUE 索引，实现是「先查再写 + 撞了就回读」两段。为什么要两段：
+幂等靠 `(tenant_id, dedupe_key)` 上的 UNIQUE 索引，实现是「先查再写 + 撞了就回读」两段。
+为什么要两段：
 
 - 只有先查：`SELECT` 与 `INSERT` 之间被另一个 worker 插入同一个键，就会撞成
   `IntegrityError`——一个 500，而「重复点导入」是常态路径。
@@ -19,6 +20,11 @@
 多个 NULL 并存，所以「无键」等于「每次都新建」。真需要幂等的入队必须显式给键。另有一条
 Python 侧的坑：SQLAlchemy 把 `col == None` 重写成 `col IS NULL`，所以「按键查既有行」只要
 不提前返回，就会命中**任意一条**无键行、把入队变成空操作——表现是「提交成功但永远没人跑」。
+
+**键的作用域是本租户，不是全库。** 唯一索引带 tenant_id（`db/models/job.py` 的
+`uq_*_tenant_dedupe_key`，0003 之前是全局唯一），前置查询也因此必须带同一个谓词——只按 key
+查会让 B 租户取回 A 租户那一行。两个方向都错：全局唯一把跨租户存在性做成可探测的，而带 tenant
+的谓词配全局索引又会让 B 撞成 `IntegrityError`。这一族与 `_require_target` 是同一条规矩。
 
 键的取值还有一个跨引擎的差异要记着：MySQL 侧是 `utf8mb4_0900_ai_ci`（已实测 `'a'='A'` 为真），
 所以 `parse-1` 与 `PARSE-1` 在真库上是**同一个键**，而在测试用的 SQLite（BINARY 排序）上不是。
@@ -80,9 +86,20 @@ def _require_optional_id(name: str, value: object) -> int | None:
     return None if value is None else require_positive_id(name, value)
 
 
-def _find_by_dedupe_key(session: Session, key: str) -> IngestJob | None:
-    """按键取既有行。单独成函数是为了让「查到了但紧接着被别人抢先」这条竞态可测。"""
-    return session.scalars(select(IngestJob).where(IngestJob.dedupe_key == key).limit(1)).first()
+def _find_by_dedupe_key(session: Session, tenant_id: int, key: str) -> IngestJob | None:
+    """按 (租户, 键) 取既有行。单独成函数是为了让「查到了但紧接着被别人抢先」这条竞态可测。
+
+    `tenant_id` 必须进谓词，与 `db/models/job.py` 上那条 `uq_*_tenant_dedupe_key` 是同一件事
+    的两半：列上只按 key 唯一 / 谓词只按 key 查，两者任缺其一，B 租户就能凭一个猜得到的键
+    （`parse-7`）取回 A 租户的行——B 的入队成了空操作（返回 200 却永远没人跑），A 的行则会被
+    B 侧的 worker 领走、拿 A 的 payload 与 version_id 执行。`_require_target` 早就写了同一条
+    口径：「租户条件必须带在谓词里而不是取回来再比」。
+    """
+    return session.scalars(
+        select(IngestJob)
+        .where(IngestJob.tenant_id == tenant_id, IngestJob.dedupe_key == key)
+        .limit(1)
+    ).first()
 
 
 def _require_target(
@@ -141,7 +158,7 @@ def enqueue(
     run_after: datetime | None = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 ) -> IngestJob:
-    """排一条入库任务，按 `dedupe_key` 幂等。返回既有行或新建行（附 id）。
+    """排一条入库任务，按 (`tenant_id`, `dedupe_key`) 幂等。返回既有行或新建行（附 id）。
 
     只 `flush` 不 `commit`：入队通常与「落 version 行」「记审计」在同一个 unit of work 里，
     这一层提交会把上层的原子性拆掉。
@@ -169,7 +186,7 @@ def enqueue(
             session, tenant, job_kind, None, payload, document, version, run_after, max_attempts
         )
 
-    existing = _find_by_dedupe_key(session, key)
+    existing = _find_by_dedupe_key(session, tenant, key)
     if existing is not None:
         return existing
     try:
@@ -178,7 +195,7 @@ def enqueue(
         )
     except IntegrityError:
         # 前置查询与写入之间被抢先：回读那一条，不抛 500，也不覆盖既有行的 payload/kind
-        loser = _find_by_dedupe_key(session, key)
+        loser = _find_by_dedupe_key(session, tenant, key)
         if loser is None:
             raise
         return loser

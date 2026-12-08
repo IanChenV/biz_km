@@ -15,9 +15,12 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
 
 1. 时间口径：`now` 必须是 naive UTC，带时区或非 datetime 的一律拒（混用 `func.now()` 会错
    整个会话时区）；`worker_id` 必须是字符串，否则持有者校验比不出等号
-2. 入队幂等：`dedupe_key` 命中返回既有行；NULL 键不参与去重（MySQL 的 UNIQUE 不管多个 NULL）；
-   `document_id` / `version_id` 的引用校验走 409 而不是让外键炸成 500；`kind` / `dedupe_key`
-   的形状错误走 ValueError；兜底回读也解释不了的冲突原样外抛
+2. 入队幂等：**按 `(tenant_id, dedupe_key)`** 命中返回既有行——键的作用域是本租户，
+   跨租户同键必须是两条任务（列上那条复合唯一在 `tests/test_db_ops.py` 单独钉，
+   两边分开才分得清是查询漏了谓词还是索引写回了全库唯一）；NULL 键不参与去重
+   （MySQL 的 UNIQUE 不管多个 NULL）；`document_id` / `version_id` 的引用校验走 409
+   而不是让外键炸成 500；`kind` / `dedupe_key` 的形状错误走 ValueError；
+   兜底回读也解释不了的冲突原样外抛
 3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞
 4. 续租：只有当前持有者能续，其余一律 False 且不改行
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`
@@ -303,6 +306,40 @@ def test_the_same_dedupe_key_returns_the_existing_row(db_session: Session) -> No
     assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
 
 
+def test_the_same_dedupe_key_in_two_tenants_is_two_jobs(db_session: Session) -> None:
+    """幂等键的口径是「本租户内唯一」，不是全库唯一。
+
+    两种错法都会被这条用例抓住。谓词不带 tenant：B 拿到的是 **A 那一行**——B 的入队变成空
+    操作（API 返回 200，任务永远不按 B 的口径跑），而 A 的行会被 B 侧的 worker 领走，
+    拿着 A 的 payload 与 version_id 执行；顺带把「别的租户有没有排过这个键」做成了可探测的。
+    谓词带了但列上是全局 UNIQUE：撞成 `IntegrityError`，一个 500。
+    """
+    a_tenant, a_document, a_version = _target(db_session, slug="alpha")
+    b_tenant, b_document, b_version = _target(db_session, slug="beta")
+
+    first = enqueue(
+        db_session,
+        tenant_id=a_tenant,
+        kind=JobKind.PARSE,
+        dedupe_key="parse-1",
+        document_id=a_document,
+        version_id=a_version,
+    )
+    second = enqueue(
+        db_session,
+        tenant_id=b_tenant,
+        kind=JobKind.PARSE,
+        dedupe_key="parse-1",
+        document_id=b_document,
+        version_id=b_version,
+    )
+
+    assert second.id != first.id
+    assert second.tenant_id == b_tenant
+    assert (second.document_id, second.version_id) == (b_document, b_version)
+    assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 2
+
+
 def test_a_null_dedupe_key_never_deduplicates(db_session: Session) -> None:
     """NULL 键不参与幂等：两条都得建成功。
 
@@ -332,18 +369,19 @@ def test_the_race_between_lookup_and_insert_returns_the_winner(
     from kb.workers import queue as enqueue_module
 
     real_lookup = enqueue_module._find_by_dedupe_key
-    calls: list[str] = []
+    calls: list[tuple[int, str]] = []
 
-    def blind_once(session: Session, key: str) -> IngestJob | None:
+    def blind_once(session: Session, tenant_id: int, key: str) -> IngestJob | None:
         """只让**第一次**查询瞎掉：模拟「我查的时候还没有」，之后恢复正常。
 
         不能一路都返回 None——那等于把「撞了之后回读」这条兜底也一起 patch 掉了，测到的
         是异常直接外抛，而本用例要证的正是兜底。计数就是这条区分的证据：必须问两次。
+        记下的第二个元素是 tenant：兜底回读也必须带租户谓词，漏了它就是跨租户回读。
         """
-        calls.append(key)
+        calls.append((tenant_id, key))
         if len(calls) == 1:
             return None
-        return real_lookup(session, key)
+        return real_lookup(session, tenant_id, key)
 
     monkeypatch.setattr(enqueue_module, "_find_by_dedupe_key", blind_once)
     again = enqueue(db_session, tenant_id=1, kind=JobKind.CHUNK, dedupe_key="parse-3")
@@ -351,7 +389,7 @@ def test_the_race_between_lookup_and_insert_returns_the_winner(
     assert again.id == existing.id
     assert again.kind is JobKind.PARSE
     assert db_session.scalar(select(func.count()).select_from(IngestJob)) == 1
-    assert calls == ["parse-3", "parse-3"]
+    assert calls == [(1, "parse-3"), (1, "parse-3")]
 
     # 外层事务没被那次失败污染：还能继续写、能读到既有行
     later = enqueue(db_session, tenant_id=1, kind=JobKind.INDEX, dedupe_key="index-3")
@@ -538,7 +576,7 @@ def test_a_conflict_the_fallback_cannot_explain_is_reraised(
 
     from kb.workers import queue as enqueue_module
 
-    def blind(_session: Session, _key: str) -> None:
+    def blind(_session: Session, _tenant_id: int, _key: str) -> None:
         """两次都答「没有这一条」：前置查询与兜底回读同时瞎掉。"""
         return
 

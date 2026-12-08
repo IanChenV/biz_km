@@ -19,13 +19,22 @@ MySQL 上报 1553（外键唯一依赖的索引不能先删）——**文本比�
 
 第二个 revision（`0002_chunk_plan_columns`）落地后，比对多了一道**折叠**：模型侧把新列渲染
 进 `CREATE TABLE chunk`，迁移侧却是 `ALTER TABLE chunk ADD COLUMN ...`，逐条比对必然红。
-`_ColumnFold` 把列级 ALTER 折成「`upgrade head` 之后 MySQL 里真实的列顺序」，**只放宽列位置**
+`_AlterFold` 把列级 ALTER 折成「`upgrade head` 之后 MySQL 里真实的列顺序」，**只放宽列位置**
 这一维——`ADD COLUMN` 不带 `AFTER` 在 MySQL 上只能追加到末尾，位置差异是物理事实不是漂移；
 列定义文本仍然两边逐字符相等（模型侧挪的是模型自己那条，不是 ALTER 那条），所以列宽、
 可空性、默认值、注释跑偏照旧会红，`test_folding_does_not_hide_a_column_spec_drift` 钉的就是
 这件事。被有意放宽的位置那一维由 `test_chunk_column_order_is_pinned` 用字面量钉回去。
-折叠器认不出的 ALTER 形状一律 `AssertionError`，与 `_normalize_options` 同一 doctrine：
-归一化把真差异洗掉，比红得更早更糟。
+
+第三个 revision（`0003_tenant_scoped_dedupe_key`）让折叠器多认两种形状，**折法与列不对称**：
+`ADD CONSTRAINT ... UNIQUE (...)` 只折**迁移侧**（模型侧把复合唯一渲染成 CREATE TABLE 的内联
+列表项，迁移侧是独立 ALTER），做法是剥掉 `ALTER TABLE t ADD ` 前缀后逐字符搬进列表——
+定义文本没被改写，所以「模型说 (a, b) 而迁移加 (a, b, c)」仍然红；
+`ALTER TABLE t DROP INDEX name` 摘掉那条内联项（MySQL 上 UNIQUE 约束就是 UNIQUE 索引）。
+外键的 `ADD CONSTRAINT` **不折**，两侧各有一条独立语句，折了会让两侧同时缺失而假绿。
+`DROP INDEX` 折叠带一条反假绿守卫：撤的名字必须是该表 CREATE TABLE 里真内联过的（或本流
+先前加过的），否则报错——静默吃掉一条不认识的 `DROP INDEX ix_note` 就等于允许
+「迁移删了模型仍声明的索引」。折叠器认不出的 ALTER 形状一律 `AssertionError`，
+与 `_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟。
 
 仍未覆盖的部分（不要在报告里含糊过去）：
 1. 本文件全程不连库，`upgrade`/`downgrade` 在真 MySQL 上能否执行、CHECK 与 ENUM 是否落地，
@@ -142,12 +151,24 @@ def _split_top_level(inner: str) -> list[str]:
     return [item for item in items if item]
 
 
-#: 折叠器认识的 ALTER 形状。`ADD CONSTRAINT` **不折**：0001 的环形外键两侧都是独立语句
-#: （模型侧 `use_alter=True` 渲染出一条，迁移侧 `op.create_foreign_key` 渲染出一条），
+#: 折叠器认识的 ALTER 形状。外键的 `ADD CONSTRAINT` **不折**：0001 的环形外键两侧都是独立
+#: 语句（模型侧 `use_alter=True` 渲染出一条，迁移侧 `op.create_foreign_key` 渲染出一条），
 #: 逐条比对本来就能对上，折进 CREATE TABLE 反而会让两侧同时缺那条独立语句而假绿。
+#: 唯一约束反过来：模型侧渲染进 `CREATE TABLE` 的列表项，迁移侧是独立 ALTER，不折就必然红，
+#: 而折叠只是**剥掉 `ALTER TABLE t` 前缀**（定义文本逐字符保留），所以假绿的方向被堵住了。
 _ALTER_ADD_COLUMN = re.compile(r"\AALTER TABLE `?(\w+)`? ADD COLUMN (.+)\Z", re.IGNORECASE)
 _ALTER_DROP_COLUMN = re.compile(r"\AALTER TABLE `?(\w+)`? DROP COLUMN `?(\w+)`?\Z", re.IGNORECASE)
 _ALTER_ADD_CONSTRAINT = re.compile(r"\AALTER TABLE `?\w+`? ADD CONSTRAINT\b", re.IGNORECASE)
+#: 只认 UNIQUE：MySQL 上 `op.drop_constraint(type_="unique")` 渲染成
+#: `ALTER TABLE t DROP INDEX name`（`sqlalchemy/dialects/mysql/base.py:2318`），
+#: 加回来则是 `ADD CONSTRAINT name UNIQUE (...)`。外键与 CHECK 走不到这两条。
+_ALTER_ADD_UNIQUE = re.compile(
+    r"\AALTER TABLE `?(\w+)`? ADD (CONSTRAINT `?\w+`? UNIQUE\s*\(.+\))\Z", re.IGNORECASE
+)
+_ALTER_DROP_INDEX = re.compile(r"\AALTER TABLE `?(\w+)`? DROP INDEX `?(\w+)`?\Z", re.IGNORECASE)
+#: CREATE TABLE 列表项里的约束名（列定义的首词是列名，`PRIMARY KEY` 的首词是 PRIMARY，
+#: 都撞不上 `CONSTRAINT` 这个词，所以不必先分辨两者）
+_CONSTRAINT_ITEM = re.compile(r"\ACONSTRAINT\s+`?(\w+)`?", re.IGNORECASE)
 
 #: 列表项 / 列定义的第一个标识符，即列名（约束项的首词是 `CONSTRAINT` 或 `PRIMARY`，
 #: 与任何列名都不会撞上，所以按首词判定位置时不需要区分两者）
@@ -187,29 +208,76 @@ def _clean_statements(raw: Sequence[str]) -> list[str]:
     return cleaned
 
 
+def _constraint_of(declaration: str) -> str:
+    """CREATE TABLE 列表项里的约束名。列定义与 `PRIMARY KEY` 都没有这个名字，返回空串。"""
+    match = _CONSTRAINT_ITEM.match(declaration)
+    return match.group(1) if match is not None else ""
+
+
+def _inline_constraints(statements: Sequence[str]) -> dict[str, set[str]]:
+    """迁移流里各表 CREATE TABLE **内联**声明的约束名。
+
+    `DROP INDEX` 的守卫要用它：撤一个从未内联过的名字，说明折叠器并不理解那条语句在删什么，
+    此时把它从比对里吃掉就是假绿的入口（见 `_AlterFold.from_migration`）。
+    """
+    found: dict[str, set[str]] = {}
+    for statement in statements:
+        head = _CREATE_TABLE_HEAD.match(statement)
+        if head is None:
+            continue
+        # 与 `_fold_columns` 同一套取列表体的口径：表名不含括号，
+        # 而尾部选项（`ENGINE=InnoDB …`）也不含，所以首 `(` 与末 `)` 就是列表边界
+        opening, closing = statement.find("("), statement.rfind(")")
+        if opening < 0 or closing < opening:
+            raise AssertionError(f"CREATE TABLE 的列表括号不完整：{statement[:160]!r}")
+        names = found.setdefault(head.group(1), set())
+        for item in _split_top_level(statement[opening + 1 : closing]):
+            declared = _CONSTRAINT_ITEM.match(item)
+            if declared is not None:
+                names.add(declared.group(1))
+    return found
+
+
 @dataclass(frozen=True)
-class _ColumnFold:
-    """迁移流里的列级 ALTER，按表归并成「`upgrade head` 跑完之后真实的列顺序」。
+class _AlterFold:
+    """迁移流里的 ALTER，按表归并成「`upgrade head` 跑完之后真实的表形状」。
 
-    两侧做的是**不同的事**，但都只动位置：
-    模型侧把 ALTER 动过的那几条列定义原样挪到列表尾部（MySQL 的 `ADD COLUMN` 只能追加），
-    迁移侧把 ALTER 里的列定义文本追加到尾部。模型侧**不替换成 ALTER 的文本**——
-    一替换就等于拿迁移当真相源，列宽 / 可空性 / 默认值 / 注释的漂移再也看不见，
-    而那正是本门禁最值钱的检出项。
+    列与约束走的是**两种不对称**的折法，各自的理由：
 
-    `added` 与 `dropped` 只在构造期写入，此后只读（frozen 挡不住 dict 内容，靠纪律）。
+    - **列**：两侧都要挪。MySQL 的 `ADD COLUMN` 不带 `AFTER` 只能追加到末尾，位置是物理事实
+      而不是漂移，所以模型侧把 ALTER 动过的列定义原样挪到列表尾部，迁移侧把 ALTER 里的列定义
+      文本追加到尾部。模型侧**不替换成 ALTER 的文本**——一替换就等于拿迁移当真相源，
+      列宽 / 可空性 / 默认值 / 注释的漂移再也看不见，而那正是本门禁最值钱的检出项。
+    - **唯一约束**：只挪迁移侧。约束在 CREATE TABLE 列表里的先后不携带信息（已由
+      `_normalize_constraint_order` 排序对齐），要折的只是「一条独立 ALTER vs 一条内联列表项」
+      这一处形状差异。做法是**剥掉 `ALTER TABLE t ADD ` 前缀**，剩下的文本逐字符搬进列表——
+      定义文本没被改写，所以「模型说 (a, b) 而迁移加的是 (a, b, c)」仍然红。
+
+    折叠器认不出的 ALTER 形状一律 `AssertionError`，与 `_normalize_options` 同一 doctrine：
+    归一化把真差异洗掉，比红得更早更糟。`added_constraints` 与 `dropped_constraints` 是本轮
+    （0003 把 `dedupe_key` 的唯一作用域从全库改成租户内）为它新开的两个口子。
+
+    四个字段只在构造期写入，此后只读（frozen 挡不住 dict 内容，靠纪律）。
     """
 
     #: 表 -> 按迁移顺序追加的 (列名, ALTER 里的列定义文本)
     added: dict[str, tuple[tuple[str, str], ...]]
     #: 表 -> 被 `DROP COLUMN` 拿掉、此后再没加回来的列名
     dropped: dict[str, frozenset[str]]
+    #: 表 -> 按迁移顺序追加的 (约束名, CREATE TABLE 列表项文本)
+    added_constraints: dict[str, tuple[tuple[str, str], ...]]
+    #: 表 -> 被 `DROP INDEX` 从 CREATE TABLE 里摘掉的约束名
+    dropped_constraints: dict[str, frozenset[str]]
 
     @classmethod
-    def from_migration(cls, raw: Sequence[str]) -> _ColumnFold:
+    def from_migration(cls, raw: Sequence[str]) -> _AlterFold:
+        statements = _clean_statements(raw)
+        inline = _inline_constraints(statements)
         order: dict[str, dict[str, str]] = {}
         dropped: dict[str, set[str]] = {}
-        for statement in _clean_statements(raw):
+        added_constraints: dict[str, dict[str, str]] = {}
+        dropped_constraints: dict[str, set[str]] = {}
+        for statement in statements:
             if not statement.upper().startswith("ALTER TABLE"):
                 continue
             add = _ALTER_ADD_COLUMN.match(statement)
@@ -228,23 +296,69 @@ class _ColumnFold:
                 order.setdefault(table, {}).pop(name, None)
                 dropped.setdefault(table, set()).add(name)
                 continue
+            add_unique = _ALTER_ADD_UNIQUE.match(statement)
+            if add_unique is not None:
+                table, item = add_unique.group(1), add_unique.group(2)
+                name = _constraint_of(item)
+                if not name:
+                    raise AssertionError(f"ADD CONSTRAINT 读不出约束名：{item[:160]!r}")
+                entry = added_constraints.setdefault(table, {})
+                entry.pop(name, None)
+                dropped_constraints.setdefault(table, set()).discard(name)
+                entry[name] = item
+                continue
+            drop_index = _ALTER_DROP_INDEX.match(statement)
+            if drop_index is not None:
+                table, name = drop_index.group(1), drop_index.group(2)
+                known = inline.get(table, set()) | set(added_constraints.get(table, {}))
+                if name not in known:
+                    raise AssertionError(
+                        f"{statement[:160]!r} 撤掉的 {name} 既不在 {table} 的 CREATE TABLE 里，"
+                        "也不是本流先前加过的约束。折叠器不知道它在删什么，"
+                        "静默吃掉这条会让「迁移删了模型仍声明的索引」变成假绿"
+                    )
+                added_constraints.setdefault(table, {}).pop(name, None)
+                dropped_constraints.setdefault(table, set()).add(name)
+                continue
             if _ALTER_ADD_CONSTRAINT.match(statement):
+                # 外键（0001 的环）与 CHECK 的 ADD CONSTRAINT：两侧都是独立语句，不折
                 continue
             raise AssertionError(f"未识别的 ALTER TABLE 形状，折叠器需要扩展：{statement[:200]!r}")
         return cls(
             {table: tuple(entry.items()) for table, entry in order.items()},
             {table: frozenset(names) for table, names in dropped.items()},
+            {table: tuple(entry.items()) for table, entry in added_constraints.items()},
+            {table: frozenset(names) for table, names in dropped_constraints.items()},
         )
 
     def folds_away(self, statement: str) -> bool:
         """该语句已被折进 CREATE TABLE，不再作为独立语句参与比对。"""
-        return bool(_ALTER_ADD_COLUMN.match(statement) or _ALTER_DROP_COLUMN.match(statement))
+        return bool(
+            _ALTER_ADD_COLUMN.match(statement)
+            or _ALTER_DROP_COLUMN.match(statement)
+            or _ALTER_ADD_UNIQUE.match(statement)
+            or _ALTER_DROP_INDEX.match(statement)
+        )
 
     def for_model(self, table: str, items: list[str]) -> list[str]:
         return self._relocate(table, items, specs=False)
 
     def for_migration(self, table: str, items: list[str]) -> list[str]:
-        return self._relocate(table, items, specs=True)
+        return self._replay_constraints(table, self._relocate(table, items, specs=True))
+
+    def _replay_constraints(self, table: str, items: list[str]) -> list[str]:
+        """把约束级 ALTER 折进 CREATE TABLE 的列表项——**只作用在迁移侧**。
+
+        摘掉被 `DROP INDEX` 撤掉的内联项（MySQL 上 UNIQUE 约束就是 UNIQUE 索引，删约束即删索引），
+        再追加本流加回来的那些，文本逐字符取自 `ADD CONSTRAINT ... UNIQUE (...)`。
+        模型侧不折：它声明的就是终态，两侧都折会让「模型漏了某条约束」同时消失而假绿。
+        """
+        cut = self.dropped_constraints.get(table, frozenset())
+        added = self.added_constraints.get(table, ())
+        if not cut and not added:
+            return items
+        kept = [item for item in items if _constraint_of(item) not in cut]
+        return [*kept, *[item for name, item in added if name not in cut]]
 
     def _relocate(self, table: str, items: list[str], *, specs: bool) -> list[str]:
         added = self.added.get(table, ())
@@ -283,7 +397,8 @@ def _normalize_constraint_order(body: str) -> str:
     MySQL 不在意 CREATE TABLE 里约束的书写顺序，而 alembic 与 SQLAlchemy 的顺序
     确实不同（同一批约束，FK 与 UNIQUE 的先后不一致）。不排序会一直红，排了列序
     仍然被检查——两边任何一项缺失、改列、改默认值都会暴露。
-    列位置唯一被放宽的地方在 `_fold_columns`（先于此函数执行），理由见 `_ColumnFold`。
+    列位置唯一被放宽的地方在 `_fold_columns`（先于此函数执行），理由见 `_AlterFold`；
+    约束那一维只有「独立 ALTER vs 内联列表项」的形状差异被折进来，**文本仍逐字符比**。
     """
     opening = body.index("(")
     closing = body.rindex(")")
@@ -320,7 +435,7 @@ def _normalize(chunk: str, fold: _Fold | None = None) -> str:
         if head is None:
             raise AssertionError(f"CREATE TABLE 读不出表名：{body[:120]!r}")
         # 先按「ADD COLUMN 只能追加」调整列位置，再排序约束：顺序与两侧是否一致
-        # 都由同一个 `_ColumnFold` 决定，不能只折一侧
+        # 都由同一个 `_AlterFold` 决定，不能只折一侧
         if fold is not None:
             body = _fold_columns(body, head.group(1), fold)
         body = _normalize_constraint_order(body)
@@ -331,28 +446,33 @@ def _statements(raw: Sequence[str], fold: _Fold | None = None) -> list[str]:
     return sorted(item for item in (_normalize(chunk, fold) for chunk in raw) if item)
 
 
-def _migration_statements(migration_ddl: Sequence[str], fold: _ColumnFold) -> list[str]:
+def _migration_statements(migration_ddl: Sequence[str], fold: _AlterFold) -> list[str]:
     """迁移流里含 alembic 自己的版本表与 INSERT/UPDATE，与被检对象无关。
 
-    列级 ALTER 已被折叠进 CREATE TABLE，不再作为独立语句出现（否则两侧数量必然不等）。
+    列级与唯一约束的 ALTER 已被折叠进 CREATE TABLE，不再作为独立语句出现
+    （否则两侧数量必然不等）。
     """
     stripped = [chunk for chunk in migration_ddl if "alembic_version" not in chunk]
     visible = [item for item in _clean_statements(stripped) if not fold.folds_away(item)]
     return _statements(visible, fold.for_migration)
 
 
-def _model_statements(model_ddl: Sequence[str], fold: _ColumnFold) -> list[str]:
+def _model_statements(model_ddl: Sequence[str], fold: _AlterFold) -> list[str]:
     return _statements(model_ddl, fold.for_model)
 
 
 @pytest.fixture(scope="module")
-def fold(migration_ddl: list[str]) -> _ColumnFold:
-    """迁移流里的列级 ALTER。两侧都靠它对齐列位置，只喂一侧会把比对推向假绿。"""
-    return _ColumnFold.from_migration(migration_ddl)
+def fold(migration_ddl: list[str]) -> _AlterFold:
+    """迁移流里的 ALTER（列 + 唯一约束）。
+
+    列位置两侧都靠它对齐，只喂一侧会把比对推向假绿；约束那一维**只喂迁移侧**，
+    理由见 `_AlterFold` 的 docstring。
+    """
+    return _AlterFold.from_migration(migration_ddl)
 
 
 def test_no_table_is_left_out_of_the_migration(
-    model_ddl: list[str], migration_ddl: list[str], fold: _ColumnFold
+    model_ddl: list[str], migration_ddl: list[str], fold: _AlterFold
 ) -> None:
     """漏表时两条流的**数量**先对不上，报错也比「少建了一张表」好读。"""
     model_side = _model_statements(model_ddl, fold)
@@ -363,7 +483,7 @@ def test_no_table_is_left_out_of_the_migration(
 
 
 def test_migration_ddl_is_equivalent_to_model_ddl(
-    model_ddl: list[str], migration_ddl: list[str], fold: _ColumnFold
+    model_ddl: list[str], migration_ddl: list[str], fold: _AlterFold
 ) -> None:
     """核心断言：迁移建出来的结构，与模型声明的结构逐语句一致。"""
     model_side = _model_statements(model_ddl, fold)
@@ -386,11 +506,30 @@ _WIDGET_CREATE = "CREATE TABLE widget (id INTEGER NOT NULL) ENGINE=InnoDB"
 _WIDGET_MODEL = "CREATE TABLE widget (note VARCHAR(64) NOT NULL, id INTEGER NOT NULL) ENGINE=InnoDB"
 _DROP_NOTE = "ALTER TABLE widget DROP COLUMN note"
 
+#: 0003 的形状：建表时唯一键是全库的，随后 drop + add 收窄到租户内
+_WIDGET_UNIQUE_CREATE = (
+    "CREATE TABLE widget (id INTEGER NOT NULL, tenant_id BIGINT NOT NULL, "
+    "dedupe_key VARCHAR(128), CONSTRAINT uq_widget_dedupe UNIQUE (dedupe_key)) ENGINE=InnoDB"
+)
+#: 模型侧的终态：内联的是复合唯一，旧名字已经不存在
+_WIDGET_MODEL_UNIQUE = (
+    "CREATE TABLE widget (id INTEGER NOT NULL, tenant_id BIGINT NOT NULL, "
+    "dedupe_key VARCHAR(128), "
+    "CONSTRAINT uq_widget_tenant_dedupe UNIQUE (tenant_id, dedupe_key)) ENGINE=InnoDB"
+)
+#: 两条真渲染出来的形状（MySQL 方言下 drop_constraint(type_='unique') 就是 DROP INDEX）
+_DROP_WIDGET_UNIQUE = "ALTER TABLE widget DROP INDEX uq_widget_dedupe"
+_ADD_WIDGET_UNIQUE = (
+    "ALTER TABLE widget ADD CONSTRAINT uq_widget_tenant_dedupe UNIQUE (tenant_id, dedupe_key)"
+)
 
-def _widget_alongside(alter: str, model: str) -> tuple[list[str], list[str]]:
-    """把一条 ALTER 折进两侧，返回 (模型侧, 迁移侧) 的已归一语句列表。"""
-    fold = _ColumnFold.from_migration([_WIDGET_CREATE, alter])
-    return _model_statements([model], fold), _migration_statements([_WIDGET_CREATE, alter], fold)
+
+def _widget_alongside(
+    model: str, *alters: str, create: str = _WIDGET_CREATE
+) -> tuple[list[str], list[str]]:
+    """把若干条 ALTER 折进迁移侧，返回 (模型侧, 迁移侧) 的已归一语句列表。"""
+    fold = _AlterFold.from_migration([create, *alters])
+    return _model_statements([model], fold), _migration_statements([create, *alters], fold)
 
 
 def test_folding_relaxes_only_the_column_position() -> None:
@@ -400,7 +539,7 @@ def test_folding_relaxes_only_the_column_position() -> None:
     用例通过——因为它只断言「不等」。
     """
     model_side, migration_side = _widget_alongside(
-        "ALTER TABLE widget ADD COLUMN note VARCHAR(64) NOT NULL", _WIDGET_MODEL
+        _WIDGET_MODEL, "ALTER TABLE widget ADD COLUMN note VARCHAR(64) NOT NULL"
     )
     assert model_side == migration_side
     assert len(model_side) == 1  # ALTER 已折进 CREATE TABLE，不再是独立语句
@@ -409,17 +548,73 @@ def test_folding_relaxes_only_the_column_position() -> None:
 def test_folding_does_not_hide_a_column_spec_drift() -> None:
     """列宽跑偏（模型 64 vs 迁移 99）必须仍然红。折叠时若拿迁移文本替换模型条目就会放过它。"""
     model_side, migration_side = _widget_alongside(
-        "ALTER TABLE widget ADD COLUMN note VARCHAR(99) NOT NULL", _WIDGET_MODEL
+        _WIDGET_MODEL, "ALTER TABLE widget ADD COLUMN note VARCHAR(99) NOT NULL"
     )
     assert model_side != migration_side
 
 
 def test_folding_applies_to_dropped_columns_too() -> None:
     """`DROP COLUMN` 之后模型里不该再有那一列（0003 那类「删列」revision 的形状）。"""
-    model_side, migration_side = _widget_alongside(_DROP_NOTE, _WIDGET_MODEL)
+    model_side, migration_side = _widget_alongside(_WIDGET_MODEL, _DROP_NOTE)
     assert model_side == migration_side
     assert len(model_side) == 1
     assert "note" not in model_side[0]
+
+
+def test_folding_a_unique_constraint_only_changes_the_statement_shape() -> None:
+    """drop + add 两条独立 ALTER 必须折回模型那条内联列表项（0003 逐字就是这个形状）。
+
+    两侧等值且**只剩一条语句**：折叠若只认列不认约束，这里会红在「迁移多两条语句」上，
+    而不是让人去猜为什么数量对不上。
+
+    三种变异在**真实两侧**上验过会红（2026-12-08，82 条语句的基线）：把迁移里的
+    `UNIQUE (tenant_id, dedupe_key)` 写窄成 `(dedupe_key)` → 2 条不等；漏掉 ADD → 1 条；
+    漏掉 DROP → 1 条（旧约束留在列表里，数量不变，所以只看数量对不上是查不出这一种的）。
+    """
+    model_side, migration_side = _widget_alongside(
+        _WIDGET_MODEL_UNIQUE, _DROP_WIDGET_UNIQUE, _ADD_WIDGET_UNIQUE, create=_WIDGET_UNIQUE_CREATE
+    )
+    assert model_side == migration_side
+    assert len(model_side) == 1
+    # 旧名字整体消失（不是 `uq_widget_tenant_dedupe` 的子串），新名字来自迁移侧的 ALTER
+    assert "uq_widget_dedupe" not in migration_side[0]
+
+
+def test_folding_does_not_hide_a_unique_constraint_drift() -> None:
+    """迁移加回的是 `(dedupe_key)`、模型声明 `(tenant_id, dedupe_key)`，必须仍然红。
+
+    折叠剥掉的只有 `ALTER TABLE widget ADD ` 前缀，列清单逐字符保留。这一条钉的就是本轮
+    最不想被洗掉的差异：把租户口径写丢，门禁却照样绿。
+    """
+    model_side, migration_side = _widget_alongside(
+        _WIDGET_MODEL_UNIQUE,
+        _DROP_WIDGET_UNIQUE,
+        "ALTER TABLE widget ADD CONSTRAINT uq_widget_tenant_dedupe UNIQUE (dedupe_key)",
+        create=_WIDGET_UNIQUE_CREATE,
+    )
+    assert model_side != migration_side
+
+
+def test_dropping_a_constraint_actually_erases_it() -> None:
+    """先加后撤同一个名字，折叠后那条约束**不该**还留在迁移侧的列表里。
+
+    上一条钉的是「加回来了」，这条钉的是「摘掉了」：只折 ADD 不折 DROP 会让迁移侧比模型
+    多一条内联约束。模型侧不折约束正是为了不出现「两侧同时缺失」那种假绿。
+    """
+    bare = (
+        "CREATE TABLE widget (id INTEGER NOT NULL, tenant_id BIGINT NOT NULL, "
+        "dedupe_key VARCHAR(128)) ENGINE=InnoDB"
+    )
+    name = "uq_widget_key"
+    model_side, migration_side = _widget_alongside(
+        bare,
+        f"ALTER TABLE widget ADD CONSTRAINT {name} UNIQUE (tenant_id, dedupe_key)",
+        f"ALTER TABLE widget DROP INDEX {name}",
+        create=bare,
+    )
+    assert model_side == migration_side
+    assert "dedupe_key" in migration_side[0]  # 列还在，撤掉的只是索引
+    assert "CONSTRAINT" not in migration_side[0]
 
 
 def test_add_constraint_is_left_as_a_standalone_statement() -> None:
@@ -428,7 +623,7 @@ def test_add_constraint_is_left_as_a_standalone_statement() -> None:
         "ALTER TABLE document ADD CONSTRAINT fk_document_current_version "
         "FOREIGN KEY (current_version_id) REFERENCES document_version (id)"
     )
-    fold = _ColumnFold.from_migration([_WIDGET_CREATE, statement])
+    fold = _AlterFold.from_migration([_WIDGET_CREATE, statement])
 
     assert fold.added == {}
     assert not fold.folds_away(statement)
@@ -440,10 +635,22 @@ def test_an_unreadable_column_alter_fails_instead_of_guessing() -> None:
     for alter in (
         "ALTER TABLE widget MODIFY COLUMN note VARCHAR(99) NOT NULL",
         "ALTER TABLE widget ADD INDEX ix_widget_note (note)",
-        "ALTER TABLE widget DROP INDEX ix_widget_note",
+        "ALTER TABLE widget RENAME TO gadget",
+        "ALTER TABLE widget ALTER COLUMN note SET DEFAULT 'x'",
     ):
         with pytest.raises(AssertionError, match="未识别的 ALTER TABLE 形状"):
-            _ColumnFold.from_migration([_WIDGET_CREATE, alter])
+            _AlterFold.from_migration([_WIDGET_CREATE, alter])
+
+
+def test_dropping_an_unknown_constraint_fails_instead_of_guessing() -> None:
+    """`DROP INDEX` 撤一个该表从未内联过、也没先前加过的名字必须报错。
+
+    这条是折叠器**唯一一处会吃掉语句而不留下对应物**的地方（列的 DROP 有「模型侧也不该再有
+    那一列」兜着，约束的 DROP 没有）。静默放过 `DROP INDEX ix_note` 的后果是：迁移真删了
+    模型仍声明的索引时两侧同时消失，比对反而更整齐——假绿的方向与「不折」正好相反。
+    """
+    with pytest.raises(AssertionError, match="既不在 widget 的 CREATE TABLE 里"):
+        _AlterFold.from_migration([_WIDGET_CREATE, "ALTER TABLE widget DROP INDEX ix_widget_note"])
 
 
 def test_a_statement_the_folder_cannot_read_fails_loudly() -> None:
@@ -529,6 +736,15 @@ _ADD_COLUMN = (
     rf"sa\.Column\(\s*{_QUOTE}(\w+){_QUOTE}"
 )
 _DROP_COLUMN = rf"op\.drop_column\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
+#: 约束级：`create_unique_constraint('name', 'table', [cols])` 与
+#: `drop_constraint('name', 'table', type_='unique')`。后者的第三个捕获组是 `type_`，
+#: 一是让 `_ops` 的次数核对对 0001 那条 `type_='foreignkey'` 同样成立（漏写 `type_`
+#: 的形状会读不出而红在守卫上，而不是静默少一组），二是下面按 kind 过滤时要用它
+_ADD_UNIQUE = rf"op\.create_unique_constraint\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
+_DROP_CONSTRAINT = (
+    rf"op\.drop_constraint\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*"
+    rf"type_={_QUOTE}(\w+){_QUOTE}"
+)
 
 
 def _revision_pairs() -> dict[str, tuple[str, str]]:
@@ -566,10 +782,13 @@ def _ops(source: str, verb: str, pattern: str) -> set[tuple[str, ...]]:
 
 
 def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
-    """逐 revision 核对结构对称：表级与列级都要一一对应，环形约束先被摘掉。
+    """逐 revision 核对结构对称：表级、列级、唯一约束级都要一一对应，环形约束先被摘掉。
 
-    列级那两条不是表级的重复：0002 只加列、不建表，表级断言对它完全空转。
-    两个方向都查（加 ↔ 删、删 ↔ 加）——只查一边就测不出「downgrade 多删了一列」。
+    列级与约束级那几组不是表级的重复：0002 只加列、0003 只换唯一键，都不建表，
+    表级断言对它们完全空转。两个方向都查（加 ↔ 删、删 ↔ 加）——
+    只查一边就测不出「downgrade 多删了一列」或「回退时忘了把旧索引建回来」。
+    `drop_constraint` 按 `type_='unique'` 过滤，是因为 0001 的环形外键也走同一个 op；
+    把外键算进这组断言会让 0001 平白多一条不匹配，而它的正确性由下面 `released` 一段单独钉。
     """
     created_all: set[str] = set()
     ring_checked = 0
@@ -590,6 +809,34 @@ def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
         re_added_in_downgrade = _ops(downgrade, "add_column", _ADD_COLUMN)
         assert dropped_in_upgrade == re_added_in_downgrade, (
             f"{name}: upgrade 删掉的列 {sorted(dropped_in_upgrade)} 与 downgrade 加回的列 "
+            f"{sorted(re_added_in_downgrade)} 不一致"
+        )
+
+        # 约束级：0003 换的唯一键就是这个形状。只查列会漏掉「改了约束忘了在 downgrade 改回来」
+        added_unique = {
+            (name, table)
+            for (name, table) in _ops(upgrade, "create_unique_constraint", _ADD_UNIQUE)
+        }
+        removed_unique = {
+            (name, table)
+            for (name, table, kind) in _ops(downgrade, "drop_constraint", _DROP_CONSTRAINT)
+            if kind == "unique"
+        }
+        assert added_unique == removed_unique, (
+            f"{name}: upgrade 建了唯一约束 {sorted(added_unique)}，"
+            f"downgrade 撤了 {sorted(removed_unique)}"
+        )
+        dropped_in_upgrade = {
+            (name, table)
+            for (name, table, kind) in _ops(upgrade, "drop_constraint", _DROP_CONSTRAINT)
+            if kind == "unique"
+        }
+        re_added_in_downgrade = {
+            (name, table)
+            for (name, table) in _ops(downgrade, "create_unique_constraint", _ADD_UNIQUE)
+        }
+        assert dropped_in_upgrade == re_added_in_downgrade, (
+            f"{name}: upgrade 撤掉的唯一约束 {sorted(dropped_in_upgrade)} 与 downgrade 加回的 "
             f"{sorted(re_added_in_downgrade)} 不一致"
         )
 
