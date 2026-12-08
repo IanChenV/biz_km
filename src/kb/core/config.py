@@ -55,6 +55,14 @@ class Settings(BaseSettings):
     parse_xlsx_max_rows: int = Field(default=20_000, gt=0)
     parse_xlsx_max_cols: int = Field(default=200, gt=0)
 
+    # --- 分块预算：只暴露会改变块形状的四个字段 ---
+    # 字节硬闸与面包屑分隔符刻意不进 env：前者是 Milvus 列宽的事实（代码常量随 schema 走），
+    # 后者只影响一列展示。放进来就等于让 .env 变成第二套算法说明书。
+    chunk_max_tokens: int = Field(default=512, gt=0)
+    chunk_min_tokens: int = Field(default=80, gt=0)
+    chunk_table_max_rows: int = Field(default=60, gt=0)
+    chunk_embed_heading_prefix: bool = True
+
     # --- 阿里云百炼 ---
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
