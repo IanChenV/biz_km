@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 
 import pytest
@@ -439,6 +440,170 @@ def test_fully_blank_table_row_is_skipped_and_counted() -> None:
     assert ParseWarningCode.EMPTY_BLOCK_SKIPPED in doc.warning_codes
 
 
+# --- 表内一致性（行宽、合并坐标、表头错位）------------------------------------------
+
+
+def test_ragged_rows_are_aligned_across_the_whole_table() -> None:
+    """一行超出 `w:tblGrid` 时，宽度是**全表**的属性，不能按行各算各的。
+
+    各算各的会让 `Table` 拿到 `[2, 3]` 的列数而抛裸 `ValueError`——那是用户文件的形状问题，
+    落到 HTTP 层却是 500（`core/errors.py` 只把 `AppError` 映射成 4xx）。
+    """
+    doc = _doc(
+        _table(
+            _cell("甲") + _cell("乙") + _cell("丙"),
+            _cell("a") + _cell("b"),
+            grid=2,
+        )
+    )
+
+    table = _table_of(doc)
+    assert table.rows == (("甲", "乙", "丙"), ("a", "b", ""))
+    assert ParseWarningCode.TABLE_NOT_RECOVERED in doc.warning_codes
+
+
+def test_gridspan_row_widens_the_rows_that_do_not_span() -> None:
+    """首行两格各带 `gridSpan=2`（合计 4 列）时，普通两格行也要补到 4 列。"""
+    span_two = '<w:gridSpan w:val="2"/>'
+    doc = _doc(
+        _table(
+            _cell("甲", props=span_two) + _cell("乙", props=span_two),
+            _cell("a") + _cell("b"),
+            grid=2,
+        )
+    )
+
+    assert _table_of(doc).rows == (
+        ("甲", "甲", "乙", "乙"),
+        ("a", "b", "", ""),
+    )
+
+
+def test_merged_ranges_count_the_kept_rows_not_the_xml_rows() -> None:
+    """跳过空行后，`merged_ranges` 必须仍指向 IR 里的那一行。
+
+    用 XML 行序会同时犯两个错：被回填的那格没人认领（下游当成真重复），
+    而没合并的那一行被标成合并（`ir.py` 里这个字段存在的唯一理由就是区分两者）。
+    """
+    wide = '<w:gridSpan w:val="2"/>'
+    merged_row = f"<w:tc><w:tcPr>{wide}</w:tcPr><w:p>{_run('整行合并一')}</w:p></w:tc>"
+    second = f"<w:tc><w:tcPr>{wide}</w:tcPr><w:p>{_run('整行合并二')}</w:p></w:tc>"
+    doc = _doc(
+        _table(
+            merged_row,
+            _cell("", blank=True) + _cell("", blank=True),
+            second,
+            _cell("甲") + _cell("乙"),
+        )
+    )
+
+    table = _table_of(doc)
+    assert table.rows == (("整行合并一", "整行合并一"), ("整行合并二", "整行合并二"), ("甲", "乙"))
+    assert table.merged_ranges == ("r1c1-c2", "r2c1-c2")
+
+
+def test_vertical_merge_after_a_dropped_row_stays_inside_the_table() -> None:
+    """`vMerge` 的延续行前面若有空行被跳过，坐标不能跑到表外去。"""
+    doc = _doc(
+        _table(
+            _cell("A") + _cell("B"),
+            _cell("", blank=True) + _cell("", blank=True),
+            _cell("C", props='<w:vMerge w:val="restart"/>') + _cell("D"),
+            _cell("", props="<w:vMerge/>", blank=True) + _cell("F"),
+        )
+    )
+
+    table = _table_of(doc)
+    assert table.rows == (("A", "B"), ("C", "D"), ("C", "F"))
+    assert table.merged_ranges == ("r3c1",)
+    row_numbers = [int(match) for match in re.findall(r"r(\d+)", " ".join(table.merged_ranges))]
+    assert max(row_numbers) <= len(table.rows)
+
+
+def test_table_with_no_text_at_all_produces_no_node_but_a_warning() -> None:
+    """整表一行字都没有：不产出 `Table` 节点，但必须留下告警——静默少一张表正是本层要防的。
+
+    零行（`<w:tbl/>`）与「有行但全空」都走这条出口，所以两种形状都要试一次。
+    """
+    blank = _table(_cell("", blank=True) + _cell("", blank=True))
+    no_rows = "<w:tbl><w:tblGrid><w:gridCol/></w:tblGrid></w:tbl>"
+    blank_rows = _doc(_para("正文") + blank)
+    zero_rows = _doc(_para("正文") + no_rows)
+
+    for doc in (blank_rows, zero_rows):
+        assert node_kinds_in(doc.nodes) == (NodeKind.PARAGRAPH,)
+        assert ParseWarningCode.TABLE_NOT_RECOVERED in doc.warning_codes
+
+
+def test_header_declared_on_a_dropped_blank_row_is_not_inherited() -> None:
+    """声明的表头行整行为空被跳过时，不能把第一行数据顶上去当表头。
+
+    表头会被分块层当作列名重复进每个表格分块，标错比不标更坏——所以宁可没有表头。
+    """
+    doc = _doc(
+        _table(
+            _cell("", blank=True) + _cell("", blank=True),
+            _cell("数据一") + _cell("数据二"),
+            _cell("数据三") + _cell("数据四"),
+            header=True,
+        )
+    )
+
+    table = _table_of(doc)
+    assert table.header is None
+    assert table.rows == (("数据一", "数据二"), ("数据三", "数据四"))
+
+
+# --- `w:outlineLvl` 的取值边界 -------------------------------------------------------
+
+
+def _outline_para(text: str, level: int) -> str:
+    return f'<w:p><w:pPr><w:outlineLvl w:val="{level}"/></w:pPr>{_run(text)}</w:p>'
+
+
+def test_outline_level_nine_is_body_text_not_a_heading() -> None:
+    """ECMA-376 的 `outlineLvl` 只有 0-8 是大纲级别，**9 是「正文」哨兵**。
+
+    不筛掉 9 会把整段正文提成标题（`+1` 得 10 再被压到 6 级），并同时污染
+    `heading_inferred` 与 `heading_level_clamped` 两个计数器。
+    """
+    doc = _doc(_outline_para("这是正文段落", 9))
+
+    assert doc.nodes == (Paragraph(text="这是正文段落"),)
+    assert doc.warning_codes == ()
+
+
+def test_style_outline_level_nine_is_not_a_heading() -> None:
+    """`TOCHeading` 在 `python-docx` 自带模板里就是 `outlineLvl=9`（本机实测枚举）：
+    沿样式定义解析时同样不许把它变成标题。
+
+    `outlineLvl` 必须包在 `w:pPr` 里——Word 就是这么写的，直接挂在 `w:style` 下不会被读到。
+    """
+    doc = _doc(
+        _heading("目录", "TOCHeading"),
+        styles=_style(
+            "TOCHeading",
+            name="TOC Heading",
+            inner='<w:pPr><w:outlineLvl w:val="9"/></w:pPr>',
+        ),
+    )
+
+    assert doc.nodes == (Paragraph(text="目录"),)
+    assert doc.warning_codes == ()
+
+
+def test_outline_levels_zero_through_eight_still_become_headings() -> None:
+    """边界另一侧不能顺手改坏：0-8 仍是大纲级别，越过 IR 上限的压到 6 级并留告警。"""
+    doc = _doc(_outline_para("七级大纲", 6) + _outline_para("九级大纲", 8))
+
+    assert doc.nodes == (
+        Heading(text="七级大纲", level=HEADING_LEVEL_MAX),
+        Heading(text="九级大纲", level=HEADING_LEVEL_MAX),
+    )
+    assert ParseWarningCode.HEADING_LEVEL_CLAMPED in doc.warning_codes
+    assert ParseWarningCode.HEADING_INFERRED in doc.warning_codes
+
+
 def test_list_order_comes_from_the_numbering_definition() -> None:
     """`w:numFmt` 才是有序/无序的依据：decimal 是有序，bullet 不是。"""
     doc = _doc(_item("第一项", ilvl=0) + _item("子项", ilvl=1), numbering=_decimal_numbering())
@@ -599,7 +764,7 @@ def test_parser_identity_is_recorded_with_the_rules_revision() -> None:
 
     assert doc.parser == DOCX_PARSER_ID
     assert doc.source_format is SourceFormat.DOCX
-    assert doc.parser_version.endswith("-r1")
+    assert doc.parser_version.endswith("-r2")
 
 
 def test_unopenable_package_becomes_a_parse_failure_with_the_original_reason() -> None:

@@ -142,6 +142,13 @@ IR 先行：解析层输出结构化中间表示（标题层级、表格、代�
   告警（没有可靠触发条件，误报比不发更可害）；表格 bbox 内的行**也在** `extract_text_lines()`
   里，不按 bbox 剔除就是同一份文字既进 `Table` 又进 `Paragraph`；扫描件判据是「字符数为 0 且
   有图像或矩形」，只有线条的页不产占位节点。
+- **DOCX**：`w:outlineLvl` 只有 0-8 是大纲级别，**9 是「正文」哨兵**（python-docx 自带模板的
+  `TOCHeading` 实测就是 9），不筛掉会让一段正文 `+1` 后被压成 6 级标题并附带两个假告警；
+  表宽是**全表**属性，逐行各算各的会让 `Table` 拿到 ragged 行抛裸 `ValueError`，而
+  `core/errors.py` 只把 `AppError` 映射成 4xx，用户文件的形状问题于是变成 500；
+  `merged_ranges` 与表头一律按 **IR 行序**——整行为空的行被跳过后，沿用 XML 行序会把合并标到
+  表外；声明的表头行若正是被跳过的那行就**不认表头**（宁可没有，也不把数据行顶成列名，
+  表头会被分块层当列名重复进每个表格分块）。以上四条改变 IR，`_RULES_REVISION` 已抬到 r2。
 - **XLSX**：不能用 `read_only=True`（该模式的 workbook 没有 `merged_cells`，且 `max_column`
   会被只设格式没赋值的格子撑大）；`merged_cells.ranges` 是 `set`，不排序展开会让 `ir_sha256`
   随进程哈希漂；`ws.max_row` 会因纯格式单元格虚高，所以行列上限只能按**扫描进度**判；公式按

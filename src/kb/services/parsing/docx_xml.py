@@ -188,14 +188,29 @@ def styles_of(raw: bytes) -> dict[str, StyleInfo]:
     return styles
 
 
+#: `w:outlineLvl/@w:val` 的大纲级别区间：0-8 是级别 1-9，9 是「正文」哨兵（见 `outline_in`）
+_OUTLINE_MIN = 0
+_OUTLINE_MAX = 8
+
+
 def outline_in(ppr: Any) -> int | None:
+    """`w:outlineLvl/@w:val` → 大纲级别。**只认 0-8**：ECMA-376 §17.3.1.20 里 0-8 对应大纲
+    1-9 级，而 9 是「正文 / 没有大纲级别」的哨兵值。
+
+    不筛掉 9 的后果是静默造假：`outline + 1` 得 10，被 IR 上限压成 6 级标题，于是一段正文
+    带着两个假告警（`heading_inferred` + `heading_level_clamped`）变成标题，分块层的章节栈
+    跟着错。这不是假想值——`python-docx` 自带模板的 `TOCHeading` 就写着 `outlineLvl=9`
+    （本机枚举该模板 10 个带 outlineLvl 的样式：Heading1-9 是 0-8，TOCHeading 是 9），
+    所以任何带「目录标题」样式的件都会中招。
+    """
     node = ppr.find(w("outlineLvl"))
     if node is None:
         return None
     try:
-        return int(str(node.get(w("val"))))
+        level = int(str(node.get(w("val"))))
     except ValueError:
         return None
+    return level if _OUTLINE_MIN <= level <= _OUTLINE_MAX else None
 
 
 def numbering_of(raw: bytes) -> dict[tuple[str, int], str]:

@@ -82,7 +82,10 @@ __all__ = ["DOCX_PARSER_ID", "parse_docx"]
 #: 写进 DocumentVersion.parser 的标识
 DOCX_PARSER_ID = "python-docx"
 #: 本模块规则的代次，拼进 `parser_version`（第三方版本号不会替我们的抽取口径变更说话）
-_RULES_REVISION = 1
+#: r2：表宽改为全表归一、`merged_ranges` 改用 IR 行序、声明表头落在被跳过的空行时不认表头、
+#: `outlineLvl` 只认 0-8。四者都改变 IR 内容，所以全部 DOCX 件的 `ir_sha256` 会变并被筛成
+#: 需重解析——这是有意的，`content_sha256` 也一起变（错位的表头与假标题本身就是内容差异）。
+_RULES_REVISION = 2
 
 #: 以下常量是「IR 组装口径」而不是 XML 事实，所以留在本文件，不进 docx_xml
 
@@ -333,18 +336,15 @@ def _cell_of(cell: Any) -> tuple[str, int, bool]:
     return text, span, is_continuation
 
 
-def _table_from(state: _State, table: Any) -> None:
-    """`w:tbl` → `Table`。
+def _raw_rows_of(
+    state: _State, table: Any, grid_cols: int
+) -> tuple[list[list[str]], list[tuple[int, int, int]]]:
+    """按 **XML 行序** 产出每行的单元格文本，以及合并区域 `(行号, 列号, 跨度)`。
 
-    宽度对齐：IR 要求各行列数一致，而 Word 表格的宽度基准是 `w:tblGrid`。
-    横向合并按 `gridSpan` 把值复制到跨过的每一列，纵向合并从上往下继承，
-    两者都会记进 `merged_ranges`，让「真的重复」与「合并回填」在 IR 里可区分。
+    区域先记原始行号，等空行被跳过后再重映射（见 `_table_from`）——直接在这里编号就会指错行。
     """
-    grid = table.find(w("tblGrid"))
-    grid_cols = 0 if grid is None else len(grid.findall(w("gridCol")))
-
     rows: list[list[str]] = []
-    merged: list[str] = []
+    regions: list[tuple[int, int, int]] = []
     #: 列号 → 该列当前纵向合并的值。纵向合并的延续格在 XML 里没有文字，只能从上一格带下来
     carried: dict[int, str] = {}
     for row_index, row in enumerate(table.findall(w("tr"))):
@@ -354,37 +354,77 @@ def _table_from(state: _State, table: Any) -> None:
             text, span, is_continuation = _cell_of(cell)
             if is_continuation:
                 text = carried.get(column, "")
-                merged.append(_merge_range(row_index, column, 1))
+                regions.append((row_index, column, 1))
             else:
                 if text or span > 1:
                     carried.update({column + offset: text for offset in range(span)})
                 else:
                     carried.pop(column, None)
                 if span > 1:
-                    merged.append(_merge_range(row_index, column, span))
+                    regions.append((row_index, column, span))
             cells.extend([text] * span)
             column += span
 
         if grid_cols and len(cells) > grid_cols:
-            # 单元格跨度过大导致列数超出 tblGrid 声明：按实际列数对齐（保字优先于保形）
+            # 跨度过大导致列数超出 tblGrid 声明：保字优先于保形，宽度稍后按全表最宽统一补
             state.warn(
                 ParseWarningCode.TABLE_NOT_RECOVERED,
-                f"表格第 {row_index + 1} 行有 {len(cells)} 列，超出 tblGrid 声明的 "
-                f"{grid_cols} 列，按实际列数对齐",
+                f"表格源文件第 {row_index + 1} 行有 {len(cells)} 列，超出 tblGrid 声明的 "
+                f"{grid_cols} 列，按全表最宽对齐",
             )
-        width = max(grid_cols, len(cells))
-        cells = [*cells, *([""] * (width - len(cells)))]
-        if not any(cell.strip() for cell in cells):
+        rows.append(cells)
+    return rows, regions
+
+
+def _align_rows(
+    state: _State, raw_rows: list[list[str]], grid_cols: int
+) -> tuple[list[list[str]], dict[int, int]]:
+    """把各行补成**全表统一宽度**，并给出「原始行号 → IR 行号」的映射。
+
+    宽度不能逐行取 `max(grid_cols, len(cells))`：那样一行超宽、另一行不超宽时 `Table` 会拿到
+    ragged 的行并抛裸 `ValueError`——那是用户文件的形状问题，却会在 HTTP 层变成 500。
+    整行为空的行不留（与 `empty_table_rows` 计数同口径），因此映射必须显式返回。
+    """
+    width = max([grid_cols, *(len(cells) for cells in raw_rows)])
+    rows: list[list[str]] = []
+    kept: dict[int, int] = {}
+    for row_index, cells in enumerate(raw_rows):
+        padded = [*cells, *([""] * (width - len(cells)))]
+        if not any(cell.strip() for cell in padded):
             state.empty_table_rows += 1
             continue
-        rows.append(cells)
+        kept[row_index] = len(rows)
+        rows.append(padded)
+    return rows, kept
+
+
+def _table_from(state: _State, table: Any) -> None:
+    """`w:tbl` → `Table`。
+
+    宽度对齐：IR 要求各行列数一致，基准是 `w:tblGrid` 与实际单元格数的较大者（全表统一）。
+    横向合并按 `gridSpan` 把值复制到跨过的每一列，纵向合并从上往下继承，
+    两者都会记进 `merged_ranges`，让「真的重复」与「合并回填」在 IR 里可区分。
+    """
+    grid = table.find(w("tblGrid"))
+    grid_cols = 0 if grid is None else len(grid.findall(w("gridCol")))
+
+    raw_rows, regions = _raw_rows_of(state, table, grid_cols)
+    rows, kept = _align_rows(state, raw_rows, grid_cols)
+    #: 区域坐标必须是 IR 里的行号：用 XML 行序会让被回填的格没人认领、没合并的行被标成合并
+    merged = tuple(
+        dict.fromkeys(
+            _merge_range(kept[row_index], column, span)
+            for row_index, column, span in regions
+            if row_index in kept
+        )
+    )
     state.merged_regions += len(merged)
 
     if not rows:
         state.warn(ParseWarningCode.TABLE_NOT_RECOVERED, "表格没有任何有内容的行，未产出节点")
         return
 
-    header = _table_header(table, rows)
+    header = _table_header(table, rows, first_row_kept=0 in kept)
     data = rows[1:] if header is not None else rows
     if not data and header is not None:
         # 只有表头：文字还在，按单行表保留（与 Markdown 适配器同一口径）
@@ -396,23 +436,29 @@ def _table_from(state: _State, table: Any) -> None:
         Table(
             rows=tuple(tuple(row) for row in data),
             header=header,
-            merged_ranges=tuple(dict.fromkeys(merged)),
+            merged_ranges=merged,
         )
     )
 
 
-def _table_header(table: Any, rows: list[list[str]]) -> tuple[str, ...] | None:
+def _table_header(
+    table: Any, rows: list[list[str]], *, first_row_kept: bool
+) -> tuple[str, ...] | None:
     """只有文档显式声明了表头才认，不靠「第一行看着像表头」猜。
 
     两条显式信号：行属性里的 `w:tblHeader`（Word 勾选「重复标题行」时写下的），
     或表属性 `w:tblLook/@w:firstRow`（Word 应用带表头的表格样式时写下的）。
     都没有时全部行按数据行处理——**表头文字仍在 IR 里，只是不再单独标注**，
     不丢内容，因此不需要告警；靠「第一行看着像表头」猜则会给错标签。
+
+    两个信号说的都是「XML 的第一行」，所以声明行若因整行没写字而被 `_align_rows` 跳过，
+    就只能不认表头：此时 `rows[0]` 是一条数据行，把它顶成表头等于凭空的语义造假——
+    分块层会拿它给整表每一块当列名，问「这列是什么」时得到的答案来自另一行数据。
     """
-    first = table.find(w("tr"))
-    if first is None:
+    if not first_row_kept:
         return None
-    props = first.find(w("trPr"))
+    first = table.find(w("tr"))
+    props = None if first is None else first.find(w("trPr"))
     declared = props is not None and props.find(w("tblHeader")) is not None
     if not declared:
         look = table.find(f"{w('tblPr')}/{w('tblLook')}")
