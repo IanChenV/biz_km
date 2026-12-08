@@ -67,6 +67,33 @@ def test_utf16_bom_is_trusted_even_though_the_body_is_full_of_nul(
     assert decoded.fell_back is True
 
 
+@pytest.mark.parametrize(
+    ("byteorder", "bom"),
+    [("utf-32-le", b"\xff\xfe\x00\x00"), ("utf-32-be", b"\x00\x00\xfe\xff")],
+)
+def test_utf32_bom_is_read_as_utf32_instead_of_being_mangled(byteorder: str, bom: bytes) -> None:
+    """UTF-32-LE 的签名是 `FF FE 00 00`，**前两个字节与 UTF-16-LE 的签名相同**。
+
+    先试 UTF-16 会把它解成「每个真字符前夹一个 NUL」的正文，且完全不报错：本机实测
+    `"甲方报销".encode("utf-32")` 解出 NUL 打头的字符串，进 IR 后中文全变成占位符，
+    而文档照样是「解析成功、有正文」。UTF-32 必须排在 UTF-16 之前判。
+    无签名的 UTF-32 走不到这一步——NUL 检测先按二进制拒收（已实测）。
+    """
+    decoded = decode_text(bom + _TEXT.encode(byteorder))
+
+    assert decoded.text == _TEXT
+    assert decoded.encoding == byteorder
+    assert decoded.fell_back is True
+
+
+def test_utf16_bom_followed_by_a_real_char_is_not_claimed_by_utf32() -> None:
+    """反过来也不能过判：`FF FE` 之后紧跟的不是 NUL，那就是 UTF-16-LE。"""
+    decoded = decode_text(b"\xff\xfe" + "甲".encode("utf-16-le"))
+
+    assert decoded.text == "甲"
+    assert decoded.encoding == "utf-16-le"
+
+
 def test_utf8_bom_is_stripped_and_not_counted_as_a_guess() -> None:
     decoded = decode_text(b"\xef\xbb\xbf" + _TEXT.encode("utf-8"))
 

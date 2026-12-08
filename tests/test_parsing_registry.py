@@ -164,6 +164,18 @@ def test_utf16_text_without_extension_is_still_text() -> None:
     assert detect_format(raw, file_name="no_extension") is SourceFormat.TEXT
 
 
+def test_utf32_text_without_extension_is_still_text() -> None:
+    """UTF-32 的签名与正文一样充满 NUL，分流仍靠 BOM 而不是「有 NUL 即二进制」。
+
+    UTF-32-BE 的签名以 `00 00` 开头，是最容易被当成二进制的一种件。
+    """
+    for raw in (
+        b"\xff\xfe\x00\x00" + "差旅报销".encode("utf-32-le"),
+        b"\x00\x00\xfe\xff" + "差旅报销".encode("utf-32-be"),
+    ):
+        assert detect_format(raw, file_name="no_extension") is SourceFormat.TEXT
+
+
 def test_corrupt_zip_says_it_could_not_be_read_instead_of_calling_it_office() -> None:
     """`PK` 头 + 坏内容：证据里要写明读不动，而不是当作某个 office 格式硬塞。"""
     raw = b"PK\x03\x04" + b"\x00\x01garbage"
@@ -247,6 +259,20 @@ def test_parse_document_end_to_end_is_a_valid_ir(
     assert doc.source_format is format
     assert doc.char_count > 0
     assert doc.parser and doc.parser_version
+
+
+def test_parse_document_keeps_utf32_text_instead_of_mangling_it() -> None:
+    """UTF-32 件的失败形态是「解析成功但整篇乱码」，所以端到端也得钉一次正文。
+
+    解码顺序出错时告警照发（`fallback_encoding`）、`char_count` 照算非零，只有文字本身
+    不对——这是本层最难发现的一类错，断言必须落在文字上，不能只落在元数据上。
+    """
+    raw = "差旅报销需发票。\n".encode("utf-32")
+
+    doc = parse_document(raw, file_name="制度.txt", limits=ParseLimits())
+
+    assert doc.nodes[0].text == "差旅报销需发票。"  # type: ignore[attr-defined]
+    assert any("utf-32-le" in w.detail for w in doc.warnings)
 
 
 def test_parse_document_surfaces_the_decoded_encoding_as_a_warning() -> None:

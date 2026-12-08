@@ -2,8 +2,9 @@
 
 顺序是刻意的，两个方向都会出错，而两种错的表现完全不同：
 
-1. 先看 BOM。UTF-16 的正文里天然充满 NUL 字节，若先做「含 NUL 即二进制」的判断，
-   正常的 UTF-16 文件会被当成可执行文件拒掉。
+1. 先看 BOM。UTF-16/UTF-32 的正文里天然充满 NUL 字节，若先做「含 NUL 即二进制」的判断，
+   正常的宽字节文件会被当成可执行文件拒掉。而 BOM 之间还有前缀包含关系：UTF-32-LE 的
+   `FF FE 00 00` 头两字节就是 UTF-16-LE 的签名，判定表必须长签名优先（见 `_BOM_CHAIN`）。
 2. 再严格试 UTF-8，失败才退 GB18030。反过来（先猜 GB 系）会让任何 UTF-8 中文文件
    退化成乱码，而且**不会报错**——GB18030 的编码空间足够密，多数 UTF-8 字节串在它
    眼里都是「合法」的，只是意思全错。
@@ -29,7 +30,20 @@ PREFERRED_ENCODINGS: tuple[str, ...] = ("utf-8", "utf-8-sig")
 _UTF8_BOM = b"\xef\xbb\xbf"
 _UTF16_LE_BOM = b"\xff\xfe"
 _UTF16_BE_BOM = b"\xfe\xff"
+_UTF32_LE_BOM = b"\xff\xfe\x00\x00"
+_UTF32_BE_BOM = b"\x00\x00\xfe\xff"
 _NUL = 0x00
+#: 带签名（BOM）的编码判定表。**UTF-32 必须排在 UTF-16 之前**：UTF-32-LE 的签名是
+#: `FF FE 00 00`，头两个字节正是 UTF-16-LE 的签名，先试 UTF-16 就会把整篇正文解成
+#: 「每个字符前夹一个 NUL」的乱码，且不报错、文档看起来有内容。UTF-32-BE 的签名以
+#: `00 00` 开头，若不在这里认出来就会落到 NUL 检测里被当成二进制拒收——两种表现
+#: 都比「按 UTF-32 解」糟。无签名的 UTF-32 仍然按二进制拒收，与无签名 UTF-16 同一口径。
+_BOM_CHAIN: tuple[tuple[bytes, str], ...] = (
+    (_UTF32_LE_BOM, "utf-32-le"),
+    (_UTF32_BE_BOM, "utf-32-be"),
+    (_UTF16_LE_BOM, "utf-16-le"),
+    (_UTF16_BE_BOM, "utf-16-be"),
+)
 
 
 @dataclass(frozen=True)
@@ -58,13 +72,19 @@ def _looks_binary(raw: bytes) -> bool:
     return _NUL in raw
 
 
-def _decode_utf16(raw: bytes, *, byteorder: str) -> str:
+def _decode_bommed(raw: bytes, *, bom: bytes, encoding: str) -> str:
+    """剥掉签名后按该编码**严格**解码。
+
+    签名已经把「这是不是宽字节编码」的不确定性消掉了，所以剩下的失败只有截断，
+    以及「签名与正文不符」的畸形件。两者都报错，不退化成按另一种宽字节猜——
+    猜错的正文不报错，只会带着一篇看起来有内容、其实整篇乱码的 IR 落库。
+    """
     try:
-        return raw.decode(f"utf-16-{byteorder}")
+        return raw[len(bom) :].decode(encoding)
     except UnicodeDecodeError as exc:
         raise DecodeFailedError(
-            "UTF-16 解码失败，文件可能被截断",
-            detail={"encoding": f"utf-16-{byteorder}", "reason": str(exc)[:200]},
+            f"{encoding} 解码失败，文件可能被截断",
+            detail={"encoding": encoding, "reason": str(exc)[:200]},
         ) from exc
 
 
@@ -87,12 +107,10 @@ def decode_text(raw: bytes) -> DecodedText:
     if not raw:
         return DecodedText(text="", encoding="utf-8", fell_back=False)
 
-    if raw.startswith(_UTF16_LE_BOM):
-        text = _decode_utf16(raw[len(_UTF16_LE_BOM) :], byteorder="le")
-        return DecodedText(text=text, encoding="utf-16-le", fell_back=True)
-    if raw.startswith(_UTF16_BE_BOM):
-        text = _decode_utf16(raw[len(_UTF16_BE_BOM) :], byteorder="be")
-        return DecodedText(text=text, encoding="utf-16-be", fell_back=True)
+    for bom, encoding in _BOM_CHAIN:
+        if raw.startswith(bom):
+            text = _decode_bommed(raw, bom=bom, encoding=encoding)
+            return DecodedText(text=text, encoding=encoding, fell_back=True)
     if raw.startswith(_UTF8_BOM):
         body, encoding = _decode_chain(raw[len(_UTF8_BOM) :])
         # BOM 只说明来源是记事本一类工具；签名之后的字节仍按正常链判定，
