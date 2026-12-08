@@ -221,6 +221,31 @@ def table_page(c: canvas.Canvas) -> None:
     c.drawString(72, PAGE_HEIGHT - 240, "Body text below the table.")
 
 
+def straddling_line_page(c: canvas.Canvas) -> None:
+    """一行正文与表格的某一行同处一个水平带，右端伸出表格边界。
+
+    2026-12-08 复现 CRITICAL-6 的版式：表格占 x 72..272、首行带 100..124、次行带 124..148；
+    正文从 x=250 起画，垂直落在次行带上，右端超出表格。真样本里对应「表注挤在最后一行右侧」
+    与「段落横穿侧栏表格」两类。按「整行 + 表格 bbox」排除时这一行**全行消失**——伸出边界的
+    半截既进不了 `Table`（在格子外），也不再是 `Paragraph`（整行被判成了表格内容）。
+    """
+    _grid(c, [["name", "dept"], ["a", "rd"]], 100.0)
+    c.setFont("Helvetica", 11)
+    c.drawString(250, PAGE_HEIGHT - 124, "TAILTEXT beyond the table edge")
+    c.drawString(72, PAGE_HEIGHT - 240, "Body below the table.")
+
+
+def line_into_table_page(c: canvas.Canvas) -> None:
+    """`straddling_line_page` 的镜像：表格画在页面右半，正文从左外侧写进格子。
+
+    两侧都得留：只修「右边超出」而漏掉「左边伸入」的话，同一条排除规则在另一侧
+    仍然整行吞字，而这种不对称在单条用例里看不出来。
+    """
+    _grid(c, [["name", "dept"], ["a", "rd"]], 100.0, x0=200.0)
+    c.setFont("Helvetica", 11)
+    c.drawString(72, PAGE_HEIGHT - 124, "LEFTNOTE that runs into the table")
+
+
 def borderless_columns_page(c: canvas.Canvas) -> None:
     """对齐成列但一条线都不画。实测 `extract_tables()` 返回 `[]`，`text` 策略返回 `None`。"""
     c.setFont("Helvetica", 10)

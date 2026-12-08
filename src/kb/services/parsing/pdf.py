@@ -9,8 +9,14 @@
   `Chunk.page_start` 必须一致，偏移一页不会报错，只会让引用页码整体错一页。
 - **`top` 是距页顶的距离**（PDF 原点在左下，但 pdfplumber 已翻过）：按 `top` 升序即视觉
   自上而下。行与表格的相对顺序靠这个键合并，不靠库的输出顺序。
-- **表格 bbox 内的行同样出现在 `extract_text_lines()` 里**：不按 bbox 剔除，同一份文字
-  会既进 `Table` 又进 `Paragraph`，检索里就是重复块（这是最容易写错、也最难发现的一条）。
+- **表格 bbox 内的行同样出现在 `extract_text_lines()` 里**：不剔除，同一份文字会既进 `Table`
+  又进 `Paragraph`，检索里就是重复块（这是最容易写错、也最难发现的一条）。但剔除只能**按字符、
+  按非空单元格**判，不能按「整行 + 表格 bbox」判：r2 之前就是后者，于是「与表格同一水平带、
+  端头伸出表格」的正文行整行消失——超出格子的半截 `Table` 不认，行又被判成了表格内容，
+  且零告警（实测 `straddling_line_page` 上 `"TAILTEXT" in str(doc.nodes)` 为 False）。字符归属
+  与 `Table.extract` 用同一个判据（字符水平/垂直中点落在单元格框内，`table.py:426-432`），
+  这样「被表格认领的字符」与「进了 Table 节点的字符」是同一个集合；空单元格不认领，
+  因为它的字在 `extract()` 里没有落点，认领了就是真丢。
 - **合并格给 `None`、空单元格给 `''`**（完整框线下实测为 `''`）：两者可区分，所以值按
   `None` 的连续跨度向左回填到整个区域（与 DOCX/XLSX 同一口径），`merged_ranges` 也只在这里落；
   把 `''` 也算成合并会让每张没填满的表都在谎报回填。
@@ -53,6 +59,7 @@ from statistics import median
 from typing import Any
 
 import pdfplumber
+from pdfplumber import utils
 from pdfplumber.page import Page
 
 from ...core.errors import AppError
@@ -78,10 +85,12 @@ __all__ = ["PDF_PARSER_ID", "parse_pdf"]
 #: 写进 DocumentVersion.parser 的标识
 PDF_PARSER_ID = "pdfplumber"
 #: 本模块规则的代次，拼进 `parser_version`（第三方版本号不会替我们的抽取口径变更说话）。
-#: r2 = 新增 `glyph_not_mapped` 告警。抬这一位会让**所有** PDF 的 `ir_sha256` 变化从而被筛成
-#: 「需重解析」，包括那些没有 CID 问题的件——刻意不挑「只重跑受影响的文档」，因为受影响与否
-#: 只有解析一遍才知道，而漏掉一份把占位符当正文的件比多跑一遍贵得多。
-_RULES_REVISION = 2
+#: r2 = 新增 `glyph_not_mapped` 告警；r3 = 表格内容的剔除从「整行 + bbox」改成「字符 + 非空
+#: 单元格」，修掉与表格同一水平带的正文行整行消失（见模块 docstring 第 3 条）。抬这一位会让
+#: **所有** PDF 的 `ir_sha256` 变化从而被筛成「需重解析」，包括那些没有 CID 问题、也没有跨表
+#: 正文的件——刻意不挑「只重跑受影响的文档」，因为受影响与否只有解析一遍才知道，而漏掉一份把
+#: 占位符当正文、或把整行正文当表格吃掉的件，比多跑一遍贵得多。
+_RULES_REVISION = 3
 #: pdfminer 对映射不到 Unicode 的 CID 输出字面量 `(cid:N)`（实测 `/tmp/probe_pdf_cid3.py`）。
 #: 只匹配这个形状，不按「字体是 CID 字体」判：STSong-Light 没有 ToUnicode 但 CMap 可反查，
 #: 抽出来是正常汉字，按字体判会让每份中文 PDF 都在误报
@@ -119,23 +128,31 @@ class _State:
         self.nodes.append(node)
 
 
+#: `(x0, top, x1, bottom)`，与 pdfplumber 的 bbox 口径一致
+_Box = tuple[float, float, float, float]
+
+
 @dataclass(frozen=True)
 class _Line:
-    """一行文本：聚合段落与推层级都只需要这几件事。"""
+    """一行（或一行中被表格切剩下的一个片段）文本。
+
+    `text` 与垂直范围参与分段与层级，`x0` 只作同一 `top` 上的排序键（左到右）。
+    """
 
     text: str
     top: float
     bottom: float
     x0: float
-    x1: float
     size: float
 
 
 @dataclass(frozen=True)
 class _RawTable:
     #: `Table.bbox` 的口径是 `(x0, top, x1, bottom)`（实测）
-    bbox: tuple[float, float, float, float]
+    bbox: _Box
     rows: tuple[tuple[str | None, ...], ...]
+    #: **有字**的单元格框。正文的剔除只按这些框判，不按 `bbox` 判（模块 docstring 第 3 条）
+    filled: tuple[_Box, ...]
 
     @property
     def top(self) -> float:
@@ -174,10 +191,10 @@ def _source_version() -> str:
     return f"{pdfplumber.__version__}-r{_RULES_REVISION}"
 
 
-def _line_size(raw: dict[str, Any]) -> float:
+def _size_of(chars: Sequence[dict[str, Any]]) -> float:
     """一行可能混着字重与上标，取**按字符数最多**的那个字号（众数）。"""
     weights: Counter[float] = Counter()
-    for char in raw.get("chars") or ():
+    for char in chars:
         weights[round(float(char["size"]), _SIZE_PRECISION)] += 1
     if not weights:
         return 0.0
@@ -185,24 +202,78 @@ def _line_size(raw: dict[str, Any]) -> float:
     return size
 
 
-def _page_lines(page: Page) -> tuple[_Line, ...]:
-    """`extract_text_lines()` 的行记录（实测键：`bottom/chars/text/top/x0/x1`）。"""
+def _page_lines(raw_lines: Sequence[dict[str, Any]], cells: Sequence[_Box]) -> tuple[_Line, ...]:
+    """行记录（实测键：`bottom/chars/text/top/x0/x1`）→ 正文行。
+
+    `cells` 是本页所有**非空**单元格的框：落进某个框的字符不算正文，剩下的按连续片段各自成行。
+    被表格切开的正文行两个片段都要留，顺序仍是左到右。一行整行都在格子里就没有正文产出——
+    但**这不代表该页没有文字层**，所以「扫描页」的判定留在调用方按 `raw_lines` 判。
+    """
     lines: list[_Line] = []
-    for raw in page.extract_text_lines():
-        text = str(raw.get("text") or "").strip()
-        if not text:
+    for raw in raw_lines:
+        chars: tuple[dict[str, Any], ...] = tuple(raw.get("chars") or ())
+        outside = [not _in_a_cell(char, cells) for char in chars]
+        if not any(outside):
+            continue  # 整行都是表格内容：`Table` 节点已经表达过它了
+        if all(outside):
+            # 与表格无交集的行沿用库给的整行文本与包围盒，不改一个字的重建方式
+            line = _whole_line(raw)
+            if line is not None:
+                lines.append(line)
             continue
-        lines.append(
-            _Line(
-                text=text,
-                top=float(raw["top"]),
-                bottom=float(raw["bottom"]),
-                x0=float(raw["x0"]),
-                x1=float(raw["x1"]),
-                size=_line_size(raw),
-            )
+        lines.extend(
+            piece
+            for piece in (_span_of_run(run) for run in _kept_runs(chars, outside))
+            if piece is not None
         )
     return tuple(sorted(lines, key=lambda line: (round(line.top, 2), round(line.x0, 2))))
+
+
+def _whole_line(raw: dict[str, Any]) -> _Line | None:
+    text = str(raw.get("text") or "").strip()
+    if not text:  # pragma: no cover - `strip=True` 的行正则要求非空白内容，库不给空行
+        return None
+    return _Line(
+        text=text,
+        top=float(raw["top"]),
+        bottom=float(raw["bottom"]),
+        x0=float(raw["x0"]),
+        size=_size_of(tuple(raw.get("chars") or ())),
+    )
+
+
+def _span_of_run(chars: Sequence[dict[str, Any]]) -> _Line | None:
+    """一行的一个连续片段 → 一条正文行。
+
+    文本必须交给 `utils.extract_text` 重建：`extract_text_lines()` 给的 `chars` **不含**词间
+    补出来的空格（实测 `'name dept city'` 逐字符拼接得 `'namedeptcity'`），直接拼会粘出检索里
+    不存在的词形。`Table.extract` 对单元格做的正是同一件事，两侧口径由此一致。
+    """
+    if not chars:
+        return None
+    text = utils.extract_text(list(chars)).strip()
+    if not text:
+        return None
+    return _Line(
+        text=text,
+        top=min(float(char["top"]) for char in chars),
+        bottom=max(float(char["bottom"]) for char in chars),
+        x0=min(float(char["x0"]) for char in chars),
+        size=_size_of(chars),
+    )
+
+
+def _kept_runs(
+    chars: Sequence[dict[str, Any]], outside: Sequence[bool]
+) -> tuple[tuple[dict[str, Any], ...], ...]:
+    """按「是否正文」把一行的字符切成连续片段（被表格占用的位置断开）。"""
+    runs: list[list[dict[str, Any]]] = []
+    for char, is_outside in zip(chars, outside, strict=True):
+        if not runs or not is_outside:
+            runs.append([])
+        if is_outside:
+            runs[-1].append(char)
+    return tuple(tuple(run) for run in runs)
 
 
 def _page_tables(page: Page) -> tuple[_RawTable, ...]:
@@ -213,7 +284,8 @@ def _page_tables(page: Page) -> tuple[_RawTable, ...]:
     """
     found: list[_RawTable] = []
     for table in page.find_tables():
-        rows = tuple(tuple(row) for row in table.extract())
+        grid = table.extract()
+        rows = tuple(tuple(row) for row in grid)
         if not rows or not any(cell for row in rows for cell in row):
             continue
         box = table.bbox
@@ -221,21 +293,38 @@ def _page_tables(page: Page) -> tuple[_RawTable, ...]:
             _RawTable(
                 bbox=(float(box[0]), float(box[1]), float(box[2]), float(box[3])),
                 rows=rows,
+                filled=_filled_cells(table, grid),
             )
         )
     return tuple(sorted(found, key=lambda item: round(item.top, 2)))
 
 
-def _inside_a_table(line: _Line, tables: Sequence[_RawTable]) -> bool:
-    """行的**垂直中点**落在某个表格 bbox 内且水平方向有重叠，就算表格内容。
+def _filled_cells(table: Any, grid: Sequence[Sequence[str | None]]) -> tuple[_Box, ...]:
+    """`extract()` 里**有字**的那些单元格的框。
 
-    用中点而不是 `top`：跨框线的行（首行文字压在上边框上）两种口径都会误判一侧。
+    两个对齐关系是实测的（`table.py:434-451`）：`grid[i]` 与 `table.rows[i].cells` 逐列对齐，
+    合并格在两处都是 `None`。判「有没有字」用 `grid` 而不是用框：认领一个抽不出字的框，等于把
+    那段字符同时从 `Table` 和 `Paragraph` 里抹掉。
     """
-    middle = (line.top + line.bottom) / 2
-    for x0, top, x1, bottom in (table.bbox for table in tables):
-        if top <= middle <= bottom and line.x0 < x1 and line.x1 > x0:
-            return True
-    return False
+    boxes: list[_Box] = []
+    for values, row in zip(grid, table.rows, strict=True):
+        for value, cell in zip(values, row.cells, strict=True):
+            if cell is None or not (value or "").strip():
+                continue
+            boxes.append((float(cell[0]), float(cell[1]), float(cell[2]), float(cell[3])))
+    return tuple(boxes)
+
+
+def _in_a_cell(char: dict[str, Any], cells: Sequence[_Box]) -> bool:
+    """字符是否被某个非空单元格认领。
+
+    判据逐条照抄 `Table.extract` 的 `char_in_bbox`（`table.py:426-432`）：取字符的水平/垂直中点，
+    `>= 左/上` 且 `< 右/下`。必须与它**完全一致**，否则「被表格认领的字符」与「进了 `Table`
+    节点的字符」两个集合会错开——错开的一侧是重复入库，另一侧是静默丢失。
+    """
+    h_mid = (float(char["x0"]) + float(char["x1"])) / 2
+    v_mid = (float(char["top"]) + float(char["bottom"])) / 2
+    return any(x0 <= h_mid < x1 and top <= v_mid < bottom for x0, top, x1, bottom in cells)
 
 
 def _is_cjk(char: str) -> bool:
@@ -299,18 +388,23 @@ def _page_drafts(page: Page) -> tuple[_Draft, ...]:
     """一页 → 按视觉顺序排好的草稿。"""
     number = page.page_number
     tables = _page_tables(page)
-    lines = _page_lines(page)
+    # 「有没有文字层」只能按库给的行判，不能按过滤后的正文行判：整页只有一张表的版式
+    # （表单、封面、目录页）正文行为空，把它当扫描页就同时丢了表格并谎报「待 OCR」
+    raw_lines = page.extract_text_lines()
 
-    if not lines:
+    if not raw_lines:
         # 没有文字层：位图页或整页底色。有图像/矩形才算扫描页，只有线条的是版式装饰
         return (_ImageDraft(page=number),) if (page.images or page.rects) else ()
+
+    lines = _page_lines(raw_lines, tuple(box for table in tables for box in table.filled))
 
     drafts: list[tuple[float, _Draft]] = [
         (table.top, _TableDraft(page=number, rows=table.rows)) for table in tables
     ]
     # 正文众数只在表格外的行上算：表格字号通常比正文小 1-2pt，把表格里那几十个字算进来
     # 会把「正文」定成表格字号，于是一张 12pt 表题相对它就大了 20%，被升成章节标题
-    outside = [line for line in lines if not _inside_a_table(line, tables)]
+    # 表格字符已在 `_page_lines` 里按单元格剔过，这里剩下的都是正文
+    outside = lines
     body = _body_size(outside)
     for group in _split_paragraphs(outside):
         first = group[0]

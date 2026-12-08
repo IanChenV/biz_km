@@ -6,8 +6,9 @@ reportlab 5.1.3 实测）——版式与表格三轮；CID 字体一档另有 `/
 不是对库行为的回忆。几条决定实现形状的真值：
 
 - `extract_text_lines()` 每行带 `chars`，可按字号聚合；`top` 是**距页顶**的距离；
-- 表格 bbox **内部**的行同样会出现在 `extract_text_lines()` 里 —— 不按 bbox 排除，
-  同一份文字就会既进 `Table` 又进 `Paragraph`，检索里出现重复块；
+- 表格 bbox **内部**的行同样会出现在 `extract_text_lines()` 里 —— 不剔除，同一份文字就会既进
+  `Table` 又进 `Paragraph`，检索里出现重复块；但剔除只能按**字符 + 非空单元格**判，按「整行 +
+  bbox」判会连带吞掉伸出表格边界的半截正文（r3 之前就是后者，见 `straddling_line_page`）；
 - 完整框线下的空格子给 `''`，**缺内框线**的合并格才给 `None` —— 两者可区分，
   所以 `merged_ranges` 只在 `None` 上落；
 - 无框线的对齐列 `extract_tables()` 返回 `[]`（`text` 策略返回 `None`）：不硬造表格；
@@ -46,10 +47,11 @@ from kb.services.parsing.ir import (
     node_kinds_in,
 )
 from kb.services.parsing.limits import ParseLimits
-from kb.services.parsing.pdf import parse_pdf
+from kb.services.parsing.pdf import _span_of_run, parse_pdf
 from kb.services.parsing.registry import parse_document
 from kb.services.parsing.serialize import digest_document
 from pdf_samples import (
+    PAGE_HEIGHT,
     blank_page,
     bold_body_page,
     borderless_columns_page,
@@ -60,11 +62,13 @@ from pdf_samples import (
     heading_page,
     identity_font_pdf,
     image_only_page,
+    line_into_table_page,
     lines_only_page,
     merged_grid,
     multi_heading_page,
     rect_only_page,
     ruled_separator_page,
+    straddling_line_page,
     table_bottom_half,
     table_page,
     table_top_half,
@@ -226,6 +230,81 @@ def test_table_rows_are_not_also_emitted_as_paragraphs() -> None:
     assert "Caption above table" in joined
 
 
+def test_text_outside_the_cells_survives_a_line_that_crosses_a_table() -> None:
+    """与表格同一水平带的正文行不能整行消失（CRITICAL-6）。
+
+    HEAD 上按「行 + 表格 bbox」排除：这一行的垂直中点落在表格带内，整行被当成表格内容剔除，
+    而超出格子的半截又不在 `Table` 里——实测 IR 是 `Table((('name','dept'),('a','TAIL\\nrd')))`
+    加一条无关正文，`"TAILTEXT" in str(doc.nodes)` 为 False 且零告警。
+    """
+    doc = _doc(straddling_line_page)
+    joined = " ".join(_paragraphs(doc))
+
+    assert "beyond the table edge" in joined
+    assert "Body below the table." in joined
+
+
+def test_a_line_running_into_the_table_keeps_its_outside_part() -> None:
+    """镜像方向：正文从左外侧写进格子，格子外的前半截仍是正文。
+
+    只修「右超出」不修「左伸入」的话，同一条排除规则在另一侧照旧整行吞字。
+    """
+    doc = _doc(line_into_table_page)
+
+    assert "LEFTNOTE" in " ".join(_paragraphs(doc))
+
+
+def test_straddling_text_is_neither_lost_nor_counted_twice() -> None:
+    """字符守恒：落在格子里的那截归 `Table`，落在格子外的归 `Paragraph`，两边都不许多。
+
+    断言按「出现次数」而不是按完整串写：哪些字符的中点越过了单元格边界取决于字体度量，
+    钉死前缀会让用例随 pdfminer 版本漂移；`TAIL` 在表格里必然出现一次，正文里再出现一次
+    就是重复入库。
+    """
+    doc = _doc(straddling_line_page)
+    paragraphs = " ".join(_paragraphs(doc))
+    cells = " ".join(cell for table in _tables(doc) for row in table.rows for cell in row)
+
+    assert "TAIL" in cells
+    assert paragraphs.count("TAIL") == 0
+    assert (paragraphs + cells).count("rd") == 1
+
+
+def test_the_fragment_of_a_straddling_line_keeps_the_reading_order() -> None:
+    """残片排在本表之后：表格的首行在这行上面，把残片提到表前就是打乱阅读顺序。"""
+    doc = _doc(straddling_line_page)
+
+    assert [type(node).__name__ for node in doc.nodes] == ["Table", "Paragraph", "Paragraph"]
+
+
+def test_a_whitespace_only_fragment_produces_no_paragraph() -> None:
+    """被表格切剩下的残片若只剩空白，不成段：`Paragraph(' ')` 有 `char_count` 却答不出任何问题。
+
+    白盒调用私有函数是有意为之：reportlab 用字距（不是空格字形）表达词间空隙，写不出「格子外
+    只有一个空格字符」的件（实测 `drawString` 的 `chars` 里没有空格对象），这种字符形态只能
+    直接喂给函数。判据本身是真值：`utils.extract_text` 对单个空格字符返回 `''`（实测）。
+    """
+
+    def _char(text: str) -> dict[str, object]:
+        return {
+            "text": text,
+            "x0": 300.0,
+            "x1": 306.0,
+            "top": 130.0,
+            "bottom": 141.0,
+            "size": 11.0,
+            "upright": True,
+            "doctop": 130.0,
+            "y0": PAGE_HEIGHT - 141.0,
+            "y1": PAGE_HEIGHT - 130.0,
+            "adv": 6.0,
+        }
+
+    assert _span_of_run([_char(" ")]) is None
+    assert _span_of_run(()) is None
+    assert _span_of_run([_char("x")]).text == "x"  # type: ignore[union-attr]
+
+
 def test_merged_cells_are_backfilled_and_recorded() -> None:
     """跨列合并的值回填到整个区域（与 DOCX/XLSX 同一口径），并留下 `merged_ranges`。
 
@@ -246,6 +325,19 @@ def test_empty_cell_is_not_recorded_as_merged() -> None:
 
     assert table.rows[1] == ("b1", "", "b3")
     assert table.merged_ranges == ()
+
+
+def test_a_page_whose_only_text_is_a_table_is_not_waiting_for_ocr() -> None:
+    """整页只有一张合并格表格：正文行被单元格全部认领，但这一页**有**文字层。
+
+    钉的是剔除口径的副作用——按「过滤后的正文行是否为空」判扫描页，表格占满整页的版式
+    （表单、目录）会既出 `Table` 又出 `ImagePlaceholder`，并被后台排进 OCR 队列。
+    """
+    doc = _doc(merged_grid)
+
+    assert _tables(doc) != ()
+    assert ParseWarningCode.SCANNED_PAGE not in doc.warning_codes
+    assert doc.pages_without_text() == ()
 
 
 def test_ruled_grid_without_any_text_does_not_become_a_table() -> None:
@@ -458,13 +550,14 @@ def test_ir_digest_is_stable_across_parses() -> None:
 def test_parser_identity_is_the_library_name_plus_rules_revision() -> None:
     """钉住 `parser_version` 的构造：库版本 + 本模块规则代次。
 
-    r2 = 新增 `glyph_not_mapped` 告警。这一位是**故意**要抬的：抬了以后所有 PDF 的
-    `ir_sha256` 都会变并被筛成「需重解析」，所以改抽取口径时必须显式动这里，不能顺手改完就走。
+    r2 = 新增 `glyph_not_mapped` 告警；r3 = 表格正文的剔除改成按字符 + 非空单元格。这一位是
+    **故意**要抬的：抬了以后所有 PDF 的 `ir_sha256` 都会变并被筛成「需重解析」（`parser_version`
+    在 canonical JSON 里），所以改抽取口径时必须显式动这里，不能顺手改完就走。
     """
     doc = _doc(text_page)
 
     assert doc.parser == "pdfplumber"
-    assert doc.parser_version.endswith("-r2")
+    assert doc.parser_version.endswith("-r3")
     assert doc.char_count > 0
 
 
