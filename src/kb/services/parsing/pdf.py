@@ -2,7 +2,8 @@
 
 与 DOCX 适配器相反，这里**不绕过** `pdfplumber`：它的 `Page` 给的就是我们要的事实
 （字符坐标、行、表格网格），而 PDF 没有可读的结构声明。真正的复杂度不在「怎么取字」，
-在下面这些口径——每一条都有 2026-12-08 三轮离线探针的实测出处，凭印象写会静默出错：
+在下面这些口径——每一条都有 2026-12-08 离线探针的实测出处（版式与表格三轮，CID 字体一档另有
+`/tmp/probe_pdf_cid*.py`），凭印象写会静默出错：
 
 - **页码取 `page.page_number`**（实测从 1 开始），不自己 `index + 1`：IR 的页码口径与
   `Chunk.page_start` 必须一致，偏移一页不会报错，只会让引用页码整体错一页。
@@ -19,8 +20,13 @@
   是我推的」必须是可查的事实，否则章节面包屑错了也无人知道。
 - **不调用 `to_image()`**：渲染整页位图只为「这页有没有内容」会在 800 页的件上吃掉几百 MB，
   而 P2 不做 OCR，`page.images / page.rects` 的计数足够判出「没有文本层」。
+- **字形映射缺失会静默产出占位符**：Type0 + Identity-H 且子集里没有 `ToUnicode` 时，pdfminer 对
+  映射不到的 CID 直接吐 `(cid:N)` 字面量（实测 `/tmp/probe_pdf_cid3.py`），文本非空也不报错——
+  放着不管就是一份「解析成功」的垃圾进索引。所以按**进 IR 的文本**里 `(cid:` 的出现次数聚合成一条
+  `glyph_not_mapped`，占位符原样保留（删掉只会得到一段缺字的正文，更难排查）。判据用占位符而不是
+  「字体是不是 CID 字体」：`STSong-Light` 的件也没有 `ToUnicode`，但 CMap 可反查，抽出的是正常汉字。
 
-三条**已知局限**，P2 明确不解，且刻意**不发** `table_not_recovered` 告警：
+四条**已知局限**，P2 明确不解；前三条也是刻意**不发** `table_not_recovered` 告警的原因：
 
 1. 无框线的对齐列抽不出表格（实测 `extract_tables()` 为 `[]`，`text` 策略返回 `None`），
    双栏版式会被逐行横向拼接成 `'LEFT LINE ONE RIGHT LINE ONE'`。文字一个不少，结构丢失。
@@ -30,11 +36,15 @@
    发一条永不触发或大面积误报的告警，比不发更可害——宁可用测试钉住行为并写进局限。
 3. 跨页表格不合并（实测每页各一张）：合并要猜「这页首行是不是上页的续表」，猜错的表比两张
    表更难排查。
+4. 字形映射只认得出「映射不到」（`(cid:N)` 占位符），认不出「映射错了」：错位给出的是不相干
+   却形似正常的汉字（实测 GB1 排序下 CID 4664 / 5445 → 「综啐」），本层无从判。这类件必须拿
+   真实样本冒烟才能发现，`glyph_not_mapped` 的数量为 0 **不等于**文本正确。
 """
 
 from __future__ import annotations
 
 import io
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -67,8 +77,15 @@ __all__ = ["PDF_PARSER_ID", "parse_pdf"]
 
 #: 写进 DocumentVersion.parser 的标识
 PDF_PARSER_ID = "pdfplumber"
-#: 本模块规则的代次，拼进 `parser_version`（第三方版本号不会替我们的抽取口径变更说话）
-_RULES_REVISION = 1
+#: 本模块规则的代次，拼进 `parser_version`（第三方版本号不会替我们的抽取口径变更说话）。
+#: r2 = 新增 `glyph_not_mapped` 告警。抬这一位会让**所有** PDF 的 `ir_sha256` 变化从而被筛成
+#: 「需重解析」，包括那些没有 CID 问题的件——刻意不挑「只重跑受影响的文档」，因为受影响与否
+#: 只有解析一遍才知道，而漏掉一份把占位符当正文的件比多跑一遍贵得多。
+_RULES_REVISION = 2
+#: pdfminer 对映射不到 Unicode 的 CID 输出字面量 `(cid:N)`（实测 `/tmp/probe_pdf_cid3.py`）。
+#: 只匹配这个形状，不按「字体是 CID 字体」判：STSong-Light 没有 ToUnicode 但 CMap 可反查，
+#: 抽出来是正常汉字，按字体判会让每份中文 PDF 都在误报
+_CID_LITERAL_RE = re.compile(r"\(cid:\d+\)")
 
 #: 行首字号达到本页正文的这么倍才算标题。12pt 表题 / 11pt 正文只差 9%，必须落在阈值外；
 #: 16pt 与 20pt 相对 11/12pt 正文都在 1.3 以上，取值在两档实测之间
@@ -93,6 +110,7 @@ class _State:
     clamped_headings: int = 0
     merged_regions: int = 0
     empty_pages: int = 0
+    unmapped_glyphs: int = 0
 
     def warn(self, code: ParseWarningCode, detail: str, page: int | None = None) -> None:
         self.warnings.append(ParseWarning(code=code, detail=detail, page=page))
@@ -307,6 +325,15 @@ def _page_drafts(page: Page) -> tuple[_Draft, ...]:
     return tuple(draft for _, draft in sorted(drafts, key=lambda item: round(item[0], 2)))
 
 
+def _draft_texts(draft: _Draft) -> tuple[str, ...]:
+    """草稿里最终会进 IR 的文本片段。按这个口径数占位符，才不会数到没进结果的内容。"""
+    if isinstance(draft, _TableDraft):
+        return tuple(cell for row in draft.rows for cell in row if cell)
+    if isinstance(draft, _ImageDraft):
+        return ()
+    return (draft.text,)
+
+
 def _drafts_of(pages: Sequence[Page], state: _State) -> tuple[_Draft, ...]:
     drafts: list[_Draft] = []
     for page in pages:
@@ -321,6 +348,9 @@ def _drafts_of(pages: Sequence[Page], state: _State) -> tuple[_Draft, ...]:
                     "本页没有可抽取的文本层，只有图像/矢量对象；正文未进检索（P2 不做 OCR）",
                     page=draft.page,
                 )
+            state.unmapped_glyphs += sum(
+                len(_CID_LITERAL_RE.findall(text)) for text in _draft_texts(draft)
+            )
         drafts.extend(found)
     return tuple(drafts)
 
@@ -417,6 +447,12 @@ def _aggregate_warnings(state: _State) -> None:
         state.warn(
             ParseWarningCode.EMPTY_BLOCK_SKIPPED,
             f"{state.empty_pages} 页没有任何可抽取内容（空白页或只有版式装饰），未产出节点",
+        )
+    if state.unmapped_glyphs:
+        state.warn(
+            ParseWarningCode.GLYPH_NOT_MAPPED,
+            f"{state.unmapped_glyphs} 处字形映射不到 Unicode，IR 里是 (cid:N) 占位符而不是文字"
+            "（字体子集缺 ToUnicode）；占位符原样保留，删掉只会得到一段缺字的正文",
         )
 
 

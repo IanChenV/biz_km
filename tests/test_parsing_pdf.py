@@ -1,7 +1,9 @@
 """PDF 适配器：文本层、有框线表格、扫描件检测与版式局限。
 
-断言的出处是 2026-12-08 三轮离线探针（pdfplumber 0.11.11 / pdfminer.six 20260107 /
-reportlab 5.1.3 实测），不是对库行为的回忆。几条决定实现形状的真值：
+断言的出处是 2026-12-08 的离线探针（pdfplumber 0.11.11 / pdfminer.six 20260107 /
+reportlab 5.1.3 实测）——版式与表格三轮；CID 字体一档另有 `/tmp/probe_pdf_cid*.py` 数份，
+可复现的输出与两档失败形态记在 `pdf_samples.py: identity_font_pdf` 的 docstring 里，
+不是对库行为的回忆。几条决定实现形状的真值：
 
 - `extract_text_lines()` 每行带 `chars`，可按字号聚合；`top` 是**距页顶**的距离；
 - 表格 bbox **内部**的行同样会出现在 `extract_text_lines()` 里 —— 不按 bbox 排除，
@@ -13,11 +15,17 @@ reportlab 5.1.3 实测），不是对库行为的回忆。几条决定实现形�
 - 双栏版式会被逐行横向拼接（`'LEFT LINE ONE RIGHT LINE ONE'`）—— P2 不分栏，见下；
 - 框线齐全但没写字的网格照样被 `find_tables()` 认成表（给 `[['',''],['','']]`）——空表要丢；
 - 声明了 `/Title ()` 的件给空串而不是缺键，`untitled` / `anonymous` 则是 reportlab 的占位值；
-- 坏输入统一抛 `PdfminerException`（伪 PDF 头、非 PDF、空串、截断件四类都是）。
+- 坏输入统一抛 `PdfminerException`（伪 PDF 头、非 PDF、空串、截断件四类都是）；
+- 无 `ToUnicode` 的 Identity-H 子集字体映射不到时，抽出来的是字面量 `(cid:N)`（文本非空、不抛）；
+  而 reportlab 的 `STSong-Light` 也没有 `ToUnicode`，却因保留 `UniGB-UCS2-H` 引用抽出正常汉字——
+  所以判据只能是占位符本身，不能是「字体是不是 CID 字体」。
 
 **已知局限（用测试钉住行为，不假装能判定）**：无框线表格与多栏版式的结构在 P2 丢失，
 文字一个不少。不给它发告警是因为没有可靠的触发条件——能画出网格线的页 pdfplumber 基本都
 抽得出，抽不出的页与正文段落无法区分；发一条永不触发或大面积误报的告警，比不发更可害。
+字形映射失败里也只钉得住可判的那一半：`(cid:N)` 占位符发 `glyph_not_mapped`；错位映射
+（实测 GB1 排序下 CID 4664 / 5445 → 「综啐」）给出的是看着正常的汉字，本层判不出来，
+这类件只能靠真实样本冒烟发现。
 """
 
 from __future__ import annotations
@@ -50,6 +58,7 @@ from pdf_samples import (
     empty_cell_table_page,
     empty_grid_page,
     heading_page,
+    identity_font_pdf,
     image_only_page,
     lines_only_page,
     merged_grid,
@@ -334,6 +343,49 @@ def test_fully_scanned_document_is_not_an_empty_parse_failure() -> None:
     assert doc.pages_without_text() == (1,)
 
 
+# --- 字形映射失败（无 ToUnicode 的 CID 字体）---------------------------------------
+
+
+def test_cid_literals_are_kept_verbatim_but_reported() -> None:
+    """映射不到的 CID 会变成字面量 `(cid:N)`（实测），不抛异常也不留痕。
+
+    留着原文而不是删掉：删了就得到一段缺字的正文，比看得见占位符更难排查。真正要做的是
+    **让它可数**——否则一份中文全是 CID 的件会被当成「解析成功」进索引。
+    """
+    doc = parse_pdf(identity_font_pdf([40000, 40001, 40002]), ParseLimits())
+
+    assert _paragraphs(doc) == ("(cid:40000)(cid:40001)(cid:40002)",)
+    hits = [
+        warning for warning in doc.warnings if warning.code is ParseWarningCode.GLYPH_NOT_MAPPED
+    ]
+    assert len(hits) == 1
+    assert hits[0].detail.startswith("3 处")
+
+
+def test_glyph_warning_aggregates_instead_of_one_per_occurrence() -> None:
+    """逐处告警会让一份满篇占位符的件产出上百条同样记录，与其余聚合口径一致。"""
+    doc = parse_pdf(identity_font_pdf(list(range(1, 10))), ParseLimits())
+
+    hits = [
+        warning for warning in doc.warnings if warning.code is ParseWarningCode.GLYPH_NOT_MAPPED
+    ]
+    assert len(hits) == 1
+    assert hits[0].detail.startswith("9 处")
+
+
+def test_readable_chinese_cmap_does_not_trigger_the_glyph_warning() -> None:
+    """`chinese_page` 用 STSong-Light，没有 ToUnicode 但 CMap 可反查，抽出的是正常汉字。
+
+    这条是误报闸门：判据只能是「进 IR 的文本里有 `(cid:` 字面量」，不能是「字体是 CID 字体」。
+    """
+    doc = _doc(chinese_page, text_page)
+
+    assert ParseWarningCode.GLYPH_NOT_MAPPED not in doc.warning_codes
+    headings = [node.text for node in doc.nodes if isinstance(node, Heading)]
+    assert headings[0] == "差旅报销制度"
+    assert any("员工须在三十日内提交报销单。" in text for text in _paragraphs(doc))
+
+
 # --- 上限与坏输入 ------------------------------------------------------------------
 
 
@@ -404,10 +456,15 @@ def test_ir_digest_is_stable_across_parses() -> None:
 
 
 def test_parser_identity_is_the_library_name_plus_rules_revision() -> None:
+    """钉住 `parser_version` 的构造：库版本 + 本模块规则代次。
+
+    r2 = 新增 `glyph_not_mapped` 告警。这一位是**故意**要抬的：抬了以后所有 PDF 的
+    `ir_sha256` 都会变并被筛成「需重解析」，所以改抽取口径时必须显式动这里，不能顺手改完就走。
+    """
     doc = _doc(text_page)
 
     assert doc.parser == "pdfplumber"
-    assert doc.parser_version.endswith("-r1")
+    assert doc.parser_version.endswith("-r2")
     assert doc.char_count > 0
 
 

@@ -131,8 +131,14 @@ IR 先行：解析层输出结构化中间表示（标题层级、表格、代�
 
 会静默出错的形态（每条都是本机实测，不是旧印象）：
 
-- **PDF**：CID / 无 ToUnicode 字体会抽成乱码且不报错；无框线表格（只有对齐或只有横线）
-  `find_tables()` 返回空，只能退化成正文——因此 PDF 侧刻意**不发** `table_not_recovered`
+- **PDF**：无 ToUnicode 的 Identity-H 子集字体有两种静默失败。映射不到的 CID 被 pdfminer 吐成
+  字面量 `(cid:N)`（文本非空、不报错），已按占位符出现次数聚合成一条 `glyph_not_mapped` 告警，
+  占位符原样留在 IR 里；**错位映射判不出来**——实测 GB1 排序下 CID 4664/5445 抽成「综啐」，
+  看着是正常汉字，这一档只能靠真实样本复核。判据必须是占位符而不是「字体是不是 CID 字体」：
+  reportlab 的 `STSong-Light` 同样没有 `ToUnicode`，但保留 `UniGB-UCS2-H` 引用，抽出照常。
+  加这条告警把 `_RULES_REVISION` 抬到 r2，代价是全部 PDF 的 `ir_sha256` 变化并被筛成需重解析，
+  这是刻意的选择。无框线表格（只有对齐或只有横线）`find_tables()` 返回空，只能退化成正文——
+  因此 PDF 侧刻意**不发** `table_not_recovered`
   告警（没有可靠触发条件，误报比不发更可害）；表格 bbox 内的行**也在** `extract_text_lines()`
   里，不按 bbox 剔除就是同一份文字既进 `Table` 又进 `Paragraph`；扫描件判据是「字符数为 0 且
   有图像或矩形」，只有线条的页不产占位节点。

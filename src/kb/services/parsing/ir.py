@@ -107,6 +107,11 @@ class ParseWarningCode(StrEnum):
     #: 超出 `HEADING_LEVEL_MAX` 的标题被压平。Word 的内置标题样式到 9 级，IR 只到 6 级，
     #: 7-9 级的标题若不落痕就会与 6 级混在一起，分块层的章节栈因此无从区分
     HEADING_LEVEL_CLAMPED = "heading_level_clamped"
+    #: PDF 里有字形映射不到 Unicode（Type0 + Identity-H 且无 ToUnicode 的子集字体）。
+    #: 抽出来的是 `(cid:N)` 字面量，文本非空、不报错，所以只能靠占位符本身判。另一档失败
+    #: 判不出来：错位映射给出的是不相干的汉字（实测 GB1 排序下 CID 4664/5445 → 「综啐」），
+    #: 那种形态只能靠真实样本复核，见 `parsing/pdf.py` 的模块 docstring
+    GLYPH_NOT_MAPPED = "glyph_not_mapped"
     #: 数据行的单元格数超过分隔行声明的列数，多出的单元格**没进 IR**。
     #: markdown-it 对这类单元格不生成 token（本机实测：两列表头的 `| 1 | 2 | 3 |`
     #: 里 `3` 在 token 流与 HTML 中都不存在），所以这是真丢字，只能留痕不能找回

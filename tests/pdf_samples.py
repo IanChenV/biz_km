@@ -258,3 +258,59 @@ def table_top_half(c: canvas.Canvas) -> None:
 
 def table_bottom_half(c: canvas.Canvas) -> None:
     _grid(c, [["r2c1", "r2c2"], ["r3c1", "r3c2"]], 100.0, cell_width=120)
+
+
+def identity_font_pdf(codes: Sequence[int], *, ordering: str = "Identity") -> bytes:
+    """手搓一页 Type0 + Identity-H **且没有 ToUnicode** 的 PDF，内容流按给定 CID 出字。
+
+    reportlab 造不出这份文件：它的 CID 字体走 `UnicodeCIDFont`，写出的件虽然也没有
+    `/ToUnicode`（实测 `b"ToUnicode" not in raw`），但保留了 `UniGB-UCS2-H` 的 CMap 引用，
+    pdfminer 能反查回汉字，抽取完全正常（`/tmp/probe_pdf_cid.py` A 组抽出「中文」）。
+    真正会静默出错的形态是「子集化嵌入 + Identity-H + 无 ToUnicode」——Word 打印到 PDF、
+    扫描件二次处理、老排版系统产出的中文件常是这个形状，此时 CID 与 Unicode 之间无表可查。
+
+    实测四组结果（`/tmp/probe_pdf_cid3.py`，2026-12-08 复跑确认）：
+
+    - `ordering="Identity"` + CID 1..3 → `'(cid:1)(cid:2)(cid:3)'`，字面量占位符；
+    - `ordering="GB1"` + CID 40000..40002（越界）→ `'(cid:40000)(cid:40001)(cid:40002)'`；
+    - `ordering="GB1"` + CID 1..3 → `'!"'`（3 个码只出 2 个字，且与原文无关）；
+    - `ordering="GB1"` + CID 4664 / 5445 → `'综啐'`（看着像正常汉字，其实是错位的字）。
+
+    两档都不抛异常、不留痕迹，所以前者（字面量）可以用 `(cid:` 判出来记告警，后者（错位）
+    判不出来——那一档只能靠真实样本复核，本层不假装能识别。
+    """
+    hexed = "".join(f"{code:04X}" for code in codes)
+    content = f"BT /F1 14 Tf 30 60 Td <{hexed}> Tj ET\n".encode()
+    widths = " ".join(f"{code} [1000]" for code in codes)
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 120] "
+        b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length " + str(len(content)).encode() + b" >>\nstream\n" + content + b"endstream",
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /FakeGB /Encoding /Identity-H "
+        b"/DescendantFonts [6 0 R] >>",
+        b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /FakeGB /CIDSystemInfo "
+        b"<< /Registry (Adobe) /Ordering (" + ordering.encode() + b") /Supplement 2 >> "
+        b"/FontDescriptor 7 0 R /DW 1000 /W [" + widths.encode() + b"] /CIDToGIDMap /Identity >>",
+        b"<< /Type /FontDescriptor /FontName /FakeGB /Flags 4 /FontBBox [0 -200 1000 800] "
+        b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+    ]
+    body = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = []
+    for number, payload in enumerate(objects, start=1):
+        offsets.append(len(body))
+        body += f"{number} 0 obj\n".encode() + payload + b"\nendobj\n"
+    cross_reference_at = len(body)
+    size = len(objects) + 1
+    body += f"xref\n0 {size}\n".encode() + b"0000000000 65535 f \n"
+    for offset in offsets:
+        body += f"{offset:010d} 00000 n \n".encode()
+    body += (
+        b"trailer\n<< /Size "
+        + str(size).encode()
+        + b" /Root 1 0 R >>\nstartxref\n"
+        + str(cross_reference_at).encode()
+        + b"\n%%EOF\n"
+    )
+    return bytes(body)
