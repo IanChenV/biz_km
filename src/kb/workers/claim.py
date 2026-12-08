@@ -1,0 +1,200 @@
+"""领取与续租：一条 `SELECT ... FOR UPDATE SKIP LOCKED` 加同事务内的状态改写。
+
+谓词的三条口径，每一条都对应一个「建出来看着对、其实队列在静默死亡」的形态：
+
+1. **只认 `status = pending`。** 模型 docstring 里那句 `WHERE status IN (pending, running)`
+   描述的是索引形状，不是领取条件。把 running 纳进来就需要第二个租期判定，而
+   `reclaim_stale` 已经有一个——两处判同一件事，迟早分叉，分叉的方向是「第二个 worker
+   领走了正在跑的任务」。代价是「崩溃过、租约已到期的任务」必须先被 `reclaim_stale` 退回
+   pending 才可能被再领，所以**部署循环必须周期调用回收**，否则那条任务永远躺在 running。
+2. **`run_after IS NULL` 必须可领。** 列默认就是 NULL（`job.py:60`），漏掉 `OR ... IS NULL`
+   分支时 `NULL <= now` 求值为 UNKNOWN，**新入队的任务一条都领不到**，且不报错、不超时、
+   后台里只是一排安静的 pending。这是本模块最贵的一行。
+3. **`ORDER BY run_after, id`。** `run_after` 升序时 NULL 排在最前（2026-12-08 在 MySQL 8.4
+   上复核：`ORDER BY run_after ASC` 的首批行全是 `run_after IS NULL`），语义是「无延迟 = 最急」。
+   不带 `id` 兜底的话同 `run_after` 的多行由优化器决定先后，两个 worker 的领取次序随执行计划漂，
+   压测与排查对不上号。这个兜底**不额外付排序成本**：实测两个候选计划（`(status, run_after)`
+   与 `(run_after)`）的 EXPLAIN 里都没有 filesort——InnoDB 二级索引末尾隐含主键，正好接着
+   `run_after` 给出 `id` 序。
+
+`attempts` 在**领取时** +1，不在失败时 +1。这条决定连着 `settle.py` 的 `>= max_attempts`：
+一个每次把进程搞崩的 handler 从不「失败」，只在回收时被发现，如果计数挂在失败上，它就会
+无限重跑。
+
+`locked_at` 与 `started_at` 都由**调用方传入的 naive UTC** 写，不用 `func.now()`：`now()` 取
+会话时区（实测设成 `+08:00` 立刻偏 8 小时），而租约判定是拿它跟应用侧时间比的，混用会让
+租期凭空差 8 小时——方向取决于会话时区，可能永远不超时，也可能刚领走就被回收。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from types import MappingProxyType
+
+from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.orm import Session
+
+from ..db.models import IngestJob
+from ..db.models.enums import JobKind, JobStatus
+from ..db.models.job import CLAIM_TIMEOUT_SECONDS
+from .checks import require_limit, require_naive_utc, require_positive_id, require_worker_id
+
+__all__ = [
+    "CLAIM_BATCH_LIMIT",
+    "CLAIM_TIMEOUT_SECONDS",
+    "ClaimedJob",
+    "claim_next_jobs",
+    "renew",
+]
+
+#: 一次轮询最多领几条。不是并发度——并发度由进程数与 `run_once(limit=...)` 决定
+CLAIM_BATCH_LIMIT = 10
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimedJob:
+    """领取到那一刻的行快照。
+
+    给 handler 的是 DTO 而不是 ORM 实体：实体在 session 里，handler 顺手 `job.status = ...`
+    就能把状态机改掉，而状态机只允许本模块写。`payload` 用 `MappingProxyType` 罩住——
+    它是 JSON 列的 dict，handler 往里塞中间结果会连同 job 一起被 flush 掉。
+
+    `attempts` 是**本次领取之后**的计数（与库里那一行一致），所以「第 1 次跑」是 1。
+    """
+
+    job_id: int
+    tenant_id: int
+    kind: JobKind
+    document_id: int | None
+    version_id: int | None
+    payload: object
+    attempts: int
+    max_attempts: int
+    dedupe_key: str | None
+    started_at: datetime | None
+    worker_id: str
+    claimed_at: datetime
+
+
+def _snapshot(row: IngestJob, worker_id: str, now: datetime) -> ClaimedJob:
+    return ClaimedJob(
+        job_id=row.id,
+        tenant_id=row.tenant_id,
+        kind=JobKind(row.kind),
+        document_id=row.document_id,
+        version_id=row.version_id,
+        payload=MappingProxyType(dict(row.payload or {})),
+        attempts=row.attempts,
+        max_attempts=row.max_attempts,
+        dedupe_key=row.dedupe_key,
+        started_at=row.started_at,
+        worker_id=worker_id,
+        claimed_at=now,
+    )
+
+
+def _coerce_kinds(kinds: Sequence[JobKind] | None) -> tuple[JobKind, ...] | None:
+    """None = 不按 kind 过滤；给了就逐个转成枚举，不认识的值当场报错。
+
+    报错而不是让它退化成「不过滤」：`kinds=["emebd"]` 这种拼写错误如果静默通过，
+    结果是全队任务都能领，一个只装了 embed handler 的 worker 会把 parse 任务领到失败终态。
+    """
+    if kinds is None:
+        return None
+    coerced: list[JobKind] = []
+    for kind in kinds:
+        if isinstance(kind, JobKind):
+            coerced.append(kind)
+            continue
+        try:
+            coerced.append(JobKind(kind))
+        except ValueError as exc:
+            raise ValueError(f"kind 必须是 JobKind 或其 value（收到 {kind!r}）") from exc
+    return tuple(coerced)
+
+
+def _due_clause(now: datetime) -> ColumnElement[bool]:
+    """到点 = `run_after IS NULL` 或 `run_after <= now`。NULL 那一半不是可选项。"""
+    return or_(IngestJob.run_after.is_(None), IngestJob.run_after <= now)
+
+
+def claim_next_jobs(
+    session: Session,
+    *,
+    worker_id: str,
+    now: datetime,
+    kinds: Sequence[JobKind] | None = None,
+    limit: int = CLAIM_BATCH_LIMIT,
+) -> tuple[ClaimedJob, ...]:
+    """领走最多 `limit` 条到点的 pending 任务，置为 running 并返回快照。
+
+    `FOR UPDATE SKIP LOCKED`：别的 worker 正锁着的行**直接跳过而不是等锁**——worker 池里
+    排队等锁会让每条任务的处理延迟变成「前面所有人之和」，而这里根本不需要那几行。
+    **SQLite 会静默丢掉这个子句**（不报错，编译结果里没有它），所以本函数的并发正确性
+    只能在真 MySQL 上证，见 `tests/test_workers_claim_mysql.py`。
+    2026-12-08 在 MySQL 8.4 上的实测：连接 A 领 10 条不提交，连接 B 同样语句 1.9ms 领到
+    另外 10 条、与 A **零重叠**；把 `SKIP LOCKED` 去掉后 B 等满 `innodb_lock_wait_timeout`
+    被服务端拒成 1205——这一句才是「不重领」的真正来源，`FOR UPDATE` 单独存在只保证互斥。
+
+    只 `flush` 不 `commit`：租约要与 handler 的写入落在同一个事务里，否则「领取已提交、
+    进程在跑 handler 前挂掉」会留下一条没人持有的 running 任务，等满整个租期才被回收。
+    """
+    worker = require_worker_id(worker_id)
+    moment = require_naive_utc(now, "now")
+    count = require_limit(limit)
+    wanted = _coerce_kinds(kinds)
+    if wanted is not None and not wanted:
+        # 空集合是「这个 worker 只跑这些 kind」，不是「不加过滤」
+        return ()
+
+    conditions = [IngestJob.status == JobStatus.PENDING, _due_clause(moment)]
+    if wanted is not None:
+        conditions.append(IngestJob.kind.in_(wanted))
+
+    rows = list(
+        session.scalars(
+            select(IngestJob)
+            .where(*conditions)
+            .order_by(IngestJob.run_after.asc(), IngestJob.id.asc())
+            .limit(count)
+            .with_for_update(skip_locked=True)
+        )
+    )
+
+    claimed: list[ClaimedJob] = []
+    for row in rows:
+        row.status = JobStatus.RUNNING
+        row.locked_by = worker
+        row.locked_at = moment
+        row.attempts = row.attempts + 1
+        # 只在首次置位：重领覆盖它就把「排队多久」与「跑了多久」合成一个数了
+        if row.started_at is None:
+            row.started_at = moment
+        claimed.append(_snapshot(row, worker, moment))
+    session.flush()
+    return tuple(claimed)
+
+
+def renew(session: Session, *, job_id: int, worker_id: str, now: datetime) -> bool:
+    """把租约推前到 `now`。返回是否续上了。
+
+    租期不从这里进参数：`CLAIM_TIMEOUT_SECONDS` 是「多久没回写算崩溃」的唯一口径，再开一个
+    `lease_seconds` 就等于允许两者不一致，而它俩一旦不一致，回收与续租就各说各话。
+
+    **返回 bool 而不是抛错**：续租失败在 worker 循环里是常规分支（租约已被回收，下一步就该
+    放弃这条任务），做成异常会让每个正常竞争结果都要 try/except。但调用方**必须**检查返回值：
+    `False` 意味着你已经不是持有者，接下来既不该 `succeed` 也不该 `fail`（那两者会抛
+    `LeaseLostError`），只该丢弃自己手里的工作结果。
+    """
+    worker = require_worker_id(worker_id)
+    moment = require_naive_utc(now, "now")
+    row = session.get(IngestJob, require_positive_id("job_id", job_id))
+    if row is None:
+        return False
+    if row.status != JobStatus.RUNNING or row.locked_by != worker:
+        return False
+    row.locked_at = moment
+    session.flush()
+    return True
