@@ -4,7 +4,7 @@
 因此 chunk 正文、IR 的存放位置、每行所属的向量语义空间都必须落 MySQL——
 一旦「只有向量库里有文本」，索引损坏就再也重建不回来。
 
-三处刻意的设计决定：
+四处刻意的设计决定：
 
 1. 分块正文不入库即不可检索。embedding 丢了可以重算，正文丢了只能重新上传，
    所以 version 只记 IR 的对象存储坐标，chunk 记切好后的文本。
@@ -12,6 +12,10 @@
    不报错只是不对；没有这一列，排查「检索结果莫名变差」时无从下手。
 3. `document.current_version_id` 与 `document_version.document_id` 互为外键，
    形成环。用 use_alter 打破建表顺序依赖；删版本时置空指针而不是删文档。
+4. `chunk.chunking_config_sha256` 用 NOT NULL + 空串哨件，**故意违反**本仓库
+   「缺失用 None 而不是空串」的偏好。理由在这一列是筛选谓词（`!= :digest`）而不是载荷：
+   可空会让三值逻辑把历史行整批静默排除在「需重切」之外。对照 `chunk.node_indices`——
+   它是载荷、从不进谓词，所以走可空。两列一严一松，取舍写在各自的列注释里。
 """
 
 from __future__ import annotations
@@ -30,6 +34,11 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+)
+from sqlalchemy import (
+    # 别名是必需的，不是风格：`Chunk` 类体内就有名为 `text` 的列，类体里直接写 `text("''")`
+    # 解析到的是那个 `MappedColumn`，import 期即 `TypeError: 'MappedColumn' object is not callable`
+    text as sa_text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -276,6 +285,35 @@ class Chunk(TimestampMixin, TenantMixin, Base):
     # 层级检索（小块召回、大块喂模型）指回父块；不设级联删除，父块独立管理
     parent_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("chunk.id", ondelete="SET NULL")
+    )
+    # 重切闸的落点：本行是在哪个 `ChunkConfig.digest()` 下切出来的。
+    #
+    # 取 NOT NULL + 空串哨件而**不是**可空，是被筛选谓词决定的：重切扫描写的是
+    # `chunking_config_sha256 != :digest`，若该列可空，SQL 三值逻辑会让 `NULL != 'x'` 求值为
+    # UNKNOWN，历史行**一条都不入选**——「该重切的没重切」是最难发现的那一侧错。
+    # 这与仓库一般偏好（空串 vs None 用 None 表缺失）相反，代价是「未知」与「算出来是空串」
+    # 在这一列上无法区分，而 digest 恒为 64 位十六进制，空串只可能是「没记过」。
+    #
+    # 不建索引：全库通常只有一两个取值（选择度接近 0），索引只会拖慢写入。
+    #
+    # `server_default` 必须是 `sa_text("''")` 而不是空串：SQLAlchemy 把裸字符串**原样**拼进 DDL，
+    # `server_default=""` 渲染出的是 `DEFAULT`（后面什么都没有），建表语句当场不合法。
+    # 别名 `sa_text` 的原因见文件头 import 处（被本类的 `text` 列遮蔽）。
+    chunking_config_sha256: Mapped[str] = mapped_column(
+        String(SHA256_HEX_MAX_LENGTH),
+        nullable=False,
+        server_default=sa_text("''"),
+        comment="重切闸：本行由哪个 ChunkConfig.digest 切出，空串表示历史行未记录",
+    )
+    # 贡献本块的 IR 节点下标（升序 int 列表），引用溯源与「第几页没进检索」都靠它。
+    #
+    # 可空**不是**语义选择而是 DDL 约束逼出来的：MySQL 8.4 的 JSON 列不接受字面量 DEFAULT，
+    # 要 NOT NULL 只能写 `server_default=sa_text("(json_array())")`，而那串在测试用的 SQLite 上
+    # 不是合法 DDL（`conftest.py` 直接 create_all）。所以这里是「NULL = 未知」，
+    # 写路径（services/indexing）恒赋值，判读时与 chunking_config_sha256 一起看。
+    # 同样不建索引：这一列从不进谓词。
+    node_indices: Mapped[list[int] | None] = mapped_column(
+        JSON, comment="贡献本块的 IR 节点下标，升序；NULL 表示迁移前的历史行"
     )
 
     version: Mapped[DocumentVersion] = relationship(back_populates="chunks")

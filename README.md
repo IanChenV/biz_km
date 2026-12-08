@@ -1,3 +1,4 @@
+
 # biz-km
 
 企业级智能知识库：把散落的制度文档、台账、手册导进来，做成带权限的混合检索与 RAG 问答，
@@ -19,14 +20,14 @@ Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 rea
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | P3-1 完成（分块纯函数层 + IR 落库/回读 + RustFS） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿。入库编排（ORM 写 `Chunk`、worker claim 循环、Embedding + Milvus upsert）是 P3-2，尚未开始 |
+| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 的 MySQL 半边完成 | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核。**余下**：Embedding 通路实测、Milvus upsert、版本就绪判定、`ingest_job` claim 循环（P3-2 第二轮） |
 | P4 | 检索与 RAG 生成 | 未开始（失败控制已就位） | `llm/` 三个模块有测试，但没有调用方 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **1158 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
+门禁口径是 **1208 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
 RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆盖已写出来的部分，
 不代表产品链路可用，也不是契约——加用例它就会变，别拿它当断言。
 
@@ -95,8 +96,11 @@ cp .env.example .env
 make migrate       # alembic upgrade head
 ```
 
-只有一个迁移 `0001_initial`，产出 21 张表。改模型后用 `make revision m=xxx` 生成，并必须重跑
-`make test`——`tests/test_migrations.py` 会离线比对「模型侧 DDL」与「迁移侧 SQL」是否逐语句等价。
+迁移有两个：`0001_initial`（21 张表）与 `0002_chunk_plan_columns`（给 `chunk` 补
+`chunking_config_sha256` / `node_indices` 两列，不加索引）。改模型后用 `make revision m=xxx` 生成，
+并必须重跑 `make test`——`tests/test_migrations.py` 会离线比对「模型侧 DDL」与「迁移侧 SQL」是否
+逐语句等价，并**遍历全部 revision**（列级 `ALTER` 会被折进对应 `CREATE TABLE` 再比，只放宽列位置、
+不放宽列定义）。
 
 ### 5. 跑起来
 
@@ -142,6 +146,7 @@ src/kb/
 ├── services/
 │   ├── acl/            权限判定，全仓唯一的一处
 │   ├── chunking/       IR → 分块草案（纯函数：config 预算 / tokens 估算 / split 切分 / engine 装配）
+│   ├── indexing/       分块草案 → `chunk` 表（同步 Session、两遍写父链、前缀复用保主键）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
 ├── vectorstore/        Milvus 连接、集合 schema、过滤表达式
@@ -181,7 +186,10 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 查询 → services/retrieval（dense + BM25 → RRF → rerank）→ services/generation（引用 + 拒答）
 ```
 
-`services/chunking` 与 `services/storage` 已就位（P3-1），`services/indexing` 是 P3-2。P1 早就把
+`services/chunking` 与 `services/storage` 已就位（P3-1），`services/indexing` 的 **MySQL 半边**已就位
+（P3-2 第一轮）：它把 `ChunkPlan` 落进 `chunk` 表并回填 `chunk_count`，但这一轮**还不算「入库完成」**——
+embedding 与 Milvus upsert、版本就绪（`status=READY` / `indexed_at`）是第二轮，所以写完的块默认
+`is_active=False`，由调用方显式声明可见性。P1 早就把
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
@@ -199,7 +207,8 @@ ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_
 ## 测试与门禁
 
 五道都要绿：`make lint`、`make fmt`、`make type`、`make test`、`make test-cov`。
-覆盖率下限 80%，解析层与分块层要求 90%（纯函数、无外部依赖，可达）。
+覆盖率下限 80%，解析层、分块层与入库写路径要求 90%（前两者是纯函数、无外部依赖；后者靠同步
+SQLite fixture 真跑真断，可达）。
 
 `@pytest.mark.integration` 标记的用例默认 skip（`RUN_INTEGRATION=1` 才跑），所以 `make test` 不依赖
 容器在跑。这与「离线 DDL 比对」和「真库复核」分两层是同一个口径：混在一层里就会变成 CI 绿了但其实
@@ -211,7 +220,10 @@ ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_
 ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的默认值其实只有秒精度。
 
 改模型后需要手工重跑一次真库复核（起 MySQL 8.4 → `upgrade head` → `downgrade base` →
-`alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。
+`alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。最近一次是 2026-12-08 随 `0002` 跑的：
+8.4.13 上 `ADD COLUMN node_indices JSON NULL` 直接通过、`chunk` 有数据时 `downgrade base` 只剩
+`alembic_version`、`alembic check` 无待办变更，对象数「仅模型表 21 张 / 260 列」与离线侧逐字对上
+（口径与残留盲区见 CLAUDE.md 的「迁移与模型的一致性怎么证」）。
 
 ## 本机环境的已知坑
 

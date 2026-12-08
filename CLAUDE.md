@@ -150,22 +150,43 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
   执行时炸——2026-12-07 在 MySQL 8.4 上实测到，已补一条结构规则拦住同类写法。
 - 别拿空 SQLite 的反射当日常 `alembic check` 的替身：CHECK 与 ENUM 在 SQLite 侧不可见。
 
-真库复核（mirror 起 MySQL 8.4）已跑过一次，结论：`upgrade head` → 21 表 / 259 列 / 32 外键
-/ 91 索引 / 1 CHECK，`downgrade base` 只剩 `alembic_version`，`alembic check` 无待办变更；
-全库 collation 均为 `utf8mb4_0900_ai_ci`，中文列注释往返正常，ENUM 拒非法值（strict），
-环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 都在真实 INSERT 上验证过。
-这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
+第二个 revision（`0002_chunk_plan_columns`）落地时把门禁从「假设全仓只有一个 revision」升级成
+**遍历 `migrations/versions/*.py`**，并新增**列级 ALTER 折叠**：模型侧把新列渲染进
+`CREATE TABLE chunk`，迁移侧是独立的 `ALTER TABLE chunk ADD COLUMN`，不折就必然红。折叠的口径是
+**只放宽列位置，不放宽列定义**——MySQL 的 `ADD COLUMN` 不带 `AFTER` 只能追加到列表末尾，位置差异是
+物理事实不是漂移；但被挪动那条的**定义文本必须两边逐字符相等**，否则「列宽/可空性/默认值/注释漂移」
+会被归一化洗掉。因此配套三条：`test_folding_does_not_hide_a_column_spec_drift`（改定义必红）、
+`test_chunk_column_order_is_pinned`（模型侧声明序写成 21 个列名字面量钉住，只有被 ALTER 动过的表
+需要，其余表的列序仍由逐字符相等约束）、认不出的 ALTER 形状一律 `AssertionError`（与
+`_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟）。`ALTER TABLE ... ADD
+CONSTRAINT` **不折**——两侧各有一条独立语句，折了会让两侧同时缺失，变成假绿。另有一条反假绿守卫：
+`_ops()` 核对「`op.<verb>(` 出现次数 == 正则命中组数」，因为失配返回空集会让「空集 == 空集」恒真
+（实测把引号判定写成只认单引号 + 去掉次数核对，门禁就变成 2 passed 的静默假绿）。迁移文件本身
+引号风格不一致（0001 是 alembic 模板的单引号，0002 经 ruff format 是双引号），判定式两者都要认。
 
-离线侧同一批对象数出来是 **21 表 / 258 列 / 32 外键**（`Base.metadata` 直接累加，`kb.db.base`，
-另 `import kb.db.models` 才注册全）。与真库的 259 列差的那 1 列就是 `alembic_version.version_num`
-——alembic 建的版本表只有这一列（`Impl.version_table_impl`，`.venv/.../alembic/ddl/impl.py:166-179`
-只声明了它一个 `Column`；该方法在 alembic 各方言与本项目内都没有被覆盖，实测只有一处定义一处调用），
-而它不在 `Base.metadata` 里。所以这不是模型与迁移漂移（两条 DDL 流逐语句等价已由门禁证明），而是两次统计的**口径**不同：
-真库那条把版本表算进了列数却没算进表数。原查询文本没留档，无法复核它的 WHERE，改模型后重跑真库时
-请显式分列「模型表」与「含 alembic_version」两组数，别再留一个孤零零的 259。索引那一栏（真库 91）
-**没有**对上：离线只有 60 个 `Index` 对象 + 20 个 `UniqueConstraint` + 21 个主键，凑不出 91，且
-`information_schema.statistics` 是按索引的**列**出行而非按索引出行，多列索引会重复计数。因此 91 这个
-数只能当作「当时那条查询的真实返回」，不能拿来跟模型侧比对——要比就重跑真库并同时留下 SQL 文本。
+真库复核（mirror 起 MySQL 8.4，实测 8.4.13）在 P3-2 第一轮又跑了一遍，对象数**分两栏写清口径**：
+**仅模型表 21 张 / 260 列 / 32 外键 / 1 CHECK**，**含 `alembic_version` 则 22 张 / 261 列**——版本表只有
+`version_num` 一列（`Impl.version_table_impl`，`.venv/.../alembic/ddl/impl.py:166-179` 只声明了它一个
+`Column`，且不在 `Base.metadata` 里），离线侧 `Base.metadata` 累加出来的 260 与真库的「仅模型表」260
+**逐字对上**，此前那个「259 vs 258」的差一列就是这两栏被混用造成的，不是模型与迁移漂移。索引那一栏
+这次同时留了两个口径：`count(distinct table_name, index_name)` 是 **113**，`information_schema.statistics`
+的出行数是 **146**（后者按索引的**列**出行，多列索引会重复计数）。P1 那轮留下的「91 索引」既不是这两个
+数之一，也没有留档 SQL，只当历史文本看，不要拿来跟模型侧比对（模型侧是 60 个 `Index` 对象 +
+20 个 `UniqueConstraint` + 21 个主键）。其余仍是 P1 已验的事实：全库 collation `utf8mb4_0900_ai_ci`、
+中文列注释往返正常（本轮重确认 `chunk.chunking_config_sha256` 的注释从 `information_schema` 逐字回来）、
+ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 在真实 INSERT 上验证过。
+
+本轮新增的真库断言（SQLite 证不了的三条，全部通过）：
+
+- `ALTER TABLE chunk ADD COLUMN node_indices JSON NULL` 在 8.4 上直接执行通过，写回 `[0]` 读回
+  `json_type` 为 `ARRAY`——「可空 JSON 是唯一能在两套 DDL 流都成立的形状」这条由真库确认，不只是没炸。
+- `write_chunks` 整条路径打到真 InnoDB：三块两遍写入的父链、`uq_chunk_version_ordinal` 下「先 flush
+  删除再插入」的收缩（reused `(0,)` / inserted `(1,)` / deleted 2 / 保留行主键不变）、`chunk_count` 回填，
+  以及第二遍把已失效的 `parent_id` 清成 NULL，与 SQLite 上的断言一致。
+- `chunk` 表**有数据**（2 行）时 `downgrade base` 仍然通过且只剩 `alembic_version`，随后
+  `upgrade head` → `alembic check` 报 `No new upgrade operations detected`。
+
+这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
 
 `utf8mb4_0900_ai_ci` 的代价要记着：实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的唯一索引
 区分不了大小写与重音（`kb-40` 与 `KB-40` 撞 `uq_knowledge_base_tenant_slug`）。需要大小写
@@ -242,8 +263,17 @@ token 是估算不是真分词：本机无 Qwen 词表，`dashscope` 的 `tokeni
 
 重切闸是 `ChunkConfig.digest()`，只覆盖影响 text 内容的字段（`_RECUT_FIELDS` +
 `CHUNK_RULES_REVISION` + 估算器版本）；`path_separator` 只改一列、`max_text_bytes` 只影响告警，
-两者**不入** digest。**本轮零迁移**：digest 由编排层写进 `ingest_job.payload` 与日志，
-`chunking_config_sha256` 列留给下一轮与 `Chunk` 的其他列需求一起走。超 `max_text_bytes` 的块
+两者**不入** digest。**digest 自 P3-2 第一轮起落进 `chunk.chunking_config_sha256`**（NOT NULL +
+`DEFAULT ''`，迁移 `0002_chunk_plan_columns`）：该列是重切扫描的筛选谓词，若可空则
+`NULL != :digest` 求值为 UNKNOWN，历史行会被**静默排除在「需重切」之外**——那个错误方向最难发现，
+所以空串是有意取的「未记录」哨件，与仓库一般的「空串 vs None」偏好相反。同批新增的
+`chunk.node_indices` 反而是 `JSON NULL`：MySQL 8.4 的 JSON 列不接受字面量 `DEFAULT`，要 NOT NULL
+只能写 `server_default=text("(json_array())")`，而那串在测试用的 SQLite 上不是合法 DDL
+（`tests/conftest.py` 直接 `create_all` 会当场炸）；写路径恒赋值，所以 NULL 有两种成因
+（迁移前的历史行 / 绕过写路径的手工行），判读时要与 `chunking_config_sha256` 一起看，不能只看它。
+**两个新列都不建索引**（digest 全库通常一两个取值、选择度接近 0；`node_indices` 从不进谓词），
+由 `tests/test_indexing_chunks.py` 的「索引集合与上一轮逐条相同」钉住——否则「加列顺手加索引」
+会把一个 0 收益的决定变成永久成本。超 `max_text_bytes` 的块
 **不截断不丢弃**，照常发射并挂 `OVER_MILVUS_TEXT_CAP` note——分块只留痕，拒整版还是放行由编排裁决。
 
 **两个字节数不是一回事，别互相顶替**：`MILVUS_TEXT_SAFE_BYTES=12288` 是索引侧舒适区（按 Milvus
@@ -288,6 +318,49 @@ ordinal, detail)`），而 `_FINGERPRINT_FORMAT` 只掺在首段里代表「字�
 渲染（回填值已在行内，去解析两套适配器专有格式会引入新的漂移链，留后台展示）；源文件从 7 开始
 编号这类列表起始值 IR 没记，不猜；v1 不做 overlap（相邻块拼接顶替，P5 评测显示跨块断裂再加
 `overlap_tokens`）。
+
+### 入库写路径（`services/indexing`，P3-2 第一轮）
+
+这一层是 ORM 之前最后一站，也是唯一**允许**在签名里出现 `Session` 与模型类的服务层（分块层
+刻意不允许）。两条已定的边界：
+
+- **同步 `Session`，不是 `AsyncSession`**。理由不是省事：`aiosqlite` 未安装（`uv.lock` 零命中），
+  异步 DB 代码在现有 `db_session` fixture 上一行都跑不了，与本轮「每行新代码真跑真断」直接冲突；
+  入库天然是独立 worker 进程，`Settings.mysql_sync_dsn` 已存在（`migrations/env.py:24` 在用），
+  `pymilvus.MilvusClient` 本身也是同步客户端。Web 侧继续用 `core/db.py` 的异步引擎，互不牵动。
+  翻案条件写在 `indexing/__init__.py` 的 docstring 里（装 aiosqlite 且 worker 改异步），
+  别把它当疏漏「顺手修成 async」。
+- **`config_digest` 由调用方显式传入**，写路径不 `ChunkConfig.from_settings`：后者会把
+  `Settings` 拽进服务层，正是分块层那条边界的反面。构造期用 `_SHA256_HEX_RE` 钉 64 位小写十六进制
+  （写坏它等于把重切闸换成噪声：大写或短串永远不等于任何 `digest()` 的输出，那批行会被反复判成
+  「需重切」，而没人能看出是谁写坏的）。
+
+写入语义是**前缀复用的 reconcile，不是整批替换**。决定性理由不是性能，是主键：
+`vectorstore/schema.py` 的 Milvus 主键就是 `chunk.id`（`auto_id=False`），而
+`ingest_job.attempts/max_attempts` 意味着重跑是常态路径——整批替换会让内容一字未变的分块换掉
+主键，派生索引里那批向量立刻变成对不上号的孤儿。`reused_ordinals` 与 `inserted_ordinals` 分开返回
+也是同一条：前者是 P3-2b 的「这几行不必重新 embed」，后者是「这几行要算向量」，混成一个数就都没了。
+`text_sha256` 在这里第一次被当**行身份**消费，但命中只说明向量对得上正文，**不说明元数据没变**
+（改一次 `path_separator` 只重写 `section_path` 一列，而它恰恰不入 digest），所以命中行仍要就地
+UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_COLUMNS`），否则一次「元数据刷新」
+在 binlog 里变成整行改写，重切排查时看不出谁真的变了。父链分两侧看：分块引擎 v1 **恒置
+`parent_ordinal=None`**（P3-1 那句「本轮恒为 None」说的是引擎，不是列的能力），而写路径按**有父链**
+实现、由用例真跑两遍协议，别因为引擎暂时不产出父子就把第二遍当死代码删掉。
+
+**「按 ordinal 降序 delete 能保住父链」这条已被本机实测推翻（2026-12-08）**：同一 mapper 的多条
+`session.delete` 会被 unit of work 合成一次 executemany，发射顺序由 SQLAlchemy 决定而不是我请求的顺序
+（实测两条 `DELETE FROM chunk WHERE chunk.id = ?` 的 params 是 `[(3,), (4,)]`，即插入序，与写的
+`reversed()` 相反）。真正的保障是 `parent_ordinal < ordinal` 加上「保留段是前缀」：删除段内部的
+瞬时 `SET NULL` 只落在紧接着同批删掉的行上，保留行一条都碰不到
+（`test_deleting_the_tail_never_touches_a_kept_row_parent` 断的是这个结果，放宽那条不变式它就会红）。
+但**先 flush 删除再插入**仍是必须的：`uq_chunk_version_ordinal` 立即生效，而新行的 ordinal 与被删段重叠，
+不能指望 unit of work 自己把 DELETE 排到 INSERT 前面。
+
+事务边界属于调用方（只 flush 不 commit，worker 要把写块与记 job 进度放进同一个 unit of work）；
+`DocumentVersion.status` / `indexed_at` **不碰**——本轮写完只是「块落住了」，就绪要等 embedding
+与 upsert 之后判定。不可入库的块整版拒收（`ChunkUnstorableError`，422），不摘块：`ChunkPlan`
+要求 ordinal 从 0 稠密，摘一块就破坏稠密性且节点覆盖不再完整。版本行不存在/跨租户/库里 ordinal
+不稠密都报 `ChunkWriteStateError`（409，与 `storage.load_ir` 的「两侧不一致指向该修的那一侧」同族）。
 
 ### IR 落库与回读（`services/storage`）
 
@@ -438,8 +511,17 @@ P0 基座 → P1 数据模型 → P2 解析 IR → P3 分块/向量化/入库 �
 P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 → P8 企微机器人入口。
 后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。
 
-P3 分两轮：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成；
-**P3-2 = ingestion 编排**，含 `ChunkDraft → Chunk` 的两遍 ORM 写入（父行先 flush 才拿得到 id）、
-自建 `ingest_job` claim 循环（复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900`
-+ `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列**）、Embedding 通路实测
-与 Milvus upsert。`chunking_config_sha256` 列也在 P3-2 随 `Chunk` 的其他列需求一起走迁移。
+P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成。
+**P3-2 又拆两轮**：
+
+- **P3-2 第一轮（已完成，2026-12-08）= 纯 MySQL 半边**：`0002_chunk_plan_columns` 补
+  `chunk.chunking_config_sha256` 与 `chunk.node_indices` 两列（不建索引），`services/indexing` 的
+  `ChunkDraft → Chunk` 两遍 ORM 写入（父行先 flush 才拿得到 id）+ 前缀复用 reconcile +
+  `version.chunk_count` 回填，迁移门禁升级为「遍历全部 revision + 列级 ALTER 折叠」。零新增依赖，
+  每条断言在现有同步 `db_session` fixture 上真跑，另加一轮真 MySQL 8.4 复核。
+- **P3-2 第二轮（未开始）= 向量半边 + job**：Embedding 通路实测（compatible-mode `/embeddings` 的
+  batch 上限与 `dimensions` 接受度，本机无凭据只有 401）、Milvus upsert、版本就绪判定
+  （`status=READY` / `indexed_at`），以及自建 `ingest_job` claim 循环（复用
+  `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
+  `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列**）——claim 循环是 P3-2 里
+  唯一在现有同步 SQLite fixture 上证不了的一块，故与写路径分开收口。
