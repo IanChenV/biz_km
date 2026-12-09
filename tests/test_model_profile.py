@@ -76,13 +76,26 @@ def test_chat_token_budget_excludes_output_reserve() -> None:
     assert profile.chat_token_budget == 7168
 
 
-def test_cache_key_distinguishes_thinking_and_temperature() -> None:
+def test_cache_key_distinguishes_every_field_that_shapes_the_request() -> None:
+    """客户端缓存键漏掉任何一个影响请求形状的字段，都是「拿到别人的参数且零报错」。
+
+    `max_output_tokens` 是 P4 生成层补上的一项：同模型同温、只有输出上限不同的两个档位，
+    此前共享同一个键，先建的客户端会把另一个档位的上限盖掉。正对照（同参数必同键）与
+    `max_context_tokens` 的反向断言同样必要——前者挡住「键里塞满无关字段也算通过」，
+    后者钉住「不进请求的字段不该在键里」，否则一个纯粹的预算改动会让客户端白白重建。
+    """
     base = make()
     hotter = make(temperature=0.9)
     thinking = make(enable_thinking=True)
+    longer = make(max_output_tokens=4096)
+    same = make()
+    budget_only = make(max_context_tokens=8192)
 
     assert base.cache_key != hotter.cache_key
     assert base.cache_key != thinking.cache_key
+    assert base.cache_key != longer.cache_key
+    assert base.cache_key == same.cache_key
+    assert base.cache_key == budget_only.cache_key
 
 
 def test_default_profile_falls_back_to_settings_values() -> None:

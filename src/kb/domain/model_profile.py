@@ -93,8 +93,17 @@ class ModelProfile:
 
     @property
     def cache_key(self) -> str:
-        """模型客户端按此键复用，避免每次请求重建连接。"""
-        return f"{self.llm_model}|{self.enable_thinking}|{self.temperature}"
+        """模型客户端按此键复用，避免每次请求重建连接。
+
+        键里必须有**每一个影响请求形状的字段**，否则「同模型同温、只有输出上限不同」的两个
+        档位会共享同一个客户端，其中一个拿到另一个的上限且零报错。`max_output_tokens` 是
+        2026-12-09 补进来的（P4 生成层第一次消费这些参数时发现的缺口）。
+        `max_context_tokens` 与 `rerank_*` 不在键里：前者只用于我们自己的预算算术、不进请求，
+        后者打的是另一条通路（`llm/rerank.py`），不与 chat 客户端同源。
+        """
+        return (
+            f"{self.llm_model}|{self.enable_thinking}|{self.temperature}|{self.max_output_tokens}"
+        )
 
     @property
     def chat_token_budget(self) -> int:
