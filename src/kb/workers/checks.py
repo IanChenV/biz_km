@@ -7,7 +7,9 @@
 
 - naive UTC：`UTCDateTime` 存的是裸值，而 `now()` 取的是**会话时区**（实测把会话设成
   `+08:00` 后立刻偏移 8 小时）。所以这一层所有时间入参都拒绝 tz-aware，避免「数字看着对、
-  时刻差 8 小时」的租约与退避——那类错在元数据上完全看不出来。
+  时刻差 8 小时」的租约与退避——那类错在元数据上完全看不出来。**实现不在本文件**，
+  它跟着 `utc_now` / `UTCDateTime` 住在 `db/models/common.py`，这里 re-export；
+  清单留着是因为「worker 层有没有时钟校验」必须能在一个文件里看全。
 - 正整数 id 与非空 worker_id：`locked_by` 是持有者校验的唯一凭据，两个 worker 的标识
   撞成同一个（空白串、或被非 strict 模式截断的超长进程名）时，`renew` / `fail` 会替对方改写行。
 - 有限的正秒数：`heartbeat` 的拍间隔与 `loop` 的轮询 / 回收 / 退避间隔共用同一份判据，
@@ -21,7 +23,13 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+
+#: naive UTC 那条守卫的实现在 `db/models/common.py`，紧挨 `utc_now` 与 `UTCDateTime`——
+#: 「这一列怎么存」与「入参必须长什么样」必须是同一句话，见那里的 docstring。
+#: 本模块 re-export 它，`workers/` 的六个调用点照旧从这儿取；留在 `__all__` 里也是有意的，
+#: 入口校验的**清单**要能在一个文件里看全，少一眼就会有人以为「worker 层没有时钟校验」
+#: 而再写一份。
+from ..db.models.common import require_naive_utc
 
 __all__ = [
     "BATCH_LIMIT_MAX",
@@ -56,22 +64,6 @@ BATCH_LIMIT_MAX = 100
 
 #: 截断后保留的头部长度，剩下的位置留给「被截断了」这句话与原始长度
 _ERROR_KEEP_LENGTH = 900
-
-
-def require_naive_utc(value: datetime, name: str) -> datetime:
-    """naive UTC 才收。tz-aware 的 `now` 是调用方的 bug，不是用户的输入。
-
-    这里不「顺手 `value.replace(tzinfo=None)`」：一个 aware 入参说明上游已经混了两套时钟，
-    把它洗成 naive 就是把故障藏起来，租约错 8 小时而没人报错。
-    """
-    if not isinstance(value, datetime):
-        raise ValueError(f"{name} 必须是 datetime（收到 {type(value).__name__}）")
-    if value.tzinfo is not None:
-        raise ValueError(
-            f"{name} 必须是 naive UTC（收到带时区的 {value.isoformat()}），"
-            "这一层的时间列按裸 UTC 存储，不做任何时区换算"
-        )
-    return value
 
 
 def require_positive_id(name: str, value: object) -> int:
