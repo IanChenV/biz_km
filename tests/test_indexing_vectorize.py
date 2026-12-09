@@ -10,7 +10,7 @@ handler 的用例（`tests/test_workers_handlers.py`）共用一份。那不是�
 handler 那条要证的是「它装出来的 target 真能驱动这套 RPC」，复制替身就等于让 handler 用
 自己那份契约验自己。
 
-九条重点，每条对应一个会静默出错的形状：
+十条重点，每条对应一个会静默出错的形状：
 
 1. **守卫先于任何 RPC**：参数与现状不合格时索引一条没被碰过。半版写进索引、MySQL 一条
    没动的现场，比直接失败难收拾得多（下一次跑会把那半版当成完整的一版）。
@@ -27,22 +27,29 @@ handler 那条要证的是「它装出来的 target 真能驱动这套 RPC」，
 8. **只 flush 不 commit**，结算与上层的 job 进度在同一个 unit of work 里。
 9. **不写索引里没有的列**：`section_path` / `heading` / `page_start` / `page_end` 是
    MySQL 的引用列，索引 schema 没这几列，`prepared_row` 会当未声明字段直接拒。
+10. **放行前重读主体集**（`vectorize` 口径 9）：烧向量那几秒里 ACL_RECOMPUTE 可以整篇跑完，
+    收尾若还按作业开始时那份集合覆盖，索引会回到旧集且**指纹自洽**，撤销就此滞留。落点第十节。
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import String, Update, cast, delete, select
+from sqlalchemy import String, Update, cast, delete, event, select
+from sqlalchemy.dialects import mysql
 
 import factories as f
+from kb.core.errors import ConflictError
 from kb.db.models import Chunk, DocumentAcl, DocumentVersion
+from kb.db.models.enums import AclSource, PrincipalType
 from kb.llm.call import ModelCallError
 from kb.llm.policy import RetryPolicy
-from kb.services.acl.index_state import read_acl_index_state
+from kb.services.acl.index_state import acl_version_of, read_acl_index_state
+from kb.services.indexing.acl_sync import _ACL_REWRITE_MAX_ROWS
 from kb.services.indexing.errors import ChunkNotIndexableError, VectorWriteStateError
 from kb.services.indexing.target import EMBEDDING_MODEL_MAX_LENGTH, VectorWriteTarget
 from kb.services.indexing.vectorize import ChunkSource, plan_vector_sync, vectorize_version
@@ -97,6 +104,7 @@ def _call(
     target: VectorWriteTarget,
     *,
     now: datetime = _NOW,
+    on_report: Callable[[Any], None] | None = None,
 ) -> Any:
     return vectorize_version(
         session,
@@ -106,6 +114,7 @@ def _call(
         now=now,
         retry=RetryPolicy(max_attempts=1),
         sleeper=lambda _: None,
+        on_report=on_report,
     )
 
 
@@ -118,6 +127,7 @@ def _run(
     log: list[str] | None = None,
     target: VectorWriteTarget | None = None,
     now: datetime = _NOW,
+    on_report: Callable[[Any], None] | None = None,
 ) -> SimpleNamespace:
     """跑一遍完整编排，把四个当事人一起交回给断言。"""
     resolved_world = world if world is not None else plant_vectorizable(session)
@@ -132,6 +142,7 @@ def _run(
         resolved_embedder,
         target if target is not None else _target_for(resolved_world),
         now=now,
+        on_report=on_report,
     )
     return SimpleNamespace(
         world=resolved_world,
@@ -1025,3 +1036,236 @@ def test_the_result_counts_the_rows_the_version_has_not_the_rows_it_touched(
     assert run.result.chunk_count == len(run.result.embedded_ordinals) + len(
         run.result.reused_ordinals
     )
+
+
+# ---------------------------------------------------------------------------
+# 十、放行前重读主体集（vectorize 口径 9）
+# ---------------------------------------------------------------------------
+
+
+def _mid_run(action: Callable[[], None]) -> Callable[[Any], None]:
+    """把「烧向量的那几秒里有人改完了授权」塞进编排。
+
+    注入点选 `on_report`：它在**第一批 embedding 算成之后**回调，正落在「首读主体集」与
+    「放行前的重读」之间，也就是这条口径要说的那段时间。只触发一次是有意的——批大小是 2，
+    两批的现场里回调两次会让「改成 B」变成「加两次东西」，断言的对象就含混了。
+
+    走真 Session 而不是 monkeypatch `read_acl_index_state`：重读**本身**是 `index_state` 的契约，
+    这里要证的是编排有没有去读、读到之后怎么办。把被测的读换掉，两条都证不了。
+    """
+    fired: list[bool] = []
+
+    def _hook(_report: Any) -> None:
+        if not fired:
+            fired.append(True)
+            action()
+
+    return _hook
+
+
+def _grant_mid_run(session: Any, world: SimpleNamespace, ref: str) -> None:
+    """追加一条主体，等价于一次跑完的 ACL_RECOMPUTE（加授权方向）。"""
+    session.add(
+        DocumentAcl(
+            tenant_id=world.tenant.id,
+            document_id=world.document.id,
+            principal_type=PrincipalType.DEPARTMENT.value,
+            principal_ref=ref,
+            source=AclSource.LEVEL.value,
+        )
+    )
+    session.flush()
+
+
+def _revoke_mid_run(session: Any, world: SimpleNamespace) -> None:
+    """清空该文档的物化集，等价于「部门撤销 + 作者也没了」那一档（清空方向）。"""
+    session.execute(
+        delete(DocumentAcl).where(
+            DocumentAcl.tenant_id == world.tenant.id,
+            DocumentAcl.document_id == world.document.id,
+        )
+    )
+    session.flush()
+
+
+def _index_writes(index: IndexStub) -> list[str]:
+    """索引侧每次**写**按发生顺序压成标签：`full` / `principals` / `visible` / `delete`。
+
+    后两类在替身上是同一个 `upsert_partial`，只能按提交的行分——而「主体集校正排在放行之前」
+    这条顺序要的正是这个区分。第六节那条 `log[-3:] == [...]` 能分辨，是因为那一支只有一类
+    partial；本轮两支并发交叠后，光看标签就看不出谁先谁后。
+    """
+    order: list[str] = []
+    for label, kwargs in index.calls:
+        if label == "upsert_full":
+            order.append("full")
+        elif label == "delete":
+            order.append("delete")
+        elif label == "upsert_partial":
+            rows = kwargs["data"]
+            order.append("principals" if rows and vs.PRINCIPALS_FIELD in rows[0] else "visible")
+    return order
+
+
+def test_the_reread_is_the_only_locked_read_of_the_acl_table(db_session: Any) -> None:
+    """重读带的那把锁真进了 SQL。
+
+    SQLite 在编译期把 `FOR UPDATE` 整段丢掉（`test_workers_claim.py` 钉的就是这件事），所以
+    不能靠 `before_cursor_execute` 看语句流——只能把**编排实际发出去的那条语句**抓住，再按
+    MySQL 方言编译一次。自己在本用例里重拼一句 select 也会过，那是测方言不是测编排：
+    `for_update=True` 被删掉时它照绿，而生产里这条守卫会变成一个永不触发的死分支。
+    """
+    world = plant_vectorizable(db_session)
+    captured: list[str] = []
+
+    def _capture(state: Any) -> None:
+        statement = state.statement
+        if statement is None:
+            return
+        rendered = str(statement.compile(dialect=mysql.dialect()))
+        if "document_acl" in rendered:
+            captured.append(rendered)
+
+    event.listen(db_session, "do_orm_execute", _capture)
+    try:
+        _run(db_session, world=world)
+    finally:
+        event.remove(db_session, "do_orm_execute", _capture)
+
+    assert len(captured) == 2, "首读 + 放行前的重读，不该有第三次读这张表"
+    first, reread = captured
+    assert "FOR UPDATE" not in first, "作业开始那次读不该加锁：它是常规读"
+    assert "FOR UPDATE" in reread, "少了那把锁，MySQL 的快照隔离会让重读回到作业开始时那份集合"
+    assert "ORDER BY document_acl.id" in reread, "加锁顺序不固定，两个并发作业会在 InnoDB 上死锁"
+
+
+def test_a_set_that_changed_mid_run_lands_instead_of_the_one_the_job_started_with(
+    db_session: Any,
+) -> None:
+    """不重读的形状：整行 upsert 用旧集覆盖新集，且**指纹自洽**，于是再没人会重写这一行。
+
+    撤销就此滞留——比漏刷更糟的是它看起来已经同步过了。
+    """
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
+    run = _run(
+        db_session, world=world, on_report=_mid_run(lambda: _grant_mid_run(db_session, world, "9"))
+    )
+    landed = _acl_version(db_session, world)
+
+    assert run.result.acl_reread_changed is True
+    assert run.result.acl_version == landed
+    assert landed != acl_version_of(("user:7",)), "指纹没变就说明注入点选错了，这条会假绿"
+    for chunk in world.chunks:
+        row = run.index.rows[chunk.id]
+        assert sorted(row[vs.PRINCIPALS_FIELD]) == ["department:9", "user:7"]
+        assert row["acl_version"] == landed
+    # 校正发生在翻可见性之前（口径 7 的最后一次索引写不能被挤到中间）
+    assert _index_writes(run.index) == ["full", "principals", "visible"]
+    assert run.index.visible_ids() == sorted(chunk.id for chunk in world.chunks)
+
+
+def test_the_correction_covers_rows_the_plan_never_marked_for_a_refresh(
+    db_session: Any,
+) -> None:
+    """变化那一支是**整版**重写，不是补 `plan.acl_refresh_ordinals`。
+
+    现场刻意构造成「复用行的 `acl_version` 已经等于作业开始时读到的那个值」：`plan_vector_sync`
+    因此一行都不标。只刷那批的实现会漏掉**全部**行——旧行停在 A、新算的那块也带着 A 进索引，
+    而 MySQL 说的是 B。这正是「按旧版本算出来的子集」不能拿来当新版本的作用域的原因。
+    """
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
+    kept = world.chunks[0]
+    log: list[str] = []
+    index = IndexStub(log=log)
+    index.rows[kept.id] = _index_row_of(world, kept, acl_version=_acl_version(db_session, world))
+
+    run = _run(
+        db_session,
+        world=world,
+        index=index,
+        log=log,
+        on_report=_mid_run(lambda: _grant_mid_run(db_session, world, "9")),
+    )
+    landed = _acl_version(db_session, world)
+
+    assert run.result.reused_ordinals == (0,)
+    assert run.result.acl_refreshed_ordinals == (), "plan 一行都没标——被校正的不能来自它"
+    assert run.result.acl_reread_changed is True
+    rewritten = {
+        int(str(row[vs.CHUNK_PK_FIELD]))
+        for row in run.index.partial_upserts()
+        if vs.PRINCIPALS_FIELD in row
+    }
+    assert rewritten == {chunk.id for chunk in world.chunks}
+    assert index.rows[kept.id]["acl_version"] == landed
+    assert index.rows[kept.id]["dense"] == [0.0] * DIM, "校正是 partial，不能把复用行的向量抹掉"
+
+
+def test_an_unchanged_set_sends_no_correction_rewrite(db_session: Any) -> None:
+    """没变就一次多余 RPC 都不发：重读是**校正**，不是每轮都重写整版。
+
+    「无条件整版重写」也能让上面两条过，所以这条反向断言在位——它挡的是把口径 9 写成
+    「放行前刷一遍」的实现，那一版每次 EMBED 都多烧一次全文档 partial upsert。
+    """
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
+    run = _run(db_session, world=world)
+
+    assert run.result.acl_reread_changed is False
+    assert run.result.acl_version == _acl_version(db_session, world)
+    assert _index_writes(run.index) == ["full", "visible"]
+
+
+def test_a_big_reused_version_is_refreshed_in_batches(db_session: Any) -> None:
+    """`_refresh_acl` 走的是共享切批，不是一次 RPC 发完整版。
+
+    行数刻意取 `_ACL_REWRITE_MAX_ROWS + 1`：一批装不下，于是「分了几批」第一次成为可断言的事实。
+    前面那些版本只有两三块，手工发一次的写法在它们上面永远不炸；而它的真代价要等一版被切成
+    上万块才出场，那时会以「索引拒绝重写主体」出场，看不出是批太大。**这条不证服务端上限**——
+    那个数本机没测过，这里钉的只是本层自己那份口径同源。
+    """
+    rows = _ACL_REWRITE_MAX_ROWS + 1
+    world = plant_vectorizable(db_session, texts=tuple("aa" for _ in range(rows)))
+    index = IndexStub()
+    for chunk in world.chunks:
+        index.rows[chunk.id] = _index_row_of(world, chunk, acl_version=0)
+
+    run = _run(db_session, world=world, index=index)
+
+    assert run.embedder.calls == [], "全部复用：这一轮不该再烧一分钱 embedding"
+    assert run.result.acl_reread_changed is False
+    split = [
+        len(kwargs["data"])
+        for label, kwargs in run.index.calls
+        if label == "upsert_partial" and vs.PRINCIPALS_FIELD in kwargs["data"][0]
+    ]
+    assert split == [_ACL_REWRITE_MAX_ROWS, 1]
+    assert _index_writes(run.index)[:2] == ["principals", "principals"]
+
+
+def test_a_set_emptied_mid_run_refuses_before_anything_becomes_visible(
+    db_session: Any,
+) -> None:
+    """重读发现集合已被清空 → 409 排在放行之前，整版不生效（fail-closed 自然成立）。
+
+    留下的现场要写清：索引里有一批 `is_active=False` 的行，召不回，而 emptied 分支按**文档**
+    摘行，下一次 ACL_RECOMPUTE 会把它们清掉。所以「409 不产生任何索引副作用」这句只对
+    **首读那一族**成立，对这一支不成立——自愈但不等于无副作用。
+    """
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
+    log: list[str] = []
+    index = IndexStub(log=log)
+
+    with pytest.raises(ConflictError, match="没有物化主体"):
+        _call(
+            db_session,
+            index,
+            StubEmbedder(spec=embedding_spec(), log=log),
+            _target_for(world),
+            on_report=_mid_run(lambda: _revoke_mid_run(db_session, world)),
+        )
+
+    assert _index_writes(index) == ["full"], "翻可见性一次都没发出去"
+    assert index.visible_ids() == []
+    assert all(row["is_active"] is False for row in index.rows.values())
+    assert _active_flags(db_session, world.version.id) == [(0, False), (1, False)]
+    assert _status_and_indexed_at(db_session, world.version.id)[1] is None

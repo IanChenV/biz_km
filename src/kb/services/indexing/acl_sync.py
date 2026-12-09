@@ -49,12 +49,15 @@ from ...services.acl.materialize import Materialization
 from ...vectorstore import client as vc
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pymilvus import MilvusClient
 
 __all__ = [
     "ACL_REWRITE_BATCH_BYTES",
     "AclSyncOutcome",
     "AclSyncResult",
+    "rewrite_principals_in_batches",
     "sync_document_principals",
 ]
 
@@ -184,9 +187,11 @@ def sync_document_principals(
         raise ValueError("非 emptied 的 Materialization 必须带 acl_version")
 
     # 主体集与批大小排在读**之前**：`batch_bytes` 被调成 0 时，宁可一次 RPC 都不发，
-    # 也不要先白花一整趟「读回该文档全部版本的权限版本」再去报错
+    # 也不要先白花一整趟「读回该文档全部版本的权限版本」再去报错。下面那个 helper 会按同样的
+    # 入参再算一次——它是纯整数运算、同一个函数的同一次求值，重复的那一眼是这条顺序的代价，
+    # 换来的是「校验排在任何读之前」这个可断言的性质
     principals = materialized.principals
-    per_batch = _rows_per_batch(principals, batch_bytes=batch_bytes)
+    _rows_per_batch(principals, batch_bytes=batch_bytes)
 
     states = vc.read_indexed_acl_states(
         client,
@@ -222,16 +227,14 @@ def sync_document_principals(
             batch_count=0,
         )
 
-    batches = tuple(stale[start : start + per_batch] for start in range(0, len(stale), per_batch))
-    for chunk_ids in batches:
-        # 每条 update 带的是同一个 tuple：`Materialization.principals` 是 frozen 的，
-        # 而 `rewrite_chunk_principals` 自己复制成新列表（`client.py:360`），不改入参
-        vc.rewrite_chunk_principals(
-            client,
-            collection=collection,
-            updates=dict.fromkeys(chunk_ids, principals),
-            acl_version=target,
-        )
+    batches = rewrite_principals_in_batches(
+        client,
+        collection=collection,
+        chunk_ids=tuple(stale),
+        principals=principals,
+        acl_version=target,
+        batch_bytes=batch_bytes,
+    )
 
     return AclSyncResult(
         document_id=document_id,
@@ -240,8 +243,52 @@ def sync_document_principals(
         skipped_current=skipped,
         index_rows_read=read,
         deleted_index_rows=0,
-        batch_count=len(batches),
+        batch_count=batches,
     )
+
+
+def rewrite_principals_in_batches(
+    client: MilvusClient,
+    *,
+    collection: str,
+    chunk_ids: Sequence[int],
+    principals: tuple[str, ...],
+    acl_version: int,
+    batch_bytes: int = ACL_REWRITE_BATCH_BYTES,
+) -> int:
+    """按体积把「这批分块行的主体集 = principals，版本 = acl_version」发出去。返回批数。
+
+    两个调用点共用它，是因为**批口径必须同源**：`sync_document_principals`（ACL_RECOMPUTE 的
+    全文档重写）与 `vectorize_version`（EMBED 放行前的整版校正）发的是同一列、同一个体积模型，
+    各写一份切分迟早漂移——一边缩批一边不缩，表现是「同一篇文档有时两批有时一批」，而没人会
+    把那当成 bug。它也是本模块体积口径唯一留在外面能用的形状。
+
+    `chunk_ids` 由调用方**升序去重**：`dict.fromkeys` 会吞掉重复项，让账目上的行数比实际发出的
+    多；顺序不定的话一次中断后的重放会换一套划分，「上次崩在第几批」就从日志里读不出来。
+    空入参返回 0 且一次 RPC 都不发——那是 `range(0, 0, n)` 自然产出的零批，**不是**一条提前
+    return：把空集摆在预算校验之前，就会让「budget 被调成 0 且这一版恰好没行要刷」安静地过去，
+    而坏参数只在下一版真有行时才露出来，那时已经分不清是不是配置改动引起的。
+
+    空**主体集**与空**行集**处置相反：前者是口径 4 的裁决，必须炸在这里（`rewrite_chunk_principals`
+    那层也拒，但那时已经发过一轮读，账目就分不清是谁拒的）。
+
+    每条 update 带的是同一个 tuple 的引用：`rewrite_chunk_principals` 自己复制成新列表
+    （`client.py:360`），不改入参。
+    """
+    if not principals:
+        raise ValueError("主体集为空：该走摘除分支，不该发重写")
+    per_batch = _rows_per_batch(principals, batch_bytes=batch_bytes)
+    batches = tuple(
+        chunk_ids[start : start + per_batch] for start in range(0, len(chunk_ids), per_batch)
+    )
+    for batch in batches:
+        vc.rewrite_chunk_principals(
+            client,
+            collection=collection,
+            updates=dict.fromkeys(batch, principals),
+            acl_version=acl_version,
+        )
+    return len(batches)
 
 
 def _rows_per_batch(principals: tuple[str, ...], *, batch_bytes: int) -> int:

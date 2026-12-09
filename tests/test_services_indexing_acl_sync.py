@@ -23,6 +23,9 @@
 7. **截断读必须炸在重写之前**：漏读的行停在旧主体集，而 `acl_version` 让下一轮读成「已同步」——
    一条自我掩盖的漏刷。守卫在 `client.py`，这里证的是编排没绕开它。
 8. **重放是干净空转**：口径 6 说「半版已应用靠重放补齐」，那条承诺的全部依据就是这一条。
+9. **切批只有一个实现**：`rewrite_principals_in_batches` 同时服务本层的全文档重写与
+   `vectorize._refresh_acl` 的整版校正。两边各写一份迟早漂移，而漂移的形状是「同一篇文档
+   有时两批有时一批」，不会有人把那当 bug。
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ from kb.services.indexing.acl_sync import (
     ACL_REWRITE_BATCH_BYTES,
     AclSyncOutcome,
     _rows_per_batch,
+    rewrite_principals_in_batches,
     sync_document_principals,
 )
 from kb.vectorstore import client as vc
@@ -654,3 +658,64 @@ def test_a_real_materialisation_lands_the_versions_the_reader_reports(
         # 种子里的 kb / 版本坐标没被本层消费：改的只有权限那三列
         assert stub.rows[chunk_id]["kb_id"] == 5
         assert stub.rows[chunk_id]["is_active"] is (chunk_id == 1001)
+
+
+# --- 共享切批 helper：两个调用点必须同源 -----------------------------------------
+
+
+def _rewrite(stub: IndexStub, chunk_ids: tuple[int, ...], **overrides: Any) -> int:
+    values: dict[str, Any] = {
+        "collection": COLLECTION,
+        "chunk_ids": chunk_ids,
+        "principals": GRANTEES,
+        "acl_version": TARGET_VERSION,
+    }
+    values.update(overrides)
+    return rewrite_principals_in_batches(stub, **values)  # type: ignore[arg-type]
+
+
+def test_the_shared_batcher_refuses_an_empty_principal_set_before_any_rpc() -> None:
+    """空**主体集**在这里是炸，不是「发一批空数组」：后者让整版块对所有人静默失踪。
+
+    与 `sync_document_principals` 的 emptied 分支处置相反（那边走 `delete_by_document`）。
+    区别在于调用方有没有明说「这是裁决」——helper 只收到一串主键，分不出「无人可见」与
+    「上层算错了」，只能拒。客户端那层也拒，但那时本层已经读过一轮索引，账目就分不清谁拒的。
+    """
+    stub = _stub_with(_row(1201))
+
+    with pytest.raises(ValueError, match="主体集为空"):
+        _rewrite(stub, (1201,), principals=())
+
+    assert stub.calls == []
+
+
+def test_the_shared_batcher_sends_nothing_for_no_rows_but_still_checks_the_budget() -> None:
+    """零行是正常分支（零批），坏预算不是。
+
+    两条一起断，是因为「`if not chunk_ids: return 0` 提前返回」看起来只是省一趟循环，实际把
+    「参数守卫排在任何 RPC 之前」这条口径从 helper 里挖走了：于是 `batch_bytes=0` 在这一版恰好
+    没行要刷时安静过去，等到下一版真有行才炸，而那时已经分不清是不是配置改动引起的。
+    """
+    stub = _stub_with(_row(1202))
+
+    assert _rewrite(stub, ()) == 0
+    assert [name for name, _ in stub.calls if name == "upsert_partial"] == []
+    with pytest.raises(ValueError, match="批体积预算"):
+        _rewrite(stub, (), batch_bytes=0)
+
+
+def test_the_document_sync_and_the_batcher_split_the_same_way() -> None:
+    """EMBED 那一支（`vectorize._refresh_acl`）手上没有 `Materialization`，只能用这个 helper。
+
+    两边各写各的切分时谁都不会红——表现是「同一篇文档有时两批有时一批」，而没人把那当 bug。
+    钉的是**划分相同**，不是批数相等：后者在两边都退化成一批时也成立。
+    """
+    ids = tuple(1300 + index for index in range(7))
+    via_sync = _stub_with(*[_row(chunk_id) for chunk_id in ids])
+    via_helper = _stub_with(*[_row(chunk_id) for chunk_id in ids])
+
+    result = _sync(via_sync, batch_bytes=90)
+    batches = _rewrite(via_helper, ids, batch_bytes=90)
+
+    assert result.batch_count == batches == 7
+    assert _batches(via_sync) == _batches(via_helper)

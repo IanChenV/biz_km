@@ -113,10 +113,20 @@ def acl_version_of(principals: Iterable[str]) -> int:
     return int(digest[:_VERSION_HEX_DIGITS], 16)
 
 
-def read_acl_index_state(session: Session, *, tenant_id: int, document_id: int) -> AclIndexState:
+def read_acl_index_state(
+    session: Session,
+    *,
+    tenant_id: int,
+    document_id: int,
+    for_update: bool = False,
+) -> AclIndexState:
     """读某一文档的物化主体集，拼成索引那一侧的形状。
 
-    四条会写错的口径：
+    `for_update` 只有一个消费者：`vectorize.py` 放行前的那次重读。**别在别的调用点顺手打开**
+    ——它把一条只读查询变成加锁查询，而「想知道现在的主体集是什么」这个读法在检索侧与后台
+    侧同样存在，那些地方加锁只会把权限读成串行点。为什么重读非得加锁，见下面第 5 条。
+
+    五条会写错的口径：
 
     1. **谓词带 tenant_id。** 这张表按文档查主体，而文档 id 是全局自增的，不带租户条件
        等于把别人的授权读进本进程再拼进本租户的索引行。与 `_require_target` 同族规矩。
@@ -132,12 +142,22 @@ def read_acl_index_state(session: Session, *, tenant_id: int, document_id: int) 
        两条都比静默收窄好。
     4. **空结果 409。** 「没物化过」与「权限被清空」在这一层同形，都由调用方那条
        document 存在性检查分辨；两者的处置一样（都不能放行），所以不细分。
+    5. **`for_update=True` 买的不是「别人才改完」，而是「我看见的不是快照」。** MySQL 默认
+       REPEATABLE READ 下，一个事务的**普通**读用的是它第一次一致性读建立的视图——EMBED 在
+       领取之后已经读过 `document_version` / `chunk` / 这张表，那三读把视图钉死了，于是放行前
+       的重读**照理**必然回到作业开始时那份主体集，口径 9 变成一个永不触发的守卫。锁定读
+       （`SELECT ... FOR UPDATE`）不受该视图约束、总读最新已提交版本，这才是重读能真起作用
+       的原因；顺带它把该文档的 `document_acl` 行锁到本次事务结束，让并发的 ACL_RECOMPUTE
+       要么整个跑在前面（我们读到它的结果），要么整个排在后面（它读到我们写完的索引再刷一遍）。
+       **SQLite 上这条是 no-op**（本机探针实测：同一 Session 内重读就能看见另一条连接已提交的
+       改动），所以「加锁才看得见」这件事只能在真库上复验，不能拿本机全绿当证据。
     """
     positive_id(tenant_id, name="tenant_id")
     positive_id(document_id, name="document_id")
 
     # 排序是为了让报错里的编号有意义：不排序时行序由存储决定，同一份未变的库两次读能
     # 报出不同的「第几条」，运维照编号去找反而找不到。指纹本身与顺序无关，不受影响。
+    # 排序也顺带把加锁顺序固定下来：两个调用点若按不同顺序锁同一批行，InnoDB 会死锁。
     stmt = (
         select(
             cast(DocumentAcl.principal_type, String()),
@@ -149,6 +169,8 @@ def read_acl_index_state(session: Session, *, tenant_id: int, document_id: int) 
         )
         .order_by(DocumentAcl.id)
     )
+    if for_update:
+        stmt = stmt.with_for_update()
 
     refs: list[str] = []
     for position, (raw_type, raw_ref) in enumerate(session.execute(stmt), start=1):

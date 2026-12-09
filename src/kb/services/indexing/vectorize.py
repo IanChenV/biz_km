@@ -4,7 +4,7 @@
 但**只读不提交**：事务边界仍属于调用方（worker 要把「写索引」与「记 job 进度」放进同一个
 unit of work），本模块一次 `commit` 都不开。
 
-八条会静默出错的口径，逐条都是读码/实测逼出来的：
+九条会静默出错的口径，逐条都是读码/实测逼出来的：
 
 1. **守卫全部排在第一次 RPC 之前**（含 `ensure_collection`）。半版写进索引、MySQL 一条没动
    的现场比直接失败难收拾得多——下一次跑会把那半版当成完整的一版来对账。409 一类
@@ -32,12 +32,24 @@ unit of work），本模块一次 `commit` 都不开。
    SQLite 的是**匹配行数**——照 rowcount 裁决的实现在本机全绿、上线第一次重放（值本来就
    都对，改变 0 行）就报「结算没落上」。所以 `synchronize_session=False` 的 bulk UPDATE
    之后必须重新读一次判定。
+9. **主体集以索引写入那一刻为准，不以作业开始那一刻为准。** 烧 embedding 要数秒到数分钟，
+   这期间 ACL_RECOMPUTE 可以整篇跑完（MySQL 与索引都写成 B），而 EMBED 手里还是 A：不重读的
+   收尾会把整行按 A 覆盖回去，且**指纹自洽**（A 的集合配 A 的版本），于是没有任何东西会再
+   触发重写——撤销永久滞留。所以放行前重读一次 `document_acl`，版本变了就整版按新集重写
+   （只 partial update，不重算向量），并**跳过** `_refresh_acl`（它刷的是 A 口径，是这一批的
+   子集；先写 A 再写 B 只是多发一批 RPC）。重读**必须带 `for_update`**：MySQL 默认
+   REPEATABLE READ 下，本事务第一次读就把视图钉死了，不加锁的重读必然回到作业开始那份集合，
+   于是这条守卫在生产里永不触发（SQLite 上那把锁是 no-op，本机证不了「不加锁就看不见」，
+   见 `index_state` 口径 5）。重读发现主体集已被清空 → 409，排在 `activate_chunks` 之前，
+   整版不放行。那一支会在索引里留下一批 `is_active=False` 的行：召不回，而 emptied 分支按
+   **文档**摘行，下一次 ACL_RECOMPUTE 会把它们清掉。自愈，但别当成「没有副作用」。
 
 `DocumentVersion.is_active` **不碰**：「向量算完了」与「这一版对外生效」是两件事，
 后者是发布语义。`chunk.embedding_model` 同样不改——理由见第 3 条。
 
-本轮**不做**的：`document_acl` 的物化（全仓至今没有生产者，读不到就 409，属 ACL 轮）、
-按 partition 分流、以及 embedding 降级链（换模型等于换语义空间，见 `llm/embeddings.py` 第 4 条）。
+本轮**不做**的：`document_acl` 的物化（生产者已交付，见 `services/acl/materialize.py`，
+由 ACL_RECOMPUTE 作业调用；本模块只读它的产出，读不到就 409）、按 partition 分流、以及
+embedding 降级链（换模型等于换语义空间，见 `llm/embeddings.py` 第 4 条）。
 """
 
 from __future__ import annotations
@@ -58,15 +70,14 @@ from ...db.models.enums import VersionStatus
 from ...llm.breaker import CircuitBreaker
 from ...llm.embeddings import BatchReport, Embedder, EmbeddingSpec, batch_of, embed_batch
 from ...llm.policy import RetryPolicy
-from ...services.acl.index_state import read_acl_index_state
+from ...services.acl.index_state import AclIndexState, read_acl_index_state
 from ...vectorstore import client as vc
 from ...vectorstore import schema as vs
+from .acl_sync import rewrite_principals_in_batches
 from .errors import ChunkNotIndexableError, VectorWriteStateError
 from .target import VectorWriteTarget
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-
     from pymilvus import MilvusClient
 
 __all__ = [
@@ -125,8 +136,16 @@ class VectorWriteResult:
     upserted: int
     activated: int
     deleted_chunk_ids: tuple[int, ...]
-    #: 本轮落进索引的主体集版本，供 job 进度与后台展示对账
+    #: 本轮**落进索引的**主体集版本，供 job 进度与后台展示对账。口径 9 之后它不再是
+    #: 「作业开始时读到的那一个」：重读发现集合变了就以新值为准，因为那才是行里现在记的数。
+    #: 拿它跟排队快照比会得出「索引与 MySQL 不一致」的假故障——要区分这两种读法看
+    #: `acl_reread_changed`。
     acl_version: int
+    #: 放行前的重读（口径 9）是否发现了不同的主体集。为真时整版 principals 已按新值重写，
+    #: 于是 `acl_refreshed_ordinals` 只是「本次重写覆盖到的一个子集」——它仍然为真，但
+    #: 不再是全部。账目分成两个字段而不是合并，是因为运维要问的是两句不同的话：
+    #: 「这次省下了多少 embedding」与「这次有没有踩上并发的权限改动」。
+    acl_reread_changed: bool
 
 
 def plan_vector_sync(
@@ -240,12 +259,15 @@ def vectorize_version(
         on_report=on_report,
     )
     _clear_stale(client, target=target, stale_chunk_ids=plan.stale_chunk_ids)
-    _refresh_acl(
+    # 分块行按 ordinal 取回，chunk_id 因前缀复用而不保证升序；批成员必须可复现
+    all_chunk_ids = tuple(sorted(source.chunk_id for source in sources))
+    landed, acl_reread_changed = _reconcile_principals_before_activation(
         client,
+        session,
         target=target,
-        sources=tuple(by_ordinal[ordinal] for ordinal in plan.acl_refresh_ordinals),
-        principals=tuple(acl_state.principals),
-        acl_version=acl_state.acl_version,
+        planned=acl_state,
+        refresh_sources=tuple(by_ordinal[ordinal] for ordinal in plan.acl_refresh_ordinals),
+        all_chunk_ids=all_chunk_ids,
     )
     # 必须是最后一次索引写（口径 7）
     activated = vc.activate_chunks(
@@ -253,7 +275,7 @@ def vectorize_version(
         collection=target.collection,
         tenant_id=target.tenant_id,
         version_id=target.version_id,
-        chunk_ids=tuple(source.chunk_id for source in sources),
+        chunk_ids=all_chunk_ids,
     )
     _settle(session, target, now=clock, expected_chunks=len(sources))
 
@@ -266,7 +288,8 @@ def vectorize_version(
         upserted=upserted,
         activated=activated,
         deleted_chunk_ids=plan.stale_chunk_ids,
-        acl_version=acl_state.acl_version,
+        acl_version=landed.acl_version,
+        acl_reread_changed=acl_reread_changed,
     )
 
 
@@ -519,13 +542,70 @@ def _refresh_acl(
     不是服务端确认改了几行，拿它当证据等于把自己的入参读回一遍。账目记
     `plan.acl_refresh_ordinals`，「主体集真改了」这一条由 Lite 用例从检索侧兜
     （`test_a_revoked_principal_stops_recalling_after_the_next_run`）。
+
+    切批走 `acl_sync.rewrite_principals_in_batches`，**不是**自己发一次：一条版本的复用行
+    可以到几千行，而 `rewrite_chunk_principals` 对单次入参有硬上限（超了直接拒写）。手工发
+    一次的写法在测试用的几行分块上永远不炸，第一次撞上限的是一版真被切成 17000 块的文档——
+    而那会以「索引拒绝重写主体」出场，看不出是批太大。
     """
     if not sources:
         return
-    updates: dict[int, Iterable[str]] = {source.chunk_id: principals for source in sources}
-    vc.rewrite_chunk_principals(
-        client, collection=target.collection, updates=updates, acl_version=acl_version
+    rewrite_principals_in_batches(
+        client,
+        collection=target.collection,
+        chunk_ids=tuple(sorted(source.chunk_id for source in sources)),
+        principals=principals,
+        acl_version=acl_version,
     )
+
+
+def _reconcile_principals_before_activation(
+    client: MilvusClient,
+    session: Session,
+    *,
+    target: VectorWriteTarget,
+    planned: AclIndexState,
+    refresh_sources: tuple[ChunkSource, ...],
+    all_chunk_ids: tuple[int, ...],
+) -> tuple[AclIndexState, bool]:
+    """口径 9 的落点。返回「实际落进索引的那份主体集」与「它是否与作业开始时不同」。
+
+    重读排在 `_clear_stale` 之后、`_refresh_acl` 与 `activate_chunks` 之前，两件事在这一句
+    里同时成立：删除与主体集无关（按 chunk_id 摘，谁的值都不影响它），而放行**必须**是最后一
+    次索引写（口径 7）——所以能省下来的只有 `_refresh_acl` 那一趟。
+
+    变化时整版重写而不是只补 `plan.acl_refresh_ordinals`：那批是按**旧**版本算出来的「索引里
+    落后于 A 的行」，而 B 的真相是「这个版本每一行都得是 B」——新版里 embedding 没变、只是
+    权限变了的行恰恰不在那个集合里。漏掉它们的形状就是撤销滞留。
+
+    抛出 409（主体集已被清空 / 出现脏值）时索引里已经留下一批 `is_active=False` 的行，且
+    MySQL 侧什么都没结算。那一半是**故意留在可见性之前**的：不放行就召不回，而 ACL_RECOMPUTE
+    的 emptied 分支按文档摘行，下一次跑会把它们清掉。
+    """
+    fresh = read_acl_index_state(
+        session,
+        tenant_id=target.tenant_id,
+        document_id=target.document_id,
+        for_update=True,
+    )
+    changed = fresh.acl_version != planned.acl_version
+    if changed:
+        rewrite_principals_in_batches(
+            client,
+            collection=target.collection,
+            chunk_ids=all_chunk_ids,
+            principals=fresh.principals,
+            acl_version=fresh.acl_version,
+        )
+    else:
+        _refresh_acl(
+            client,
+            target=target,
+            sources=refresh_sources,
+            principals=tuple(planned.principals),
+            acl_version=planned.acl_version,
+        )
+    return fresh, changed
 
 
 def _settle(
