@@ -462,25 +462,29 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   算的」——换模型时 MySQL 一侧先说假话，而 `write_chunks` 的 `_divergence_point` 只比
   `text_sha256`，换模型照样报 reused。谓词因此是索引行的 `(embedding_model, text_sha256)`。
 - **`acl_version` 是物化主体集的指纹，不是时间序版本**：`acl_version_of` 取
-  `sha256("\n".join(refs))` 的前 15 个十六进制位（60 位，稳落 int64，不会因为符号位变负数）。
-  用 `count + max(updated_at)` 会让「ACL 轮整批 delete+reinsert 但集合一字未改」被记成版本变了，
+  `sha256("\n".join(f"{len(ref)}:{ref}"))`（**逐条长度前缀**，否则 `{"ab"}` 与 `{"a","b\nc"}`
+  同指纹）的前 15 个十六进制位（60 位，稳落 int64，不会因为符号位变负数）。
+  用 `count + max(updated_at)` 会让「同一份集合被重算一遍」记成版本变了（时间戳必然更新），
   触发无谓的索引重写——而 `acl_version` 的用途恰恰是等值比较。principals 的拼串**只走**
   `services/acl/principals.py:principal_ref`：在索引层自己写 `f"{t}:{r}"` 会与查询侧
   `retrieval/citations_rows.py:materialized_principals` 分叉成两套拼法，两套都不报错，表现是
   「所有人都查不到」。RBAC 两轴统一落地时改 `index_state.py` 这一处（角色进主体集后，
   「物化集指纹还算不算版本」要重判）。
-- **`document_acl` 全仓至今零生产者**（除模型定义、`index_state.py` 的读、测试手写的行之外没有
-  写入点；`acl/recompute.py` 会**计划**一次 `rewrite_document_acl`，但执行它的 handler 还不存在，
-  注册它属 ACL 轮）。所以在 ACL_RECOMPUTE 落地前，生产里跑 EMBED 读不到主体会拿到 409「没有物化主体」，
-  **那不代表 embedding 服务坏了**，是权限链还没接上；「读不到」与「权限为空」都报 409，但只有
-  前者会在生产出现。空主体集同样不写空数组——空数组让整版块对所有人静默失踪。
+- **`document_acl` 的生产者是 P3-3 第一轮的 `services/acl/materialize.py`**（此前全仓零写入点，
+  所以「EMBED 读不到主体就 409」是那条缺口的症状；现在缺的是**入口**——`dispatch_acl_change` 今天
+  零生产调用方，P6 授权 REST 与 P7 通讯录回调必须调它，见下一节）。仍然成立的两句：「没物化过」与
+  「权限被清空」在 `read_acl_index_state` 里同形、都报 409；空主体集**不写空数组**——空数组让整版块
+  对所有人静默失踪，它的正确处置是 `delete_by_document` 摘行。
 - **顺序是硬的**：守卫（含全部校验，排在 `ensure_collection` 之前）→ 读 MySQL 现状（逐列 +
   `cast(..., String())`，避开 `enum_column` 的行加载期 `LookupError`）→ 读 ACL →
   `read_indexed_rows` → 分批 `embed_batch` → 分批 upsert（`is_active=False`）→ 删 stale →
-  重写落后的 principals → `activate_chunks` → 同一个 MySQL unit of work 里翻 `chunk.is_active`
-  并置 READY/`indexed_at`（只 flush，提交仍在 `run_once`）。可见性放行必须是最后一次索引写，
-  反序会让一次失败的删除留下一批可见的孤儿行；409 一族因此**不产生任何索引副作用**。
-  `DocumentVersion.is_active` 不碰——「向量算完了」与「这一版对外生效」是两件事。
+  **放行前重读主体集（口径 9，见下一节）** → 重写落后的 principals → `activate_chunks` →
+  同一个 MySQL unit of work 里翻 `chunk.is_active` 并置 READY/`indexed_at`（只 flush，提交仍在
+  `run_once`）。可见性放行必须是最后一次索引写，反序会让一次失败的删除留下一批可见的孤儿行。
+  **守卫阶段的 409 不产生任何索引副作用**这句话只适用于前半段：口径 9 的重读排在 upsert 之后，
+  它报的 409 会留下一批 `is_active=False` 的行——不放行就召不回，方向安全，下一次 ACL_RECOMPUTE
+  的 emptied 分支按文档摘掉它们。`DocumentVersion.is_active` 不碰——「向量算完了」与
+  「这一版对外生效」是两件事。
 - **结算不信任 rowcount**：MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、SQLite 的是**匹配**
   行数，照它裁决的实现在本机全绿、上线第一次「值本来就都对」的重放（改变 0 行）就报「结算没落上」。
   所以 `synchronize_session=False` 的 bulk UPDATE 之后必须回读一次再判定。`plan_vector_sync` 是
@@ -498,6 +502,102 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   （P6 入口脚本）的事。handler 只读 job 的三个坐标（tenant / document / version），**业务事实取自库
   不取自 payload**（排队之后分块可能被重切、授权可能被改）；`payload` 里的 `expected_chunks` 只用于
   对账留痕，走注入的 `on_drift`，不参与判定，也不在本模块 import logging。
+
+### ACL 物化的跨层规矩（P3-3 第一轮：`services/acl/{principals,materialize,index_state}.py` + `services/indexing/acl_sync.py` + `workers/{dispatch,handlers}.py` + `vectorstore/client.py`）
+
+零迁移、零新依赖。补的是 P3-2 二轮留下的**唯一一处生产跑不通**：此前 `document_acl` 全仓零写入点，
+EMBED 的 `read_acl_index_state` 因此必然 409。下面按「写错会静默出错」排序，完整推理在各模块
+docstring 里，这里只留跨层的那一面。**六条定案已拍板且不可回退**，动其中任何一条都要先回到本节。
+
+- **主体标识只收规范化十进制正整数（定案 2）**：`principal_ref` 现在把 user / department / label
+  的 ref 渲染成 `f"{kind.value}:{int(text)}"`，slug 在拼串处直接拒。三处判据早就只认数字
+  （`vectorstore/filters.py` 的 `_REF_PATTERN`、`retrieval/query.py`、`db/models/acl.py` 的列注释），
+  所以 slug 型 ref 的真实下场是**能物化、能进 ARRAY、永远召不回**——不报错，那篇文档对所有人失踪。
+  归一化（`"007"` → `"7"`）与拒收 slug 是两件独立的事：前者选择归一而不是拒收，因为库里那行语义
+  无歧义，拒收只会让整篇文档卡在 409 上，而归一让两种写法在下一轮重算里并成一行。判据用
+  `_NUMERIC_REF` 而不是 `str.isdigit()`（后者对全角数字与阿拉伯-印度数字返回 True，而表达式白名单
+  不认——放过一次只是把错误挪到更晚更难归因的地方），`bool` 单独挡（它是 `int` 子类，不挡会拼出
+  合法而错误的 `user:1`）。**收紧只发生在 `principal_ref` 一处**：`index_state` 与检索侧不重复收紧，
+  两处各有反向守卫用例钉着，「两处各收紧一遍」迟早漂移成两套判据。
+- **`document_acl` 是投影不是真相（定案 4）**：`acl_grant` 是人工授权唯一真相，每轮由
+  `materialize_document_acl` 按「文档事实 + grant 现值」整批对齐。因此撤销授权的唯一含义是删
+  `acl_grant` 行，**没有也没人维护**「同步删 document_acl」；绕过本模块直写这张表的行，下一轮重算
+  会收掉（这是特性）。`source` 记的是「这条主体**为什么**在集合里」，不是「这行归谁管」——所以
+  删除谓词不看 source，不在目标集里就该摘掉，档位调整后「显式授权盖住基线」那条留成 GRANT 而不是
+  被顺手撤掉。对齐写（缺的插、多的删、只有 source 或写法变的走 UPDATE，**保住 id 与 `created_at`**）
+  的三条语句顺序是删 → 改 → 插且都在 flush 前显式执行：`uq_document_acl_document_principal` 立即生效，
+  先删才腾出位置，而 `session.add()` 的插入要等 flush 才发出去，反过来就是「新写法撞上还没删的旧写法」。
+  两侧对脏值的方向刻意相反：**`acl_grant` 里的脏值报 409 并指出第几条**（跳过它会算出一个「合法主体」
+  集写进本表，看起来重算成功而管理员那条实际没生效，且零痕迹）；**`document_acl` 里读不懂的行走删除
+  分支**（本模块是这张表唯一的修复入口，在这里报错等于让脏行永久停摆）。计数取我们自己算出的 id
+  清单，不取 `CursorResult.rowcount`（与下一节 rowcount 那条同一件事）。
+- **空主体集是裁决不是错误（定案 5）**：`effective_document_principals` 的 `ValueError` 在 `_resolve`
+  里靠比对 `NO_PRINCIPAL_REASON` 前缀分辨，**不是**裸 `except ValueError`——剩下的两种成因处置完全
+  相反（把空集当错误 → 「部门撤销后无人可见」变成一个烧光 `max_attempts` 的作业；把「拼串函数被改坏」
+  当空集 → 摘掉整篇文档的索引行，用户视角等于文档凭空消失）。处置是 `emptied=True` → 清表 +
+  `delete_by_document`，绝不发 `rewrite_chunk_principals`（那层按设计拒空集）。**要认的成本**：
+  emptied 摘的是整篇文档全部版本的行，日后补回部门要**重烧 embedding**（MySQL 不存向量，只能重算）——
+  选这个方向是因为「空数组」在检索上与「授权还没同步过来」不可区分，而代价只是钱不是正确性。
+- **索引重写覆盖该文档全部版本的行（定案 3）**：`read_indexed_acl_states` 的谓词是
+  `tenant_id == X and document_id == Y` 且**不看 `is_active`**。不复用 `read_indexed_rows`——它按
+  version 过滤是刻意的（旧版本行要留作回滚依据）。只刷当前版留下的形状：一次 `VERSION_ACTIVATED`
+  把某个 `is_active=False` 的历史行放行，而它的 principals 停在撤销前的集合上，从此可见且不报错。
+  主链路上唯一守住这一条的是 `tests/test_mainline_lite.py::test_revoking_the_department_narrows_every_indexed_version`
+  （文档 A 真 embed 了两个版本，断 `set(rewritten) == 索引里的全部行`）；`acl_sync` 的替身级用例只能证
+  「编排把读到的行都发了」，证不了「读到的行是全的」。
+- **「已是目标版本就跳过」只在指纹语义下成立**：`acl_version` 是主体集的内容指纹，所以等值比较可以
+  当「不用重写」的依据。若哪天换成单调计数（自增、`count + max(updated_at)`），那次 skip 就从
+  「省一次重写」变成「撤销永久滞留」——两个不同的集合可以同号。同理，`principals` 与 `acl_version`
+  必须**同批**发出：分两次写，中间窗口里索引自己撒谎（集合是新的、版本记的是旧的），下一轮读成
+  「版本没动」于是永不重写。索引没有事务，所以「半版已应用」在撤销方向上意味着一批行对已摘掉的人
+  暂时可见——靠重放补齐，但**作业永久失败时残留不自愈**，本仓没有「索引 ≠ MySQL」的对账探针（属 P5）。
+- **主体集以索引写入那一刻为准，不以作业开始那一刻为准（`vectorize.py` 口径 9）**：EMBED 烧 embedding
+  要数秒到数分钟，期间 ACL_RECOMPUTE 可以整轮跑完；不重读就用旧集整行 upsert 覆盖回去，索引回到旧
+  指纹且**自洽**，`plan_vector_sync` 只在下一次 EMBED 才比——撤销永久滞留。落点是放行前重读一次、
+  变了就按新值整版重写（只 partial update，不重算向量；`plan.acl_refresh_ordinals` 是按**旧**版本算的，
+  漏掉「向量没变、只是权限变了」的行恰是滞留的形状）。重读**必须** `for_update=True`：MySQL 默认
+  REPEATABLE READ 下普通读用事务第一次一致性读建立的视图，而 EMBED 在这之前已经读过
+  `document_version` / `chunk` / `document_acl`，不加锁的重读**照理必然**回到作业开始时那份集合，
+  守卫永不触发。锁定读不受该视图约束。**SQLite 上 `FOR UPDATE` 是 no-op**（本机探针实测：同一
+  Session 内重读就能看见另一条连接已提交的改动），所以「加锁才看得见」只能在真库复验，本机全绿
+  不构成证据。同一句 `for_update` 的另一个消费者是 ACL_RECOMPUTE handler 里的 `materialize`：它对
+  document 主行加锁且本层不提交，锁**横跨后面几次 Milvus RPC**（刻意如此，同文档两条 ACL 作业并发时
+  两次对齐写会互插行），代价是一篇大文档把 document 行锁按住几十秒——真 MySQL 8.4 的实际串行性未验。
+- **角色不进主体集（定案 6）**：可见性只走 ACL。日后接 RBAC 只能走「查询期把 role 展开成成员 refs」
+  或「一 role 一集合」，不许往 `effective_document_principals` 里塞 `PrincipalType.ROLE`——改一个
+  角色等于 N×M 次索引重写。
+- **派发只在 `dispatch_acl_change` 判一次「要不要排队」**：不该排队的触发点返回 `None` 而不是抛错，
+  且四个组织事件（部门移动 / 调岗 / 标签改归属 / 离职）**刻意不排**——落一行 job 反而是错的，
+  排队会把收权推迟到「有 worker 领到它」那一刻，而那个窗口里文档照旧可见；正确处置是查询期展开
+  自然收窄 + 缓存失效。`batch` 必填：`ingest_job` 的终态行只改状态不删行，`(tenant_id, dedupe_key)`
+  唯一约束是**永久**的，键里若只有 (触发点, 文档)，「一周后同一文档又收一次权」会被判成重复事件丢掉。
+  `document_id` 走**列**而不是塞进 payload（它是 `queue._require_target` 的校验对象，藏在 payload 里
+  就没人校验它属不属于本租户），`version_id` 恒 `None`（ACL 作用域是文档；带 version 会把 EMBED 的
+  「一版一条」坐标语义混进来，而「只刷这一版」恰是滞留的形状）。`AclTrigger` 是 `StrEnum`，实例与
+  裸串哈希相同，所以 `PLAN_TABLE[raw_str]` 照样命中、一路走到 `dedupe_key` 取 `.value` 才炸裸
+  `AttributeError`——**必须在派发点做枚举转换**。`needs_index_rewrite` 比的是 `touches_stores`
+  （rewrite **或** sync），不是 `rewrite_document_acl`：`VERSION_ACTIVATED` 为真但不重算主体集，
+  想区分这两件事要读 `RecomputePlan.rewrite_document_acl`。
+- **handler 是一条自愈合投影，不看 trigger**：一律 `materialize → sync`。换来的成本是
+  `VERSION_ACTIVATED` 那类「只该同步索引」的触发点多做一次幂等 materialize（写 0 行）；挡掉的是
+  「payload 缺键 / 值不认识 / 有人绕过 dispatch 直接写表」三类无界形状，而按 trigger 分支的 handler
+  每种都要单独想清楚走哪条分支，漏掉的那条通常是收权。**MySQL 写在前、索引写在后**：handler 抛异常时
+  `run_once` 回滚整条 job，Milvus 不回滚——把不可回滚那一步排最后，剩下的窗口只有「索引已写、结算未
+  提交」。反过来排会留下「MySQL 回滚到旧集合、索引已写新集合」，那是一次**扩权**，方向比漏刷更坏。
+- **主链路端到端（本轮第一验收项）**：`tests/test_mainline_lite.py` 三条用例串 P1→P2→P3，全程不手写
+  任何 `DocumentAcl` / `Chunk` / 索引行。只有整链能暴露的三件事：四跳摘要对齐
+  （`content_sha256` / `ir_sha256` / `ChunkConfig.digest()` / `acl_version_of` 各自段内自洽过，
+  跨段漂移只有跑下来才看得见）；查询侧与物化侧拼的是**同一批串**（定案 2 的唯一实证——分段用例两边
+  同出一个函数，命中是必然）；收权是真收权（撤销后召不回，且空集那一支走的是 `delete_by_document`）。
+  写这条用例时两条口径要记住：**Lite 的 COSINE 与向量长度无关**（假向量都沿同一根轴 ⇒ 距离同分），
+  所以召回断言按 `(document_id, version_id)` **集合**而不是次序；每条负断言必须有同用例内的正对照
+  （「局外人召不回」只有在「同事召得回」旁边成立时，断的才是收权而不是检索本身坏了）。五项变异复验
+  全部命中：查询侧 dept 串偏移、`acl_sync` 等值比较写反、emptied 分支永假、文档级读收窄成只刷最新版、
+  `activate_chunks` 不翻 `is_active`。
+- **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**生产调用方**（P6 授权 REST /
+  P7 通讯录回调）、outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
+  独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
+  `max_attempts`，结果 fail-closed 但有噪声，与「409 一族照烧预算」同一族，属结算侧改动）。
 
 ### 队列的幂等键作用域在租户内（`workers/queue.py` + `db/models/job.py`）
 
@@ -809,6 +909,17 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   `dimensions` 接受度（本机无凭据只有 401，见「模型接入」）、Milvus **服务端**的 `partial_update`
   翻列与撤销可见性窗口、`client.query` 的服务端分端口径、真 MySQL 8.4 上对 `0003` / 心跳三条并行
   用例 / 「两个常驻 worker 并跑」/ bulk UPDATE 与 `FOR UPDATE` 领取的交叠复验（`RUN_INTEGRATION=1`，
-  默认路径跑不到）、以及 `document_acl` 的物化（属 ACL 轮，今天 EMBED 读不到主体就 409）。
-  入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册 handler、
-  把 Settings 翻成标量）随 P6 的 worker 进程一起交付，本轮只给可测内核。
+  默认路径跑不到）。入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册
+  handler、把 Settings 翻成标量）随 P6 的 worker 进程一起交付，本轮只给可测内核。
+  那一轮留下的「`document_acl` 零生产者 ⇒ EMBED 必然 409」已由 **P3-3 第一轮**补上。
+- **P3-3 第一轮（2026-12-09）= ACL 物化：让权限链真的接上**。交付
+  `services/acl/materialize.py`（`document_acl` 的唯一生产者，按 `acl_grant` 现值重建生效集，
+  对齐写 + `emptied` 裁决）、`services/indexing/acl_sync.py`（`sync_document_principals` +
+  `rewrite_principals_in_batches`，按主体集实际体积推批大小）、`vectorstore/client.py` 的
+  `read_indexed_acl_states`（文档级谓词、覆盖全部版本）、`workers/dispatch.py`
+  （`dispatch_acl_change`，`enqueues_job` 的第一个消费者）、`workers/handlers.py` 的
+  `build_acl_recompute_handler`、`vectorize.py` 的口径 9（放行前重读主体集）、
+  `principal_ref` 收紧为规范化十进制正整数，以及第一验收项 `tests/test_mainline_lite.py`
+  （一条真链跑完导入 → 分块 → 物化 → 向量 → 召回 → 收权，3 条用例 + 五项变异复验）。
+  **零迁移、零新依赖**，金标准指纹未移动。仍未证的边界与六条定案见上一节
+  「ACL 物化的跨层规矩」；`dispatch_acl_change` 至今**零生产调用方**，接入属 P6/P7。

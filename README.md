@@ -1,6 +1,7 @@
 
 # biz-km
 
+
 企业级智能知识库：把散落的制度文档、台账、手册导进来，做成带权限的混合检索与 RAG 问答，
 最后从企业微信机器人问出来。身份与组织树来自企微通讯录，模型统一走阿里云百炼。
 
@@ -13,23 +14,26 @@
 与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——Redis 仍只是配置项，
 Milvus 的使用点在服务层与 worker 而不是 Web 进程，所以那两个依赖挂了探针仍然显示 ready，
 `api/health.py` 的 docstring 把这条写成待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP
-入口。与上一轮记录相比，**线下的链路已经接上了两截**：检索（dense + BM25 → RRF → rerank → 引用）与
-入库的向量半边（`chunk.text → Embedding → 索引 → 版本 READY`）都是能被调用、能被测试驱动的服务层，
-后者还带上了第一个真实的 job handler（`JobKind.EMBED`）——差的是进程入口与 REST 接口，属 P6。
+入口。与上一轮记录相比，**线下的链路已经接上了三截**：检索（dense + BM25 → RRF → rerank → 引用）、
+入库的向量半边（`chunk.text → Embedding → 索引 → 版本 READY`）、权限物化（`document_acl` 的唯一生产者
++ `ACL_RECOMPUTE` handler + 索引侧主体集重写）都是能被调用、能被测试驱动的服务层，后两截各带一个真实
+handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——差的是进程入口与 REST 接口，属 P6。
+**权限链第一次跑通过整链**：一条用例从 in-code markdown 走到真 Milvus Lite 的召回，再走到「撤掉部门
+后召不回」，全程不手写任何权限行 / 分块行 / 索引行。
 
 | 阶段 | 内容 | 状态 | 能被验证到什么程度 |
 |---|---|---|---|
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 两轮完成（零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验、`document_acl` 的物化（属 ACL 轮）、入口脚本（P6） |
+| P3 | 分块、向量化与入库编排、权限物化 | P3-1 完成；P3-2 两轮完成；P3-3 第一轮（ACL 物化）完成（三轮各自零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）；P3-3 第一轮给 `document_acl` 补上了唯一生产者（按 `acl_grant` 现值重建生效集 + 对齐写保住 id 与 `created_at`），主体集投影进索引覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行），`ACL_RECOMPUTE` handler 与 `dispatch_acl_change` 就位，EMBED 在放行前重读主体集堵与权限作业并发的撤销残留，`principal_ref` 收紧为规范化十进制正整数（slug 型 ref 能入索引却永远召不回，正是当初要收紧的理由）。**主链路 `导入 → 分块 → 物化 → 向量 → 召回 → 收权` 有了一条端到端用例**（真 Lite + 确定性假 embedder，全程不手写任何权限行 / 分块行 / 索引行），并做了五项变异复验。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验（含 `FOR UPDATE` 串行性与「加锁重读才看得见」）、`dispatch_acl_change` 的生产调用方（授权 REST 属 P6、通讯录回调属 P7）、「索引主体集 ≠ MySQL」的对账探针（属 P5）、全库回填入口、入口脚本（P6） |
 | P4 | 检索与 RAG 生成 | 检索半边完成，生成半边未开始 | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。`services/generation`（提示拼装、答案生成、拒答判定）还不存在；查询侧向量由调用方传入——`retrieve()` 不吃 embedder，把 embedding 接进查询属 P4 收尾 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **1939 条测试通过、语句覆盖率 98%**（6619 条语句缺 101 行；`make test-cov`）。
+门禁口径是 **2149 条测试通过、语句覆盖率 99%**（6919 条语句缺 101 行；`make test-cov`）。
 2 条 skip 是默认关闭的两组真容器用例（RustFS 那一组与 `workers` 的真 MySQL 那一组），
 `RUN_INTEGRATION=1` 才跑。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
 加用例它就会变，别拿它当断言。
@@ -172,11 +176,12 @@ src/kb/
 ├── llm/                模型接入与失败控制（classify 异常分类 / policy 判定 / call 执行器 /
 │                       breaker 熔断 / embeddings 向量通路 / wiring 配置翻译）
 ├── services/
-│   ├── acl/            权限判定，全仓唯一的一处（principals 拼串 / index_state 索引侧主体集 /
-│   │                   recompute 触发点到作业的映射——它**计划**重写物化表，写它的 handler 还没有）
+│   ├── acl/            权限判定，全仓唯一的一处（principals 拼串与生效集 / index_state 读物化表 /
+│   │                   materialize 写物化表——`document_acl` 的唯一生产者 / recompute 触发点到作业的映射）
 │   ├── chunking/       IR → 分块草案（纯函数：config 预算 / tokens 估算 / split 切分 / engine 装配）
 │   ├── indexing/       chunks 分块草案 → `chunk` 表（同步 Session、两遍写父链、前缀复用保主键）；
-│   │                   vectorize `chunk.text` → Embedding → 索引 → 版本 READY
+│   │                   vectorize `chunk.text` → Embedding → 索引 → 版本 READY；
+│   │                   acl_sync 生效集 → 索引主体集（覆盖该文档全部版本的行）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
 │   ├── retrieval/      查询 → dense + BM25 → RRF → rerank → 引用（不读 Settings，不吃 embedder）
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
@@ -184,7 +189,8 @@ src/kb/
 ├── tools/              env_example 模板生成器；probe_embeddings 带凭据的上限探针（不进 make test）
 └── workers/            job 领取与执行（queue 入队 / claim 领取 / settle 结算 / backoff 退避 /
                         runner 单步 / heartbeat 心跳 / loop 常驻循环 / checks 入参校验（挡在触库前）/
-                        handlers 按 kind 的业务入口，目前只有 EMBED）
+                        handlers 按 kind 的业务入口（EMBED / ACL_RECOMPUTE）/
+                        dispatch 权限触发点 → 一条 ACL_RECOMPUTE 作业（该不该排队只在这里判一次））
 ```
 
 ## 四条不能破的设计约束
@@ -218,6 +224,7 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 
 ```
 导入 → services/parsing（字节 → IR）→ services/chunking → services/indexing（Embedding + Milvus upsert）
+权限 → services/acl/materialize（库现状 → `document_acl`）→ services/indexing/acl_sync（→ 索引主体集）
 查询 → services/retrieval（dense + BM25 → RRF → rerank → 引用）→ services/generation（答案 + 拒答）
 ```
 
@@ -225,9 +232,16 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 第一轮把 `ChunkPlan` 落进 `chunk` 表并回填 `chunk_count`（写完的块 `is_active=False`，可见性由后续
 显式声明）；第二轮算向量、按主键写索引、清孤儿行、整版齐了一次性翻可见性，并在**同一个 MySQL
 事务**里把版本置 `READY`、记 `indexed_at`。跑完全程的是一条 `JobKind.EMBED` 任务，
-`workers/handlers.py` 是仓里第一个真实 handler——业务事实一律取自库、不取自排队快照，
-中途失败时索引里最多留下一批召不回的行，重跑覆盖。`services/retrieval` 的检索半边也已就位
-（引用取自 MySQL，不靠向量库），差的是 `services/generation`。P1 早就把
+中途失败时索引里最多留下一批召不回的行，重跑覆盖。
+**权限那一格从 P3-3 起接上了**（此前 `document_acl` 全仓零生产者，EMBED 读不到主体必然 409）：
+`materialize_document_acl` 是这张表唯一的写入点，每轮按「文档事实 + `acl_grant` 现值」整批对齐，
+所以撤销授权的唯一含义就是删那行 grant，不需要也没人维护「同步删物化表」；`acl_sync` 把生效集投影进
+索引，谓词按 `document_id` 走、覆盖该文档**全部版本**的行且不看 `is_active`（只刷当前版会让一次切版
+把旧主体集的历史行推成可见）；生效集为空时走的是 `delete_by_document` 摘行，而不是写一个空数组——
+空数组与「授权还没同步过来」在检索结果上不可区分。`workers/handlers.py` 于是有两个真实 handler
+（`EMBED` / `ACL_RECOMPUTE`），都遵守同一条：业务事实一律取自库、不取自排队快照。缺的只剩**入口**：
+`dispatch_acl_change` 今天零生产调用方，接它属 P6 的授权 REST 与 P7 的通讯录回调。
+`services/retrieval` 的检索半边也已就位（引用取自 MySQL，不靠向量库），差的是 `services/generation`。P1 早就把
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
@@ -256,6 +270,14 @@ SQLAlchemy 的 Cython 缓存钩子抛一个与配置无关的 `TypeError`，原�
 worker 的真 MySQL 那一组见 `tests/test_workers_claim_mysql.py`）。这与迁移门禁把「离线 DDL 比对」
 和「真库复核」分开交代是同一个口径：混在一层里就会变成 CI 绿了但其实没验过。Lite 上**证不了**
 服务端的一致性与排序口径，所以「Lite 全绿」不等于「服务端行为已验证」。
+
+分层之外还有**一条横着的**证据：`tests/test_mainline_lite.py` 把 P1 → P2 → P3 串成整链跑一遍
+（in-code markdown → 真解析 → IR 落盘与回读 → 真分块 → `chunk` 表 → 物化主体集 → 真 Lite 向量
+→ 检索召回 → ACL_RECOMPUTE 收权），全程不手写任何权限行 / 分块行 / 索引行，每一格由上一层的真产出
+喂进来。它存在的理由是分段用例给不出的三件事：四个摘要与指纹跨四跳是否还对得上；查询侧展开的主体串
+与物化侧写进 ARRAY 的串是否是**同一批**（分段用例两边同出一个函数，命中是必然，什么都证不了）；
+撤权之后是真召不回还是被第二道判定挡下来的。它的门控与其他 Lite 用例相同（不需要容器、不需要凭据），
+但它也继承了同一条限制：撤销可见性窗口与服务端一致性在 Lite 上复现不出来。
 
 **门禁不连库。** `tests/test_migrations.py` 用两条 DDL 流离线比对：模型侧在 mock engine 上
 `create_all`，迁移侧跑 `alembic upgrade head --sql`，归一化后逐语句必须等价。三个已知盲区要
