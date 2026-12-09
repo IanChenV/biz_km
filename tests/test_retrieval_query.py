@@ -80,10 +80,23 @@ def test_a_principal_ref_that_cannot_be_parsed_is_refused_as_403() -> None:
     """`visibility_expression` 对脏串抛裸 ValueError → 500 internal_error，
     报错形状就成了「服务出错」而不是「这个身份不合法」。所以值对象先拒。
 
-    判据走 `acl.parse_principal_ref`（唯一的反解入口）再加「标识部分只能是数字或 *」，
-    与 `filters._REF_PATTERN` 同一口径，两边不会分叉。
+    两道闸：`acl.parse_principal_ref` 管类型前缀是不是已知枚举（`dept:3`），
+    `filters.is_safe_principal_ref` 管标识部分的字符集。**后者与拼表达式那道是同一个函数**——
+    此前这里写的是 `identity.isdigit()`，比白名单松，实测「`department:` 后跟全角一」过 403
+    闸门、走到表达式处炸成裸 `ValueError` → 500，把排查指向 Milvus。
+    「同一口径」只能由共用一个函数兑现，写两遍迟早分叉；下面那几个 Unicode 数字就是分叉的靶子。
     """
-    for dirty in ("department:3 or 1=1", "dept:3", "everyone", "department:", "label:1;drop"):
+    for dirty in (
+        "department:3 or 1=1",
+        "dept:3",
+        "everyone",
+        "department:",
+        "label:1;drop",
+        "department:\uff11",  # 全角数字 1：isdigit() 为真，白名单不收
+        "department:\u0663",  # 阿拉伯-印度数字 3，同上
+        "department:\u00b2",  # 上标 2，isdigit() 也为真
+        "department:\u2460",  # 带圈数字 1：isdigit() 实测同样为真，漏的不只是「数字形」那几类
+    ):
         with pytest.raises(PermissionDeniedError, match="主体"):
             _query(principal_refs=(dirty,))
 

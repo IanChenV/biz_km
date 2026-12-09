@@ -3,6 +3,10 @@
 表达式是字符串拼接，没有参数化保护；一旦有值能逃出白名单，改的就是过滤条件本身。
 因此这里既测「正常拼出来的表达式」，也测「可疑输入一律抛错」。
 
+白名单判据本身是公开的 `is_safe_principal_ref`：检索层拿它判 403，`_quote_principal` 拿它决定
+抛不抛裸 `ValueError`（→ 500）。两侧共用一个函数之后，「前一道闸比后一道松」就只剩一种复发方式
+——有人把判据抄回调用点，所以 `test_the_shared_predicate_and_the_builder_never_disagree` 按等式钉。
+
 文件末尾另有一条**跨层**用例（`test_every_ref_the_acl_layer_can_build_is_searchable_here`）：
 它同时 import 这一层的白名单与 `services/acl/principals` 的拼串闸门，钉住「物化能写出的主体串
 ⊆ 检索能查到的主体串」。放在这里而不是 ACL 那份测试里，是因为这一条要证明的失效形态是
@@ -19,6 +23,7 @@ from kb.vectorstore.filters import (
     ChunkVisibility,
     dropped_count,
     enforce_visibility,
+    is_safe_principal_ref,
     is_visible,
     visibility_expression,
 )
@@ -99,6 +104,50 @@ def test_suspicious_principal_refs_never_reach_the_expression(ref: str) -> None:
 
     with pytest.raises(ValueError, match="主体标识"):
         visibility_expression(visibility)
+
+
+#: 判据的靶子集合：`is_safe_principal_ref` 与 `_quote_principal` 必须逐条给出同一个答案。
+_SHAPES = (
+    "department:3",
+    "everyone:*",
+    " label:12 ",
+    "department:",
+    "notaref",
+    'department:3" or tenant_id == 8',
+    "department:\uff11",  # 全角数字 1
+    "department:\u0663",  # 阿拉伯-印度数字 3
+    "department:\u00b2",  # 上标 2
+    "department:\u2460",  # 带圈数字 1
+    "department:-1",
+    "department:3.5",
+)
+
+
+@pytest.mark.parametrize("ref", _SHAPES)
+def test_the_shared_predicate_and_the_builder_never_disagree(ref: str) -> None:
+    """「前一道闸不比后一道松」是一条**等式**，不是一个注释。
+
+    `retrieval/query.py` 拿 `is_safe_principal_ref` 判 403，`_quote_principal` 拿同一个函数
+    决定是否抛裸 `ValueError`（→ 500）。两者一旦判得不一样，表现就是「一个不合法的身份串
+    被报成服务内部错误」——而 403 与 500 的分界正是「该不该去查 Milvus」。
+    本轮之前的分叉来自 `str.isdigit()`：它对全角与上标数字返回 True，白名单不收。
+
+    这条同时是**探测器自身**的用例：`is_safe_principal_ref` 若被改成恒真（`return True`），
+    上面那条拒脏串用例只覆盖 `_quote_principal` 一侧，而检索层的 403 会全部退化成 500。
+    """
+    quoted_cleanly = True
+    try:
+        visibility_expression(_vis(principal_refs=(ref,)))
+    except ValueError:
+        quoted_cleanly = False
+
+    assert is_safe_principal_ref(ref) is quoted_cleanly
+
+
+@pytest.mark.parametrize("ref", ["department:1", "user:2", "everyone:*", " label:7 "])
+def test_the_shared_predicate_accepts_exactly_the_whitelist_shapes(ref: str) -> None:
+    """反方向：判据不能比白名单严。收不下合法串的表现是「有人永远查不到」且不报错。"""
+    assert is_safe_principal_ref(ref) is True
 
 
 @pytest.mark.parametrize("identity", [1, 42, 10**18], ids=["first-id", "typical", "bigint-order"])

@@ -7,6 +7,10 @@
 双路全挂时返回空集，等于让生成层以为「库里没有答案」而拒答——那是基础设施故障
 伪装成内容缺失，比 502 难查得多。单路挂掉时 BM25（或稠密）本身就是可用结果，
 前提是 `degraded` 里有码，不能被下游当成正常答案。
+
+search 面的替身取自 `stubs.SearchStub`（与 `test_retrieval_ask.py` 同一份）：本文件与那条
+文件对「一次 `search` 长什么样」的契约必须同源，各写一份的话 `search.py` 改了入参形状
+只会有一侧红，另一侧从此什么都不证明。
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from kb.services.retrieval.errors import IndexShapeError, RetrievalUnavailableEr
 from kb.services.retrieval.query import DegradedReason, RankSource, RetrievalQuery, RetrievedChunk
 from kb.services.retrieval.rerank import RerankHit
 from kb.vectorstore import schema as vs
+from stubs import SearchStub, search_hit
 
 TEXT = "差旅报销需提供发票原件"
 
@@ -33,39 +38,6 @@ def _query(**kwargs: object) -> RetrievalQuery:
     }
     payload.update(kwargs)
     return RetrievalQuery(**payload)  # type: ignore[arg-type]
-
-
-def _hit(chunk_id: int, *, principals: tuple[str, ...] = ("department:3",)) -> dict[str, object]:
-    return {
-        "chunk_id": chunk_id,
-        "distance": 0.9,
-        "entity": {
-            vs.TEXT_FIELD: f"正文{chunk_id}",
-            vs.PRINCIPALS_FIELD: list(principals),
-            "text_sha256": (format(chunk_id, "x") * 64)[:64],
-            "document_id": 11,
-            "version_id": 21,
-            "ordinal": chunk_id,
-        },
-    }
-
-
-class _StubClient:
-    """按 anns_field 分派返回值，并记录调用顺序。"""
-
-    def __init__(self, dense: object = (), sparse: object = ()) -> None:
-        self.dense = dense
-        self.sparse = sparse
-        self.calls: list[str] = []
-        self.kwargs: list[dict[str, object]] = []
-
-    def search(self, **kwargs: object) -> list[list[dict[str, object]]]:
-        self.calls.append(str(kwargs["anns_field"]))
-        self.kwargs.append(kwargs)
-        target = self.dense if kwargs["anns_field"] == vs.DENSE_FIELD else self.sparse
-        if isinstance(target, Exception):
-            raise target
-        return [list(target)]  # type: ignore[arg-type]
 
 
 class _StubReranker:
@@ -83,7 +55,7 @@ class _StubReranker:
 
 
 def test_both_paths_run_and_the_dense_one_goes_first() -> None:
-    client = _StubClient(dense=[_hit(1)], sparse=[_hit(2)])
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
 
     pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -92,7 +64,7 @@ def test_both_paths_run_and_the_dense_one_goes_first() -> None:
 
 def test_the_fused_candidates_are_what_the_reranker_sees() -> None:
     """重排看到的是融合后的**全部**候选，不是截到 top_n 的那几条。"""
-    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(3)])
+    client = SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(3)])
     reranker = _StubReranker()
 
     pl.retrieve(client, _query(), config=rc.RetrievalConfig(rerank_top_n=1), reranker=reranker)  # type: ignore[arg-type]
@@ -102,7 +74,7 @@ def test_the_fused_candidates_are_what_the_reranker_sees() -> None:
 
 
 def test_the_final_count_is_capped_by_top_n() -> None:
-    client = _StubClient(dense=[_hit(index) for index in range(1, 7)])
+    client = SearchStub(dense=[search_hit(index) for index in range(1, 7)])
     cfg = rc.RetrievalConfig(candidate_width=6, rerank_top_n=2)
 
     result = pl.retrieve(client, _query(), config=cfg)  # type: ignore[arg-type]
@@ -111,7 +83,7 @@ def test_the_final_count_is_capped_by_top_n() -> None:
 
 
 def test_each_path_is_asked_for_the_candidate_width() -> None:
-    client = _StubClient()
+    client = SearchStub()
 
     pl.retrieve(client, _query(), config=rc.RetrievalConfig(candidate_width=12, hnsw_ef_search=12))  # type: ignore[arg-type]
 
@@ -119,7 +91,7 @@ def test_each_path_is_asked_for_the_candidate_width() -> None:
 
 
 def test_an_absent_reranker_degrades_to_the_fused_order_and_says_so() -> None:
-    client = _StubClient(dense=[_hit(2), _hit(1)], sparse=[_hit(2)])
+    client = SearchStub(dense=[search_hit(2), search_hit(1)], sparse=[search_hit(2)])
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -130,7 +102,7 @@ def test_an_absent_reranker_degrades_to_the_fused_order_and_says_so() -> None:
 
 def test_a_vectorless_query_runs_bm25_only_and_marks_the_degradation() -> None:
     """Embedding 服务挂掉时关键词检索仍有价值，但答案的召回口径变了，必须可辨。"""
-    client = _StubClient(sparse=[_hit(4)])
+    client = SearchStub(sparse=[search_hit(4)])
 
     reranker = _StubReranker()
     result = pl.retrieve(client, _query(vector=()), config=rc.RetrievalConfig(), reranker=reranker)  # type: ignore[arg-type]
@@ -141,7 +113,7 @@ def test_a_vectorless_query_runs_bm25_only_and_marks_the_degradation() -> None:
 
 
 def test_a_dense_failure_falls_back_to_the_sparse_path() -> None:
-    client = _StubClient(dense=RetrievalUnavailableError("索引未就绪"), sparse=[_hit(5)])
+    client = SearchStub(dense=RetrievalUnavailableError("索引未就绪"), sparse=[search_hit(5)])
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -152,7 +124,7 @@ def test_a_dense_failure_falls_back_to_the_sparse_path() -> None:
 
 def test_a_total_index_failure_propagates_instead_of_looking_like_no_answers() -> None:
     """双路全挂返回空集会被上游读成「知识库没有这篇内容」并触发拒答。"""
-    client = _StubClient(
+    client = SearchStub(
         dense=RetrievalUnavailableError("稠密挂了"), sparse=RetrievalUnavailableError("稀疏挂了")
     )
 
@@ -162,9 +134,9 @@ def test_a_total_index_failure_propagates_instead_of_looking_like_no_answers() -
 
 def test_rows_the_expression_missed_are_dropped_before_the_reranker() -> None:
     """越权的正文绝不能进模型：第二道过滤排在融合与重排**之前**。"""
-    client = _StubClient(
-        dense=[_hit(1), _hit(2, principals=("department:99",))],
-        sparse=[_hit(3, principals=("department:99",))],
+    client = SearchStub(
+        dense=[search_hit(1), search_hit(2, principals=("department:99",))],
+        sparse=[search_hit(3, principals=("department:99",))],
     )
     reranker = _StubReranker()
 
@@ -178,9 +150,9 @@ def test_rows_the_expression_missed_are_dropped_before_the_reranker() -> None:
 
 
 def test_the_acl_counters_add_up_across_both_paths() -> None:
-    client = _StubClient(
-        dense=[_hit(1, principals=("department:99",))],
-        sparse=[_hit(2, principals=("department:99",))],
+    client = SearchStub(
+        dense=[search_hit(1, principals=("department:99",))],
+        sparse=[search_hit(2, principals=("department:99",))],
     )
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
@@ -191,7 +163,9 @@ def test_the_acl_counters_add_up_across_both_paths() -> None:
 
 def test_the_counts_report_the_raw_recall_before_filtering() -> None:
     """`dense_hits` / `sparse_hits` 是索引**返回**的行数，用于事后判断召回质量。"""
-    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(2), _hit(3), _hit(4)])
+    client = SearchStub(
+        dense=[search_hit(1), search_hit(2)], sparse=[search_hit(2), search_hit(3), search_hit(4)]
+    )
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -201,7 +175,7 @@ def test_the_counts_report_the_raw_recall_before_filtering() -> None:
 
 def test_the_vector_dimension_is_checked_before_the_rpc() -> None:
     """维度不符 = 用错了 embedding 模型，向量不会报错、只会静默给出无意义的排序。"""
-    client = _StubClient()
+    client = SearchStub()
     cfg = rc.RetrievalConfig(expected_vector_dim=8)
 
     with pytest.raises(IndexShapeError, match="维度"):
@@ -212,7 +186,7 @@ def test_the_vector_dimension_is_checked_before_the_rpc() -> None:
 
 def test_the_embedding_space_is_pinned_when_configured() -> None:
     """全系统只有一套向量口径；不带这一条，旧模型的向量会混进结果且排序看起来正常。"""
-    client = _StubClient()
+    client = SearchStub()
 
     pl.retrieve(client, _query(), config=rc.RetrievalConfig(embedding_model="qwen-emb"))  # type: ignore[arg-type]
 
@@ -220,7 +194,7 @@ def test_the_embedding_space_is_pinned_when_configured() -> None:
 
 
 def test_an_unpinned_model_name_leaves_the_clause_out() -> None:
-    client = _StubClient()
+    client = SearchStub()
 
     pl.retrieve(client, _query(), config=rc.RetrievalConfig(embedding_model=""))  # type: ignore[arg-type]
 
@@ -228,7 +202,7 @@ def test_an_unpinned_model_name_leaves_the_clause_out() -> None:
 
 
 def test_the_kb_scope_and_exclusions_reach_both_paths() -> None:
-    client = _StubClient()
+    client = SearchStub()
 
     pl.retrieve(
         client,
@@ -243,7 +217,7 @@ def test_the_kb_scope_and_exclusions_reach_both_paths() -> None:
 
 
 def test_the_result_is_deterministic_across_two_identical_calls() -> None:
-    client = _StubClient(dense=[_hit(3), _hit(1)], sparse=[_hit(1), _hit(3)])
+    client = SearchStub(dense=[search_hit(3), search_hit(1)], sparse=[search_hit(1), search_hit(3)])
 
     first = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
     second = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
@@ -253,7 +227,7 @@ def test_the_result_is_deterministic_across_two_identical_calls() -> None:
 
 def test_the_per_path_ranks_are_kept_on_the_answer_for_evaluation() -> None:
     """P5 的评测要问「重排把哪条从第几挪到第几」，rank 只在这一层拿得到。"""
-    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(2), _hit(1)])
+    client = SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(2), search_hit(1)])
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -263,7 +237,7 @@ def test_the_per_path_ranks_are_kept_on_the_answer_for_evaluation() -> None:
 
 
 def test_an_empty_index_answer_is_an_empty_result_not_an_error() -> None:
-    client = _StubClient()
+    client = SearchStub()
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 
@@ -278,7 +252,7 @@ def test_a_dirty_principal_ref_is_refused_before_any_rpc() -> None:
     裸 ValueError 会变成 500 internal_error，看不出「是入参不合法」，
     所以值对象先按 `acl.parse_principal_ref` 的口径拒掉。
     """
-    client = _StubClient(dense=[_hit(1)])
+    client = SearchStub(dense=[search_hit(1)])
 
     with pytest.raises(PermissionDeniedError, match="主体"):
         pl.retrieve(
@@ -292,7 +266,7 @@ def test_retrieve_does_not_mutate_the_query_or_repeat_itself() -> None:
     """同一份入参跑两次必须给出同一答案，且查询对象一个字段都不动。"""
     query = _query()
     before = (query.text, query.vector, query.principal_refs, query.kb_ids)
-    client = _StubClient(dense=[_hit(2), _hit(1)], sparse=[_hit(1)])
+    client = SearchStub(dense=[search_hit(2), search_hit(1)], sparse=[search_hit(1)])
 
     first = pl.retrieve(client, query, config=rc.RetrievalConfig())  # type: ignore[arg-type]
     second = pl.retrieve(client, query, config=rc.RetrievalConfig())  # type: ignore[arg-type]
@@ -301,9 +275,58 @@ def test_retrieve_does_not_mutate_the_query_or_repeat_itself() -> None:
     assert [chunk.chunk_id for chunk in first.chunks] == [chunk.chunk_id for chunk in second.chunks]
 
 
+def test_the_result_hands_back_the_visibility_the_pipeline_computed() -> None:
+    """`visibility` 必须是 `_visibility_of` 的那一份，不是返回处又拼的一次。
+
+    比对基准取 `query.to_visibility(embedding_model=config.embedding_model or None)`——
+    与内部同一个调用形状。写错「钉哪个模型」时两边就分叉，而下游 `load_citations`
+    拿着交出的那份查引用：分叉的方向是引用整批查不到，且全程零报错。
+    """
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
+    query = _query()
+    cfg = rc.RetrievalConfig(embedding_model="qwen-emb")
+
+    result = pl.retrieve(client, query, config=cfg)  # type: ignore[arg-type]
+
+    expected = query.to_visibility(embedding_model=cfg.embedding_model or None)
+    handed = result.visibility
+    assert handed == expected
+    # 逐字段与**字面量**比：上面那条全字段相等已经蕴含「与 query 的字段相等」，
+    # 拿 handed 的一个字段去比 expected 的同一个字段不可能失败（恒真断言）
+    assert (handed.tenant_id, handed.embedding_model) == (7, "qwen-emb")
+    assert handed.principal_refs == ("department:3", "everyone:*")
+
+
+def test_the_handed_back_visibility_is_the_predicate_that_ran() -> None:
+    """交出的约束与真发出去的表达式必须自洽——否则「引用回查用的谓词」没人验过。"""
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
+
+    result = pl.retrieve(
+        client, _query(kb_ids=(4,)), config=rc.RetrievalConfig(embedding_model="qwen-emb")
+    )  # type: ignore[arg-type]
+
+    expressions = [str(call["filter"]) for call in client.kwargs]
+    assert expressions[0] == expressions[1]
+    for ref in result.visibility.principal_refs:
+        assert ref in expressions[0]
+    assert "kb_id in [4]" in expressions[0]
+
+
+def test_a_sparse_only_fallback_does_not_loosen_the_handed_visibility() -> None:
+    """降级改的是「哪一路出力」，不是「谁能看见」。"""
+    client = SearchStub(sparse=[search_hit(4)])
+
+    result = pl.retrieve(
+        client, _query(vector=()), config=rc.RetrievalConfig(embedding_model="qwen-emb")
+    )  # type: ignore[arg-type]
+
+    assert result.visibility.embedding_model == "qwen-emb"
+    assert DegradedReason.DENSE_UNAVAILABLE in result.degraded
+
+
 def test_the_hit_row_carries_the_identity_the_citation_gate_needs() -> None:
     """引用回查要用 chunk_id / document_id / version_id / text_sha256，缺一就得再问一次索引。"""
-    client = _StubClient(dense=[_hit(6)])
+    client = SearchStub(dense=[search_hit(6)])
 
     result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
 

@@ -6,8 +6,11 @@
    报错就没有「这个请求不合法」这个形状（`core/errors.py` 只把 `AppError` 映射成 4xx）。
 2. **主体集合的合法性在这里判成 403**。`visibility_expression` 对脏串抛裸 ValueError
    （它是拼表达式的安全边界，不该被绕过），但那是 500 的形状；「身份不合法」是 403。
-   判据复用 `acl.parse_principal_ref` 加「标识部分只能是数字或 `*`」，
-   与 `filters._REF_PATTERN` 同一口径，两边不会分叉。
+   两道闸：`acl.parse_principal_ref` 管类型前缀是不是已知枚举，
+   `filters.is_safe_principal_ref` 管标识部分的字符集。后者是**拼表达式那一道用的同一个函数**，
+   不是照抄的判据——此前这里写的是 `identity.isdigit()`，比白名单松，实测「`user:` 后跟全角一」
+   过 403 闸门、走到表达式处炸成裸 `ValueError` → 500「服务内部错误」，把排查指向 Milvus。
+   「同一口径」这种话只能由共用一个函数来兑现，写两遍迟早分叉。
 3. **规整只发生在 `create()`**，`__post_init__` 只校验不写回（与 `domain/model_profile.py`
    同一分工）。两处都写会让「传进来的原文」与「实际查的词」在断言里长得一样。
 
@@ -25,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from kb.core.errors import PermissionDeniedError, ValidationError
 from kb.services.acl.principals import parse_principal_ref
-from kb.vectorstore.filters import ChunkVisibility
+from kb.vectorstore.filters import ChunkVisibility, is_safe_principal_ref
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -70,13 +73,15 @@ def _validate_principal_refs(refs: Sequence[str]) -> tuple[str, ...]:
         if not ref:
             raise PermissionDeniedError("主体标识含空项，拒绝执行", detail={"reason": "blank_ref"})
         try:
-            _kind, identity = parse_principal_ref(ref)
+            # 只用它的**反解与报错**：类型前缀必须是已知的 PrincipalType（`dept:3` 在这里拒掉，
+            # 而不是等到 `filters` 那侧）。标识部分的字符集不在这里判，见下一条。
+            parse_principal_ref(ref)
         except ValueError as exc:
             raise PermissionDeniedError(
                 "主体标识不合法，拒绝执行", detail={"ref_length": len(ref)}
             ) from exc
-        # 与 filters._REF_PATTERN 同一口径：标识部分只能是数字或 '*' 占位符
-        if not (identity.isdigit() or identity == "*"):
+        # 字符集判据与拼表达式那一道**是同一个函数**，不是「照着写一遍」
+        if not is_safe_principal_ref(ref):
             raise PermissionDeniedError("主体标识不合法，拒绝执行", detail={"ref_length": len(ref)})
     return cleaned
 

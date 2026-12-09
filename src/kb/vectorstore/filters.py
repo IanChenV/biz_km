@@ -77,9 +77,24 @@ def _ref_array(refs: Iterable[str]) -> str:
     return f"[{rendered}]"
 
 
+def is_safe_principal_ref(ref: str) -> bool:
+    """这个主体串能不能进表达式。**判据只有这一处**，两侧共用。
+
+    存在的理由不是「多一个工具函数」，而是拆掉一条已经量出来的分叉：检索层要在构造期把脏串
+    判成 403（`retrieval/query.py:_validate_principal_refs`），拼表达式时这里再判一次成
+    `ValueError`。两处各写判据时，**前一道闸比后一道松**就会把 403 变成 500——实测
+    「`user:` 后跟全角一」过得了 `str.isdigit()`，过不了 `_REF_PATTERN`。那个 500 把排查方向
+    指向 Milvus，而真相是「这个身份串不合法」。与 `acl/principals.py` 弃用 `isdigit()`
+    改用 `_NUMERIC_REF` 是同一条教训的两个方向：这里收的是串，判据必须是字符集而不是「像不像数字」。
+
+    先 `strip()` 再判：`_quote_principal` 实际拼的就是去空白后的那一份，两边看同一个值。
+    """
+    return bool(_REF_PATTERN.match(ref.strip()))
+
+
 def _quote_principal(ref: str) -> str:
     cleaned = ref.strip()
-    if not _REF_PATTERN.match(cleaned):
+    if not is_safe_principal_ref(cleaned):
         raise ValueError(f"主体标识不合规，拒绝拼进表达式：{ref!r}")
     return f'"{cleaned}"'
 
@@ -179,6 +194,7 @@ __all__ = [
     "ChunkVisibility",
     "dropped_count",
     "enforce_visibility",
+    "is_safe_principal_ref",
     "is_visible",
     "search_output_fields",
     "visibility_expression",

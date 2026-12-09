@@ -27,6 +27,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kb.vectorstore.filters import ChunkVisibility
+
 from .config import RetrievalConfig
 from .errors import IndexShapeError, RetrievalUnavailableError
 from .fuse import fuse
@@ -35,8 +37,6 @@ from .rerank import Reranker, RerankOutcome, rerank_visible
 from .search import RecallOutcome, dense_candidates, sparse_candidates
 
 if TYPE_CHECKING:
-    from kb.vectorstore.filters import ChunkVisibility
-
     from .query import RetrievalQuery, RetrievedChunk
 
 #: 维度校验的报错文案要点名两个可改的对象（查询向量 / 配置的期望维度），
@@ -48,6 +48,14 @@ _DIMENSION_HINT = "查询向量与索引语义空间维度不符"
 class RetrievalResult:
     """一次检索的完整留痕。计数分栏，合并成一个数就分不清故障与取舍。"""
 
+    #: 本次检索实际生效的可见性约束。**下游回查引用必须复用这一份，不许自己再拼**：
+    #: 索引侧 search 与 `load_citations` 的谓词吃的是同一个 `ChunkVisibility`，两处各造一份
+    #: 「主体集 + embedding 模型」时，分叉的方向是「引用查不到」或「查到了不该看的」，
+    #: 两边都不报错。交出它不是新增计算——那一份 `_visibility_of` 早就算好了。
+    #:
+    #: 必填而不是 `| None`：`retrieve` 永远产得出它，可选只会让每个消费点补一句
+    #: 「None 怎么办」，而那种分支除了把漏传变成静默放行没有别的用处。
+    visibility: ChunkVisibility
     chunks: tuple[RetrievedChunk, ...] = ()
     #: 索引**返回**的行数（ACL 之前），用于事后判断召回质量
     dense_hits: int = 0
@@ -159,7 +167,9 @@ def _recall_codes(
     固定顺序不是洁癖：`degraded` 会进响应元数据，两次同因故障必须给出同一个元组。
     """
     codes: list[DegradedReason] = []
-    if dense.failed or not dense.usable:
+    # 只写 `not usable` 不写 `failed or not usable`：`usable` 已是 `ran and not failed`，
+    # 前半句被后半句整个覆盖，留着会让后人以为「挂了」与「没跑」处置不同（它们相同）
+    if not dense.usable:
         # 「没向量」与「稠密路挂了」对答案口径的影响相同：只有关键词一路在出力
         codes.append(DegradedReason.DENSE_UNAVAILABLE)
     if sparse.failed:
@@ -200,6 +210,7 @@ def retrieve(
     )
 
     return RetrievalResult(
+        visibility=visibility,
         chunks=ranked.chunks,
         dense_hits=dense.raw_hits,
         sparse_hits=sparse.raw_hits,

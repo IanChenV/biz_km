@@ -36,11 +36,13 @@ __all__ = [
     "MODEL",
     "EmbeddingsClientStub",
     "IndexStub",
+    "SearchStub",
     "StubEmbedder",
     "dim_of_schema",
     "embedding_spec",
     "plant_vectorizable",
     "pop_queued",
+    "search_hit",
     "vector",
 ]
 
@@ -317,6 +319,12 @@ class StubEmbedder:
 
     `fail_on_call` 是第 n 次 `embed` 调用抛错（0 基）。编排必须**抛的是**
     `ModelCallError`（`llm/call.py` 把裸异常包了一层），用例接的就是后者。
+
+    `error` 决定**抛什么**，默认裸 `RuntimeError`。这条区分是有用的而不是装饰：
+    `RuntimeError` 分类成 `UNKNOWN`，而 `UNKNOWN` 在 `llm/policy.py:is_retryable` 里
+    **不可重试**——首跳就终态。要验「上游抖动 → 烧满 `max_attempts` 才降级」必须注入
+    `openai.APIConnectionError` / `RateLimitError` 一类真会重试的异常，否则用例断言的
+    其实是「不可分类的失败也被降了级」，真实的那条延迟路径零覆盖。
     """
 
     def __init__(
@@ -325,10 +333,12 @@ class StubEmbedder:
         spec: EmbeddingSpec,
         log: list[str],
         fail_on_call: int | None = None,
+        error: BaseException | None = None,
     ) -> None:
         self._spec = spec
         self._log = log
         self._fail_on_call = fail_on_call
+        self._error = error
         self.calls: list[tuple[str, ...]] = []
 
     @property
@@ -339,9 +349,67 @@ class StubEmbedder:
         position = len(self.calls)
         self.calls.append(tuple(texts))
         self._log.append(f"embed:{len(texts)}")
+        # `error` 是「每次都抛」：可重试的异常若只抛一跳，第二跳就成功了，那条用例什么也没测
+        if self._error is not None:
+            raise self._error
         if self._fail_on_call is not None and position == self._fail_on_call:
             raise RuntimeError("上游 503")
         return tuple(tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts)
+
+
+def search_hit(
+    chunk_id: int,
+    *,
+    principals: tuple[str, ...] = ("department:3",),
+    document_id: int = 11,
+    version_id: int = 21,
+) -> dict[str, Any]:
+    """一条服务端形状的命中。
+
+    形状按真服务端定：主键挂在**字段名**下（`chunk_id`）而没有 `id` 别名，元数据在 `entity`
+    里。五个身份列（chunk_id / document_id / version_id / ordinal / text_sha256）齐备——
+    引用回查只吃这几列，缺一个就会变成「为每条引用再发一次 RPC」的隐性成本。
+    """
+    return {
+        "chunk_id": chunk_id,
+        "distance": 0.9,
+        "entity": {
+            vs.TEXT_FIELD: f"正文{chunk_id}",
+            vs.PRINCIPALS_FIELD: list(principals),
+            "text_sha256": (format(chunk_id, "x") * 64)[:64],
+            "document_id": document_id,
+            "version_id": version_id,
+            "ordinal": chunk_id,
+        },
+    }
+
+
+class SearchStub:
+    """假 Milvus 客户端的 **search 面**：按 `anns_field` 分派返回值并记录调用。
+
+    刻意与 `IndexStub` 分成两份替身：那份编码的是写入侧 RPC（upsert / query / delete 的
+    filter 形状与必填列），这份只编码一次 `search` 的入参面。合成一份的下场是本模块 docstring
+    开头那条——一侧的契约变了，另一侧还在放行「调用方其实没发过」的形状。
+
+    给 `dense` / `sparse` 传一个 `Exception` 实例就让那一路抛错，检索层的
+    「单路挂→降级、双路挂→报错」全靠这个注入点。
+    """
+
+    def __init__(self, *, dense: object = (), sparse: object = ()) -> None:
+        self.dense = dense
+        self.sparse = sparse
+        #: 按调用顺序记 `anns_field`，用于断「稠密路先跑」与「没向量就不发那一跳」
+        self.calls: list[str] = []
+        #: 与 `calls` 同序的完整 kwargs，谓词与 limit 的断言都读这里
+        self.kwargs: list[dict[str, Any]] = []
+
+    def search(self, **kwargs: Any) -> list[list[dict[str, Any]]]:
+        self.calls.append(str(kwargs["anns_field"]))
+        self.kwargs.append(kwargs)
+        target = self.dense if kwargs["anns_field"] == vs.DENSE_FIELD else self.sparse
+        if isinstance(target, Exception):
+            raise target
+        return [list(target)]  # type: ignore[arg-type]
 
 
 def embedding_spec(batch_size: int = BATCH) -> EmbeddingSpec:
