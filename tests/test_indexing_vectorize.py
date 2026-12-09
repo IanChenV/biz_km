@@ -5,6 +5,11 @@
 的替身上才看得见。它仍然不是 Milvus——服务端语义在 `test_indexing_vectorize_lite.py`，
 桩件证的只是编排没有把顺序写反。
 
+`IndexStub` / `StubEmbedder` / `plant_vectorizable` 住在 `tests/stubs.py`，与本仓第一个真实
+handler 的用例（`tests/test_workers_handlers.py`）共用一份。那不是「顺手抽公共代码」：
+handler 那条要证的是「它装出来的 target 真能驱动这套 RPC」，复制替身就等于让 handler 用
+自己那份契约验自己。
+
 九条重点，每条对应一个会静默出错的形状：
 
 1. **守卫先于任何 RPC**：参数与现状不合格时索引一条没被碰过。半版写进索引、MySQL 一条
@@ -26,7 +31,6 @@
 
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -36,10 +40,7 @@ from sqlalchemy import String, Update, cast, delete, select
 
 import factories as f
 from kb.db.models import Chunk, DocumentAcl, DocumentVersion
-from kb.db.models.acl import AclSource
-from kb.db.models.enums import PrincipalType
 from kb.llm.call import ModelCallError
-from kb.llm.embeddings import EmbeddingSpec
 from kb.llm.policy import RetryPolicy
 from kb.services.acl.index_state import read_acl_index_state
 from kb.services.indexing.errors import ChunkNotIndexableError, VectorWriteStateError
@@ -47,255 +48,19 @@ from kb.services.indexing.target import EMBEDDING_MODEL_MAX_LENGTH, VectorWriteT
 from kb.services.indexing.vectorize import ChunkSource, plan_vector_sync, vectorize_version
 from kb.vectorstore import client as vc
 from kb.vectorstore import schema as vs
+from stubs import (
+    DIM,
+    MODEL,
+    IndexStub,
+    StubEmbedder,
+    dim_of_schema,
+    embedding_spec,
+    plant_vectorizable,
+)
 
-DIM = 4
-BATCH = 2
-MODEL = "text-embedding-v3"
 COLLECTION = "kb_chunks_probe"
 #: 结算时刻注入固定值：断 `indexed_at` 要能逐字比，而「重放」那几条靠的就是同一个时钟源
 _NOW = datetime(2026, 12, 9, 3, 4, 5)
-
-
-class _IndexParamsStub:
-    def __init__(self) -> None:
-        self.added: list[dict[str, Any]] = []
-
-    def add_index(self, **kwargs: Any) -> None:
-        self.added.append(kwargs)
-
-
-_QUERY_FILTER = re.compile(r"^tenant_id == (\d+) and version_id == (\d+)$")
-_SCOPED_FILTER = re.compile(
-    r"^tenant_id == (\d+) and version_id == (\d+) and chunk_id in \[([\d, ]*)\]$"
-)
-
-
-class _IndexStub:
-    """按主键存行的假索引：认得的 filter 照语义办，认不出的直接炸。
-
-    三处不宽容是刻意的——`partial_update` 打在缺失的主键上、整行 upsert 缺必填列、
-    filter 形状不认识。三种在真 Milvus 上各有下场，但在本用例里都只会是编排写错了，
-    静默兜住等于把「翻了个不存在的行」报成通过。
-
-    `log` 与假 embedder 共用同一个列表，于是「算一批写一批」这种交错顺序是一个
-    序列断言，而不是靠调用次数间接推出来。
-    """
-
-    def __init__(self, *, dim: int = DIM, log: list[str] | None = None) -> None:
-        self.rows: dict[int, dict[str, Any]] = {}
-        self.calls: list[tuple[str, dict[str, Any]]] = []
-        self._log = log if log is not None else []
-        self._dim = dim
-        self._exists = False
-        self.index_params = _IndexParamsStub()
-
-    # -- 生命周期 ---------------------------------------------------------
-
-    def prepare_index_params(self) -> _IndexParamsStub:
-        self.index_params = _IndexParamsStub()
-        return self.index_params
-
-    def has_collection(self, **_: Any) -> bool:
-        return self._exists
-
-    def create_collection(self, **kwargs: Any) -> None:
-        self._record("create_collection", **kwargs)
-        # dim 从 schema 里取回：断「建集合用的 dim」必须是 target 声明的那个
-        self._dim = _dim_of_schema(kwargs["schema"])
-        self._exists = True
-
-    def describe_collection(self, **_: Any) -> dict[str, Any]:
-        return {
-            "fields": [
-                {
-                    "name": item.name,
-                    "type": item.dtype,
-                    "params": dict(getattr(item, "params", {}) or {}),
-                }
-                for item in vs.build_fields(dim=self._dim)
-            ]
-        }
-
-    def list_indexes(self, **_: Any) -> list[str]:
-        return [plan.field_name for plan in vs.INDEX_PLANS]
-
-    def describe_index(self, **kwargs: Any) -> dict[str, Any]:
-        plan = vs.index_plan_map()[str(kwargs["index_name"])]
-        payload: dict[str, Any] = {"field_name": plan.field_name, "index_type": plan.index_type}
-        if plan.metric_type:
-            payload["metric_type"] = plan.metric_type
-        return payload
-
-    def get_load_state(self, **_: Any) -> dict[str, str]:
-        return {"state": "Loaded"}
-
-    def load_collection(self, **kwargs: Any) -> None:
-        self._record("load_collection", **kwargs)
-
-    # -- 数据面 -----------------------------------------------------------
-
-    def upsert(self, **kwargs: Any) -> dict[str, Any]:
-        partial = bool(kwargs.get("partial_update"))
-        rows = kwargs["data"]
-        self._record("upsert_partial" if partial else "upsert_full", **kwargs)
-        for row in rows:
-            chunk_id = int(str(row[vs.CHUNK_PK_FIELD]))
-            if partial:
-                if chunk_id not in self.rows:
-                    raise AssertionError(f"partial_update 打在索引里不存在的行 {chunk_id}")
-                self.rows[chunk_id].update(row)
-                continue
-            missing = [name for name in vs.required_write_fields() if name not in row]
-            if missing:
-                raise AssertionError(f"整行 upsert 缺必填列 {missing}")
-            if vs.SPARSE_FIELD in row:
-                raise AssertionError("写入方自带 sparse")
-            self.rows[chunk_id] = dict(row)
-        return {"upsert_count": len(rows), "ids": [row[vs.CHUNK_PK_FIELD] for row in rows]}
-
-    def query(self, **kwargs: Any) -> list[dict[str, Any]]:
-        self._record("query", **kwargs)
-        fields = list(kwargs.get("output_fields") or ())
-        return [
-            {key: row[key] for key in fields if key in row}
-            for row in _match_filter(str(kwargs["filter"]), self.rows)
-        ]
-
-    def delete(self, **kwargs: Any) -> list[int]:
-        self._record("delete", **kwargs)
-        removed = [
-            int(str(row[vs.CHUNK_PK_FIELD]))
-            for row in _match_filter(str(kwargs["filter"]), self.rows)
-        ]
-        for chunk_id in removed:
-            self.rows.pop(chunk_id, None)
-        return removed
-
-    # -- 断言辅助 ---------------------------------------------------------
-
-    def _record(self, name: str, **kwargs: Any) -> None:
-        self.calls.append((name, kwargs))
-        self._log.append(name)
-
-    def partial_upserts(self) -> list[dict[str, Any]]:
-        return [
-            row
-            for label, kwargs in self.calls
-            if label == "upsert_partial"
-            for row in kwargs["data"]
-        ]
-
-    def full_rows(self) -> list[dict[str, Any]]:
-        return [
-            row for label, kwargs in self.calls if label == "upsert_full" for row in kwargs["data"]
-        ]
-
-    def visible_ids(self) -> list[int]:
-        return sorted(cid for cid, row in self.rows.items() if row.get("is_active"))
-
-
-def _dim_of_schema(schema: Any) -> int:
-    for item in getattr(schema, "fields", ()):
-        if getattr(item, "name", None) == vs.DENSE_FIELD:
-            return int(str((getattr(item, "params", None) or {})["dim"]))
-    raise AssertionError("建集合的 schema 里没有 dense 列")
-
-
-def _match_filter(expression: str, rows: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
-    """只认编排会发出的两种 filter。第三种形状 = 编排拼错了，不许猜它的意思。"""
-    scoped = _SCOPED_FILTER.match(expression)
-    if scoped is not None:
-        tenant, version = int(scoped.group(1)), int(scoped.group(2))
-        ids = {int(part) for part in scoped.group(3).replace(" ", "").split(",") if part}
-        return [
-            row
-            for row in rows.values()
-            if _scoped(row, tenant, version) and row[vs.CHUNK_PK_FIELD] in ids
-        ]
-    plain = _QUERY_FILTER.match(expression)
-    if plain is not None:
-        tenant, version = int(plain.group(1)), int(plain.group(2))
-        return [row for row in rows.values() if _scoped(row, tenant, version)]
-    raise AssertionError(f"未识别的 filter 形状：{expression!r}")
-
-
-def _scoped(row: dict[str, Any], tenant_id: int, version_id: int) -> bool:
-    return bool(row["tenant_id"] == tenant_id and row["version_id"] == version_id)
-
-
-class _StubEmbedder:
-    """按正文长度出向量的假 embedder：长度互不相同，因此错位一定看得见。
-
-    向量第 0 维 = 正文长度，于是「A 块的向量进了 B 行」在
-    `test_each_vector_belongs_to_the_row_it_was_computed_from` 里必然红；一个恒定向量
-    会让那条断言变成没有前提的装饰。
-    """
-
-    def __init__(
-        self,
-        *,
-        spec: EmbeddingSpec,
-        log: list[str],
-        fail_on_call: int | None = None,
-    ) -> None:
-        self._spec = spec
-        self._log = log
-        self._fail_on_call = fail_on_call
-        self.calls: list[tuple[str, ...]] = []
-
-    @property
-    def spec(self) -> EmbeddingSpec:
-        return self._spec
-
-    def embed(self, texts: Any) -> tuple[tuple[float, ...], ...]:
-        position = len(self.calls)
-        self.calls.append(tuple(texts))
-        self._log.append(f"embed:{len(texts)}")
-        if self._fail_on_call is not None and position == self._fail_on_call:
-            raise RuntimeError("上游 503")
-        return tuple(tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts)
-
-
-def _spec(batch_size: int = BATCH) -> EmbeddingSpec:
-    return EmbeddingSpec(model=MODEL, dim=DIM, batch_size=batch_size, timeout_seconds=30.0)
-
-
-def _plant(
-    session: Any,
-    *,
-    texts: tuple[str, ...] = ("aa", "bbbb"),
-    chunk_count: int | None = None,
-    grants: tuple[tuple[PrincipalType, str], ...] = ((PrincipalType.USER, "7"),),
-) -> SimpleNamespace:
-    """种一个「可以被向量化」的现状：租户 / 库 / 文档 / 版本 / 若干块 / 一条授权。
-
-    块默认 `is_active=False`（`write_chunks` 落库时的姿态），断「结算把它翻成真」才有前提。
-    """
-    tenant = f.make_tenant(session)
-    kb = f.make_kb(session, tenant)
-    document = f.make_document(session, tenant, kb)
-    version = f.make_version(
-        session,
-        tenant,
-        document,
-        chunk_count=len(texts) if chunk_count is None else chunk_count,
-    )
-    chunks = [
-        f.make_chunk(session, tenant, version, ordinal=index, text=text, is_active=False)
-        for index, text in enumerate(texts)
-    ]
-    for kind, ref in grants:
-        session.add(
-            DocumentAcl(
-                tenant_id=tenant.id,
-                document_id=document.id,
-                principal_type=kind.value,
-                principal_ref=ref,
-                source=AclSource.LEVEL.value,
-            )
-        )
-    session.flush()
-    return SimpleNamespace(tenant=tenant, kb=kb, document=document, version=version, chunks=chunks)
 
 
 def _target_for(world: SimpleNamespace, **overrides: Any) -> VectorWriteTarget:
@@ -327,8 +92,8 @@ def _target(**overrides: Any) -> VectorWriteTarget:
 
 def _call(
     session: Any,
-    index: _IndexStub,
-    embedder: _StubEmbedder,
+    index: IndexStub,
+    embedder: StubEmbedder,
     target: VectorWriteTarget,
     *,
     now: datetime = _NOW,
@@ -348,18 +113,18 @@ def _run(
     session: Any,
     *,
     world: SimpleNamespace | None = None,
-    index: _IndexStub | None = None,
-    embedder: _StubEmbedder | None = None,
+    index: IndexStub | None = None,
+    embedder: StubEmbedder | None = None,
     log: list[str] | None = None,
     target: VectorWriteTarget | None = None,
     now: datetime = _NOW,
 ) -> SimpleNamespace:
     """跑一遍完整编排，把四个当事人一起交回给断言。"""
-    resolved_world = world if world is not None else _plant(session)
+    resolved_world = world if world is not None else plant_vectorizable(session)
     resolved_log: list[str] = log if log is not None else []
-    resolved_index = index if index is not None else _IndexStub(log=resolved_log)
+    resolved_index = index if index is not None else IndexStub(log=resolved_log)
     resolved_embedder = (
-        embedder if embedder is not None else _StubEmbedder(spec=_spec(), log=resolved_log)
+        embedder if embedder is not None else StubEmbedder(spec=embedding_spec(), log=resolved_log)
     )
     result = _call(
         session,
@@ -383,8 +148,8 @@ def _expect_state_error(
 ) -> VectorWriteStateError:
     """现状不合格：报 409，且索引与 embedding 一条都没碰。"""
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(VectorWriteStateError) as caught:
         _call(session, index, embedder, _target_for(world))
@@ -538,10 +303,10 @@ def test_the_target_strips_the_model_name_like_the_chunk_target_does() -> None:
 def test_an_embedder_that_disagrees_on_the_model_never_touches_the_index(
     db_session: Any,
 ) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(Exception, match="模型") as caught:
         _call(db_session, index, embedder, _target_for(world, embedding_model="another-v1"))
@@ -555,10 +320,10 @@ def test_an_embedder_that_disagrees_on_the_dimension_never_touches_the_index(
     db_session: Any,
 ) -> None:
     """维度不符不是「少一维」：索引会拒写，而拒写发生在第 3 批而不是开工前。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(Exception, match="维度"):
         _call(db_session, index, embedder, _target_for(world, embedding_dim=DIM + 1))
@@ -568,10 +333,10 @@ def test_an_embedder_that_disagrees_on_the_dimension_never_touches_the_index(
 
 
 def test_an_aware_clock_is_refused_before_touching_anything(db_session: Any) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(ValueError, match="naive UTC"):
         _call(db_session, index, embedder, _target_for(world), now=_NOW.replace(tzinfo=UTC))
@@ -587,7 +352,7 @@ def test_an_aware_clock_is_refused_before_touching_anything(db_session: Any) -> 
 def test_a_version_the_tenant_does_not_have_is_refused_without_touching_the_index(
     db_session: Any,
 ) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.version.tenant_id = f.make_tenant(db_session, slug="other").id
     db_session.flush()
 
@@ -596,7 +361,7 @@ def test_a_version_the_tenant_does_not_have_is_refused_without_touching_the_inde
 
 def test_a_version_under_another_document_is_refused(db_session: Any) -> None:
     """坐标是调用方声明的，声明错了不许照声明写：那会把块挂进别人的文档。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     sibling = f.make_document(db_session, world.tenant, world.kb, title="另一篇")
     world.version.document_id = sibling.id
     db_session.flush()
@@ -605,7 +370,7 @@ def test_a_version_under_another_document_is_refused(db_session: Any) -> None:
 
 
 def test_a_soft_deleted_document_is_not_indexed(db_session: Any) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.document.deleted_at = _NOW - timedelta(minutes=1)
     db_session.flush()
 
@@ -613,7 +378,7 @@ def test_a_soft_deleted_document_is_not_indexed(db_session: Any) -> None:
 
 
 def test_a_version_with_no_chunk_rows_is_refused(db_session: Any) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     db_session.execute(delete(Chunk).where(Chunk.version_id == world.version.id))
     world.version.chunk_count = 0
     db_session.flush()
@@ -623,7 +388,7 @@ def test_a_version_with_no_chunk_rows_is_refused(db_session: Any) -> None:
 
 def test_a_chunk_count_disagreeing_with_the_rows_is_refused(db_session: Any) -> None:
     """放行半版比不放行糟得多：`version.chunk_count` 是引用与就绪判定的共同依据。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.version.chunk_count = len(world.chunks) + 1
     db_session.flush()
 
@@ -635,7 +400,7 @@ def test_a_chunk_count_disagreeing_with_the_rows_is_refused(db_session: Any) -> 
 
 
 def test_non_dense_ordinals_are_refused(db_session: Any) -> None:
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.chunks[1].ordinal = 7
     db_session.flush()
 
@@ -644,12 +409,12 @@ def test_non_dense_ordinals_are_refused(db_session: Any) -> None:
 
 def test_an_unmaterialized_acl_is_refused_without_touching_the_index(db_session: Any) -> None:
     """缺口要报得出来：全仓今天没有生产者写 `document_acl`，这是 EMBED 最先撞上的 409。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     db_session.execute(delete(DocumentAcl).where(DocumentAcl.document_id == world.document.id))
     db_session.flush()
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(Exception, match="物化"):
         _call(db_session, index, embedder, _target_for(world))
@@ -666,10 +431,10 @@ def test_an_unmaterialized_acl_is_refused_without_touching_the_index(db_session:
 def test_a_block_over_the_index_text_cap_is_refused_before_any_embedding(
     db_session: Any,
 ) -> None:
-    world = _plant(db_session, texts=("短句。", "x" * (vs.TEXT_MAX_LENGTH + 1)))
+    world = plant_vectorizable(db_session, texts=("短句。", "x" * (vs.TEXT_MAX_LENGTH + 1)))
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(ChunkNotIndexableError) as caught:
         _call(db_session, index, embedder, _target_for(world))
@@ -682,10 +447,10 @@ def test_a_block_over_the_index_text_cap_is_refused_before_any_embedding(
 
 def test_the_text_cap_is_measured_in_bytes_not_characters(db_session: Any) -> None:
     """字符数远小于上限也可能是超宽：一个汉字 3 字节，判错了要等写索引才炸。"""
-    world = _plant(db_session, texts=("字" * 5462,))
+    world = plant_vectorizable(db_session, texts=("字" * 5462,))
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log)
 
     with pytest.raises(ChunkNotIndexableError):
         _call(db_session, index, embedder, _target_for(world))
@@ -696,10 +461,10 @@ def test_the_text_cap_is_measured_in_bytes_not_characters(db_session: Any) -> No
 
 def test_a_block_exactly_at_the_cap_still_goes_through(db_session: Any) -> None:
     """边界取「等于」放行：判成 `>=` 会让一份刚好顶格的文档永远入不了索引。"""
-    world = _plant(db_session, texts=("y" * vs.TEXT_MAX_LENGTH,))
-    index = _IndexStub(log=[])
+    world = plant_vectorizable(db_session, texts=("y" * vs.TEXT_MAX_LENGTH,))
+    index = IndexStub(log=[])
 
-    _call(db_session, index, _StubEmbedder(spec=_spec(), log=[]), _target_for(world))
+    _call(db_session, index, StubEmbedder(spec=embedding_spec(), log=[]), _target_for(world))
 
     assert index.rows[world.chunks[0].id]["is_active"] is True
 
@@ -826,7 +591,7 @@ def test_the_collection_is_ensured_at_the_target_dimension(db_session: Any) -> N
     created = [kwargs for label, kwargs in run.index.calls if label == "create_collection"]
 
     assert len(created) == 1
-    assert _dim_of_schema(created[0]["schema"]) == DIM
+    assert dim_of_schema(created[0]["schema"]) == DIM
 
 
 def test_every_written_row_carries_exactly_the_declared_columns(db_session: Any) -> None:
@@ -869,7 +634,7 @@ def test_each_batch_is_indexed_before_the_next_one_is_embedded(db_session: Any) 
 
     只数调用次数证不了这件事——同样两个 embed 两个 upsert，「先算完再写」也照样通过。
     """
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
     run = _run(db_session, world=world)
 
     steps = [token for token in run.log if token.startswith(("embed:", "upsert_full"))]
@@ -879,7 +644,7 @@ def test_each_batch_is_indexed_before_the_next_one_is_embedded(db_session: Any) 
 
 def test_each_vector_belongs_to_the_row_it_was_computed_from(db_session: Any) -> None:
     """错位比失败更坏：A 块的向量进了 B 块，检索照样出结果且看着合理。"""
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc"))
     run = _run(db_session, world=world)
 
     assert run.index.full_rows()
@@ -888,9 +653,9 @@ def test_each_vector_belongs_to_the_row_it_was_computed_from(db_session: Any) ->
 
 
 def test_the_reused_rows_are_not_embedded_again(db_session: Any) -> None:
-    world = _plant(db_session, texts=("aa", "bbbb"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[world.chunks[0].id] = _index_row_of(
         world, world.chunks[0], acl_version=_acl_version(db_session, world)
     )
@@ -904,9 +669,9 @@ def test_the_reused_rows_are_not_embedded_again(db_session: Any) -> None:
 
 def test_stale_index_rows_are_deleted_before_the_version_is_activated(db_session: Any) -> None:
     """重点 6：翻列是**最后**一次索引写。反序会让一次失败的删除留下可见的孤儿行。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[999_999] = _foreign_row(world, 999_999)
 
     run = _run(db_session, world=world, index=index, log=log)
@@ -918,9 +683,9 @@ def test_stale_index_rows_are_deleted_before_the_version_is_activated(db_session
 
 def test_index_rows_of_another_version_are_left_alone(db_session: Any) -> None:
     """旧版本行是回滚依据。混进 stale 就是丢数据，不是清理。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[777_777] = _foreign_row(world, 777_777, version_id=world.version.id + 1)
 
     run = _run(db_session, world=world, index=index, log=log)
@@ -931,10 +696,10 @@ def test_index_rows_of_another_version_are_left_alone(db_session: Any) -> None:
 
 def test_a_reused_row_behind_on_acl_version_gets_both_columns_rewritten(db_session: Any) -> None:
     """只翻 principals 不翻 acl_version，下一轮又读成「权限还是旧的」，白重写一整轮。"""
-    world = _plant(db_session, texts=("aa",))
+    world = plant_vectorizable(db_session, texts=("aa",))
     chunk = world.chunks[0]
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[chunk.id] = _index_row_of(world, chunk, acl_version=0, principals=["department:9"])
 
     run = _run(db_session, world=world, index=index, log=log)
@@ -951,10 +716,10 @@ def test_a_reused_row_behind_on_acl_version_gets_both_columns_rewritten(db_sessi
 
 def test_a_reused_row_with_current_acl_version_is_not_rewritten(db_session: Any) -> None:
     """内容指纹在这里兑现它的用途：主体集没变就一次重写都不发。"""
-    world = _plant(db_session, texts=("aa",))
+    world = plant_vectorizable(db_session, texts=("aa",))
     chunk = world.chunks[0]
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[chunk.id] = _index_row_of(world, chunk, acl_version=_acl_version(db_session, world))
 
     run = _run(db_session, world=world, index=index, log=log)
@@ -967,7 +732,7 @@ def test_a_reused_row_with_current_acl_version_is_not_rewritten(db_session: Any)
 def test_the_visibility_flip_is_the_last_index_write_and_covers_the_whole_version(
     db_session: Any,
 ) -> None:
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc"))
     run = _run(db_session, world=world)
 
     label, kwargs = run.index.calls[-1]
@@ -990,10 +755,10 @@ def test_a_failure_in_the_second_batch_leaves_nothing_visible(db_session: Any) -
     不 rollback 就能断——本层只 flush，未提交的内容在同一 Session 里可见而不会进库；
     真去 rollback 会连测试自己种的数据一起抹掉，那三条断言会退化成「什么都没发生」。
     """
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
     log: list[str] = []
-    index = _IndexStub(log=log)
-    embedder = _StubEmbedder(spec=_spec(), log=log, fail_on_call=1)
+    index = IndexStub(log=log)
+    embedder = StubEmbedder(spec=embedding_spec(), log=log, fail_on_call=1)
 
     with pytest.raises(ModelCallError):
         _call(db_session, index, embedder, _target_for(world))
@@ -1013,14 +778,14 @@ def test_the_first_batch_of_a_failed_run_is_already_in_the_index_but_invisible(
     db_session: Any,
 ) -> None:
     """半版留痕是有意的：重跑时那两行判成 reused，不必再烧一次钱。"""
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
-    index = _IndexStub(log=[])
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
+    index = IndexStub(log=[])
 
     with pytest.raises(ModelCallError):
         _call(
             db_session,
             index,
-            _StubEmbedder(spec=_spec(), log=[], fail_on_call=1),
+            StubEmbedder(spec=embedding_spec(), log=[], fail_on_call=1),
             _target_for(world),
         )
 
@@ -1031,17 +796,22 @@ def test_the_first_batch_of_a_failed_run_is_already_in_the_index_but_invisible(
 def test_the_rerun_of_a_failed_batch_reuses_what_the_index_already_has(
     db_session: Any,
 ) -> None:
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
-    index = _IndexStub(log=[])
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc", "dddddddd"))
+    index = IndexStub(log=[])
     with pytest.raises(ModelCallError):
         _call(
             db_session,
             index,
-            _StubEmbedder(spec=_spec(), log=[], fail_on_call=1),
+            StubEmbedder(spec=embedding_spec(), log=[], fail_on_call=1),
             _target_for(world),
         )
 
-    rerun = _run(db_session, world=world, index=index, embedder=_StubEmbedder(spec=_spec(), log=[]))
+    rerun = _run(
+        db_session,
+        world=world,
+        index=index,
+        embedder=StubEmbedder(spec=embedding_spec(), log=[]),
+    )
 
     assert rerun.result.embedded_ordinals == (2, 3)
     assert rerun.result.reused_ordinals == (0, 1)
@@ -1067,7 +837,7 @@ def test_the_chunk_rows_are_flipped_active(db_session: Any) -> None:
 
 def test_the_settlement_leaves_version_activation_alone(db_session: Any) -> None:
     """「向量算完了」不是「这一版对外生效」——版本切换是发布语义。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.version.is_active = False
     db_session.flush()
 
@@ -1081,7 +851,7 @@ def test_the_settlement_does_not_rewrite_the_model_column_of_chunks(db_session: 
 
     先把它种成一个别的值再跑：若留着工厂默认值（与 target 同名），这条断言没有前提。
     """
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     world.chunks[0].embedding_model = "older-v1"
     db_session.flush()
 
@@ -1098,7 +868,7 @@ def test_a_settlement_that_changed_no_rows_still_counts_as_ready(
     照 rowcount 裁决的实现在本机全绿、上线第一次重放就报「结算没落上」。这里把两条
     bulk UPDATE 的 rowcount 一律压成 0，模拟「值本来就都对」的重放：判定只能来自回读。
     """
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     real_execute = db_session.execute
     forced: list[str] = []
 
@@ -1123,7 +893,7 @@ def test_a_settlement_that_landed_on_nothing_at_all_is_refused(
     db_session: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """回读不是装饰：version 行读不回来时不许把「READY」当成已成立。"""
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     real_execute = db_session.execute
 
     def _swallow_version_statements(statement: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1136,8 +906,8 @@ def test_a_settlement_that_landed_on_nothing_at_all_is_refused(
     with pytest.raises(VectorWriteStateError, match="就绪"):
         _call(
             db_session,
-            _IndexStub(log=[]),
-            _StubEmbedder(spec=_spec(), log=[]),
+            IndexStub(log=[]),
+            StubEmbedder(spec=embedding_spec(), log=[]),
             _target_for(world),
         )
 
@@ -1150,7 +920,7 @@ def test_a_settlement_that_flipped_no_chunk_rows_is_refused(
     与上面「就绪」那条分开：那证的是 version 读不回，本条证的是翻列谓词落空。
     两条走的是结算里两个独立分支，合成一条就有一侧永远红不了。
     """
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     real_execute = db_session.execute
 
     def _swallow_chunk_updates(statement: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1163,8 +933,8 @@ def test_a_settlement_that_flipped_no_chunk_rows_is_refused(
     with pytest.raises(VectorWriteStateError, match="可见性"):
         _call(
             db_session,
-            _IndexStub(log=[]),
-            _StubEmbedder(spec=_spec(), log=[]),
+            IndexStub(log=[]),
+            StubEmbedder(spec=embedding_spec(), log=[]),
             _target_for(world),
         )
 
@@ -1176,7 +946,7 @@ def test_a_replay_of_a_finished_run_embeds_nothing(db_session: Any) -> None:
     是本轮注入的时钟。别去读 `version.indexed_at` 推算：`synchronize_session=False` 的
     bulk UPDATE 不回填 ORM 对象，那个属性在测试里永远是 None。
     """
-    world = _plant(db_session)
+    world = plant_vectorizable(db_session)
     first = _run(db_session, world=world)
     assert first.result.embedded_ordinals == (0, 1)
 
@@ -1185,7 +955,7 @@ def test_a_replay_of_a_finished_run_embeds_nothing(db_session: Any) -> None:
         db_session,
         world=world,
         index=first.index,
-        embedder=_StubEmbedder(spec=_spec(), log=[]),
+        embedder=StubEmbedder(spec=embedding_spec(), log=[]),
         now=later,
     )
 
@@ -1213,9 +983,9 @@ def test_the_orchestrator_flushes_but_never_commits(
 
 
 def test_the_result_counts_match_the_index_after_the_run(db_session: Any) -> None:
-    world = _plant(db_session, texts=("aa", "bbbb", "cccccc"))
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb", "cccccc"))
     log: list[str] = []
-    index = _IndexStub(log=log)
+    index = IndexStub(log=log)
     index.rows[555] = _foreign_row(world, 555)
 
     result = _run(db_session, world=world, index=index, log=log).result
@@ -1227,4 +997,31 @@ def test_the_result_counts_match_the_index_after_the_run(db_session: Any) -> Non
     assert result.deleted_chunk_ids == (555,)
     assert result.upserted == 3
     assert result.activated == 3
+    assert result.chunk_count == 3
     assert _active_flags(db_session, world.version.id) == [(0, True), (1, True), (2, True)]
+
+
+def test_the_result_counts_the_rows_the_version_has_not_the_rows_it_touched(
+    db_session: Any,
+) -> None:
+    """混合轮：一块复用、一块新算，`chunk_count` 仍是 2。
+
+    这个字段唯一的去处是 `workers/handlers.py` 拿它对账「排队那一刻快照里有几块」——
+    重切之后两者不等是**常态**，所以要一个「库里现在有几块」的真数，而不是「本轮动过几块」。
+    它今天恰好等于 `len(embedded) + len(reused)`，但那是 `plan_vector_sync` 的划分推出来的
+    巧合；等式写在这里是留痕，写进实现就会让下游继续各自反推。
+    """
+    world = plant_vectorizable(db_session, texts=("aa", "bbbb"))
+    kept = world.chunks[0]
+    index = IndexStub()
+    index.rows[kept.id] = _index_row_of(world, kept, acl_version=_acl_version(db_session, world))
+
+    run = _run(db_session, world=world, index=index)
+
+    assert run.result.chunk_count == 2
+    assert run.result.embedded_ordinals == (1,)
+    assert run.result.reused_ordinals == (0,)
+    assert run.result.upserted == 1
+    assert run.result.chunk_count == len(run.result.embedded_ordinals) + len(
+        run.result.reused_ordinals
+    )
