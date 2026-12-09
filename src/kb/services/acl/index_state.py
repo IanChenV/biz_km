@@ -5,7 +5,12 @@
 两个都只能在 `services/acl` 里算出来：写在索引层就会与查询侧
 （`retrieval/citations_rows.py:materialized_principals`）分叉成两套拼法，而两套拼法
 都不报错，表现是「所有人都查不到」——静默失效的越权防线比没有防线更难发现。
-（RBAC 两轴统一落地时改这一处：角色进主体集后，「物化集指纹还算不算版本」要重判。）
+**角色不进主体集，这条已裁决**（P3-3 第一轮）：可见性只走 ACL。理由不是「RBAC 还没做」而是
+代价不对称——角色一旦进集合，一次角色调整要么让 `acl_version` 不动（新授权的人饿死，因为
+指纹只认主体集内容），要么把角色按成员展开：改一个角色就要重写该角色每个成员名下的每一篇
+文档的索引行。日后真要接 RBAC，走「查询期把角色展开成成员 refs」（`retrieval/principals.py`
+那一侧）或「一角色一套集合」，**不许**往 `effective_document_principals` 里塞
+`PrincipalType.ROLE`。
 
 **这里读的是物化结果，不重算规则。** 规则在 `principals.effective_document_principals`，
 它的输出由 ACL_RECOMPUTE 作业写进 `document_acl`。本模块不负责那条链路，因此有一条
@@ -63,10 +68,17 @@ def acl_version_of(principals: Iterable[str]) -> int:
     （`client.py:56-57`：默认 0 会让第一轮重写被当成「已经是最新」）。内容指纹让
     「没变的文档不重写」成立，而这正是重算唯一想省掉的东西。
 
-    编码是**逐条长度前缀**（`f"{len(ref)}:{ref}"`）再按字典序拼接，不是直接 join：
-    `principal_ref` 那一列是任意字符串（标签可以是 slug），裸 join 会让
-    `{"a", "b\\nc"}` 与 `{"a\\nb", "c"}` 编成同一个串——两个不同的主体集共用一个版本，
-    权限变了而索引不动，那是最难发现的一类越权残留。长度前缀使编码单射。
+    编码是**逐条长度前缀**（`f"{len(ref)}:{ref}"`）再按字典序拼接，不是直接 join。
+    裸 join 会让 `{"a", "b\\nc"}` 与 `{"a\\nb", "c"}` 编成同一个串——两个不同的主体集共用
+    一个版本，权限变了而索引不动，那是最难发现的一类越权残留。长度前缀使编码单射。
+
+    收紧后（`principals.principal_ref` 只收数值 id）`<类型>:<十进制>` 与 `everyone:*` 都不含
+    换行，裸 join **今天**确实无歧义，前缀看着像多余保险。保留它的理由是这条结论依赖四处
+    上游同时成立：`principal_ref` 的数值判定、`filters.py:29` 的白名单、
+    `PRINCIPAL_REF_MAX_LENGTH`、`schema.normalize_principals`。任何一处放宽——角色进主体集后
+    出现 `role:approver_x` 是最现实的一条——编码就重新变成「有歧义且不报错」，而歧义的后果
+    正是本函数存在的理由。成本是每多 join 几个字符，收益是单射不依赖上游。与「读不懂就 409
+    而不是丢掉那一条」同一条 doctrine：**猜一个默认值会让真差异被自己的指纹洗白。**
 
     空集合直接拒，与 `effective_document_principals` 的第 3 条规则同一口径：零主体的文档
     在索引里对所有人静默失踪，那是数据错误而不是安全策略。

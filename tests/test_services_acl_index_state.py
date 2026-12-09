@@ -174,7 +174,7 @@ def test_the_write_side_composes_the_same_refs_as_the_read_side(
         db_session,
         principals=(
             (PrincipalType.DEPARTMENT.value, "42"),
-            (PrincipalType.LABEL.value, "finance-only"),
+            (PrincipalType.LABEL.value, "8"),
             (PrincipalType.EVERYONE.value, "*"),
         ),
     )
@@ -185,6 +185,67 @@ def test_the_write_side_composes_the_same_refs_as_the_read_side(
     )
 
     assert state.principals == from_query_side[document.id]
+
+
+def test_a_slug_principal_ref_is_a_conflict_here_but_only_a_drop_there(
+    db_session: Session,
+) -> None:
+    """收紧只发生在 `principal_ref` 一处，本层不再自己判形状；两侧的**处置**才刻意不同。
+
+    同一行 `label:finance-only`：写侧（这里）整体 409，查询侧
+    （`retrieval/citations_rows._compose_principal`）只丢那一条。不对称是有理由的——
+    写侧丢一条会让索引的主体集比 MySQL 小，而 `acl_version` 又按这个更小的集算出来，
+    差异被自己的指纹洗白，那个文档对丢掉的主体永久不可见且没人会重算；查询侧丢一条
+    只是收窄可见性，方向是安全的。
+
+    这条是原「本层不额外收紧」反向守卫换了位置的样子：闸门在 `principal_ref`，
+    这里只负责把它拒掉的串报成「数据坏了」并指出第几条。
+    """
+    tenant, document = _seed(db_session)
+    _plant(
+        db_session,
+        tenant_id=tenant.id,
+        document_id=document.id,
+        principal_type="label",
+        principal_ref="finance-only",
+    )
+
+    with pytest.raises(ConflictError, match="第 3 条") as caught:
+        ix.read_acl_index_state(db_session, tenant_id=tenant.id, document_id=document.id)
+    assert caught.value.detail["reason"] == "主体标识不合法"
+    assert "finance-only" not in caught.value.message
+    assert "finance-only" not in str(caught.value.detail)
+
+    from_query_side = cr.materialized_principals(
+        db_session, document_ids=[document.id], tenant_id=tenant.id
+    )
+    assert from_query_side[document.id] == ("department:42", "user:7")
+
+
+def test_an_overlong_numeric_ref_is_still_caught_by_the_length_guard(
+    db_session: Session,
+) -> None:
+    """数值收紧排在长度闸门之前，于是「超长」那条分支有变成死代码的风险。
+
+    不补这条，`test_ref_length_is_bounded_by_column_width` 一改成数值输入就会在**另一个**
+    分支上报错却照样绿——读侧也是同一副样子：一串 200 位数字看着完全合法，只有列宽拦得住它，
+    而列宽不够时 Milvus 那侧是截断不是报错。
+    """
+    long_ref = "9" * 200
+    tenant, document = _seed(db_session, principals=())
+    _plant(
+        db_session,
+        tenant_id=tenant.id,
+        document_id=document.id,
+        principal_type="label",
+        principal_ref=long_ref,
+    )
+
+    with pytest.raises(ConflictError, match="读不懂") as caught:
+        ix.read_acl_index_state(db_session, tenant_id=tenant.id, document_id=document.id)
+
+    assert caught.value.detail["reason"] == "主体标识不合法"
+    assert caught.value.detail["principal_ref_length"] == len(long_ref)
 
 
 def test_an_unmaterialized_document_fails_closed(db_session: Session) -> None:

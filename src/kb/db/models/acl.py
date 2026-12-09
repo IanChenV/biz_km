@@ -38,7 +38,10 @@ from .common import (
 )
 from .enums import AclSource, PrincipalType, enum_column
 
-# 主体标识统一成字符串：部门与用户是数值 id，标签是 slug，混类型会让索引失效
+# 列型是字符串只有两个理由：`everyone` 的占位标识是 `*`，以及 (主体类型, 主体标识) 两列要
+# 能进同一个复合唯一索引。**内容**上 user / department / label 一律是十进制数值 id——闸门在
+# `services/acl/principals.principal_ref`，它在拼串处就把 slug 与全角数字拒掉，因为一个召不回
+# 的串不报错，只让那篇文档对所有人静默失踪。宽度按「类型名 + 冒号 + id」留余量
 PRINCIPAL_REF_MAX_LENGTH = 128
 
 EVERYONE_REF = "*"
