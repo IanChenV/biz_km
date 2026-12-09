@@ -1,7 +1,10 @@
 """权限域：授权表形状与物化生效集的重算边界。
 
 这里失守的后果是越权可见，且不会有任何报错，因此每张表都从两个方向测：
-「该拦的拦住」（唯一约束、外键、级联）与「该留的留得住」（按来源替换）。
+「该拦的拦住」（唯一约束、外键、级联）与「该留的留得住」（真写入者的产出能被本表容纳）。
+
+投影**怎么算**不在本文件——那在 `tests/test_services_acl_materialize.py`。本文件只问表这一层：
+声明的约束与级联是否成立，以及 `materialize_document_acl` 写出的形状落不落得进去。
 """
 
 from __future__ import annotations
@@ -21,7 +24,9 @@ from factories import (
 )
 from kb.db.models import AclGrant, DocumentAcl, Label, LabelAssignment
 from kb.db.models.acl import EVERYONE_REF, PRINCIPAL_REF_MAX_LENGTH
-from kb.db.models.enums import AclSource, PrincipalType
+from kb.db.models.common import utc_now
+from kb.db.models.enums import AclLevel, AclSource, PrincipalType
+from kb.services.acl import materialize_document_acl
 
 
 def _seed(db_session):  # type: ignore[no-untyped-def]
@@ -247,56 +252,65 @@ def test_effective_rows_reversed_lookup_is_indexed() -> None:
     assert [col.name for col in index.columns] == ["tenant_id", "principal_type", "principal_ref"]
 
 
-def test_recompute_replaces_level_rows_and_keeps_manual_grants(db_session) -> None:
-    """按来源整批替换是重算的核心动作：错删人工授权会静默丢权限。"""
-    tenant, document = _seed(db_session)
-    db_session.add_all(
-        [
-            DocumentAcl(
-                tenant_id=tenant.id,
-                document_id=document.id,
-                principal_type=PrincipalType.DEPARTMENT.value,
-                principal_ref="42",
-                source=AclSource.LEVEL.value,
-            ),
-            DocumentAcl(
-                tenant_id=tenant.id,
-                document_id=document.id,
-                principal_type=PrincipalType.DEPARTMENT.value,
-                principal_ref="99",
-                source=AclSource.LEVEL.value,
-            ),
-            DocumentAcl(
-                tenant_id=tenant.id,
-                document_id=document.id,
-                principal_type=PrincipalType.LABEL.value,
-                principal_ref="finance-only",
-                source=AclSource.GRANT.value,
-            ),
-        ]
-    )
-    db_session.commit()
+def test_the_real_writer_output_satisfies_the_declared_constraints(db_session) -> None:
+    """`document_acl` 由 `materialize_document_acl` 写，它产出的行必须落进本表声明的约束里。
 
-    db_session.execute(
-        text("DELETE FROM document_acl WHERE document_id = :d AND source = 'level'"),
-        {"d": document.id},
+    这条替掉了原来那个「按 source 整批替换」的手工模拟——那个模拟写的是**旧口径**（删除谓词带
+    `source = 'level'`），而 P3-3 第一轮把重算改成了按 `(主体类型, 主体标识)` 对齐：谓词**不看
+    source**，撤权的唯一路径是删 `acl_grant` 行。模拟留着就等于让本文件教一条代码里不存在的规矩，
+    而且它断言那条 slug 型 grant 行「保留」——真实现会把它收掉。
+
+    投影本身的语义在 `tests/test_services_acl_materialize.py`，这里只问表这一层的问题：真写入者
+    写出的形状，与 `uq_document_acl_document_principal` / 列定义是否自洽。上面那个模拟用的是
+    `finance-only`，正是收紧后的 `principal_ref` 不允许出现的形状。
+    """
+    tenant = make_tenant(db_session)
+    kb = make_kb(db_session, tenant, "hr")
+    author = make_user(db_session, tenant, "uploader")
+    dept = make_department(db_session, tenant, 42, "平台部")
+    document = make_document(
+        db_session,
+        tenant,
+        kb,
+        acl_level=AclLevel.DEPARTMENT,
+        created_by=author.id,
+        owner_dept_id=dept.id,
     )
+    db_session.add(
+        AclGrant(
+            tenant_id=tenant.id,
+            document_id=document.id,
+            principal_type=PrincipalType.LABEL.value,
+            principal_ref="7",
+            reason="财务专项",
+        )
+    )
+    # 一行绕过写入者直写的脏行：形状合规、读侧能拼，但 acl_grant 里没有支撑
     db_session.add(
         DocumentAcl(
             tenant_id=tenant.id,
             document_id=document.id,
-            principal_type=PrincipalType.DEPARTMENT.value,
-            principal_ref="42",
-            source=AclSource.LEVEL.value,
+            principal_type=PrincipalType.LABEL.value,
+            principal_ref="9",
+            source=AclSource.GRANT.value,
         )
     )
     db_session.commit()
 
-    stmt = select(DocumentAcl).where(DocumentAcl.document_id == document.id)
-    rows = db_session.execute(stmt).scalars().all()
+    materialize_document_acl(
+        db_session, tenant_id=tenant.id, document_id=document.id, now=utc_now()
+    )
+    db_session.commit()
+
+    rows = (
+        db_session.execute(select(DocumentAcl).where(DocumentAcl.document_id == document.id))
+        .scalars()
+        .all()
+    )
     assert {(row.principal_type, row.principal_ref, row.source) for row in rows} == {
-        ("department", "42", "level"),
-        ("label", "finance-only", "grant"),
+        ("department", str(dept.id), "level"),
+        ("user", str(author.id), "level"),
+        ("label", "7", "grant"),
     }
 
 

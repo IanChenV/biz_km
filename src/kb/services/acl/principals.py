@@ -31,6 +31,13 @@ PRINCIPAL_SEPARATOR = ":"
 _NUMERIC_REF = re.compile(r"\A-?[0-9]+\Z")
 #: EVERYONE 的占位标识只在 models/acl.py 定义一次（EVERYONE_REF），这里不复制
 
+#: `effective_document_principals` 在「算出来是空集」时的报错前缀，是一个**跨模块哨件**而不是
+#: 文案：`materialize._resolve` 靠它把「无人可见」（裁决：清表 + 摘索引行，正常结果）与
+#: 「拼串函数被改坏」（异常穿出，作业该重试）分开。两边都 import 同一个常量，所以改文案会
+#: 当场炸一条用例，而不是让物化侧静默走进 emptied 分支、把一篇有主的文档从索引里摘掉。
+#: 匹配用 `startswith` 而不是全等——后半截带 level / owner_dept 的现场值，是给运维看的。
+NO_PRINCIPAL_REASON = "文档没有生效主体"
+
 
 class AclTrigger(StrEnum):
     """可能改变可见性的事件。
@@ -141,7 +148,12 @@ def parse_principal_ref(value: str) -> tuple[PrincipalType, str]:
 
 @dataclass(frozen=True)
 class AclEntry:
-    """一条生效主体。source 决定重算时能不能整批替换它。"""
+    """一条生效主体。
+
+    `source` 记的是「这条主体**为什么**在集合里」（档位基线还是显式授权），不是「这一行归
+    谁管」——重算不按它分批删（见 `materialize._align`），所以档位调整后显式授权盖住基线的
+    那一条会留成 GRANT 而不是被顺手撤掉。撤权的唯一路径是删 `acl_grant` 行。
+    """
 
     ref: str
     source: AclSource
@@ -168,6 +180,10 @@ def effective_document_principals(inp: DocumentAclInput) -> tuple[AclEntry, ...]
        否则改一次 acl_level 会顺手撤掉管理员单独开的那条形。
     3. 解析结果为空即失败。零主体文档永远检索不到，那是数据错误，不是安全策略；
        让它抛出来，比让文档静默失踪更容易在任务日志里看到。
+
+    这里只**算**，不决定空集该怎么处置：抛出的是带 `NO_PRINCIPAL_REASON` 前缀的 `ValueError`，
+    由调用方分辨「无人可见」（物化侧的清表分支）与「参数本身不对」。别在这里改成返回空元组
+    ——查询侧与物化侧对空集的处理相反（前者当冲突，后者当收权），一个返回值没法同时喂两边。
     """
     level_refs: set[str] = set()
     if inp.acl_level is AclLevel.PUBLIC:
@@ -184,8 +200,8 @@ def effective_document_principals(inp: DocumentAclInput) -> tuple[AclEntry, ...]
     refs = level_refs | grant_refs
     if not refs:
         raise ValueError(
-            f"文档没有生效主体（level={inp.acl_level.value}, owner_dept={inp.owner_dept_id}）："
-            "请补归属部门或显式授权，不要让文档静默不可见"
+            f"{NO_PRINCIPAL_REASON}（level={inp.acl_level.value}, "
+            f"owner_dept={inp.owner_dept_id}）：请补归属部门或显式授权，不要让文档静默不可见"
         )
 
     return tuple(

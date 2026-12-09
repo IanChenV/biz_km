@@ -5,8 +5,10 @@
 1. **拼串只有一处**：展示 `read_acl_index_state` 与查询侧
    `retrieval/citations_rows.materialized_principals` 对同一批行产出同一组串。分叉的后果不是
    报错而是「所有人都查不到」，所以有一条用例直接把两侧拉在一起比。
-2. **`acl_version` 是内容指纹，不是时间序**：ACL 轮的重算整批 delete + reinsert，
-   `updated_at` 每轮都变；按它算版本会让「集合一字未改」也触发全库重写。
+2. **`acl_version` 是内容指纹，不是时间序**：`updated_at` 会随任何一次行活动变动，而
+   主体集可以一字未改（一条主体的 source 从 LEVEL 翻成 GRANT 就走 UPDATE、抬时间戳）；
+   按它算版本会让「集合没变」也触发整版重写。下面那条用例手工造的是**绕过写入者**的
+   整批重建形状——`materialize._align` 今天不再产生它，但本模块必须照样读得对。
    反过来，编码若有歧义（裸 join 遇上含换行的主体串）会让两个不同的集共用一个版本，
    权限变了而索引不动——那是最难发现的一类越权残留。
 3. **读不懂报 409，不丢那一条**：与查询侧的 fail-closed 刻意不对称。写入侧丢一条会让
@@ -278,9 +280,12 @@ def _last_materialized_at(db_session: Session, document_id: int) -> object:
 
 
 def test_reinserting_the_same_set_keeps_the_version(db_session: Session) -> None:
-    """重算整批 delete + reinsert，`updated_at` 每轮都变，版本必须不动。
+    """手工整批重建同一集合，`updated_at` 每轮都变，版本必须不动。
 
-    这条把决策 5 从「口径」变成事实：按时间算版本的实现会通过上面所有用例而在这里红。
+    这个形状今天不再由重算产生（`materialize._align` 保住 id 与 `created_at`），但绕过它
+    直写本表、以及迁移前的历史行都还是——而本模块对此一无所知才是重点：它只按行内容算版本。
+
+    这条把决策从「口径」变成事实：按时间算版本的实现会通过上面所有用例而在这里红。
     前提是时间真的动了——所以先断 `updated_at` 变了，否则整条用例是空的（不移动时钟时，
     按时间算版本的实现照样通过，而红的是这条断言本身）。
     """

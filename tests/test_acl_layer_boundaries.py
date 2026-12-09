@@ -74,9 +74,9 @@ def test_the_acl_layer_never_reaches_the_vector_store_or_settings() -> None:
 #: 允许构造 `DocumentAcl` 行的源文件。**加一个文件是一次显式裁决**，不该由顺手改动代劳：
 #: `acl_grant` + 文档事实是唯一真相，`document_acl` 是它的投影，多一个写入点就多一条
 #: 「改了 acl_grant 但这行没人删」的收权路径——那正是撤销不生效的形状。
-#: 今天它是空集，就是 P3-3 要补的那个缺口（`document_acl` 零生产者 → 生产里的 EMBED 必 409）；
-#: `materialize.py` 落地后应当且只应当有这一项。
-_ACL_ROW_WRITERS: frozenset[str] = frozenset()
+#: 这条集合在 P3-3 第一轮从空集变成一项，而「今天它是空集」那个形状本身就是 P3-2 留下的缺口
+#: （`document_acl` 零生产者 → 生产里的 EMBED 必读不到主体而 409）。现在应当且只应当有这一项。
+_ACL_ROW_WRITERS: frozenset[str] = frozenset({"materialize.py"})
 
 
 def _constructed_models(path: Path) -> set[str]:

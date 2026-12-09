@@ -75,7 +75,16 @@ class AclGrant(TimestampMixin, TenantMixin, OwnedMixin, Base):
 
 
 class DocumentAcl(TimestampMixin, TenantMixin, Base):
-    """生效授权集：由权限重算任务整批重写，同步进 Milvus 的 principals 数组字段。"""
+    """生效授权集：`acl_grant` 与文档事实的**投影**，由 ACL_RECOMPUTE 作业逐文档对齐重建。
+
+    写入点只有 `services/acl/materialize.materialize_document_acl` 一处（`tests/
+    test_acl_layer_boundaries.py` 按构造调用挡第二处）。不是「整批 delete + reinsert」而是按
+    `(主体类型, 主体标识)` 对齐：缺的插、多的删、只有来源变的走 UPDATE——于是 `id` 与
+    `created_at` 留得住，审计答得出「这条授权何时建立」。
+
+    绕过 materialize 直写本表是**可达的**（没有数据库层约束挡着），后果不是报错而是下一轮重算
+    把那行收掉——所以「手工补一行授权」在这套口径下不成立，要授权就写 `acl_grant` 再排队重算。
+    """
 
     __tablename__ = "document_acl"
 
@@ -85,7 +94,9 @@ class DocumentAcl(TimestampMixin, TenantMixin, Base):
     )
     principal_type: Mapped[str] = mapped_column(enum_column(PrincipalType), nullable=False)
     principal_ref: Mapped[str] = mapped_column(String(PRINCIPAL_REF_MAX_LENGTH), nullable=False)
-    # 来源用于重算时按批替换：组织树变动只重写 source=level 的行，人工授权不动
+    # 来源记的是「这条主体**为什么**在集合里」，不是「这一行归谁管」：重算的对齐写不按 source
+    # 分批删（`services/acl/materialize.py`），档位调整后显式授权盖住基线的那一行会留成 grant，
+    # 于是「改了 acl_level 顺手撤掉管理员单开的一条」不再可能。想撤权请删 `acl_grant` 行。
     source: Mapped[str] = mapped_column(
         enum_column(AclSource), nullable=False, default=AclSource.LEVEL.value
     )

@@ -13,10 +13,16 @@
 `PrincipalType.ROLE`。
 
 **这里读的是物化结果，不重算规则。** 规则在 `principals.effective_document_principals`，
-它的输出由 ACL_RECOMPUTE 作业写进 `document_acl`。本模块不负责那条链路，因此有一条
-必须知道的缺口：**今天全仓没有任何代码写 `document_acl`**（模型定义、这里的读、以及测试
-手写的行之外没有生产者）。所以对本层的调用方而言，「读不到主体」是**尚未物化**，
-不是「权限为空」——两者都报 409，但只有前者会在生产里出现。
+它的输出由 `materialize.materialize_document_acl` 写进 `document_acl`（ACL_RECOMPUTE 作业调它）。
+本模块只读不写，两侧因此必须读同一句口径：**物化是「文档事实与 acl_grant 现值」并集的投影**，
+而这里是那层投影的取景窗。任何绕过 `materialize` 直写 `document_acl` 的写法都会让本模块
+忠实地把索引同步成「库外事实」——`tests/test_acl_layer_boundaries.py` 按构造点挡这件事。
+
+「读不到主体」在这一层有两种成因，且**处置相同**：尚未物化（新文档还没跑过 ACL_RECOMPUTE），
+或主体集被算成空（归属部门被撤销 + 作者也没了）。两者都报 409，不细分——细分要额外查
+document 与 acl_grant，而无论哪种成因，调用方今天都不该放行索引行。空集在物化那侧**不是错误**
+（`Materialization.emptied`，走 `delete_by_document` 摘索引行），只有走到「读」这一步才说明
+有人跳过了物化。
 
 `acl_version` 是**物化集的版本近似**，不是时间序版本（见 `acl_version_of` 的 docstring）。
 把它当「第几轮重算」用的调用点是错的：内容不变的重算不会抬它。
@@ -31,10 +37,11 @@ from typing import TYPE_CHECKING
 from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session
 
-from kb.core.errors import ConflictError, ValidationError
+from kb.core.errors import ConflictError
 from kb.db.models import DocumentAcl
 from kb.db.models.enums import PrincipalType
 
+from .guards import positive_id
 from .principals import principal_ref
 
 if TYPE_CHECKING:
@@ -62,11 +69,21 @@ class AclIndexState:
 def acl_version_of(principals: Iterable[str]) -> int:
     """主体集内容的指纹，非负 int64。
 
-    为什么不用「条数 + 最后一行的 updated_at」：ACL 轮的重算是整批
-    delete + reinsert，`updated_at` 每轮都变，于是「集合一字未改」也会被记成「版本变了」，
-    每一轮通讯录同步都把全库向量重写一遍——`acl_version` 的用途恰恰是**等值比较**
-    （`client.py:56-57`：默认 0 会让第一轮重写被当成「已经是最新」）。内容指纹让
-    「没变的文档不重写」成立，而这正是重算唯一想省掉的东西。
+    为什么不用「条数 + 最后一行的 `updated_at`」这类行活动量：`acl_version` 的用途是**等值
+    比较**（`client.py:56-57`：默认 0 会让第一轮重写被当成「已经是最新」），而比较的两端隔着
+    进程与天——一端在 Milvus 的行里，另一端由物化现场算。所以它必须**只由集合本身算得出**。
+    行活动量做不到这一点，三个具体的坏法：
+
+    1. **写完库才知道版本**。物化要在动手之前就知道目标版本，才能判断「索引里那些行要不要刷」。
+       绑在 `updated_at` 上就得先写 MySQL 再回读，而这一层的写与索引写不在同一个事务里
+       （索引无事务）——MySQL 那侧回滚了，索引里已经留下一个「只有新行存在时才成立」的版本号。
+    2. **集合没变而版本变**：一条主体的 source 从 LEVEL 翻成 GRANT（显式授权盖住档位基线）
+       会 UPDATE 那一行、抬 `updated_at`，主体集一字未改却重写整版索引。
+    3. **时钟本身不可靠**：`server_default=func.now()` 取的是**会话时区**（本机 MySQL 8.4 实测
+       把会话设成 `+08:00` 后立刻偏移 8 小时），而无 fsp 的 `now()` 只到秒。部署侧漏配
+       `--default-time-zone=+00:00` 会让全库版本号一起跳，一次配置事故变成一次全库重写。
+
+    内容指纹只留「集合真变了就多刷一次」这一种误差，方向是浪费而不是残留。
 
     编码是**逐条长度前缀**（`f"{len(ref)}:{ref}"`）再按字典序拼接，不是直接 join。
     裸 join 会让 `{"a", "b\\nc"}` 与 `{"a\\nb", "c"}` 编成同一个串——两个不同的主体集共用
@@ -116,8 +133,8 @@ def read_acl_index_state(session: Session, *, tenant_id: int, document_id: int) 
     4. **空结果 409。** 「没物化过」与「权限被清空」在这一层同形，都由调用方那条
        document 存在性检查分辨；两者的处置一样（都不能放行），所以不细分。
     """
-    _positive_id(tenant_id, name="tenant_id")
-    _positive_id(document_id, name="document_id")
+    positive_id(tenant_id, name="tenant_id")
+    positive_id(document_id, name="document_id")
 
     # 排序是为了让报错里的编号有意义：不排序时行序由存储决定，同一份未变的库两次读能
     # 报出不同的「第几条」，运维照编号去找反而找不到。指纹本身与顺序无关，不受影响。
@@ -215,13 +232,6 @@ def _normalized_refs(principals: Iterable[str]) -> tuple[str, ...]:
         if not isinstance(item, str):
             raise TypeError(f"主体标识应为字符串，收到 {type(item).__name__}")
     return tuple(sorted(set(items)))
-
-
-def _positive_id(value: object, *, name: str) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValidationError(f"{name} 应为整数，收到 {type(value).__name__}")
-    if value <= 0:
-        raise ValidationError(f"{name} 必须为正整数，收到 {value}")
 
 
 __all__ = ["AclIndexState", "acl_version_of", "read_acl_index_state"]
