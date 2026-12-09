@@ -114,11 +114,17 @@ class ChunkKind(StrValueEnum):
 
 
 class AclSource(StrValueEnum):
-    """document_acl 这一行是怎么来的。重算时按来源整批替换，避免误删人工授权。"""
+    """这条主体**为什么**在生效集里，而不是「这一行归谁管」。
 
-    #: 由文档的 acl_level 推导（private/department/team/public）
+    区别是有后果的：按后者理解就会把重算写成「删掉 source=level 的整批再插」，于是调一次
+    `acl_level` 顺手撤掉管理员单开的那条形（它当时恰好也来自档位基线）。现在的口径是
+    `services/acl/materialize.py` 按 `(主体类型, 主体标识)` 对齐整张表，来源只是留痕与解释字段，
+    **不参与删除谓词**。撤权的唯一路径是删 `acl_grant` 行。
+    """
+
+    #: 由文档的 acl_level 与作者 / 归属部门推导
     LEVEL = "level"
-    #: 由上传者或管理员显式授权（acl_grant）
+    #: 由上传者或管理员显式授权（acl_grant），或与档位基线撞在同一主体上因而按显式意图记
     GRANT = "grant"
 
 

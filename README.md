@@ -1,4 +1,6 @@
+
 # biz-km
+
 
 企业级智能知识库：把散落的制度文档、台账、手册导进来，做成带权限的混合检索与 RAG 问答，
 最后从企业微信机器人问出来。身份与组织树来自企微通讯录，模型统一走阿里云百炼。
@@ -6,29 +8,35 @@
 > 本文件面向人。给编码代理看的项目约定（阶段划分、门禁细节、环境约束的来龙去脉）在
 > [CLAUDE.md](CLAUDE.md)，两边口径应当一致；发现不一致时以代码为准并回头修文档。
 
-## 当前状态（2026-12-08）
+## 当前状态（2026-12-09）
 
 **现在真正能跑的只有应用骨架**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）
-与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——应用侧还没有 Redis 与
-Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 ready，`api/health.py` 的 docstring 把这条
-写成了待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP 入口——它们的形状已在数据模型与
-解析层定死，但链路线还没接。
+与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——Redis 仍只是配置项，
+Milvus 的使用点在服务层与 worker 而不是 Web 进程，所以那两个依赖挂了探针仍然显示 ready，
+`api/health.py` 的 docstring 把这条写成待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP
+入口。与上一轮记录相比，**线下的链路已经接上了三截**：检索（dense + BM25 → RRF → rerank → 引用）、
+入库的向量半边（`chunk.text → Embedding → 索引 → 版本 READY`）、权限物化（`document_acl` 的唯一生产者
++ `ACL_RECOMPUTE` handler + 索引侧主体集重写）都是能被调用、能被测试驱动的服务层，后两截各带一个真实
+handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——差的是进程入口与 REST 接口，属 P6。
+**权限链第一次跑通过整链**：一条用例从 in-code markdown 走到真 Milvus Lite 的召回，再走到「撤掉部门
+后召不回」，全程不手写任何权限行 / 分块行 / 索引行。
 
 | 阶段 | 内容 | 状态 | 能被验证到什么程度 |
 |---|---|---|---|
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | P3-1 完成（分块纯函数层 + IR 落库/回读 + RustFS） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿。入库编排（ORM 写 `Chunk`、worker claim 循环、Embedding + Milvus upsert）是 P3-2，尚未开始 |
-| P4 | 检索与 RAG 生成 | 未开始（失败控制已就位） | `llm/` 三个模块有测试，但没有调用方 |
+| P3 | 分块、向量化与入库编排、权限物化 | P3-1 完成；P3-2 两轮完成；P3-3 第一轮（ACL 物化）完成（三轮各自零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）；P3-3 第一轮给 `document_acl` 补上了唯一生产者（按 `acl_grant` 现值重建生效集 + 对齐写保住 id 与 `created_at`），主体集投影进索引覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行），`ACL_RECOMPUTE` handler 与 `dispatch_acl_change` 就位，EMBED 在放行前重读主体集堵与权限作业并发的撤销残留，`principal_ref` 收紧为规范化十进制正整数（slug 型 ref 能入索引却永远召不回，正是当初要收紧的理由）。**主链路 `导入 → 分块 → 物化 → 向量 → 召回 → 收权` 有了一条端到端用例**（真 Lite + 确定性假 embedder，全程不手写任何权限行 / 分块行 / 索引行），并做了五项变异复验。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验（含 `FOR UPDATE` 串行性与「加锁重读才看得见」）、`dispatch_acl_change` 的生产调用方（授权 REST 属 P6、通讯录回调属 P7）、「索引主体集 ≠ MySQL」的对账探针（属 P5）、全库回填入口、入口脚本（P6） |
+| P4 | 检索与 RAG 生成 | 检索半边完成，生成半边未开始 | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。`services/generation`（提示拼装、答案生成、拒答判定）还不存在；查询侧向量由调用方传入——`retrieve()` 不吃 embedder，把 embedding 接进查询属 P4 收尾 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **1158 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
-RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆盖已写出来的部分，
-不代表产品链路可用，也不是契约——加用例它就会变，别拿它当断言。
+门禁口径是 **2149 条测试通过、语句覆盖率 99%**（6919 条语句缺 101 行；`make test-cov`）。
+2 条 skip 是默认关闭的两组真容器用例（RustFS 那一组与 `workers` 的真 MySQL 那一组），
+`RUN_INTEGRATION=1` 才跑。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
+加用例它就会变，别拿它当断言。
 
 ## 技术栈
 
@@ -37,11 +45,11 @@ RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆�
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认 PyPI 源已指向国内镜像，理由与代价写在 `pyproject.toml` 注释里 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}` |
-| 关系库 | MySQL 8.4 + SQLAlchemy 2 async + Alembic | **唯一真相源**；排序规则全库 `utf8mb4_0900_ai_ci` |
+| 关系库 | MySQL 8.4 + SQLAlchemy 2 async + Alembic | **唯一真相源**；排序规则全库 `utf8mb4_0900_ai_ci`；容器显式钉 `--default-time-zone=+00:00`——`server_default=now()` 取会话时区而列存 naive UTC，容器时区不是 UTC 时会写错时间（实测差 8 小时） |
 | 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文。服务端 tag 需 ≥2.6（2.5.x 拒绝 `schema.py` 的分词参数写法）；服务端读取有约 0.2s 的撤销可见性窗口，检索侧要显式 `Strong` 一致性，Lite 复现不出来 |
-| 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
+| 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点。健康检查是 `redis-cli ping`——原先只有 Started，验不出「进程活着但服务不可用」 |
 | 对象存储 | RustFS 1.0.7（IR 落盘处），客户端沿用 `minio` SDK 打 SigV4 | 本机已真跑通：healthcheck、桶、put/get/list/remove、作为 Milvus 的存储后端。两条静默坑：**etag 是 MD5**（不能当 sha256 校验），**删不存在的 key 不报错**；缺凭据只 WARN 并回落到内置账号，所以编排里必须用必填插值 |
-| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，已改判、P3-2 实施），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**本机未实测**（这台机器没有可用凭据，探测直接 401），P3-2 第一件事就是带 key 测出来再定批量 |
+| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，P3-2 第二轮已落地），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。Embedding 的切批、按批重试与「上游回的东西对不上」的探测都在 `llm/embeddings.py`，重试与熔断复用生成侧那一套（`llm/call.py` + `llm/policy.py` + `llm/breaker.py`；embedding 刻意不进降级链）。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**仍未实测**（这台机器没有可用凭据，探测直接 401）——仓内备了探针，带 key 跑一次即有结论：`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings`（三态判定，测不出来说「未实测」而不是编一个数）。`EMBEDDING_BATCH_SIZE` 的默认 10 是保守占位，不是量出来的数 |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl`（+ dev 侧 `reportlab` 造夹具、`types-openpyxl` 补类型） | 每个格式一个单一职责的小库 + 一个适配器，不用一体化解析器。openpyxl 走**非只读**模式（只读没有 `merged_cells`），代价已实测：满上限单张表（20000 行 x 200 列）约 45s / 1.1GB，而 `xlsx_max_rows`/`xlsx_max_cols` 是每 sheet 口径，没有工作簿总量闸门 |
 | 日志 | structlog | 请求上下文带 `request_id` |
 
@@ -62,22 +70,42 @@ make sync          # 等价于 uv sync --all-groups
 ### 2. 起本机依赖
 
 ```bash
-make up            # MySQL / Redis / RustFS；Milvus 不在这里
+make up-local      # MySQL / Redis / RustFS；Milvus 不在这里（本机走 mirror，见下）
+make up-local SVC="mysql redis"   # 端口或容器名被别的 worktree 占了就只起需要的
+make ps-local      # 看容器与健康检查状态
+make down-local    # 停止（必须与 up-local 同一套 config/socket）
 ```
 
 Milvus 默认走嵌入式 Lite（`milvus_uri` 留空即启用），不需要容器。服务端 Milvus 的编排放在
 `docker/milvus.yml`，供 Linux / CI 与「要验服务端行为」时使用——本机也已实测跑得起来
 （etcd + RustFS + standalone 约 600 MiB 常驻，但那只是空集合 + 4 行的数，不是容量结论）。
 
-如果 `make up` 拉不到镜像：Docker Hub 本体在本机网络下不可达，但 mirror 可达。两份编排里的
-镜像本来就是变量（`RUSTFS_IMAGE` / `MILVUS_IMAGE`），这两个直接给值就行，不用写 override：
-`RUSTFS_IMAGE=docker.m.daocloud.io/rustfs/rustfs:1.0.7`（非官方库不在 `library/` 下）。
-mysql / redis 的镜像名写死在文件里，那几个才需要临时 override 换成
-`docker.m.daocloud.io/library/...`。另外用
-`DOCKER_CONFIG=<最小 config.json 的目录>` 绕开 `credsStore: desktop`（`docker-credential-desktop`
-不在 PATH 时的报错看着像凭据问题，其实是网络）；这个目录里要补 `cliPluginsExtraDirs`，否则
-`docker compose` 会报 `unknown command`；覆盖了 `DOCKER_CONFIG` 就没有 `currentContext`，
-必须再显式 `-H unix://.../.docker/run/docker.sock`。
+`docker-compose.yml` 用官方镜像名，部署侧照它跑。本机 Docker Hub 不可达（mirror 可达），
+所以起依赖用 `make up-local`：它叠 `docker/mirror.override.yml`（把三个镜像换成
+`docker.m.daocloud.io` 上的同名构建——注意 RustFS 不在 `library/` 下），并带上两个本机必需的
+非镜像前置：`DOCKER_CONFIG` 指一个不含 `credsStore` 的目录（`docker-credential-desktop`
+不在 PATH 时的报错看着像凭据问题，其实是网络；该目录里必须有 `cliPluginsExtraDirs`，
+否则 `docker compose` 报 `unknown command`——这一段由目标自己写出来，不用手攒），
+以及 `DOCKER_HOST=unix://.../.docker/run/docker.sock`（覆盖了 `DOCKER_CONFIG` 就没有
+`currentContext`）。这里有个自己踩的坑：daemon 地址**不能**写成 `docker compose -H …`——
+`-H` 是 `docker` 的全局旗标，得排在 `compose` 前面，否则 `unknown shorthand flag: 'H' in -H`。
+`make -n` 只打印不执行，看不出这个错，所以别拿「渲染对」当「能跑」。
+三处路径都可被环境变量覆盖，见 Makefile 顶部的 `LOCAL_DOCKER_*` 与 `SVC`。
+
+容器名与宿主端口是旋钮：`KB_STACK_PREFIX`（默认 `kb`）、`KB_MYSQL_PORT` / `KB_REDIS_PORT` /
+`KB_RUSTFS_PORT` / `KB_RUSTFS_CONSOLE_PORT`（默认 3306 / 6379 / 9000 / 9001）。不设就是原来的
+形态，部署侧不受影响；要它们是因为 `container_name` 写死时**连已退出的容器都占着名字**，
+两个 worktree 并跑（或上一会话没清干净）会直接 Conflict。
+
+再写自己的 override 时记一条：compose v2 对 `ports` 是**追加**而不是替换（实测会同时渲染出
+`3306` 与你的临时端口），要顶掉基础文件的映射得写 `ports: !override`；`environment` 这类
+映射才是按键合并。
+
+实测边界（2026-12-08 真跑，凭据走临时环境变量，未读 `.env`）：`KB_STACK_PREFIX=kbw make up-local
+SVC="mysql redis"` 起得来，`make ps-local` 两个都 `Up (healthy)`；容器内 `@@global.time_zone='+00:00'`、
+`NOW(6)=UTC_TIMESTAMP(6)`、`utf8mb4_0900_ai_ci`；照这套 `make migrate` 真建出 0001 + 0002，
+`alembic check` 报 `No new upgrade operations detected`，库里 22 张表（21 模型表 + `alembic_version`）。
+**没验到的**：rustfs 服务本身（复用的是已在跑的 `kb-rustfs`），以及拿 `.env` 里真凭据起整套。
 
 ### 3. 配置
 
@@ -95,8 +123,14 @@ cp .env.example .env
 make migrate       # alembic upgrade head
 ```
 
-只有一个迁移 `0001_initial`，产出 21 张表。改模型后用 `make revision m=xxx` 生成，并必须重跑
-`make test`——`tests/test_migrations.py` 会离线比对「模型侧 DDL」与「迁移侧 SQL」是否逐语句等价。
+迁移有三个：`0001_initial`（21 张表）、`0002_chunk_plan_columns`（给 `chunk` 补
+`chunking_config_sha256` / `node_indices` 两列，不加索引）、`0003_tenant_scoped_dedupe_key`
+（把 `ingest_job` / `outbox_event` 的 `dedupe_key` 唯一约束改成 **(tenant_id, dedupe_key)**——
+全局唯一是一条跨租户越权缺陷，不是风格问题；**这一条还没在真 MySQL 8.4 上执行过**，
+`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际行为与是否 INPLACE 都待复验）。改模型后用 `make revision m=xxx` 生成，
+并必须重跑 `make test`——`tests/test_migrations.py` 会离线比对「模型侧 DDL」与「迁移侧 SQL」是否
+逐语句等价，并**遍历全部 revision**（列级 `ALTER` 会被折进对应 `CREATE TABLE` 再比，只放宽列位置、
+不放宽列定义）。
 
 ### 5. 跑起来
 
@@ -111,8 +145,9 @@ curl -s localhost:8000/readyz | jq
 | 命令 | 作用 |
 |---|---|
 | `make sync` | uv 安装全部依赖（含 dev） |
-| `make up` / `make down` | 起 / 停本机依赖容器（`down-volumes` 会清数据，不可恢复） |
-| `make lint` | ruff check（`src` 与 `tests` 都查） |
+| `make up` / `make down` | 起 / 停依赖（官方镜像名，部署侧那套）；`down-volumes` 会清数据，不可恢复 |
+| `make up-local` / `down-local` / `ps-local` | 本机版：叠 mirror override + `DOCKER_CONFIG`/`DOCKER_HOST` 两个前置，`ps-local` 顺带看健康检查状态；`SVC="mysql redis"` 只起部分服务，`KB_STACK_PREFIX=…` 换容器名前缀（并行 worktree 各起一套） |
+| `make lint` | ruff check（查 `src` 与 `tests`；**不含 `migrations/`**——两个 revision 是 alembic 模板的 import 形状，单查会报既存 I001，要不要纳入另行裁决） |
 | `make fmt` | ruff format + `check --fix` |
 | `make type` | mypy（**只跑 `src`**，tests 不在类型检查范围内） |
 | `make test` | pytest -q |
@@ -138,15 +173,24 @@ src/kb/
 ├── core/               config / db / errors / logging / crypto
 ├── db/models/          21 张表的 SQLAlchemy 模型（identity / content / acl / job / qa / audit）
 ├── domain/             领域值对象（model_profile：档位只绑生成与 Rerank，不含 Embedding）
-├── llm/                模型接入与失败控制（policy 判定 / breaker 熔断 / wiring 配置翻译）
+├── llm/                模型接入与失败控制（classify 异常分类 / policy 判定 / call 执行器 /
+│                       breaker 熔断 / embeddings 向量通路 / wiring 配置翻译）
 ├── services/
-│   ├── acl/            权限判定，全仓唯一的一处
+│   ├── acl/            权限判定，全仓唯一的一处（principals 拼串与生效集 / index_state 读物化表 /
+│   │                   materialize 写物化表——`document_acl` 的唯一生产者 / recompute 触发点到作业的映射）
 │   ├── chunking/       IR → 分块草案（纯函数：config 预算 / tokens 估算 / split 切分 / engine 装配）
+│   ├── indexing/       chunks 分块草案 → `chunk` 表（同步 Session、两遍写父链、前缀复用保主键）；
+│   │                   vectorize `chunk.text` → Embedding → 索引 → 版本 READY；
+│   │                   acl_sync 生效集 → 索引主体集（覆盖该文档全部版本的行）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
+│   ├── retrieval/      查询 → dense + BM25 → RRF → rerank → 引用（不读 Settings，不吃 embedder）
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
-├── vectorstore/        Milvus 连接、集合 schema、过滤表达式
-├── tools/env_example.py  模板生成器
-└── workers/            入库与同步任务（P3 起）
+├── vectorstore/        Milvus 连接、集合 schema、过滤表达式、按主键翻可见性
+├── tools/              env_example 模板生成器；probe_embeddings 带凭据的上限探针（不进 make test）
+└── workers/            job 领取与执行（queue 入队 / claim 领取 / settle 结算 / backoff 退避 /
+                        runner 单步 / heartbeat 心跳 / loop 常驻循环 / checks 入参校验（挡在触库前）/
+                        handlers 按 kind 的业务入口（EMBED / ACL_RECOMPUTE）/
+                        dispatch 权限触发点 → 一条 ACL_RECOMPUTE 作业（该不该排队只在这里判一次））
 ```
 
 ## 四条不能破的设计约束
@@ -169,19 +213,35 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 版本），`content_sha256` 只含规范化正文（内容没变就跳过重新 embedding）。
 
 **4. 模型失败控制只有一个入口。**
-分类与决策在 `llm/policy.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`，
-调用点不得自行拼 try/except + sleep 重试。三条容易写错的规则：已经向用户吐过 token 就不重试
-（重复输出比缺一截更糟）；降级不静默（响应要能看出实际用了哪个模型）；没有退路时给来源而不是
-编造的答案。
+异常分类在 `llm/classify.py`（只看异常类型与 HTTP 状态码，不看文案），决策在 `llm/policy.py`，
+执行器在 `llm/call.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`，
+向量通路在 `llm/embeddings.py`。调用点不得自行拼 try/except + sleep 重试，也不得自己判
+`except TimeoutError`。四条容易写错的规则：已经向用户吐过 token 就不重试（重复输出比缺一截更糟）；
+降级不静默（响应要能看出实际用了哪个模型）；没有退路时给来源而不是编造的答案；
+**embedding 不进降级链**（换向量模型等于换语义空间，旧向量不报错、只会静默失效）。
 
 ## 目标数据链路
 
 ```
 导入 → services/parsing（字节 → IR）→ services/chunking → services/indexing（Embedding + Milvus upsert）
-查询 → services/retrieval（dense + BM25 → RRF → rerank）→ services/generation（引用 + 拒答）
+权限 → services/acl/materialize（库现状 → `document_acl`）→ services/indexing/acl_sync（→ 索引主体集）
+查询 → services/retrieval（dense + BM25 → RRF → rerank → 引用）→ services/generation（答案 + 拒答）
 ```
 
-`services/chunking` 与 `services/storage` 已就位（P3-1），`services/indexing` 是 P3-2。P1 早就把
+`services/chunking` 与 `services/storage` 已就位（P3-1）。`services/indexing` 的两个半边都已就位：
+第一轮把 `ChunkPlan` 落进 `chunk` 表并回填 `chunk_count`（写完的块 `is_active=False`，可见性由后续
+显式声明）；第二轮算向量、按主键写索引、清孤儿行、整版齐了一次性翻可见性，并在**同一个 MySQL
+事务**里把版本置 `READY`、记 `indexed_at`。跑完全程的是一条 `JobKind.EMBED` 任务，
+中途失败时索引里最多留下一批召不回的行，重跑覆盖。
+**权限那一格从 P3-3 起接上了**（此前 `document_acl` 全仓零生产者，EMBED 读不到主体必然 409）：
+`materialize_document_acl` 是这张表唯一的写入点，每轮按「文档事实 + `acl_grant` 现值」整批对齐，
+所以撤销授权的唯一含义就是删那行 grant，不需要也没人维护「同步删物化表」；`acl_sync` 把生效集投影进
+索引，谓词按 `document_id` 走、覆盖该文档**全部版本**的行且不看 `is_active`（只刷当前版会让一次切版
+把旧主体集的历史行推成可见）；生效集为空时走的是 `delete_by_document` 摘行，而不是写一个空数组——
+空数组与「授权还没同步过来」在检索结果上不可区分。`workers/handlers.py` 于是有两个真实 handler
+（`EMBED` / `ACL_RECOMPUTE`），都遵守同一条：业务事实一律取自库、不取自排队快照。缺的只剩**入口**：
+`dispatch_acl_change` 今天零生产调用方，接它属 P6 的授权 REST 与 P7 的通讯录回调。
+`services/retrieval` 的检索半边也已就位（引用取自 MySQL，不靠向量库），差的是 `services/generation`。P1 早就把
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
@@ -199,19 +259,37 @@ ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_
 ## 测试与门禁
 
 五道都要绿：`make lint`、`make fmt`、`make type`、`make test`、`make test-cov`。
-覆盖率下限 80%，解析层与分块层要求 90%（纯函数、无外部依赖，可达）。
+覆盖率下限 80%，解析层、分块层与入库路径（`chunks` 写库 + `vectorize` 向量半边 + `llm/` 的向量通路）
+要求 90%——前三者是纯函数或近似纯函数，最后那些靠同步 SQLite fixture + 注入的假索引 / 假 embedding
+传输层真跑真断，可达。覆盖率只跑 `make test-cov` 那一种形式（`--cov=src/kb`）：按模块名跑会让
+SQLAlchemy 的 Cython 缓存钩子抛一个与配置无关的 `TypeError`，原因见 CLAUDE.md 环境约束。
 
-`@pytest.mark.integration` 标记的用例默认 skip（`RUN_INTEGRATION=1` 才跑），所以 `make test` 不依赖
-容器在跑。这与「离线 DDL 比对」和「真库复核」分两层是同一个口径：混在一层里就会变成 CI 绿了但其实
-没验过。RustFS 那一条要真容器，见 `tests/test_storage_rustfs.py`。
+默认路径里**有三层**证据，别把它们混成一层：纯 SQLite / 假替身（全跑）、本机 Milvus Lite
+（`tests/test_*_lite.py`，缺包则整组 skip，不需要容器也不需要凭据）、`@pytest.mark.integration`
+（默认 skip，`RUN_INTEGRATION=1` 才跑：RustFS 真容器那一组见 `tests/test_storage_rustfs.py`，
+worker 的真 MySQL 那一组见 `tests/test_workers_claim_mysql.py`）。这与迁移门禁把「离线 DDL 比对」
+和「真库复核」分开交代是同一个口径：混在一层里就会变成 CI 绿了但其实没验过。Lite 上**证不了**
+服务端的一致性与排序口径，所以「Lite 全绿」不等于「服务端行为已验证」。
+
+分层之外还有**一条横着的**证据：`tests/test_mainline_lite.py` 把 P1 → P2 → P3 串成整链跑一遍
+（in-code markdown → 真解析 → IR 落盘与回读 → 真分块 → `chunk` 表 → 物化主体集 → 真 Lite 向量
+→ 检索召回 → ACL_RECOMPUTE 收权），全程不手写任何权限行 / 分块行 / 索引行，每一格由上一层的真产出
+喂进来。它存在的理由是分段用例给不出的三件事：四个摘要与指纹跨四跳是否还对得上；查询侧展开的主体串
+与物化侧写进 ARRAY 的串是否是**同一批**（分段用例两边同出一个函数，命中是必然，什么都证不了）；
+撤权之后是真召不回还是被第二道判定挡下来的。它的门控与其他 Lite 用例相同（不需要容器、不需要凭据），
+但它也继承了同一条限制：撤销可见性窗口与服务端一致性在 Lite 上复现不出来。
 
 **门禁不连库。** `tests/test_migrations.py` 用两条 DDL 流离线比对：模型侧在 mock engine 上
 `create_all`，迁移侧跑 `alembic upgrade head --sql`，归一化后逐语句必须等价。三个已知盲区要
 靠真库补：`downgrade` 里对将被 `DROP TABLE` 的表单独 `drop_index`（语句合法但 MySQL 报 1553）、
 ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的默认值其实只有秒精度。
 
-改模型后需要手工重跑一次真库复核（起 MySQL 8.4 → `upgrade head` → `downgrade base` →
-`alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。
+改模型后需要手工重跑一次真库复核（本机 `make up-local` 起 MySQL 8.4，再走
+`make migrate` → `downgrade base` → `alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。最近一次是 2026-12-08 随 `0002` 跑的：
+8.4.13 上 `ADD COLUMN node_indices JSON NULL` 直接通过、`chunk` 有数据时 `downgrade base` 只剩
+`alembic_version`、`alembic check` 无待办变更，对象数「仅模型表 21 张 / 260 列」与离线侧逐字对上；
+`0003` 落地时**没有**重跑真库，那条 ALTER 的实际执行与是否 INPLACE 仍待复验
+（口径与残留盲区见 CLAUDE.md 的「迁移与模型的一致性怎么证」）。
 
 ## 本机环境的已知坑
 
@@ -224,15 +302,29 @@ ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的
   standard 分词——这是好事。
 - **`utf8mb4_0900_ai_ci` 不区分大小写与重音。** 实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的
   唯一索引区分不了 `kb-40` 与 `KB-40`。需要大小写敏感的列必须显式声明 `_bin` 排序规则。
-- **容器默认 `time_zone=SYSTEM`（即 UTC）才让「naive UTC」成立。** 部署时要显式钉住 UTC，
-  否则 `now()` 会按会话时区写错时间；模型侧同时挂了 ORM 的 `default` / `onupdate`，
+- **`time_zone=SYSTEM` 不等于 UTC。** 系统时区是什么，`now()` 就按什么写，而列里存的是 naive UTC。
+  实测给容器加 `TZ=Asia/Shanghai` 后 `@@system_time_zone=CST`，`NOW(6)` 与 `UTC_TIMESTAMP(6)`
+  差 8 小时。所以 `docker-compose.yml` 已显式钉 `--default-time-zone=+00:00`（加回验证过：同一
+  非 UTC 时区下 `NOW(6)=UTC_TIMESTAMP(6)` 成立）。不钉的故障形状是「绕过 ORM 的写入按本地时间落库」，
+  只在排查时间线时才看得见；模型侧同时挂了 ORM 的 `default` / `onupdate`，
   `server_default` 只是绕过 ORM 写入时的兜底。
+- **`mysqladmin ping` 会把健康的假绿交出去。** 实测 8.4.13 下它不带凭据也退出 0，输出是
+  `Access denied for user 'root'@'127.0.0.1'`——「服务在说话」就算健康。于是复用旧卷换口令时
+  容器照样 healthy，故障推迟到应用报 1045 才暴露。mysql 的健康检查已改成用**应用账号**真连
+  一次指定的库：对照实验里正常态转 `healthy`（探针输出 `1`），把口令改成与卷里的不一致后
+  约 90 秒转 `unhealthy`（`retries: 10` × `interval: 10s` 的量级），而旧写法在同样漂移下
+  30 秒就报 `healthy`。
 - **依赖下载。** 直连 `files.pythonhosted.org` 下十 MB 级 wheel 实测约 18 KB/s，会把 `.venv` 的锁
   占住让所有门禁排队。默认源已改走国内镜像，代价是 `uv.lock` 里的下载地址全部变成镜像域名。
 
 ## 安全
 
-- 凭据只从环境变量读取，`Settings.require_dashscope_key()` 在调用点显式失败。
+- 凭据只从环境变量读取，`Settings.require_dashscope_key()` 在调用点显式失败；Embedding 与生成共用
+  这一把 key，`BailianEmbedder` 在没配凭据时当场 `RuntimeError`，不留到 SDK 报
+  「Sync client is not available」那种看着像依赖坏了的错。
+- 探针（`kb.tools.probe_embeddings`）只读进程环境变量、**不读 `.env`**，且只打印异常类型、
+  `FailureKind` 与 HTTP 状态码——上游 4xx 的 body 可能回显请求内容，而 `OpenAIEmbeddings` 的 repr
+  带 key。
 - 源码里不出现密钥、Token、密码；日志输出前脱敏。
 - 校验失败只回传字段路径与原因，不回显提交值；未知异常统一 `internal_error`，不泄漏内部结构。
 - 解析层面对的是用户上传的任意字节：格式判定要三条证据（扩展名、magic bytes、声明的 mime）

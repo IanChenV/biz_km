@@ -5,7 +5,8 @@
 
 分成三个输出而不是一个布尔，是因为代价差别很大：
 
-- `rewrite_document_acl`：重写 MySQL 物化表（按 source 整批替换），随后要同步向量库。
+- `rewrite_document_acl`：重写 MySQL 物化表（`materialize_document_acl` 按 (主体类型,
+  主体标识) 对齐重建，删除谓词**不看 source**），随后要同步向量库。
 - `sync_index`：只动 Milvus 的行（版本切换、删除文档），主体集合本身没变。
 - `invalidate`：只让查询期的用户主体缓存失效，**两个存储都不碰**。
 

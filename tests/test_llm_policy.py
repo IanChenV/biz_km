@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pytest
 
 from kb.domain.model_profile import ModelProfile
@@ -140,6 +142,26 @@ def test_exhausted_without_fallback_refuses_with_sources() -> None:
     action = decide(FailureKind.RATE_LIMITED, profile(), RetryPolicy(max_attempts=1), attempt=1)
 
     assert action is Action.REFUSE_WITH_SOURCES
+
+
+@dataclass(frozen=True)
+class _BareChain:
+    """只有 `has_fallback` 一个字段：`FallbackCapable` 承诺的最小面。"""
+
+    has_fallback: bool
+
+
+def test_decide_reads_nothing_but_the_fallback_bit() -> None:
+    # 注解放宽成协议之后，这条得在运行时也成立：否则「Embedding 链能喂进来」只是注释。
+    # 用 dataclass 字段而非 property，mypy 的鸭子判定同样通过，正是这里要的形状。
+    no_budget = RetryPolicy(max_attempts=1)
+
+    assert decide(FailureKind.UPSTREAM_ERROR, _BareChain(True), no_budget, attempt=1) is (
+        Action.FALLBACK_MODEL
+    )
+    assert decide(FailureKind.UPSTREAM_ERROR, _BareChain(False), no_budget, attempt=1) is (
+        Action.REFUSE_WITH_SOURCES
+    )
 
 
 def test_model_chain_is_ordered_and_deduplicated() -> None:

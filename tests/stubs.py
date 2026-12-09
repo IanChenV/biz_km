@@ -1,0 +1,394 @@
+"""跨用例共享的测试替身与世界构造器。
+
+放在独立模块（而不是从某个 `test_*.py` 里 import）有两个理由：
+
+1. **`IndexStub` 编码的是索引的 RPC 契约**——认得的 filter 形状、必填列集合、
+   `partial_update` 不许打在缺失主键上；`EmbeddingsClientStub` 编码的是 embedding 的传输
+   契约（`create()` 收 `input` + kwargs，回 `data[].embedding`）。抄第二份就等于给同一份契约
+   两个版本：编排改了 filter 形状，副本还会放行「编排自己没调过」的调用，那条用例从此什么都
+   不证明。
+2. `tests/*.py` 里没有 `__init__.py`，测试模块按顶层名导入；从兄弟测试模块取私有名
+   （`from test_indexing_vectorize import _IndexStub`）会让两个文件的生命周期绑在一起，
+   而 pytest 的收集顺序一变就变成一条 import 错误。
+
+文件名不带 `test_` 前缀，因此 pytest 不会把它当用例收集（`python_files` 默认只认
+`test_*.py`）。它与 `factories.py` 同一类：被 import 的基础设施，不是用例。
+"""
+
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+import factories as f
+from kb.db.models import DocumentAcl
+from kb.db.models.acl import AclSource
+from kb.db.models.enums import PrincipalType
+from kb.llm.embeddings import EmbeddingSpec
+from kb.vectorstore import schema as vs
+
+__all__ = [
+    "BATCH",
+    "DIM",
+    "MODEL",
+    "EmbeddingsClientStub",
+    "IndexStub",
+    "StubEmbedder",
+    "dim_of_schema",
+    "embedding_spec",
+    "plant_vectorizable",
+    "pop_queued",
+    "vector",
+]
+
+#: 替身与用例共用的三个口径。维度取 4：够建出 dense 列，又不至于让断言里的向量字面量长到没人读。
+DIM = 4
+#: 两条正文配 batch=2 才切得出「两批」，中断用例靠的就是这个划分
+BATCH = 2
+MODEL = "text-embedding-v3"
+
+
+class IndexParamsStub:
+    def __init__(self) -> None:
+        self.added: list[dict[str, Any]] = []
+
+    def add_index(self, **kwargs: Any) -> None:
+        self.added.append(kwargs)
+
+
+_QUERY_FILTER = re.compile(r"^tenant_id == (\d+) and version_id == (\d+)$")
+_SCOPED_FILTER = re.compile(
+    r"^tenant_id == (\d+) and version_id == (\d+) and chunk_id in \[([\d, ]*)\]$"
+)
+#: 文档级谓词。它是 `delete_by_document` 与 `read_indexed_acl_states` 共用的形状，此前这个替身
+#: 认不出它——所以那两条只有 `SimpleNamespace` 假客户端与真 Lite 两种覆盖，替身级的编排用例
+#: 一条都跑不了（`AssertionError: 未识别的 filter 形状`，而不是「编排写错了」）。
+_DOCUMENT_FILTER = re.compile(r"^tenant_id == (\d+) and document_id == (\d+)$")
+
+
+class IndexStub:
+    """按主键存行的假索引：认得的 filter 照语义办，认不出的直接炸。
+
+    三处不宽容是刻意的——`partial_update` 打在缺失的主键上、整行 upsert 缺必填列、
+    filter 形状不认识。三种在真 Milvus 上各有下场，但在本用例里都只会是编排写错了，
+    静默兜住等于把「翻了个不存在的行」报成通过。
+
+    `log` 与假 embedder 共用同一个列表，于是「算一批写一批」这种交错顺序是一个
+    序列断言，而不是靠调用次数间接推出来。
+    """
+
+    def __init__(self, *, dim: int = DIM, log: list[str] | None = None) -> None:
+        self.rows: dict[int, dict[str, Any]] = {}
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self._log = log if log is not None else []
+        self._dim = dim
+        self._exists = False
+        self.index_params = IndexParamsStub()
+
+    # -- 生命周期 ---------------------------------------------------------
+
+    def prepare_index_params(self) -> IndexParamsStub:
+        self.index_params = IndexParamsStub()
+        return self.index_params
+
+    def mark_collection_exists(self) -> None:
+        """把「集合在不在」设成用例要的形状。
+
+        存在的唯一途径本来是 `create_collection`，而它要一份 schema——权限同步这一支的现场是
+        「集合早就由 EMBED 建好了，本轮只改权限」，直接往 `rows` 里塞行改不到这个标记
+        （`has_collection` 读的是 `_exists`）。真 Milvus 会拒绝对不存在的集合写入，所以
+        「有行但集合不存在」不是本方法要表达的状态；用它造那种现场会编出一个不存在的世界。
+        """
+        self._exists = True
+
+    def has_collection(self, **_: Any) -> bool:
+        return self._exists
+
+    def create_collection(self, **kwargs: Any) -> None:
+        self._record("create_collection", **kwargs)
+        # dim 从 schema 里取回：断「建集合用的 dim」必须是 target 声明的那个
+        self._dim = dim_of_schema(kwargs["schema"])
+        self._exists = True
+
+    def describe_collection(self, **_: Any) -> dict[str, Any]:
+        return {
+            "fields": [
+                {
+                    "name": item.name,
+                    "type": item.dtype,
+                    "params": dict(getattr(item, "params", {}) or {}),
+                }
+                for item in vs.build_fields(dim=self._dim)
+            ]
+        }
+
+    def list_indexes(self, **_: Any) -> list[str]:
+        return [plan.field_name for plan in vs.INDEX_PLANS]
+
+    def describe_index(self, **kwargs: Any) -> dict[str, Any]:
+        plan = vs.index_plan_map()[str(kwargs["index_name"])]
+        payload: dict[str, Any] = {"field_name": plan.field_name, "index_type": plan.index_type}
+        if plan.metric_type:
+            payload["metric_type"] = plan.metric_type
+        return payload
+
+    def get_load_state(self, **_: Any) -> dict[str, str]:
+        return {"state": "Loaded"}
+
+    def load_collection(self, **kwargs: Any) -> None:
+        self._record("load_collection", **kwargs)
+
+    # -- 数据面 -----------------------------------------------------------
+
+    def upsert(self, **kwargs: Any) -> dict[str, Any]:
+        partial = bool(kwargs.get("partial_update"))
+        rows = kwargs["data"]
+        self._record("upsert_partial" if partial else "upsert_full", **kwargs)
+        for row in rows:
+            chunk_id = int(str(row[vs.CHUNK_PK_FIELD]))
+            if partial:
+                if chunk_id not in self.rows:
+                    raise AssertionError(f"partial_update 打在索引里不存在的行 {chunk_id}")
+                self.rows[chunk_id].update(row)
+                continue
+            missing = [name for name in vs.required_write_fields() if name not in row]
+            if missing:
+                raise AssertionError(f"整行 upsert 缺必填列 {missing}")
+            if vs.SPARSE_FIELD in row:
+                raise AssertionError("写入方自带 sparse")
+            self.rows[chunk_id] = dict(row)
+        return {"upsert_count": len(rows), "ids": [row[vs.CHUNK_PK_FIELD] for row in rows]}
+
+    def query(self, **kwargs: Any) -> list[dict[str, Any]]:
+        self._record("query", **kwargs)
+        fields = list(kwargs.get("output_fields") or ())
+        return [
+            {key: row[key] for key in fields if key in row}
+            for row in _match_filter(str(kwargs["filter"]), self.rows)
+        ]
+
+    def delete(self, **kwargs: Any) -> list[int]:
+        self._record("delete", **kwargs)
+        removed = [
+            int(str(row[vs.CHUNK_PK_FIELD]))
+            for row in _match_filter(str(kwargs["filter"]), self.rows)
+        ]
+        for chunk_id in removed:
+            self.rows.pop(chunk_id, None)
+        return removed
+
+    # -- 断言辅助 ---------------------------------------------------------
+
+    def _record(self, name: str, **kwargs: Any) -> None:
+        self.calls.append((name, kwargs))
+        self._log.append(name)
+
+    def partial_upserts(self) -> list[dict[str, Any]]:
+        return [
+            row
+            for label, kwargs in self.calls
+            if label == "upsert_partial"
+            for row in kwargs["data"]
+        ]
+
+    def full_rows(self) -> list[dict[str, Any]]:
+        return [
+            row for label, kwargs in self.calls if label == "upsert_full" for row in kwargs["data"]
+        ]
+
+    def visible_ids(self) -> list[int]:
+        return sorted(cid for cid, row in self.rows.items() if row.get("is_active"))
+
+
+def dim_of_schema(schema: Any) -> int:
+    """从建集合的 schema 里取回 dense 列的 dim。
+
+    公开给断言用，不只服务替身自己：「建集合用的维度是 target 声明的那个」只有从**发出去的
+    schema** 里读才成立，读 `IndexStub._dim` 会退化成「替身记的数等于替身记的数」。
+    """
+    for item in getattr(schema, "fields", ()):
+        if getattr(item, "name", None) == vs.DENSE_FIELD:
+            return int(str((getattr(item, "params", None) or {})["dim"]))
+    raise AssertionError("建集合的 schema 里没有 dense 列")
+
+
+def _match_filter(expression: str, rows: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """只认编排会发出的三种 filter。第四种形状 = 编排拼错了，不许猜它的意思。
+
+    三条正则各自全锚定且互不重叠（第二条多一段 `chunk_id in [...]`，第三条的第二个字段名是
+    `document_id` 而不是 `version_id`），所以判定顺序不影响结果——但**别把不识别退化成
+    「返回空」**：那会让一个拼错的谓词看起来像「索引里没有匹配行」，而那正是编排最不该看起来
+    成立的失败。
+    """
+    scoped = _SCOPED_FILTER.match(expression)
+    if scoped is not None:
+        tenant, version = int(scoped.group(1)), int(scoped.group(2))
+        ids = {int(part) for part in scoped.group(3).replace(" ", "").split(",") if part}
+        return [
+            row
+            for row in rows.values()
+            if _scoped(row, tenant, version) and row[vs.CHUNK_PK_FIELD] in ids
+        ]
+    plain = _QUERY_FILTER.match(expression)
+    if plain is not None:
+        tenant, version = int(plain.group(1)), int(plain.group(2))
+        return [row for row in rows.values() if _scoped(row, tenant, version)]
+    document = _DOCUMENT_FILTER.match(expression)
+    if document is not None:
+        tenant, doc = int(document.group(1)), int(document.group(2))
+        return [row for row in rows.values() if _doc_scoped(row, tenant, doc)]
+    raise AssertionError(f"未识别的 filter 形状：{expression!r}")
+
+
+def _scoped(row: dict[str, Any], tenant_id: int, version_id: int) -> bool:
+    return bool(row["tenant_id"] == tenant_id and row["version_id"] == version_id)
+
+
+def _doc_scoped(row: dict[str, Any], tenant_id: int, document_id: int) -> bool:
+    """文档级归属。**不看 `is_active`**：历史版本的行照样在集合里，权限要一起刷。"""
+    return bool(row["tenant_id"] == tenant_id and row["document_id"] == document_id)
+
+
+def vector(seed: int, dim: int = DIM) -> tuple[float, ...]:
+    """一条**可比较**的假向量：第 0 维带序号，其余补零。
+
+    带序号是为了让「顺序错了」看得见——一个恒定向量把所有位置断言都变成装饰。
+    """
+    return tuple(float(seed + slot) for slot in range(dim))
+
+
+def pop_queued(queue: list[Any]) -> None:
+    """消耗一次「这一趟不报错」的排队槽位。
+
+    错误队列用 `None` 当占位，好让用例把失败精确摆在第 N 次调用上（`[None, err, None]`
+    = 第二跳才炸）。直接把 `None` 交给 `raise` 得到的是 `TypeError: exceptions must
+    derive from BaseException`——那会让第一条本该成功的批以另一种错误死掉，而用例报出的
+    故障形状与被测对象毫无关系。
+    """
+    if not queue:
+        return
+    error = queue.pop(0)
+    if error is not None:
+        raise error
+
+
+class EmbeddingsClientStub:
+    """假 `openai.resources.embeddings.Embeddings`：只认 `create()`。
+
+    记下每次收到的 `input` 与 kwargs，于是「我们切了一批」与「上游真收到一批」是两件事，
+    可以分别断。注入点是 `BailianEmbedder(client=...)`：`validate_environment` 见到已存在的
+    client 就原样保留，所以真切批与真参数拼装都在跑，只有最后一跳 HTTP 是假的。
+
+    公开在 `stubs` 而不是留在某个测试文件里：探针（`tools/probe_embeddings.py`）要证的
+    「失败形状怎么分类、错误文本里不许出现凭据」走的也是这同一条构造，抄第二份替身就等于
+    给同一份传输契约两个版本。
+    """
+
+    def __init__(self, *, dim: int = DIM, vectors: Any = None, errors: Any = None) -> None:
+        self.inputs: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
+        self._dim = dim
+        self._vectors = vectors
+        self.errors: list[Any] = list(errors) if errors is not None else []
+
+    def create(self, **kwargs: Any) -> dict[str, Any]:
+        self.inputs.append(list(kwargs["input"]))
+        self.kwargs.append({key: value for key, value in kwargs.items() if key != "input"})
+        texts = kwargs["input"]
+        pop_queued(self.errors)
+        if callable(self._vectors):
+            vectors = self._vectors(texts, len(self.inputs) - 1)
+        elif self._vectors is not None:
+            vectors = self._vectors
+        else:
+            vectors = [vector(index, self._dim) for index in range(len(texts))]
+        return {"data": [{"embedding": list(item)} for item in vectors]}
+
+
+class StubEmbedder:
+    """按正文长度出向量的假 embedder：长度互不相同，因此错位一定看得见。
+
+    向量第 0 维 = 正文长度，于是「A 块的向量进了 B 行」在
+    `test_indexing_vectorize.py::test_each_vector_belongs_to_the_row_it_was_computed_from`
+    里必然红；一个恒定向量会让那条断言变成没有前提的装饰。
+
+    `fail_on_call` 是第 n 次 `embed` 调用抛错（0 基）。编排必须**抛的是**
+    `ModelCallError`（`llm/call.py` 把裸异常包了一层），用例接的就是后者。
+    """
+
+    def __init__(
+        self,
+        *,
+        spec: EmbeddingSpec,
+        log: list[str],
+        fail_on_call: int | None = None,
+    ) -> None:
+        self._spec = spec
+        self._log = log
+        self._fail_on_call = fail_on_call
+        self.calls: list[tuple[str, ...]] = []
+
+    @property
+    def spec(self) -> EmbeddingSpec:
+        return self._spec
+
+    def embed(self, texts: Any) -> tuple[tuple[float, ...], ...]:
+        position = len(self.calls)
+        self.calls.append(tuple(texts))
+        self._log.append(f"embed:{len(texts)}")
+        if self._fail_on_call is not None and position == self._fail_on_call:
+            raise RuntimeError("上游 503")
+        return tuple(tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts)
+
+
+def embedding_spec(batch_size: int = BATCH) -> EmbeddingSpec:
+    """与 `MODEL` / `DIM` 同源的规格：target 与 embedder 必须对得上，否则编排会在
+    第一次 RPC 之前就以 `ValidationError` 拒掉（`vectorize.py` 口径 2）。"""
+    return EmbeddingSpec(model=MODEL, dim=DIM, batch_size=batch_size, timeout_seconds=30.0)
+
+
+def plant_vectorizable(
+    session: Session,
+    *,
+    texts: tuple[str, ...] = ("aa", "bbbb"),
+    chunk_count: int | None = None,
+    grants: tuple[tuple[PrincipalType, str], ...] = ((PrincipalType.USER, "7"),),
+    slug: str = "acme",
+) -> Any:
+    """种一个「可以被向量化」的现状：租户 / 库 / 文档 / 版本 / 若干块 / 若干授权。
+
+    块默认 `is_active=False`（`write_chunks` 落库时的姿态），断「结算把它翻成真」才有前提。
+    授权给一条 `user:7`：`read_acl_index_state` 对空主体集报 409，所以「能跑通」的用例
+    必须自己带主体，而带主体这件事写在这里比散在各用例里更难漏。
+
+    `slug` 是可传的：`tenant.slug` 全库唯一，一个用例里种两个现场（跨租户那条）必须给第二
+    个换个名，否则 `IntegrityError` 会先于被测的形状炸掉。
+    """
+    tenant = f.make_tenant(session, slug)
+    kb = f.make_kb(session, tenant)
+    document = f.make_document(session, tenant, kb)
+    version = f.make_version(
+        session,
+        tenant,
+        document,
+        chunk_count=len(texts) if chunk_count is None else chunk_count,
+    )
+    chunks = [
+        f.make_chunk(session, tenant, version, ordinal=index, text=text, is_active=False)
+        for index, text in enumerate(texts)
+    ]
+    for kind, ref in grants:
+        session.add(
+            DocumentAcl(
+                tenant_id=tenant.id,
+                document_id=document.id,
+                principal_type=kind.value,
+                principal_ref=ref,
+                source=AclSource.LEVEL.value,
+            )
+        )
+    session.flush()
+    return SimpleNamespace(tenant=tenant, kb=kb, document=document, version=version, chunks=chunks)

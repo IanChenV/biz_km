@@ -4,10 +4,20 @@
 # 不放进来是两个独立理由：一是这个内存数只是空集合 + 4 行，不能当容量结论用；
 # 二是开发期默认嵌入式 Milvus Lite（milvus_uri 留空），Standalone 属于「要验服务端行为时
 # 才起」的东西，走 docker/milvus.yml。RBAC 与 partition key 仍须在真环境复核。
+#
+# 本文件用的是官方镜像名，部署侧照它跑。本机 Docker Hub 不可达，起依赖走
+# `make up-local`（叠 docker/mirror.override.yml），原因与前置条件写在 CLAUDE.md 环境约束节。
+# 栈前缀与宿主端口是可覆盖的，默认值就是原来的 `kb-*` 与 3306/6379/9000/9001——
+# 不设变量时本文件的对外形态一字未改。给它们两个理由都是实测过的：
+#   - container_name 写死时，**已退出的**容器照样占着名字，于是「再起一套」直接
+#     Conflict（2026-12-08 撞到上一会话留下的 Exited kb-mysql 上）；
+#   - 端口是宿主级独占，并行 worktree 各起一套时后起的那个绑不上。
+# 不引入 profile / 多份 compose 文件：那会让部署侧看到两套形态，而这里要的只是「同一份
+# 定义，换个名字与端口再跑一遍」。
 services:
   mysql:
     image: mysql:8.4
-    container_name: kb-mysql
+    container_name: ${KB_STACK_PREFIX:-kb}-mysql
     restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set in .env}
@@ -18,30 +28,54 @@ services:
       # 全库统一排序规则：join 列 collation 不一致会让索引静默失效
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
+      # 必须显式钉 UTC，不能靠「容器默认就是 UTC」：`server_default=now()` 取的是**会话时区**，
+      # 而列里存的是 naive UTC。实测给容器加 TZ=Asia/Shanghai 后 @@system_time_zone=CST、
+      # NOW(6) 与 UTC_TIMESTAMP(6) 差 8 小时；加上这条之后 global.time_zone='+00:00'，
+      # 同一个非 UTC 的 OS 时区下 NOW(6)=UTC_TIMESTAMP(6) 成立。不钉的故障是「绕过 ORM 的
+      # 写入按本地时间落库」，只在排查时间线时才看得见。
+      - --default-time-zone=+00:00
     ports:
-      - "3306:3306"
+      - "${KB_MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      # 不用 `mysqladmin ping`（原写法）：实测 8.4.13 下它**不带凭据也退出 0**，输出是
+      # "Access denied for user 'root'@'127.0.0.1' (using password: NO)"——服务在说话就算健康。
+      # 于是 .env 口令与卷里已初始化的账号不一致时容器照样 healthy，故障推迟到应用报 1045
+      # 才暴露，而那时已经分不清是编排、卷还是配置的问题（复用旧卷换口令正是最容易静默的一程）。
+      # 改成用**应用账号**真连一次指定的库：既验服务可连，也验 MYSQL_USER / MYSQL_PASSWORD /
+      # MYSQL_DATABASE 这一组与库里的一致。口令走 MYSQL_PWD 而不是 -p，避免进进程参数与
+      # 客户端的明文口令告警。`$$` 是给 compose 的转义：这两处要由容器里的 shell 展开。
+      test:
+        [
+          "CMD-SHELL",
+          "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u\"$$MYSQL_USER\" -D\"$$MYSQL_DATABASE\" -e 'SELECT 1'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
 
   redis:
     image: redis:7-alpine
-    container_name: kb-redis
+    container_name: ${KB_STACK_PREFIX:-kb}-redis
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "${KB_REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
+    healthcheck:
+      # 没有这条时 `docker compose up -d` 只报 Started，而 appendonly 目录不对、RDB 加载失败
+      # 这类「进程活着但服务不可用」的形状看不见。redis-cli ping 回 PONG 才算就绪。
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
   rustfs:
     # 上线时在 .env 里 pin 具体 tag。1.0.7 是本机实测过的版本（有 aarch64 构建）。
     image: ${RUSTFS_IMAGE:-rustfs/rustfs:1.0.7}
-    container_name: kb-rustfs
+    container_name: ${KB_STACK_PREFIX:-kb}-rustfs
     restart: unless-stopped
     # 不写 command：镜像的 entrypoint 已按 RUSTFS_VOLUMES=/data 起服务，重复声明只会
     # 在镜像改参数时静默失效。数据目录靠下面的卷。
@@ -53,8 +87,8 @@ services:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:?set in .env}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "${KB_RUSTFS_PORT:-9000}:9000"
+      - "${KB_RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs-data:/data
     healthcheck:

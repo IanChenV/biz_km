@@ -25,6 +25,19 @@ REQUIRED_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+):\?")
 OPTIONAL_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]+):-")
 # 镜像 tag 由运维在 .env 里 pin，不是应用配置项
 IMAGE_OVERRIDES = frozenset({"MILVUS_IMAGE", "RUSTFS_IMAGE"})
+# 同一类的还有「编排自身的旋钮」：容器名前缀与宿主端口只给 docker compose 看，
+# 应用代码从不读它们。放进 Settings 会让 .env.example 长出四个没人用的字段，
+# 而把它们留在 unknown 里又会被本文件误当成「compose 要了个没定义的变量」。
+# 只豁免 KB_ 前缀这一族，别往这里塞业务配置——那正是上面那条测试想抓的形状。
+LOCAL_STACK_KNOBS = frozenset(
+    {
+        "KB_STACK_PREFIX",
+        "KB_MYSQL_PORT",
+        "KB_REDIS_PORT",
+        "KB_RUSTFS_PORT",
+        "KB_RUSTFS_CONSOLE_PORT",
+    }
+)
 
 
 def _placeholders(path: Path) -> tuple[set[str], set[str]]:
@@ -44,7 +57,7 @@ def _template_keys(template: str) -> set[str]:
 
 
 def test_compose_required_variables_are_settings_fields() -> None:
-    known = _settings_keys() | IMAGE_OVERRIDES
+    known = _settings_keys() | IMAGE_OVERRIDES | LOCAL_STACK_KNOBS
 
     for path in COMPOSE_FILES:
         required, _ = _placeholders(path)
@@ -63,7 +76,7 @@ def test_compose_required_variables_are_present_in_template() -> None:
 
 
 def test_compose_optional_variables_have_defaults_in_settings() -> None:
-    known = _settings_keys() | IMAGE_OVERRIDES
+    known = _settings_keys() | IMAGE_OVERRIDES | LOCAL_STACK_KNOBS
 
     for path in COMPOSE_FILES:
         _, optional = _placeholders(path)
@@ -139,16 +152,51 @@ def test_dangling_reference_detector_fires_on_a_renamed_service() -> None:
     ]
 
 
+#: 先看穿 `${VAR:-default}`：端口旋钮不设时就绑默认值，所以「默认端口撞没撞」才是
+#: 这条测试要问的问题。不穿的话 `- "${KB_MYSQL_PORT:-3306}:3306"` 一行都匹配不上，
+#: 下面的 `assert ports` 会红——那是本文件刻意留的反假绿哨兵（正则失配 → 空集 →
+#: 「空集与空集相等」的假绿），它这次真的炸了，说明哨件在位。
+_DEFAULT_INTERPOLATION = re.compile(r"\$\{[A-Z][A-Z0-9_]+:-([^}]*)\}")
+_HOST_PORT = re.compile(r'-\s*"?(?:127\.0\.0\.1:)?(\d+):\d+"?')
+
+
+def _published_host_ports(path: Path) -> set[str]:
+    text = _DEFAULT_INTERPOLATION.sub(lambda m: m.group(1), path.read_text(encoding="utf-8"))
+    return {m for m in _HOST_PORT.findall(text) if m.isdigit()}
+
+
 def test_compose_files_do_not_share_host_ports() -> None:
     # 两份编排同时 up 是受支持的场景（业务依赖 + Milvus），端口撞了只会在运行时失败
-    pattern = re.compile(r'-\s*"?(?:127\.0\.0\.1:)?(\d+):\d+"?')
     published: dict[str, set[str]] = {}
 
     for path in COMPOSE_FILES:
-        text = path.read_text(encoding="utf-8")
-        ports = {m for m in pattern.findall(text) if m.isdigit()}
+        ports = _published_host_ports(path)
         assert ports, f"{path.name} 未解析到任何端口映射"
         published[path.name] = ports
 
     shared = published["docker-compose.yml"] & published["milvus.yml"]
     assert not shared, f"两份编排文件复用了宿主机端口: {sorted(shared)}"
+
+
+def test_local_stack_knobs_default_to_the_original_names_and_ports() -> None:
+    """端口与容器名改成可覆盖时，**默认值必须仍是原来那一套**。
+
+    这条钉的是「不设变量 → 对外形态一字未改」这个承诺。它现在过不了任何运行时检查：
+    把默认值从 3306 改成 13306，compose 照样渲染、测试照样绿，而部署侧的连线全断
+    （应用读的是 `mysql_host:3306` 那套默认，运维文档与既有 .env 也都按 3306 写）。
+    所以这里按字面值钉死，改默认值必须是一次显式的、带说明的动作。
+    """
+    text = (PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+    for knob, default in (
+        ("KB_STACK_PREFIX", "kb"),
+        ("KB_MYSQL_PORT", "3306"),
+        ("KB_REDIS_PORT", "6379"),
+        ("KB_RUSTFS_PORT", "9000"),
+        ("KB_RUSTFS_CONSOLE_PORT", "9001"),
+    ):
+        assert f"${{{knob}:-{default}}}" in text, f"{knob} 的默认值不再是 {default}"
+
+    # 名字旋钮必须挂在 container_name 上，且三个服务各一次：漏掉一个就等于
+    # 「换前缀并跑两套」在那一个服务上仍然 Conflict——这正是本轮实测到的故障。
+    assert text.count("container_name: ${KB_STACK_PREFIX:-kb}-") == 3

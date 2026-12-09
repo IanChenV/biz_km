@@ -1,0 +1,20 @@
+# 本机 Docker Hub 不可达但 mirror 可达（实测 2026-12-07 起、2026-12-08 复用），
+# 这个 override 只做一件事：把镜像换成 daocloud mirror 上的同名构建，
+# 让 `make up-local` 在这台机器上真的能起——此前它是一段每次都要手敲、且只活在
+# CLAUDE.md 叙述里的临时文件，落不到仓库里，于是「make up 本机可以跑」每次都得重新攒。
+#
+# 只用于本机开发。线上直接吃 docker-compose.yml 的官方镜像名，所以这里**不改**
+# docker-compose.yml：把 mirror 前缀写进主文件会让部署侧拉到的是第三方仓库的副本。
+#
+# 还需要两个非镜像的前置条件，都收在 Makefile 的 up-local / down-local 里：
+#   - DOCKER_CONFIG 指向一个不含 credsStore 的目录（本机 docker-credential-desktop
+#     不在 PATH，缺这一步的报错长得像凭据问题而不是网络问题）；
+#   - 显式 -H unix://…/docker.sock（覆盖 DOCKER_CONFIG 就没有 currentContext）。
+services:
+  mysql:
+    image: docker.m.daocloud.io/library/mysql:8.4
+  redis:
+    image: docker.m.daocloud.io/library/redis:7-alpine
+  rustfs:
+    # mirror 上非官方库的镜像不在 library/ 下：RustFS 是 rustfs/rustfs（实测拉到 1.0.7）
+    image: docker.m.daocloud.io/rustfs/rustfs:1.0.7

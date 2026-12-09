@@ -6,7 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ```bash
 make sync        # uv 安装全部依赖（含 dev）
-make up          # 起本机依赖：MySQL / Redis / RustFS（Docker 运行时需先起，见环境约束）
+make up          # 起依赖（官方镜像名；本机 Docker Hub 不可达，用下面那条）
+make up-local    # 本机起依赖：叠 mirror override + 绕 credsStore，见环境约束
+make up-local SVC="mysql redis"  # 只起部分服务（端口/名字被别的 worktree 占时）
+make down-local  # 停本机依赖（与 up-local 同一套 config/socket）
+make ps-local    # 看本机依赖容器与健康检查状态
 make lint        # ruff check
 make fmt         # ruff format + --fix
 make type        # mypy
@@ -72,21 +76,68 @@ make env-example # 由 Settings 反向生成 .env.example
   （实测 `list_type` 报错），反过来只测 initargs 就会漏掉 DotEnv 那条真路径。因此
   `test_the_template_loads_through_a_real_env_file` 真写临时文件并 `_env_file=` 加载，
   `test_collection_defaults_render_as_json_not_python_repr` 也走同一条路回喂。
-- Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07）：`docker.m.daocloud.io`、
-  `dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建，容器内默认 UTC。因此
-  `make up` / `make migrate` / `alembic check` 都**可以**在本机真跑，只是要走 mirror：
-  临时 override 文件把 image 换成 `docker.m.daocloud.io/library/...`，并且用
-  `DOCKER_CONFIG=<只含 {"auths":{}} 的目录>` 绕开 `credsStore: desktop`（本机
-  `docker-credential-desktop` 不在 PATH，报错像凭据问题而非网络问题）；覆盖了
-  `DOCKER_CONFIG` 就没有 `currentContext`，必须再显式 `-H unix://.../.docker/run/docker.sock`
-  （本机实际运行时是 Docker Desktop 的那个 socket，colima 未启动；别照旧文档假设是 colima）。
-  覆盖 `DOCKER_CONFIG` 还会连带藏掉 CLI 插件，`docker compose` 会报 `unknown command`——
-  最小 config.json 里要补 `"cliPluginsExtraDirs": ["~/.docker/cli-plugins", ...]` 才能用。
+- Docker Hub 本体不可达，但 mirror 可达（实测 2026-12-07，2026-12-08 复用）：
+  `docker.m.daocloud.io`、`dockerproxy.net` 拉得到镜像，`mysql:8.4` 有 aarch64 构建。因此
+  `make up-local` / `make migrate` / `alembic check` 都**可以**在本机真跑。以前这套绕行是
+  一段每次手敲、只活在本文里的临时 override，现已落成 `docker/mirror.override.yml` +
+  `make up-local` / `down-local` / `ps-local`（compose v5.8.1 实测）；`make up` 仍走官方镜像名，
+  因为把 mirror 前缀写进 `docker-compose.yml` 会让部署侧拉到第三方仓库的副本。
+  `up-local` 需要两个非镜像的前置条件，缺任何一个的报错都**长得像凭据或网络问题而不是它自己**：
+  `DOCKER_CONFIG=<只含 auths 与 cliPluginsExtraDirs 的目录>` 绕开 `credsStore: desktop`
+  （本机 `docker-credential-desktop` 不在 PATH）；以及显式给出 daemon 地址
+  `DOCKER_HOST=unix://.../.docker/run/docker.sock`（覆盖 `DOCKER_CONFIG` 就没有 `currentContext`；
+  本机实际运行时是 Docker Desktop 的那个 socket，colima 未启动，别照旧文档假设是 colima）。
+  两条都在 2026-12-08 反证过：给一份**不含** `cliPluginsExtraDirs` 的最小 config.json，
+  `docker compose version` 直接 `unknown command`；config 文件本身由 `up-local` 现写。
+  **旗标位置这条是被真跑炸出来的，不是读文档知道的**：`-H` 是 `docker` 的全局旗标，必须出现在
+  `compose` 子命令**之前**；写成 `docker compose -H unix://…` 实测报
+  `unknown shorthand flag: 'H' in -H`。`make -n` 只打印不执行，所以它当时全绿——
+  「渲染正确」不等于「能跑」，这一条就是本轮把 make up-local 从「已验证」降级重测的原因。
+  改用环境变量后三个目标共用同一个口径，不必各记各的旗标位置。
+  **2026-12-08 端到端真跑通**（`KB_STACK_PREFIX=kbw make up-local SVC="mysql redis"`，
+  凭据走临时环境变量注入，不读 `.env`）：两容器 `Up (healthy)`；容器内
+  `@@global.time_zone='+00:00'`、`@@session.time_zone='+00:00'`、`NOW(6)=UTC_TIMESTAMP(6)` 为 1、
+  `utf8mb4` / `utf8mb4_0900_ai_ci`；照这套连上去 `make migrate` 真建出 0001 + 0002，
+  `alembic check` 报 `No new upgrade operations detected`，`information_schema` 出行
+  22 张表（21 模型表 + `alembic_version`），与本文「迁移与模型的一致性怎么证」那节记的数**逐字对上**。
+  仍未证的：rustfs 服务本身（复用的是并行轨道已在跑的 `kb-rustfs`，端口 9000/9001 只有一个宿主位置），
+  以及「拿 `.env` 里的真凭据起整套」——本轮的口令是临时造的，只证明编排与迁移通路，
+  不证明运维那份 `.env` 与卷里已初始化的账号一致。用完 `down -v --remove-orphans` 清干净，
+  未触碰 `kb-mysql-claim` / `kb-rustfs`。
+  **写 override 文件时的一个坑**：compose v2 对 `ports` 是**追加**而不是替换（实测渲染出
+  `3306` 与临时端口同时存在），要顶掉基础文件的映射必须用 `ports: !override`；
+  `environment` 这类映射才是按键合并。入库那份 `docker/mirror.override.yml` **只换镜像**，
+  端口与容器名照基础文件；临时对照实验用的那份放 `/tmp`，不提交。
+  **`docker-compose.yml` 的容器名与宿主端口现在是旋钮**：`KB_STACK_PREFIX` 默认 `kb`，
+  `KB_MYSQL_PORT` / `KB_REDIS_PORT` / `KB_RUSTFS_PORT` / `KB_RUSTFS_CONSOLE_PORT` 默认
+  3306/6379/9000/9001，**不设变量时对外形态一字未改**（渲染对照实测过）。两条理由都是撞出来的：
+  `container_name` 写死时**已退出的容器照样占名**，并跑直接
+  `Conflict. The container name "/kb-mysql" is already in use`（撞在上一会话留下的
+  `Exited (0) 25 hours ago` 那对容器上）；端口是宿主级独占，本会话里 `kb-mysql-claim` 用
+  `127.0.0.1:13307` 就是同一个问题的另一种解法。为此 `tests/test_compose_env.py` 改了两处——
+  端口解析要先看穿 `${VAR:-默认}`（否则「未解析到任何端口映射」那个反假绿哨件会红；
+  它这次确实炸了，说明哨件在位），以及把 `KB_*` 归进「编排自身的旋钮」豁免集
+  （与 `IMAGE_OVERRIDES` 同类：应用代码从不读它们，塞进 Settings 只会让模板长出没人用的字段）。
+  另加一条按字面值钉死默认值的用例，并把「三个 `container_name` 都挂前缀」写成计数断言——
+  漏掉一个就等于那一个服务仍然 Conflict。改默认值要过这条，必须是一次显式的动作。
   mirror 上非官方库的镜像不在 `library/` 下：RustFS 是
   `docker.m.daocloud.io/rustfs/rustfs:1.0.7`，etcd 直接走 `quay.io/coreos/etcd:v3.5.18`
   （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
   Milvus Standalone 在这台机器上跑得起来（见上一条的实测内存），
   权限与分区相关的复核不再需要先借一台 Linux 机器。
+- mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
+  （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
+  于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，
+  那时已经分不清是编排、卷还是配置。现在改成用应用账号真连一次指定的库
+  （`MYSQL_PWD` 走环境变量，不进进程参数）。同一漂移状态下实测：新检查约 90s 转
+  `unhealthy`，旧检查 30s 就 `healthy`——这条差别就是改它的理由。redis 也补了
+  `redis-cli ping`（原先只有 Started，验不出「进程活着但服务不可用」）。两条后来都在
+  `make up-local` 起起来的真容器上再看过一次：`make ps-local` 同时显示
+  `kbw-mysql Up (healthy)` 与 `kbw-redis Up (healthy)`，且从容器内用应用账号连指定库能出结果。
+- 覆盖率只跑 `make test-cov`（`--cov=src/kb`），**不要**改成 `--cov=kb.services.indexing` 这类
+  按模块名的形式：实测在整仓 import 链路（SQLAlchemy 与 langchain 都已加载）上，coverage 的
+  Cython 追踪器会让 SQLAlchemy 的 `_cache_key_ch` 抛 `TypeError: 'InternalTraversal' object is not
+  callable`——报错指向 SQLAlchemy 而不是命令行，很容易被当成一个真 bug 去追。
 
 ## 架构要点
 
@@ -150,22 +201,60 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
   执行时炸——2026-12-07 在 MySQL 8.4 上实测到，已补一条结构规则拦住同类写法。
 - 别拿空 SQLite 的反射当日常 `alembic check` 的替身：CHECK 与 ENUM 在 SQLite 侧不可见。
 
-真库复核（mirror 起 MySQL 8.4）已跑过一次，结论：`upgrade head` → 21 表 / 259 列 / 32 外键
-/ 91 索引 / 1 CHECK，`downgrade base` 只剩 `alembic_version`，`alembic check` 无待办变更；
-全库 collation 均为 `utf8mb4_0900_ai_ci`，中文列注释往返正常，ENUM 拒非法值（strict），
-环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 都在真实 INSERT 上验证过。
-这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
+第二个 revision（`0002_chunk_plan_columns`）落地时把门禁从「假设全仓只有一个 revision」升级成
+**遍历 `migrations/versions/*.py`**，并新增**列级 ALTER 折叠**：模型侧把新列渲染进
+`CREATE TABLE chunk`，迁移侧是独立的 `ALTER TABLE chunk ADD COLUMN`，不折就必然红。折叠的口径是
+**只放宽列位置，不放宽列定义**——MySQL 的 `ADD COLUMN` 不带 `AFTER` 只能追加到列表末尾，位置差异是
+物理事实不是漂移；但被挪动那条的**定义文本必须两边逐字符相等**，否则「列宽/可空性/默认值/注释漂移」
+会被归一化洗掉。因此配套三条：`test_folding_does_not_hide_a_column_spec_drift`（改定义必红）、
+`test_chunk_column_order_is_pinned`（模型侧声明序写成 21 个列名字面量钉住，只有被 ALTER 动过的表
+需要，其余表的列序仍由逐字符相等约束）、认不出的 ALTER 形状一律 `AssertionError`（与
+`_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟）。外键那类
+`ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY` **不折**——两侧各有一条独立语句
+（模型侧靠 `use_alter=True`，迁移侧靠显式 `op.create_foreign_key`），折了会让两侧同时缺失，变成假绿。
+另有一条反假绿守卫：
+`_ops()` 核对「`op.<verb>(` 出现次数 == 正则命中组数」，因为失配返回空集会让「空集 == 空集」恒真
+（实测把引号判定写成只认单引号 + 去掉次数核对，门禁就变成 2 passed 的静默假绿）。迁移文件本身
+引号风格不一致（0001 是 alembic 模板的单引号，0002 经 ruff format 是双引号），判定式两者都要认。
 
-离线侧同一批对象数出来是 **21 表 / 258 列 / 32 外键**（`Base.metadata` 直接累加，`kb.db.base`，
-另 `import kb.db.models` 才注册全）。与真库的 259 列差的那 1 列就是 `alembic_version.version_num`
-——alembic 建的版本表只有这一列（`Impl.version_table_impl`，`.venv/.../alembic/ddl/impl.py:166-179`
-只声明了它一个 `Column`；该方法在 alembic 各方言与本项目内都没有被覆盖，实测只有一处定义一处调用），
-而它不在 `Base.metadata` 里。所以这不是模型与迁移漂移（两条 DDL 流逐语句等价已由门禁证明），而是两次统计的**口径**不同：
-真库那条把版本表算进了列数却没算进表数。原查询文本没留档，无法复核它的 WHERE，改模型后重跑真库时
-请显式分列「模型表」与「含 alembic_version」两组数，别再留一个孤零零的 259。索引那一栏（真库 91）
-**没有**对上：离线只有 60 个 `Index` 对象 + 20 个 `UniqueConstraint` + 21 个主键，凑不出 91，且
-`information_schema.statistics` 是按索引的**列**出行而非按索引出行，多列索引会重复计数。因此 91 这个
-数只能当作「当时那条查询的真实返回」，不能拿来跟模型侧比对——要比就重跑真库并同时留下 SQL 文本。
+第三个 revision（`0003_tenant_scoped_dedupe_key`）让折叠器多认两种形状，**折法与列刻意不对称**：
+模型把复合唯一渲染成 `CREATE TABLE` 的内联列表项，迁移侧是 `DROP INDEX` + `ADD CONSTRAINT ...
+UNIQUE (...)` 两条独立 ALTER，不折必然红。`ADD CONSTRAINT ... UNIQUE` 的折叠是**剥掉
+`ALTER TABLE t ADD ` 前缀后逐字符搬进列表**，且**只作用在迁移侧**——定义文本没被改写，所以
+「模型说 (tenant_id, dedupe_key) 而迁移加的是 (dedupe_key)」仍然红；模型侧不折，否则「模型漏了
+某条约束」会让两侧同时消失而假绿。`DROP INDEX` 摘掉那条内联项（MySQL 上 UNIQUE 约束就是
+UNIQUE 索引，`sqlalchemy/dialects/mysql/base.py:2318`，不存在「约束没了索引还留着」），
+并带一条**这条折叠独有的守卫**：撤的名字必须是该表 CREATE TABLE 里真内联过的、或本流先前
+加过的，否则 `AssertionError`——列的 DROP 有「模型侧也不该再有那一列」兜着，约束的 DROP 没有，
+静默吃掉一条不认识的 `DROP INDEX ix_note` 正是假绿的入口。三种变异在真实两侧验过会红
+（2026-12-08，82 条语句基线）：迁移里把列清单写窄 → 2 条不等；漏 ADD → 1 条；漏 DROP → 1 条
+（最后一种**数量不变**，只看「语句条数对不上」查不出来）。同一轮把对称性检查从表级/列级扩到
+**约束级**（`create_unique_constraint` ↔ `downgrade` 的 `drop_constraint`，两个方向都查，按
+`type_='unique'` 过滤以免把 0001 的环形外键算进来）。
+
+真库复核（mirror 起 MySQL 8.4，实测 8.4.13）在 P3-2 第一轮又跑了一遍，对象数**分两栏写清口径**：
+**仅模型表 21 张 / 260 列 / 32 外键 / 1 CHECK**，**含 `alembic_version` 则 22 张 / 261 列**——版本表只有
+`version_num` 一列（`Impl.version_table_impl`，`.venv/.../alembic/ddl/impl.py:166-179` 只声明了它一个
+`Column`，且不在 `Base.metadata` 里），离线侧 `Base.metadata` 累加出来的 260 与真库的「仅模型表」260
+**逐字对上**，此前那个「259 vs 258」的差一列就是这两栏被混用造成的，不是模型与迁移漂移。索引那一栏
+这次同时留了两个口径：`count(distinct table_name, index_name)` 是 **113**，`information_schema.statistics`
+的出行数是 **146**（后者按索引的**列**出行，多列索引会重复计数）。P1 那轮留下的「91 索引」既不是这两个
+数之一，也没有留档 SQL，只当历史文本看，不要拿来跟模型侧比对（模型侧是 60 个 `Index` 对象 +
+20 个 `UniqueConstraint` + 21 个主键）。其余仍是 P1 已验的事实：全库 collation `utf8mb4_0900_ai_ci`、
+中文列注释往返正常（本轮重确认 `chunk.chunking_config_sha256` 的注释从 `information_schema` 逐字回来）、
+ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 在真实 INSERT 上验证过。
+
+本轮新增的真库断言（SQLite 证不了的三条，全部通过）：
+
+- `ALTER TABLE chunk ADD COLUMN node_indices JSON NULL` 在 8.4 上直接执行通过，写回 `[0]` 读回
+  `json_type` 为 `ARRAY`——「可空 JSON 是唯一能在两套 DDL 流都成立的形状」这条由真库确认，不只是没炸。
+- `write_chunks` 整条路径打到真 InnoDB：三块两遍写入的父链、`uq_chunk_version_ordinal` 下「先 flush
+  删除再插入」的收缩（reused `(0,)` / inserted `(1,)` / deleted 2 / 保留行主键不变）、`chunk_count` 回填，
+  以及第二遍把已失效的 `parent_id` 清成 NULL，与 SQLite 上的断言一致。
+- `chunk` 表**有数据**（2 行）时 `downgrade base` 仍然通过且只剩 `alembic_version`，随后
+  `upgrade head` → `alembic check` 报 `No new upgrade operations detected`。
+
+这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
 
 `utf8mb4_0900_ai_ci` 的代价要记着：实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的唯一索引
 区分不了大小写与重音（`kb-40` 与 `KB-40` 撞 `uq_knowledge_base_tenant_slug`）。需要大小写
@@ -179,8 +268,12 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
 写入的分块会失去排序依据。所以 `TimestampMixin` 同时挂 ORM 侧 `default=utc_now` /
 `onupdate=utc_now`，`server_default` 只是绕过 ORM 写入时的兜底。另外 `now()` 取的是**会话
 时区**：实测把会话设成 `+08:00` 后 `now()` 立刻偏移 8 小时，而 `UTC_TIMESTAMP(6)` 仍是 UTC
-且带微秒。容器默认 `time_zone=SYSTEM`（即 UTC）才让「naive UTC」成立，部署时必须显式钉住
-UTC，否则这个兜底会写错时间。
+且带微秒。容器默认 `time_zone=SYSTEM` **不等于 UTC**：本机 compose 此前靠「Docker Desktop 的
+容器默认是 UTC」兜着，2026-12-08 实测把 `TZ=Asia/Shanghai` 传进去后
+`@@system_time_zone=CST`、`NOW(6)` 与 `UTC_TIMESTAMP(6)` 差 8 小时，也就是这个兜底会写错时间。
+所以 `docker-compose.yml` 的 mysql `command` 现在显式带 `--default-time-zone=+00:00`：
+同一台非 UTC 时区的容器里实测 `@@global.time_zone='+00:00'` 且 `NOW(6)=UTC_TIMESTAMP(6)` 成立。
+部署侧照抄这条，别指望宿主时区。
 
 ### ACL 判定只有一处
 
@@ -242,8 +335,17 @@ token 是估算不是真分词：本机无 Qwen 词表，`dashscope` 的 `tokeni
 
 重切闸是 `ChunkConfig.digest()`，只覆盖影响 text 内容的字段（`_RECUT_FIELDS` +
 `CHUNK_RULES_REVISION` + 估算器版本）；`path_separator` 只改一列、`max_text_bytes` 只影响告警，
-两者**不入** digest。**本轮零迁移**：digest 由编排层写进 `ingest_job.payload` 与日志，
-`chunking_config_sha256` 列留给下一轮与 `Chunk` 的其他列需求一起走。超 `max_text_bytes` 的块
+两者**不入** digest。**digest 自 P3-2 第一轮起落进 `chunk.chunking_config_sha256`**（NOT NULL +
+`DEFAULT ''`，迁移 `0002_chunk_plan_columns`）：该列是重切扫描的筛选谓词，若可空则
+`NULL != :digest` 求值为 UNKNOWN，历史行会被**静默排除在「需重切」之外**——那个错误方向最难发现，
+所以空串是有意取的「未记录」哨件，与仓库一般的「空串 vs None」偏好相反。同批新增的
+`chunk.node_indices` 反而是 `JSON NULL`：MySQL 8.4 的 JSON 列不接受字面量 `DEFAULT`，要 NOT NULL
+只能写 `server_default=text("(json_array())")`，而那串在测试用的 SQLite 上不是合法 DDL
+（`tests/conftest.py` 直接 `create_all` 会当场炸）；写路径恒赋值，所以 NULL 有两种成因
+（迁移前的历史行 / 绕过写路径的手工行），判读时要与 `chunking_config_sha256` 一起看，不能只看它。
+**两个新列都不建索引**（digest 全库通常一两个取值、选择度接近 0；`node_indices` 从不进谓词），
+由 `tests/test_indexing_chunks.py` 的「索引集合与上一轮逐条相同」钉住——否则「加列顺手加索引」
+会把一个 0 收益的决定变成永久成本。超 `max_text_bytes` 的块
 **不截断不丢弃**，照常发射并挂 `OVER_MILVUS_TEXT_CAP` note——分块只留痕，拒整版还是放行由编排裁决。
 
 **两个字节数不是一回事，别互相顶替**：`MILVUS_TEXT_SAFE_BYTES=12288` 是索引侧舒适区（按 Milvus
@@ -288,6 +390,311 @@ ordinal, detail)`），而 `_FINGERPRINT_FORMAT` 只掺在首段里代表「字�
 渲染（回填值已在行内，去解析两套适配器专有格式会引入新的漂移链，留后台展示）；源文件从 7 开始
 编号这类列表起始值 IR 没记，不猜；v1 不做 overlap（相邻块拼接顶替，P5 评测显示跨块断裂再加
 `overlap_tokens`）。
+
+### 入库写路径（`services/indexing`，P3-2 第一轮）
+
+这一层是 ORM 之前最后一站，也是唯一**允许**在签名里出现 `Session` 与模型类的服务层（分块层
+刻意不允许）。两条已定的边界：
+
+- **同步 `Session`，不是 `AsyncSession`**。理由不是省事：`aiosqlite` 未安装（`uv.lock` 零命中），
+  异步 DB 代码在现有 `db_session` fixture 上一行都跑不了，与本轮「每行新代码真跑真断」直接冲突；
+  入库天然是独立 worker 进程，`Settings.mysql_sync_dsn` 已存在（`migrations/env.py:24` 在用），
+  `pymilvus.MilvusClient` 本身也是同步客户端。Web 侧继续用 `core/db.py` 的异步引擎，互不牵动。
+  翻案条件写在 `indexing/__init__.py` 的 docstring 里（装 aiosqlite 且 worker 改异步），
+  别把它当疏漏「顺手修成 async」。
+- **`config_digest` 由调用方显式传入**，写路径不 `ChunkConfig.from_settings`：后者会把
+  `Settings` 拽进服务层，正是分块层那条边界的反面。构造期用 `_SHA256_HEX_RE` 钉 64 位小写十六进制
+  （写坏它等于把重切闸换成噪声：大写或短串永远不等于任何 `digest()` 的输出，那批行会被反复判成
+  「需重切」，而没人能看出是谁写坏的）。
+
+写入语义是**前缀复用的 reconcile，不是整批替换**。决定性理由不是性能，是主键：
+`vectorstore/schema.py` 的 Milvus 主键就是 `chunk.id`（`auto_id=False`），而
+`ingest_job.attempts/max_attempts` 意味着重跑是常态路径——整批替换会让内容一字未变的分块换掉
+主键，派生索引里那批向量立刻变成对不上号的孤儿。`reused_ordinals` 与 `inserted_ordinals` 分开返回
+也是同一条：前者是 P3-2b 的「这几行不必重新 embed」，后者是「这几行要算向量」，混成一个数就都没了。
+`text_sha256` 在这里第一次被当**行身份**消费，但命中只说明向量对得上正文，**不说明元数据没变**
+（改一次 `path_separator` 只重写 `section_path` 一列，而它恰恰不入 digest），所以命中行仍要就地
+UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_COLUMNS`），否则一次「元数据刷新」
+在 binlog 里变成整行改写，重切排查时看不出谁真的变了。父链分两侧看：分块引擎 v1 **恒置
+`parent_ordinal=None`**（P3-1 那句「本轮恒为 None」说的是引擎，不是列的能力），而写路径按**有父链**
+实现、由用例真跑两遍协议，别因为引擎暂时不产出父子就把第二遍当死代码删掉。
+
+**「按 ordinal 降序 delete 能保住父链」这条已被本机实测推翻（2026-12-08）**：同一 mapper 的多条
+`session.delete` 会被 unit of work 合成一次 executemany，发射顺序由 SQLAlchemy 决定而不是我请求的顺序
+（实测两条 `DELETE FROM chunk WHERE chunk.id = ?` 的 params 是 `[(3,), (4,)]`，即插入序，与写的
+`reversed()` 相反）。真正的保障是 `parent_ordinal < ordinal` 加上「保留段是前缀」：删除段内部的
+瞬时 `SET NULL` 只落在紧接着同批删掉的行上，保留行一条都碰不到
+（`test_deleting_the_tail_never_touches_a_kept_row_parent` 断的是这个结果，放宽那条不变式它就会红）。
+但**先 flush 删除再插入**仍是必须的：`uq_chunk_version_ordinal` 立即生效，而新行的 ordinal 与被删段重叠，
+不能指望 unit of work 自己把 DELETE 排到 INSERT 前面。
+
+事务边界属于调用方（只 flush 不 commit，worker 要把写块与记 job 进度放进同一个 unit of work）；
+`DocumentVersion.status` / `indexed_at` **不碰**——本轮写完只是「块落住了」，就绪要等 embedding
+与 upsert 之后判定。不可入库的块整版拒收（`ChunkUnstorableError`，422），不摘块：`ChunkPlan`
+要求 ordinal 从 0 稠密，摘一块就破坏稠密性且节点覆盖不再完整。版本行不存在/跨租户/库里 ordinal
+不稠密都报 `ChunkWriteStateError`（409，与 `storage.load_ir` 的「两侧不一致指向该修的那一侧」同族）。
+
+**枚举列的读路径是一条跨层规矩（2026-12-08 在 indexing 与 retrieval 各撞一次）**：`enum_column`
+读路径把 `Enum` 结果处理器挂在**行加载期**，取值落在枚举外就抛裸 `LookupError`
+（`sqlalchemy/sql/sqltypes.py:1895`），而 `core/errors.py` 只映射 `AppError`——用户侧是 500
+「未知异常」，worker 侧是一条没有「这是数据坏了」形状的失败，**它挡不住任何 fail-closed 分支，
+因为它比那些分支更早发生**。脏值进库有两条真路径，都不必假设：SQLite 侧 `Enum` 默认不生成 CHECK
+（实测建表 DDL 里没有）；MySQL 侧列定义虽是 ENUM 且 strict 拒非法值，但**枚举成员被删或改名**后
+旧行立刻落在代码枚举外——回滚一次部署即可复现。三种出路按需要多少列来选：
+**逐列取数**（`select(Model.a, Model.b)` 不碰枚举列）、`type_coerce(col, String())` /
+`cast(col, String())` 拿原始串再自己判读（`citations_rows.py` 与 `_require_readable_enums` 都是这条），
+或**别读**（deferred 列，但注意随后 `setattr` 会触发一次延迟加载，把炸点搬到 flush）。
+`indexing/chunks.py` 的 `_require_readable_enums` 是「必须整实体加载」时的标准做法：加载**之前**
+按 mapper 元数据推导出所有 `Enum` 列（实测当前只有 `kind`），一条 `NOT IN` 谓词把脏行报成 409 并
+指出 ordinal。三条要记住的口径：谓词里的合法取值取 `col.type.enums`（就是 `values_callable` 落出来
+的那串），别再抄一份 `ChunkKind` 成员表；`NULL NOT IN (...)` 是 UNKNOWN，可空枚举列的 NULL 不会被
+误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
+（`detail` 仅进日志，见 `errors.py:75-77`）。
+
+### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/handlers.py`）
+
+`llm/` 在这一轮第一次有消费者，但**只有两个文件**（`services/indexing/vectorize.py` 与
+`workers/handlers.py`）：`services/retrieval` 与 `api/` 仍然没有，查询侧向量的接法属 P4 收尾。
+下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
+
+- **判「向量可复用」只能读索引，不能读 `chunk.embedding_model`**。`indexing/chunks.py` 的
+  `_refresh_kept` 对复用行也重写那一列，它记的是「这行该用哪个模型」，不是「索引里那批向量是谁
+  算的」——换模型时 MySQL 一侧先说假话，而 `write_chunks` 的 `_divergence_point` 只比
+  `text_sha256`，换模型照样报 reused。谓词因此是索引行的 `(embedding_model, text_sha256)`。
+- **`acl_version` 是物化主体集的指纹，不是时间序版本**：`acl_version_of` 取
+  `sha256("\n".join(f"{len(ref)}:{ref}"))`（**逐条长度前缀**，否则 `{"ab"}` 与 `{"a","b\nc"}`
+  同指纹）的前 15 个十六进制位（60 位，稳落 int64，不会因为符号位变负数）。
+  用 `count + max(updated_at)` 会让「同一份集合被重算一遍」记成版本变了（时间戳必然更新），
+  触发无谓的索引重写——而 `acl_version` 的用途恰恰是等值比较。principals 的拼串**只走**
+  `services/acl/principals.py:principal_ref`：在索引层自己写 `f"{t}:{r}"` 会与查询侧
+  `retrieval/citations_rows.py:materialized_principals` 分叉成两套拼法，两套都不报错，表现是
+  「所有人都查不到」。RBAC 两轴统一落地时改 `index_state.py` 这一处（角色进主体集后，
+  「物化集指纹还算不算版本」要重判）。
+- **`document_acl` 的生产者是 P3-3 第一轮的 `services/acl/materialize.py`**（此前全仓零写入点，
+  所以「EMBED 读不到主体就 409」是那条缺口的症状；现在缺的是**入口**——`dispatch_acl_change` 今天
+  零生产调用方，P6 授权 REST 与 P7 通讯录回调必须调它，见下一节）。仍然成立的两句：「没物化过」与
+  「权限被清空」在 `read_acl_index_state` 里同形、都报 409；空主体集**不写空数组**——空数组让整版块
+  对所有人静默失踪，它的正确处置是 `delete_by_document` 摘行。
+- **顺序是硬的**：守卫（含全部校验，排在 `ensure_collection` 之前）→ 读 MySQL 现状（逐列 +
+  `cast(..., String())`，避开 `enum_column` 的行加载期 `LookupError`）→ 读 ACL →
+  `read_indexed_rows` → 分批 `embed_batch` → 分批 upsert（`is_active=False`）→ 删 stale →
+  **放行前重读主体集（口径 9，见下一节）** → 重写落后的 principals → `activate_chunks` →
+  同一个 MySQL unit of work 里翻 `chunk.is_active` 并置 READY/`indexed_at`（只 flush，提交仍在
+  `run_once`）。可见性放行必须是最后一次索引写，反序会让一次失败的删除留下一批可见的孤儿行。
+  **守卫阶段的 409 不产生任何索引副作用**这句话只适用于前半段：口径 9 的重读排在 upsert 之后，
+  它报的 409 会留下一批 `is_active=False` 的行——不放行就召不回，方向安全，下一次 ACL_RECOMPUTE
+  的 emptied 分支按文档摘掉它们。`DocumentVersion.is_active` 不碰——「向量算完了」与
+  「这一版对外生效」是两件事。
+- **结算不信任 rowcount**：MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、SQLite 的是**匹配**
+  行数，照它裁决的实现在本机全绿、上线第一次「值本来就都对」的重放（改变 0 行）就报「结算没落上」。
+  所以 `synchronize_session=False` 的 bulk UPDATE 之后必须回读一次再判定。`plan_vector_sync` 是
+  纯函数且**不看 `is_active`**（可见性归翻列结算，拿它当重嵌依据等于每次中断都重烧整版）。
+- **`read_indexed_rows` 的 `DEFAULT_QUERY_PAGE_LIMIT = 16_384` 是数据丢失哨件**：返回条数等于上限
+  就抛 409，因为静默截断会让编排把「没读到的行」当成「索引里没有的行」，于是边重嵌边把还活着的行
+  判成 stale 删掉。`activate_chunks` / `delete_chunk_ids` 用同一个常量挡单次入参规模。服务端 `query`
+  的分端口径**未实测**，这个数只是防御性的。
+- **409 一族今天照烧 `max_attempts`**：`settle.fail` 没有「永久失败立即判死」的通道，所以
+  「版本行不存在」这种跑一百次也不会变好的任务会先耗尽预算再判 failed。补那条通道属于结算侧改动，
+  与入口脚本一起进 P6。
+- `workers/handlers.py` 落在事务配额表的默认 `(0, 0)` 上（不 commit / 不 rollback），也落在
+  `workers/*.py` 的 Settings 禁 import glob 里——所以 `build_embed_handler` 收标量参数
+  （`collection` / `embedding_model` / `embedding_dim` / `retry`），把 Settings 翻成标量是注册点
+  （P6 入口脚本）的事。handler 只读 job 的三个坐标（tenant / document / version），**业务事实取自库
+  不取自 payload**（排队之后分块可能被重切、授权可能被改）；`payload` 里的 `expected_chunks` 只用于
+  对账留痕，走注入的 `on_drift`，不参与判定，也不在本模块 import logging。
+
+### ACL 物化的跨层规矩（P3-3 第一轮：`services/acl/{principals,materialize,index_state}.py` + `services/indexing/acl_sync.py` + `workers/{dispatch,handlers}.py` + `vectorstore/client.py`）
+
+零迁移、零新依赖。补的是 P3-2 二轮留下的**唯一一处生产跑不通**：此前 `document_acl` 全仓零写入点，
+EMBED 的 `read_acl_index_state` 因此必然 409。下面按「写错会静默出错」排序，完整推理在各模块
+docstring 里，这里只留跨层的那一面。**六条定案已拍板且不可回退**，动其中任何一条都要先回到本节。
+
+- **主体标识只收规范化十进制正整数（定案 2）**：`principal_ref` 现在把 user / department / label
+  的 ref 渲染成 `f"{kind.value}:{int(text)}"`，slug 在拼串处直接拒。三处判据早就只认数字
+  （`vectorstore/filters.py` 的 `_REF_PATTERN`、`retrieval/query.py`、`db/models/acl.py` 的列注释），
+  所以 slug 型 ref 的真实下场是**能物化、能进 ARRAY、永远召不回**——不报错，那篇文档对所有人失踪。
+  归一化（`"007"` → `"7"`）与拒收 slug 是两件独立的事：前者选择归一而不是拒收，因为库里那行语义
+  无歧义，拒收只会让整篇文档卡在 409 上，而归一让两种写法在下一轮重算里并成一行。判据用
+  `_NUMERIC_REF` 而不是 `str.isdigit()`（后者对全角数字与阿拉伯-印度数字返回 True，而表达式白名单
+  不认——放过一次只是把错误挪到更晚更难归因的地方），`bool` 单独挡（它是 `int` 子类，不挡会拼出
+  合法而错误的 `user:1`）。**收紧只发生在 `principal_ref` 一处**：`index_state` 与检索侧不重复收紧，
+  两处各有反向守卫用例钉着，「两处各收紧一遍」迟早漂移成两套判据。
+- **`document_acl` 是投影不是真相（定案 4）**：`acl_grant` 是人工授权唯一真相，每轮由
+  `materialize_document_acl` 按「文档事实 + grant 现值」整批对齐。因此撤销授权的唯一含义是删
+  `acl_grant` 行，**没有也没人维护**「同步删 document_acl」；绕过本模块直写这张表的行，下一轮重算
+  会收掉（这是特性）。`source` 记的是「这条主体**为什么**在集合里」，不是「这行归谁管」——所以
+  删除谓词不看 source，不在目标集里就该摘掉，档位调整后「显式授权盖住基线」那条留成 GRANT 而不是
+  被顺手撤掉。对齐写（缺的插、多的删、只有 source 或写法变的走 UPDATE，**保住 id 与 `created_at`**）
+  的三条语句顺序是删 → 改 → 插且都在 flush 前显式执行：`uq_document_acl_document_principal` 立即生效，
+  先删才腾出位置，而 `session.add()` 的插入要等 flush 才发出去，反过来就是「新写法撞上还没删的旧写法」。
+  两侧对脏值的方向刻意相反：**`acl_grant` 里的脏值报 409 并指出第几条**（跳过它会算出一个「合法主体」
+  集写进本表，看起来重算成功而管理员那条实际没生效，且零痕迹）；**`document_acl` 里读不懂的行走删除
+  分支**（本模块是这张表唯一的修复入口，在这里报错等于让脏行永久停摆）。计数取我们自己算出的 id
+  清单，不取 `CursorResult.rowcount`（与下一节 rowcount 那条同一件事）。
+- **空主体集是裁决不是错误（定案 5）**：`effective_document_principals` 的 `ValueError` 在 `_resolve`
+  里靠比对 `NO_PRINCIPAL_REASON` 前缀分辨，**不是**裸 `except ValueError`——剩下的两种成因处置完全
+  相反（把空集当错误 → 「部门撤销后无人可见」变成一个烧光 `max_attempts` 的作业；把「拼串函数被改坏」
+  当空集 → 摘掉整篇文档的索引行，用户视角等于文档凭空消失）。处置是 `emptied=True` → 清表 +
+  `delete_by_document`，绝不发 `rewrite_chunk_principals`（那层按设计拒空集）。**要认的成本**：
+  emptied 摘的是整篇文档全部版本的行，日后补回部门要**重烧 embedding**（MySQL 不存向量，只能重算）——
+  选这个方向是因为「空数组」在检索上与「授权还没同步过来」不可区分，而代价只是钱不是正确性。
+- **索引重写覆盖该文档全部版本的行（定案 3）**：`read_indexed_acl_states` 的谓词是
+  `tenant_id == X and document_id == Y` 且**不看 `is_active`**。不复用 `read_indexed_rows`——它按
+  version 过滤是刻意的（旧版本行要留作回滚依据）。只刷当前版留下的形状：一次 `VERSION_ACTIVATED`
+  把某个 `is_active=False` 的历史行放行，而它的 principals 停在撤销前的集合上，从此可见且不报错。
+  主链路上唯一守住这一条的是 `tests/test_mainline_lite.py::test_revoking_the_department_narrows_every_indexed_version`
+  （文档 A 真 embed 了两个版本，断 `set(rewritten) == 索引里的全部行`）；`acl_sync` 的替身级用例只能证
+  「编排把读到的行都发了」，证不了「读到的行是全的」。
+- **「已是目标版本就跳过」只在指纹语义下成立**：`acl_version` 是主体集的内容指纹，所以等值比较可以
+  当「不用重写」的依据。若哪天换成单调计数（自增、`count + max(updated_at)`），那次 skip 就从
+  「省一次重写」变成「撤销永久滞留」——两个不同的集合可以同号。同理，`principals` 与 `acl_version`
+  必须**同批**发出：分两次写，中间窗口里索引自己撒谎（集合是新的、版本记的是旧的），下一轮读成
+  「版本没动」于是永不重写。索引没有事务，所以「半版已应用」在撤销方向上意味着一批行对已摘掉的人
+  暂时可见——靠重放补齐，但**作业永久失败时残留不自愈**，本仓没有「索引 ≠ MySQL」的对账探针（属 P5）。
+- **主体集以索引写入那一刻为准，不以作业开始那一刻为准（`vectorize.py` 口径 9）**：EMBED 烧 embedding
+  要数秒到数分钟，期间 ACL_RECOMPUTE 可以整轮跑完；不重读就用旧集整行 upsert 覆盖回去，索引回到旧
+  指纹且**自洽**，`plan_vector_sync` 只在下一次 EMBED 才比——撤销永久滞留。落点是放行前重读一次、
+  变了就按新值整版重写（只 partial update，不重算向量；`plan.acl_refresh_ordinals` 是按**旧**版本算的，
+  漏掉「向量没变、只是权限变了」的行恰是滞留的形状）。重读**必须** `for_update=True`：MySQL 默认
+  REPEATABLE READ 下普通读用事务第一次一致性读建立的视图，而 EMBED 在这之前已经读过
+  `document_version` / `chunk` / `document_acl`，不加锁的重读**照理必然**回到作业开始时那份集合，
+  守卫永不触发。锁定读不受该视图约束。**SQLite 上 `FOR UPDATE` 是 no-op**（本机探针实测：同一
+  Session 内重读就能看见另一条连接已提交的改动），所以「加锁才看得见」只能在真库复验，本机全绿
+  不构成证据。同一句 `for_update` 的另一个消费者是 ACL_RECOMPUTE handler 里的 `materialize`：它对
+  document 主行加锁且本层不提交，锁**横跨后面几次 Milvus RPC**（刻意如此，同文档两条 ACL 作业并发时
+  两次对齐写会互插行），代价是一篇大文档把 document 行锁按住几十秒——真 MySQL 8.4 的实际串行性未验。
+- **角色不进主体集（定案 6）**：可见性只走 ACL。日后接 RBAC 只能走「查询期把 role 展开成成员 refs」
+  或「一 role 一集合」，不许往 `effective_document_principals` 里塞 `PrincipalType.ROLE`——改一个
+  角色等于 N×M 次索引重写。
+- **派发只在 `dispatch_acl_change` 判一次「要不要排队」**：不该排队的触发点返回 `None` 而不是抛错，
+  且四个组织事件（部门移动 / 调岗 / 标签改归属 / 离职）**刻意不排**——落一行 job 反而是错的，
+  排队会把收权推迟到「有 worker 领到它」那一刻，而那个窗口里文档照旧可见；正确处置是查询期展开
+  自然收窄 + 缓存失效。`batch` 必填：`ingest_job` 的终态行只改状态不删行，`(tenant_id, dedupe_key)`
+  唯一约束是**永久**的，键里若只有 (触发点, 文档)，「一周后同一文档又收一次权」会被判成重复事件丢掉。
+  `document_id` 走**列**而不是塞进 payload（它是 `queue._require_target` 的校验对象，藏在 payload 里
+  就没人校验它属不属于本租户），`version_id` 恒 `None`（ACL 作用域是文档；带 version 会把 EMBED 的
+  「一版一条」坐标语义混进来，而「只刷这一版」恰是滞留的形状）。`AclTrigger` 是 `StrEnum`，实例与
+  裸串哈希相同，所以 `PLAN_TABLE[raw_str]` 照样命中、一路走到 `dedupe_key` 取 `.value` 才炸裸
+  `AttributeError`——**必须在派发点做枚举转换**。`needs_index_rewrite` 比的是 `touches_stores`
+  （rewrite **或** sync），不是 `rewrite_document_acl`：`VERSION_ACTIVATED` 为真但不重算主体集，
+  想区分这两件事要读 `RecomputePlan.rewrite_document_acl`。
+- **handler 是一条自愈合投影，不看 trigger**：一律 `materialize → sync`。换来的成本是
+  `VERSION_ACTIVATED` 那类「只该同步索引」的触发点多做一次幂等 materialize（写 0 行）；挡掉的是
+  「payload 缺键 / 值不认识 / 有人绕过 dispatch 直接写表」三类无界形状，而按 trigger 分支的 handler
+  每种都要单独想清楚走哪条分支，漏掉的那条通常是收权。**MySQL 写在前、索引写在后**：handler 抛异常时
+  `run_once` 回滚整条 job，Milvus 不回滚——把不可回滚那一步排最后，剩下的窗口只有「索引已写、结算未
+  提交」。反过来排会留下「MySQL 回滚到旧集合、索引已写新集合」，那是一次**扩权**，方向比漏刷更坏。
+- **主链路端到端（本轮第一验收项）**：`tests/test_mainline_lite.py` 三条用例串 P1→P2→P3，全程不手写
+  任何 `DocumentAcl` / `Chunk` / 索引行。只有整链能暴露的三件事：四跳摘要对齐
+  （`content_sha256` / `ir_sha256` / `ChunkConfig.digest()` / `acl_version_of` 各自段内自洽过，
+  跨段漂移只有跑下来才看得见）；查询侧与物化侧拼的是**同一批串**（定案 2 的唯一实证——分段用例两边
+  同出一个函数，命中是必然）；收权是真收权（撤销后召不回，且空集那一支走的是 `delete_by_document`）。
+  写这条用例时两条口径要记住：**Lite 的 COSINE 与向量长度无关**（假向量都沿同一根轴 ⇒ 距离同分），
+  所以召回断言按 `(document_id, version_id)` **集合**而不是次序；每条负断言必须有同用例内的正对照
+  （「局外人召不回」只有在「同事召得回」旁边成立时，断的才是收权而不是检索本身坏了）。五项变异复验
+  全部命中：查询侧 dept 串偏移、`acl_sync` 等值比较写反、emptied 分支永假、文档级读收窄成只刷最新版、
+  `activate_chunks` 不翻 `is_active`。
+- **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**生产调用方**（P6 授权 REST /
+  P7 通讯录回调）、outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
+  独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
+  `max_attempts`，结果 fail-closed 但有噪声，与「409 一族照烧预算」同一族，属结算侧改动）。
+
+### 队列的幂等键作用域在租户内（`workers/queue.py` + `db/models/job.py`）
+
+`ingest_job` 与 `outbox_event` 的 `dedupe_key` 都是 **(tenant_id, dedupe_key) 唯一**（迁移
+`0003_tenant_scoped_dedupe_key`，此前 0001 是**全库唯一**，是个跨租户越权缺陷而非风格问题）。
+键由调用方拼，而调用方手里只有本租户的 id，所以两个租户出现同一个形状（`parse-1`）是必然。
+**两半必须一起改，只改一侧各有一种坏法**：索引是全局的而谓词不带 tenant → B 租户入队
+**取回 A 的那一行**（B 永远没人跑，A 的行被 B 侧 worker 按 A 的 payload 执行，顺带把别的租户
+「有没有排过这个键」做成可探测的）；谓词带了 tenant 而索引是全局的 → B 的 INSERT 撞成
+`IntegrityError`（500）。因此这是**一条跨层规矩**：凡按 `dedupe_key` 查既有行的地方，
+tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里而不是取回来再比」同一族。
+
+三处探测器分工，别把它们合成一条：`tests/test_db_ops.py` 的两条按列直接撞（同租户仍撞 /
+跨租户两行 / 声明层核对约束**集合**——只测行为挡不住「全局与复合两条同时留着」），
+`tests/test_workers_claim.py::test_the_same_dedupe_key_in_two_tenants_is_two_jobs` 走 `enqueue`
+证查询侧，`tests/test_migrations.py` 证模型与迁移两侧描述同一套索引。
+`NULL` 不参与去重（MySQL 唯一索引容纳多个 NULL）这条**没变**；`utf8mb4_0900_ai_ci` 折叠
+大小写也没变（同租户内 `parse-1` 与 `PARSE-1` 是同一个键，实测 `'a'='A'` 为真），所以键只能
+由整数 id / 枚举 value 拼，不要拿原始文件名当键。
+**本轮未跑真 MySQL 8.4**：`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际执行、以及
+「有数据的表上重建唯一索引」是否 INPLACE 都还是待验，见该 revision 的 docstring。
+
+### 领取循环的跨层规矩（`workers/`）
+
+- **要读「库里现在是什么」就必须 `populate_existing=True`。** SQLAlchemy 在 identity map 命中时
+  不会用新读到的列值覆盖内存对象（`loading.py:1135-1142` 只在 refresh 路径上强制），而常驻
+  worker 的 Session 里几乎一定留着那一行——领取就是它自己写的。`claim_next_jobs` / `renew` /
+  `settle._lock_job` / `reclaim_stale` 四处一律 `FOR UPDATE` + `populate_existing`：**锁挡的是
+  「别人同时改」，挡不住「别人已经改完」**。少那一处的实测形状是易主后 `renew` 仍返回 True、
+  僵尸 worker 能把别人正在跑的行判成自己的终态。
+- **一条 job 的原子单位只在 `runner.run_once` 里提交，共两处：领取之后、每条 job 结算之后。**
+  其余入口只 `flush`，好让调用方把它们拼进自己的 unit of work（`enqueue` 尤其必须）。由
+  `test_only_the_step_driver_opens_a_transaction` 按**数量**钉，配额写成
+  `tests/test_workers_claim.py::_TRANSACTION_QUOTA`（runner `(2,1)`、heartbeat `(1,0)`、
+  loop `(1,1)`，其余文件 `(0,0)`，且核对表里没有幽灵文件名）——只钉位置挡不住「顺手再加一处
+  提交」。**计数走 AST 而不是子串**：这一层的 docstring 成段在讲「唯一的 `session.rollback()`
+  调用点」这种话，按文本数会把解释本身数成违规（上一版就是这么红的）。
+  领取为什么要单独提交：不提交则 running 与 `attempts` 在 handler 跑完前对谁都不可见，于是
+  崩溃型 handler 无限重跑（连接一断服务端回滚，`attempts` 归零，`max_attempts` 形同虚设），
+  挂死的行连 `reclaim_stale` 都够不到（它只扫 running）。handler 抛异常时**先 rollback 再
+  `fail`**：失败的 flush 把 Session 置成必须回滚态，不回滚直接结算抛 `PendingRollbackError`，
+  原始异常一起丢（2026-12-08 实测）。原子单位因此是「一条 job」，不是「一次调用」。
+- **心跳是第一个例外，也是刻意开的那个口子**（`workers/heartbeat.py`）：它提交在**另一条连接**
+  上，因此上面那句「一条 job 的原子单位」的边界一条都没被触及。直接拿 worker
+  手里的 Session 调 `renew` 是**无效形状**：改动停在未提交的事务里，对别的连接与回收器都
+  不可见（`test_renewing_on_the_handlers_own_session_stays_invisible` 钉的就是它，别「修好」）。
+  有用的心跳必须同时满足**另开连接 + 自己提交 + 与 handler 并行**，所以它是
+  `run_once(..., heartbeat_session_factory=...)` 显式打开的**可选**能力（默认关：每拍多占一条
+  连接，只有 handler 可能长过租期时才值得）。四条会写错的口径：**每拍一个新 Session**（复用同一条
+  会累积未提交状态，一次失败后整条连接作废）；**第一拍立即打**（否则一条早已易主的任务要等满
+  间隔才发现）；**丢行即停、失败不停**（续租 `False` 意味着已不是持有者，继续敲库只是噪声，
+  而一次瞬时异常不该放弃租约——累计进 `failures` 上限截断）；间隔由 `CLAIM_TIMEOUT_SECONDS // 3`
+  算出（不再写第二个 900/300 字面量，且容得下连续丢掉两拍）。
+  顺序是硬的：`with` 的退出必须在 `succeed` / `fail` **之前**——结算走阻塞的 `FOR UPDATE` 而
+  `renew` 走 `SKIP LOCKED`，两者并发时最后那拍会拿到一个**假**的 `False`（行还是我的，只是正在
+  被我自己结算），所以由 AST 用例钉结构而不是靠时序（时序断言在 SQLite 上本就是 flaky 的）。
+
+- **常驻循环的出口只有一个返回值**（`workers/loop.py:run_worker` → `LoopSummary`）。它是
+  `while True` 的可测内核，不是入口脚本：不 `import signal/os/sys/logging`、不 `raise SystemExit`、
+  不调 `print`，退出码与日志去向归部署侧。六条口径里最容易写反的四条：**一轮只读一次时钟**
+  （分两次读，同一轮里就会「按 A 时刻判某行租约已过期，却按 B 时刻给它盖新的 `locked_at`」，
+  租期被自己刚写的值抹平且零报错；构造期不探测时钟就是为了让调用次数可数）；
+  **回收按节奏不按轮**（启动第一轮必扫——重启最常见的场景就是「上次崩了」；之后每
+  `WORKER_RECLAIM_EVERY_SECONDS` 扫一次，比例由用例钉 `* 5 <= CLAIM_TIMEOUT_SECONDS`，
+  不留第二个 900 字面量；每轮都扫等于把一条带 filesort 的全表维护动作塞进每条任务的延迟路径）；
+  **空转才睡轮询、有活立刻进下一轮**（写成每轮都睡，一次导入 5000 条要 5000 x 间隔才排空，
+  吞吐被一个与负载无关的常数钉死；睡之前还要确认「还有下一轮」，因为被 stop 打断是常驻进程
+  最常见的退出方式，每次白等一个间隔就是 shutdown 的延迟上界）；
+  **`AppError` 不算基础设施故障**（`LeaseLostError` 穿过 `run_once` 是常规竞争结果，计入故障预算
+  会让长任务密集的队列把 worker 判死重启）——但两类失败**都必须先回滚**（`_discard` 是整层唯一的
+  `session.rollback()` 调用点）：`run_once` 让 `AppError` 原样穿出，handler 半途的写入还挂在事务里，
+  不回滚就会在下一轮的 claim 里被 flush 出去，**我们替别人正在跑的那一行改写了持有者**；
+  不滚则一次失败的 flush 把 Session 标成待回滚，下一轮每条语句抛 `PendingRollbackError`，
+  「一次抖动」变成「这台 worker 从此废掉」。故障预算数的是**连续**失败，一次跑成的轮次清零它。
+  `handlers={}` 在构造期就拒：那不是「什么都不干」而是**永远空转且看起来健康**
+  （`run_once` 的 `kinds` 取键集，队列全在 pending 里烂掉而进程安静）。
+  它在 SQLite + 注入时钟上证的是**顺序语义**（节奏、各类计数、回滚、退出原因）；
+  「两个常驻 worker 并跑会不会互相抢行、抢输的一方是不是只算易主」不在 `make test` 证明范围内，
+  与并发领取同属 `tests/test_workers_claim_mysql.py`（受环境变量门控，见下一段）。
+  循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
+  「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
+
+**心跳的可证边界（2026-12-08 本机探针实测，不是推断）**：文件库 SQLite（`sqlite:///…`）是
+QueuePool，同线程两个 `Session(engine)` 拿到**不同物理连接**，跨线程 `renew` + `commit` 后主
+Session（expire 后）与第三条连接都读得到新 `locked_at`——所以「独立连接 + 提交即可见」在 SQLite
+上就证得了。反过来内存库（`db_session` 的 `sqlite://`）是 SingletonThreadPool：同线程共用一条
+连接（心跳那次 commit 会顺手提交调用方的工作），另一条线程拿到的是**空库**
+（`no such table: ingest_job`），因此 Session 工厂**必须由调用方注入**，不能从
+`session.get_bind()` 自己造。「handler 正在写时心跳照常续租」SQLite **结构上**给不出：库级写锁下
+实测等满 busy timeout（5.22 秒）后报 `database is locked`，只有 InnoDB 的行锁 + MVCC 才成立——
+那三条在 `tests/test_workers_claim_mysql.py` 第 3 节，**写代码时未带凭据跑过**，所以心跳今天声明到
+的口径是「单元测试证了可见性与顺序，真库并行性待复验」，不是「服务端已验证」。
+
+两个**接受的取舍**：开心跳后「handler 挂死但进程还活着」不再由租约兜底（心跳一直续，上界挪到
+handler 自己的 deadline——没有超时就没有心跳的意义）；两个时钟写同一列 `locked_at`（runner 注入的
+`now` 与心跳的 `utc_now`），于是 `renew` 的**时钟方向**从纸面隐患变成活隐患：注入时间超前于墙上
+时钟时，续租会把 `locked_at` **往回**推，租约反而提前到期。后者尚未加守卫。
 
 ### IR 落库与回读（`services/storage`）
 
@@ -398,13 +805,40 @@ Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`inser
 Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
 `Settings.require_dashscope_key()` 在调用点显式失败。
 
-**Embedding 通路已改判（2026-12-07 拍板，P3-2 实施）**：下一轮入库走
+**Embedding 通路已改判并落地（2026-12-07 拍板，P3-2 第二轮实施）**：入库走
 `langchain_openai.OpenAIEmbeddings` 打 compatible-mode，不再用 `langchain-community` 的
 DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / 一把 key / 一套 HTTP 语义），
-失败控制天然复用 `llm/policy` + `llm/breaker`，且支持 `dimensions`。两个前提**本机未实测**：
-compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受 `dimensions`（这台机器上
-`Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。P3-2 开工第一件事就是
-带凭据把这两条测出来再定批量大小，测完把结论回填这里；不要把「文档说支持」当「实测过」。
+失败控制天然复用 `llm/policy` + `llm/breaker`，且支持 `dimensions`。三个构造期口径是硬要求
+（`llm/embeddings.py`：`chunk_size=spec.batch_size`、`max_retries=0`、
+`check_embedding_ctx_length=False`），少任一条就变成「我们以为切了一批、实际发了五次」或
+「执行器与 SDK 自带重试叠成 3x3 捶上游」。
+
+**两个前提到本轮结束时仍未实测**：compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受
+`dimensions`（这台机器上 `Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。
+本轮交付的是**量它们的工具**而不是结论：`src/kb/tools/probe_embeddings.py`，不进 `make test`
+（无网络、无凭据），要人带真 key 手工跑一次——
+
+```bash
+DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
+```
+
+它打的是生产那条链（`BailianEmbedder` + `embed_batch` + `run_call`，与 worker 里一模一样），不是
+裸 HTTP：用裸 HTTP 量出的上限回到我们自己的切批口径下可能不成立。判定刻意是三态的
+（可用 / 被拒 / 没测出来）——只有 `BAD_REQUEST` / `CONTEXT_TOO_LONG` 算「上游对这个请求形状说了
+不行」，一次 401 或 429 落在第 64 批上说的是凭据或上游坏了，不是「上限是 32」；第一个失败点之后
+立刻补一发 `batch=1` 当对照，对照也失败、或同一形状自己一拒一过（那是抖动），整轮结论作废而不是
+被写成上限。退出码 0 = 两个问题都有结论，1 = 至少一个未测出，2 = 没凭据或旗标敲错。
+`--batch-sizes` / `--dims` / `--model` / `--dim` 覆盖默认序列（粗扫
+`1,2,4,8,16,24,32,48,64,96,128`，维度只试 `Settings` 白名单里的值）。网络只收敛在一个 `Prober`
+注入点上，所以判定逻辑本身有 40 条离线用例（`tests/test_tools_probe_embeddings.py`）。量出来后把
+`VERDICT` 那两行抄回这里并同步 README 的技术栈行；不要把「文档说支持」当「实测过」。
+
+`EMBEDDING_BATCH_SIZE` 的默认 **10 是保守占位，不被任何观测支持**（官方文档对 batch 上限自相矛盾，
+10 与 20 两处都出现过）。它的 `le=256` 上界同样不是上游的数，而是「一批失败只重一批」不退化成
+「重跑整版」的容量口径。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
+（一跳的墙钟 / 跳数），退避曲线刻意复用 `llm_retry_*`——本仓只有一条上游捶打的节奏，两套退避
+迟早漂移；`tests/test_llm_wiring.py::test_embedding_retry_policy_splits_attempts_and_shares_backoff`
+红的时候就是在提醒这件事要拆了。
 
 **可切换范围是刻意的边界**：`ModelProfile`（`domain/model_profile.py`）只包含生成模型与
 Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间，老向量立刻失效且不会报错，
@@ -416,12 +850,23 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 ### 模型失败控制只有一个入口
 
-分类与决策在 `llm/policy.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`。
-调用点不得自行拼 try/except + sleep 重试。三条已定的规则容易写错，改动前先读这三个文件：
+分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在
+`llm/breaker.py`，配置翻译在 `llm/wiring.py`，向量通路在 `llm/embeddings.py`。
+调用点不得自行拼 try/except + sleep 重试，也不得自己判 `except TimeoutError`。
+四条已定的规则容易写错，改动前先读这几个文件：
 
 - **已经向用户吐过 token 就不重试**——重复输出比缺一截更糟，此时只能走降级或拒答。
 - **降级不静默**：响应要能看出实际用了哪个模型、是否 degraded，否则用户拿到弱答案会当成正常答案。
 - **没退路时给来源，不给编造的答案**（`Action.REFUSE_WITH_SOURCES`）。
+- **embedding 不参与降级链**：`embed_batches` / `embed_batch` 不传链时就是 `spec.model` 单模型，
+  传了别的当场 `ValueError`（`llm/embeddings.py:_chain_of`）。换向量模型等于换语义空间，旧向量不报错、
+  只会静默失效——允许「日志说降级到了 B、实际请求的是 A」比失败更坏。
+- **`classify.py` 里那几个 `httpx.*` 分支挡不到供应商的传输故障**：本仓装的 `openai` 建在 `httpx2`
+  上，它的 `HTTPError` 与 `httpx` 的同名类**没有继承关系**（实测 MRO 到 `object` 就停）。链路上的
+  连接类失败靠的是 SDK 自己那句 `raise APIConnectionError(request=request) from err`——因此「追
+  `__cause__`」不是锦上添花而是唯一通路，不追就把一次真故障洗成 `UNKNOWN`（既不进熔断桶也不重试）。
+  同一句也说明连接类失败的 `retry_after_ms` 恒为 `None`（那层包装不带 response），不是漏读。不要为了
+  「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方版本漂移。
 
 ### HTTP 层约定
 
@@ -438,8 +883,43 @@ P0 基座 → P1 数据模型 → P2 解析 IR → P3 分块/向量化/入库 �
 P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 → P8 企微机器人入口。
 后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。
 
-P3 分两轮：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成；
-**P3-2 = ingestion 编排**，含 `ChunkDraft → Chunk` 的两遍 ORM 写入（父行先 flush 才拿得到 id）、
-自建 `ingest_job` claim 循环（复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900`
-+ `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列**）、Embedding 通路实测
-与 Milvus upsert。`chunking_config_sha256` 列也在 P3-2 随 `Chunk` 的其他列需求一起走迁移。
+P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成。
+**P3-2 拆轮推进**：
+
+- **P3-2 第一轮（已完成，2026-12-08）= 纯 MySQL 半边**：`0002_chunk_plan_columns` 补
+  `chunk.chunking_config_sha256` 与 `chunk.node_indices` 两列（不建索引），`services/indexing` 的
+  `ChunkDraft → Chunk` 两遍 ORM 写入（父行先 flush 才拿得到 id）+ 前缀复用 reconcile +
+  `version.chunk_count` 回填，迁移门禁升级为「遍历全部 revision + 列级 ALTER 折叠」。零新增依赖，
+  每条断言在现有同步 `db_session` fixture 上真跑，另加一轮真 MySQL 8.4 复核。
+- **P3-2 第二轮（2026-12-09）= 向量半边 + 第一个真实 handler**，其中 job 领取层是本轮前半交付的：
+  `workers/` 的 `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` /
+  `run_once` / `run_worker`、租约心跳与常驻循环（回收节奏 + 按结果定间隔 + 故障预算 + `LoopSummary`
+  账目），复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
+  `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列、不引入 APScheduler**
+  （口径见上面「领取循环的跨层规矩」）。向量半边交付：`llm/classify.py`（异常 → `FailureKind`，
+  不看文案只看类型与状态码）、`llm/call.py`（唯一调用执行器）、`llm/embeddings.py`
+  （`OpenAIEmbeddings` 打 compatible-mode + 每批形状校验）、`services/acl/index_state.py`
+  （主体集与它的指纹版本）、`vectorstore/client.py` 的 `read_indexed_rows` / `activate_chunks` /
+  `delete_chunk_ids`、`services/indexing/vectorize.py`（分批 embed → invisible upsert → 删 stale →
+  翻可见性 → 同一事务 READY / `indexed_at`）、`workers/handlers.py`（`JobKind.EMBED`）、
+  `tools/probe_embeddings.py`（带凭据探针），以及 `embedding_batch_size` /
+  `embedding_timeout_seconds` / `embedding_max_attempts` 三个配置项与对应 wiring。**零迁移、零新依赖**。
+  每条断言在 SQLite + 注入的假 embedder / 假索引上真跑（`tests/stubs.py` 的 `IndexStub` 与
+  `EmbeddingsClientStub` 各编码一份 RPC / 传输契约）。**仍欠**：compatible-mode 的 batch 上限与
+  `dimensions` 接受度（本机无凭据只有 401，见「模型接入」）、Milvus **服务端**的 `partial_update`
+  翻列与撤销可见性窗口、`client.query` 的服务端分端口径、真 MySQL 8.4 上对 `0003` / 心跳三条并行
+  用例 / 「两个常驻 worker 并跑」/ bulk UPDATE 与 `FOR UPDATE` 领取的交叠复验（`RUN_INTEGRATION=1`，
+  默认路径跑不到）。入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册
+  handler、把 Settings 翻成标量）随 P6 的 worker 进程一起交付，本轮只给可测内核。
+  那一轮留下的「`document_acl` 零生产者 ⇒ EMBED 必然 409」已由 **P3-3 第一轮**补上。
+- **P3-3 第一轮（2026-12-09）= ACL 物化：让权限链真的接上**。交付
+  `services/acl/materialize.py`（`document_acl` 的唯一生产者，按 `acl_grant` 现值重建生效集，
+  对齐写 + `emptied` 裁决）、`services/indexing/acl_sync.py`（`sync_document_principals` +
+  `rewrite_principals_in_batches`，按主体集实际体积推批大小）、`vectorstore/client.py` 的
+  `read_indexed_acl_states`（文档级谓词、覆盖全部版本）、`workers/dispatch.py`
+  （`dispatch_acl_change`，`enqueues_job` 的第一个消费者）、`workers/handlers.py` 的
+  `build_acl_recompute_handler`、`vectorize.py` 的口径 9（放行前重读主体集）、
+  `principal_ref` 收紧为规范化十进制正整数，以及第一验收项 `tests/test_mainline_lite.py`
+  （一条真链跑完导入 → 分块 → 物化 → 向量 → 召回 → 收权，3 条用例 + 五项变异复验）。
+  **零迁移、零新依赖**，金标准指纹未移动。仍未证的边界与六条定案见上一节
+  「ACL 物化的跨层规矩」；`dispatch_acl_change` 至今**零生产调用方**，接入属 P6/P7。

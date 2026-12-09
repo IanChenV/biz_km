@@ -4,11 +4,19 @@
 所以这些测试证明的是校验与请求组装，不能拿来代替 Milvus 侧的事实（那部分在
 test_vectorstore_lite.py）。用 SQLite 或假客户端「跑通向量检索」是本末倒置。
 
-重点是三类静默失效：
+重点是五类静默失效：
 1. 行级错误必须能指到 chunk_id，否则导入作业不知道是哪块失败；
 2. 本机比 Milvus 宽松的两处（ARRAY 元素宽度、文本字节数）必须在这里拦住，
    否则「本机全绿、上线重建索引才报错」；
-3. 发现漂移只抛不删——自动 drop 会把可重建索引变成会丢数据的服务。
+3. 发现漂移只抛不删——自动 drop 会把可重建索引变成会丢数据的服务；
+4. **读回索引现状时不许猜**：query 的 limit 截断不显形，缺列/类型不对也不能补默认值——
+   补出来的 `text_sha256` 会让一行判成「向量可复用」而它其实对不上正文，
+   补出来的行会让「按 id 翻可见性」放行一个索引里根本不存在的 id（造出残缺行）；
+5. **两个读器的谓词刻意不同，不许「顺手对齐」**：`read_indexed_rows` 按 `(tenant, version)`
+   ——旧版本行是回滚依据，混进版本级 reconcile 会被判成 stale 删掉；
+   `read_indexed_acl_states` 按 `(tenant, document)` 且**不带 `is_active`**——权限要覆盖
+   全部版本，含未放行的行（一次切版就把旧主体集的历史行推成可见）。两处都按**字面相等**
+   断谓词，于是「漏了哪一类行」是一条会红的断言，而不是要在代码评审里靠记忆比对的两个字符串。
 """
 
 from __future__ import annotations
@@ -28,15 +36,27 @@ DIM = 4
 class _StubClient:
     """记录调用参数，返回值取自 Lite 实测形状。"""
 
-    def __init__(self, *, upsert_count: int | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        upsert_count: int | None = None,
+        query_rows: list[dict[str, Any]] | None = None,
+    ) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self._upsert_count = upsert_count
+        # count_chunks 的默认回包；读路径的用例各自注入行形状
+        self._query_rows: list[dict[str, Any]] = (
+            [{"count(*)": 3}] if query_rows is None else query_rows
+        )
 
     def _record(self, name: str, **kwargs: Any) -> None:
         self.calls.append((name, kwargs))
 
     def names(self) -> list[str]:
         return [name for name, _ in self.calls]
+
+    def kwargs_for(self, name: str) -> dict[str, Any]:
+        return next(kwargs for label, kwargs in self.calls if label == name)
 
     def upsert(self, **kwargs: Any) -> dict[str, Any]:
         self._record("upsert", **kwargs)
@@ -48,9 +68,29 @@ class _StubClient:
         self._record("delete", **kwargs)
         return [7, 8]
 
-    def query(self, **kwargs: Any) -> list[dict[str, int]]:
+    def query(self, **kwargs: Any) -> list[dict[str, Any]]:
         self._record("query", **kwargs)
-        return [{"count(*)": 3}]
+        return self._query_rows
+
+
+class _EnvelopeQueryStub(_StubClient):
+    """query 回包是外层信封而不是行列表。
+
+    用子类而不是替换成 lambda：替换会绕过 `_record`，于是「没继续往下写」这件事
+    只能靠异常间接证明，读不出客户端到底被调了几次。
+    """
+
+    def query(self, **kwargs: Any) -> Any:
+        self._record("query", **kwargs)
+        return {"data": self._query_rows}
+
+
+class _EnvelopeDeleteStub(_StubClient):
+    """delete 回包不是被删主键列表：客户端换形态时 `delete_chunk_ids` 该报 0。"""
+
+    def delete(self, **kwargs: Any) -> Any:
+        self._record("delete", **kwargs)
+        return {"delete_count": 2}
 
 
 def _row(**overrides: object) -> dict[str, object]:
@@ -260,6 +300,93 @@ def test_rewrite_principals_noop_on_empty_mapping() -> None:
     assert stub.calls == []
 
 
+def test_rewrite_principals_accepts_exactly_the_batch_ceiling() -> None:
+    """上限是「不超过」不是「严格小于」：恰好 `DEFAULT_QUERY_PAGE_LIMIT` 个主键还能发出去。
+
+    与下一条成对。只测越界挡不住比较符写反——`>` 改成 `>=` 时越界那条照样红，于是两条
+    用例都绿而一次「正好一批」的正常重写被拒（`tests/test_config.py::_CONSTRAINED_PAIRS`
+    同一族教训）。
+    """
+    stub = _StubClient()
+    updates = {index + 1: ("department:3",) for index in range(vc.DEFAULT_QUERY_PAGE_LIMIT)}
+
+    submitted = vc.rewrite_chunk_principals(  # type: ignore[arg-type]
+        stub, collection="kb_chunks", updates=updates
+    )
+
+    assert submitted == vc.DEFAULT_QUERY_PAGE_LIMIT
+
+
+def test_rewrite_principals_carries_the_acl_version_in_the_same_row() -> None:
+    """主体集与版本落在**同一行**的 partial_update 里。
+
+    分两次写不是「慢一点」而是**自我掩盖**：中间那段窗口里索引记的是新主体集 + 旧版本号，
+    下一轮按版本等值比较读成「已经同步过」，于是那批行永远停在撤销前的集合上。
+    """
+    stub = _StubClient()
+
+    vc.rewrite_chunk_principals(  # type: ignore[arg-type]
+        stub, collection="kb_chunks", updates={5: ("department:3",)}, acl_version=7
+    )
+
+    assert stub.kwargs_for("upsert")["data"] == [
+        {"chunk_id": 5, "principals": ["department:3"], "acl_version": 7}
+    ]
+
+
+def test_rewrite_principals_omits_the_version_column_when_not_given() -> None:
+    """不传版本时那一列**不出现在**回包里。
+
+    `partial_update` 只写它收到的列，因此多发一个 `acl_version: 0` 就把「我没动版本」与
+    「这记的就是 0 版」压成同一件事——而 0 既是从未记录过的默认值（`prepared_row` 的列默认），
+    也是 `acl_version_of` 可以合法算出来的值。
+    """
+    stub = _StubClient()
+
+    vc.rewrite_chunk_principals(stub, collection="kb_chunks", updates={5: ("department:3",)})  # type: ignore[arg-type]
+
+    assert "acl_version" not in stub.kwargs_for("upsert")["data"][0]
+
+
+@pytest.mark.parametrize(
+    ("acl_version", "reason"),
+    [(-1, "不能为负"), ("7", "应为整数"), (True, "应为整数"), (7.0, "应为整数")],
+)
+def test_rewrite_principals_refuses_an_unusable_acl_version_before_the_rpc(
+    acl_version: object, reason: str
+) -> None:
+    """版本形状排在 RPC 之前：写进去一个错的比不写更难修——它带着一个自洽的假指纹。
+
+    `None` 不在其列：那是「不写这一列」的显式写法，与 `-1` 是两种不同的输入。
+    """
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match=reason):
+        vc.rewrite_chunk_principals(  # type: ignore[arg-type]
+            stub,
+            collection="kb_chunks",
+            updates={5: ("department:3",)},
+            acl_version=acl_version,
+        )
+    assert stub.calls == []
+
+
+def test_rewrite_principals_refuses_more_updates_than_one_call_can_cover() -> None:
+    """单次入参规模上限（`DEFAULT_QUERY_PAGE_LIMIT`）。
+
+    与调用侧的分批是两道独立的闸：`services/indexing/acl_sync.py` 按体积切批，这里挡的是
+    **别的调用方**把整库主键塞进一次 RPC。服务端的请求体上限本机未测，所以这条是防御性的，
+    但它必须存在——否则越界的那次调用拿到的是一个说不清的 Milvus 错误，而不是「请分批」。
+    """
+    stub = _StubClient()
+    updates = {index + 1: ("department:3",) for index in range(vc.DEFAULT_QUERY_PAGE_LIMIT + 1)}
+
+    with pytest.raises(ValidationError, match="需要分批") as caught:
+        vc.rewrite_chunk_principals(stub, collection="kb_chunks", updates=updates)  # type: ignore[arg-type]
+    assert stub.calls == []
+    assert str(vc.DEFAULT_QUERY_PAGE_LIMIT + 1) in caught.value.message
+
+
 def test_delete_by_document_always_scopes_by_tenant() -> None:
     stub = _StubClient()
 
@@ -285,6 +412,666 @@ def test_count_chunks_reads_the_aggregate_column() -> None:
 
     assert vc.count_chunks(stub, collection="kb_chunks", tenant_id=7) == 3  # type: ignore[arg-type]
     assert stub.calls[0][1]["output_fields"] == ["count(*)"]
+
+
+def _indexed(chunk_id: int, **overrides: object) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        vs.CHUNK_PK_FIELD: chunk_id,
+        "text_sha256": "a" * 64,
+        "embedding_model": "text-embedding-v3",
+        "is_active": False,
+        "acl_version": 7,
+    }
+    row.update(overrides)
+    return row
+
+
+# --- 读索引现状 ---------------------------------------------------------------
+
+
+def test_read_indexed_rows_scopes_the_predicate_by_tenant_and_version() -> None:
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    kwargs = stub.kwargs_for("query")
+    assert kwargs["filter"] == "tenant_id == 7 and version_id == 21"
+
+
+def test_read_indexed_rows_sends_the_page_limit_as_the_query_limit() -> None:
+    """哨件与 limit 必须是同一个数。
+
+    只把 `page_limit` 用在「读回条数撞天花板」的判定上、却仍按默认 limit 发查询，那条截断
+    守卫就永远不响——它响的前提是「服务端最多给我们这么多行」。
+    """
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    vc.read_indexed_rows(  # type: ignore[arg-type]
+        stub, collection="kb_chunks", tenant_id=7, version_id=21, page_limit=64
+    )
+
+    assert stub.kwargs_for("query")["limit"] == 64
+
+
+def test_read_indexed_rows_asks_for_exactly_the_reuse_decision_columns() -> None:
+    """字段集合是编排层的输入面：多要一列（dense）就是把整版向量读进内存。"""
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert sorted(stub.kwargs_for("query")["output_fields"]) == [
+        "acl_version",
+        "chunk_id",
+        "embedding_model",
+        "is_active",
+        "text_sha256",
+    ]
+    assert rows == (
+        vc.IndexedRow(
+            chunk_id=5,
+            text_sha256="a" * 64,
+            embedding_model="text-embedding-v3",
+            is_active=False,
+            acl_version=7,
+        ),
+    )
+
+
+def test_read_indexed_rows_maps_values_per_row_not_per_position() -> None:
+    """回包顺序不是契约：按位置取会静默把 A 行的摘要算到 B 行头上。"""
+    stub = _StubClient(
+        query_rows=[
+            _indexed(9, text_sha256="b" * 64, is_active=True),
+            _indexed(5, embedding_model="other"),
+        ]
+    )
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert [
+        (row.chunk_id, row.text_sha256, row.embedding_model, row.is_active) for row in rows
+    ] == [
+        (9, "b" * 64, "text-embedding-v3", True),
+        (5, "a" * 64, "other", False),
+    ]
+
+
+def test_read_indexed_rows_keeps_an_unrecorded_acl_version_as_zero() -> None:
+    """0 是「没记过版本」那一行的真值，不是脏数据。
+
+    把它判成非法会逼调用方给一个非零默认，而**非零默认正是那条越权残留**：一次真实的
+    权限变更会被比对成「版本没变」，主体集永远不重写。
+    """
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=0)])
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert rows[0].acl_version == 0
+
+
+def test_read_indexed_rows_keeps_a_sixty_bit_acl_version_exactly() -> None:
+    """`acl_version_of` 取的是 60 位（`2**60 - 1` 量级），中间过一遍浮点就会掉精度。
+
+    掉精度后两行不同的主体集可能读回同一个数，等值比较于是安静地判定「权限没变」。
+    """
+    value = 2**60 - 1
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=value)])
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert rows[0].acl_version == value
+    assert isinstance(rows[0].acl_version, int)
+
+
+def test_read_indexed_rows_raises_when_the_acl_version_column_is_absent() -> None:
+    """缺这一列不能当 0 处理：那等于替整版宣布「权限从未记录过」，重写判定从此失真。"""
+    stub = _StubClient(
+        query_rows=[
+            {
+                vs.CHUNK_PK_FIELD: 5,
+                "text_sha256": "a" * 64,
+                "embedding_model": "text-embedding-v3",
+                "is_active": False,
+            }
+        ]
+    )
+
+    with pytest.raises(ConflictError, match="缺少读回字段 acl_version"):
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+
+def test_read_indexed_rows_refuses_a_negative_acl_version() -> None:
+    """负数不是「未记录」那个哨件（那是 0），它是读错了或别处写坏了。
+
+    放过去会让等值比较永远不等，于是每轮作业都重写一遍主体集——与「永远相等」那一档
+    同样是错，只是错得更吵。
+    """
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=-1)])
+
+    with pytest.raises(ConflictError, match="不能为负") as caught:
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert caught.value.detail == {"field": "acl_version", "value": -1}
+
+
+def test_read_indexed_rows_raises_when_the_page_looks_truncated() -> None:
+    """读回的行数撞上 limit，说明后面还有行没拿到。
+
+    静默截断的下游后果是数据丢失：编排把「没读到的行」当成「索引里没有的行」，
+    于是一边重嵌已有向量，一边把还活着的行判成 stale 删掉。
+    """
+    stub = _StubClient(query_rows=[_indexed(1), _indexed(2)])
+
+    with pytest.raises(ConflictError, match="分页") as caught:
+        vc.read_indexed_rows(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, page_limit=2
+        )
+    assert caught.value.detail["page_limit"] == 2
+
+
+def test_read_indexed_rows_treats_a_full_but_short_page_as_complete() -> None:
+    """哨件只在「撞上天花板」时响，否则每个空版本都会被误判成截断。"""
+    stub = _StubClient(query_rows=[_indexed(1)])
+
+    assert len(vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)) == 1  # type: ignore[arg-type]
+
+
+def test_read_indexed_rows_returns_nothing_for_an_unindexed_version() -> None:
+    stub = _StubClient(query_rows=[])
+
+    assert vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21) == ()  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("tenant_id", "version_id"), [(0, 21), (7, 0), (-1, 21), (7, -2)])
+def test_read_indexed_rows_rejects_a_non_positive_scope(tenant_id: int, version_id: int) -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match=r"tenant_id|version_id"):
+        vc.read_indexed_rows(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=tenant_id, version_id=version_id
+        )
+    assert stub.calls == []
+
+
+def test_read_indexed_rows_rejects_a_page_limit_that_would_truncate_itself() -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="page_limit"):
+        vc.read_indexed_rows(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, page_limit=0
+        )
+    assert stub.calls == []
+
+
+def test_read_indexed_rows_refuses_a_response_that_is_not_a_row_list() -> None:
+    """回包形状变了就说「形状不对」。当成空版本返回会让编排判出「全是新块，无一可复用」。"""
+    stub = _EnvelopeQueryStub()
+
+    with pytest.raises(ConflictError, match="不是行列表"):
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert stub.names() == ["query"]
+
+
+def test_read_indexed_rows_refuses_a_row_that_is_not_a_dict() -> None:
+    stub = _StubClient(query_rows=["chunk_id == 5"])  # type: ignore[list-item]
+
+    with pytest.raises(ConflictError, match="不是字典"):
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+
+def test_read_indexed_rows_names_the_row_when_a_column_is_missing() -> None:
+    """缺列不能补默认值：猜来的 text_sha256 会让该行判成「可复用」，猜来的 is_active 影响放行。"""
+    stub = _StubClient(query_rows=[{"chunk_id": 5, "text_sha256": "a" * 64}])
+
+    with pytest.raises(ConflictError, match="chunk_id=5") as caught:
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert "embedding_model" in str(caught.value.detail["missing"])
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("is_active", "true"),  # 字符串的真不算真
+        ("is_active", 1),
+        ("text_sha256", None),
+        ("embedding_model", 7),
+        ("chunk_id", "5"),  # 主键是串：建出的映射键与 MySQL 的 int 永不相等
+        ("chunk_id", True),  # bool 是 int 的子类，放行后是 chunk_id == 1
+        ("acl_version", "7"),  # 串版本与 int 版本永不相等，每次读都判成「权限变了」
+        ("acl_version", 7.0),  # JSON 回包把它读成浮点，等值比较照样全错
+        ("acl_version", True),  # bool 是 int 的子类，放行后是 acl_version == 1
+    ],
+)
+def test_read_indexed_rows_names_the_row_when_a_column_has_the_wrong_shape(
+    field: str, value: object
+) -> None:
+    """每一列都按类型读，不补默认值：猜出来的 `text_sha256` 会把行判成「可复用」。"""
+    stub = _StubClient(query_rows=[{**_indexed(9), field: value}])
+
+    with pytest.raises(ConflictError) as exc_info:
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert exc_info.value.detail == {"field": field, "received": type(value).__name__}
+    assert field in str(exc_info.value.message)
+
+
+def test_read_indexed_rows_names_the_row_when_the_primary_key_is_not_positive() -> None:
+    """主键为 0/负数不是「一行都没有」：它会进映射，并在 stale 判定里被当成真有一行。"""
+    stub = _StubClient(query_rows=[_indexed(0)])
+
+    with pytest.raises(ConflictError, match="必须为正整数") as exc_info:
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert exc_info.value.detail == {"field": "chunk_id", "value": 0}
+
+
+@pytest.mark.parametrize("container", [{5, 6}, "56", 5])
+def test_activate_chunks_refuses_a_container_that_is_not_an_id_sequence(container: object) -> None:
+    """集合与字符串都静默可迭代：前者顺序不定，后者会被逐字符展开成一堆类型错误。"""
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="应为整数序列"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub,
+            collection="kb_chunks",
+            tenant_id=7,
+            version_id=21,
+            chunk_ids=container,  # type: ignore[arg-type]
+        )
+    assert stub.calls == []
+
+
+def test_read_indexed_rows_rejects_a_duplicate_primary_key_in_one_page() -> None:
+    """主键重复意味着回包不可信，而成对的 IndexedRow 会让「按 id 建映射」静默丢掉一行。"""
+    stub = _StubClient(query_rows=[_indexed(5), _indexed(5)])
+
+    with pytest.raises(ConflictError, match="出现多次"):
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+
+# --- 读某文档全部版本的权限版本（权限同步的输入面）-----------------------------
+
+
+def _acl_state(chunk_id: int, **overrides: object) -> dict[str, Any]:
+    row: dict[str, Any] = {vs.CHUNK_PK_FIELD: chunk_id, "acl_version": 9}
+    row.update(overrides)
+    return row
+
+
+def test_read_indexed_acl_states_scopes_by_document_not_version() -> None:
+    """谓词是 `(tenant, document)`，**且不带 `is_active`**。
+
+    字面相等一条就同时钉住两件事：写成 `version_id ==` 会漏掉历史版本的行（一次切版就把旧主体集
+    的行推成可见），加上 `is_active == True` 会漏掉全部未放行的行。两种都是不报错的漏刷。
+    """
+    stub = _StubClient(query_rows=[_acl_state(5)])
+
+    vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+
+    assert stub.kwargs_for("query")["filter"] == "tenant_id == 7 and document_id == 11"
+
+
+def test_read_indexed_acl_states_asks_for_exactly_two_columns() -> None:
+    """只回主键与版本。多要一列（`principals` / dense）就是把整版向量读进内存，
+    而权限同步的判定只看版本号——它连主体集现值都不消费（要写的就是它）。
+    """
+    stub = _StubClient(query_rows=[_acl_state(5)])
+
+    states = vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+
+    assert stub.kwargs_for("query")["output_fields"] == ["chunk_id", "acl_version"]
+    assert states == (vc.IndexedAclState(chunk_id=5, acl_version=9),)
+
+
+def test_read_indexed_acl_states_sends_the_page_limit_as_the_query_limit() -> None:
+    """哨件与 limit 必须是同一个数：只调哨件不调 limit（或反之）都让「撞天花板」这件事失真。"""
+    stub = _StubClient(query_rows=[_acl_state(5)])
+
+    vc.read_indexed_acl_states(  # type: ignore[arg-type]
+        stub, collection="kb_chunks", tenant_id=7, document_id=11, page_limit=64
+    )
+
+    assert stub.kwargs_for("query")["limit"] == 64
+
+
+def test_read_indexed_acl_states_keeps_an_unrecorded_version_as_zero() -> None:
+    """0 是合法值（`prepared_row` 的列默认），不是「缺失」。补一个非零默认会让一次真权限
+    变更被比对成「版本没动」——那正是这一列要抓的东西。
+    """
+    stub = _StubClient(query_rows=[_acl_state(5, acl_version=0)])
+
+    assert vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)[
+        0
+    ] == (  # type: ignore[arg-type]
+        vc.IndexedAclState(5, 0)
+    )
+
+
+def test_read_indexed_acl_states_keeps_a_sixty_bit_version_exactly() -> None:
+    """`acl_version_of` 取 sha256 前 15 个十六进制位，过一遍浮点就掉精度，而等值比较全错。"""
+    value = 588957721830972125
+    stub = _StubClient(query_rows=[_acl_state(5, acl_version=value)])
+
+    got = vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)[0]  # type: ignore[arg-type]
+
+    assert got.acl_version == value
+    assert isinstance(got.acl_version, int)
+
+
+def test_read_indexed_acl_states_returns_nothing_for_an_unindexed_document() -> None:
+    """空回包是正常结果（还没 embed 过），编排据此报 `NOTHING_INDEXED` 而不是报错。"""
+    stub = _StubClient(query_rows=[])
+
+    assert (
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11) == ()
+    )  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("tenant_id", "document_id"), [(0, 11), (7, 0), (-1, 11), (7, -3)])
+def test_read_indexed_acl_states_rejects_a_non_positive_scope(
+    tenant_id: int, document_id: int
+) -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match=r"tenant_id|document_id"):
+        vc.read_indexed_acl_states(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=tenant_id, document_id=document_id
+        )
+    assert stub.calls == []
+
+
+def test_read_indexed_acl_states_rejects_a_page_limit_that_would_truncate_itself() -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="page_limit"):
+        vc.read_indexed_acl_states(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, document_id=11, page_limit=0
+        )
+    assert stub.calls == []
+
+
+def test_read_indexed_acl_states_raises_when_the_page_looks_truncated() -> None:
+    """这里被截断比 `read_indexed_rows` 那边更糟：**漏读的行不进 updates，而它的
+    `acl_version` 停在旧值，下一轮读成「还没同步」的可能性也没有——因为没人记得它存在过。
+    一条自我掩盖的漏刷，静默且不可发现。
+    """
+    stub = _StubClient(query_rows=[_acl_state(1), _acl_state(2)])
+
+    with pytest.raises(ConflictError, match="分页") as caught:
+        vc.read_indexed_acl_states(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, document_id=11, page_limit=2
+        )
+    assert caught.value.detail["page_limit"] == 2
+    assert caught.value.detail["document_id"] == 11
+
+
+def test_read_indexed_acl_states_treats_a_full_but_short_page_as_complete() -> None:
+    stub = _StubClient(query_rows=[_acl_state(1)])
+
+    assert (
+        len(vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11))
+        == 1
+    )  # type: ignore[arg-type]
+
+
+def test_read_indexed_acl_states_refuses_a_response_that_is_not_a_row_list() -> None:
+    """回包形状变了就说「形状不对」。当成「索引里没有行」返回，编排会汇报一次干净的无事可做。"""
+    stub = _EnvelopeQueryStub(query_rows=[_acl_state(5)])
+
+    with pytest.raises(ConflictError, match="不是行列表") as caught:
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+    assert stub.names() == ["query"]
+    assert caught.value.detail == {"received": "dict"}
+
+
+def test_read_indexed_acl_states_refuses_a_row_that_is_not_a_dict() -> None:
+    stub = _StubClient(query_rows=["chunk_id == 5"])  # type: ignore[list-item]
+
+    with pytest.raises(ConflictError, match="一行不是字典"):
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+
+
+def test_read_indexed_acl_states_names_the_row_when_a_column_is_missing() -> None:
+    """缺列不补默认值：猜来的版本让那一行永久跳过重写，而「猜的」与「真没记过」在回包里同形。"""
+    stub = _StubClient(query_rows=[{vs.CHUNK_PK_FIELD: 5}])
+
+    with pytest.raises(ConflictError, match="chunk_id=5 缺少读回字段 acl_version") as caught:
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+    assert caught.value.detail["missing"] == ["acl_version"]
+
+
+def test_read_indexed_acl_states_names_the_row_when_the_version_is_absent_entirely() -> None:
+    """连主键都没有时 label 退化成「该行」：报错里不许出现 `chunk_id=None` 这种假坐标，
+    否则运维会去查一个 id 为 None 的分块，而真实故障是「整行没带主键」。
+    """
+    stub = _StubClient(query_rows=[{"acl_version": 3}])
+
+    with pytest.raises(ConflictError, match="该行 缺少读回字段") as caught:
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+    assert caught.value.detail["missing"] == ["chunk_id"]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("acl_version", "7"),  # 串与 int 永不相等，每轮都判成「权限变了」→ 整版反复重写
+        ("acl_version", 7.0),  # JSON 回包读成浮点，等值比较照样全错
+        ("acl_version", True),  # bool 是 int 的子类，放行后是 acl_version == 1
+        ("acl_version", None),  # 「未记录」在模型侧是 None，索引侧必须是补好的 0
+        ("acl_version", -1),  # 负数不是任何指纹，放行后永不被比较为「已同步」
+        ("chunk_id", "5"),  # 建出的 updates 键与 MySQL 的 int 永不相等
+        ("chunk_id", True),
+        ("chunk_id", 0),  # 主键 0 会进映射，在 stale 判定里被当成真有一行
+    ],
+)
+def test_read_indexed_acl_states_names_the_row_when_a_column_has_the_wrong_shape(
+    field: str, value: object
+) -> None:
+    stub = _StubClient(query_rows=[{**_acl_state(9), field: value}])
+
+    with pytest.raises(ConflictError) as exc_info:
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+    assert field in str(exc_info.value.message)
+    assert exc_info.value.detail["field"] == field
+
+
+def test_read_indexed_acl_states_rejects_a_duplicate_primary_key_in_one_page() -> None:
+    """重复主键说明回包不可信：编排按主键建集合，两行同键会让「读回 N 行」与「实际 N 行」对不上，
+    而账目不变式（`index_rows_read == skipped + rewritten`）会静默失真。
+    """
+    stub = _StubClient(query_rows=[_acl_state(5), _acl_state(5)])
+
+    with pytest.raises(ConflictError, match="出现多次") as caught:
+        vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+    assert caught.value.detail == {"collection": "kb_chunks", "document_id": 11}
+
+
+# --- 分批入索引后的翻列 -------------------------------------------------------
+
+
+def test_activate_chunks_sends_only_the_primary_key_and_the_flag() -> None:
+    """不回传 dense 是整个「分批入索引」决策成立的前提：reused 行的向量只在索引里。"""
+    stub = _StubClient(query_rows=[_indexed(5), _indexed(6)])
+
+    assert (
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 6]
+        )
+        == 2
+    )
+
+    kwargs = stub.kwargs_for("upsert")
+    assert kwargs["partial_update"] is True
+    assert kwargs["data"] == [
+        {vs.CHUNK_PK_FIELD: 5, "is_active": True},
+        {vs.CHUNK_PK_FIELD: 6, "is_active": True},
+    ]
+
+
+def test_activate_chunks_scopes_the_ownership_readback_by_tenant_and_version() -> None:
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    vc.activate_chunks(stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5])  # type: ignore[arg-type]
+
+    assert (
+        stub.kwargs_for("query")["filter"]
+        == "tenant_id == 7 and version_id == 21 and chunk_id in [5]"
+    )
+
+
+def test_activate_chunks_refuses_an_id_that_is_not_in_the_declared_scope() -> None:
+    """跨租户 / 跨版本的 id 混进来必须炸在翻列之前。
+
+    partial_update 是按键写：谓词管不住它，所以只能先回读确认归属。放行别人的行
+    等于把「谁能看见这块」交给一次拼错的入参。
+    """
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    with pytest.raises(ConflictError, match="chunk_id=6"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 6]
+        )
+    assert stub.names() == ["query"]
+
+
+def test_activate_chunks_refuses_a_readback_that_is_not_a_row_list() -> None:
+    """形状问题不能退化成「归属对不上」：后者会把一次客户端变更说成数据丢失。"""
+    stub = _EnvelopeQueryStub(query_rows=[_indexed(5)])
+
+    with pytest.raises(ConflictError, match="不是行列表"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5]
+        )
+    assert stub.names() == ["query"]
+
+
+def test_activate_chunks_refuses_a_readback_row_without_a_primary_key() -> None:
+    stub = _StubClient(query_rows=[{"is_active": True}])
+
+    with pytest.raises(ConflictError, match="拿不到主键"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5]
+        )
+    assert stub.names() == ["query"]
+
+
+def test_activate_chunks_noop_on_empty_ids() -> None:
+    stub = _StubClient()
+
+    assert (
+        vc.activate_chunks(stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[])
+        == 0  # type: ignore[arg-type]
+    )
+    assert stub.calls == []
+
+
+def test_activate_chunks_refuses_more_ids_than_one_readback_can_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回读装不下时要在发 RPC 之前说「该分批」。
+
+    不挡的话 `limit=len(ids)` 会自截，剩下的 id 在归属检查里被报成「不在索引的这一版里」
+    ——把一次「调用方该分批」误诊成一次数据丢失，而 409 会把 job 的 max_attempts 烧光。
+    """
+    monkeypatch.setattr(vc, "DEFAULT_QUERY_PAGE_LIMIT", 2)
+    stub = _StubClient(query_rows=[{"chunk_id": 5}])
+
+    with pytest.raises(ValidationError, match="分批"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 6, 7]
+        )
+    assert stub.calls == []
+
+
+def test_activate_chunks_deduplicates_ids_before_the_write() -> None:
+    """返回的行数必须是「真翻了几行」，重复入参会让它虚高并多塞一行 payload。"""
+    stub = _StubClient(query_rows=[_indexed(5)])
+
+    assert (
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 5]
+        )
+        == 1
+    )
+    assert stub.kwargs_for("upsert")["data"] == [{vs.CHUNK_PK_FIELD: 5, "is_active": True}]
+
+
+@pytest.mark.parametrize("bad_id", [0, -3, True, "5", None])
+def test_activate_chunks_rejects_an_id_that_is_not_a_positive_integer(bad_id: object) -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="chunk_id"):
+        vc.activate_chunks(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, bad_id]
+        )
+    assert stub.calls == []
+
+
+# --- 按 id 集合删 -------------------------------------------------------------
+
+
+def test_delete_chunk_ids_scopes_the_filter_by_tenant_and_version() -> None:
+    """删除不需要先回读：谓词本身就挡住了越范围的行，这与翻列相反。"""
+    stub = _StubClient()
+
+    assert (
+        vc.delete_chunk_ids(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 6]
+        )
+        == 2
+    )
+
+    kwargs = stub.kwargs_for("delete")
+    assert kwargs["filter"] == "tenant_id == 7 and version_id == 21 and chunk_id in [5, 6]"
+
+
+def test_delete_chunk_ids_noop_on_empty_ids() -> None:
+    """空集合发出去就是 `chunk_id in []`，服务端把它当常量假还是全表匹配都不该赌。"""
+    stub = _StubClient()
+
+    assert (
+        vc.delete_chunk_ids(stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[])
+        == 0  # type: ignore[arg-type]
+    )
+    assert stub.calls == []
+
+
+def test_delete_chunk_ids_refuses_more_ids_than_one_batch_can_carry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """两个批量入口共用同一个天花板：只挡一个等于另一个可以随便拼超长表达式。"""
+    monkeypatch.setattr(vc, "DEFAULT_QUERY_PAGE_LIMIT", 2)
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="分批"):
+        vc.delete_chunk_ids(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5, 6, 7]
+        )
+    assert stub.calls == []
+
+
+@pytest.mark.parametrize(("tenant_id", "version_id"), [(0, 21), (7, 0)])
+def test_delete_chunk_ids_rejects_a_non_positive_scope(tenant_id: int, version_id: int) -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError):
+        vc.delete_chunk_ids(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=tenant_id, version_id=version_id, chunk_ids=[5]
+        )
+    assert stub.calls == []
+
+
+def test_delete_chunk_ids_reports_zero_when_the_store_gives_no_row_list() -> None:
+    """拿不到条数就报 0，不拿「提交了几行」冒充「删了几行」。
+
+    删除成功的证据是不抛错；调用方要记账得按提交的 id 集合自己数。
+    """
+    stub = _EnvelopeDeleteStub()
+
+    assert (
+        vc.delete_chunk_ids(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=7, version_id=21, chunk_ids=[5]
+        )
+        == 0
+    )
+    assert stub.names() == ["delete"]
 
 
 def test_drift_error_keeps_field_details_out_of_the_message() -> None:

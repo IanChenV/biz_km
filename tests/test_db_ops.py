@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import UniqueConstraint, select, text
 from sqlalchemy.exc import IntegrityError
 
 from factories import make_document, make_kb, make_tenant, make_user, make_version
@@ -97,6 +97,77 @@ def test_job_dedupe_key_is_unique(db_session) -> None:
 
     with pytest.raises(IntegrityError):
         _job(db_session, tenant, dedupe_key="version:1:chunk")
+
+
+def test_the_same_dedupe_key_across_two_tenants_is_two_rows(db_session) -> None:
+    """唯一作用域是 `(tenant_id, dedupe_key)`，这条**不经 helper**直接撞列。
+
+    上一条钉住「同租户仍然撞」，这一条钉住「跨租户不许撞」。后者是 0003 改的那一维：
+    写成全库唯一时，A 租户排过的 `parse-1` 会让 B 租户的 INSERT 撞 IntegrityError，
+    而 `workers/queue.py` 的前置查询若不带租户谓词就更早出错——返回 A 的那一行。
+    放在本文件而不是 worker 用例里，是因为这里失败指向 schema、那里失败指向查询。
+    """
+    alpha = make_tenant(db_session, "alpha")
+    beta = make_tenant(db_session, "beta")
+    first = _job(db_session, alpha, dedupe_key="parse-1")
+    second = _job(db_session, beta, dedupe_key="parse-1")
+
+    assert second.id != first.id
+    assert {first.tenant_id, second.tenant_id} == {alpha.id, beta.id}
+
+
+def test_outbox_dedupe_key_is_unique_per_tenant_too(db_session) -> None:
+    """`outbox_event` 与 `ingest_job` 同一口径：同租户撞、跨租户各一行。
+
+    两张表分开写用例是有意的——它们各自一条独立索引，只修一张的话另一张照样漏。
+    """
+    alpha = make_tenant(db_session, "alpha")
+    beta = make_tenant(db_session, "beta")
+
+    def emit(tenant) -> int:  # type: ignore[no-untyped-def]
+        row = OutboxEvent(
+            tenant_id=tenant.id,
+            topic="chunk.changed",
+            event_type="upsert",
+            dedupe_key="acl-42",
+            status=OutboxStatus.PENDING.value,
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row.id
+
+    emit(alpha)
+    # 先证跨租户共存，再证同租户相撞：反过来写的话那次 IntegrityError 会把外层事务里的
+    # alpha 行一起回滚掉，「共存」就只剩个空壳断言
+    assert emit(beta) > 0
+    with pytest.raises(IntegrityError):
+        emit(alpha)
+    db_session.rollback()
+
+
+def test_dedupe_unique_is_declared_as_a_composite_constraint() -> None:
+    """把「唯一键带 tenant_id」写成声明层的字面量，而不只靠 INSERT 行为反推。
+
+    行为用例挡得住「改成全库唯一」，挡不住「全库唯一和复合唯一**同时留着**」——
+    那种写法两条索引都在，先撞上的是全局那条，行为上仍是跨租户报错。所以这里核对的
+    是整张表的唯一约束**集合**：一张表恰好一条，列序就是 `(tenant_id, dedupe_key)`。
+    MySQL 上 UNIQUE 约束就是 UNIQUE 索引（`sqlalchemy/dialects/mysql/base.py:2318`），
+    没有第二条同义索引可留。
+
+    变异试验（2026-12-08）：在 `dedupe_key` 上**同时**留一个 `unique=True`（复合约束不动），
+    本文件两条 + `test_workers_claim.py` 那条 + 迁移门禁一起红，没有一条是空转的。
+    """
+    expected = {
+        IngestJob: "uq_ingest_job_tenant_dedupe_key",
+        OutboxEvent: "uq_outbox_event_tenant_dedupe_key",
+    }
+    for model, name in expected.items():
+        unique = {
+            constraint.name: tuple(column.name for column in constraint.columns)
+            for constraint in model.__table__.constraints
+            if isinstance(constraint, UniqueConstraint)
+        }
+        assert unique == {name: ("tenant_id", "dedupe_key")}
 
 
 def test_job_targets_are_optional_but_validated(db_session) -> None:

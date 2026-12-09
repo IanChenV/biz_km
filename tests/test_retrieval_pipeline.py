@@ -1,0 +1,312 @@
+"""检索链路的编排：双路召回 → ACL 二次过滤 → RRF → 重排 → 截断。
+
+链路里唯一的外部依赖是 Milvus 客户端与一个可选的重排器（协议注入），
+所以整个函数在没有模型凭据、没有数据库的环境里就能跑与断言。
+
+一条会被人改错的口径：**两路都挂才报错，只挂一路就降级**。
+双路全挂时返回空集，等于让生成层以为「库里没有答案」而拒答——那是基础设施故障
+伪装成内容缺失，比 502 难查得多。单路挂掉时 BM25（或稠密）本身就是可用结果，
+前提是 `degraded` 里有码，不能被下游当成正常答案。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from kb.core.errors import PermissionDeniedError
+from kb.services.retrieval import config as rc
+from kb.services.retrieval import pipeline as pl
+from kb.services.retrieval.errors import IndexShapeError, RetrievalUnavailableError
+from kb.services.retrieval.query import DegradedReason, RankSource, RetrievalQuery, RetrievedChunk
+from kb.services.retrieval.rerank import RerankHit
+from kb.vectorstore import schema as vs
+
+TEXT = "差旅报销需提供发票原件"
+
+
+def _query(**kwargs: object) -> RetrievalQuery:
+    payload: dict[str, object] = {
+        "text": "差旅报销",
+        "vector": (0.1, 0.2, 0.3),
+        "tenant_id": 7,
+        "principal_refs": ("department:3", "everyone:*"),
+    }
+    payload.update(kwargs)
+    return RetrievalQuery(**payload)  # type: ignore[arg-type]
+
+
+def _hit(chunk_id: int, *, principals: tuple[str, ...] = ("department:3",)) -> dict[str, object]:
+    return {
+        "chunk_id": chunk_id,
+        "distance": 0.9,
+        "entity": {
+            vs.TEXT_FIELD: f"正文{chunk_id}",
+            vs.PRINCIPALS_FIELD: list(principals),
+            "text_sha256": (format(chunk_id, "x") * 64)[:64],
+            "document_id": 11,
+            "version_id": 21,
+            "ordinal": chunk_id,
+        },
+    }
+
+
+class _StubClient:
+    """按 anns_field 分派返回值，并记录调用顺序。"""
+
+    def __init__(self, dense: object = (), sparse: object = ()) -> None:
+        self.dense = dense
+        self.sparse = sparse
+        self.calls: list[str] = []
+        self.kwargs: list[dict[str, object]] = []
+
+    def search(self, **kwargs: object) -> list[list[dict[str, object]]]:
+        self.calls.append(str(kwargs["anns_field"]))
+        self.kwargs.append(kwargs)
+        target = self.dense if kwargs["anns_field"] == vs.DENSE_FIELD else self.sparse
+        if isinstance(target, Exception):
+            raise target
+        return [list(target)]  # type: ignore[arg-type]
+
+
+class _StubReranker:
+    def __init__(self) -> None:
+        self.documents: tuple[str, ...] = ()
+        self.top_n: int | None = None
+
+    def rerank(self, *, query: str, documents: tuple[str, ...], top_n: int):
+        del query  # 桩件不看查询词，但协议里有它，删掉就会改掉调用面的形状
+        self.documents = documents
+        self.top_n = top_n
+        return tuple(
+            RerankHit(index=index, score=1.0 - index / 100) for index in range(len(documents))
+        )
+
+
+def test_both_paths_run_and_the_dense_one_goes_first() -> None:
+    client = _StubClient(dense=[_hit(1)], sparse=[_hit(2)])
+
+    pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert client.calls == [vs.DENSE_FIELD, vs.SPARSE_FIELD]
+
+
+def test_the_fused_candidates_are_what_the_reranker_sees() -> None:
+    """重排看到的是融合后的**全部**候选，不是截到 top_n 的那几条。"""
+    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(3)])
+    reranker = _StubReranker()
+
+    pl.retrieve(client, _query(), config=rc.RetrievalConfig(rerank_top_n=1), reranker=reranker)  # type: ignore[arg-type]
+
+    assert set(reranker.documents) == {"正文1", "正文2", "正文3"}
+    assert reranker.top_n == 3, "模型侧的返回上限是候选宽度，最终条数由本层裁"
+
+
+def test_the_final_count_is_capped_by_top_n() -> None:
+    client = _StubClient(dense=[_hit(index) for index in range(1, 7)])
+    cfg = rc.RetrievalConfig(candidate_width=6, rerank_top_n=2)
+
+    result = pl.retrieve(client, _query(), config=cfg)  # type: ignore[arg-type]
+
+    assert len(result.chunks) == 2
+
+
+def test_each_path_is_asked_for_the_candidate_width() -> None:
+    client = _StubClient()
+
+    pl.retrieve(client, _query(), config=rc.RetrievalConfig(candidate_width=12, hnsw_ef_search=12))  # type: ignore[arg-type]
+
+    assert [call["limit"] for call in client.kwargs] == [12, 12]
+
+
+def test_an_absent_reranker_degrades_to_the_fused_order_and_says_so() -> None:
+    client = _StubClient(dense=[_hit(2), _hit(1)], sparse=[_hit(2)])
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert result.degraded == (DegradedReason.RERANK_UNAVAILABLE,)
+    assert [chunk.chunk_id for chunk in result.chunks] == [2, 1]
+    assert all(chunk.source is RankSource.FUSED for chunk in result.chunks)
+
+
+def test_a_vectorless_query_runs_bm25_only_and_marks_the_degradation() -> None:
+    """Embedding 服务挂掉时关键词检索仍有价值，但答案的召回口径变了，必须可辨。"""
+    client = _StubClient(sparse=[_hit(4)])
+
+    reranker = _StubReranker()
+    result = pl.retrieve(client, _query(vector=()), config=rc.RetrievalConfig(), reranker=reranker)  # type: ignore[arg-type]
+
+    assert client.calls == [vs.SPARSE_FIELD]
+    assert result.degraded == (DegradedReason.DENSE_UNAVAILABLE,)
+    assert [chunk.chunk_id for chunk in result.chunks] == [4]
+
+
+def test_a_dense_failure_falls_back_to_the_sparse_path() -> None:
+    client = _StubClient(dense=RetrievalUnavailableError("索引未就绪"), sparse=[_hit(5)])
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert DegradedReason.DENSE_UNAVAILABLE in result.degraded
+    assert [chunk.chunk_id for chunk in result.chunks] == [5]
+    assert result.dense_hits == 0
+
+
+def test_a_total_index_failure_propagates_instead_of_looking_like_no_answers() -> None:
+    """双路全挂返回空集会被上游读成「知识库没有这篇内容」并触发拒答。"""
+    client = _StubClient(
+        dense=RetrievalUnavailableError("稠密挂了"), sparse=RetrievalUnavailableError("稀疏挂了")
+    )
+
+    with pytest.raises(RetrievalUnavailableError):
+        pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+
+def test_rows_the_expression_missed_are_dropped_before_the_reranker() -> None:
+    """越权的正文绝不能进模型：第二道过滤排在融合与重排**之前**。"""
+    client = _StubClient(
+        dense=[_hit(1), _hit(2, principals=("department:99",))],
+        sparse=[_hit(3, principals=("department:99",))],
+    )
+    reranker = _StubReranker()
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig(), reranker=reranker)  # type: ignore[arg-type]
+
+    assert "正文2" not in reranker.documents
+    assert "正文3" not in reranker.documents
+    assert result.acl_dropped == 2
+    assert DegradedReason.ACL_DROPPED in result.degraded
+    assert [chunk.chunk_id for chunk in result.chunks] == [1]
+
+
+def test_the_acl_counters_add_up_across_both_paths() -> None:
+    client = _StubClient(
+        dense=[_hit(1, principals=("department:99",))],
+        sparse=[_hit(2, principals=("department:99",))],
+    )
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert result.acl_dropped == 2
+    assert result.chunks == ()
+
+
+def test_the_counts_report_the_raw_recall_before_filtering() -> None:
+    """`dense_hits` / `sparse_hits` 是索引**返回**的行数，用于事后判断召回质量。"""
+    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(2), _hit(3), _hit(4)])
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert (result.dense_hits, result.sparse_hits) == (2, 3)
+    assert result.fused_candidates == 4
+
+
+def test_the_vector_dimension_is_checked_before_the_rpc() -> None:
+    """维度不符 = 用错了 embedding 模型，向量不会报错、只会静默给出无意义的排序。"""
+    client = _StubClient()
+    cfg = rc.RetrievalConfig(expected_vector_dim=8)
+
+    with pytest.raises(IndexShapeError, match="维度"):
+        pl.retrieve(client, _query(vector=(0.1, 0.2, 0.3)), config=cfg)  # type: ignore[arg-type]
+
+    assert client.calls == []
+
+
+def test_the_embedding_space_is_pinned_when_configured() -> None:
+    """全系统只有一套向量口径；不带这一条，旧模型的向量会混进结果且排序看起来正常。"""
+    client = _StubClient()
+
+    pl.retrieve(client, _query(), config=rc.RetrievalConfig(embedding_model="qwen-emb"))  # type: ignore[arg-type]
+
+    assert 'embedding_model == "qwen-emb"' in str(client.kwargs[0]["filter"])
+
+
+def test_an_unpinned_model_name_leaves_the_clause_out() -> None:
+    client = _StubClient()
+
+    pl.retrieve(client, _query(), config=rc.RetrievalConfig(embedding_model=""))  # type: ignore[arg-type]
+
+    assert "embedding_model" not in str(client.kwargs[0]["filter"])
+
+
+def test_the_kb_scope_and_exclusions_reach_both_paths() -> None:
+    client = _StubClient()
+
+    pl.retrieve(
+        client,
+        _query(kb_ids=(4, 5), exclude_document_ids=(9,)),
+        config=rc.RetrievalConfig(),  # type: ignore[arg-type]
+    )
+
+    expressions = [str(call["filter"]) for call in client.kwargs]
+    assert expressions[0] == expressions[1]
+    assert "kb_id in [4, 5]" in expressions[0]
+    assert "document_id not in [9]" in expressions[0]
+
+
+def test_the_result_is_deterministic_across_two_identical_calls() -> None:
+    client = _StubClient(dense=[_hit(3), _hit(1)], sparse=[_hit(1), _hit(3)])
+
+    first = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+    second = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert [chunk.chunk_id for chunk in first.chunks] == [chunk.chunk_id for chunk in second.chunks]
+
+
+def test_the_per_path_ranks_are_kept_on_the_answer_for_evaluation() -> None:
+    """P5 的评测要问「重排把哪条从第几挪到第几」，rank 只在这一层拿得到。"""
+    client = _StubClient(dense=[_hit(1), _hit(2)], sparse=[_hit(2), _hit(1)])
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    by_id = {chunk.chunk_id: chunk for chunk in result.chunks}
+    assert (by_id[1].dense_rank, by_id[1].sparse_rank) == (1, 2)
+    assert (by_id[2].dense_rank, by_id[2].sparse_rank) == (2, 1)
+
+
+def test_an_empty_index_answer_is_an_empty_result_not_an_error() -> None:
+    client = _StubClient()
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert result.chunks == ()
+    assert result.degraded == ()
+    assert (result.dense_hits, result.sparse_hits, result.fused_candidates) == (0, 0, 0)
+
+
+def test_a_dirty_principal_ref_is_refused_before_any_rpc() -> None:
+    """`visibility_expression` 对脏串抛 ValueError（拼表达式的安全边界）。
+
+    裸 ValueError 会变成 500 internal_error，看不出「是入参不合法」，
+    所以值对象先按 `acl.parse_principal_ref` 的口径拒掉。
+    """
+    client = _StubClient(dense=[_hit(1)])
+
+    with pytest.raises(PermissionDeniedError, match="主体"):
+        pl.retrieve(
+            client, _query(principal_refs=("department:3 or 1=1",)), config=rc.RetrievalConfig()
+        )  # type: ignore[arg-type]
+
+    assert client.calls == []
+
+
+def test_retrieve_does_not_mutate_the_query_or_repeat_itself() -> None:
+    """同一份入参跑两次必须给出同一答案，且查询对象一个字段都不动。"""
+    query = _query()
+    before = (query.text, query.vector, query.principal_refs, query.kb_ids)
+    client = _StubClient(dense=[_hit(2), _hit(1)], sparse=[_hit(1)])
+
+    first = pl.retrieve(client, query, config=rc.RetrievalConfig())  # type: ignore[arg-type]
+    second = pl.retrieve(client, query, config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    assert (query.text, query.vector, query.principal_refs, query.kb_ids) == before
+    assert [chunk.chunk_id for chunk in first.chunks] == [chunk.chunk_id for chunk in second.chunks]
+
+
+def test_the_hit_row_carries_the_identity_the_citation_gate_needs() -> None:
+    """引用回查要用 chunk_id / document_id / version_id / text_sha256，缺一就得再问一次索引。"""
+    client = _StubClient(dense=[_hit(6)])
+
+    result = pl.retrieve(client, _query(), config=rc.RetrievalConfig())  # type: ignore[arg-type]
+
+    chunk: RetrievedChunk = result.chunks[0]
+    assert (chunk.chunk_id, chunk.document_id, chunk.version_id, chunk.ordinal) == (6, 11, 21, 6)
+    assert chunk.text_sha256 == "6" * 64

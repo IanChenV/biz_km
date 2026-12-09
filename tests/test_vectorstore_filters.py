@@ -2,12 +2,19 @@
 
 表达式是字符串拼接，没有参数化保护；一旦有值能逃出白名单，改的就是过滤条件本身。
 因此这里既测「正常拼出来的表达式」，也测「可疑输入一律抛错」。
+
+文件末尾另有一条**跨层**用例（`test_every_ref_the_acl_layer_can_build_is_searchable_here`）：
+它同时 import 这一层的白名单与 `services/acl/principals` 的拼串闸门，钉住「物化能写出的主体串
+⊆ 检索能查到的主体串」。放在这里而不是 ACL 那份测试里，是因为这一条要证明的失效形态是
+**索引写得进、表达式查不出**，故障点在存储层这一侧。
 """
 
 from __future__ import annotations
 
 import pytest
 
+from kb.db.models.enums import PrincipalType
+from kb.services.acl.principals import principal_ref
 from kb.vectorstore.filters import (
     ChunkVisibility,
     dropped_count,
@@ -92,6 +99,32 @@ def test_suspicious_principal_refs_never_reach_the_expression(ref: str) -> None:
 
     with pytest.raises(ValueError, match="主体标识"):
         visibility_expression(visibility)
+
+
+@pytest.mark.parametrize("identity", [1, 42, 10**18], ids=["first-id", "typical", "bigint-order"])
+@pytest.mark.parametrize("kind", list(PrincipalType))
+def test_every_ref_the_acl_layer_can_build_is_searchable_here(
+    kind: PrincipalType, identity: int
+) -> None:
+    """两侧各有白名单，这条把它们焊在一起：`principal_ref` 产出的串必须进得了表达式。
+
+    这不是顺手加的对称性测试，而是本轮收紧 `principal_ref` 的**唯一实证**。两个闸门分属两层
+    （`services/acl/principals.py` 与这里的 `_REF_PATTERN`），各自改动都能让自己那侧的测试全绿；
+    而**交集变小不会有任何一处报错**——物化写出 `label:finance`，查询侧永远只从整数列展开出
+    `label:<数字>`，那批文档就此对所有人静默失踪。收紧之后「能产出的 ⊆ 能检索的」成立，
+    但它依赖 `filters.py:29` 的 `[0-9*]` 恰好认下十进制，只能由一个同时 import 两侧的测试钉住。
+
+    `10**18` 是 bigint id 的量级：`principal_ref` 不设位数上限（列宽才是上限），白名单只看字符集，
+    两侧将来若有一侧「顺手加个位数校验」，这条会红而不是悄悄漏。
+    """
+    ref = principal_ref(kind) if kind is PrincipalType.EVERYONE else principal_ref(kind, identity)
+    visibility = ChunkVisibility.build(tenant_id=7, principal_refs=(ref,))
+
+    expr = visibility_expression(visibility)
+
+    assert f'"{ref}"' in expr
+    # 结果侧二次判定同样要认：表达式写对了而这里判丢，是同一篇文档查不到的另一条路径
+    assert is_visible((ref,), visibility) is True
 
 
 def test_model_names_with_unsafe_characters_are_rejected() -> None:

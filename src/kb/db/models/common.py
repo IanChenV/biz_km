@@ -38,6 +38,30 @@ def utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def require_naive_utc(value: datetime, name: str) -> datetime:
+    """naive UTC 才收。tz-aware 的入参是调用方的 bug，不是用户的输入。
+
+    守卫放在这里（紧挨 `utc_now` 与 `UTCDateTime`）而不是某个调用层，是因为**生产者与校验者
+    必须读同一句话**：这一列怎么存，入参就得怎么给。分开放迟早分叉——`workers/checks.py`
+    先写过一份，`services/indexing` 要用时面临三个选择（import worker 层、抄第三份、
+    悄悄少校验），前两个都破坏分层，第三个会写错时间。现在 worker 层从这儿 re-export。
+
+    不「顺手 `value.replace(tzinfo=None)`」：一个 aware 入参说明上游已经混了两套时钟，
+    把它洗成 naive 就是把故障藏起来。`now()` 取的是**会话时区**（实测把 MySQL 会话设成
+    `+08:00` 后立刻偏移 8 小时），所以偏移 8 小时的租约在元数据上完全看不出来。
+
+    抛 `ValueError` 而非 `AppError`：那是我们代码的形状 bug，不该伪装成一次 4xx。
+    """
+    if not isinstance(value, datetime):
+        raise ValueError(f"{name} 必须是 datetime（收到 {type(value).__name__}）")
+    if value.tzinfo is not None:
+        raise ValueError(
+            f"{name} 必须是 naive UTC（收到带时区的 {value.isoformat()}），"
+            "这一层的时间列按裸 UTC 存储，不做任何时区换算"
+        )
+    return value
+
+
 def table_args(*constraints: Any) -> tuple[Any, ...]:
     """把约束与 MySQL 表参数拼成 __table_args__ 期望的形状（不改传入对象）。"""
     return (*constraints, dict(MYSQL_TABLE_KWARGS))

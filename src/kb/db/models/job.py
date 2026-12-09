@@ -10,13 +10,27 @@
 
 两张表的领取查询形状不同（前者按 status+run_after，后者按 status+next_retry_at），
 索引分别建，不要为了省一个索引把它们合表。
+
+两张表的 `dedupe_key` 都是 **(tenant_id, dedupe_key) 唯一**，不是全库唯一（0003 之前是）。
+键由调用方拼，而调用方手里只有本租户的 id——全库唯一等于让 A 租户的键决定 B 租户的行：
+`services/acl/recompute.dedupe_key` 这类键看着安全（内嵌全局唯一的 document_id），
+但 P7 的部门/用户键内嵌的是 `external_dept_id`，那是**租户内**唯一的口径，撞上就是跨租户
+取回别人的行。谓词侧的同一条口径写在 `workers/queue.py`。
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, BigInteger, ForeignKey, Index, Integer, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..base import Base
@@ -52,8 +66,8 @@ class IngestJob(TimestampMixin, TenantMixin, Base):
     )
     # 任务参数（分块策略、批次大小等）。执行时以快照为准，不改配置就不重跑
     payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
-    # 幂等入队键：同一版本重复点导入只排一次队
-    dedupe_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    # 幂等入队键：同一版本重复点导入只排一次队。作用域是**本租户**，见下面的唯一约束
+    dedupe_key: Mapped[str | None] = mapped_column(String(128))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=DEFAULT_MAX_ATTEMPTS)
     # 退避与延时都靠它，不在应用侧 sleep
@@ -68,6 +82,11 @@ class IngestJob(TimestampMixin, TenantMixin, Base):
     __table_args__ = table_args(
         Index("ix_ingest_job_status_run_after", "status", "run_after"),
         Index("ix_ingest_job_kind_status", "kind", "status"),
+        # 键的作用域必须是租户，不是全库：键由调用方拼（`parse-{version_id}` 一类整数），
+        # 而 `version_id` 在租户内唯一才是它的本意。只按 dedupe_key 建全局唯一，A 租户排过的
+        # 键会让 B 租户要么**取回 A 那一行**（入队成了空操作，且拿别人的 payload 去跑），
+        # 要么撞成 IntegrityError。NULL 仍不参与去重（MySQL 唯一索引容纳多个 NULL）
+        UniqueConstraint("tenant_id", "dedupe_key", name="uq_ingest_job_tenant_dedupe_key"),
     )
 
 
@@ -83,7 +102,8 @@ class OutboxEvent(TimestampMixin, TenantMixin, Base):
     status: Mapped[str] = mapped_column(
         enum_column(OutboxStatus), nullable=False, default=OutboxStatus.PENDING.value
     )
-    dedupe_key: Mapped[str | None] = mapped_column(String(128), unique=True)
+    # 幂等键，作用域同样是本租户（见模块 docstring 与 IngestJob 上那条唯一约束的理由）
+    dedupe_key: Mapped[str | None] = mapped_column(String(128))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=DEFAULT_MAX_ATTEMPTS)
     next_retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime, index=True)
@@ -94,4 +114,5 @@ class OutboxEvent(TimestampMixin, TenantMixin, Base):
         Index("ix_outbox_event_status_retry", "status", "next_retry_at"),
         # 死信排查：只看某主题下投递失败的事件
         Index("ix_outbox_event_topic_status", "topic", "status"),
+        UniqueConstraint("tenant_id", "dedupe_key", name="uq_outbox_event_tenant_dedupe_key"),
     )

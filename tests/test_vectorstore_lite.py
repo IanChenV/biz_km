@@ -1,7 +1,8 @@
 """真连 Milvus Lite 跑一遍集合行为。
 
 这里断言的是「本机可证」的部分：建表、中文 BM25 召回、ARRAY 权限谓词、租户隔离、
-按 filter 删除、只更新 principals 的 partial_update。分析器用的就是 schema.py 里那份
+按 filter 删除、只更新 principals 的 partial_update，以及按 document_id 读回**全部版本**的
+权限版本（含 partial_update 写进去的那一列）。分析器用的就是 schema.py 里那份
 `{"tokenizer": {"type": "jieba"}}`，不做替换——替成 standard 只会测出一条永远召不回
 中文的假绿。jieba 已进 dev 依赖，缺包的机器整组跳过而不是给出假结论。
 
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from kb.core.config import Settings
-from kb.core.errors import ValidationError
+from kb.core.errors import ConflictError, ValidationError
 from kb.vectorstore import client as vc
 from kb.vectorstore import schema as vs
 from kb.vectorstore.filters import ChunkVisibility, enforce_visibility, visibility_expression
@@ -76,6 +77,7 @@ def _row(
     *,
     tenant_id: int = 7,
     document_id: int = 11,
+    version_id: int = 21,
     principals: tuple[str, ...] = ("department:3",),
     text: str = "差旅报销需提供发票原件",
 ) -> dict[str, object]:
@@ -84,7 +86,7 @@ def _row(
         "tenant_id": tenant_id,
         "kb_id": 1,
         "document_id": document_id,
-        "version_id": 21,
+        "version_id": version_id,
         "ordinal": chunk_id,
         "text": text,
         "dense": [0.1 * chunk_id] * DIM,
@@ -420,6 +422,309 @@ def test_delete_by_document_is_scoped_to_the_tenant(collection: MilvusClient) ->
     )
     assert vc.count_chunks(collection, collection=COLLECTION, tenant_id=7) == 2
     assert vc.count_chunks(collection, collection=COLLECTION, tenant_id=8) == 0
+
+
+# --- 分批入索引 + partial update 翻列（P3-2 第二轮的写入形状） ------------------
+
+
+#: 与 `services/acl/index_state.acl_version_of` 同量级的取值（60 位以内、远大于 0）
+GOLDEN_ACL_VERSION = 588957721830972125
+
+
+def _row_inactive(chunk_id: int, **overrides: object) -> dict[str, object]:
+    row = _row(chunk_id, **overrides)  # type: ignore[arg-type]
+    row["is_active"] = False
+    return row
+
+
+def test_read_indexed_rows_sees_the_version_it_was_asked_about(collection: MilvusClient) -> None:
+    """租户 + 版本两个条件都要进谓词：同租户的另一个版本是回滚依据，不能混进来。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2), _row_inactive(3, version_id=22)],
+        dim=DIM,
+    )
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert sorted(row.chunk_id for row in rows) == [1, 2]
+    assert {row.text_sha256 for row in rows} == {"0" * 64}
+    assert {row.embedding_model for row in rows} == {"m1"}
+    assert {row.is_active for row in rows} == {False}
+    # acl_version 回得来是「权限变了要重写主体集」这条判定的唯一前提：
+    # 这一列写进去却读不回来，等值比较就只能靠猜，而猜非零默认正好漏掉真变更
+    assert {row.acl_version for row in rows} == {1}
+
+
+def test_read_indexed_rows_sees_a_revoked_acl_version(collection: MilvusClient) -> None:
+    """正文与向量都不动，只把主体集换掉：读回必须能看出这是另一批权限。
+
+    这是「越权残留」那一档的形状：`text_sha256` 与 `embedding_model` 两个判据在这里
+    完全相同，只有 `acl_version` 会动。少读这一列，编排就会判定整版可复用，
+    而索引里的 principals 停在撤销之前。
+    """
+    revoked = _row_inactive(1)
+    revoked["acl_version"] = GOLDEN_ACL_VERSION
+    vc.upsert_chunks(collection, collection=COLLECTION, rows=[revoked], dim=DIM)
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert rows[0].text_sha256 == "0" * 64
+    assert rows[0].embedding_model == "m1"
+    assert rows[0].acl_version == GOLDEN_ACL_VERSION
+
+
+def test_read_indexed_rows_does_not_cross_tenants(collection: MilvusClient) -> None:
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2, tenant_id=8)],
+        dim=DIM,
+    )
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert [row.chunk_id for row in rows] == [1]
+
+
+def test_read_indexed_rows_reports_a_page_that_hit_the_ceiling(collection: MilvusClient) -> None:
+    """limit 撞上回包条数就抛错，不猜「大概齐了」。
+
+    这一条在 Lite 上能证是因为 Lite 认 limit；服务端的窗口口径仍未实测，
+    所以它是「哨件按我们的计数生效」的证据，不是「服务端也会这样」的证据。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="分页"):
+        vc.read_indexed_rows(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, page_limit=2
+        )
+
+
+# --- 按文档读权限版本（ACL 物化轮的读形状）------------------------------------
+
+
+def test_read_indexed_acl_states_spans_every_version_of_the_document(
+    collection: MilvusClient,
+) -> None:
+    """document 级谓词真的把**另一个版本**的行也读回来，替身证不了这件事。
+
+    `IndexStub` 认这条 filter 是我们自己写的正则；Lite 在这里是唯一能说出「服务端确实按
+    document_id 过滤，而不是把它当不认识的字段静默返回空」的一方。回包空在这条链上是
+    最坏的失败形状——编排会汇报一次干净的 `NOTHING_INDEXED`，历史版本就此停在旧主体集。
+    """
+    history = _row_inactive(2, version_id=22)
+    # `_row` 的构造器不收 acl_version（写死的 1 就是「未重写过」），换值只能建好后改这一列
+    history["acl_version"] = GOLDEN_ACL_VERSION
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[
+            _row_inactive(1),
+            history,
+            _row_inactive(3, document_id=12),
+            _row_inactive(4, tenant_id=8),
+        ],
+        dim=DIM,
+    )
+
+    states = vc.read_indexed_acl_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+
+    assert sorted(state.chunk_id for state in states) == [1, 2]
+    # 两行的版本不同却各自读回自己的值：说明是逐行取值，不是整批共用一个数
+    assert {state.chunk_id: state.acl_version for state in states} == {
+        1: 1,
+        2: GOLDEN_ACL_VERSION,
+    }
+
+
+def test_read_indexed_acl_states_reads_back_a_version_written_by_partial_update(
+    collection: MilvusClient,
+) -> None:
+    """`partial_update` 只带 `{chunk_id, principals, acl_version}`，版本列必须真落住。
+
+    这是权限同步成立与否的**唯一**可观测点：主体集是新的而版本没记上，下一轮读成
+    「版本没动」，撤销就永久滞留，且没有任何一行看起来不对劲。替身里那一列是我们自己
+    update 进去的，只有真引擎能证明服务端接受了这次 partial update。
+    """
+    vc.upsert_chunks(collection, collection=COLLECTION, rows=[_row_inactive(1)], dim=DIM)
+
+    vc.rewrite_chunk_principals(
+        collection,
+        collection=COLLECTION,
+        updates={1: ("department:3", "user:9")},
+        acl_version=GOLDEN_ACL_VERSION,
+    )
+
+    states = vc.read_indexed_acl_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+    assert [state.acl_version for state in states] == [GOLDEN_ACL_VERSION]
+
+
+def test_read_indexed_acl_states_reports_a_page_that_hit_the_ceiling(
+    collection: MilvusClient,
+) -> None:
+    """截断哨件在真 Lite 上按我们传的 limit 生效（服务端窗口口径仍未实测）。
+
+    这里漏刷的形状比 `read_indexed_rows` 更坏：漏读的行不进 updates，而它的
+    `acl_version` 停在旧值，从此再没有人知道它被漏掉了。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="分页"):
+        vc.read_indexed_acl_states(
+            collection, collection=COLLECTION, tenant_id=7, document_id=11, page_limit=2
+        )
+
+
+def test_read_indexed_acl_states_is_empty_before_the_document_was_indexed(
+    collection: MilvusClient,
+) -> None:
+    """没 embed 过的文档就是零行——编排据此报 `NOTHING_INDEXED`，这里不能抛。"""
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(3, document_id=12)], dim=DIM
+    )
+
+    assert (
+        vc.read_indexed_acl_states(collection, collection=COLLECTION, tenant_id=7, document_id=11)
+        == ()
+    )
+
+
+def test_activate_chunks_flips_only_the_flag(collection: MilvusClient) -> None:
+    """整版放行只改可见性：正文、向量、主体集都得留在原样。
+
+    这是「reused 行的向量不必重新算」的前提——翻列若把 dense 顶成空，
+    索引里就留下一块能召回但算错距离的行。
+    """
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1, principals=("department:3",))],
+        dim=DIM,
+    )
+
+    assert (
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1]
+        )
+        == 1
+    )
+
+    stored = collection.query(
+        COLLECTION,
+        filter="chunk_id == 1",
+        output_fields=[vs.TEXT_FIELD, vs.DENSE_FIELD, vs.PRINCIPALS_FIELD, "is_active"],
+    )
+    assert stored[0]["is_active"] is True
+    assert stored[0][vs.TEXT_FIELD] == "差旅报销需提供发票原件"
+    assert stored[0][vs.DENSE_FIELD] == pytest.approx([0.1] * DIM)
+    assert stored[0][vs.PRINCIPALS_FIELD] == ["department:3"]
+
+
+def test_activated_chunk_becomes_retrievable(collection: MilvusClient) -> None:
+    """翻列必须立刻影响过滤结果，否则「分批入索引 + 最后放行」这条路没有意义。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1, text="差旅报销需要提供发票原件")],
+        dim=DIM,
+    )
+    expr = visibility_expression(
+        ChunkVisibility.build(tenant_id=7, principal_refs=("department:3",))
+    )
+    assert collection.query(COLLECTION, filter=expr) == []
+
+    vc.activate_chunks(collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1])
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter=expr)] == [1]
+    assert [hit["chunk_id"] for hit in _sparse_hits(collection, "差旅报销", expr=expr)] == [1]
+
+
+def test_activate_chunks_refuses_a_foreign_id_without_writing_anything(
+    collection: MilvusClient,
+) -> None:
+    """partial_update 是按键写的，谓词拦不住它——回读归属是唯一防线。
+
+    放行别人的行是越权；而给一个索引里不存在的 id 发 partial_update，
+    最坏情形是造出一行没有向量的残缺记录，之后每次检索都带着它。
+    """
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2, tenant_id=8)],
+        dim=DIM,
+    )
+
+    with pytest.raises(ConflictError, match="chunk_id=9"):
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 9]
+        )
+
+    assert collection.query(COLLECTION, filter="chunk_id == 9") == []
+    assert [
+        row["chunk_id"] for row in collection.query(COLLECTION, filter="is_active == true")
+    ] == []
+
+
+def test_activate_chunks_cannot_flip_another_tenants_row(collection: MilvusClient) -> None:
+    """id 是全局主键，所以「碰巧存在」不构成放行理由；租户 8 的行必须留在不可见。"""
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(2, tenant_id=8)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="chunk_id=2"):
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[2]
+        )
+
+    stored = collection.query(COLLECTION, filter="chunk_id == 2", output_fields=["is_active"])
+    assert stored[0]["is_active"] is False
+
+
+def test_delete_chunk_ids_removes_only_the_named_rows(collection: MilvusClient) -> None:
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2), _row_inactive(3)],
+        dim=DIM,
+    )
+
+    assert (
+        vc.delete_chunk_ids(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 3]
+        )
+        == 2
+    )
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")] == [2]
+
+
+def test_delete_chunk_ids_leaves_another_versions_rows(collection: MilvusClient) -> None:
+    """旧版本的 active 行是回滚依据：按 id 删不能顺手把它们带走。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row(1, version_id=21), _row(2, version_id=22)],
+        dim=DIM,
+    )
+
+    assert (
+        vc.delete_chunk_ids(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 2]
+        )
+        == 1
+    )
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")] == [2]
 
 
 def test_search_needs_the_collection_loaded(collection: MilvusClient) -> None:

@@ -154,6 +154,11 @@ def make_version(
     return version
 
 
+#: 工厂默认的重切摘要。用 `f` * 64 而不是 `0` * 64，是为了与 `text_sha256` 的默认值**区分开**：
+#: 两者相同会让「忘了传 digest、列落成空串」与「传了」在某些断言里长得一样。
+FACTORY_CONFIG_DIGEST = "f" * 64
+
+
 def make_chunk(
     session: Session,
     tenant: Tenant,
@@ -171,6 +176,11 @@ def make_chunk(
         char_count=len(text),
         embedding_model="text-embedding-v3",
         text_sha256="0" * 64,
+        # 两个新列给真值而不是让库里的默认兜住：`chunking_config_sha256` 的 `DEFAULT ''`
+        # 是给迁移前的历史行准备的哨件，工厂造的行是「今天新写的」，让它带空串就等于
+        # 用「未记录」的姿态混过所有断言
+        chunking_config_sha256=FACTORY_CONFIG_DIGEST,
+        node_indices=[ordinal],
         **kwargs,  # type: ignore[arg-type]
     )
     session.add(chunk)
