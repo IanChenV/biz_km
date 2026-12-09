@@ -87,6 +87,18 @@ class Settings(BaseSettings):
     breaker_open_seconds: float = Field(default=30.0, gt=0)
     breaker_max_open_seconds: float = Field(default=300.0, gt=0)
 
+    # --- Embedding 作业的传输形状 ---
+    # `embedding_batch_size` 的默认 10 是**保守占位，不是实测结论**：compatible-mode
+    # `/embeddings` 的真实上限本机无凭据只能拿 401（`tools/probe_embeddings.py` 带凭据量，
+    # 量到就回填 CLAUDE.md「模型接入」）。上界 256 挡的是「一次把整版塞进一个请求」——那不会
+    # 报错，只是让 `embed_batch` 的「一批失败只重一批」退化成「一批失败重跑整版」，
+    # 与它想避免的事一模一样（`llm/embeddings.py` 第 1 条）。
+    # 退避曲线刻意**不分两套**（复用 `llm_retry_base_ms` / `llm_retry_cap_ms`）：那是同一把
+    # 上游捶打的节奏，两个数迟早漂移，而漂移的表现是「这次等了 4 秒」有两个答案。
+    embedding_batch_size: int = Field(default=10, ge=1, le=256)
+    embedding_timeout_seconds: float = Field(default=60.0, gt=0)
+    embedding_max_attempts: int = Field(default=3, ge=1, le=5)
+
     # --- 企业微信 ---
     wecom_corp_id: str = ""
     wecom_agent_id: str = ""

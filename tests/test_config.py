@@ -136,3 +136,49 @@ def test_contradictory_budgets_fail_at_construction(
 def test_matching_budgets_are_accepted(overrides: dict[str, object]) -> None:
     """反方向也要测：把 `<=` 写成 `>=` 时，只有正例能让它变红。"""
     build(**overrides)  # 不抛即通过
+
+
+# ---------------------------------------------------------------------------
+# Embedding 的传输形状：单边界的三个字段
+# ---------------------------------------------------------------------------
+
+#: (字段, 边界值)。四个都是「刚好在闸口上」的取值——只测中间值测不出 `le` 写成了 `lt`。
+_EMBEDDING_EDGES: tuple[tuple[str, object], ...] = (
+    ("embedding_batch_size", 1),
+    ("embedding_batch_size", 256),
+    ("embedding_timeout_seconds", 0.001),
+    ("embedding_max_attempts", 1),
+    ("embedding_max_attempts", 5),
+)
+
+#: (字段, 越界值)。`0` 那一族是「不抛就等于允许一次请求发 0 条正文」的形状。
+_EMBEDDING_VIOLATIONS: tuple[tuple[str, object], ...] = (
+    ("embedding_batch_size", 0),
+    ("embedding_batch_size", 257),
+    ("embedding_timeout_seconds", 0),
+    ("embedding_timeout_seconds", -1.0),
+    ("embedding_max_attempts", 0),
+    ("embedding_max_attempts", 6),
+)
+
+
+@pytest.mark.parametrize(("field", "value"), _EMBEDDING_EDGES)
+def test_embedding_budget_edges_are_accepted(field: str, value: object) -> None:
+    assert getattr(build(**{field: value}), field) == value
+
+
+@pytest.mark.parametrize(("field", "value"), _EMBEDDING_VIOLATIONS)
+def test_embedding_budget_violations_name_the_field_they_came_from(
+    field: str, value: object
+) -> None:
+    """越界要当场炸，且报错点得出**是哪个字段**。
+
+    `EMBEDDING_BATCH_SIZE=0` 若被收下，表现不是启动失败而是「一次请求发 0 条正文」，一路走到
+    `embed_batch` 才以空向量或除零的形状出现——那一串里没有 env 键名，运维无从连回配置。
+    pydantic 自己就带字段路径（这里是 `ValueError` 分支才需要手写大写键名），因此断的是
+    小写字段名，不是再造一条文案。
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        build(**{field: value})
+
+    assert field in str(excinfo.value)
