@@ -1,0 +1,129 @@
+"""权限触发点 → 一条 `ACL_RECOMPUTE` 作业：要不要排队只在这里判一次。
+
+`services/acl/recompute.py` 从 P1 起就带着 `plan_for` / `enqueues_job` / `dedupe_key` 这套
+「计划与键的词汇」，但**零消费者**——计划表画好了而没人照着排队，等于撤销仍然没有路径生效。
+本模块是那张表进 `workers/` 的唯一入口，也是 `enqueues_job()` 的第一个消费者。
+
+放在 `workers/` 而不是 `services/acl/`：`services/*` 今天**一条都不 import** `workers/*`
+（入队是进程侧的事，权限判定不该顺带把任务队列撒进每个调用点），本轮不为任何模块破例。
+
+四条口径：
+
+1. **不该排队返回 `None`，不抛错。** 四个组织事件（部门移动、调岗、标签改归属、离职）的计划
+   是「只让查询期主体缓存失效」，落一行 job 反而是**错**的：排队会把收权推迟到「有 worker 领到
+   它」那一刻，而那个窗口里文档照旧可见。调用方读 `None` 为「本次没有异步动作」。
+2. **`batch` 必填，键的三段缺一不可。** `ingest_job` 的终态行只改状态、不删行，因此
+   `(tenant_id, dedupe_key)` 的唯一约束与 outbox 那条同样是**永久**的。键里若只有
+   (触发点, 文档)，「一周后同一文档又收了一次权」会被判成重复事件丢掉——撤销静默不生效，
+   正是最难查的那类越权。完整推理在 `recompute.dedupe_key` 的 docstring 里，这里只留消费点。
+3. **payload 只带 `trigger`，不带业务事实。** 与 `handlers.py` 第一条成对：快照是排队那一刻的
+   意图，handler 跑起来时主体集可能又变了。`document_id` 走**列**而不是塞进 payload——它是
+   `queue._require_target` 的校验对象（不存在 / 跨租户 → 409），也是领取快照里的坐标；
+   藏在 payload 里就没人校验它属不属于本租户。
+4. **`version_id` 恒为 `None`。** ACL 的作用域是文档（`document_acl.document_id`），索引重写
+   覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行）。带 version_id 会把 EMBED 那套
+   「一版一条」的坐标语义混进来，而「只刷这一版」恰是撤销滞留的形状。
+
+只 flush 不 commit（`enqueue` 自己就是只 flush，本层不越过它）：改档位与排任务必须在调用方
+同一个 unit of work 里一起落住或一起回滚。「档位已写进 MySQL 而任务丢了」没有重试入口——
+那批索引会一直停在旧主体集上，而库面上看着完全正确。
+
+**今天本模块零生产调用方**（授权的 REST 端点属 P6、通讯录回调属 P7）。接入时必须带的信息：
+`batch` 在同批事件内稳定、跨批不同（uuid / 企微事件 id / 同步批次 id 都行）。
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from ..services.acl import (
+    AclTrigger,
+    dedupe_key,
+    enqueues_job,
+    plan_for,
+)
+from .checks import require_positive_id
+from .queue import enqueue
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from ..db.models import IngestJob
+
+__all__ = ["TRIGGER_PAYLOAD_KEY", "dispatch_acl_change"]
+
+#: `payload` 里唯一的键：这条 job 因哪个触发点排起来。
+#:
+#: 与 `handlers.EXPECTED_CHUNKS_KEY` 同类，但**有生产者**（就是本模块）。键名写在派发侧而不是
+#: handler 侧，因为「谁负责写它」在这里；handler 只读它做对账留痕，不参与判定（见那里的
+#: `_report_acl_drift`）。注册点若要把这个键名喂给 handler，从本模块 import。
+TRIGGER_PAYLOAD_KEY = "trigger"
+
+
+def dispatch_acl_change(
+    session: Session,
+    *,
+    tenant_id: int,
+    trigger: AclTrigger,
+    document_id: int,
+    batch: str,
+) -> IngestJob | None:
+    """按触发点排一条 `ACL_RECOMPUTE`；该触发点不排队就返回 `None`。
+
+    返回的是 `enqueue` 的那一行——**新建的或既有的那一条，两者不可区分**（同批内第二次派发，
+    比如一次导入既改了档位又加了授权，会回读同一行）。本层不为「到底新排了几条」开接口：
+    调用方要这个数就自己带个计数器进 `batch`，或在派发点记日志。把它做成返回值的一部分会让
+    「既有的那条也算一次派发成功」这种读法混进每个入口，而那正是幂等**应该**看起来的样子。
+
+    守卫的顺序是硬的：三个形状守卫排在任何查询之前。`dedupe_key` **不能**替掉前两条——实测
+    `document_id=True` 会通过它的 `<= 0` 判定并把键拼成 `...:grant_added:True:x`（与
+    `7` 是两个键 ⇒ 同一文档排两条 job，而幂等正是这个键唯一的作用），`document_id="7"` 则
+    在里面抛裸 `TypeError`。两类都不是 4xx，也指不回是哪一列。
+    """
+    tenant = require_positive_id("tenant_id", tenant_id)
+    document = require_positive_id("document_id", document_id)
+    resolved = _require_trigger(trigger)
+    if not enqueues_job(resolved):
+        return None
+
+    plan = plan_for(resolved)
+    kind = plan.job_kind
+    if kind is None:  # pragma: no cover - 与上面那句读的是同一张表的同一列
+        # 只在有人把 `enqueues_job` 或计划表改成两者不一致时到这儿。留着是为了让**那种**改动
+        # 报成一句指向计划表的话，而不是把 None 交给 `enqueue` 的 `_require_kind` 去拒。
+        raise ValueError(
+            f"触发点 {resolved.value} 的计划自相矛盾：enqueues_job 为真而 job_kind 为空"
+        )
+
+    if not isinstance(batch, str):
+        # `dedupe_key` 先做 `batch.strip()`，None 进去是一句裸 AttributeError
+        raise ValueError(f"batch 必须是字符串（收到 {type(batch).__name__}）")
+    key = dedupe_key(resolved, document, batch=batch)
+
+    return enqueue(
+        session,
+        tenant_id=tenant,
+        kind=kind,
+        dedupe_key=key,
+        payload={TRIGGER_PAYLOAD_KEY: resolved.value},
+        document_id=document,
+        version_id=None,
+    )
+
+
+def _require_trigger(value: object) -> AclTrigger:
+    """把触发点收进枚举。**必须在这儿做**，不能指望 `plan_for` 替你报错。
+
+    `AclTrigger` 是 `StrEnum`，实例与它的 value 哈希相同（实测 `hash(...) == hash("grant_added")`，
+    且 `PLAN_TABLE` 按裸串取值命中）。于是传裸串时 `enqueues_job` 照样放行，一路走到
+    `dedupe_key` 取 `trigger.value` 才炸一句 `AttributeError: 'str' object has no attribute
+    'value'`——既不是 4xx（`core/errors.py` 只映射 `AppError`），也不指向触发点这一格。
+    一次构造期转换顺带做完两件事：认 value（裸串在这里就变成成员），以及把**不认识**的值以
+    `ValueError` 挡在任何查询与写入之前。与 `queue._require_kind` 同一个形状、同一句文案结构。
+    """
+    if isinstance(value, AclTrigger):
+        return value
+    try:
+        return AclTrigger(value)  # type: ignore[arg-type]
+    except ValueError as exc:
+        raise ValueError(f"trigger 必须是 AclTrigger 或其 value（收到 {value!r}）") from exc

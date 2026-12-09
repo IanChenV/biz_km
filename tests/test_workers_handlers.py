@@ -1,7 +1,8 @@
-"""第一个真实 handler 的接缝断言：坐标取自领取快照、事实取自库、提交归 `run_once`。
+"""两个真实 handler 的接缝断言：坐标取自领取快照、事实取自库、提交归 `run_once`。
 
-编排本身（步骤顺序、中断路径、RPC 形状）在 `test_indexing_vectorize.py`，服务端语义在
-`test_indexing_vectorize_lite.py`。本文件只管那道**接缝**，分节与下面的分组一一对应，
+编排本身（步骤顺序、中断路径、RPC 形状）在 `test_indexing_vectorize.py` 与
+`test_services_indexing_acl_sync.py`，服务端语义在 `test_indexing_vectorize_lite.py`。
+本文件只管那道**接缝**，分节与下面的分组一一对应，
 每组各对应一个「接错了也不会红」的形状：
 
 1. **事务归属**：READY 的写入必须与 job 的结算落在**同一次提交**里，而领取自己
@@ -12,12 +13,16 @@
    版本属于**另一个租户**、`document_acl` 还没物化。前一种由 handler 自己判，中间两种必须让它
    走到 `vectorize_version` 的对账才炸——而后两种炸法只有「透传快照」才存在：总是现读
    document_id 会让 `_read_version_state` 那句归属比对退化成永真式。未物化那条排在
-   `ensure_collection` 之前：今天全仓没有任何代码写 `document_acl`，所以生产里跑 EMBED
-   最常见的就是这条 409，它不该留下半版索引现场。
+   `ensure_collection` 之前：物化只在 ACL_RECOMPUTE 里跑，所以「先 embed 后配权限」的顺序下
+   生产最常见的就是这条 409，它不该留下半版索引现场。
 3. **payload 只是对账材料**：`expected_chunks` 与库里现数不符**不改变判定**，
    只经 `on_drift` 留一条痕；痕里不回显原始值（那是 JSON 列，可以装任意长文本，而
    `on_drift` 的去向通常是日志）。不接观察者就等于不记，也不炸。
 4. **重放**：同一版本跑第二遍不重算向量——`attempts` 意味着重跑是常态路径，而判据在索引那边。
+5. **ACL_RECOMPUTE 那一半**：同一条 job 里先物化 `document_acl` 再把主体集投影进索引。种子
+   **不手写授权行**（与 1~4 节的 `plant_vectorizable` 相反）——那张表的第一个生产者就是被测对象，
+   替它写好等于把那一跳糊上。另外三件：MySQL 写与结算同一次提交、索引 RPC 抛错时物化行一起作废、
+   两族留痕都不改变结果。
 
 `_TRANSACTION_QUOTA`（`test_workers_claim.py`）与「worker 层不 import Settings」两条门禁按
 `workers/*.py` glob 自动覆盖 `handlers.py`，所以这里不需要第三份结构断言。
@@ -36,20 +41,29 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import String, cast, create_engine, event, select
+from sqlalchemy import String, cast, create_engine, event, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+import factories as f
+from acl_materialize_support import acl_rows
 from kb.core.errors import ConflictError
 from kb.db.base import Base
-from kb.db.models import Chunk, Document, DocumentVersion, IngestJob
-from kb.db.models.enums import JobKind, JobStatus, PrincipalType
+from kb.db.models import Chunk, Document, DocumentAcl, DocumentVersion, IngestJob
+from kb.db.models.enums import AclLevel, AclSource, JobKind, JobStatus, PrincipalType
 from kb.llm.call import ModelCallError
 from kb.llm.embeddings import BatchReport
 from kb.llm.policy import RetryPolicy
+from kb.services.acl import AclTrigger, acl_version_of
+from kb.services.indexing import AclSyncOutcome, AclSyncResult
 from kb.services.indexing.errors import VectorWriteStateError
 from kb.workers import ClaimedJob, JobHandler, JobRunResult, JobStateError, enqueue, run_once
-from kb.workers.handlers import EXPECTED_CHUNKS_KEY, build_embed_handler
+from kb.workers.dispatch import TRIGGER_PAYLOAD_KEY
+from kb.workers.handlers import (
+    EXPECTED_CHUNKS_KEY,
+    build_acl_recompute_handler,
+    build_embed_handler,
+)
 from stubs import (
     BATCH,
     DIM,
@@ -200,13 +214,14 @@ def _enqueue(
     engine: Engine,
     ids: SimpleNamespace,
     *,
+    kind: JobKind = JobKind.EMBED,
     payload: dict[str, Any] | None = None,
     document_id: Any = _KEEP,
     version_id: Any = _KEEP,
     dedupe_key: Any = _KEEP,
     max_attempts: int = 1,
 ) -> int:
-    """排一条 EMBED 并**提交**——`run_once` 要领的是一行已提交的 pending。
+    """排一条并**提交**——`run_once` 要领的是一行已提交的 pending。默认 EMBED。
 
     `document_id=None` / `version_id=None` 是「快照没记这个坐标」的形状，走的是 `enqueue`
     合法的入参（那两列可空）。坐标不对得上的那种脏行造不出来，见 `_raw_job`。
@@ -215,8 +230,8 @@ def _enqueue(
         job = enqueue(
             session,
             tenant_id=ids.tenant_id,
-            kind=JobKind.EMBED,
-            dedupe_key=f"embed-{ids.version_id}" if dedupe_key is _KEEP else dedupe_key,
+            kind=kind,
+            dedupe_key=(f"{kind.value}-{ids.version_id}" if dedupe_key is _KEEP else dedupe_key),
             payload=payload,
             document_id=ids.document_id if document_id is _KEEP else document_id,
             version_id=ids.version_id if version_id is _KEEP else version_id,
@@ -232,6 +247,7 @@ def _raw_job(
     tenant_id: int,
     document_id: int | None,
     version_id: int,
+    kind: JobKind = JobKind.EMBED,
     max_attempts: int = 1,
 ) -> int:
     """绕过 `enqueue` 直接写一行：坏坐标的形状只有这么造得出来。
@@ -239,11 +255,14 @@ def _raw_job(
     `_require_target` 会拦「document 与 version 不对得上」以及跨租户，而**库里已经躺着这么一行**
     正是 handler 要防的形态（有人直接改表，或入队之后别的作业动了行）。用直写而不是「先 enqueue
     再 UPDATE」：后者同样绕过校验，却多一次提交而不多一份信息。
+
+    `kind` 是给 ACL_RECOMPUTE 那一节留的：「一个指向不存在版本的权限作业」只能这么造，因为
+    `dispatch_acl_change` 恒写 `version_id=None`，而那恰好是「handler 到底看没看这格」最强的探针。
     """
     with Session(engine) as session:
         job = IngestJob(
             tenant_id=tenant_id,
-            kind=JobKind.EMBED.value,
+            kind=kind.value,
             status=JobStatus.PENDING.value,
             document_id=document_id,
             version_id=version_id,
@@ -312,9 +331,12 @@ def _handler(
     )
 
 
-def _drive(engine: Engine, handler: JobHandler) -> tuple[JobRunResult, ...]:
+def _drive(
+    engine: Engine, handler: JobHandler, *, kind: JobKind = JobKind.EMBED
+) -> tuple[JobRunResult, ...]:
+    """推进一步。`handlers` 只装一种 kind——另一类任务领不到，正是「谁接哪类活」的形状。"""
     with Session(engine) as session:
-        return run_once(session, worker_id=WORKER, now=T0, handlers={JobKind.EMBED: handler})
+        return run_once(session, worker_id=WORKER, now=T0, handlers={kind: handler})
 
 
 def _version_state(session: Session, version_id: int) -> tuple[str | None, Any]:
@@ -593,8 +615,11 @@ def test_an_unmaterialized_document_is_refused_before_the_collection_is_built(
 ) -> None:
     """没有 `document_acl` 行 → 409，且**不建集合**。
 
-    这是生产里 EMBED 今天最常见的失败（全仓还没有任何代码写 `document_acl`，物化属 ACL 那一轮）。
     排在 `ensure_collection` 之前是有意的：一个没配权限的文档不该先在向量库里留下一个空集合。
+
+    `document_acl` 的生产者本轮已交付（`materialize_document_acl`，见第 5 节），但它只在
+    ACL_RECOMPUTE 里跑。所以「先导入排队 EMBED、授权还没重算」这个顺序在生产里照样是常态，
+    这条 409 仍然要说成「权限链没接上」而不是「embedding 坏了」。
     """
     ids = _seed(engine, grants=())
     _enqueue(engine, ids)
@@ -771,3 +796,645 @@ def test_a_second_job_for_the_same_version_computes_no_vectors(engine: Engine) -
         assert _version_state(session, ids.version_id) == ("ready", CLOCK)
         assert _active_flags(session, ids) == [True, True, True]
     assert index.visible_ids() == sorted(ids.chunk_ids)
+
+
+# ---------------------------------------------------------------------------
+# 5. ACL_RECOMPUTE：物化 → 投影
+# ---------------------------------------------------------------------------
+
+#: 种进索引的「撤销前」主体集与它的指纹。**用 `acl_version_of` 现算，不写死一个数**：那批行的
+#: `(principals, acl_version)` 必须自洽，否则「按版本判要不要重写」与「按主体集判」两种实现都
+#: 能过关，而只有前者是本轮的口径（`acl_sync` 口径 2）。
+PRIOR = ("user:9",)
+PRIOR_VERSION = acl_version_of(PRIOR)
+
+
+def _seed_acl(
+    engine: Engine,
+    *,
+    level: AclLevel = AclLevel.DEPARTMENT,
+    with_author: bool = True,
+    with_dept: bool = True,
+    slug: str = "acme",
+) -> SimpleNamespace:
+    """种一个「已 embed 过、权限待对齐」的现状，且**不手写 `document_acl`**。
+
+    与 `_seed` 的区别正是本节要证的第一件事：那几行授权是 handler 自己物化出来的，不是测试替它
+    写好的。`plant_vectorizable` 手写主体集是读侧用例的取巧（本轮之前全仓没有生产者），留到这里
+    等于把被测的那一跳糊上——「物化跑没跑」与「物化跑对了没有」都再也看不出来。
+
+    分块照旧 `is_active=False`、版本照旧 `pending`：本轮不碰放行，断「没碰」得有前提。
+    """
+    with Session(engine) as session:
+        tenant = f.make_tenant(session, slug)
+        kb = f.make_kb(session, tenant)
+        author = f.make_user(session, tenant, "author") if with_author else None
+        dept = f.make_department(session, tenant, 100, "平台部") if with_dept else None
+        document = f.make_document(
+            session,
+            tenant,
+            kb,
+            acl_level=level.value,
+            created_by=None if author is None else author.id,
+            owner_dept_id=None if dept is None else dept.id,
+        )
+        version = f.make_version(session, tenant, document, chunk_count=len(TEXTS))
+        chunks = [
+            f.make_chunk(session, tenant, version, ordinal=index, text=text, is_active=False)
+            for index, text in enumerate(TEXTS)
+        ]
+        session.commit()
+        return SimpleNamespace(
+            tenant_id=int(tenant.id),
+            kb_id=int(kb.id),
+            document_id=int(document.id),
+            version_id=int(version.id),
+            chunk_ids=tuple(int(chunk.id) for chunk in chunks),
+            author_id=None if author is None else int(author.id),
+            dept_id=None if dept is None else int(dept.id),
+        )
+
+
+def _withdraw_document_facts(engine: Engine, document_id: int) -> None:
+    """抹掉文档的作者与归属部门——一次真实的「收窄到零」，而不是手写一张空的授权表。
+
+    走 UPDATE 而不是重种一篇文档：要的是「同一篇文档、同一批分块、索引里已经有行」这个现场，
+    换一篇就把 `document_acl` 的第一轮产出抹平了，而那一轮正是本节其余用例的对照物。
+    直写 `Document` 一列（不经 ORM 实体）也不会惊动 `acl_level` 那个 `enum_column`。
+    """
+    with Session(engine) as session:
+        session.execute(
+            update(Document)
+            .where(Document.id == document_id)
+            .values(created_by=None, owner_dept_id=None)
+        )
+        session.commit()
+
+
+def _target(ids: SimpleNamespace) -> tuple[str, ...]:
+    """`_seed_acl` 那个现状应有的主体集，按 `effective_document_principals` 的三条规则手推。
+
+    手推而不是调被测函数：调它就等于让断言去比「函数 == 函数」，档位规则改坏了两侧一起改，
+    这条用例永远绿。字面形状（`department:{id}` / `user:{id}`）就是 `principal_ref` 的输出。
+    """
+    refs: set[str] = set()
+    if ids.dept_id is not None:
+        refs.add(f"{PrincipalType.DEPARTMENT.value}:{ids.dept_id}")
+    if ids.author_id is not None:
+        refs.add(f"{PrincipalType.USER.value}:{ids.author_id}")
+    return tuple(sorted(refs))
+
+
+def _index_row(
+    chunk_id: int,
+    ids: SimpleNamespace,
+    *,
+    principals: tuple[str, ...] = PRIOR,
+    acl_version: int = PRIOR_VERSION,
+    active: bool = True,
+) -> dict[str, Any]:
+    """一行**完整**的索引行（与 `test_services_indexing_acl_sync.py` 同一份形状与同一份理由）。
+
+    带满字段不是装饰：本节要断「没碰」的那几列（`is_active` / `text` / `dense` /
+    `embedding_model` / `version_id`）必须先在场，才断得出它没被改。窄到只剩权限两列的用例会把
+    「顺手整行覆盖」洗成看不见——那正是把这次写做成 partial 的意义所在。
+    """
+    return {
+        "chunk_id": chunk_id,
+        "tenant_id": ids.tenant_id,
+        "kb_id": ids.kb_id,
+        "document_id": ids.document_id,
+        "version_id": ids.version_id,
+        "ordinal": 0,
+        "text": f"正文 {chunk_id}",
+        "dense": [0.0] * DIM,
+        "principals": list(principals),
+        "is_active": active,
+        "embedding_model": MODEL,
+        "text_sha256": f"{chunk_id:064x}",
+        "acl_version": acl_version,
+    }
+
+
+def _stub_with(*rows: dict[str, Any]) -> IndexStub:
+    """建好集合的替身：本节的现场是「EMBED 早把集合建了，本轮只改权限」。
+
+    必须走 `mark_collection_exists`——直接塞 `rows` 改不到 `_exists`，于是每条用例都以
+    INDEX_ABSENT 收场，而那种红看起来像「编排没读到行」，不像「替身少了一步」。
+    """
+    stub = IndexStub()
+    stub.mark_collection_exists()
+    for row in rows:
+        stub.rows[int(row["chunk_id"])] = dict(row)
+    return stub
+
+
+def _enqueue_acl(
+    engine: Engine,
+    ids: SimpleNamespace,
+    *,
+    payload: Any = _KEEP,
+    **overrides: Any,
+) -> int:
+    """按 `dispatch_acl_change` 的形状排一条权限作业：坐标只有 document，`version_id` 恒为 None。
+
+    不走真派发而手填 `enqueue`，是为了让本节与 1~4 节共用同一套种子与断言入口。派发本身
+    （该不该排、键怎么拼、坏形状）由 `test_workers_acl_dispatch.py` 钉。
+    """
+    return _enqueue(
+        engine,
+        ids,
+        kind=JobKind.ACL_RECOMPUTE,
+        version_id=None,
+        payload=(
+            {TRIGGER_PAYLOAD_KEY: AclTrigger.GRANT_REVOKED.value} if payload is _KEEP else payload
+        ),
+        **overrides,
+    )
+
+
+def _acl_handler(
+    index: IndexStub,
+    *,
+    drift: list[Any] | None = None,
+    reports: list[AclSyncResult] | None = None,
+) -> JobHandler:
+    """装一个 ACL_RECOMPUTE handler。同样不碰 Settings：标量在这里手填。"""
+    return build_acl_recompute_handler(
+        client=index,
+        collection=COLLECTION,
+        clock=lambda: CLOCK,
+        on_report=None if reports is None else reports.append,
+        on_drift=None if drift is None else drift.append,
+    )
+
+
+def _acl_timestamps(session: Session, document_id: int) -> list[tuple[Any, Any]]:
+    """`document_acl` 每行的 `(created_at, updated_at)`，按 id 升序。"""
+    return [
+        (row[0], row[1])
+        for row in session.execute(
+            select(DocumentAcl.created_at, DocumentAcl.updated_at)
+            .where(DocumentAcl.document_id == document_id)
+            .order_by(DocumentAcl.id)
+        ).all()
+    ]
+
+
+def _calls(index: IndexStub) -> list[str]:
+    """发出去的 RPC 名字序列。「读了什么、写了几批、有没有整行覆盖」一眼看全。"""
+    return [label for label, _kwargs in index.calls]
+
+
+def test_the_run_projects_the_materialized_set_into_every_index_row(engine: Engine) -> None:
+    """一趟跑完：`document_acl` 是物化写出来的，索引三行都被推到目标主体集与目标版本。
+
+    三行刻意摆成三种形状，各自挡一种接错的方式：
+
+    - 第 0 行 `is_active=True`、第 1 行 `is_active=False`——**历史行也要刷**（裁决 3）。只刷
+      当前版的实现照样能过第 0 行，而第 1 行是「切版后旧主体集被放行」那个洞的探测器。
+    - 第 2 行的 `principals` **已经是目标值**，但 `acl_version` 停在 `PRIOR_VERSION`。这种行在
+      库里是自相矛盾的（内容与指纹对不上），而按指纹判就必须重写它。只按主体集判「要不要刷」的
+      实现会跳过它，于是那一行的指纹永久停在旧值，下一次同步继续读成「已是最新」。
+    """
+    ids = _seed_acl(engine)
+    target = _target(ids)
+    first, second, third = ids.chunk_ids
+    index = _stub_with(
+        _index_row(first, ids, active=True),
+        _index_row(second, ids, active=False),
+        _index_row(third, ids, principals=target),
+    )
+    _enqueue_acl(engine, ids)
+
+    results = _drive(engine, _acl_handler(index), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert _calls(index) == ["query", "upsert_partial"]
+    with Session(engine) as session:
+        assert acl_rows(session, ids.document_id) == [
+            (PrincipalType.DEPARTMENT.value, str(ids.dept_id), AclSource.LEVEL.value),
+            (PrincipalType.USER.value, str(ids.author_id), AclSource.LEVEL.value),
+        ]
+    for chunk_id in ids.chunk_ids:
+        row = index.rows[chunk_id]
+        assert row["principals"] == list(target)
+        assert row["acl_version"] == acl_version_of(target)
+    # 口径 5：只同步权限，可见性一律原样留着
+    assert [
+        index.rows[ids.chunk_ids[0]]["is_active"],
+        index.rows[ids.chunk_ids[1]]["is_active"],
+    ] == [
+        True,
+        False,
+    ]
+
+
+def test_the_injected_clock_reaches_the_materialized_rows(engine: Engine) -> None:
+    """同一轮写出的所有行共享注入的那个时间戳。
+
+    `CLOCK` 故意不等于 `utc_now()`，所以这条断的是「clock 真的透到了物化」，而不是「默认参数
+    没被替换」。运维按「哪一轮重算的」筛 `document_acl` 靠的就是这一个值——逐行取墙上时钟会给出
+    互不相同的微秒，等于没有轮次。
+    """
+    ids = _seed_acl(engine)
+    _enqueue_acl(engine, ids)
+
+    _drive(engine, _acl_handler(_stub_with()), kind=JobKind.ACL_RECOMPUTE)
+
+    with Session(engine) as session:
+        stamps = _acl_timestamps(session, ids.document_id)
+    assert stamps == [(CLOCK, CLOCK), (CLOCK, CLOCK)]
+
+
+def test_the_acl_run_never_touches_the_ready_columns(engine: Engine) -> None:
+    """权限作业一条 `UPDATE chunk` / `UPDATE document_version` 都不发。
+
+    这条 job 的语义是「让权限等于库现状」，而**不是**「把这一版放出去」。按语句流断而不是只看
+    结果状态：状态断言（`status` 仍是 pending、`is_active` 仍是 False）在「先放行再失败回滚」的
+    实现下同样成立，只有语句流能说明它压根没打算碰那两张表。
+    """
+    ids = _seed_acl(engine)
+    _enqueue_acl(engine, ids)
+
+    with _traced(engine) as trace:
+        _drive(engine, _acl_handler(_stub_with()), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [s for s in trace if s.startswith("UPDATE chunk")] == []
+    assert [s for s in trace if s.startswith("UPDATE document_version")] == []
+    with Session(engine) as session:
+        assert _version_state(session, ids.version_id) == ("pending", None)
+        assert _active_flags(session, ids) == [False, False, False]
+
+
+def test_the_materialized_rows_and_the_settlement_share_one_commit(engine: Engine) -> None:
+    """物化 `document_acl` 与 `succeed` 落在同一次提交里，领取仍是更早的那一次。
+
+    与第 1 节那条同一件事的 ACL 半边。断法也一样：按段切语句流。分开的后果不是「慢一点」——
+    自己提交会把同批别的 job 尚未结算的写入一起带走，而 `run_once` 的原子单位是「一条 job」。
+    """
+    ids = _seed_acl(engine)
+    _enqueue_acl(engine, ids)
+
+    with _traced(engine) as trace:
+        _drive(engine, _acl_handler(_stub_with()), kind=JobKind.ACL_RECOMPUTE)
+
+    segments = _segments(trace)
+    assert [seg[-1] for seg in segments] == [_COMMIT, _COMMIT]
+    claim, settle = segments
+    assert [s for s in claim if "document_acl" in s] == []
+    assert _index_of(settle, "INSERT INTO document_acl") < _index_of(settle, "UPDATE ingest_job")
+
+
+@pytest.mark.parametrize("bad", [True, 0, -1])
+def test_a_bad_document_coordinate_is_refused_before_any_query(engine: Engine, bad: Any) -> None:
+    """坏 `document_id` → 409，且一条 SELECT 都没发。
+
+    与第 2 节 EMBED 那条成对。ACL 侧的坐标只有 `document_id` 一个，所以它是**唯一**的入口守卫：
+    少了它，`True` 会一路走进 `materialize_document_acl` 的正整数守卫，报成裸 `ValidationError`
+    ——worker 侧就是一条指不回哪一列的内部异常。
+    """
+    index = IndexStub()
+    handler = _acl_handler(index)
+
+    with (
+        _traced(engine) as trace,
+        Session(engine) as session,
+        pytest.raises(JobStateError) as caught,
+    ):
+        handler(session, _claim(kind=JobKind.ACL_RECOMPUTE, document_id=bad, version_id=None))
+
+    assert trace == []
+    assert index.calls == []
+    assert caught.value.detail["field"] == "document_id"
+
+
+def test_a_version_coordinate_is_never_consulted(engine: Engine) -> None:
+    """作业行里躺着一格**本文档之外**的 `version_id`：照跑照成功，刷的仍是本文档的行。
+
+    `dispatch_acl_change` 恒写 `version_id=None`，而这一列是可空的，所以「库里有一行带了别的值」
+    只可能是有人直接改表（或入队之后别的作业动过行）。handler 必须**压根不看**它：ACL 的作用域是
+    文档，索引重写覆盖该文档全部版本的行。看了就有两种坏法——按它过滤会把「刷全版本」降级成
+    「刷那一版」（撤销滞留），按它校验则让一行脏坐标把整篇文档的重算挡死（fail-closed 过头）。
+
+    故意不用一个不存在的版本：`ingest_job.version_id` 带外键，SQLite 侧 `PRAGMA foreign_keys=ON`
+    会在插入时就炸成 `IntegrityError`，测不到 handler。这里给的是**真存在但既不属于本文档、
+    也不属于本租户**的那一格——两种误用都会让它读回一份空索引集或报一次归属不符。
+    """
+    ids = _seed_acl(engine)
+    theirs = _seed_acl(engine, slug="other")
+    _raw_job(
+        engine,
+        tenant_id=ids.tenant_id,
+        document_id=ids.document_id,
+        version_id=theirs.version_id,
+        kind=JobKind.ACL_RECOMPUTE,
+    )
+    index = _stub_with(*[_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids])
+
+    results = _drive(engine, _acl_handler(index), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert index.rows[ids.chunk_ids[0]]["acl_version"] == acl_version_of(_target(ids))
+
+
+class _IndexThatBreaksOnWrite(IndexStub):
+    """读照常、第一条写就炸：现场是「MySQL 已物化，索引侧写不进去」。
+
+    炸在 `upsert` 而不是 `query`，才能同时证两件事：索引 RPC 抛错时 MySQL 一条不留，以及
+    **MySQL 写确实排在索引写之前**（后者的可观测形式只有「回滚掉的 INSERT 出现过」）。
+    """
+
+    def upsert(self, **kwargs: Any) -> dict[str, Any]:
+        # 先取一眼 `data` 再炸：键名若漂移，这里 KeyError 指向替身接口，而不是把「我们没发出
+        # 合法的写」伪装成「上游拒写」，让下面那条断言变成假绿。
+        rows = kwargs["data"]
+        raise RuntimeError(f"索引说写不进去（{len(rows)} 行未落）")
+
+
+def test_an_index_failure_leaves_no_materialized_rows(engine: Engine) -> None:
+    """索引 RPC 抛错：异常穿出、作业判 failed、物化的行一起回滚、索引一字未改。
+
+    这是「MySQL 写在前、索引写在后」那条硬顺序的**唯一**可观测后果，也是最要紧的一条：Milvus
+    没有事务，所以只有把不可回滚的那一步排最后，失败现场才是「什么都没发生，重放即可」。反过来排
+    会留下「MySQL 回到旧集合、索引已写新集合」——那是一次扩权，方向比漏刷更坏。
+    """
+    ids = _seed_acl(engine)
+    job_id = _enqueue_acl(engine, ids)
+    rows = [_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids]
+    index = _IndexThatBreaksOnWrite()
+    index.mark_collection_exists()
+    for row in rows:
+        index.rows[int(row["chunk_id"])] = dict(row)
+
+    with _traced(engine) as trace:
+        results = _drive(engine, _acl_handler(index), kind=JobKind.ACL_RECOMPUTE)
+
+    assert isinstance(results[0].error, RuntimeError)
+    assert results[0].settled_as is JobStatus.FAILED
+    assert any(s.startswith("INSERT INTO document_acl") for s in trace)
+    assert _calls(index) == ["query"]
+    with Session(engine) as session:
+        assert acl_rows(session, ids.document_id) == []
+        assert "RuntimeError" in str(_job_row(session, job_id)[2])
+    for row in rows:
+        assert index.rows[int(row["chunk_id"])]["acl_version"] == PRIOR_VERSION
+
+
+def test_an_emptied_document_drops_the_index_rows_and_still_succeeds(engine: Engine) -> None:
+    """先物化一遍，再把文档事实抽干：清 `document_acl`、摘掉索引行、作业**成功**、零痕。
+
+    空主体集是 fail-closed 收窄的合法结果，不是错误（裁决 5）。判成失败的代价是它烧光
+    `max_attempts` 后在日志里留一条「权限重算炸了」，而现场其实是「这篇文档现在谁都不该看见」。
+    走 `delete_by_document` 而不是「写一个空数组」也有理由：空数组与「授权还没同步过来」在检索
+    结果上不可区分，而摘行不会。
+
+    写成**两遍**而不是直接种一篇「本来就没主体」的文档，是为了让最后那句 `drift == []` 真说话：
+    留痕条件读的是 `rows_written + rows_deleted`，一步到位的空文档两个数都是 0，于是「把 EMPTIED
+    算进 `_INDEX_UNTOUCHED`」那种改法根本不会被触发（变异验过：直接种空文档时它存活）。先写过再
+    抽干，`rows_deleted` 才非零。顺带这一遍也证了第一次物化真产出了主体集——不必再单开一条。
+    """
+    ids = _seed_acl(engine)
+    index = _stub_with(*[_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids])
+    _enqueue_acl(engine, ids)
+    _drive(engine, _acl_handler(index), kind=JobKind.ACL_RECOMPUTE)
+    assert _calls(index) == ["query", "upsert_partial"]
+
+    _withdraw_document_facts(engine, ids.document_id)
+    second = _enqueue_acl(engine, ids, dedupe_key=None)
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    # 摘除那一支不读索引：`emptied` 排在读之前，一次 delete 就是全部动作
+    assert _calls(index) == ["query", "upsert_partial", "delete"]
+    assert index.rows == {}
+    with Session(engine) as session:
+        assert acl_rows(session, ids.document_id) == []
+        assert _job_row(session, second)[:2] == ("succeeded", 1)
+    # 摘除是一次**合法**的收窄，不是「索引一行没碰」：那一支真发了 delete，只是回包形状让
+    # `deleted_index_rows` 恒为 0。把 EMPTIED 放进 `_INDEX_UNTOUCHED`，每次收权到零都会
+    # 多出一条噪声痕。
+    assert drift == []
+
+
+@pytest.mark.parametrize(
+    "payload", [{}, {TRIGGER_PAYLOAD_KEY: None}], ids=["no_key", "explicit_none"]
+)
+def test_a_missing_trigger_notes_without_changing_the_verdict(
+    engine: Engine, payload: dict[str, Any]
+) -> None:
+    """payload 里读不到 `trigger`：照跑照成功，只多一条痕。
+
+    handler 不按 trigger 分支，所以「谁排的这条」不影响它做什么——这是一次自愈合投影。留痕的价值
+    在反方向：生产里所有 ACL 作业都经 `dispatch_acl_change` 排，那条路必带这个键，于是缺键只可能
+    是有人直接写表。断「结果没变」与「痕发了」两件事，少断前一件就会把留痕写成闸门。
+
+    两个参数是同一种处置：键不存在与「键在而值是 None」都报「缺 trigger」。第二格值得单摆——
+    `{"trigger": null}` 在 JSON 列里完全写得进去，而按「取不到就是缺」判比按 `'in' payload` 判
+    少一种需要分辨的形状。索引带上三行，否则第二族痕会一起发出来，`len(drift) == 1` 就不再
+    单独指向 trigger 这一族。
+    """
+    ids = _seed_acl(engine)
+    index = _stub_with(*[_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids])
+    _enqueue_acl(engine, ids, payload=payload)
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert len(drift) == 1
+    assert drift[0]["document_id"] == ids.document_id
+    assert "缺 trigger" in str(drift[0]["reason"])
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected_type"),
+    [
+        ("user_pinged_the_bot", "str"),
+        (999_999, "int"),
+        (True, "bool"),
+        ({"a": "x"}, "mappingproxy"),
+    ],
+    ids=["unknown_str", "int", "bool", "nested_mapping"],
+)
+def test_an_unrecognised_trigger_notes_the_type_not_the_value(
+    engine: Engine, raw: Any, expected_type: str
+) -> None:
+    """不认识的 `trigger`：只给类型名，不回显原始值，且**不改变结果**。
+
+    `payload` 是 JSON 列，可以装任意长的文本，而 `on_drift` 的去向通常是日志。与 EMBED 侧
+    `expected_chunks` 那条同一口径。`True` 单独摆一档：它是 `int` 的子类，一个按「是不是字符串」
+    判的写法会把它报成 `int`，而它落进键里是 `...:True`。最后一档挡的是「把值 `str()` 一次
+    塞进痕里」那种写法——那等于把无界文本送回日志。
+
+    那一档报的是 `mappingproxy` 而不是 `dict`（同一位置塞一个 `list` 会报成 `tuple`），这是
+    **领取快照的形状不是 bug**：handler 读的是 `ClaimedJob.payload`，那份快照由 `freeze_payload`
+    （`workers/payload.py`）逐层冻成只读视图——Mapping → `MappingProxyType`，序列 → `tuple`。
+    （反证过两条：`copy_payload` 写入方向保留普通 dict/list，纯 JSON 往返也保留，所以代理与
+    tuple 只能来自读取那一步，不是列类型也不是 JSON 规范化。）痕说的是「这一列里躺着个什么形状的
+    东西」，按 handler 实际收到的运行时类型报，比映射回 JSON 的名字准——后者要多一层与判定无关
+    的翻译，而且报出来的那个名字现场根本看不到。
+    """
+    ids = _seed_acl(engine)
+    index = _stub_with(*[_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids])
+    _enqueue_acl(engine, ids, payload={TRIGGER_PAYLOAD_KEY: raw})
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert len(drift) == 1
+    assert drift[0]["trigger_type"] == expected_type
+    assert repr(raw) not in str(drift[0])
+
+
+def test_a_recognised_trigger_leaves_no_note(engine: Engine) -> None:
+    """派发写的那个键值：零痕。
+
+    与前两条成对。少了这条，「留痕恒发」的实现也能全绿——而一条永远在响的痕等于没有痕。
+    """
+    ids = _seed_acl(engine)
+    index = _stub_with(*[_index_row(chunk_id, ids) for chunk_id in ids.chunk_ids])
+    _enqueue_acl(engine, ids)
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert drift == []
+
+
+@pytest.mark.parametrize(
+    ("index", "expected_outcome"),
+    [
+        (IndexStub(), AclSyncOutcome.INDEX_ABSENT.value),
+        (_stub_with(), AclSyncOutcome.NOTHING_INDEXED.value),
+    ],
+    ids=["index_absent", "nothing_indexed"],
+)
+def test_a_real_change_with_an_untouched_index_is_noted(
+    engine: Engine, index: IndexStub, expected_outcome: str
+) -> None:
+    """MySQL 有账目而索引一行没碰：发一条带 outcome 的痕。
+
+    这是本仓**最接近**「索引主体集 != MySQL」对账探针的东西（那条探针本身没有）。要读准它的边界：
+    多数命中是合法时序——文档还没 embed 过，或索引被重灌后没回填，而下一次 EMBED 会按当时现读的
+    主体集写入，于是自愈。两个参数化的现场都是这一族：一个集合都还没建，一个建了但这篇文档零行。
+    """
+    ids = _seed_acl(engine)
+    _enqueue_acl(engine, ids)
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert len(drift) == 1
+    assert drift[0]["outcome"] == expected_outcome
+    assert drift[0]["rows_written"] == 2
+    assert drift[0]["rows_deleted"] == 0
+
+
+def test_an_already_current_index_is_not_reported_as_untouched(engine: Engine) -> None:
+    """MySQL 这次写了行、索引却早已是目标版本：**不发**「索引一行没碰」。
+
+    把 `ALREADY_CURRENT` 放进 `_INDEX_UNTOUCHED` 是「看起来更保守」的改法，实际会把那条痕唯一的
+    用途（有人绕过物化直写 `document_acl`）淹在噪声里。而且这个现场不是构造出来的：上一轮索引 RPC
+    中途失败时，MySQL 回滚了、已发出的那几批 partial update 留在索引里（见上面失败那条），下一次
+    重跑就正好是「物化写了 2 行 + 索引已是目标」。这时报「一行没碰」是**谎**。
+
+    `_calls == ["query"]` 一起断：读一次、零写，正是 `acl_sync` 口径 2 的形状。
+    """
+    ids = _seed_acl(engine)
+    target = _target(ids)
+    index = _stub_with(
+        *[
+            _index_row(chunk_id, ids, principals=target, acl_version=acl_version_of(target))
+            for chunk_id in ids.chunk_ids
+        ]
+    )
+    _enqueue_acl(engine, ids)
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert drift == []
+    assert _calls(index) == ["query"]
+
+
+def test_both_families_of_note_can_fire_in_one_run(engine: Engine) -> None:
+    """一个坏 trigger + 一个没碰过的索引：**两条痕都发**。
+
+    这条专门钉 `_report_acl_drift` 的**不 early-return**（与 EMBED 侧 `_report_drift` 相反）。
+    上面每一条留痕用例都只让一族成立，所以「trigger 那族发完就 return」那种写法在它们里全绿——
+    而那正是两处都坏的一次现场：既是有人绕过派发直写表，又没有任何索引行被更新，两件事合起来
+    才指向「这条作业白跑」。断的是**两条各说一族**，不是「有痕」。
+    """
+    ids = _seed_acl(engine)
+    index = IndexStub()
+    _enqueue_acl(engine, ids, payload={TRIGGER_PAYLOAD_KEY: "user_pinged_the_bot"})
+    drift: list[Any] = []
+
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert len(drift) == 2
+    assert "trigger" in str(drift[0]["reason"])
+    assert "索引" in str(drift[1]["reason"])
+    assert drift[0]["trigger_type"] == "str"
+    assert drift[1]["outcome"] == AclSyncOutcome.INDEX_ABSENT.value
+    assert all(entry["document_id"] == ids.document_id for entry in drift)
+
+
+def test_a_replay_with_nothing_to_change_leaves_no_note(engine: Engine) -> None:
+    """同一篇文档跑第二遍、索引里又没有它的行：物化零账目，于是**不发**那条痕。
+
+    钉的是留痕条件里的 `moved` 那一半。少了它，每次通讯录同步都会为「还没 embed 过的文档」发
+    一条「索引一行没碰」，而那条痕的真正用途——有人绕过物化直写 `document_acl`——会被噪声埋掉。
+    """
+    ids = _seed_acl(engine)
+    index = _stub_with()
+    _enqueue_acl(engine, ids)
+    _drive(engine, _acl_handler(index), kind=JobKind.ACL_RECOMPUTE)
+
+    second = _enqueue_acl(engine, ids, dedupe_key=None)
+    drift: list[Any] = []
+    results = _drive(engine, _acl_handler(index, drift=drift), kind=JobKind.ACL_RECOMPUTE)
+
+    assert [result.succeeded for result in results] == [True]
+    assert drift == []
+    with Session(engine) as session:
+        assert _job_row(session, second)[:2] == ("succeeded", 1)
+
+
+def test_the_sync_ledger_reaches_the_observer(engine: Engine) -> None:
+    """账目原样到观察者手里，且满足 `index_rows_read == skipped_current + len(rewritten)`。
+
+    `on_report` 是可插拔的观测口，不参与判定。那条不变式要在这儿再断一次：它已在
+    `test_services_indexing_acl_sync.py` 里按分支钉过，但 handler 这一层若换了 `Materialization`
+    的取法（比如自己重算一遍主体集），账目与索引就会各说各话，而两边都不会报错。
+    """
+    ids = _seed_acl(engine)
+    target = _target(ids)
+    first, second, third = ids.chunk_ids
+    index = _stub_with(
+        _index_row(first, ids),
+        _index_row(second, ids, active=False),
+        _index_row(third, ids, principals=target, acl_version=acl_version_of(target)),
+    )
+    _enqueue_acl(engine, ids)
+    reports: list[AclSyncResult] = []
+
+    _drive(engine, _acl_handler(index, reports=reports), kind=JobKind.ACL_RECOMPUTE)
+
+    assert len(reports) == 1
+    ledger = reports[0]
+    assert ledger.document_id == ids.document_id
+    assert ledger.outcome is AclSyncOutcome.REWRITTEN
+    assert ledger.rewritten_chunk_ids == tuple(sorted((first, second)))
+    assert ledger.skipped_current == 1
+    assert ledger.index_rows_read == 3
+    assert ledger.batch_count == 1
+    assert ledger.index_rows_read == ledger.skipped_current + len(ledger.rewritten_chunk_ids)
