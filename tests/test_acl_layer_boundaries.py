@@ -37,15 +37,43 @@ def _acl_modules() -> list[Path]:
 
 
 def _imported_modules(path: Path) -> set[str]:
-    """一个文件里出现的全部模块名（`import a.b` 与 `from a.b import c` 同视）。"""
+    """一个文件里出现的全部**绝对**模块名（`import a.b` 与 `from a.b import c` 同视）。
+
+    相对 import 必须折算成绝对名，否则整条用例可以被 `from ...vectorstore import client`
+    绕过——`node.module` 在这种写法里是 `"vectorstore"` 而不是 `"kb.vectorstore"`，
+    `startswith(_BANNED_PREFIXES)` 认不出来，于是「ACL 层够不到索引」这条边界挡得住绝对写法
+    却挡不住相对写法。本仓 `services/acl` 今天全用绝对 import（`from kb.db...`）与同包
+    相对（`.principals`），所以折算是为了**下一个文件**，不是为了修当前的越界。
+
+    `from ... import client` 这种「module 为 None、名字在 alias 上」的形状也要收：
+    它在语义上与 `from ...vectorstore import client` 完全相同，漏掉就是第二个绕法。
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            found.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            base = _anchor(node.level)
+            if node.module:
+                found.add(f"{base}.{node.module}" if base else node.module)
+            elif base:
+                # 只有 `from . 的某处 import 名字` 才走到这里：名字本身就是子模块
+                found.update(f"{base}.{alias.name}" for alias in node.names)
     return found
+
+
+def _anchor(level: int) -> str:
+    """把 `level` 个点折成它指向的包名。
+
+    以一个 `kb/services/acl/*.py` 为例：一个点 = `kb.services.acl`，两个点 = `kb.services`，
+    三个点 = `kb`。0 点是绝对 import，不需要锚点。
+    """
+    if level <= 0:
+        return ""
+    parts = acl_pkg.__name__.split(".")
+    # level=1 停在当前包，每多一个点往上退一层；退过根就按根算（那种 import 编译不过）
+    return ".".join(parts[: max(1, len(parts) - (level - 1))])
 
 
 def test_the_acl_layer_never_reaches_the_vector_store_or_settings() -> None:
@@ -69,6 +97,31 @@ def test_the_acl_layer_never_reaches_the_vector_store_or_settings() -> None:
                 if alias.name == "Settings":
                     offenders.append(f"{path.name}:{node.lineno} imports Settings")
     assert offenders == []
+
+
+def test_relative_imports_reach_the_banned_prefix_check(tmp_path: Path) -> None:
+    """把禁线改成可绕过的那种写法，必须仍然被认出来。
+
+    这条不测现网代码（现在全绿），测的是**探测器本身**：上一条按 `startswith` 判定，
+    而相对 import 的 `node.module` 是 `"vectorstore"`——不折算就永远不匹配 `"kb.vectorstore"`，
+    于是这条边界只挡得住绝对写法。写一条正向用例（真的塞一个相对 import 进 `services/acl`）
+    会红整轮门禁且要在 src 里留一段坏代码，所以在这里喂临时文件给同一个解析函数。
+    """
+    source = tmp_path / "bypass_probe.py"
+    source.write_text(
+        "from ...vectorstore import client\n"
+        "from ... import vectorstore\n"
+        "from .principals import principal_ref\n",
+        encoding="utf-8",
+    )
+    modules = _imported_modules(source)
+
+    # 两种相对写法（带模块名 / `from X import 名字`）折成同一个绝对名，
+    # 而集合里不该再留下任何没折算的裸名——留着就说明 `startswith` 会漏
+    assert modules == {"kb.vectorstore", "kb.services.acl.principals"}, modules
+    # 折出来要真的落在禁线上——这才是这条用例要证的那件事。
+    # 同包那条不算越界，所以命中集合必须恰好只有一项。
+    assert {m for m in modules if m.startswith(_BANNED_PREFIXES)} == {"kb.vectorstore"}
 
 
 #: 允许构造 `DocumentAcl` 行的源文件。**加一个文件是一次显式裁决**，不该由顺手改动代劳：

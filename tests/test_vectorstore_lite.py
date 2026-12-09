@@ -1,7 +1,8 @@
 """真连 Milvus Lite 跑一遍集合行为。
 
 这里断言的是「本机可证」的部分：建表、中文 BM25 召回、ARRAY 权限谓词、租户隔离、
-按 filter 删除、只更新 principals 的 partial_update。分析器用的就是 schema.py 里那份
+按 filter 删除、只更新 principals 的 partial_update，以及按 document_id 读回**全部版本**的
+权限版本（含 partial_update 写进去的那一列）。分析器用的就是 schema.py 里那份
 `{"tokenizer": {"type": "jieba"}}`，不做替换——替成 standard 只会测出一条永远召不回
 中文的假绿。jieba 已进 dev 依赖，缺包的机器整组跳过而不是给出假结论。
 
@@ -501,6 +502,101 @@ def test_read_indexed_rows_reports_a_page_that_hit_the_ceiling(collection: Milvu
         vc.read_indexed_rows(
             collection, collection=COLLECTION, tenant_id=7, version_id=21, page_limit=2
         )
+
+
+# --- 按文档读权限版本（ACL 物化轮的读形状）------------------------------------
+
+
+def test_read_indexed_acl_states_spans_every_version_of_the_document(
+    collection: MilvusClient,
+) -> None:
+    """document 级谓词真的把**另一个版本**的行也读回来，替身证不了这件事。
+
+    `IndexStub` 认这条 filter 是我们自己写的正则；Lite 在这里是唯一能说出「服务端确实按
+    document_id 过滤，而不是把它当不认识的字段静默返回空」的一方。回包空在这条链上是
+    最坏的失败形状——编排会汇报一次干净的 `NOTHING_INDEXED`，历史版本就此停在旧主体集。
+    """
+    history = _row_inactive(2, version_id=22)
+    # `_row` 的构造器不收 acl_version（写死的 1 就是「未重写过」），换值只能建好后改这一列
+    history["acl_version"] = GOLDEN_ACL_VERSION
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[
+            _row_inactive(1),
+            history,
+            _row_inactive(3, document_id=12),
+            _row_inactive(4, tenant_id=8),
+        ],
+        dim=DIM,
+    )
+
+    states = vc.read_indexed_acl_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+
+    assert sorted(state.chunk_id for state in states) == [1, 2]
+    # 两行的版本不同却各自读回自己的值：说明是逐行取值，不是整批共用一个数
+    assert {state.chunk_id: state.acl_version for state in states} == {
+        1: 1,
+        2: GOLDEN_ACL_VERSION,
+    }
+
+
+def test_read_indexed_acl_states_reads_back_a_version_written_by_partial_update(
+    collection: MilvusClient,
+) -> None:
+    """`partial_update` 只带 `{chunk_id, principals, acl_version}`，版本列必须真落住。
+
+    这是权限同步成立与否的**唯一**可观测点：主体集是新的而版本没记上，下一轮读成
+    「版本没动」，撤销就永久滞留，且没有任何一行看起来不对劲。替身里那一列是我们自己
+    update 进去的，只有真引擎能证明服务端接受了这次 partial update。
+    """
+    vc.upsert_chunks(collection, collection=COLLECTION, rows=[_row_inactive(1)], dim=DIM)
+
+    vc.rewrite_chunk_principals(
+        collection,
+        collection=COLLECTION,
+        updates={1: ("department:3", "user:9")},
+        acl_version=GOLDEN_ACL_VERSION,
+    )
+
+    states = vc.read_indexed_acl_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+    assert [state.acl_version for state in states] == [GOLDEN_ACL_VERSION]
+
+
+def test_read_indexed_acl_states_reports_a_page_that_hit_the_ceiling(
+    collection: MilvusClient,
+) -> None:
+    """截断哨件在真 Lite 上按我们传的 limit 生效（服务端窗口口径仍未实测）。
+
+    这里漏刷的形状比 `read_indexed_rows` 更坏：漏读的行不进 updates，而它的
+    `acl_version` 停在旧值，从此再没有人知道它被漏掉了。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="分页"):
+        vc.read_indexed_acl_states(
+            collection, collection=COLLECTION, tenant_id=7, document_id=11, page_limit=2
+        )
+
+
+def test_read_indexed_acl_states_is_empty_before_the_document_was_indexed(
+    collection: MilvusClient,
+) -> None:
+    """没 embed 过的文档就是零行——编排据此报 `NOTHING_INDEXED`，这里不能抛。"""
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(3, document_id=12)], dim=DIM
+    )
+
+    assert (
+        vc.read_indexed_acl_states(collection, collection=COLLECTION, tenant_id=7, document_id=11)
+        == ()
+    )
 
 
 def test_activate_chunks_flips_only_the_flag(collection: MilvusClient) -> None:

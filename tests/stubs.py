@@ -63,6 +63,10 @@ _QUERY_FILTER = re.compile(r"^tenant_id == (\d+) and version_id == (\d+)$")
 _SCOPED_FILTER = re.compile(
     r"^tenant_id == (\d+) and version_id == (\d+) and chunk_id in \[([\d, ]*)\]$"
 )
+#: 文档级谓词。它是 `delete_by_document` 与 `read_indexed_acl_states` 共用的形状，此前这个替身
+#: 认不出它——所以那两条只有 `SimpleNamespace` 假客户端与真 Lite 两种覆盖，替身级的编排用例
+#: 一条都跑不了（`AssertionError: 未识别的 filter 形状`，而不是「编排写错了」）。
+_DOCUMENT_FILTER = re.compile(r"^tenant_id == (\d+) and document_id == (\d+)$")
 
 
 class IndexStub:
@@ -89,6 +93,16 @@ class IndexStub:
     def prepare_index_params(self) -> IndexParamsStub:
         self.index_params = IndexParamsStub()
         return self.index_params
+
+    def mark_collection_exists(self) -> None:
+        """把「集合在不在」设成用例要的形状。
+
+        存在的唯一途径本来是 `create_collection`，而它要一份 schema——权限同步这一支的现场是
+        「集合早就由 EMBED 建好了，本轮只改权限」，直接往 `rows` 里塞行改不到这个标记
+        （`has_collection` 读的是 `_exists`）。真 Milvus 会拒绝对不存在的集合写入，所以
+        「有行但集合不存在」不是本方法要表达的状态；用它造那种现场会编出一个不存在的世界。
+        """
+        self._exists = True
 
     def has_collection(self, **_: Any) -> bool:
         return self._exists
@@ -202,7 +216,13 @@ def dim_of_schema(schema: Any) -> int:
 
 
 def _match_filter(expression: str, rows: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
-    """只认编排会发出的两种 filter。第三种形状 = 编排拼错了，不许猜它的意思。"""
+    """只认编排会发出的三种 filter。第四种形状 = 编排拼错了，不许猜它的意思。
+
+    三条正则各自全锚定且互不重叠（第二条多一段 `chunk_id in [...]`，第三条的第二个字段名是
+    `document_id` 而不是 `version_id`），所以判定顺序不影响结果——但**别把不识别退化成
+    「返回空」**：那会让一个拼错的谓词看起来像「索引里没有匹配行」，而那正是编排最不该看起来
+    成立的失败。
+    """
     scoped = _SCOPED_FILTER.match(expression)
     if scoped is not None:
         tenant, version = int(scoped.group(1)), int(scoped.group(2))
@@ -216,11 +236,20 @@ def _match_filter(expression: str, rows: dict[int, dict[str, Any]]) -> list[dict
     if plain is not None:
         tenant, version = int(plain.group(1)), int(plain.group(2))
         return [row for row in rows.values() if _scoped(row, tenant, version)]
+    document = _DOCUMENT_FILTER.match(expression)
+    if document is not None:
+        tenant, doc = int(document.group(1)), int(document.group(2))
+        return [row for row in rows.values() if _doc_scoped(row, tenant, doc)]
     raise AssertionError(f"未识别的 filter 形状：{expression!r}")
 
 
 def _scoped(row: dict[str, Any], tenant_id: int, version_id: int) -> bool:
     return bool(row["tenant_id"] == tenant_id and row["version_id"] == version_id)
+
+
+def _doc_scoped(row: dict[str, Any], tenant_id: int, document_id: int) -> bool:
+    """文档级归属。**不看 `is_active`**：历史版本的行照样在集合里，权限要一起刷。"""
+    return bool(row["tenant_id"] == tenant_id and row["document_id"] == document_id)
 
 
 def vector(seed: int, dim: int = DIM) -> tuple[float, ...]:

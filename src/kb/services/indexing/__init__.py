@@ -28,10 +28,16 @@ P3-2 第一轮到此为止：`write_chunks` **不调 embedding、不碰 Milvus**
 
 第二轮（`vectorize.py`）接着走完 `chunk.text → Embedding → 索引 → READY`。两个模块共用
 本层的两条边界：同步 `Session`、只 flush 不 commit。
+
+ACL 物化轮加了第三个模块 `acl_sync.py`，它**刻意不收 `Session`**——上面那句「本层的第一参数
+就是 Session」对它不成立，别当疏漏补齐。它需要的 MySQL 事实全部已在 `Materialization` 里，
+而多开一条读会让权限同步在事务上多一个悬置状态（跑一半失败时调用方要回滚的是 ACL 作业
+那一侧，不是这里）。真需要读库对账的是 `vectorize.py`。
 """
 
 from __future__ import annotations
 
+from .acl_sync import AclSyncOutcome, AclSyncResult, sync_document_principals
 from .chunks import ChunkWriteResult, write_chunks
 from .errors import (
     ChunkNotIndexableError,
@@ -50,6 +56,8 @@ from .vectorize import (
 
 __all__ = [
     "EMBEDDING_MODEL_MAX_LENGTH",
+    "AclSyncOutcome",
+    "AclSyncResult",
     "ChunkNotIndexableError",
     "ChunkSource",
     "ChunkUnstorableError",
@@ -61,6 +69,7 @@ __all__ = [
     "VectorWriteStateError",
     "VectorWriteTarget",
     "plan_vector_sync",
+    "sync_document_principals",
     "vectorize_version",
     "write_chunks",
 ]

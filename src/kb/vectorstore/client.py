@@ -21,7 +21,9 @@ filters.py 负责表达式。上层拿到的是这几个函数，不是 pymilvus
 读路径上还有第二条，且它不在上面那一类里：**`query` 带 limit 却不会因为「还有行没返回」
 而报错**，它只是少给。`read_indexed_rows` 因此把「回包条数撞上天花板」当错误处理——
 静默截断的下游后果是丢数据：没读到的行会被编排判成「索引里没有的行」，于是一边重新
-embed 已有向量，一边把还活着的行当 stale 删掉。
+embed 已有向量，一边把还活着的行当 stale 删掉。`read_indexed_acl_states` 是同一个守卫的
+第二个消费者，失效形状还更隐蔽：漏读的行不进重写清单，而它留在索引里的旧版本号让下一轮
+判定读成「已经同步过」——一条会自我掩盖的漏刷。
 
 不自动 flush：写入后手动 flush 会制造大量小 segment，反而拖慢检索。
 """
@@ -82,6 +84,12 @@ _INDEXED_ROW_FIELDS: tuple[str, ...] = (
     "is_active",
     "acl_version",
 )
+
+#: 权限同步的输入列。比 `_INDEXED_ROW_FIELDS` 还窄，因为 `sync_document_principals` 唯一的
+#: 判定是「这一行的主体集是不是目标版本」——正文摘要与模型名会把一次本可以走 INVERTED 索引的
+#: 窄查询变成拉回整批宽字段，而一个文档的全部版本可能几百行 x 每行最多 256 个主体串。
+#: `is_active` 也不取：历史版本行照样要刷（只刷当前版会让一次切版把旧主体推成可见）。
+_INDEXED_ACL_FIELDS: tuple[str, ...] = (CHUNK_PK_FIELD, "acl_version")
 
 
 class CollectionDriftError(AppError):
@@ -325,10 +333,23 @@ def rewrite_chunk_principals(
     索引自己撒谎：主体集是新的、版本记的是旧的，下一轮 `read_indexed_rows` 读回「版本没动」
     于是再也不会有人重写这一行——撤销的权限就此常驻。传 None 保持旧行为（只改主体），
     给值则三列一起落：`{chunk_id, principals, acl_version}`。
+
+    单次入参规模与 `activate_chunks` / `delete_chunk_ids` 共用一个上限，但**理由各不相同**，
+    别当成同一条抄：那两处挡的是回读自截（误诊成数据丢失）与拼出来的表达式长度，这里挡的是
+    **请求体本身**——一行最多带 `PRINCIPAL_MAX_CAPACITY` 个主体串，主键数量再大时一次 RPC 的
+    体积与「失败要重来多少行」一起失控。服务端的请求体上限本机未测，所以这条是防御性的。
+
+    返回的是**发出去几行**，不是「索引里现在是这个主体集」的证据：partial_update 没有回包计数，
+    要记账请按提交的 updates 自己数（`services/indexing/acl_sync.py` 就是这么算的）。
     """
     version: int | None = None
     if acl_version is not None:
         version = _nonneg_int(acl_version, what="acl_version", label="权限重写条件")
+    if len(updates) > DEFAULT_QUERY_PAGE_LIMIT:
+        raise ValidationError(
+            f"权限重写的 updates 有 {len(updates)} 个主键，"
+            f"超过单次批量操作的上限 {DEFAULT_QUERY_PAGE_LIMIT}，需要分批重写"
+        )
 
     payload: list[dict[str, object]] = []
     for chunk_id, refs in updates.items():
@@ -463,6 +484,84 @@ def read_indexed_rows(
         seen.add(indexed.chunk_id)
         mapped.append(indexed)
     return tuple(mapped)
+
+
+@dataclass(frozen=True, slots=True)
+class IndexedAclState:
+    """索引里某一行的**权限版本**，只有两个字段是有意的。
+
+    它与 `IndexedRow` 回答的是两个不同的问题：那边问「这一行的向量还能不能复用」，
+    这边问「这一行的主体集是不是目标版本」。合成一个宽读取，权限同步就要为每一行拉回正文摘要、
+    模型名与 `is_active`——而它一个都不消费。窄的那一侧还能走 INVERTED 索引（`document_id`
+    在 `INDEX_PLANS` 里），宽的那一侧不能。
+    """
+
+    chunk_id: int
+    acl_version: int
+
+
+def read_indexed_acl_states(
+    client: MilvusClient,
+    *,
+    collection: str,
+    tenant_id: int,
+    document_id: int,
+    page_limit: int = DEFAULT_QUERY_PAGE_LIMIT,
+) -> tuple[IndexedAclState, ...]:
+    """读回某文档**全部版本**在索引里的权限版本，供权限同步决定刷哪几行。
+
+    谓词按 document_id 而不是 version_id，这是本轮的裁决而不是疏忽：`is_active=False` 的历史
+    版本行也要刷。只刷当前版会留一个静默的越权形状——一次 `VERSION_ACTIVATED` 切版就把旧版本
+    那批行推成可见，而它们的 principals 停在撤销前的集合上，不报错。
+    `read_indexed_rows` 反过来**必须**按 version 过滤（旧版本行是回滚依据，混进来会被当 stale
+    删掉），所以这里不复用它，两处的谓词不该被下一个人「顺手对齐」。
+
+    截断守卫与 `read_indexed_rows` 同源且同样不可省：回包条数撞上 `page_limit` 就抛错。
+    这里被截断的后果比那边更直接——漏读的行不会进 `updates`，于是它们停在旧主体集上，
+    而 `acl_version` 让下一轮判定读成「已经同步过了」。那是一条自我掩盖的漏刷。
+
+    不回退默认值：缺列或类型不对一律 409 并指出 chunk_id。猜一个 `acl_version` 会让那一行
+    永久跳过重写，而「猜出来的版本」与「真没记过版本」在回包里长得一模一样。
+    """
+    _positive_int(tenant_id, what="tenant_id", label="权限版本读取条件")
+    _positive_int(document_id, what="document_id", label="权限版本读取条件")
+    _positive_int(page_limit, what="page_limit", label="权限版本读取条件")
+
+    rows = client.query(
+        collection_name=collection,
+        filter=f"tenant_id == {tenant_id} and document_id == {document_id}",
+        output_fields=list(_INDEXED_ACL_FIELDS),
+        limit=page_limit,
+    )
+    if not isinstance(rows, list):
+        raise ConflictError(
+            f"读 {collection} 的权限版本回包不是行列表",
+            detail={"received": type(rows).__name__},
+        )
+    if len(rows) >= page_limit:
+        raise ConflictError(
+            f"索引里 {collection} 的 document={document_id} 一次读回 {page_limit} 行，"
+            "可能还有未读到的行，需要分页重读",
+            detail={
+                "collection": collection,
+                "tenant_id": tenant_id,
+                "document_id": document_id,
+                "page_limit": page_limit,
+            },
+        )
+
+    states: list[IndexedAclState] = []
+    seen: set[int] = set()
+    for row in rows:
+        state = _indexed_acl_state(row)
+        if state.chunk_id in seen:
+            raise ConflictError(
+                f"权限版本回包里 chunk_id={state.chunk_id} 出现多次",
+                detail={"collection": collection, "document_id": document_id},
+            )
+        seen.add(state.chunk_id)
+        states.append(state)
+    return tuple(states)
 
 
 def activate_chunks(
@@ -629,6 +728,29 @@ def _indexed_row(row: object) -> IndexedRow:
     )
 
 
+def _indexed_acl_state(row: object) -> IndexedAclState:
+    """`_indexed_row` 的窄版：同样的三条判据（一行必须是字典、必须带全部请求列、按列取值）。
+
+    按列名取而不是按位置解包：回包列序由服务端决定，位置解包在缺列时会把下一列的值
+    当成主键，那种错看起来像「主键跳号」，排查方向完全错。
+    """
+    if not isinstance(row, dict):
+        raise ConflictError("权限版本回包的一行不是字典", detail={"received": type(row).__name__})
+    where = row.get(CHUNK_PK_FIELD)
+    label = f"chunk_id={where}" if where is not None else "该行"
+
+    missing = [name for name in _INDEXED_ACL_FIELDS if name not in row]
+    if missing:
+        raise ConflictError(
+            f"{label} 缺少读回字段 {missing[0]}",
+            detail={"missing": missing, "row_keys": sorted(row)},
+        )
+    return IndexedAclState(
+        chunk_id=_read_int(row[CHUNK_PK_FIELD], CHUNK_PK_FIELD, label=label),
+        acl_version=_read_nonneg_int(row["acl_version"], "acl_version", label=label),
+    )
+
+
 def _read_nonneg_int(value: object, field_name: str, *, label: str) -> int:
     """读路径的非负整数校验。与 `_read_int` 分开而不是加一个 `allow_zero` 开关：
 
@@ -728,6 +850,7 @@ def _require_byte_length(value: object, field_name: str, *, limit: int, label: s
 __all__ = [
     "DEFAULT_QUERY_PAGE_LIMIT",
     "CollectionDriftError",
+    "IndexedAclState",
     "IndexedRow",
     "activate_chunks",
     "build_index_params",
@@ -740,6 +863,7 @@ __all__ = [
     "index_drift_issues",
     "open_client",
     "prepared_row",
+    "read_indexed_acl_states",
     "read_indexed_rows",
     "rewrite_chunk_principals",
     "schema_drift_issues",

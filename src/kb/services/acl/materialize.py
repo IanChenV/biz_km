@@ -60,6 +60,12 @@ if TYPE_CHECKING:
 class Materialization:
     """一次物化的结果账目，直接喂给 `services/indexing/acl_sync`。
 
+    `(tenant_id, document_id)` 一起走，而不是让下游再传一次租户：下一跳的两个索引操作
+    （文档级读、文档级删）都按这一对坐标拼谓词。分开传就会出现「物化的是 A 租户的文档、
+    同步时传了 B」——那不会报错，只会读到一份空索引集，然后汇报一次干净的「无需重写」。
+    本对象里的这对坐标是 `_read_document_facts` **已经验过归属**的那一对，带着它走就没人
+    有机会传错。
+
     `principals` 是**已拼好、升序、去重**的主体串，与 `read_acl_index_state` 读回的是同一批串
     （两侧分叉的代价见 `principals` 模块 docstring：索引写得进、表达式查不出）。
 
@@ -75,12 +81,34 @@ class Materialization:
     照它记账的实现在本机全绿、上线第一次「值本来就都对」的重放就报 0（`vectorize.py` 同一条）。
     """
 
+    tenant_id: int
     document_id: int
     principals: tuple[str, ...]
     acl_version: int | None
     emptied: bool
     rows_written: int
     rows_deleted: int
+
+    def __post_init__(self) -> None:
+        """`emptied` / 空 `principals` / `acl_version is None` 必须同时成立。
+
+        为什么不放在调用方检查：`acl_sync` 拿这个对象裁决「发不发 `rewrite_chunk_principals`」，
+        而那两个分支的**处置完全相反**（一是摘掉整篇文档的索引行，一是重写主体集）。
+        一个「`emptied=False` 但 `principals` 为空」的实例会让它走进重写分支，在那一层
+        抛「主体集合为空」——报错本身没错，但它指向的是索引层而不是刚构造出的这个对象，
+        而真正的 bug 在三百行之外。构造期挡住，故障就落在制造它的地方。
+
+        抛 `ValueError` 而不是 `AppError` 子类：这不是数据边界的事实（那三样在
+        `materialize_document_acl` 里已经各自校验过），只有绕过该函数的代码能造出来，
+        即「我们自己的 bug」。按 `services/indexing/errors.py` 的分界，那种错不该伪装成 4xx。
+        """
+        empty = not self.principals
+        if self.emptied != empty or (self.acl_version is None) != empty:
+            raise ValueError(
+                "Materialization 的 emptied / principals / acl_version 三者不一致："
+                f"emptied={self.emptied} principals={len(self.principals)} 项 "
+                f"acl_version={'None' if self.acl_version is None else 'set'}"
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +168,7 @@ def materialize_document_acl(
     )
     principals = tuple(entry.ref for entry in entries)
     return Materialization(
+        tenant_id=tenant_id,
         document_id=document_id,
         principals=principals,
         acl_version=None if emptied else acl_version_of(principals),
