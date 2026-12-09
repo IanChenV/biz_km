@@ -13,6 +13,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Protocol
 
 from ..domain.model_profile import ModelProfile
 
@@ -119,15 +120,31 @@ def backoff_delay_ms(
     return int(capped / 2 + rng() * (capped / 2))
 
 
+class FallbackCapable(Protocol):
+    """`decide` 真正需要的全部信息：这条链上还有没有退路。
+
+    原先形参写死 `ModelProfile`，而那是**问答**档位（必填 `profile_id` / `display_name` /
+    `rerank_model`），Embedding 链路没有这些也不该造一个假的出来。抽成一个只读属性的协议后，
+    `ModelProfile` 与 `llm/call.py:CallChain` 都满足它，决策表仍然只有一份。
+    """
+
+    @property
+    def has_fallback(self) -> bool: ...
+
+
 def decide(
     kind: FailureKind,
-    profile: ModelProfile,
+    chain: FallbackCapable,
     policy: RetryPolicy,
     *,
     attempt: int,
     stream_started: bool = False,
 ) -> Action:
-    """单点决策：给定失败类型与已重试次数，决定下一步。"""
+    """单点决策：给定失败类型与已重试次数，决定下一步。
+
+    `chain` 原先叫 `profile` 且类型写死 `ModelProfile`；改名是因为它现在只需要「还有没有
+    退路」这一点信息，喂进来的既可以是问答档位也可以是 Embedding 的调用链。
+    """
     if kind is FailureKind.CONTEXT_TOO_LONG:
         return Action.SHRINK_CONTEXT
     if kind in {FailureKind.BAD_REQUEST, FailureKind.AUTH, FailureKind.CONTENT_FILTERED}:
@@ -135,7 +152,7 @@ def decide(
         return Action.FAIL_FAST
     if is_retryable(kind, stream_started=stream_started) and attempt < policy.max_attempts:
         return Action.RETRY_SAME_MODEL
-    if profile.has_fallback:
+    if chain.has_fallback:
         return Action.FALLBACK_MODEL
     # 没有退路时：宁可给出来源让用户自己判断，也不要编一个答案
     return Action.REFUSE_WITH_SOURCES
