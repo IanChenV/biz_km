@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from kb.core.config import Settings
-from kb.core.errors import ValidationError
+from kb.core.errors import ConflictError, ValidationError
 from kb.vectorstore import client as vc
 from kb.vectorstore import schema as vs
 from kb.vectorstore.filters import ChunkVisibility, enforce_visibility, visibility_expression
@@ -76,6 +76,7 @@ def _row(
     *,
     tenant_id: int = 7,
     document_id: int = 11,
+    version_id: int = 21,
     principals: tuple[str, ...] = ("department:3",),
     text: str = "差旅报销需提供发票原件",
 ) -> dict[str, object]:
@@ -84,7 +85,7 @@ def _row(
         "tenant_id": tenant_id,
         "kb_id": 1,
         "document_id": document_id,
-        "version_id": 21,
+        "version_id": version_id,
         "ordinal": chunk_id,
         "text": text,
         "dense": [0.1 * chunk_id] * DIM,
@@ -420,6 +421,189 @@ def test_delete_by_document_is_scoped_to_the_tenant(collection: MilvusClient) ->
     )
     assert vc.count_chunks(collection, collection=COLLECTION, tenant_id=7) == 2
     assert vc.count_chunks(collection, collection=COLLECTION, tenant_id=8) == 0
+
+
+# --- 分批入索引 + partial update 翻列（P3-2 第二轮的写入形状） ------------------
+
+
+def _row_inactive(chunk_id: int, **overrides: object) -> dict[str, object]:
+    row = _row(chunk_id, **overrides)  # type: ignore[arg-type]
+    row["is_active"] = False
+    return row
+
+
+def test_read_indexed_rows_sees_the_version_it_was_asked_about(collection: MilvusClient) -> None:
+    """租户 + 版本两个条件都要进谓词：同租户的另一个版本是回滚依据，不能混进来。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2), _row_inactive(3, version_id=22)],
+        dim=DIM,
+    )
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert sorted(row.chunk_id for row in rows) == [1, 2]
+    assert {row.text_sha256 for row in rows} == {"0" * 64}
+    assert {row.embedding_model for row in rows} == {"m1"}
+    assert {row.is_active for row in rows} == {False}
+
+
+def test_read_indexed_rows_does_not_cross_tenants(collection: MilvusClient) -> None:
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2, tenant_id=8)],
+        dim=DIM,
+    )
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert [row.chunk_id for row in rows] == [1]
+
+
+def test_read_indexed_rows_reports_a_page_that_hit_the_ceiling(collection: MilvusClient) -> None:
+    """limit 撞上回包条数就抛错，不猜「大概齐了」。
+
+    这一条在 Lite 上能证是因为 Lite 认 limit；服务端的窗口口径仍未实测，
+    所以它是「哨件按我们的计数生效」的证据，不是「服务端也会这样」的证据。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="分页"):
+        vc.read_indexed_rows(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, page_limit=2
+        )
+
+
+def test_activate_chunks_flips_only_the_flag(collection: MilvusClient) -> None:
+    """整版放行只改可见性：正文、向量、主体集都得留在原样。
+
+    这是「reused 行的向量不必重新算」的前提——翻列若把 dense 顶成空，
+    索引里就留下一块能召回但算错距离的行。
+    """
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1, principals=("department:3",))],
+        dim=DIM,
+    )
+
+    assert (
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1]
+        )
+        == 1
+    )
+
+    stored = collection.query(
+        COLLECTION,
+        filter="chunk_id == 1",
+        output_fields=[vs.TEXT_FIELD, vs.DENSE_FIELD, vs.PRINCIPALS_FIELD, "is_active"],
+    )
+    assert stored[0]["is_active"] is True
+    assert stored[0][vs.TEXT_FIELD] == "差旅报销需提供发票原件"
+    assert stored[0][vs.DENSE_FIELD] == pytest.approx([0.1] * DIM)
+    assert stored[0][vs.PRINCIPALS_FIELD] == ["department:3"]
+
+
+def test_activated_chunk_becomes_retrievable(collection: MilvusClient) -> None:
+    """翻列必须立刻影响过滤结果，否则「分批入索引 + 最后放行」这条路没有意义。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1, text="差旅报销需要提供发票原件")],
+        dim=DIM,
+    )
+    expr = visibility_expression(
+        ChunkVisibility.build(tenant_id=7, principal_refs=("department:3",))
+    )
+    assert collection.query(COLLECTION, filter=expr) == []
+
+    vc.activate_chunks(collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1])
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter=expr)] == [1]
+    assert [hit["chunk_id"] for hit in _sparse_hits(collection, "差旅报销", expr=expr)] == [1]
+
+
+def test_activate_chunks_refuses_a_foreign_id_without_writing_anything(
+    collection: MilvusClient,
+) -> None:
+    """partial_update 是按键写的，谓词拦不住它——回读归属是唯一防线。
+
+    放行别人的行是越权；而给一个索引里不存在的 id 发 partial_update，
+    最坏情形是造出一行没有向量的残缺记录，之后每次检索都带着它。
+    """
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2, tenant_id=8)],
+        dim=DIM,
+    )
+
+    with pytest.raises(ConflictError, match="chunk_id=9"):
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 9]
+        )
+
+    assert collection.query(COLLECTION, filter="chunk_id == 9") == []
+    assert [
+        row["chunk_id"] for row in collection.query(COLLECTION, filter="is_active == true")
+    ] == []
+
+
+def test_activate_chunks_cannot_flip_another_tenants_row(collection: MilvusClient) -> None:
+    """id 是全局主键，所以「碰巧存在」不构成放行理由；租户 8 的行必须留在不可见。"""
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(2, tenant_id=8)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="chunk_id=2"):
+        vc.activate_chunks(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[2]
+        )
+
+    stored = collection.query(COLLECTION, filter="chunk_id == 2", output_fields=["is_active"])
+    assert stored[0]["is_active"] is False
+
+
+def test_delete_chunk_ids_removes_only_the_named_rows(collection: MilvusClient) -> None:
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row_inactive(1), _row_inactive(2), _row_inactive(3)],
+        dim=DIM,
+    )
+
+    assert (
+        vc.delete_chunk_ids(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 3]
+        )
+        == 2
+    )
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")] == [2]
+
+
+def test_delete_chunk_ids_leaves_another_versions_rows(collection: MilvusClient) -> None:
+    """旧版本的 active 行是回滚依据：按 id 删不能顺手把它们带走。"""
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[_row(1, version_id=21), _row(2, version_id=22)],
+        dim=DIM,
+    )
+
+    assert (
+        vc.delete_chunk_ids(
+            collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[1, 2]
+        )
+        == 1
+    )
+
+    assert [row["chunk_id"] for row in collection.query(COLLECTION, filter="chunk_id > 0")] == [2]
 
 
 def test_search_needs_the_collection_loaded(collection: MilvusClient) -> None:
