@@ -134,6 +134,10 @@ make env-example # 由 Settings 反向生成 .env.example
   `redis-cli ping`（原先只有 Started，验不出「进程活着但服务不可用」）。两条后来都在
   `make up-local` 起起来的真容器上再看过一次：`make ps-local` 同时显示
   `kbw-mysql Up (healthy)` 与 `kbw-redis Up (healthy)`，且从容器内用应用账号连指定库能出结果。
+- 覆盖率只跑 `make test-cov`（`--cov=src/kb`），**不要**改成 `--cov=kb.services.indexing` 这类
+  按模块名的形式：实测在整仓 import 链路（SQLAlchemy 与 langchain 都已加载）上，coverage 的
+  Cython 追踪器会让 SQLAlchemy 的 `_cache_key_ch` 抛 `TypeError: 'InternalTraversal' object is not
+  callable`——报错指向 SQLAlchemy 而不是命令行，很容易被当成一个真 bug 去追。
 
 ## 架构要点
 
@@ -447,6 +451,54 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
 （`detail` 仅进日志，见 `errors.py:75-77`）。
 
+### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/handlers.py`）
+
+`llm/` 在这一轮第一次有消费者，但**只有两个文件**（`services/indexing/vectorize.py` 与
+`workers/handlers.py`）：`services/retrieval` 与 `api/` 仍然没有，查询侧向量的接法属 P4 收尾。
+下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
+
+- **判「向量可复用」只能读索引，不能读 `chunk.embedding_model`**。`indexing/chunks.py` 的
+  `_refresh_kept` 对复用行也重写那一列，它记的是「这行该用哪个模型」，不是「索引里那批向量是谁
+  算的」——换模型时 MySQL 一侧先说假话，而 `write_chunks` 的 `_divergence_point` 只比
+  `text_sha256`，换模型照样报 reused。谓词因此是索引行的 `(embedding_model, text_sha256)`。
+- **`acl_version` 是物化主体集的指纹，不是时间序版本**：`acl_version_of` 取
+  `sha256("\n".join(refs))` 的前 15 个十六进制位（60 位，稳落 int64，不会因为符号位变负数）。
+  用 `count + max(updated_at)` 会让「ACL 轮整批 delete+reinsert 但集合一字未改」被记成版本变了，
+  触发无谓的索引重写——而 `acl_version` 的用途恰恰是等值比较。principals 的拼串**只走**
+  `services/acl/principals.py:principal_ref`：在索引层自己写 `f"{t}:{r}"` 会与查询侧
+  `retrieval/citations_rows.py:materialized_principals` 分叉成两套拼法，两套都不报错，表现是
+  「所有人都查不到」。RBAC 两轴统一落地时改 `index_state.py` 这一处（角色进主体集后，
+  「物化集指纹还算不算版本」要重判）。
+- **`document_acl` 全仓至今零生产者**（除模型定义、`index_state.py` 的读、测试手写的行之外没有
+  写入点；`acl/recompute.py` 会**计划**一次 `rewrite_document_acl`，但执行它的 handler 还不存在，
+  注册它属 ACL 轮）。所以在 ACL_RECOMPUTE 落地前，生产里跑 EMBED 读不到主体会拿到 409「没有物化主体」，
+  **那不代表 embedding 服务坏了**，是权限链还没接上；「读不到」与「权限为空」都报 409，但只有
+  前者会在生产出现。空主体集同样不写空数组——空数组让整版块对所有人静默失踪。
+- **顺序是硬的**：守卫（含全部校验，排在 `ensure_collection` 之前）→ 读 MySQL 现状（逐列 +
+  `cast(..., String())`，避开 `enum_column` 的行加载期 `LookupError`）→ 读 ACL →
+  `read_indexed_rows` → 分批 `embed_batch` → 分批 upsert（`is_active=False`）→ 删 stale →
+  重写落后的 principals → `activate_chunks` → 同一个 MySQL unit of work 里翻 `chunk.is_active`
+  并置 READY/`indexed_at`（只 flush，提交仍在 `run_once`）。可见性放行必须是最后一次索引写，
+  反序会让一次失败的删除留下一批可见的孤儿行；409 一族因此**不产生任何索引副作用**。
+  `DocumentVersion.is_active` 不碰——「向量算完了」与「这一版对外生效」是两件事。
+- **结算不信任 rowcount**：MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、SQLite 的是**匹配**
+  行数，照它裁决的实现在本机全绿、上线第一次「值本来就都对」的重放（改变 0 行）就报「结算没落上」。
+  所以 `synchronize_session=False` 的 bulk UPDATE 之后必须回读一次再判定。`plan_vector_sync` 是
+  纯函数且**不看 `is_active`**（可见性归翻列结算，拿它当重嵌依据等于每次中断都重烧整版）。
+- **`read_indexed_rows` 的 `DEFAULT_QUERY_PAGE_LIMIT = 16_384` 是数据丢失哨件**：返回条数等于上限
+  就抛 409，因为静默截断会让编排把「没读到的行」当成「索引里没有的行」，于是边重嵌边把还活着的行
+  判成 stale 删掉。`activate_chunks` / `delete_chunk_ids` 用同一个常量挡单次入参规模。服务端 `query`
+  的分端口径**未实测**，这个数只是防御性的。
+- **409 一族今天照烧 `max_attempts`**：`settle.fail` 没有「永久失败立即判死」的通道，所以
+  「版本行不存在」这种跑一百次也不会变好的任务会先耗尽预算再判 failed。补那条通道属于结算侧改动，
+  与入口脚本一起进 P6。
+- `workers/handlers.py` 落在事务配额表的默认 `(0, 0)` 上（不 commit / 不 rollback），也落在
+  `workers/*.py` 的 Settings 禁 import glob 里——所以 `build_embed_handler` 收标量参数
+  （`collection` / `embedding_model` / `embedding_dim` / `retry`），把 Settings 翻成标量是注册点
+  （P6 入口脚本）的事。handler 只读 job 的三个坐标（tenant / document / version），**业务事实取自库
+  不取自 payload**（排队之后分块可能被重切、授权可能被改）；`payload` 里的 `expected_chunks` 只用于
+  对账留痕，走注入的 `on_drift`，不参与判定，也不在本模块 import logging。
+
 ### 队列的幂等键作用域在租户内（`workers/queue.py` + `db/models/job.py`）
 
 `ingest_job` 与 `outbox_event` 的 `dedupe_key` 都是 **(tenant_id, dedupe_key) 唯一**（迁移
@@ -653,13 +705,40 @@ Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`inser
 Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
 `Settings.require_dashscope_key()` 在调用点显式失败。
 
-**Embedding 通路已改判（2026-12-07 拍板，P3-2 实施）**：下一轮入库走
+**Embedding 通路已改判并落地（2026-12-07 拍板，P3-2 第二轮实施）**：入库走
 `langchain_openai.OpenAIEmbeddings` 打 compatible-mode，不再用 `langchain-community` 的
 DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / 一把 key / 一套 HTTP 语义），
-失败控制天然复用 `llm/policy` + `llm/breaker`，且支持 `dimensions`。两个前提**本机未实测**：
-compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受 `dimensions`（这台机器上
-`Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。P3-2 开工第一件事就是
-带凭据把这两条测出来再定批量大小，测完把结论回填这里；不要把「文档说支持」当「实测过」。
+失败控制天然复用 `llm/policy` + `llm/breaker`，且支持 `dimensions`。三个构造期口径是硬要求
+（`llm/embeddings.py`：`chunk_size=spec.batch_size`、`max_retries=0`、
+`check_embedding_ctx_length=False`），少任一条就变成「我们以为切了一批、实际发了五次」或
+「执行器与 SDK 自带重试叠成 3x3 捶上游」。
+
+**两个前提到本轮结束时仍未实测**：compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受
+`dimensions`（这台机器上 `Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。
+本轮交付的是**量它们的工具**而不是结论：`src/kb/tools/probe_embeddings.py`，不进 `make test`
+（无网络、无凭据），要人带真 key 手工跑一次——
+
+```bash
+DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
+```
+
+它打的是生产那条链（`BailianEmbedder` + `embed_batch` + `run_call`，与 worker 里一模一样），不是
+裸 HTTP：用裸 HTTP 量出的上限回到我们自己的切批口径下可能不成立。判定刻意是三态的
+（可用 / 被拒 / 没测出来）——只有 `BAD_REQUEST` / `CONTEXT_TOO_LONG` 算「上游对这个请求形状说了
+不行」，一次 401 或 429 落在第 64 批上说的是凭据或上游坏了，不是「上限是 32」；第一个失败点之后
+立刻补一发 `batch=1` 当对照，对照也失败、或同一形状自己一拒一过（那是抖动），整轮结论作废而不是
+被写成上限。退出码 0 = 两个问题都有结论，1 = 至少一个未测出，2 = 没凭据或旗标敲错。
+`--batch-sizes` / `--dims` / `--model` / `--dim` 覆盖默认序列（粗扫
+`1,2,4,8,16,24,32,48,64,96,128`，维度只试 `Settings` 白名单里的值）。网络只收敛在一个 `Prober`
+注入点上，所以判定逻辑本身有 40 条离线用例（`tests/test_tools_probe_embeddings.py`）。量出来后把
+`VERDICT` 那两行抄回这里并同步 README 的技术栈行；不要把「文档说支持」当「实测过」。
+
+`EMBEDDING_BATCH_SIZE` 的默认 **10 是保守占位，不被任何观测支持**（官方文档对 batch 上限自相矛盾，
+10 与 20 两处都出现过）。它的 `le=256` 上界同样不是上游的数，而是「一批失败只重一批」不退化成
+「重跑整版」的容量口径。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
+（一跳的墙钟 / 跳数），退避曲线刻意复用 `llm_retry_*`——本仓只有一条上游捶打的节奏，两套退避
+迟早漂移；`tests/test_llm_wiring.py::test_embedding_retry_policy_splits_attempts_and_shares_backoff`
+红的时候就是在提醒这件事要拆了。
 
 **可切换范围是刻意的边界**：`ModelProfile`（`domain/model_profile.py`）只包含生成模型与
 Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间，老向量立刻失效且不会报错，
@@ -671,12 +750,23 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 ### 模型失败控制只有一个入口
 
-分类与决策在 `llm/policy.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`。
-调用点不得自行拼 try/except + sleep 重试。三条已定的规则容易写错，改动前先读这三个文件：
+分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在
+`llm/breaker.py`，配置翻译在 `llm/wiring.py`，向量通路在 `llm/embeddings.py`。
+调用点不得自行拼 try/except + sleep 重试，也不得自己判 `except TimeoutError`。
+四条已定的规则容易写错，改动前先读这几个文件：
 
 - **已经向用户吐过 token 就不重试**——重复输出比缺一截更糟，此时只能走降级或拒答。
 - **降级不静默**：响应要能看出实际用了哪个模型、是否 degraded，否则用户拿到弱答案会当成正常答案。
 - **没退路时给来源，不给编造的答案**（`Action.REFUSE_WITH_SOURCES`）。
+- **embedding 不参与降级链**：`embed_batches` / `embed_batch` 不传链时就是 `spec.model` 单模型，
+  传了别的当场 `ValueError`（`llm/embeddings.py:_chain_of`）。换向量模型等于换语义空间，旧向量不报错、
+  只会静默失效——允许「日志说降级到了 B、实际请求的是 A」比失败更坏。
+- **`classify.py` 里那几个 `httpx.*` 分支挡不到供应商的传输故障**：本仓装的 `openai` 建在 `httpx2`
+  上，它的 `HTTPError` 与 `httpx` 的同名类**没有继承关系**（实测 MRO 到 `object` 就停）。链路上的
+  连接类失败靠的是 SDK 自己那句 `raise APIConnectionError(request=request) from err`——因此「追
+  `__cause__`」不是锦上添花而是唯一通路，不追就把一次真故障洗成 `UNKNOWN`（既不进熔断桶也不重试）。
+  同一句也说明连接类失败的 `retry_after_ms` 恒为 `None`（那层包装不带 response），不是漏读。不要为了
+  「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方版本漂移。
 
 ### HTTP 层约定
 
@@ -701,14 +791,24 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   `ChunkDraft → Chunk` 两遍 ORM 写入（父行先 flush 才拿得到 id）+ 前缀复用 reconcile +
   `version.chunk_count` 回填，迁移门禁升级为「遍历全部 revision + 列级 ALTER 折叠」。零新增依赖，
   每条断言在现有同步 `db_session` fixture 上真跑，另加一轮真 MySQL 8.4 复核。
-- **P3-2 第二轮 = 向量半边 + job，其中 job 领取层已落地**：`workers/` 交付了
-  `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` / `run_once` /
-  `run_worker`、租约心跳与常驻循环（回收节奏 + 按结果定间隔 + 故障预算 + `LoopSummary` 账目），
-  复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
+- **P3-2 第二轮（2026-12-09）= 向量半边 + 第一个真实 handler**，其中 job 领取层是本轮前半交付的：
+  `workers/` 的 `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` /
+  `run_once` / `run_worker`、租约心跳与常驻循环（回收节奏 + 按结果定间隔 + 故障预算 + `LoopSummary`
+  账目），复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
   `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列、不引入 APScheduler**
-  （口径见上面「领取循环的跨层规矩」）。仍属本轮：Embedding 通路实测
-  （compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度，本机无凭据只有 401）、
-  Milvus upsert、版本就绪判定（`status=READY` / `indexed_at`），以及真 MySQL 8.4 上对 `0003`、
-  心跳三条并行用例与「两个常驻 worker 并跑」的复验（`RUN_INTEGRATION=1`，默认路径里跑不到）。
-  入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册 handler）
-  随 P6 的 worker 进程一起交付，本轮只给可测内核。
+  （口径见上面「领取循环的跨层规矩」）。向量半边交付：`llm/classify.py`（异常 → `FailureKind`，
+  不看文案只看类型与状态码）、`llm/call.py`（唯一调用执行器）、`llm/embeddings.py`
+  （`OpenAIEmbeddings` 打 compatible-mode + 每批形状校验）、`services/acl/index_state.py`
+  （主体集与它的指纹版本）、`vectorstore/client.py` 的 `read_indexed_rows` / `activate_chunks` /
+  `delete_chunk_ids`、`services/indexing/vectorize.py`（分批 embed → invisible upsert → 删 stale →
+  翻可见性 → 同一事务 READY / `indexed_at`）、`workers/handlers.py`（`JobKind.EMBED`）、
+  `tools/probe_embeddings.py`（带凭据探针），以及 `embedding_batch_size` /
+  `embedding_timeout_seconds` / `embedding_max_attempts` 三个配置项与对应 wiring。**零迁移、零新依赖**。
+  每条断言在 SQLite + 注入的假 embedder / 假索引上真跑（`tests/stubs.py` 的 `IndexStub` 与
+  `EmbeddingsClientStub` 各编码一份 RPC / 传输契约）。**仍欠**：compatible-mode 的 batch 上限与
+  `dimensions` 接受度（本机无凭据只有 401，见「模型接入」）、Milvus **服务端**的 `partial_update`
+  翻列与撤销可见性窗口、`client.query` 的服务端分端口径、真 MySQL 8.4 上对 `0003` / 心跳三条并行
+  用例 / 「两个常驻 worker 并跑」/ bulk UPDATE 与 `FOR UPDATE` 领取的交叠复验（`RUN_INTEGRATION=1`，
+  默认路径跑不到）、以及 `document_acl` 的物化（属 ACL 轮，今天 EMBED 读不到主体就 409）。
+  入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册 handler、
+  把 Settings 翻成标量）随 P6 的 worker 进程一起交付，本轮只给可测内核。

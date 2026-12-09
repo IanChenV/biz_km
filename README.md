@@ -7,29 +7,32 @@
 > 本文件面向人。给编码代理看的项目约定（阶段划分、门禁细节、环境约束的来龙去脉）在
 > [CLAUDE.md](CLAUDE.md)，两边口径应当一致；发现不一致时以代码为准并回头修文档。
 
-## 当前状态（2026-12-08）
+## 当前状态（2026-12-09）
 
 **现在真正能跑的只有应用骨架**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）
-与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——应用侧还没有 Redis 与
-Milvus 的客户端使用点，所以那两个依赖挂了探针仍然显示 ready，`api/health.py` 的 docstring 把这条
-写成了待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP 入口——它们的形状已在数据模型与
-解析层定死，但链路线还没接。
+与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——Redis 仍只是配置项，
+Milvus 的使用点在服务层与 worker 而不是 Web 进程，所以那两个依赖挂了探针仍然显示 ready，
+`api/health.py` 的 docstring 把这条写成待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP
+入口。与上一轮记录相比，**线下的链路已经接上了两截**：检索（dense + BM25 → RRF → rerank → 引用）与
+入库的向量半边（`chunk.text → Embedding → 索引 → 版本 READY`）都是能被调用、能被测试驱动的服务层，
+后者还带上了第一个真实的 job handler（`JobKind.EMBED`）——差的是进程入口与 REST 接口，属 P6。
 
 | 阶段 | 内容 | 状态 | 能被验证到什么程度 |
 |---|---|---|---|
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 的 MySQL 半边完成 | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）。**余下**：Embedding 通路实测、Milvus upsert、版本就绪判定、入口脚本（P6） |
-| P4 | 检索与 RAG 生成 | 未开始（失败控制已就位） | `llm/` 三个模块有测试，但没有调用方 |
+| P3 | 分块、向量化与入库编排 | P3-1 完成；P3-2 两轮完成（零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验、`document_acl` 的物化（属 ACL 轮）、入口脚本（P6） |
+| P4 | 检索与 RAG 生成 | 检索半边完成，生成半边未开始 | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。`services/generation`（提示拼装、答案生成、拒答判定）还不存在；查询侧向量由调用方传入——`retrieve()` 不吃 embedder，把 embedding 接进查询属 P4 收尾 |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **1208 条测试通过、语句覆盖率 98%**（`make test-cov`；1 条 skip 是默认关闭的
-RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆盖已写出来的部分，
-不代表产品链路可用，也不是契约——加用例它就会变，别拿它当断言。
+门禁口径是 **1939 条测试通过、语句覆盖率 98%**（6619 条语句缺 101 行；`make test-cov`）。
+2 条 skip 是默认关闭的两组真容器用例（RustFS 那一组与 `workers` 的真 MySQL 那一组），
+`RUN_INTEGRATION=1` 才跑。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
+加用例它就会变，别拿它当断言。
 
 ## 技术栈
 
@@ -42,7 +45,7 @@ RustFS 真容器用例，`RUN_INTEGRATION=1` 才跑）。这两个数字只覆�
 | 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文。服务端 tag 需 ≥2.6（2.5.x 拒绝 `schema.py` 的分词参数写法）；服务端读取有约 0.2s 的撤销可见性窗口，检索侧要显式 `Strong` 一致性，Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点。健康检查是 `redis-cli ping`——原先只有 Started，验不出「进程活着但服务不可用」 |
 | 对象存储 | RustFS 1.0.7（IR 落盘处），客户端沿用 `minio` SDK 打 SigV4 | 本机已真跑通：healthcheck、桶、put/get/list/remove、作为 Milvus 的存储后端。两条静默坑：**etag 是 MD5**（不能当 sha256 校验），**删不存在的 key 不报错**；缺凭据只 WARN 并回落到内置账号，所以编排里必须用必填插值 |
-| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，已改判、P3-2 实施），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**本机未实测**（这台机器没有可用凭据，探测直接 401），P3-2 第一件事就是带 key 测出来再定批量 |
+| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，P3-2 第二轮已落地），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。Embedding 的切批、按批重试与「上游回的东西对不上」的探测都在 `llm/embeddings.py`，重试与熔断复用生成侧那一套（`llm/call.py` + `llm/policy.py` + `llm/breaker.py`；embedding 刻意不进降级链）。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**仍未实测**（这台机器没有可用凭据，探测直接 401）——仓内备了探针，带 key 跑一次即有结论：`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings`（三态判定，测不出来说「未实测」而不是编一个数）。`EMBEDDING_BATCH_SIZE` 的默认 10 是保守占位，不是量出来的数 |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl`（+ dev 侧 `reportlab` 造夹具、`types-openpyxl` 补类型） | 每个格式一个单一职责的小库 + 一个适配器，不用一体化解析器。openpyxl 走**非只读**模式（只读没有 `merged_cells`），代价已实测：满上限单张表（20000 行 x 200 列）约 45s / 1.1GB，而 `xlsx_max_rows`/`xlsx_max_cols` 是每 sheet 口径，没有工作簿总量闸门 |
 | 日志 | structlog | 请求上下文带 `request_id` |
 
@@ -116,8 +119,11 @@ cp .env.example .env
 make migrate       # alembic upgrade head
 ```
 
-迁移有两个：`0001_initial`（21 张表）与 `0002_chunk_plan_columns`（给 `chunk` 补
-`chunking_config_sha256` / `node_indices` 两列，不加索引）。改模型后用 `make revision m=xxx` 生成，
+迁移有三个：`0001_initial`（21 张表）、`0002_chunk_plan_columns`（给 `chunk` 补
+`chunking_config_sha256` / `node_indices` 两列，不加索引）、`0003_tenant_scoped_dedupe_key`
+（把 `ingest_job` / `outbox_event` 的 `dedupe_key` 唯一约束改成 **(tenant_id, dedupe_key)**——
+全局唯一是一条跨租户越权缺陷，不是风格问题；**这一条还没在真 MySQL 8.4 上执行过**，
+`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际行为与是否 INPLACE 都待复验）。改模型后用 `make revision m=xxx` 生成，
 并必须重跑 `make test`——`tests/test_migrations.py` 会离线比对「模型侧 DDL」与「迁移侧 SQL」是否
 逐语句等价，并**遍历全部 revision**（列级 `ALTER` 会被折进对应 `CREATE TABLE` 再比，只放宽列位置、
 不放宽列定义）。
@@ -163,16 +169,22 @@ src/kb/
 ├── core/               config / db / errors / logging / crypto
 ├── db/models/          21 张表的 SQLAlchemy 模型（identity / content / acl / job / qa / audit）
 ├── domain/             领域值对象（model_profile：档位只绑生成与 Rerank，不含 Embedding）
-├── llm/                模型接入与失败控制（policy 判定 / breaker 熔断 / wiring 配置翻译）
+├── llm/                模型接入与失败控制（classify 异常分类 / policy 判定 / call 执行器 /
+│                       breaker 熔断 / embeddings 向量通路 / wiring 配置翻译）
 ├── services/
-│   ├── acl/            权限判定，全仓唯一的一处
+│   ├── acl/            权限判定，全仓唯一的一处（principals 拼串 / index_state 索引侧主体集 /
+│   │                   recompute 触发点到作业的映射——它**计划**重写物化表，写它的 handler 还没有）
 │   ├── chunking/       IR → 分块草案（纯函数：config 预算 / tokens 估算 / split 切分 / engine 装配）
-│   ├── indexing/       分块草案 → `chunk` 表（同步 Session、两遍写父链、前缀复用保主键）
+│   ├── indexing/       chunks 分块草案 → `chunk` 表（同步 Session、两遍写父链、前缀复用保主键）；
+│   │                   vectorize `chunk.text` → Embedding → 索引 → 版本 READY
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
+│   ├── retrieval/      查询 → dense + BM25 → RRF → rerank → 引用（不读 Settings，不吃 embedder）
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
-├── vectorstore/        Milvus 连接、集合 schema、过滤表达式
-├── tools/env_example.py  模板生成器
-└── workers/            入库与同步任务（P3 起）
+├── vectorstore/        Milvus 连接、集合 schema、过滤表达式、按主键翻可见性
+├── tools/              env_example 模板生成器；probe_embeddings 带凭据的上限探针（不进 make test）
+└── workers/            job 领取与执行（queue 入队 / claim 领取 / settle 结算 / backoff 退避 /
+                        runner 单步 / heartbeat 心跳 / loop 常驻循环 / checks 入参校验（挡在触库前）/
+                        handlers 按 kind 的业务入口，目前只有 EMBED）
 ```
 
 ## 四条不能破的设计约束
@@ -195,22 +207,27 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 版本），`content_sha256` 只含规范化正文（内容没变就跳过重新 embedding）。
 
 **4. 模型失败控制只有一个入口。**
-分类与决策在 `llm/policy.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`，
-调用点不得自行拼 try/except + sleep 重试。三条容易写错的规则：已经向用户吐过 token 就不重试
-（重复输出比缺一截更糟）；降级不静默（响应要能看出实际用了哪个模型）；没有退路时给来源而不是
-编造的答案。
+异常分类在 `llm/classify.py`（只看异常类型与 HTTP 状态码，不看文案），决策在 `llm/policy.py`，
+执行器在 `llm/call.py`，熔断状态在 `llm/breaker.py`，配置翻译在 `llm/wiring.py`，
+向量通路在 `llm/embeddings.py`。调用点不得自行拼 try/except + sleep 重试，也不得自己判
+`except TimeoutError`。四条容易写错的规则：已经向用户吐过 token 就不重试（重复输出比缺一截更糟）；
+降级不静默（响应要能看出实际用了哪个模型）；没有退路时给来源而不是编造的答案；
+**embedding 不进降级链**（换向量模型等于换语义空间，旧向量不报错、只会静默失效）。
 
 ## 目标数据链路
 
 ```
 导入 → services/parsing（字节 → IR）→ services/chunking → services/indexing（Embedding + Milvus upsert）
-查询 → services/retrieval（dense + BM25 → RRF → rerank）→ services/generation（引用 + 拒答）
+查询 → services/retrieval（dense + BM25 → RRF → rerank → 引用）→ services/generation（答案 + 拒答）
 ```
 
-`services/chunking` 与 `services/storage` 已就位（P3-1），`services/indexing` 的 **MySQL 半边**已就位
-（P3-2 第一轮）：它把 `ChunkPlan` 落进 `chunk` 表并回填 `chunk_count`，但这一轮**还不算「入库完成」**——
-embedding 与 Milvus upsert、版本就绪（`status=READY` / `indexed_at`）是第二轮，所以写完的块默认
-`is_active=False`，由调用方显式声明可见性。P1 早就把
+`services/chunking` 与 `services/storage` 已就位（P3-1）。`services/indexing` 的两个半边都已就位：
+第一轮把 `ChunkPlan` 落进 `chunk` 表并回填 `chunk_count`（写完的块 `is_active=False`，可见性由后续
+显式声明）；第二轮算向量、按主键写索引、清孤儿行、整版齐了一次性翻可见性，并在**同一个 MySQL
+事务**里把版本置 `READY`、记 `indexed_at`。跑完全程的是一条 `JobKind.EMBED` 任务，
+`workers/handlers.py` 是仓里第一个真实 handler——业务事实一律取自库、不取自排队快照，
+中途失败时索引里最多留下一批召不回的行，重跑覆盖。`services/retrieval` 的检索半边也已就位
+（引用取自 MySQL，不靠向量库），差的是 `services/generation`。P1 早就把
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
@@ -228,12 +245,17 @@ ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_
 ## 测试与门禁
 
 五道都要绿：`make lint`、`make fmt`、`make type`、`make test`、`make test-cov`。
-覆盖率下限 80%，解析层、分块层与入库写路径要求 90%（前两者是纯函数、无外部依赖；后者靠同步
-SQLite fixture 真跑真断，可达）。
+覆盖率下限 80%，解析层、分块层与入库路径（`chunks` 写库 + `vectorize` 向量半边 + `llm/` 的向量通路）
+要求 90%——前三者是纯函数或近似纯函数，最后那些靠同步 SQLite fixture + 注入的假索引 / 假 embedding
+传输层真跑真断，可达。覆盖率只跑 `make test-cov` 那一种形式（`--cov=src/kb`）：按模块名跑会让
+SQLAlchemy 的 Cython 缓存钩子抛一个与配置无关的 `TypeError`，原因见 CLAUDE.md 环境约束。
 
-`@pytest.mark.integration` 标记的用例默认 skip（`RUN_INTEGRATION=1` 才跑），所以 `make test` 不依赖
-容器在跑。这与「离线 DDL 比对」和「真库复核」分两层是同一个口径：混在一层里就会变成 CI 绿了但其实
-没验过。RustFS 那一条要真容器，见 `tests/test_storage_rustfs.py`。
+默认路径里**有三层**证据，别把它们混成一层：纯 SQLite / 假替身（全跑）、本机 Milvus Lite
+（`tests/test_*_lite.py`，缺包则整组 skip，不需要容器也不需要凭据）、`@pytest.mark.integration`
+（默认 skip，`RUN_INTEGRATION=1` 才跑：RustFS 真容器那一组见 `tests/test_storage_rustfs.py`，
+worker 的真 MySQL 那一组见 `tests/test_workers_claim_mysql.py`）。这与迁移门禁把「离线 DDL 比对」
+和「真库复核」分开交代是同一个口径：混在一层里就会变成 CI 绿了但其实没验过。Lite 上**证不了**
+服务端的一致性与排序口径，所以「Lite 全绿」不等于「服务端行为已验证」。
 
 **门禁不连库。** `tests/test_migrations.py` 用两条 DDL 流离线比对：模型侧在 mock engine 上
 `create_all`，迁移侧跑 `alembic upgrade head --sql`，归一化后逐语句必须等价。三个已知盲区要
@@ -243,7 +265,8 @@ ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的
 改模型后需要手工重跑一次真库复核（本机 `make up-local` 起 MySQL 8.4，再走
 `make migrate` → `downgrade base` → `alembic check`）——**CI 没有 MySQL，这一步不随提交重跑**。最近一次是 2026-12-08 随 `0002` 跑的：
 8.4.13 上 `ADD COLUMN node_indices JSON NULL` 直接通过、`chunk` 有数据时 `downgrade base` 只剩
-`alembic_version`、`alembic check` 无待办变更，对象数「仅模型表 21 张 / 260 列」与离线侧逐字对上
+`alembic_version`、`alembic check` 无待办变更，对象数「仅模型表 21 张 / 260 列」与离线侧逐字对上；
+`0003` 落地时**没有**重跑真库，那条 ALTER 的实际执行与是否 INPLACE 仍待复验
 （口径与残留盲区见 CLAUDE.md 的「迁移与模型的一致性怎么证」）。
 
 ## 本机环境的已知坑
@@ -274,7 +297,12 @@ ENUM 与 CHECK 在 SQLite 反射里不可见、`DATETIME(6) DEFAULT (now())` 的
 
 ## 安全
 
-- 凭据只从环境变量读取，`Settings.require_dashscope_key()` 在调用点显式失败。
+- 凭据只从环境变量读取，`Settings.require_dashscope_key()` 在调用点显式失败；Embedding 与生成共用
+  这一把 key，`BailianEmbedder` 在没配凭据时当场 `RuntimeError`，不留到 SDK 报
+  「Sync client is not available」那种看着像依赖坏了的错。
+- 探针（`kb.tools.probe_embeddings`）只读进程环境变量、**不读 `.env`**，且只打印异常类型、
+  `FailureKind` 与 HTTP 状态码——上游 4xx 的 body 可能回显请求内容，而 `OpenAIEmbeddings` 的 repr
+  带 key。
 - 源码里不出现密钥、Token、密码；日志输出前脱敏。
 - 校验失败只回传字段路径与原因，不回显提交值；未知异常统一 `internal_error`，不泄漏内部结构。
 - 解析层面对的是用户上传的任意字节：格式判定要三条证据（扩展名、magic bytes、声明的 mime）
