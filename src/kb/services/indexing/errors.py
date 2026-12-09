@@ -10,7 +10,12 @@ from __future__ import annotations
 
 from ...core.errors import AppError
 
-__all__ = ["ChunkUnstorableError", "ChunkWriteStateError"]
+__all__ = [
+    "ChunkNotIndexableError",
+    "ChunkUnstorableError",
+    "ChunkWriteStateError",
+    "VectorWriteStateError",
+]
 
 
 class ChunkUnstorableError(AppError):
@@ -36,3 +41,34 @@ class ChunkWriteStateError(AppError):
 
     http_status = 409
     code = "chunk_write_state"
+
+
+class VectorWriteStateError(AppError):
+    """向量这一侧的前提与库/索引的现状对不上。HTTP 409。
+
+    与 `ChunkWriteStateError` 分开而不是复用 code：两者的**处置**不同。前者是「重切没跑成」，
+    修的是分块作业；后者常见形态是「`document_acl` 还没物化」「索引已放行但 MySQL 没就绪」，
+    修的是授权作业或结算事务。混成一个 code，告警就分不清该叫谁。
+
+    409 而不是 422：走到这里说明请求本身没有明显问题，是两侧读出来的事实互相矛盾。
+    """
+
+    http_status = 409
+    code = "vector_write_state"
+
+
+class ChunkNotIndexableError(AppError):
+    """已落库的分块正文超过索引那一侧的列宽，整版拒收。HTTP 409。
+
+    与 `ChunkUnstorableError`（422，草案装不进 `chunk.text` 的列）是**两道不同的门**：
+    `CHUNK_TEXT_MAX_STORE_BYTES`(65535) 是 MySQL 的红线，`TEXT_MAX_LENGTH`(16384) 是索引的
+    舒适区，前者宽后者窄，所以一块合法落库的正文完全可能进不了索引。422 说的是「这个计划
+    本身不合法」，这里说的是「库里有一行，索引接不住」——该修哪一侧要由运维裁决
+    （拆块、放行不嵌、还是把正文截进引用范围），本层不替它决定。
+
+    必须在算向量**之前**判：否则一块 17KB 的正文先烧完整版的 embedding，再在写索引时被
+    `prepared_row` 拒掉，那是最贵的一种失败。
+    """
+
+    http_status = 409
+    code = "chunk_not_indexable"

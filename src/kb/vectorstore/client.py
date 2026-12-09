@@ -313,23 +313,34 @@ def rewrite_chunk_principals(
     *,
     collection: str,
     updates: Mapping[int, Iterable[str]],
+    acl_version: int | None = None,
 ) -> int:
-    """权限重算的写入面：只改 principals，不碰正文与向量。
+    """权限重算的写入面：只改 principals（以及可选的 acl_version），不碰正文与向量。
 
     走 partial_update，前提是主键由 MySQL 的 chunk.id 提供（auto_id=True 时
     partial_update 会被拒）。空主体集合在这里一定抛错——它意味着「谁都看不见」，
     与「这条授权还没同步过来」在检索结果上无法区分，必须由调用方显式处理。
+
+    `acl_version` **必须与 principals 同批写**。分两次写是可行的，但中间那段窗口里
+    索引自己撒谎：主体集是新的、版本记的是旧的，下一轮 `read_indexed_rows` 读回「版本没动」
+    于是再也不会有人重写这一行——撤销的权限就此常驻。传 None 保持旧行为（只改主体），
+    给值则三列一起落：`{chunk_id, principals, acl_version}`。
     """
+    version: int | None = None
+    if acl_version is not None:
+        version = _nonneg_int(acl_version, what="acl_version", label="权限重写条件")
+
     payload: list[dict[str, object]] = []
     for chunk_id, refs in updates.items():
         label = f"chunk_id={chunk_id}"
         _positive_int(chunk_id, what=CHUNK_PK_FIELD, label=label)
-        payload.append(
-            {
-                CHUNK_PK_FIELD: chunk_id,
-                PRINCIPALS_FIELD: _principals_payload(refs, label=label),
-            }
-        )
+        row: dict[str, object] = {
+            CHUNK_PK_FIELD: chunk_id,
+            PRINCIPALS_FIELD: _principals_payload(refs, label=label),
+        }
+        if version is not None:
+            row["acl_version"] = version
+        payload.append(row)
     if not payload:
         return 0
     client.upsert(collection_name=collection, data=payload, partial_update=True)
