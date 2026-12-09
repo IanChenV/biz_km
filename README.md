@@ -14,12 +14,14 @@
 与 `/readyz`（degraded 时返回 503）。`/readyz` **当前只真实探测 MySQL**——Redis 仍只是配置项，
 Milvus 的使用点在服务层与 worker 而不是 Web 进程，所以那两个依赖挂了探针仍然显示 ready，
 `api/health.py` 的 docstring 把这条写成待补而不是已就绪。文档导入、检索、问答、后台都还没有 HTTP
-入口。与上一轮记录相比，**线下的链路已经接上了三截**：检索（dense + BM25 → RRF → rerank → 引用）、
+入口。与上一轮记录相比，**线下的链路已经接上了四截**：检索（dense + BM25 → RRF → rerank → 引用）、
 入库的向量半边（`chunk.text → Embedding → 索引 → 版本 READY`）、权限物化（`document_acl` 的唯一生产者
-+ `ACL_RECOMPUTE` handler + 索引侧主体集重写）都是能被调用、能被测试驱动的服务层，后两截各带一个真实
-handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——差的是进程入口与 REST 接口，属 P6。
++ `ACL_RECOMPUTE` handler + 索引侧主体集重写）、**生成（流式 → 带角标的答案或拒答）**都是能被调用、能被
+测试驱动的服务层，中间两截各带一个真实 handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——
+差的是进程入口与 REST 接口，属 P6。
 **权限链第一次跑通过整链**：一条用例从 in-code markdown 走到真 Milvus Lite 的召回，再走到「撤掉部门
-后召不回」，全程不手写任何权限行 / 分块行 / 索引行。
+后召不回」，全程不手写任何权限行 / 分块行 / 索引行。这一轮那条链又往前推了一段，同一批真产出接着
+跑到**一个带 `[1]` `[2]` 的答案**，而没发布出去的版本问出来只能是拒答且一次模型调用都不烧。
 
 | 阶段 | 内容 | 状态 | 能被验证到什么程度 |
 |---|---|---|---|
@@ -27,15 +29,18 @@ handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——差的是进程入�
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
 | P3 | 分块、向量化与入库编排、权限物化 | P3-1 完成；P3-2 两轮完成；P3-3 第一轮（ACL 物化）完成（三轮各自零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，「两个 worker 不重领同一行」在容器化 MySQL 8.4.13 上跑过 12 条（心跳那三条并行用例与「两个常驻 worker 并跑」尚未带凭据复验）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）；P3-3 第一轮给 `document_acl` 补上了唯一生产者（按 `acl_grant` 现值重建生效集 + 对齐写保住 id 与 `created_at`），主体集投影进索引覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行），`ACL_RECOMPUTE` handler 与 `dispatch_acl_change` 就位，EMBED 在放行前重读主体集堵与权限作业并发的撤销残留，`principal_ref` 收紧为规范化十进制正整数（slug 型 ref 能入索引却永远召不回，正是当初要收紧的理由）。**主链路 `导入 → 分块 → 物化 → 向量 → 召回 → 收权` 有了一条端到端用例**（真 Lite + 确定性假 embedder，全程不手写任何权限行 / 分块行 / 索引行），并做了五项变异复验。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验（含 `FOR UPDATE` 串行性与「加锁重读才看得见」）、`dispatch_acl_change` 的生产调用方（授权 REST 属 P6、通讯录回调属 P7）、「索引主体集 ≠ MySQL」的对账探针（属 P5）、全库回填入口、入口脚本（P6） |
-| P4 | 检索与 RAG 生成 | 检索半边完成，生成半边未开始 | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。`services/generation`（提示拼装、答案生成、拒答判定）还不存在；查询侧向量由调用方传入——`retrieve()` 不吃 embedder，把 embedding 接进查询属 P4 收尾 |
+| P4 | 检索与 RAG 生成 | 两轮完成（检索半边 + 生成半边，各零迁移、零新依赖） | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。查询向量已接进检索（入口吃「文本 + embedder」，不再由调用方自己算）。生成半边交付 `llm/streaming.py`（四段预算由注入时钟判，泵只让阻塞的 `next()` 不再决定返回时机）、`llm/chat.py`（全仓第一个 `ChatOpenAI` 构造点）、`llm/rerank.py`（重排的生产实现，**改判**为 `dashscope` 原生 SDK——`langchain_community.DashScopeRerank` 包的是 1.x shim 且无条件覆盖模型名）、`services/generation/`（提示装配 + 角标 + 拒答码 + 失败分派表的唯一入口），重排器接上后**档位级 `rerank_top_n` 才真的进入检索次序**。出口是跑完整条流再返回 frozen `AnswerOutcome`，逐列对齐 `qa_message` 但**本轮不落库**（属 P6）。四段流式的语义超时、SDK 参数装配（`request_timeout` / `stream_usage` / `extra_body`）在替身级全证，六项变异复验命中；**未实测**：`enable_thinking` 是否被服务端接受、DashScope 是否真发 SSE keepalive、重排服务端 `documents` 的条数与长度上限、真流断开时超时落在分类表的哪一支（本机无凭据只能 401） |
 | P5 | 评测集与可观测 | 未开始 | — |
 | P6 | 管理后台与 REST API | 未开始 | 只有健康探针与统一错误信封 |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **2149 条测试通过、语句覆盖率 99%**（6919 条语句缺 101 行；`make test-cov`）。
+门禁口径是 **2406 条测试通过、语句覆盖率 99%**（7561 条语句缺 101 行；`make test-cov`）。
+本轮那四个新模块（`llm/{streaming,chat,rerank}.py` 与 `services/generation/`）逐文件 100%。
 2 条 skip 是默认关闭的两组真容器用例（RustFS 那一组与 `workers` 的真 MySQL 那一组），
-`RUN_INTEGRATION=1` 才跑。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
+`RUN_INTEGRATION=1` 才跑。另有 1 条**已知会红**：`test_the_committed_template_matches_the_generator`
+在比对入库的 `.env.example` 与生成器的输出，本轮新加的三个配置项让模板落后一步，重跑
+`make env-example` 即回绿（模板由 Settings 反向生成，不手工维护）。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
 加用例它就会变，别拿它当断言。
 
 ## 技术栈
@@ -49,7 +54,7 @@ handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——差的是进程入�
 | 向量库 | Milvus（服务端）/ Milvus Lite（本机嵌入式） | **可随时重建的派生索引**；两套能力的差异见下文。服务端 tag 需 ≥2.6（2.5.x 拒绝 `schema.py` 的分词参数写法）；服务端读取有约 0.2s 的撤销可见性窗口，检索侧要显式 `Strong` 一致性，Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点。健康检查是 `redis-cli ping`——原先只有 Started，验不出「进程活着但服务不可用」 |
 | 对象存储 | RustFS 1.0.7（IR 落盘处），客户端沿用 `minio` SDK 打 SigV4 | 本机已真跑通：healthcheck、桶、put/get/list/remove、作为 Milvus 的存储后端。两条静默坑：**etag 是 MD5**（不能当 sha256 校验），**删不存在的 key 不报错**；缺凭据只 WARN 并回落到内置账号，所以编排里必须用必填插值 |
-| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，P3-2 第二轮已落地），Rerank 仍走 DashScope 原生类 | 凭据只从环境变量读。Embedding 的切批、按批重试与「上游回的东西对不上」的探测都在 `llm/embeddings.py`，重试与熔断复用生成侧那一套（`llm/call.py` + `llm/policy.py` + `llm/breaker.py`；embedding 刻意不进降级链）。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**仍未实测**（这台机器没有可用凭据，探测直接 401）——仓内备了探针，带 key 跑一次即有结论：`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings`（三态判定，测不出来说「未实测」而不是编一个数）。`EMBEDDING_BATCH_SIZE` 的默认 10 是保守占位，不是量出来的数 |
+| 模型 | 阿里云百炼：生成与 **Embedding** 都走 `langchain-openai` 打 compatible-mode（Embedding 用 `OpenAIEmbeddings`，P3-2 第二轮已落地；生成在 P4 第二轮接上，`llm/chat.py`），Rerank 走 `dashscope` 原生 SDK 的 `Client.rerank.create`（**2026-12-09 改判**：不用 `langchain_community.DashScopeRerank`——它包的是 1.x shim，失败只炸成裸 `AttributeError` / `TypeError`，接不上按类分派的分类表，且会无条件把 model 覆盖成 `gte-rerank`） | 凭据只从环境变量读。**两个 base 不是一回事**：compatible-mode 与原生 `/api/v1` 分别绑在 `DASHSCOPE_BASE_URL` / `DASHSCOPE_RERANK_BASE_URL` 上（Settings 无 env_prefix，塞错那个的下场不是报错而是 404 → 一次 `RERANK_FAILED` 降级，答案照出、排序退回融合序，所以 wiring 对带 compatible-mode 尾巴的值当场拒）。Embedding 的切批、按批重试与「上游回的东西对不上」的探测都在 `llm/embeddings.py`，重试与熔断复用生成侧那一套（`llm/call.py` + `llm/policy.py` + `llm/breaker.py`；embedding 刻意不进降级链）。compatible-mode `/embeddings` 的 batch 上限与 `dimensions` 接受度**仍未实测**（这台机器没有可用凭据，探测直接 401）——仓内备了探针，带 key 跑一次即有结论：`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings`（三态判定，测不出来说「未实测」而不是编一个数）。`EMBEDDING_BATCH_SIZE` 的默认 10 是保守占位，不是量出来的数 |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl`（+ dev 侧 `reportlab` 造夹具、`types-openpyxl` 补类型） | 每个格式一个单一职责的小库 + 一个适配器，不用一体化解析器。openpyxl 走**非只读**模式（只读没有 `merged_cells`），代价已实测：满上限单张表（20000 行 x 200 列）约 45s / 1.1GB，而 `xlsx_max_rows`/`xlsx_max_cols` 是每 sheet 口径，没有工作簿总量闸门 |
 | 日志 | structlog | 请求上下文带 `request_id` |
 
@@ -241,7 +246,13 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 空数组与「授权还没同步过来」在检索结果上不可区分。`workers/handlers.py` 于是有两个真实 handler
 （`EMBED` / `ACL_RECOMPUTE`），都遵守同一条：业务事实一律取自库、不取自排队快照。缺的只剩**入口**：
 `dispatch_acl_change` 今天零生产调用方，接它属 P6 的授权 REST 与 P7 的通讯录回调。
-`services/retrieval` 的检索半边也已就位（引用取自 MySQL，不靠向量库），差的是 `services/generation`。P1 早就把
+`services/retrieval` 也已就位（引用取自 MySQL，不靠向量库；查询向量由检索入口自己算，不再由调用方
+传入，重排的档位级条数走 `profile.rerank_top_n`）。`services/generation` 是本轮补上的最后一格：
+`prompt.build_prompt` 按 `profile.chat_token_budget` 装配引用并稠密重编号（`SHRINK_CONTEXT` 的唯一
+执行点在这里，且排在触网前），`answer(...)` 把「哪些失败该变成拒答、哪些必须上抛」定成一张只有
+一处的表（检索挂了是 502 而不是「知识库里没有答案」；交接后失败看有没有正文——有则交半截真答案），
+`outcome.AnswerOutcome` 逐列对齐 `qa_message` 但本轮不落库。缺的仍是**出口**：HTTP 端点、SSE 逐块
+外吐（加 `on_delta=` 即可，返回类型不用改）与 `QaMessage` 的持久化都属 P6。P1 早就把
 IR 与分块的落点钉进表结构：`DocumentVersion.parser / parser_version / ir_bucket / ir_object_key /
 ir_sha256 / ir_size_bytes`，以及 `Chunk.kind / section_path / heading / page_start / page_end`。
 
@@ -271,12 +282,14 @@ worker 的真 MySQL 那一组见 `tests/test_workers_claim_mysql.py`）。这与
 和「真库复核」分开交代是同一个口径：混在一层里就会变成 CI 绿了但其实没验过。Lite 上**证不了**
 服务端的一致性与排序口径，所以「Lite 全绿」不等于「服务端行为已验证」。
 
-分层之外还有**一条横着的**证据：`tests/test_mainline_lite.py` 把 P1 → P2 → P3 串成整链跑一遍
+分层之外还有**一条横着的**证据：`tests/test_mainline_lite.py` 把 P1 → P2 → P3 → P4 串成整链跑一遍
 （in-code markdown → 真解析 → IR 落盘与回读 → 真分块 → `chunk` 表 → 物化主体集 → 真 Lite 向量
-→ 检索召回 → ACL_RECOMPUTE 收权），全程不手写任何权限行 / 分块行 / 索引行，每一格由上一层的真产出
-喂进来。它存在的理由是分段用例给不出的三件事：四个摘要与指纹跨四跳是否还对得上；查询侧展开的主体串
+→ 检索召回 → ACL_RECOMPUTE 收权 → **一个问题跑到带 `[1]` `[2]` 的答案**），全程不手写任何权限行 /
+分块行 / 索引行，每一格由上一层的真产出喂进来（只有 chat 的剧本与重排器是替身）。它存在的理由是
+分段用例给不出的四件事：四个摘要与指纹跨四跳是否还对得上；查询侧展开的主体串
 与物化侧写进 ARRAY 的串是否是**同一批**（分段用例两边同出一个函数，命中是必然，什么都证不了）；
-撤权之后是真召不回还是被第二道判定挡下来的。它的门控与其他 Lite 用例相同（不需要容器、不需要凭据），
+撤权之后是真召不回还是被第二道判定挡下来的；以及「embed 完成 ≠ 对外生效」——索引行全放行了而
+`DocumentVersion.is_active` 仍是假，问出去只能是 `all_citations_dropped` 且一次模型调用都不烧。它的门控与其他 Lite 用例相同（不需要容器、不需要凭据），
 但它也继承了同一条限制：撤销可见性窗口与服务端一致性在 Lite 上复现不出来。
 
 **门禁不连库。** `tests/test_migrations.py` 用两条 DDL 流离线比对：模型侧在 mock engine 上

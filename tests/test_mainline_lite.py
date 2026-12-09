@@ -1,11 +1,11 @@
-"""一条用例真跑 P1 → P2 → P3：导入 → 分块 → 物化 → 向量 → 召回 → 收权。
+"""一条用例真跑 P1 → P2 → P3 → P4：导入 → 分块 → 物化 → 向量 → 召回 → 收权 → 带角标的答案。
 
 分段回归各段都绿，而接缝此前是靠测试**手写** `DocumentAcl` 行糊上的（`plant_vectorizable`
 的 `grants`）——那正是 `document_acl` 零生产者却没人发现的原因：每一段的用例都从「上一段已经把
 该给的行给好了」出发，而那个「该给」从来没被任何一段执行过。本文件把接缝本身变成被测对象，
 **全程不手写 `DocumentAcl` / `Chunk` / 索引行**，每一格都由上一层的真产出喂进来。
 
-三件只有整条跑下来才暴露的事：
+四件只有整条跑下来才暴露的事：
 
 1. **摘要与指纹跨四跳仍对齐**：`content_sha256` / `ir_sha256` / `ChunkConfig.digest()` /
    `acl_version_of` 各自段内自洽过，跨段漂移（version 记了解析前的摘要、chunk 记了工厂默认
@@ -16,11 +16,21 @@
 3. **收权是真收权，而且覆盖历史版本**：文档 A 故意 embed 两个版本，索引里因此同时留着 v1 与
    v2 的行。撤销后**两版的行都要变窄**——只按 version 刷的话，v1 那批行会停在旧主体集上继续
    可见，而它看起来完全正常（`is_active` 仍是真）。
+4. **发给模型的那段正文就是 MySQL 里的那一行**：`answer` 交回的每条引用，其 `Chunk.text` 逐字
+   出现在系统消息里，而看不见的那篇文档一个字都没进去。分段用例两边都从同一份 `search_hit`
+   取正文，「引用闸 → 装配 → 生成」这条边只能在真索引上跑通。同一趟还顺带证了档位的
+   `rerank_top_n` 真的决定了进提示的来源条数——`ask.py` 写明生产读路径漏传**不报错**，
+   表现是某个库把条数调成 3 而线上仍交 5 条。还证了「embed 完成 ≠ 对外生效」：两版的索引行
+   都已放行，而 `DocumentVersion.is_active` 仍是假，问出去只能是 `all_citations_dropped`
+   且**一次模型调用都没烧**——分段用例把版本直接种成活的，这条边没人走得到。
 
 它**不主张服务端结论**：后端是 Milvus Lite，COSINE 与向量长度无关（假向量都沿同一根轴 ⇒ 所有行
 得分相同），所以召回断言一律按 `(document_id, version_id)` **集合**而不是次序；一致性窗口、IDF
 口径、`partial_update` 的翻列语义、真 MySQL 8.4 上 `FOR UPDATE` 与领取路径的交叠仍按 CLAUDE.md 的
-未测清单，要在 `docker/milvus.yml` 与真库里复验。
+未测清单，要在 `docker/milvus.yml` 与真库里复验。生成侧同样只主张到替身级：**关流计数在这里是
+竞态**（`stream_chat` 的 `finally` 只发停止旗标、不 join 泵线程，而 `close()` 发生在泵线程里），
+所以本文件只断「开流几次」；「每条开出的流恰好关一次」住在 `tests/test_llm_streaming.py`，
+那里泵是直接被测的。
 """
 
 from __future__ import annotations
@@ -37,9 +47,11 @@ from sqlalchemy.orm import Session
 import factories as f
 from acl_materialize_support import acl_rows
 from kb.core.config import Settings
-from kb.db.models import AclGrant, Chunk, Document, DocumentVersion, Tenant
+from kb.db.models import AclGrant, Chunk, Document, DocumentVersion, QaMessage, Tenant
 from kb.db.models.enums import AclLevel, JobKind, JobStatus, PrincipalType
-from kb.llm.policy import RetryPolicy
+from kb.domain.model_profile import ModelProfile
+from kb.llm.chat import ChatRole
+from kb.llm.policy import RetryPolicy, TimeoutPolicy
 from kb.services.acl import (
     AclTrigger,
     acl_version_of,
@@ -47,6 +59,8 @@ from kb.services.acl import (
     read_acl_index_state,
 )
 from kb.services.chunking import ChunkConfig, chunk_document
+from kb.services.generation import AnswerOutcome, RefusalReason, answer
+from kb.services.generation.prompt import dangling_markers, refusal_text
 from kb.services.indexing import (
     AclSyncOutcome,
     ChunkWriteTarget,
@@ -67,7 +81,16 @@ from kb.workers import run_once
 from kb.workers.dispatch import dispatch_acl_change
 from kb.workers.handlers import build_acl_recompute_handler
 from storage_fakes import BUCKET, _StubStorage
-from stubs import DIM, MODEL, StubEmbedder, embedding_spec
+from stubs import (
+    DIM,
+    MODEL,
+    ChatChunk,
+    ChatStub,
+    StubEmbedder,
+    embedding_spec,
+    identity_reranker,
+    two_step_clock,
+)
 
 pytest.importorskip("milvus_lite")
 # 缺 jieba 时建集合直接报错（不是静默退化成 standard 分词），跳过比让整文件一起红有信息量
@@ -719,3 +742,173 @@ def test_revoking_the_only_grant_takes_the_document_out_of_the_index(
         select(func.count()).select_from(AclGrant).where(AclGrant.document_id == world.doc_b.id)
     ).one()
     assert int(remaining[0]) == 0
+
+
+# --- 生成段：只替最后一跳（chat 的剧本与重排器），其余全是真产出 ----------------
+
+
+#: 一次问答的读侧预算。四个数在这里都不参与判定（时钟是注入的两步钟，见 `two_step_clock`），
+#: 摆出真形状是为了「生成的四个语义超时第一次有消费者」这件事在本文件里也是真的
+_ANSWER_TIMEOUT = TimeoutPolicy(
+    connect_seconds=5.0,
+    first_token_seconds=15.0,
+    inter_chunk_seconds=10.0,
+    total_budget_seconds=45.0,
+)
+
+#: 模型吐出的两段正文。角标只指 [1] 与 [2]——档位把最终条数定成 2，越界就不是安全形状而是 bug
+_ANSWER_PARTS = (
+    "差旅报销必须提供增值税发票原件，同时附行程单 [1]。",
+    "住宿每晚 400 元，超标需说明；单笔两千元以上要总经理审批 [2]。",
+)
+
+#: 答案剧本。次序照实测的线上形状：**正文在前，usage 在末位**，最后补一个合成的空块
+#: （langchain 的 `chunk_position='last'`）。把 usage 摆在末尾不是随手写的——`open_stream`
+#: 只认「有正文的块」为首字，非内容块要么进 `skipped` 要么在 drain 里原样补交；放在开头就
+#: 永远走不到末位那一路，而 `tokens_output` 在真上游只有末位这一种形状。
+_ANSWER_BLOCKS: list[object] = [
+    ChatChunk(_ANSWER_PARTS[0]),
+    ChatChunk(_ANSWER_PARTS[1]),
+    ChatChunk(usage_metadata={"input_tokens": 11, "output_tokens": 7, "total_tokens": 18}),
+    ChatChunk(),
+]
+
+
+def _ask(
+    session: Session,
+    client: Any,
+    *,
+    world: Any,
+    user: Any,
+    chat: ChatStub,
+    profile: ModelProfile,
+) -> AnswerOutcome:
+    """一个人问同一句话，走 `answer` 的完整链：检索 → 引用 → 装配 → 生成 → 结算。
+
+    与 `_recall` 同一口径：查询向量出自**同一个**假 embedder 规则（手写一个向量就把「读写同套
+    向量口径」换成用例自己的假设），档位**显式**传进生成入口——`ask.py` 写明生产读路径漏传不
+    报错，所以这里不给「忘记传」这个形状存在的机会。
+    """
+    vc.ensure_loaded(client, collection=COLLECTION)
+    return answer(
+        _QUERY,
+        session=session,
+        index=client,
+        embedder=StubEmbedder(spec=embedding_spec(batch_size=1), log=[]),
+        chat=chat,
+        profile=profile,
+        principal_view=principals_for_user(session, tenant_id=world.tenant.id, user_id=user.id),
+        tenant_id=world.tenant.id,
+        config=_RETRIEVAL,
+        retry=RetryPolicy(max_attempts=1),
+        embed_retry=RetryPolicy(max_attempts=1),
+        timeout=_ANSWER_TIMEOUT,
+        reranker=identity_reranker(),
+        kb_ids=(world.kb.id,),
+        clock=two_step_clock(),
+        sleeper=lambda _: None,
+        rng=lambda: 0.5,
+    )
+
+
+def test_the_question_comes_back_marked_and_the_outsider_gets_nothing(
+    db_session: Session, collection: Any, store: _StubStorage, settings: Settings
+) -> None:
+    world = _build(db_session, collection, store, settings)
+    profile = ModelProfile.create(
+        profile_id="mainline",
+        display_name="主链路档位",
+        llm_model="qwen-max",
+        rerank_model="qwen3-rerank",
+        # 退路留空：本用例要断的是「一次就答上」。链上换模型那一支由 `test_generation_answer.py`
+        # 钉，混在这里只会让 `chat.calls` 读不出「为什么开了两次」
+        fallback_llm_model="",
+        # 比 config 的 64 与档位默认的 5 都小 ⇒ 最终条数只可能来自档位
+        rerank_top_n=2,
+    )
+    # `vectorize_version` **不碰** `DocumentVersion.is_active`（「向量算完了」与「这一版对外生效」
+    # 是两件事，见 CLAUDE.md 入库写路径）。此刻去问，引用闸会把每一行都摘掉，而索引里全是活的行——
+    # 这是「未发布」应有的形状。它的正对照就在下面：激活两版后同事答得上来。
+    unpublished = ChatStub({"qwen-max": [[]]})
+    before = _ask(
+        db_session, collection, world=world, user=world.colleague, chat=unpublished, profile=profile
+    )
+    assert before.refusal_reason is RefusalReason.ALL_CITATIONS_DROPPED
+    assert before.citations == ()
+    # 全摘掉就不该烧一次模型调用（与 `no_relevant_sources` 同一形状，但处置人不同：这里查发布状态）
+    assert unpublished.calls == []
+
+    world.a_v1.version.is_active = True
+    world.a_v2.version.is_active = True
+    db_session.flush()
+
+    chat = ChatStub({"qwen-max": [list(_ANSWER_BLOCKS)]})
+    outcome = _ask(
+        db_session, collection, world=world, user=world.colleague, chat=chat, profile=profile
+    )
+
+    assert outcome.refusal_reason is None
+    assert outcome.is_refusal is False
+    # 零降级是本用例的形状：两路召回都在、给了重排器、一次答上、没换模型、没砍引用。
+    # 有人往 `settle` 里硬塞一个码，这一条当场红
+    assert outcome.degraded_codes == ()
+    assert outcome.is_degraded is False
+    assert outcome.content == "".join(_ANSWER_PARTS)
+
+    # 档位那条边的实证：两个数（config 的 64 / 默认 5）都给不出 2
+    assert [item.number for item in outcome.citations] == [1, 2]
+    assert all(item.document_id == world.doc_a.id for item in outcome.citations), (
+        "同事靠部门看得见 A；B 只授权给标签成员"
+    )
+
+    assert [name for name, _ in chat.calls] == ["qwen-max"], "答上了就不该有第二次开流"
+    # `model` 取自最后一条成功账（`run_call` 不回传它），不是按链首猜的
+    assert (outcome.requested_model, outcome.model) == ("qwen-max", "qwen-max")
+
+    assert dangling_markers(outcome.content, len(outcome.citations)) == ()
+    # 反向对照：同一段文字在只有一条来源时确实报越界——否则上一条断言是恒真的
+    assert dangling_markers(_ANSWER_PARTS[1], 1) == (2,)
+
+    system, asked = chat.calls[0][1]
+    assert [system.role, asked.role] == [ChatRole.SYSTEM, ChatRole.USER]
+    assert asked.content == _QUERY
+    for citation in outcome.citations:
+        stored = db_session.execute(
+            select(Chunk.text).where(Chunk.id == citation.chunk_id)
+        ).scalar_one()
+        # 编号印在块首，模型才可能是「抄」而不是猜
+        assert f"[{citation.number}] 来源：" in system.content
+        assert stored in system.content, "提示里的正文与 MySQL 里那一行不是同一份"
+    # 收权一路透到提示里：看不见的文档一个字都不该出现。正对照是上面那两条真源确实在
+    invisible = (
+        db_session.execute(select(Chunk.text).where(Chunk.version_id == world.b_v1.version.id))
+        .scalars()
+        .all()
+    )
+    assert invisible, "B 一篇都没切出来，「没进提示」就没有对照"
+    assert all(text not in system.content for text in invisible)
+
+    # usage 走的是末位那一路（drain 补交，不是 skipped）
+    assert (outcome.tokens_input, outcome.tokens_output) == (11, 7)
+    assert outcome.latency_ms == 2000, "时延是注入时钟的差，不是墙上时间"
+
+    # 输出契约由真产出填满，而**本轮不落库**：那一行属于 P6 的事务
+    columns = outcome.column_values()
+    assert columns["model"] == "qwen-max"
+    assert columns["refusal_reason"] is None
+    assert columns["is_degraded"] is False
+    assert [row["number"] for row in columns["citations"]] == [1, 2]
+    assert all("text" not in row and "text_sha256" not in row for row in columns["citations"])
+    assert int(db_session.execute(select(func.count()).select_from(QaMessage)).scalar_one()) == 0
+
+    # 局外人问同一句：拒答，且**一次模型调用都没烧**。负断言的正对照就在上面——同 query、
+    # 同集合、同档位，同事答得上来，所以「零开流」说的是收权，不是链路坏了
+    silent = ChatStub({"qwen-max": [[]]})
+    refused = _ask(
+        db_session, collection, world=world, user=world.outsider, chat=silent, profile=profile
+    )
+    assert refused.refusal_reason is RefusalReason.NO_RELEVANT_SOURCES
+    assert refused.content == refusal_text(RefusalReason.NO_RELEVANT_SOURCES)
+    assert refused.citations == ()
+    assert refused.is_degraded is True
+    assert silent.calls == []

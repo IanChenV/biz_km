@@ -18,10 +18,13 @@
 5. **收尾**。每个开过的流关一次且只关一次：重试三次就是三条连接，漏在任何一条出口上都是
    连接泄漏，而单机看不出来。
 
-替身分两层：`_Client` 是假 `ChatClient`（编排用例用，能精确数开流 / 关流 / 拉取），
-`_Completions` 是假 SDK completions（真 `ChatOpenAI` 的拼装用例用）。**注入 client 仍要给非空
-api_key**：langchain 还会构造 async 那一侧，空串报 `openai.OpenAIError: Missing credentials`
-——那句话指向凭据，不像「测试替身给错了」，所以本文件把这条也钉了一枚。
+替身分两层。`_Client`（= `stubs.ChatStub`）是假 `ChatClient`，能精确数开流 / 关流 / 拉取；
+它连同 `ChatChunk` 与 `StreamUpstream` 住在共享模块而不是本文件的私有名，因为生成层的编排用例
+也要同一份——两份「开流 / 关流」计数各写各的，就会有一边放行另一边不认的调用。
+`_Completions` 是假 SDK completions（真 `ChatOpenAI` 的拼装用例用）。
+**注入 client 仍要给非空 api_key**：langchain 还会构造 async 那一侧，
+空串报 `openai.OpenAIError: Missing credentials`——那句话指向凭据，
+不像「测试替身给错了」，所以本文件把这条也钉了一枚。
 """
 
 from __future__ import annotations
@@ -29,7 +32,6 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -66,6 +68,8 @@ from kb.llm.policy import (
     StreamStalledError,
     TimeoutPolicy,
 )
+from stubs import ChatChunk as _Chunk
+from stubs import ChatStub as _Client
 
 _KEY = "sk-not-a-real-key-7f3a"
 _BASE_URL = "https://dashscope.invalid/compatible-mode/v1"
@@ -164,14 +168,6 @@ def _wait_until(predicate: Callable[[], bool], message: str) -> None:
         time.sleep(0.005)
 
 
-@dataclass(frozen=True, slots=True)
-class _Chunk:
-    """替身块：只暴露 `chunk_text` / `chunk_usage` 会读的那两个属性。"""
-
-    content: object = ""
-    usage_metadata: object = None
-
-
 def _successes(reports: Sequence[CallReport]) -> list[CallReport]:
     """账本里的成功条目。`run_call` 不回传「哪个模型、第几次」，这是唯一的取法。"""
     return [report for report in reports if report.is_success]
@@ -183,67 +179,6 @@ def _collected(stream: Iterator[object]) -> list[str]:
     异常照样抛出：调用它要么在 `pytest.raises` 里面，要么用例本就期望它跑完。
     """
     return [chunk_text(chunk) for chunk in stream]
-
-
-# --------------------------------------------------------------------- 假 ChatClient
-
-
-class _Upstream:
-    """可数「拉了几次 / 关了几次」的上游迭代器；剧本里的异常实例表示「拉到这里就抛」。"""
-
-    def __init__(self, script: Sequence[object]) -> None:
-        self._script = list(script)
-        self._cursor = 0
-        self.pulls = 0
-        self.closes = 0
-
-    def __iter__(self) -> Iterator[object]:
-        return self
-
-    def __next__(self) -> object:
-        self.pulls += 1
-        if self._cursor >= len(self._script):
-            raise StopIteration
-        item = self._script[self._cursor]
-        self._cursor += 1
-        if isinstance(item, BaseException):
-            raise item
-        return item
-
-    def close(self) -> None:
-        self.closes += 1
-
-
-class _Client:
-    """假 `ChatClient`：按模型名给剧本，记录每一次开流。
-
-    刻意不用生成器当上游：`ThreadPump._close_source` 关的是交给它的那个对象，而生成器在别的
-    线程正 `next()` 它时 `close()` 会 `RuntimeError`（被 suppress 掉）——那样关流计数就成了
-    竞态，正好毁掉本文件最想钉的那条「每条出口关一次」。
-    """
-
-    def __init__(self, scripts: dict[str, list[list[object]]]) -> None:
-        self.calls: list[tuple[str, tuple[ChatMessage, ...]]] = []
-        self.upstreams: list[_Upstream] = []
-        self._scripts = scripts
-        self._seen: dict[str, int] = {}
-
-    def stream(self, model: str, messages: tuple[ChatMessage, ...]) -> Iterator[object]:
-        self.calls.append((model, messages))
-        pages = self._scripts[model]
-        index = self._seen.get(model, 0)
-        self._seen[model] = index + 1
-        upstream = _Upstream(pages[min(index, len(pages) - 1)])
-        self.upstreams.append(upstream)
-        return upstream
-
-    @property
-    def opens(self) -> int:
-        return len(self.upstreams)
-
-    @property
-    def closes(self) -> int:
-        return sum(upstream.closes for upstream in self.upstreams)
 
 
 def _driven(

@@ -176,7 +176,7 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
   常量表达式（`code=1100 'term' can only be used on non-const expression`）。`filters.py` 用的
   是前者，已在真服务端跑通（含租户隔离：不属于本租户的主体集合召回为空）。
 - 检索结果的 hit 形状：主键挂在**字段名**下（`hit["chunk_id"]`），**没有 `id` 别名**；且
-  `output_fields` 不含主键时它照样返回。P4 写 retrieval 时按这个取，别按 Lite 的旧印象写。
+  `output_fields` 不含主键时它照样返回。P4 的 retrieval 就是按这个取的，别按 Lite 的旧印象改写。
 - **撤销可见性窗口（直接关系权限）**：把某行的 `is_active` 改 `False` 后，用客户端默认一致性
   紧接着 `search`，**会读回整行旧快照**（连 `acl_version` 与 principals 都是撤销前的）。
   实测 `query` 在 Bounded 下连续 21 次读到旧值、窗口约 0.2s；`Strong` 首读即新值。
@@ -454,8 +454,9 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 ### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/handlers.py`）
 
 `llm/` 在这一轮第一次有消费者，但**只有两个文件**（`services/indexing/vectorize.py` 与
-`workers/handlers.py`）：`services/retrieval` 与 `api/` 仍然没有，查询侧向量的接法属 P4 收尾。
-下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
+`workers/handlers.py`）；`api/` 到今天仍然没有。P4 两轮之后 `llm/` 又多了三个消费者——
+`services/retrieval/ask.py`（查询向量）、`llm/rerank.py`（重排通路，见下面「生成半边的跨层规矩」）、
+`services/generation/`（流式生成，同一节）。下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
 
 - **判「向量可复用」只能读索引，不能读 `chunk.embedding_model`**。`indexing/chunks.py` 的
   `_refresh_kept` 对复用行也重写那一列，它记的是「这行该用哪个模型」，不是「索引里那批向量是谁
@@ -802,7 +803,10 @@ Milvus 侧的已知陷阱：服务端 BM25 需要 jieba 中文分析器；`inser
 ### 模型接入
 
 统一走阿里云百炼。LLM 用 `langchain-openai` 的 ChatOpenAI 打 compatible-mode；
-Rerank 用 `langchain-community` 的 DashScope 原生类。凭据只从环境变量读取，
+Rerank 走 `dashscope` 2.x 原生 SDK 的 `Client.rerank.create`（**2026-12-09 改判**：不再用
+`langchain_community.DashScopeRerank`——它包的是 1.x shim，失败只炸成裸 `AttributeError` /
+`TypeError`，接不上 `classify.py` 的按类分派表，且会**无条件**把 model 覆盖成 `gte-rerank`，
+该包已 sunset）。凭据只从环境变量读取，
 `Settings.require_dashscope_key()` 在调用点显式失败。
 
 **Embedding 通路已改判并落地（2026-12-07 拍板，P3-2 第二轮实施）**：入库走
@@ -868,6 +872,96 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   同一句也说明连接类失败的 `retry_after_ms` 恒为 `None`（那层包装不带 response），不是漏读。不要为了
   「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方版本漂移。
 
+### 生成半边的跨层规矩（P4 第二轮：`llm/{streaming,chat,rerank}.py` + `services/generation/`）
+
+零迁移、零新依赖（rerank 用的 `dashscope` 早就在依赖里，只是此前没有生产实现）。这一轮把
+「问题 → 带角标的答案」接上：`stream_chat` 是 `run_call` 的第一个流式消费者，`BailianReranker`
+是 `Reranker` 协议的第一个生产实现，`services/generation/answer.py` 是两者与检索半边的装配点。
+下面按「写错会静默出错」排序，完整推理在各模块 docstring 里，这里只留跨层的那一面。
+
+- **四段流式预算传输层结构上表达不了，只能我们自己判**（`llm/streaming.py` 的全部立意）：
+  `request_timeout` 传 float 会展开成 httpx2 四段同值，而 `read` 是**字节间**超时
+  （收到任何字节就重置，含 SSE keepalive），`httpx2.Timeout` **没有总墙钟字段**；
+  `stream_chunk_timeout`（默认 120s）**仅异步**，
+  同步 `.stream()` 不受它保护。⇒ 首字 / 块间隔 / 整段三个语义超时由 `judge_deadline`（纯函数 +
+  注入时钟）判，泵（daemon 线程 + 有界队列）只负责让一次阻塞的 `next()` 不再决定本层何时返回。
+  要认的成本是**每条在途答案多一条线程**（形状同 `workers/heartbeat.py`）。
+- **`stream_chat` 的 `finally` 只发停止旗标、不 join 泵线程**，而 `close()` 发生在泵里——所以
+  **关流计数在替身级是竞态**：生成层与主链层的用例只断「开流几次」（`len(chat.calls)`），
+  「每条开出的流恰好关一次」住在 `tests/test_llm_streaming.py`，那里泵是直接被测的。
+  把这条搬上层的做法是给 `abandon()` 加 join，那会把一次关流阻塞算进用户时延。
+- **`ChatOpenAI(request_timeout=None)` 是默认值，且 langchain 显式传 `timeout=None`**，绕过 openai
+  自己的 `DEFAULT_TIMEOUT(600s / connect=5s)` 落到**完全无超时**。同理 `stream_usage` 在自定义
+  base_url 下**不会自动开**（不给就没有 `tokens_output`，那一列只会恒为 `None`），
+  `enable_thinking` **不是** ChatOpenAI 参数（要走 `extra_body`，实测平铺进顶层 JSON body），
+  `max_tokens` 在线上 body 改名成 `max_completion_tokens`。这一组断言分**三层**：传进构造函数的
+  参数、真构造出的 `ChatOpenAI` 实例上留下的值、最后一跳 body 里的键名——只断 kwargs 会放过
+  「langchain 改名或吞字段」（`enable_thinking` 写进 `model_kwargs` 就是这一类：静默不进 body），
+  只断实例又看不出我们到底传了什么。
+- **`call(model)` 必须把「开流 + 首拉」都包在重试保护区内**才返回：`BaseChatModel.stream` 是
+  生成器函数，实测调用它**不发任何请求**（`create` 在第一次 `next()` 里才跑），所以状态码错误是
+  在**首拉**时抛的、不是在 `.stream()` 那一行（按 openai SDK 的旧印象推断会得到相反的结论，
+  别照它改）。首拉留在保护区外，一次 429 与首字超时就会一起逃出 `run_call`，
+  `stream_started` 的语义同时变假。交接后重试**整表关掉**（`is_retryable(stream_started=True)` 直接 `False`，不是按 kind 的
+  黑名单——原先那张黑名单实测漏了 `CONNECT_TIMEOUT`，而交接后的读超时从 `next()` 里抛出来时分类
+  恰恰就是它，放它过表的表现是「用户看到半截答案后来又收到一整段」）。
+- **成功用的模型与尝试次数只能从 `on_report` 的最后一条 success 账里取**（`run_call` 不回传）。
+  按链首猜 ⇒ `QaMessage.model` 与 `requested_model` 恒等，「降级到了 B」在库里说成 A 且零报错。
+- **`judge_deadline` 不收 `seen_content`**：「有没有吐过字」已由 `first_chunk_at is None` 表达，
+  再传一个布尔就是两个真值来源，迟早互相矛盾。整段预算超限按有无首字折进 `FIRST_TOKEN_TIMEOUT` /
+  `STREAM_STALLED`，**不新增 kind**——新增要连带改 `is_retryable` 的分区表与 `classify._BREAKER_GROUPS`，
+  那两处判错的代价分别是「该重试的不重试」与「熔断永远空桶」。
+- **SDK 自己那层重试必须关成 0，且两处一起关**（`llm/rerank.py`）。实测 dashscope 2.x 的 retry 环在
+  `SyncTransport.request` 里，把 `self._client.send()` 包在 `for attempt in range(max_retries + 1)` 内，
+  **注入 `http_client` 也绕不开它**，且 500 属可重试状态码——不关就是 `run_call(3) × SDK(3) = 9` 发
+  捶上游，而熔断只看得见最后一跳。客户端级与 per-call 级谁覆盖谁在 SDK 里没有公开契约，实测两者
+  **各自独立生效**：2026-12-09 的变异复验显示只删任一处**仍不发第二发**，
+  `test_the_sdk_does_not_retry_underneath_us` 只在两处同时被删时才红。
+  所以「删掉一处照样绿」是守卫而不是冗余，别顺手清理掉。
+  `llm/embeddings.py` 的 `max_retries=0` 是同一条 doctrine。
+- **两个 base 不是一回事，必须显式分键**：`Settings.dashscope_base_url` 是
+  `.../compatible-mode/v1`，rerank 要的是原生 `.../api/v1`；Settings 无 env_prefix，它读的正是 SDK
+  自己也会读的 `DASHSCOPE_BASE_URL`——部署侧一导出该变量，compatible-mode 的地址就会顶到 rerank
+  通路上，而**下场不是报错**：404 被认成一次 `RERANK_FAILED` 降级，答案照出、只是排序退回融合序，
+  没人会去查配置。因此新键 `dashscope_rerank_base_url` 独立一条，且
+  `wiring.rerank_base_url_from_settings` 判的是「值里带 compatible-mode 路径段」而不是「与
+  `dashscope_base_url` 相等」（后者会误伤两个地址指到同一网关的部署）。**不在 Settings 构造期挡**：
+  顶错是一个取值问题而非跨字段矛盾，为一个没人会故意提交的值让进程起不来比排序退化更糟。
+- **rerank 的裸 `ValueError`（空 query / 空 documents）不折进失败族**：那是调用方的形状 bug，不是
+  上游故障，触网前就挡掉。放它进 `run_call` 会把一次编程错误记进模型健康度样本，还会喂熔断。
+- **`RerankHit` 的所有权在 `llm/rerank.py`**：`llm/` 从不 import `services/`（实测只有
+  `..core.errors` 与 `..domain.model_profile` 两条边），而 `services/retrieval/ask.py` 已经 import
+  `llm.*`——类型定义若留在上层就是反向依赖。所以下层定义、上层 re-export（名字与 `__all__` 不变）。
+  「响应可不可信」的判定（下标合法 / 不重复 / 分值有限）**留在 retrieval 侧**：那是我们的信任边界，
+  不是供应商语义。
+- **`SHRINK_CONTEXT` 的唯一执行点在 `generation/prompt.build_prompt`，且排在触网前**：`classify.py`
+  写明「无法从异常推出上下文超长」，而 `run_call` 拿到 `SHRINK_CONTEXT` 时**不执行**它
+  （`test_llm_call.py` 钉着）。缩的是**引用集**不是问题本身；二次仍装不下就 `context_overflow` 拒答，
+  不交一个零来源的提示给刚说过「只能依据来源作答」的指令。
+- **引用编号稠密 1..k 由装配循环保证，越界角标只发降级码、不静默**：`AnswerOutcome` 构造期就拒断档
+  （「留原号、跳过被裁那条」在结构上完全自洽，只有这个闸门看得见它）。`dangling_markers` 只在
+  **跑完**的答案上判——中断那条的最后一个标记可能是被截断的半个数字，报成「引用了不存在的来源」
+  会把人指向模型幻觉，而实际原因是连接断了。
+- **`profile` 必须显式传到检索入口**：`ask.py` 写明生产读路径漏传**不报错**，表现是某个库把
+  `rerank_top_n` 调成 3 而线上仍交 5 条。`answer(...)` 因此把它做成必填参数，不给「忘记传」这个
+  形状存在的机会；`ModelProfile.cache_key` 本轮补进 `max_output_tokens`（此前同模型同温不同输出上限
+  的档位会共享客户端、拿错上限）。
+- **失败分派表只有一处**（`answer.py` 的 docstring 五条）：检索挂了 502 **上抛**，不折成拒答——把
+  基础设施故障伪装成内容缺失正是 `pipeline.py` 花力气避免的形状；`FAIL_FAST`（认证 / 参数 / 内容审查）
+  原样上抛，只有 `REFUSE_WITH_SOURCES` 变 `model_exhausted` 并交出来源；交接后的失败看**有没有正文**：
+  有则 `stream_aborted` 交半截真答案（那半截往往正是答案），一个字都没有是 502 而不是话术。
+- **本轮已认的两条有损项**（不是 bug，缺的都是 P6 的出口）：`degraded_codes` **没有对应的列**
+  （只进响应 meta 与日志，落库的是派生的 `is_degraded`）；`load_citations` 的 `DropReason` 分布既不到
+  `AnswerOutcome` 也不到日志——「召回了但引用全被摘掉」今天只能说出 `all_citations_dropped` 这一句，
+  说不出摘掉的原因。两者与 P6 的响应装配、观测面一起补。
+
+**本轮不主张服务端结论**：网络断言全部在注入的 httpx 替身 / 假 `ChatClient` 上真跑，但 SDK 参数
+装配走的是真 `ChatOpenAI` 与真 `dashscope.Client` 构造。本机 `dashscope_api_key` 为空（只能 401），
+因此以下**仍未实测**：`enable_thinking` 是否被服务端接受、DashScope 是否真发 SSE keepalive（不发则
+`inter_chunk_seconds` 的实际松紧不同）、rerank 服务端 `documents` 的条数与长度上限、真流断开时
+`OpenAITimeoutError` 落进分类表的哪一支。按 `tools/probe_embeddings.py` 的形状留了手工探针的位置，
+本轮没有产出新探针——它与 REST 入口同属 P6。
+
 ### HTTP 层约定
 
 所有响应走统一信封 `{success, data, error{code,message}, meta?}`，构造入口是
@@ -923,3 +1017,22 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   （一条真链跑完导入 → 分块 → 物化 → 向量 → 召回 → 收权，3 条用例 + 五项变异复验）。
   **零迁移、零新依赖**，金标准指纹未移动。仍未证的边界与六条定案见上一节
   「ACL 物化的跨层规矩」；`dispatch_acl_change` 至今**零生产调用方**，接入属 P6/P7。
+
+P4 同样分两轮：
+
+- **P4 第一轮 = 检索半边（`services/retrieval`）**：dense + BM25 → RRF → 重排 → 引用回查
+  （`load_citations` 的第三道闸，判据是 MySQL 而不是索引自带的 principals），以及
+  `RetrievalResult` 交出可见性接缝、入口改由「文本 + embedder」驱动（`ask.py:retrieve_by_text`）。
+- **P4 第二轮（2026-12-09）= 生成半边：让问题真的拿得到一个答案**。交付 `llm/streaming.py`
+  （四段流式预算的判时 + daemon 泵）、`llm/chat.py`（全仓第一个 `ChatOpenAI` 构造点，
+  也是「开流 → 交接 → 迭代」的唯一装配处）、`llm/rerank.py`（`Reranker` 协议的第一个生产实现，
+  走 `dashscope` 原生 SDK；`RerankHit` 的所有权一并下移到 `llm/`，retrieval 侧 re-export）、
+  `services/generation/{prompt,outcome,answer}.py`（提示装配与角标、逐列对齐 `qa_message` 的
+  frozen 值对象、失败分派表的唯一入口），加 `Settings.dashscope_rerank_base_url` /
+  `rerank_timeout_seconds` / `rerank_max_attempts` 三个配置项与对应 wiring、
+  `RetrievalConfig` 对 `profile.rerank_top_n` 的消费（**这笔之后检索次序才真的离开 RRF**）、
+  `ModelProfile.cache_key` 补进 `max_output_tokens`，以及 `tests/test_mainline_lite.py` 的
+  第四段用例（一个问题跑到带角标的答案，顺带钉住「embed 完成 ≠ 对外生效」）。
+  **零迁移、零新依赖**，分块金标准指纹未移动。出口形状是「跑完整条流再返回 `AnswerOutcome`」，
+  逐块外吐的面留给 P6（加 `on_delta=` 关键字参数向后兼容，改返回类型不是）。
+  仍未证的边界与两条已认的有损项见上面「生成半边的跨层规矩」。

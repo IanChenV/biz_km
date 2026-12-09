@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,21 +30,27 @@ from kb.db.models import DocumentAcl
 from kb.db.models.acl import AclSource
 from kb.db.models.enums import PrincipalType
 from kb.llm.embeddings import EmbeddingSpec
+from kb.services.retrieval.rerank import Reranker, RerankHit
 from kb.vectorstore import schema as vs
 
 __all__ = [
     "BATCH",
     "DIM",
     "MODEL",
+    "ChatChunk",
+    "ChatStub",
     "EmbeddingsClientStub",
     "IndexStub",
     "SearchStub",
+    "StreamUpstream",
     "StubEmbedder",
     "dim_of_schema",
     "embedding_spec",
+    "identity_reranker",
     "plant_vectorizable",
     "pop_queued",
     "search_hit",
+    "two_step_clock",
     "vector",
 ]
 
@@ -357,26 +365,151 @@ class StubEmbedder:
         return tuple(tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts)
 
 
+@dataclass(frozen=True, slots=True)
+class ChatChunk:
+    """替身块：只暴露 `chunk_text` / `chunk_usage` 会读的那两个属性。
+
+    刻意不是 `AIMessageChunk`——生成层的用例不该为了造一块文本就装 langchain。代价是 SDK 侧的
+    字段改名（`max_completion_tokens` 那类）在这里验不到，那一层由 `test_llm_chat.py` 用真
+    `ChatOpenAI` 构造 + 假 completions 钉住。
+    """
+
+    content: object = ""
+    usage_metadata: object = None
+
+
+class StreamUpstream:
+    """可数「拉了几次 / 关了几次」的上游迭代器；剧本里的异常实例表示「拉到这里就抛」。
+
+    刻意不是生成器：`ThreadPump._close_source` 在**泵线程**里关它，而生成器在别的线程正
+    `next()` 它时 `close()` 会得到 `RuntimeError`（被 suppress 掉）——那样关流计数就是竞态。
+    """
+
+    def __init__(self, script: Sequence[object]) -> None:
+        self._script = list(script)
+        self._cursor = 0
+        self.pulls = 0
+        self.closes = 0
+
+    def __iter__(self) -> Iterator[object]:
+        return self
+
+    def __next__(self) -> object:
+        self.pulls += 1
+        if self._cursor >= len(self._script):
+            raise StopIteration
+        item = self._script[self._cursor]
+        self._cursor += 1
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def close(self) -> None:
+        self.closes += 1
+
+
+class ChatStub:
+    """假 `ChatClient`：按模型名给剧本，记录每一次开流 / 关流 / 拉取。
+
+    `pages[model]` 是「这个模型第 N 次开流吐哪些块」的列表，越界取末项（与
+    `EmbeddingsClientStub` 同一口径：重试用例要的是「最后一次成功」，不是无限页）。
+    三个计数（`calls` / `opens` / `closes`）是编排用例唯一的观测面——「弃流时上游恰好关一次」
+    在替身级只能这么断。
+    """
+
+    def __init__(self, scripts: dict[str, list[list[object]]]) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.upstreams: list[StreamUpstream] = []
+        self._scripts = scripts
+        self._seen: dict[str, int] = {}
+
+    def stream(self, model: str, messages: tuple[Any, ...]) -> StreamUpstream:
+        self.calls.append((model, messages))
+        pages = self._scripts[model]
+        index = self._seen.get(model, 0)
+        self._seen[model] = index + 1
+        upstream = StreamUpstream(pages[min(index, len(pages) - 1)])
+        self.upstreams.append(upstream)
+        return upstream
+
+    @property
+    def opens(self) -> int:
+        return len(self.upstreams)
+
+    @property
+    def closes(self) -> int:
+        return sum(upstream.closes for upstream in self.upstreams)
+
+
+def two_step_clock() -> Callable[[], float]:
+    """第一次读 0.0、之后恒读 2.0 的假时钟。
+
+    钉两件事：`latency_ms` 是**首末两次读钟的差**（2000），以及四段生成预算不会因为「时钟自己
+    走到」而被误触发——`streaming.judge_deadline` 判的是 `now - opened_at`，两处都读 2.0 就是
+    恒 0 秒。刻意不用递进时钟：那样 `latency_ms` 会随调用次数变，断言就变成在数
+    `stream_chat` 读了几次钟，而那个次数正是本轮不该绑死的实现细节。
+    """
+    state = [0.0]
+
+    def clock() -> float:
+        value = state[0]
+        state[0] = 2.0
+        return value
+
+    return clock
+
+
+def identity_reranker(order: tuple[int, ...] | None = None) -> Reranker:
+    """满足 `Reranker` 协议的最小替身：按给定次序回下标，不给就原序。
+
+    刻意**不是**又一个 RPC 契约替身（那一份在 `tests/test_llm_rerank.py`，接缝注在 httpx 层）。
+    编排用例要的只是一条**不产生降级码**的通路：`reranker=None` 会让每次检索都带
+    `rerank_unavailable`，于是「本层没多加降级码」这件事永远断不出来。截断归
+    `rerank_visible`，所以这里不看 `top_n`，也不看 `query`。
+    """
+
+    class _Reranker:
+        def rerank(
+            self, *, query: str, documents: tuple[str, ...], top_n: int
+        ) -> tuple[RerankHit, ...]:
+            del query, top_n
+            indices = order if order is not None else tuple(range(len(documents)))
+            return tuple(
+                RerankHit(index=index, score=1.0 - position / 100.0)
+                for position, index in enumerate(indices)
+            )
+
+    return _Reranker()
+
+
 def search_hit(
     chunk_id: int,
     *,
     principals: tuple[str, ...] = ("department:3",),
     document_id: int = 11,
     version_id: int = 21,
+    text: str | None = None,
+    text_sha256: str | None = None,
 ) -> dict[str, Any]:
     """一条服务端形状的命中。
 
     形状按真服务端定：主键挂在**字段名**下（`chunk_id`）而没有 `id` 别名，元数据在 `entity`
     里。五个身份列（chunk_id / document_id / version_id / ordinal / text_sha256）齐备——
     引用回查只吃这几列，缺一个就会变成「为每条引用再发一次 RPC」的隐性成本。
+
+    `text` / `text_sha256` 让调用方把摘要**对齐到库里那一行**：生成层的用例要走真的
+    `load_citations`，而它的第一判据就是「列里的摘要 == 正文摘要」。默认值（chunk_id 的
+    十六进制铺满 64 位）保留，因为检索层的用例靠它能一眼看出对应哪一行。
     """
     return {
         "chunk_id": chunk_id,
         "distance": 0.9,
         "entity": {
-            vs.TEXT_FIELD: f"正文{chunk_id}",
+            vs.TEXT_FIELD: text if text is not None else f"正文{chunk_id}",
             vs.PRINCIPALS_FIELD: list(principals),
-            "text_sha256": (format(chunk_id, "x") * 64)[:64],
+            "text_sha256": (format(chunk_id, "x") * 64)[:64]
+            if text_sha256 is None
+            else text_sha256,
             "document_id": document_id,
             "version_id": version_id,
             "ordinal": chunk_id,

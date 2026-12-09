@@ -1,0 +1,587 @@
+"""问答编排：哪些失败变成拒答、哪些必须上抛，以及那条账怎么结。
+
+`answer()` 是拒答分支表的**唯一**执行点，所以这个文件表里的每一行都得有一条用例。
+表里最容易塌在一起的是前三行——「没召回到」「引用被摘掉」「索引挂了」在响应体上是三种
+完全不同的东西（200 无来源 / 200 带降级 / 502），而它们的**代码形状**都是「提前返回」。
+把 `RetrievalUnavailableError` 并进拒答，测试仍然全绿，用户读到的是「知识库里没有这篇」，
+运维看到的是零告警。下面每条负断言都配一个同用例内的正对照，挡的就是这种「恒走那一支」。
+
+三层真跑，只有最后一跳是替身：检索走真的 `retrieve_by_text`（`SearchStub` 顶在 Milvus 的
+`search` 面上），引用走真的 `load_citations`（断言打在 SQLite 的 `chunk` / `document_acl` 行上），
+提示装配走真的 `build_prompt`。因此夹具里 `search_hit` 的 `text` 与 `text_sha256` 必须**对齐到
+库里那一行**——不对齐的话引用闸第一步就把每条召回摘掉，`all_citations_dropped` 会变成每条
+用例的下场，那正是「测试替身造出一个假世界」的形状。
+"""
+
+from __future__ import annotations
+
+from importlib import import_module
+
+import httpx
+import openai
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from kb.db.models import QaMessage
+from kb.db.models.enums import PrincipalType
+from kb.domain.model_profile import ModelProfile
+from kb.llm.call import ModelCallError
+from kb.llm.policy import Action, RetryPolicy, TimeoutPolicy
+from kb.services.generation import (
+    GenerationCode,
+    GenerationUnavailableError,
+    RefusalReason,
+    answer,
+)
+from kb.services.generation.outcome import PRODUCED_COLUMNS
+from kb.services.retrieval.citations import text_digest
+from kb.services.retrieval.config import RetrievalConfig
+from kb.services.retrieval.errors import RetrievalUnavailableError
+from kb.services.retrieval.principals import PrincipalView
+from stubs import (
+    DIM,
+    MODEL,
+    ChatChunk,
+    ChatStub,
+    SearchStub,
+    StubEmbedder,
+    embedding_spec,
+    identity_reranker,
+    plant_vectorizable,
+    search_hit,
+    two_step_clock,
+)
+
+#: 要往**模块命名空间**上换 `stream_chat`（见用它的那条用例），而 `from kb.services.generation
+#: import answer` 拿到的是函数——`__init__.py` 把子模块名 `answer` 重新绑定成了那个出口函数，
+#: `import kb.services.generation.answer as m` 走 `getattr` 也拿到函数。只有 `import_module`
+#: 返回 `sys.modules` 里的那个模块对象。
+answer_module = import_module("kb.services.generation.answer")
+
+QUESTION = "差旅报销要什么材料"
+#: 主体集合与 `plant_vectorizable` 的授权要对得上，否则第二道闸就把召回摘干净了
+REFS = ("department:3", "everyone:*")
+PRIMARY = "qwen-max"
+FALLBACK = "qwen-plus"
+
+#: 指令 + 封装 ≈ 142 token，一条 68 字的正文块 ≈ 78 token（实测值，见 CLAUDE.md 的估算口径）。
+#: 下面的预算都按这个量级取整，图的是「一眼看得出留了几条的位置」，不是精确复算。
+TIGHT_BUDGET = 240
+ROOMY_BUDGET = 4096
+
+
+def _text(index: int) -> str:
+    return f"差旅报销规则第{index}条：" + "需要提供发票原件与审批单据。" * 2
+
+
+def _profile(budget: int = ROOMY_BUDGET, **overrides: object) -> ModelProfile:
+    """`chat_token_budget` 是派生属性，所以预算要靠两个上限凑出来。
+
+    不直接给 `chat_token_budget`：那个「字段」不存在，写出来就是往档位上发明一个入口，
+    而预算的正确读法只有一处（`max_context_tokens - max_output_tokens`）。
+    """
+    values: dict[str, object] = {
+        "profile_id": "p4",
+        "display_name": "生成用例档位",
+        "llm_model": PRIMARY,
+        "rerank_model": "gte-rerank-v2",
+        "max_context_tokens": budget + 512,
+        "max_output_tokens": 512,
+        "fallback_llm_model": FALLBACK,
+    }
+    values.update(overrides)
+    return ModelProfile(**values)  # type: ignore[arg-type]
+
+
+def _view(refs: tuple[str, ...] = REFS) -> PrincipalView:
+    return PrincipalView(user_id=9, refs=refs, dept_ids=(3,), label_ids=())
+
+
+def _plant(session: Session, count: int = 2, **kwargs: object) -> object:
+    """种一个「检索得到、引用也认」的世界。
+
+    `plant_vectorizable` 造出的是**写块的姿态**（`chunk.is_active=False`、摘要为占位串、
+    版本行也未生效），不是**可召回的姿态**。引用闸的第三、四、七道分别盯这三件事，
+    少修一处就按 `chunk_inactive` / `version_inactive` / `text_drift` 把每一条召回摘掉，
+    于是本文件每条用例都落到 `all_citations_dropped` 那一支上——那一支是有的（见
+    `test_citations_the_truth_source_rejected_are_a_different_refusal`），但它必须是**一次
+    刻意制造的撤销**，而不是夹具忘了对齐。
+    """
+    world = plant_vectorizable(
+        session,
+        texts=tuple(_text(index) for index in range(1, count + 1)),
+        grants=((PrincipalType.DEPARTMENT, "3"),),
+        **kwargs,  # type: ignore[arg-type]
+    )
+    world.version.is_active = True
+    for row in world.chunks:
+        row.is_active = True
+        row.text_sha256 = text_digest(row.text)
+    session.flush()
+    return world
+
+
+def _index(world: object, *, active: bool = True, **kwargs: object) -> SearchStub:
+    """召回结果与真源对齐：同一批 `chunk.id`、同一份正文、同一个摘要。"""
+    if not active:
+        return SearchStub(dense=[], sparse=[])
+    hits = [
+        search_hit(
+            row.id,
+            document_id=world.document.id,
+            version_id=world.version.id,
+            text=row.text,
+            text_sha256=row.text_sha256,
+        )
+        for row in world.chunks
+    ]
+    return SearchStub(dense=hits, sparse=hits[::-1], **kwargs)  # type: ignore[arg-type]
+
+
+def _answer(
+    session: Session,
+    world: object,
+    *,
+    chat: ChatStub,
+    index: SearchStub | None = None,
+    profile: ModelProfile | None = None,
+    reranker: object = None,
+    **kwargs: object,
+) -> object:
+    """把 `answer` 的十余个必填参数收在一处，好让每条用例只写它要偏离的那一项。"""
+    timeout = kwargs.pop("timeout", None) or TimeoutPolicy(
+        connect_seconds=5.0,
+        first_token_seconds=15.0,
+        inter_chunk_seconds=10.0,
+        total_budget_seconds=45.0,
+    )
+    clock = two_step_clock()
+    return answer(
+        str(kwargs.pop("question", QUESTION)),
+        session=session,
+        index=index if index is not None else _index(world),
+        embedder=StubEmbedder(spec=embedding_spec(), log=[]),
+        chat=chat,
+        profile=profile if profile is not None else _profile(),
+        principal_view=_view(),
+        tenant_id=world.tenant.id,
+        config=RetrievalConfig(expected_vector_dim=DIM, embedding_model=MODEL),
+        retry=kwargs.pop("retry", None) or RetryPolicy(max_attempts=2),
+        embed_retry=kwargs.pop("embed_retry", None) or RetryPolicy(max_attempts=1),
+        timeout=timeout,  # type: ignore[arg-type]
+        reranker=reranker,  # type: ignore[arg-type]
+        clock=clock,  # type: ignore[arg-type]
+        sleeper=lambda _: None,
+        rng=lambda: 0.5,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def _status_error(cls: type[openai.APIStatusError], status: int) -> openai.APIStatusError:
+    response = httpx.Response(
+        status,
+        request=httpx.Request("POST", "https://example.test/chat/completions"),
+        json={"error": {"message": "upstream said"}},
+    )
+    return cls("upstream said", response=response, body=None)
+
+
+# ------------------------------------------------------------------ 正常路径
+
+
+def test_a_question_ends_as_a_cited_answer(db_session: Session) -> None:
+    """一条正常答案该有的东西：稠密编号、实际模型、计费数、 latency，以及**零降级**。
+
+    这是全文件的正对照——`reranker` 给了就不带 `rerank_unavailable`，因此「降级码只来自
+    真实发生的降级」这件事在这一条上第一次成立。`qa_message` 表必须还是空的：本轮不落库，
+    谁在这里顺手 `session.add(QaMessage(...))` 就越了 P6 的界（而这条断言是唯一会当场
+    发现它的地方）。
+    """
+    world = _plant(db_session)
+    chat = ChatStub(
+        {
+            PRIMARY: [
+                [
+                    ChatChunk(usage_metadata={"input_tokens": 11, "output_tokens": 7}),
+                    ChatChunk("报销需要发票原件 [1]，"),
+                    ChatChunk("时限见第 1 条 [2]。"),
+                ]
+            ]
+        }
+    )
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.content == "报销需要发票原件 [1]，时限见第 1 条 [2]。"
+    assert outcome.is_refusal is False
+    assert outcome.is_degraded is False
+    assert outcome.degraded_codes == ()
+    assert outcome.refusal_reason is None
+    assert [item.number for item in outcome.citations] == [1, 2]
+    assert [item.chunk_id for item in outcome.citations] == [row.id for row in world.chunks]
+    assert (outcome.requested_model, outcome.model) == (PRIMARY, PRIMARY)
+    assert (outcome.tokens_input, outcome.tokens_output) == (11, 7)
+    assert outcome.latency_ms == 2000
+    assert chat.opens == 1
+
+    assert outcome.column_values().keys() == PRODUCED_COLUMNS
+    assert db_session.scalar(select(func.count()).select_from(QaMessage)) == 0
+
+
+def test_the_prompt_hands_the_model_the_rows_the_citations_point_at(db_session: Session) -> None:
+    """提示里的 `[n]` 与交回去的 `citations[n]` 必须是同一次装配的产物。
+
+    断在开流那一刻的 messages 上而不是断在 `build_prompt` 的返回值上：编排完全可以拼完一份
+    提示、又交出另一份来源列表（两处各 `enumerate` 一遍），那在两边各自都自洽，而用户在答案里
+    点 [2] 打开的是第 3 篇。同时断正文逐字进提示——引用闸刚验过的身份不该在装配时被改写。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("按制度走 [1]。")]]})
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+    model, messages = chat.calls[0]
+    system = messages[0].content
+
+    assert model == PRIMARY
+    assert messages[1].content == QUESTION
+    assert "[1] 来源：" in system and "[2] 来源：" in system
+    for row, citation in zip(world.chunks, outcome.citations, strict=True):
+        assert row.text in system
+        assert f"[{citation.number}] 来源：" in system
+    assert world.document.title in system
+
+
+# ------------------------------------------------------------------ 拒答分支表
+
+
+def test_an_empty_recall_refuses_without_burning_a_model_call(db_session: Session) -> None:
+    """空召回不是错误：话术 + `no_relevant_sources`，且不碰模型。
+
+    正对照在 `test_the_profile_decides_how_many_sources_the_answer_gets`（同一份空索引换成
+    有召回的世界就会开流）。这一条挡的是「把空召回也喂给模型」——那会让模型在零来源下照常
+    作答，而指令刚说过「只能依据来源」。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("编造的答案")]]})
+
+    outcome = _answer(db_session, world, chat=chat, index=_index(world, active=False))
+
+    assert outcome.refusal_reason is RefusalReason.NO_RELEVANT_SOURCES
+    assert "没有找到" in outcome.content
+    assert outcome.citations == ()
+    assert outcome.model is None
+    assert outcome.tokens_input is None
+    assert chat.calls == []
+
+
+def test_citations_the_truth_source_rejected_are_a_different_refusal(
+    db_session: Session,
+) -> None:
+    """召回非空而引用全被摘掉 ⇒ `all_citations_dropped`，**不是** `no_relevant_sources`。
+
+    两者的处置人不同：这一条要去查 ACL 与索引，那一条要去查知识库里到底有没有内容。
+    世界是「索引里有行、真源里那行 `is_active=False`」——撤销窗口最日常的形状。
+    """
+    world = _plant(db_session)
+    for row in world.chunks:
+        row.is_active = False
+    db_session.flush()
+    chat = ChatStub({PRIMARY: [[ChatChunk("不该被调用")]]})
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.refusal_reason is RefusalReason.ALL_CITATIONS_DROPPED
+    assert "权限" in outcome.content
+    assert outcome.is_degraded is True
+    assert chat.calls == []
+
+
+def test_a_dead_index_propagates_instead_of_looking_like_no_answers(
+    db_session: Session,
+) -> None:
+    """双路全挂是 502，不是「知识库里没有」。这是本文件最该存在的一条。"""
+    world = _plant(db_session)
+    index = SearchStub(
+        dense=RetrievalUnavailableError("稠密挂了"),
+        sparse=RetrievalUnavailableError("稀疏挂了"),
+    )
+    chat = ChatStub({PRIMARY: [[ChatChunk("不该被调用")]]})
+
+    with pytest.raises(RetrievalUnavailableError):
+        _answer(db_session, world, chat=chat, index=index)
+
+    assert chat.calls == []
+
+
+def test_a_question_over_budget_refuses_before_the_model_runs(
+    db_session: Session,
+) -> None:
+    """脚手架本身装不下 ⇒ `context_overflow`，且**不**开流。
+
+    与下一条共用一个「预算很紧」的世界，区别只在紧到什么程度：那一条还装得下一条来源，
+    于是照常作答并带一个降级码。合成一支的话，「一次都没开流」这个断言就永远断不到装配
+    把问题截半的那种误修——而那种实现照样能答出一段通顺的话。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("不该被调用")]]})
+    question = "这" * 4000
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        question=question,
+        profile=_profile(budget=TIGHT_BUDGET),
+        reranker=identity_reranker(),
+    )
+
+    assert outcome.refusal_reason is RefusalReason.CONTEXT_OVERFLOW
+    assert "超出生成时可用的上下文预算" in outcome.content
+    assert chat.calls == []
+
+
+def test_a_budget_that_still_fits_one_source_answers_and_says_it_shrank(
+    db_session: Session,
+) -> None:
+    """装得下第 1 条、装不下第 2 条 ⇒ 作答 + `context_shrunk`，编号仍是稠密的 [1]。
+
+    截断后留原号（第 2 条被丢掉但第 1 条仍标 [1]，而后面还有 [3]）在这一条上会直接炸：
+    `AnswerOutcome` 的稠密不变式是最后一道闸。正对照是「没裁就不带这个码」——见
+    `test_a_question_ends_as_a_cited_answer` 的 `degraded_codes == ()`。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("报销需要发票原件 [1]。")]]})
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        profile=_profile(budget=TIGHT_BUDGET),
+        reranker=identity_reranker(),
+    )
+
+    assert [item.number for item in outcome.citations] == [1]
+    assert GenerationCode.CONTEXT_SHRUNK.value in outcome.degraded_codes
+    assert outcome.is_degraded is True
+    assert chat.calls[0][1][0].content.count("[2] 来源：") == 0
+
+
+def test_the_model_running_out_is_a_refusal_that_still_hands_over_the_sources(
+    db_session: Session,
+) -> None:
+    """`REFUSE_WITH_SOURCES` ⇒ `model_exhausted` + **完整的来源列表**。
+
+    拒答不等于「什么都没有」：让用户自己翻原文，比交一个编出来的答案好。所以这里断的正是
+    `citations` 非空且编号稠密——那条装配链在失败路径上也要走到。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[]], FALLBACK: [[]]})
+    profile = _profile(fallback_llm_model="")
+
+    outcome = _answer(db_session, world, chat=chat, profile=profile, reranker=identity_reranker())
+
+    assert outcome.refusal_reason is RefusalReason.MODEL_EXHAUSTED
+    assert "自行查阅" in outcome.content
+    assert [item.number for item in outcome.citations] == [1, 2]
+    assert outcome.model is None
+    assert outcome.requested_model == PRIMARY
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        _status_error(openai.AuthenticationError, 401),
+        _status_error(openai.BadRequestError, 400),
+    ],
+    ids=["auth", "bad_request"],
+)
+def test_a_fail_fast_upstream_error_is_not_folded_into_a_refusal(
+    db_session: Session, fault: BaseException
+) -> None:
+    """认证坏了 / 参数不合法必须上抛：吞成一条 200 的拒答，运维就再也看不见 key 被吊销。
+
+    用户会反复重问一个永远不可能答上来的问题，而告警一条都不发。两条状态码共用一条用例，
+    因为它们坏在**同一处**（被拒答分支吞掉），而不是两件不同的事。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[fault]], FALLBACK: [[fault]]})
+
+    with pytest.raises(ModelCallError) as excinfo:
+        _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert excinfo.value.action is Action.FAIL_FAST
+
+
+def test_the_retrieval_degradation_is_passed_through_verbatim(db_session: Session) -> None:
+    """没接重排器时，检索层的码按**原值**进 `degraded_codes`。
+
+    本层不重新编码一遍降级原因（见 `GenerationCode` 的 docstring）——「两处各有一套码名」
+    迟早漂移成同一个故障在不同接口上叫不同名字。断的是字面量 `rerank_unavailable` 出现在
+    码里，且它不属于 `GenerationCode`。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("报销需要发票原件 [1]。")]]})
+
+    outcome = _answer(db_session, world, chat=chat, reranker=None)
+
+    assert "rerank_unavailable" in outcome.degraded_codes
+    assert outcome.is_degraded is True
+    assert "rerank_unavailable" not in {code.value for code in GenerationCode}
+
+
+def test_the_profile_decides_how_many_sources_the_answer_gets(db_session: Session) -> None:
+    """`profile` 漏传**不报错**，表现是某库把条数调成 1 而线上仍交 2 条（`ask.py` 口径 5）。
+
+    所以这一条断的不是「传了就用」这么显然的事，而是「这条边真的接上了」：预算给足，
+    排除掉截断这个混淆项，只让 `rerank_top_n` 决定来源数。反面对照是默认档（`top_n=5`）
+    在同一世界上交 2 条——见 `test_a_question_ends_as_a_cited_answer`。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("按第 1 条走 [1]。")]]})
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        profile=_profile(rerank_top_n=1),
+        reranker=identity_reranker(),
+    )
+
+    assert len(outcome.citations) == 1
+    assert outcome.citations[0].chunk_id == world.chunks[0].id
+
+
+# ------------------------------------------------------------------ 交接之后
+
+
+def test_falling_back_is_visible_in_the_two_model_columns(db_session: Session) -> None:
+    """降级只能在库里被读出来，所以 `model` 取**最后一条成功账**而不是链首。
+
+    拿链首顶替的话，「降级到 B」在账面上是一个从不坏过的模型 A，且零报错——而这两列分开的
+    全部意义就是让它可读。重试环与换模型都在 `run_call` 里，这里只观察它的结果。
+    """
+    world = _plant(db_session)
+    chat = ChatStub(
+        {
+            PRIMARY: [[_status_error(openai.InternalServerError, 500)]],
+            FALLBACK: [[ChatChunk("报销需要发票原件 [1]。")]],
+        }
+    )
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.content == "报销需要发票原件 [1]。"
+    assert (outcome.requested_model, outcome.model) == (PRIMARY, FALLBACK)
+    assert GenerationCode.MODEL_FALLBACK.value in outcome.degraded_codes
+    # 开流次序比条数有用：`retry=RetryPolicy(max_attempts=2)` 下**先把主模型跑满两次**才换
+    # 退路。把它写成 `opens == 3` 只数得出现象，写成序列则同时钉住「换模型发生在重试耗尽
+    # 之后」——反过来（第一次失败就换）会让主模型的瞬时抖动直接降级答案，而那是 `decide` 的口径。
+    assert [model for model, _ in chat.calls] == [PRIMARY, PRIMARY, FALLBACK]
+
+
+def test_a_stream_that_dies_mid_answer_keeps_the_text_it_already_spoke(
+    db_session: Session,
+) -> None:
+    """交接后的失败不看异常类型，看有没有正文：有 ⇒ 交半截真答案 + `stream_aborted`。
+
+    `is_refusal` 必须为假——那一档的正文是模型真吐出来的字，按拒答渲染就等于把已经答对的那
+    半截丢掉。顺带钉「首字之前的块要补交回去」：usage 块在断流**之前**就到了，计费数不能因此
+    变成 None（正对照是 `tokens_output` 有值；断流之后没读到的那些本来就还没有）。
+    """
+    world = _plant(db_session)
+    chat = ChatStub(
+        {
+            PRIMARY: [
+                [
+                    ChatChunk(usage_metadata={"input_tokens": 11, "output_tokens": 7}),
+                    ChatChunk("报销需要发票原件 [1]，另外"),
+                    TimeoutError("读不到下一块"),
+                ]
+            ]
+        }
+    )
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.content == "报销需要发票原件 [1]，另外"
+    assert outcome.refusal_reason is RefusalReason.STREAM_ABORTED
+    assert outcome.is_refusal is False
+    assert (outcome.tokens_input, outcome.tokens_output) == (11, 7)
+    assert outcome.model == PRIMARY
+
+
+def test_a_stream_that_never_spoke_is_an_outage_not_a_refusal(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """一个字都没有 ⇒ 502，而不是伪装成一句「暂时不可用」。
+
+    **这条为什么要换掉 `stream_chat`**：真链路上它产不出「已交接、零正文」这个形状——
+    `run_call` 会把交接前的失败折成 `ModelCallError`，而 `open_stream` 只在**有正文的块**
+    上交接。所以那一支今天纯是防御。留着它的理由是反过来的：真有人改出那个形状（比如将来
+    开了「先交 keepalive 再交正文」）时，宁可报 502 也不要落一条空正文的答案。
+    替身级只能靠换注入点，与 `test_services_acl_materialize.py` 换 session 同一手法。
+    """
+
+    def _dies_immediately(*_args: object, **_kwargs: object):
+        raise ConnectionError("连接断了")
+        yield  # pragma: no cover - 让上面那个函数成为生成器，本行永远到不了
+
+    monkeypatch.setattr(answer_module, "stream_chat", _dies_immediately)
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[]]})
+
+    with pytest.raises(GenerationUnavailableError) as excinfo:
+        _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert isinstance(excinfo.value.__cause__, ConnectionError)
+    assert QUESTION not in str(excinfo.value)
+
+
+# ------------------------------------------------------------------ 角标同一性
+
+
+def test_a_marker_past_the_kept_sources_is_reported(db_session: Session) -> None:
+    """截断后不得留下指向被裁掉引用的角标——而这里断的是**报出来**，不是偷偷改掉。
+
+    两种坏法共用一条用例：把越界角标静默保留（用户点一个不存在的来源），以及把正文里的
+    `[2]` 抹成 `[1]`（改用户看到的话，让账目与正文对不上）。正对照就在同一用例里：一条
+    全部合法的角标必须一个码都不带，否则「恒报」也能过前一半。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [1]，时限见 [2]。")]]})
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        profile=_profile(budget=TIGHT_BUDGET),
+        reranker=identity_reranker(),
+    )
+
+    assert len(outcome.citations) == 1
+    assert GenerationCode.CITATION_MARKER_DANGLING.value in outcome.degraded_codes
+    assert outcome.content == "报销要发票 [1]，时限见 [2]。"
+    # 正对照：同一世界给足预算，[2] 就不是越界
+    full = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+    assert GenerationCode.CITATION_MARKER_DANGLING.value not in full.degraded_codes
+
+
+def test_a_marker_on_a_broken_stream_is_not_reported_as_a_hallucination(
+    db_session: Session,
+) -> None:
+    """越界判定只在**跑完**的答案上做：断流那半截的最后一个标记可能是被截断的半个数字。
+
+    把它报成「引用了不存在的来源」会把人引向模型幻觉，而真正的原因是连接断了。
+    正对照是同一批块跑完时 `[9]` 会被报出来。
+    """
+    world = _plant(db_session)
+    broken = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [9"), TimeoutError("断了")]]})
+
+    aborted = _answer(db_session, world, chat=broken, reranker=identity_reranker())
+    assert aborted.content == "报销要发票 [9"
+    assert GenerationCode.CITATION_MARKER_DANGLING.value not in aborted.degraded_codes
+
+    whole = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [9]。")]]})
+    finished = _answer(db_session, world, chat=whole, reranker=identity_reranker())
+    assert GenerationCode.CITATION_MARKER_DANGLING.value in finished.degraded_codes
