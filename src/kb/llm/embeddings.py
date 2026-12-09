@@ -25,6 +25,13 @@ compatible-mode 的批是按 `chunk_size` 切的。同样，`workers/` 也不该
    `run_call` 把当前模型名传给 `call(model)`，而 embedder 只会打自己那一个模型，
    允许多模型链等于允许「日志说降级到了 B，实际请求的是 A」。
 
+公开入口有两个，**循环体只有一个**：`embed_batches` 是「整串正文」的形状（检索/离线批量），
+`embed_batch` 是「一批」的形状（入库编排要算完一批就写一批）。前者逐批调后者，所以第 1 条与
+第 3 条只有一处落地；要是写成两份循环，「校验在环外」与「错误文本带批号」就会分叉，
+表现是同一种上游故障从两个入口报出两种码。`embed_batch` 另带一条自己的守卫：
+入参超过 `spec.batch_size` 直接拒（`ValueError`）——超限不会在别处炸，只会让一次 `run_call`
+罩住好几跳 HTTP，把第 1 条想避免的「一批失败重跑整版」换个写法重新请回来。
+
 `EmbeddingSpec` 里**没有** `max_attempts`：重试预算已经住在 `RetryPolicy` 里，抄一份进来
 就有两个数会漂移（`wiring.py` 是两个字段各自的唯一生产者）。
 
@@ -81,12 +88,22 @@ class EmbeddingSpec:
 
 
 class Embedder(Protocol):
-    """「给一批正文，回一批向量」。
+    """「给一批正文，回一批向量」，并且知道自己打的是哪个模型、多少维。
 
     返回类型刻意宽松（`Sequence[object]`）：这一层要能容纳假实现与第三方 SDK 的原始返回，
-    而形状由 `embed_batches` 校验。协议收紧成 `tuple[Vector, ...]` 只会让桩件在构造期就
-    编译不过，而**坏形状正是需要被抓住的那个错误**。
+    而形状由 `embed_batches` / `embed_batch` 校验。协议收紧成 `tuple[Vector, ...]` 只会让
+    桩件在构造期就编译不过，而**坏形状正是需要被抓住的那个错误**。
+
+    `spec` 是**必填成员**，不是可选装饰：编排层要用它对账——写进索引的 `embedding_model`
+    列说的是一个模型、`dense` 却是另一个模型算的，这种行不报错，只会让召回静默变差
+    （CLAUDE.md「模型接入」：全系统只有一套向量口径）。对账点不在本层：这里的 `spec` 是
+    调用方声明的**期望**，`embedder.spec` 是被调方的**自述**，两个只有编排层同时拿得到
+    （`services/indexing/vectorize.py`）。本层直接读它、不用 `getattr` 试探——探一下就把
+    「没声明」降级成了「跳过检查」。
     """
+
+    @property
+    def spec(self) -> EmbeddingSpec: ...
 
     def embed(self, texts: Sequence[str]) -> Sequence[object]: ...
 
@@ -196,19 +213,74 @@ def embed_batches(
     resolved = _chain_of(spec, chain)
     vectors: list[Vector] = []
     for batch_index, batch in enumerate(batch_of(items, spec.batch_size)):
-        raw = _run_batch(
-            batch,
-            batch_index=batch_index,
-            embedder=embedder,
-            chain=resolved,
-            retry=retry,
-            breaker=breaker,
-            sleeper=sleeper,
-            rng=rng,
-            on_report=on_report,
+        vectors.extend(
+            embed_batch(
+                batch,
+                spec=spec,
+                embedder=embedder,
+                retry=retry,
+                batch_index=batch_index,
+                chain=resolved,
+                breaker=breaker,
+                sleeper=sleeper,
+                rng=rng,
+                on_report=on_report,
+            )
         )
-        vectors.extend(_verified(raw, spec, batch_index=batch_index, expected=len(batch)))
     return tuple(vectors)
+
+
+def embed_batch(
+    texts: Sequence[str],
+    *,
+    spec: EmbeddingSpec,
+    embedder: Embedder,
+    retry: RetryPolicy,
+    batch_index: int = 0,
+    chain: CallChain | None = None,
+    breaker: CircuitBreaker | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    rng: Callable[[], float] = random.random,
+    on_report: Callable[[BatchReport], None] | None = None,
+) -> tuple[Vector, ...]:
+    """一批正文 → 一批向量。`embed_batches` 的循环体单独开一个公开入口。
+
+    开的理由不是「多一个 API 面」，而是**批之间还有活要干**：入库编排必须算完一批就上
+    索引一批（`services/indexing/vectorize.py`），否则一次中途失败会把整版已算好的向量
+    全部丢掉，而重试粒度是整版——省下的每一次都是钱。编排层自己写循环就得抄一遍
+    「切批 + 重试环 + 环外校验」，而那三处正是最容易分叉的地方。
+
+    `texts` 不得超过 `spec.batch_size`：超了不在别处报错，而是**安静地**让一次 `run_call`
+    罩住好几跳 HTTP（`OpenAIEmbeddings` 自己按 `chunk_size` 再切一层），于是
+    「一批失败只重一批」退化成「一批失败重跑整版」，且没人看得见。那是调用方的形状 bug，
+    所以抛 `ValueError` 而不是 `AppError`，且在触网之前抛。
+
+    `batch_index` 只进日志与错误文本：同一版里第 3 批与第 1 批的限流在 `last_error` 里
+    必须长得不一样，否则排查只能整版重跑一遍。它由调用方给（编排在数自己发到第几批），
+    默认 0 让「只有一批」的调用点不必多写一个参数。
+
+    空批零跳：不发 `input=[]`（供应商对空输入的回包形状本机未测），也不做任何校验——
+    0 条对 0 条在 `_verified` 里恒等成立，所以这一条没有别的探测器可依赖。
+    """
+    items = _as_texts(texts)
+    if len(items) > spec.batch_size:
+        raise ValueError(
+            f"一次调用超过批大小 {spec.batch_size}（收到 {len(items)} 条）；要先切批请用 `batch_of`"
+        )
+    if not items:
+        return ()
+    raw = _run_batch(
+        items,
+        batch_index=batch_index,
+        embedder=embedder,
+        chain=_chain_of(spec, chain),
+        retry=retry,
+        breaker=breaker,
+        sleeper=sleeper,
+        rng=rng,
+        on_report=on_report,
+    )
+    return _verified(raw, spec, batch_index=batch_index, expected=len(items))
 
 
 def _run_batch(
@@ -370,5 +442,6 @@ __all__ = [
     "EmbeddingResponseError",
     "EmbeddingSpec",
     "batch_of",
+    "embed_batch",
     "embed_batches",
 ]

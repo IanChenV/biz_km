@@ -11,6 +11,9 @@
    所以这里根本不该有「换个模型再试」这条路；链长成那样要**构造不出来**，不是运行期报错。
 4. **凭据与正文进错误**。`message` 会进 HTTP 响应体与 `ingest_job.last_error`，
    供应商异常文本可能带请求 id 甚至我们提交的正文片段。
+5. **两个入口两份循环**。`embed_batches`（整串）与 `embed_batch`（一批）都得存在——入库要
+   算完一批就写一批。但循环体只能有一份，否则「校验在环外」与「错误带批号」在两处漂移；
+   有一条用例拿同一份输入跑两条路，逐项比返回、比请求、比报告编号。
 
 `BailianEmbedder` 的测试注入的是一个**假 embeddings client**（`client=` 会被
 `validate_environment` 原样保留），于是 `OpenAIEmbeddings` 的真切批/真参数拼装都在跑，
@@ -31,6 +34,7 @@ from kb.llm.embeddings import (
     EmbeddingResponseError,
     EmbeddingSpec,
     batch_of,
+    embed_batch,
     embed_batches,
 )
 from kb.llm.policy import RetryPolicy
@@ -561,6 +565,107 @@ def test_a_matching_single_model_chain_is_accepted() -> None:
     )
 
     assert len(vectors) == 2
+
+
+# --- embed_batch：批是公开单位，给「批之间还要干别的活」的调用方 ---------------
+
+
+def test_embed_batch_sends_exactly_one_request_for_the_batch() -> None:
+    stub = _StubEmbedder()
+
+    vectors = embed_batch(("a", "b"), spec=_spec(), embedder=stub, retry=_retry(), batch_index=1)
+
+    assert stub.calls == [("a", "b")]
+    assert vectors == (_vector(0), _vector(1))
+
+
+def test_embed_batch_on_an_empty_batch_makes_no_request_at_all() -> None:
+    """空批必须零跳：供应商对 `input=[]` 的回包形状本机未测。
+
+    编排在「这一版所有块都能复用」时会走到这条。这里**只能**断发不发：
+    `_verified` 比的是「返回条数 == 请求条数」，0 == 0 会静默通过，所以一次空请求
+    即使被上游答成 200 + 空 data 也不会报错——坏形状探测在这一条上没有覆盖，
+    于是 `stub.calls == []` 是唯一的哨件。
+    """
+    stub = _StubEmbedder()
+
+    assert embed_batch((), spec=_spec(), embedder=stub, retry=_retry()) == ()
+    assert stub.calls == []
+
+
+def test_embed_batch_refuses_more_than_a_batch_before_touching_the_network() -> None:
+    """超批不是「多发几跳」，是**换了一种重试语义**：一次 `run_call` 罩住 N 次 HTTP。
+
+    `OpenAIEmbeddings` 会自己按 `chunk_size` 再切一层，所以调用点少切一次不会报错，
+    只是「一批失败只重一批」静默退化成「一批失败重跑整版」。那是我们代码的形状 bug，
+    所以抛 `ValueError`（`call.py` 第 7 条的第三种），并且在触网之前抛。
+    """
+    stub = _StubEmbedder()
+
+    with pytest.raises(ValueError, match="批大小"):
+        embed_batch(("a", "b", "c"), spec=_spec(batch_size=2), embedder=stub, retry=_retry())
+    assert stub.calls == []
+
+
+def test_embed_batch_retries_only_itself_and_names_itself_when_giving_up() -> None:
+    # 正文带探针串：上游异常的 message 里也有它（`_rate_limited`），
+    # 所以「不含正文」这条断言得有前提才不是空转
+    stub = _StubEmbedder(errors=[_rate_limited(), _rate_limited(), _rate_limited()])
+    sleeper = _Sleeper()
+
+    with pytest.raises(ModelCallError) as caught:
+        embed_batch(
+            (f"{_BODY_MARKER}0", f"{_BODY_MARKER}1"),
+            spec=_spec(),
+            embedder=stub,
+            retry=_retry(attempts=3),
+            batch_index=3,
+            sleeper=sleeper,
+        )
+
+    assert len(stub.calls) == 3
+    assert caught.value.detail["batch_index"] == 3
+    assert caught.value.detail["batch_size"] == 2
+    assert "第 3 批" in caught.value.message
+    assert _BODY_MARKER not in caught.value.message
+
+
+def test_the_loop_is_the_batch_entry_repeated_not_a_second_implementation() -> None:
+    """`embed_batches` 必须就是「逐批调 `embed_batch`」。
+
+    两份循环体会在「校验在重试环之外」与「错误文本带批号」这两档分叉，而分叉的表现是
+    同一种上游故障从两个入口报出两种码——排查时看不出是通路坏了还是调用点坏了。
+    同一份输入跑两条路，逐项比回来。
+    """
+    texts = tuple(f"t{index}" for index in range(5))
+    spec = _spec(batch_size=2)
+
+    loop_reports: list[Any] = []
+    loop_stub = _StubEmbedder()
+    looped = embed_batches(
+        texts, spec=spec, embedder=loop_stub, retry=_retry(), on_report=loop_reports.append
+    )
+
+    batch_reports: list[Any] = []
+    batch_stub = _StubEmbedder()
+    manual: list[tuple[float, ...]] = []
+    for index, batch in enumerate(batch_of(texts, spec.batch_size)):  # 同一份输入，同一套切法
+        manual.extend(
+            embed_batch(
+                batch,
+                spec=spec,
+                embedder=batch_stub,
+                retry=_retry(),
+                batch_index=index,
+                on_report=batch_reports.append,
+            )
+        )
+
+    assert looped == tuple(manual)
+    assert loop_stub.calls == batch_stub.calls
+    assert [(report.batch_index, report.batch_size) for report in loop_reports] == [
+        (report.batch_index, report.batch_size) for report in batch_reports
+    ]
 
 
 def _retry(attempts: int = 3) -> RetryPolicy:
