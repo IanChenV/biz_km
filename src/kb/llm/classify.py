@@ -23,11 +23,22 @@
    会让一次运维改错 base_url 就把整条链开闸。`failure_group` 对这些**抛错**而不是返回
    某个族——返回就等于允许调用方无脑 `record_failure(model, failure_group(kind))`，
    那道闸门必须由 `is_breaker_relevant` 显式过。
+4. **`retry_after_ms` 是 `policy.backoff_delay_ms` 那个入参的唯一生产者。** 在它之前
+   「优先尊重服务端限流提示」这句话在仓里从没生效过：参数留着，没人喂。
+5. **下面那几个 `httpx.*` 分支只覆盖我们自己直连 httpx 的路径，覆盖不到供应商。**
+   本仓装的 `openai` 建在 `httpx2` 上（`_base_client.py:37` 是 `import httpx2`），而
+   `httpx2.Response` / `httpx2.HTTPError` 与 `httpx` 的同名类**没有继承关系**（实测 MRO 到
+   object 就停）。所以供应商链路上的传输故障不是靠这里的 httpx 分支认出来的，而是靠 SDK
+   自己那一层 `raise APIConnectionError(request=request) from err`
+   （`_base_client.py:1223`）——它同时说明两件事：包装层带 `__cause__`（所以第 2 条有效），
+   而它**不带 response**（所以 `retry_after_ms` 对连接类失败恒为 None，不是漏读）。
+   不要为了「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方漂移，
+   而且 `pyproject.toml` 对 lxml 那条注释已经写过为什么不这么干。
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import httpx
 import openai
@@ -110,6 +121,48 @@ def _classify_one(exc: BaseException) -> FailureKind | None:
         return _kind_from_status(exc.response.status_code)
     if isinstance(exc, httpx.HTTPError):
         return FailureKind.NETWORK
+    return None
+
+
+def retry_after_ms(exc: BaseException) -> int | None:
+    """读出服务端在响应头里给的等待时长（毫秒）；读不出返回 None。
+
+    `policy.backoff_delay_ms` 一直留着 `retry_after_ms` 这个入参，但全仓没有一个生产者——
+    等于「优先尊重服务端限流提示」这句话从没生效过。这里补上那个缺口。
+
+    三条口径：
+    1. **只认纯 ASCII 十进制秒数。** RFC 9110 另允许 HTTP-date，算它要引时钟与时区，
+       猜错比退回我们自己的（已带上界、已加抖动的）退避更坏，所以直接不猜。
+    2. **`isdigit()` 单独不够**：它放过全角数字与上标，而 `int("²")` 直接抛
+       `ValueError`。一个「读提示」的辅助函数不许成为新的失败源，故再加 `isascii()`。
+    3. **`"0"` 是有效指示**（服务端说「现在就可以试」），不能按假值丢掉。
+       截断到 `backoff_cap_ms` 由 `backoff_delay_ms` 负责，这里不重复那道闸门。
+    """
+    for candidate in _cause_chain(exc):
+        headers = _headers_of(candidate)
+        if headers is None:
+            continue
+        raw = headers.get("retry-after")
+        if raw is None:
+            continue
+        stripped = raw.strip()
+        if not (stripped.isascii() and stripped.isdigit()):
+            continue
+        return int(stripped) * 1000
+    return None
+
+
+def _headers_of(exc: BaseException) -> Mapping[str, str] | None:
+    """两类「带响应」的异常暴露出的响应头。链式遍历与 `classify_exception` 共用 `_cause_chain`。
+
+    向外只交 `headers`，不交 `response`，这不是风格问题：本仓装的 `openai` 是**建在 `httpx2`
+    上的**（`uv.lock` 里 `httpx2 2.18.0`；`APIStatusError.__init__` 注的是
+    `response: httpx2.Response`），而 `httpx2.Response` 与本模块 import 的 `httpx.Response`
+    **没有继承关系**（实测 MRO 只有 `object`）。把返回值标成 `httpx.Response` 就是写下一条
+    运行时不成立的断言；只取 `Mapping[str, str]` 这一层接口，两套 httpx 才都能走。
+    """
+    if isinstance(exc, (openai.APIStatusError, httpx.HTTPStatusError)):
+        return exc.response.headers
     return None
 
 

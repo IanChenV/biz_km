@@ -14,8 +14,8 @@ import openai
 import pytest
 
 from kb.llm.breaker import FAILURE_GROUPS, CircuitBreaker
-from kb.llm.classify import classify_exception, failure_group, is_breaker_relevant
-from kb.llm.policy import FailureKind
+from kb.llm.classify import classify_exception, failure_group, is_breaker_relevant, retry_after_ms
+from kb.llm.policy import FailureKind, RetryPolicy, backoff_delay_ms
 
 _EMBEDDING_URL = "https://dashscope.invalid/compatible-mode/v1/embeddings"
 
@@ -178,6 +178,27 @@ def test_implicit_context_is_not_walked() -> None:
     assert classify_exception(outer) is FailureKind.UNKNOWN
 
 
+def test_the_vendor_wrapper_needs_no_httpx_branch() -> None:
+    # openai/_base_client.py:1223 是 `raise APIConnectionError(request=request) from err`。
+    # 供应商的传输故障靠 SDK 那一层翻成 openai 类型进来，不靠下面的 httpx 分支——
+    # 那条分支只服务我们自己直连 httpx 的路径（SDK 建在 httpx2 上，类族完全不同）
+    wrapper = openai.APIConnectionError(request=httpx.Request("POST", _EMBEDDING_URL))
+    wrapper.__cause__ = httpx.ConnectError("all attempts failed")
+
+    assert classify_exception(wrapper) is FailureKind.NETWORK
+    # 包装层没有 response，被包装的那层也没有：连接类失败拿不到服务端提示，不是漏读
+    assert retry_after_ms(wrapper) is None
+
+
+def test_a_foreign_error_that_merely_looks_like_a_status_error_is_unknown() -> None:
+    # 判定按 isinstance，不按「有没有 .response.status_code」鸭子类型。这里刻意不 import
+    # httpx2（openai 的传递依赖，会随对方漂移）：一个形状相同的外来类就足够钉住这条边界
+    class ForeignStatusError(Exception):
+        response = types.SimpleNamespace(status_code=429)
+
+    assert classify_exception(ForeignStatusError()) is FailureKind.UNKNOWN
+
+
 def test_cause_walk_terminates_on_a_cycle() -> None:
     first, second = RuntimeError("a"), RuntimeError("b")
     first.__cause__ = second
@@ -261,3 +282,107 @@ def test_terminal_kinds_refuse_to_name_a_group(kind: FailureKind) -> None:
     # 配错与脏数据不进熔断：一次运维失误不该把模型判死，所以这里必须是抛错而不是返回某个族
     with pytest.raises(ValueError, match="不进熔断"):
         failure_group(kind)
+
+
+# --- Retry-After 提示：backoff_delay_ms 那个参数至今没有生产者 ------------------
+
+
+def _status_error_with_headers(status_code: int, headers: dict[str, str]) -> openai.APIStatusError:
+    response = httpx.Response(
+        status_code,
+        request=httpx.Request("POST", _EMBEDDING_URL),
+        headers=headers,
+        json={"error": {"message": "slow down"}},
+    )
+    return openai.APIStatusError("slow down", response=response, body=None)
+
+
+def test_retry_after_seconds_become_milliseconds() -> None:
+    # policy.backoff_delay_ms 早就吃 retry_after_ms，但全仓没有任何一处产出它——
+    # 服务端明确要求等多久而我们按自己的退避提前重试，等于在限流上捶上游
+    error = _status_error_with_headers(429, {"retry-after": "3"})
+
+    assert retry_after_ms(error) == 3000
+
+
+def test_the_header_name_is_case_insensitive() -> None:
+    error = _status_error_with_headers(429, {"Retry-After": "7"})
+
+    assert retry_after_ms(error) == 7000
+
+
+def test_zero_is_a_hint_not_a_missing_value() -> None:
+    # 「现在就重试」是服务端的有效指示；`if not raw` 会把它当成缺失误掉
+    error = _status_error_with_headers(429, {"retry-after": "0"})
+
+    assert retry_after_ms(error) == 0
+
+
+def test_an_http_date_is_not_guessed_at() -> None:
+    # RFC 允许日期形式。算它要引时钟与时区，猜错比退回我们自己的退避更坏
+    error = _status_error_with_headers(429, {"retry-after": "Fri, 31 Dec 2026 23:59:59 GMT"})
+
+    assert retry_after_ms(error) is None
+
+
+@pytest.mark.parametrize("raw", ["1.5", "-3", "", "   ", "1e3", "3_000", "+3", "0x10", "abc"])
+def test_anything_that_is_not_a_plain_integer_is_ignored(raw: str) -> None:
+    # `int("3_000")` 静默收下 3000（PEP 515 的下划线字面量），`int("+3")` 收下 3——
+    # 都不在 RFC 的 delay-seconds 文法里。isdigit 是唯一既严格又不会抛的判据
+    error = _status_error_with_headers(429, {"retry-after": raw})
+
+    assert retry_after_ms(error) is None
+
+
+@pytest.mark.parametrize("raw", [b"\xb2", b"\xb9", b"\xff\x12"])
+def test_a_non_ascii_header_cannot_crash_the_hint_reader(raw: bytes) -> None:
+    # httpx 用 ASCII 编码 str 头值（_models.py:82），但**字节**头值直接过，
+    # 读取时按 latin-1 解码——所以服务端真发一个 0xB2 我们就拿到 "²"：
+    # 它过得了 str.isdigit()，而 int("²") 抛 ValueError。isascii() 那一半不是装饰。
+    response = httpx.Response(
+        429, request=httpx.Request("POST", _EMBEDDING_URL), headers=[(b"retry-after", raw)]
+    )
+
+    assert (
+        retry_after_ms(httpx.HTTPStatusError("x", request=response.request, response=response))
+        is None
+    )
+
+
+def test_a_response_without_the_header_yields_nothing() -> None:
+    assert retry_after_ms(_status_error(openai.RateLimitError, 429)) is None
+
+
+def test_non_status_errors_have_no_hint() -> None:
+    assert retry_after_ms(openai.APITimeoutError(httpx.Request("POST", _EMBEDDING_URL))) is None
+
+
+def test_retry_after_survives_a_wrapper_layer() -> None:
+    error = _with_cause(
+        RuntimeError("embedding failed"), _status_error_with_headers(429, {"retry-after": "2"})
+    )
+
+    assert retry_after_ms(error) == 2000
+
+
+def test_httpx_status_error_carries_the_hint_too() -> None:
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", _EMBEDDING_URL),
+        headers={"retry-after": "5"},
+    )
+
+    assert (
+        retry_after_ms(httpx.HTTPStatusError("x", request=response.request, response=response))
+        == 5000
+    )
+
+
+def test_the_hint_never_outlives_the_backoff_cap() -> None:
+    # 这里是提取，截断在 policy 里；两条一起构成「服务端提示优先但有上界」
+    error = _status_error_with_headers(429, {"retry-after": "99999"})
+    policy = RetryPolicy(backoff_cap_ms=1500)
+
+    assert (
+        backoff_delay_ms(1, policy, retry_after_ms=retry_after_ms(error), rng=lambda: 0.5) == 1500
+    )
