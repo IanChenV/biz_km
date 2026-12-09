@@ -74,12 +74,13 @@ _BYTE_FIELD_LIMITS = {
 DEFAULT_QUERY_PAGE_LIMIT = 16_384
 
 #: 复用判定的输入列。刻意不含 dense：那是一行 == 一个向量的内存量级，
-#: 而判定只需要正文摘要与模型名（见 `IndexedRow`）。
+#: 而判定只需要正文摘要、模型名与权限版本（见 `IndexedRow`）。
 _INDEXED_ROW_FIELDS: tuple[str, ...] = (
     CHUNK_PK_FIELD,
     "text_sha256",
     "embedding_model",
     "is_active",
+    "acl_version",
 )
 
 
@@ -375,6 +376,9 @@ class IndexedRow:
     - `embedding_model`——那批向量是哪个模型算的。`chunk.embedding_model` 记的是
       「该用哪个模型」，`write_chunks` 对复用行也重写它，所以它证明不了索引里的向量
       还是这个模型算的。换模型时只有这里的值会说真话。
+    - `acl_version`——索引里那一行的主体集是哪个版本。不读回来就没有任何地方能发现
+      「正文没变但权限变了」：那一行的向量仍可复用，于是它留在索引里的 principals
+      停在旧集合上，而检索看起来完全正常。这是**静默失效的越权残留**，只有等值比较能抓。
 
     `is_active` 让编排看得出「上一轮放行到哪儿」，翻列因此是可重跑的。
     """
@@ -383,6 +387,7 @@ class IndexedRow:
     text_sha256: str
     embedding_model: str
     is_active: bool
+    acl_version: int
 
 
 def read_indexed_rows(
@@ -400,8 +405,9 @@ def read_indexed_rows(
 
     回包条数达到 `page_limit` 一律抛错（见模块 docstring）。读回来的行**不补默认值**：
     缺列或类型不对就 ConflictError 并指出 chunk_id。猜一个 `text_sha256` 会让该行判成
-    「可复用」而它的向量其实对不上正文，猜 `is_active` 会让编排数错放行范围；两种猜法都
-    让「索引里到底有什么」从此无法回答，而这正是本函数唯一要回答的问题。
+    「可复用」而它的向量其实对不上正文，猜 `is_active` 会让编排数错放行范围，猜
+    `acl_version` 会把一次真实的权限变更读成「版本没动」——那一行的主体集就此停在旧值
+    且不报错。三种猜法都让「索引里到底有什么」从此无法回答，而这正是本函数唯一要回答的问题。
 
     409 而不是 422：调用方参数错才归 422，这里失败的是索引内容与我们对它的假设不一致。
     """
@@ -608,7 +614,29 @@ def _indexed_row(row: object) -> IndexedRow:
         text_sha256=_read_str(row["text_sha256"], "text_sha256", label=label),
         embedding_model=_read_str(row["embedding_model"], "embedding_model", label=label),
         is_active=_read_bool(row["is_active"], "is_active", label=label),
+        acl_version=_read_nonneg_int(row["acl_version"], "acl_version", label=label),
     )
+
+
+def _read_nonneg_int(value: object, field_name: str, *, label: str) -> int:
+    """读路径的非负整数校验。与 `_read_int` 分开而不是加一个 `allow_zero` 开关：
+
+    两列的判据本来就不同（主键必须为正，`acl_version` 从 0 起——`prepared_row` 收它，
+    而 0 正是「没记过版本」那一行的真值）。合成一个带旗标的函数，调用点就看不出
+    哪一列允许 0，而「把 0 当成合法值」这件事必须是显式的：猜一个非零默认会让一次
+    权限变更被比对成「版本没变」，那是要漏的正是这一条。
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConflictError(
+            f"{label} 的 {field_name} 应为整数，收到 {type(value).__name__}",
+            detail={"field": field_name, "received": type(value).__name__},
+        )
+    if value < 0:
+        raise ConflictError(
+            f"{label} 的 {field_name} 不能为负，收到 {value}",
+            detail={"field": field_name, "value": value},
+        )
+    return value
 
 
 def _read_int(value: object, field_name: str, *, label: str) -> int:

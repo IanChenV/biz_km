@@ -426,6 +426,10 @@ def test_delete_by_document_is_scoped_to_the_tenant(collection: MilvusClient) ->
 # --- 分批入索引 + partial update 翻列（P3-2 第二轮的写入形状） ------------------
 
 
+#: 与 `services/acl/index_state.acl_version_of` 同量级的取值（60 位以内、远大于 0）
+GOLDEN_ACL_VERSION = 588957721830972125
+
+
 def _row_inactive(chunk_id: int, **overrides: object) -> dict[str, object]:
     row = _row(chunk_id, **overrides)  # type: ignore[arg-type]
     row["is_active"] = False
@@ -447,6 +451,27 @@ def test_read_indexed_rows_sees_the_version_it_was_asked_about(collection: Milvu
     assert {row.text_sha256 for row in rows} == {"0" * 64}
     assert {row.embedding_model for row in rows} == {"m1"}
     assert {row.is_active for row in rows} == {False}
+    # acl_version 回得来是「权限变了要重写主体集」这条判定的唯一前提：
+    # 这一列写进去却读不回来，等值比较就只能靠猜，而猜非零默认正好漏掉真变更
+    assert {row.acl_version for row in rows} == {1}
+
+
+def test_read_indexed_rows_sees_a_revoked_acl_version(collection: MilvusClient) -> None:
+    """正文与向量都不动，只把主体集换掉：读回必须能看出这是另一批权限。
+
+    这是「越权残留」那一档的形状：`text_sha256` 与 `embedding_model` 两个判据在这里
+    完全相同，只有 `acl_version` 会动。少读这一列，编排就会判定整版可复用，
+    而索引里的 principals 停在撤销之前。
+    """
+    revoked = _row_inactive(1)
+    revoked["acl_version"] = GOLDEN_ACL_VERSION
+    vc.upsert_chunks(collection, collection=COLLECTION, rows=[revoked], dim=DIM)
+
+    rows = vc.read_indexed_rows(collection, collection=COLLECTION, tenant_id=7, version_id=21)
+
+    assert rows[0].text_sha256 == "0" * 64
+    assert rows[0].embedding_model == "m1"
+    assert rows[0].acl_version == GOLDEN_ACL_VERSION
 
 
 def test_read_indexed_rows_does_not_cross_tenants(collection: MilvusClient) -> None:

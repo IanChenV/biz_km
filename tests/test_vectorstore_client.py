@@ -328,6 +328,7 @@ def _indexed(chunk_id: int, **overrides: object) -> dict[str, Any]:
         "text_sha256": "a" * 64,
         "embedding_model": "text-embedding-v3",
         "is_active": False,
+        "acl_version": 7,
     }
     row.update(overrides)
     return row
@@ -352,6 +353,7 @@ def test_read_indexed_rows_asks_for_exactly_the_reuse_decision_columns() -> None
     rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
 
     assert sorted(stub.kwargs_for("query")["output_fields"]) == [
+        "acl_version",
         "chunk_id",
         "embedding_model",
         "is_active",
@@ -359,7 +361,11 @@ def test_read_indexed_rows_asks_for_exactly_the_reuse_decision_columns() -> None
     ]
     assert rows == (
         vc.IndexedRow(
-            chunk_id=5, text_sha256="a" * 64, embedding_model="text-embedding-v3", is_active=False
+            chunk_id=5,
+            text_sha256="a" * 64,
+            embedding_model="text-embedding-v3",
+            is_active=False,
+            acl_version=7,
         ),
     )
 
@@ -381,6 +387,63 @@ def test_read_indexed_rows_maps_values_per_row_not_per_position() -> None:
         (9, "b" * 64, "text-embedding-v3", True),
         (5, "a" * 64, "other", False),
     ]
+
+
+def test_read_indexed_rows_keeps_an_unrecorded_acl_version_as_zero() -> None:
+    """0 是「没记过版本」那一行的真值，不是脏数据。
+
+    把它判成非法会逼调用方给一个非零默认，而**非零默认正是那条越权残留**：一次真实的
+    权限变更会被比对成「版本没变」，主体集永远不重写。
+    """
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=0)])
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert rows[0].acl_version == 0
+
+
+def test_read_indexed_rows_keeps_a_sixty_bit_acl_version_exactly() -> None:
+    """`acl_version_of` 取的是 60 位（`2**60 - 1` 量级），中间过一遍浮点就会掉精度。
+
+    掉精度后两行不同的主体集可能读回同一个数，等值比较于是安静地判定「权限没变」。
+    """
+    value = 2**60 - 1
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=value)])
+
+    rows = vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+    assert rows[0].acl_version == value
+    assert isinstance(rows[0].acl_version, int)
+
+
+def test_read_indexed_rows_raises_when_the_acl_version_column_is_absent() -> None:
+    """缺这一列不能当 0 处理：那等于替整版宣布「权限从未记录过」，重写判定从此失真。"""
+    stub = _StubClient(
+        query_rows=[
+            {
+                vs.CHUNK_PK_FIELD: 5,
+                "text_sha256": "a" * 64,
+                "embedding_model": "text-embedding-v3",
+                "is_active": False,
+            }
+        ]
+    )
+
+    with pytest.raises(ConflictError, match="缺少读回字段 acl_version"):
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+
+
+def test_read_indexed_rows_refuses_a_negative_acl_version() -> None:
+    """负数不是「未记录」那个哨件（那是 0），它是读错了或别处写坏了。
+
+    放过去会让等值比较永远不等，于是每轮作业都重写一遍主体集——与「永远相等」那一档
+    同样是错，只是错得更吵。
+    """
+    stub = _StubClient(query_rows=[_indexed(5, acl_version=-1)])
+
+    with pytest.raises(ConflictError, match="不能为负") as caught:
+        vc.read_indexed_rows(stub, collection="kb_chunks", tenant_id=7, version_id=21)  # type: ignore[arg-type]
+    assert caught.value.detail == {"field": "acl_version", "value": -1}
 
 
 def test_read_indexed_rows_raises_when_the_page_looks_truncated() -> None:
@@ -466,6 +529,9 @@ def test_read_indexed_rows_names_the_row_when_a_column_is_missing() -> None:
         ("embedding_model", 7),
         ("chunk_id", "5"),  # 主键是串：建出的映射键与 MySQL 的 int 永不相等
         ("chunk_id", True),  # bool 是 int 的子类，放行后是 chunk_id == 1
+        ("acl_version", "7"),  # 串版本与 int 版本永不相等，每次读都判成「权限变了」
+        ("acl_version", 7.0),  # JSON 回包把它读成浮点，等值比较照样全错
+        ("acl_version", True),  # bool 是 int 的子类，放行后是 acl_version == 1
     ],
 )
 def test_read_indexed_rows_names_the_row_when_a_column_has_the_wrong_shape(
