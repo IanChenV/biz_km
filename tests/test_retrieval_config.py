@@ -1,6 +1,6 @@
 """`RetrievalConfig` 的构造期校验与具名常量。
 
-本轮不许新增 Settings 字段，所以检索宽度这类参数住在这里；相应地，
+这一层不新增 Settings 字段，所以检索宽度这类参数住在这里；相应地，
 「配错要在构造期炸」这条从 `core/config.py` 继承过来——一路走到检索调用才失败，
 报错就没有「这是运维配错」这个形状（与 `chunk_max_tokens` / `chunk_min_tokens` 同族教训）。
 矛盾对一律正反两个方向各测一次：只测超限测不出比较符写反。
@@ -15,6 +15,7 @@ import sys
 
 import pytest
 
+from kb.domain.model_profile import ModelProfile
 from kb.services.retrieval import config as rc
 from kb.services.retrieval.errors import RetrievalConfigError
 
@@ -56,6 +57,64 @@ def test_rerank_top_n_shares_one_number_with_the_model_profile() -> None:
     from kb.domain.model_profile import DEFAULT_RERANK_TOP_N
 
     assert rc.DEFAULT_RERANK_TOP_N == DEFAULT_RERANK_TOP_N
+
+
+def _profile(rerank_top_n: int) -> ModelProfile:
+    return ModelProfile.create(
+        profile_id="p-narrow",
+        display_name="窄答案",
+        llm_model="qwen3.7-plus",
+        rerank_model="rerank-x",
+        rerank_top_n=rerank_top_n,
+    )
+
+
+def test_applied_profile_narrows_the_final_count() -> None:
+    """档位里的 `rerank_top_n` 只有经这条路才进得了检索。
+
+    漏接不报错：某个库把最终条数调成 3、线上仍交 5 条，而引用数就是答案的厚度。
+    """
+    cfg = rc.RetrievalConfig(candidate_width=50, rerank_top_n=5)
+
+    applied = cfg.applied_profile(_profile(rerank_top_n=3))
+
+    assert applied.rerank_top_n == 3
+    # 不可变性：原对象不动，档位之间不共享同一个配置实例
+    assert cfg.rerank_top_n == 5
+
+
+def test_applied_profile_still_rejects_a_width_below_the_final_count() -> None:
+    """走 `replace` 而非手工构造的意义：`__post_init__` 重跑一遍。
+
+    绕过构造期校验的话，「档位把最终条数顶到候选宽度之上」会一路走到 RPC 之后，
+    表现是 top_n 永远拿不满而没人说明原因。正反两个方向都要测（只测超限挡不住比较符写反）。
+    """
+    cfg = rc.RetrievalConfig(candidate_width=4, rerank_top_n=3, hnsw_ef_search=8)
+
+    with pytest.raises(RetrievalConfigError, match="candidate_width"):
+        cfg.applied_profile(_profile(rerank_top_n=9))
+
+    # 正向对照：同一个宽度装得下 4 条，那条必须过
+    assert cfg.applied_profile(_profile(rerank_top_n=4)).rerank_top_n == 4
+
+
+def test_applied_profile_leaves_the_algorithm_constants_alone() -> None:
+    """融合数学不进档位。
+
+    `rrf_k` / `candidate_width` / `hnsw_ef_search` 若随知识库变，P5 的离线评测（按一套常数跑）
+    与线上结果就对不上了，而那种对不上看起来像模型退化。
+    """
+    cfg = rc.RetrievalConfig()
+
+    applied = cfg.applied_profile(_profile(rerank_top_n=2))
+
+    assert (applied.rrf_k, applied.candidate_width, applied.hnsw_ef_search) == (
+        cfg.rrf_k,
+        cfg.candidate_width,
+        cfg.hnsw_ef_search,
+    )
+    assert applied.collection == cfg.collection
+    assert applied.embedding_model == cfg.embedding_model
 
 
 def test_the_config_is_frozen() -> None:

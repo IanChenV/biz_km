@@ -1,6 +1,6 @@
 """检索算法的口径：具名常量 + frozen 配置对象。
 
-本轮不新增 Settings 字段（会牵动 `.env.example` 与门禁），所以召回宽度这类参数住在这里。
+这一层不新增 Settings 字段（会牵动 `.env.example` 与门禁），所以召回宽度这类参数住在这里。
 这不代表它们可以随便改：**下面每个数都是排序口径的一部分**，改数就等于改答案次序。
 
 为什么这些数不该进 `.env`：`candidate_width` / `rrf_k` / `hnsw_ef_search` 改变的是
@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from kb.domain.model_profile import DEFAULT_RERANK_TOP_N
@@ -24,6 +24,7 @@ from .errors import RetrievalConfigError, config_conflict
 
 if TYPE_CHECKING:
     from kb.core.config import Settings
+    from kb.domain.model_profile import ModelProfile
 
 #: RRF 的平滑常数，分母是 `k + rank`。取 60 有两个可查的理由：pymilvus 的
 #: `RRFRanker()` 默认值就是 60，仓库既有的混合检索用例（`tests/test_vectorstore_lite.py`）
@@ -99,6 +100,19 @@ class RetrievalConfig:
             embedding_model=settings.embedding_model,
             expected_vector_dim=settings.embedding_dim,
         )
+
+    def applied_profile(self, profile: ModelProfile) -> RetrievalConfig:
+        """把档位里**属于排序口径**的那一项盖进来，返回新对象（本对象不动）。
+
+        模块 docstring 说「真要按知识库调，走档位路径」，这个函数就是那条路唯一的地面。
+        今天只有 `rerank_top_n`：`rrf_k` / `candidate_width` / `hnsw_ef_search` 是算法常数，
+        进档位就等于让每个知识库有一套自己的融合数学，而 P5 的离线评测按一套常数跑。
+
+        走 `dataclasses.replace` 而不是 `object.__setattr__` 或手工构造：那会重跑
+        `__post_init__`，于是「档位把最终条数调到比候选宽度还大」在**这里**就炸，
+        而不是等到 RPC 回来才发现 top_n 永远拿不满。
+        """
+        return replace(self, rerank_top_n=profile.rerank_top_n)
 
 
 __all__ = [

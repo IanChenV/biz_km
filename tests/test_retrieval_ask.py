@@ -21,6 +21,7 @@ import openai
 import pytest
 
 from kb.core.errors import PermissionDeniedError, ValidationError
+from kb.domain.model_profile import ModelProfile
 from kb.llm.call import ModelCallError
 from kb.llm.embeddings import EmbeddingResponseError
 from kb.llm.policy import RetryPolicy
@@ -429,3 +430,105 @@ def test_the_reranker_and_candidate_width_pass_straight_through() -> None:
     assert reranker.top_n == 3
     assert set(reranker.documents) == {"正文1", "正文2", "正文3"}
     assert result.fused_candidates == 3
+
+
+def test_a_bound_profile_narrows_the_final_count_without_touching_the_rerank_input() -> None:
+    """档位的 `rerank_top_n` 改的是**最终交几条**，不是发给模型几条。
+
+    两个数在这里必须分开：`Reranker.rerank` 收到的 `top_n` 恒为候选数（先裁后排不可逆），
+    而结果只留档位那几条。断两端的意义是——只断结果会漏掉「档位被顺手接到了 RPC 参数上」，
+    那会让重排只在最窄的一格里挑，混合检索的收益静默作废。
+    """
+
+    class _Counting:
+        def __init__(self) -> None:
+            self.top_n: int | None = None
+
+        def rerank(self, *, query: str, documents: tuple[str, ...], top_n: int) -> Any:
+            del query
+            self.top_n = top_n
+            return tuple(
+                RerankHit(index=index, score=1.0 - index / 100) for index in range(len(documents))
+            )
+
+    profile = ModelProfile.create(
+        profile_id="p-narrow",
+        display_name="窄答案",
+        llm_model="qwen3.7-plus",
+        rerank_model="rerank-x",
+        rerank_top_n=2,
+    )
+    client = SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(3)])
+    reranker = _Counting()
+
+    result = _ask(client, reranker=reranker, profile=profile)
+
+    assert len(result.chunks) == 2
+    assert reranker.top_n == 3
+    assert result.fused_candidates == 3
+
+    # 正向对照：不传档位时同一个检索交三条（默认 `rerank_top_n`），
+    # 证明上面那 2 条是档位收窄出来的，而不是候选本来就只有 2 条
+    baseline = _ask(
+        SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(3)]),
+        reranker=_Counting(),
+    )
+    assert len(baseline.chunks) == 3
+
+
+def _narrow_config() -> RetrievalConfig:
+    """候选宽度只有 4 的一套配置，维度照默认钉住。
+
+    维度必须带上：`_ask` 的默认配置钉了 `expected_vector_dim`，手工传 config 时漏掉它，
+    这条用例的负断言会被「没钉维度」抢先满足——那测的是顺序的另一半，且方向是假绿。
+    """
+    return RetrievalConfig(
+        expected_vector_dim=DIM,
+        embedding_model=MODEL,
+        candidate_width=4,
+        rerank_top_n=3,
+        hnsw_ef_search=8,
+    )
+
+
+def test_a_profile_wider_than_the_candidate_width_fails_before_the_embedder_runs() -> None:
+    """档位排在**任何 RPC 之前**应用：顶宽了是一次配置冲突，不该先烧一次 embedding。
+
+    这条与上面三条同一族（口径 1）：装配错误的形状是「起的时候就配错了」，一旦先打了
+    embed，它就被一次真金白银的调用包裹起来，排查的人会去查上游而不是后台那张档位表。
+    `embedder.calls == []` 是唯一的证据——把 `applied_profile` 挪到 embed 之后，
+    异常类型与文案一字未变，只有这一句会红。
+    """
+    client = SearchStub(dense=[search_hit(1)])
+    embedder = _embedder()
+    profile = ModelProfile.create(
+        profile_id="p-too-wide",
+        display_name="装不下",
+        llm_model="qwen3.7-plus",
+        rerank_model="rerank-x",
+        rerank_top_n=9,
+    )
+
+    with pytest.raises(RetrievalConfigError, match="candidate_width"):
+        _ask(
+            client,
+            embedder=embedder,
+            profile=profile,
+            config=_narrow_config(),
+        )
+
+    assert embedder.calls == []
+    assert client.calls == []
+    # 正向对照：同一份配置换成装得下的宽度就必须跑通，否则上面那条 raises 是恒真
+    fits = _ask(
+        SearchStub(dense=[search_hit(1)]),
+        profile=ModelProfile.create(
+            profile_id="p-fits",
+            display_name="装得下",
+            llm_model="qwen3.7-plus",
+            rerank_model="rerank-x",
+            rerank_top_n=4,
+        ),
+        config=_narrow_config(),
+    )
+    assert fits.fused_candidates == 1

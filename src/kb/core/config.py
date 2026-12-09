@@ -99,6 +99,23 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(default=60.0, gt=0)
     embedding_max_attempts: int = Field(default=3, ge=1, le=5)
 
+    # --- 重排作业的传输形状 ---
+    # **这个 base 与 `dashscope_base_url` 不是一回事，不能互相顶替**：后者是 OpenAI
+    # compatible-mode（`/compatible-mode/v1`），重排走的是 DashScope 原生网关（`/api/v1`）。
+    # 必须各一个键的原因是实测的：Settings 没有 env_prefix，`dashscope_base_url` 读的正是
+    # dashscope SDK 自己读的 `DASHSCOPE_BASE_URL`（`transport/_config.py:127`）——部署侧导出
+    # 它是正常操作，一旦如此，不显式传 base 的重排就会打到
+    # `.../compatible-mode/v1/services/rerank/...` 上拿 404。
+    # `rerank_timeout_seconds` 默认 8.0 **不是实测数**，是政策选择：重排排在检索链路里，是可选
+    # 增强，它的单次预算必须明显小于 `llm_first_token_timeout_seconds`（15.0），否则一次问答会
+    # 先挂在「排序更准一点」上。SDK 自带的默认是 read 300 秒（`transport/http.py:37`），
+    # 那才是这里真正要挡掉的东西。connect 恒 5 秒，理由见 `llm/rerank.py` 第 3 条。
+    dashscope_rerank_base_url: str = "https://dashscope.aliyuncs.com/api/v1"
+    rerank_timeout_seconds: float = Field(default=8.0, gt=0)
+    # 默认 2 而不是 3：重排失败有融合序兜底（`RERANK_FAILED`），多烧一跳只是把用户的答案
+    # 往后推；上界与 embedding 同口径（`le=5`），挡的是「一次问答里重排占的往返比生成还多」。
+    rerank_max_attempts: int = Field(default=2, ge=1, le=5)
+
     # --- 企业微信 ---
     wecom_corp_id: str = ""
     wecom_agent_id: str = ""

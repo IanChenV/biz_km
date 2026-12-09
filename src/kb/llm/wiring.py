@@ -17,8 +17,10 @@ from typing import TYPE_CHECKING
 
 from ..domain.model_profile import ModelProfile, build_default_profile
 from .breaker import BreakerPolicy
+from .chat import ChatSpec
 from .embeddings import EmbeddingSpec
 from .policy import RetryPolicy, TimeoutPolicy
+from .rerank import RerankSpec
 
 if TYPE_CHECKING:
     from ..core.config import Settings
@@ -75,6 +77,73 @@ def embedding_retry_policy_from_settings(settings: Settings) -> RetryPolicy:
     """
     return RetryPolicy(
         max_attempts=settings.embedding_max_attempts,
+        backoff_base_ms=settings.llm_retry_base_ms,
+        backoff_cap_ms=settings.llm_retry_cap_ms,
+    )
+
+
+def chat_spec_from_profile(profile: ModelProfile) -> ChatSpec:
+    """档位里「会改变生成请求形状」的字段投影成 `ChatSpec`。
+
+    **没有 model**：生成有降级链，链上是哪几个模型由 `CallChain` 说（来源是
+    `profile.llm_model` + `profile.fallback_llm_model`，在装配点拼），spec 里再放一个就是两个
+    真值来源。超时不在这里——那是 `timeout_policy_from_settings` 的四个键，档位刻意不覆盖
+    传输形状（运维调的是集群负载，管理员调的是答案质量，两条线不该在同一个对象里交叉）。
+
+    新增一个影响请求的档位字段必须同时出现在这里与 `ModelProfile.cache_key` 里，少前者是
+    「配了不生效」，少后者是「换了档位拿到旧客户端」，两者都不报错。
+    """
+    return ChatSpec(
+        temperature=profile.temperature,
+        max_output_tokens=profile.max_output_tokens,
+        enable_thinking=profile.enable_thinking,
+    )
+
+
+def rerank_spec_from_profile(profile: ModelProfile, settings: Settings) -> RerankSpec:
+    """重排形状：模型取自档位，单次超时取自 Settings。
+
+    模型**必须**读 `profile.rerank_model` 而不是 `settings.rerank_model`：后者只是
+    `default_profile_from_settings` 造兜底档位时的原料。读错了不会报错——请求照发、结果照回，
+    只是某个知识库改了自己的重排模型而线上仍用全局那个。
+    """
+    return RerankSpec(
+        model=profile.rerank_model,
+        timeout_seconds=settings.rerank_timeout_seconds,
+    )
+
+
+#: `Settings.dashscope_base_url` 的路径尾段，也是拿错 base 时唯一可见的痕迹
+_COMPATIBLE_MODE_TAIL = "/compatible-mode"
+
+
+def rerank_base_url_from_settings(settings: Settings) -> str:
+    """装配 `BailianReranker` 时该取的那根 base——**不是** `settings.dashscope_base_url`。
+
+    单独开一个函数不是为了省一次属性访问，是为了让这件事有一个可指、可测的位置：本仓的
+    chat 与 embeddings 打的都是 compatible-mode，P6 写注册点时照抄那一段就会顺手拿错，
+    而拿错的下场是 404 → 一次 `RERANK_FAILED` 降级——答案照出、只是排序变差，没人会去查配置。
+
+    判的是「带 compatible-mode 路径段」而不是「与 `dashscope_base_url` 相等」：后者会在
+    运维把两地址都指到同一个网关时误伤一个本来能跑的部署，而前者的假阳性几乎不可能——
+    没有人会故意把重排指到 OpenAI 兼容端点上。`BailianReranker` 自己不判（它只收到一个
+    字符串），所以这条边只能钉在这里。不在 Settings 构造期挡：顶错是一个**取值**问题而不是
+    跨字段矛盾，为一个没人会故意提交的值让进程起不来，比排序退化更糟。
+    """
+    rerank_base = settings.dashscope_rerank_base_url
+    if _COMPATIBLE_MODE_TAIL in rerank_base:
+        raise ValueError("DASHSCOPE_RERANK_BASE_URL 指向了 OpenAI 兼容端点：重排要的是原生 /api/v1")
+    return rerank_base
+
+
+def rerank_retry_policy_from_settings(settings: Settings) -> RetryPolicy:
+    """重排的重试预算：次数是自己的，退避曲线与 LLM / Embedding 共用。
+
+    与 `embedding_retry_policy_from_settings` 同一取舍（那是同一把上游捶打的节奏，两套退避
+    迟早漂移）。这里默认只有 2 跳：重排失败有融合序兜底，多烧一跳是把用户的答案往后推。
+    """
+    return RetryPolicy(
+        max_attempts=settings.rerank_max_attempts,
         backoff_base_ms=settings.llm_retry_base_ms,
         backoff_cap_ms=settings.llm_retry_cap_ms,
     )

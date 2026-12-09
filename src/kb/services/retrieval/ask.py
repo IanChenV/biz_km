@@ -65,6 +65,7 @@ from .query import RetrievalQuery
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
+    from kb.domain.model_profile import ModelProfile
     from kb.llm.breaker import CircuitBreaker
     from kb.llm.embeddings import BatchReport, Embedder
     from kb.llm.policy import RetryPolicy
@@ -141,6 +142,7 @@ def retrieve_by_text(
     tenant_id: int,
     principal_view: PrincipalView,
     config: RetrievalConfig | None = None,
+    profile: ModelProfile | None = None,
     reranker: Reranker | None = None,
     kb_ids: Iterable[int] = (),
     exclude_document_ids: Iterable[int] = (),
@@ -151,14 +153,29 @@ def retrieve_by_text(
 ) -> RetrievalResult:
     """一句话 → 检索结果。查询向量的产生与降级都收在这里。
 
-    顺序是硬的：**对账 → 构造查询（校验用户输入）→ embed → retrieve**。
+    顺序是硬的：**套档位 → 对账 → 构造查询（校验用户输入）→ embed → retrieve**。
+    前三步都是「不花一次模型调用就能知道的错」，排在 embed 之前才兑现口径 1 那句
+    「装配错误不该先烧一次模型调用」。
     把构造查询摆在 embed 之前，一份空问题、一个非正租户、一条脏主体串就不会先烧掉一次
     embedding 调用再报错；把对账摆在两者之前，装配错误就不会因为「这个问题恰好不合法」
     而被掩盖成入参问题。
 
     返回值里的 `visibility` 是下游回查引用的**唯一**凭据（口径 3）。
+
+    `profile` 是「这个知识库要几条」进入检索的**唯一**路径——今天只有 `rerank_top_n`，
+    `rerank_model` 不在这里消费（它活在传进来的 `reranker` 里，两处各读一次就有对不上的一天）。
+    不传是合法的（P5 评测与压测按全局默认跑），但生产读路径漏传**不报错**，表现是某个库把
+    最终条数调成 3 而线上仍交 5 条。因此装配点（P6 的 `/search`、`services/generation`）
+    必须显式传，别依赖默认值。
     """
     cfg = config or RetrievalConfig()
+    if profile is not None:
+        # 硬约束是**排在 embed 之前**（那是本入口的第一个 RPC）：档位把最终条数顶到候选宽度之上
+        # 时是一次配置冲突，该在烧掉一次 embedding 之前报出来，而不是等召回回来发现 top_n
+        # 拿不满（口径：`config.py` 的 `applied_profile` 走 `replace` 因而重跑 `__post_init__`）。
+        # 与 `_reconcile` 的先后不重要——两条查的是不相干的两件事（维度/模型 vs 宽度/条数），
+        # 只在两者同时坏时决定先看见哪条报错，这里摆在前面是为了「配置账先于入参账」的读感
+        cfg = cfg.applied_profile(profile)
     _reconcile(cfg, embedder)
 
     # 先用空向量建一次：值对象是用户输入的唯一校验点，重建走 dataclasses.replace

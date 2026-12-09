@@ -1,6 +1,6 @@
 """重排是**可选增强**：它的缺席、失败与返回不可信都必须是降级，不是错误。
 
-三条口径（改之前先对齐用例 `tests/test_retrieval_rerank.py`）：
+四条口径（前三条对齐 `tests/test_retrieval_rerank.py`，第四条对齐 `tests/test_llm_rerank.py`）：
 
 1. 重排在 ACL 二次过滤**之后**、在候选**全集**之上跑。截到 top_n 再重排等于让模型只在最窄
    的一格里挑，混合检索的收益直接作废；把未授权正文发给模型则是泄漏。
@@ -11,6 +11,10 @@
 3. 重排分与 RRF 分不是一个量纲，**不做混排**：未被重排提到的候选不补位。补一条就让
    「分数更高的排在后面」成为可能，而那正是引用要解释的东西。缺的就是缺的，
    条数变少由 `RERANK_TRIMMED` 说出去。
+4. **零条判决走不到本层的 `RERANK_TRIMMED`。** 「200 但一条评分都没回」是上游故障，由
+   `kb.llm.rerank.BailianReranker` 在重试环**外**抛 `RerankResponseError`，在这里折成
+   `RERANK_FAILED` + 融合序。`RERANK_TRIMMED` 只描述「模型回了，但比 `top_n` 少」——
+   两者混成一个码，处置人就会被指向知识库内容而不是上游健康度。
 
 异常处理口径：这里 `except Exception` 是**有意的**——重排失败不该让整个检索失败，
 融合序本身就是可用结果。但它不是静默吞掉：降级码必须进 `degraded`，`BaseException`
@@ -23,6 +27,8 @@ import math
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Protocol
 
+from kb.llm.rerank import RerankHit
+
 from .errors import RetrievalConfigError
 from .query import DegradedReason, RankSource
 
@@ -31,17 +37,11 @@ if TYPE_CHECKING:
 
     from .query import RetrievedChunk
 
-
-@dataclass(frozen=True)
-class RerankHit:
-    """重排服务的一条返回：候选列表里的**下标** + 相关性分。
-
-    构造期不校验：本层的契约是「不可信的响应要降级」，在 `RerankHit` 里就抛的话，
-    校验失败会变成 500 而不是一条带 `RERANK_UNTRUSTED` 的可用答案。
-    """
-
-    index: int
-    score: float
+# `RerankHit` 的**定义**在 `kb.llm.rerank`，这里 re-export。理由是层次而不是口味：
+# `llm/` 从不 import `services/`，而「模型回了下标 + 分值」是供应商说的话。本层保留的是
+# **信任判定**（`_response_is_trusted`）——那是「这批下标能不能信」，属排序口径。
+# 两套同名类在 mypy 之外不会让任何测试变红（构造参数一模一样），所以同一性由
+# `tests/test_llm_rerank.py::test_the_hit_type_is_shared_with_the_retrieval_layer` 钉住。
 
 
 class Reranker(Protocol):
@@ -49,6 +49,10 @@ class Reranker(Protocol):
 
     `top_n` 传给模型的是**候选数**而不是最终条数：模型侧多排几条不要紧，
     本层再裁，反过来（先裁再排）就不可逆。
+
+    生产实现是 `kb.llm.rerank.BailianReranker`；本协议**刻意只有一份**——
+    在 `llm/` 里再写一个同形状的 Protocol 只为了让那边「看起来自洽」，
+    两个名字迟早漂移（加一个参数只改一处，mypy 还是绿的）。
     """
 
     def rerank(
