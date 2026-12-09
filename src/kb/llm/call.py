@@ -6,7 +6,7 @@
 所以本模块是 `llm/` 的第一个真实消费者，也必须是唯一一个执行器：
 **生成层（P4）接进来时给它加参数，不要另写一份。**
 
-七条会写错的口径：
+八条会写错的口径：
 
 1. **决策只走 `policy.decide`。** 本模块不再出现第二个「该不该重试」的判断分支——
    包括看起来无害的「这个异常我认得，再试一次」。
@@ -31,10 +31,14 @@
 7. **`message` 里没有上游原文。** 它会进 HTTP 响应体，也会进 `ingest_job.last_error`；
    供应商的报错文本可能带请求 id、我们提交的片段，甚至别人租户的内容。
    分类、模型名、尝试次数进 `detail`（仅日志，见 `core/errors.py:75-77`）。
+8. **交接之后只有一个结算点：`settle_stream_failure`。** 「已经吐过 token 就别重试」这句话
+   必须由本模块兑现——`run_call` 收 `stream_started` 并透传给 `decide`，而流已经交出去之后的
+   失败调 `settle_stream_failure`。生成层自己写一遍 try/except + 「算不算重试」，就是本模块
+   存在理由的反面。**不做「中途换模型续写」**：拼接两个模型对同一个问题的输出，正是
+   「重复输出比缺一截更糟」（`policy.is_retryable` 的立论）要避免的东西。
 
-不接 `stream_started`：那是流式过程的状态（首字超时、块间隔卡住），本层服务的调用是
-一次性的。生成层接进来时把它作为参数加进 `run_call` 并透传给 `decide`，
-不要在外面自己判断「已经吐过 token 就别重试」。
+首字那一次拉取发生在 `call(model)` 里面（`llm/streaming.py` 负责），所以「重试保护区」的
+边界由**返回时机**兑现，不需要外层判断：`run_call` 返回时流已交出一半，此后它不回头。
 """
 
 from __future__ import annotations
@@ -175,6 +179,7 @@ def run_call[T](
     *,
     chain: CallChain,
     retry: RetryPolicy,
+    stream_started: bool = False,
     breaker: CircuitBreaker | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
@@ -185,6 +190,12 @@ def run_call[T](
     `call` 收当前模型名（它自己按模型构造请求），返回什么原样返回什么。
     `sleeper` / `rng` / `breaker` 全部可注入——测试不真睡，与 `workers/loop.py`
     的注入时钟同一 doctrine。
+
+    `stream_started` 是**交接旗标**：默认 `False` 就是本层原来的一次性语义（现存调用点
+    一字不改地绿，本身就是这条改动自己的回归证据）；`True` 表示已经向调用方吐出过内容，
+    此后「同一模型再来一遍」永远不是正确答案——链上每个模型仍可试一次，但一次都不睡
+    （睡了也只是让用户盯着半截答案等）。交接**之后**才撞上的失败不从这儿走，见
+    `settle_stream_failure`。
     """
     model: str | None = chain.models[0]
     # 终态账目：链走完时，最后一个模型上的那次尝试就是失败原因
@@ -212,7 +223,7 @@ def run_call[T](
                 last_exc = exc
                 kind = classify_exception(exc)
                 _note_failure(breaker, current, kind)
-                action = decide(kind, chain, retry, attempt=attempt)
+                action = decide(kind, chain, retry, attempt=attempt, stream_started=stream_started)
                 waited = 0
                 if action is Action.RETRY_SAME_MODEL:
                     # 服务端的 Retry-After 优先，但仍被 backoff_cap_ms 截断（policy 里那一道）
@@ -251,6 +262,41 @@ def run_call[T](
         action=last_action,
         detail={"blocking_groups": list(last_blocked)},
     ) from last_exc
+
+
+def settle_stream_failure(
+    chain: CallChain,
+    retry: RetryPolicy,
+    *,
+    breaker: CircuitBreaker | None = None,
+    model: str,
+    attempt: int,
+    kind: FailureKind,
+    on_report: Callable[[CallReport], None] | None = None,
+) -> Action:
+    """交接之后失败的唯一结算点：记熔断、决策、发一条账，然后把动作交出去。
+
+    为什么不复用 `run_call` 的循环：循环里的动作是**要执行的**（换模型、再试一次、睡一小段），
+    而流已经交给调用方，没有下一环可执行。把这段散回生成层，就是让调用点自己判「已经吐过
+    token 就别重试」——正是本模块要避免的那件副本。
+
+    三条口径：
+
+    1. **返回的动作不被执行**，它只进日志与事件，由调用方决定怎么收尾。`stream_started=True`
+       让 `decide` 永远产不出 `RETRY_SAME_MODEL`（那条由用例按全部 kind 钉住），因为「拼接两个
+       模型的同题输出」正是「重复输出比缺一截更糟」要避免的东西。
+    2. 熔断只记它自己那一族，五类终态失败一个桶都不进（`classify.py` 第 3 条）。
+    3. 不睡、不再调用任何模型：`waited_ms` 恒为 0。那是「本层没有等待预算」的证据，也是账目里
+       唯一还能区分「交接前失败」与「交接后失败」的字段。
+    """
+    if model not in chain.models:
+        # 校验排在记账之前：名字不在链上等于把失败记到一个从不被调用的桶里，真正坏掉的那个
+        # 模型永远不开闸，而日志看起来完全正常。参数写错也不该留下半条账
+        raise ValueError(f"{model} 不在调用链里")
+    _note_failure(breaker, model, kind)
+    action = decide(kind, chain, retry, attempt=attempt, stream_started=True)
+    _emit(on_report, CallReport(model, attempt, kind, action, 0))
+    return action
 
 
 def _note_failure(breaker: CircuitBreaker | None, model: str, kind: FailureKind) -> None:

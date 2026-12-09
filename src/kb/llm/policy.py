@@ -4,6 +4,10 @@
 多处各自拼 retry 会漂移出不同的超时与降级语义，最后没人说得清某次拒答是
 因为模型挂了还是因为检索没命中。
 
+本模块**不 import 任何供应商 SDK**：这里的类型只吃 `FailureKind`，把异常翻译成 kind 是
+`classify.py` 的活。流式失败的三个信号（`StreamFailureError` 家族）因此也住在这里，而不是住在
+计时那层——`classify` 要认它们，而计时层在 `classify` 的上游调用方那一侧。
+
 不在此文件做的事：真正发起网络请求、熔断状态存储（见 breaker.py）。
 """
 
@@ -13,7 +17,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from ..domain.model_profile import ModelProfile
 
@@ -47,6 +51,41 @@ class Action(StrEnum):
     SHRINK_CONTEXT = "shrink_context"
     REFUSE_WITH_SOURCES = "refuse_with_sources"
     FAIL_FAST = "fail_fast"
+
+
+class StreamFailureError(Exception):
+    """流式过程的失败信号：它带的不是「哪种异常」，而是决策要的那个 `FailureKind`。
+
+    为什么住在这里而不是 `streaming.py`：`classify.py` 必须 import 它才能把信号折进 kind，
+    而本模块不许 import 任何供应商 SDK（模块 docstring 的分工）。反过来让 `streaming.py`
+    定义它，就变成 policy import 计时层——依赖方向倒了，且决策表多一条出网的边。
+
+    三个信号**复用既有枚举成员，不新增 kind**：新增要连带改 `is_retryable` 的分区表与
+    `classify._BREAKER_GROUPS`，那两处判错的代价分别是「该重试的不重试」与「熔断永远空桶」，
+    都比多一个枚举成员难查得多。
+    """
+
+    #: 子类必须覆盖。基线**故意不给默认值**：漏写就是 `AttributeError`，
+    #: 而不是静默落成 UNKNOWN——后者既不进熔断也不重试，故障会指向错误的方向
+    kind: ClassVar[FailureKind]
+
+
+class FirstTokenTimeoutError(StreamFailureError):
+    """连接通了，但迟迟没吐第一个字。未交接时也不重试同模型：换降级模型更划算。"""
+
+    kind = FailureKind.FIRST_TOKEN_TIMEOUT
+
+
+class StreamStalledError(StreamFailureError):
+    """已经吐过字，块间隔超过窗口。只可能在交接后撞上，因此恒不可重试。"""
+
+    kind = FailureKind.STREAM_STALLED
+
+
+class StreamEmptyError(StreamFailureError):
+    """上游答了一段空流。语义上就是「模型服务故障」，所以复用 `UPSTREAM_ERROR`。"""
+
+    kind = FailureKind.UPSTREAM_ERROR
 
 
 @dataclass(frozen=True)
@@ -86,13 +125,13 @@ class RetryPolicy:
 
 
 def is_retryable(kind: FailureKind, *, stream_started: bool = False) -> bool:
-    """已经向调用方吐过 token 就不再重试：重复输出比少一段更糟。"""
-    if stream_started and kind in {
-        FailureKind.STREAM_STALLED,
-        FailureKind.FIRST_TOKEN_TIMEOUT,
-        FailureKind.UPSTREAM_ERROR,
-        FailureKind.NETWORK,
-    }:
+    """已经向调用方吐过 token 就不再重试：重复输出比少一段更糟。
+
+    交接后**整表关掉**，不是再列一张按 kind 的黑名单。判据是「有没有吐出过内容」，与异常
+    像不像传输故障无关——原先那张黑名单实测漏了 `CONNECT_TIMEOUT`，而交接后的读超时从
+    `next()` 里抛出来时分类恰恰就是它，放它过表的表现是「用户看到半截答案后来又收到一整段」。
+    """
+    if stream_started:
         return False
     return kind in {
         FailureKind.CONNECT_TIMEOUT,

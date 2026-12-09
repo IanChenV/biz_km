@@ -2,17 +2,21 @@
 
 `policy.decide` 吃的是 `FailureKind`，不是异常；这一层补上中间那段空缺。
 放这里而不是放进 `policy.py`：`policy.py` 是纯决策（不 import 任何供应商 SDK），
-本模块必须 import `openai` 与 `httpx`——把两者合表会让「决策逻辑能不能离线测」这件事变脏。
+本模块必须 import `openai`、`dashscope` 的原生异常层与 `httpx`——把两者合表会让
+「决策逻辑能不能离线测」这件事变脏。**分类仍然只有这一处**：`llm/rerank.py` 自己折一遍
+kind 就是第二个分类点，而 429 与 401 的可重试性判错一次，表现是「凭据坏了还捶三次」或
+「限流直接判死」。
 
-三条会写错的口径：
+六条会写错的口径：
 
 1. **只看异常类型与 HTTP 状态码，绝不看 message 文案。** 供应商改一句话、或我们的
    正文里恰好出现 "timeout" / "rate limit"，都不该改变「该不该重试」这个决定。
    代价是 `CONTEXT_TOO_LONG` 与 `CONTENT_FILTERED` 里前者**无法从异常推出**
    （百炼的超长报错是 400 + 文案，判文案就违反第 1 条）：调用方若是按 token 数自己
    知道超限的（生成层拼 prompt 时算过），要显式把 `CONTEXT_TOO_LONG` 交给 `decide`，
-   而不是指望这里认出来。同理 `FIRST_TOKEN_TIMEOUT` / `STREAM_STALLED` 是流式过程的
-   状态，不是异常，由调用点在流循环里直接给 `decide`。
+   而不是指望这里认出来。`FIRST_TOKEN_TIMEOUT` / `STREAM_STALLED` 同理是**流式过程的状态**
+   而不是异常，所以它们由 `policy.StreamFailureError` 家族带进来（`streaming.py` 抛出、这里读
+   `.kind`），不是让调用点在流循环里自己判「这次算不算超时」——那是第二个分类点。
 2. **追 `__cause__`，不追 `__context__`。** langchain 会把 provider 异常重新 raise 成
    自己的类型（`raise SomeError(...) from openai_error`）；不追链的话一次真故障会被
    洗成 `UNKNOWN`——既不进熔断桶（熔断器永远是空桶），又不重试（一次抖动直接判死任务）。
@@ -34,6 +38,15 @@
    而它**不带 response**（所以 `retry_after_ms` 对连接类失败恒为 None，不是漏读）。
    不要为了「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方漂移，
    而且 `pyproject.toml` 对 lxml 那条注释已经写过为什么不这么干。
+6. **dashscope 的原生层比 openai 多一层，而它的头映射不是 `httpx.Headers`。** 业务失败经
+   `error_from_business_code` 造出来时 `status_code` 被硬塞成 200（详见
+   `_DASHSCOPE_CLASS_KINDS` 上方那段），所以「先按类、再按状态」不是风格而是唯一能认出限流
+   与凭据故障的顺序。它也不挂 `.response`（`DashScopeError.__init__` 自己存一份 `headers`，
+   实测恒为映射），而标注只是 `Mapping[str, str]`——**普通 dict 的 `Retry-After` 对
+   `get("retry-after")` 是静默 miss**，表现成「服务端明确要等 2 秒，我们提前捶上游」且零报错，
+   所以取头名走 `_header_value`。SSE 错误帧那条路不带 headers
+   （`transport/sse.py` 的 `stream_error(body, headers=None)`），于是那里读不到提示是**事实**
+   而不是漏读。
 """
 
 from __future__ import annotations
@@ -42,13 +55,14 @@ from collections.abc import Iterator, Mapping
 
 import httpx
 import openai
+from dashscope import errors as dashscope_errors
 
 from .breaker import (
     FAILURE_GROUP_RATE_LIMIT,
     FAILURE_GROUP_SERVER,
     FAILURE_GROUP_TRANSPORT,
 )
-from .policy import FailureKind
+from .policy import FailureKind, StreamFailureError
 
 #: 追 `__cause__` 的最大层数（含异常本身）。包装层一般只有一两层，
 #: 给到 4 已经够 langchain + openai + 我们自己三层叠加；再深就是成环防护的领域了。
@@ -63,6 +77,31 @@ _BREAKER_GROUPS: dict[FailureKind, str] = {
     FailureKind.STREAM_STALLED: FAILURE_GROUP_TRANSPORT,
     FailureKind.NETWORK: FAILURE_GROUP_TRANSPORT,
 }
+
+
+#: dashscope 业务层能造出的**全部**类 → kind。清单与 `dashscope/errors.py` 自己的
+#: `_CODE_MAP.values()` 相等（实测 13 个 wire code 折成 9 个类），由
+#: `test_llm_classify.py::test_every_business_class_the_sdk_can_build_is_decided` 逐个真造实例钉住。
+#:
+#: **子类必须排在父类前面**：实测 `ContentFilterError ⊂ BadRequestError`，反写则「内容被审核
+#: 拦下」永远报成「一条 400」。两者的处置人不同——一个要告诉用户为什么没答案，一个要我们去
+#: 改调用形状。
+#:
+#: 这张表不是冗余：`error_from_business_code` 把 `status_code` **硬塞成 200**
+#: （`errors.py:523-537`），所以真限流（`Throttling.*`）与真凭据故障（`InvalidApiKey`、
+#: `Arrearage`）在状态码上完全看不出来，只按状态判会把它们洗成 `UNKNOWN`——既不进熔断桶，
+#: 又直接被 `decide` 判死。
+_DASHSCOPE_CLASS_KINDS: tuple[tuple[type[dashscope_errors.DashScopeError], FailureKind], ...] = (
+    (dashscope_errors.ContentFilterError, FailureKind.CONTENT_FILTERED),
+    (dashscope_errors.RateLimitError, FailureKind.RATE_LIMITED),
+    (dashscope_errors.AuthenticationError, FailureKind.AUTH),
+    (dashscope_errors.PermissionDeniedError, FailureKind.AUTH),
+    (dashscope_errors.NotFoundError, FailureKind.BAD_REQUEST),
+    (dashscope_errors.BadRequestError, FailureKind.BAD_REQUEST),
+    (dashscope_errors.GatewayTimeoutError, FailureKind.UPSTREAM_ERROR),
+    (dashscope_errors.ServiceUnavailableError, FailureKind.UPSTREAM_ERROR),
+    (dashscope_errors.InternalServerError, FailureKind.UPSTREAM_ERROR),
+)
 
 
 def is_breaker_relevant(kind: FailureKind) -> bool:
@@ -104,6 +143,28 @@ def _cause_chain(exc: BaseException) -> Iterator[BaseException]:
 
 def _classify_one(exc: BaseException) -> FailureKind | None:
     """单个异常的直接判定；认不出返回 None，交给链上一层或落 `UNKNOWN`。"""
+    # 自有信号排最前：langchain 会把我们从 `next()` 里抛出的信号重新 raise 成它自己的类型，
+    # 而信号与两族供应商异常都没有继承关系。真正把这件事做成的是 `_cause_chain` **从外层开始
+    # 判**（信号在内层时不该盖住外层的 HTTP 事实），这里的顺序只是让「先认自己人」在源码里
+    # 看得出来，不是判据成立的依据
+    if isinstance(exc, StreamFailureError):
+        return exc.kind
+    # dashscope 原生层（重排走这条路）。顺序与 openai 那三支同形：APITimeoutError 是
+    # APIConnectionError 的子类，反过来写就永远报 NETWORK，「等到超时」与「连不上」分不开
+    if isinstance(exc, dashscope_errors.APITimeoutError):
+        return FailureKind.CONNECT_TIMEOUT
+    if isinstance(exc, dashscope_errors.APIConnectionError):
+        return FailureKind.NETWORK
+    for cls, kind in _DASHSCOPE_CLASS_KINDS:
+        if isinstance(exc, cls):
+            return kind
+    if isinstance(exc, dashscope_errors.APIStatusError):
+        # 裸构造的 `status_code` 是 None（`errors.py:91` 实测），而 `None >= 500` 会 TypeError。
+        # 本函数的宿主承诺「永不抛错」，所以这里返回 None 交给链上一层——抛错的分类器会把一次
+        # 上游失败洗成 500「未知异常」，比判错种类更难归因
+        if exc.status_code is None:
+            return None
+        return _kind_from_status(exc.status_code)
     # 顺序是硬的：APITimeoutError 是 APIConnectionError 的子类，反过来写就永远是 NETWORK
     if isinstance(exc, openai.APITimeoutError):
         return FailureKind.CONNECT_TIMEOUT
@@ -142,7 +203,7 @@ def retry_after_ms(exc: BaseException) -> int | None:
         headers = _headers_of(candidate)
         if headers is None:
             continue
-        raw = headers.get("retry-after")
+        raw = _header_value(headers, "retry-after")
         if raw is None:
             continue
         stripped = raw.strip()
@@ -152,8 +213,25 @@ def retry_after_ms(exc: BaseException) -> int | None:
     return None
 
 
+def _header_value(headers: Mapping[str, str], name: str) -> str | None:
+    """大小写无关地取一个响应头。
+
+    `httpx.Headers` 自己就大小写无关，走快路径直接命中；但 `DashScopeError.headers` 的标注
+    只是 `Mapping[str, str]`，实测**原样存下传进来的对象**——普通 dict 保留 `Retry-After`
+    的写法，`get("retry-after")` 就静默 miss。一个「读提示」的辅助函数不许成为新的失败源，
+    也不许把服务端明确的等待时长读成没有。
+    """
+    direct = headers.get(name)
+    if direct is not None:
+        return direct
+    for key, value in headers.items():
+        if key.lower() == name:
+            return value
+    return None
+
+
 def _headers_of(exc: BaseException) -> Mapping[str, str] | None:
-    """两类「带响应」的异常暴露出的响应头。链式遍历与 `classify_exception` 共用 `_cause_chain`。
+    """带响应的异常暴露出的响应头。链式遍历与 `classify_exception` 共用 `_cause_chain`。
 
     向外只交 `headers`，不交 `response`，这不是风格问题：本仓装的 `openai` 是**建在 `httpx2`
     上的**（`uv.lock` 里 `httpx2 2.18.0`；`APIStatusError.__init__` 注的是
@@ -163,6 +241,10 @@ def _headers_of(exc: BaseException) -> Mapping[str, str] | None:
     """
     if isinstance(exc, (openai.APIStatusError, httpx.HTTPStatusError)):
         return exc.response.headers
+    if isinstance(exc, dashscope_errors.DashScopeError):
+        # 原生层不挂 `.response`（实测它的 MRO 到 `DashScopeException` 就停），但自己存了
+        # 一份 `headers`，且 `headers or {}` 恒给出一个映射，所以这里不需要 None 分支
+        return exc.headers
     return None
 
 

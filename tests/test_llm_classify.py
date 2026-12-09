@@ -3,6 +3,11 @@
 本轮是 `llm/` 第一次有生产消费者，所以两个方向都要钉：
 上游异常必须被分对（分错就该重试的变成 fail-fast，该 fail-fast 的反复捶上游），
 以及分完的类族必须真的能被 `breaker` 收下（对不上就是「熔断器永远空桶」的静默失效）。
+
+末尾两节是重排客户端接进来之后补的。dashscope 原生层比 openai 多一层的形状是本轮的靶子：
+业务失败走 `error_from_business_code`，它把 `status_code` **硬塞成 200**，所以「先按类、
+再按状态」不是风格而是唯一能认出限流与凭据故障的顺序。自有流式信号排在最前，因为
+langchain 会把我们从 `next()` 里抛出的东西再包一层。
 """
 
 from __future__ import annotations
@@ -12,10 +17,18 @@ import types
 import httpx
 import openai
 import pytest
+from dashscope import errors as dashscope_errors
 
-from kb.llm.breaker import FAILURE_GROUPS, CircuitBreaker
+from kb.llm.breaker import FAILURE_GROUP_SERVER, FAILURE_GROUPS, CircuitBreaker
 from kb.llm.classify import classify_exception, failure_group, is_breaker_relevant, retry_after_ms
-from kb.llm.policy import FailureKind, RetryPolicy, backoff_delay_ms
+from kb.llm.policy import (
+    FailureKind,
+    FirstTokenTimeoutError,
+    RetryPolicy,
+    StreamEmptyError,
+    StreamStalledError,
+    backoff_delay_ms,
+)
 
 _EMBEDDING_URL = "https://dashscope.invalid/compatible-mode/v1/embeddings"
 
@@ -386,3 +399,214 @@ def test_the_hint_never_outlives_the_backoff_cap() -> None:
     assert (
         backoff_delay_ms(1, policy, retry_after_ms=retry_after_ms(error), rng=lambda: 0.5) == 1500
     )
+
+
+# --- dashscope 原生层：业务失败住在 HTTP 200 里 --------------------------------
+
+
+#: SDK 业务层能造出的**全部**类，清单取自它自己的映射表（`dashscope/errors.py:459`，
+#: 实测 13 个 wire code 折成 9 个类）。把它写成字面量而不是从表里推：新增一个类而这里没跟上，
+#: `test_every_business_class_the_sdk_can_build_is_decided` 就会红——漏一类的下场与
+#: 「该重试的不重试 / 该判死的一直捶上游」是同一件事。
+_DASHSCOPE_BUSINESS: tuple[tuple[type[dashscope_errors.DashScopeError], FailureKind], ...] = (
+    (dashscope_errors.RateLimitError, FailureKind.RATE_LIMITED),
+    (dashscope_errors.AuthenticationError, FailureKind.AUTH),
+    (dashscope_errors.PermissionDeniedError, FailureKind.AUTH),
+    (dashscope_errors.ContentFilterError, FailureKind.CONTENT_FILTERED),
+    (dashscope_errors.BadRequestError, FailureKind.BAD_REQUEST),
+    (dashscope_errors.NotFoundError, FailureKind.BAD_REQUEST),
+    (dashscope_errors.InternalServerError, FailureKind.UPSTREAM_ERROR),
+    (dashscope_errors.ServiceUnavailableError, FailureKind.UPSTREAM_ERROR),
+    (dashscope_errors.GatewayTimeoutError, FailureKind.UPSTREAM_ERROR),
+)
+
+
+@pytest.mark.parametrize(
+    ("cls", "expected"),
+    _DASHSCOPE_BUSINESS,
+    ids=[cls.__name__ for cls, _ in _DASHSCOPE_BUSINESS],
+)
+def test_a_business_failure_is_decided_by_class_not_by_the_status_it_was_handed(
+    cls: type[dashscope_errors.DashScopeError], expected: FailureKind
+) -> None:
+    """`error_from_business_code` 把 `status_code` **硬塞成 200**（errors.py:523-537）。
+
+    HTTP 层因此看不出任何异常：只按状态码判会得到 UNKNOWN，而 UNKNOWN 既不进熔断桶也不重试
+    ——第 2 条警告的那个洗地动作，在这里不是假设而是默认行为。真限流（`Throttling.*`）与
+    真凭据故障（`InvalidApiKey`）、欠费（`Arrearage`）全走这一层。
+    """
+    assert classify_exception(cls("上游说的", status_code=200)) is expected
+
+
+@pytest.mark.parametrize(
+    ("cls", "status_code", "expected"),
+    [
+        (dashscope_errors.RateLimitError, 429, FailureKind.RATE_LIMITED),
+        (dashscope_errors.AuthenticationError, 401, FailureKind.AUTH),
+        (dashscope_errors.PermissionDeniedError, 403, FailureKind.AUTH),
+        (dashscope_errors.NotFoundError, 404, FailureKind.BAD_REQUEST),
+        (dashscope_errors.InternalServerError, 500, FailureKind.UPSTREAM_ERROR),
+        (dashscope_errors.ServiceUnavailableError, 503, FailureKind.UPSTREAM_ERROR),
+        (dashscope_errors.GatewayTimeoutError, 504, FailureKind.UPSTREAM_ERROR),
+    ],
+    ids=["429", "401", "403", "404", "500", "503", "504"],
+)
+def test_the_named_class_and_the_http_status_agree_where_both_exist(
+    cls: type[dashscope_errors.DashScopeError], status_code: int, expected: FailureKind
+) -> None:
+    """同一批类在真 HTTP 状态下必须落在同一个 kind 上。
+
+    两层是同一件事的两个证据：分叉的含义是「换个入口进来，分类就变了」——而两个入口
+    （`error_from_status` 与 `error_from_business_code`）在 SDK 里共享同一张 `_CODE_MAP`，
+    本仓的 `rerank` 走原生网关、`chat` 走 compatible-mode，两条路上同一种故障该同一种处置。
+    """
+    assert classify_exception(cls("上游说的", status_code=status_code)) is expected
+
+
+def test_the_content_filter_class_beats_the_bad_request_parent_it_inherits() -> None:
+    # 实测 `ContentFilterError ⊂ BadRequestError`，判反就统统落成「一条 400」。
+    # 两者的处置人不同：一个是审核把内容拦下（要告诉用户为什么没答案），
+    # 一个是我们的请求形状错了（要去改调用方）
+    filtered = dashscope_errors.ContentFilterError("内容审核未通过", status_code=400)
+    malformed = dashscope_errors.BadRequestError("参数不合法", status_code=400)
+
+    assert classify_exception(filtered) is FailureKind.CONTENT_FILTERED
+    assert classify_exception(malformed) is FailureKind.BAD_REQUEST
+
+
+def test_every_business_class_the_sdk_can_build_is_decided() -> None:
+    """判据覆盖 SDK 能产出的每一个业务类，而不是覆盖我们自己抄的那张表。
+
+    私有成员只当**清单**用，判定仍走公开入口：比对两张私有表的结构只能测出
+    「我抄的与它抄的一致」，测不出 kinds 本身抄错。`_CODE_MAP` 加了新类而这里红，
+    意思是「去决定这一类该不该重试、进不进熔断」，不是去把表补一行。
+    """
+    for name in sorted({cls.__name__ for cls in dashscope_errors._CODE_MAP.values()}):
+        cls = getattr(dashscope_errors, name)
+
+        assert classify_exception(cls("上游说的", status_code=200)) is not FailureKind.UNKNOWN, name
+
+
+def test_a_status_error_without_a_status_is_unknown_not_a_crash() -> None:
+    # `status_code` 标注是 `Optional[int]`，裸构造实测为 None（errors.py:91）。
+    # `None >= 500` 会 TypeError，而本模块的承诺是「永不抛错」：抛错的分类器会把一次
+    # 上游失败洗成 500「未知异常」，比判错种类更难归因
+    assert classify_exception(dashscope_errors.APIStatusError("x")) is FailureKind.UNKNOWN
+    # 正对照：带上状态码就判得出，所以红的时候是「守卫丢了」而不是「整条分支没接上」
+    assert classify_exception(dashscope_errors.APIStatusError("x", status_code=500)) is (
+        FailureKind.UPSTREAM_ERROR
+    )
+
+
+def test_the_dashscope_connection_family_follows_the_openai_shape() -> None:
+    # 实测 `APITimeoutError ⊂ APIConnectionError ⊂ DashScopeError`，与 openai 那一族的
+    # MRO 同形；判反则永远报 NETWORK，「等到超时」与「连不上」在处置上分不开
+    assert issubclass(dashscope_errors.APITimeoutError, dashscope_errors.APIConnectionError)
+    # 两族之间**没有**继承关系（实测 isinstance 为假），所以 openai 那几条分支认不出它——
+    # 少这一支不是「少认一类」，是 dashscope 的传输故障整个洗成 UNKNOWN
+    assert not isinstance(dashscope_errors.APIConnectionError(), openai.APIConnectionError)
+
+    assert classify_exception(dashscope_errors.APITimeoutError()) is FailureKind.CONNECT_TIMEOUT
+    assert classify_exception(dashscope_errors.APIConnectionError()) is FailureKind.NETWORK
+
+
+def test_an_unmapped_business_code_is_not_guessed_at() -> None:
+    """表外的 code 落成裸 `DashScopeError`（`_CODE_MAP.get(code, DashScopeError)`）。
+
+    它不是 `APIStatusError`，也没有可依据的状态码——没有依据就不猜。
+    猜成 UPSTREAM_ERROR 会让一个新出现的业务码进熔断桶，把模型判死。
+    """
+    stray = dashscope_errors.DashScopeError("x", code="Something.New", status_code=200)
+    known = dashscope_errors.error_from_business_code(message="x", body={"code": "Throttling"})
+
+    assert classify_exception(stray) is FailureKind.UNKNOWN
+    assert classify_exception(known) is FailureKind.RATE_LIMITED  # 正对照：表内的判得出
+
+
+def test_the_sdk_own_response_factory_lands_on_the_kind_and_the_hint() -> None:
+    # 不自己 new 异常，而是喂 SDK 的工厂：那是上游真回 429 时走的那条路。
+    # 自写夹具自证的风险（CLAUDE.md 解析层那一节同一条）在这里能避就避
+    response = httpx.Response(
+        429,
+        request=httpx.Request("POST", _EMBEDDING_URL),
+        headers={"Retry-After": "7"},
+        json={"code": "Throttling.RateQuota", "message": "slow down"},
+    )
+    error = dashscope_errors.response_error(response)
+
+    assert error is not None
+    assert classify_exception(error) is FailureKind.RATE_LIMITED
+    assert retry_after_ms(error) == 7000
+
+
+def test_a_plain_dict_header_map_is_still_matched_regardless_of_case() -> None:
+    """`DashScopeError.headers` 的类型标注只是 `Mapping[str, str]`，实测原样存下传进来的对象。
+
+    真响应那条路给的是 `httpx.Headers`（大小写无关），但普通 dict 的 `Retry-After` 对
+    `get("retry-after")` 是**静默 miss**：表现成「服务端明确要等 2 秒，我们提前捶上游」，
+    且没有任何一处报错。
+    """
+    error = dashscope_errors.RateLimitError(
+        "slow down", status_code=200, headers={"Retry-After": "2"}
+    )
+
+    assert retry_after_ms(error) == 2000
+    # 反方向：认不出的头名不能被当成 0（`"0"` 另有其义，见上面那组电池）
+    assert (
+        retry_after_ms(
+            dashscope_errors.RateLimitError("x", status_code=200, headers={"x-request-id": "r1"})
+        )
+        is None
+    )
+
+
+def test_an_in_stream_error_frame_has_the_kind_but_not_the_hint() -> None:
+    """SSE 错误帧不带 headers（`transport/sse.py:66-88` 的 `headers` 默认 None）。
+
+    所以那条路径读不到提示是**事实**而不是漏读，退回我们自己的退避；分类仍然要对——
+    流内错误同样是 HTTP 200 上来的，状态层看不出任何异常。
+    """
+    frame = dashscope_errors.error_from_business_code(
+        message="throttled", body={"code": "Throttling"}
+    )
+
+    assert classify_exception(frame) is FailureKind.RATE_LIMITED
+    assert retry_after_ms(frame) is None
+
+
+# --- 自有流式信号：先于供应商形状 --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("signal", "expected"),
+    [
+        (FirstTokenTimeoutError("首字超时"), FailureKind.FIRST_TOKEN_TIMEOUT),
+        (StreamStalledError("块间隔超时"), FailureKind.STREAM_STALLED),
+        (StreamEmptyError("没有产出任何块"), FailureKind.UPSTREAM_ERROR),
+    ],
+    ids=["first-token", "stalled", "empty"],
+)
+def test_our_own_signal_is_read_before_any_provider_shape(
+    signal: BaseException, expected: FailureKind
+) -> None:
+    assert classify_exception(signal) is expected
+
+
+def test_our_signal_wins_over_the_wrapper_but_not_over_the_fault_it_wraps() -> None:
+    # langchain 会把我们从 next() 里抛出的信号重新 raise 成自己的类型：信号在外层时
+    # 必须先命中，否则一次真挂死洗成 UNKNOWN。反方向同样成立——供应商异常里顺手挂着
+    # 一个信号时，「这次 HTTP 失败因什么而起」才是问题要答的，判据仍是外层
+    wrapped = RuntimeError("chain wrapped it")
+    wrapped.__cause__ = StreamStalledError("块间隔超时")
+    over_provider = _status_error(openai.RateLimitError, 429)
+    over_provider.__cause__ = StreamEmptyError("顺手带上的")
+
+    assert classify_exception(wrapped) is FailureKind.STREAM_STALLED
+    assert classify_exception(over_provider) is FailureKind.RATE_LIMITED
+
+
+def test_an_empty_stream_fault_counts_against_the_server_bucket() -> None:
+    # 复用 UPSTREAM_ERROR 的连带结果必须写成字面断言：将来谁把它挪进 transport，
+    # 「模型服务坏了」与「网络抖了」就在熔断里并成了同一个计数器，而两族的处置不同
+    assert failure_group(classify_exception(StreamEmptyError("x"))) == FAILURE_GROUP_SERVER
+    assert is_breaker_relevant(StreamEmptyError("x").kind) is True

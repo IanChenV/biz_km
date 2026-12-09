@@ -1,4 +1,9 @@
-"""失败分类与降级决策：重试边界、降级链、拒答兜底。"""
+"""失败分类与降级决策：重试边界、降级链、拒答兜底、交接后的不可重试分区。
+
+末尾那一节是流式接进来之后补的：`stream_started` 一旦为真，「同一模型再来一遍」就永远
+不是正确答案——已吐给用户的内容收不回来。那张分区表因此写成**两个方向**的字面量断言：
+「黑名单漏一类」（曾经的 `CONNECT_TIMEOUT`）与「整表被关掉」在单向断言下长得一模一样。
+"""
 
 from __future__ import annotations
 
@@ -10,7 +15,11 @@ from kb.domain.model_profile import ModelProfile
 from kb.llm.policy import (
     Action,
     FailureKind,
+    FirstTokenTimeoutError,
     RetryPolicy,
+    StreamEmptyError,
+    StreamFailureError,
+    StreamStalledError,
     TimeoutPolicy,
     backoff_delay_ms,
     decide,
@@ -177,3 +186,83 @@ def test_retry_budget_is_visible_for_latency_checks() -> None:
     policy = RetryPolicy(max_attempts=3, backoff_base_ms=200, backoff_cap_ms=4000)
 
     assert estimated_backoff_total_ms(policy) == 600
+
+
+# --- 交接之后：流式信号与那张分区表 -------------------------------------------
+
+#: 三个信号各自承载的 kind。**复用既有枚举成员而不是新增成员**：新增要连带改下面那张
+#: 可重试分区表与 `classify.py` 的熔断族分区，那两处的错分别是「该重试的不重试」与
+#: 「熔断永远空桶」，都比多一个枚举成员难查得多。
+_SIGNAL_KINDS: tuple[tuple[type[StreamFailureError], FailureKind], ...] = (
+    (FirstTokenTimeoutError, FailureKind.FIRST_TOKEN_TIMEOUT),
+    (StreamStalledError, FailureKind.STREAM_STALLED),
+    (StreamEmptyError, FailureKind.UPSTREAM_ERROR),
+)
+
+#: 未交接时**唯一**值得同一模型再来一遍的四类。写成字面量而不是差集：新增 `FailureKind`
+#: 成员时必须在这里做一次显式决定（同 test_llm_classify.py 那条熔断族分区字面量用例）。
+_RETRYABLE_BEFORE_HANDOFF = {
+    FailureKind.CONNECT_TIMEOUT,
+    FailureKind.RATE_LIMITED,
+    FailureKind.UPSTREAM_ERROR,
+    FailureKind.NETWORK,
+}
+
+
+def test_every_stream_signal_carries_a_declared_kind() -> None:
+    for cls, kind in _SIGNAL_KINDS:
+        assert issubclass(cls, StreamFailureError)
+        assert cls("一条说明性的文案").kind is kind
+
+
+def test_an_empty_stream_is_an_upstream_fault_not_a_new_kind() -> None:
+    # 空流 = 上游答了个空，语义上就属于「模型服务故障」。为它单开一个成员，等于把
+    # 分区表与熔断族同时重新判一遍，而判错的代价比省下的那一行枚举大
+    assert StreamEmptyError("没有产出任何块").kind is FailureKind.UPSTREAM_ERROR
+    assert {kind for _, kind in _SIGNAL_KINDS} <= set(FailureKind)
+
+
+@pytest.mark.parametrize("kind", list(FailureKind))
+def test_the_retry_partition_is_pinned_in_both_directions(kind: FailureKind) -> None:
+    """两个方向写在同一条里：只测「这四类可重试」测不出集合被写成恒真。
+
+    交接后一律 False 是**整表关掉**的形状——判据是「有没有吐出过 token」，不是
+    「异常像不像传输故障」，所以它不该再是一张按 kind 列举的黑名单。
+    """
+    assert is_retryable(kind) is (kind in _RETRYABLE_BEFORE_HANDOFF)
+    assert is_retryable(kind, stream_started=True) is False
+
+
+def test_a_mid_stream_read_timeout_is_not_a_second_chance() -> None:
+    """`CONNECT_TIMEOUT` 曾经不在那张「交接后不可重试」黑名单里，而它恰恰最常撞上。
+
+    交接后的读超时从 `next()` 里抛出来，`classify` 给的就是 `CONNECT_TIMEOUT`；放它过表
+    的表现是「用户看到半截答案之后又来一整段」——重复输出正是这一条要避免的东西。
+    """
+    assert is_retryable(FailureKind.CONNECT_TIMEOUT) is True
+    assert is_retryable(FailureKind.CONNECT_TIMEOUT, stream_started=True) is False
+
+
+def test_a_first_token_timeout_switches_model_instead_of_waiting_again() -> None:
+    # 与 CONNECT_TIMEOUT 的不对称是刻意的：连不上（同模型再试一次很廉价）与连上了但
+    # 迟迟不出字（再等满 15s 的期望收益低，降级模型可能立刻出字）是两件事
+    policy = RetryPolicy(max_attempts=3)
+
+    assert decide(FailureKind.FIRST_TOKEN_TIMEOUT, _BareChain(True), policy, attempt=1) is (
+        Action.FALLBACK_MODEL
+    )
+    assert decide(FailureKind.CONNECT_TIMEOUT, _BareChain(True), policy, attempt=1) is (
+        Action.RETRY_SAME_MODEL
+    )
+
+
+@pytest.mark.parametrize("kind", list(FailureKind))
+def test_decide_never_asks_for_a_repeat_once_the_stream_is_out(kind: FailureKind) -> None:
+    # 「结算返回的动作不被执行」成立的前提是这里根本产不出 RETRY；有退路与没退路
+    # 两个分支都要过，否则「只在 has_fallback 为真时漏判」这一半没人看
+    assert decide(kind, _BareChain(True), RetryPolicy(), attempt=1, stream_started=True) is not (
+        Action.RETRY_SAME_MODEL
+    )
+    assert decide(kind, _BareChain(False), RetryPolicy(), attempt=1, stream_started=True) is not (
+        Action.RETRY_SAME_MODEL
+    )

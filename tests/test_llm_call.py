@@ -4,6 +4,10 @@
 探测配额被闸门白烧（模型对本进程永久锁死）、成功后只结算一个失败族（另两族的半开配额
 永不回落）、`FALLBACK` 在没有下一个模型时被实现成「同一模型再来一遍」（无限循环）、
 以及把上游原文带进 `message`（会顺着响应体与 `ingest_job.last_error` 泄出去）。
+
+末尾那一节是流式接进来之后补的：`stream_started` 必须传到 `decide`（不传就是「半截答案
+后来一遍」），而交接后的结算点只能记族、只能发一条账、永远不许产出重试——动作交出去给
+调用方看，没有下一环可执行。
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from kb.llm.call import (
     ModelCallError,
     blocking_groups,
     run_call,
+    settle_stream_failure,
 )
 from kb.llm.policy import Action, FailureKind, RetryPolicy
 
@@ -570,3 +575,123 @@ def test_the_failure_is_an_upstream_error_with_its_own_code() -> None:
     assert failure.detail["attempt"] == 1
     assert failure.detail["kind"] == FailureKind.BAD_REQUEST
     assert failure.detail["model"] == "m"
+
+
+# --- 交接之后：`stream_started` 与唯一的结算点 ---------------------------------
+
+
+def test_a_post_handoff_failure_does_not_reconsume_the_attempt_budget() -> None:
+    reports: list[CallReport] = []
+    handed_off = _Script(_network(), "第二次不该发生")
+
+    with pytest.raises(ModelCallError) as caught:
+        _run(handed_off, chain=_chain("唯一"), stream_started=True, on_report=reports.append)
+
+    assert handed_off.seen == ["唯一"]
+    assert caught.value.action is Action.REFUSE_WITH_SOURCES
+    assert [report.kind for report in reports] == [FailureKind.NETWORK]
+    # 正对照：同一份异常在未交接（默认参数）下烧满三跳。上面那 34 条既有用例一字不改
+    # 地绿，本身就是「新旗标的默认值没改变既有语义」这条断言的实证
+    untouched = _Script(*[_network()] * 3)
+    with pytest.raises(ModelCallError):
+        _run(untouched, chain=_chain("唯一"))
+    assert len(untouched.seen) == 3
+
+
+def test_a_mid_stream_read_timeout_gives_each_model_exactly_one_shot() -> None:
+    """断流从 `next()` 里抛出来时分类成 `CONNECT_TIMEOUT`，而它**不在**旧的黑名单里。
+
+    放它过表就是「半截答案之后又来一整段」；这条同时挡另一个方向——它没有顺手把
+    fallback 也关掉，链上每个模型仍可试一次，且一次都不睡。
+    """
+    sleeps: list[float] = []
+    script = _Script(_timeout(), _timeout())
+
+    with pytest.raises(ModelCallError) as caught:
+        _run(script, chain=_chain("a", "b"), stream_started=True, sleeper=sleeps.append)
+
+    assert script.seen == ["a", "b"]
+    assert caught.value.kind is FailureKind.CONNECT_TIMEOUT
+    assert caught.value.action is Action.FALLBACK_MODEL
+    assert sleeps == []
+
+
+def test_settling_records_only_the_failures_own_group() -> None:
+    # 结算点也必须守族隔离：把限流记进 server 桶，一次配额告警就把模型判死
+    breaker, _clock = _breaker(threshold=5)
+    reports: list[CallReport] = []
+
+    action = settle_stream_failure(
+        _chain("m"),
+        _policy(),
+        breaker=breaker,
+        model="m",
+        attempt=2,
+        kind=FailureKind.RATE_LIMITED,
+        on_report=reports.append,
+    )
+
+    assert action is Action.REFUSE_WITH_SOURCES  # 单模型链没有退路
+    assert breaker.failures == [("m", "rate_limit")]
+    assert breaker.successes == []
+    # 且只发一条：交接后的账目若比循环里多一条，重放排查就会数错跳数
+    assert reports == [CallReport("m", 2, FailureKind.RATE_LIMITED, action, 0)]
+
+
+def test_settling_a_terminal_kind_leaves_the_breaker_alone() -> None:
+    # 与循环同一口径（classify.py 第 3 条）：配错不是模型故障，记进去会让一次改错
+    # base_url 直接开掉整条链的闸
+    breaker, _clock = _breaker(threshold=1)
+
+    action = settle_stream_failure(
+        _chain("主", "降"),
+        _policy(),
+        breaker=breaker,
+        model="主",
+        attempt=1,
+        kind=FailureKind.AUTH,
+    )
+
+    assert action is Action.FAIL_FAST
+    assert breaker.failures == []
+
+
+def test_settling_never_asks_for_a_repeat_and_never_sleeps() -> None:
+    # 「返回的动作不被执行」不配只写在注释里：这里断它**产不出** RETRY，
+    # 以及报告里的等待恒为 0（交接之后没有任何一处该睡），报告的动作 == 返回的动作
+    for kind in FailureKind:
+        reports: list[CallReport] = []
+
+        action = settle_stream_failure(
+            _chain("m"),
+            _policy(attempts=3),
+            breaker=None,
+            model="m",
+            attempt=1,
+            kind=kind,
+            on_report=reports.append,
+        )
+
+        assert action is not Action.RETRY_SAME_MODEL, kind
+        assert reports == [CallReport("m", 1, kind, action, 0)]
+
+
+def test_settling_refuses_a_model_that_is_not_on_the_chain() -> None:
+    """熔断按模型名记账：名字不在链上就是把失败记到一个从不被调用的桶里。
+
+    真正坏掉的那个模型因此永远不开闸，而日志看起来完全正常。校验排在记账**之前**——
+    参数写错不该留下一条已经记了一半的账。
+    """
+    breaker, _clock = _breaker(threshold=1)
+
+    with pytest.raises(ValueError, match="不在调用链"):
+        settle_stream_failure(
+            _chain("a", "b"),
+            _policy(),
+            breaker=breaker,
+            model="c",
+            attempt=1,
+            kind=FailureKind.UPSTREAM_ERROR,
+        )
+
+    assert breaker.failures == []
