@@ -17,7 +17,8 @@
 
 `BailianEmbedder` 的测试注入的是一个**假 embeddings client**（`client=` 会被
 `validate_environment` 原样保留），于是 `OpenAIEmbeddings` 的真切批/真参数拼装都在跑，
-只有最后一跳 HTTP 是假的。
+只有最后一跳 HTTP 是假的。那个替身住在 `tests/stubs.py`（`EmbeddingsClientStub`）——探针
+的用例也要走同一条构造，两份替身就是两份契约。
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from kb.llm.embeddings import (
     embed_batches,
 )
 from kb.llm.policy import RetryPolicy
+from stubs import EmbeddingsClientStub, pop_queued, vector
 
 _BASE_URL = "https://dashscope.invalid/compatible-mode/v1"
 _DIM = 4
@@ -57,52 +59,6 @@ def _spec(**overrides: object) -> EmbeddingSpec:
     return EmbeddingSpec(**values)  # type: ignore[arg-type]
 
 
-def _vector(seed: int, dim: int = _DIM) -> tuple[float, ...]:
-    return tuple(float(seed + slot) for slot in range(dim))
-
-
-def _pop_queued(queue: list[Any]) -> None:
-    """消耗一次「这一趟不报错」的排队槽位。
-
-    错误队列用 `None` 当占位，好让用例把失败精确摆在第 N 次调用上（`[None, err, None]`
-    = 第二跳才炸）。直接把 `None` 交给 `raise` 得到的是 `TypeError: exceptions must
-    derive from BaseException`——那会让第一条本该成功的批以另一种错误死掉，而用例报出的
-    故障形状与被测对象毫无关系。
-    """
-    if not queue:
-        return
-    error = queue.pop(0)
-    if error is not None:
-        raise error
-
-
-class _FakeEmbeddingsClient:
-    """假 `openai.resources.embeddings.Embeddings`：只认 create()。
-
-    记下每次收到的 `input` 与 kwargs，于是「我们切了一批」与「上游真收到一批」
-    是两件事，可以分别断。
-    """
-
-    def __init__(self, *, vectors: Any = None, errors: Any = None) -> None:
-        self.inputs: list[list[str]] = []
-        self.kwargs: list[dict[str, Any]] = []
-        self._vectors = vectors
-        self.errors: list[Any] = list(errors) if errors is not None else []
-
-    def create(self, **kwargs: Any) -> dict[str, Any]:
-        self.inputs.append(list(kwargs["input"]))
-        self.kwargs.append({key: value for key, value in kwargs.items() if key != "input"})
-        texts = kwargs["input"]
-        _pop_queued(self.errors)
-        if callable(self._vectors):
-            vectors = self._vectors(texts, len(self.inputs) - 1)
-        elif self._vectors is not None:
-            vectors = self._vectors
-        else:
-            vectors = [_vector(index) for index in range(len(texts))]
-        return {"data": [{"embedding": list(vec)} for vec in vectors]}
-
-
 class _StubEmbedder:
     """直接实现 `Embedder` 协议，绕开 langchain，用来数批与塞坏形状。"""
 
@@ -114,10 +70,10 @@ class _StubEmbedder:
 
     def embed(self, texts: Any) -> Any:
         self.calls.append(tuple(texts))
-        _pop_queued(self._errors)
+        pop_queued(self._errors)
         if self._shapes is not None:
             return self._shapes(len(texts), len(self.calls) - 1)
-        return tuple(_vector(index) for index in range(len(texts)))
+        return tuple(vector(index) for index in range(len(texts)))
 
 
 def _rate_limited() -> openai.RateLimitError:
@@ -245,19 +201,19 @@ def test_the_missing_key_message_does_not_echo_the_key() -> None:
 
 
 def test_it_sends_one_request_per_batch_and_keeps_order() -> None:
-    fake = _FakeEmbeddingsClient()
+    fake = EmbeddingsClientStub()
     embedder = BailianEmbedder(api_key=_KEY, base_url=_BASE_URL, spec=_spec(), client=fake)
 
     vectors = embedder.embed([f"{_BODY_MARKER}{index}" for index in range(3)])
 
     assert [len(call) for call in fake.inputs] == [2, 1]
     assert len(vectors) == 3
-    assert vectors[0] == _vector(0)
+    assert vectors[0] == vector(0)
     assert all(len(vec) == _DIM for vec in vectors)
 
 
 def test_it_asks_for_the_declared_dimension() -> None:
-    fake = _FakeEmbeddingsClient()
+    fake = EmbeddingsClientStub()
     embedder = BailianEmbedder(api_key=_KEY, base_url=_BASE_URL, spec=_spec(), client=fake)
 
     embedder.embed(["a"])
@@ -266,7 +222,7 @@ def test_it_asks_for_the_declared_dimension() -> None:
 
 
 def test_it_returns_the_vectors_as_tuples() -> None:
-    fake = _FakeEmbeddingsClient()
+    fake = EmbeddingsClientStub()
     embedder = BailianEmbedder(api_key=_KEY, base_url=_BASE_URL, spec=_spec(), client=fake)
 
     vectors = embedder.embed(["a", "b"])
@@ -277,8 +233,8 @@ def test_it_returns_the_vectors_as_tuples() -> None:
 
 def test_the_dimension_comes_from_the_spec_not_a_hardcoded_number() -> None:
     """钉「dim 是真被透传的」：写死 1024 的实现会让上面那条用例也一起绿。"""
-    fake = _FakeEmbeddingsClient(
-        vectors=lambda texts, _batch: [_vector(index, 8) for index in range(len(texts))]
+    fake = EmbeddingsClientStub(
+        vectors=lambda texts, _batch: [vector(index, 8) for index in range(len(texts))]
     )
     embedder = BailianEmbedder(
         api_key=_KEY,
@@ -300,7 +256,7 @@ def test_one_retry_unit_is_exactly_one_http_request() -> None:
     批数会静默错开，一次 `run_call` 罩住五次 HTTP——「一批失败只重一批」于是变成重跑整版。
     只有穿过真 langchain 才验得到这一层对齐。
     """
-    fake = _FakeEmbeddingsClient(errors=[None, _timeout(), None, None])
+    fake = EmbeddingsClientStub(errors=[None, _timeout(), None, None])
     spec = _spec(batch_size=2)
     embedder = BailianEmbedder(api_key=_KEY, base_url=_BASE_URL, spec=spec, client=fake)
 
@@ -340,7 +296,7 @@ def test_it_embeds_batch_by_batch_in_order() -> None:
 
     assert [len(call) for call in stub.calls] == [2, 2, 1]
     assert len(vectors) == 5
-    assert vectors[0] == _vector(0)
+    assert vectors[0] == vector(0)
 
 
 def test_a_batch_that_succeeded_is_not_replayed_after_a_later_failure() -> None:
@@ -386,8 +342,8 @@ def test_a_non_string_member_is_named_by_position() -> None:
 @pytest.mark.parametrize(
     ("shapes", "detail_key"),
     [
-        (lambda n, _i: tuple(_vector(index) for index in range(n - 1)), "expected_count"),
-        (lambda n, _i: tuple(_vector(index) for index in range(n + 1)), "expected_count"),
+        (lambda n, _i: tuple(vector(index) for index in range(n - 1)), "expected_count"),
+        (lambda n, _i: tuple(vector(index) for index in range(n + 1)), "expected_count"),
         (
             lambda n, _i: tuple(tuple(0.0 for _ in range(_DIM - 1)) for _ in range(n)),
             "expected_dim",
@@ -576,7 +532,7 @@ def test_embed_batch_sends_exactly_one_request_for_the_batch() -> None:
     vectors = embed_batch(("a", "b"), spec=_spec(), embedder=stub, retry=_retry(), batch_index=1)
 
     assert stub.calls == [("a", "b")]
-    assert vectors == (_vector(0), _vector(1))
+    assert vectors == (vector(0), vector(1))
 
 
 def test_embed_batch_on_an_empty_batch_makes_no_request_at_all() -> None:

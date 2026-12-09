@@ -3,8 +3,10 @@
 放在独立模块（而不是从某个 `test_*.py` 里 import）有两个理由：
 
 1. **`IndexStub` 编码的是索引的 RPC 契约**——认得的 filter 形状、必填列集合、
-   `partial_update` 不许打在缺失主键上。抄第二份就等于给同一份契约两个版本：编排改了
-   filter 形状，副本还会放行「编排自己没调过」的调用，那条用例从此什么都不证明。
+   `partial_update` 不许打在缺失主键上；`EmbeddingsClientStub` 编码的是 embedding 的传输
+   契约（`create()` 收 `input` + kwargs，回 `data[].embedding`）。抄第二份就等于给同一份契约
+   两个版本：编排改了 filter 形状，副本还会放行「编排自己没调过」的调用，那条用例从此什么都
+   不证明。
 2. `tests/*.py` 里没有 `__init__.py`，测试模块按顶层名导入；从兄弟测试模块取私有名
    （`from test_indexing_vectorize import _IndexStub`）会让两个文件的生命周期绑在一起，
    而 pytest 的收集顺序一变就变成一条 import 错误。
@@ -32,11 +34,14 @@ __all__ = [
     "BATCH",
     "DIM",
     "MODEL",
+    "EmbeddingsClientStub",
     "IndexStub",
     "StubEmbedder",
     "dim_of_schema",
     "embedding_spec",
     "plant_vectorizable",
+    "pop_queued",
+    "vector",
 ]
 
 #: 替身与用例共用的三个口径。维度取 4：够建出 dense 列，又不至于让断言里的向量字面量长到没人读。
@@ -216,6 +221,62 @@ def _match_filter(expression: str, rows: dict[int, dict[str, Any]]) -> list[dict
 
 def _scoped(row: dict[str, Any], tenant_id: int, version_id: int) -> bool:
     return bool(row["tenant_id"] == tenant_id and row["version_id"] == version_id)
+
+
+def vector(seed: int, dim: int = DIM) -> tuple[float, ...]:
+    """一条**可比较**的假向量：第 0 维带序号，其余补零。
+
+    带序号是为了让「顺序错了」看得见——一个恒定向量把所有位置断言都变成装饰。
+    """
+    return tuple(float(seed + slot) for slot in range(dim))
+
+
+def pop_queued(queue: list[Any]) -> None:
+    """消耗一次「这一趟不报错」的排队槽位。
+
+    错误队列用 `None` 当占位，好让用例把失败精确摆在第 N 次调用上（`[None, err, None]`
+    = 第二跳才炸）。直接把 `None` 交给 `raise` 得到的是 `TypeError: exceptions must
+    derive from BaseException`——那会让第一条本该成功的批以另一种错误死掉，而用例报出的
+    故障形状与被测对象毫无关系。
+    """
+    if not queue:
+        return
+    error = queue.pop(0)
+    if error is not None:
+        raise error
+
+
+class EmbeddingsClientStub:
+    """假 `openai.resources.embeddings.Embeddings`：只认 `create()`。
+
+    记下每次收到的 `input` 与 kwargs，于是「我们切了一批」与「上游真收到一批」是两件事，
+    可以分别断。注入点是 `BailianEmbedder(client=...)`：`validate_environment` 见到已存在的
+    client 就原样保留，所以真切批与真参数拼装都在跑，只有最后一跳 HTTP 是假的。
+
+    公开在 `stubs` 而不是留在某个测试文件里：探针（`tools/probe_embeddings.py`）要证的
+    「失败形状怎么分类、错误文本里不许出现凭据」走的也是这同一条构造，抄第二份替身就等于
+    给同一份传输契约两个版本。
+    """
+
+    def __init__(self, *, dim: int = DIM, vectors: Any = None, errors: Any = None) -> None:
+        self.inputs: list[list[str]] = []
+        self.kwargs: list[dict[str, Any]] = []
+        self._dim = dim
+        self._vectors = vectors
+        self.errors: list[Any] = list(errors) if errors is not None else []
+
+    def create(self, **kwargs: Any) -> dict[str, Any]:
+        self.inputs.append(list(kwargs["input"]))
+        self.kwargs.append({key: value for key, value in kwargs.items() if key != "input"})
+        texts = kwargs["input"]
+        pop_queued(self.errors)
+        if callable(self._vectors):
+            vectors = self._vectors(texts, len(self.inputs) - 1)
+        elif self._vectors is not None:
+            vectors = self._vectors
+        else:
+            vectors = [vector(index, self._dim) for index in range(len(texts))]
+        return {"data": [{"embedding": list(item)} for item in vectors]}
 
 
 class StubEmbedder:
