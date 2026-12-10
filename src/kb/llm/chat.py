@@ -1,4 +1,4 @@
-"""生成通路：全仓第一个 `ChatOpenAI` 构造点，也是流式交接的**唯一**装配处。
+"""生成通路：全仓**唯一**的 `ChatOpenAI` 构造点，流式作答与非流式决策两条路共用它。
 
 放这里而不是 `services/generation`：`llm/` 是供应商语义的家（`policy` / `breaker` /
 `call` / `classify` / `streaming` 都在这一层），而生成层只该问「这些问题给出哪些块」。
@@ -32,10 +32,17 @@
 7. **`max_tokens` 在线上改名 `max_completion_tokens`**（实测 payload 已核对），而
    `reasoning_content` 会被 langchain 的 delta 转换丢掉。这两条是「我们以为传了、实际没传」
    与「我们以为拿到了、实际没有」的现形位置，别照 SDK 文档的旧字段名推断。
+8. **`tools` 只能走 `bind_tools`，且空清单要整个跳过绑定**（实测三条路都能进 body，但构造级
+   与 invoke-kwarg 两条各发一条 `UserWarning: tools is not default parameter`——把「我们的
+   工具声明」降级成「一个被透传的未知参数」；bind 级没有那条警告）。`_construct` 因此是
+   两条通路唯一的构造点：口径 4/5/6 是**客户端级**要求，复制到第二处迟早漂移。
 
 **块语义在本模块**：`chunk_has_text` / `chunk_text` / `chunk_usage` 是「AIMessageChunk 上
 哪个字段是什么」的唯一住处。`streaming.open_stream` 的「首字」判据是注入的，不是自己认的——
 于是本层既没有把 usage 块当首字（那是空 content），生成层也不必自己去猜 `.content` 的类型。
+**整条响应的语义**（`tool_calls` / `invalid_tool_calls` / `finish_reason` / 未知 role）住在
+`toolcall.py`，与本层刻意分开：块是「按顺序到达、可能残缺」，整条是「已到齐、但 content
+可能是块数组」，把两套判据合成一个函数就会有一侧判错。
 
 **结算只有一个点**：交接之后的失败在本模块唯一的 `except Exception` 处调
 `settle_stream_failure`，然后**原样上抛**。返回的 `Action` 只进留痕（`StreamSettled`），
@@ -56,6 +63,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 from .breaker import CircuitBreaker
@@ -74,6 +82,16 @@ _LANGCHAIN_ROLE: dict[str, str] = {
     "assistant": "ai",
 }
 
+#: 第二张表按**第一张表的值**建键，不是按 `ChatRole` 建键：于是「role 词表」仍只有一处，
+#: 新增一个 `ChatRole` 时漏了这里会以 `KeyError: 'tool'` 现形（点名的是 langchain 那一侧的
+#: 规范名），而两张表都按 `ChatRole` 建键的写法漏一侧时，报错会是「没有这个类」——
+#: 那句话指向错的一侧，排查的人会去改消息类而不是改词表。
+_TAG_MESSAGE_TYPE: dict[str, type[BaseMessage]] = {
+    "system": SystemMessage,
+    "human": HumanMessage,
+    "ai": AIMessage,
+}
+
 
 class ChatRole(StrEnum):
     """对话一方的身份。生成层拼 prompt 时用前两个，第三个留给带历史的档位。"""
@@ -89,6 +107,24 @@ class ChatMessage:
 
     role: ChatRole
     content: str
+
+
+def prompt_messages(messages: Sequence[ChatMessage]) -> tuple[BaseMessage, ...]:
+    """我们的 `ChatMessage` → langchain 消息对象（**这个方向**的唯一翻译处）。
+
+    反方向（响应 → `AssistantTurn`）在 `toolcall.py`：那里要连 `tool_calls` 一起翻，
+    而本模块的 `ChatMessage` 装不下它们（定案 3）。两个方向各住一处、彼此不调，
+    比一个双向函数少一个「哪一侧负责判形状」的空隙。
+
+    为什么不复用 `convert_to_messages(("human", text))`：本版本的
+    `langchain_core.messages` 顶层**没有** `convert_to_message`（单数）这个名，而元组那条路
+    会把「形状不对」的错误交给 langchain 的 `ValueError`——它说的是「unrecognized message
+    type」，不指向我们真正该改的地方（`_LANGCHAIN_ROLE`）。
+    """
+    items = _as_messages(messages)
+    return tuple(
+        _TAG_MESSAGE_TYPE[_LANGCHAIN_ROLE[item.role.value]](content=item.content) for item in items
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,11 +202,19 @@ class BailianChatClient:
     def spec(self) -> ChatSpec:
         return self._spec
 
-    def stream(self, model: str, messages: tuple[ChatMessage, ...]) -> Iterator[object]:
+    def _construct(self, model: str) -> ChatOpenAI:
+        """全仓唯一的 `ChatOpenAI` 构造点：流式与决策两条通路共用同一份装配。
+
+        抽出来不是因为两处代码像，是因为**口径 4/5/6 那三条硬要求是「客户端级」而不是
+        「流式级」**：决策通路若自己再 `ChatOpenAI(...)`，少一个 `max_retries=0` 就是 SDK
+        与 `run_call` 叠成 3x3 次捶上游（`rerank.py` 那条实测过的情形在这一层重演），
+        而两边各自读代码都挑不出错。`stream_usage=True` 在这一层留着不影响非流式（实测非流式
+        payload 里没有 `stream_options`），所以它不需要按通路分叉。
+        """
         name = model.strip()
         if not name:
             raise ValueError("模型名不能为空")
-        client = ChatOpenAI(
+        return ChatOpenAI(
             model=name,
             openai_api_base=self._base_url,
             openai_api_key=self._api_key,
@@ -184,8 +228,45 @@ class BailianChatClient:
             stream_usage=True,
             client=self._client,
         )
+
+    def stream(self, model: str, messages: tuple[ChatMessage, ...]) -> Iterator[object]:
+        client = self._construct(model)
         payload = [(_LANGCHAIN_ROLE[message.role.value], message.content) for message in messages]
         return client.stream(payload)
+
+    def invoke(
+        self,
+        model: str,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[object] = (),
+        *,
+        parallel_tool_calls: bool = False,
+    ) -> AIMessage:
+        """一次非流式补全：决策步的唯一一跳。
+
+        消息收 langchain 对象而不是 `ChatMessage`——一轮决策要带着 tool 消息与 assistant 的
+        `tool_calls` 回灌，而 `ChatMessage` 装不下它们（定案 3 的取舍）。翻译点在
+        `prompt_messages`（我们的 → langchain）与 `toolcall.py`（langchain 响应的 → 我们的）。
+
+        **`tools` 为空时整个 `bind_tools` 跳过**，不发 `tools: []`：`ToolSpec.payload()` 一旦
+        经过 `bind_tools`，langchain 会对每一项跑 `convert_to_openai_tool`；实测对已是 OpenAI
+        形状的 dict 它是**逐字段原样透传**（内层同一对象），所以这条接缝不改写我们审过的 schema。
+        但 `tools=[]` 这个形状本身没量过（待凭据，见 `tools/probe_tool_calling.py`），
+        而「一个工具都没注册」时最安全的请求是**根本没有 tools 键**。
+
+        `parallel_tool_calls` 恒显式传：默认 `False` 是「一次决策只调一个工具」这个预算的
+        执行处，靠上游默认值兜就等于让上游决定我们的配额形状（上游是否认这个参数同样待实测）。
+        """
+        items = tuple(messages)
+        if not items:
+            raise ValueError("至少需要一条消息")
+        bound: Any = self._construct(model)
+        payloads = tuple(tools)
+        if payloads:
+            # 实测：bind 级不发 `tools is not default parameter` 的 UserWarning，
+            # 构造级与 invoke-kwarg 两条路都发——所以走 bind_tools（第 8 条）
+            bound = bound.bind_tools(list(payloads), parallel_tool_calls=parallel_tool_calls)
+        return bound.invoke(list(items))
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,5 +471,6 @@ __all__ = [
     "chunk_has_text",
     "chunk_text",
     "chunk_usage",
+    "prompt_messages",
     "stream_chat",
 ]

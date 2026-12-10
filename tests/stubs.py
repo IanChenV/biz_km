@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from openai.types.chat import ChatCompletion, ChatCompletionMessage, ChatCompletionMessageToolCall
+from openai.types.chat.chat_completion import Choice
 from sqlalchemy.orm import Session
 
 import factories as f
@@ -39,11 +41,13 @@ __all__ = [
     "MODEL",
     "ChatChunk",
     "ChatStub",
+    "DecisionTransportStub",
     "EmbeddingsClientStub",
     "IndexStub",
     "SearchStub",
     "StreamUpstream",
     "StubEmbedder",
+    "chat_completion",
     "dim_of_schema",
     "embedding_spec",
     "identity_reranker",
@@ -52,6 +56,7 @@ __all__ = [
     "search_hit",
     "two_step_clock",
     "vector",
+    "wire_tool_call",
 ]
 
 #: 替身与用例共用的三个口径。维度取 4：够建出 dense 列，又不至于让断言里的向量字面量长到没人读。
@@ -439,6 +444,92 @@ class ChatStub:
     @property
     def closes(self) -> int:
         return sum(upstream.closes for upstream in self.upstreams)
+
+
+class _ParsedCompletion:
+    """`with_raw_response.create()` 的返回物：`.parse()` 交回响应体。
+
+    `status_code` / `headers` 一起给——`_add_gateway_metadata` 会摸这两个名字，缺了就把一次
+    正常的响应用例测成替身缺陷。
+    """
+
+    def __init__(self, body: object) -> None:
+        self._body = body
+        self.status_code = 200
+        self.headers: dict[str, str] = {"x-request-id": "req-1"}
+
+    def parse(self) -> object:
+        return self._body
+
+
+class DecisionTransportStub:
+    """假「非流式决策」的最后一跳：`with_raw_response.create(**payload).parse()`。
+
+    与 `test_llm_toolcall_wire.py` 那份私有 `_Completions` **不合并**：那里还要 `responses`
+    与 `_Spy` 撑「构造 kwargs / 真实例 / body」三层断言，用途不同；这份只给
+    `tools/probe_tool_calling.py` 的用例吃——「真异常 → `FailureKind` → 算不算 tools 证据」
+    这条链在协议替身上测不到，必须让真 `ChatOpenAI` 与真 `decide_turn` 都跑起来。
+
+    脚本项是响应体或异常实例，越界取末项；异常**先记账再抛**——失败的一跳也是一发请求，
+    「请求数 == 跳数」要把它们算进去。
+    """
+
+    def __init__(self, script: Sequence[object]) -> None:
+        self.payloads: list[dict[str, Any]] = []
+        self._script = list(script)
+
+    @property
+    def with_raw_response(self) -> DecisionTransportStub:
+        return self
+
+    def create(self, **payload: Any) -> _ParsedCompletion:
+        self.payloads.append(dict(payload))
+        item = self._script[min(len(self.payloads) - 1, len(self._script) - 1)]
+        if isinstance(item, BaseException):
+            raise item
+        return _ParsedCompletion(item)
+
+
+def wire_tool_call(name: str, arguments: str, call_id: str) -> ChatCompletionMessageToolCall:
+    """上游原文形状的调用——`arguments` 在这里仍是 **JSON 字符串**。
+
+    `id` 不会被 SDK 或 langchain 补（实测缺 id 是 `TypeError`、给 `""` 就原样上 wire），所以
+    要造「空 id」这一档必须在这里显式给空串。
+    """
+    return ChatCompletionMessageToolCall(
+        id=call_id, type="function", function={"name": name, "arguments": arguments}
+    )
+
+
+def chat_completion(
+    *,
+    content: str | None = None,
+    calls: Sequence[ChatCompletionMessageToolCall] = (),
+    finish: str = "stop",
+) -> ChatCompletion:
+    """非流式最后一跳的响应体。
+
+    `content` 允许 `None`（langchain 给 `''`），也允许是块数组——`DecisionTransportStub` 的脚本项
+    直接收这个对象，于是「上游回什么形状」与「我们怎么判它」在用例里各写各的，不会互相迁就。
+    `finish` 刻意留 `"tool_calls"` 这一档：`AssistantTurn.tools_promised`（自称要调工具却零调用）
+    只能由它造出来，而那正是探针要单独占一档的静默形状。
+    """
+    return ChatCompletion(
+        id="chatcmpl-1",
+        object="chat.completion",
+        created=1,
+        model="qwen3.7-plus",
+        choices=[
+            Choice(
+                index=0,
+                finish_reason=finish,
+                message=ChatCompletionMessage(
+                    role="assistant", content=content, tool_calls=list(calls) or None
+                ),
+            )
+        ],
+        usage=None,
+    )
 
 
 def two_step_clock() -> Callable[[], float]:
