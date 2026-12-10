@@ -1,11 +1,12 @@
-"""一条用例真跑 P1 → P2 → P3 → P4：导入 → 分块 → 物化 → 向量 → 召回 → 收权 → 带角标的答案。
+"""一条用例真跑 P1 → P2 → P3 → P4 → Agentic：导入 → 分块 → 物化 → 向量 → 召回 → 收权 →
+带角标的答案 → 两个工具的事实与来源合成同一条答案。
 
 分段回归各段都绿，而接缝此前是靠测试**手写** `DocumentAcl` 行糊上的（`plant_vectorizable`
 的 `grants`）——那正是 `document_acl` 零生产者却没人发现的原因：每一段的用例都从「上一段已经把
 该给的行给好了」出发，而那个「该给」从来没被任何一段执行过。本文件把接缝本身变成被测对象，
 **全程不手写 `DocumentAcl` / `Chunk` / 索引行**，每一格都由上一层的真产出喂进来。
 
-四件只有整条跑下来才暴露的事：
+五件只有整条跑下来才暴露的事：
 
 1. **摘要与指纹跨四跳仍对齐**：`content_sha256` / `ir_sha256` / `ChunkConfig.digest()` /
    `acl_version_of` 各自段内自洽过，跨段漂移（version 记了解析前的摘要、chunk 记了工厂默认
@@ -23,6 +24,13 @@
    表现是某个库把条数调成 3 而线上仍交 5 条。还证了「embed 完成 ≠ 对外生效」：两版的索引行
    都已放行，而 `DocumentVersion.is_active` 仍是假，问出去只能是 `all_citations_dropped`
    且**一次模型调用都没烧**——分段用例把版本直接种成活的，这条边没人走得到。
+5. **一张图跑完时「来源」与「业务事实」仍是两份东西**：Agentic 段把同一个人的同一次问答拆成
+   一个 `kb_search` 与一个 `expense_report`，两半各自的答案面（引用编号来自
+   `load_citations` 的 MySQL 回查，超标结论来自 `evaluate_overruns` 的整数分判定）在分段用例里
+   谁也不认识谁。只有在这条链上才看得见四件事：政策正文里的限额数字与判定用的限额是**同一个
+   常量渲染的**（R14，两侧单测各自都绿的那种漂移）、facts 段排在来源段之后且**不带角标**、
+   `audit_log` 的轨迹序与工具执行序一致（第一处生产者），以及假数据那一条降级码确实从网关
+   一路走到 `degraded_codes`（定案 11 的读数在图上而不是在工具里）。
 
 它**不主张服务端结论**：后端是 Milvus Lite，COSINE 与向量长度无关（假向量都沿同一根轴 ⇒ 所有行
 得分相同），所以召回断言一律按 `(document_id, version_id)` **集合**而不是次序；一致性窗口、IDF
@@ -30,11 +38,15 @@
 未测清单，要在 `docker/milvus.yml` 与真库里复验。生成侧同样只主张到替身级：**关流计数在这里是
 竞态**（`stream_chat` 的 `finally` 只发停止旗标、不 join 泵线程，而 `close()` 发生在泵线程里），
 所以本文件只断「开流几次」；「每条开出的流恰好关一次」住在 `tests/test_llm_streaming.py`，
-那里泵是直接被测的。
+那里泵是直接被测的。Agentic 段的决策模型同样是个记账替身（`stubs.DecisionStub`），它编码的是
+② 那份实测契约（脚本越界取末项、每拍记下**真正收到的**历史）；因此本文件断「`AIMessage` 上带
+两个 `tool_calls` 时图真的分两条执行」，**不断**「上游会在一轮里给两个」——后者要
+`tools/probe_tool_calling.py` 带凭据量。
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -47,9 +59,10 @@ from sqlalchemy.orm import Session
 import factories as f
 from acl_materialize_support import acl_rows
 from kb.core.config import Settings
-from kb.db.models import AclGrant, Chunk, Document, DocumentVersion, QaMessage, Tenant
+from kb.db.models import AclGrant, AuditLog, Chunk, Document, DocumentVersion, QaMessage, Tenant
 from kb.db.models.enums import AclLevel, JobKind, JobStatus, PrincipalType
 from kb.domain.model_profile import ModelProfile
+from kb.llm.call import CallChain
 from kb.llm.chat import ChatRole
 from kb.llm.policy import RetryPolicy, TimeoutPolicy
 from kb.services.acl import (
@@ -58,9 +71,38 @@ from kb.services.acl import (
     materialize_document_acl,
     read_acl_index_state,
 )
+from kb.services.agent.context import ActorContext
+from kb.services.agent.graph import build_runner, soft_max_steps
+from kb.services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
+from kb.services.agent.nodes import AgentNodes
+from kb.services.agent.outcome import AgentOutcome
+from kb.services.agent.tool import ToolExecutionError, ToolRegistry
+from kb.services.agent.tools.expense import ExpenseSnapshot, ExpenseTool
+from kb.services.agent.tools.facts import (
+    FIELD_SEPARATOR,
+    MARK_IN_LIMIT,
+    MARK_NO_LEDGER,
+    MARK_OVERRUN,
+    MARK_UNRATED,
+)
+from kb.services.agent.tools.kb_search import KbSearchTool
+from kb.services.agent.tools.mock import (
+    MOCK_LIMITS_CENTS,
+    MOCK_SEEDED_ACTOR_ID,
+    MOCK_SEEDED_MONTH,
+    MOCK_SEEDED_TENANT_ID,
+    MockExpenseGateway,
+)
+from kb.services.agent.tools.money import format_cents
+from kb.services.agent.tools.period import Period
 from kb.services.chunking import ChunkConfig, chunk_document
-from kb.services.generation import AnswerOutcome, RefusalReason, answer
-from kb.services.generation.prompt import dangling_markers, refusal_text
+from kb.services.generation import AnswerOutcome, GenerationCode, RefusalReason, answer
+from kb.services.generation.prompt import (
+    _FACTS_HEADING,
+    dangling_markers,
+    fact_line,
+    refusal_text,
+)
 from kb.services.indexing import (
     AclSyncOutcome,
     ChunkWriteTarget,
@@ -86,7 +128,9 @@ from stubs import (
     MODEL,
     ChatChunk,
     ChatStub,
+    DecisionStub,
     StubEmbedder,
+    assistant_with_calls,
     embedding_spec,
     identity_reranker,
     two_step_clock,
@@ -103,9 +147,30 @@ BATCH_SIZE = 3
 #: 业务时钟：naive UTC，且**不等于**墙上时钟，好让 `indexed_at` 那条断的是透传而不是默认值
 _CLOCK = datetime(2026, 12, 9, 7, 8, 9, tzinfo=UTC).replace(tzinfo=None)
 
+
+def _limit_rows() -> str:
+    """额度标准那一节的表体，**从判定用的那张常量表渲染**（R14 / 用例 10）。
+
+    这里一个限额数字都不写出来：政策正文说 1000 而 `MOCK_LIMITS_CENTS` 是 1200，演示答案里的
+    「超出 200 元」就与它自己引用的原文对不上，而两侧单测各自全绿——`evaluate_overruns` 只读
+    网关返回的限额，`load_citations` 只读库里的正文，两边没有任何一条边连着对方。唯一挡得住的
+    写法是让它们出自同一个源，所以本文件里**限额只有一处字面量**，就是 `mock.py` 那张表。
+
+    次序取 `sorted`（码位序）而不是常量表的插入序：插入序会随有人重排那张表一起变，那会让整篇
+    文档的 `ir_sha256` 与全部 `text_sha256` 静默漂移，而红的位置在分块金标准指纹上，不像「有人
+    改了演示数据」。
+    """
+    return "\n".join(
+        f"| {category} | 每自然月 {format_cents(MOCK_LIMITS_CENTS[category])} | 凭票据实报 |"
+        for category in sorted(MOCK_LIMITS_CENTS)
+    )
+
+
 #: 两篇样本都在码内（照 `pdf_samples.py` 的自写自读口径）。「总经理审批」必须两边都出现，
-#: 否则「同事召不回 B」会因为 B 压根不相关而成立，那条负断言什么都没说
-_DOC_A_V1 = """# 差旅报销制度
+#: 否则「同事召不回 B」会因为 B 压根不相关而成立，那条负断言什么都没说。
+#: 「未列项目」那一节是**故意不给数字**的：`通讯费` 在 seeded 台账里花了钱而没有标准，它要成为
+#: 一条「无法判定」的事实行而不是从输出里消失（定案 9 补充的第三类形状）
+_DOC_A_V1 = f"""# 差旅报销制度
 
 ## 发票要求
 
@@ -115,8 +180,11 @@ _DOC_A_V1 = """# 差旅报销制度
 
 | 项目 | 标准 | 备注 |
 | --- | --- | --- |
-| 市内交通 | 每日 100 元 | 凭票据实报 |
-| 住宿 | 每晚 400 元 | 超标需说明 |
+{_limit_rows()}
+
+## 未列项目
+
+通讯费与办公费不在上面的额度表里，由行政按职级另行核定，报销系统对它们不给出是否超标的结论。
 
 ## 审批流程
 
@@ -320,6 +388,11 @@ def _build(session: Session, client: Any, store: _StubStorage, settings: Setting
     colleague = f.make_user(session, tenant, "colleague", primary_dept_id=dept.id)
     label_member = f.make_user(session, tenant, "label-member")
     outsider = f.make_user(session, tenant, "outsider")
+    # Agentic 段的请求者。取**显式 id** 而不是「碰巧排在第几个」：演示台账按
+    # `(tenant_id, actor_user_id)` 建索引，靠插入次序对齐等于把「这条链跑的是 seeded 那一份」
+    # 变成一句要靠人数才成立的话——以后多造一个人，问出来的也是一份空台账（定案 13）。
+    # 他也挂在部门下，好让「同一个人既召得回政策、又拿得到台账」是同一条身份链而不是两个人。
+    asker = f.make_user(session, tenant, "asker", id=MOCK_SEEDED_ACTOR_ID, primary_dept_id=dept.id)
     label = f.make_label(session, tenant, slug="ops", name="运维专项")
     f.assign_label(session, tenant, label, user=label_member)
 
@@ -403,6 +476,7 @@ def _build(session: Session, client: Any, store: _StubStorage, settings: Setting
         colleague=colleague,
         label_member=label_member,
         outsider=outsider,
+        asker=asker,
         doc_a=doc_a,
         doc_b=doc_b,
         grant_b=grant_b,
@@ -759,7 +833,8 @@ _ANSWER_TIMEOUT = TimeoutPolicy(
 #: 模型吐出的两段正文。角标只指 [1] 与 [2]——档位把最终条数定成 2，越界就不是安全形状而是 bug
 _ANSWER_PARTS = (
     "差旅报销必须提供增值税发票原件，同时附行程单 [1]。",
-    "住宿每晚 400 元，超标需说明；单笔两千元以上要总经理审批 [2]。",
+    f"市内交通每自然月 {format_cents(MOCK_LIMITS_CENTS['市内交通'])} 以内凭票据实报，"
+    "单笔两千元以上要总经理审批 [2]。",
 )
 
 #: 答案剧本。次序照实测的线上形状：**正文在前，usage 在末位**，最后补一个合成的空块
@@ -912,3 +987,464 @@ def test_the_question_comes_back_marked_and_the_outsider_gets_nothing(
     assert refused.citations == ()
     assert refused.is_degraded is True
     assert silent.calls == []
+
+
+# --- Agentic 段：一张图跑两个事实来源（图 + 两个工具 + 第一处审计行）-------------
+
+
+#: 你举的那个原句，逐字进用例。`_AGENT_SEARCH_QUERY` 是剧本里模型**该填**的检索词，两者刻意
+#: 不是同一个串：同串的话「工具把 query 原样透传」与「工具真的解析并归一化了参数」读起来一样，
+#: 而去重键 `(tool, args)` 与 R7 的历史摘除都因此失去判别力。
+_AGENT_QUESTION = "公司的差旅报销标准是什么？我这个月的报销有没有超标？"
+#: 钉死的具体月份而不是哨件 `current`（定案 12）：哨件那条路径由 ④ 的单元用例钉，主链路不叠
+#: 日历依赖——否则每月 1 号这条链换一份台账，红得恰好像检索坏了（R13）。
+_AGENT_MONTH = MOCK_SEEDED_MONTH.as_string()
+#: 三个词都只在 A 里出现（标题「差旅报销制度」、正文「差旅报销必须提供…」、节名「额度标准」），
+#: B 一个都不含——于是「局外人召不回」断的是收权，而不是「这篇文档压根不相关」。
+_AGENT_SEARCH_QUERY = "差旅报销 发票 额度标准"
+
+#: 主链路的超标读数。**限额走 `MOCK_LIMITS_CENTS`，已用与超出写死**（R14 / 定案 9 补充）：
+#: 前者必须与判定同源，否则「解释的标准」与「判定用的标准」两处各写各的、两侧单测各自全绿；
+#: 后者是演示台账本身，写死才是「答案里的金额就是那一份台账」的直接读数。
+#: 次序由 `build_facts` 定（判定行在前、明细行垫后），逐字串由 `tools/expense.py` 的三个渲染器定。
+_EXPECTED_FACT_LINES = (
+    f"{MARK_OVERRUN}差旅{FIELD_SEPARATOR}{_AGENT_MONTH}：已用 1200.00 元，"
+    f"限额 {format_cents(MOCK_LIMITS_CENTS['差旅'])}，超出 200.00 元",
+    f"{MARK_OVERRUN}市内交通{FIELD_SEPARATOR}{_AGENT_MONTH}：已用 200.01 元，"
+    f"限额 {format_cents(MOCK_LIMITS_CENTS['市内交通'])}，超出 0.01 元",
+    f"{MARK_UNRATED}通讯费{FIELD_SEPARATOR}{_AGENT_MONTH}：已用 80.00 元，"
+    "该类别没有报销标准，无法判定是否超标",
+    f"{MARK_IN_LIMIT}招待{FIELD_SEPARATOR}{_AGENT_MONTH}：已用 500.00 元，"
+    f"限额 {format_cents(MOCK_LIMITS_CENTS['招待'])}",
+)
+
+#: 局外人的那一条：台账为空是一行**事实**，不是「查过了，没超标」（定案 9 补充的第三类形状）。
+_NO_LEDGER_FACT = f"{MARK_NO_LEDGER}{_AGENT_MONTH}：没有报销记录，无法判断是否超标"
+
+
+def _agent_turn() -> Any:
+    """决策剧本：一次响应带两个 `tool_calls`，顺序是 kb 在前。
+
+    取函数而不是模块常量：`add_messages` 按 id 合并，同一颗 `AIMessage` 对象被两条用例复用
+    会让第二拍的追加变成**覆盖**（同 id），于是「图回到 decide 再要一轮」这支的形状被替身
+    自己抹平。每条用例拿自己的新对象。
+    """
+    return assistant_with_calls(
+        [
+            ("kb_search", {"query": _AGENT_SEARCH_QUERY}, "call-kb"),
+            ("expense_report", {"period": _AGENT_MONTH}, "call-expense"),
+        ]
+    )
+
+
+class _HandClock:
+    """图那侧的浮点时钟：**不自动推进**，只由慢网关 `advance`。
+
+    与 `AgentNodes.clock` 同一坐标系（`time.monotonic` 语义）。让读数只能被人推而不是自己走，
+    `elapsed_ms` 就成了「网关自己说它花了多久」的直接探针，与 CI 机器负载无关；而 `latency_ms`
+    必须归零——它是对 `finish_outcome` 那句「`started_at` 往前推 `tool_seconds`」的实证，
+    不推的话一次 1 秒的工具 RPC 会被记进模型健康度，而那正是熔断调参读的一列。
+    """
+
+    __slots__ = ("moments", "value")
+
+    def __init__(self) -> None:
+        self.value = 0.0
+        self.moments: list[float] = []
+
+    def __call__(self) -> float:
+        self.moments.append(self.value)
+        return self.value
+
+    def advance(self, seconds: float) -> None:
+        self.value += seconds
+
+
+class _LedgerClock:
+    """`ExpenseTool` 那个 datetime 钟：只记账，不推进。
+
+    主链路的剧本给的是具体 `YYYY-MM`，而 `parse_period` 在那一支**一次都不读钟**——`.reads`
+    为空就是把这句话写成断言而不是注释。它仍返回一个真时刻：万一有人把剧本改成 `current`，
+    这里会留下读数而不是当场以另一种形状坏掉。
+    """
+
+    __slots__ = ("reads",)
+
+    def __init__(self) -> None:
+        self.reads: list[datetime] = []
+
+    def __call__(self) -> datetime:
+        moment = _CLOCK
+        self.reads.append(moment)
+        return moment
+
+
+class _SlowExpenseGateway:
+    """真 mock 网关外面的一层壳：只编耗时，不编数据。
+
+    推进的是**图那侧**的浮点钟，且在 `fetch` 内部——正好落在 `reflow._executed` 那两次
+    `clock()` 之间，于是这一条 trace 的 `elapsed_ms` 是 1000，而 `kb_search` 那条是 0。
+    两个数字不相等是有意的：相等就分不清「工具自己花时间」与「整个 run 花时间」。
+    """
+
+    __slots__ = ("calls", "hand", "inner")
+
+    def __init__(self, hand: _HandClock) -> None:
+        self.hand = hand
+        self.inner = MockExpenseGateway()
+        self.calls: list[tuple[int, int]] = []
+
+    def fetch(self, period: Period, actor: ActorContext) -> ExpenseSnapshot:
+        self.calls.append((actor.tenant_id, actor.actor_user_id))
+        self.hand.advance(1.0)
+        return self.inner.fetch(period, actor)
+
+
+class _BrokenExpenseGateway:
+    """恒抛的网关：⑥ 的那条「工具挂了但答案照出」负对照（定案 2 的 `prefilled_codes`）。
+
+    它自己抛 `ToolExecutionError` 而不是一个陌生异常：`call_upstream` 的两条路都有用例钉，
+    这里要的是「已经分过类的那一条」透传上来，与 ④ 的坏网关替身同形。
+    """
+
+    __slots__ = ()
+
+    def fetch(self, _period: Period, _actor: ActorContext) -> ExpenseSnapshot:
+        raise ToolExecutionError("报销系统查询失败")
+
+
+def _agent_profile() -> ModelProfile:
+    """退路留空、`rerank_top_n` 比 config 的 64 小：最终条数只可能来自档位（与生成段同口径）。"""
+    return ModelProfile.create(
+        profile_id="mainline-agent",
+        display_name="Agentic 主链路档位",
+        llm_model="qwen-max",
+        rerank_model="qwen3-rerank",
+        fallback_llm_model="",
+        rerank_top_n=2,
+    )
+
+
+def _run_agent(
+    session: Session,
+    client: Any,
+    *,
+    world: Any,
+    user: Any,
+    profile: ModelProfile,
+    settings: Settings,
+    gateway: Any,
+    chat: ChatStub,
+    decision: DecisionStub,
+    hand: _HandClock,
+    ledger_clock: _LedgerClock,
+    request_id: str,
+) -> AgentOutcome:
+    """把 P6 装配点该做的事在这里做一次：注册表、身份、两条链、四个预算旋钮。
+
+    预算**全部取自 `settings.agent_*` 的出厂默认值**而不是在本文件抄第二遍字面量——依据是
+    `test_llm_wiring.py::test_defaults_are_self_consistent` 的取向：照默认值就能装配。
+    有人把 `agent_facts_max_chars` 调小到装不下那四条事实行，这条链必须当场红，而不是等到
+    某个看板上的答案缺了一行结论。`max_steps` 由 `soft_max_steps(settings.agent_max_tool_calls)`
+    算出，`build_runner` 再从 `nodes.max_steps` 派生 `recursion_limit`，于是本文件不出现
+    第二个 14 或 18，软闸先于兜底闸这句话在数值上也是真的。
+    """
+    registry = ToolRegistry(
+        [
+            KbSearchTool(
+                index=client,
+                embedder=StubEmbedder(spec=embedding_spec(batch_size=1), log=[]),
+                retry=RetryPolicy(max_attempts=1),
+                config=_RETRIEVAL,
+                profile=profile,
+                max_chars=settings.agent_tool_result_max_chars,
+                reranker=identity_reranker(),
+                sleeper=lambda _seconds: None,
+                rng=lambda: 0.5,
+            ),
+            ExpenseTool(
+                gateway=gateway,
+                max_chars=settings.agent_tool_result_max_chars,
+                clock=ledger_clock,
+            ),
+        ]
+    )
+    nodes = AgentNodes(
+        registry=registry,
+        actor=ActorContext(
+            tenant_id=world.tenant.id,
+            actor_user_id=user.id,
+            principal_view=principals_for_user(session, tenant_id=world.tenant.id, user_id=user.id),
+            request_id=request_id,
+            session=session,
+        ),
+        decision_client=decision,
+        # 两条链都给单模型：`chat.calls` 于是只读出「一次开流」，链上换模型那一支归
+        # `test_generation_answer.py`，混在这里会分不清降级与重试
+        decision_chain=CallChain(("qwen-max",)),
+        generation_chain=CallChain(("qwen-max",)),
+        chat=chat,
+        retry=RetryPolicy(max_attempts=1),
+        timeout=_ANSWER_TIMEOUT,
+        token_budget=profile.chat_token_budget,
+        max_tool_calls=settings.agent_max_tool_calls,
+        max_steps=soft_max_steps(settings.agent_max_tool_calls),
+        facts_max_chars=settings.agent_facts_max_chars,
+        budget_seconds=settings.agent_total_budget_seconds,
+        clock=hand,
+        sleeper=lambda _seconds: None,
+        rng=lambda: 0.5,
+    )
+    return build_runner(nodes).run(_AGENT_QUESTION)
+
+
+def _audit_rows(session: Session, request_id: str) -> list[AuditLog]:
+    """按 `request_id` 取这一次问答的审计行。
+
+    排序取 `id`（自增主键）而不是 `created_at`：后者是 `server_default=now()`，实测只有秒精度，
+    两次工具调用落在同一秒是常态，照它排序读出来的是随机序。`detail["step"]` 才是轨迹序的唯一
+    依据，本函数只负责把行按写入序交给用例去比。
+    """
+    return list(
+        session.execute(
+            select(AuditLog).where(AuditLog.request_id == request_id).order_by(AuditLog.id)
+        ).scalars()
+    )
+
+
+def test_one_question_answers_from_both_the_policy_and_the_ledger(
+    db_session: Session, collection: Any, store: _StubStorage, settings: Settings
+) -> None:
+    """那句话一次答完：一个 `kb_search` 给标准，一个 `expense_report` 给超标结论。
+
+    全程真 SQLite + Lite + 真分块 + 真物化，不手写任何 `DocumentAcl` / `Chunk` / 索引行；
+    只有假的是决策剧本与生成剧本（最后一跳）。分段用例里来源与事实谁也不认识谁，这一条
+    把它们钉进同一条答案账。
+    """
+    world = _build(db_session, collection, store, settings)
+    # `vectorize_version` 不碰 `DocumentVersion.is_active`（与生成段同一句话）：不发布就没有引用
+    world.a_v1.version.is_active = True
+    world.a_v2.version.is_active = True
+    db_session.flush()
+
+    # 身份对偶：演示台账是按 (租户, 用户) 建的键，这条链跑的必须正好是 seeded 那一份。
+    # 靠名字而不是抄数字——抄了之后「工厂把 id 排到 8」会让主链路安静地读到空台账，
+    # 而空台账是一条**合法**答案（【无台账】），一点都不红（定案 13 破口 A 的另一种犯法方式）。
+    assert (world.tenant.id, world.asker.id) == (MOCK_SEEDED_TENANT_ID, MOCK_SEEDED_ACTOR_ID)
+
+    profile = _agent_profile()
+    hand = _HandClock()
+    ledger_clock = _LedgerClock()
+    gateway = _SlowExpenseGateway(hand)
+    decision = DecisionStub([_agent_turn()])
+    chat = ChatStub({"qwen-max": [list(_ANSWER_BLOCKS)]})
+
+    outcome = _run_agent(
+        db_session,
+        collection,
+        world=world,
+        user=world.asker,
+        profile=profile,
+        settings=settings,
+        gateway=gateway,
+        chat=chat,
+        decision=decision,
+        hand=hand,
+        ledger_clock=ledger_clock,
+        request_id="mainline-agent-1",
+    )
+    answer = outcome.answer
+
+    # 四步 = decide / tools / evaluate / complete，单位是 super-step（边不计数）。
+    # 用节点步数而不是「模型被调了几次」：后者数不出图走了几步，也就数不出软闸的位置。
+    assert outcome.steps == 4
+    assert outcome.tool_calls_used == 2, "一轮两个 tool_calls 一次烧掉两个配额"
+    assert decision.hop_count == 1, "证据够了就不该再回 decide"
+    # 并行工具调用的开关真的发出去了（定案 5 的串行前提，也是探针第 3 问要量的那一位）
+    assert decision.calls[0][3] is False
+    assert [name for name, _ in chat.calls] == ["qwen-max"], "答上了就不该有第二次开流"
+    # 业务钟一次都没读：剧本给的是具体月份，`current` 那条路径不该出现在这条链上（R13）
+    assert ledger_clock.reads == []
+
+    # 两条 trace 的耗时分别是 0 与 1000，而答案的 `latency_ms` 归零——三个数一起才是
+    # 「工具 RPC 不计进模型健康度」这件事的完整读数
+    assert [entry.elapsed_ms for entry in outcome.trace] == [0, 1000]
+    assert answer.latency_ms == 0
+    assert hand.value == 1.0
+    assert [entry.tool for entry in outcome.trace] == ["kb_search", "expense_report"]
+    assert [entry.ok for entry in outcome.trace] == [True, True]
+    # 网关收到的正是这个人的坐标，不是 period 一个键（定案 13 破口 A 在图上的读数）
+    assert gateway.calls == [(MOCK_SEEDED_TENANT_ID, MOCK_SEEDED_ACTOR_ID)]
+
+    assert answer.refusal_reason is None
+    assert answer.is_refusal is False
+    # 引用只可能来自 A：B 是 PRIVATE + 标签授权，asker 不在标签里。正对照是下面那两条真源在场
+    assert [item.number for item in answer.citations] == [1, 2]
+    assert all(item.document_id == world.doc_a.id for item in answer.citations)
+
+    system, asked = chat.calls[0][1]
+    assert asked.content == _AGENT_QUESTION
+    for citation in answer.citations:
+        assert f"[{citation.number}] 来源：" in system.content
+    # facts 段排在来源之后，且**一条角标都不带**：给业务事实编 `[3]` 就是让角标指向
+    # 一段库里不存在的文本（定案 9）。判据取「facts 段内部没有任何 [n]」而不是「行首没有 [」
+    facts_block = system.content[system.content.index(_FACTS_HEADING) :]
+    assert system.content.index(_FACTS_HEADING) > system.content.index("[1] 来源：")
+    assert dangling_markers(facts_block, 0) == ()
+    for line in _EXPECTED_FACT_LINES:
+        assert fact_line(line) in system.content, line
+    # 正向锚：预算给足时结论必须**完整在场**——少一行就是 facts 闸在起作用而没人会去查配置
+    assert len(_EXPECTED_FACT_LINES) == 4
+
+    rows = _audit_rows(db_session, "mainline-agent-1")
+    assert [row.action for row in rows] == [AUDIT_ACTION, AUDIT_ACTION]
+    assert [row.target_type for row in rows] == [AUDIT_TARGET_TYPE, AUDIT_TARGET_TYPE]
+    assert [row.target_id for row in rows] == ["kb_search", "expense_report"]
+    assert [row.detail["step"] for row in rows] == [1, 2], "轨迹序就是工具执行序"
+    assert all(row.tenant_id == world.tenant.id for row in rows)
+    assert [row.actor_id for row in rows] == [world.asker.id, world.asker.id]
+    kb_detail, expense_detail = (row.detail for row in rows)
+    assert kb_detail["call_id"] == "call-kb" and expense_detail["call_id"] == "call-expense"
+    # 审计记的是**解析后的**具体月份而不是哨件（定案 12）；检索词是不可信用户内容，
+    # 按形状闸折成长度读数而不是逐字外带
+    assert expense_detail["arguments"] == {"period": _AGENT_MONTH}
+    assert kb_detail["arguments"] == {"query": f"<masked:{len(_AGENT_SEARCH_QUERY)} chars>"}
+    assert [row.detail["codes"] for row in rows] == [
+        [],
+        [GenerationCode.BUSINESS_DATA_SIMULATED.value],
+    ]
+    # 金额明细不进审计：这张表会被别的人读到，而它不是报销系统
+    ledger_text = json.dumps([row.detail for row in rows], ensure_ascii=False)
+    assert "已用" not in ledger_text and "1200.00" not in ledger_text
+
+    # 假数据那一条降级码从网关一路走到答案账上（定案 11 的读数在图上而不是在工具里）
+    assert GenerationCode.BUSINESS_DATA_SIMULATED.value in answer.degraded_codes
+    for absent in (
+        GenerationCode.FACTS_TRUNCATED,
+        GenerationCode.FACTS_DROPPED,
+        GenerationCode.TOOL_OUTPUT_TRUNCATED,
+        GenerationCode.STEPS_EXHAUSTED,
+        GenerationCode.CONTEXT_SHRUNK,
+    ):
+        assert absent.value not in answer.degraded_codes, absent
+    assert answer.is_degraded is True
+    assert dangling_markers(answer.content, len(answer.citations)) == ()
+
+    # 本轮不落 `qa_message`：那一行属于 P6 的事务
+    assert int(db_session.execute(select(func.count()).select_from(QaMessage)).scalar_one()) == 0
+
+    # 同一次装配、同一句话，只把网关换掉：答案照出、来源照出，但降级码说「内部系统没回」。
+    # 这条是定案 2 的 `prefilled_codes` 在图上的实证——不接的话用户拿到的是一条满血的假答案
+    broken_chat = ChatStub({"qwen-max": [list(_ANSWER_BLOCKS)]})
+    broken = _run_agent(
+        db_session,
+        collection,
+        world=world,
+        user=world.asker,
+        profile=profile,
+        settings=settings,
+        gateway=_BrokenExpenseGateway(),
+        chat=broken_chat,
+        decision=DecisionStub([_agent_turn()]),
+        hand=_HandClock(),
+        ledger_clock=_LedgerClock(),
+        request_id="mainline-agent-2",
+    ).answer
+    assert broken.refusal_reason is None
+    assert [item.number for item in broken.citations] == [1, 2], "政策那半边不该被牵连"
+    assert GenerationCode.TOOL_UNAVAILABLE.value in broken.degraded_codes
+    assert GenerationCode.BUSINESS_DATA_SIMULATED.value not in broken.degraded_codes
+    facts_only = broken_chat.calls[0][1][0].content
+    assert _FACTS_HEADING not in facts_only, "网关挂了就不该有事实段，连标题一起清"
+
+    broken_rows = _audit_rows(db_session, "mainline-agent-2")
+    assert [row.target_id for row in broken_rows] == ["kb_search", "expense_report"]
+    assert [row.detail["ok"] for row in broken_rows] == [True, False]
+    # 被拒执行的那条不留参数：`_refused` 的 arguments 恒空，而它照样回灌了对应的 tool_call_id
+    assert broken_rows[1].detail["arguments"] == {}
+
+
+def test_the_outsider_gets_the_ledger_but_not_the_policy(
+    db_session: Session, collection: Any, store: _StubStorage, settings: Settings
+) -> None:
+    """同一条图换一个人：业务事实照给，知识库那一个字都不给。
+
+    这是 Agentic 段对「ACL 判定只有一处」的投影——工具不是第二条权限通道。它必须与同用例内的
+    正对照成对：asker 召得回，outsider 召不回，说的才是收权而不是检索坏了。
+    """
+    world = _build(db_session, collection, store, settings)
+    world.a_v1.version.is_active = True
+    world.a_v2.version.is_active = True
+    db_session.flush()
+    # 负对照成立的前提：这位**不是** seeded 的那位。不钉这一条，「拿不到台账」可能只是
+    # 工厂把 id 排到了同一个数上
+    assert world.outsider.id != MOCK_SEEDED_ACTOR_ID
+
+    profile = _agent_profile()
+    inside = _run_agent(
+        db_session,
+        collection,
+        world=world,
+        user=world.asker,
+        profile=profile,
+        settings=settings,
+        gateway=_SlowExpenseGateway(_HandClock()),
+        chat=ChatStub({"qwen-max": [list(_ANSWER_BLOCKS)]}),
+        decision=DecisionStub([_agent_turn()]),
+        hand=_HandClock(),
+        ledger_clock=_LedgerClock(),
+        request_id="mainline-agent-inside",
+    ).answer
+    assert inside.citations, "正对照：同事在同一条链上召得回政策"
+
+    # 局外人的答案剧本**不带角标**：他零来源，任何 `[n]` 在这里都是悬空引用
+    outsider_parts = [
+        ChatChunk("报销系统里没有你这个月的台账，因此无法判断是否超标。"),
+        ChatChunk(usage_metadata={"input_tokens": 9, "output_tokens": 4, "total_tokens": 13}),
+        ChatChunk(),
+    ]
+    outsider_chat = ChatStub({"qwen-max": [outsider_parts]})
+    hand = _HandClock()
+    outside_run = _run_agent(
+        db_session,
+        collection,
+        world=world,
+        user=world.outsider,
+        profile=profile,
+        settings=settings,
+        gateway=_SlowExpenseGateway(hand),
+        chat=outsider_chat,
+        decision=DecisionStub([_agent_turn()]),
+        hand=hand,
+        ledger_clock=_LedgerClock(),
+        request_id="mainline-agent-outside",
+    )
+    outside = outside_run.answer
+
+    assert outside.citations == ()
+    assert outside.refusal_reason is None, "零来源而事实在场走的是第三条分支，不是拒答"
+    # 一次都没多烧：图走的步数与同事那条完全相同，工具照跑，只是知识库那半边被权限收掉。
+    # 断这条而不是断「outsider 少一步」——后者才是危险的形状（权限影响控制流 = 可被探测）
+    assert (outside_run.steps, outside_run.tool_calls_used) == (4, 2)
+    assert [entry.tool for entry in outside_run.trace] == ["kb_search", "expense_report"]
+    assert outside.content == "报销系统里没有你这个月的台账，因此无法判断是否超标。"
+    assert dangling_markers(outside.content, 0) == ()
+
+    system = outsider_chat.calls[0][1][0].content
+    assert fact_line(_NO_LEDGER_FACT) in system
+    assert _limit_rows() not in system
+    invisible = (
+        db_session.execute(select(Chunk.text).where(Chunk.version_id == world.a_v1.version.id))
+        .scalars()
+        .all()
+    )
+    assert invisible, "A 一篇都没切出来，「没进提示」就没有对照"
+    assert all(text not in system for text in invisible)
+    # 空台账也是台账：这一条走的是 fact 而不是拒答，所以必须有码说明「查过了，是空的」
+    assert GenerationCode.KB_NO_HITS.value in outside.degraded_codes
+    assert GenerationCode.BUSINESS_DATA_SIMULATED.value in outside.degraded_codes
+
+    rows = _audit_rows(db_session, "mainline-agent-outside")
+    assert [row.actor_id for row in rows] == [world.outsider.id, world.outsider.id]
+    assert [row.detail["step"] for row in rows] == [1, 2]
+    assert rows[1].detail["codes"] == [GenerationCode.BUSINESS_DATA_SIMULATED.value]

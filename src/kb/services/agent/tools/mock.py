@@ -57,10 +57,21 @@ if TYPE_CHECKING:
 
 __all__ = [
     "MOCK_LIMITS_CENTS",
+    "MOCK_SEEDED_ACTOR_ID",
     "MOCK_SEEDED_MONTH",
+    "MOCK_SEEDED_TENANT_ID",
     "MockExpenseGateway",
     "MockOrderGateway",
 ]
+
+#: 演示数据的归属坐标（定案 13：网关按 `(tenant_id, actor_user_id)` 双键取数）。
+#:
+#: 导出是为了 ⑥ 的主链路能**按名字**造出同一个请求者，而不是在测试里抄两个魔法数——抄了就把
+#: 「这条链跑的是 seeded 那一份台账」变成一句要靠人对齐才成立的话。落地方式取「表里的键由这两个
+#: 常量拼出」而不是「常量 = 表里恰好有的那两个数」：后者是第二份真值源，改表不动常量就会静默
+#: 指错行，而它指错的方向是「演示数据换了一个人」这种没人会去查的形状。
+MOCK_SEEDED_TENANT_ID = 1
+MOCK_SEEDED_ACTOR_ID = 7
 
 #: 演示数据所在的月份。**写死**而不是「本月」：本模块的用例与 ⑥ 的主链路都按它建断言，
 #: 跟着墙上时钟走会让同一个演示在每月 1 号换一份数据（R13）。哨件 `current` 的换算由
@@ -71,7 +82,7 @@ MOCK_SEEDED_MONTH = Period(2026, 12)
 #: 数字取整数分（定案 9），渲染成「元」只走 `//` 与 `%`。
 #:
 #: 四个类别是精心挑的，不是随手凑的：`培训` **只有标准、没有消费**（定案 9 补充的第四类形状，
-#: 它刻意不产出行——没花钱不需要解释），另外三个与 `(1, 7)` 的台账配上「恰等 / +1 / 求和跨限」。
+#: 它刻意不产出行——没花钱不需要解释），另外三个与 seeded 那份台账配上「恰等 / +1 / 求和跨限」。
 #: 改动这张表要同时过 `tests/test_agent_mock.py` 的数据集形状守卫（用例 13）。
 MOCK_LIMITS_CENTS: Mapping[str, int] = MappingProxyType(
     {
@@ -85,11 +96,16 @@ MOCK_LIMITS_CENTS: Mapping[str, int] = MappingProxyType(
 #: 网关与判定共用的那个 `ExpenseLimits` 实例（限额是常量，没必要每次调用重新校验一遍）。
 _LIMITS = ExpenseLimits(limits_cents=MOCK_LIMITS_CENTS)
 
-#: 报销台账，键是 `(租户, 用户, 月份)`。**`(1, 7)` 这一份是五类形状的载体**，逐行注释：
+#: 键里月份那一段的写法由 `Period.as_string` 自己出，不另抄一份字面量——抄了就是第二份真值源，
+#: 改 `Period` 的渲染不会让这张表跟着改，而它的症状是「演示台账查不到了」（返回空快照，
+#: 看起来像「这个月没有报销记录」）。
+_SEEDED_MONTH = MOCK_SEEDED_MONTH.as_string()
+
+#: 报销台账，键是 `(租户, 用户, 月份)`。**seeded 那一份是五类形状的载体**，逐行注释：
 #: 换掉任何一类，`evaluate_overruns` 的对应分支就变成没人跑过的死代码而所有用例照绿。
 _LEDGERS: Mapping[tuple[int, int, str], tuple[ExpenseLine, ...]] = MappingProxyType(
     {
-        (1, 7, "2026-12"): (
+        (MOCK_SEEDED_TENANT_ID, MOCK_SEEDED_ACTOR_ID, _SEEDED_MONTH): (
             # 同类两笔求和后 120000 > 100000：逐条比较会把这判成合规（用例 7）。
             ExpenseLine("差旅", 60_000),
             ExpenseLine("差旅", 60_000),
@@ -102,33 +118,34 @@ _LEDGERS: Mapping[tuple[int, int, str], tuple[ExpenseLine, ...]] = MappingProxyT
         ),
         # 另一个用户：类别集与前一位**不相交**，所以「全量返回」在这条上直接红（用例 1）。
         # 培训超出它自己的标准，是第二位用户也有一条真结论的样子。
-        (1, 8, "2026-12"): (
+        (MOCK_SEEDED_TENANT_ID, 8, _SEEDED_MONTH): (
             ExpenseLine("培训", 40_000),
             ExpenseLine("办公费", 6_000),
         ),
         # 同 user_id 的另一位「人」：差旅 30000 在限额内。断的是结论相反，不是内容不同（用例 3）。
-        (2, 7, "2026-12"): (ExpenseLine("差旅", 30_000),),
+        # 租户号取字面量 2：它要的就是「与 seeded 那个租户不同」，不是某个具名坐标。
+        (2, MOCK_SEEDED_ACTOR_ID, _SEEDED_MONTH): (ExpenseLine("差旅", 30_000),),
     }
 )
 
 #: 订单，键是 `(租户, 用户)`，值是 `(月份, 订单)` 的序列。键形状与台账不同的理由见模块 docstring。
-#: `SO-2026-12-0008` 属于 `(1, 8)`——它是用例 11 的那条「有号但不属于自己」的记录；
+#: `SO-2026-12-0008` 属于第二个用户——它是用例 11 的那条「有号但不属于自己」的记录；
 #: `SO-2025-11-0007` 是历史单，用来钉「按号查不看月份」。
 _ORDER_BOOK: Mapping[tuple[int, int], tuple[tuple[str, Order], ...]] = MappingProxyType(
     {
-        (1, 7): (
+        (MOCK_SEEDED_TENANT_ID, MOCK_SEEDED_ACTOR_ID): (
             (
-                "2026-12",
+                _SEEDED_MONTH,
                 Order("SO-2026-12-0007", "差旅预订：上海—杭州高铁及住宿", "已完成", 128_855),
             ),
             ("2026-12", Order("SO-2026-12-1307", "市内交通：园区打车", "待出行", 20_001)),
             ("2025-11", Order("SO-2025-11-0007", "差旅预订：北京—深圳机票", "已完成", 88_000)),
         ),
-        (1, 8): (
-            ("2026-12", Order("SO-2026-12-0008", "培训报名：数据分析进阶", "已完成", 40_000)),
+        (MOCK_SEEDED_TENANT_ID, 8): (
+            (_SEEDED_MONTH, Order("SO-2026-12-0008", "培训报名：数据分析进阶", "已完成", 40_000)),
         ),
-        (2, 7): (
-            ("2026-12", Order("SO-2026-12-2007", "差旅预订：广州—佛山住宿", "已完成", 30_000)),
+        (2, MOCK_SEEDED_ACTOR_ID): (
+            (_SEEDED_MONTH, Order("SO-2026-12-2007", "差旅预订：广州—佛山住宿", "已完成", 30_000)),
         ),
     }
 )
