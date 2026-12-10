@@ -8,8 +8,10 @@ latency_ms` 整套列——输出契约先于产出它的代码存在。等 P6 �
 四条要守住的：
 
 - 列名集合必须**恰好**是本层负责的那些（多一列 = 越权，少一列 = P6 得自己补默认值）；
-- 拒答码与 `DegradedReason` / `DropReason` 的值集互斥且逐条落在 `String(64)` 里
-  （超宽在 MySQL 是 1406 而不是报错提示，SQLite 上根本不拦）；
+- 拒答码、生成层降级码与 `DegradedReason` / `DropReason` 四套值集互斥，逐条落在 `String(64)`
+  里，且生成层那一份的成员清单按字面量钉住（超宽在 MySQL 是 1406 而不是报错提示，
+  SQLite 上根本不拦；Agentic 轮往两套里各加了码，
+  见 `test_the_generation_code_roster_is_an_explicit_list`）；
 - `is_degraded` 只有一个真值来源，构造期不接受它；
 - 引用 JSON 里不带 `text` / `text_sha256`（内部身份不该进响应体）。
 """
@@ -107,8 +109,49 @@ def test_refusal_codes_do_not_collide_with_the_other_two_code_sets() -> None:
     assert refusal & (degraded | dropped) == set()
     assert generation & (degraded | dropped) == set()
     assert refusal & generation == set()
-    # 反向对照：三套码都非空，否则上面三条断言会因空集而恒真
-    assert len(refusal) == 5 and len(generation) == 3 and degraded and dropped
+    # 反向对照：四套码都非空，否则上面三条断言会因空集而恒真
+    assert len(refusal) == 6 and len(generation) == 11 and degraded and dropped
+
+
+def test_the_generation_code_roster_is_an_explicit_list() -> None:
+    """降级码清单按**字面量**钉住，而不是只数个数。
+
+    上一条码只挡「撞名」，这一条挡「悄悄多了一个」：`GenerationCode` 的每一个成员都对应
+    一个看板上的曲线与一个运维该认的成因，加一个是一次显式的责任扩大，不该是顺手改枚举的
+    副产品（`PRODUCED_COLUMNS` 同一 doctrine：能在字面量上钉住的事，别交给反射或计数）。
+
+    `facts_truncated` 与 `facts_dropped` **必须都在**：前者是工具侧自己截了结论
+    （`agent_tool_result_max_chars` / `agent_facts_max_chars`），后者是 prompt 预算把它挤掉
+    （`chat_token_budget`）。合成一个码，运维看到的只是一句「被截断了」，不知道该动哪个旋钮。
+    """
+    assert {code.value for code in GenerationCode} == {
+        "model_fallback",
+        "context_shrunk",
+        "citation_marker_dangling",
+        "tool_unavailable",
+        "tool_arguments_rejected",
+        "tool_output_truncated",
+        "duplicate_tool_call",
+        "steps_exhausted",
+        "business_data_simulated",
+        "facts_truncated",
+        "facts_dropped",
+    }
+
+
+def test_an_unresolved_internal_query_is_still_a_spoken_refusal() -> None:
+    """`tool_queries_unresolved` 进 `SPOKEN_REFUSALS`：它的正文是我们写的话术，不是半截答案。
+
+    它与 `stream_aborted` 落在分界的两侧——后者带的是模型真吐出来的那半截（往往正是答案），
+    前者一个字都没有。分错侧的两种坏法对称：把半截当话术整条丢掉，或把话术当正文渲染成
+    「看起来是模型答的」，后者还会让降级痕迹在答案里消失。
+    """
+    reason = RefusalReason.TOOL_QUERIES_UNRESOLVED
+
+    assert reason in SPOKEN_REFUSALS
+    outcome = AnswerOutcome(content="内部系统查询没有及时返回。", refusal_reason=reason)
+    assert outcome.is_refusal is True
+    assert outcome.is_degraded is True
 
 
 def test_every_code_fits_the_refusal_column() -> None:
@@ -130,7 +173,7 @@ def test_only_the_spoken_codes_render_as_a_refusal() -> None:
     """`stream_aborted` 带的是模型**真吐出来**的半截正文，不能按拒答渲染。
 
     把它并进那一组，前端的选项就只剩「整条丢掉」；而丢掉的那半截往往是问题真正的答案。
-    正对照是同一批里其余四条——证明分界不是「恒真」。
+    正对照是同一批里其余五条——证明分界不是「恒真」。
     """
     aborted = AnswerOutcome(
         content="报销需要发票，另外", refusal_reason=RefusalReason.STREAM_ABORTED

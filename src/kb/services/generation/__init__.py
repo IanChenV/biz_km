@@ -1,8 +1,13 @@
 """生成层：把检索结果变成一个可落库的答案账目。
 
-公开面只有 `answer` 与它产出的三个类型。`prompt` 与 `outcome` 的其余符号是内部件——
-装配规则（哪条来源进提示、编号怎么排、拒答话术长什么样）一旦外泄给调用方，就会出现
-「端点自己拼了一份提示、编号与 `citations` 对不上」这种两边都自洽的形状。
+公开面是 `answer`（装配之前 + 之后的整条链）与 `complete`（只有装配之后那半条），加上
+它们产出的三个类型。`prompt` 与 `outcome` 的其余符号是内部件——装配规则（哪条来源进提示、
+编号怎么排、拒答话术长什么样）一旦外泄给调用方，就会出现「端点自己拼了一份提示、编号与
+`citations` 对不上」这种两边都自洽的形状。
+
+`complete` 与 `answer` **并列**是定案 2 的结果，不是把内部件漏公开：Agentic 那条链的证据
+由工具收集，不走检索，因此它需要的入口正是「已装配的事实 → 答案账目」。两条链共用一张
+分派表；`answer` 保留那张表里只有检索结果能判的前两行。
 
 这一层的三条边界：
 
@@ -20,7 +25,8 @@
 `retrieval.ask`（检索入口）、`retrieval.citations`（引用闸）、`llm.chat`（流式接缝）。
 """
 
-from .answer import GenerationUnavailableError, answer
+from .answer import answer
+from .complete import GenerationUnavailableError, complete
 from .outcome import AnswerCitation, AnswerOutcome, GenerationCode, RefusalReason
 
 __all__ = [
@@ -30,4 +36,5 @@ __all__ = [
     "GenerationUnavailableError",
     "RefusalReason",
     "answer",
+    "complete",
 ]

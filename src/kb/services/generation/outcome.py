@@ -66,6 +66,11 @@ class RefusalReason(StrEnum):
     MODEL_EXHAUSTED = "model_exhausted"
     #: 已经吐过字之后流断了。`content` 是**真半截正文**，不是话术
     STREAM_ABORTED = "stream_aborted"
+    #: 业务工具到配额/预算用尽仍没答上来，而**知识库那半边是好用的**。与 `MODEL_EXHAUSTED`
+    #: 同一族：交出已收集的来源，只说这一部分确认不了。反面是把它折进
+    #: `NO_RELEVANT_SOURCES`——那是把「内部系统没回」说成「知识库里没有」，处置人完全不同
+    #: （前者查工具与网关，后者查知识库内容）
+    TOOL_QUERIES_UNRESOLVED = "tool_queries_unresolved"
 
 
 #: 这些码下 `content` 是我们写的**话术**；`stream_aborted` 刻意不在其中。
@@ -77,6 +82,7 @@ SPOKEN_REFUSALS: frozenset[RefusalReason] = frozenset(
         RefusalReason.ALL_CITATIONS_DROPPED,
         RefusalReason.CONTEXT_OVERFLOW,
         RefusalReason.MODEL_EXHAUSTED,
+        RefusalReason.TOOL_QUERIES_UNRESOLVED,
     }
 )
 
@@ -85,8 +91,9 @@ class GenerationCode(StrEnum):
     """生成层自己追加的降级证据。
 
     检索层的 `DegradedReason` 原值**直接透传**进 `degraded_codes`（本层不重新编码一遍——
-    两套名字描述同一件事时，看板上就会有两套口径的曲线）。这里只放检索层不可能知道的
-    事实：模型换了、上下文被裁了、正文里有指向不存在来源的角标。
+    两套名字描述同一件事时，看板上就会有两套口径的曲线）。这里只放检索层不可能知道的事实：
+    模型换了、上下文被裁了、正文里有指向不存在来源的角标，以及 Agentic 轮的工具与业务事实
+    （被拒的参数、被截的输出、假数据、丢掉的结论）。
     """
 
     #: 实际跑通的模型不是链首。`QaMessage.model != requested_model` 是同一事实的另一面，
@@ -96,6 +103,29 @@ class GenerationCode(StrEnum):
     CONTEXT_SHRUNK = "context_shrunk"
     #: 正文里出现了 `1..来源数` 之外的角标。见模块 docstring 第 3 条下方那段
     CITATION_MARKER_DANGLING = "citation_marker_dangling"
+
+    # ---- Agentic 轮：工具与业务事实的证据（`tests/test_generation_outcome.py` 按字面量钉清单）
+    # 计划正文在 ③ 段写「加 6 条」、定案 14 写「由 6 条增到 8 条」，两处都不与逐字名单相符
+    # （逐字并集是 3 + 8 = 11）。这里以**名单**为准：计数是笔误，名单才是被用例钉住的责任面。
+
+    #: 工具没跑成（网关报错 / 熔断 / 被拒执行）。与 `MODEL_EXHAUSTED` 不同侧：模型是好的，
+    #: 缺的是证据；答案照出，但要标明这一部分没被内部系统确认
+    TOOL_UNAVAILABLE = "tool_unavailable"
+    #: 模型给的参数没过闸（未知键、格式不对）。回灌的是固定话术，不是上游原文
+    TOOL_ARGUMENTS_REJECTED = "tool_arguments_rejected"
+    #: 工具**给模型的文本**被截断（`agent_tool_result_max_chars`）。模型没看全
+    TOOL_OUTPUT_TRUNCATED = "tool_output_truncated"
+    #: 同一轮里出现了 `(tool, args)` 相同的调用。不拦就是白烧一次配额与一次上游
+    DUPLICATE_TOOL_CALL = "duplicate_tool_call"
+    #: 走到配额/墙钟上限仍未凑够证据，用已收到的东西作答
+    STEPS_EXHAUSTED = "steps_exhausted"
+    #: 业务数据来自 mock 网关（定案 11）。**误接演示数据的唯一运行时读数**：真网关不产这个码
+    BUSINESS_DATA_SIMULATED = "business_data_simulated"
+    #: 事实段在**工具侧**就被 `agent_facts_max_chars` 截过——是我们自己丢了结论的行
+    FACTS_TRUNCATED = "facts_truncated"
+    #: 事实段在 **prompt 预算**下被挤掉（`build_prompt` 的 `dropped_facts`）。与上一条是两个闸、
+    #: 两个旋钮，合成一个码就等于告诉运维「有个地方被截了，你自己猜哪个」
+    FACTS_DROPPED = "facts_dropped"
 
 
 @dataclass(frozen=True)

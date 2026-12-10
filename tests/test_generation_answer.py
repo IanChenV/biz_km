@@ -57,7 +57,10 @@ from stubs import (
 #: import answer` 拿到的是函数——`__init__.py` 把子模块名 `answer` 重新绑定成了那个出口函数，
 #: `import kb.services.generation.answer as m` 走 `getattr` 也拿到函数。只有 `import_module`
 #: 返回 `sys.modules` 里的那个模块对象。
-answer_module = import_module("kb.services.generation.answer")
+#: 定案 2 之后那个名字住在 `complete` 上（分派表搬过去了），补丁跟着搬家。
+#: `test_generation_complete.py` 有一条用例断 `answer` 模块**不再**持有它，
+#: 挡的就是「打在旧模块上、静默失效」的错法。
+complete_module = import_module("kb.services.generation.complete")
 
 QUESTION = "差旅报销要什么材料"
 #: 主体集合与 `plant_vectorizable` 的授权要对得上，否则第二道闸就把召回摘干净了
@@ -65,9 +68,12 @@ REFS = ("department:3", "everyone:*")
 PRIMARY = "qwen-max"
 FALLBACK = "qwen-plus"
 
-#: 指令 + 封装 ≈ 142 token，一条 68 字的正文块 ≈ 78 token（实测值，见 CLAUDE.md 的估算口径）。
-#: 下面的预算都按这个量级取整，图的是「一眼看得出留了几条的位置」，不是精确复算。
-TIGHT_BUDGET = 240
+#: 指令 + 问题 + 封装 ≈ 206 token，一条 68 字的正文块 ≈ 60 token（实测值，见 CLAUDE.md 的
+#: 估算口径）。下面的预算都按这个量级取整，图的是「一眼看得出留了几条的位置」，不是精确复算。
+#: 取 295 的判据是 `206 + 60 <= 295 < 206 + 60 + 60`：装得下第 1 条、装不下第 2 条。
+#: Agentic 轮改了 `_INSTRUCTION`（加了「业务事实」那一句），指令从 134 涨到 189；
+#: 这个数跟着从 240 抬到 295，抬的是指令的涨幅，不是重新选一个预算。
+TIGHT_BUDGET = 295
 ROOMY_BUDGET = 4096
 
 
@@ -527,7 +533,7 @@ def test_a_stream_that_never_spoke_is_an_outage_not_a_refusal(
         raise ConnectionError("连接断了")
         yield  # pragma: no cover - 让上面那个函数成为生成器，本行永远到不了
 
-    monkeypatch.setattr(answer_module, "stream_chat", _dies_immediately)
+    monkeypatch.setattr(complete_module, "stream_chat", _dies_immediately)
     world = _plant(db_session)
     chat = ChatStub({PRIMARY: [[]]})
 
@@ -570,16 +576,20 @@ def test_a_marker_past_the_kept_sources_is_reported(db_session: Session) -> None
 def test_a_marker_on_a_broken_stream_is_not_reported_as_a_hallucination(
     db_session: Session,
 ) -> None:
-    """越界判定只在**跑完**的答案上做：断流那半截的最后一个标记可能是被截断的半个数字。
+    r"""越界判定只在**跑完**的答案上做：断流那半截里的角标不是模型的引用，是没写完的输出。
 
     把它报成「引用了不存在的来源」会把人引向模型幻觉，而真正的原因是连接断了。
-    正对照是同一批块跑完时 `[9]` 会被报出来。
+    这里给的是**闭合**的 `[9]`——半个 `[9` 会被 `\[(\d{1,3})\]` 直接放过，用它做样本，
+    「中断也判越界」这个变异能全绿（第一版就是这么漏的）。正对照是同一批块跑完时
+    `[9]` 会被报出来。
     """
     world = _plant(db_session)
-    broken = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [9"), TimeoutError("断了")]]})
+    broken = ChatStub(
+        {PRIMARY: [[ChatChunk("报销要发票 [9]，另外时限见 [1"), TimeoutError("断了")]]}
+    )
 
     aborted = _answer(db_session, world, chat=broken, reranker=identity_reranker())
-    assert aborted.content == "报销要发票 [9"
+    assert aborted.content == "报销要发票 [9]，另外时限见 [1"
     assert GenerationCode.CITATION_MARKER_DANGLING.value not in aborted.degraded_codes
 
     whole = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [9]。")]]})
