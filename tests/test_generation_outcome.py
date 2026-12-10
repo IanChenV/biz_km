@@ -110,7 +110,7 @@ def test_refusal_codes_do_not_collide_with_the_other_two_code_sets() -> None:
     assert generation & (degraded | dropped) == set()
     assert refusal & generation == set()
     # 反向对照：四套码都非空，否则上面三条断言会因空集而恒真
-    assert len(refusal) == 6 and len(generation) == 11 and degraded and dropped
+    assert len(refusal) == 6 and len(generation) == 13 and degraded and dropped
 
 
 def test_the_generation_code_roster_is_an_explicit_list() -> None:
@@ -123,6 +123,14 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
     `facts_truncated` 与 `facts_dropped` **必须都在**：前者是工具侧自己截了结论
     （`agent_tool_result_max_chars` / `agent_facts_max_chars`），后者是 prompt 预算把它挤掉
     （`chat_token_budget`）。合成一个码，运维看到的只是一句「被截断了」，不知道该动哪个旋钮。
+
+    `kb_no_hits` 与 `kb_citations_dropped` 同族但**不是**重复：它们说的是 `no_relevant_sources`
+    与 `all_citations_dropped` 那两件事，而那两个值是 `RefusalReason` 的成员、落
+    `qa_message.refusal_reason`。工具侧的「知识库这条路没给证据」不是一条拒答——另外两个工具
+    可能正好给得出答案，图要继续跑。若直接复用同一串，`degraded_codes` 里就会出现一个同时是
+    「整条答案的拒答原因」的字符串，而上一条的互断言（`refusal & generation == set()`）正是为
+    挡这个而写的。带 `kb_` 前缀另起两值，同时保住「零命中」与「命中全被摘」的**分码**：
+    前者该去查库里有没有内容，后者该去查授权与 `is_active`，处置人不同。
     """
     assert {code.value for code in GenerationCode} == {
         "model_fallback",
@@ -136,6 +144,8 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
         "business_data_simulated",
         "facts_truncated",
         "facts_dropped",
+        "kb_no_hits",
+        "kb_citations_dropped",
     }
 
 

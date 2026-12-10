@@ -107,6 +107,7 @@ class GenerationCode(StrEnum):
     # ---- Agentic 轮：工具与业务事实的证据（`tests/test_generation_outcome.py` 按字面量钉清单）
     # 计划正文在 ③ 段写「加 6 条」、定案 14 写「由 6 条增到 8 条」，两处都不与逐字名单相符
     # （逐字并集是 3 + 8 = 11）。这里以**名单**为准：计数是笔误，名单才是被用例钉住的责任面。
+    # ④ 又补了两条知识库侧的（3 + 8 + 2 = 13），理由写在下面那两条的注释里。
 
     #: 工具没跑成（网关报错 / 熔断 / 被拒执行）。与 `MODEL_EXHAUSTED` 不同侧：模型是好的，
     #: 缺的是证据；答案照出，但要标明这一部分没被内部系统确认
@@ -126,6 +127,17 @@ class GenerationCode(StrEnum):
     #: 事实段在 **prompt 预算**下被挤掉（`build_prompt` 的 `dropped_facts`）。与上一条是两个闸、
     #: 两个旋钮，合成一个码就等于告诉运维「有个地方被截了，你自己猜哪个」
     FACTS_DROPPED = "facts_dropped"
+
+    # ---- 知识库工具的两条「这条路没给证据」。为什么不复用 `RefusalReason` 的两条同义值：
+    # 那两个是**整条答案的裁决**（落 `qa_message.refusal_reason`），这两条只是**一个工具的产出**
+    # ——图还要继续跑，另外两个工具可能正好给得出答案。同串进两列就是同一个字符串指两件事。
+    # 两条也**不合并**：零命中该查库里有没有内容，命中全被摘该查授权与 `is_active`，处置人不同。
+
+    #: `kb_search` 一次查询零命中。与 `TOOL_UNAVAILABLE` 相反：索引好好的，是内容对不上
+    KB_NO_HITS = "kb_no_hits"
+    #: `kb_search` 召回了，但引用回查把每一条都摘掉（MySQL 说这些行不该被看见）。
+    #: 索引与库不一致的形状，见 `retrieval/citations.py` 的第三道闸
+    KB_CITATIONS_DROPPED = "kb_citations_dropped"
 
 
 @dataclass(frozen=True)

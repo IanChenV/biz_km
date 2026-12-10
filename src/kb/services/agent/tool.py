@@ -368,9 +368,15 @@ class ToolSpec:
 class ToolResult:
     """一次工具调用的产出。
 
-    四个键分开，各有各的读者：`model_text` 只给模型（会被按 `agent_tool_result_max_chars`
+    各键分开，各有各的读者：`model_text` 只给模型（会被按 `agent_tool_result_max_chars`
     截断），`facts` 与 `citations` 只给我们（进最终装配与落库账目），`codes` 给运维与响应 meta。
     `ok=False` 必须带至少一个码——「失败但零线索」是本轮最反对的静默形状。
+
+    `resolved_arguments` 是给**轨迹**的第五个读者（定案 12）：工具把声明里的相对取值翻译成具体
+    取值后（哨件 `current` → `2026-12`），审计必须记实际查询的那个值。它由 `ResolvedTool.call`
+    合并进 `ToolInvocation.arguments`，且只许覆盖**已声明的**参数名——一个工具能往轨迹里塞任意
+    键，就等于绕过了「身份结构上没有入口」这条（定案 7），而 `audit_log.detail` 正是从这份参数
+    渲染的。不合并进模型看到的那份文本：模型该看到的与轨迹该记的是两件事。
     """
 
     model_text: str
@@ -378,6 +384,7 @@ class ToolResult:
     facts: tuple[str, ...] = ()
     citations: tuple[Citation, ...] = ()
     codes: tuple[str, ...] = ()
+    resolved_arguments: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.model_text.strip():
@@ -386,6 +393,7 @@ class ToolResult:
         object.__setattr__(self, "facts", _as_tuple("facts", self.facts))
         object.__setattr__(self, "citations", _as_tuple("citations", self.citations))
         object.__setattr__(self, "codes", _as_tuple("codes", self.codes))
+        object.__setattr__(self, "resolved_arguments", _frozen(self.resolved_arguments))
         if not self.ok and not self.codes:
             msg = "工具结果标记为失败却没有降级码"
             raise ValueError(msg)
@@ -441,7 +449,23 @@ class ResolvedTool:
         picked = self.spec.select(arguments)
         # 工具拿副本：`select` 已经交了新字典，这里再拷一次是因为节点会把 `picked` 同时记进
         # 轨迹——工具若就地改它，轨迹就说谎了。
-        return ToolInvocation(arguments=picked, result=self._run(dict(picked), actor))
+        result = self._run(dict(picked), actor)
+        return ToolInvocation(arguments=self._recorded(picked, result), result=result)
+
+    def _recorded(self, picked: Mapping[str, Any], result: ToolResult) -> Mapping[str, Any]:
+        """把工具翻译过的取值并进轨迹参数，并挡「往轨迹里塞声明外的键」。
+
+        合并而不是替换：哨件只有被翻译成 `2026-12` 才是可查的审计事实（定案 12），但参数集本身
+        仍以 `select` 筛过的那份为准——否则一个工具只要多回一个键，就能让 `audit_log.detail` 出现
+        一个从没被身份闸判过的参数名（定案 7 的绕行路径，且运行时零报错）。
+        越界键抛裸 `ValueError` 而不是 `ToolArgumentError`：模型没有能力写出这个键，它是工具作者的
+        bug，不该被节点当一次「可回灌的参数错误」重问一遍。
+        """
+        extra = sorted(set(result.resolved_arguments) - set(self.spec.parameters))
+        if extra:
+            msg = f"工具 {self.spec.name} 往轨迹里写了未声明的参数：{_as_names(extra)}"
+            raise ValueError(msg)
+        return MappingProxyType({**picked, **result.resolved_arguments})
 
 
 class ToolRegistry:

@@ -1,6 +1,6 @@
-"""Agentic 层的三条边界，按 AST 查而不是按文本查。
+"""Agentic 层的四条边界，按 AST 查而不是按文本查。
 
-这一层的失效形态全是**不报错**的那一类，三条各挡一种：
+这一层的失效形态全是**不报错**的那一类，四条各挡一种：
 
 1. **决策步绕过 `run_call`**（定案 4 / R3）。`ChatOpenAI` 的构造点只允许在 `llm/chat.py`：
    有人在 `services/agent/**` 里顺手 `ChatOpenAI(...)`，代码运行完全正常，只是重试、降级、
@@ -12,6 +12,11 @@
 3. **agent 层拿到 `Settings`**（定案 8）。节点函数只能收已翻译好的标量与策略对象，
    否则「每步决策的预算从哪来」有两个答案，而 `test_retrieval_config.py` 那条子进程断言
    会把整张 agent import 图算进检索层。
+4. **`agent/tools/__init__.py` 把演示数据与真网关并列导出**（定案 10 / R11）。装配点因此可以
+   写 `from kb.services.agent.tools import MockExpenseGateway`，而「谁接了假数据」不再是一次
+   可 grep 的 import。这一条**只能按 AST 查**：那个 `__init__.py` 的 docstring 里逐字写着
+   `from kb.services.agent.tools.mock import MockExpenseGateway`（它是给读者的正确写法示例），
+   按子串判定守卫会当场红在一个**说明文本**上。
 
 与 `test_acl_layer_boundaries.py` 同样按 **AST 节点**数，不按子串：本仓这一层为了说清口径来源，
 docstring 里成段写着 `langchain_openai`、`ChatOpenAI`、`Settings` 这些名字，
@@ -21,10 +26,12 @@ docstring 里成段写着 `langchain_openai`、`ChatOpenAI`、`Settings` 这些�
 from __future__ import annotations
 
 import ast
+import importlib
 import sys
 from pathlib import Path
 
 from kb.services import agent as agent_pkg
+from kb.services.agent import tools as tools_pkg
 
 #: `services/agent/**` 不得 import 的上游。
 #:
@@ -52,10 +59,19 @@ _MESSAGE_CONSTRUCTORS: frozenset[str] = frozenset({"AIMessage", "ToolMessage", "
 #: `sqlalchemy` 那一条只为 `ActorContext.session` 存在（同步 `Session`，与
 #: `services/indexing` 同一取向），且只是 TYPE_CHECKING import。
 #:
-#: **`langgraph` 与 `langchain_mcp_adapters` 今天都不在这里**——⑤ 与 ④ 落地时必须各加一行，
-#: 且加的时候会被下面那条「第三方恰好只有 sqlalchemy」的用例顶红。那不是误报：那两个包
-#: **不在 `_BANNED_PREFIXES` 里**（禁线挡的是供应商 SDK 与其传输层，不是编排框架），
-#: 所以「它们能不能进 agent 层」是一个需要显式回答的问题，而不是默认放行。
+#: **`langgraph` 与 `langchain_mcp_adapters` 今天都不在这里**，加的时候会被下面那条
+#: 「第三方恰好只有 sqlalchemy」的用例顶红。那不是误报：两个包都**不在 `_BANNED_PREFIXES`
+#: 里**（禁线挡的是供应商 SDK 与其传输层，不是编排框架），所以「它们能不能进 agent 层」是一个
+#: 需要显式回答的问题，而不是默认放行。
+#:
+#: ④ 已经回答过 `langchain_mcp_adapters` 那一半，答案是**不加**，而且这是设计而不是遗漏：
+#: 桥吃的是已归一化的发现清单（`DiscoveredMcpTool`），因为协程化、内容块取文、
+#: `handle_tool_errors=False` 三件事都只在装配点做得动（`mcp.py` 的模块 docstring 逐条记了
+#: 实测形状）。真包 import 因此住在 P6 的装配点，agent 层只定义契约。
+#:
+#: ⑤ 那一半的答案是**要加**：`StateGraph` / `add_messages` / `RemoveMessage` 是图的骨架，
+#: 没有别的通路。届时 `third_party == {"sqlalchemy", "langgraph"}` 是预期的红，改的是这一处
+#: 而不是放宽判据。
 _ALLOWED_NON_STDLIB: tuple[str, ...] = (
     "sqlalchemy",
     "kb.core.errors",
@@ -121,6 +137,23 @@ def _called_names(path: Path) -> set[str]:
         elif isinstance(func, ast.Attribute):
             names.add(func.attr)
     return names
+
+
+def _exported_names(path: Path) -> tuple[str, ...]:
+    """`__init__.py` 在**模块级**造出的名字：import 带进来的，以及赋值出来的。
+
+    两类都要查——`from .mock import MockExpenseGateway` 与 `__all__ = [...]` 都能让装配点少写
+    一层路径，而这两种写的效果正是定案 10 要避免的那个。docstring 不算：那个文件里逐字写着
+    `from kb.services.agent.tools.mock import MockExpenseGateway`，是给读者的**正确写法示例**。
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    names: list[str] = []
+    for statement in tree.body:
+        if isinstance(statement, ast.Import | ast.ImportFrom):
+            names.extend(alias.asname or alias.name.split(".")[0] for alias in statement.names)
+        elif isinstance(statement, ast.Assign):
+            names.extend(target.id for target in statement.targets if isinstance(target, ast.Name))
+    return tuple(names)
 
 
 # ---------------------------------------------------------------- 1. 供应商 SDK 不进 agent 层
@@ -306,3 +339,48 @@ def test_the_agent_layer_has_exactly_one_third_party_dependency() -> None:
             if top not in sys.stdlib_module_names and not top.startswith("kb"):
                 third_party.add(top)
     assert third_party == {"sqlalchemy"}
+
+
+# ---------------------------------------------------------------- 4. 演示数据不被包名空间接走
+
+
+def test_the_tools_package_reexports_no_name() -> None:
+    """定案 10 / R11 的唯一技术防线：`agent/tools/__init__.py` 一个名字都不导出。
+
+    `mock.py` 是演示数据，但它住在**可被生产装配点 import** 的 src 路径上（用户 2026-12-10 的话
+    是「差旅系统到时候 mock 数据即可」，这把 mock 从测试替身升格成第一版的事实数据源）。包一旦替
+    它转述一次，`from kb.services.agent.tools import MockExpenseGateway` 就与真网关的 import 长得
+    一模一样，而「谁接了假数据」从一次 review 看得见的 import 退化成一行没人再看的 re-export。
+
+    断两条而不是一条：AST 断「那个文件没写过 import」，运行时断「按全路径 import 之后包上仍然
+    拿不到那个类」。前者的失效形态是有人改判据，后者的失效形态是有人从别处（比如 conftest）把
+    名字塞进包命名空间——两条同时失效需要两次错。
+    """
+    init = Path(tools_pkg.__file__)
+    assert _exported_names(init) == (), _exported_names(init)
+
+    importlib.import_module("kb.services.agent.tools.mock")
+
+    assert not hasattr(tools_pkg, "MockExpenseGateway")
+    assert not hasattr(tools_pkg, "MockOrderGateway")
+    # 子模块**在场**是 Python 绑定子模块属性的机制，不是转述。把它一起断掉，这条守卫就退化成
+    # 「这个包什么都不 import」，而那个断言对一份真的转述了名字的 `__init__.py` 反而不成立。
+    assert hasattr(tools_pkg, "mock")
+
+
+def test_a_reexport_would_be_detected(tmp_path: Path) -> None:
+    """探测器本身要测：光断现网那个文件是空的，挡不住「判据认不出 import」。
+
+    一条什么都认不出来的守卫会永远绿——这正是本文件反复在挡的形状。喂一份真会转述名字的样本
+    （相对 import + `__all__`），要求两种写法都被数出来；同一份样本的 docstring 里也写着那句
+    import，它**不该**出现在结果里，否则第 4 条边界就是把说明文本当成了代码。
+    """
+    probe = tmp_path / "reexport_probe.py"
+    probe.write_text(
+        '"""装配点写 `from .mock import MockExpenseGateway` 是错的。"""\n'
+        "from .mock import MockExpenseGateway\n"
+        "from .order import OrderTool as _OrderTool\n"
+        '__all__ = ["MockExpenseGateway"]\n',
+        encoding="utf-8",
+    )
+    assert _exported_names(probe) == ("MockExpenseGateway", "_OrderTool", "__all__")

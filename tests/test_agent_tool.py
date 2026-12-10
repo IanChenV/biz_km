@@ -9,7 +9,7 @@
 - **运行期**：未知键、缺必填、类型不符。未知键**必须拒而不是忽略**——静默忽略等于把
   「模型编了一个参数」变成一次成功的工具调用，而那正是注入的目标形态。
 
-四条容易被写歪的口径，逐条有用例：
+五条容易被写歪的口径，逐条有用例：
 
 1. **不支持的 schema 形状在注册期就拒，不是放行后少校验一点。** 本层只认
    `string / integer / boolean` 三种标量参数。放过一个 `array` 或嵌套 `object`，
@@ -24,6 +24,11 @@
 4. **注册期的裁决不许在注册后被作废。** 存进去的是只读副本，`resolve()` 交出的执行入口把
    `select` 排在 `run` 前面——这两条各有一种「代码看起来完全正确」的坏法，见下面
    `test_the_registered_declaration_*` 与 `test_resolve_gates_before_the_tool_runs`。
+5. **工具能改写轨迹里的取值，但不能改写参数集。** `resolved_arguments` 是定案 12 的落点
+   （哨件 `current` 只有翻成 `2026-12` 才是可查的审计事实），但它**只许覆盖声明里的参数名**。
+   工具多回一个 `user_id` 若不挡，`audit_log.detail` 就会出现一个从没被注册期身份闸判过的
+   参数名（定案 7 的绕行路径），而它抛的必须是裸 `ValueError` 而不是 `ToolArgumentError`——
+   后者会被节点当一次「模型填错、回灌重问」，而模型对这个键无能为力。
 
 `ToolArgumentError` 是裸 `ValueError` 一族（调用方的形状 bug，不伪装成 4xx），
 `ToolExecutionError` 才是 `UpstreamError`（502）——分工见 `workers/errors.py` 的纪律。
@@ -90,6 +95,27 @@ class _Echo:
     def run(self, arguments: dict[str, Any], actor: ActorContext) -> ToolResult:
         self.calls.append({"arguments": dict(arguments), "actor": actor})
         return ToolResult(model_text="命中一段", facts=("标准是 500 元",))
+
+
+class _Translator:
+    """会把自己翻译过的取值回写进轨迹的工具（`expense_report` 的最小形状）。
+
+    与 `_Echo` 分开写：`_Echo` 不回写取值，它只能证明「不写就等于没有」，证不了合并真的生效。
+    """
+
+    def __init__(self, resolved: dict[str, Any]) -> None:
+        self.spec = ToolSpec(
+            name="expense_report",
+            description="查提问者本人某月的报销台账",
+            parameters={"period": {"type": "string", "description": "YYYY-MM 或 current"}},
+            required=("period",),
+        )
+        self._resolved = resolved
+        self.calls: list[dict[str, Any]] = []
+
+    def run(self, arguments: dict[str, Any], actor: ActorContext) -> ToolResult:
+        self.calls.append({"arguments": dict(arguments), "actor": actor})
+        return ToolResult(model_text="差旅已用 1288.55 元", resolved_arguments=self._resolved)
 
 
 def test_the_tool_receives_the_identity_only_as_a_context_object() -> None:
@@ -752,6 +778,44 @@ def test_resolve_gates_before_the_tool_runs() -> None:
     assert invocation.result.facts == ("标准是 500 元",)
     assert tool.calls[-1]["arguments"] == {"query": "差旅标准"}
     assert tool.calls[-1]["arguments"] is not invocation.arguments
+
+
+def test_the_recorded_arguments_carry_the_resolved_value_not_the_sentinel() -> None:
+    """定案 12 的落点：哨件进去、**具体值**进轨迹，而工具收到的仍是模型原文。
+
+    三条断言各挡一种坏法：没替掉（`current` 进审计等于没记，两个月后没人知道查的是哪个月）、
+    闸先于工具翻译（`select` 若自己读时钟，就把时钟塞进了参数闸，且「哪个月」有两个答案）、
+    交出一个可变映射（轨迹与实际执行共享字典，任一侧改动另一侧看不见）。
+    """
+    tool = _Translator({"period": "2026-12"})
+    resolved = ToolRegistry([tool]).resolve("expense_report")
+
+    invocation = resolved.call({"period": "current"}, _context())  # type: ignore[union-attr]
+
+    assert invocation.arguments == {"period": "2026-12"}
+    assert [call["arguments"] for call in tool.calls] == [{"period": "current"}]
+    with pytest.raises(TypeError):
+        invocation.arguments["period"] = "2027-01"  # type: ignore[index]
+
+
+def test_a_tool_cannot_widen_the_recorded_arguments_beyond_its_declaration() -> None:
+    """越界键抛**裸 ValueError**：模型写不出这个键，回灌重问只是白烧一次配额。
+
+    走 `ToolArgumentError` 那一族的话术会教模型「去掉这个参数再试」，而这里的成因是工具作者
+    多回了一个键——模型照做也还是错。更坏的分支是**不抛**：`audit_log.detail` 从这份参数渲染，
+    于是出现一个从没被注册期身份闸判过的参数名（定案 7 的绕行路径，且运行时零报错）。
+
+    末尾断 `tool.calls` 非空是**已认的次序**，不是漏网：翻译只能发生在工具内部，闸必然排在
+    它之后。这条用例挡的是「越界键进了轨迹」，不是「工具白跑了一次」。
+    """
+    tool = _Translator({"period": "2026-12", "user_id": 999})
+    resolved = ToolRegistry([tool]).resolve("expense_report")
+
+    with pytest.raises(ValueError, match="未声明的参数") as caught:
+        resolved.call({"period": "current"}, _context())  # type: ignore[union-attr]
+
+    assert not isinstance(caught.value, ToolArgumentError)
+    assert [call["arguments"] for call in tool.calls] == [{"period": "current"}]
 
 
 def test_the_registry_binds_the_declaration_it_audited() -> None:
