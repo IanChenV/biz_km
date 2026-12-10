@@ -108,9 +108,12 @@ def refusal_text(reason: RefusalReason) -> str:
     if reason is RefusalReason.MODEL_EXHAUSTED:
         return "生成服务暂时不可用，以下来源可供自行查阅。"
     if reason is RefusalReason.TOOL_QUERIES_UNRESOLVED:
-        # 与 `MODEL_EXHAUSTED` 同一族：**交出已收集的来源**，只说这部分确认不了。
         # 说成「知识库里没有相关内容」是把内部系统的故障推到知识库头上，处置人就此错位。
-        return "内部系统的查询没有及时返回，这部分信息暂时无法确认；以下来源可供先行查阅。"
+        # **话术里不写「以下来源可供先行查阅」**：这一档的唯一发处（`agent/nodes.py` 的第一道闸）
+        # 判的是「零证据 且 有工具侧降级码」，来源集恒空，那句承诺每说一次就假一次。来源的交付
+        # 走结构而不是句子——`AnswerOutcome.citations` 由 P6 的响应装配渲染，将来若有
+        # 「带来源发这一档」的生产者，改的是那一条话术而不是提前在这里许愿。
+        return "内部系统的查询没有及时返回，这部分信息暂时无法确认。"
     if reason is RefusalReason.STREAM_ABORTED:
         # 正常路径下调用方不会走到这里（那一档交的是真正文）。留这一支是为了让上面的
         # 「每条都显式列出」成立，也挡住将来有人把 stream_aborted 挪进 SPOKEN_REFUSALS 时

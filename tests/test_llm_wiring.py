@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from pydantic import ValidationError
 
@@ -13,8 +15,10 @@ from kb.llm.embeddings import EmbeddingSpec
 from kb.llm.policy import RetryPolicy, TimeoutPolicy
 from kb.llm.rerank import RerankSpec
 from kb.llm.wiring import (
+    agent_mcp_allowed_tools_from_settings,
     breaker_policy_from_settings,
     chat_spec_from_profile,
+    decision_chat_spec_from_profile,
     default_profile_from_settings,
     embedding_retry_policy_from_settings,
     embedding_spec_from_settings,
@@ -159,6 +163,26 @@ def test_chat_spec_projects_every_profile_field_that_shapes_the_request() -> Non
     assert chat_spec_from_profile(_profile(enable_thinking=True)).enable_thinking is True
 
 
+def test_the_decision_spec_overrides_thinking_and_nothing_else() -> None:
+    """决策档 = 生成档**只**在 `enable_thinking` 上不同，其余逐字段相等。
+
+    两个方向各有静默失败。不覆盖思考模式：决策步走非流式，而外部口径称思考模式要求增量流式
+    （计划 R2），症状是「决策整条路 400 → `FAIL_FAST` → 每次问答 502」，排查的人会先翻图装配。
+    反过来若把它写成手工重建的字段清单（而不是 `replace`），日后 `ModelProfile` 加一个影响请求的
+    字段，生成侧带上了、决策侧静默少带——`== ` 这一条正是那个漂移的探测器，故断的是**整份相等**
+    而不是逐个字段。正对照取生成侧同档位：`chat_spec_from_profile` 那边思考模式确实是 True，
+    说明 False 是我们**盖掉**的，不是两处都读不到档位。
+    """
+    profile = _profile(enable_thinking=True, temperature=1.1, max_output_tokens=321)
+
+    decision = decision_chat_spec_from_profile(profile)
+    generative = chat_spec_from_profile(profile)
+
+    assert decision.enable_thinking is False
+    assert generative.enable_thinking is True
+    assert replace(decision, enable_thinking=True) == generative
+
+
 def test_rerank_spec_takes_the_model_from_the_profile_not_the_settings_default() -> None:
     """两个来源各给一个不同的模型名，才看得出接的是哪一根线。
 
@@ -232,6 +256,23 @@ def test_the_rerank_base_accessor_hands_out_the_rerank_key_not_the_chat_one() ->
         )
 
 
+def test_the_mcp_allowlist_is_stripped_but_keeps_order_and_duplicates() -> None:
+    """逐项 strip、丢空项，但**保序且不去重**。
+
+    三个形状各自都是一种「看起来已经对了」：带空格的名字进白名单后匹配不到任何工具，而
+    `adapt` 的 `unused` 会把它报成「白名单写了但远端没这个工具」——把一个手改 `.env` 的空格
+    指认成一次上游缺工具。丢空项挡的是尾随逗号：`"".split(",")` 交出 `[""]`，那个空串是一个
+    **谁都不可能匹配上**的名字，会永远挂在 `unused` 里。反过来不去重是刻意的——`adapt` 按
+    `frozenset` 判存在性（重复不影响放行），而 `unused` 要按运维**写下的次序**回报，去重会吃掉
+    「同一个工具写了两遍」这条线索。正对照是空字符串那一支：清空旋钮必须得到空集而不是一个
+    装着空串的一元组，否则「没配白名单」与「配了一个空名字」在闸门里同形。
+    """
+    assert agent_mcp_allowed_tools_from_settings(
+        build(agent_mcp_allowed_tools=" crm.search , crm.fetch,, crm.fetch ")
+    ) == ("crm.search", "crm.fetch", "crm.fetch")
+    assert agent_mcp_allowed_tools_from_settings(build(agent_mcp_allowed_tools="")) == ()
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -265,3 +306,8 @@ def test_defaults_are_self_consistent() -> None:
     assert chat_spec_from_profile(default_profile_from_settings(settings)).max_output_tokens > 0
     assert rerank_spec_from_profile(default_profile_from_settings(settings), settings).model
     assert rerank_retry_policy_from_settings(settings).max_attempts >= 1
+    # 两个 agent 侧翻译者在默认值下也要真的跑一次：P6 的装配点是它们唯一的调用者，
+    # 「起不来」如果等到那时才现形，报错会指向 REST 进程而不是配置。
+    decision = decision_chat_spec_from_profile(default_profile_from_settings(settings))
+    assert decision.enable_thinking is False
+    assert agent_mcp_allowed_tools_from_settings(settings) == ()

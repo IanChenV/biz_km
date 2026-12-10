@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from langchain_core.messages import AIMessage, BaseMessage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage, ChatCompletionMessageToolCall
 from openai.types.chat.chat_completion import Choice
 from sqlalchemy.orm import Session
@@ -41,12 +42,15 @@ __all__ = [
     "MODEL",
     "ChatChunk",
     "ChatStub",
+    "DecisionStub",
     "DecisionTransportStub",
     "EmbeddingsClientStub",
     "IndexStub",
     "SearchStub",
     "StreamUpstream",
     "StubEmbedder",
+    "assistant_with_calls",
+    "assistant_with_text",
     "chat_completion",
     "dim_of_schema",
     "embedding_spec",
@@ -684,3 +688,72 @@ def plant_vectorizable(
         )
     session.flush()
     return SimpleNamespace(tenant=tenant, kb=kb, document=document, version=version, chunks=chunks)
+
+
+def assistant_with_calls(
+    calls: Sequence[tuple[str, dict[str, Any], str]],
+    *,
+    content: str = "",
+) -> AIMessage:
+    """一条带 `tool_calls` 的助手消息，形状取 langchain 规范化**之后**的样子。
+
+    写成 `(name, args, id)` 三元组的清单而不是原样 dict：`args` 在 langchain 侧是**已解析的
+    字典**（② 实测），替身造一个 `arguments` JSON 串反而不像上游会给的东西。`content` 默认
+    空串而不是 None——`AIMessage(content=None)` 被 pydantic 直接拒（实测）。
+    """
+    return AIMessage(
+        content=content,
+        tool_calls=[
+            {"name": name, "args": dict(args), "id": call_id, "type": "tool_call"}
+            for name, args, call_id in calls
+        ],
+    )
+
+
+def assistant_with_text(content: str) -> AIMessage:
+    """一条不再要工具的助手消息（收尾那一拍的形状）。"""
+    return AIMessage(content=content)
+
+
+class DecisionStub:
+    """假 `ToolDecisionClient`：按脚本交响应，并记下每一拍**真正收到的**历史。
+
+    与 `test_llm_toolcall.py` 那份私有 `DecisionStub` 同形但用途不同：那一份钉的是
+    `decide_turn` 的传输契约（异常怎么进脚本），这一份给 `services/agent` 的节点与图用例吃，
+    因此多带两个观测面——
+
+    - `calls` 存的是 `tuple(messages)`，所以 R7 那条「摘完之后替身收到的历史真的变短」
+      有地方可断（断意图不算断结果）。
+    - 脚本**越界取末项**而不是抛：图用例里「一直要工具、直到软闸掐掉」是一个上界未知的
+      循环，逼每个用例写够条数会把用例变成在数实现步数。要钉「恰好 N 拍」的用例读
+      `hop_count`，比脚本长度更直白。
+    - 脚本项是异常实例时**抛出**而不是返回——`run_call` 的重试环由它驱动。
+    """
+
+    def __init__(self, script: Sequence[Any]) -> None:
+        self.script = list(script)
+        self.calls: list[tuple[str, tuple[BaseMessage, ...], tuple[Any, ...], bool]] = []
+
+    def invoke(
+        self,
+        model: str,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[Any] = (),
+        *,
+        parallel_tool_calls: bool = False,
+    ) -> AIMessage:
+        self.calls.append((model, tuple(messages), tuple(tools), parallel_tool_calls))
+        step = self.script[min(len(self.calls) - 1, len(self.script) - 1)]
+        if isinstance(step, BaseException):
+            raise step
+        if not isinstance(step, AIMessage):
+            raise AssertionError(f"脚本第 {len(self.calls)} 项不是 AIMessage：{step!r}")
+        return step
+
+    @property
+    def hop_count(self) -> int:
+        return len(self.calls)
+
+    @property
+    def histories(self) -> list[tuple[BaseMessage, ...]]:
+        return [entry[1] for entry in self.calls]

@@ -13,6 +13,7 @@ policy.py 与 breaker.py 不需要知道 Settings 的存在，Settings 也不必
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from ..domain.model_profile import ModelProfile, build_default_profile
@@ -98,6 +99,44 @@ def chat_spec_from_profile(profile: ModelProfile) -> ChatSpec:
         max_output_tokens=profile.max_output_tokens,
         enable_thinking=profile.enable_thinking,
     )
+
+
+def decision_chat_spec_from_profile(profile: ModelProfile) -> ChatSpec:
+    """决策步（一次**非流式** + tools 的补全）的 `ChatSpec`：档位投影，但思考模式恒关。
+
+    恒 `enable_thinking=False` 而不是跟随档位，是一条设计约束而非偏好：本轮的决策走非流式，
+    而外部文档称思考模式要求增量流式、且思考模式下 `tool_choice:"required"` 直接 400
+    （计划 R2）。若某个档位把 `enable_thinking` 打开，症状不是报错而是「决策步整条路 400」
+    → `BAD_REQUEST → FAIL_FAST` → 每次问答 502，而排查的人会先去翻图装配。
+    探针量完若证明「思考模式 + 非流式 tools」在默认模型上可行，改的是**这一行**，
+    不是往 `ModelProfile` 里加一个 agent 专用字段（那会把「答案质量旋钮」与「传输形状」
+    重新搅回同一个对象里，正是 `chat_spec_from_profile` 上面那段口径要避免的）。
+
+    走 `dataclasses.replace` 而不是重写一遍字段清单：后者就是那条口径点名的「新增一个影响
+    请求的档位字段必须同时出现在两处」——重写之后新字段只会出现在生成侧，决策侧静默少带。
+
+    **`TimeoutPolicy` 不在这里翻**：决策与生成共用 `timeout_policy_from_settings` 那四个键。
+    非流式下 `first_token_seconds` 与 `inter_chunk_seconds` 语义上退化成一个「整段上限」，
+    再开一套决策超时就是两个数互相解释同一跳请求。
+    """
+    return replace(chat_spec_from_profile(profile), enable_thinking=False)
+
+
+def agent_mcp_allowed_tools_from_settings(settings: Settings) -> tuple[str, ...]:
+    """把逗号分隔的 MCP 全名清单翻成 `agent/mcp.py` 收的序列。
+
+    拆分留在这里而不是搬进 `services/agent/`（定案 8：那一层拿不到 `Settings`，也就拿不到
+    「这个键原本是字符串」这件事）。三条都会写错：
+
+    - **逐项 strip**：`"a, b"` 里那条带空白的名字匹配不到任何工具，而 `adapt` 的 `unused`
+      会把它报成「白名单写了但没接到」——读起来像远端缺工具，实际是我们自己的空格。
+    - **丢掉空项**：尾随逗号与连续逗号是手改 `.env` 的常态，留一个空串进 allowlist 就是
+      一个谁都不可能匹配上的名字。
+    - **保序不去重**：`adapt` 那边按 `frozenset` 判存在性，而 `unused` 要按**运维写的次序**
+      回报，去重会吃掉「你把同一个工具写了两遍」这条线索。
+    """
+    parts = (raw.strip() for raw in settings.agent_mcp_allowed_tools.split(","))
+    return tuple(name for name in parts if name)
 
 
 def rerank_spec_from_profile(profile: ModelProfile, settings: Settings) -> RerankSpec:

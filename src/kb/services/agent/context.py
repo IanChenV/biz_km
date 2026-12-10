@@ -17,16 +17,24 @@
    那份展开结果的载体（复用而不是新造身份抽象——多一个身份类型就多一个「两套判据各自演进」的
    机会）。本层只**携带**它，可见性仍然只在 `acl` 一处判：工具的 `citations` 走 `load_citations`
    那道 MySQL 闸，`kb_search` 走检索层已有的过滤。
+4. **`request_id` 的宽度在这一层挡。** 它是 `audit_log.request_id` 的列宽，而它的来源是**上游
+   trace 头**（P6 之后是外部可控字节）。不挡的下场是 SQLite 全绿、真库 INSERT 撞 1406，
+   且报错发生在审计行而不是问答上——排查的人会先查权限，不会先查一个请求头。
+   `actor_id` 反过来**不需要**闸：它是 `FK user.id`，`_require_positive` 之后落不进列只可能是
+   那个用户根本不存在，那是引用完整性在说话而不是宽度。
 
 `session` 在这里是**同步** `Session`，与 `services/indexing` 同一取向（理由见其 docstring：
 worker 侧本来就是同步进程）。它是只读用的——工具写库属 P6，届时要么走 `queue`，要么把这条
 字段的语义收紧成「只读投影」，不许在这里悄悄开始写。
 
-**一条现在靠约定、⑤ 笔要变成结构的约束**：这张对象会被若干工具与图节点共享引用，而同步
-`Session` 既不是线程安全也不是可重入事务。本轮的工具执行**按 `tool_calls` 原序串行**，所以
-共用一条 `Session` 是安全的；把工具改成并行分支（LangGraph 在同一超步里天然可以）就会得到
-`InvalidRequestError` 或半截回滚。届时这个字段要换成**工厂**而不是实例——先例是
-`workers/heartbeat.py`：Session 工厂必须由调用方注入，不能从 `session.get_bind()` 自己造。
+**串行是一条结构约束，不是性能取舍**：这张对象会被若干工具与图节点共享引用，而同步 `Session`
+既不是线程安全也不是可重入事务。⑤ 落地的 `tools` 节点按 `tool_calls` **原序串行**执行
+（`tests/test_agent_nodes.py::test_the_tools_node_runs_the_calls_in_declared_order` 钉的就是
+这条顺序，另外它还钉「审计 `step` 序 == 副作用序」——`audit_log.created_at` 只有秒精度，
+那一列里的整数是唯一能定序的东西）。把工具改成并行分支（LangGraph 在同一超步里天然可以）
+就会得到 `InvalidRequestError` 或半截回滚，且测试会先红在轨迹稠密性上而不是炸在库里。
+真要并行，这个字段得先换成**工厂**而不是实例——先例是 `workers/heartbeat.py`：Session 工厂
+必须由调用方注入，不能从 `session.get_bind()` 自己造。
 """
 
 from __future__ import annotations
@@ -38,6 +46,17 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from kb.services.retrieval.principals import PrincipalView
+
+#: `audit_log.request_id` 的列宽（`db/models/audit.py` 的 `String(64)`）。
+#:
+#: 这里**照数值复制**而不是 import 模型常量，与 `chunking/draft.py` 同一条取向：这一层不把
+#: ORM 类型带进运行时 import 图（`sqlalchemy` 今天只有 TYPE_CHECKING 一处，AST 用例的注释
+#: 就是按那个写的）。漂移由 `tests/test_agent_context.py` 反射 `AuditLog.request_id.type.length`
+#: 钉住——**这比行号注释可靠**：`draft.py` 那句「对齐 content.py:267」早就指错了（定义在 276），
+#: 而行宽反射不会因为别人插了几行注释就骗人。
+#:
+#: 45 与 255 两列（`ip` / `user_agent`）本轮不写，属 P6 的 HTTP 装配面。
+REQUEST_ID_MAX_CHARS = 64
 
 
 def _require_positive(name: str, value: int) -> int:
@@ -103,6 +122,13 @@ class ActorContext:
         if not isinstance(self.request_id, str) or not self.request_id.strip():
             msg = "request_id 不能为空：审计轨迹靠它把一次问答的若干工具行串起来"
             raise ValueError(msg)
+        if len(self.request_id) > REQUEST_ID_MAX_CHARS:
+            # 不回显长度之外的内容：`request_id` 来自上游 trace 头，那是一个外部可控的字节串。
+            # 判的是**字符数**而不是字节数——列宽是 `String(64)`，utf8mb4 下按字符计。
+            # 能在构造期挡住的，不留到 INSERT 撞 1406：那时报错发生在审计行上而不是问答上，
+            # 排查的人会先查权限而不是先查一个 HTTP 头。
+            msg = f"request_id 超过 {REQUEST_ID_MAX_CHARS} 个字符，装不进 audit_log.request_id"
+            raise ValueError(msg)
 
 
-__all__ = ["ActorContext"]
+__all__ = ["REQUEST_ID_MAX_CHARS", "ActorContext"]

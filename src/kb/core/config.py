@@ -116,6 +116,42 @@ class Settings(BaseSettings):
     # 往后推；上界与 embedding 同口径（`le=5`），挡的是「一次问答里重排占的往返比生成还多」。
     rerank_max_attempts: int = Field(default=2, ge=1, le=5)
 
+    # --- Agentic 问答（Supervisor + 工具）---
+    # 这一组数的**默认值全是政策选择，不是实测结论**：本机没有真业务系统、也没有真 MCP
+    # server，`tools/probe_tool_calling.py` 量的是上游对 tools 的支持度，量不出「一次问答该调
+    # 几次」。所以每个数旁边写的是它想挡的那件事，改它的人要连那句一起改。
+    #
+    # `agent_max_tool_calls` 是**预算的计量单位**（工具调用条数，不是轮数），`evaluate` 的软闸与
+    # `reflow` 的第 4 道闸读的都是它。上界 16 与 `embedding_batch_size` 的 `le=256` 同一族理由：
+    # 超了不会报错，只是让「一次问答烧的上游请求数」脱离任何容量口径——16 次决策加 16 次工具
+    # 已经远超任何合理的用户等待预算，写在这儿是为了让 P6 调参的人先看见有一条线。
+    # 0 是**合法值**（关掉工具，退回一次检索直接作答），不是「无上限」——后者会让一次漏配
+    # 变成全放开，与 `quota_exhausted` 里 `limit <= 0` 的判读刻意一致。
+    agent_max_tool_calls: int = Field(default=3, ge=0, le=16)
+    # 一次问答的**总墙钟**。它必须大于 `llm_total_budget_seconds`：等于或小于意味着第一次决策
+    # 就可能被截断，那这个旋钮的作用就从「兜住失控的循环」变成「随机掐掉正常请求」。
+    # 180 = 4 次模型往返各烧满 45 秒，**刻意不覆盖最坏情况**（最坏是
+    # `(agent_max_tool_calls + 2) 次决策 + 1 次生成`，按默认档约 270 秒）：deadline 在节点间生效
+    # （`nodes.py` 口径 4），过冲上界是一整轮，而用户等待上限是产品口径不是推理口径。被截断的
+    # 产物是「带 `steps_exhausted` 的、用已收集证据作答」，不是一条 502。
+    agent_total_budget_seconds: float = Field(default=180.0, gt=0)
+    # 回灌给**决策模型**的工具正文上限（字符）。它挡的是 R7 那条真风险：决策历史单调增长，
+    # 而 `run_call` 拿到 `SHRINK_CONTEXT` 时不执行缩窗，直接上抛 → 越问越容易 502。
+    # 1200 ≈ 一轮一条引用的正文规模；三档默认配额跑满是三条，加上问句与提示前缀约 4k token。
+    # 与 `agent_facts_max_chars` 是**两个闸两个码**（定案 14）：这一条截了发
+    # `tool_output_truncated`（模型没看全），那一条截了发 `facts_truncated`（我们把结论丢了）。
+    agent_tool_result_max_chars: int = Field(default=1200, ge=1, le=20000)
+    # 送进最终提示的**业务事实**上限（字符）。判定行恒排在明细行之前，所以从尾部截天然先丢明细；
+    # 连判定行都装不下时 `facts` 聚合处发 `facts_truncated`，装配侧再按「facts 非空但无判定行」
+    # 发 `facts_dropped`。给一个比 `agent_tool_result_max_chars` 更宽的数是有意的：事实是
+    # 我们自己渲染的精简结论，比原始正文密。
+    agent_facts_max_chars: int = Field(default=2000, ge=1, le=20000)
+    # MCP 工具白名单，**逗号分隔的全名**（`{server}_{tool}`，前缀由桥自己拼）。
+    # 用 `str` 而不是 `list[str]`：pydantic-settings 对复杂类型走 `json.loads`，于是运维要写
+    # `["crm_search"]` 而不是 `crm_search`——一个「照别的清单格式写就静默不生效」的格式陷阱。
+    # 空串 = **一个都不接**（默认全拒，`agent/mcp.py` 口径 1）；拆分与 strip 归 wiring。
+    agent_mcp_allowed_tools: str = ""
+
     # --- 企业微信 ---
     wecom_corp_id: str = ""
     wecom_agent_id: str = ""
@@ -154,6 +190,22 @@ class Settings(BaseSettings):
             raise ValueError("BREAKER_MAX_OPEN_SECONDS 必须不小于 BREAKER_OPEN_SECONDS")
         if self.llm_fallback_model and self.llm_fallback_model.strip() == self.llm_model:
             raise ValueError("LLM_FALLBACK_MODEL 不能与 LLM_MODEL 相同")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_agent_budget(self) -> Settings:
+        """agent 的总墙钟必须**大于**单步的模型预算，否则这条链一步都跑不完。
+
+        与 `_validate_chunk_budget` 同一族：跨字段矛盾要在构造期结束。这里的坏配置**不报错**
+        也能起进程，症状是每次问答都被 deadline 掐在第一次 `evaluate` 上，交出一条
+        `steps_exhausted` 的降级答案——运维看到的是「模型答得差」，而实际是两行数对不上。
+        报错文本按仓库纪律点出**两个** env 键名：只说一个，读报错的人会去改错的那个旋钮。
+        """
+        if self.agent_total_budget_seconds <= self.llm_total_budget_seconds:
+            raise ValueError(
+                "AGENT_TOTAL_BUDGET_SECONDS 必须大于 LLM_TOTAL_BUDGET_SECONDS"
+                f"（收到 {self.agent_total_budget_seconds} 与 {self.llm_total_budget_seconds}）"
+            )
         return self
 
     @model_validator(mode="after")

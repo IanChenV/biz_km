@@ -97,6 +97,16 @@ _CONSTRAINED_PAIRS: tuple[tuple[dict[str, object], tuple[str, ...]], ...] = (
         {"chunk_max_tokens": 80, "chunk_min_tokens": 512},
         ("CHUNK_MIN_TOKENS", "CHUNK_MAX_TOKENS"),
     ),
+    (
+        {"agent_total_budget_seconds": 5, "llm_total_budget_seconds": 45},
+        ("AGENT_TOTAL_BUDGET_SECONDS", "LLM_TOTAL_BUDGET_SECONDS"),
+    ),
+    (
+        # 相等也拒：等于单步预算意味着第一次决策就能把整条问答的额度吃光，
+        # 也就是「这个上限存在的意义（兜住失控循环）」被一个数抹掉。
+        {"agent_total_budget_seconds": 45, "llm_total_budget_seconds": 45},
+        ("AGENT_TOTAL_BUDGET_SECONDS", "LLM_TOTAL_BUDGET_SECONDS"),
+    ),
 )
 
 
@@ -131,6 +141,8 @@ def test_contradictory_budgets_fail_at_construction(
         {"breaker_open_seconds": 30, "breaker_max_open_seconds": 300},
         {"llm_model": "qwen-x", "llm_fallback_model": "qwen-y"},
         {"chunk_max_tokens": 512, "chunk_min_tokens": 80},
+        {"agent_total_budget_seconds": 180, "llm_total_budget_seconds": 45},
+        {"agent_total_budget_seconds": 46, "llm_total_budget_seconds": 45},
     ],
 )
 def test_matching_budgets_are_accepted(overrides: dict[str, object]) -> None:
@@ -182,3 +194,68 @@ def test_embedding_budget_violations_name_the_field_they_came_from(
         build(**{field: value})
 
     assert field in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# Agentic 问答的五个旋钮：单边界取值
+# ---------------------------------------------------------------------------
+
+#: 「刚好在闸口上」的取值。与 `_EMBEDDING_EDGES` 同一形状：只测中间值就测不出 `le` 写成 `lt`。
+_AGENT_EDGES: tuple[tuple[str, object], ...] = (
+    # 0 在**这里**是合法值，与 `embedding_batch_size=0` 是越界恰好相反，且两侧都不报错：
+    # `agent_max_tool_calls=0` 读作「一条工具都不许发」（退回纯检索问答），而
+    # `quota_exhausted` 对 `limit <= 0` 返回 True，所以 0 真的关得掉。若这里改成 `ge=1`，
+    # 想临时关掉业务工具就只能把一个非零数配成零之外的别的含义，那道闸也就失去唯一的关闭口径。
+    ("agent_max_tool_calls", 0),
+    ("agent_max_tool_calls", 16),
+    ("agent_total_budget_seconds", 46.0),
+    ("agent_tool_result_max_chars", 1),
+    ("agent_tool_result_max_chars", 20000),
+    ("agent_facts_max_chars", 1),
+    ("agent_facts_max_chars", 20000),
+    ("agent_mcp_allowed_tools", ""),
+)
+
+#: 越界值。`0` 那一族仍然是「不抛就等于一个永远不会满足的预算」，只有 `agent_max_tool_calls`
+#: 例外（见上）。
+_AGENT_VIOLATIONS: tuple[tuple[str, object], ...] = (
+    ("agent_max_tool_calls", -1),
+    ("agent_max_tool_calls", 17),
+    ("agent_total_budget_seconds", 0),
+    ("agent_total_budget_seconds", -1.0),
+    ("agent_tool_result_max_chars", 0),
+    ("agent_tool_result_max_chars", 20001),
+    ("agent_facts_max_chars", 0),
+    ("agent_facts_max_chars", 20001),
+)
+
+
+@pytest.mark.parametrize(("field", "value"), _AGENT_EDGES)
+def test_agent_knobs_at_their_edges_are_accepted(field: str, value: object) -> None:
+    assert getattr(build(**{field: value}), field) == value
+
+
+@pytest.mark.parametrize(("field", "value"), _AGENT_VIOLATIONS)
+def test_agent_knob_violations_name_the_field_they_came_from(field: str, value: object) -> None:
+    """与 embedding 那一族同一条纪律：越界当场炸，且报错点得出是哪个字段。
+
+    `AGENT_FACTS_MAX_CHARS=0` 收下以后不是启动失败，是「每一条业务事实都被折掉」——
+    超标明细从答案里消失而答案照出，运维看到的是模型答得差。那一串里没有 env 键名。
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        build(**{field: value})
+
+    assert field in str(excinfo.value)
+
+
+def test_the_agent_defaults_leave_room_for_the_llm_budget() -> None:
+    """默认值本身必须过这条跨字段闸。
+
+    两个数各自合法而合起来配坏，是这一族校验唯一还没覆盖的形状：把
+    `AGENT_TOTAL_BUDGET_SECONDS` 的默认调到 30 以下，进程照样起、`make test` 里除了这条
+    没有一处会红，而线上每次问答都在第一次 `evaluate` 上被掐断。
+    """
+    settings = build()
+
+    assert settings.agent_total_budget_seconds > settings.llm_total_budget_seconds
+    assert settings.agent_max_tool_calls == 3

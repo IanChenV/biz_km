@@ -56,24 +56,25 @@ _MESSAGE_CONSTRUCTORS: frozenset[str] = frozenset({"AIMessage", "ToolMessage", "
 
 #: agent 层够得到的**非标准库**前缀（标准库按 `sys.stdlib_module_names` 机械放行）。
 #:
-#: `sqlalchemy` 那一条只为 `ActorContext.session` 存在（同步 `Session`，与
-#: `services/indexing` 同一取向），且只是 TYPE_CHECKING import。
+#: 两条第三方各有一个必须回答的问题，答案不同，而且都是设计不是遗漏：
 #:
-#: **`langgraph` 与 `langchain_mcp_adapters` 今天都不在这里**，加的时候会被下面那条
-#: 「第三方恰好只有 sqlalchemy」的用例顶红。那不是误报：两个包都**不在 `_BANNED_PREFIXES`
-#: 里**（禁线挡的是供应商 SDK 与其传输层，不是编排框架），所以「它们能不能进 agent 层」是一个
-#: 需要显式回答的问题，而不是默认放行。
+#: - **`sqlalchemy` 在这里**，只为 `ActorContext.session` 存在（同步 `Session`，与
+#:   `services/indexing` 同一取向），且只是 TYPE_CHECKING import——运行时不进场，AST 看得见。
+#: - **`langgraph` 在这里**（⑤）：`StateGraph` / `add_messages` / 那三个节点常数是图的骨架，
+#:   没有别的通路。但它进名单**只进到这里为止**——`langgraph.checkpoint` 一族不在任何模块出现，
+#:   那是定案 6「本轮零持久化」的运行时投影，`compile(checkpointer=None)` 显式写出来是同一件事
+#:   的另一面。真有人接了 checkpointer，这条用例不会红，红的是那条显式传参（它带一段为什么）。
+#: - **`langchain_mcp_adapters` 不在这里**（④ 的裁定）：桥吃的是已归一化的发现清单
+#:   （`DiscoveredMcpTool`），因为协程化、内容块取文、`handle_tool_errors=False` 三件事都只在
+#:   装配点做得动（`mcp.py` 的模块 docstring 逐条记了实测形状）。真包 import 因此住在 P6 的装配点，
+#:   agent 层只定义契约。它是下面那条「不在名单里的第三方」用例的探针——**拿它而不是拿一个假包名**
+#:   来验判据，是因为它正是那条边界上唯一有人会因为「反正 MCP 要接」而顺手加进来的名字。
 #:
-#: ④ 已经回答过 `langchain_mcp_adapters` 那一半，答案是**不加**，而且这是设计而不是遗漏：
-#: 桥吃的是已归一化的发现清单（`DiscoveredMcpTool`），因为协程化、内容块取文、
-#: `handle_tool_errors=False` 三件事都只在装配点做得动（`mcp.py` 的模块 docstring 逐条记了
-#: 实测形状）。真包 import 因此住在 P6 的装配点，agent 层只定义契约。
-#:
-#: ⑤ 那一半的答案是**要加**：`StateGraph` / `add_messages` / `RemoveMessage` 是图的骨架，
-#: 没有别的通路。届时 `third_party == {"sqlalchemy", "langgraph"}` 是预期的红，改的是这一处
-#: 而不是放宽判据。
+#: 两个包都**不在 `_BANNED_PREFIXES` 里**（禁线挡的是供应商 SDK 与其传输层，不是编排框架），
+#: 所以「能不能进 agent 层」是一个需要显式回答的问题，而不是默认放行。
 _ALLOWED_NON_STDLIB: tuple[str, ...] = (
     "sqlalchemy",
+    "langgraph",
     "kb.core.errors",
     "kb.db",
     "kb.domain",
@@ -305,12 +306,19 @@ def test_the_allowlist_still_blocks_an_unlisted_third_party(tmp_path: Path) -> N
 
     今天的 agent 层全在名单内，所以把 `_ALLOWED_NON_STDLIB` 写成 `("langchain", "openai")`
     这种反向名单，上面那条守卫**照样绿**，而它声称的东西已经变了。这一条喂一个不在名单里的
-    第三方过去，要求它被算成违规——同时喂一条合法 kb import 作正对照，否则「判据永远判违规」
-    的写法也能过。
+    第三方过去，要求它被算成违规——同时喂两条合法 import（一个 kb、一个**已在名单里的第三方**）
+    作正对照，否则「判据永远判违规」的写法也能过。
+
+    ⑤ 把 `langgraph` 加进名单之后，探针不能再拿 `langgraph` 顶替——它现在会被放行。这里拿
+    `langchain_mcp_adapters`，并把 `langgraph` 一起塞进去当**放行侧的正对照**：于是这条同时钉住
+    「名单里的过去了」与「名单外的没过去」，两个方向缺一个都测不出判据写反。
     """
     probe = tmp_path / "allowlist_probe.py"
     probe.write_text(
-        "import langgraph.graph\nfrom kb.llm import toolcall\nimport re\n",
+        "import langchain_mcp_adapters.multi_server as mcp\n"
+        "import langgraph.graph\n"
+        "from kb.llm import toolcall\n"
+        "import re\n",
         encoding="utf-8",
     )
     flagged = [
@@ -319,11 +327,11 @@ def test_the_allowlist_still_blocks_an_unlisted_third_party(tmp_path: Path) -> N
         if module.split(".")[0] not in sys.stdlib_module_names
         and not module.startswith(_ALLOWED_NON_STDLIB)
     ]
-    assert flagged == ["langgraph.graph"]
+    assert flagged == ["langchain_mcp_adapters.multi_server"]
 
 
-def test_the_agent_layer_has_exactly_one_third_party_dependency() -> None:
-    """`sqlalchemy` 是唯一一个，写死成集合而不是「不许出现 SDK」。
+def test_the_agent_layer_has_exactly_two_third_party_dependencies() -> None:
+    """`{sqlalchemy, langgraph}`，写死成集合而不是「不许出现 SDK」。
 
     上一条按前缀放行，因此它挡不住「名单被加宽」。这一条按**实际用到的集合**断言相等：
     多一个第三方就红，而红的人必须先回答「agent 层为什么要依赖它」。
@@ -331,6 +339,14 @@ def test_the_agent_layer_has_exactly_one_third_party_dependency() -> None:
     `sqlalchemy` 那一条只有理由撑着：`ActorContext.session` 携带**同步** `Session`，与
     `services/indexing` 同一取向（那里已论证过为什么不是 `AsyncSession`）。它是
     TYPE_CHECKING import，运行时不进场，但 AST 看得见，所以它出现在这里是对的。
+
+    `langgraph` 是⑤ 的回答，且它只被两个文件 import（`graph.py` 的装配与 `state.py` 的
+    `add_messages`）——上面那个集合断言只看顶层包名，看不出这一点，也看不出「哪个文件在 import
+    它」。所以另有一条用例（`test_agent_graph.py::test_only_assembly_and_state_import_langgraph`）
+    按 AST 数 import 了它的模块，把「编排框架的 API 只许出现在装配处」写成事实。**不是按字面数
+    出现位置**：`evaluate.py` 与 `tool.py` 的 docstring 里逐字写着 `langgraph/graph/_branch.py:70`
+    这类出处，按字面数会把 prose 算成依赖（那条用例的第一版就是这么红的）。留一个空位是给
+    `langgraph.checkpoint`：本轮零持久化，那个子模块出现在这里就是定案 6 被推翻的地方。
     """
     third_party: set[str] = set()
     for path in _agent_modules():
@@ -338,7 +354,7 @@ def test_the_agent_layer_has_exactly_one_third_party_dependency() -> None:
             top = module.split(".")[0]
             if top not in sys.stdlib_module_names and not top.startswith("kb"):
                 third_party.add(top)
-    assert third_party == {"sqlalchemy"}
+    assert third_party == {"sqlalchemy", "langgraph"}
 
 
 # ---------------------------------------------------------------- 4. 演示数据不被包名空间接走
