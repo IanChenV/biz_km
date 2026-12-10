@@ -120,6 +120,113 @@ def test_a_name_that_means_what_to_look_for_passes(name: str) -> None:
     assert is_identity_name(name) is False
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        # 派生形：复数、`_ids`、`_no`、`_key`、`_name`、`_ref`、`_type`、`_flag`、`_list`。
+        # 这一批是「逐个字面量」名单必然漏的那一族——`operator` 在册、`operatorid` 在册，
+        # `operator_ids` 偏偏不在，而它不报错就是一次合法的越权查询。
+        "operator_ids",
+        "knowledge_bases",
+        "documents",
+        "versions",
+        "chunks",
+        "staff_names",
+        "owner_no",
+        "approver_key",
+        "user_refs",
+        "dept_type",
+        "tenant_flag",
+        "kb_list",
+        "role_names",
+        "member_id",
+        "permission_type",
+        "document_list",
+        "applicant",
+        "privilege",
+        "audience",
+        # 子串档：不在词尾的冒名写法，按 `endswith` 判就漏了。
+        "admin_override",
+        "impersonate_as",
+        "behalf_of_user",
+        "act_as",
+    ],
+)
+def test_a_derived_spelling_of_an_identity_field_is_also_refused(name: str) -> None:
+    assert is_identity_name(name) is True
+
+
+def test_the_rule_closes_the_whole_family_instead_of_the_named_spellings() -> None:
+    """结构判据的**产物**：每个词根的复数、单 id、多 id 三种写法一起被拒。
+
+    这条不重跑 `endswith`（那样是自证），它钉的是「名单从字面量集合换成词根加后缀」这件事
+    本身：把 `is_identity_name` 退回「只比整名」的实现，第一条后缀就会红。
+    短形走的是另一档（整名精确匹配），因此它们**不在**词根表里——`uid` 若按词尾判，
+    `guid` 与 `fluid` 会一起被误伤，而那是完全正常的字段名。
+    """
+    stems = gate_module._IDENTITY_STEMS
+    assert len(stems) == len(set(stems))  # 词根表不重（重了就是有人往两档里各写一遍）
+
+    for stem in stems:
+        assert is_identity_name(stem), stem
+        assert is_identity_name(f"{stem}_ids"), stem
+        assert is_identity_name(f"{stem.upper()}_{stem.title()}s"), stem  # 归一化在先
+
+    assert is_identity_name("uid") is True
+    assert is_identity_name("guid") is False
+    assert is_identity_name("fluid") is False
+    assert is_identity_name("hotel") is False  # `tel` 不是词根：差旅域里这是个正常字段
+
+
+def test_order_and_file_are_not_stems_on_purpose() -> None:
+    """`order_id` 是**被查的对象**，不是「谁在问」——把它拒掉，破口 B 就没有测试面了。
+
+    定案 13 破口 B 要的形状是「模型可以填 order_id，归属由 `OrderGateway.fetch` 挡」。若身份闸
+    顺手把 `order` 当词根，`order` 工具连注册都注册不上，而那次越权测试也无处安放。
+    `file_id` 同判：它是内容坐标里的**文件**，而我们收的是库/文档/版本级的授权，不靠参数名挡。
+    正对照在上面的用例里（`document_id` 被拒）：两者都按词尾判，区别只在名单里有没有这个根。
+    """
+    assert "order" not in gate_module._IDENTITY_STEMS
+    assert "file" not in gate_module._IDENTITY_STEMS
+
+    for name in ("order_id", "order_ids", "ORDER_ID", "file_id", "file_ids"):
+        assert is_identity_name(name) is False, name
+
+
+def test_no_pattern_is_empty_so_an_anonymous_name_is_not_an_identity() -> None:
+    """空名之所以不被报成身份字段，靠的是「三档比的都是非空串」——这个前提要单独钉。
+
+    `_IDENTITY_SUFFIXES` 里**有** `""`（那是「词根本身」那一档），所以 `folded.endswith(stem)`
+    对空 `folded` 成立与否，全看词根有没有空串：`"".endswith("")` 是 True，只要有任何一个
+    `stem + suffix` 塌成空串，`is_identity_name` 就会把**每个**名字（含 `query`）判成身份字段。
+    那是过度拒绝而不是放过越权，但它是「第一个真工具注册不上」的形状，且没人能从报错看出根因是
+    名单里多了一个空串——所以钉在这里，而不是在函数里加一道挡不住任何东西的空名早退。
+    """
+    patterns = {
+        stem + suffix
+        for stem in gate_module._IDENTITY_STEMS
+        for suffix in gate_module._IDENTITY_SUFFIXES
+    }
+    assert "" not in patterns
+    assert "" not in gate_module._IDENTITY_EXACT
+    assert "" not in gate_module._IDENTITY_MARKERS
+
+
+def test_a_name_that_folds_to_nothing_is_the_shape_gates_business() -> None:
+    """`"_"` 与 `"报销"` 归一后是空串，身份闸不表态，形状闸拒掉它。
+
+    报错要说清该修什么：一个「里没有 ASCII 字母数字」的名字被报成**身份字段**，读者会去删
+    参数、换成 `my_ref` 之类，而真正的修法是改成 ASCII 标识符。上一那条用例钉的是「为什么
+    这里返回 False」，这一条钉的是「返回 False 之后确实有人接住」。
+    """
+    for name in ("_", "报销", "---", "  ", ""):
+        assert canonical(name) == ""
+        assert is_identity_name(name) is False
+
+        with pytest.raises(ValueError, match="不合规"):
+            check_identifier("参数名", name)
+
+
 def test_the_shape_gate_is_what_catches_a_homoglyph() -> None:
     """同形字是归一化的**已知失效点**，所以它必须被形状闸而不是名单接住。
 

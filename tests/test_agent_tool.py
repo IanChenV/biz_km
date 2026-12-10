@@ -596,6 +596,52 @@ def test_a_non_string_parameter_name_is_rejected_at_registration() -> None:
         ToolSpec(name="order_query", description="查订单", parameters={None: {"type": "string"}})
 
 
+@pytest.mark.parametrize(
+    "pair",
+    [("file_id", "fileId"), ("file_id", "FILE_ID"), ("period", "pe-riod"), ("top_n", "topn")],
+)
+def test_two_spellings_of_one_parameter_are_one_declaration(pair: tuple[str, str]) -> None:
+    """两份只差大小写或分隔符的声明是**一个字段**，而 `select` 按精确键筛。
+
+    模型填中哪一份不由我们定：填另一份时，被消费的约束是**那份声明**的 `enum`，而我们把必填
+    写在了手上这一份上——「必填」变成一条没人执行的声明，缺参回灌的话术还在点名模型没见过的键。
+    形状闸与身份闸都挡不住这一支（两者都按 canonical 比对，两种写法要么都在册要么都不在），
+    所以只能在注册期关。正对照在下面：真正不同的两个名字照常注册。
+    """
+    left, right = pair
+
+    with pytest.raises(ValueError, match="归一化后同名") as caught:
+        ToolSpec(
+            name="order_query",
+            description="查订单",
+            parameters={left: {"type": "string"}, right: {"type": "string"}},
+        )
+
+    assert left in str(caught.value) and right in str(caught.value)  # 报错要点名**两个**写法
+    # 正对照：撞名的判据是归一化相等，不是「同长度」或「同前缀」这种粗糙近似
+    ToolSpec(
+        name="order_query",
+        description="查订单",
+        parameters={"file_id": {"type": "string"}, "folder": {"type": "string"}},
+    )
+
+
+def test_names_that_fold_to_nothing_are_refused_on_shape_not_on_collision() -> None:
+    """`"_"` 与 `"!"` 归一后都是空串，但它们该报的是**形状不合规**。
+
+    撞名的报错会把人指向「删掉一个写法」，而这里的修法是把名字改成 ASCII 标识符——两条报错
+    指向的是不同的修法，指错一侧的报错比没有报错更费时间。空串因此被排除在撞名表之外。
+    """
+    with pytest.raises(ValueError, match="不合规") as caught:
+        ToolSpec(
+            name="order_query",
+            description="查订单",
+            parameters={"_": {"type": "string"}, "!": {"type": "string"}},
+        )
+
+    assert "归一化后同名" not in str(caught.value)
+
+
 def test_an_unbounded_description_is_rejected_rather_than_sent_to_the_model() -> None:
     """描述是模型选工具的唯一依据：一条无界的远端描述挤掉的是别的工具的可见性。
 

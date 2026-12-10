@@ -38,127 +38,101 @@ ECHO_MAX_CHARS = 64
 #: 归一化时剥掉的「分隔符」——注意它剥的是**非** ASCII 字母数字，同形字因此落不进来（口径 2）。
 _NON_ALNUM = re.compile(r"[^0-9a-z]+")
 
-#: 落在「谁在问 / 能看哪些内容」这一语义上的参数名。身份进 schema 就是把授权边界交给模型填：
+#: 落在「谁在问 / 能看哪些内容」这一语义上的**词根**。身份进 schema 就是把授权边界交给模型填：
 #: `kb_search` 的 schema **只有一个 `query`**，多给一个 `kb_ids`，「他能不能看这篇」就由模型
-#: 说了算。名单按 canonical 形态存（无分隔符、全小写），宁滥勿缺——误伤的代价是「换个参数名」，
-#: 漏掉的代价是一次越权查询，两边不对称。
-_IDENTITY_FIELDS = frozenset(
+#: 说了算。名单宁滥勿缺——误伤的代价是「换个参数名」，漏掉的代价是一次越权查询，两边不对称。
+#:
+#: `order` 与 `file` **刻意不在里面**：`order_id` 是**被查的对象**而不是「谁在问」，而定案 13
+#: 破口 B 要的正是「模型可以填 order_id，归属由网关挡」。把它当身份词根拒掉，`order` 工具
+#: 就没法按 id 查单了——这一条由用例钉住，改判要连着破口 B 一起看。
+_IDENTITY_STEMS = (
+    # 人：企微（P7 身份源）的 `userid` / `open_userid` / `unionid` 与 `mobile` 一类能唯一指到
+    # 人的写法都在这里。让「按别人的 id 查」在结构上不成立是这一组存在的理由。
+    "user",
+    "actor",
+    "employee",
+    "empl",
+    "staff",
+    "login",
+    "workno",
+    "workid",
+    "operator",
+    "creator",
+    "owner",
+    "submitter",
+    "applicant",
+    "approver",
+    "member",
+    "email",
+    "phone",
+    "mobile",
+    # 租户与组织：跨租户越权与「查错部门」都在这里。
+    "tenant",
+    "org",
+    "corp",
+    "company",
+    "department",
+    "dept",
+    # 授权与可见性：`scope` / `visibility` 看着像检索调参，实际是「放开给谁看」。
+    "principal",
+    "role",
+    "permission",
+    "privilege",
+    "visibility",
+    "scope",
+    "audience",
+    # 库与文档坐标：它们决定「看哪些内容」，与身份同罪。
+    "kb",
+    "knowledgebase",
+    "document",
+    "doc",
+    "version",
+    "label",
+    "chunk",
+)
+
+#: 挂在词根**尾部**的派生形。复数必须在里面：`operator_ids` 与 `knowledge_bases` 是真实世界
+#: 最常见的两种写法，而逐个字面量的名单永远慢复数一步——`operator` 在册、`operatorid` 在册，
+#: `operator_ids` 偏偏是漏的那一个，且不报错。后缀表把这一族一次性闭掉。
+_IDENTITY_SUFFIXES = (
+    "",
+    "s",
+    "id",
+    "ids",
+    "no",
+    "nos",
+    "key",
+    "keys",
+    "name",
+    "names",
+    "ref",
+    "refs",
+    "type",
+    "types",
+    "flag",
+    "flags",
+    "list",
+    "lists",
+)
+
+#: 只能按**整名**命中的短形。它们不进词根表是有意的：`uid` 若按 `endswith` 判，`guid` 与
+#: `fluid` 会一起被拒；`openid` 一类拆成 `open` + `id` 就得让 `open` 这个普通动词进词根。
+_IDENTITY_EXACT = frozenset(
     {
-        # 人：包含企微（P7 身份源）的 `userid` / `open_userid` / `unionid` 与 `mobile` 一类
-        # 能唯一指到人的写法。让「按别人的 id 查」在结构上不成立是这一组存在的理由。
-        "user",
-        "userid",
         "uid",
-        "users",
-        "actor",
-        "actorid",
-        "employee",
-        "employeeid",
-        "emplid",
-        "staff",
-        "staffid",
-        "staffno",
-        "workno",
-        "workid",
-        "loginname",
-        "username",
-        "useremail",
-        "userkey",
-        "email",
-        "phone",
-        "mobile",
         "openid",
         "unionid",
         "openuserid",
-        "operator",
-        "operatorid",
-        "creator",
-        "creatorid",
-        "owner",
-        "ownerid",
-        "submitter",
-        "submitterid",
-        "applicant",
-        "applicantid",
-        "approver",
-        "approverid",
-        # 租户与组织：跨租户越权与「查错部门」都在这里。
-        "tenant",
-        "tenantid",
-        "org",
-        "orgid",
-        "corp",
-        "corpid",
-        "companyid",
-        "department",
-        "departmentid",
-        "dept",
-        "deptid",
-        # 授权与可见性：`scope` / `visibility` 看着像检索调参，实际是「放开给谁看」。
-        "principal",
-        "principalid",
-        "principalids",
-        "principalrefs",
-        "principals",
-        "role",
-        "roles",
-        "roleid",
-        "permission",
-        "permissions",
         "isadmin",
-        "admin",
-        "administrator",
-        "visibility",
-        "scope",
-        "audience",
-        # 库与文档坐标：它们决定「看哪些内容」，与身份同罪。
-        "kb",
-        "kbid",
-        "kbids",
-        "knowledgebase",
-        "knowledgebaseid",
-        "knowledgebaseids",
-        "document",
-        "documentid",
-        "documentids",
-        "docid",
-        "docids",
-        "versionid",
-        "versionids",
-        "label",
-        "labels",
-        "labelid",
-        "labelids",
-        "chunkid",
-        "chunkids",
+        "isowner",
+        "myorders",
+        "myexpenses",
     }
 )
 
-#: canonical 形态里出现这些片段就拒。精确名单只能一个一个数全名，而真实世界写的是
-#: `requester_user_id` / `target_dept_ids` / `admin_flag` / `on_behalf_of` 这类组合。
-_IDENTITY_MARKERS = (
-    "userid",
-    "userids",
-    "actorid",
-    "employeeid",
-    "staffid",
-    "tenantid",
-    "orgid",
-    "corpid",
-    "principalid",
-    "departmentid",
-    "deptid",
-    "labelid",
-    "knowledgebaseid",
-    "documentid",
-    "versionid",
-    "chunkid",
-    "roleid",
-    "admin",
-    "impersonat",
-    "onbehalfof",
-    "asuser",
-)
+#: 按**子串**命中的片段：语义太窄，出现在任何位置都只可能是在表达身份或冒名，而它们常常不在
+#: 词尾（`admin_override` 的尾部是 `override`，按 `endswith` 判就漏了）。
+_IDENTITY_MARKERS = ("admin", "impersonat", "behalf", "asuser", "actas")
 
 
 def canonical(name: str) -> str:
@@ -167,11 +141,26 @@ def canonical(name: str) -> str:
 
 
 def is_identity_name(name: str) -> bool:
-    """这个名字是不是在试图表达「谁」或「能看哪些」。"""
+    """这个名字是不是在试图表达「谁」或「能看哪些」。
+
+    三档判据各有不可替代的一档：整名（短形）、词尾（词根加后缀）、子串（冒名片段）。
+
+    归一后为空串的名字（`"_"` / `"报销"`）在这里返回 False，**不是因为有一道显式空名检查**，
+    而是因为三档都比的是非空串：`_IDENTITY_EXACT` 与 `_IDENTITY_MARKERS` 里没有空串，而
+    `folded.endswith(stem + suffix)` 里每个 `stem + suffix` 都非空（后缀表虽含 `""`，词根表
+    不含）。「没有空模式」由 `test_no_pattern_is_empty_so_an_anonymous_name_is_not_an_identity`
+    钉住——那才是这条判据成立的前提。方向也要记着：真塞进一个空模式，`endswith("")` 对**一切**
+    名字成立，那是把 `query` 也报成身份字段的过度拒绝，不是放过越权。因此这里不加防御性的空名
+    早退：它今天挡不住任何形状，只会让读代码的人以为空名另有说法。空名由 `check_identifier` 拒。
+    """
     folded = canonical(name)
-    if folded in _IDENTITY_FIELDS:
+    if folded in _IDENTITY_EXACT:
         return True
-    return any(marker in folded for marker in _IDENTITY_MARKERS)
+    if any(marker in folded for marker in _IDENTITY_MARKERS):
+        return True
+    return any(
+        folded.endswith(stem + suffix) for stem in _IDENTITY_STEMS for suffix in _IDENTITY_SUFFIXES
+    )
 
 
 #: 一份**声明**里可能嵌着子声明的键。`anyOf` / `oneOf` / `allOf` **不在里面**：那是三条真分支

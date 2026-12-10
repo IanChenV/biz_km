@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 from kb.core.errors import UpstreamError
 
-from .gate import check_identifier, echo, identity_offenders
+from .gate import canonical, check_identifier, echo, identity_offenders
 
 if TYPE_CHECKING:
     from kb.services.retrieval.citations import Citation
@@ -270,15 +270,40 @@ class ToolSpec:
     def _string_keyed(self) -> dict[str, Any]:
         """参数字典的键必须是字符串，且归一化后不能互相撞名。
 
-        非字符串键能注册成功、然后在每次问答的装配点炸（`sorted()` 比不了 `None` 与 `int`）；
-        而 `{"user_id": ...}` 与 `{"userId": ...}` 是同一个意思的两种写法，撞名必须在这里就拒，
-        否则后面那次声明会静默顶掉前一次的身份判定。
+        非字符串键能注册成功、然后在每次问答的装配点炸（`sorted()` 比不了 `None` 与 `int`）。
+
+        撞名那一半是真判据，不是卫生：`{"file_id": …, "fileId": …}` 是两个**不同的字典键**、
+        同一个字段。两份声明各自都过形状闸，于是：
+
+        - `select` 按精确键筛，所以模型填中哪一份**不由我们定**。填 `fileId` 时那份声明的
+          `enum` 就是被消费的约束，而我们把必填写在了 `file_id` 上——「必填」变成一条没人执行的
+          声明，缺参回灌 `ToolArgumentError` 时话术点名的还是模型看不见的那个键。
+        - 同一份 payload 里出现两个只差大小写的字段，供应商的 JSON Schema 校验器不必与我们
+          同源；它按自己的规则合并或拒收，那条 400 会被 classify 成 `BAD_REQUEST → FAIL_FAST`，
+          看起来像模型抽风。
+
+        身份闸挡不住这一支（它按 canonical 比对，两种写法都已经在册或都不在册），所以它只能在
+        注册期关：留到运行期就成了「远端多声明一个同形键，就能挑一份约束宽松的声明」。
+
+        空串不参与撞名：`"_"` 与 `"!"` 归一后都是空串，但它们的真问题是形状（`NAME_PATTERN`），
+        报成「撞名」会把人要修的字段指向错的地方。
         """
         out: dict[str, Any] = {}
+        seen: dict[str, str] = {}
         for raw_key, value in dict(self.parameters).items():
             if not isinstance(raw_key, str):
                 msg = f"工具 {self.name} 的参数名 {echo(raw_key)} 不是字符串"
                 raise ValueError(msg)
+            folded = canonical(raw_key)
+            clash = seen.get(folded)
+            if clash is not None:
+                msg = (
+                    f"工具 {self.name} 的参数名 {echo(clash)} 与 {echo(raw_key)} "
+                    "归一化后同名：上游会把它们当同一个字段，我们校验的只是其中一份"
+                )
+                raise ValueError(msg)
+            if folded:
+                seen[folded] = raw_key
             out[raw_key] = value
         return out
 
