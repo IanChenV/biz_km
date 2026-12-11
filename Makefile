@@ -25,7 +25,7 @@ LOCAL_DOCKER_HOST ?= unix://$(HOME)/.docker/run/docker.sock
 # 不给它加分叉。空值等价于全起，所以不传就是原来的行为。
 SVC ?=
 
-.PHONY: help sync up up-local down down-local ps-local down-volumes lint fmt type test test-cov run migrate revision env-example clean
+.PHONY: help sync up up-local down down-local ps-local down-volumes lint fmt type test test-cov eval run migrate revision env-example clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -68,6 +68,9 @@ test: ## 运行测试
 
 test-cov: ## 运行测试并输出覆盖率
 	$(UV) run pytest --cov=src/kb --cov-report=term-missing -q
+
+eval: ## 单跑 P5 金标闸（Lite + 替身向量，读数含义边界见该文件 docstring）
+	$(UV) run pytest tests/test_eval_golden.py -q --no-cov
 
 run: ## 启动 API（热重载）
 	$(UV) run uvicorn kb.main:app --reload --host 0.0.0.0 --port 8000
