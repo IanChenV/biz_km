@@ -78,6 +78,45 @@ def test_the_produced_columns_are_exactly_the_declared_ones() -> None:
     # 反向对照：会话与租户那一族列刻意不归本层，出现即说明有人把职责搬错了地方
     assert not PRODUCED_COLUMNS & {"role", "session_id", "ordinal", "tenant_id", "created_at"}
     assert {"id", "updated_at"} <= declared - PRODUCED_COLUMNS
+    # **闭合**方向：只钉「本层负责的列都在表里」会让「模型加了列但没人写它」全绿——那正是
+    # 欠账 2 的形状（`degraded_codes` 有值、有事件口径，就是没有列）。因此表侧列集合必须
+    # 等于「本层产出的」并上「不归本层的那七个」，一份清单而不是两条单向包含。
+    unowned = {"id", "session_id", "ordinal", "role", "tenant_id", "created_at", "updated_at"}
+    assert declared == PRODUCED_COLUMNS | unowned, declared ^ (PRODUCED_COLUMNS | unowned)
+
+
+def test_the_degraded_codes_column_is_a_json_list_not_a_comma_string() -> None:
+    """库侧与日志侧对同一份降级码是**两个投影**，别互相顶替（定案 9）。
+
+    `as_event()` 用逗号串是被 `emit` 只吃标量逼的；库里没有那条约束，而 `JSON_CONTAINS` 可查、
+    `LIKE '%code%'` 不可查（它会命中 `not_model_fallback` 这类子串）。所以本层交出去的必须是
+    `list`，且空集是 `[]` 而不是 `None`——`None` 与「这列没写」同形，而 `is_degraded=False`
+    说的恰恰是「确实一个都没有」。列本身必须是 NOT NULL 且**没有** `server_default`：
+    MySQL 8.4 的 JSON 列拒绝字面量 DEFAULT，默认值只能落在 Python 侧。
+    """
+    column = QaMessage.__table__.columns["degraded_codes"]
+    assert type(column.type).__name__ == "JSON"
+    assert column.nullable is False
+    assert column.server_default is None
+    # 默认值是 **callable**（`default=list`）而不是 `default=[]`：后者会被 SQLAlchemy 当字面量
+    # 复用同一个 list 对象，第一行写过的内容在下一行还挂着。形状同 `qa_session.kb_ids`。
+    assert column.default is not None and column.default.is_callable  # type: ignore[union-attr]
+    # `arg` **不是**那个 builtin：SQLAlchemy 把 callable 默认值包成一个接受 ctx 的函数，而
+    # `functools.wraps` 抄走了 `__name__` / `__qualname__` / `__module__`，所以 `repr(arg)` 打印
+    # 出来仍是 `<function list at 0x…>`——看着像恒等，`arg is list` 却恒为 False，裸调它则是
+    # `TypeError: list() missing 1 required positional argument: 'ctx'`。原函数只挂在
+    # `__wrapped__` 上（本机实测，`qa_session.kb_ids` 同一形状）。不改成「调一次看返回什么」：
+    # 那会把断言耦到那个 ctx 包装的签名上，而它不是公开契约。
+    assert column.default.arg.__wrapped__ is list  # type: ignore[attr-defined,union-attr]
+
+    empty = AnswerOutcome(content="答案").column_values()
+    assert empty["degraded_codes"] == []
+    assert type(empty["degraded_codes"]) is list
+
+    filled = AnswerOutcome(
+        content="答案", degraded_codes=("model_fallback", "facts_truncated")
+    ).column_values()
+    assert filled["degraded_codes"] == ["model_fallback", "facts_truncated"]
 
 
 def test_the_column_payload_matches_the_column_names_verbatim() -> None:

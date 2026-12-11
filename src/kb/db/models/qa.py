@@ -88,6 +88,15 @@ class QaMessage(TimestampMixin, TenantMixin, Base):
     is_degraded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # 拒答时给出原因码，前端据此决定是否展示「仅列来源」的答案
     refusal_reason: Mapped[str | None] = mapped_column(String(64))
+    # 降级码集合落 JSON list 而不是逗号串：库里没有「日志只吃标量」那条约束，
+    # 而 `JSON_CONTAINS` 可查、`LIKE '%code%'` 不可查（会命中 `not_model_fallback`）。
+    # 空集落 `[]` 不是 NULL——NULL 与「这列没写」同形，`[]` 说的是「确实一个都没有」，
+    # 与 `is_degraded=False` 自洽。因此它只有 Python 侧默认值：MySQL 8.4 的 JSON 列
+    # 不接受字面量 DEFAULT，`server_default` 写不了（0002 的 `node_indices` 同一事实，
+    # 那一列靠可空绕开，这一列靠 NOT NULL + 无历史行绕开——qa_message 至今零生产者）。
+    degraded_codes: Mapped[list[str]] = mapped_column(
+        JSON, nullable=False, default=list, comment="降级成因码，空 list 表示一个都没有"
+    )
     citations: Mapped[list[dict[str, object]]] = mapped_column(JSON, nullable=False, default=list)
     tokens_input: Mapped[int | None] = mapped_column(Integer)
     tokens_output: Mapped[int | None] = mapped_column(Integer)

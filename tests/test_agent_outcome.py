@@ -7,7 +7,7 @@
 
 `column_values()` 那条是「组合而非扩字段」的验收点：agent 路径与 `answer()` 路径交出的列字典
 必须逐键相同——`trace` / `tool_calls_used` / `steps` 今天没有对应的列，摊平进来会让
-`PRODUCED_COLUMNS` 那九项对齐用例失去意义。
+`PRODUCED_COLUMNS` 那份对齐用例失去意义。
 """
 
 from __future__ import annotations
@@ -318,12 +318,12 @@ def test_the_two_counters_are_non_negative_integers(field_name: str, bad: object
     assert getattr(_outcome(**{field_name: 0}), field_name) == 0
 
 
-def test_column_values_forward_the_nine_answer_columns_verbatim() -> None:
+def test_column_values_forward_the_answer_columns_verbatim() -> None:
     """「组合而非扩字段」的验收点：agent 路径交出的列字典与 `answer()` 逐键相同。
 
-    既不多也不少——多一个键意味着有人把 `trace` 摊平进了 `qa_message`（那九个键没有对应的列），
-    少一个键意味着转发写漏。九个键的**字面量**集合住在 `PRODUCED_COLUMNS`，
-    这里比对它而不是重抄一遍清单：重抄的那份会随那边漂移而照绿。
+    既不多也不少——多一个键意味着有人把 `trace` 摊平进了 `qa_message`（那些键没有对应的列），
+    少一个键意味着转发写漏。键集的字面量住在 `PRODUCED_COLUMNS`，这里比对它而不是重抄一遍
+    清单：重抄的那份会随那边漂移而照绿（`0004` 加 `degraded_codes` 时就漂过一次）。
     """
     outcome = _outcome(trace=(_trace(),), tool_calls_used=1, steps=2)
 

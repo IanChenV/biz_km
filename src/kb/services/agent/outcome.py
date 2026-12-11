@@ -1,12 +1,12 @@
 """对外的两个产物：一次工具调用的留痕，与一次问答的完整账目。
 
-**`AgentOutcome` 是组合而不是扩字段**。`generation.outcome.AnswerOutcome` 的九个落库列由
+**`AgentOutcome` 是组合而不是扩字段**。`generation.outcome.AnswerOutcome` 的落库列由
 `tests/test_generation_outcome.py` 按字面量集合钉住（`PRODUCED_COLUMNS`），而 agent 多出来的
 `trace` / `tool_calls_used` / `steps` **今天没有对应的列**——把它们摊平成 `AnswerOutcome` 的
-兄弟字段会有两个下场：那九项对齐用例立刻失去意义（它守的是「本层产出的键 == 那九列」），而
-P6 装配时有人会把 `trace` 顺手 `str()` 进一个 JSON 列（`AnswerOutcome.column_values` 的
-docstring 已经在挡 `tuple` 进 pymysql 的同族形状）。所以这里只嵌一个 `answer`，落库口径
-原样转发，账目另簿。
+兄弟字段会有两个下场：那份对齐用例立刻失去意义（它守的是「本层产出的键 == `qa_message` 里
+本层负责的那几列」，键集一变它就不再是同一份契约），而 P6 装配时有人会把 `trace` 顺手
+`str()` 进一个 JSON 列（`AnswerOutcome.column_values` 的 docstring 已经在挡 `tuple` 进
+pymysql 的同族形状）。所以这里只嵌一个 `answer`，落库口径原样转发，账目另簿。
 
 `ToolTrace` 住这个模块而不是 `state.py`，理由是一条脱敏不变式：**轨迹的构造点就是 sanitise
 点**。`arguments` 字段里存的**已经是** `summarize_arguments` 处理过的形状，因此任何读到它的
@@ -209,7 +209,7 @@ class AgentOutcome:
             raise ValueError(f"轨迹步序必须从 1 稠密，收到 {numbers}")
 
     def column_values(self) -> dict[str, object]:
-        """`qa_message` 的落库列——**原样转发**，九个键既不增也不减。
+        """`qa_message` 的落库列——**原样转发**，`PRODUCED_COLUMNS` 那些键既不增也不减。
 
         这个方法是「组合而非扩字段」这句设计的验收点：agent 路径与 `answer()` 路径交出的
         列字典必须逐键相同，由 `tests/test_agent_outcome.py` 与 `PRODUCED_COLUMNS` 对账。

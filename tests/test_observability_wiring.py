@@ -545,10 +545,14 @@ def test_the_answer_event_drops_the_body_columns_and_keeps_their_readouts() -> N
 
 
 def test_the_scalar_half_of_the_answer_event_is_exactly_seven_columns() -> None:
-    """事件里「与列同名」的那一半是一个闭集，逐字钉住。
+    """事件里「与列同名**且值也原样**」的那一半是一个闭集，逐字钉住。
 
     上面那条是从 `PRODUCED_COLUMNS` 推的，所以**新加一列会自动进日志**——而那一列是什么
     形状没人看过。这条把推导拆掉：加列必须在这里多写一行，才是一次显式动作。
+
+    「且值也原样」这四个字不是修辞：`degraded_codes` 两边**同名**，但列里是 `list`、事件里是
+    逗号串，所以它归 `EVENT_READOUT_COLUMNS` 而不是这里。把它加进这七个会让上面那条
+    （键集 == `(PRODUCED_COLUMNS - 正文列) | 读数`）与这条互相矛盾——两个集合按定义不相交。
     """
     row = _rendered(EventName.ANSWER, _outcome())
     keys = set(row) - {"event", "level", "timestamp"}
@@ -601,19 +605,68 @@ def test_a_refusal_still_produces_an_answer_row_with_its_reason() -> None:
     assert row["is_degraded"] is True
 
 
-def test_the_two_projections_differ_only_by_the_body_columns() -> None:
-    """`column_values()` 与 `as_event()` 是同一个对象的两个投影，差集只有正文列。
+def _assert_projections_agree(outcome: AnswerOutcome) -> None:
+    """比一个 `AnswerOutcome` 的两个投影：键集差集 + 共享键**逐字比值**。
 
     定案 6 的「事件字段名等于未来列名」在这里变成可执行的判据：交集恰是那七个标量列名，
     于是「日志另起一套名」与「把正文带进日志」同时被挡。投影住在 `AnswerOutcome` 旁边
     而不是发射器里，正是为了让这条差集能被一行断言核出来。
-    """
-    columns = set(_outcome().column_values())
-    event = set(_outcome().as_event())
 
-    assert columns - event == {"content", "citations"}
-    assert event - columns == set(EVENT_READOUT_COLUMNS)
-    assert columns & event == set(ANSWER_SCALAR_COLUMNS)
+    `0004` 给 `degraded_codes` 补上列之后，键名两侧**相同**（那正是定案 6 想要的终点），
+    但它是唯一「同名而不同形」的一格：列里是 `list`、事件里是逗号串——后者被 `emit` 只吃
+    标量逼出来的。因此光比键集不够（它现在恰好看不出这件事），要**逐键比值**：除那一格外
+    每个共享键的值必须逐字相等。否则「日志悄悄把值改了个形状」在这条门禁上是隐形的。
+
+    唯一的换形格在这里被**按名字**豁免，不是一串豁免名单：多一格想分叉就得改这个函数体，
+    而 `degraded_codes` 的替身级口径另有 `test_the_degraded_codes_travel_as_one_comma_string`。
+    """
+    row = outcome.column_values()
+    event = outcome.as_event()
+
+    columns, keys = set(row), set(event)
+    assert columns - keys == {"content", "citations"}
+    assert keys - columns == set(EVENT_READOUT_COLUMNS) - {"degraded_codes"}
+    assert columns & keys == set(ANSWER_SCALAR_COLUMNS) | {"degraded_codes"}
+
+    for key in columns & keys:
+        if key == "degraded_codes":
+            assert event[key] == ",".join(row[key])
+        else:
+            assert event[key] == row[key], key
+
+
+def test_the_two_projections_differ_by_the_body_columns_and_one_encoding() -> None:
+    """正常答案与拒答**两份**都要过比值，一份不够。
+
+    两份的差别只在「哪些共享键带非默认值」：`_outcome()` 的 `refusal_reason` 是 `None`，
+    所以把事件侧那格改成 `self.refusal_reason.name` 时，光跑它是全绿的（真跑过：命中的是
+    下面 `test_a_refusal_still_produces_an_answer_row_with_its_reason` 那条，不是本条）。
+    拿一份带拒答的再跑一遍，就把这个洞填上——**比值循环的强度等于夹具里非默认值的覆盖面**，
+    而那句话没人替你验，所以写成两份而不是注释。
+    """
+    _assert_projections_agree(_outcome())
+    _assert_projections_agree(
+        _outcome(
+            content="",
+            model=None,
+            refusal_reason=RefusalReason.MODEL_EXHAUSTED,
+            tokens_input=None,
+            tokens_output=None,
+        )
+    )
+
+
+def test_the_empty_requested_model_diverges_on_purpose_between_the_two() -> None:
+    """`requested_model` 为空时两个投影**故意**不同值，这一格要单独钉住。
+
+    上面那条比值用的是非空的 `requested_model`：空串下列里收成 NULL、事件里留空串说
+    「没走降级链」（见 `as_event` 的 docstring）。所以这里不给循环加「跳过这格」，而是让
+    每一次换形都有一次显式命名——否则「同名不同值」从两格长到三格时不会有任何断言会红。
+    """
+    outcome = _outcome(requested_model="")
+
+    assert outcome.column_values()["requested_model"] is None
+    assert outcome.as_event()["requested_model"] == ""
 
 
 # ---------------------------------------------------------------- 3. 一次问答成套发出来

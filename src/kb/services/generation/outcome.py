@@ -41,6 +41,7 @@ PRODUCED_COLUMNS: frozenset[str] = frozenset(
         "requested_model",
         "is_degraded",
         "refusal_reason",
+        "degraded_codes",
         "citations",
         "tokens_input",
         "tokens_output",
@@ -59,8 +60,8 @@ PRODUCED_COLUMNS: frozenset[str] = frozenset(
 #: - **为什么名字不按列名设计**：定案 6 说「事件字段名等于未来列名」，指的正是这一条——
 #:   `qa_message` 将来加 `content_chars` / `citations_count` 的读数列时，名字**已经在这里
 #:   定过了**，不必再改事件名（改事件名 = 清空采集侧那个查询维度）。
-#:   反过来 `degraded_codes` 用的是**已定的未来列名**（CLAUDE.md 记的「本轮已认的有损项」
-#:   说的就是它没有列），不是我们另起的一个日志口径。
+#:   反过来 `degraded_codes` 用的是**列名本身**（`0004_qa_degraded_codes` 之前它没有列，
+#:   P4 记的那条「已认的有损项」到此销账），不是我们另起的一个日志口径。
 #: - **不含 `estimated_prompt_tokens`**：它明写「不落列」，进事件就等于给一个不打算持久化的
 #:   数留下历史查询面。
 EVENT_READOUT_COLUMNS: frozenset[str] = frozenset(
@@ -278,6 +279,9 @@ class AnswerOutcome:
             "requested_model": self.requested_model or None,
             "is_degraded": self.is_degraded,
             "refusal_reason": self.refusal_reason.value if self.refusal_reason else None,
+            # 与 `citations` 同一形状纪律：列是 JSON，元组在 pymysql 的编码器里不是合法输入。
+            # 空时落 `[]` 不是 `None`——`as_row` 侧的口径见 `db/models/qa.py` 的列注释。
+            "degraded_codes": list(self.degraded_codes),
             "citations": [citation.as_row() for citation in self.citations],
             "tokens_input": self.tokens_input,
             "tokens_output": self.tokens_output,

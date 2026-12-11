@@ -695,6 +695,34 @@ def test_chunk_column_order_is_pinned() -> None:
     ]
 
 
+def test_qa_message_column_order_is_pinned() -> None:
+    """`0004` 给 `qa_message` 追加了一列，同 `chunk` 一样要钉声明序。
+
+    折叠器只放宽位置、不放宽定义，所以「把 `degraded_codes` 挪到 `refusal_reason` 之前」这种
+    改动在门禁上是**合法的位置变化**（模型侧渲染进 CREATE TABLE 的第 10 列，迁移侧只能是
+    `ADD COLUMN` 追加到末尾），不钉就没人发现两边列序分叉。理由与上一条逐字相同。
+    """
+    assert [column.name for column in Base.metadata.tables["qa_message"].columns] == [
+        "id",
+        "session_id",
+        "ordinal",
+        "role",
+        "content",
+        "model",
+        "requested_model",
+        "is_degraded",
+        "refusal_reason",
+        "degraded_codes",
+        "citations",
+        "tokens_input",
+        "tokens_output",
+        "latency_ms",
+        "created_at",
+        "updated_at",
+        "tenant_id",
+    ]
+
+
 def test_ring_foreign_key_is_restored_after_create_table(migration_ddl: list[str]) -> None:
     """use_alter 的环形外键必须由迁移显式补回，否则它谁都不出现在生成的 SQL 里。"""
     joined = " ".join(migration_ddl)
