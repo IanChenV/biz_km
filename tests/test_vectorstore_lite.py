@@ -599,6 +599,135 @@ def test_read_indexed_acl_states_is_empty_before_the_document_was_indexed(
     )
 
 
+# --- 对账用的窄读（多 principals 与 is_active 两列）----------------------------
+
+
+def test_the_reconcile_read_matches_the_skip_read_row_for_row(
+    collection: MilvusClient,
+) -> None:
+    """同谓词、同行数、同一批 `acl_version`——新窄读只允许多出字段，不允许多读或少读一行。
+
+    这两条读路共用一份文档级谓词，但那份谓词是各自拼的字符串（`client.py` 明写「不抽公共
+    函数」）。不并排跑一遍，谁也无法排除「对账那条把 document_id 拼错成了 version_id」——
+    那个形状回包为空，而空在两侧的 diff 里是「索引没有行」，是一次**看起来成立**的误诊。
+    """
+    history = _row_inactive(2, version_id=22)
+    history["acl_version"] = GOLDEN_ACL_VERSION
+    vc.upsert_chunks(
+        collection,
+        collection=COLLECTION,
+        rows=[
+            _row_inactive(1),
+            history,
+            _row_inactive(3, document_id=12),
+            _row_inactive(4, tenant_id=8),
+        ],
+        dim=DIM,
+    )
+
+    skip = vc.read_indexed_acl_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+    reconcile = vc.read_indexed_acl_principal_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+
+    assert sorted(state.chunk_id for state in skip) == [1, 2]
+    assert sorted(state.chunk_id for state in reconcile) == [1, 2]
+    assert {state.chunk_id: state.acl_version for state in skip} == {
+        state.chunk_id: state.acl_version for state in reconcile
+    }
+    # 负对照：多出来的两列**真有人写进去了**，不是恒为默认值的装饰（回包缺列时读路径直接抛）
+    assert {state.chunk_id: state.is_active for state in reconcile} == {1: False, 2: False}
+    assert {state.principals for state in reconcile} == {("department:3",)}
+
+
+def test_the_reconcile_read_sees_a_visibility_the_skip_read_cannot(
+    collection: MilvusClient,
+) -> None:
+    """`partial_update` 翻的 `is_active` 必须读得回来。
+
+    这条是 `mainline_lite` 第 3 条用例立过的鬼在索引层的落点：真相源说这行该停用而索引仍
+    可见，是**越权残留**。旧窄读压根不取这一列，所以「对账看得见它」是这次新增读的全部理由
+    ——这里若读不回 True/False 的区别，`stale_visibility` 就永远判不出来且不报错。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+    vc.activate_chunks(collection, collection=COLLECTION, tenant_id=7, version_id=21, chunk_ids=[2])
+
+    states = vc.read_indexed_acl_principal_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+
+    assert {state.chunk_id: state.is_active for state in states} == {1: False, 2: True}
+
+
+def test_the_reconcile_read_does_not_normalize_what_the_writer_stored(
+    collection: MilvusClient,
+) -> None:
+    """绕过 `prepared_row` 直接写一批未规范化的数组：读侧必须原样交回。
+
+    写侧去重排序（`_principals_payload`），读侧若再来一遍就对账而言是自证——「库里真有一批
+    未规范化的行」正是要找的东西（那些行对按规范化串过滤的查询召不回，且不报错）。这里用
+    重复项而不是空白项：`reconcile.py` 规则 5 的判据是 `len != len(set())`，被抹平的那一侧
+    恰好是它唯一的证据。
+    """
+    row = dict(_row_inactive(1))
+    row["principals"] = ["user:9", "user:9"]
+    collection.upsert(collection_name=COLLECTION, data=[row])
+
+    states = vc.read_indexed_acl_principal_states(
+        collection, collection=COLLECTION, tenant_id=7, document_id=11
+    )
+
+    assert [state.principals for state in states] == [("user:9", "user:9")]
+    # 负对照：走生产写路径的同一批主体回来是规范化的，差别只在读侧不做，不在读侧看不出
+    vc.rewrite_chunk_principals(
+        collection, collection=COLLECTION, updates={1: ("user:9", "user:9")}
+    )
+    assert [
+        state.principals
+        for state in vc.read_indexed_acl_principal_states(
+            collection, collection=COLLECTION, tenant_id=7, document_id=11
+        )
+    ] == [("user:9",)]
+
+
+def test_the_reconcile_read_reports_a_page_that_hit_the_ceiling(
+    collection: MilvusClient,
+) -> None:
+    """截断哨件在这条读路上比在别处更硬：对账会把「没读到的行」直接 diff 成结论。
+
+    同一个 limit 缺口的形状在 `read_indexed_acl_states` 只是「少刷几行」，在对账这里既可能被
+    报成 `missing_row`（真相源有、索引「没有」）也可能被报成两侧一致——两侧都可能，且都不报错。
+    """
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(1), _row_inactive(2)], dim=DIM
+    )
+
+    with pytest.raises(ConflictError, match="分页"):
+        vc.read_indexed_acl_principal_states(
+            collection, collection=COLLECTION, tenant_id=7, document_id=11, page_limit=2
+        )
+
+
+def test_the_reconcile_read_is_empty_before_the_document_was_indexed(
+    collection: MilvusClient,
+) -> None:
+    """零行要回空元组，不能抛——「没 embed 过」由对账判成存疑，不是读路径的入参错误。"""
+    vc.upsert_chunks(
+        collection, collection=COLLECTION, rows=[_row_inactive(3, document_id=12)], dim=DIM
+    )
+
+    assert (
+        vc.read_indexed_acl_principal_states(
+            collection, collection=COLLECTION, tenant_id=7, document_id=11
+        )
+        == ()
+    )
+
+
 def test_activate_chunks_flips_only_the_flag(collection: MilvusClient) -> None:
     """整版放行只改可见性：正文、向量、主体集都得留在原样。
 

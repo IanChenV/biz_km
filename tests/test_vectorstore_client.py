@@ -12,11 +12,14 @@ test_vectorstore_lite.py）。用 SQLite 或假客户端「跑通向量检索」
 4. **读回索引现状时不许猜**：query 的 limit 截断不显形，缺列/类型不对也不能补默认值——
    补出来的 `text_sha256` 会让一行判成「向量可复用」而它其实对不上正文，
    补出来的行会让「按 id 翻可见性」放行一个索引里根本不存在的 id（造出残缺行）；
-5. **两个读器的谓词刻意不同，不许「顺手对齐」**：`read_indexed_rows` 按 `(tenant, version)`
-   ——旧版本行是回滚依据，混进版本级 reconcile 会被判成 stale 删掉；
-   `read_indexed_acl_states` 按 `(tenant, document)` 且**不带 `is_active`**——权限要覆盖
-   全部版本，含未放行的行（一次切版就把旧主体集的历史行推成可见）。两处都按**字面相等**
-   断谓词，于是「漏了哪一类行」是一条会红的断言，而不是要在代码评审里靠记忆比对的两个字符串。
+5. **三个读器的谓词各有所指，既不许「顺手对齐」也不许「顺手分开」**：
+   `read_indexed_rows` 按 `(tenant, version)`——旧版本行是回滚依据，混进版本级 reconcile
+   会被判成 stale 删掉；`read_indexed_acl_states` 按 `(tenant, document)` 且**不带
+   `is_active`**——权限要覆盖全部版本，含未放行的行（一次切版就把旧主体集的历史行推成可见）；
+   `read_indexed_acl_principal_states` 是 P5 对账的那条窄读，**与 skip 读刻意同谓词**、只是
+   字段更宽（多 `principals` 与 `is_active`）——两侧谓词不对称会被 diff 成漂移，所以它要的
+   断言方向相反：谓词字面必须与那条**完全相等**。三处都按字面相等断言，于是「漏了哪一类行」
+   是一条会红的断言，而不是要在代码评审里靠记忆比对的三个字符串。
 """
 
 from __future__ import annotations
@@ -881,6 +884,191 @@ def test_read_indexed_acl_states_rejects_a_duplicate_primary_key_in_one_page() -
     with pytest.raises(ConflictError, match="出现多次") as caught:
         vc.read_indexed_acl_states(stub, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
     assert caught.value.detail == {"collection": "kb_chunks", "document_id": 11}
+
+
+# --- 对账的窄读（P5 第六轮）---------------------------------------------------
+
+
+def _wide_state(chunk_id: int, **overrides: object) -> dict[str, Any]:
+    """窄读请求的那四列回包，**不含** dense / text。
+
+    形状取自 Lite 实测：主键挂在字段名下而不是 `id`，`principals` 是数组而不是逗号串。
+    """
+    row: dict[str, Any] = {
+        vs.CHUNK_PK_FIELD: chunk_id,
+        "acl_version": 9,
+        vs.PRINCIPALS_FIELD: ["department:3"],
+        "is_active": False,
+    }
+    row.update(overrides)
+    return row
+
+
+def _read_wide(stub: _StubClient, **kwargs: Any) -> tuple[vc.IndexedAclPrincipalState, ...]:
+    return vc.read_indexed_acl_principal_states(  # type: ignore[arg-type]
+        stub, collection="kb_chunks", tenant_id=7, document_id=11, **kwargs
+    )
+
+
+def test_the_reconcile_read_widens_the_skip_read_without_moving_the_predicate() -> None:
+    """**谓词字面必须与 skip 读完全相等**，只有列变宽。
+
+    方向与上面三条读器的用例相反：那里断的是「各按各的坐标过滤」，这里断的是「两条读路覆盖
+    同一批行」——两侧不对称，`evaluation/reconcile.py` 就把「本来不该比的行」diff 成漂移。
+    与 `tests/test_vectorstore_lite.py` 的跨读路对齐用例分工不同：那条在真索引上证「读到的
+    是同一批行」，这一条在调用形状上证「拼的是同一个 filter 串」，后者不需要容器就能红。
+    """
+    wide = _StubClient(query_rows=[_wide_state(5)])
+    narrow = _StubClient(query_rows=[_acl_state(5)])
+
+    _read_wide(wide)
+    vc.read_indexed_acl_states(narrow, collection="kb_chunks", tenant_id=7, document_id=11)  # type: ignore[arg-type]
+
+    wide_kwargs = wide.kwargs_for("query")
+    assert wide_kwargs["filter"] == narrow.kwargs_for("query")["filter"]
+    assert wide_kwargs["output_fields"] == ["chunk_id", "acl_version", "principals", "is_active"]
+    # 哨件与 limit 同源：默认值改了而这里没跟着改，就是「撞天花板」这件事失真
+    assert wide_kwargs["limit"] == vc.DEFAULT_QUERY_PAGE_LIMIT
+
+
+def test_the_reconcile_read_hands_the_reconciler_a_per_row_triple() -> None:
+    """比较口径是 `(acl_version, principals, is_active)` 三元组 + 主键，一条不多一条不少。
+
+    少给 `is_active` 就对账永远判不出 `stale_visibility`（那是已知存在过的残留），少给
+    `principals` 就只能信版本列——而版本列是集合的指纹，「数组没写对而指纹写对了」在它面前隐身。
+    """
+    assert _read_wide(_StubClient(query_rows=[_wide_state(5)])) == (
+        vc.IndexedAclPrincipalState(
+            chunk_id=5, acl_version=9, principals=("department:3",), is_active=False
+        ),
+    )
+
+
+@pytest.mark.parametrize(("tenant_id", "document_id"), [(0, 11), (7, 0), (-1, 11), (7, -3)])
+def test_the_reconcile_read_rejects_a_non_positive_scope(
+    tenant_id: int, document_id: int
+) -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match=r"tenant_id|document_id"):
+        vc.read_indexed_acl_principal_states(  # type: ignore[arg-type]
+            stub, collection="kb_chunks", tenant_id=tenant_id, document_id=document_id
+        )
+    assert stub.calls == []
+
+
+def test_the_reconcile_read_rejects_a_self_truncating_page_limit() -> None:
+    stub = _StubClient()
+
+    with pytest.raises(ValidationError, match="page_limit"):
+        _read_wide(stub, page_limit=0)
+    assert stub.calls == []
+
+
+def test_the_reconcile_read_refuses_a_response_that_is_not_a_row_list() -> None:
+    """信封回包不能读成「零行」：那在对账里是「索引里没有这一篇」，一种 `missing_row`。"""
+    stub = _EnvelopeQueryStub(query_rows=[_wide_state(5)])
+
+    with pytest.raises(ConflictError, match="不是行列表") as caught:
+        _read_wide(stub)
+    assert stub.names() == ["query"]
+    assert caught.value.detail == {"received": "dict"}
+
+
+def test_the_reconcile_read_rejects_a_duplicate_primary_key_in_one_page() -> None:
+    """重复主键让「读回 N 行」与「实际 N 行」对不上，而 `IndexSide.rows` 是按行比的。
+
+    后一行会悄悄覆盖前一行的主体集——两行同键而 principals 不同时，报告说的是「一致」。
+    """
+    stub = _StubClient(query_rows=[_wide_state(5), _wide_state(5, is_active=True)])
+
+    with pytest.raises(ConflictError, match="出现多次") as caught:
+        _read_wide(stub)
+    assert caught.value.detail == {"collection": "kb_chunks", "document_id": 11}
+
+
+def test_the_reconcile_read_refuses_a_row_that_is_not_a_dict() -> None:
+    stub = _StubClient(query_rows=["chunk_id == 5"])  # type: ignore[list-item]
+
+    with pytest.raises(ConflictError, match="权限对账回包的一行不是字典"):
+        _read_wide(stub)
+
+
+@pytest.mark.parametrize(
+    ("drop", "label"),
+    [
+        ("is_active", "chunk_id=5"),  # 少了这一列就只能猜「这行大概可见」，而那是越权残留的形状
+        ("principals", "chunk_id=5"),
+        (vs.CHUNK_PK_FIELD, "该行"),  # 连主键都没有：报错里不许造一个 chunk_id=None 的假坐标
+    ],
+)
+def test_the_reconcile_read_names_the_row_when_a_column_is_missing(
+    drop: str, label: str
+) -> None:
+    row = {key: value for key, value in _wide_state(5).items() if key != drop}
+    stub = _StubClient(query_rows=[row])
+
+    with pytest.raises(ConflictError, match=f"{label} 缺少读回字段 {drop}") as caught:
+        _read_wide(stub)
+    assert caught.value.detail["missing"] == [drop]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "user:1",  # 服务端把数组回成串时，逐元素校验会把它读成 ('u','s','e',...)
+        b"user:1",
+        7,
+        1.5,
+        None,
+        {"0": "user:1"},  # 映射型：`in` 判定能过、元素却是键名
+    ],
+)
+def test_the_reconcile_read_refuses_a_principal_container_it_cannot_read(
+    value: object,
+) -> None:
+    """容器形状不认就报，不 `tuple(value)` 硬转、也不当空集放行。
+
+    空主体集与「读不懂的主体集」在对账里是两种结论（前者是一次要报出来的漂移，后者说明这一行
+    根本没被核对过），把后者折进前者就永远看不出是上游换了回包形状。
+    """
+    stub = _StubClient(query_rows=[_wide_state(5, principals=value)])
+
+    with pytest.raises(ConflictError, match="应为字符串序列") as caught:
+        _read_wide(stub)
+    assert caught.value.detail == {"field": "principals", "received": type(value).__name__}
+
+
+@pytest.mark.parametrize("element", [7, None, 1.5, b"user:1", ("user:1",)])
+def test_the_reconcile_read_refuses_a_non_string_principal_element(element: object) -> None:
+    """ARRAY 的元素类型由 schema 定为 VARCHAR：回来不是串说明这列被别的东西写过。
+
+    正对照在最后一行：空数组**照原样返回**——「对所有人失踪」是要被对账报出来的漂移，
+    不是读路径的入参错误（在这里抛，报告就说不出是哪一行）。
+    """
+    stub = _StubClient(query_rows=[_wide_state(5, principals=[element])])
+
+    with pytest.raises(ConflictError, match="含非字符串元素") as caught:
+        _read_wide(stub)
+    assert caught.value.detail == {"field": "principals", "received": type(element).__name__}
+
+    empty = _read_wide(_StubClient(query_rows=[_wide_state(5, principals=[])]))
+    assert empty[0].principals == ()
+    assert empty[0].is_active is False  # 空主体集那一行的其余两列照样读得回来
+
+
+def test_the_reconcile_read_refuses_a_visibility_that_is_not_a_boolean() -> None:
+    """`is_active` 落不到 bool 时报 409，不 `bool(...)` 收拢。
+
+    `bool(0)` 是 False、`bool("False")` 是 True：收拢会把「这列被写成了别的类型」说成一次
+    确定的可见性，而 `stale_visibility` 恰恰是最像真话的那种假话。与 `services/indexing/
+    inventory.py` 真相源那一侧同一个 strictness——两侧宽严不一致时，报告会系统性偏向「一致」。
+    """
+    stub = _StubClient(query_rows=[_wide_state(5, is_active=1)])
+
+    with pytest.raises(ConflictError, match="应为布尔值") as caught:
+        _read_wide(stub)
+    assert caught.value.detail == {"field": "is_active", "received": "int"}
 
 
 # --- 分批入索引后的翻列 -------------------------------------------------------

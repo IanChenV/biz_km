@@ -174,7 +174,8 @@ def build_acl_recompute_handler(
       `run_once` 的回滚作废，Milvus 不会。所以索引 RPC 抛异常时 MySQL 一条不留、作业重放；
       反过来排就会留下「MySQL 回滚到旧集合、索引已写新集合」——那是一次**扩权**，方向比漏刷
       更坏。已经发出去的那几批索引写靠重放补齐（`acl_sync` 口径 2：已是目标版本的行跳过），
-      边界也在那儿：作业永久失败时残留不会自愈，本仓没有「索引 ≠ MySQL」的对账探针。
+      边界也在那儿：作业永久失败时残留不会自愈，能看见它的只有 `kb.tools.reconcile_index`
+      （判定在 `evaluation/reconcile.py`，只读、不自动补排）。
     - `document_id` 必填而 `version_id` 恒不读：ACL 的作用域是文档，索引重写覆盖该文档
       **全部版本**的行（含 `is_active=False` 的历史行）。这与 `dispatch` 那句
       「`version_id=None`」是同一件事的两端——一侧不写，一侧不看。
@@ -309,8 +310,11 @@ def _report_acl_drift(
     先 rollback 再 fail」）。把「日志写不出去」做成作业失败，比少一条痕坏得多。
 
     第一族（`trigger` 缺键 / 不认识）说的是「这行 job 不是 `dispatch_acl_change` 排的」。
-    第二族（MySQL 有账目而索引一行没碰）是本仓**最接近**「索引主体集 ≠ MySQL」对账探针的
-    东西——那条探针本身没有（`plan_vector_sync` 只在版本被 embed 时逐行比 `acl_version`）。
+    第二族（MySQL 有账目而索引一行没碰）是**作业链上的实时痕**，与事后探针
+    （`evaluation/reconcile.py`，只读 CLI `kb.tools.reconcile_index`）不是同一件事，别合并
+    理解：痕只在「这次真跑了 sync 却一行没碰」时说话，且跟着 `run_once` 的回滚一起丢；
+    探针随时可重跑，判的是 `(acl_version, principals, is_active)` 三元组。`plan_vector_sync`
+    仍然只在版本被 embed 时逐行比 `acl_version`，不看这两件事之外的残留。
     它的边界要说准，别读成故障：**多数命中是合法时序**（文档还没 embed 过，或索引重灌后未回填），
     而下一次 EMBED 会按当时现读的主体集写入，于是自愈。它的价值在反方向——有人绕过
     `materialize` 直写 `document_acl` 时，这是唯一会说话的地方。

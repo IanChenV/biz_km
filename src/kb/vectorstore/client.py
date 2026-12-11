@@ -23,7 +23,10 @@ filters.py 负责表达式。上层拿到的是这几个函数，不是 pymilvus
 静默截断的下游后果是丢数据：没读到的行会被编排判成「索引里没有的行」，于是一边重新
 embed 已有向量，一边把还活着的行当 stale 删掉。`read_indexed_acl_states` 是同一个守卫的
 第二个消费者，失效形状还更隐蔽：漏读的行不进重写清单，而它留在索引里的旧版本号让下一轮
-判定读成「已经同步过」——一条会自我掩盖的漏刷。
+判定读成「已经同步过」——一条会自我掩盖的漏刷。第三个消费者 `read_indexed_acl_principal_states`
+是给对账用的（多回 `principals` 与 `is_active`），它把这条守卫的意义放大了一倍：对账是把
+「没读到的行」直接 diff 成结论的工具，截断在它这里既可能报成 `missing_row` 也可能报成
+「两侧一致」，两个方向都错且都不报错。所以它**必须**抛，不能像一般读接口那样给个部分结果。
 
 不自动 flush：写入后手动 flush 会制造大量小 segment，反而拖慢检索。
 """
@@ -90,6 +93,19 @@ _INDEXED_ROW_FIELDS: tuple[str, ...] = (
 #: 窄查询变成拉回整批宽字段，而一个文档的全部版本可能几百行 x 每行最多 256 个主体串。
 #: `is_active` 也不取：历史版本行照样要刷（只刷当前版会让一次切版把旧主体推成可见）。
 _INDEXED_ACL_FIELDS: tuple[str, ...] = (CHUNK_PK_FIELD, "acl_version")
+
+#: 对账的输入列。比 `_INDEXED_ACL_FIELDS` 宽两列，**且刻意不复用那个窄表**：
+#: `acl_sync` 那一侧「只回两列是有意的」是它 skip 判据的用例锚，把它放宽等于把两处不同的
+#: 判断粘成一处（见 `read_indexed_acl_principal_states` 的 docstring）。
+#: 对账问的是三件事——权限版本对不对、该在的行在不在、可见性翻没翻——所以要多
+#: `principals` 与 `is_active`。仍然不取 `text_sha256` / `embedding_model`：正文与向量的分叉
+#: 由 `read_indexed_rows` 那条路看，混进来就让「权限残留」与「向量过期」共用一份报告。
+_INDEXED_ACL_PRINCIPAL_FIELDS: tuple[str, ...] = (
+    CHUNK_PK_FIELD,
+    "acl_version",
+    PRINCIPALS_FIELD,
+    "is_active",
+)
 
 
 class CollectionDriftError(AppError):
@@ -564,6 +580,89 @@ def read_indexed_acl_states(
     return tuple(states)
 
 
+@dataclass(frozen=True, slots=True)
+class IndexedAclPrincipalState:
+    """索引里某一行的**权限与可见性全貌**：对账在索引那一侧的唯一输入。
+
+    与 `IndexedAclState` 的区别不是「多两列」而是**多两个问题**。那边问「要不要刷这一行」，
+    而 `is_active` 与 `principals` 对那个问题毫无帮助（刷的时候整批一起写，不必先读回来）；
+    这边问「索引说的和真相源一致吗」，于是必须看得见主体数组本身与可见性旗标——只看
+    `acl_version` 的对账在「版本记上了而数组没写对」这一支上永远干净。
+
+    `principals` 是**索引里的原样**（不 strip、不排序、不去重）：读路径的职责是「服务端存了
+    什么」，规范化在写侧（`normalize_principals`）已经做过，比较侧（`evaluation/reconcile.py`）
+    按集合比。在这里偷偷规范化，就会让「库里真有一批未规范化的行」这个事实消失。
+    """
+
+    chunk_id: int
+    acl_version: int
+    principals: tuple[str, ...]
+    is_active: bool
+
+
+def read_indexed_acl_principal_states(
+    client: MilvusClient,
+    *,
+    collection: str,
+    tenant_id: int,
+    document_id: int,
+    page_limit: int = DEFAULT_QUERY_PAGE_LIMIT,
+) -> tuple[IndexedAclPrincipalState, ...]:
+    """读回某文档**全部版本**在索引里的权限数组与可见性，供对账与真相源逐行比。
+
+    谓词、截断守卫、重复主键守卫都与 `read_indexed_acl_states` 同源，理由也同源：
+    按 document 而不是 version 过滤（历史版本行的残留正是对账要找的东西），回包条数撞上
+    `page_limit` 就抛（对账把「没读到的行」diff 成「索引里没有的行」，就是把漏读报成
+    `missing_row` 或反过来报成干净——两侧都可能，且都不报错）。
+
+    **不抽公共函数**是有意偏离 DRY：三处读表面向三个不同的失效形状（复用判定 / 跳过判定 /
+    一致性判定），各自的报错文案要能说出「在这里截断意味着什么」。把守卫合流会让那三句话
+    退化成一句「分页超限」，而这一层最贵的正是「运维看一眼就知道该修哪一侧」。
+
+    空数组**照原样返回、不报错**：一行 `principals=[]` 在检索上等价于「对所有人失踪」，
+    那是被对账报出来的漂移，不是读路径的入参错误——在这里抛异常反而让报告说不出是哪一行。
+    """
+    _positive_int(tenant_id, what="tenant_id", label="权限对账读取条件")
+    _positive_int(document_id, what="document_id", label="权限对账读取条件")
+    _positive_int(page_limit, what="page_limit", label="权限对账读取条件")
+
+    rows = client.query(
+        collection_name=collection,
+        filter=f"tenant_id == {tenant_id} and document_id == {document_id}",
+        output_fields=list(_INDEXED_ACL_PRINCIPAL_FIELDS),
+        limit=page_limit,
+    )
+    if not isinstance(rows, list):
+        raise ConflictError(
+            f"读 {collection} 的权限对账行回包不是行列表",
+            detail={"received": type(rows).__name__},
+        )
+    if len(rows) >= page_limit:
+        raise ConflictError(
+            f"索引里 {collection} 的 document={document_id} 一次读回 {page_limit} 行，"
+            "可能还有未读到的行，需要分页重读",
+            detail={
+                "collection": collection,
+                "tenant_id": tenant_id,
+                "document_id": document_id,
+                "page_limit": page_limit,
+            },
+        )
+
+    states: list[IndexedAclPrincipalState] = []
+    seen: set[int] = set()
+    for row in rows:
+        state = _indexed_acl_principal_state(row)
+        if state.chunk_id in seen:
+            raise ConflictError(
+                f"权限对账回包里 chunk_id={state.chunk_id} 出现多次",
+                detail={"collection": collection, "document_id": document_id},
+            )
+        seen.add(state.chunk_id)
+        states.append(state)
+    return tuple(states)
+
+
 def activate_chunks(
     client: MilvusClient,
     *,
@@ -751,6 +850,52 @@ def _indexed_acl_state(row: object) -> IndexedAclState:
     )
 
 
+def _indexed_acl_principal_state(row: object) -> IndexedAclPrincipalState:
+    """**不做规范化**的 principals 读回——与 `_principals_payload` 刻意相反。
+
+    写侧那一层把输入过 `normalize_principals`（strip / 去重 / 排序 / 空集抛错），因为它必须
+    保证「进 ARRAY 的串与查询表达式里的串是同一批串」。读侧再做一遍就抹掉了我们要找的东西：
+    库里真有一批未规范化的行（绕过写路径的手工修复、或服务端一次部分写）时，规范化会让
+    对账读成「一致」，而检索按未规范化的串过滤——「所有人都查不到」正是这条链的形状。
+    空数组同样原样交回：它是一次**要报出来的漂移**，不是入参错误。
+
+    仍挡两种形状：字符串/字节串（服务端返回一个 `"user:1"` 而不是 `["user:1"]` 时，逐字符
+    校验会把元素报成 `'u'`，看不出问题）、非字符串元素（ARRAY 的元素类型由 schema 定为
+    VARCHAR，回来不是串说明这一列被别的东西写过）。
+    """
+    if not isinstance(row, dict):
+        raise ConflictError("权限对账回包的一行不是字典", detail={"received": type(row).__name__})
+    where = row.get(CHUNK_PK_FIELD)
+    label = f"chunk_id={where}" if where is not None else "该行"
+
+    missing = [name for name in _INDEXED_ACL_PRINCIPAL_FIELDS if name not in row]
+    if missing:
+        raise ConflictError(
+            f"{label} 缺少读回字段 {missing[0]}",
+            detail={"missing": missing, "row_keys": sorted(row)},
+        )
+
+    value = row[PRINCIPALS_FIELD]
+    if isinstance(value, str | bytes) or not isinstance(value, Sequence):
+        raise ConflictError(
+            f"{label} 的 {PRINCIPALS_FIELD} 应为字符串序列，收到 {type(value).__name__}",
+            detail={"field": PRINCIPALS_FIELD, "received": type(value).__name__},
+        )
+    for item in value:
+        if not isinstance(item, str):
+            raise ConflictError(
+                f"{label} 的 {PRINCIPALS_FIELD} 含非字符串元素 {type(item).__name__}",
+                detail={"field": PRINCIPALS_FIELD, "received": type(item).__name__},
+            )
+
+    return IndexedAclPrincipalState(
+        chunk_id=_read_int(row[CHUNK_PK_FIELD], CHUNK_PK_FIELD, label=label),
+        acl_version=_read_nonneg_int(row["acl_version"], "acl_version", label=label),
+        principals=tuple(value),
+        is_active=_read_bool(row["is_active"], "is_active", label=label),
+    )
+
+
 def _read_nonneg_int(value: object, field_name: str, *, label: str) -> int:
     """读路径的非负整数校验。与 `_read_int` 分开而不是加一个 `allow_zero` 开关：
 
@@ -850,6 +995,7 @@ def _require_byte_length(value: object, field_name: str, *, limit: int, label: s
 __all__ = [
     "DEFAULT_QUERY_PAGE_LIMIT",
     "CollectionDriftError",
+    "IndexedAclPrincipalState",
     "IndexedAclState",
     "IndexedRow",
     "activate_chunks",
@@ -863,6 +1009,7 @@ __all__ = [
     "index_drift_issues",
     "open_client",
     "prepared_row",
+    "read_indexed_acl_principal_states",
     "read_indexed_acl_states",
     "read_indexed_rows",
     "rewrite_chunk_principals",

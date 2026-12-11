@@ -32,7 +32,13 @@ P3-2 第一轮到此为止：`write_chunks` **不调 embedding、不碰 Milvus**
 ACL 物化轮加了第三个模块 `acl_sync.py`，它**刻意不收 `Session`**——上面那句「本层的第一参数
 就是 Session」对它不成立，别当疏漏补齐。它需要的 MySQL 事实全部已在 `Materialization` 里，
 而多开一条读会让权限同步在事务上多一个悬置状态（跑一半失败时调用方要回滚的是 ACL 作业
-那一侧，不是这里）。真需要读库对账的是 `vectorize.py`。
+那一侧，不是这里）。它在作业链上读的库事实由 `vectorize.py` 自己取。
+
+P5 评测轮加了第四个模块 `inventory.py`：一份**只读**的分块清单（`chunk_id / version_id /
+ordinal / is_active`），给索引与真相源的对账当 MySQL 半边。它与 `vectorize.py` 的取数刻意
+不合并——那边按 version 取、要正文摘要、要求版本行存在，是写入协议的一环；这边按 document 取、
+不过滤 `is_active`（那列正是被核对的对象），是一次跨版本的一致性扫描。合并会让「重嵌一版」
+与「核对整篇」共用一份谓词，而两者对版本范围与可见性的要求恰好相反。
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from .errors import (
     ChunkWriteStateError,
     VectorWriteStateError,
 )
+from .inventory import ChunkTruth, read_document_chunk_truth
 from .target import EMBEDDING_MODEL_MAX_LENGTH, ChunkWriteTarget, VectorWriteTarget
 from .vectorize import (
     ChunkSource,
@@ -60,6 +67,7 @@ __all__ = [
     "AclSyncResult",
     "ChunkNotIndexableError",
     "ChunkSource",
+    "ChunkTruth",
     "ChunkUnstorableError",
     "ChunkWriteResult",
     "ChunkWriteStateError",
@@ -69,6 +77,7 @@ __all__ = [
     "VectorWriteStateError",
     "VectorWriteTarget",
     "plan_vector_sync",
+    "read_document_chunk_truth",
     "sync_document_principals",
     "vectorize_version",
     "write_chunks",

@@ -333,16 +333,21 @@ def test_the_evaluation_layer_has_no_third_party_dependency_at_all() -> None:
     assert third_party == set()
 
 
-def test_the_evaluation_layer_reaches_exactly_two_kb_trees() -> None:
-    """够到的 kb 子树只有 `{kb.evaluation, kb.services}`，写死成集合。
+def test_the_evaluation_layer_reaches_exactly_the_trees_it_owns() -> None:
+    """够到的 kb 子树写死成集合：`{evaluation, services, vectorstore}`。
 
     与上一条同一个道理，方向不同：`from kb.db.models...` 与 `from kb.llm...` 都不算违规前缀，
     却会让评测层与真相源/上游之间多一条没人审过的边——「阈值不读 Settings」和「直接读 ORM 列」
     合起来能做出同样的假绿，而第二条不在上面任何一条禁线上。
+
+    `kb.vectorstore` 是 P5 对账轮（`evaluation/reconcile.py`）添的，且只在 `TYPE_CHECKING` 下：
+    对账内核要吃 `read_indexed_acl_principal_states` 的回包类型，那条边是定案 2 早已允许的
+    （评测层可向下依赖 `vectorstore/*`）。**只加这一棵，不加 `kb.llm` / `kb.core`**——定案 2 给
+    的是上界不是清单，把没在用的树预先写进白名单，等于把「谁审过这条边」这个问题的答案抹掉。
     """
     reached: set[str] = set()
     for path in _evaluation_modules():
         for module in _imported_modules(path):
             if module.startswith("kb."):
                 reached.add(".".join(module.split(".")[:2]))
-    assert reached == {"kb.evaluation", "kb.services"}
+    assert reached == {"kb.evaluation", "kb.services", "kb.vectorstore"}
