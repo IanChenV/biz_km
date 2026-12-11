@@ -115,18 +115,14 @@ def test_the_truth_read_scopes_by_tenant_even_on_a_shared_document_id(
     stray = seed.chunks[3]
     # 漂移写成库里的既有事实（`UPDATE` 语句），不去改内存里的 ORM 对象
     db_session.execute(
-        update(Chunk)
-        .where(Chunk.id.in_([seed.chunks[2].id, stray.id]))
-        .values(tenant_id=other.id)
+        update(Chunk).where(Chunk.id.in_([seed.chunks[2].id, stray.id])).values(tenant_id=other.id)
     )
     db_session.flush()
 
     mine = read_document_chunk_truth(
         db_session, tenant_id=seed.tenant.id, document_id=seed.document.id
     )
-    theirs = read_document_chunk_truth(
-        db_session, tenant_id=other.id, document_id=seed.document.id
-    )
+    theirs = read_document_chunk_truth(db_session, tenant_id=other.id, document_id=seed.document.id)
 
     assert [row.chunk_id for row in mine] == [seed.chunks[0].id, seed.chunks[1].id]
     assert [row.chunk_id for row in theirs] == [seed.chunks[2].id, stray.id]
@@ -146,15 +142,17 @@ def test_a_document_without_chunks_is_a_fact_not_an_error(db_session: OrmSession
     blank = f.make_document(db_session, seed.tenant, kb, "还没入库的制度")
 
     assert (
-        read_document_chunk_truth(
-            db_session, tenant_id=seed.tenant.id, document_id=blank.id
-        )
-        == ()
+        read_document_chunk_truth(db_session, tenant_id=seed.tenant.id, document_id=blank.id) == ()
     )
     # 正对照：同一会话、同一个租户读有分块的那篇照样出四行，所以空不是「会话废了」
-    assert len(read_document_chunk_truth(
-        db_session, tenant_id=seed.tenant.id, document_id=seed.document.id
-    )) == 4
+    assert (
+        len(
+            read_document_chunk_truth(
+                db_session, tenant_id=seed.tenant.id, document_id=seed.document.id
+            )
+        )
+        == 4
+    )
 
 
 @pytest.mark.parametrize("received", [None, 1, "1"])
@@ -189,7 +187,9 @@ def test_a_visibility_the_driver_hands_back_as_not_a_boolean_is_rejected(
     # 正对照：同一替身交回真布尔值就走完读路径，所以「抛」不是替身本身坏了
     ok = _ExecuteStub([(chunk_id, 21, 0, True)])
     assert read_document_chunk_truth(
-        ok, tenant_id=7, document_id=11  # type: ignore[arg-type]
+        ok,
+        tenant_id=7,
+        document_id=11,  # type: ignore[arg-type]
     ) == (ChunkTruth(chunk_id, 21, 0, True),)
 
 

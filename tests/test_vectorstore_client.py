@@ -945,9 +945,7 @@ def test_the_reconcile_read_hands_the_reconciler_a_per_row_triple() -> None:
 
 
 @pytest.mark.parametrize(("tenant_id", "document_id"), [(0, 11), (7, 0), (-1, 11), (7, -3)])
-def test_the_reconcile_read_rejects_a_non_positive_scope(
-    tenant_id: int, document_id: int
-) -> None:
+def test_the_reconcile_read_rejects_a_non_positive_scope(tenant_id: int, document_id: int) -> None:
     stub = _StubClient()
 
     with pytest.raises(ValidationError, match=r"tenant_id|document_id"):
@@ -1002,9 +1000,7 @@ def test_the_reconcile_read_refuses_a_row_that_is_not_a_dict() -> None:
         (vs.CHUNK_PK_FIELD, "该行"),  # 连主键都没有：报错里不许造一个 chunk_id=None 的假坐标
     ],
 )
-def test_the_reconcile_read_names_the_row_when_a_column_is_missing(
-    drop: str, label: str
-) -> None:
+def test_the_reconcile_read_names_the_row_when_a_column_is_missing(drop: str, label: str) -> None:
     row = {key: value for key, value in _wide_state(5).items() if key != drop}
     stub = _StubClient(query_rows=[row])
 
