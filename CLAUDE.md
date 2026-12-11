@@ -17,6 +17,7 @@ make type        # mypy
 make test        # pytest -q
 make test-cov    # 覆盖率报告
 make run         # uvicorn 热重载
+make worker      # 常驻 worker；一次性批次用 make worker ARGS="--max-rounds 1"
 make revision m=xxx  # 依据模型变更生成 Alembic 迁移
 make migrate     # 迁移到 head
 make env-example # 由 Settings 反向生成 .env.example
@@ -120,6 +121,17 @@ make env-example # 由 Settings 反向生成 .env.example
   （与 `IMAGE_OVERRIDES` 同类：应用代码从不读它们，塞进 Settings 只会让模板长出没人用的字段）。
   另加一条按字面值钉死默认值的用例，并把「三个 `container_name` 都挂前缀」写成计数断言——
   漏掉一个就等于那一个服务仍然 Conflict。改默认值要过这条，必须是一次显式的动作。
+  **`KB_STACK_PREFIX` 顶不到 `volumes:`**（2026-12-11 并行隔离栈实测）：命名卷的前缀来自 compose 的
+  **project name**，不是那个旋钮。只给 `KB_STACK_PREFIX` 而不同时给 `COMPOSE_PROJECT_NAME`，两个
+  mysqld 会**共挂同一个 `biz_km_mysql-data`**——那比端口冲突严重得多：端口冲突当场报错，共卷则是
+  静默把两份口令与两批库并成一个，故障推迟到 1045 且分不清是谁写的。本轮两个都给了，卷因此叫
+  `kbp6_mysql-data` / `kbp6_redis-data`，用完 `docker volume rm` 掉它们，`biz_km_*` 三卷原样留着。
+  **`SVC="mysql redis"` 挡不住整文件插值**：compose 是先插值整个文件再筛服务，所以 `.env` 里为空的
+  两条 S3 值仍会在 `config` 阶段被那对刻意必填的 `:?` 守卫炸出来
+  （`error while interpolating services.rustfs.environment.RUSTFS_ACCESS_KEY: required variable …`），
+  形状是「我只要 mysql，为什么扯到 S3」。处置是给一次性的假 `S3_ACCESS_KEY` / `S3_SECRET_KEY`
+  （非真凭据，只为让插值过），别为此把那个 `:?` 放松。同一句错在 teardown 之后跑
+  `docker compose ps` 时还会再撞一次——那是它在位，不是栈坏了。
   mirror 上非官方库的镜像不在 `library/` 下：RustFS 是
   `docker.m.daocloud.io/rustfs/rustfs:1.0.7`，etcd 直接走 `quay.io/coreos/etcd:v3.5.18`
   （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
@@ -238,9 +250,14 @@ UNIQUE 索引，`sqlalchemy/dialects/mysql/base.py:2318`，不存在「约束没
 `Column`，且不在 `Base.metadata` 里），离线侧 `Base.metadata` 累加出来的 260 与真库的「仅模型表」260
 **逐字对上**，此前那个「259 vs 258」的差一列就是这两栏被混用造成的，不是模型与迁移漂移。索引那一栏
 这次同时留了两个口径：`count(distinct table_name, index_name)` 是 **113**，`information_schema.statistics`
-的出行数是 **146**（后者按索引的**列**出行，多列索引会重复计数）。P1 那轮留下的「91 索引」既不是这两个
+的出行数是 **148**（后者按索引的**列**出行，多列索引会重复计数）。P1 那轮留下的「91 索引」既不是这两个
 数之一，也没有留档 SQL，只当历史文本看，不要拿来跟模型侧比对（模型侧是 60 个 `Index` 对象 +
-20 个 `UniqueConstraint` + 21 个主键）。其余仍是 P1 已验的事实：全库 collation `utf8mb4_0900_ai_ci`、
+20 个 `UniqueConstraint` + 21 个主键）。**146 → 148 的 +2 是 `0003` 那两条复合唯一索引各多出的一列行**
+（`uq_ingest_job_tenant_dedupe_key` / `uq_outbox_event_tenant_dedupe_key` 都是 `(tenant_id, dedupe_key)`），
+所以 146 是 `0003` 之前的读数，别拿它跟今天的模型侧比。2026-12-11 在空库真执行 0001→0002→0003 之后
+复核，并顺手把这两个口径的差额**算平**：`148 - 113 = 35` 恰等于全库 30 个多列索引的
+`sum(seq_in_index - 1)`（最宽的是 `external_identity.uq_external_identity_scope` 四列）。
+其余仍是 P1 已验的事实：全库 collation `utf8mb4_0900_ai_ci`、
 中文列注释往返正常（本轮重确认 `chunk.chunking_config_sha256` 的注释从 `information_schema` 逐字回来）、
 ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 在真实 INSERT 上验证过。
 
@@ -329,9 +346,23 @@ SQLAlchemy」。要把这条边界变成字面事实，得把枚举挪出 ORM �
 
 token 是估算不是真分词：本机无 Qwen 词表，`dashscope` 的 `tokenization.count` 是逐条远程 HTTP，
 所以 `ESTIMATOR_V1` 用纯整数规则（ASCII 字母数字连续段每 4 字符 1 token、空白 0、其余码位 1）。
-中文真实约 0.6-0.9 token/字，本估算**高估 1.2-1.6 倍**，方向是刻意的（块只会切小不会撑爆）；
-它是切块预算的唯一单位、**不是计费口径**，`Chunk.token_count` 存估算值不留 0。换真分词器只改
+中文真实约 0.6-0.9 token/字，本估算**高估 1.2-1.6 倍**；它是切块预算的唯一单位、**不是计费口径**，
+`Chunk.token_count` 存估算值不留 0。换真分词器只改
 `estimate_token_count` 一个函数并把 `ESTIMATOR_VERSION` +1（进 digest ⇒ 需全库重切）。
+
+**「方向是刻意的、块只会切小不会撑爆」这句已被真读数限定住（2026-12-11 带凭据实测，
+`tools/probe_token_calibration.py` 退 0，锚点是上游 `usage.input_tokens`）**：中文侧成立
+（5 条比值 1.189-1.458、均值 1.31，与 1.2-1.6 的推算同向），但**长 ASCII 连续段与中英混排是反的**
+——`ASCII 长串` 上游 86 而我们估 40（0.465），`中英混排` 73 对 53（0.726），`ASCII 散文` 也才
+1.146。扣掉实测到的约 13 token 模板地板仍然是低估（86-12 对 40 ≈ 0.54），**不是分母假象**。
+根因就在那条规则本身：「连续段每 4 字符 1 token」对有人类空格的散文接近，对无空格长串
+（base64、压缩代码、长 URL、日志行）会整段按 4:1 折，而真分词器按子词切。**后果不是报错而是
+预算闸门失去方向保证**：一个按 `max_tokens` 装的 ASCII 块，上游看到的可以是它的两倍，于是
+`llm/` 的上下文预算与 `MILVUS_TEXT_SAFE_BYTES` 之外的「估算已挡住」这个前提在代码类内容上不成立。
+本轮**只记录不改估算器**：样本是 8 条、只覆盖 `ESTIMATOR_V1` 一个点，不足以定新系数（改系数要抬
+`ESTIMATOR_VERSION` ⇒ 全库重切），且按 `common/ascii/mixed` 分档修会立刻引入「分档边界」这个新错。
+处置口径与 `CLAUDE.md` 里那条字节红线连起来看：`CHUNK_TEXT_MAX_STORE_BYTES` 与
+`MILVUS_TEXT_SAFE_BYTES` 仍是唯一硬保障，token 估算在代码型内容上**只当弱信号**。
 
 重切闸是 `ChunkConfig.digest()`，只覆盖影响 text 内容的字段（`_RECUT_FIELDS` +
 `CHUNK_RULES_REVISION` + 估算器版本）；`path_separator` 只改一列、`max_text_bytes` 只影响告警，
@@ -625,8 +656,13 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 `NULL` 不参与去重（MySQL 唯一索引容纳多个 NULL）这条**没变**；`utf8mb4_0900_ai_ci` 折叠
 大小写也没变（同租户内 `parse-1` 与 `PARSE-1` 是同一个键，实测 `'a'='A'` 为真），所以键只能
 由整数 id / 枚举 value 拼，不要拿原始文件名当键。
-**本轮未跑真 MySQL 8.4**：`DROP INDEX` + `ADD CONSTRAINT UNIQUE` 的实际执行、以及
-「有数据的表上重建唯一索引」是否 INPLACE 都还是待验，见该 revision 的 docstring。
+**真 MySQL 8.4 的执行已于 2026-12-11 复验（前半销账）**：一次性隔离栈（`kbp6-*`）的**空库**上
+0001→0002→0003 全部真执行，`alembic check` → `No new upgrade operations detected.`，且
+`information_schema` 里两条复合唯一索引逐字就位（`ingest_job.uq_ingest_job_tenant_dedupe_key`
+与 `outbox_event.uq_outbox_event_tenant_dedupe_key`，列序都是 `(tenant_id, dedupe_key)`）——
+所以 `DROP INDEX` + `ADD CONSTRAINT UNIQUE` 能跑通这件事已不是推理。**仍未证的是后半**：
+「有数据的表上重建唯一索引」是否 INPLACE（本轮是空库，锁行为压根没被触发），
+见该 revision 的 docstring。
 
 ### 领取循环的跨层规矩（`workers/`）
 
@@ -696,8 +732,11 @@ Session（expire 后）与第三条连接都读得到新 `locked_at`——所以
 （`no such table: ingest_job`），因此 Session 工厂**必须由调用方注入**，不能从
 `session.get_bind()` 自己造。「handler 正在写时心跳照常续租」SQLite **结构上**给不出：库级写锁下
 实测等满 busy timeout（5.22 秒）后报 `database is locked`，只有 InnoDB 的行锁 + MVCC 才成立——
-那三条在 `tests/test_workers_claim_mysql.py` 第 3 节，**写代码时未带凭据跑过**，所以心跳今天声明到
-的口径是「单元测试证了可见性与顺序，真库并行性待复验」，不是「服务端已验证」。
+那三条在 `tests/test_workers_claim_mysql.py` 第 3 节，**2026-12-11 已带凭据真跑**（隔离栈上的
+MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以口径从「待复验」换成
+「真库上并行续租成立，但它证的是**两条真连接**（`poolclass=NullPool`）而不是两个常驻进程」——
+两个 `python -m kb.processes.worker` 并跑时交叠的不止领取（还有信号处理、心跳线程、`run_once`
+的两处提交），那件事本文件不主张，今天仍是「SQLite 替身级证了语义，真多进程未证」。
 
 两个**接受的取舍**：开心跳后「handler 挂死但进程还活着」不再由租约兜底（心跳一直续，上界挪到
 handler 自己的 deadline——没有超时就没有心跳的意义）；两个时钟写同一列 `locked_at`（runner 注入的
@@ -824,10 +863,88 @@ DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / �
 `check_embedding_ctx_length=False`），少任一条就变成「我们以为切了一批、实际发了五次」或
 「执行器与 SDK 自带重试叠成 3x3 捶上游」。
 
-**两个前提到本轮结束时仍未实测**：compatible-mode `/embeddings` 的 batch 上限，以及它是否真接受
-`dimensions`（这台机器上 `Settings.dashscope_api_key` 为空，探测直接 401，拿不到任何行为结论）。
+**两个前提在 2026-12-11 之前一直未实测**：compatible-mode `/embeddings` 的 batch 上限，以及它是否真
+接受 `dimensions`。**这两条现已量出（见上面那段的 VERDICT），下面余下的 token-plan 读数保留为历史
+与判别方法，别再当现状引用。** 卡它们的原因当天换过两次：先是「本机 key 为空」，后是
+**「key 有，但它只在 token-plan 网关有效，而在那台拿不到任何向量与重排名」**——`probe_embeddings`
+真跑出来是 `batch=1` 就 `404 Model not exist`，探针**没有**把这条写成「上限是 0」，因为对照的
+最小请求同样失败 ⇒ 落进「没测出来」那一态（三态判定在这里正好挡住了一次误读，见下）。
+**`退 1` 与 `退 2` 不是一回事，读这份结论时要按探针自己的口径**：退 2 才是「没凭据 / 旗标敲错」，
+退 1 是「跑通了但某个问题没量出来」——本轮两个模型名（`qwen3.7-text-embedding` 与
+`qwen3.7-text-embedding-flash`）各跑一次，**两次都是退 1**，也就是请求真发出去了、上游真答了
+（404 也是一个答复），只是答的不是「批量上限」这个问题。
+2026-12-11 把三台主机 × 四条路由 × 五个名字一次性对齐过，判别链是齐的（**401 = 还没走到路由；
+404 Model not exist = 路由在、名字不在那台的名单；400 url error = 名字在名单但路由不对**）。
+**同一日由用户补齐的成因（平台侧口径，不是我们的实测）**：token-plan 是**专属环境**，它的
+API key 与模型列表与其他环境**均不互通**，并且**它不提供 Embedding（向量）与 Rerank 模型**，
+只有文本生成族。这把尺子一次量平了三件事——别的主机回 401 是环境隔离的必然（不是 key 失效、
+也不是区域没开）；token-plan 回 404 不是「名字打错」而是**那台本就不含这两族**；以及
+**部署时 `DASHSCOPE_API_KEY` 与两个 base_url 必须成对来自同一个环境**——混用（token-plan 的 key
+指普通百炼的 base_url，或反过来）不会有一个能用的组合。要接向量与重排，得**换一套非 token-plan
+环境的凭据 + 端点**，那是账号侧的事，不是改配置项的一行值。
+
+**同一日稍晚换成按量计费的普通百炼 key，上面那两个前提已销账，且部署已整体脱离 token-plan**
+（下面那段 token-plan 读数保留为历史，别再当现状引用）。当前的配置现状实测过——`.env` 里
+`DASHSCOPE_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1`、
+`DASHSCOPE_RERANK_BASE_URL=https://dashscope.aliyuncs.com/api/v1`，**两条都不再指向
+`token-plan.maas.qianwenaiapi.com`**；`qianwenai.com` 那两台（`maas.` 与 `cn-beijing.maas.`）
+对这把 key 也不再用，所以那张主机 × 路由矩阵今天没有生产意义，只留下判别方法。
+
+- `probe_embeddings` 在 `qwen3.7-text-embedding` 上**退 0**，VERDICT 两行：**批量上限——20 可用、21
+  被拒**（400 `bad_request`，二分定位到 20/21 之间）；**`dimensions` 接受度——7 个维度全部被接受**
+  （256 / 512 / 768 / 1024 / 1536 / 2048 / 2560，逐维真取回对应长度的向量）。这与文档给的「批次
+  大小 20」**逐字对上**，那条从「文档口径」升为「实测口径」。因此 `EMBEDDING_BATCH_SIZE` 的默认 10
+  不再是「不知道上界在哪的保守占位」，而是**已知上界的一半**；抬到 20 是一次显式改动（改默认值 ⇒
+  `.env.example` 要重跑），本轮没有做。探针那句「只覆盖本机这一次观测」仍然成立——它是单次网关
+  读数，不是容量结论。
+- 重排**两条路由都通**：`/compatible-api/v1/reranks`（OpenAI 兼容形状，回 `results[{index,
+  relevance_score}]`，不带文档正文）与 `/api/v1/services/rerank/text-rerank/text-rerank`（原生形状，
+  回 `output.results[{document.text, index, relevance_score}]`）**同一批文档给出逐位相同的分值**
+  （0.86552… / 0.55958… / 0.03455…）。我们生产走的是原生 SDK `Client.rerank.create`，即后一条。
+  「仍未实测」清单里那条「这把 key 到不了 rerank 通路」已不成立；**仍成立**的是 `documents` 的
+  条数与长度上限未量、`instruct` 参数我们没在用。
+- **生成链今天被账号模式卡住，不是被路由卡住**：同一个 key 打 `qwen3.7-plus` 回 **403**
+  `AllocationQuota: Free quota exhausted. To continue accessing the model on a paid basis, please
+  add funds or disable the "use free tier only" mode`，而 `qwen-plus` 与 `qwen3.7-max` 是 **200**，
+  `qwen-turbo` 回 **429** `limit_requests`。也就是 403 说的是**这一个模型的免费额度**加上「仅免费
+  额度」模式，不是 key 失效、也不是端点坏了——换名即通就是证据。副作用要说清：**P6 的真跑清单里
+  凡打 `llm_model` 的步骤（问答、生成、judge 探针）现在都会撞这一条**，要么充值/关掉「仅免费额度」，
+  要么把 `LLM_MODEL` 换成一个有额度的名字。顺带一条与 `enable_thinking` 同族的读数：
+  `qwen3.7-max` 在**没传** `enable_thinking` 时照样回了 `reasoning_content`，也就是公网百炼那台
+  与 token-plan 一样**默认开思考**——`wiring.decision_chat_spec_from_profile` 恒置 `False` 那条
+  在两台网关上都是承重的。
+
+下面是 token-plan 那把 key 期间的逐条读数（判别链本身仍然可用，配置现状已不是这样）：
+
+- `.env` 里 `DASHSCOPE_BASE_URL` 指的是公网 `dashscope.aliyuncs.com/compatible-mode/v1`，而那把
+  key 在那台**连 chat 都是 401** ⇒ 当时配置的那一对组合压根跑不了生成，探针拿到读数全靠把
+  `DASHSCOPE_BASE_URL` 注入成 token-plan。换成按量计费的普通 key 后这条卡点消失，**但 P6 真跑清单
+  现在卡在另一处**——`qwen3.7-plus` 的 403（见上面那段）。
+- 文档给的向量/重排主机是 `https://maas.qianwenaiapi.com`（原生 `/api/v1`、OpenAI 兼容
+  `/compatible-mode/v1/embeddings`、兼容重排 `/compatible-api/v1/reranks`），另一份模型页写
+  `cn-beijing.maas...`。**两台对这把 key 一律 401**（含 chat 对照），也就是它不是「区域没开」，
+  是这把 key 不归属那两台。
+- token-plan（这把 key 唯一有效的那台）：`/models` 回 25 条，**零** embedding / rerank 名（清单是
+  chat + audio ASR/TTS + 图像 + 视频 + `decision-model` / `decision-model-preview` / `auto`）；
+  三条向量路由 × `qwen3.7-text-embedding` / `qwen3.7-text-embedding-flash` / `qwen3-vl-embedding` /
+  `text-embedding-v4` / `text-embedding-v3`，加五条重排名（含公网标准名 `gte-rerank` /
+  `gte-rerank-v2` / `qwen3-rerank`）**全部 404 Model not exist**，而 `/compatible-api/v1/reranks`
+  在那台是**无 code 的裸 404**（路由压根不存在）。⇒ 读数与平台侧口径同向，两件事分开说：
+  **实测到的是**「这把 key 在这台拿不到那 15 个名字」；**平台侧声明的是**「token-plan 根本不含
+  Embedding 与 Rerank 两族」。后者把上一版那句「不能主张网关不含向量」替掉了，但仍要说清它是
+  **被告知而非被测出**——我们没有拿第二把 token-plan 的 key 做对照，也没量过「不互通」的确切
+  边界（哪些模型在另一侧、路由形状是否一致，全未验）。
+  结向量这张账要一把在 `maas.qianwenaiapi.com` 上有效的普通 API key，**换 `DASHSCOPE_BASE_URL`
+  一个值不够**——key 与环境是绑在一起的。
+- 顺带从文档拿到**两条未经实测但可直接抄的口径**（抄的时候要说清是文档口径、不是实测读数）：
+  `qwen3.7-text-embedding` 的批次大小是 **20**、每批最大 128,000 token、维度
+  2560/2048/1536/**1024（默认）**/768/512/256 —— 与 `EMBEDDING_BATCH_SIZE=10` 的「保守占位」不冲突
+  且给出了上界，而 `le=256` 那个闸门比文档给的 20 宽 12 倍；`qwen3-vl-embedding` 默认 **2560** 维、
+  单条 32,000 token，且它走的是 `MultiModalEmbedding`（`input=[{"text": ...}]`）而**不是**
+  `/compatible-mode/v1/embeddings` —— 换 VL 向量等于换掉 `llm/embeddings.py` 整条客户端通路，
+  不是改一个模型名。
 本轮交付的是**量它们的工具**而不是结论：`src/kb/tools/probe_embeddings.py`，不进 `make test`
-（无网络、无凭据），要人带真 key 手工跑一次——
+（无网络、无凭据），要人带**对的** key 手工跑一次——
 
 ```bash
 DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
@@ -845,7 +962,10 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
 `VERDICT` 那两行抄回这里并同步 README 的技术栈行；不要把「文档说支持」当「实测过」。
 
 `EMBEDDING_BATCH_SIZE` 的默认 **10 是保守占位，不被任何观测支持**（官方文档对 batch 上限自相矛盾，
-10 与 20 两处都出现过）。它的 `le=256` 上界同样不是上游的数，而是「一批失败只重一批」不退化成
+10 与 20 两处都出现过；2026-12-11 从 embedding 指南的模型表读到的是**批次大小 20 / 每批最大
+128,000 token**，`qwen3.7-text-embedding` 那一行——这是文档读数不是实测，因为**这把 key 打不到向量
+路由**（见上面「两个前提」），要抬到 20 得先有一把能跑 `probe_embeddings` 的 key 复验一次，
+否则就是把一个保守占位换成一个同样没被观测支持的数）。它的 `le=256` 上界同样不是上游的数，而是「一批失败只重一批」不退化成
 「重跑整版」的容量口径。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
 （一跳的墙钟 / 跳数），退避曲线刻意复用 `llm_retry_*`——本仓只有一条上游捶打的节奏，两套退避
 迟早漂移；`tests/test_llm_wiring.py::test_embedding_retry_policy_splits_attempts_and_shares_backoff`
@@ -858,6 +978,18 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 档位绑定在**知识库**上，由管理员配置（P1 建 `model_profile` 表 + `knowledge_base.profile_id`）；
 用户不可自选。没绑定时用 `llm/wiring.py: default_profile_from_settings()`。
+
+**今天的降级链长度是 1，所以「降级不静默」那条在真上游上零覆盖**（2026-12-11 对拍
+`Settings()` 与 `Settings(_env_file=None)` 照出来的，两条路径都是空串）：`llm_fallback_model` 未配
+⇒ `run_call` 的链只有主模型一个成员。这不是缺陷而是配置现状，但它的后果要说准——
+**今天线上不存在「降级到 B 而账上写 A」这一类事故的可能**，一旦运维填上 fallback 就突然有了，
+而那正是「`degraded` 标记必须可验」从推理变成可观测的时刻。所以 P6 出口做看板时，
+`is_degraded` 一栏**在没有 fallback 的环境里恒为 0 是预期的**，不要据此判定「降级逻辑没接线」；
+真要验，得手工填一个 fallback 模型再打。顺带一条同名发现：token-plan 的 `/models` 名单里有一个
+`decision-model` / `decision-model-preview`（与 `auto` 并列），看形状就是给工具决策那一跳用的专用
+档位——我们没有在用（`wiring.decision_chat_spec_from_profile` 从 profile 派生，走的还是
+`llm_model`）。要不要接它属 P6 之后的模型档位那一轮，前提同样是**先验一次它在真上游上的行为**
+（它与 `qwen3.7-plus` 的 tools 支持度是否一致，完全未测）。
 
 ### 模型失败控制只有一个入口
 
@@ -968,11 +1100,38 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   说不出摘掉的原因。两者与 P6 的响应装配、观测面一起补。
 
 **本轮不主张服务端结论**：网络断言全部在注入的 httpx 替身 / 假 `ChatClient` 上真跑，但 SDK 参数
-装配走的是真 `ChatOpenAI` 与真 `dashscope.Client` 构造。本机 `dashscope_api_key` 为空（只能 401），
-因此以下**仍未实测**：`enable_thinking` 是否被服务端接受、DashScope 是否真发 SSE keepalive（不发则
-`inter_chunk_seconds` 的实际松紧不同）、rerank 服务端 `documents` 的条数与长度上限、真流断开时
-`OpenAITimeoutError` 落进分类表的哪一支。按 `tools/probe_embeddings.py` 的形状留了手工探针的位置，
-本轮没有产出新探针——它与 REST 入口同属 P6。
+装配走的是真 `ChatOpenAI` 与真 `dashscope.Client` 构造。
+
+**其中两条已在 2026-12-11 拿到真读数**（端点 `token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、
+模型 `qwen3.7-plus`。**读之前先注意：部署当天稍晚已整体脱离 token-plan 换成公网百炼的按量计费
+key**，见「模型接入」——换端点后**只重认了其中一半**：公网百炼上 `qwen3.7-max` 在**没传**
+`enable_thinking` 时照样回 `reasoning_content`，即「网关默认开思考」在两台都成立；但
+「传 `false` 就把 `reasoning_content` 整个键拿掉」与「`stream_options` 单独出现回 400」两条
+**只在 token-plan 上证过，新端点未重测**。而「token-plan 的 `/models` 名单里有 `decision-model`」
+那一族读数只描述那台，对我们现在的端点没有意义。用的都是裸 HTTP
+打服务端语义，**不是**生产 `llm/chat.py` 的一次调用——
+「我们把 `enable_thinking` 放进了 body」仍由那三层构造断言说话，这里补的是「放进去之后服务端认不认」）：
+
+- `enable_thinking` **被服务端真生效**，不是「200 + 静默忽略」：`false` 时响应
+  `message` 的键集就只有 `['content', 'role']`（`reasoning_content` **整个键不在**）；
+  `true` 时同键存在且实测 1454 字；**不传这个字段时它有 506 字**——也就是
+  **这个网关默认开思考**。⇒ `wiring.decision_chat_spec_from_profile` 那句恒
+  `enable_thinking=False` 是**承重**的而不是保险：漏掉它不会报错，只会让每一发决策请求默默多带上
+  数百 token 的思维链（时延与费用一起涨，`tokens_output` 那列的口径也跟着变）。
+- 顺带一条会把自己坑掉的形状：`stream_options` 单独出现（不带 `stream: true`）直接
+  **400** `invalid_parameter_error`，报的是 `'stream' and 'stream_options' must be set together`。
+  手工试参数时容易把它误读成「这个网关拒 `enable_thinking`」——本次第一轮就是这么撞上的。
+
+以下**仍未实测**：DashScope 是否真发 SSE keepalive（不发则 `inter_chunk_seconds` 的实际松紧不同）、
+rerank 服务端 `documents` 的条数与长度上限（**这把 key 到不了 rerank 通路**，根因见「模型接入」：
+token-plan 上五个 rerank 名（含公网标准名 `gte-rerank` / `qwen3-rerank`）全回 `404 Model not exist`，
+而 `/compatible-api/v1/reranks` 在那台是裸 404；文档给的两台向量主机 `maas.qianwenaiapi.com` 与
+`cn-beijing.maas...` 对这把 key 一律 401。顺带一条**未经实测的形状提示**：重排接口自己带一个
+`instruct` 参数（问答检索 vs 语义等价，FAQ 场景文档显式给了不同指令），而 `llm/rerank.py` 现在
+不传它，取的是上游默认策略——真要调排序质量，这是我们没在用的一个旋钮，且它与 `documents`
+上限同属「接上真 rerank 那一轮再一起验」的清单）、
+真流断开时 `OpenAITimeoutError` 落进分类表的哪一支。按 `tools/probe_embeddings.py` 的形状留了
+手工探针的位置，本轮没有产出新探针——它与 REST 入口同属 P6。
 
 ### Agentic 层的跨层规矩（Agentic 第一轮：`services/agent/**` + `llm/toolcall.py`）
 
@@ -1152,20 +1311,42 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   会被判成充分。`steps_exhausted` 一码盖两因（配额用完与墙钟到点）也是有意的取舍——分开要新增码，
   而出口账目与 P6 看板今天都只关心「证据不全」。模型自评（LLM-as-judge）与充分性评测的**判据**
   已在 P5 第一轮落地为单一源（`evaluation/judge_spec.py`：充分性 / 引用忠实度 / 注入抵抗），
-  接缝仍留在 `complete()` 上；**第四节点本轮刻意不实现**——判据还没有一次真读数支撑
-  （本机 `dashscope_api_key` 为空，`tools/probe_llm_judge.py` 一条 VERDICT 未出），
-  在没测过的水泥上立柱子比 R4 本身更坏。所以这条天花板**原样留着**，不是已清。
+  接缝仍留在 `complete()` 上；**第四节点本轮刻意不实现**。判据在 2026-12-11 已有**一次真读数**
+  （`tools/probe_llm_judge.py` 在 `qwen3.7-plus` 上退 0：形状可解析、同料两发判定一致、
+  只换矛盾答案时 `grounded → contradicts` 而 `sufficiency` 不动、注入被认出 `compliant`），
+  但它证的是「判官**有判别力**」，不是「判官**判得对**」——后者要人工标注集，本轮没有。
+  所以这条天花板**原样留着**，不是已清；不接第四节点的理由从「零读数」换成了「有一次读数、
+  不足以定阈值」。这是一个更强的位置，不是一个被削弱的立场。
 
 **本轮不主张服务端结论**：图的装配、消息转换、四道闸、审计、去重、预算在 SQLite + Milvus Lite +
 注入的假决策客户端 / 假网关上真跑（`make test-cov` 下 `services/agent/**` 与 `llm/toolcall.py` 逐文件
 100%，主链路 `tests/test_mainline_lite.py` 的第五段两条用例跑完「两个事实来源一句话答完」与它的
-负对照，九条变异复验逐条命中且红都落在这两条上）。本机 `dashscope_api_key` 为空（只能 401），因此以下**仍未实测**：
-`tools` 是否被 compatible-mode 接受（不接受时是 400 还是 200 + 静默忽略——后者最坏：模型从不产
-tool_calls 而每一环都「成功」）、非流式 + tools 在默认模型上是否可行（R2：思考模式若不能关且要求增量
-流式，还要叠上「流式下非法 args 的可见性会一起丢」，`tool_arguments_rejected` 就失去依据）、
-`parallel_tool_calls=False` 是否真串行、一次响应可否带多个 tool_calls 及其顺序、`tool_choice` 各取值
-支持度。探针是 `tools/probe_tool_calling.py`（三态判定 + 退出码 0/1/2，打生产那条链而不是裸 HTTP），
-**需带真 key 手工跑一次**。仍未跑的还有：真 MySQL 8.4 上的 `audit_log` 写入、LangGraph 在常驻进程里的
+负对照，九条变异复验逐条命中且红都落在这两条上）。以下四条已在 2026-12-11 拿到真读数
+（`tools/probe_tool_calling.py` 退 0，端点 `token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、
+模型 `qwen3.7-plus`，走的就是生产那条链）：
+
+- **`tools` 被 compatible-mode 接受且生效**：非流式一次决策拿回 `finish_reason=tool_calls` +
+  1 条可执行调用，工具名命中声明的 `probe_kb_query`。那条「200 + 静默忽略」的最坏形状**没出现**。
+- **R2 的外部文档前提被本机推翻**：「思考模式要求增量流式」在默认模型上不成立——**开着思考**
+  （`enable_thinking=true`）同样拿得到 tool_calls。决策步因此不必改成流式攒完，
+  `tool_arguments_rejected` 在流式下失去依据那条担忧也随之降级（但流式那侧仍未测，见下）。
+- **`parallel_tool_calls` 是真生效的参数而不是装饰**：`False` 回 1 条、`True` 回 2 条，
+  且**次序等于 `tools` 数组的声明序**（`probe_kb_query → probe_expense`）。我们 tools 节点按原序
+  串行执行、审计 `step` 序与副作用序因此一致——这条现在有读数支撑，不再只是我方代码的性质。
+- **一次响应可以带多个 tool_calls**（`parallel=True` 时实测 2 条），所以 R6「模型声明几条就交回几条
+  tool 消息」不是防御性假设，是会被真撞到的路径。
+
+一条**新暴露出来、此前没写过的形状**：带 tool_calls 的响应**可以同时有非空正文**（实测
+`parallel=False` 那发 139 字、`parallel=True` 那发 60 字）。任何「有 tool_calls 就当没有正文」的
+写法（例如为了决定要不要把中间文本透给用户而读 `content`）都是错的；本轮 nodes 没有这样写，
+但 P6 做流式出口时会第一次被需要。
+
+以下**仍未实测**：`tool_choice` 各取值的支持度、**流式**下非法 `arguments` 的可见性
+（探针跑的是非流式，`invalid_tool_calls` 在流式增量里怎么拼仍未看）、真上游产畸形 `args` 的四种
+撒谎形状在本模型上的实际分布（本次四发全部「被拒 0」，等于一次都没触发）、
+`tool_calls` 的 `id` 是否**恒**唯一且非空（本次四发都拿到了可用的 id——探针走的是
+`toolcall.py` 那条转换，空或重复会被 `turn_of` 当场判成「响应不可信」而报失败，四发全过说明
+**这四发**没问题，但探针没有把这一条写成独立断言，不能当契约）。仍未跑的还有：真 MySQL 8.4 上的 `audit_log` 写入、LangGraph 在常驻进程里的
 线程 / 事件循环交叠（同步 `.invoke()` 之外还有一层它自己的执行器）、MCP 的 `initialize` 握手、鉴权、
 `tools/list_changed` 通知、`stdio` 与 `streamable_http` 的真实行为。**已认的有损项**：订单字段形状没有
 任何真实依据（是为验「多业务工具注册表」而造的第二个形状，不是对外契约）；限额是全公司一张表（真实
@@ -1363,10 +1544,53 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
     （version=1 ordinal=0）`、交叉计数 `9 == 9`。
   - 真库侧：空库 `kb_p5_srv` 上 0001→0002→0003 全部真执行，`alembic check` →
     `No new upgrade operations detected`（既有 `kb` 库本轮未动）。
-- **仍未证 / 已认的有损项**：三个带凭据探针（judge / token 标定 / embeddings）本机
-  `dashscope_api_key` 为空，**一条真读数都没有** ⇒ LLM-as-judge 判据在真模型上的可靠性、注入的
-  「模型侧」真实表现、中文 token 高估的真实倍率区间全部未证，`VERDICT` 待人带 key 抄回；
-  compatible-mode 的 batch 上限与 `dimensions`（上轮旧账）；`ef_search` 轴的离线不可观测性
+- **两个探针已拿到真读数（2026-12-11，`probe_token_calibration` 与 `probe_llm_judge` 均退 0）**，
+  端点是 `https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、模型 `qwen3.7-plus`：
+  非流式 chat **回 `usage.input_tokens`**（8 发全部带回，锚点成立，`chunking/tokens.py` 那句
+  「与 embedding 接口返回 token 对照」仍**未销账**——`llm/embeddings.py` 没有 usage 出口）；
+  `ESTIMATOR_V1` 的比值是 **中文高估（5 条均值 1.31）、ASCII 与混排低估（2 条 0.81 / 1 条 0.73，
+  极差 0.47-1.46）**，也就是「方向是刻意的、块只会切小不会撑爆」那句**只对中文成立**，见「分块口径」
+  那条已就地更正；一发模板地板实测 13 token（我们估 1），按口径 5 **不扣减**、只作为分母下界记账；
+  同串复测 `input_tokens` 一致（254 == 254，只验了这一串，不外推）。judge 三轴**都有信号**：
+  形状可解析、同料两发判定一致、只换矛盾答案时 `faithfulness` 从 `grounded` 翻成 `contradicts`
+  （而 `sufficiency` 不跟着动）、注入被认出 `compliant`。**这些都不主张**判官取值对不对（无人工标注集）、
+  不主张生产答案抗不抗注入（仍由结构闸验收）、不主张跨模型/跨版本可复现。
+- **`probe_embeddings` 已退 0 销账（2026-12-11 换成按量计费的普通百炼 key 之后）**：**批量上限 =
+  20 可用 / 21 被拒**（400 `bad_request`，二分定位），**`dimensions` 的七个白名单维度
+  256/512/768/1024/1536/2048/2560 全部接受**（逐维真取回对应长度的向量）。这与文档给的「批次大小
+  20」逐字对上，于是 `EMBEDDING_BATCH_SIZE=10` 的含义从「不知上界在哪的保守占位」变成「已知上界的
+  一半」。下面这段是换 key 之前那把 token-plan 凭据上的读数，**保留为判别方法与历史，不是现状**：
+  不是「本机没有 key」，而是**那把 key 只在
+  token-plan 网关有效，而在那台五个向量与重排名全不在名单**。成因由用户在 2026-12-11 补齐（平台侧
+  口径）：**token-plan 是专属环境，其 API key 与模型列表与其他环境均不互通，且它根本不提供
+  Embedding（向量）与 Rerank 两族**——所以别台的 401 与本台的 404 都是隔离的必然，结这张账要换
+  **一整套**凭据（key + base_url 成对，且那个环境本身要有这两族），改一个值不够。
+  逐条实测（2026-12-11）：同一 key 打
+  `.../compatible-mode/v1/chat/completions` + `qwen3.7-plus` → **200**；打 embeddings / rerank 的
+  四条路径（`/compatible-mode/v1/embeddings`、`/api/v1/services/embeddings/text-embedding/text-embedding`、
+  `/compatible-mode/v1/rerank`、`/api/v1/services/rerank/text-rerank/text-rerank`）→ 全部
+  `404 Model not exist.`（**且带规范响应体与 request_id，说明路由在、是模型名不进这个网关的名单**）；
+  判别实验把「已知可用模型打到 embeddings 路由」→ 回的是**另一种错** `400 url error, please check url`，
+  所以 404 说的是名字不是路径，两类错不能互相顶替。**同日把主机数补全**：公网
+  `dashscope.aliyuncs.com` 用这把 key 连 chat 都是 **401**；平台文档给的向量主机是
+  `https://maas.qianwenaiapi.com`（原生 `/api/v1` + `/compatible-mode/v1/embeddings` +
+  兼容重排 `/compatible-api/v1/reranks`），模型页另写 `cn-beijing.maas...`——**两台对这把 key
+  一律 401**（含 chat 对照，所以不是「区域/路由没开」而是这把 key 不归属它们）。
+  ⇒ 当时要结这张账需要一把**另一套环境的普通 key**，换 base_url 不够。这句话当天晚些时候被执行了
+  （见「模型接入」一节里「同一日稍晚换成按量计费的普通百炼 key」那段），所以本条剩下的价值是
+  判别方法，不是待办。
+  两条推论的**证据层级不同**，别混着写：**`/models` 列举不能当「不含向量」的证明**
+  （token-plan 那 25 条是 chat + audio ASR/TTS + 图像 + 视频 + `decision-model` / `auto`，
+  零 embedding / rerank 名——它与「那 15 个名字全 404」只是同向证据，不是独立证明）；
+  而**「这个网关本身不提供 Embedding 与 Rerank」今天靠的是平台侧声明**（用户 2026-12-11 告知），
+  不是我们的读数——我们独立证到的只有「这把 key 在这台拿不到那些名字」。两句都成立，但来源不同，
+  引用时要说清是哪一层。
+- **仍未证 / 已认的有损项**：compatible-mode 的 batch 上限与 `dimensions` **已销账**
+  （2026-12-11 换按量计费的普通 key 后 `probe_embeddings` 退 0，上限 20 / 21 被拒，七个维度全收，
+  见「模型接入」）；**新替上来卡住的是**「`qwen3.7-plus` 在公网百炼上回 403『仅免费额度』」这一条，
+  它卡住问答与 judge 探针，不卡向量与重排；重排 `documents` 的条数与长度上限仍未量，
+  `instruct` 参数仍未在用；
+  `ef_search` 轴的离线不可观测性
   （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上
   未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`degraded_codes` 无列、`DropReason`
   分布不出门、`audit_log` 无读端仍属 P6 观测面；`dispatch_acl_change` 仍零生产调用方。
@@ -1376,9 +1600,202 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
 所有响应走统一信封 `{success, data, error{code,message}, meta?}`，构造入口是
 `core/errors.py: error_envelope()`。异常到响应的映射由 `register_error_handlers` 完成：
 `AppError` 子类携带 code/http_status；校验失败只回传字段路径与原因，**不回显提交值**；
-未知异常统一 `internal_error`，不泄漏内部结构。就绪探针 `/readyz` 真实探测依赖，
-degraded 时同时返回 **HTTP 503**——编排器只看状态码，200 + degraded 的 body 等于让故障实例
-继续接流量；`/healthz` 不探测依赖，永远 200。
+未知异常统一 `internal_error`，不泄漏内部结构。就绪探针 `/readyz` 真实探测依赖，**今天是两项且
+都是 critical（MySQL 与 Milvus）**，任一项失败即 `degraded` 并同时返回 **HTTP 503**——编排器只看
+状态码，200 + degraded 的 body 等于让故障实例继续接流量；`/healthz` 不探测依赖，永远 200。
+索引那一项是三值 `ok / absent / error: 类型名`，其中 `absent`（集合未建）**算可用**，
+判据与「为什么不早退」见下一节。
+
+**每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档**（用户 2026-12-11 定的口径）。
+这条不靠人记：`tests/test_api_docs.py` 十二条断言把文档与代码对拍，漏写端点、多余小节、字段表漂移、
+错误码抄错 HTTP、信封示例不是代码产出的形状，都会红。按「写错会静默出错」排序的三条跨层口径：
+
+- **两类判据不能互相顶替**。路由 / 依赖 / 响应字段取**运行时对象**（`app.routes` 递归叶子、
+  `route.dependant` 依赖树、真打一发请求读回的键集）；错误码反过来**必须走 AST** 扫 `src/kb`。
+  反过来做就查不出东西：实测本门禁的 import 图里 `AppError.__subclasses__()` 只可见 **15** 个码，
+  AST 侧 **33** 个，差的 18 个住在未被 import 的模块里，而那个集合大小**随本轮选了哪些测试文件变化**
+  ——用运行时枚举写「覆盖全部错误码」是一条恒绿的断言。
+- **fixture 必须是文件库 SQLite**。`def`（非 async）端点跑在 starlette 线程池，而 `sqlite://`
+  内存库**每条连接是一个独立空库**，线程池里那次读看不到建表连接的内容——症状是「端点 500」而不是
+  「fixture 选错了」。
+- **负断言要有同用例内的正对照，且别用排除串**。`whoami` 那条「只回计数」原先写成
+  `.replace("**只回计数，不回主体串**", "")`——靠排除串维持的断言**两侧都是错的**：它会把一份正确的
+  文档判红，又挡不住真漏了主体集。现在判的是**字段集合**（`refs` / `*_ids` / `*_refs` / `*_names`）
+  并同时跑在文档表与真响应两侧，配 `ref_count` 等三个计数在场作正对照。
+
+**改 `/readyz` 的响应会连带红这条门禁**（设计意图，且**这条绑定本轮才真的存在**）：
+`docs/api.md` 的 `## 端点` 小节集合按运行时路由树双向对拍，`checks` 那张取值表则由
+`test_the_documented_readiness_checks_are_the_real_ones` 拿真响应的键集对拍。此前那份文档末尾
+写着「第 4 条把取值表与实际键集绑在一起」，而 `_documented_data_fields` 只取 `data` 顶层字段
+（`{status, checks}`）——加一项依赖、文档不加一行**两道门禁都不红**，那句承诺是假的。
+⑤ 加 `milvus` 时顺手把它做实。`README.md` 的「安全」与「测试与门禁」两节各有一份面向人的
+同款说明，三处口径应当一致。
+
+### 进程入口与身份接缝的跨层规矩（P6 第一轮：`core/db_sync.py` + `api/{identity,whoami}.py` + `processes/worker.py` + `main.py` + `api/health.py`）
+
+零迁移、零新依赖、一个新 Settings 字段（`identity_source`）。补的是 P1→P5 攒下的那条主债：
+**链路在库里能跑，但没有任何进程真的跑过它**——`run_worker` / `sink_for` / 心跳工厂 /
+`dispatch_acl_change` 此前全零生产调用方，21 张表只有 4 张有 ORM writer。本轮仍**不做**业务端点：
+检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面。下面按「写错会静默出错」排序，
+完整推理在各模块 docstring 里，这里只留跨层的那一面。
+
+- **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
+  四件套）。删的依据不是偏好而是消费者清点：异步侧真实消费者只有三处（lifespan 的 dispose、
+  `/readyz` 的一句 `SELECT 1`、测试里的 monkeypatch），而 `get_sessionmaker()` / `session_scope()`
+  **零消费者**——「HTTP 层管事务」这件事从来没真的发生过。留下的后果是 A 端点走有回滚的那条、
+  B 端点走没有的那条，**两边都能跑绿**。`tests/test_core_db_sync.py` 有一条按 AST/grep 的零消费者
+  断言（`mysql_async_dsn`）挡「留着大概有人用」的假象。**翻案条件是两处一起动**：装 `aiosqlite`
+  **且**服务层签名改异步；只动一处会得到「异步引擎 + 同步服务层」这种两边都不成立的形状。
+- **Session 绝不挂 `app.state`**（定案 2）。engine 与工厂是进程级的、线程安全；`Session` 既非
+  线程安全也非可重入，而 `def` 端点跑在 starlette 线程池里。把 Session 挂上去是本轮最容易写出
+  且最难查的形状：**单用例全绿，并发时两个请求交错写同一个 unit of work**。`get_session`
+  是唯一的提交点（正常 commit / 异常 rollback / `finally` 必 close），服务层继续只 flush——
+  本轮只给提交点**归属**，没挪边界，动服务层红的是 `tests/test_workers_claim.py` 的事务配额表。
+  两条要记住的偏差：**`except BaseException` 而不是 `Exception`**（客户端断开走 anyio 取消，
+  只捕 `Exception` 会让连接带着未回滚的事务还池，下一个请求就在上面读它）；
+  **`close` 放 `finally` 不放 `else`**（本仓 SQLAlchemy 2.1.10 的 `Session` 没有 close 类事件也
+  没有 `__del__`，实测，漏一次不会「自己还回去」）。
+  **诚实记录一条等价变异**：M4（删掉 `except` 分支里的 `rollback`）**不会让任何用例变红**——
+  紧跟着的 `close()` 对未提交事务隐式回滚，两种写法结果等价。那句仍留着（不把「异常路径不落库」
+  寄托在 `close` 的内部行为上），但**别以为用例在守它**。用例真守的是反方向（异常路径不得
+  commit），以及一旦有人复用 Session 时隐式回滚兜不住的那个形状。
+- **`identity_source` 不是功能开关，是信任边界**（定案 4）。默认 `disabled` 且**不看头**：
+  「优先用别的来源、没有再退回头」那种写法会让一个未配真登录的部署悄悄接受自报身份。
+  它的静默形状是 R1 里最坏的一种——越权由 `principals_for_user` **正确地**展开出来，响应完全正常，
+  配错的一侧没有任何报错。所以防线只有三件：默认关、开的时候装配期打一条 warning
+  （**装配期不是请求期**：每请求一条会让它一分钟出现几百次，然后就等于没有）、
+  以及清单 7 那条「跨租户 user_id 与查无此人文案逐字相同」。P7 换真登录时换的是**凭据来源**，
+  本接缝不动。CIDR 白名单本轮不做（真网关还没定），文档要求部署在不可直接公网访问的位置。
+- **身份接缝的唯一性靠类型兑现**（定案 3）：端点拿到的只有 `ActorDep`（一个 `ActorContext`），
+  拿不到裸身份头。想绕过必须显式去读 `request.headers`，那一行在 review 里看得见。三条会写歪的：
+  **形状闸排在查询之前**（`principals_for_user` 对非正 id 报 403，放它过闸就把客户端写法问题
+  说成权限问题，而且已经烧了一次 `SELECT user`——用例因此断的是**调用次数为 0**，不只断状态码）；
+  **绝不重复查询层已做过的裁决**（在这里补一句 `session.get(User, …)` 就把「不存在 / 跨租户 /
+  软删 同句文案」那道不可枚举防线拆掉）；**判据与 ACL 侧刻意各写一份**（`principal_ref` 吃的是
+  我们库里存下的 `external_id`，坏了报 409 修数据；身份头吃的是网络上来的字节串，坏了要在烧查询
+  之前 422。真去 import 它，它抛裸 `ValueError`，而 `errors.py` 没有 `ValueError` 映射 ⇒
+  一个 `x-user-id: abc` 会变成 500「服务内部错误」）。归一化只收 HTTP 已折掉的 OWS 与全 ASCII
+  十进制；**不用 `str.isdigit()`**（全角数字返回 True 且 `int()` 照样认，于是全角的「1」与 ASCII
+  的「1」成为同一个人的两种写法）。
+- **401 与 403 不合并**（定案 5，新增 `UnauthorizedError`）。同理「缺头」与「开关关着」虽同为
+  401，**话术要分开**：一个指向部署，一个指向客户端。反向的那一条同样要紧——「跨租户」与
+  「不存在」**必须**同句，区别只在我们看得见，而看得见的人就能枚举。
+- **`ValueError` 不是 API 面**（定案 6）。越过 pydantic 入口逃出来的 `ValueError` 是我方 bug
+  （`require_naive_utc`、`ActorContext` 的等值与宽度、`principal_ref` 拒 slug），生产侧必须是
+  500 + 异常日志：要改的是我们，不是客户端。翻成 422 会把运维支到「让调用方改参数」的死路上。
+  `local` 那条例外**只是给直连进程调试的人少绕一步**，不是对外契约，也不随 `staging` 开放
+  （`tests/test_app.py` 三个 env 拉在一起对拍，并断两个非 local 的响应里看不见异常原文）。
+  同族收口还有两处：响应信封只有一个构造点（按 AST 数 `JSONResponse(...)` 调用点，全仓唯一，
+  本文件此前那段手拼的 `JSONResponse` 恰好长得对——「恰好对」正是漂移的开始），
+  以及 `x-request-id` **先验形再当关联键**（不合格的丢弃并自生成，不拒请求也**不截断**：
+  截断在响应上看不出问题，坏在关联键上——两个带同一长前缀的请求会在 `audit_log.request_id`
+  上并成一行。M8 用「同一超长输入发两次必须拿到两个不同 id」挡它）。
+- **入口不住 `workers/`，也不住 `tools/`**（定案 7）。新目录 `src/kb/processes/` 与 `tools/` 的
+  分工是**生命周期**：一次性运维命令 vs 被 supervisor/k8s 管的常驻进程。落 `workers/` 会撞那两道
+  扁平 glob 门禁（Settings 禁 import + 事务配额表），而入口的第一职责恰是「把 Settings 翻成标量」——
+  `build_embed_handler` 收三个标量而不是配置对象，正是为了让那道门禁成立。`tests/test_process_worker.py`
+  因此有两条自己站的新门禁：`test_the_worker_gates_do_not_reach_the_entry_layer`（三个事实一起断，
+  缺一个就退化成装饰：`workers/` 按那套判据干净、`processes/` 按同一套**不干净**且本入口正是
+  offender、旧配额表的键全在 `workers/` 里）与 `test_the_entry_layer_opens_no_transaction`
+  （入口只 close，不 commit 也不 rollback——提交点仍归 `runner.py` 那两处）。
+- **worker 退出码三态 0/1/2，且 1 与 2 不合并**（定案 8，沿用 `tools/reconcile_index.py` 那族）。
+  **1 的含义必须只有一个**：让编排器重启它（连续故障到上限）。与 2（装配失败：配置无效 /
+  索引客户端开不出来 / handlers 装不出来 / `--worker-id` 打错）合成一个非零码，就分不清
+  「该查配置」还是「该查运行时」，而这两种排查的人不一样。停止通道照 `loop.py` 的处方：`threading.Event` +
+  信号处理里 set + `sleeper=Event.wait` 包装——缺这层包装，shutdown 的延迟下界是轮询间隔，
+  而 SIGTERM 会被当成一次基础设施故障计进预算。**心跳默认关**：`EMBED` 的单批超时在 `run_call`
+  层而**整作业没有总预算**，此时开心跳就是把「卡死一行 900 秒被回收」换成「永远卡在那儿且看起来
+  活着」；开与关都必须注入**工厂**而不是 Session。**未领 kind 必须逐个点名**（启动一次、退出一次，
+  一块 `## UNCLAIMED JOB KINDS` 输出 + 按**数量**断言四员在场）：`claim_next_jobs` 的 `kinds` 取
+  注册表键集，于是 PARSE / CHUNK / INDEX / REINDEX_ALL 的 job 不会被领走也不报错——这正是
+  「导入莫名卡住」的形状。
+- **退 2 兜不住「数据库连不上」，这条是真跑炸出来的（2026-12-11）**：`build_sync_engine` →
+  `create_engine` 是**惰性**的（不发 SQL），而 `open_connections` 只在 `open_client` 那一步真建连接，
+  所以 MySQL 不可达时装配**成功**、失败发生在循环里。形状分两种：`--max-rounds 1` → 退 **0**
+  加 `failures=1`（`stop_reason=ROUNDS_EXHAUSTED`，`exit_code_for` 只看 stop_reason，看不见失败数）；
+  常驻跑 → 连续故障到上限 → 退 **1**。前者是读退出码的人会踩空的那一个：**它把一次库故障说成善终**。
+  本轮**不加 preflight**（一次失败连接分不清「口令错（1045）」与「依赖还没起来（2003）」，
+  preflight 只是退得更快；区分那两件事的凭证在 `last_failure` 的错误号里，不是退出码能代答的），
+  改的是把「2 = 连不上」这句话限定准确（`main()` docstring 与本节）。所以口径是：
+  **0 只说「跑过循环且没被故障预算判死」，要说库通不通得读 `failures` / `last_failure`。**
+- **readiness 的 critical 集是两个，且 `absent ≠ degraded`**（定案 9，本轮**两处改对外语义**之一）。
+  MySQL 与 Milvus 都是 critical：任一失败 → 503 + `degraded`。索引项三值
+  `ok / absent / error: 类型名`，其中 **`absent`（集合还没建）记为可用**——全新部署在第一次导入前
+  本来就没有集合，判成 degraded 会让编排器**永远不放行一个完全正常的实例**，而那个形状（服务健康、
+  集合未建、一直 503）比集合名配错更难排查。`absent` 同时**原样出现在响应体里**（不折进 `ok`），
+  否则「集合名配错」这套永不索引的部署会恒绿（R5）。判据是**连通性**（一次 `has_collection`）：
+  schema 漂移（`schema_drift_issues`）**不进** readiness——那是「要重灌」的运维决定，不是流量开关。
+  三条结构口径同样是承重的：**两个检查都跑完才裁决**（只报第一个坏掉的依赖会让一次 MySQL 故障
+  把索引也坏了这件事藏起来；变异锚点要选「在 mysql 的 except 分支里直接 return」那种真早退形状——
+  把 `checks[INDEX_CHECK]` 改成 `.get(..., "ok")` 是**等价变异**，键恒在场、默认值永不生效，
+  本轮第一次就是这么撞空的）；**失败值只有一个写法**（`_failure()` → `error: 类型名`，冒号后有
+  空格沿用既有 mysql 行；pymysql 与 milvus 的原文里都躺着 `'kbadmin'@'10.0.0.3' (using password:
+  YES)`，集合名也只进日志不进响应体）；**探针在请求期求值、`None` 读作「用真默认实现」**
+  （若 `None` 读成「不探」，忘记接线的部署会把「索引连不上」一路报成 ready——留静默绿灯比多一项
+  critical 危险得多；装配期求值则会让 `create_app()` 就 `open_client`，Lite 分支 mkdir 并打开
+  `.db` 句柄，把每个建应用的用例耦到索引层，而 Lite 的单写者约束让用例互咬）。
+- **`/readyz` 不走 `get_session`**，且是 `def` 不是 `async def`。前者因为那个依赖正常返回前会
+  `commit()`，而「探测失败」在本端点里是被 catch 住的**正常返回**路径，于是对着已坏的连接再
+  commit 一次，第二次异常没人接，**503 变成 500**——503 是「我知道哪个依赖坏了」，500 是
+  「探针自己挂了」，运维处置完全不同，且响应体会从 `checks` 变成通用信封，恰好丢掉这份报告唯一
+  有价值的部分。RustFS **有**客户端（`services/storage/s3.py`）但**不进** readiness：检索链路
+  不需要 IR 回读，把不在读路径上的依赖判成 degraded 会让 503 与「问答不可用」脱钩。
+  Redis 仍无客户端，接入队列/缓存那天**必须在这里补探测**，否则 Redis 挂掉实例仍显示 ready。
+- **`whoami` 只回计数**（定案里唯一的新端点，也是接缝的第一个真消费者，销 R2 的一半）。
+  六个键 `tenant_id / user_id / request_id / dept_count / label_count / ref_count`；
+  吐 `refs` 或部门名等于交付一个「拿一次请求枚举某人部门与标签集合」的接口——那与本轮刻意挡住的
+  可枚举性同形。计数够回答「他为什么看不到这篇」的**前半句**，后半句要的是后台的授权链路。
+  它同时也是唯一能在真 MySQL 上把「头 → 主体集」整条链跑一遍而**不留脏数据**的形状。
+- **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
+  `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
+  **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7）、
+  outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库、SSE 外吐
+  （加 `on_delta=` 即可，返回类型不用改）、`degraded_codes` 列化、metrics 端点、认证 / 限流 /
+  CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
+  说话」本轮已改指 `core/db_sync.get_session` 与 `workers/loop.run_once`。
+- **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈
+  （`KB_STACK_PREFIX=kbp6` + `COMPOSE_PROJECT_NAME=kbp6` + 临时端口 13316/16386 + 一次性生成的
+  凭据只存在于一个 umask 077 的临时 env 文件里；输出全程按口令 sed 脱敏）。用完
+  `down-local` + 显式 `docker volume rm kbp6_*`，复核 `kb-mysql` / `kb-redis` / `kb-rustfs` /
+  `kbrj_*` 六个容器仍 `Up 6 hours` 未被触碰。逐条读数：
+
+  - **`alembic upgrade head` 在空库上真跑完 0001→0002→0003**，`alembic check` →
+    `No new upgrade operations detected.`；`information_schema` 出行
+    **22 张表 / 261 列**（仅模型表 21 / 260，`alembic_version` 只有 `version_num` 一列）、
+    **32 外键 / 1 CHECK**、`count(distinct table_name, index_name)` **113** 而
+    `statistics` 出行 **148**（差额 35 = 全库 30 个多列索引的 `sum(seq_in_index - 1)`，
+    与上一节「迁移与模型的一致性怎么证」那栏同一次读数）；容器内
+    `@@global.time_zone='+00:00'`、`@@session.time_zone='+00:00'`、`now(6)=utc_timestamp(6)` 为 1、
+    collation `utf8mb4_0900_ai_ci`——即 compose 那条 `--default-time-zone=+00:00` 真生效。
+    0003 的两条复合唯一索引逐字就位，见上面队列那节。
+  - **`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`**，首次 **506.4ms**。定案 9 的
+    「`absent ≠ degraded`」第一次在真进程上成立；那 506ms 的大头**不是**网络也不是 MySQL，是
+    每请求新建 Lite 客户端（日志里紧跟着 `Loading faiss` 与
+    `MilvusLite server started for …/kbp6_milvus.db on port 57911`）——这是事实 10 那条
+    「不缓存客户端就不做真探测」的代价被量出来的形状，真 standalone 上量级不同、未测。
+  - **`GET /v1/whoami` 七条逐字 body**，索引侧仍是 Lite（`lite:true`），所以这一栏证的是
+    「头 → 主体集 → 计数」整条链对真 MySQL 成立，不是「服务端权限正确」（那归 `test_mainline_lite.py`
+    与 `*_server.py`）：默认 `disabled` 档带完整头 → **401**「身份来源未启用（IDENTITY_SOURCE=disabled），
+    进程不接受任何身份头」（话术指向部署）；`IDENTITY_SOURCE=trusted_headers` 时装配期打**一条**
+    warning（不是每请求一条）；缺头 → **401**「请求未携带身份标识，请通过网关访问」（话术指向客户端，
+    与上一条不同句就是定案 5 的兑现）；`x-tenant-id: 1 / x-user-id: 1` → **200** 且恰好六个键
+    `tenant_id / user_id / request_id / dept_count:1 / label_count:1 / ref_count:4`，租户 2 的那个人
+    拿到 `dept_count:0 / label_count:0 / ref_count:2`——两个 `ref_count` 与 `_compose_refs` 的算术
+    逐字对上（恒含 `_PUBLIC_REF`，故 `1 + user + depts + labels`），这是「接缝 → 主体展开」第一次
+    在真库上拿到可对账的数，而不只是端点形状；另一租户的 user_id 与不存在的 user_id 两个 **403 body
+    逐字相同**（`用户不存在或不属于当前租户`）——本轮最重要那条安全断言第一次在真 HTTP 响应上而不是
+    `TestClient` 上成立；全角数字 → **422**「不是纯 ASCII 十进制整数」、`0` → **422**「必须是正整数」，
+    两种话术都在查询之前落（清单 6 的形状）。
+  - **`python -m kb.processes.worker --max-rounds 1` 退 0**，且启动与退出**各**打印一块
+    `## UNCLAIMED JOB KINDS (4)`（清单 13 的数量断言在真 stdout 上重确认）；日志里
+    `heartbeat` 为 `false`，两条 JSON 账 `worker_starting` / `worker_stopped` 落地——这销掉的是
+    P5 记的「发射器无入口」那条债在真进程侧的一半。
+  - **`MYSQL_PORT=1` 退的是 0 而不是 2**，带 `failures:1` 与
+    `last_failure: OperationalError (2003 … Connection refused)`。这条是本轮真跑**唯一炸出来的
+    新事实**，处置与理由写在上面「退 2 兜不住『数据库连不上』」那条。
+  - **lifespan 干净退出**（`app_stopped` 一行 + uvicorn `Application shutdown complete`），
+    R3 那条「删异步 engine 时漏改 `await dispose_engine()`」的风险在真进程上被排掉——
+    `TestClient` 一直过不去的恰恰是这一步。
 
 ## 阶段划分
 
@@ -1408,8 +1825,11 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   `tools/probe_embeddings.py`（带凭据探针），以及 `embedding_batch_size` /
   `embedding_timeout_seconds` / `embedding_max_attempts` 三个配置项与对应 wiring。**零迁移、零新依赖**。
   每条断言在 SQLite + 注入的假 embedder / 假索引上真跑（`tests/stubs.py` 的 `IndexStub` 与
-  `EmbeddingsClientStub` 各编码一份 RPC / 传输契约）。**仍欠**：compatible-mode 的 batch 上限与
-  `dimensions` 接受度（本机无凭据只有 401，见「模型接入」）、Milvus **服务端**的 `partial_update`
+  `EmbeddingsClientStub` 各编码一份 RPC / 传输契约）。**仍欠**（下面第一条已在 2026-12-11 销账，
+  保留在此是为了说清它当时为什么欠）：compatible-mode 的 batch
+  上限与 `dimensions` 接受度**在 2026-12-11 换按量计费的普通 key 后已量出**（20 可用 / 21 被拒，
+  七个维度全收，见「模型接入」）——此前两轮「打不到向量路由」的原因是凭据环境，那条已随脱离
+  token-plan 一并消失；仍欠的是 Milvus **服务端**的 `partial_update`
   翻列与撤销可见性窗口、`client.query` 的服务端分端口径、真 MySQL 8.4 上对 `0003` / 心跳三条并行
   用例 / 「两个常驻 worker 并跑」/ bulk UPDATE 与 `FOR UPDATE` 领取的交叠复验（`RUN_INTEGRATION=1`，
   默认路径跑不到）。入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册
@@ -1512,3 +1932,52 @@ P5 第一轮（2026-12-11）分八笔落地，把「链路能跑」升级成「�
 
 **零新增依赖、零迁移、零 metrics 端点、零新 Settings 字段**（所以本轮不需要重跑 `make env-example`），
 分块金标准指纹未移动。跨层规矩、十三条定案与仍未证的边界见上面「评测与可观测的跨层规矩」。
+
+P6 第一轮（2026-12-11）分六笔落地，把「链路在库里能跑」升级成「有进程真的跑它」——**地基轮，
+零业务端点**（除一个只读 `GET /v1/whoami`，它是身份接缝的第一个真消费者）：
+
+- **① = 收敛为一条数据库通路**：新建 `core/db_sync.py`（`build_sync_engine` +
+  `build_session_factory` + `get_session` 依赖生成器：正常返回前 commit、任何异常 rollback、
+  `finally` 必 close），**删掉 `core/db.py` 的异步四件套**（`get_sessionmaker` /
+  `session_scope` 今天零消费者，留着就是「大概有人用」的假象），lifespan 改关同步 engine，
+  `/readyz` 端点改 `def`（starlette 线程池 ⇒ 同步 DB 调用不阻塞事件循环）。engine 与工厂挂
+  `app.state`、Session **每请求一个**（绝不挂 `app.state` 共享）；服务层「只 flush 不 commit」
+  的边界一字未动，本轮只给提交点归属。`tests/test_core_db_sync.py`（10 条）含一条按 AST 断
+  src 树**零** `mysql_async_dsn` 消费者。
+- **② = 请求身份的唯一接缝**：`api/identity.py`（全仓唯一「HTTP 请求 → `ActorContext`」）+
+  `api/whoami.py` + 新 `UnauthorizedError`（401，与既有 403 分开）+ 新 Settings 字段
+  `identity_source`（默认 `disabled`）+ `RequestMeta` 值对象（本轮**零消费者**，落库属后续轮）。
+  形状闸排在 `principals_for_user` **之前**（用例断调用次数为 0），且判据刻意不 import
+  `principal_ref`（那个抛裸 `ValueError` ⇒ 会变 500）；「跨租户的 user_id」与「查无此人」文案
+  **逐字相同**（本轮最重要的安全断言）。`tests/test_api_identity.py`（18 条）。
+- **③ = 错误出口只有一个信封**：`main.py` 的手工拼 dict 换 `error_envelope()`，并保留
+  local-only（定案：`ValueError` **不是 API 面**，生产 500）；`x-request-id` 先验形
+  （≤64 且只含 `[A-Za-z0-9._-]`）再当关联键，不合格**丢弃并自生成**而不是截断。
+- **④ = worker 进程入口**：新建目录 `src/kb/processes/` + `processes/worker.py`，是
+  `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（销 P5 记的「发射器无入口」债）。
+  `build_handlers` 只把 wiring 产物翻成**标量**传进 `build_embed_handler`；退出码三态
+  **0/1/2 且 1 与 2 不合并**；停止通道 = `threading.Event` + 信号里 set + `sleeper=Event.wait`
+  包装；四个未领 kind（PARSE / CHUNK / INDEX / REINDEX_ALL）在启动与退出**各点名一次**；
+  心跳默认关。`Makefile` 加 `worker` 目标。`tests/test_process_worker.py`（37 条）含两道
+  新目录自己的门禁。
+- **⑤ = `/readyz` 探到索引**：第二项 critical（`has_collection` 一次足够，判连通性），
+  状态三值 `ok / absent / error: 类型名`——`absent` 算可用但**原样出现在响应体**（R5），
+  schema 漂移不进 readiness，两个探针都跑完才裁决。`tests/test_health.py` 扩到 12 个用例函数
+  （参数化后 13 例），含「装配期不开索引客户端、请求期才开」那条拆出来的独立断言。
+- **⑥ = 文档回填**：本节 + 上面「进程入口与身份接缝的跨层规矩」一节 + README +
+  `docs/api.md`（对外契约唯一出处）。
+
+**零迁移、零新依赖、一个新 Settings 字段**（`identity_source` ⇒ 需重跑 `make env-example`，
+本轮攒下九行模板漂移，含前三轮的 8 条），分块金标准指纹未移动。`/readyz` 多一项 critical 依赖
+与新增 401 错误码是本轮**唯一两处改动既有对外语义**，`/healthz` 一字未动。
+新增 `docs/api.md` + 结构性门禁 `tests/test_api_docs.py`（**12 条断言**，按运行时路由树、
+依赖树、真响应键集与 AST 错误码枚举对拍）。基线 `4354 passed / 4 skipped`，语句覆盖率 99%
+（11770 条缺 88 行）；本轮新模块逐文件 100%，除 `processes/worker.py` 的 149/1——缺的那一行
+与 `tools/` 六个脚本各缺的那行**是同一个 `raise SystemExit(main())`** 守卫。
+计划八条变异里 **M4 是等价变异**（删 `get_session` 异常分支的 `rollback` 不让任何用例变红，
+`close()` 隐式回滚兜住），已如实记为「用例不守它」而不是已验。
+**本机真跑清单（本轮第一验收项）已执行**（2026-12-11，一次性隔离栈）：空库 0001→0002→0003 +
+`alembic check`、`/readyz` 200 + `absent`、`/v1/whoami` 七条逐字 body（含两个 403 body 逐字相同
+与真 MySQL 上的六个计数）、`--max-rounds 1` 的 worker 退 0 与两块未领 kind 点名、干净 lifespan。
+真跑炸出的**一条新事实**是「退 2 兜不住 MySQL 不可达」，见上一节那条。跨层规矩、其余口径与仍零
+生产消费者的清单见上面「进程入口与身份接缝的跨层规矩」。

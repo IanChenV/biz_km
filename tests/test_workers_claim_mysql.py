@@ -22,9 +22,13 @@
 `tests/test_workers_heartbeat.py` 因此只证「独立连接 + 自己提交即对第三方可见」，
 并行性与假丢租这两件事留在这里。
 
-**口径：本文件第 3 节的三条在写入时代码未带凭据跑过**（`.env` 里的 `MYSQL_PASSWORD` 为空，
-代理读不到凭据）。1-2 节 2026-12-08 在容器化 MySQL 8.4.13 上真跑过并全绿，第 3 节沿用同一套
-夹具与前提，但「跑过」这件事要等带 `RUN_INTEGRATION=1` 重跑才能声明。
+**口径：全文件 15 条已在带凭据的环境上真跑过**（2026-12-11，一次性隔离栈 `kbp6-*` 上的
+MySQL 8.4，`RUN_INTEGRATION=1 uv run pytest tests/test_workers_claim_mysql.py -q` →
+`15 passed in 2.52s`）。写入时代码第 3 节那三条是「沿用 1-2 节的夹具与前提但未跑」，那句
+欠账已销；但**读它要限定住**：这里的并发是**两条真连接**（`poolclass=NullPool`），
+证的是行锁与 `SKIP LOCKED` 的语义，**不是**「两个常驻 worker 进程并跑」——后者的交叠还包含
+领取外的东西（信号、心跳线程、`run_once` 的两处提交），仍归 `tests/test_workers_claim.py`
+的替身级结论 + 生产环境的观察，本文件不主张。
 
 **严禁**用「同一 SQLite 文件上开两个 Session 交错 claim」冒充并发证明：SQLite 是单写者的
 文件锁，那种写法测到的是文件锁。所以本文件的并发用例必须是**两条真连接**，且第一条的事务
