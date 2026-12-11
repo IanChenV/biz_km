@@ -31,6 +31,18 @@ class NotFoundError(AppError):
     code = "not_found"
 
 
+class UnauthorizedError(AppError):
+    """身份**没有建立**：缺凭据、凭据无效、或进程根本没接身份来源。
+
+    与下面的 `PermissionDeniedError` 是两码，且刻意不合并（P6 第一轮的定案）：401 说的是
+    「去取身份」，403 说的是「身份清楚了但无权」。合成一个码，看板上的「网关没转发身份头」
+    与「这人被停权」就并成一个格子——前者要改部署，后者要改授权，是完全不同的修复动作。
+    """
+
+    http_status = 401
+    code = "unauthorized"
+
+
 class PermissionDeniedError(AppError):
     http_status = 403
     code = "permission_denied"

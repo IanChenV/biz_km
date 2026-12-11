@@ -2,38 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fastapi.testclient import TestClient
 
-
-class _FakeConnection:
-    async def execute(self, _stmt: object) -> None:
-        return None
-
-
-class _FakeConnectContext:
-    def __init__(self, error: Exception | None) -> None:
-        self._error = error
-
-    async def __aenter__(self) -> _FakeConnection:
-        if self._error is not None:
-            raise self._error
-        return _FakeConnection()
-
-    async def __aexit__(self, *_exc: object) -> bool:
-        return False
-
-
-class _FakeEngine:
-    """替换真实引擎，使就绪探针可在无数据库环境下断言。"""
-
-    def __init__(self, error: Exception | None = None) -> None:
-        self._error = error
-
-    def connect(self) -> _FakeConnectContext:
-        return _FakeConnectContext(self._error)
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
 
 
 @pytest.fixture
@@ -42,6 +18,63 @@ def client() -> Iterator[TestClient]:
 
     with TestClient(create_app()) as test_client:
         yield test_client
+
+
+def _index_probe_ready(_settings: Any) -> str:
+    """索引替身：恒回「集合存在」。
+
+    它是 `make_db_client` 的默认探针，不是一个测试用的取巧值——`/readyz` 的第二项要探的是
+    Milvus，而单元测试**不该**开 Milvus 句柄（Lite 模式下 `open_client` 会 mkdir 并打开一个
+    `.db` 文件，把与探针无关的用例耦到索引层上）。真探针的行为住在 `tests/test_health.py`
+    里由替身与注入的假客户端分开测。
+    """
+    from kb.api.health import INDEX_OK
+
+    return INDEX_OK
+
+
+@pytest.fixture
+def make_db_client() -> Callable[..., TestClient]:
+    """按给定 engine 造一个客户端：走 `create_app(session_factory=…, index_probe=…)` 这条正式接缝。
+
+    取代此前的 `patch_db`——那个夹具 monkeypatch 的是 `kb.api.health.get_engine`，
+    本轮之后 `/readyz` 读的是 `app.state.session_factory`，「换个引擎」已经有了正门，
+    不必再从模块内部掏。留着一个绕过接缝的桩件通道，等于让下一个改探针的人绕过接缝。
+
+    索引探针默认是替身。传 `index_probe=None` 才走真默认实现（只给「装配期不碰 open_client」
+    那条用例用）。返回的客户端**不进 `with`**：就绪探针不写库，而 engine 由调用方 dispose
+    （谁开的谁关）。
+    """
+
+    def _apply(
+        engine: Engine,
+        *,
+        index_probe: Any = _index_probe_ready,
+        settings: Any = None,
+    ) -> TestClient:
+        from kb.core.db_sync import build_session_factory
+        from kb.main import create_app
+
+        return TestClient(
+            create_app(
+                settings,
+                session_factory=build_session_factory(engine),
+                index_probe=index_probe,
+            )
+        )
+
+    return _apply
+
+
+@pytest.fixture
+def index_probe() -> Callable[[Any], str]:
+    """恒「集合存在」的索引探针替身。
+
+    给不走 `make_db_client` 的装配点用（`tests/test_api_docs.py` 的 `live` 自己 `create_app`，
+    而它的文档门禁会真打一次 `/readyz`）。缺了它，那条用例会在测试进程里开出 Lite 的
+    `.db` 句柄——探针测的是接线，不是索引层。
+    """
+    return _index_probe_ready
 
 
 @pytest.fixture
@@ -73,15 +106,3 @@ def db_session():  # type: ignore[no-untyped-def]
     with Session(engine) as session:
         yield session
     engine.dispose()
-
-
-@pytest.fixture
-def patch_db(monkeypatch: pytest.MonkeyPatch):
-    """把 kb.api.health 里的引擎换成桩件。传 Exception 即模拟依赖故障。"""
-
-    def _apply(error: Exception | None = None) -> None:
-        import kb.api.health as health_module
-
-        monkeypatch.setattr(health_module, "get_engine", lambda: _FakeEngine(error))
-
-    return _apply

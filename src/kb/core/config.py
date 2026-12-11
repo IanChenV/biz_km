@@ -152,6 +152,20 @@ class Settings(BaseSettings):
     # 空串 = **一个都不接**（默认全拒，`agent/mcp.py` 口径 1）；拆分与 strip 归 wiring。
     agent_mcp_allowed_tools: str = ""
 
+    # --- 身份来源：谁是「这个人是谁」的唯一决定者 ---
+    # 默认 `disabled` 是**安全默认**而不是占位：开成 `trusted_headers` 等价于把身份交给网络边界
+    # ——谁能往进程上打 `x-user-id` 谁就是那个人，而越权由 `principals_for_user` **正确地**展开出来，
+    # 响应完全正常，所以配错的那一侧不会有任何报错（`api/identity.py` 的头注释）。P7 接真登录时
+    # 换的是凭据来源，接缝不动。
+    #
+    # 它是本轮唯一新增的字段，且名字刻意不含 `key/token/secret/access`：`tools/env_example.py`
+    # 的 `is_secret` 按名字 marker 判凭据，命中就把模板那一行清空，而这个字段必须带着默认值出现在
+    # 模板里，否则 `cp .env.example .env` 之后行为与代码默认不一致（那条事故已记在 CLAUDE.md）。
+    # 可选值由 `Literal` 本身挡（填错的值是 pydantic 的 `ValidationError`，进程起不来，
+    # 比「认不出来就当关着」好）——不做 `bool` 是有意的：将来接真登录时会多出第三种来源，
+    # 那时 `True/False` 要重新解释，而枚举直接加一员。
+    identity_source: Literal["disabled", "trusted_headers"] = "disabled"
+
     # --- 企业微信 ---
     wecom_corp_id: str = ""
     wecom_agent_id: str = ""
@@ -238,6 +252,12 @@ class Settings(BaseSettings):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def mysql_async_dsn(self) -> str:
+        """**今天全仓零消费者**：P6 第一轮删掉了 `core/db.py` 的异步四件套。
+
+        留着它是因为 `tests/test_config.py` 钉着这个 computed field 的渲染形状，且 `aiomysql`
+        仍在依赖里；退场与那条依赖一起处理，属后续轮。不要拿它建 engine——`core/db_sync.py`
+        是全仓唯一一条 Session 装配，走的是下面那个同步 DSN。
+        """
         return (
             f"mysql+aiomysql://{self.mysql_user}:{self.mysql_password}"
             f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"
@@ -246,7 +266,13 @@ class Settings(BaseSettings):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def mysql_sync_dsn(self) -> str:
-        """Alembic 迁移用同步驱动，与运行时连接池互不干扰。"""
+        """同步驱动，Alembic 迁移与运行时**共用**这一条 DSN。
+
+        P6 第一轮之前这里写的是「与运行时连接池互不干扰」——那时运行时是异步引擎，那句成立。
+        现在 `core/db_sync.py:build_sync_engine` 就是运行时那一条池，两句不再互相隔开：
+        迁移与进程连的是同一个地址、同一套凭据，只是各自独立的连接。改动池参数
+        （`POOL_*` 那几个常量）会同时影响部署期与在线，不再只有部署期。
+        """
         return (
             f"mysql+pymysql://{self.mysql_user}:{self.mysql_password}"
             f"@{self.mysql_host}:{self.mysql_port}/{self.mysql_database}?charset=utf8mb4"

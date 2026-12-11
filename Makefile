@@ -25,7 +25,7 @@ LOCAL_DOCKER_HOST ?= unix://$(HOME)/.docker/run/docker.sock
 # 不给它加分叉。空值等价于全起，所以不传就是原来的行为。
 SVC ?=
 
-.PHONY: help sync up up-local down down-local ps-local down-volumes lint fmt type test test-cov eval run migrate revision env-example clean
+.PHONY: help sync up up-local down down-local ps-local down-volumes lint fmt type test test-cov eval run worker migrate revision env-example clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -74,6 +74,13 @@ eval: ## 单跑 P5 金标闸（Lite + 替身向量，读数含义边界见该文
 
 run: ## 启动 API（热重载）
 	$(UV) run uvicorn kb.main:app --reload --host 0.0.0.0 --port 8000
+
+# 常驻 worker 与 `run` 同族：前台跑、退出码给编排器（0 善终 / 1 连续故障到上限 / 2 装配失败），
+# 所以这里不后台化、不加重启循环——那是 supervisor 的事，make 目标只管「怎么起」。
+# ARGS 是给一次性维护与本机验收的口子（`make worker ARGS="--max-rounds 1"`），
+# 不传就是原来的常驻行为。旗标名与 `python -m kb.processes.worker --help` 一致，别在这再包一层。
+worker: ## 启动常驻 worker（传 ARGS="--max-rounds 1" 跑一次性批次）
+	$(UV) run python -m kb.processes.worker $(ARGS)
 
 revision: ## 依据模型变更生成 Alembic 迁移
 	$(UV) run alembic revision --autogenerate -m "$(m)"

@@ -27,8 +27,13 @@
    传不动的那种装配错误在 `ActorContext` 就红了，不留到 INSERT。
 
 事务边界仍归调用方：**只 flush，不 commit**。flush 的意义是把「这行装不进列」从
-「P6 的请求尾部」挪到「发出去之前」，而 commit 时点由 `core/db.py` 的 `session_scope`
-（P6 之后）说话，与本仓 `write_chunks` / `enqueue` 同一族。图跑完后调用方回滚，
+「请求尾部」挪到「发出去之前」。commit 时点今天有且只有两个兑现者（`core/db.py` 的
+`session_scope` 已在 P6 第一轮删掉，它当时零消费者）：HTTP 侧是
+`core/db_sync.py:get_session`（正常返回前 commit），worker 侧是
+`workers/loop.py:run_once`（每条 job 一处）。**两个都不是本函数的调用方**——今天生产里
+还没有任何端点走 `record_tool_traces`，所以「commit 时点归调用方」这句话在本模块仍是
+**契约而非既成事实**：接线那个人要自己决定审计行是随答案一起提交，还是图失败后随事务回滚。
+图跑完后调用方回滚，
 审计行一起回滚——这是接受的取舍：留一份「答案没发出去但审计说发出去了」的孤儿行，
 比留一份「查不到这次工具调用」更糟，因为前者会让合规查询说假话。
 """

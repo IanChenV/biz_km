@@ -1,0 +1,310 @@
+# API 文档
+
+本文是对外 HTTP 接口的唯一契约来源。当前只交付 **P6 第一轮：进程入口与 REST 地基**，
+因此端点集合只有三个只读探针，**没有任何业务端点**（检索、问答、导入、授权、知识库管理
+都还没挂上，见文末「本轮未交付」）。
+
+每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
+`tests/test_api_docs.py` 直接红而不是静默放过。
+
+## 统一响应信封
+
+所有端点（含错误）都是 JSON 对象，且只有三种已交付形状：
+
+```json
+{"success": true, "data": {"status": "ok", "env": "local"}}
+```
+
+```json
+{"success": false, "data": null, "error": {"code": "unauthorized", "message": "……"}}
+```
+
+```json
+{"success": false, "data": null, "error": {"code": "validation_failed", "message": "……"}, "meta": {"problems": [{"field": "query.limit", "reason": "..."}]}}
+```
+
+| 字段 | 类型 | 必需 | 说明 |
+| --- | --- | --- | --- |
+| `success` | bool | 是 | 与 HTTP 状态码同向：`false` 不会是 200 |
+| `data` | object \| null | 是 | 成功载荷；失败时恒为 `null`，**不是**省略该键 |
+| `error` | object | 失败时必需 | 成功响应里没有这个键 |
+| `error.code` | string | 是 | 机器可读，调用方按它分支，见下表 |
+| `error.message` | string | 是 | 面向人。会原样出到客户端，因此**不含**内部结构与提交值 |
+| `meta` | object | 可选 | 只在有附加信息时出现（今天是参数校验的 `problems`） |
+
+失败信封由 `src/kb/core/errors.py:error_envelope()` 唯一构造；全仓只允许那一处
+`JSONResponse(...)`（按 AST 数，`tests/test_app.py`）。成功信封目前由各端点自己返回 dict——
+这是已知状态，不是遗漏：把它收敛成同一个构造点是 OpenAPI 收敛那一轮一起做（见文末）。
+
+`detail`（`AppError(detail=...)`）**只进日志，不进响应**。这条区别是「403 文案不可枚举」
+能成立的前提。
+
+## 错误码
+
+**今天这三个只读端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
+所以「按未知错误处理」的兜底分支仍然必须留着）。
+
+| code | HTTP | 抛出方 | 触发条件 |
+| --- | --- | --- | --- |
+| `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
+| `permission_denied` | 403 | `PermissionDeniedError` | `principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权），文案逐字相同 |
+| `validation_failed` | 422 | `ValidationError` | 身份头形状错；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
+| `http_error` | 随原码 | `StarletteHTTPException` | 未注册路径（今天是 404）。**无对应异常类**，由兜底分支产出 |
+| `internal_error` | 500 | `Exception` | 未知异常。**无对应异常类**，`message` 恒为「服务内部错误」，原文只进日志 |
+
+`401` 与 `403` 刻意不合并（P6 第一轮定案）：401 说「去取身份」，403 说「身份清楚了但无权」。
+并成一个码，看板上的「网关没转发身份头」与「这人被停权」就并成一个格子，而前者要改部署、
+后者要改授权。同理，403 的**文案在「不存在 / 跨租户 / 软删 / 停权」四种下场下逐字相同**——
+`user_id` 因此不可枚举，读这份文档时不要指望靠措辞分辨它们。
+
+## 已定义但尚未对外的错误码
+
+这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
+就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有产出路径**：本轮还没有调这些服务层的端点。
+列在这里而不是删掉，是为了让「加一个错误类而漏写文档」在 `tests/test_api_docs.py` 里当场红
+（新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
+
+按模块聚组，`HTTP` 列写的是**生效值**——半数字类不写 `http_status`，值从基类继承
+（`ModelCallError` 承 `UpstreamError` 的 502，`LeaseLostError` 承 `JobStateError` 的 409）。
+
+| code | HTTP | 类 | 声明处 |
+| --- | --- | --- | --- |
+| `app_error` | 400 | `AppError` | `kb.core.errors` —— 基类本身，子类不够用时才直接抛 |
+| `conflict` | 409 | `ConflictError` | `kb.core.errors` |
+| `not_found` | 404 | `NotFoundError` | `kb.core.errors` |
+| `rate_limited` | 429 | `RateLimitedError` | `kb.core.errors` —— 全仓零抛出点，留给出入口限流那一轮 |
+| `upstream_error` | 502 | `UpstreamError` | `kb.core.errors` —— 模型与对象存储的基类 |
+| `model_call_failed` | 502 | `ModelCallError` | `kb.llm.call` |
+| `embedding_response_invalid` | 502 | `EmbeddingResponseError` | `kb.llm.embeddings` |
+| `rerank_response_invalid` | 502 | `RerankResponseError` | `kb.llm.rerank` |
+| `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
+| `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
+| `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
+| `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
+| `chunk_unstorable` | 422 | `ChunkUnstorableError` | `kb.services.indexing.errors` |
+| `chunk_write_state` | 409 | `ChunkWriteStateError` | `kb.services.indexing.errors` |
+| `vector_write_state` | 409 | `VectorWriteStateError` | `kb.services.indexing.errors` |
+| `decode_failed` | 422 | `DecodeFailedError` | `kb.services.parsing.errors` |
+| `empty_parse_result` | 422 | `EmptyParseError` | `kb.services.parsing.errors` |
+| `ir_unreadable` | 422 | `IrUnreadableError` | `kb.services.parsing.errors` |
+| `parse_failed` | 422 | `ParseFailedError` | `kb.services.parsing.errors` |
+| `payload_too_large` | 413 | `ParseTooLargeError` | `kb.services.parsing.errors` |
+| `unsupported_format` | 415 | `UnsupportedFormatError` | `kb.services.parsing.errors` |
+| `index_shape_error` | 500 | `IndexShapeError` | `kb.services.retrieval.errors` |
+| `retrieval_config_error` | 500 | `RetrievalConfigError` | `kb.services.retrieval.errors` |
+| `retrieval_error` | 500 | `RetrievalError` | `kb.services.retrieval.errors` |
+| `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | `kb.services.retrieval.errors` |
+| `ir_integrity_error` | 409 | `IrIntegrityError` | `kb.services.storage.ir_store` |
+| `object_not_found` | 404 | `ObjectNotFoundError` | `kb.services.storage.s3` |
+| `vectorstore_schema_drift` | 409 | `CollectionDriftError` | `kb.vectorstore.client` |
+| `job_lease_lost` | 409 | `LeaseLostError` | `kb.workers.errors` |
+| `job_state` | 409 | `JobStateError` | `kb.workers.errors` |
+
+四个 `500`（`index_shape_error` / `retrieval_config_error` / `retrieval_error` 与兜底的
+`internal_error`）值得单独说一句：它们是**我方 bug** 的形状，不是「服务暂时不可用」。
+把它们与 502 混成一档，看板会把「我们的装配写错了」记成「上游抖动」并自动重试。
+
+## 关联 id：`x-request-id`
+
+每个响应都带 `x-request-id`，且它与该请求每一条结构化日志的 `request_id` 字段是同一个串。
+
+- **不带**该请求头时，进程自己生成一个 32 位小写十六进制串（`uuid4().hex`）并回显它。
+- **带**该请求头时，只在它「非空、长度 ≤ 64、且只含 `[A-Za-z0-9._-]`」时原样沿用。
+- 不合格的（超长、含空白或 CR/LF、含非 ASCII）**整体丢弃并换成进程自生成的那个**：请求照常
+  200，不报错，也不做截断。理由有三条，都在 `src/kb/main.py` 的 `_resolve_request_id`：
+  透传一个含换行的值会让**我方**响应序列化被 h11 拒（本机实测）；截断会让两个不同请求在
+  `audit_log.request_id` 这个索引列上并成一行；而一个观测字段不该决定业务请求的成败。
+
+因此**调用方不能假设自己发出去的 id 一定会被回显**——以响应头里的为准。
+
+## 身份来源：`IDENTITY_SOURCE`
+
+需要身份的端点，身份**只**从两个请求头来，且默认整体关闭：
+
+| 取值 | 行为 |
+| --- | --- |
+| `disabled`（默认） | 一律 401，**完全不看请求头**。进程不接受任何自报身份 |
+| `trusted_headers` | 接受 `x-tenant-id` 与 `x-user-id` |
+
+```text
+x-tenant-id: 1
+x-user-id: 7
+```
+
+两个头的形状判据（都在任何数据库查询**之前**，所以形状错不会变成 403）：纯 ASCII 十进制、
+正整数、长度 ≤ 64、不超过 BIGINT。不合法 ⇒ 422 `validation_failed`，且**不回显提交值**。
+`007` 与带两端空白的写法会被归一后接受；全角数字、负号、`abc` 当场拒。
+
+`trusted_headers` 的安全含义是**把身份交给网络边界**：谁能往进程上打这两个头，谁就是那个人，
+而越权部分会被 `principals_for_user` 正确地展开出来——也就是说配错的一侧**没有任何报错**。
+因此这个开关只在「必然位于网关之后、且网关负责覆盖这两个头」的部署里打开；进程启动时
+会为此打一条 warning。真正的登录（企微）属 P7，届时换的是凭据来源，接缝不动。
+
+## 端点
+
+### GET /healthz
+
+存活探针。不探测任何依赖，永远 200 —— 它的唯一含义是「进程活着」，可读性由 `/readyz` 负责。
+
+- 身份：不需要
+- 成功状态码：`200`
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `status` | string | 恒为 `"ok"` |
+| `env` | string | `APP_ENV` 的当前值（`local` / `staging` / `production`） |
+
+```bash
+curl -si localhost:8010/healthz
+```
+
+### GET /readyz
+
+就绪探针。**degraded 时同时回 503**：编排器只看状态码，200 + `degraded` 的响应体等于让故障
+实例继续接流量。
+
+- 身份：不需要
+- 成功状态码：`200`（全部关键依赖可用）
+- 失败状态码：`503`（任一关键依赖不可用）
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `status` | string | `"ready"` \| `"degraded"` |
+| `checks` | object | 每个关键依赖一项，取值见下 |
+
+`checks` 的取值：
+
+| 键 | 可能的值 | 是否关键 |
+| --- | --- | --- |
+| `mysql` | `"ok"` \| `"error: 异常类型名"` | 是：非 `ok` 即 503 |
+| `milvus` | `"ok"` \| `"absent"` \| `"error: 异常类型名"` | 是：仅 `error:` 即 503 |
+
+`absent` 是「集合还没建」，**记为可用**。全新部署在第一次导入之前本来就没有集合，把它判成
+degraded 会让编排器永远不放行一个完全正常的实例；而它仍然**原样出现在响应体里**（不折进
+`ok`），所以「集合名配错」这套永远不索引新文档的部署在看板上是看得见的一格，不是绿灯。
+索引探针只判**连通性**（一次 `has_collection`）：schema 漂移属「要重灌」的运维决定，
+不是一个流量开关，因此不进 readiness。
+
+两项**都跑完才裁决**，MySQL 失败不会让索引那一项缺席——运维要的是「今天哪几项不行」。
+
+`error:` 后面**只有异常类型名**，没有原文——pymysql 与 milvus 的原文里都躺着
+`'kbadmin'@'10.0.0.3' (using password: YES)`，而这份响应体是给编排器与看板读的。
+真实报错细节进日志（`readiness_mysql_failed` / `readiness_index_failed`，后者额外带
+`collection`，集合名**只进日志不进响应体**）。
+
+Redis 与 RustFS 目前**不在** `checks` 里，理由不同：Redis 应用侧还没有客户端
+（`redis_url` 只是配置项，接入队列/缓存的那天必须补探测）；RustFS **有**客户端
+（`services/storage/s3.py`）但不在读路径上——检索不需要 IR 回读。把不在读路径上的依赖
+判成 degraded，会让 503 与「问答不可用」脱钩，判据该随导入端点那一轮一起定。
+
+```bash
+curl -si localhost:8010/readyz
+```
+
+### GET /v1/whoami
+
+返回**当前身份的主体集规模**，用于回答「他为什么看不到这篇」的前半句，以及把
+「头 → 主体集」整条链在真实库上验一遍。它是只读诊断端点，不是业务接口。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `tenant_id` | int | 请求头声明、且库确认此人属于该租户的租户 id |
+| `user_id` | int | 此人 id（由库裁决，不是头里的串） |
+| `request_id` | string | 与响应头 `x-request-id` 逐字相同 |
+| `dept_count` | int | 此人所在部门数（含闭包展开） |
+| `label_count` | int | 此人持有的标签数 |
+| `ref_count` | int | 生效主体标识总数 |
+
+**只回计数，不回主体串**：`ref_count` 不是 `refs`。把拼好的 `user:7` / `dept:900` 放进响应，
+等于交付一个「拿一次请求枚举某人部门与标签集合」的差分接口。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或两个头里缺任一 |
+| `422` | `validation_failed` | 头值不是纯 ASCII 十进制正整数、超 64 位、超 BIGINT |
+| `403` | `permission_denied` | 此人不存在 / 属于另一租户 / 已软删 / 状态认不出 |
+
+401 的两种下场话术**不同**（「请求未携带身份标识」指向客户端，「身份来源未启用」指向部署），
+而 403 的四种下场话术**逐字相同**（不可枚举）。这条不对称是刻意的。
+
+```bash
+# 默认配置下这一发必定 401
+curl -si -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8010/v1/whoami
+
+# 开开关之后（只在网关之后这样做）
+IDENTITY_SOURCE=trusted_headers curl -si \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8010/v1/whoami
+```
+
+## 自动生成的文档
+
+`/docs`（Swagger UI）、`/redoc`、`/openapi.json` 是 FastAPI 自带的三个页面，
+**它们的 schema 不是本文的来源**：本轮没有为端点声明 `response_model` 与
+`responses={...}`，因此 OpenAPI 里的响应形状是宽的 `object`，也不体现 401/403 的分界。
+收敛 OpenAPI（让 `/openapi.json` 与本文同源）与鉴权、限流、CORS 一起属后续轮。
+在那之前，**以本文为准**。
+
+## 本轮未交付
+
+以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
+
+- 导入与文档管理（`documents` / `knowledge_bases` 的读写端点，PARSE / CHUNK / INDEX 链路）
+- 检索与问答（`search` / `chat`，含 SSE 流式出口）
+- 授权写端（`acl_grant`）——它同时是 `dispatch_acl_change` 的第一个生产调用方
+- 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
+- 反馈、审计查询、metrics 端点
+
+## 门禁
+
+`tests/test_api_docs.py` 核对本文，十一条断言。判据分两类，各自避开一种具体的假绿：
+**路由、依赖、响应字段取自运行时对象**（`app.routes` 的递归叶子、`route.dependant` 的依赖树、
+端点真返回的键集），**错误码反过来走 AST** 而不是 `AppError.__subclasses__()`——本文件的
+import 图里只看得见 33 个码中的 15 个，其余 18 个错误类因所在模块没被 import 而压根不在
+`__subclasses__` 里，那个集合的大小还随测试选择变化。
+
+端点与形状：
+
+1. 每个端点都有 `### 方法 路径` 一节，且本文没有多余小节（删了端点却留着文档，
+   比漏写更坏——调用方会照着打然后拿到 404）。
+2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
+3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
+   登记业务端点」逃出上一条（第 1 条按类型过滤）。
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对三个端点各发一次真请求取键）。
+5. 三种信封形状各在「统一响应信封」一节展示过一次，且不多不少——`allowed` 取自
+   `error_envelope()` 本身，不在测试里抄第二份键清单。
+
+身份：
+
+6. 每节的 `- 身份：需要/不需要` 与端点**真实的依赖图**一致（判据是递归找到
+   `kb.api.identity.get_actor`，不是靠人记得写）。这是本文最要紧的一栏。
+7. `/v1/whoami` 记的三种失败逐条真打一遍；403 的「不存在」与「跨租户」必须**逐字同句**，
+   有人在接缝里加一句更具体的提示，这条红而行为用例照旧绿。
+8. `whoami` 的字段集（文档表与真响应两侧）里不得出现主体集合本身——判据是**字段名结构**
+   （`refs` / `*_ids` / `*_refs` / `*_names`），不是 grep 正文：解释「为什么不吐主体串」
+   的句子必须提到 `refs`，按子串判会把正确的文档判红。
+
+错误码：
+
+9. 每个 AST 声明出来的 `code` 都出现在上面两张表之一，且表里不得列代码产不出的码。
+10. 表里的 HTTP 数与类名与代码声明一致（`HTTP` 是沿继承链补齐后的**生效值**）——
+    只核「码在不在表里」挡不住「抄一行现成的改改名字，HTTP 列留着上一行的数」。
+
+数值：
+
+11. 文档里两处「长度 ≤ 64」各自核对来源常量（`REQUEST_ID_MAX_CHARS` 与 `ID_MAX_CHARS`）——
+    今天数值相同，改一个不动另一个完全可能。
+
+加端点、改响应字段、加错误码，都会在这里被逼着补文档。**改 `/readyz` 的 `checks` 也会**：
+第 4 条把那张取值表与实际键集绑在一起，P6 后续轮给 readiness 加一项依赖时本文必须同步。
