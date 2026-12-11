@@ -28,6 +28,10 @@ embed 已有向量，一边把还活着的行当 stale 删掉。`read_indexed_ac
 「没读到的行」直接 diff 成结论的工具，截断在它这里既可能报成 `missing_row` 也可能报成
 「两侧一致」，两个方向都错且都不报错。所以它**必须**抛，不能像一般读接口那样给个部分结果。
 
+读路径还有第三条纪律，只在真服务端成立：**每一次 `query` 都显式带 `CONSISTENCY_LEVEL`**
+（`Strong`）。默认档读不到自己刚写进去的行，而本模块的读几乎全都喂给紧接着的写
+（放行、重写、删除），详见 `CONSISTENCY_LEVEL` 的注释。
+
 不自动 flush：写入后手动 flush 会制造大量小 segment，反而拖慢检索。
 """
 
@@ -77,6 +81,27 @@ _BYTE_FIELD_LIMITS = {
 #: 超过它的版本要分页读，而索引没有稳定排序键，分页会漏行/重行——本轮不做，
 #: 让调用方在「重读」与「改这个数」之间显式决定。服务端的确切窗口口径未实测。
 DEFAULT_QUERY_PAGE_LIMIT = 16_384
+
+#: 索引侧的读全部显式走 Strong。**这条不是「新鲜度更好」，而是「同一次写自己读不到」**：
+#: 2026-12-11 在 milvus v2.6.8 上实测（`tests/test_consistency_window_server.py` 有可重跑的
+#: 用例），`upsert` 返回「3 行已写」之后紧接着 `query`，默认档（Bounded）**首读 0 行**，
+#: 同一时刻 Strong 首读 3 行；默认档追上只要 1.5-6.1ms。所以这不是「窗口很长、偶尔撞上」，
+#: 而是写后立读**必然**落空一次。Lite 三档一致，本机复现不出来，只在真服务端暴露。
+#:
+#: 后果按调用点各不相同，且没有一处会指向真正的成因：
+#:
+#: - `activate_chunks` 的归属回读把刚 upsert 的行报成「不在索引的这一版里」（假 409），
+#:   一次本来成功的 EMBED 白烧一遍 `max_attempts`；
+#: - `read_indexed_acl_states` 漏行 → 漏的那几行进不了重写清单，而它索引里的旧版本号让
+#:   下一轮 `plan_vector_sync` 读成「已经同步过」——正是 `acl_sync` 口径 6 说的撤销滞留，
+#:   只不过这次的成因不是作业失败，是我们自己读看不见；
+#: - `read_indexed_rows` 漏行 → 已有向量被当成没算过，重烧一遍 embedding；
+#: - `count_chunks` 与窄读不同档 → 对账的交叉计数自己跟自己对不上。
+#:
+#: 检索侧另有一条同名常量（`services/retrieval/config.py:CONSISTENCY_LEVEL`），那是用户读
+#: 路径的档位。两边**刻意不共用一个 import**（`vectorstore/` 不得向上依赖 `services/`），
+#: 改数值时要同时想起两处，这层依赖方向上的分离就是为了让它不能顺手合并。
+CONSISTENCY_LEVEL = "Strong"
 
 #: 复用判定的输入列。刻意不含 dense：那是一行 == 一个向量的内存量级，
 #: 而判定只需要正文摘要、模型名与权限版本（见 `IndexedRow`）。
@@ -407,6 +432,7 @@ def count_chunks(client: MilvusClient, *, collection: str, tenant_id: int) -> in
         collection_name=collection,
         filter=f"tenant_id == {tenant_id}",
         output_fields=["count(*)"],
+        consistency_level=CONSISTENCY_LEVEL,
     )
     if not rows:
         return 0
@@ -468,6 +494,7 @@ def read_indexed_rows(
         filter=f"tenant_id == {tenant_id} and version_id == {version_id}",
         output_fields=list(_INDEXED_ROW_FIELDS),
         limit=page_limit,
+        consistency_level=CONSISTENCY_LEVEL,
     )
     if not isinstance(rows, list):
         raise ConflictError(
@@ -548,6 +575,7 @@ def read_indexed_acl_states(
         filter=f"tenant_id == {tenant_id} and document_id == {document_id}",
         output_fields=list(_INDEXED_ACL_FIELDS),
         limit=page_limit,
+        consistency_level=CONSISTENCY_LEVEL,
     )
     if not isinstance(rows, list):
         raise ConflictError(
@@ -631,6 +659,7 @@ def read_indexed_acl_principal_states(
         filter=f"tenant_id == {tenant_id} and document_id == {document_id}",
         output_fields=list(_INDEXED_ACL_PRINCIPAL_FIELDS),
         limit=page_limit,
+        consistency_level=CONSISTENCY_LEVEL,
     )
     if not isinstance(rows, list):
         raise ConflictError(
@@ -702,6 +731,7 @@ def activate_chunks(
         filter=_scoped_id_filter(tenant_id, version_id, ids),
         output_fields=[CHUNK_PK_FIELD],
         limit=len(ids),
+        consistency_level=CONSISTENCY_LEVEL,
     )
     if not isinstance(found, list):
         # 不能退化成「一行都没读到」：那会被下面的归属检查报成 missing，把一次客户端

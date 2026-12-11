@@ -4,7 +4,7 @@
 所以这些测试证明的是校验与请求组装，不能拿来代替 Milvus 侧的事实（那部分在
 test_vectorstore_lite.py）。用 SQLite 或假客户端「跑通向量检索」是本末倒置。
 
-重点是五类静默失效：
+重点是六类静默失效：
 1. 行级错误必须能指到 chunk_id，否则导入作业不知道是哪块失败；
 2. 本机比 Milvus 宽松的两处（ARRAY 元素宽度、文本字节数）必须在这里拦住，
    否则「本机全绿、上线重建索引才报错」；
@@ -20,10 +20,16 @@ test_vectorstore_lite.py）。用 SQLite 或假客户端「跑通向量检索」
    字段更宽（多 `principals` 与 `is_active`）——两侧谓词不对称会被 diff 成漂移，所以它要的
    断言方向相反：谓词字面必须与那条**完全相等**。三处都按字面相等断言，于是「漏了哪一类行」
    是一条会红的断言，而不是要在代码评审里靠记忆比对的三个字符串。
+6. **每一次 `query` 都得自己说清一致性档位**：真服务端上默认档读不到本客户端刚写进去的
+   行，而本模块的读几乎全都喂给紧接着的写。档位事实只能在真服务端上量
+   （`tests/test_consistency_window_server.py`），但「有没有传」是一条结构断言——
+   Lite 三档一致，行为面在 `make test` 上永远绿，所以锚必须不依赖时序。
 """
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -1256,6 +1262,39 @@ def test_delete_chunk_ids_reports_zero_when_the_store_gives_no_row_list() -> Non
         == 0
     )
     assert stub.names() == ["delete"]
+
+
+def test_every_query_this_module_issues_names_a_consistency_level() -> None:
+    """`client.py` 里**每一处** `.query(...)` 都显式带 `consistency_level=CONSISTENCY_LEVEL`。
+
+    真服务端上默认档（Bounded）读不到同一把客户端刚写进去的行。窗口只有几毫秒，但
+    `services/indexing/vectorize.py` 的顺序是「upsert 完立刻 activate」，那一发归属回读
+    正好落在窗口里——2026-12-11 在 `kb-p5-standalone-1` 上把整条对账链跑成假 409
+    「待放行的分块有 4 个不在索引的这一版里」，一次本可成功的 EMBED 白烧 `max_attempts`。
+    Lite 三档一致 ⇒ 这条在 `make test` 上永远绿，所以修复必须有一条**不依赖时序**的锚，
+    否则它就退化成 `CONSISTENCY_LEVEL` 旁边那段注释。
+
+    按 AST 数调用而不是逐个读器断言 kwargs：读器会增加，而「忘传档位」的形状恰恰长在
+    新增的那一个上——按名字列举的断言对新读器是盲的（与 `test_workers_claim.py` 的事务
+    配额、`test_server_gate.py` 的 skip 判定同一口径：数节点，不搜子串）。
+    """
+    tree = ast.parse(Path(vc.__file__).read_text(encoding="utf-8"))
+    queries = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "query"
+    ]
+    assert queries, "探测器本身失效：client.py 里一条 query 都没扫到"
+    unlevelled = [
+        node.lineno
+        for node in queries
+        if not any(keyword.arg == "consistency_level" for keyword in node.keywords)
+    ]
+    assert unlevelled == [], f"这些 query 没定一致性档位（行号）：{unlevelled}"
+    # 常量本身也要钉死：只断「传了某个值」会让「把默认值改成 Bounded」顺利通过
+    assert vc.CONSISTENCY_LEVEL == "Strong"
 
 
 def test_drift_error_keeps_field_details_out_of_the_message() -> None:
