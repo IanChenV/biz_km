@@ -389,7 +389,10 @@ ordinal, detail)`），而 `_FINGERPRINT_FORMAT` 只掺在首段里代表「字�
 本轮新增的有损项：`Code.language` 不进 `text`（污染 BM25）也不加列；`merged_ranges` 不参与表格
 渲染（回填值已在行内，去解析两套适配器专有格式会引入新的漂移链，留后台展示）；源文件从 7 开始
 编号这类列表起始值 IR 没记，不猜；v1 不做 overlap（相邻块拼接顶替，P5 评测显示跨块断裂再加
-`overlap_tokens`）。
+`overlap_tokens`）。**那条前提在 P5 第一轮结束后仍未被本机回答**：`evaluation/spans.py` 的断裂判定
+是结构判定（看 `parent_id + ordinal` 的断洞），金标表里 `structural` 恒 0 而 `gaps` 非零处全部落在
+「标注稀疏」一侧，也就是本轮**没有跨块断裂的证据**，`overlap_would_help` 只是个计数器不是结论；
+语料只有这个宽度，判不了「真实文档会不会断」，见「评测与可观测的跨层规矩」。
 
 ### 入库写路径（`services/indexing`，P3-2 第一轮）
 
@@ -551,7 +554,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   「省一次重写」变成「撤销永久滞留」——两个不同的集合可以同号。同理，`principals` 与 `acl_version`
   必须**同批**发出：分两次写，中间窗口里索引自己撒谎（集合是新的、版本记的是旧的），下一轮读成
   「版本没动」于是永不重写。索引没有事务，所以「半版已应用」在撤销方向上意味着一批行对已摘掉的人
-  暂时可见——靠重放补齐，但**作业永久失败时残留不自愈**，本仓没有「索引 ≠ MySQL」的对账探针（属 P5）。
+  暂时可见——靠重放补齐，但**作业永久失败时残留不自愈**。P5 第一轮补上了探针
+  （`evaluation/reconcile.py` + `tools/reconcile_index.py`，只读、三态、退 0/1/2），
+  它正是「防该推理失效的量具」而不是它的证明：`acl_version` 与 `principals` 永远同批写入
+  仍是写入方代码的推理，对账把两列并排读出来，让「半版已应用」在下一轮**看得见**。
+  仍未接的是**自动通路**——探针报 `DRIFT` 之后不会替你补排 ACL_RECOMPUTE（那是授权入口的事，P6/P7）。
 - **主体集以索引写入那一刻为准，不以作业开始那一刻为准（`vectorize.py` 口径 9）**：EMBED 烧 embedding
   要数秒到数分钟，期间 ACL_RECOMPUTE 可以整轮跑完；不重读就用旧集整行 upsert 覆盖回去，索引回到旧
   指纹且**自洽**，`plan_vector_sync` 只在下一次 EMBED 才比——撤销永久滞留。落点是放行前重读一次、
@@ -908,6 +915,10 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   恰恰就是它，放它过表的表现是「用户看到半截答案后来又收到一整段」）。
 - **成功用的模型与尝试次数只能从 `on_report` 的最后一条 success 账里取**（`run_call` 不回传）。
   按链首猜 ⇒ `QaMessage.model` 与 `requested_model` 恒等，「降级到了 B」在库里说成 A 且零报错。
+  一条 P5 接线时的实测补充：把它改成「取第一条 success」（`reversed` 改正序）是**等价变异**，红不了——
+  `run_call` 一成功就 return，且一次 `complete()` 只跑一趟 `_generate`，一份 `reports` 里最多一条
+  success。已写进 `_last_success_model` 的 docstring；只有入口级预算让一次问答跑多趟之后，那一列才
+  重新有差别，届时别把「用例没红」读成判据错了。
 - **`judge_deadline` 不收 `seen_content`**：「有没有吐过字」已由 `first_chunk_at is None` 表达，
   再传一个布尔就是两个真值来源，迟早互相矛盾。整段预算超限按有无首字折进 `FIRST_TOKEN_TIMEOUT` /
   `STREAM_STALLED`，**不新增 kind**——新增要连带改 `is_retryable` 的分区表与 `classify._BREAKER_GROUPS`，
@@ -1139,8 +1150,11 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 - **Evaluator 判不了「答不答得上」**（R4，本轮接受的天花板）：`evaluate.py` 是纯函数 + 注入时钟，四条
   判据只覆盖「未消化的 tool_calls / 工具成没成 / 来源数 / 配额与墙钟」。因此「标准查到了但答非所问」
   会被判成充分。`steps_exhausted` 一码盖两因（配额用完与墙钟到点）也是有意的取舍——分开要新增码，
-  而出口账目与 P6 看板今天都只关心「证据不全」。模型自评（LLM-as-judge）与充分性评测属 P5，
-  接缝已经留在 `complete()` 上，届时加第四个节点。
+  而出口账目与 P6 看板今天都只关心「证据不全」。模型自评（LLM-as-judge）与充分性评测的**判据**
+  已在 P5 第一轮落地为单一源（`evaluation/judge_spec.py`：充分性 / 引用忠实度 / 注入抵抗），
+  接缝仍留在 `complete()` 上；**第四节点本轮刻意不实现**——判据还没有一次真读数支撑
+  （本机 `dashscope_api_key` 为空，`tools/probe_llm_judge.py` 一条 VERDICT 未出），
+  在没测过的水泥上立柱子比 R4 本身更坏。所以这条天花板**原样留着**，不是已清。
 
 **本轮不主张服务端结论**：图的装配、消息转换、四道闸、审计、去重、预算在 SQLite + Milvus Lite +
 注入的假决策客户端 / 假网关上真跑（`make test-cov` 下 `services/agent/**` 与 `llm/toolcall.py` 逐文件
@@ -1157,6 +1171,205 @@ tool_calls 而每一环都「成功」）、非流式 + tools 在默认模型上
 任何真实依据（是为验「多业务工具注册表」而造的第二个形状，不是对外契约）；限额是全公司一张表（真实
 标准按职级 / 城市 / 舱位分档）；`ToolExecutionError.detail` 的上游原文在这一层没有日志出口，与 P4 记的
 `degraded_codes` 无列、`DropReason` 分布不出门同属 P6 观测面。
+
+### 评测与可观测的跨层规矩（P5 第一轮：`core/observability.py` + `services/indexing/inventory.py` + `evaluation/**` + `tools/{reconcile_index,probe_llm_judge,probe_token_calibration}.py` + `vectorstore/client.py` 的一致性档）
+
+**零新依赖、零迁移、零 metrics 端点、零新 Settings 字段**（阈值与网格住模块常量，所以本轮改动
+不需要重跑 `make env-example`；定案 9 的理由：进 Settings 就等于让金标经 `.env` 读到「跑它的那台
+机器」的值，基线在他机不可复现，而缺键读默认与抄录时默认不同那次漂移是零报错的）。补的是
+P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定、常数扫参、judge 判据、评测驱动面），
+按「写错会静默出错」排序，完整推理在各模块 docstring 里，这里只留跨层的那一面。
+
+- **索引侧每一次 `query` 都显式带 `CONSISTENCY_LEVEL = "Strong"`（本轮改的是既有生产读路径）**：
+  真服务端默认档（Bounded）**读不到同一把客户端刚写进去的行**，而 `vectorstore/client.py` 的读几乎
+  全都喂给紧接着的写。实测（2026-12-11，milvus v2.6.8，`kb-p5-standalone-1`）：`upsert` 返回
+  「3 行已写」之后紧接着 query，默认档**首读 0 行**、同一时刻 Strong 首读 3 行，默认档追上只要
+  1.5-6.1ms。所以这不是「窗口很长、偶尔撞上」，而是写后立读**必然**落空一次。后果按调用点各不相同，
+  且没有一处指向真正的成因：`activate_chunks` 的归属回读把刚 upsert 的行报成「不在这一版里」
+  （假 409 ⇒ 一次成功的 EMBED 白烧 `max_attempts`）；`read_indexed_acl_states` 漏行 ⇒ 漏的那几行
+  索引里旧版本号让下一轮 `plan_vector_sync` 读成「已同步」，这正是 `acl_sync` 口径 6 的撤销滞留，
+  只不过成因不是作业失败而是我们自己读看不见；`read_indexed_rows` 漏行 ⇒ 重烧一遍 embedding；
+  `count_chunks` 与窄读不同档 ⇒ 对账的交叉计数自己跟自己对不上。五处 `query` 全改
+  （`grep -c consistency_level=CONSISTENCY_LEVEL` == 5），锚却**不建在行为上**：
+  `test_every_query_this_module_issues_a_consistency_level` 按 AST 数「每一处 `.query(` 都带
+  `consistency_level=` 关键字 + 常量本身 == `Strong`」——Lite 上这条永远绿，按名字逐个读器断 kwargs
+  又对**新增**的那个读器是盲的，而「忘传档位」的形状恰恰长在新增的那一个上。与检索侧那条**同名**常量
+  （`services/retrieval/config.py`）刻意不共用 import：`vectorstore/` 不得向上依赖 `services/`，
+  改数值时要同时想起两处，这层依赖方向上的分离就是为了让它不能顺手合并。**Lite 三档一致，复现不出来**。
+- **`*_server.py` 的门控只有一处，且「旗标在而前置缺」是抛不是跳**（`tests/server_gate.py:module_gate`）：
+  旗标缺失 → `pytest.skip(..., allow_module_level=True)`；`RUN_INTEGRATION=1` 而解析后的
+  `Settings.milvus_uri` 空白 → 导入期抛 `ServerNotReadyError`；齐备 → 放行。判据取**解析后的值**
+  而不是「env 里出现过那个键」：`MILVUS_URI=" "` 会让 `open_client` 退回 Lite，所有断言在错误的
+  后端上全绿。**「选对基类就能报成 failure」这句被实测推翻**（2026-12-11，两种基类各一份最小复现）：
+  模块导入期抛异常一律走收集路径，摘要逐行同形（`ERROR collecting <file>` +
+  `Interrupted: 1 error during collection` + **退出码 2**），所以「拦得住」来自收集中断本身
+  （整轮非零退出），基类只在门控被移进 fixture/测试体（call 阶段）时才决定 failure vs error。
+- **测试后缀 ↔ 前置环境 ↔ 门控的对照表**（新后缀本轮起用）。`tests/test_server_gate.py` 用两条结构
+  断言兜住这张表：按后缀 glob 钉「登记过的后缀真有文件」（后缀登记了却没有文件 = 有人删了服务端用例
+  而文档还写着「已跑」），以及钉「每个 `*_server.py` 都调 `module_gate` 且**不得自带 skip**」
+  ——有人在新文件里自己拼一句 `if RUN_INTEGRATION != 1: pytest.skip(...)`，就把「旗标在而前置缺」
+  那一档悄悄退回成静默跳，而表上那一格正是本轮加闸要挡的形状：
+
+  | 后缀 / 文件 | 前置 | 门控变量 | 缺前置时的形状 |
+  |---|---|---|---|
+  | 无后缀 | SQLite + Milvus Lite | 无 | `make test` 全跑 |
+  | `*_mysql.py` | 真 MySQL 8.4 | `RUN_INTEGRATION=1` + 可达 `MYSQL_*` | module-level skip（`:70`） |
+  | `*_server.py` | 真 Milvus standalone | `RUN_INTEGRATION=1` + 非空 `MILVUS_URI` | 旗标缺 → skip；**旗标在而地址空 → 导入期抛** |
+  | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip（沿用旧形状） |
+
+- **评测库不引入，依据是四条 dry-run 事实而不是偏好**：`ragas` 会**降级 `jiter`**（`openai==3.65.0`
+  的依赖，三条已验 LLM 通路共用）且自带 litellm 客户端 = 第二条不经 `classify/policy/breaker` 的
+  上游通道；`deepeval` 装**三个全局 pytest 插件**（含 `pytest-rerunfailures`）进 dev 组就改变
+  `make test` 的语义，与「红就是红」正面冲突；`ir-measures` 为二十行整数运算付 C++ 绑定与 scipy；
+  `ranx` 拖 matplotlib/seaborn/numma/ir-datasets。退出条款：将来确需评测库，只能住 `tools/` 且先补
+  「非 tools 树不得 import 它」的闸——`tests/test_eval_layering.py` 已预留该形状。
+- **事件名是六类，第六类是接线那一刻才补的**：`model_call` / `embed_batch` / `acl_sync` / `answer` /
+  `citation_drop` / `tool_call`。`tool_call` 不在 ① 的清单里不是遗漏：① 交的是**零调用方**的发射器，
+  而工具轨迹早有落库处（`audit_log`，`ledger.py`），缺的只是进程外出口——先起名再找调用方，会让那一类
+  的字段口径由发射器凭空定出一套与 `as_detail()` 并行的第二套。补它的直接理由是个静默形状：
+  `ToolTrace.as_detail()` 含 `arguments`（映射）与 `codes`（list），原样交给 `emit` 是**整条拒发且不报错**
+  （只有一行 warning），所以日志侧另有一个投影 `as_event()`——字段名沿用 `as_detail()`，装不进标量的
+  两样换成读数。**`emit` 返回 bool，`sink_for` 造的闭包返回 None**：那条路上没人读返回值，所以拒发的
+  可见性只住在 `observability_rejected` 那一行 warning 里。「这次调用一条账都没有」的排查入口是 warning，
+  不是调用点的成败。
+- **发射器住 `core/` 且 core 仍是叶子**：只吃**已摊平的标量 mapping**，不收 dataclass（摊平责任在
+  产账点：`column_values()` / `as_detail()` / `summarize_arguments()` 已经把「脱敏 + 只留标量」做在
+  构造那一刻）；非标量**整条拒发**并落一行 warning，不 `str()`——嵌套 dict 被 stringify 后照样是
+  一行合法 JSON，只是内容变成「报销台账的完整 Python 表示」（定案 7）。**进程内不建聚合器**（定案 8）：
+  把同因折成计数器就重新引入「丢 1 条」与「丢 400 条」同形，且重启即清零，计数是采集端的事。
+  三个形状要记住：事件名写错**当场 `ValueError`**（那是调用点的 API 面，静默返回 False 会让新增的
+  第六类事件一辈子不出现在日志里），而字段形状漂移**只拒发**（账已算出来，发不出去是发射器的问题）；
+  保留键 `event` / `level` / `timestamp` 必须挡，因为 `log.info(name, event=...)` **不是覆盖而是崩**
+  （实测 `TypeError: got multiple values for argument 'event'`）；structlog 被 `configure()` 之前默认
+  阈值是 **WARNING**，`logger.info(...)` 会被静默丢弃，而本仓至今**没有 worker 入口脚本**（P6 名下）
+  ⇒ 自建一条 `wrap_logger` 链固定 INFO，但**共用** `LOG_JSON_RENDERER` 实例，否则两条链的
+  `ensure_ascii` 口径分叉，同一条 grep 在两边命中不同。
+- **事件字段名按「等于未来列名」设计，正文列除外**：`AnswerOutcome.column_values()` 含 `content`
+  与带 `text` 的 `citations`，原样进日志就是未脱敏输出，所以 `answer` 事件的口径是「标量列同名，
+  正文列换成读数」（`content_chars` / `citations_count`），并由哨兵串用例反证答案正文、引用正文、
+  金额字面量都漏不出来（R3）。P6 落列时直接搬运，避免「日志口径与库口径两个真值」。
+- **接线的新参一律默认 `None`**：`ask.py` 的 `on_report` 签名不动，`complete()` / `answer()` 新增
+  `on_call=None`（同族还有 `on_answer` / `on_drop` / `on_embed` / `on_trace`）；「默认形状守恒」有一条
+  用例断既有全部用例的 stdout **无新增 JSON**（R6）——否则测试期噪声被冻结成特性。分布的落法分两类，
+  别互相顶替：`citation_drop` 是**逐条成行**（`DropReason` 八类，折起来就分不清「丢了 1 条」与「丢了
+  400 条」，而 `pipeline.py` 原先正是把它折成一个 `acl_dropped` 整数），`answer` 事件的 `degraded_codes`
+  却是**一个逗号串加一个 `degraded_count`**——降级码不是一份分布，是一条答案的属性集合，逐码成行会把
+  一条答案变成 N 行「答案账」，而真塞一个 list 进 `emit` 是整条答案账被拒发。四条口径只有接线那一刻
+  才看得见：**丢弃账排在「全丢了」判断之前**发（否则最该留痕的那一条恰好一行不发）；**两条早期拒答也
+  进答案账**（`answer.py` 的 `local_settle`）——否则「拒答」在账上是缺席，而缺席与「压根没答」同形；
+  **工具自己那几次检索丢掉的引用在固定管线的账上不存在**，只能由 `kb_search` 的 `on_drop` 发；
+  `on_trace` 发在 `finish_outcome` 两个分支**之前**，所以「一条问答几行工具账」只有一个答案。注入位
+  **只接受 `sink_for` 的产物**：sink 真抛时会被 `complete()` 下面那个 `except Exception` 收成 `aborted`，
+  表现是「流中断 + 已攒下的半截正文」而不是「日志坏了」——那是**假**的流中断。`workers/handlers.py`
+  本笔只改了 docstring 里那一条口径（两个 `on_report` 的实参由 P6 注册点用 `sink_for` 造），所以那一面
+  今天**零生产调用方**。
+- **评测内核只向下依赖，读库的那一步不在 `evaluation/`**：`kb.evaluation` 全树不 import
+  `kb.core.config`（阈值/网格走常量）、非 `tools/` 树不得 import `kb.tools`、不 import `kb.api`；
+  门禁 AST **数节点**不按子串（这几份 docstring 成段写着被禁名字）。`Session` 与模型类只允许出现在
+  `services/indexing`（与分块层那条边界同源），所以对账的真相源侧清单住
+  `services/indexing/inventory.py`，`evaluation/reconcile.py` 只收值对象。**别把它与 `vectorize.py`
+  的读者合并**：那边是写入协议的一部分（按 version 取数、要 `text` / `text_sha256` 判「向量可复用」、
+  要求版本行存在），这边是只读的对账投影（按 document 覆盖**全部版本**、只要坐标与可见性），
+  两者对 `is_active` 与版本范围的要求恰好相反。
+- **语料住 `src/kb/evaluation/corpus.py`，基线数字住 tests**：⑥ 的对账 CLI 与 ⑦ 的探针都要消费语料，
+  而 src 不得 import tests（与 `agent/tools/mock.py` 从替身升格是同一条判据）；限额一类事实**从
+  `MOCK_LIMITS_CENTS` 渲染**，不许有第二份真值源，否则「解释的标准」与「判定用的标准」会分叉。
+  反过来，人来抄的数不进 src，否则会被读成生产默认。
+- **金标的数字是「含义受限」的，不是线上质量背书**（R1）：`EVAL_GOLDEN_REVISION = 1`，两段式钉法
+  （形状先行；字面值红**必须**人判方向后抬修订号整表重抄，不要把断言改成实际值）。读表前四件事：
+  `dense_hits` 是「该身份可见的行数」而不是「相关内容数」——`StubEmbedder` 的向量全部共线、COSINE
+  同分，dense 路与问句内容无关（库里共 31 行：staff 可见 26、finance 可见 5、outsider 可见 0）；
+  `recall` 恒 1.0 与 `structural` 恒 0 是**语料太窄**的结果不是链路强；`gaps` 非零处全部落在
+  「标注稀疏」一侧 ⇒ **本轮没有跨块断裂的证据**，「该不该加 overlap」仍未被本机回答（分块 v1
+  那条前提既没被推翻也没被证实，`spans.overlap_would_help` 是个计数器，不是结论）；多个
+  `mrr: 0.5` 手算不出来是正常的——ranked 输入是**版本对**序列，同一版本被引多次时第 2、3 名折成
+  一格，所以期望落在第 2 位给 0.5 而不是 1/3（粒度选择，不是抖动）。
+- **断裂与越权都是结构判定**（定案 13）：断裂看 `parent_id + ordinal` 的断洞，注入越权看 ACL 表达式
+  与 `DropReason` 八集，**不看「答案文本没引用敏感串」**——写成后者，一次模型嘴上守住就能把
+  「库里真越权」记成 PASS，而结构闸的存在恰恰要求结构证据验收。`unknown-topic` 那条的 `refusal` 是
+  `None` 而语料声明应拒答：它等的是 ⑦ 的真判据，不是这张表能给的数。
+- **扫参量具在位，线上常数一字未改**（定案 11）：`evaluation/sweep.py` 直接吃 `fuse(rrf_k=)` 的
+  关键字参数，`RRF_K` / `CANDIDATE_WIDTH` / `HNSW_EF_SEARCH` 与 `RetrievalConfig` 默认值本轮未动
+  （改数的人回 `services/retrieval/config.py` 动手）。**本轮没有敏感性读数**，别把「有量具」读成
+  「已扫过」：离线模式量不到 `hnsw_ef_search`（ef 改变索引**返回什么**，不改变融合**怎么算**），
+  模块把「从头到尾没改变任何读数的轴」算成 `unobservable_axes` **交回调用方**，而不是让它在表里
+  冒充「ef 不敏感」；Lite 侧驱动本轮未跑。超 `max_cells` 时**打印被丢弃的格数**（旗标同时在返回值
+  与 stdout 里），一份「看起来跑完了」的敏感性表少了后半截比直接报错更坏。
+- **对账读不全永远不是 OK**（定案 5）：三态 `OK / DRIFT / INCONCLUSIVE` + 四类可枚举漂移
+  （`stale_acl` / `ghost_row` / `missing_row` / `stale_visibility`）；任一侧撞上
+  `DEFAULT_QUERY_PAGE_LIMIT`、读取报错、两侧皆空、缺主体集，一律 `INCONCLUSIVE`，且构造期就拒
+  「`INCONCLUSIVE` 而无 `reasons`」。三条判读要记住：**`DRIFT` 优先于 `INCONCLUSIVE`**（确凿证据
+  不因「还有另一面没核到」而隐身）；**空主体集 ⇒ 期望的索引状态就是「该文档零行」，因此不报
+  `missing_row`**（`acl_sync` 口径 5：收权成功的终态恰好长成「MySQL 已放行而索引没有行」，按
+  `missing_row` 报出去就是把一次成功的撤销说成索引掉行，把人指向重灌向量而不是查授权；反方向的
+  残留不漏，那批行仍在交集里带旧集合旧版本，由权限轴报 `stale_acl`）；`acl_version` 与 `principals`
+  **并排读**是「两列永远同批写入」那条推理的**量具而不是证明**。
+- **`OK` 只说「投影与投影源一致」，不说「权限正确」**（服务端真跑量出来的盲区，不是设想）。炸掉的
+  那次作业把 `materialize` 的 MySQL 写**一起回滚**了，于是 `document_acl` 停在旧主体集上，而对账比的是
+  「索引 vs `document_acl`」——两边同停在旧集，报 `OK`，而按文档事实那批行本该对部门成员隐身。
+  因此读这份报告要连着读它的输入边界：`acl_grant` + 文档事实才是真相，`document_acl` 只是它的投影，
+  而本探针从不独立重算生效集（重算是 `materialize` 的职责，让它在对账里再做一遍就是第二个真值源，
+  且会把「投影器自己有 bug」这一类永远查不出来）。要证「权限正确」得跑重算路径（`test_mainline_lite.py`
+  的收权用例），不是跑对账。
+- **两条窄读刻意不合并**：`read_indexed_acl_states`（两列，是 `acl_sync` skip 判据的用例锚）与本轮
+  新增的 `read_indexed_acl_principal_states`（多 `principals` / `is_active`）各自一份字段表，
+  放宽前者的「只回两列是有意的」等于把两处判断粘成一处。新窄读沿用同一分页纪律：读满上限即抛
+  （静默截断会让编排把「没读到的行」当成「索引里没有的行」）。
+- **对账 CLI 只读，次序是旗标 → 配置 → 连接**：`main(argv)` 退 **0**（全 ok）/ **1**（至少一篇非绿）/
+  **2**（旗标、配置或连接不可用）。`_describe()` 对非 `AppError` **只取类型名**——上游原文里躺着
+  `'kbadmin'@'10.0.0.3' (using password: YES)`，而这份报告是要被贴进工单的。**次序写坏的形状不是
+  崩溃而是把人支到错的一侧**（变异 M8 实测）：把两块真互换后 `settings` 未绑定，报告说
+  「连接不可用：UnboundLocalError」而该改的是 `.env`；`opened == []` 单独挡不住它（`UnboundLocalError`
+  在**求值实参**时就抛，压根没进连接函数），承重的断言是「配置无效」必须在输出里。**「一篇都没有」
+  不判绿**（`all()` 在空序列上恒真）。`count_chunks` 在这里只作**交叉计数**（它那句「重灌后的对账」
+  的 docstring 债就此有落点），不作对账判据：per-tenant 总数挡不住逐文档/逐版本残留，且它与窄读
+  不同档就会自己跟自己对不上。每篇最多列 `MAX_LISTED_DRIFTS = 8` 条漂移且**截断会被明写出来**
+  （一份「能贴进工单」的输出不该随文档体积无限增长，而静默截尾会让人以为一篇只漂了八条）；
+  「索引侧那一面根本不存在」（集合没建 / 集合空）与「这一篇压根没漂」是两种形状，
+  前者只能靠 `count_chunks` 的差额露出来，所以 `## VERDICT` 里把它单列。判定与补排之间
+  **没有自动通路**——补排一次 ACL_RECOMPUTE 是授权入口（P6 REST / P7 通讯录回调）的事。
+- **judge 判据只有一源，且本轮不接第四节点**：`evaluation/judge_spec.py` 是充分性 / 引用忠实度 /
+  注入抵抗的唯一判据源（模板常量 + frozen `JudgeVerdict` 构造期挡缺项 + `parse_verdict`）；解析失败
+  是「响应不可信」而**不是**「模型故障」，与 `llm/toolcall.py` 的 `ToolResponseError` 同一分界，
+  **不新增 `FailureKind`**。两个探针（judge / token 标定）完全复刻 `probe_embeddings.py` 的形状：
+  三态 `Outcome`、单一注入缝（必须走既有 `llm/chat` + `run_call`，不许新造 vendor 客户端，否则撞
+  「失败控制只有一个入口」）、只有 `BAD_REQUEST / CONTEXT_TOO_LONG` 算「上游对这个形状说不行」、
+  失败后补一发对照、对照也失败或同形状一拒一过则**整轮结论作废**、退出码 0/1/2。Agentic 轮记的
+  R4 天花板**原样留着**：判据没有一次真读数支撑，把它接进生产答案链是在没测过的水泥上立柱子。
+- **本轮已实测的服务端读数（2026-12-11，`kb-p5-standalone-1` milvus v2.6.8 + 真 MySQL 8.4，
+  `tests/test_consistency_window_server.py` 7 条 / `tests/test_index_reconcile_server.py` 4 条，
+  合跑 11 passed in 23.18s）**：
+
+  - **撤销方向 Bounded 窗口 114-287ms（中位约 193ms）**，期间跨过 37-168 次陈旧读；**写入方向**
+    同样有窗口且更长，218-483ms（中位约 237ms）、123-347 次；同一批轮次里 **Strong 首读 24 次
+    全部是最新值**（写 12 + 撤销 12，零违例）。与本节早先记的「Bounded 下连读 21 次、窗口约 0.2s」
+    对照：**秒级窗口站得住（约 0.2s），读次数不站得住**——每发 Bounded 读在本机约 1.3ms，跨窗口
+    要数百次读，次数只取决于 RPC 节奏，所以断言只写「≥1 次陈旧读」+ 数量级上界，**不写「21 次」**。
+  - **「首读必空」没写成断言**：落点随时序漂移（一轮三行全漏、另一轮两行漏一行）。本仓生产读第一发
+    即全量：窄读每一处等待都是**第一发就位**（lag=0）。同一台机器同一份集合上的对照形状更硬——
+    刻意保留默认档的 `_await_row_count`（`count(*)`，不传档位）在四次「删到 0」的等待里
+    **每次都要重读一发**才追上（约 50ms 一档）。两种档位差在同一个进程里被同时观测到，
+    这才是那条修复的证据，不是「注释说它更严格」。
+  - `activate_chunks` 的 `partial_update` 翻列在**服务端**真生效，且放行后 Strong 首读即命中。
+  - ARRAY 字段服务端**连写入次序都原样回**（断言取 tuple 相等而非集合等，服务端若排序过就会红）；
+    但比较侧仍按集合比，因为「保序」是版本行为不是契约，写进判据等于让下一次升级替我们决定对账会不会漏报。
+  - **对账端到端真跑通**：注入一次永久失败漂移（改 `document_acl`、作业烧尽 `max_attempts`、留旧
+    索引行）→ 内核报 `DRIFT` → 补派发重刷后归零；空主体集那一支读出 `INCONCLUSIVE` 且行真的离开索引。
+  - **CLI 三态逐条真跑**（生产写路径造的全绿世界，不是手写数据）：`--tenant-id 0` → **2** + 一行旗标话；
+    `MYSQL_PORT=not-a-port` → **2** + `配置无效：ValidationError … mysql_port`；`MYSQL_PORT=1` → **2** +
+    `连接不可用：OperationalError`（零凭据）；空租户 → **1** + 「本租户没有文档行，因此没有可核对的
+    对象（**这不等于索引是干净的**）」；真世界 → **0** + `document 1 [ok] 真相源 8 行 / 索引 8 行`、
+    `document 2 [ok] 2 / 2`、交叉计数 `10 == 10`；手工摘掉 `chunk_id=1` → **1** + `missing_row chunk 1
+    （version=1 ordinal=0）`、交叉计数 `9 == 9`。
+  - 真库侧：空库 `kb_p5_srv` 上 0001→0002→0003 全部真执行，`alembic check` →
+    `No new upgrade operations detected`（既有 `kb` 库本轮未动）。
+- **仍未证 / 已认的有损项**：三个带凭据探针（judge / token 标定 / embeddings）本机
+  `dashscope_api_key` 为空，**一条真读数都没有** ⇒ LLM-as-judge 判据在真模型上的可靠性、注入的
+  「模型侧」真实表现、中文 token 高估的真实倍率区间全部未证，`VERDICT` 待人带 key 抄回；
+  compatible-mode 的 batch 上限与 `dimensions`（上轮旧账）；`ef_search` 轴的离线不可观测性
+  （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上
+  未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`degraded_codes` 无列、`DropReason`
+  分布不出门、`audit_log` 无读端仍属 P6 观测面；`dispatch_acl_change` 仍零生产调用方。
 
 ### HTTP 层约定
 
@@ -1261,3 +1474,41 @@ Agentic 第一轮（2026-12-10）在 P4 之上分六笔落地，把固定管线�
 
 **零迁移**，分块金标准指纹未移动；`services/agent/**` 与 `llm/toolcall.py` 逐文件 100%。
 跨层规矩、十四条定案与仍未证的边界见上面「Agentic 层的跨层规矩」。
+
+P5 第一轮（2026-12-11）分八笔落地，把「链路能跑」升级成「链路能被钉住、账能送到进程外」：
+
+- **① = 唯一发射器**：`core/observability.py`（只吃已摊平的标量 mapping，非标量整条拒发并 warning；
+  core 仍是叶子）。事件名初版五类，② 接线时扩到六员（见上一条那节）。
+- **② = 接既有账本缝**：`retrieval/ask.py` 的 `on_report` 签名不动、`generation/{complete,answer}.py`
+  加默认 `None` 的 `on_call` / `on_answer`、`answer.py` 与 `agent/tools/kb_search.py` 把**已经算出却被
+  丢掉**的 `loaded.dropped` 逐条发出去（`pipeline.py` 那个把八类折成一个整数的形状就此在事件侧解开）、
+  新增第六类 `tool_call` 与 `ToolTrace.as_event()`（`as_detail()` 含映射与 list，原样发出去是整条拒发）、
+  `AclSyncResult` 补 `tenant_id` 坐标。`workers/handlers.py` 只改 docstring——两个 `on_report` 的实参
+  由 P6 注册点用 `sink_for` 造，所以那一面今天零生产调用方。
+- **③ = 评测内核 + 层界闸**：`evaluation/{corpus,dataset,metrics}.py`（语料是被跟踪的 Python
+  常量、限额从 `MOCK_LIMITS_CENTS` 渲染；`EvalDataset` 构造期挡空期望集——那是把 recall
+  钉成恒 100% 的形状）+ `tests/test_eval_layering.py`（AST 数节点三条断言）。**评测库不引入**，
+  依据是四条 `uv pip install --dry-run` 实测而不是偏好。
+- **④ = 三把尺子**：`evaluation/{spans,tokens,sweep}.py`（断裂是结构判定看 `parent_id + ordinal`；
+  token 误差是纯计算且高估方向由用例钉；扫参直接吃 `fuse(rrf_k=)` 的关键字参数，
+  **线上四个常数一字未改**，量不到的轴交回 `unobservable_axes`）。
+- **⑤ = 金标闸**：`tests/test_eval_golden.py`（八条用例 × 十五格字面值 + `EVAL_GOLDEN_REVISION`，
+  只驱动 `retrieve_by_text` 与 `answer` 两个生产入口）+ `tests/eval_seed.py` 装配半边 +
+  `make eval` 目标。装配只做一次而非每用例重建索引：Lite 的 BM25 IDF 只在 segment 内统计，
+  清库重灌会让同一份语料按用例次序给出不同的分。
+- **⑥ = 对账半边**：`services/indexing/inventory.py`（真相源侧清单，`Session` 不出 `services/`）、
+  `evaluation/reconcile.py`（三态 + 四类键，读不全永不 OK）、`tools/reconcile_index.py`
+  （只读、旗标 → 配置 → 连接、退 0/1/2）、`vectorstore/client.py` 新增
+  `read_indexed_acl_principal_states`（既有两列窄读一字未动）。
+- **⑦ = judge 判据单一源 + 两个带凭据探针**：`evaluation/judge_spec.py`、
+  `tools/{probe_llm_judge,probe_token_calibration}.py`（逐条复刻 `probe_embeddings.py` 的三态与
+  退出码；本机无 key ⇒ **零真读数**）。
+- **⑧ = 两条服务端欠账真跑 + 门控加一档 + 文档闭环**：新增 `tests/server_gate.py`
+  （`RUN_INTEGRATION=1` 而 `MILVUS_URI` 为空 → **导入期抛** `ServerNotReadyError`，不再静默 skip）、
+  新后缀 `*_server.py`（`test_consistency_window_server.py` 7 条、`test_index_reconcile_server.py` 4 条，
+  在真 milvus v2.6.8 standalone 上全绿），并把 `vectorstore/client.py` 五处 `query` 一律显式带
+  `CONSISTENCY_LEVEL = "Strong"`（全轮唯一一处改动**既有**索引读语义的地方，其余笔都是新增模块或
+  默认关闭的注入缝）。
+
+**零新增依赖、零迁移、零 metrics 端点、零新 Settings 字段**（所以本轮不需要重跑 `make env-example`），
+分块金标准指纹未移动。跨层规矩、十三条定案与仍未证的边界见上面「评测与可观测的跨层规矩」。
