@@ -26,6 +26,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage
 from openai.types.chat import ChatCompletion, ChatCompletionMessage, ChatCompletionMessageToolCall
 from openai.types.chat.chat_completion import Choice
+from openai.types.completion_usage import CompletionUsage
 from sqlalchemy.orm import Session
 
 import factories as f
@@ -52,6 +53,7 @@ __all__ = [
     "assistant_with_calls",
     "assistant_with_text",
     "chat_completion",
+    "chat_usage",
     "dim_of_schema",
     "embedding_spec",
     "identity_reranker",
@@ -470,9 +472,11 @@ class DecisionTransportStub:
     """假「非流式决策」的最后一跳：`with_raw_response.create(**payload).parse()`。
 
     与 `test_llm_toolcall_wire.py` 那份私有 `_Completions` **不合并**：那里还要 `responses`
-    与 `_Spy` 撑「构造 kwargs / 真实例 / body」三层断言，用途不同；这份只给
-    `tools/probe_tool_calling.py` 的用例吃——「真异常 → `FailureKind` → 算不算 tools 证据」
-    这条链在协议替身上测不到，必须让真 `ChatOpenAI` 与真 `decide_turn` 都跑起来。
+    与 `_Spy` 撑「构造 kwargs / 真实例 / body」三层断言，用途不同；这份给三个探针的用例吃
+    （`tools/probe_tool_calling.py`、`tools/probe_llm_judge.py`、
+    `tools/probe_token_calibration.py`）——「真异常 → `FailureKind` → 算不算证据」这条链在协议
+    替身上测不到，必须让真 `ChatOpenAI` 与真 `run_call` / `decide_turn` 都跑起来。第三个消费者
+    另外押中一处：usage 从 `prompt_tokens` 归一化到 `input_tokens` 那一跳也只能在真链上验。
 
     脚本项是响应体或异常实例，越界取末项；异常**先记账再抛**——失败的一跳也是一发请求，
     「请求数 == 跳数」要把它们算进去。
@@ -505,11 +509,26 @@ def wire_tool_call(name: str, arguments: str, call_id: str) -> ChatCompletionMes
     )
 
 
+def chat_usage(input_tokens: int, output_tokens: int = 0) -> CompletionUsage:
+    """一份 wire 形状的计费块（`prompt_tokens` 那一套名字，不是 `input_tokens`）。
+
+    刻意走原始 wire 名：`chat.chunk_usage` 读的是 langchain **归一化之后**的 `usage_metadata`，
+    所以用例要给 `prompt_tokens`，归一化那一跳得真跑。若在这里直接写 `input_tokens`，
+    「归一化有没有发生」就永远不会被这份替身检验，而标定探针的全部锚点正押在这一跳上。
+    """
+    return CompletionUsage(
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
+        total_tokens=input_tokens + output_tokens,
+    )
+
+
 def chat_completion(
     *,
     content: str | None = None,
     calls: Sequence[ChatCompletionMessageToolCall] = (),
     finish: str = "stop",
+    usage: CompletionUsage | None = None,
 ) -> ChatCompletion:
     """非流式最后一跳的响应体。
 
@@ -517,6 +536,8 @@ def chat_completion(
     直接收这个对象，于是「上游回什么形状」与「我们怎么判它」在用例里各写各的，不会互相迁就。
     `finish` 刻意留 `"tool_calls"` 这一档：`AssistantTurn.tools_promised`（自称要调工具却零调用）
     只能由它造出来，而那正是探针要单独占一档的静默形状。
+    `usage` 默认 `None` 而不是补一个零值：「上游没回 usage」是 `probe_token_calibration.py`
+    要量的一档，替身替它补数就等于把那格测成了假绿（计划 R9）。
     """
     return ChatCompletion(
         id="chatcmpl-1",
@@ -532,7 +553,7 @@ def chat_completion(
                 ),
             )
         ],
-        usage=None,
+        usage=usage,
     )
 
 
