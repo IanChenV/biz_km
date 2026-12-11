@@ -145,6 +145,8 @@ def complete(
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
+    on_call: Callable[[CallReport], None] | None = None,
+    on_answer: Callable[[AnswerOutcome], None] | None = None,
 ) -> AnswerOutcome:
     """已装配的证据 → 一条可直接落 `qa_message` 的答案账目。
 
@@ -155,20 +157,38 @@ def complete(
     失败仍可能从这一层穿出（`ModelCallError` 的非 `REFUSE_WITH_SOURCES` 分支、
     `GenerationUnavailableError`）：那是有意的——「基础设施故障不伪装成内容缺失」是
     `answer.py` 口径 1 的下半场，本层的上抛与那里的上抛同一条理由。
+
+    **两个观测缝（`on_call` / `on_answer`）默认 None，且只有装配点显式注入才发事件**
+    （计划清单第 5 条「默认形状守恒」）。事件名不在这里传——由
+    `core/observability.py:sink_for` 在造回调那一刻绑定，理由见那里的 docstring。
+    `on_answer` 覆盖**四个出口**（溢出拒答 / 链耗尽拒答 / 流中断半截正文 / 正常），
+    靠的是下面那个 `settled` 尾巴：漏掉任何一个出口，「一条问答对应恰好一条答案账」
+    就在最难复现的那一档上破了（拒答恰恰是看板最想看的那几条）。
+    `on_call` 直接透传给 `_generate`，与 `reports.append` 共用同一个记录点——
+    两个注入位各自接 `stream_chat(on_report=)` 会出现「一份账发两遍、另一份漏发」。
     """
     requested = chain.models[0]
     codes: list[str] = list(prefilled_codes)
+
+    def settled(outcome: AnswerOutcome) -> AnswerOutcome:
+        """交账之前先记一笔。不注入时原样返回，与改动前逐字节等价。"""
+        if on_answer is not None:
+            on_answer(outcome)
+        return outcome
+
     plan = build_prompt(question, citations, budget=budget, facts=facts)
     if plan.overflow or not (plan.has_sources or plan.has_facts):
         # 两个读法都要看，理由在模块 docstring 末段与 `PromptPlan` 的 docstring：
         # 只看 overflow 会拼出一个零来源零事实的提示交给模型
-        return settle(
-            refusal_text(RefusalReason.CONTEXT_OVERFLOW),
-            requested=requested,
-            started_at=started_at,
-            clock=clock,
-            refusal=RefusalReason.CONTEXT_OVERFLOW,
-            codes=codes,
+        return settled(
+            settle(
+                refusal_text(RefusalReason.CONTEXT_OVERFLOW),
+                requested=requested,
+                started_at=started_at,
+                clock=clock,
+                refusal=RefusalReason.CONTEXT_OVERFLOW,
+                codes=codes,
+            )
         )
     if plan.dropped_count:
         codes.append(GenerationCode.CONTEXT_SHRUNK.value)
@@ -186,20 +206,23 @@ def complete(
             clock=clock,
             sleeper=sleeper,
             rng=rng,
+            on_call=on_call,
         )
     except ModelCallError as exc:
         if exc.action is not Action.REFUSE_WITH_SOURCES:
             raise
         # 整条链没跑成且没有退路：交来源让用户自己看，比交一个编出来的答案好
-        return settle(
-            refusal_text(RefusalReason.MODEL_EXHAUSTED),
-            requested=requested,
-            started_at=started_at,
-            clock=clock,
-            citations=plan.sources,
-            refusal=RefusalReason.MODEL_EXHAUSTED,
-            codes=codes,
-            estimated_prompt_tokens=plan.estimated_tokens,
+        return settled(
+            settle(
+                refusal_text(RefusalReason.MODEL_EXHAUSTED),
+                requested=requested,
+                started_at=started_at,
+                clock=clock,
+                citations=plan.sources,
+                refusal=RefusalReason.MODEL_EXHAUSTED,
+                codes=codes,
+                estimated_prompt_tokens=plan.estimated_tokens,
+            )
         )
 
     if generated.model is not None and generated.model != requested:
@@ -212,7 +235,27 @@ def complete(
                 detail={"reason": type(generated.aborted).__name__},
             ) from generated.aborted
         # 半截正文是真正文，不是话术，所以 `refusal_text` 在这里不参与（见 outcome 口径 3）
-        return settle(
+        return settled(
+            settle(
+                generated.content,
+                requested=requested,
+                started_at=started_at,
+                clock=clock,
+                citations=plan.sources,
+                model=generated.model,
+                usage=generated.usage,
+                refusal=RefusalReason.STREAM_ABORTED,
+                codes=codes,
+                estimated_prompt_tokens=plan.estimated_tokens,
+            )
+        )
+
+    # 越界角标只在**跑完**的答案上判：中断那条的最后一个标记可能是被截断的半个数字，
+    # 报成「引用了不存在的来源」会把人引向模型幻觉，而实际原因是连接断了
+    if dangling_markers(generated.content, len(plan.sources)):
+        codes.append(GenerationCode.CITATION_MARKER_DANGLING.value)
+    return settled(
+        settle(
             generated.content,
             requested=requested,
             started_at=started_at,
@@ -220,25 +263,9 @@ def complete(
             citations=plan.sources,
             model=generated.model,
             usage=generated.usage,
-            refusal=RefusalReason.STREAM_ABORTED,
             codes=codes,
             estimated_prompt_tokens=plan.estimated_tokens,
         )
-
-    # 越界角标只在**跑完**的答案上判：中断那条的最后一个标记可能是被截断的半个数字，
-    # 报成「引用了不存在的来源」会把人引向模型幻觉，而实际原因是连接断了
-    if dangling_markers(generated.content, len(plan.sources)):
-        codes.append(GenerationCode.CITATION_MARKER_DANGLING.value)
-    return settle(
-        generated.content,
-        requested=requested,
-        started_at=started_at,
-        clock=clock,
-        citations=plan.sources,
-        model=generated.model,
-        usage=generated.usage,
-        codes=codes,
-        estimated_prompt_tokens=plan.estimated_tokens,
     )
 
 
@@ -253,6 +280,7 @@ def _generate(
     clock: Callable[[], float],
     sleeper: Callable[[float], None],
     rng: Callable[[], float],
+    on_call: Callable[[CallReport], None] | None = None,
 ) -> _Generated:
     """把整条流跑完，攒正文与计费数，并取出「实际跑通的是哪个模型」。
 
@@ -266,6 +294,22 @@ def _generate(
     reports: list[CallReport] = []
     usage = TokenUsage()
     aborted: Exception | None = None
+
+    def recorded(report: CallReport) -> None:
+        """记账与发事件共用**同一个**注入点。
+
+        先 `append` 后发事件：`_last_success_model(reports)` 是成功模型的唯一来源，
+        顺序反过来意味着一个注入的 sink 可以在账本落地前打断它。
+        不在这里包 try/except——`sink_for` 造的闭包不抛（未知事件名在绑定那一刻就排除了，
+        字段问题在 `emit` 内部转成拒发 + 一行 warning），再包一层只会吞掉装配点自己的 bug。
+        要记的一条副作用：sink 真抛时会被下面的 `except Exception` 收成 `aborted`，
+        表现是「流中断 + 已攒下的半截正文」而不是「日志坏了」——那是**假**的流中断，
+        所以注入位只接受 `sink_for` 的产物，不接受随手写的回调。
+        """
+        reports.append(report)
+        if on_call is not None:
+            on_call(report)
+
     try:
         for chunk in stream_chat(
             messages,
@@ -277,7 +321,7 @@ def _generate(
             clock=clock,
             sleeper=sleeper,
             rng=rng,
-            on_report=reports.append,
+            on_report=recorded,
         ):
             text = chunk_text(chunk)
             if text:
@@ -300,7 +344,13 @@ def _generate(
 
 
 def _last_success_model(reports: Sequence[CallReport]) -> str | None:
-    """最后一条成功账的模型名；一条都没有就是 `None`（别拿链首顶替）。"""
+    """最后一条成功账的模型名；一条都没有就是 `None`（别拿链首顶替）。
+
+    取「最后一条」而不是「第一条」今天看不出差别——`run_call` 一成功就 return，
+    且一次 `complete()` 只跑一趟 `_generate`，所以一份 `reports` 里最多一条 success。
+    差别只在于**换掉来源**这一侧：按链首猜会让「降级到 B」在库里写成 A 且零报错，
+    那是这条唯一真正在挡的错法（变异复验 M6 用的就是它，锚点是 `model=` 那一行）。
+    """
     for report in reversed(reports):
         if report.is_success:
             return report.model

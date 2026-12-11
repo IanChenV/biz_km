@@ -49,7 +49,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING, Protocol
 
@@ -68,6 +68,7 @@ __all__ = [
     "SupportsEvent",
     "emit",
     "event_logger",
+    "sink_for",
 ]
 
 #: 单个字段值允许的最大字符数。超过就截断并挂标记。
@@ -91,11 +92,17 @@ _RESERVED_KEYS = frozenset({"event", "level", "timestamp"})
 
 
 class EventName(StrEnum):
-    """五类事件名。字面值是要进采集查询的对外形状，改名等于清空这个查询维度。
+    """六类事件名。字面值是要进采集查询的对外形状，改名等于清空这个查询维度。
 
-    只有这五个值能发（`EVENT_NAMES` 在运行时校验）。它们是**账本类型**而不是日志级别：
+    只有这六个值能发（`EVENT_NAMES` 在运行时校验）。它们是**账本类型**而不是日志级别：
     `model_call` 与 `answer` 的字段集完全不同，混成一种事件会让采集侧每次查询都带一串
     「这一类事件根本没有的列」。
+
+    `tool_call` 是 ② 接线时才补的第六类，理由值得记下来：`audit_log` 早就是工具轨迹的
+    落库处（`ledger.py`），所以这一类**不是**「先有日志再补列」，而是「已有真相源的进程外
+    出口」。它的字段名沿用 `ToolTrace.as_detail()` 的键（`step` / `call_id` / `ok` /
+    `elapsed_ms` / `codes`），因为那一组串已经是对外形状（P6 的看板与合规查询按它取）——
+    同一件事在日志里换一套名字，就是给采集侧两个查询维度。
     """
 
     MODEL_CALL = "model_call"
@@ -103,9 +110,10 @@ class EventName(StrEnum):
     ACL_SYNC = "acl_sync"
     ANSWER = "answer"
     CITATION_DROP = "citation_drop"
+    TOOL_CALL = "tool_call"
 
 
-#: 合法事件名的运行时集合。由枚举导出，但**用例按五个字面量钉死**——
+#: 合法事件名的运行时集合。由枚举导出，但**用例按六个字面量钉死**——
 #: 只 `assert EVENT_NAMES == {e.value for e in EventName}` 挡不住「枚举里少了一个」。
 EVENT_NAMES: frozenset[str] = frozenset(member.value for member in EventName)
 
@@ -282,3 +290,31 @@ def emit(
 
     log.info(name, **_render_fields(projection))
     return True
+
+
+def sink_for(
+    event: EventName,
+    *,
+    logger: FilteringBoundLogger | None = None,
+) -> Callable[[SupportsEvent | Mapping[str, object]], None]:
+    """造一个「把账本对象发成某类事件」的回调，供各层的 `on_*` 注入位消费。
+
+    **为什么事件名绑在工厂而不是留给调用点**：调用点写 `emit(EventName.ANSWER, dropped)`
+    ——把引用丢弃发成答案账——类型完全合法、编译通过，产出的是一行字段集对不上号的垃圾，
+    而采集侧要等到有人按名字查列时才发现。名字在造 sink 那一刻定死，调用点只剩「把这个
+    对象交给它」，那种错法在结构上不存在。这与本仓「缝只开一处、名字不在调用点重抄」的
+    一贯取向同族（`shard_of` 只走 `principal_ref`、`LOG_JSON_RENDERER` 只有一个实例）。
+
+    **为什么返回 `None` 而不是 `bool`**：`emit` 的返回值是「真写出去了没有」，对调用方
+    （`reports.append` 那一类注入位）没有意义，而把它接成 `Callable[[X], bool]` 会让 mypy
+    对「期望返回 None 的位置收到 bool」的可赋值性产生争议。拒发的可见性住在
+    `observability_rejected` 那行 warning 里，不需要返回值传话。
+
+    **`logger` 在此刻绑定**：注入位拿到的是闭包，测试里塞一个 `logger=` 到调用点是无处可塞的
+    （签名已被上层写成 `Callable[[CallReport], None]`）。要观测事件就传 `logger` 进工厂。
+    """
+
+    def _sink(fields: SupportsEvent | Mapping[str, object]) -> None:
+        emit(event, fields, logger=logger)
+
+    return _sink

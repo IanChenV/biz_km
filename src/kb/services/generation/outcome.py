@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -44,6 +45,30 @@ PRODUCED_COLUMNS: frozenset[str] = frozenset(
         "tokens_input",
         "tokens_output",
         "latency_ms",
+    }
+)
+
+#: 答案账事件（`observability.EventName.ANSWER`）里**替掉正文列**的读数。
+#:
+#: 事件键集 = `(PRODUCED_COLUMNS - {content, citations}) | 这个集合`，
+#: 由 `tests/test_observability_wiring.py` 双向等值钉住。
+#: 两条口径要分开记：
+#:
+#: - **为什么换掉**：`content` 是答案正文、`citations` 每项带标题——原样进日志就是未脱敏
+#:   输出（定案 7）。换成字符数与条数，「这条答案有没有正文」仍可答，正文本身不可答。
+#: - **为什么名字不按列名设计**：定案 6 说「事件字段名等于未来列名」，指的正是这一条——
+#:   `qa_message` 将来加 `content_chars` / `citations_count` 的读数列时，名字**已经在这里
+#:   定过了**，不必再改事件名（改事件名 = 清空采集侧那个查询维度）。
+#:   反过来 `degraded_codes` 用的是**已定的未来列名**（CLAUDE.md 记的「本轮已认的有损项」
+#:   说的就是它没有列），不是我们另起的一个日志口径。
+#: - **不含 `estimated_prompt_tokens`**：它明写「不落列」，进事件就等于给一个不打算持久化的
+#:   数留下历史查询面。
+EVENT_READOUT_COLUMNS: frozenset[str] = frozenset(
+    {
+        "content_chars",
+        "citations_count",
+        "degraded_codes",
+        "degraded_count",
     }
 )
 
@@ -259,8 +284,40 @@ class AnswerOutcome:
             "latency_ms": self.latency_ms,
         }
 
+    def as_event(self) -> Mapping[str, object]:
+        """`answer` 事件的投影：标量列同名，正文列换读数（见 `EVENT_READOUT_COLUMNS`）。
+
+        与 `column_values()` 是**同一个对象的两个投影**，不是一个抄另一个——两者都从
+        `self` 现算，所以「日志口径与库口径两个真值」那种分叉在结构上不存在。
+        两处仍有刻意的差异，别当成 bug 去统一：
+
+        - `requested_model` 这里**不做 `or None`**。列里把空串收成 NULL 是「这列没值」，
+          而事件里空串说的是「没走降级链」这个事实本身；更重要的是 P6 落库要读的是
+          `column_values()`，不是日志行。
+        - `degraded_codes` 是逗号串而不是 list：`emit` 只吃标量，list 会让整条答案账被拒发。
+          逐码成行属定案 8 的「分布」，而降级码**不是一份分布**，是一条答案的属性集合。
+
+        `degraded_codes` 空时是空串而不是 `None`：这一列永远知道答案（不像 `tokens_*`
+        有「上游没回」那种真未知），空串说的是「确实一个都没有」，与 `is_degraded=False`
+        自洽；`None` 在采集侧与「这列没写」同形。
+        """
+        return {
+            "content_chars": len(self.content),
+            "model": self.model,
+            "requested_model": self.requested_model,
+            "is_degraded": self.is_degraded,
+            "refusal_reason": self.refusal_reason.value if self.refusal_reason else None,
+            "citations_count": len(self.citations),
+            "tokens_input": self.tokens_input,
+            "tokens_output": self.tokens_output,
+            "latency_ms": self.latency_ms,
+            "degraded_codes": ",".join(self.degraded_codes),
+            "degraded_count": len(self.degraded_codes),
+        }
+
 
 __all__ = [
+    "EVENT_READOUT_COLUMNS",
     "PRODUCED_COLUMNS",
     "SPOKEN_REFUSALS",
     "AnswerCitation",

@@ -63,13 +63,14 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from kb.llm.breaker import CircuitBreaker
-    from kb.llm.call import CallChain
+    from kb.llm.call import CallChain, CallReport
     from kb.llm.chat import ChatClient
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.llm.toolcall import AgentMessage, MessageRemoval, ToolDecisionClient
     from kb.services.generation.outcome import AnswerOutcome
     from kb.services.retrieval.citations import Citation
 
+    from .outcome import ToolTrace
     from .tool import ToolRegistry
 
 #: 决策提示。**通篇静态**：不插额度、不插日期、不插工具清单。
@@ -341,9 +342,23 @@ class AgentNodes:
     - 决策侧：`decision_client` / `decision_chain` / `retry` / `breaker` / `sleeper` / `rng`
     - 收尾侧：`generation_chain` / `chat` / `timeout` / `token_budget`
     - 闸值：`max_steps` / `budget_seconds`
+    - 观测侧：`on_call` / `on_answer` / `on_trace`
 
     `retry` **两条链共用**：它是「上游被捶的节奏」，不是「某个模型的重试次数」。分两个字段
     迟早漂移成两套退避曲线（`llm/embeddings.py` 复用 `llm_retry_*` 的同一条理由）。
+
+    **三条观测缝默认 None，且必须成套注入才凑得齐一条问答的账。** agent 路径烧两类模型调用：
+    `decide` 每轮一次非流式决策（可能带重试环，因此是**多条** `model_call`），
+    `finish_outcome` 第三次分支一次流式生成（也是多条）。`on_call` 只接在 `decide_turn` 上
+    的话，「一条问答开了几次生成」就无处可数；只接在 `complete` 上，决策轮数就永远是 1。
+    `on_answer` 覆盖**两个**出口（零证据的 `settle` / 有证据的 `complete` 四分支）——
+    漏掉前者会让看板算出「问答数 > 答案数」，而差额恰好集中在最该看的那批拒答样本上。
+    `on_trace` 逐条发本轮攒下的工具轨迹（`ToolTrace.as_event()`），发在 `finish_outcome`
+    **两个分支之前**而不是答案之后：零证据拒答那条也带工具账，而「工具跑了、答案仍拒了」
+    正是这一类样本要说的事。它排在生成链的 `model_call` 之前，读起来是「取证 → 作答 → 结算」。
+    引用丢弃（`on_drop`）与查询向量（`on_embed`）**不在这里接**：agent 路径的检索发生在
+    `kb_search` 工具内部，那两个缝已住在工具构造参数上（见 `tools/kb_search.py`），
+    在这里再开一对就会出现「同一个丢弃事件有两个发射点」。
     """
 
     registry: ToolRegistry
@@ -363,6 +378,9 @@ class AgentNodes:
     sleeper: Callable[[float], None]
     rng: Callable[[], float]
     breaker: CircuitBreaker | None = None
+    on_call: Callable[[CallReport], None] | None = None
+    on_answer: Callable[[AnswerOutcome], None] | None = None
+    on_trace: Callable[[ToolTrace], None] | None = None
 
     def __post_init__(self) -> None:
         _require_models("decision_chain", self.decision_chain)
@@ -427,6 +445,7 @@ class AgentNodes:
             breaker=self.breaker,
             sleeper=self.sleeper,
             rng=self.rng,
+            on_report=self.on_call,
         )
         return {
             # 摘除在前、新增在后：`add_messages` 按序处理，反过来会让一条刚写进去的消息
@@ -569,6 +588,12 @@ class AgentNodes:
         烧完预算可能是模型一直在自问自答，把 `steps_exhausted` 算进去会让零证据的收尾甩锅给
         报销系统。它进 `degraded_codes`，不进拒答话术的归因。
         """
+        # 工具账在分支**之前**发：`settle` 与 `complete` 两条出口、以及 `graph._outcome`
+        # 图外补的那次收尾，共用这一处，所以「一条问答对应几行工具账」只有一个答案
+        # （跑过几条工具就是几行，拒答也一样）。逐条发不聚合，与 `on_drop` 同一条定案 8。
+        if self.on_trace is not None:
+            for entry in state.trace:
+                self.on_trace(entry)
         facts, fold_codes = fold_facts(state.facts, limit=self.facts_max_chars)
         codes = _merge_codes(_merge_codes(state.codes, fold_codes), tuple(extra_codes))
         started_at = state.started_at + tool_seconds(state.trace)
@@ -580,7 +605,9 @@ class AgentNodes:
                 if _TOOL_CODES.intersection(codes)
                 else RefusalReason.NO_RELEVANT_SOURCES
             )
-            return settle(
+            # 与 `complete()` 那四个出口共用同一个 `on_answer`：漏掉这一支，
+            # 「一条问答对应恰好一条答案账」就断在最常走的那条分支上（零证据）
+            outcome = settle(
                 refusal_text(reason),
                 requested=requested,
                 started_at=started_at,
@@ -588,6 +615,9 @@ class AgentNodes:
                 refusal=reason,
                 codes=codes,
             )
+            if self.on_answer is not None:
+                self.on_answer(outcome)
+            return outcome
 
         return complete(
             state.question,
@@ -604,6 +634,8 @@ class AgentNodes:
             clock=self.clock,
             sleeper=self.sleeper,
             rng=self.rng,
+            on_call=self.on_call,
+            on_answer=self.on_answer,
         )
 
 

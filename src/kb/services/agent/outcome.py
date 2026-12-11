@@ -148,6 +148,35 @@ class ToolTrace:
             "codes": list(self.codes),
         }
 
+    def as_event(self) -> Mapping[str, object]:
+        """`tool_call` 事件的投影：键名照抄 `as_detail()`，装不进标量的换读数。
+
+        与 `AnswerOutcome.as_event()` 是同一族做法——**同一个对象的两个投影**，都从 `self`
+        现算，所以「审计口径」与「日志口径」两个真值在结构上不存在。三处刻意差异：
+
+        - **`arguments` 整个换掉**。它是 `summarize_arguments` 的输出，值虽已脱敏但**是映射**，
+          而 `emit` 只吃标量：原样带上就是整条事件被拒发（`non_scalar_field`），
+          把它的值 `str()` 出来则是把「参数摘要」这个内部结构写进一行自由文本。
+          换成 `arg_count`——「这条调用填了几个参数」是日志侧唯一还能答的问题，
+          而「填的是什么」的读者是 `audit_log`，不是采集查询。
+        - **`codes` 是逗号串而不是 list**，同 `degraded_codes`；`code_count` 与
+          `AnswerOutcome` 的 `degraded_count` 成对，让「一条还是四条」在采集侧可直接筛。
+          空元组渲染成空串而不是 `None`，理由与那一处逐字相同。
+        - **多了 `tool`**：审计行里这个名字住在 `target_id` 列（`ledger.py`），
+          而事件只有一个载荷，不带它就答不出「哪个工具挂了」。它不是正文也不是身份，
+          取值过 `reflow.trace_name` 那道 ASCII 名字闸，长度由列宽兜着。
+        """
+        return {
+            "tool": self.tool,
+            "step": self.step,
+            "call_id": self.call_id,
+            "ok": self.ok,
+            "elapsed_ms": self.elapsed_ms,
+            "arg_count": len(self.arguments),
+            "codes": ",".join(self.codes),
+            "code_count": len(self.codes),
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class AgentOutcome:

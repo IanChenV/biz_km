@@ -45,7 +45,7 @@ import math
 import numbers
 import random
 import time
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -174,6 +174,20 @@ class BatchReport:
     batch_index: int
     batch_size: int
     call: CallReport
+
+    def as_event(self) -> Mapping[str, object]:
+        """`embed_batch` 事件的投影：**摊平**批号与那一跳的调用账。
+
+        不嵌 `call` 子对象——`emit` 只吃标量，一个 dict 值会让整条事件被拒发
+        （`non_scalar_field`），那批 embedding 的账就永远不在日志里。
+        也不追加一条 `model_call`：一次批内调用发两行，「跑了几次上游」就有了两个数，
+        而这两个数在采集端对不上任何一方的口径。**每批恰好一条**。
+        """
+        return {
+            "batch_index": self.batch_index,
+            "batch_size": self.batch_size,
+            **self.call.as_event(),
+        }
 
 
 def batch_of(texts: Sequence[str], size: int) -> tuple[tuple[str, ...], ...]:

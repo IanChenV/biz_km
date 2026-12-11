@@ -42,7 +42,7 @@ from kb.services.agent.context import ActorContext
 from kb.services.agent.tool import ToolArgumentError, ToolExecutionError, ToolRegistry
 from kb.services.agent.tools.clamp import CLAMP_NOTE
 from kb.services.agent.tools.kb_search import MAX_QUERY_CHARS, KbSearchTool
-from kb.services.retrieval.citations import text_digest
+from kb.services.retrieval.citations import DropReason, text_digest
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.errors import RetrievalConfigError
 from kb.services.retrieval.principals import PrincipalView
@@ -580,6 +580,64 @@ def test_the_two_head_lines_do_not_themselves_look_like_a_record(db_session: Ses
         assert "】" not in line
     # 正对照：记号只在记录行首出现，条数与 citations 因此对得上
     assert result.model_text.count("【来源】") == len(result.citations)
+
+
+# ------------------------------------------------------------------ 观测缝（P5-②）
+
+
+def test_the_tool_fans_drops_and_embeds_out_one_event_apiece(db_session: Session) -> None:
+    """三块里撤一块 → 每次调用发**一条**丢弃账与一条批账，两次调用累计成两条。
+
+    `kb_search` 与 `generation.answer` 是同一个 `load_citations` 产出的**两个消费者**，
+    而 agent 轮里 `kb_search` 常常是唯一那条检索路。只接 answer 侧的话，问答的丢弃分布
+    整个消失而答案照出——看起来像「没有权限问题」，实际是没人发。
+
+    两次调用是刻意要的：`on_drop` 若被写成「首个非空就缓存下来」（`self._dropped or=` 一类），
+    单次调用完全正确，一个会话跑多次检索才会少发。累计而非重置也在这里断——
+    折成 set 的话「丢了 1 条」与「丢了 400 条」在出口上同形（定案 8）。
+    """
+    world = _plant(db_session, count=3)
+    revoked = world.chunks[2]
+    revoked.is_active = False
+    db_session.flush()
+    dropped: list[Any] = []
+    batches: list[Any] = []
+    tool = _tool(
+        _index(world),
+        on_drop=dropped.append,
+        on_embed=batches.append,
+    )
+    resolved = ToolRegistry([tool]).resolve("kb_search")
+    assert resolved is not None
+
+    for _ in range(2):
+        assert resolved.call({"query": QUERY}, _actor(db_session, world)).result.ok is True
+
+    assert [(item.chunk_id, item.reason) for item in dropped] == [
+        (revoked.id, DropReason.CHUNK_INACTIVE),
+        (revoked.id, DropReason.CHUNK_INACTIVE),
+    ]
+    assert [item.batch_index for item in batches] == [0, 0]
+    assert [item.batch_size for item in batches] == [1, 1]
+
+
+def test_an_unwired_tool_writes_nothing(
+    db_session: Session, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """不注入缝时一个字都不往外写（清单 5）。
+
+    本轮改的是「能不能拿到账」，不是「默认就发」。测试期的 stdout 混进账行之后，采集端接上
+    就再没人分得清哪一行的出处是生产——`test_observability_wiring.py` 在 answer 侧钉的是
+    同一件事，这里钉的是工具侧，因为两处是各自独立的注入点。
+    """
+    world = _plant(db_session, count=3)
+    world.chunks[2].is_active = False
+    db_session.flush()
+
+    result = _result(db_session, world, _index(world))
+
+    assert result.ok is True
+    assert capsys.readouterr().out == ""
 
 
 # ------------------------------------------------------------------ 声明与构造期

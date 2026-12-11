@@ -66,8 +66,9 @@ from .facts import FIELD_SEPARATOR, MARK_SOURCE, strip_record_marks
 if TYPE_CHECKING:
     from kb.domain.model_profile import ModelProfile
     from kb.llm.breaker import CircuitBreaker
-    from kb.llm.embeddings import Embedder
+    from kb.llm.embeddings import BatchReport, Embedder
     from kb.llm.policy import RetryPolicy
+    from kb.services.retrieval.citations import Dropped
     from kb.services.retrieval.config import RetrievalConfig
     from kb.services.retrieval.rerank import Reranker
 
@@ -151,6 +152,12 @@ class KbSearchTool:
     配置里抠出来是 `llm/wiring.py` 的既有职责。`reranker` 可空——空是「这一档没配重排」，
     检索层会带出 `rerank_unavailable`，与本层无关；但 `config` / `profile` / `max_chars`
     **都没有默认值**，给它们一个默认就是留下「忘传也能跑」的形状。
+
+    **`on_drop` / `on_embed` 是 P5-② 补的两条观测缝，默认 None**，与 `generation.answer`
+    那四条同源（见 `answer()` 的「四条观测缝」那段）。为什么工具侧也要自己接一对，而不是
+    等上层统一发：一次问答里 `kb_search` 可能被调两三次，每次都跑一遍完整的「召回 → 引用回查」，
+    而 `answer()` 那侧只看得到最终装配用的那一份引用集——工具查询丢掉的那批引用
+    在固定管线的账上根本不存在。只有工具自己发，「第 2 次查询被摘了 4 条」才是看得见的。
     """
 
     __slots__ = (
@@ -159,6 +166,8 @@ class KbSearchTool:
         "_embedder",
         "_index",
         "_max_chars",
+        "_on_drop",
+        "_on_embed",
         "_profile",
         "_reranker",
         "_retry",
@@ -180,6 +189,8 @@ class KbSearchTool:
         breaker: CircuitBreaker | None = None,
         sleeper: Callable[[float], None] = time.sleep,
         rng: Callable[[], float] = random.random,
+        on_drop: Callable[[Dropped], None] | None = None,
+        on_embed: Callable[[BatchReport], None] | None = None,
     ) -> None:
         self.spec = ToolSpec(
             name=_TOOL_NAME,
@@ -197,6 +208,8 @@ class KbSearchTool:
         self._sleeper = sleeper
         self._rng = rng
         self._max_chars = require_model_text_budget(max_chars)
+        self._on_drop = on_drop
+        self._on_embed = on_embed
 
     def run(self, arguments: dict[str, Any], actor: ActorContext) -> ToolResult:
         """strip → 长度闸 → 检索 → 引用回查 → 定序 → 限量。
@@ -231,6 +244,7 @@ class KbSearchTool:
                 breaker=self._breaker,
                 sleeper=self._sleeper,
                 rng=self._rng,
+                on_report=self._on_embed,
             )
         except RetrievalUnavailableError as exc:
             # 索引挂了 ≠ 没查到。折成 `ok=False` 就是把基础设施故障说成内容缺失，
@@ -247,6 +261,12 @@ class KbSearchTool:
             chunks=result.chunks,
             visibility=result.visibility,
         )
+        # 与 `answer.py` 同一处口径：丢弃账排在「有没有全丢」那个判断之前逐条发（定案 8）。
+        # 只在本工具的零证据分支发，就永远看不到「留了 7 条、悄悄摘了 1 条」——而后者才是
+        # 第 1 条那两码（`kb_no_hits` / `kb_citations_dropped`）累积到爆前的唯一预警
+        if self._on_drop is not None:
+            for dropped in loaded.dropped:
+                self._on_drop(dropped)
         citations = loaded.citations
         if not citations:
             # 两支只在码上分岔，文本由 `render_model_text` 汇成同一句

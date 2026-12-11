@@ -149,18 +149,29 @@ def test_a_readonly_mapping_is_accepted_as_is() -> None:
 
 
 def test_the_event_names_are_pinned_as_literals() -> None:
-    """五个字面值逐个钉死。
+    """六个字面值逐个钉死。
 
     写成 `{e.value for e in EventName}` 挡不住任何事——那是恒等式。这些串**进采集查询**，
     改名等于清空这个查询维度（同 `ledger.AUDIT_ACTION` 那条理由）。
+
+    `tool_call` 是 ② 接线时补的：`audit_log` 早已是工具轨迹的落库处，这一类是它的进程外
+    出口。它留在这里而不是回到 ①，是因为**只有接上调用点才知道它需不需要**——① 单独交付时
+    全仓没有第二个「有账本、无出口」的类别值得起名。
     """
-    expected = ["acl_sync", "answer", "citation_drop", "embed_batch", "model_call"]
+    expected = [
+        "acl_sync",
+        "answer",
+        "citation_drop",
+        "embed_batch",
+        "model_call",
+        "tool_call",
+    ]
     assert sorted(EVENT_NAMES) == expected
     assert {member.value for member in EventName} == EVENT_NAMES
 
 
 def test_an_unknown_event_name_raises_before_anything_is_written() -> None:
-    """新增第六类事件却忘了进枚举：当场红，而不是「这一类一辈子不出现在日志里」。
+    """新增一类事件却忘了进枚举：当场红，而不是「这一类一辈子不出现在日志里」。
 
     后半句（**没有**任何输出）与前半句是一对：只断抛出，看不出它在链路上已经先喷了半行。
     """

@@ -41,6 +41,7 @@ MySQL 一侧算对了而这里没跑，撤销就不生效，而且不报错。
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ACL_REWRITE_BATCH_BYTES",
+    "ACL_SYNC_OUTCOMES",
     "AclSyncOutcome",
     "AclSyncResult",
     "rewrite_principals_in_batches",
@@ -103,6 +105,23 @@ class AclSyncOutcome(StrEnum):
     INDEX_ABSENT = "index_absent"
 
 
+#: 五个分支值的字面清单。**这个集合是对外形状**（`observability.EventName.ACL_SYNC` 的
+#: `outcome` 列，以及 P6 看板上的分组维度），改名等于清空那个查询维度。
+#: 它必须与上面五个成员逐字相等，由 `tests/test_observability_wiring.py` 的
+#: `test_acl_outcome_literals_are_the_emitted_values` 钉住——放在这里而不是只写在用例里，
+#: 是因为用例侧若同样推导自枚举，「枚举少了一个成员」和「投影漏了一个值」两种错都测不出来，
+#: 而字面清单被引用本身也让 `AclSyncOutcome` 成为可 import 的公开名（发射点要标注类型）。
+ACL_SYNC_OUTCOMES: frozenset[str] = frozenset(
+    {
+        "rewritten",
+        "already_current",
+        "nothing_indexed",
+        "emptied",
+        "index_absent",
+    }
+)
+
+
 @dataclass(frozen=True, slots=True)
 class AclSyncResult:
     """一次权限同步的账目。集合一律升序 tuple（与 `ChunkWriteResult` 同一口径）。
@@ -118,8 +137,14 @@ class AclSyncResult:
 
     `batch_count` 是发出去的重写 RPC 批数（不含那次文档级读）。它是体积口径唯一留在
     账目里的痕迹：`rows_per_batch` 没存，因为它能从 `len(rewritten)` 与批数反推。
+
+    `tenant_id` 与 `document_id` **成对存**，不是只存后者：函数的两个索引谓词本来就按
+    `(tenant_id, document_id)` 拼（见 `sync_document_principals` 的 docstring），账目只记
+    其中一个坐标，就等于交出一份「知道刷了哪篇文档、不知道是哪个租户的」的读数——
+    而租户是采集侧唯一的隔离维度，缺了它这条账跨租户不可用。
     """
 
+    tenant_id: int
     document_id: int
     outcome: AclSyncOutcome
     rewritten_chunk_ids: tuple[int, ...]
@@ -127,6 +152,32 @@ class AclSyncResult:
     index_rows_read: int
     deleted_index_rows: int
     batch_count: int
+
+    def as_event(self) -> Mapping[str, object]:
+        """`acl_sync` 事件的投影。
+
+        **`rewritten_chunk_ids` 折成 `rewritten_count`**：一个 int 列表不是标量，`emit`
+        会整条拒发（`non_scalar_field`），于是「这次同步刷了多少行」在日志里彻底没有。
+        折成读数与定案 8 禁的聚合不是一回事——禁的是把**多个事件**折成一个进程内计数器，
+        这里是**一个事件内部**的一列从集合换成它的长度，逐次同步仍是逐行成账。
+        换成计数还保住了不变式 `index_rows_read == skipped_current + rewritten_count`
+        （类 docstring 第 1 条）在日志侧同样能核。
+
+        **`tenant_id` 排第一**：采集侧按租户切分是这条事件唯一的隔离维度，而它不带在投影里
+        就没有别的地方能带——发射点拿的是 `sink_for` 造的回调（只吃一个对象），要在那里并进
+        租户就得绕开工厂自己 `emit`，等于给同一类事件开第二条拼装路径。类因此把两个坐标
+        成对存（见类 docstring），投影照抄。
+        """
+        return {
+            "tenant_id": self.tenant_id,
+            "document_id": self.document_id,
+            "outcome": self.outcome.value,
+            "rewritten_count": len(self.rewritten_chunk_ids),
+            "skipped_current": self.skipped_current,
+            "index_rows_read": self.index_rows_read,
+            "deleted_index_rows": self.deleted_index_rows,
+            "batch_count": self.batch_count,
+        }
 
 
 def sync_document_principals(
@@ -155,6 +206,7 @@ def sync_document_principals(
     # 复制到第二个地方。集合不在就是无事可做，但要说清是哪一种无事可做。
     if not client.has_collection(collection_name=collection):
         return AclSyncResult(
+            tenant_id=tenant_id,
             document_id=document_id,
             outcome=AclSyncOutcome.INDEX_ABSENT,
             rewritten_chunk_ids=(),
@@ -170,6 +222,7 @@ def sync_document_principals(
             client, collection=collection, tenant_id=tenant_id, document_id=document_id
         )
         return AclSyncResult(
+            tenant_id=tenant_id,
             document_id=document_id,
             outcome=AclSyncOutcome.EMPTIED,
             rewritten_chunk_ids=(),
@@ -203,6 +256,7 @@ def sync_document_principals(
     read = len(states)
     if not states:
         return AclSyncResult(
+            tenant_id=tenant_id,
             document_id=document_id,
             outcome=AclSyncOutcome.NOTHING_INDEXED,
             rewritten_chunk_ids=(),
@@ -218,6 +272,7 @@ def sync_document_principals(
     skipped = read - len(stale)
     if not stale:
         return AclSyncResult(
+            tenant_id=tenant_id,
             document_id=document_id,
             outcome=AclSyncOutcome.ALREADY_CURRENT,
             rewritten_chunk_ids=(),
@@ -237,6 +292,7 @@ def sync_document_principals(
     )
 
     return AclSyncResult(
+        tenant_id=tenant_id,
         document_id=document_id,
         outcome=AclSyncOutcome.REWRITTEN,
         rewritten_chunk_ids=tuple(stale),

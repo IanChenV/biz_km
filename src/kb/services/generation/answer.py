@@ -32,6 +32,14 @@
 
 `degraded_codes` 今天**没有对应的列**（本轮零迁移）：它进响应 meta 与日志，
 `is_degraded` 才是落库的那一列。这是已认的有损项，见 CLAUDE.md。
+「进日志」从 P5-② 起才不是空话：`AnswerOutcome.as_event()` 把它渲染成逗号串发成
+`answer` 事件，而事件名与字段名**就是**那条将来要加的列名（定案 6）——落列时 P6 读的还是
+`column_values()`，不是日志行，两处同源因此不可能分叉。
+
+**同一句还修掉了一个更具体的谎**：本模块 docstring 从写下那天起就在说 `loaded.dropped`
+「进响应 meta 与日志」，而 P4 的代码把它算出来就丢——那句话描述的是一个尚未存在的出口。
+P5-② 把四个 `on_*` 缝接上之后它才成立（缝默认 None，所以「日志里有」仍然只在装配点
+显式注入了 `sink_for(...)` 之后，见 `core/observability.py`）。
 """
 
 from __future__ import annotations
@@ -56,10 +64,12 @@ if TYPE_CHECKING:
 
     from kb.domain.model_profile import ModelProfile
     from kb.llm.breaker import CircuitBreaker
+    from kb.llm.call import CallReport
     from kb.llm.chat import ChatClient
-    from kb.llm.embeddings import Embedder
+    from kb.llm.embeddings import BatchReport, Embedder
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.services.generation.outcome import AnswerOutcome
+    from kb.services.retrieval.citations import Dropped
     from kb.services.retrieval.config import RetrievalConfig
     from kb.services.retrieval.principals import PrincipalView
     from kb.services.retrieval.rerank import Reranker
@@ -86,6 +96,10 @@ def answer(
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
+    on_call: Callable[[CallReport], None] | None = None,
+    on_answer: Callable[[AnswerOutcome], None] | None = None,
+    on_drop: Callable[[Dropped], None] | None = None,
+    on_embed: Callable[[BatchReport], None] | None = None,
 ) -> AnswerOutcome:
     """一个问题 → 一条可直接落 `qa_message` 的答案账目。
 
@@ -95,6 +109,15 @@ def answer(
 
     本函数**只 flush 不 commit**，也不新建 `QaMessage`：落库与提交仍归调用方的 unit of work
     （与 `workers/runner.py` 同一口径，一处一个事务）。
+
+    **四条观测缝（`on_call` / `on_answer` / `on_drop` / `on_embed`）默认 None**——本笔改的是
+    「能不能拿到账」，不是「默认就发」。四条各管一件事，别互相顶替：
+    `on_embed` 是查询向量那一跳（透传给 `retrieve_by_text(on_report=)`，签名早已有之），
+    `on_call` 是生成链每一跳，`on_answer` 是**唯一**的结算点，`on_drop` 是引用回查逐条。
+    `on_drop` **逐条发、不折集合不折计数**（定案 8）：`all_citations_dropped` 只在「全丢」时
+    说话，而运维想看的是「丢了 1/20 条，原因是 `acl_revoked`」——那一条今天无处可看。
+    两条早期拒答也进答案账（`local_settle` 里发），否则看板会算出「问答数 > 答案数」且差额
+    恰好是那些最该看的样本。
     """
     started = clock()
     chain = CallChain(model_chain(profile))
@@ -107,7 +130,7 @@ def answer(
         refusal: RefusalReason,
     ) -> AnswerOutcome:
         """装配前那两条拒答的出口。码快照与延迟算法仍只在 `complete.settle` 定一次。"""
-        return settle(
+        outcome = settle(
             content,
             requested=requested,
             started_at=started,
@@ -115,6 +138,9 @@ def answer(
             refusal=refusal,
             codes=codes,
         )
+        if on_answer is not None:
+            on_answer(outcome)
+        return outcome
 
     result = retrieve_by_text(
         index,
@@ -131,6 +157,7 @@ def answer(
         breaker=breaker,
         sleeper=sleeper,
         rng=rng,
+        on_report=on_embed,
     )
     # 检索层的降级码按原值透传（本层不重新编码一遍，见 `GenerationCode` 的 docstring）
     codes.extend(reason.value for reason in result.degraded)
@@ -146,6 +173,11 @@ def answer(
         chunks=result.chunks,
         visibility=result.visibility,
     )
+    # 丢弃账排在「全丢了」那个判断**之前**发：只在拒答分支发，就永远看不到
+    # 「留了 19 条、悄悄丢了 1 条」——而后者才是 `acl_revoked` 累积到爆前的唯一预警
+    if on_drop is not None:
+        for dropped in loaded.dropped:
+            on_drop(dropped)
     if not loaded.citations:
         # 召回非空而引用全被摘掉：处置人是权限/索引，不是知识库内容，所以码不能与前一条合并
         return local_settle(
@@ -169,6 +201,8 @@ def answer(
         clock=clock,
         sleeper=sleeper,
         rng=rng,
+        on_call=on_call,
+        on_answer=on_answer,
     )
 
 

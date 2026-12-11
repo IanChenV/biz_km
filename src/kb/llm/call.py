@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from ..core.errors import UpstreamError
@@ -126,6 +126,23 @@ class CallReport:
     @property
     def is_success(self) -> bool:
         return self.kind is None and self.action is None
+
+    def as_event(self) -> Mapping[str, object]:
+        """`model_call` 事件的投影（`core/observability.py`）。
+
+        **不含 `is_success`**：它由 `kind is None and action is None` 算出，写进事件就是
+        两个真值来源——投影将来加一列而忘改 property 时，行里会同时有一个真一个假。
+        `kind` / `action` 取 `.value` 而非常量对象：`column_values()` 落库用的就是
+        `refusal_reason.value` 那一套串，日志与库必须是同一串，否则按码查日志查不到库里的值。
+        两列都为 `None` 就是成功，与 `is_success` 逐字同义。
+        """
+        return {
+            "model": self.model,
+            "attempt": self.attempt,
+            "kind": self.kind.value if self.kind is not None else None,
+            "action": self.action.value if self.action is not None else None,
+            "waited_ms": self.waited_ms,
+        }
 
 
 class ModelCallError(UpstreamError):

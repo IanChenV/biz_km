@@ -20,6 +20,12 @@
    缺键或坏值只发一条痕。留痕走注入的 `on_drift`，本模块不 import `logging`（与 `loop.py`
    同一取舍：日志去向属于进程，不属于可测内核），没接观察者就等于不记，也就不会有人在
    handler 里 `print`。
+5. **两个 `on_report` 的实参由 `core/observability.py:sink_for` 造，不在这里现写闭包。**
+   EMBED 那侧收 `BatchReport` → `embed_batch` 事件，ACL_RECOMPUTE 那侧收 `AclSyncResult` →
+   `acl_sync` 事件。名字绑在工厂那一刻（不是发射点重抄）的理由、以及「为什么这两个位置
+   不接受随手写的回调」都写在 `sink_for` 与 `complete.py:recorded` 里。注册点（P6 入口脚本）
+   接上之前，这两个缝与 `dispatch_acl_change` 一样**零生产调用方**——本轮交付的是量具，
+   不是已经在响的读数。
 
 两个已知的缺口要认，别当成接线遗漏：
 

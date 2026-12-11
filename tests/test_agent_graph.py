@@ -128,11 +128,17 @@ def _build_nodes(
     max_steps: int = 14,
     tenant_id: int = 1,
     actor_user_id: int = 7,
+    on_call: Any = None,
+    on_answer: Any = None,
+    on_trace: Any = None,
 ) -> tuple[AgentNodes, DecisionStub, _NeverChat]:
     """装配一份最小可用的节点集。
 
     `budget_seconds` 给到 600、时钟恒 0：本文件的超限**只**由步数闸触发，这样「步数闸在配额闸
     之外补了一格刹车」这件事是单独可数的（墙钟那一支归 `test_agent_evaluate.py`）。
+
+    `on_call` / `on_answer` / `on_trace` 是第 8 节那批观测缝用例的注入点，默认 `None`——
+    本文件其余每一条都跑在「没接线」的形状上，那正是清单 5 要守的默认装配。
 
     两个 id 是形参而不是写死的字面量：不查库的用例里它们只是过 `ActorContext` 的构造期校验，
     而第 7 节那份真 `db_session` 里它们必须是**真实行**的 id（`actor_id` 带 FK，PRAGMA 是开的）。
@@ -168,6 +174,9 @@ def _build_nodes(
         clock=lambda: 0.0,
         sleeper=lambda _seconds: None,
         rng=lambda: 0.0,
+        on_call=on_call,
+        on_answer=on_answer,
+        on_trace=on_trace,
     )
     return nodes, client, chat
 
@@ -556,3 +565,115 @@ def test_the_real_run_writes_one_audit_row_per_tool_call(db_session: Any) -> Non
         set(row.detail) == {"step", "call_id", "ok", "elapsed_ms", "arguments", "codes"}
         for row in rows
     )
+
+
+# ------------------------------------------- 8. 观测缝：一次问答的账（P5-②）
+
+
+def test_a_gated_run_bills_every_hop_and_exactly_one_answer() -> None:
+    """五轮决策 → 五条 `model_call` + **一条**答案账。
+
+    两个数各挡一种接法。**跳数不等于轮数**：`on_call` 接在 `decide_turn` 的 `on_report` 上，
+    一次重试就多一条账，按 `outcome.steps` 反推条数会把「上游抖了两次」读成「多跑了一轮」。
+    答案账只发一条靠的是 `on_answer` 同时接在 `settle` 与 `complete` 两侧——只接后者的话
+    这条零证据链**一条都不发**，看板于是算出「问答数 > 答案数」，而差额恰好是最该看的拒答。
+    """
+    calls: list[Any] = []
+    answers: list[Any] = []
+    nodes, client, _chat = _build_nodes(
+        [_UNKNOWN_CALL],
+        _AuditSink(),
+        on_call=calls.append,
+        on_answer=answers.append,
+    )
+
+    outcome = build_runner(nodes).run("我这个月有没有超标")
+
+    assert client.hop_count == len(calls) == 5
+    assert {report.model for report in calls} == {"decision"}
+    assert [report.is_success for report in calls] == [True] * 5
+    assert len(answers) == 1
+    assert answers[0].refusal_reason is RefusalReason.TOOL_QUERIES_UNRESOLVED
+    assert answers[0].column_values()["refusal_reason"] == "tool_queries_unresolved"
+    assert outcome.answer.refusal_reason is answers[0].refusal_reason
+
+
+def test_the_backstop_branch_still_bills_one_answer() -> None:
+    """兜底闸掐断的那次运行**也**结一条答案账。
+
+    这是本节唯一一条只在图上成立的断言：超限由 `graph.py` 接住，收尾走的是 `_outcome` 而不是
+    节点里的 `complete`。把 sink 只接在 `complete()` 的四个出口上，前一条用例照绿，而这条红——
+    「一辈子只执行一次的分支」恰好是账最容易漏的那一支，而它留下的是 `answer=None` 那类样本，
+    正是排查时最该能在账上看见的一批。
+    """
+    calls: list[Any] = []
+    answers: list[Any] = []
+    nodes, client, _chat = _build_nodes(
+        [_UNKNOWN_CALL],
+        _AuditSink(),
+        max_steps=999,
+        on_call=calls.append,
+        on_answer=answers.append,
+    )
+
+    outcome = build_runner(nodes, limit=3).run("我这个月有没有超标")
+
+    assert client.hop_count == len(calls) == 1
+    assert len(answers) == 1
+    assert GenerationCode.STEPS_EXHAUSTED.value in answers[0].degraded_codes
+    assert answers[0].refusal_reason is RefusalReason.TOOL_QUERIES_UNRESOLVED
+    assert outcome.answer.refusal_reason is RefusalReason.TOOL_QUERIES_UNRESOLVED
+
+
+def test_the_tool_accounts_bill_before_the_answer_on_both_finishes() -> None:
+    """工具账的条数等于轨迹条数，且**两处收尾**都发（节点里的 `complete` / 图外补的那次）。
+
+    三条断言各挡一种接法。**接在 `tools` 节点里**：与 `audit_log` 的写入点混成一处，而那里
+    数的是本轮新到的一段（`ledger.record_tool_traces` 收 `trace[len(state.trace):]`），
+    一次问答几轮就有几批行，日志侧要的是整条问答的账。**接在答案之后**：`settle` 那条
+    零证据分支的样本会「有答案账没有工具账」，而「工具跑了、答案仍拒了」正是这批样本要说的话。
+    **兜底闸那一路**：收尾发生在图外（`graph._outcome` 直接调 `finish_outcome`），只接节点
+    出口就会漏掉超限样本——它们恰恰是最需要在账上看见工具跑了什么的一批。
+    """
+    billed: list[tuple[str, object]] = []
+    nodes, _client, _chat = _build_nodes(
+        [_UNKNOWN_CALL],
+        _AuditSink(),
+        on_answer=lambda outcome: billed.append(("answer", outcome)),
+        on_trace=lambda entry: billed.append(("tool", entry)),
+    )
+
+    outcome = build_runner(nodes).run("我这个月有没有超标")
+
+    assert [kind for kind, _ in billed] == ["tool"] * 5 + ["answer"]
+    assert [entry for kind, entry in billed if kind == "tool"] == list(outcome.trace)
+
+    backstop: list[tuple[str, object]] = []
+    gated, _gated_client, _gated_chat = _build_nodes(
+        [_UNKNOWN_CALL],
+        _AuditSink(),
+        max_steps=999,
+        on_answer=lambda outcome: backstop.append(("answer", outcome)),
+        on_trace=lambda entry: backstop.append(("tool", entry)),
+    )
+
+    gated_outcome = build_runner(gated, limit=3).run("我这个月有没有超标")
+
+    assert [kind for kind, _ in backstop] == ["tool", "answer"]
+    assert backstop[0][1] is gated_outcome.trace[0]
+
+
+def test_an_unwired_question_writes_nothing_to_stdout(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """三条缝都不注入时一个字都不往外写（清单 5 的 agent 侧）。
+
+    与 `test_agent_kb_search.py` 那条同族但不同处：那边钉的是工具构造参数，这里钉的是
+    `AgentNodes` 的字段。本文件其余每一条都跑在没接线的形状上，而只有这一条**看** stdout——
+    「没红」不等于「没输出」，采集端接上以后没人能分清哪一行的出处是生产。
+    """
+    nodes, _client, _chat = _build_nodes([_UNKNOWN_CALL], _AuditSink())
+
+    build_runner(nodes).run("我这个月有没有超标")
+
+    assert capsys.readouterr().out == ""

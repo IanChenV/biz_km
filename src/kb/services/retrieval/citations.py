@@ -57,6 +57,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -162,6 +163,20 @@ class Dropped:
     chunk_id: int
     reason: DropReason
     document_id: int | None = None
+
+    def as_event(self) -> Mapping[str, object]:
+        """`citation_drop` 事件的投影。三个标量，逐条发（定案 8）。
+
+        `document_id` 为 `None` 只有一种合法成因——`reason is MISSING`（真源里没有那行）。
+        这里不校验该组合：类 docstring 已把口径写死，而产出方是 `load_citations` 自己，
+        加一道构造期断言只是把同一个判断在两侧各写一遍。事件里两列并排着，
+        「MISSING 之外的原因带空 document_id」在采集侧一眼可见。
+        """
+        return {
+            "chunk_id": self.chunk_id,
+            "reason": self.reason.value,
+            "document_id": self.document_id,
+        }
 
 
 @dataclass(frozen=True)
