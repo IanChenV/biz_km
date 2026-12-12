@@ -137,7 +137,7 @@ from .loop import (
 )
 from .queue import DEDUPE_KEY_MAX_LENGTH, enqueue
 from .runner import JobHandler, JobRunResult, run_once, unhandled_kinds
-from .settle import JobSettlement, ReclaimResult, fail, reclaim_stale, succeed
+from .settle import JobSettlement, ReclaimResult, abandon, fail, reclaim_stale, succeed
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
@@ -170,6 +170,7 @@ __all__ = [
     "NullHeartbeat",
     "ReclaimResult",
     "SessionFactory",
+    "abandon",
     "claim_next_jobs",
     "enqueue",
     "fail",

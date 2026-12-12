@@ -151,6 +151,11 @@ class JobStatus(StrValueEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELED = "canceled"
+    #: 永久性失败：重试不会改变结果，因此不进重试、不烧 `max_attempts`。
+    #: 与 `FAILED` 分开的理由是留痕不许静默——「跑坏了」与「压根不该跑」要能一句话区分，
+    #: 前者看 `attempts` 是否耗尽，后者根本不该有 attempts 增长。
+    #: 追加在末尾而非插在 `FAILED` 之后：MySQL 只在末尾追加 ENUM 成员时可 INPLACE。
+    REJECTED = "rejected"
 
 
 class OutboxStatus(StrValueEnum):

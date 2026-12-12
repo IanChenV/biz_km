@@ -1276,7 +1276,19 @@ def test_the_authoritative_read_still_sees_our_own_pending_change(db_session: Se
     assert _reload(db_session, job.id).locked_at == later
 
 
-@pytest.mark.parametrize("status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED])
+#: 显式列表而不是 `list(JobStatus)`：`RUNNING` 是唯一可结算的那一态，展开会自动把它带进来，
+#: 于是「running 能结算」这条正命题被写成一条自相矛盾的负命题。代价是新终态不会自动进这里，
+#: 所以 `REJECTED` 是手工补的——`test_workers_abandon.py` 有它自己的同一组参数化。
+@pytest.mark.parametrize(
+    "status",
+    [
+        JobStatus.PENDING,
+        JobStatus.SUCCEEDED,
+        JobStatus.FAILED,
+        JobStatus.CANCELED,
+        JobStatus.REJECTED,
+    ],
+)
 def test_settling_a_row_that_is_not_running_is_a_state_error(
     db_session: Session, status: JobStatus
 ) -> None:
@@ -1560,7 +1572,14 @@ def test_a_running_row_with_a_null_lease_is_reclaimed(db_session: Session) -> No
 
 
 @pytest.mark.parametrize(
-    "status", [JobStatus.PENDING, JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELED]
+    "status",
+    [
+        JobStatus.PENDING,
+        JobStatus.SUCCEEDED,
+        JobStatus.FAILED,
+        JobStatus.CANCELED,
+        JobStatus.REJECTED,
+    ],
 )
 def test_terminal_and_pending_rows_are_never_reclaimed(
     db_session: Session, status: JobStatus

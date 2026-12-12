@@ -19,11 +19,34 @@ class AppError(Exception):
 
     http_status: int = 400
     code: str = "app_error"
+    #: 重试不可能改变结果——只有 `PermanentFailureError` 及其子类置真，默认一律可重试。
+    #: 这一维只给 worker 的结算用（`workers/settle.py:abandon`），HTTP 侧不读它。
+    is_permanent: bool = False
 
     def __init__(self, message: str, *, detail: Any = None) -> None:
         super().__init__(message)
         self.message = message
         self.detail = detail
+
+
+class PermanentFailureError(AppError):
+    """**重跑同一行、同一份输入，必然得到同一个结果**的错误族。
+
+    判据不是 `http_status`，尽管两者今天看着重合。「409 一族都该判死」这句话里有两个方向相反
+    的错：409 里大多数是**两侧读到不一致**（`JobStateError` / `LeaseLostError` /
+    `StateConflictError` / `VectorWriteStateError`），那是竞争，退避之后重跑正是解法，判死等于
+    把可自愈的抖动变成人工工单；而 422/413/415 里也藏着永久项（格式不支持、草案装不进列宽），
+    按状态码划就把它们漏在重试里白烧三次预算。所以永久性由**这一族的成因**声明，不由状态码推断。
+
+    也不要拿它当「用户的错」：`ValueError` 越界过来的是我方 bug（规矩 21），裸
+    `SQLAlchemyError` 可能是瞬时抖动，两者都不带这个标记，一律走重试。
+
+    判死之后恢复路径只剩人工重跑（`workers/keys.py:hop_dedupe_key` 带 `attempt`，所以重跑是新
+    行而不是复活这一行），因此这一族必须把成因留在 `last_error` 里——`runner._failure_text`
+    折 detail 正是为此。
+    """
+
+    is_permanent = True
 
 
 class NotFoundError(AppError):

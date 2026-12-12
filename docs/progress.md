@@ -31,7 +31,7 @@
 | C | 请用户执行 `make env-example`，把入库模板与生成器重新对齐 | 已交付 |
 | D | `api/deps.py`：两道上限闸（`reject_oversized_request` 挡磁盘 + `read_capped_body` 挡内存），413 的判据与文案从 `services/ingest` 公开复用 | 已交付 |
 | E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 已交付 |
-| F | 结算侧永久失败通道（409 一族不再烧 `max_attempts`） | 待办 |
+| F | 结算侧永久失败通道（`JobStatus.REJECTED` + `settle.abandon` + `AppError.is_permanent`） | 已交付 |
 | G | PARSE handler：`load_raw` → `parse_document` → `save_ir` → `PARSING→PARSED` | 待办 |
 | H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `CHUNKED` + 同事务排 EMBED | 待办 |
 | I | `services/ingest/activation.py`：物化 ACL + 版本激活 + `dispatch_acl_change` 的首个生产调用方 | 待办 |
@@ -224,6 +224,71 @@
   以重跑为准，且必须重跑**——规矩 24 的「看数量」在数量本身不稳时退化成噪声。教训是别把全量回归
   和编辑同一个文件并行。
 
+## 步 F 的读数（2026-12-12）
+
+- 基线从 4659 抬到 **`4705 passed / 4 skipped / 0 failed`**。新增 46 条拆得开：`test_migrations.py`
+  18→25（+7）、`test_workers_claim.py` 124→128（+4）、`test_core_error_permanence.py` 16（新文件）、
+  `test_workers_abandon.py` 19（新文件）。`make lint` / `make type`（156 个源文件，**本步没加源文件**）/
+  `ruff format --check`（329 files）全绿。
+- 按 TDD 走，RED 帧的四种红各说一件事，都留原话：
+  - 模型加了 `REJECTED` 而迁移没跟上 → `AssertionError: 迁移与模型不一致（缺 1 条 / 多 1 条），示例：
+    CREATE TABLE ingest_job (... status ENUM('pending',...`。**双流比对第一次就抓住了漏 0005**。
+  - 折叠器不认新形状 → `AssertionError: 未识别的 ALTER TABLE 形状，折叠器需要扩展："ALTER TABLE
+    ingest_job MODIFY status ENUM(...'rejected') NOT NULL"`。按 `kb-migration-change` 那条规矩，
+    认不出的一律 `AssertionError` 而不是放过——放过就是让下一次真漂移以「多一条语句」的形式红。
+  - `abandon` 未实现 → `ImportError: cannot import name 'abandon' from 'kb.workers.settle'`（整文件
+    collect 期就死，19 条一条没跑）。
+  - runner 还没分诊 → `AssertionError: assert [<JobStatus.P...G: 'pending'>] == [<JobStatus.R...:
+    'rejected'>]`。永久失败在分诊接上之前是**退回 pending 重烧预算**，正是本步要消掉的行为。
+- **MODIFY 形状只折迁移侧**（`test_folding_a_modify_replaces_the_definition_in_place` +
+  `test_folding_of_modify_does_not_hide_a_spec_drift`）。两侧一起折等于拿迁移当真相源——那正是这条
+  门禁要防的事，所以配套写了「改定义必红」的反例，另两条钉折叠器的边界：列名不存在、`MODIFY … FIRST`
+  挪位置，两种都必须 `AssertionError` 而不是折个空。`0005` 原地改定义不追加列，所以列序那一维另用
+  `test_ingest_job_column_order_is_pinned` 钉住模型侧声明序。
+- **`rejected` 只能追加在 ENUM 末尾，这是物理契约不是风格**：MySQL 落库存的是序号，插到中间会让已有行
+  的语义集体平移且不报错。`test_status_enum_only_grows_at_the_end` 钉这条，而它**是双流比对唯一的盲区**
+  ——模型与迁移一致地把新值插到中间时，两侧 CREATE/MODIFY 逐字符仍然相等。这一条是**重跑过的**（第一版
+  读数被缓存污染，见下）：清掉 `__pycache__` 后做「两侧一致地插到 `failed` 之后」这一发变异，实测
+  `1 failed, 24 passed`，红的正是 `test_status_enum_only_grows_at_the_end` 一条，逐字比对全绿。
+  `test_reverting_the_status_enum_lands_back_on_the_0001_definition` 管另一头：downgrade 要逐字符回到
+  **0001 建出来的那一版**，不是「值差不多」。
+- **一次变异复验的幻影读数，教训值得单列**：还原源文件后 `test_migrations.py` 仍报 2 条红，报错里的
+  `status ENUM('pending','running','succeeded','failed','rejected','canceled')` 是**被缓存的旧类定义**
+  ——`shutil.move` 换回了 `.py`，但 `__pycache__` 里的 `.pyc` 时间戳没失效。清 `find src tests -name
+  __pycache__ -prune -exec rm -rf {} +` 后读数才对得上。结论：**变异复验必须在 clean cache 下做**，
+  否则「红」与「绿」两个方向都可能是假的。同一批里还有一次假红：变异锚点写成 `'    FAILED = "failed"\n'`，
+  命中的是另一个枚举类（`document_version.status` 一族也有 rejected），报「缺 2 条 / 多 2 条」——
+  锚点必须限定在目标类内部（改成按 `class JobStatus(StrValueEnum):` 整段替换）。
+- **永久标记的门禁是仓库级的，靠 `pkgutil` 全量导入撑开**（155 个模块无副作用可导入，实测）：
+  `__subclasses__()` 只看得见已导入的类，手工清单会让「新写一个错误类没加进测试」静默通过。两发变异
+  各 `2 failed, 14 passed`（闭合集合 + 逐类点名同时红）：把 `is_permanent = True` 挂到 `ConflictError`
+  基类；以及把 `services/storage/s3.py:ObjectNotFoundError` 改挂永久族——**后者本文件没导入它**，
+  仍然红，这就是「仓库级而非清单级」的兑现证据。
+- 七发 `abandon` / 分诊变异，每发只改一处、全部命中预期用例：抄上 `attempts >= max_attempts` 闸门 →
+  `test_abandon_lands_the_rejected_terminal_state`；写 `run_after` → `test_abandon_never_schedules_a_next_run`；
+  按 `isinstance(exc, AppError)` 判死 → `test_run_once_still_requeues_on_a_retryable_app_error`；
+  不校验持有者 → `test_a_non_holder_cannot_abandon`；清空租约列 →
+  `test_the_lease_columns_stay_on_a_rejected_row_as_forensics`；不写 `finished_at` / 不落 `last_error` →
+  同样红在 `test_abandon_lands_the_rejected_terminal_state`。**最后三条塌在同一条用例上**：那条一次断
+  三个字段，红话只说「终态形状不对」而不说哪个字段——够用（都是同一族事实），但没做到「一字段一条红」，
+  要更细的排查方向得把它拆成三条，记在这里而不是悄悄收下。
+- **一处口径是写完后自查改掉的**：初稿断言 `abandon` 把 `run_after` 清成 NULL，与既有 `fail` 落终态
+  「保留上次退避历史值」（`test_the_attempt_cap_boundary_is_a_pair`）冲突，等于偷偷开第三种清理策略。
+  改成「**不新写也不清**」并写成双向用例（NULL 的行判死后仍 NULL；带旧值的行判死后旧值仍在），理由同时
+  进 `settle.abandon` docstring 与 `rules/workers.md`。
+- 事务配额表没动：`settle.py` 仍是 `(0, 0)`，所以 `abandon` 只能 `flush`，提交点照旧只有
+  `runner.run_once` 两处。`tests/test_workers_claim.py` 里那两个显式状态列表是**手工**补 `REJECTED`
+  的（结算族负命题不能用 `list(JobStatus)` 展开，否则 `RUNNING` 会把自己带进来，把正命题写成自相矛盾
+  的负命题）；而 `test_renew_only_works_on_a_running_row` 用 `list(JobStatus)`，新值**自动**进负命题——
+  两种形状相反是刻意的，各自注释里写了理由。
+- `handlers.py` 那条记账**销账**（「409 一族今天照烧 `max_attempts`」），改写为「判死通道已在，但这两个
+  handler 基本不走它」——它们抛的 409 是自愈合投影（等 `dispatch_acl_change` 补行），判死会把抖动变成工单。
+- 语句覆盖率 TOTAL **99%**（12219 条，missed 仍是 89；新增 30 条语句零 miss）。本步碰到的源文件逐个
+  100%：`workers/{settle,runner,handlers,__init__}.py`。`tests/test_health.py -q` 那次报 **7 warnings**，
+  比 `-q` 全量的 2 条多——查了归属：全是 `ResourceWarning: unclosed database`（readiness 探针留的连接），
+  **stash 到 HEAD 跑同一条命令仍报 7**，所以不是本步引入，是步 E 那批的既有尾巴（记下来是因为它只在
+  带 `--cov` 时浮出来，容易被读成「这次改动搞出来的」）。
+
 ## 写这批用例时炸到的三个测试侧的坑
 
 记下来是因为它们都会**伪装成实现的 bug**，而实际动的是测试自己的代码：
@@ -286,6 +351,20 @@
   `## UNCLAIMED JOB KINDS (4)` 是启动时打印的事实，不是文档滞后。对步 E 的直接后果要写明白：
   **`POST /v1/documents` 返回 200 只代表「受理了，作业排队中」**，文档停在 `parsing`，检索侧
   什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。
+- **永久判定整条通道只到替身级**（步 F）：`rejected` 这个 ENUM 值在真 MySQL 8.4 上**从未落过一次**——
+  0005 的 `MODIFY` 是否真能 INPLACE、`downgrade` 在**表里有数据**时是不是以 1265（`Data Truncated for
+  column`）炸，两条都属未验。离线双流比对证的是「模型与迁移描述同一套 DDL」，不证「这条 DDL 在真库上
+  锁什么、要不要重建表」。复核清单在 `kb-migration-change` 第 3 节，本轮没跑（要真库）。
+- **`rejected` 与 `DocumentVersion` 不联动，是已知的缺口而非遗漏**：判死后版本停在 `parsing`，对外读不出
+  「这一版为什么没有索引」。要补得先有一个新的降级码——`degraded_codes` 那一族，与作业终态是两个主体的
+  状态，硬拼会撞规矩 10（码不许互相顶替）。排期属步 I 之后。
+- **integrity 两族没进永久名单**：`RawIntegrityError` / `IrIntegrityError` 现在仍走重试、烧完预算落
+  `failed`。理由是它们**混了两件事**——「对象不存在」与「摘要不符」，前者可能是刚落桶的窗口（可重试），
+  后者重跑必然同样不符（永久）。不拆开就挂标记，两种下场会共用一个终态，等于把规矩 10 从码层挪到类层
+  再犯一遍。先拆类，再谈纳入。
+- **判死后没有出口**：重传同一份文件仍是去重命中（`job_id=None`，而那一行是死的），恢复只能人工用
+  `attempt + 1` 的键重排，而那个后台端点今天不存在（属 P6 之后的后台面）。所以本步交付的准确说法是
+  「**队列不再替一个坏文件白烧三次**」，不是「运维有办法把它救回来」。
 
 ## 历史轮索引
 

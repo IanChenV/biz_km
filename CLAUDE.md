@@ -122,7 +122,9 @@ make env-example # 由 Settings 反向生成 .env.example
 
 阶段 P1→P5 已交付，当前在 **P6（后台与 REST API）第二轮**：导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落（**只到替身级**：SQLite 文件库 + 内存桶，真 MySQL / 真 RustFS
-上零读数），第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz` 已真跑过。仍在后面的是
+上零读数），第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz` 已真跑过；结算侧的永久失败
+通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在 `AppError.is_permanent` 而不是 `http_status`）
+也已落，同样只到替身级——`rejected` 这个 ENUM 值在真 MySQL 8.4 上还没落过一次。仍在后面的是
 **查询侧**业务端点（检索/问答/授权写端）、其余四个 job kind 的 handler、`qa_message` 落库、
 P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已实现 / 已在真服务端拿到读数」的分栏见 `docs/progress.md`；
 各模块仍未证的边界写在对应 `rules/*.md` 末尾。

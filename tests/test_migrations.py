@@ -158,6 +158,16 @@ def _split_top_level(inner: str) -> list[str]:
 #: 而折叠只是**剥掉 `ALTER TABLE t` 前缀**（定义文本逐字符保留），所以假绿的方向被堵住了。
 _ALTER_ADD_COLUMN = re.compile(r"\AALTER TABLE `?(\w+)`? ADD COLUMN (.+)\Z", re.IGNORECASE)
 _ALTER_DROP_COLUMN = re.compile(r"\AALTER TABLE `?(\w+)`? DROP COLUMN `?(\w+)`?\Z", re.IGNORECASE)
+#: 0005 的第一形：`op.alter_column(type_=…)` 在 MySQL 方言下渲染成 `MODIFY`，不带 `COLUMN`
+#: 关键字（离线渲染实测）。MySQL 两者等价，所以两种拼法都认——只认一种会让下一次换个写法就
+#: 红在「未识别的形状」上，而那条 ALTER 明明是要折的。`CHANGE` **不认**：它同时改名，
+#: 折成「原地替换定义」会把一次列重命名洗成两侧都对得上（列名不同就是不同列）。
+_ALTER_MODIFY_COLUMN = re.compile(
+    r"\AALTER TABLE `?(\w+)`? MODIFY(?: COLUMN)? (.+)\Z", re.IGNORECASE
+)
+#: `MODIFY` 的挪位尾巴。锚在**定义末尾**而不是全文搜索：列注释里出现 after / first 这类英文词
+#: 是可能的（`COMMENT 'reindex 之后回填'`），那样并不挪位置。
+_COLUMN_RELOCATION_TAIL = re.compile(r"\b(?:FIRST|AFTER)\b(?:\s+`?\w+`?)?\s*\Z", re.IGNORECASE)
 _ALTER_ADD_CONSTRAINT = re.compile(r"\AALTER TABLE `?\w+`? ADD CONSTRAINT\b", re.IGNORECASE)
 #: 只认 UNIQUE：MySQL 上 `op.drop_constraint(type_="unique")` 渲染成
 #: `ALTER TABLE t DROP INDEX name`（`sqlalchemy/dialects/mysql/base.py:2318`），
@@ -248,6 +258,11 @@ class _AlterFold:
       而不是漂移，所以模型侧把 ALTER 动过的列定义原样挪到列表尾部，迁移侧把 ALTER 里的列定义
       文本追加到尾部。模型侧**不替换成 ALTER 的文本**——一替换就等于拿迁移当真相源，
       列宽 / 可空性 / 默认值 / 注释的漂移再也看不见，而那正是本门禁最值钱的检出项。
+    - **列定义替换**（`MODIFY`，0005 起）：只折迁移侧。位置两侧都不变（MySQL 的 `MODIFY` 不带
+      `FIRST`/`AFTER` 就原地替换），所以模型侧一条不动，拿自己声明的定义去比 ALTER 换上去的那条。
+      两侧都折就等于拿迁移当真相源，列宽 / 可空性 / ENUM 取值集合的漂移再看不见——与上面列位置
+      那条不对称，与下面约束那条同构。带 `FIRST`/`AFTER` 的形状直接报错：它要挪位置，而
+      「谁的位置算数」这件事不该由折叠器顺手定下来。
     - **唯一约束**：只挪迁移侧。约束在 CREATE TABLE 列表里的先后不携带信息（已由
       `_normalize_constraint_order` 排序对齐），要折的只是「一条独立 ALTER vs 一条内联列表项」
       这一处形状差异。做法是**剥掉 `ALTER TABLE t ADD ` 前缀**，剩下的文本逐字符搬进列表——
@@ -257,7 +272,7 @@ class _AlterFold:
     归一化把真差异洗掉，比红得更早更糟。`added_constraints` 与 `dropped_constraints` 是本轮
     （0003 把 `dedupe_key` 的唯一作用域从全库改成租户内）为它新开的两个口子。
 
-    四个字段只在构造期写入，此后只读（frozen 挡不住 dict 内容，靠纪律）。
+    五个字段只在构造期写入，此后只读（frozen 挡不住 dict 内容，靠纪律）。
     """
 
     #: 表 -> 按迁移顺序追加的 (列名, ALTER 里的列定义文本)
@@ -268,6 +283,8 @@ class _AlterFold:
     added_constraints: dict[str, tuple[tuple[str, str], ...]]
     #: 表 -> 被 `DROP INDEX` 从 CREATE TABLE 里摘掉的约束名
     dropped_constraints: dict[str, frozenset[str]]
+    #: 表 -> 被 `MODIFY` 就地换掉定义的列，`{列名: ALTER 里的列定义文本}`（同名后写覆盖先写）
+    modified: dict[str, dict[str, str]]
 
     @classmethod
     def from_migration(cls, raw: Sequence[str]) -> _AlterFold:
@@ -277,6 +294,7 @@ class _AlterFold:
         dropped: dict[str, set[str]] = {}
         added_constraints: dict[str, dict[str, str]] = {}
         dropped_constraints: dict[str, set[str]] = {}
+        modified: dict[str, dict[str, str]] = {}
         for statement in statements:
             if not statement.upper().startswith("ALTER TABLE"):
                 continue
@@ -295,6 +313,11 @@ class _AlterFold:
                 table, name = drop.group(1), drop.group(2)
                 order.setdefault(table, {}).pop(name, None)
                 dropped.setdefault(table, set()).add(name)
+                continue
+            modify = _ALTER_MODIFY_COLUMN.match(statement)
+            if modify is not None:
+                table, spec = modify.group(1), modify.group(2)
+                modified.setdefault(table, {})[_column_name(spec)] = spec
                 continue
             add_unique = _ALTER_ADD_UNIQUE.match(statement)
             if add_unique is not None:
@@ -329,6 +352,7 @@ class _AlterFold:
             {table: frozenset(names) for table, names in dropped.items()},
             {table: tuple(entry.items()) for table, entry in added_constraints.items()},
             {table: frozenset(names) for table, names in dropped_constraints.items()},
+            modified,
         )
 
     def folds_away(self, statement: str) -> bool:
@@ -336,6 +360,7 @@ class _AlterFold:
         return bool(
             _ALTER_ADD_COLUMN.match(statement)
             or _ALTER_DROP_COLUMN.match(statement)
+            or _ALTER_MODIFY_COLUMN.match(statement)
             or _ALTER_ADD_UNIQUE.match(statement)
             or _ALTER_DROP_INDEX.match(statement)
         )
@@ -344,7 +369,45 @@ class _AlterFold:
         return self._relocate(table, items, specs=False)
 
     def for_migration(self, table: str, items: list[str]) -> list[str]:
-        return self._replay_constraints(table, self._relocate(table, items, specs=True))
+        folded = self._relocate(table, items, specs=True)
+        return self._replay_constraints(table, self._replay_modifications(table, folded))
+
+    def _replay_modifications(self, table: str, items: list[str]) -> list[str]:
+        """把 `MODIFY` 的新定义换进迁移侧那一列——**只折迁移侧**，位置原地不动。
+
+        与列级 `ADD COLUMN` 的折法关键不同：那里模型侧也要借 ALTER 的顺序（物理上只能追加到
+        末尾），这里两侧位置都不变，所以**模型侧一条都不改**。模型侧仍拿自己声明的那条去比，
+        于是「迁移把枚举串改错了 / 漏了 NOT NULL / 改了列宽但模型没跟上」三种都红。若两侧都折
+        成 ALTER 的文本，本文件最值钱的那一维（列定义漂移）就地失效——与 `for_model` 不折约束
+        是同一条理由。
+        """
+        mods = self.modified.get(table, {})
+        if not mods:
+            return items
+        replayed: list[str] = []
+        seen: set[str] = set()
+        for item in items:
+            name = _column_name(item)
+            spec = mods.get(name)
+            if spec is None:
+                replayed.append(item)
+                continue
+            relocated = _COLUMN_RELOCATION_TAIL.search(spec)
+            if relocated is not None:
+                raise AssertionError(
+                    f"{table}.{name} 的 MODIFY 带 {relocated.group(0).strip()!r}，"
+                    "是要挪列位置：折叠器只做原地替换，接住它得先决定「谁的位置算数」。"
+                    "MySQL 上更糟——既有行的位置变了，SELECT * 与不带列名的 INSERT 跟着变形状"
+                )
+            seen.add(name)
+            replayed.append(spec)
+        unseen = sorted(set(mods) - seen)
+        if unseen:
+            raise AssertionError(
+                f"{table} 的 MODIFY 指向列 {unseen}，但折完列级 ALTER 之后该表没有这些列。"
+                "折叠器不知道它在改什么，静默放过就等于允许「迁移改了一列、模型声明的是另一列」"
+            )
+        return replayed
 
     def _replay_constraints(self, table: str, items: list[str]) -> list[str]:
         """把约束级 ALTER 折进 CREATE TABLE 的列表项——**只作用在迁移侧**。
@@ -631,15 +694,103 @@ def test_add_constraint_is_left_as_a_standalone_statement() -> None:
 
 
 def test_an_unreadable_column_alter_fails_instead_of_guessing() -> None:
-    """认不出的 ALTER 形状一律报错。放过它等于让下一次真漂移以「多一条语句」的形式红。"""
+    """认不出的 ALTER 形状一律报错。放过它等于让下一次真漂移以「多一条语句」的形式红。
+
+    `MODIFY` 从 0005 起是**认识**的形状（见 `_replay_modifications`），这里换成 `CHANGE`：
+    MySQL 的 `CHANGE` 同时改列名，按「原地替换定义」折会把一次重命名洗成两侧各自成立——
+    模型侧那列还叫 `note`，迁移侧改叫 `remark`，折叠后两侧都对不上也都不报错。
+    """
     for alter in (
-        "ALTER TABLE widget MODIFY COLUMN note VARCHAR(99) NOT NULL",
+        "ALTER TABLE widget CHANGE COLUMN note remark VARCHAR(99) NOT NULL",
         "ALTER TABLE widget ADD INDEX ix_widget_note (note)",
         "ALTER TABLE widget RENAME TO gadget",
         "ALTER TABLE widget ALTER COLUMN note SET DEFAULT 'x'",
     ):
         with pytest.raises(AssertionError, match="未识别的 ALTER TABLE 形状"):
             _AlterFold.from_migration([_WIDGET_CREATE, alter])
+
+
+#: 0005 的形状：建表时 `status` 只有五个值，随后原地改定义加一个
+_WIDGET_STATUS_CREATE = (
+    "CREATE TABLE widget (id INTEGER NOT NULL, "
+    "status ENUM('pending','running','succeeded') NOT NULL) ENGINE=InnoDB"
+)
+#: 模型侧的终态：同一列，多一个取值，**位置不变**（仍紧跟 id）
+_WIDGET_MODEL_STATUS = (
+    "CREATE TABLE widget (id INTEGER NOT NULL, "
+    "status ENUM('pending','running','succeeded','rejected') NOT NULL) ENGINE=InnoDB"
+)
+_MODIFY_STATUS = (
+    "ALTER TABLE widget MODIFY status ENUM('pending','running','succeeded','rejected') NOT NULL"
+)
+
+
+def test_folding_a_modify_replaces_the_definition_in_place() -> None:
+    """改定义的 ALTER 折完必须与模型逐字符相等，且**只剩一条语句**。
+
+    折叠器若把 `MODIFY` 当成独立语句留在两侧（不折），这里会红在「数量对不上」上而不是
+    「定义不一致」——报错可读性差，但不会假绿；真正的假绿风险在下一条。
+    """
+    model_side, migration_side = _widget_alongside(
+        _WIDGET_MODEL_STATUS, _MODIFY_STATUS, create=_WIDGET_STATUS_CREATE
+    )
+
+    assert model_side == migration_side
+    assert len(model_side) == 1
+    # 位置那一维没被放宽：`status` 仍紧跟 `id`，不像 ADD COLUMN 那样被挪到列表尾部
+    assert model_side[0].index("id INTEGER") < model_side[0].index("status ENUM")
+
+
+def test_folding_of_modify_does_not_hide_a_spec_drift() -> None:
+    """迁移改上去的定义与模型声明不同，必须仍然红（本文件最值钱的一维）。
+
+    三种真实跑偏都落在这条上：ENUM 串少写一个取值、漏掉 `NOT NULL`（MySQL 的 `MODIFY` 是整列
+    定义替换，不重述就静默放宽成可空）、注释没重述而模型仍声明着。折法只要有一次把模型侧那条
+    也换成 ALTER 文本，这里就恒绿——那才是真的把漂移洗掉。
+    """
+    drifts = (
+        # ENUM 取值集合漏了 rejected：模型说四个，迁移只改到三个
+        "ALTER TABLE widget MODIFY status ENUM('pending','running','succeeded') NOT NULL",
+        # 可空性跑偏
+        "ALTER TABLE widget MODIFY status ENUM('pending','running','succeeded','rejected') NULL",
+        # 顺序跑偏：物理上是另一套序号（MySQL 存的是序号，不是字符串）
+        "ALTER TABLE widget MODIFY status "
+        "ENUM('pending','rejected','running','succeeded') NOT NULL",
+    )
+    for alter in drifts:
+        model_side, migration_side = _widget_alongside(
+            _WIDGET_MODEL_STATUS, alter, create=_WIDGET_STATUS_CREATE
+        )
+        assert model_side != migration_side, f"这一定义漂移被洗掉了：{alter}"
+
+
+def test_modify_on_an_unknown_column_fails_instead_of_guessing() -> None:
+    """MODIFY 指向一列该表根本没有的名字时必须报错，而不是折了个空。
+
+    放过它的形状是「模型把这列改名了、迁移还按旧名 MODIFY」——两侧各说各话，静默吃掉这条
+    之后比对反而更整齐（迁移侧少一条语句、模型侧那一列本来就与 ALTER 无关）。
+    """
+    with pytest.raises(AssertionError, match="该表没有这些列"):
+        _widget_alongside(
+            _WIDGET_MODEL_STATUS,
+            "ALTER TABLE widget MODIFY state ENUM('a','b') NOT NULL",
+            create=_WIDGET_STATUS_CREATE,
+        )
+
+
+def test_modify_that_reorders_columns_fails_instead_of_guessing() -> None:
+    """`MODIFY … FIRST` 要挪位置，折叠器不接：谁的位置算数不该由它顺手定。
+
+    MySQL 上这一形真的存在（`ALTER TABLE t MODIFY c INT NOT NULL FIRST`），而模型侧的声明序
+    是另一回事。折成原地替换会让「迁移把首列换掉了」这种结构改动在两侧都对得上。
+    """
+    with pytest.raises(AssertionError, match="是要挪列位置"):
+        _widget_alongside(
+            _WIDGET_MODEL_STATUS,
+            "ALTER TABLE widget MODIFY status "
+            "ENUM('pending','running','succeeded','rejected') NOT NULL FIRST",
+            create=_WIDGET_STATUS_CREATE,
+        )
 
 
 def test_dropping_an_unknown_constraint_fails_instead_of_guessing() -> None:
@@ -723,6 +874,103 @@ def test_qa_message_column_order_is_pinned() -> None:
     ]
 
 
+def test_ingest_job_column_order_is_pinned() -> None:
+    """`0005` 原地改了 `status` 的定义（不追加列），位置那一维仍需钉住模型侧声明序。
+
+    与 `chunk` / `qa_message` 那两条不同：那两条被放宽的是「新列只能追加到末尾」，这里被放宽的是
+    「`MODIFY` 不改变位置」。折叠器按原地替换处理，所以把 `status` 挪到 `kind` 之前不会红——
+    而 MySQL 侧 `upgrade head` 建出来的库里它仍在第 3 列，`SELECT *` 的形状就变了。
+    """
+    assert [column.name for column in Base.metadata.tables["ingest_job"].columns] == [
+        "id",
+        "kind",
+        "status",
+        "document_id",
+        "version_id",
+        "payload",
+        "dedupe_key",
+        "attempts",
+        "max_attempts",
+        "run_after",
+        "locked_by",
+        "locked_at",
+        "started_at",
+        "finished_at",
+        "last_error",
+        "created_at",
+        "updated_at",
+        "tenant_id",
+    ]
+
+
+#: `status ENUM(...)` 的取值列表。DDL 两侧的渲染都带这一串（模型侧 CREATE、迁移侧 CREATE +
+#: 0005 的 MODIFY），折叠前取的是**未折的那一份**，所以要按语句定位而不是按整串搜
+_STATUS_ENUM = re.compile(r"\bstatus ENUM\(([^)]*)\)")
+
+
+def _enum_values(
+    stream: Sequence[str], *, table: str, column_pattern: re.Pattern[str]
+) -> tuple[str, ...]:
+    """从一条 CREATE TABLE 语句里读出某列的 ENUM 取值集合（按书写序）。"""
+    head = re.compile(rf"\ACREATE TABLE `?{table}`?\b", re.IGNORECASE)
+    chunks = [item for item in _clean_statements(stream) if head.match(item)]
+    if len(chunks) != 1:
+        raise AssertionError(f"{table} 的 CREATE TABLE 命中 {len(chunks)} 条，应当恰好一条")
+    match = column_pattern.search(chunks[0])
+    if match is None:
+        raise AssertionError(f"{table} 的建表语句里读不出 ENUM 取值：{chunks[0][:200]!r}")
+    return tuple(value.strip().strip("'") for value in match.group(1).split(","))
+
+
+def test_status_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: list[str]) -> None:
+    """MySQL 的 ENUM 落库存的是**序号**，所以「新值只能追加在末尾」是物理契约。
+
+    这一条补的是双流比对的**唯一盲区**：`JobStatus` 与 0005 里的集合一起改到中间去，两侧仍然
+    逐字符相等，门禁全绿——而库里既有行的 `status` 会被重新解释成另一个状态（原来第 3 个序号
+    是 succeeded，插一个之后就成了别的值）。这不是「重建表慢」的成本问题，是**静默改历史数据**，
+    同一条教训记在 `rules/migrations.md` 里。基线取 0001 真渲染出来的那一串，不取本文件的常量。
+    """
+    previous = _enum_values(migration_ddl, table="ingest_job", column_pattern=_STATUS_ENUM)
+    current = _enum_values(model_ddl, table="ingest_job", column_pattern=_STATUS_ENUM)
+
+    assert previous == ("pending", "running", "succeeded", "failed", "canceled")
+    assert current[: len(previous)] == previous, "既有取值的相对顺序被挪动了"
+    assert current[len(previous) :] == ("rejected",), "新值必须排在末尾，且本 revision 只加一个"
+
+
+@pytest.fixture(scope="module")
+def downgrade_ddl() -> list[str]:
+    """head 回退到 0004 的离线 SQL（只含 `0005` 的 downgrade）。"""
+    config = Config()
+    config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        command.downgrade(config, "head:0004_qa_degraded_codes", sql=True)
+    return buffer.getvalue().split(";")
+
+
+def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
+    migration_ddl: list[str], downgrade_ddl: list[str]
+) -> None:
+    """downgrade 必须把定义改回 **0001 建出来的那一版**，逐字符而不是「值差不多」。
+
+    0005 的两端集合都冻结在文件里，`_PREVIOUS_VALUES` 抄错（少一个、顺序换一下）在 upgrade 侧
+    完全看不出来——upgrade 只看 `type_`，而比对拿的是模型的终态。回退侧此前没有任何一条断言
+    对着历史 DDL，这条把它接上：降级之后再 upgrade head 应当回到与模型一致的状态，否则「回退
+    再前进」会静默丢掉一个取值，而那一行里的 `rejected` 作业会撞 1265 而不是被清楚地说出来。
+    """
+    statements = [item for item in _clean_statements(downgrade_ddl) if "ingest_job" in item]
+    assert len(statements) == 1, f"回退 0005 应当只动 ingest_job 一处，实得：{statements}"
+    revert = _STATUS_ENUM.search(statements[0])
+    assert revert is not None, f"回退语句里读不出 status 的 ENUM：{statements[0][:200]!r}"
+    rolled_back = tuple(v.strip().strip("'") for v in revert.group(1).split(","))
+
+    assert rolled_back == _enum_values(
+        migration_ddl, table="ingest_job", column_pattern=_STATUS_ENUM
+    )
+    assert "NOT NULL" in statements[0], "回退时必须重述可空性，否则列被静默放宽"
+
+
 def test_ring_foreign_key_is_restored_after_create_table(migration_ddl: list[str]) -> None:
     """use_alter 的环形外键必须由迁移显式补回，否则它谁都不出现在生成的 SQL 里。"""
     joined = " ".join(migration_ddl)
@@ -764,6 +1012,10 @@ _ADD_COLUMN = (
     rf"sa\.Column\(\s*{_QUOTE}(\w+){_QUOTE}"
 )
 _DROP_COLUMN = rf"op\.drop_column\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
+#: 原地改定义（0005 的 ENUM 末尾追加）。只取 (表, 列)：`type_` 是对象而不是字面量，按文本核对
+#: 会把 `sa.Enum(...)` 的换行与引号风格算进去，那是格式而不是语义——语义那一维由上面的
+#: 双流比对与 `test_status_enum_only_grows_at_the_end` 负责
+_ALTER_COLUMN = rf"op\.alter_column\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
 #: 约束级：`create_unique_constraint('name', 'table', [cols])` 与
 #: `drop_constraint('name', 'table', type_='unique')`。后者的第三个捕获组是 `type_`，
 #: 一是让 `_ops` 的次数核对对 0001 那条 `type_='foreignkey'` 同样成立（漏写 `type_`
@@ -838,6 +1090,14 @@ def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
         assert dropped_in_upgrade == re_added_in_downgrade, (
             f"{name}: upgrade 删掉的列 {sorted(dropped_in_upgrade)} 与 downgrade 加回的列 "
             f"{sorted(re_added_in_downgrade)} 不一致"
+        )
+
+        # 改定义级：0005 是第一个 `op.alter_column`。此前这一组**完全没被查过**——
+        # 「改了列定义忘了在回退里改回去」正落在盲区（与 0002 那条「加列忘了删」同族）
+        changed = _ops(upgrade, "alter_column", _ALTER_COLUMN)
+        reverted = _ops(downgrade, "alter_column", _ALTER_COLUMN)
+        assert changed == reverted, (
+            f"{name}: upgrade 改了 {sorted(changed)} 的定义，downgrade 改回的是 {sorted(reverted)}"
         )
 
         # 约束级：0003 换的唯一键就是这个形状。只查列会漏掉「改了约束忘了在 downgrade 改回来」

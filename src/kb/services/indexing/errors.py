@@ -4,11 +4,16 @@
 code 与 http_status，P6 的端点直接映射），**形状错误**用 `ValueError`（那是我们代码的 bug，
 不该伪装成 4xx）。两类混用的代价是排查方向错——把「运维传错了预算」说成 500，
 或把「列宽常量对不上」说成用户的文件有问题。
+
+本层的四条**不在**永久失败族里对齐，而是按成因分两半，这正是「判据不能挂在 http_status 上」的
+现场证据：`ChunkWriteStateError` / `VectorWriteStateError` 是 409 却**可重试**（两侧读到不一致，
+往往是并发结算还没提交完，退避后重跑是解法）；`ChunkUnstorableError` / `ChunkNotIndexableError`
+是 422/409 却**永久**（计划由 IR + 配置快照确定性算出，同一行重跑必然撞同一道红线）。
 """
 
 from __future__ import annotations
 
-from ...core.errors import AppError
+from ...core.errors import AppError, PermanentFailureError
 
 __all__ = [
     "ChunkNotIndexableError",
@@ -18,7 +23,7 @@ __all__ = [
 ]
 
 
-class ChunkUnstorableError(AppError):
+class ChunkUnstorableError(PermanentFailureError):
     """有分块草案装不进 `Chunk.text` 的列容量红线，整个计划被拒收。HTTP 422。
 
     拒整版而不是摘掉那一块，是本轮的裁决：`ChunkPlan` 要求 ordinal 从 0 稠密
@@ -57,7 +62,7 @@ class VectorWriteStateError(AppError):
     code = "vector_write_state"
 
 
-class ChunkNotIndexableError(AppError):
+class ChunkNotIndexableError(PermanentFailureError):
     """已落库的分块正文超过索引那一侧的列宽，整版拒收。HTTP 409。
 
     与 `ChunkUnstorableError`（422，草案装不进 `chunk.text` 的列）是**两道不同的门**：

@@ -9,7 +9,7 @@
 测试要么真睡、要么 monkeypatch 自己。（心跳线程不算「常驻循环」：它只活到
 这一条 job 结算之前，且从不决定下一步做什么。）
 
-四条口径：
+五条口径：
 
 1. **只跑注册过的 kind。** `claim_next_jobs` 的 `kinds` 直接取 `handlers` 的键集。混池部署里
    一个只装了 parse 的 worker 如果能把 embed 任务领走，它就会按「没有 handler」把别人的
@@ -36,10 +36,15 @@
    整批。回滚之所以**安全**，正是因为第 3 条把领取单独提交了：这一次回滚作废的只有 handler
    自己写下的东西，租约与计数碰不到。于是「抛异常」与「进程崩溃」两种形状得到同一个结果
    （业务写入不留、记账留下），不再有「崩溃全丢、抛异常全留」那种不一致。
+5. **失败结算分两条通道，判据在错误类上。** `_is_permanent(exc)` 为真走 `abandon`（落
+   `rejected`，不烧 `max_attempts`），否则走 `fail`（退避重试）。两者共用同一道回滚、同一个
+   `_failure_text`、同一次提交，**只有落点不同**——所以「永久」这一维不许散落到本模块的条件里
+   （不写 `http_status == 409`，理由见 `_is_permanent`）。缺 handler 那条分支仍是 `fail`：
+   「没注册 handler」是部署配错，不是内容非法，改完配置就该重跑。
 
 调用方仍需注意两件事：`reclaim_stale` 的写入不在本函数的提交范围里（它是全局维护动作，
 账目不同，见 `settle.py`）——`loop.py` 的 `_run_round` 已为它单独提交，直接自己调回收的调用方
-仍要自己提交；以及 `succeed` / `fail` 抛出的
+仍要自己提交；以及 `succeed` / `fail` / `abandon` 抛出的
 `LeaseLostError` / `JobStateError` 会**穿过**本函数外泄——那是刻意的（租约被抢走必须被看见），
 但意味着那一条 job 的 handler 写入会随调用方的回滚一起丢弃，而剩下的几条不会跑。
 
@@ -59,7 +64,7 @@ from ..core.errors import AppError
 from ..db.models.enums import JobKind, JobStatus
 from .claim import ClaimedJob, claim_next_jobs
 from .heartbeat import HeartbeatReport, Lease, SessionFactory, open_lease
-from .settle import fail, succeed
+from .settle import abandon, fail, succeed
 
 __all__ = ["JobHandler", "JobRunResult", "run_once", "unhandled_kinds"]
 
@@ -87,6 +92,22 @@ def _failure_text(exc: BaseException) -> str:
     return f"{head} detail={exc.detail}"
 
 
+def _is_permanent(exc: BaseException) -> bool:
+    """这条失败是否「重跑也不会变」。判据住在错误类上（`core/errors.py:PermanentFailureError`），
+    本函数只做读取——**不在此处补状态码判断**。
+
+    写成 `exc.http_status == 409` 是最省事也最错的一种写法：409 里大多数是两侧读到不一致
+    （`LeaseLostError` / `JobStateError` / `VectorWriteStateError`），退避重跑正是它们的解法，
+    判死等于把可自愈的抖动换成人工工单。反过来 413/415/422 里藏着永久项，按码划会把它们
+    漏在重试里白烧预算。`tests/test_core_error_permanence.py` 钉的是「同一个状态码两侧都有」，
+    那正是任何按码捷径都过不了的情形。
+
+    裸 `Exception` / `ValueError`（我方 bug，规矩 21）/ `SQLAlchemyError`（可能瞬时）都不是
+    `AppError`，一律落到重试——默认值必须是「再试一次」，因为判错的代价是一条数据永久出不来。
+    """
+    return isinstance(exc, AppError) and exc.is_permanent
+
+
 class JobHandler(Protocol):
     """一条任务怎么跑。签名里给的是 `Session` 与领取快照，不是 ORM 实体。
 
@@ -109,8 +130,9 @@ class JobHandler(Protocol):
 class JobRunResult:
     """一条 job 被推进之后的落点。
 
-    `settled_as` 是结算后那一行的真实状态，不是本函数的意图：失败可能退回 pending（还能重试），
-    也可能直接 failed（预算用尽）。把两者合成一个 bool 就没法回答「这条还要不要等」。
+    `settled_as` 是结算后那一行的真实状态，不是本函数的意图：失败可能退回 pending（还能重试）、
+    落 failed（预算用尽）、或落 rejected（永久失败，见模块第 5 条）。把三者合成一个 bool
+    就没法回答「这条还要不要等」——`rejected` 不用等，但它与 `failed` 要查的东西完全相反。
 
     `settled_as` 直接取 `JobSettlement.status`（`settle.py`）——那已经是枚举成员，边界上归一
     一次即可，不必在这里再包一层 `JobStatus(...)`。原先三处各包一次，等于三个可能分叉的口径。
@@ -198,6 +220,10 @@ def _run_one(
     只 flush，提交在外层循环。失败分支先回滚：那次失败的 flush 已经把 Session 标成
     「等 rollback」，不回滚就结算会撞 `PendingRollbackError`，原始异常也就丢了。
 
+    失败结算的落点由 `_is_permanent` 选，**两条通道在回滚、文本、提交上完全一致**——把分诊写成
+    「永久分支少做一次回滚」是这里最容易顺手犯、也最难发现的错：判死的那一行会带着
+    `PendingRollbackError` 抛出，而 handler 的半成品写入留在 Session 里等下一次提交落住。
+
     心跳的 `with` 块**只包 handler**：`__exit__` 里的 `stop()` 因此一定早于 `succeed` /
     `fail`。这不是排版偏好——结算走 `_lock_job`（`FOR UPDATE`，阻塞），心跳走 `SKIP LOCKED`
     （不阻塞），两者并发时最后一拍拿不到锁就返回 False，于是账目里多出一条**假**的 `lost`，
@@ -230,7 +256,8 @@ def _run_one(
     except Exception as exc:
         # 只捕 Exception：单步执行器的职责就是把一条坏任务关在原地，见模块 docstring 第 2 条
         session.rollback()
-        settled = fail(
+        settle_failure = abandon if _is_permanent(exc) else fail
+        settled = settle_failure(
             session,
             job_id=job.job_id,
             worker_id=job.worker_id,

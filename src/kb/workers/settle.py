@@ -1,15 +1,20 @@
-"""结算与超时回收：running -> succeeded / pending / failed，以及把过期租约捞回来。
+"""结算与超时回收：running -> succeeded / pending / failed / rejected，以及把过期租约捞回来。
 
 与 `claim.py` 的分工是「谁改状态」：领取只写 running，结算只写终态或退回 pending，
 回收是唯一一个「替别人结算」的入口（原持有者已经不在了）。三条不交叉，才不会有两处
 把同一行改回 pending。
 
+终态有两个来源，分家是刻意的（规矩 10）：`fail` 在预算用尽时落 `failed`——「跑坏了」，
+排查方向是退避与上游健康；`abandon` 直接落 `rejected`——「压根不该跑」，排查方向是这份输入
+本身。两者的**账目形状**也相反：前者由 `attempts >= max_attempts` 驱动，后者根本不看计数。
+混成一列就失去了「该动哪个旋钮」的线索，所以 0005 才单独加了枚举值。
+
 持有者校验的两种失败形状，故意用了不同的处理方式：
 
 - `renew` 返回 `False`：续租失败是常规分支，调用方按「我该放弃了」处理。
-- `succeed` / `fail` 抛 `LeaseLostError`（409）：结算时不持有租约意味着**两个 worker 都跑完了
-  同一条 job**，那是必须被看见的事件（租约太短 / handler 卡死 / 时钟不一致）。静默返回 False
-  会让僵尸 worker 把自己的结果写成「什么都没发生」，而它的副作用已经落库了。
+- `succeed` / `fail` / `abandon` 抛 `LeaseLostError`（409）：结算时不持有租约意味着**两个 worker
+  都跑完了同一条 job**，那是必须被看见的事件（租约太短 / handler 卡死 / 时钟不一致）。静默返回
+  False 会让僵尸 worker 把自己的结果写成「什么都没发生」，而它的副作用已经落库了。
 
 `started_at` 与 `last_error` 在结算后都**保留**：前者是「第一次开跑的时刻」，后者对一条
 最终成功的重试任务来说是「曾经错在哪」的唯一线索。清掉它们换来的是一张干净的表和一摊
@@ -49,6 +54,7 @@ from .errors import JobStateError, LeaseLostError
 __all__ = [
     "JobSettlement",
     "ReclaimResult",
+    "abandon",
     "fail",
     "reclaim_stale",
     "succeed",
@@ -211,6 +217,46 @@ def fail(
         row.locked_by = None
         row.locked_at = None
         row.run_after = next_run_after(moment, row.attempts)
+    session.flush()
+    return _settlement(row)
+
+
+def abandon(
+    session: Session,
+    *,
+    job_id: int,
+    worker_id: str,
+    now: datetime,
+    error: str,
+) -> JobSettlement:
+    """永久性失败：直接落 `rejected` 终态，不进重试、不烧 `max_attempts`。
+
+    与 `fail` 只差**三处**，其余（`FOR UPDATE` + `populate_existing` 的权威读、两道租约闸、
+    `truncate_error_text`、快照出口、只 flush 不提交）逐字共用，不开第二条结算路径：
+
+    1. **不看 `attempts`**。判据是「重跑同一行、同一份输入必然得到同一结果」，由错误类的
+       `AppError.is_permanent` 声明（见 `core/errors.py:PermanentFailureError`），不是次数量。
+       所以 `max_attempts=3` 的第一次运行就能判死，而 `attempts` 保留真值 1——判死不篡改历史。
+    2. **不写 `run_after`**，也不清它。终态给一个「下次可跑时间」是假承诺；而旧值作为
+       「上次退避」的留痕保留，与 `fail` 落终态那一支、与本模块「终态保留租约列」同一条取舍。
+       `claim` 只认 pending，所以留着不会让它复活。
+    3. 落 `REJECTED` 而不是 `FAILED`。
+
+    **判死之后的恢复路径只剩人工重跑**：`workers/keys.py:hop_dedupe_key` 带 `attempt`，重跑是新
+    行而不是复活这一行。所以 `error` 这一列是这条 job 唯一的现场——调用方（`runner._run_one`）
+    必须传折过 `detail` 的文本，而不是裸 message。
+
+    不碰 `DocumentVersion.status`：作业判死与版本处于哪一态是两个主体的事实，联动需要一个
+    新的降级码（属下一步），在这里顺手推一把会把「该动哪个旋钮」再度混同。
+    """
+    worker = require_worker_id(worker_id)
+    moment = require_naive_utc(now, "now")
+    row = _lock_job(session, job_id)
+    _require_holder(row, worker, "abandon")
+
+    row.last_error = truncate_error_text(error)
+    row.status = JobStatus.REJECTED
+    row.finished_at = moment
     session.flush()
     return _settlement(row)
 

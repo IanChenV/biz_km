@@ -27,16 +27,20 @@
    接上之前，这两个缝与 `dispatch_acl_change` 一样**零生产调用方**——本轮交付的是量具，
    不是已经在响的读数。
 
-两个已知的缺口要认，别当成接线遗漏：
+两条要知道的边界，别当成接线遗漏（第一条是真缺口，第二条是刻意不接）：
 
 - **`document_acl` 的生产者已经交付，但还没有人调用它。** 物化（`services/acl/materialize.py`）、
   索引半边（`services/indexing/acl_sync.py`）、handler（本模块）与派发（`workers/dispatch.py`）
   都在了，缺的是**入口**：P6 的授权 REST 与 P7 的通讯录回调必须调 `dispatch_acl_change`。
   在那之前生产里跑 EMBED，读不到物化主体仍是 409「文档 N 没有物化主体，无法同步索引权限」——
   那**不是** embedding 服务坏了，是没人派发。
-- **409 一族今天照烧 `max_attempts`**。`settle.fail` 没有「永久失败立即判死」的通道，所以
-  「版本行不存在」这种跑一百次也不会变好的任务会先耗尽预算再判 failed。补那条通道属于结算侧
-  改动，与入口脚本一起进 P6。
+- **永久失败的判死通道已经在了，但本模块两个 handler 基本不走它。** `settle.abandon` +
+  `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
+  `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。这两个 handler 抛的 409
+  绝大多数**仍然该重试**：「文档 N 没有物化主体」等的是 `dispatch_acl_change` 补上那一行，
+  是派发时序，不是内容非法——把它挂上永久标记会把一个自愈合投影变成一个工单。
+  真正会走这条通道的是上游 handler 抛出的解析/入库内容错误（`parsing` 六条、
+  `ChunkUnstorableError` / `ChunkNotIndexableError`）。
 """
 
 from __future__ import annotations

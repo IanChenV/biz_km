@@ -97,6 +97,41 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
   「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
 
+### 结算有三条通道，`rejected` 与 `failed` 不许互相顶替（`workers/settle.py`）
+
+`succeed` / `fail` / `abandon` 共用同一对闸（`_lock_job` 的 `FOR UPDATE` + `populate_existing`
+与 `_require_holder`）与同一个出口快照（`JobSettlement`）——**不开第二条租约判定路径**，多一处
+自己判持有者就多一处判错的自由。三者的差别只有落点与两个「不写」：
+
+- `fail` 看 `attempts >= max_attempts`：未到就退回 pending（清持有者、写 `next_run_after`），
+  到了落 `failed`（写 `finished_at`，**保留** `run_after` 那个历史值）。
+- `abandon` **不看计数**：落 `rejected` + `finished_at` + `last_error`，不写也不清 `run_after`。
+  终态上给一个「下次可跑时间」是假承诺，而旧值作为留痕保留——与 `fail` 落终态那一支同一条取舍，
+  不是第三种清理策略。`attempts` 保持真值（判死不篡改「这条被跑过几次」）。
+- 三条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
+  （见下「未收口」）。
+
+**判据住在错误类上，不在 `http_status` 上**（`core/errors.py:PermanentFailureError` ⇒
+`AppError.is_permanent`，`runner._is_permanent` 只读它）。写 `exc.http_status == 409` 是最省事
+也最错的捷径：409 里大多数是两侧读到不一致（`LeaseLostError` / `JobStateError` /
+`VectorWriteStateError`），退避重跑正是解法；而 413/415/422 里藏着永久项。反向哨兵由
+`tests/test_core_error_permanence.py` 钉——它按 `pkgutil` 全量导入后核对**闭合集合**（当前恰好
+8 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNotIndexableError`），并逐类点名
+`ConflictError` 等**不许**永久（基类挂上标记会让所有 409 一起判死）。新增永久成员必须同时改
+那份名单，等于逼作者在门禁上留一句「为什么重跑不会改变结果」。
+
+默认值必须是「再试一次」：裸 `Exception` / `ValueError`（我方 bug，规矩 21）/ `SQLAlchemyError`
+（可能瞬时）都不是 `AppError`，一律走 `fail`。判反的代价是一条数据永久出不来。
+`workers/handlers.py` 那两个 handler 抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」
+等的是 `dispatch_acl_change` 补行，是自愈合投影，判死等于把它变成工单。
+
+**未收口（2026-12-12 写下来，别当成已验）**：`rejected` 与 `DocumentVersion` 的联动没做——判死后
+版本停在 `parsing`，要落一列降级码才能对外说清「这一版为什么没有索引」；`RawIntegrityError` /
+`IrIntegrityError` 未纳入永久族，得先拆「对象不存在」与「摘要不符」两类（不拆就会互相顶替，
+规矩 10）；判死后重传同一文件仍是去重命中（`job_id=None` 且那一行是死的），出口是后台用
+`attempt + 1` 键重排，而那个端点今天不存在。**整条通道只有替身级读数**（SQLite 文件库），
+`rejected` 这个 ENUM 值在真 MySQL 8.4 上从未落过一次。
+
 **心跳的可证边界（2026-12-08 本机探针实测，不是推断）**：文件库 SQLite（`sqlite:///…`）是
 QueuePool，同线程两个 `Session(engine)` 拿到**不同物理连接**，跨线程 `renew` + `commit` 后主
 Session（expire 后）与第三条连接都读得到新 `locked_at`——所以「独立连接 + 提交即可见」在 SQLite
