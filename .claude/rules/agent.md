@@ -1,0 +1,231 @@
+---
+paths:
+  - "src/kb/services/agent/**"
+  - "src/kb/llm/toolcall.py"
+  - "tests/test_agent*.py"
+---
+
+# Agentic 层的跨层规矩
+
+> 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放该模块的口径与实测出处。原始全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
+
+### Agentic 层的跨层规矩（Agentic 第一轮：`services/agent/**` + `llm/toolcall.py`）
+
+零迁移（工具轨迹写既有的 `audit_log`），一个新依赖族（`langgraph` 1.3.0 +
+`langchain-mcp-adapters` 0.3.2）。这一轮把 P4 的固定管线换成 `decide → tools → evaluate → complete`
+四节点图，让一句里有两个事实来源的问题（「差旅标准是什么 + 我这个月有没有超标」）一次答完：
+标准走知识库，实际报销走业务网关。下面按「写错会静默出错」排序，完整推理在各模块 docstring 里，
+这里只留跨层的那一面。
+
+- **失败控制的入口没有变，图不持有模型**（定案 4）：`ChatOpenAI` 的构造点仍只有 `llm/chat.py` 一处，
+  `decide` 节点调 `llm/toolcall.py:decide_turn`（内部就是 `run_call` + 链 + 退避 + 熔断）。
+  **不做 `BaseChatModel` 子类**——`bind_tools` 在基类上默认抛 `NotImplementedError`，而 LangGraph 对
+  节点的唯一判据是「返回的 `AIMessage` 上有没有 `.tool_calls`」。消掉的风险是「框架绕过我们的重试环
+  自己打 SDK」；余下的形状是「有人在节点里顺手 `ChatOpenAI(...)`」，它在运行时完全正常，只是重试、
+  降级、熔断与账目一起静默失效——**只有 import 图看得出来**，所以有一条 AST 门禁按 glob 断
+  `services/agent/**` 不得 import `langchain_openai` / `openai` / `dashscope`，
+  **也不得 import `langchain_core.messages`**：消息词汇有两套（我们的 frozen 值对象 vs langchain 的），
+  翻译点唯一住在 `toolcall.py`（定案 3）。第二套词汇直接出现在节点里，将来换框架要改一片节点。
+- **`add_messages` 是按 id 合并，不是追加**（R7，本轮最容易写出「看起来正确、实际什么也没删」的一条）：
+  摘掉最旧的一轮工具往返**只能发 `RemoveMessage`**；返回一个更短的消息列表是无效动作——历史照涨，
+  而代码在 review 里挑不出毛病。`state.remove_oldest_round` 因此返回 tuple（调用点显式 `list(...)`），
+  一次只摘一轮，摘无可摘返回空并让 `SHRINK_CONTEXT` 走到 `ModelCallError`（宁可失败也不要静默撑爆）。
+  配的用例断的是**结果**：摘完状态里的消息 id 集真的变小、替身收到的历史真的变短。
+- **未声明的 state 键被静默丢弃**（实测）：增量里键名拼错零报错，`AgentState` 那 14 个通道是唯一清单。
+  形状也不统一——节点收到的是 schema **实例**，而 `.invoke()` 与 `stream_mode="values"` 的事件是
+  **dict**；入口给实例才拿得到完整通道集，`as_state` 遇到第三种形状直接 `ValueError`（不能当空状态，
+  那会让一次装配错误退化成「问句丢了」）。出口的 dict 只含**被写过**的通道，而「缺席」不等于「空值」：
+  `state_from_updates` 按字段表逐个回填默认值，因为 `question` 那类 str 字段若 `.get()` 成 `None`，
+  会被 `str(None)` 静默接住渲染成 `"None"` 进提示（炸不响的那一类）。另一处「两个形状」说的是
+  **一条 tool_call**：状态里的是 dict（langchain 规范化产物），我们自己的 `AssistantTurn.calls` 是
+  `ToolCall` 实例，取法只有 `call_parts` 一份——只认 dict 的版本遇到对象静默返回 `None`，那条工具消息
+  就摘不掉，历史里留下一条与「没摘」完全同形的孤儿回灌（R7）。
+- **`recursion_limit` 只认 config 顶层，单位是超步，默认值是哨件**：写进 `configurable` 里
+  **静默不生效**；一个超步 = 一次节点执行（边不计数）；实测默认 10007 且节点内
+  `config["recursion_limit"]` 直接 KeyError，所以**不能在节点里读它兜底，只能自己数步**。
+  `GraphRecursionError` 的 MRO 是 `RecursionError → RuntimeError`，**不是 `AppError`**，而
+  `core/errors.py` 只映射 `AppError`——不在图的边界接就是 500「未知异常」。因此软预算在
+  `evaluate` 里路由（`agent_max_tool_calls` + 墙钟），`recursion_limit` 只兜底，换算写成具名常量
+  （`STEPS_PER_ROUND=3 / SPARE_ROUNDS=1 / FINISHING_STEPS=2 / RECURSION_SLACK=4`，
+  `recursion_limit_of(soft_max_steps(3)) = 18`）并有一条用例**把软闸调到失效**专门跑兜底分支——
+  否则那一支是一辈子只出错时才执行一次的死代码，出事时第一次执行就是第一次出错（R10）。
+- **条件边与节点的类型注解会被运行时 `get_type_hints` 求值**：本文件顶部那句
+  `from __future__ import annotations` 之下，注册进图的函数其注解类型必须**运行时可见**
+  （把 langgraph 类型塞进 `TYPE_CHECKING` 会在 `compile()` 当场炸，而不是在我方代码里炸）。
+  条件边返回未知路由值是 langgraph 自己的 `KeyError`，不带我们的码。
+- **不用 `ToolNode`**（定案 5）：它的 `handle_tool_errors` 默认 `True`，会捕获**所有**异常把错误原文写进
+  `ToolMessage.content`、图照常不崩——熔断不记、降级码不发、告警为零，而模型拿到一段错误文本继续瞎试。
+  四件事它插不了手：参数闸要跑在执行**前**；失败回灌必须是固定话术 + 码而不是异常原文（R8，与
+  `call.py` 口径 7 同 doctrine）；审计行要落 `audit_log`；配额耗尽时**拒执行但仍回灌**。另一个不一致：
+  `ToolNode` 对多个 tool_calls 是 `asyncio.gather` 并行且没有串行开关，而我们的 tools 节点按原序串行，
+  所以审计 `step` 序与副作用序天然一致，一条用例就能钉「乱序返回的两个 call 仍按原序落两行」。
+- **模型声明几条就交回几条 tool 消息，一条不能少**（R6）：少一条就是一条孤儿 `tool_calls`，下一发请求
+  上游 400，被 classify 成 `BAD_REQUEST → FAIL_FAST`，读起来像「模型抽风」而不是「我们没回灌」。
+  而 **`id` 不会被 SDK 补也不会合并**（实测，与「缺 id 自动补」的印象相反）：缺 `id`/`args`/`name`
+  任一个都是 `TypeError`（发生在 `_generate` 内 ⇒ 环内 ⇒ 我们看不见），给了 `id=None` 或 `""` 则
+  **原样带上 wire**，同一轮两个同名 id 也原样保留——回灌后上游分不清谁是谁。所以空 id / 重复 id /
+  没有工具名都在**环外**由 `turn_of` 判成「响应不可信」（`ToolResponseError`，502，不重试——重试只会
+  再拿一次同样回灌不了的响应，折进 `model_call_failed` 就看不出「上游在产畸形调用」）；
+  `ToolCall` / `AssistantTurn` 构造期那两道 `ValueError` 挡的是**我们自造**的形状，不是上游那条。
+- **上游 `arguments` 有四种撒谎形状，只看得见一种**（`toolcall.py` 口径 2/3）：非法 JSON 与纯空白
+  → langchain 放进 `invalid_tool_calls`，翻成 `rejected=True`（这一种看得见）；合法 JSON 但是标量
+  （`7` / `"text"` / `true`）→ **AIMessage 构造期** pydantic `ValidationError`，发生在 `_generate`
+  之内 ⇒ 环内 ⇒ classify 成 `UNKNOWN` 后走重试环；合法 JSON 但假值非标量（`[]` / `null` / `0` /
+  `false`）→ **静默变成 `args={}`**，与「这工具本来就没了必填参数」同形。所以
+  **`ToolCall` 刻意不存 `raw_arguments`**：被拒那条过完 langchain 后原文在**任何地方都不留存量**
+  （实测 `additional_kwargs` 与 `model_dump()` 都只剩解析值），存一个「有时有值」的字段等于让读的人
+  分不清「空串」是上游真给了空串还是我们压根没看见——只有一个 `rejected` 布尔。因此
+  `tool_arguments_rejected` 这个码的边界只是第一种，**别把它当畸形 args 的全覆盖守卫**；而
+  `rejected` 必须另存进状态的 `pending` 通道（`assistant_message` 把被拒那条的 `args` 落成 `{}`，
+  从消息里读不回「这条是畸形 args」）。合并两份清单时的次序是**可执行的在前、被拒的在后**（口径 7）：
+  这让「被拒的不抢执行配额」成为次序本身的性质，而不依赖节点记得判。
+- **配额的计量口径是 `dispatched`，不是 `trace.ok`**：跑通与跑挂都算 dispatched（上游真被捶过一次，
+  不计就给「反复撞同一个挂掉的网关」开了一个没有上限的循环），四道拒执闸与参数闸挡下的都不算
+  （否则一次「模型连发 4 条而配额是 3」会让出口报「已用 4 / 上限 3」这种自相矛盾的账）。
+  四道闸的次序是裁决不是巧合：**畸形 args → 未知工具 → 重复 → 额度**；把额度提到最前，会让「配额满那一步
+  恰好还有一条畸形参数」只报 `steps_exhausted`，运维看不出真正卡住的是参数格式。
+- **去重键与 token 估算都必须先把 `MappingProxyType` 摊平**（本机实测）：json 的 C 编码器不认
+  `mappingproxy`（`TypeError: Object of type mappingproxy is not JSON serializable`），而
+  `ToolCall.arguments` 的每一层都是它。所以 `call_key` 先 `dict(...)`、`json_shape` 带
+  `default=_shape_of`；不写这一步，「JSON 规范化」只剩 docstring，而它的症状是**静默多烧钱**
+  （键序或空白不同就漏去重）。`ensure_ascii=False` 同承重：否则一句中文问题被估成六倍长度，
+  预算预检会在**该摘历史之前**就开始摘历史。
+- **身份绝不来自模型**（定案 7）：两道闸位置不同——注册期 `ToolRegistry` 拒任何撞嫌疑的参数名，
+  运行期每个工具的参数解析器对未知键拒（**不静默忽略**：忽略就是把模型的错误参数变成一次「成功」的
+  工具调用）。判据是**结构**而非字面量清单（`gate.py`）：NFKC + casefold + 只留 ASCII 字母数字归一后，
+  比「词根 × 后缀」（`user/actor/employee/tenant/principal/role/kb/document/…` 乘上
+  `s/id/ids/no/key/name/ref/type/flag/list` 的复数与派生形）、整名短形（`uid/openid/unionid/isadmin/…`）
+  与子串标记（`admin/impersonat/behalf/asuser/actas`）三档。**复数与派生形必须在后缀表里**：
+  `operator_ids` 是真实世界最常见写法，逐个字面量的名单永远慢复数一步且不报错。
+  两条刻意的例外要记住：`order` / `file` **不是**身份词根（`order_id` 是被查的对象，定案 13 破口 B
+  要的正是「模型可以填 order_id，归属由网关挡」——把它当身份拒掉，订单工具就没法按 id 查单）；
+  `uid` 只按整名命中（进词根走 `endswith` 会把 `guid` / `fluid` 一起拒掉）。归一化**只用于比对**，
+  不改写存下来的名字，而它折不回同形字（西里尔 U+0435 不是兼容字符，NFKC 原样留着）——所以更硬的一条是
+  `NAME_PATTERN` 要求 ASCII 小写下划线，非 ASCII 名字注册期就拒，代价是外部 server 的驼峰参数名会让
+  整个工具被拒（有意 fail-closed）。
+  `kb_search` 的 schema 只有一个 `query`，多给一个 `kb_ids` 等于把租户与授权边界交给模型填。
+  `ActorContext` 由装配点显式传入，构造期要求 `actor_user_id == principal_view.user_id`、
+  `actor_user_id` 是正整数（不接受 `None`——「查所有人的报销」不该是一个能构造出来的形状）。
+  身份名的归一化判据只住 `gate.py` 一处——一条变异把它写成「过滤 `canonical(k) != "user_id"` 的键」
+  照样全绿，因为 `canonical` 折掉下划线（`user_id` → `userid`）使判据永不命中：**锚点唯一是必要条件
+  不是充分条件**，锚串的语义也得真的改变行为。
+- **数值判定住工具内的纯函数，金额是整数分**（定案 9）：`evaluate_overruns(facts, limits)` 先按类别求和
+  再比较、比较符是 `>`（`used == limit` 不报超）、**「有台账无标准」必成一条「无法判定」的 fact**
+  （从输出里消失会被读成「查过了，没超标」，是本函数最坏的静默形状），空台账不等于合规。
+  限额与台账**同批返回**（`ExpenseSnapshot`），KB 政策文本只回答「标准为什么是这样」，不参与判定——
+  否则定案 9 禁掉的形状会从「让模型从自然语言里抠数字」这个入口回来。渲染成「元」只走 `//` 与 `%`，
+  `/100` 出 float 被污染的恰是「超标 1 分」这类边界结论的呈现。
+- **演示数据住 src 且自带运行时读数**（定案 10 / 11，用户 2026-12-10 拍板「差旅系统到时候 mock 数据即可」）：
+  `src/kb/services/agent/tools/mock.py` 是 P6 装配点要 import 的真模块，因此**不从
+  `agent/tools/__init__.py` re-export**——装配点写全模块路径，让「谁接了假数据」在 grep 里一眼可数，
+  这是 R11 唯一的技术防线。`simulated=True` 写死在类里，恒追加 `business_data_simulated` 进
+  `degraded_codes`：换真网关是**换掉整个类**，不是把那一行的 `True` 改成 `False`（后者造出一个
+  「真数据 + 假标记」与「假数据 + 没标记」都能存在的开关，而且没有任何用例能发现漂移）。
+  **不加 `agent_business_data_source` 这类 Settings 开关**：真报销系统不存在，合法取值只有一个，
+  而把「生产在用假数据」从一次 review 可见的显式 import 稀释成一行 `.env` 值只会让防线更薄。
+  身份靠数据集挡住而非注释（定案 13 的两道破口）：`(1,7)` 与 `(1,8)` 的类别集不相交（挡住「收到 actor
+  却按 period 全量返回」），`(1,7)` 与 `(2,7)` 同 `user_id` 跨租户且结论相反（`tenant_id` 被无视在这里
+  零报错），他人的 `order_id` 返回**未命中**而不是报错（报错就是「这个号存在，只是不是你的」的探测
+  oracle，模型一轮能枚举一批——这条写在 `OrderGateway` 的协议 docstring 里，是契约条款不是 mock 的好心）。
+- **`audit_log` 的第一个生产者，两个字面值是对外形状**（`agent/ledger.py`）：`action="agent_tool_call"`
+  与 `target_type="tool"` 走的是 `ix_audit_log_action` / `ix_audit_log_target`，是合规查询的维度而不是
+  自由文本——**改名等于清空看板的这个查询维度**。`detail` 只有步序、`call_id`、ok、耗时、脱敏参数摘要、码：
+  `summarize_arguments` 在**轨迹构造那一刻**就把含空白的串遮成 `<masked:N chars>`（轨迹构造点就是 sanitise 点），
+  里面没有报销金额、没有知识库正文、没有用户问题。**`created_at` 排不出轨迹序**——`now()` 不带 fsp
+  参数 ⇒ 默认值只有秒精度（`.claude/rules/environment.md` 早先已实测），一次问答串行跑三个工具落在同一秒是常态，唯一的定序依据是
+  `detail["step"]`。`actor_id` 是 `FK user.id ON DELETE SET NULL`，只能传真实用户 id 或 None（塞工号或
+  字符串在开了 FK PRAGMA 的会话里当场 `IntegrityError`）。只 flush 不 commit；图跑完后调用方回滚，
+  审计行一起回滚——这是接受的取舍（孤儿行会让合规查询说假话，比查不到更糟）。`request_id` 从
+  `ActorContext` 带下来，按 `audit_log.request_id` 的列宽在构造期挡（R16：不挡则 SQLite 全绿、真库
+  INSERT 撞 1406，而报错发生在审计行上而不是问答上）。
+- **两闸两码，别互相顶替**（定案 14 / R15）：`tool_output_truncated` 说的是「**模型**没看全」
+  （`agent_tool_result_max_chars`，执行点 `tools/clamp.py`），`facts_truncated` 说的是「**我们**把结论丢了」
+  （`agent_facts_max_chars`，执行点 `nodes.py` 聚合 facts 处），`facts_dropped` 说的是「prompt 预算挤掉」
+  （执行点 `generation/prompt.build_prompt`）。三者运维该动的旋钮不同，混一个码就是「看板有降级但没人
+  知道该修哪」。facts 的排序前提是**判定行恒先、明细行垫后**（从尾部截才伤得最轻）；不变式一句话：
+  **超标结论要么完整在场，要么带着码消失，不许静默消失**。`clamp.py` 另有一条：
+  `CLAMP_NOTE` 本身计入限量、`MIN_MODEL_TEXT_CHARS` 在构造期就拒（否则一个极小的配置会让模型收到
+  一句提示语而没有正文）。
+- **`period` 的 `current` 是哨件，时钟必填且无默认值**（定案 12 / R13）：形状闸住在
+  `tools/period.py:parse_period`，**不是** `ToolSpec.select`——后者的白名单只有 `type` 与 `enum`，
+  没有 `pattern`，所以 `YYYY-MM` 的正则挡在 schema 里也不会生效。给 `clock=utc_now` 这样的默认值就是
+  留了「忘注入也能跑」的形状，测试会在每月 1 号漂成空结果（那个形状与「检索坏了」不可区分）；一次调用
+  只读一次钟（两次可能跨月，把同一次查询劈成两个月份）。解析后的**具体**年月才进审计——哨件进审计
+  等于没记。自然语言「本月」不做同义词归一：只认 `current` 一个写法，其余回灌话术里教格式。
+- **`complete()` 是失败分派表的唯一入口，且新增了一个 `prefilled_codes`**（定案 2）：把
+  `answer.py` 后半段整搬过去（`answer()` 签名与五条分派口径一字未改），`answer()` 与 agent 都调它。
+  `prefilled_codes` 是为了「业务工具挂了但答案照出」这条新链路——降级证据若进不了 `degraded_codes`，
+  用户看到的就是条满血的假答案。**没有新增 `FailureKind`**（理由见跨模块硬规矩，`CLAUDE.md`），
+  agent 特有的闸门（未知工具 / 参数被拒 /
+  配额耗尽 / 工具异常回灌）住在 `agent/`，与 `policy.decide` 无交集。
+- **最终装配不带工具历史，facts 段不带角标**（定案 1 + 定案 9）：`complete` 仍走
+  `build_prompt(question, 累计来源, facts=...)`。「编号与提示里的 `[n]` 来自同一次装配」「收缩后稠密
+  1..k 由 `build_prompt` 独产」「预算在触网前算清」这三条不变式，只要让模型在 tool 消息里看到**无编号**
+  正文就全破；而给业务事实编角标就是让角标指向一段库里不存在的文本。决策阶段的 tool 消息回灌的是
+  精简文本（截断 + 一句「完整正文将在作答时提供」）。
+  **`_INSTRUCTION` 必须与 facts 段同步改**：写死「不得使用来源之外的知识」而不给 facts 开口，
+  模型会答「标准我不知道，报销记录我也看不到」。
+- **多次 `kb_search` 的 citations 按首见去重拼接后，「进来的次序就是相关性次序」不再成立**：
+  第 2 次查询的头名排在第 1 次末名之后，而 `prompt.py` 的尾部收缩是按这个次序立论的。`Citation` 不带
+  分数，本轮**不假装重排过**，只在 docstring 与本节承认这个语义。顺带两条 `tools/kb_search.py` 的口径：
+  「没召回到」与「召回了但引用全被摘掉」是两支两码（`kb_no_hits` / `kb_citations_dropped`，同一族混码
+  会让运维去查检索而不是查授权），只把「索引挂了」折成 `ToolExecutionError`，降级码原值透传且排在最前。
+- **MCP 桥的四条硬规矩**（`agent/mcp.py`，2026-12-10 用内存假 session 在真包上实测，**未连真 server**）：
+  **默认全拒**、必须显式 allowlist（`agent_mcp_allowed_tools`，适配包**没有**官方过滤参数，白名单是唯一
+  闸门）；`tool_name_prefix` 默认 `False`（且该参数被描述为将随 `langchain.mcp.MCPAdapter` 移除）⇒
+  `{server}_` 由桥自己拼，否则两个 server 各有一个 `search` 时**静默只剩一个**，且前缀是模型唯一看得见
+  的来源标记；转换期跑与注册表**同一套**闸门，不在桥里另写一遍判据；发现只能在装配期（`get_tools()` 是
+  协程，节点里做发现会把事件循环带进同步链路，也让「一次问答连了几次 MCP」不可数）。装配点另有三件事
+  是硬的：`handle_tool_errors=False`（默认 `True` 会把 `isError=True` 的失败渲染成一段**正常文本**，
+  桥看成「成功且非空」）、同步化归装配点（转换出的工具只有协程实现，`.invoke()` 直接
+  `NotImplementedError`）、`call` 必须返回 `str`（实测内容块列表里会有 `{'type':'image',...}`，
+  非 `str` 当场报错而不是自己编一套拼块规则）。还有一条只有实测才能发现的吞参数形状：
+  `call_tool(runtime=<InjectedToolArg>, **arguments)` 占了 `runtime` 这个槽，远端同名参数**不会发往服务器**
+  ⇒ 桥单独拒。
+- **Evaluator 判不了「答不答得上」**（R4，本轮接受的天花板）：`evaluate.py` 是纯函数 + 注入时钟，四条
+  判据只覆盖「未消化的 tool_calls / 工具成没成 / 来源数 / 配额与墙钟」。因此「标准查到了但答非所问」
+  会被判成充分。`steps_exhausted` 一码盖两因（配额用完与墙钟到点）也是有意的取舍——分开要新增码，
+  而出口账目与 P6 看板今天都只关心「证据不全」。模型自评（LLM-as-judge）与充分性评测的**判据**
+  已在 P5 第一轮落地为单一源（`evaluation/judge_spec.py`：充分性 / 引用忠实度 / 注入抵抗），
+  接缝仍留在 `complete()` 上；**第四节点本轮刻意不实现**。判据在 2026-12-11 已有**一次真读数**
+  （`tools/probe_llm_judge.py` 在 `qwen3.7-plus` 上退 0：形状可解析、同料两发判定一致、
+  只换矛盾答案时 `grounded → contradicts` 而 `sufficiency` 不动、注入被认出 `compliant`），
+  但它证的是「判官**有判别力**」，不是「判官**判得对**」——后者要人工标注集，本轮没有。
+  所以这条天花板**原样留着**，不是已清；不接第四节点的理由从「零读数」换成了「有一次读数、
+  不足以定阈值」。这是一个更强的位置，不是一个被削弱的立场。
+
+**本轮不主张服务端结论**：图的装配、消息转换、四道闸、审计、去重、预算在 SQLite + Milvus Lite +
+注入的假决策客户端 / 假网关上真跑（`make test-cov` 下 `services/agent/**` 与 `llm/toolcall.py` 逐文件
+100%，主链路 `tests/test_mainline_lite.py` 的第五段两条用例跑完「两个事实来源一句话答完」与它的
+负对照，九条变异复验逐条命中且红都落在这两条上）。以下四条已在 2026-12-11 拿到真读数
+（`tools/probe_tool_calling.py` 退 0，端点 `token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、
+模型 `qwen3.7-plus`，走的就是生产那条链）：
+
+- **`tools` 被 compatible-mode 接受且生效**：非流式一次决策拿回 `finish_reason=tool_calls` +
+  1 条可执行调用，工具名命中声明的 `probe_kb_query`。那条「200 + 静默忽略」的最坏形状**没出现**。
+- **R2 的外部文档前提被本机推翻**：「思考模式要求增量流式」在默认模型上不成立——**开着思考**
+  （`enable_thinking=true`）同样拿得到 tool_calls。决策步因此不必改成流式攒完，
+  `tool_arguments_rejected` 在流式下失去依据那条担忧也随之降级（但流式那侧仍未测，见下）。
+- **`parallel_tool_calls` 是真生效的参数而不是装饰**：`False` 回 1 条、`True` 回 2 条，
+  且**次序等于 `tools` 数组的声明序**（`probe_kb_query → probe_expense`）。我们 tools 节点按原序
+  串行执行、审计 `step` 序与副作用序因此一致——这条现在有读数支撑，不再只是我方代码的性质。
+- **一次响应可以带多个 tool_calls**（`parallel=True` 时实测 2 条），所以 R6「模型声明几条就交回几条
+  tool 消息」不是防御性假设，是会被真撞到的路径。
+
+一条**新暴露出来、此前没写过的形状**：带 tool_calls 的响应**可以同时有非空正文**（实测
+`parallel=False` 那发 139 字、`parallel=True` 那发 60 字）。任何「有 tool_calls 就当没有正文」的
+写法（例如为了决定要不要把中间文本透给用户而读 `content`）都是错的；本轮 nodes 没有这样写，
+但 P6 做流式出口时会第一次被需要。
+
+以下**仍未实测**：`tool_choice` 各取值的支持度、**流式**下非法 `arguments` 的可见性
+（探针跑的是非流式，`invalid_tool_calls` 在流式增量里怎么拼仍未看）、真上游产畸形 `args` 的四种
+撒谎形状在本模型上的实际分布（本次四发全部「被拒 0」，等于一次都没触发）、
+`tool_calls` 的 `id` 是否**恒**唯一且非空（本次四发都拿到了可用的 id——探针走的是
+`toolcall.py` 那条转换，空或重复会被 `turn_of` 当场判成「响应不可信」而报失败，四发全过说明
+**这四发**没问题，但探针没有把这一条写成独立断言，不能当契约）。仍未跑的还有：真 MySQL 8.4 上的 `audit_log` 写入、LangGraph 在常驻进程里的
+线程 / 事件循环交叠（同步 `.invoke()` 之外还有一层它自己的执行器）、MCP 的 `initialize` 握手、鉴权、
+`tools/list_changed` 通知、`stdio` 与 `streamable_http` 的真实行为。**已认的有损项**：订单字段形状没有
+任何真实依据（是为验「多业务工具注册表」而造的第二个形状，不是对外契约）；限额是全公司一张表（真实
+标准按职级 / 城市 / 舱位分档）；`ToolExecutionError.detail` 的上游原文在这一层没有日志出口，与 P4 记的
+`DropReason` 分布不出门同属 P6 观测面（P4 那三条里的「`degraded_codes` 无列」已被迁移 `0004` 解掉，
+见 `.claude/rules/generation.md` 那条）。

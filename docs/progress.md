@@ -37,7 +37,7 @@
 | J | INDEX handler 接 `vectorize` 并落 READY / `indexed_at` | 待办 |
 | K | `processes/worker.py` 注册四个 hop，收敛 `## UNCLAIMED JOB KINDS` 点名 | 待办 |
 | L | 导入链本机端到端真跑（一次性隔离栈：真 MySQL 8.4 + 真 RustFS） | 待办 |
-| M | CLAUDE.md 新增「导入链路的跨层规矩（P6 第二轮）」一节 + README | 待办 |
+| M | `.claude/rules/` 新增导入链路口径（新文件或并入 `http-entry.md`）+ README | 待办 |
 
 步 F 排在 G 之前是刻意的：PARSE 的「内容坏了不该重试」正需要那条通道，先接 handler 再接通道
 会让中间提交带一组注定要改的用例。
@@ -103,7 +103,7 @@
 
 ## 历史轮索引
 
-细节写进 CLAUDE.md 对应小节，这里只留一行「能不能信」：
+细节写进 `.claude/rules/*.md` 与本文件末尾的逐轮明细，这里只留一行「能不能信」：
 
 | 轮 | 一句话 | 真跑层级 |
 |---|---|---|
@@ -117,3 +117,196 @@
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
 | P6 二轮 | 导入链路 | 见上表：A~D 已交付（D 只到替身级），E 之后待办 |
+
+---
+
+## 阶段划分与逐轮交付明细
+
+P0 基座 → P1 数据模型 → P2 解析 IR → P3 分块/向量化/入库 → P4 检索与生成 →
+P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 → P8 企微机器人入口。
+后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。
+
+P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 落库/回读真跑通）**，已完成。
+**P3-2 拆轮推进**：
+
+- **P3-2 第一轮（已完成，2026-12-08）= 纯 MySQL 半边**：`0002_chunk_plan_columns` 补
+  `chunk.chunking_config_sha256` 与 `chunk.node_indices` 两列（不建索引），`services/indexing` 的
+  `ChunkDraft → Chunk` 两遍 ORM 写入（父行先 flush 才拿得到 id）+ 前缀复用 reconcile +
+  `version.chunk_count` 回填，迁移门禁升级为「遍历全部 revision + 列级 ALTER 折叠」。零新增依赖，
+  每条断言在现有同步 `db_session` fixture 上真跑，另加一轮真 MySQL 8.4 复核。
+- **P3-2 第二轮（2026-12-09）= 向量半边 + 第一个真实 handler**，其中 job 领取层是本轮前半交付的：
+  `workers/` 的 `enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale` /
+  `run_once` / `run_worker`、租约心跳与常驻循环（回收节奏 + 按结果定间隔 + 故障预算 + `LoopSummary`
+  账目），复用 `locked_by/locked_at/run_after` + `CLAIM_TIMEOUT_SECONDS=900` +
+  `SELECT ... FOR UPDATE SKIP LOCKED`，**不引入 arq/dramatiq/Redis 队列、不引入 APScheduler**
+  （口径见 `.claude/rules/workers.md`）。向量半边交付：`llm/classify.py`（异常 → `FailureKind`，
+  不看文案只看类型与状态码）、`llm/call.py`（唯一调用执行器）、`llm/embeddings.py`
+  （`OpenAIEmbeddings` 打 compatible-mode + 每批形状校验）、`services/acl/index_state.py`
+  （主体集与它的指纹版本）、`vectorstore/client.py` 的 `read_indexed_rows` / `activate_chunks` /
+  `delete_chunk_ids`、`services/indexing/vectorize.py`（分批 embed → invisible upsert → 删 stale →
+  翻可见性 → 同一事务 READY / `indexed_at`）、`workers/handlers.py`（`JobKind.EMBED`）、
+  `tools/probe_embeddings.py`（带凭据探针），以及 `embedding_batch_size` /
+  `embedding_timeout_seconds` / `embedding_max_attempts` 三个配置项与对应 wiring。**零迁移、零新依赖**。
+  每条断言在 SQLite + 注入的假 embedder / 假索引上真跑（`tests/stubs.py` 的 `IndexStub` 与
+  `EmbeddingsClientStub` 各编码一份 RPC / 传输契约）。**仍欠**（下面第一条已在 2026-12-11 销账，
+  保留在此是为了说清它当时为什么欠）：compatible-mode 的 batch
+  上限与 `dimensions` 接受度**在 2026-12-11 换按量计费的普通 key 后已量出**（20 可用 / 21 被拒，
+  七个维度全收，见 `.claude/rules/model-access.md`）——此前两轮「打不到向量路由」的原因是凭据环境，那条已随脱离
+  token-plan 一并消失；仍欠的是 Milvus **服务端**的 `partial_update`
+  翻列与撤销可见性窗口、`client.query` 的服务端分端口径、真 MySQL 8.4 上对 `0003` / 心跳三条并行
+  用例 / 「两个常驻 worker 并跑」/ bulk UPDATE 与 `FOR UPDATE` 领取的交叠复验（`RUN_INTEGRATION=1`，
+  默认路径跑不到）。入口脚本（把 SIGTERM 翻成 `should_stop`、按 `stop_reason` 定退出码、按 kind 注册
+  handler、把 Settings 翻成标量）随 P6 的 worker 进程一起交付，本轮只给可测内核。
+  那一轮留下的「`document_acl` 零生产者 ⇒ EMBED 必然 409」已由 **P3-3 第一轮**补上。
+- **P3-3 第一轮（2026-12-09）= ACL 物化：让权限链真的接上**。交付
+  `services/acl/materialize.py`（`document_acl` 的唯一生产者，按 `acl_grant` 现值重建生效集，
+  对齐写 + `emptied` 裁决）、`services/indexing/acl_sync.py`（`sync_document_principals` +
+  `rewrite_principals_in_batches`，按主体集实际体积推批大小）、`vectorstore/client.py` 的
+  `read_indexed_acl_states`（文档级谓词、覆盖全部版本）、`workers/dispatch.py`
+  （`dispatch_acl_change`，`enqueues_job` 的第一个消费者）、`workers/handlers.py` 的
+  `build_acl_recompute_handler`、`vectorize.py` 的口径 9（放行前重读主体集）、
+  `principal_ref` 收紧为规范化十进制正整数，以及第一验收项 `tests/test_mainline_lite.py`
+  （一条真链跑完导入 → 分块 → 物化 → 向量 → 召回 → 收权，3 条用例 + 五项变异复验）。
+  **零迁移、零新依赖**，金标准指纹未移动。仍未证的边界与六条定案见
+  `.claude/rules/acl.md`；`dispatch_acl_change` 至今**零生产调用方**，接入属 P6/P7。
+
+P4 同样分两轮：
+
+- **P4 第一轮 = 检索半边（`services/retrieval`）**：dense + BM25 → RRF → 重排 → 引用回查
+  （`load_citations` 的第三道闸，判据是 MySQL 而不是索引自带的 principals），以及
+  `RetrievalResult` 交出可见性接缝、入口改由「文本 + embedder」驱动（`ask.py:retrieve_by_text`）。
+- **P4 第二轮（2026-12-09）= 生成半边：让问题真的拿得到一个答案**。交付 `llm/streaming.py`
+  （四段流式预算的判时 + daemon 泵）、`llm/chat.py`（全仓第一个 `ChatOpenAI` 构造点，
+  也是「开流 → 交接 → 迭代」的唯一装配处）、`llm/rerank.py`（`Reranker` 协议的第一个生产实现，
+  走 `dashscope` 原生 SDK；`RerankHit` 的所有权一并下移到 `llm/`，retrieval 侧 re-export）、
+  `services/generation/{prompt,outcome,answer}.py`（提示装配与角标、逐列对齐 `qa_message` 的
+  frozen 值对象、失败分派表的唯一入口），加 `Settings.dashscope_rerank_base_url` /
+  `rerank_timeout_seconds` / `rerank_max_attempts` 三个配置项与对应 wiring、
+  `RetrievalConfig` 对 `profile.rerank_top_n` 的消费（**这笔之后检索次序才真的离开 RRF**）、
+  `ModelProfile.cache_key` 补进 `max_output_tokens`，以及 `tests/test_mainline_lite.py` 的
+  第四段用例（一个问题跑到带角标的答案，顺带钉住「embed 完成 ≠ 对外生效」）。
+  **零迁移、零新依赖**，分块金标准指纹未移动。出口形状是「跑完整条流再返回 `AnswerOutcome`」，
+  逐块外吐的面留给 P6（加 `on_delta=` 关键字参数向后兼容，改返回类型不是）。
+  仍未证的边界与两条已认的有损项见 `.claude/rules/generation.md`。
+
+Agentic 第一轮（2026-12-10）在 P4 之上分六笔落地，把固定管线换成 **LangGraph Supervisor + tools**：
+
+- **① = 依赖 + 工具协议层**：`langgraph` / `langchain-mcp-adapters` 进 `pyproject.toml`，
+  `services/agent/{tool,context,gate}.py`（`ToolSpec` / `ToolRegistry` / `ToolResult` /
+  注册期身份闸 / `ToolArgumentError` 与 `ToolExecutionError`）。这一笔同时把计划里所有关于
+  LangGraph 与 MCP 的**外部印象升级成本机实测**（`recursion_limit` 的默认值是哨件 10007、
+  `add_node(timeout=)` 对同步节点直接拒、frozen dataclass 可作 state schema 但未声明键被静默丢弃、
+  `tool_name_prefix` 默认 `False`、`handle_tool_errors` 默认 `True`）。
+- **② = 非流式决策通路 + AST 门禁 + 带凭据探针**：`llm/toolcall.py`（`ToolCall` / `AssistantTurn` /
+  `ToolTurn` 三个 frozen 值对象 + 两套消息词汇的唯一转换处 + `decide_turn` 这个决策唯一入口）、
+  `llm/chat.py` 抽 `_construct` 并加 `invoke`（`ChatClient` 协议**不加方法**，新协议
+  `ToolDecisionClient` 独立放）、`tools/probe_tool_calling.py`。
+- **③ = P4 接缝**：`services/generation/complete.py`（`answer.py` 后半段整搬，签名与五条分派口径不变，
+  新增 `prefilled_codes`）、`build_prompt` 的 facts 段（装不下先丢 facts、丢光才 `overflow`）、
+  `GenerationCode` 6 → 8 条、`RefusalReason` 加 `tool_queries_unresolved` 并进 `SPOKEN_REFUSALS`。
+- **④ = 三个工具 + MCP 桥**：`agent/tools/{clamp,money,facts,period,mock,expense,order,kb_search}.py`
+  与 `agent/mcp.py`（演示数据从测试替身升格为第一版事实数据源，见定案 10 / 11）。
+- **⑤ = 图装配 + 闸门 + 审计 + 配置**：`agent/{state,nodes,graph,evaluate,outcome,ledger,reflow}.py`、
+  `audit_log` 的第一个生产者、`Settings.agent_max_tool_calls` / `agent_total_budget_seconds` /
+  `agent_tool_result_max_chars` / `agent_facts_max_chars` / `agent_mcp_allowed_tools` 五个配置项与
+  wiring（`decision_chat_spec_from_profile` 恒 `enable_thinking=False`，且只在 wiring 一处构造）。
+- **⑥ = 主链路 + 文档**：`tests/test_mainline_lite.py` 追加第五段——那句原话端到端跑通
+  （decide 发两个 tool_calls → tools 执行 → evaluate 判够 → complete 出带角标的答案 **加**超标明细），
+  全程真 SQLite + Milvus Lite + 假决策客户端 + 演示网关，**不手写任何权限行 / 分块行 / 索引行**；
+  负对照同用例内配对（局外人拿得到台账拿不到政策、网关挂了答案照出但带 `tool_unavailable`）。
+
+**零迁移**，分块金标准指纹未移动；`services/agent/**` 与 `llm/toolcall.py` 逐文件 100%。
+跨层规矩、十四条定案与仍未证的边界见 `.claude/rules/agent.md`。
+
+P5 第一轮（2026-12-11）分八笔落地，把「链路能跑」升级成「链路能被钉住、账能送到进程外」：
+
+- **① = 唯一发射器**：`core/observability.py`（只吃已摊平的标量 mapping，非标量整条拒发并 warning；
+  core 仍是叶子）。事件名初版五类，② 接线时扩到六员（见上一条那节）。
+- **② = 接既有账本缝**：`retrieval/ask.py` 的 `on_report` 签名不动、`generation/{complete,answer}.py`
+  加默认 `None` 的 `on_call` / `on_answer`、`answer.py` 与 `agent/tools/kb_search.py` 把**已经算出却被
+  丢掉**的 `loaded.dropped` 逐条发出去（`pipeline.py` 那个把八类折成一个整数的形状就此在事件侧解开）、
+  新增第六类 `tool_call` 与 `ToolTrace.as_event()`（`as_detail()` 含映射与 list，原样发出去是整条拒发）、
+  `AclSyncResult` 补 `tenant_id` 坐标。`workers/handlers.py` 只改 docstring——两个 `on_report` 的实参
+  由 P6 注册点用 `sink_for` 造，所以那一面今天零生产调用方。
+- **③ = 评测内核 + 层界闸**：`evaluation/{corpus,dataset,metrics}.py`（语料是被跟踪的 Python
+  常量、限额从 `MOCK_LIMITS_CENTS` 渲染；`EvalDataset` 构造期挡空期望集——那是把 recall
+  钉成恒 100% 的形状）+ `tests/test_eval_layering.py`（AST 数节点三条断言）。**评测库不引入**，
+  依据是四条 `uv pip install --dry-run` 实测而不是偏好。
+- **④ = 三把尺子**：`evaluation/{spans,tokens,sweep}.py`（断裂是结构判定看 `parent_id + ordinal`；
+  token 误差是纯计算且高估方向由用例钉；扫参直接吃 `fuse(rrf_k=)` 的关键字参数，
+  **线上四个常数一字未改**，量不到的轴交回 `unobservable_axes`）。
+- **⑤ = 金标闸**：`tests/test_eval_golden.py`（八条用例 × 十五格字面值 + `EVAL_GOLDEN_REVISION`，
+  只驱动 `retrieve_by_text` 与 `answer` 两个生产入口）+ `tests/eval_seed.py` 装配半边 +
+  `make eval` 目标。装配只做一次而非每用例重建索引：Lite 的 BM25 IDF 只在 segment 内统计，
+  清库重灌会让同一份语料按用例次序给出不同的分。
+- **⑥ = 对账半边**：`services/indexing/inventory.py`（真相源侧清单，`Session` 不出 `services/`）、
+  `evaluation/reconcile.py`（三态 + 四类键，读不全永不 OK）、`tools/reconcile_index.py`
+  （只读、旗标 → 配置 → 连接、退 0/1/2）、`vectorstore/client.py` 新增
+  `read_indexed_acl_principal_states`（既有两列窄读一字未动）。
+- **⑦ = judge 判据单一源 + 两个带凭据探针**：`evaluation/judge_spec.py`、
+  `tools/{probe_llm_judge,probe_token_calibration}.py`（逐条复刻 `probe_embeddings.py` 的三态与
+  退出码；本机无 key ⇒ **零真读数**）。
+- **⑧ = 两条服务端欠账真跑 + 门控加一档 + 文档闭环**：新增 `tests/server_gate.py`
+  （`RUN_INTEGRATION=1` 而 `MILVUS_URI` 为空 → **导入期抛** `ServerNotReadyError`，不再静默 skip）、
+  新后缀 `*_server.py`（`test_consistency_window_server.py` 7 条、`test_index_reconcile_server.py` 4 条，
+  在真 milvus v2.6.8 standalone 上全绿），并把 `vectorstore/client.py` 五处 `query` 一律显式带
+  `CONSISTENCY_LEVEL = "Strong"`（全轮唯一一处改动**既有**索引读语义的地方，其余笔都是新增模块或
+  默认关闭的注入缝）。
+
+**零新增依赖、零迁移、零 metrics 端点、零新 Settings 字段**（所以本轮不需要重跑 `make env-example`），
+分块金标准指纹未移动。跨层规矩、十三条定案与仍未证的边界见 `.claude/rules/evaluation.md`。
+
+P6 第一轮（2026-12-11）分六笔落地，把「链路在库里能跑」升级成「有进程真的跑它」——**地基轮，
+零业务端点**（除一个只读 `GET /v1/whoami`，它是身份接缝的第一个真消费者）：
+
+- **① = 收敛为一条数据库通路**：新建 `core/db_sync.py`（`build_sync_engine` +
+  `build_session_factory` + `get_session` 依赖生成器：正常返回前 commit、任何异常 rollback、
+  `finally` 必 close），**删掉 `core/db.py` 的异步四件套**（`get_sessionmaker` /
+  `session_scope` 今天零消费者，留着就是「大概有人用」的假象），lifespan 改关同步 engine，
+  `/readyz` 端点改 `def`（starlette 线程池 ⇒ 同步 DB 调用不阻塞事件循环）。engine 与工厂挂
+  `app.state`、Session **每请求一个**（绝不挂 `app.state` 共享）；服务层「只 flush 不 commit」
+  的边界一字未动，本轮只给提交点归属。`tests/test_core_db_sync.py`（10 条）含一条按 AST 断
+  src 树**零** `mysql_async_dsn` 消费者。
+- **② = 请求身份的唯一接缝**：`api/identity.py`（全仓唯一「HTTP 请求 → `ActorContext`」）+
+  `api/whoami.py` + 新 `UnauthorizedError`（401，与既有 403 分开）+ 新 Settings 字段
+  `identity_source`（默认 `disabled`）+ `RequestMeta` 值对象（本轮**零消费者**，落库属后续轮）。
+  形状闸排在 `principals_for_user` **之前**（用例断调用次数为 0），且判据刻意不 import
+  `principal_ref`（那个抛裸 `ValueError` ⇒ 会变 500）；「跨租户的 user_id」与「查无此人」文案
+  **逐字相同**（本轮最重要的安全断言）。`tests/test_api_identity.py`（18 条）。
+- **③ = 错误出口只有一个信封**：`main.py` 的手工拼 dict 换 `error_envelope()`，并保留
+  local-only（定案：`ValueError` **不是 API 面**，生产 500）；`x-request-id` 先验形
+  （≤64 且只含 `[A-Za-z0-9._-]`）再当关联键，不合格**丢弃并自生成**而不是截断。
+- **④ = worker 进程入口**：新建目录 `src/kb/processes/` + `processes/worker.py`，是
+  `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（销 P5 记的「发射器无入口」债）。
+  `build_handlers` 只把 wiring 产物翻成**标量**传进 `build_embed_handler`；退出码三态
+  **0/1/2 且 1 与 2 不合并**；停止通道 = `threading.Event` + 信号里 set + `sleeper=Event.wait`
+  包装；四个未领 kind（PARSE / CHUNK / INDEX / REINDEX_ALL）在启动与退出**各点名一次**；
+  心跳默认关。`Makefile` 加 `worker` 目标。`tests/test_process_worker.py`（37 条）含两道
+  新目录自己的门禁。
+- **⑤ = `/readyz` 探到索引**：第二项 critical（`has_collection` 一次足够，判连通性），
+  状态三值 `ok / absent / error: 类型名`——`absent` 算可用但**原样出现在响应体**（R5），
+  schema 漂移不进 readiness，两个探针都跑完才裁决。`tests/test_health.py` 扩到 12 个用例函数
+  （参数化后 13 例），含「装配期不开索引客户端、请求期才开」那条拆出来的独立断言。
+- **⑥ = 文档回填**：progress.md 的逐轮明细 + `.claude/rules/http-entry.md` + README +
+  `docs/api.md`（对外契约唯一出处）。
+
+**零迁移、零新依赖、一个新 Settings 字段**（`identity_source` ⇒ 需重跑 `make env-example`，
+本轮攒下九行模板漂移，含前三轮的 8 条），分块金标准指纹未移动。`/readyz` 多一项 critical 依赖
+与新增 401 错误码是本轮**唯一两处改动既有对外语义**，`/healthz` 一字未动。
+新增 `docs/api.md` + 结构性门禁 `tests/test_api_docs.py`（**12 条断言**，按运行时路由树、
+依赖树、真响应键集与 AST 错误码枚举对拍）。基线 `4354 passed / 4 skipped`，语句覆盖率 99%
+（11770 条缺 88 行）；本轮新模块逐文件 100%，除 `processes/worker.py` 的 149/1——缺的那一行
+与 `tools/` 六个脚本各缺的那行**是同一个 `raise SystemExit(main())`** 守卫。
+计划八条变异里 **M4 是等价变异**（删 `get_session` 异常分支的 `rollback` 不让任何用例变红，
+`close()` 隐式回滚兜住），已如实记为「用例不守它」而不是已验。
+**本机真跑清单（本轮第一验收项）已执行**（2026-12-11，一次性隔离栈）：空库 0001→0002→0003 +
+`alembic check`、`/readyz` 200 + `absent`、`/v1/whoami` 七条逐字 body（含两个 403 body 逐字相同
+与真 MySQL 上的六个计数）、`--max-rounds 1` 的 worker 退 0 与两块未领 kind 点名、干净 lifespan。
+真跑炸出的**一条新事实**是「退 2 兜不住 MySQL 不可达」，见 `.claude/rules/http-entry.md` 那条。跨层规矩、其余口径与仍零
+生产消费者的清单见 `.claude/rules/http-entry.md`。
+
+P6 第二轮（2026-12-12，**进行中**）拆成 A~M 十三步推进，明细见上面「当前轮」那张表。
+本轮之后，`CLAUDE.md` 已从 116K 的单文件重构成「硬规矩 + 索引」，模块口径落在
+`.claude/rules/*.md`、操作步骤落在 `.claude/skills/*/SKILL.md`（快照：
+`docs/archive/CLAUDE.md.2026-12-12.md`）。因此本节里凡写「CLAUDE.md 某节」的地方，
+现在对应的是同名主题的 rules 文件；凡写「见上面某节」的相对指代已就地改成文件路径。

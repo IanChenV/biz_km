@@ -1,0 +1,218 @@
+---
+paths:
+  - "src/kb/api/**"
+  - "src/kb/main.py"
+  - "src/kb/core/errors.py"
+  - "src/kb/core/db_sync.py"
+  - "src/kb/processes/**"
+  - "docs/api.md"
+  - "tests/test_api*.py"
+  - "tests/test_health.py"
+---
+
+# REST 入口、身份接缝与进程入口
+
+> 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放该模块的口径与实测出处。原始全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
+
+### HTTP 层约定
+
+所有响应走统一信封 `{success, data, error{code,message}, meta?}`，构造入口是
+`core/errors.py: error_envelope()`。异常到响应的映射由 `register_error_handlers` 完成：
+`AppError` 子类携带 code/http_status；校验失败只回传字段路径与原因，**不回显提交值**；
+未知异常统一 `internal_error`，不泄漏内部结构。就绪探针 `/readyz` 真实探测依赖，**今天是两项且
+都是 critical（MySQL 与 Milvus）**，任一项失败即 `degraded` 并同时返回 **HTTP 503**——编排器只看
+状态码，200 + degraded 的 body 等于让故障实例继续接流量；`/healthz` 不探测依赖，永远 200。
+索引那一项是三值 `ok / absent / error: 类型名`，其中 `absent`（集合未建）**算可用**，
+判据与「为什么不早退」见下一节。
+
+**每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档**（用户 2026-12-11 定的口径）。
+这条不靠人记：`tests/test_api_docs.py` 十二条断言把文档与代码对拍，漏写端点、多余小节、字段表漂移、
+错误码抄错 HTTP、信封示例不是代码产出的形状，都会红。按「写错会静默出错」排序的三条跨层口径：
+
+- **两类判据不能互相顶替**。路由 / 依赖 / 响应字段取**运行时对象**（`app.routes` 递归叶子、
+  `route.dependant` 依赖树、真打一发请求读回的键集）；错误码反过来**必须走 AST** 扫 `src/kb`。
+  反过来做就查不出东西：实测本门禁的 import 图里 `AppError.__subclasses__()` 只可见 **15** 个码，
+  AST 侧 **33** 个，差的 18 个住在未被 import 的模块里，而那个集合大小**随本轮选了哪些测试文件变化**
+  ——用运行时枚举写「覆盖全部错误码」是一条恒绿的断言。
+- **fixture 必须是文件库 SQLite**。`def`（非 async）端点跑在 starlette 线程池，而 `sqlite://`
+  内存库**每条连接是一个独立空库**，线程池里那次读看不到建表连接的内容——症状是「端点 500」而不是
+  「fixture 选错了」。
+- **负断言要有同用例内的正对照，且别用排除串**。`whoami` 那条「只回计数」原先写成
+  `.replace("**只回计数，不回主体串**", "")`——靠排除串维持的断言**两侧都是错的**：它会把一份正确的
+  文档判红，又挡不住真漏了主体集。现在判的是**字段集合**（`refs` / `*_ids` / `*_refs` / `*_names`）
+  并同时跑在文档表与真响应两侧，配 `ref_count` 等三个计数在场作正对照。
+
+**改 `/readyz` 的响应会连带红这条门禁**（设计意图，且**这条绑定本轮才真的存在**）：
+`docs/api.md` 的 `## 端点` 小节集合按运行时路由树双向对拍，`checks` 那张取值表则由
+`test_the_documented_readiness_checks_are_the_real_ones` 拿真响应的键集对拍。此前那份文档末尾
+写着「第 4 条把取值表与实际键集绑在一起」，而 `_documented_data_fields` 只取 `data` 顶层字段
+（`{status, checks}`）——加一项依赖、文档不加一行**两道门禁都不红**，那句承诺是假的。
+⑤ 加 `milvus` 时顺手把它做实。`README.md` 的「安全」与「测试与门禁」两节各有一份面向人的
+同款说明，三处口径应当一致。
+
+### 进程入口与身份接缝的跨层规矩（P6 第一轮：`core/db_sync.py` + `api/{identity,whoami}.py` + `processes/worker.py` + `main.py` + `api/health.py`）
+
+零迁移、零新依赖、一个新 Settings 字段（`identity_source`）。补的是 P1→P5 攒下的那条主债：
+**链路在库里能跑，但没有任何进程真的跑过它**——`run_worker` / `sink_for` / 心跳工厂 /
+`dispatch_acl_change` 此前全零生产调用方，21 张表只有 4 张有 ORM writer。本轮仍**不做**业务端点：
+检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面。下面按「写错会静默出错」排序，
+完整推理在各模块 docstring 里，这里只留跨层的那一面。
+
+- **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
+  四件套）。删的依据不是偏好而是消费者清点：异步侧真实消费者只有三处（lifespan 的 dispose、
+  `/readyz` 的一句 `SELECT 1`、测试里的 monkeypatch），而 `get_sessionmaker()` / `session_scope()`
+  **零消费者**——「HTTP 层管事务」这件事从来没真的发生过。留下的后果是 A 端点走有回滚的那条、
+  B 端点走没有的那条，**两边都能跑绿**。`tests/test_core_db_sync.py` 有一条按 AST/grep 的零消费者
+  断言（`mysql_async_dsn`）挡「留着大概有人用」的假象。**翻案条件是两处一起动**：装 `aiosqlite`
+  **且**服务层签名改异步；只动一处会得到「异步引擎 + 同步服务层」这种两边都不成立的形状。
+- **Session 绝不挂 `app.state`**（定案 2）。engine 与工厂是进程级的、线程安全；`Session` 既非
+  线程安全也非可重入，而 `def` 端点跑在 starlette 线程池里。把 Session 挂上去是本轮最容易写出
+  且最难查的形状：**单用例全绿，并发时两个请求交错写同一个 unit of work**。`get_session`
+  是唯一的提交点（正常 commit / 异常 rollback / `finally` 必 close），服务层继续只 flush——
+  本轮只给提交点**归属**，没挪边界，动服务层红的是 `tests/test_workers_claim.py` 的事务配额表。
+  两条要记住的偏差：**`except BaseException` 而不是 `Exception`**（客户端断开走 anyio 取消，
+  只捕 `Exception` 会让连接带着未回滚的事务还池，下一个请求就在上面读它）；
+  **`close` 放 `finally` 不放 `else`**（本仓 SQLAlchemy 2.1.10 的 `Session` 没有 close 类事件也
+  没有 `__del__`，实测，漏一次不会「自己还回去」）。
+  **诚实记录一条等价变异**：M4（删掉 `except` 分支里的 `rollback`）**不会让任何用例变红**——
+  紧跟着的 `close()` 对未提交事务隐式回滚，两种写法结果等价。那句仍留着（不把「异常路径不落库」
+  寄托在 `close` 的内部行为上），但**别以为用例在守它**。用例真守的是反方向（异常路径不得
+  commit），以及一旦有人复用 Session 时隐式回滚兜不住的那个形状。
+- **`identity_source` 不是功能开关，是信任边界**（定案 4）。默认 `disabled` 且**不看头**：
+  「优先用别的来源、没有再退回头」那种写法会让一个未配真登录的部署悄悄接受自报身份。
+  它的静默形状是 R1 里最坏的一种——越权由 `principals_for_user` **正确地**展开出来，响应完全正常，
+  配错的一侧没有任何报错。所以防线只有三件：默认关、开的时候装配期打一条 warning
+  （**装配期不是请求期**：每请求一条会让它一分钟出现几百次，然后就等于没有）、
+  以及清单 7 那条「跨租户 user_id 与查无此人文案逐字相同」。P7 换真登录时换的是**凭据来源**，
+  本接缝不动。CIDR 白名单本轮不做（真网关还没定），文档要求部署在不可直接公网访问的位置。
+- **身份接缝的唯一性靠类型兑现**（定案 3）：端点拿到的只有 `ActorDep`（一个 `ActorContext`），
+  拿不到裸身份头。想绕过必须显式去读 `request.headers`，那一行在 review 里看得见。三条会写歪的：
+  **形状闸排在查询之前**（`principals_for_user` 对非正 id 报 403，放它过闸就把客户端写法问题
+  说成权限问题，而且已经烧了一次 `SELECT user`——用例因此断的是**调用次数为 0**，不只断状态码）；
+  **绝不重复查询层已做过的裁决**（在这里补一句 `session.get(User, …)` 就把「不存在 / 跨租户 /
+  软删 同句文案」那道不可枚举防线拆掉）；**判据与 ACL 侧刻意各写一份**（`principal_ref` 吃的是
+  我们库里存下的 `external_id`，坏了报 409 修数据；身份头吃的是网络上来的字节串，坏了要在烧查询
+  之前 422。真去 import 它，它抛裸 `ValueError`，而 `errors.py` 没有 `ValueError` 映射 ⇒
+  一个 `x-user-id: abc` 会变成 500「服务内部错误」）。归一化只收 HTTP 已折掉的 OWS 与全 ASCII
+  十进制；**不用 `str.isdigit()`**（全角数字返回 True 且 `int()` 照样认，于是全角的「1」与 ASCII
+  的「1」成为同一个人的两种写法）。
+- **401 与 403 不合并**（定案 5，新增 `UnauthorizedError`）。同理「缺头」与「开关关着」虽同为
+  401，**话术要分开**：一个指向部署，一个指向客户端。反向的那一条同样要紧——「跨租户」与
+  「不存在」**必须**同句，区别只在我们看得见，而看得见的人就能枚举。
+- **`ValueError` 不是 API 面**（定案 6）。越过 pydantic 入口逃出来的 `ValueError` 是我方 bug
+  （`require_naive_utc`、`ActorContext` 的等值与宽度、`principal_ref` 拒 slug），生产侧必须是
+  500 + 异常日志：要改的是我们，不是客户端。翻成 422 会把运维支到「让调用方改参数」的死路上。
+  `local` 那条例外**只是给直连进程调试的人少绕一步**，不是对外契约，也不随 `staging` 开放
+  （`tests/test_app.py` 三个 env 拉在一起对拍，并断两个非 local 的响应里看不见异常原文）。
+  同族收口还有两处：响应信封只有一个构造点（按 AST 数 `JSONResponse(...)` 调用点，全仓唯一，
+  本文件此前那段手拼的 `JSONResponse` 恰好长得对——「恰好对」正是漂移的开始），
+  以及 `x-request-id` **先验形再当关联键**（不合格的丢弃并自生成，不拒请求也**不截断**：
+  截断在响应上看不出问题，坏在关联键上——两个带同一长前缀的请求会在 `audit_log.request_id`
+  上并成一行。M8 用「同一超长输入发两次必须拿到两个不同 id」挡它）。
+- **入口不住 `workers/`，也不住 `tools/`**（定案 7）。新目录 `src/kb/processes/` 与 `tools/` 的
+  分工是**生命周期**：一次性运维命令 vs 被 supervisor/k8s 管的常驻进程。落 `workers/` 会撞那两道
+  扁平 glob 门禁（Settings 禁 import + 事务配额表），而入口的第一职责恰是「把 Settings 翻成标量」——
+  `build_embed_handler` 收三个标量而不是配置对象，正是为了让那道门禁成立。`tests/test_process_worker.py`
+  因此有两条自己站的新门禁：`test_the_worker_gates_do_not_reach_the_entry_layer`（三个事实一起断，
+  缺一个就退化成装饰：`workers/` 按那套判据干净、`processes/` 按同一套**不干净**且本入口正是
+  offender、旧配额表的键全在 `workers/` 里）与 `test_the_entry_layer_opens_no_transaction`
+  （入口只 close，不 commit 也不 rollback——提交点仍归 `runner.py` 那两处）。
+- **worker 退出码三态 0/1/2，且 1 与 2 不合并**（定案 8，沿用 `tools/reconcile_index.py` 那族）。
+  **1 的含义必须只有一个**：让编排器重启它（连续故障到上限）。与 2（装配失败：配置无效 /
+  索引客户端开不出来 / handlers 装不出来 / `--worker-id` 打错）合成一个非零码，就分不清
+  「该查配置」还是「该查运行时」，而这两种排查的人不一样。停止通道照 `loop.py` 的处方：`threading.Event` +
+  信号处理里 set + `sleeper=Event.wait` 包装——缺这层包装，shutdown 的延迟下界是轮询间隔，
+  而 SIGTERM 会被当成一次基础设施故障计进预算。**心跳默认关**：`EMBED` 的单批超时在 `run_call`
+  层而**整作业没有总预算**，此时开心跳就是把「卡死一行 900 秒被回收」换成「永远卡在那儿且看起来
+  活着」；开与关都必须注入**工厂**而不是 Session。**未领 kind 必须逐个点名**（启动一次、退出一次，
+  一块 `## UNCLAIMED JOB KINDS` 输出 + 按**数量**断言四员在场）：`claim_next_jobs` 的 `kinds` 取
+  注册表键集，于是 PARSE / CHUNK / INDEX / REINDEX_ALL 的 job 不会被领走也不报错——这正是
+  「导入莫名卡住」的形状。
+- **退 2 兜不住「数据库连不上」，这条是真跑炸出来的（2026-12-11）**：`build_sync_engine` →
+  `create_engine` 是**惰性**的（不发 SQL），而 `open_connections` 只在 `open_client` 那一步真建连接，
+  所以 MySQL 不可达时装配**成功**、失败发生在循环里。形状分两种：`--max-rounds 1` → 退 **0**
+  加 `failures=1`（`stop_reason=ROUNDS_EXHAUSTED`，`exit_code_for` 只看 stop_reason，看不见失败数）；
+  常驻跑 → 连续故障到上限 → 退 **1**。前者是读退出码的人会踩空的那一个：**它把一次库故障说成善终**。
+  本轮**不加 preflight**（一次失败连接分不清「口令错（1045）」与「依赖还没起来（2003）」，
+  preflight 只是退得更快；区分那两件事的凭证在 `last_failure` 的错误号里，不是退出码能代答的），
+  改的是把「2 = 连不上」这句话限定准确（`main()` docstring 与本节）。所以口径是：
+  **0 只说「跑过循环且没被故障预算判死」，要说库通不通得读 `failures` / `last_failure`。**
+- **readiness 的 critical 集是两个，且 `absent ≠ degraded`**（定案 9，本轮**两处改对外语义**之一）。
+  MySQL 与 Milvus 都是 critical：任一失败 → 503 + `degraded`。索引项三值
+  `ok / absent / error: 类型名`，其中 **`absent`（集合还没建）记为可用**——全新部署在第一次导入前
+  本来就没有集合，判成 degraded 会让编排器**永远不放行一个完全正常的实例**，而那个形状（服务健康、
+  集合未建、一直 503）比集合名配错更难排查。`absent` 同时**原样出现在响应体里**（不折进 `ok`），
+  否则「集合名配错」这套永不索引的部署会恒绿（R5）。判据是**连通性**（一次 `has_collection`）：
+  schema 漂移（`schema_drift_issues`）**不进** readiness——那是「要重灌」的运维决定，不是流量开关。
+  三条结构口径同样是承重的：**两个检查都跑完才裁决**（只报第一个坏掉的依赖会让一次 MySQL 故障
+  把索引也坏了这件事藏起来；变异锚点要选「在 mysql 的 except 分支里直接 return」那种真早退形状——
+  把 `checks[INDEX_CHECK]` 改成 `.get(..., "ok")` 是**等价变异**，键恒在场、默认值永不生效，
+  本轮第一次就是这么撞空的）；**失败值只有一个写法**（`_failure()` → `error: 类型名`，冒号后有
+  空格沿用既有 mysql 行；pymysql 与 milvus 的原文里都躺着 `'kbadmin'@'10.0.0.3' (using password:
+  YES)`，集合名也只进日志不进响应体）；**探针在请求期求值、`None` 读作「用真默认实现」**
+  （若 `None` 读成「不探」，忘记接线的部署会把「索引连不上」一路报成 ready——留静默绿灯比多一项
+  critical 危险得多；装配期求值则会让 `create_app()` 就 `open_client`，Lite 分支 mkdir 并打开
+  `.db` 句柄，把每个建应用的用例耦到索引层，而 Lite 的单写者约束让用例互咬）。
+- **`/readyz` 不走 `get_session`**，且是 `def` 不是 `async def`。前者因为那个依赖正常返回前会
+  `commit()`，而「探测失败」在本端点里是被 catch 住的**正常返回**路径，于是对着已坏的连接再
+  commit 一次，第二次异常没人接，**503 变成 500**——503 是「我知道哪个依赖坏了」，500 是
+  「探针自己挂了」，运维处置完全不同，且响应体会从 `checks` 变成通用信封，恰好丢掉这份报告唯一
+  有价值的部分。RustFS **有**客户端（`services/storage/s3.py`）但**不进** readiness：检索链路
+  不需要 IR 回读，把不在读路径上的依赖判成 degraded 会让 503 与「问答不可用」脱钩。
+  Redis 仍无客户端，接入队列/缓存那天**必须在这里补探测**，否则 Redis 挂掉实例仍显示 ready。
+- **`whoami` 只回计数**（定案里唯一的新端点，也是接缝的第一个真消费者，销 R2 的一半）。
+  六个键 `tenant_id / user_id / request_id / dept_count / label_count / ref_count`；
+  吐 `refs` 或部门名等于交付一个「拿一次请求枚举某人部门与标签集合」的接口——那与本轮刻意挡住的
+  可枚举性同形。计数够回答「他为什么看不到这篇」的**前半句**，后半句要的是后台的授权链路。
+  它同时也是唯一能在真 MySQL 上把「头 → 主体集」整条链跑一遍而**不留脏数据**的形状。
+- **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
+  `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
+  **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7）、
+  outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
+  的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者）、SSE 外吐
+  （加 `on_delta=` 即可，返回类型不用改）、metrics 端点、认证 / 限流 /
+  CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
+  说话」本轮已改指 `core/db_sync.get_session` 与 `workers/loop.run_once`。
+- **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈
+  （`KB_STACK_PREFIX=kbp6` + `COMPOSE_PROJECT_NAME=kbp6` + 临时端口 13316/16386 + 一次性生成的
+  凭据只存在于一个 umask 077 的临时 env 文件里；输出全程按口令 sed 脱敏）。用完
+  `down-local` + 显式 `docker volume rm kbp6_*`，复核 `kb-mysql` / `kb-redis` / `kb-rustfs` /
+  `kbrj_*` 六个容器仍 `Up 6 hours` 未被触碰。逐条读数：
+
+  - **`alembic upgrade head` 在空库上真跑完 0001→0002→0003**，`alembic check` →
+    `No new upgrade operations detected.`；`information_schema` 出行
+    **22 张表 / 261 列**（仅模型表 21 / 260，`alembic_version` 只有 `version_num` 一列）、
+    **32 外键 / 1 CHECK**、`count(distinct table_name, index_name)` **113** 而
+    `statistics` 出行 **148**（差额 35 = 全库 30 个多列索引的 `sum(seq_in_index - 1)`，
+    与 `.claude/rules/migrations.md` 那栏同一次读数）；容器内
+    `@@global.time_zone='+00:00'`、`@@session.time_zone='+00:00'`、`now(6)=utc_timestamp(6)` 为 1、
+    collation `utf8mb4_0900_ai_ci`——即 compose 那条 `--default-time-zone=+00:00` 真生效。
+    0003 的两条复合唯一索引逐字就位，见 `.claude/rules/workers.md`。
+  - **`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`**，首次 **506.4ms**。定案 9 的
+    「`absent ≠ degraded`」第一次在真进程上成立；那 506ms 的大头**不是**网络也不是 MySQL，是
+    每请求新建 Lite 客户端（日志里紧跟着 `Loading faiss` 与
+    `MilvusLite server started for …/kbp6_milvus.db on port 57911`）——这是事实 10 那条
+    「不缓存客户端就不做真探测」的代价被量出来的形状，真 standalone 上量级不同、未测。
+  - **`GET /v1/whoami` 七条逐字 body**，索引侧仍是 Lite（`lite:true`），所以这一栏证的是
+    「头 → 主体集 → 计数」整条链对真 MySQL 成立，不是「服务端权限正确」（那归 `test_mainline_lite.py`
+    与 `*_server.py`）：默认 `disabled` 档带完整头 → **401**「身份来源未启用（IDENTITY_SOURCE=disabled），
+    进程不接受任何身份头」（话术指向部署）；`IDENTITY_SOURCE=trusted_headers` 时装配期打**一条**
+    warning（不是每请求一条）；缺头 → **401**「请求未携带身份标识，请通过网关访问」（话术指向客户端，
+    与上一条不同句就是定案 5 的兑现）；`x-tenant-id: 1 / x-user-id: 1` → **200** 且恰好六个键
+    `tenant_id / user_id / request_id / dept_count:1 / label_count:1 / ref_count:4`，租户 2 的那个人
+    拿到 `dept_count:0 / label_count:0 / ref_count:2`——两个 `ref_count` 与 `_compose_refs` 的算术
+    逐字对上（恒含 `_PUBLIC_REF`，故 `1 + user + depts + labels`），这是「接缝 → 主体展开」第一次
+    在真库上拿到可对账的数，而不只是端点形状；另一租户的 user_id 与不存在的 user_id 两个 **403 body
+    逐字相同**（`用户不存在或不属于当前租户`）——本轮最重要那条安全断言第一次在真 HTTP 响应上而不是
+    `TestClient` 上成立；全角数字 → **422**「不是纯 ASCII 十进制整数」、`0` → **422**「必须是正整数」，
+    两种话术都在查询之前落（清单 6 的形状）。
+  - **`python -m kb.processes.worker --max-rounds 1` 退 0**，且启动与退出**各**打印一块
+    `## UNCLAIMED JOB KINDS (4)`（清单 13 的数量断言在真 stdout 上重确认）；日志里
+    `heartbeat` 为 `false`，两条 JSON 账 `worker_starting` / `worker_stopped` 落地——这销掉的是
+    P5 记的「发射器无入口」那条债在真进程侧的一半。
+  - **`MYSQL_PORT=1` 退的是 0 而不是 2**，带 `failures:1` 与
+    `last_failure: OperationalError (2003 … Connection refused)`。这条是本轮真跑**唯一炸出来的
+    新事实**，处置与理由写在上面「退 2 兜不住『数据库连不上』」那条。
+  - **lifespan 干净退出**（`app_stopped` 一行 + uvicorn `Application shutdown complete`），
+    R3 那条「删异步 engine 时漏改 `await dispose_engine()`」的风险在真进程上被排掉——
+    `TestClient` 一直过不去的恰恰是这一步。

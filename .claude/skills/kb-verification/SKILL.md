@@ -1,0 +1,61 @@
+---
+name: kb-verification
+description: 在本仓跑验收、或要主张「某个行为已经验证」时使用。含默认测试路径、四层证据表、*_server / *_mysql / rustfs 的门控与 skip 判读、变异复验的做法。改任何服务层代码前读这份。
+---
+
+# 验收怎么跑（步骤）
+
+口径与实测事实在 `.claude/rules/*.md`，本文件只写操作顺序与判读方法。
+
+## 1. 默认路径（无网络、无容器）
+
+```bash
+make lint && make type && make test      # 全量条数与覆盖率基线取 docs/progress.md 最新一轮
+make test-cov                            # 覆盖率唯一入口
+make eval                                # 单跑 P5 金标闸
+```
+
+- 覆盖率**只能** `--cov=src/kb`。按模块名传（`--cov=kb.services.x`）实测会让 SQLAlchemy 的
+  `_cache_key_ch` 抛 `TypeError: 'InternalTraversal' object is not callable`——报错指向
+  SQLAlchemy 而不是命令行，别把它当真 bug 追。
+- 单条用例：`uv run pytest tests/test_health.py::test_xxx -q`。
+- 基线数取自 `docs/progress.md`，不取自记忆；每次交付回填新数。
+
+## 2. 四层证据，别互相顶替
+
+| 层 | 位置 | 能主张 | 不能主张 |
+|---|---|---|---|
+| 替身级 | `make test` 大部分 | 编排语义、判定表、事务配额 | 服务端行为 |
+| Lite 主链路 | `tests/test_mainline_lite.py` | P1→P5 整链串得通、拼的是同一批串 | 撤销窗口、服务端分片 |
+| 真 Milvus | `tests/*_server.py` | partial_update 翻列、一致性窗口、ARRAY 谓词 | 容量结论 |
+| 真 MySQL | `tests/*_mysql.py` + 手工清单 | 迁移执行、行锁并行、collation、时区 | —— |
+
+Lite 上「写完立刻读到新值」是**必然**，撤销窗口复现不出来；所以权限/分区相关改动只在 Lite
+通过**不算完成**，必须走 `docker/milvus.yml` 那套真服务端（见 `.claude/rules/vectorstore.md`）。
+
+## 3. 门控与 skip 的判读
+
+前置条件表与 `tests/server_gate.py:module_gate` 的三态见 `.claude/rules/evaluation.md`。
+操作上的三条：
+
+- 跑真服务端用例：`RUN_INTEGRATION=1 uv run pytest tests/test_consistency_window_server.py -q`，
+  且 `MILVUS_URI` 必须非空——留空会退回 Lite，所有断言在错误的后端上全绿。
+- **「没红」不等于「跑了」**：`test_storage_rustfs.py` / `*_mysql.py` 缺前置时是 module-level
+  skip 且静默。看摘要里的 passed 计数，不是看退出码。
+- 新加 `*_server.py` 必须调 `module_gate`，不得自带 `pytest.skip`——`tests/test_server_gate.py`
+  两条结构断言会红（要保的形状是「旗标在而前置缺 → 导入期抛」，不是跳）。
+
+## 4. 变异复验（主张「用例守住了 X」之前）
+
+一条断言如果删掉实现也照样绿，它没有守任何东西。做法：把被守的那一行改坏（写反比较符、摘掉
+守卫、收窄谓词），跑相关用例，**红必须落在预期的那条上**。
+
+- 已知的两例**等价变异**要如实记，不要谎称已验：`get_session` 异常分支的 `rollback`（被
+  `close()` 的隐式回滚兜住）；`_last_success_model` 取首条与取末条（`run_call` 一成功就 return）。
+- 红落在**别处**也要记，那是判据选错的信号（例：`gate.py` 那条「按字面量清单排除」的锚点）。
+
+## 5. 写结论时的分层措辞
+
+- 分开写「已实现并有替身级用例」与「已在真服务端/真库拿到读数」，同一份报告里分两栏。
+- 「本机没测」要写成未验项并指名待办，不要写成「应该没问题」。
+- 引用读数时带上量具（哪个 `tests/*` 或 `tools/probe_*`），否则读者无法判断证据层级。
