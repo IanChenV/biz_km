@@ -28,7 +28,7 @@
 | A | `tests/test_ingest_intake.py`：让受理层真跑真断（docstring 指名的三处锚点落地） | 已交付 |
 | B | ingest 前半作为独立提交落住（`states` / `keys` / `intake` / `raw_store` + 配套配置与测试） | 已交付 |
 | C | 请用户执行 `make env-example`，把入库模板与生成器重新对齐 | 已交付 |
-| D | `api/deps.py`：`read_capped_body`（Content-Length 预检 + 分块累计，超限 413 且不整读进内存） | 待办 |
+| D | `api/deps.py`：两道上限闸（`reject_oversized_request` 挡磁盘 + `read_capped_body` 挡内存），413 的判据与文案从 `services/ingest` 公开复用 | 已交付 |
 | E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 待办 |
 | F | 结算侧永久失败通道（409 一族不再烧 `max_attempts`） | 待办 |
 | G | PARSE handler：`load_raw` → `parse_document` → `save_ir` → `PARSING→PARSED` | 待办 |
@@ -51,6 +51,16 @@
   （`parsing/registry.py`、`tests/test_health.py`、`tests/test_process_worker.py`）。
 - `tests/test_ingest_intake.py` 70 条全绿，`services/ingest/intake.py` **一字未改**：四处失败
   全部定位在测试自身（见下「写这批用例时炸到的三个测试侧的坑」）。
+- 步 D `tests/test_api_deps.py` 26 条全绿（基线因此从 4573 抬到 **4599 passed / 4 skipped**）。
+  两条闸分开的依据是**本机实测 starlette 1.10.0**，不是印象：`MultiPartParser` 给每个文件分块
+  建 `SpooledTemporaryFile(max_size=1MB)`，且解完每个分块自己 `await part.file.seek(0)`；
+  `UploadFile.read` 是**协程**（滚动到盘后走 `run_in_threadpool`）——所以有界读取收的是
+  `UploadFile.file` 而不是 `UploadFile`，端点因此能保持 `def`（跑在线程池里，同 `/readyz` 那条理由）。
+  这三条口径已写进 `src/kb/api/deps.py` 的模块 docstring，步 M 再回填 CLAUDE.md。
+- 六条变异复验全部命中（步 D）：整读再比 → 只有字节数那条红（异常用例全绿，所以不写它
+  「不整读进内存」就是空话）；删 `seek(0)` → 回绕用例红；头查找改大小写敏感 → 红；
+  `[0-9]+` 换成 `\d+` → 阿拉伯-印度数字那条参数化用例红；余量抬到 1GiB → 字面钉住的用例红；
+  预检把 detail 的 `declared_bytes` 写成 `size_bytes` → 红。
 - 两条变异复验命中（在真实两侧跑，不在替身上跑）：
   - 去掉 `_require_writable_kb` 里 `KnowledgeBase.status` 外层的 `cast(..., String())` →
     `test_every_rejection_leaves_no_rows_and_no_object[kb_dirty_status]` 与
@@ -82,7 +92,12 @@
 - **并发上传同一份文件**：去重短路是「读到已有行就返回」，两个请求同时到达时的竞态未验——
   靠的是 `(tenant_id, dedupe_key)` 唯一约束兜底，而「约束真挡住了」这件事只在单线程用例里
   跳过。属步 L 要补的一条。
-- **上传体的有界读取**（步 D）：尚不存在的代码，自然也谈不上验过 Content-Length 谎报。
+- **上传体的有界读取**（步 D 已交付，验的是替身级）：三道锚——Content-Length 谎报、过线即断、
+  回绕——都在记账桩件上真跑并断到字节数，**但没有一条走真 starlette 的 multipart 解析**。
+  仍然未验的因此是三件事：(a) 真实请求体里 multipart 的框架开销是否恒 < 1MiB 余量（按边界行 +
+  两个分块头估算是几百字节，未拿真客户端量）；(b) 「预检排在读体之前」这个**次序**只能在步 E
+  的端点用例里钉（本模块看不到调用点）；(c) 峰值内存在 `b"".join` 那一瞬约 2 倍上限——
+  压到 1 倍要让摘要与落盘也流式化，属 `raw_store` 的另一轮，本轮只在 docstring 里认账。
 - **四个 hop 的 handler**（步 G~J）：此前只有 EMBED 与 ACL_RECOMPUTE 有实现，
   `## UNCLAIMED JOB KINDS (4)` 是启动时打印的事实，不是文档滞后。
 
@@ -101,4 +116,4 @@
 | Agentic 一轮 | LangGraph + 四道闸 + 审计 + MCP 桥 | tool_calls / `parallel_tool_calls` 已真量；判官仅一次形状读数 |
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
-| P6 二轮 | 导入链路 | 见上表：A~C 已交付，D 之后待办 |
+| P6 二轮 | 导入链路 | 见上表：A~D 已交付（D 只到替身级），E 之后待办 |

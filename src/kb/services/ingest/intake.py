@@ -172,7 +172,7 @@ def accept_upload(
         max_bytes=max_bytes,
     )
     size_bytes = len(raw)
-    _require_within_upload_cap(size_bytes=size_bytes, max_bytes=max_bytes)
+    require_within_upload_cap(size_bytes=size_bytes, max_bytes=max_bytes)
     _require_not_empty(size_bytes=size_bytes)
     display_name = _require_display_name(file_name)
     _require_writable_kb(session, kb_id=kb_id, tenant_id=tenant_id)
@@ -283,7 +283,7 @@ def _require_shape(
         raise ValueError("bucket 不能为空白")
 
 
-def _require_within_upload_cap(*, size_bytes: int, max_bytes: int) -> None:
+def require_within_upload_cap(*, size_bytes: int, max_bytes: int) -> None:
     """413 走 `ParseTooLargeError`，且**不**借道 `ParseLimits.require_bytes`。
 
     两件事叠在那儿：`require_bytes` 的文案说的是「解析上限」（这里挡的是上传上限，
@@ -291,6 +291,10 @@ def _require_within_upload_cap(*, size_bytes: int, max_bytes: int) -> None:
     所以 `raise ParseLimits(...).require_bytes(n)` 是 `TypeError`——不是笔误，是形状不兼容。
     本层只有一个标量上限，直接抛即可；D3 保证 `upload_max_bytes <= parse_max_bytes`，
     因此过了这道必然过解析侧那道，两处抛同一个类型对上层是一个码。
+
+    **P6 第二轮起它是公开的**，因为 HTTP 侧的有界读取（`api/deps.py:read_capped_body`）要复用
+    同一处判据与同一句话。上限判断写两处就会漂移成两句文案、两种 413，而「同一个用户可见条件
+    只有一个响应形状」是对外契约——与「ACL 判定只有一处」同一条理由。
     """
     if size_bytes > max_bytes:
         raise ParseTooLargeError(

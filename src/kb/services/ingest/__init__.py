@@ -33,11 +33,21 @@
 只取探测结论与 `FORMAT_MIMES`，不碰 IR 之外的东西。运行时同样不 import `Settings`：
 把配置翻成标量是 HTTP 调用点的事（上传端点在 `api/documents.py`，本包不预设它的文件名），
 同 `workers/handlers.py` 收标量而不收配置对象的口径。
+
+`require_within_upload_cap` 从本包**公开**，是因为 `api/deps.py` 的有界读取要复用同一处判据与
+同一句话。413 的文案写两处就会漂移成「上传上限」与「解析上限」两种说法，而它们指向的是
+两个不同的配置项——与「ACL 判定只有一处」同一条理由。
 """
 
 from __future__ import annotations
 
-from .intake import FIRST_VERSION_NO, INTAKE_STATUS, IntakeResult, accept_upload
+from .intake import (
+    FIRST_VERSION_NO,
+    INTAKE_STATUS,
+    IntakeResult,
+    accept_upload,
+    require_within_upload_cap,
+)
 from .keys import FIRST_ATTEMPT, HOP_KINDS, hop_dedupe_key
 from .states import (
     TRANSITIONS,
@@ -66,4 +76,5 @@ __all__ = [
     "exit_states",
     "hop_dedupe_key",
     "require_entry",
+    "require_within_upload_cap",
 ]
