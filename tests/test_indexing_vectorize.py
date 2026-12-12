@@ -1017,7 +1017,7 @@ def test_the_result_counts_the_rows_the_version_has_not_the_rows_it_touched(
 ) -> None:
     """混合轮：一块复用、一块新算，`chunk_count` 仍是 2。
 
-    这个字段唯一的去处是 `workers/handlers.py` 拿它对账「排队那一刻快照里有几块」——
+    这个字段唯一的去处是 `workers/hop_embed.py` 拿它对账「排队那一刻快照里有几块」——
     重切之后两者不等是**常态**，所以要一个「库里现在有几块」的真数，而不是「本轮动过几块」。
     它今天恰好等于 `len(embedded) + len(reused)`，但那是 `plan_vector_sync` 的划分推出来的
     巧合；等式写在这里是留痕，写进实现就会让下游继续各自反推。

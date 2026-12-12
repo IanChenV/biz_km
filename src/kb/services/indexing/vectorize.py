@@ -127,7 +127,7 @@ class VectorWriteResult:
     reused_ordinals: tuple[int, ...]
     acl_refreshed_ordinals: tuple[int, ...]
     #: 本轮结算覆盖的分块数，即库里该版本**现在**有几行。调用方要拿它跟排队那一刻的快照
-    #: 对账（`workers/handlers.py`），所以它必须是返回值里的一个字段，不能靠
+    #: 对账（`workers/hop_embed.py`），所以它必须是返回值里的一个字段，不能靠
     #: `len(embedded) + len(reused)` 反推——那个等式今天由 `plan_vector_sync` 的划分成立，
     #: 而划分一旦多出一类（跳过、只补权限不算重嵌……），反推就静默少算，且少算的方向是
     #: 「看起来对得上」。构造处只有一个，所以这条口径写在字段上而不是让下游各自猜。

@@ -33,12 +33,13 @@
 | E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 已交付 |
 | F | 结算侧永久失败通道（`JobStatus.REJECTED` + `settle.abandon` + `AppError.is_permanent`） | 已交付 |
 | G | PARSE handler：`load_raw` → `parse_document` → `store_ir` → 写 version 的 IR 七列，**状态不推进**（只交 handler + 用例，注册留到 K） | 已交付 |
-| H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `PARSING→INDEXING` + 同事务排 EMBED | 待办 |
+| H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `PARSING→INDEXING` + 同事务排 EMBED（另含两处本步才有的裁决：块写 `is_active=False`、空计划判死） | 已交付 |
 | I | `services/ingest/activation.py`：物化 ACL + 版本激活 + `dispatch_acl_change` 的首个生产调用方 | 待办 |
 | J | INDEX handler 接 `vectorize` 并落 READY / `indexed_at` | 待办 |
 | K | `processes/worker.py` 注册四个 hop，收敛 `## UNCLAIMED JOB KINDS` 点名 | 待办 |
 | L | 导入链本机端到端真跑（一次性隔离栈：真 MySQL 8.4 + 真 RustFS） | 待办 |
-| M | `.claude/rules/` 新增导入链路口径（新文件或并入 `http-entry.md`）+ README | 待办 |
+| M | 导入链路口径回填：新建 `.claude/rules/ingest.md` + CLAUDE.md 索引行 + README 那段 | 已交付（随步 H 那一批一起落，没单独提交） |
+| M′ | 步 D 欠的那笔：`api/deps.py` 两道上限闸的口径（413 的判据与文案为何只有一处）回填 CLAUDE.md 或 `http-entry.md`——今天它只活在 `deps.py` 的模块 docstring 与本文件里 | 待办 |
 
 步 F 排在 G 之前是刻意的：PARSE 的「内容坏了不该重试」正需要那条通道，先接 handler 再接通道
 会让中间提交带一组注定要改的用例。
@@ -52,10 +53,14 @@ STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 
 代价要说清：后台读 `PARSING` 无法区分「还没解析」与「解析完等着分块」，这与 CHUNK 出口共用
 `INDEXING` 那一处是同一族已认的有损项（分辨要加列）。
 
-同一步还拍了第二个边界：**这一交只到 handler + 用例，`processes/worker.py:build_handlers` 一字未动**。
-不是省事——今天就注册 PARSE，常驻 worker 会在 CHUNK / INDEX 还不存在时真去吃 PARSE 任务，把文档推到
-「有 IR 但永远不会有分块」的中间态，而那个形状在启动时的 `## UNCLAIMED JOB KINDS` 里**看不见**：
-它数的是没人领的**作业类别**，不数半截的**文档**。注册与四个 hop 一起收敛在步 K。
+同一步还拍了第二个边界：**G / H 两交都没往 `processes/worker.py:build_handlers` 里加成员**
+（步 H 那次「一跳一份」的拆让这个文件改了一行 import 指向，`worker.py:91`，注册表本身仍是
+EMBED + ACL_RECOMPUTE 两格）。不是省事——只注册 PARSE 时，常驻 worker 会在分块还不存在时真去吃 PARSE 任务，把文档推到
+「有 IR 但永远不会有分块」的中间态。步 H 落地后这个风险**没有消失，是换了一种形状**：注册 PARSE +
+CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_active=False`、EMBED 已排但没人放行），
+文档读起来像「正在索引」而永远进不了检索——比上一形态更难查，因为它在账目上是**自洽的**。两种形状在
+启动时的 `## UNCLAIMED JOB KINDS` 里都**看不见**：它数的是没人领的**作业类别**，不数半截的**文档**。
+注册与四个 hop 一起收敛在步 K。
 
 步 E 之后还插了一个**不属于上表任何一步**的收口提交（失败消息的分层，见下面同名小节）——它是步 E
 审查回合欠下的第四条，不插进来就会在步 F 的用例里继续以「没人断过」的形态存在。
@@ -358,6 +363,103 @@ STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 
   `rules/workers.md`；今天不拆是因为 `_require_id` / `_resolve_document` 两个共享件与事务配额表
   都按这个文件名钉着。
 
+## 步 H 的读数（2026-12-12）
+
+- 基线 **`4802 passed / 4 skipped / 0 failed`**，比步 G 记的 4751 多 51 条，分两段：工作区里先压了
+  **+3**（下面那条「两处不属于步表的收口」），本步再 **+48**，全在一个新文件
+  `tests/test_workers_chunk.py`（1353 行）。源文件数从 156 抬到 **160**（`make type` 报的数）——
+  净增四个 `workers/hop_*.py` 而 `handlers.py` 本身不算新文件。`ruff check` / `ruff format`
+  `ruff format` 扫 311 files（本步内两次共重排 2 个，末次全部 unchanged）/ `mypy` 160 文件全绿。
+- 覆盖：`workers/hop_chunk.py` 82 条语句 **100%**，`workers/handlers.py` 23 条 **100%**，
+  TOTAL 仍是 **99%**（12402 条，missed **88**，步 G 记的是 89）。少的那一条**没逐条归因**——
+  `handlers.py` 拆成四份后语句总数变了（12219 → 12402），missed 的构成也随之挪动，
+  这里只报数，不主张「某条尾巴被本步消掉了」。
+- **时长这维出现一处对不上的读数，记下来**：本次全量带 `--cov` **76s**、不带 **63s**，
+  而步 G 那节记的是 254s / 180s——同一个仓库同一台机器差三到四倍。唯一能确认的差别是本次**没有**
+  清 `__pycache__`（步 G 明写清了）。所以这两个数只能当「本机本次、暖缓存」的读数用，
+  **既不能读成性能改善，也不能读成上一轮记错了**。48 条新用例单独跑 6.29s（约 0.13s/条）。
+- 步 G 留的那句「步 H 若再涨一批同型用例，先回头看那个 `engine` 夹具能不能按模块共享」——
+  **本步没做，判据是实测而非省事**：0.13s/条（上一轮同型批次是 0.32s/条，冷缓存）说明每用例一个
+  `tmp_path` 文件库 + `create_all` 没有随文件数放大成瓶颈；提到 conftest 共享会让「同模块用例共用
+  一个库」变成默认，而本仓每个用例都要干净的租户 / 文档形状（`PRAGMA foreign_keys=ON` 也是 per-engine）。
+  这条按「本轮不做，理由在此」结掉，不是遗留。
+- 按 TDD 走（用例先落、实现后落，任务顺序即证据）。但**RED 帧的报错原文没留档**——本段会话被压缩过，
+  首跑那屏输出我没有。步 G 那节能贴 `ImportError` 是当场抄下来的，这步抄不了，所以这里只主张
+  「用例先于实现」，不主张「RED 只有一种红」。**缺证据就写成缺证据**，不补一句看起来像的。
+- **16 发变异：首跑杀 15、存活 1；补断言后 16/16 全杀**（逐发单点改 `hop_chunk.py` 跑那 48 条，
+  替换式不唯一即中止而不是静默跳过）：摘 status 谓词 1 红、摘档位回读 1 红、`is_active` 写 True 2 红、
+  幂等键 attempt 写死第一轮 2 红、两支否决 reason 合并 1 红、内部自拼 `ChunkConfig()` 2 红、
+  摘空计划闸 2 红、空计划顶用 `chunk_unstorable` 的码 2 红、快照计数改常量 1 红、两族留痕共用 reason
+  1 红、推档目标改 `READY` 26 红、脏枚举不判 1 红、IR 四列少验 `ir_size_bytes` 1 红、
+  留痕改 early-return 1 红、推档 UPDATE 顺手多写 `indexed_at` 1 红。
+- **存活那一发是一条等价变异，处置值得单独记**：把 `_queue_embed` 挪到 `_advance_to_indexing` 之前，
+  48 条全绿。原因不是用例弱，是**两种排法的提交后终态确实相同**——`runner.run_once` 在 handler 抛出时
+  回滚整个 unit of work，那半条 EMBED 行本来就不会活到提交。所以这条不在「并发」排除之列（同事务内的
+  先后不需要并发就能观察），补的是**否决支抛出时那一刻**的会话状态：两支否决用例各加一条
+  `queued_embed_jobs(...) == []`。加它的理由不是「让变异死」，是它自己站得住——「这一跳没落成就不排
+  下一跳」此前只由别处的回滚兜着，现在 handler 自己的顺序也保证它。附带挡到一种真形状：版本行已没了
+  还排一个指向它的 EMBED。
+- 三道**登记门禁**这次全炸了一遍，且红得对：新增 `ChunkNothingToIndexError` 后 `make test` 首跑
+  3 failed——`docs/api.md` 错误码表缺行、`test_core_error_permanence._PERMANENT_BY_NAME` 名单不含它、
+  「表里有码但没有可核对的 HTTP/类名列」。这三条正是「加一个错误类而漏写文档」的唯一防线：
+  客户端拿到一个文档里没有的码，其行为与**压根没有这个码**逐字相同，所以漏写永远不会被投诉发现。
+- 测试侧的六个坑（都会伪装成实现的 bug）：(1) 版本读回名单 `chunk_rows` 不含 `ir_object_key`，
+  为它另起窄读 `stored_ir_key`——那张名单同时是「本跳不许碰的列」的对照表，把 IR 列并进去会让它
+  说错事；(2) `ingest_job.last_error` 里搜不到 `chunk_nothing_to_index`，因为 `settle` 落的是
+  `类名: message detail={...}`，改断类名 + note 码 `no_retrievable_chunks`（后者证明分块层的码
+  真活到了账目里）；(3) note 痕一条都不发——`_REASON_NOTES` 里没有测试认的子串「留痕」，两族 reason
+  的关键词要**既互斥又各自可 grep**，这条是文案改动打红结构断言的正例；(4) `Row.tuple()` 报
+  `SADeprecationWarning`（全仓只有本文件在用），直接解包即可；(5) 一条断言写成恒真式
+  （`A != x or A == y`），跑绿了而什么都没断——整条重写成 monkeypatch 版，这类只有 review 能抓，
+  不会因为「用例数涨了」而暴露；(6) 批量替换脚本第 5 对未命中就 `raise SystemExit`，因为
+  `write_text` 排在循环之后，**一个字节都没落盘**——那是侥幸的原子性不是设计，之后改成逐条 Edit。
+- 两处**不属于步表**的收口在同一批工作区里：(a) `workers/handlers.py` 按「一跳一份」拆成
+  `hop_{parse,embed,acl,chunk}.py`（`handlers.py` 695 → 172 行，正是步 G 末节承诺的那次拆），
+  共享件实名 `require_filled` / `require_job_id` / `resolve_document_id` + `EXPECTED_CHUNKS_KEY`；
+  (b) `services/indexing/chunks.py` 回填 `chunk_count` 处**信了 rowcount**（违 CLAUDE.md 规矩 12：
+  MySQL 报改变数、SQLite 报匹配数），改成回读比数 + 两支不互顶的 reason，配套 +3 条用例。
+  (b) 是本步能用「`chunk_count` 是第二条 UPDATE 且恰两条」这条断言的前提——不修它，那条断言断的是
+  一个已知会误判的形状。
+- 步 M 的**一半提前落在这一批里**了：新建 `.claude/rules/ingest.md`（97 行，含 CHUNK/EMBED 共用
+  `INDEXING` 那条有损项「两侧都落了」的新读法）+ CLAUDE.md 的索引行 + README 那段。于是 M 记已交付，
+  并新立一行 **M′** 装剩下的那半（步 D 欠的两道上限闸口径回填）。要说清的是**顺序本身没被记进流程**：
+  步表 M 行排在最后，口径写在依赖它的代码之前落地，下轮照表施工会找不到它。另两处文档早于代码：
+  README 与 CLAUDE.md 的「只装 EMBED / ACL_RECOMPUTE」两句是本轮新写的真话，但 `worker.py:266` 那张
+  注册表（267 / 278 两格）一字未动，注册仍属步 K。
+
+## 四处口径归口（2026-12-13，零代码改动）
+
+四段补写，代码早就在仓库里、口径此前只活在 docstring 或压根没写。单独成一个提交是为了让
+「本轮改了哪些行为」与「本轮补写了哪些事实」在 `git log` 里分得开——前者要跑门禁，后者不改变行为，
+混在一起会让审查者按代码改动去找并不存在的 diff。
+
+- **`rules/acl.md` 新增「PII 只落摘要」**（`core/crypto.py`，已提交代码）：`user` 表靠
+  `phone_digest` / `email_digest`（带 pepper 的 HMAC-SHA256）做等值匹配、靠 `phone_last4` 展示；
+  pepper 空白即 `RuntimeError`，**绝不退化成无密钥哈希**（退化会让不同部署的摘要互相可比）。
+  两条量具在 `tests/test_db_identity.py`（归一化与缺 pepper 各一条 + 一条「模型里不许出现明文
+  `phone` 属性」的 `hasattr` 断言）。范围要写清：**今天零生产调用方**，这是 P7 的前置件不是已接线的
+  通路；`PII_HASH_PEPPER` 不住在 `Settings` 里，因此不走 `make env-example` 的模板面——P7 落同步时
+  要一并决定这一项，否则现场会自拼 `os.environ` 绕开构造期校验。
+- **`rules/migrations.md` 新增「约束名只由 `db/base.py` 的 `NAMING_CONVENTION` 推」**：五条模板的
+  存在理由是 downgrade 要按名字 drop，未声明的名字由 MySQL 现编、换建表顺序就对不上。钉住它的是
+  `tests/test_migrations.py::test_ring_foreign_key_is_restored_after_create_table`（按字面名
+  `fk_document_current_version`）。附带两条实测坑：模板只取 `column_0_name`，**多列唯一约束必须显式
+  `name=`**（漏写不报错，只拿到只反映首列的名字，而双流对拍两侧读同一个 metadata、看不出差异）；
+  `Base` 住在 `db/base.py`，**先 import `kb.db.models` 才有表注册**，直接读 `Base.metadata` 得到空
+  metadata（2026-12-12 写清点脚本时踩到，据此写的对拍会「零张表也全绿」）。
+- **`rules/http-entry.md` 两处**：(a) `core/logging.py:LOG_JSON_RENDERER` 是全仓**唯一**渲染器实例，
+  `core/observability.py` 的事件链共用它而不是自拼 `JSONRenderer(ensure_ascii=False)`——`ensure_ascii`
+  决定中文正文打成原样还是 `\uXXXX`，也就是同一条 grep 在两条链上能不能命中，分两处写早晚分叉，且
+  分叉的表现是「采集侧查不到」而没人怀疑渲染参数。(b) 「21 张表只有 4 张有 ORM writer」这句更新为
+  **6**（受理层新增 `document` + `document_version`），并记下清点时的假阳性：`services/parsing/docx.py`
+  里的 `Document(` 是 python-docx 的类，不是 ORM 构造点。
+- **`rules/environment.md` 修的是本文件自己上一条口径**：原先写「`--cov` 按模块名会**炸**」，实测
+  还有更坏的一种——**不炸但报出错的数**（`--cov=kb.workers.hop_chunk` 报 44%、缺失区间正好是函数体，
+  而那 48 条用例全绿；换包名 `--cov=kb.workers` 或路径 `src/kb` 都是 100%）。判据因此从「别按模块名」
+  收紧为「按包或按路径，别按叶子模块名」。**机制未定案**：三种写法指向同一个 `__file__`，为何只有
+  叶子名把函数体算成未执行我没查（候选是 coverage 的文件匹配与 tracer 的键不一致），按规矩 24 只写
+  可观察、不写成结论。
+
 ## 写这批用例时炸到的三个测试侧的坑
 
 记下来是因为它们都会**伪装成实现的 bug**，而实际动的是测试自己的代码：
@@ -416,19 +518,38 @@ STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 
 - **真 MySQL 上的越界 `kb_id`**：SQLite 侧已实测是驱动层 `OverflowError`（⇒ 本轮把上界挡在
   pydantic）。MySQL 侧到底是服务端报错、截断成 0 还是无匹配，**没跑过**——即便跑出来是「无匹配
   ⇒ 404」，本轮那道 `le=` 也仍然要留：它挡的是「让一个明显的客户端笔误烧掉一次库往返」。
-- **四个 hop 的 handler**（步 G~J）：PARSE（步 G）**只有实现与用例，没注册**——`build_handlers`
-  仍只装 EMBED 与 ACL_RECOMPUTE，`## UNCLAIMED JOB KINDS (4)` 今天照旧是启动时打印的事实，不是
-  文档滞后。对步 E 的直接后果要写明白：**`POST /v1/documents` 返回 200 只代表「受理了，作业排队
-  中」**，文档停在 `parsing`，检索侧什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有
-  任何端点读它。步 K 把 PARSE 接上之后这句话才变：200 之后文档会推进到「有 IR」，但仍不会有分块。
+- **四个 hop 的 handler**（步 G~J）：PARSE（步 G）与 CHUNK（步 H）**只有实现与用例，没注册**——
+  `build_handlers` 仍只装 EMBED 与 ACL_RECOMPUTE，`## UNCLAIMED JOB KINDS (4)` 今天照旧是启动时打印的
+  事实，不是文档滞后。对步 E 的直接后果要写明白：**`POST /v1/documents` 返回 200 只代表「受理了，作业
+  排队中」**，文档停在 `parsing`，检索侧什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有
+  任何端点读它。步 H 让链路的**下半截**有了实现，但没让它**能跑**：今天没有任何生产者排 CHUNK
+  （`accept_upload` 只排 PARSE，`hop_parse.handle` 不排下一跳），所以 `tests/test_workers_chunk.py`
+  那 48 条跑的是「直接构造一条 CHUNK job 喂给 handler」的形状，不是生产里会自发出现的形状。
+  步 K 把四个 hop 接上之前，「导入 → 可检索」这句话的每一个箭头都还是测试代码替它走的。
 - **PARSE 的并发那一半只有替身级读数**（步 G）：谓词挡覆盖断的是语句形状，两条回读否决断的是
   「同连接同事务里的注入」——**窗口真、来源假**。真 MySQL 8.4 + InnoDB 上还有三件事没量过：
   (a) `UPDATE ... WHERE status IN (...)` 与另一事务的推进相遇时，实际挡住的是哪几档（MySQL 在
   拿到行锁后会**重新求值** WHERE，这与 SQLite 的一次匹配不是一回事）；(b) 两个 worker 同时解析
   同一版本时输的那一方拿到的是 `LeaseLostError` 还是 `status_advanced`——本跳刻意不取
-  `FOR UPDATE`（理由在 `handlers.py` 口径 6 的第二半），所以这条只能由租约 + 谓词 + 回读三件东西
+  `FOR UPDATE`（理由在 `hop_parse.py` 的 `build_parse_handler` docstring 第二条），所以这条只能由
+  租约 + 谓词 + 回读三件东西
   合起来保证，而三件合起来的形状从未在真库上跑过；(c) 解析耗时接近 `CLAIM_TIMEOUT_SECONDS`（900s）
   时租约易主、重放覆盖同一对象——需要心跳那一侧配合，属步 K/L。
+- **CHUNK 的替身级边界**（步 H）：同一族，但有它自己没量过的三件。(a) 真 MySQL 8.4 上
+  `UPDATE document_version SET status='indexing' WHERE ... status IN ('failed','indexing','parsing')`
+  实际挡住哪几档——SQLite 只给了语句形状；(b) 两个 worker 并跑同一版本（租约过期后的重放）时，
+  `write_chunks` 的「前缀复用 + 删尾段」与本跳的状态谓词**能不能各自独立成立**——用例分别断过两件事，
+  从未在真并发下同时跑，而交错出来的形状是「ordinal 重复」这种撞唯一索引的事；(c) 重放把已放行的块
+  翻回 `is_active=False` 的那个窗口有多长——本机同事务内立刻重排 EMBED，窗口是 0，真库上取决于
+  EMBED 什么时候领走，**没量过**。出处 `tests/test_workers_chunk.py` 的
+  `test_a_replay_after_settlement_requeues_the_next_hop`（钉的是「收回 + 一定重排」，不是「窗口长度」）。
+- **`ir_size_bytes` 与真对象长度的一致**（步 H）：`load_ir` 先比长度再比摘要，而长度列是 PARSE 写下的。
+  「重放一次 PARSE 会不会改 IR 的字节数」本机推不出来（`store_ir` 是覆盖写同一个 key，序列化字节
+  理论上确定，但没验过），且真 RustFS 上从来没让这两者对拍过。步 L 的端到端真跑要顺手量。
+- **`rejected` 这一档现在是两个 handler 能产出的，仍一次都没在真库上落过**（承接步 F 那条）：
+  CHUNK 让永久失败通道有了第二个生产形状（`chunk_nothing_to_index`），但 `JobStatus.REJECTED`
+  这个 ENUM 值在真 MySQL 8.4 上依然是**零读数**——`tests/test_workers_chunk.py` 那两条走 `run_once`
+  的用例落在 SQLite 文件库上。
 - **PARSE 的桶名不对称**（步 G）：`document` 上只有 `object_key` 而**没有 bucket 列**，读原件与写
   IR 都用注册点注入的那一个桶名。两条用例把形状写清了（正向可用；把注入名改掉就读不到历史原件），
   但**实际影响面没估**：换桶（迁移、多租户分桶、按环境改名）会让全部历史文档变成「坐标在、对象不
@@ -469,8 +590,8 @@ STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 
 | Agentic 一轮 | LangGraph + 四道闸 + 审计 + MCP 桥 | tool_calls / `parallel_tool_calls` 已真量；判官仅一次形状读数 |
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
-| P6 二轮 | 导入链路 | 见上表：A~E 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的
-  身份头），真 MySQL / 真 RustFS 上零读数；F 之后待办 |
+| P6 二轮 | 导入链路 | 见上表：A~H 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的
+  身份头 + 注入的模型名与切分配置），真 MySQL / 真 RustFS 上零读数；I 之后待办 |
 
 ---
 

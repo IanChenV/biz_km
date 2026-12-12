@@ -14,7 +14,7 @@
 
 为什么这三样要放在同一个包里，而不是塞进 `services/indexing`：`indexing` 管的是「块与向量怎么写」，
 而这一层管的是「一份文件凭什么进入这条链、现在走到哪一档」。把迁移表放进 `indexing`，
-`workers/handlers.py` 的 PARSE handler 就要为一个状态判断 import 索引层——而 PARSE 连一次
+`workers/hop_parse.py` 的 PARSE handler 就要为一个状态判断 import 索引层——而 PARSE 连一次
 索引 RPC 都不发。
 
 三条跨层口径（写错会静默出错，完整推理在各模块 docstring 里）：

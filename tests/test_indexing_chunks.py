@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import Update, select, text
 from sqlalchemy.orm import Session
 
 from factories import make_chunk, make_document, make_kb, make_tenant, make_version
@@ -794,3 +794,112 @@ def test_the_result_carries_the_plan_diagnostics_for_the_caller(db_session: Sess
     assert result.fingerprint == plan.fingerprint()
     assert result.config_digest == DIGEST
     assert result.version_id == version.id
+
+
+# --- 13：回填 chunk_count 回读判定，不信 rowcount（CLAUDE.md 规矩 12） ------
+
+
+def _chunk_count(session: Session, version_id: int) -> int | None:
+    """窄读那一列，绕开 identity map。
+
+    `session.get(...).chunk_count` 拿到的是内存值——注入的第三方写的数它照理看不见，于是「回读
+    判定」这条用例会在一个假前提上绿灯。这里要的是「库里现在是什么」。
+    """
+    return session.execute(
+        select(DocumentVersion.chunk_count).where(DocumentVersion.id == version_id)
+    ).scalar_one_or_none()
+
+
+def test_a_replay_that_changed_no_value_is_still_a_success(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """重放同一个计划时 `chunk_count` 没变，pymysql 因此报**改变 0 行**。
+
+    照 rowcount 裁决就把这一次合法重放判成失败，而它在 SQLite 上永远复现不出来。
+
+    这是 `settle.py` 与 `vectorize.py` 那条老口径在本层的最后一个消费者：SQLite 报匹配数，MySQL
+    报改变数，本机全绿恰好挡住不了上线第一次重放报错。`attempts/max_attempts` 意味着重跑是常态
+    路径（见本文件开头），所以这一条不是边角：分块重放会把一个已经写对结果的版本判成失败。
+    """
+    tenant, _kb, document, version = _fixture(db_session)
+    plan = _plan(_draft("第一段", 0), _draft("第二段", 1))
+    _write(db_session, plan, _target(tenant, document, version))
+
+    forced: list[str] = []
+    real_execute = db_session.execute
+
+    def _zero_rowcount(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        result = real_execute(statement, *args, **kwargs)
+        if isinstance(statement, Update) and statement.table.name == "document_version":
+            forced.append("document_version")
+            result.rowcount = 0
+        return result
+
+    monkeypatch.setattr(db_session, "execute", _zero_rowcount)
+
+    result = _write(db_session, plan, _target(tenant, document, version))
+
+    assert forced == ["document_version"]
+    assert _chunk_count(db_session, version.id) == 2
+    assert result.chunk_ids == tuple(row.id for row in _rows(db_session))
+    assert result.reused_ordinals == (0, 1)
+
+
+def test_a_backfill_overwritten_under_the_write_is_refused(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UPDATE 落住、回读之前有人把 `chunk_count` 改成别的值 → 409 且点名数没落住。
+
+    注入点选在「我方 UPDATE 之后」而不是「之前」：那才是「锁挡得住别人同时改，挡不住别人已经
+    改完」的形状（规矩 15）。窗口在 SQLite 上是同连接同事务里造出来的，**来源不是真的并发**，
+    断的只是「回读比数」这段代码有没有在位。
+    """
+    tenant, _kb, document, version = _fixture(db_session)
+    plan = _plan(_draft("第一段", 0), _draft("第二段", 1))
+    real_execute = db_session.execute
+
+    def _overwrite(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        result = real_execute(statement, *args, **kwargs)
+        if isinstance(statement, Update) and statement.table.name == "document_version":
+            real_execute(
+                text("UPDATE document_version SET chunk_count = 99 WHERE id = :i"),
+                {"i": version.id},
+            )
+        return result
+
+    monkeypatch.setattr(db_session, "execute", _overwrite)
+
+    with pytest.raises(ChunkWriteStateError) as raised:
+        _write(db_session, plan, _target(tenant, document, version))
+
+    assert raised.value.detail["reason"] == "count_not_written"
+    assert raised.value.detail["expected"] == 2
+    assert raised.value.detail["recorded"] == 99
+
+
+def test_a_version_row_deleted_under_the_backfill_is_refused(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """回填时版本行已经没了 → 409，且 reason 说的是缺行而不是「数不对」。
+
+    两支必须分开：缺行是「这版被删了，重放也不会更好」，数不对是「有别人在写同一行」，处置不同
+    （规矩 10：码之间不许互相顶替）。`chunk.version_id` 的 FK 是 CASCADE，所以真删得动。
+    """
+    tenant, _kb, document, version = _fixture(db_session)
+    plan = _plan(_draft("第一段", 0))
+    real_execute = db_session.execute
+
+    def _drop_row(statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(statement, Update) and statement.table.name == "document_version":
+            return real_execute(
+                text("DELETE FROM document_version WHERE id = :i"), {"i": version.id}
+            )
+        return real_execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", _drop_row)
+
+    with pytest.raises(ChunkWriteStateError) as raised:
+        _write(db_session, plan, _target(tenant, document, version))
+
+    assert raised.value.detail["reason"] == "version_missing"
+    assert _chunk_count(db_session, version.id) is None

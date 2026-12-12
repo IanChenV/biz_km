@@ -25,7 +25,7 @@
    两族留痕都不改变结果。
 
 `_TRANSACTION_QUOTA`（`test_workers_claim.py`）与「worker 层不 import Settings」两条门禁按
-`workers/*.py` glob 自动覆盖 `handlers.py`，所以这里不需要第三份结构断言。
+`workers/*.py` glob 自动覆盖 `handlers.py` 与四个 `hop_*.py`，所以这里不需要第三份结构断言。
 
 真库那几条（handler 正在写时另一连接能续租、bulk UPDATE 与 `FOR UPDATE` 的并发交叠、两个常驻
 worker 并跑 EMBED）SQLite 给不出，仍在 `test_workers_claim_mysql.py` 那一档，默认路径跑不到。
@@ -59,11 +59,9 @@ from kb.services.indexing import AclSyncOutcome, AclSyncResult
 from kb.services.indexing.errors import VectorWriteStateError
 from kb.workers import ClaimedJob, JobHandler, JobRunResult, JobStateError, enqueue, run_once
 from kb.workers.dispatch import TRIGGER_PAYLOAD_KEY
-from kb.workers.handlers import (
-    EXPECTED_CHUNKS_KEY,
-    build_acl_recompute_handler,
-    build_embed_handler,
-)
+from kb.workers.handlers import EXPECTED_CHUNKS_KEY
+from kb.workers.hop_acl import build_acl_recompute_handler
+from kb.workers.hop_embed import build_embed_handler
 from stubs import (
     BATCH,
     DIM,

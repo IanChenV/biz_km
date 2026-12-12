@@ -108,6 +108,7 @@ worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE`
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
 | `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
 | `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
+| `chunk_nothing_to_index` | 422 | `ChunkNothingToIndexError` | `kb.services.indexing.errors` |
 | `chunk_unstorable` | 422 | `ChunkUnstorableError` | `kb.services.indexing.errors` |
 | `chunk_write_state` | 409 | `ChunkWriteStateError` | `kb.services.indexing.errors` |
 | `vector_write_state` | 409 | `VectorWriteStateError` | `kb.services.indexing.errors` |
@@ -129,6 +130,13 @@ worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE`
 `empty_parse_result` / `upstream_error` 六个已随 `POST /v1/documents` 搬到上一张表。搬是**删一行
 再补一行**，不是两处各留一份：门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
 一个码同时在两张表里出现时，「这一张里的码今天不可达」这句话就撒了谎，而它正是这张表存在的理由。
+
+`chunk_unstorable` 与 `chunk_nothing_to_index` 同为 422 且都出自分块计划，但**不共用一个码**：
+前者说「切出来了但有一块装不进列容量」，处置是拆块或改切法；后者说「一块都没切出来」，处置是回头看
+内容本身（整篇只有标题、只有无 caption 的图片占位）。并成一个码，看到它的人不知道该动配置还是该动文档。
+`chunk_nothing_to_index` 还是这一族里少见的「**永久失败**」形状——计划由 IR + 配置确定性算出，重跑必然
+撞同一个空结果，所以它第一轮就落 `rejected` 而不是退避重试（判据挂在类上，不挂在 422 上，
+见 `tests/test_core_error_permanence.py`）。
 
 两个 `*_integrity_error` 都是 409 且都是「MySQL 说对象在、存储说不是」，但**不合并成一个码**：
 `ir_integrity_error` 指向的是「重解析这一版」（IR 是派生物），`raw_integrity_error` 指向的是

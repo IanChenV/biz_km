@@ -336,8 +336,10 @@ IR 里的 `warnings` 是可数的丢失面，后台要能回答「这篇有 7 �
 所以撤销授权的唯一含义就是删那行 grant，不需要也没人维护「同步删物化表」；`acl_sync` 把生效集投影进
 索引，谓词按 `document_id` 走、覆盖该文档**全部版本**的行且不看 `is_active`（只刷当前版会让一次切版
 把旧主体集的历史行推成可见）；生效集为空时走的是 `delete_by_document` 摘行，而不是写一个空数组——
-空数组与「授权还没同步过来」在检索结果上不可区分。`workers/handlers.py` 于是有两个真实 handler
-（`EMBED` / `ACL_RECOMPUTE`），都遵守同一条：业务事实一律取自库、不取自排队快照。缺的只剩**入口**：
+空数组与「授权还没同步过来」在检索结果上不可区分。导入链上四个 kind 的 handler 已各占一份
+（`workers/hop_{parse,chunk,embed,acl}.py`，P6 第二轮步 H 起），共同面（六条口径 + 坐标守卫）留在
+`workers/handlers.py`；四份都遵守同一条：业务事实一律取自库、不取自排队快照。今天注册进
+`processes/worker.py:build_handlers` 的仍只有 `EMBED` / `ACL_RECOMPUTE`，另两个接上属步 K。缺的只剩**入口**：
 `dispatch_acl_change` 今天零生产调用方，接它属 P6 的授权 REST 与 P7 的通讯录回调。
 `services/retrieval` 也已就位（引用取自 MySQL，不靠向量库；查询向量由检索入口自己算，不再由调用方
 传入，重排的档位级条数走 `profile.rerank_top_n`）。`services/generation` 是本轮补上的最后一格：

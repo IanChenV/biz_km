@@ -32,10 +32,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import Column, Enum, String, select, type_coerce, update
-from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from ...db.models import Chunk, DocumentVersion
@@ -338,25 +337,45 @@ def write_chunks(
     _resolve_parents(final, drafts)
     session.flush()
 
-    # 运行时返回的是 CursorResult（`rowcount` 在它上面），类型签名只承诺 Result，故 cast 一次
-    affected = cast(
-        CursorResult[Any],
-        session.execute(
-            update(DocumentVersion)
-            .where(
-                DocumentVersion.id == target.version_id,
-                DocumentVersion.tenant_id == target.tenant_id,
-            )
-            .values(chunk_count=len(final))
-        ),
-    ).rowcount
-    if affected != 1:
-        # 前置守卫已查过；走到这里说明两次读之间版本行被人删了
-        raise ChunkWriteStateError(
-            f"回填 chunk_count 没有命中版本 {target.version_id}",
-            detail={"version_id": target.version_id, "rowcount": affected},
+    expected = len(final)
+    session.execute(
+        update(DocumentVersion)
+        .where(
+            DocumentVersion.id == target.version_id,
+            DocumentVersion.tenant_id == target.tenant_id,
         )
+        .values(chunk_count=expected)
+    )
     session.flush()
+    # **回读比数，不信 rowcount**（CLAUDE.md 规矩 12）：pymysql 报的是改变行数，而重放同一个计划时
+    # 这一列的值本来就已经对——照 `affected != 1` 裁决会让第一次重放报「回填没落上」，且这个 409
+    # 在 SQLite 上永远复现不出来（那边报匹配数）。`attempts/max_attempts` 意味着重跑是常态路径。
+    # 不关 `synchronize_session`：本层的用例（以及 `eval_seed`）随后要 `session.get` 这一行读块数，
+    # 不同步就会读到陈旧值——要换的是判据，不是 ORM 的同步语义。
+    recorded = session.execute(
+        select(DocumentVersion.chunk_count).where(
+            DocumentVersion.id == target.version_id,
+            DocumentVersion.tenant_id == target.tenant_id,
+        )
+    ).first()
+    if recorded is None:
+        # 前置守卫已查过；走到这里说明两次读之间版本行被人删了。与下一支分开 reason：
+        # 「行没了」重放也不会更好，「数不对」是有别人在写同一行（规矩 10：码不许互相顶替）。
+        raise ChunkWriteStateError(
+            f"回填 chunk_count 时版本 {target.version_id} 的行已不在本租户下",
+            detail={"version_id": target.version_id, "reason": "version_missing"},
+        )
+    landed = recorded[0]
+    if landed != expected:
+        raise ChunkWriteStateError(
+            f"版本 {target.version_id} 的 chunk_count 回填后为 {landed}，应为 {expected}",
+            detail={
+                "version_id": target.version_id,
+                "expected": expected,
+                "recorded": landed,
+                "reason": "count_not_written",
+            },
+        )
 
     return ChunkWriteResult(
         version_id=target.version_id,

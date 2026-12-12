@@ -34,6 +34,7 @@ _PERMANENT_BY_NAME = frozenset(
         "IrUnreadableError",
         # 入库层：计划由 IR + 配置快照确定性算出，同一行重跑必然撞同一道红线
         "ChunkUnstorableError",
+        "ChunkNothingToIndexError",
         "ChunkNotIndexableError",
     }
 )

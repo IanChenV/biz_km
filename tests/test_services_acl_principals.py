@@ -120,7 +120,7 @@ def test_a_non_positive_identity_is_refused(ref: int | str) -> None:
 def test_a_bool_identity_is_refused_before_it_silently_becomes_user_one() -> None:
     """`bool` 是 `int` 的子类：不挡就会把 `True` 拼成 `user:1`，一个合法而错误的主体。
 
-    与 `workers/handlers.py:_require_id` 同一口径——这里要分的不是「哪个数」而是「谁」。
+    与 `workers/handlers.py:require_job_id` 同一口径——这里要分的不是「哪个数」而是「谁」。
     """
     with pytest.raises(ValueError, match="必须是数值 id"):
         principal_ref(PrincipalType.USER, True)

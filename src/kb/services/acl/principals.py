@@ -108,7 +108,7 @@ def principal_ref(kind: PrincipalType, ref: int | str | None = None) -> str:
     ——放过一次只是把错误从拼串处挪到表达式处，更晚也更难归因。写码位而不是写字面量：
     后者在源码里与 ASCII 数字几乎看不出区别，正是这条规则要防的东西。
     `bool` 单独挡：它是 `int` 的子类，
-    不挡就会把 `True` 拼成合法而错误的 `user:1`（与 `handlers.py:_require_id` 同一口径）。
+    不挡就会把 `True` 拼成合法而错误的 `user:1`（与 `handlers.py:require_job_id` 同一口径）。
 
     报错文本带着收到的原值：调用方（`index_state._composed_ref`、
     `retrieval/citations_rows._compose_principal`）都负责把它折成不回显原文的形状，

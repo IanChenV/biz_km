@@ -21,7 +21,7 @@ def positive_id(value: object, *, name: str) -> None:
 
     `bool` 单独挡：它是 `int` 的子类，不挡就会把 `tenant_id=True` 安静当成租户 1——
     而这一层的谓词靠 `tenant_id` 做隔离，猜错租户不是报错而是读到别人的授权。
-    与 `principals.principal_ref`、`workers/handlers.py:_require_id` 同一口径。
+    与 `principals.principal_ref`、`workers/handlers.py:require_job_id` 同一口径。
     """
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValidationError(f"{name} 应为整数，收到 {type(value).__name__}")

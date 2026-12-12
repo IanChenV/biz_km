@@ -76,10 +76,11 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
 （`detail` 仅进日志，见 `errors.py:75-77`）。
 
-### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/handlers.py`）
+### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/hop_embed.py`）
 
 `llm/` 在这一轮第一次有消费者，但**只有两个文件**（`services/indexing/vectorize.py` 与
-`workers/handlers.py`）；`api/` 到今天仍然没有。P4 两轮之后 `llm/` 又多了三个消费者——
+`workers/hop_embed.py`，后者原名 `workers/handlers.py`，P6 第二轮步 H 一并拆成「一跳一份」）；
+`api/` 到今天仍然没有。P4 两轮之后 `llm/` 又多了三个消费者——
 `services/retrieval/ask.py`（查询向量）、`llm/rerank.py`（重排通路，见 `.claude/rules/generation.md`）、
 `services/generation/`（流式生成，同一节）。下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
 
@@ -119,10 +120,12 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   就抛 409，因为静默截断会让编排把「没读到的行」当成「索引里没有的行」，于是边重嵌边把还活着的行
   判成 stale 删掉。`activate_chunks` / `delete_chunk_ids` 用同一个常量挡单次入参规模。服务端 `query`
   的分端口径**未实测**，这个数只是防御性的。
-- **409 一族今天照烧 `max_attempts`**：`settle.fail` 没有「永久失败立即判死」的通道，所以
-  「版本行不存在」这种跑一百次也不会变好的任务会先耗尽预算再判 failed。补那条通道属于结算侧改动，
-  与入口脚本一起进 P6。
-- `workers/handlers.py` 落在事务配额表的默认 `(0, 0)` 上（不 commit / 不 rollback），也落在
+- **409 一族走哪条结算通道不由本模块决定**：「永久失败立即判死」的通道已在 P6 第二轮步 F 落地
+  （`settle.abandon` → `JobStatus.REJECTED`，判据挂在 `AppError.is_permanent` 而不是 `http_status`），
+  本模块只管抛对错误类，逐类该判死还是退避重跑由结算侧统一裁决。通道本身、永久集合的哨兵
+  （「`ConflictError` 等不许挂标记」）与本模块那几条 409 的归类，见 `.claude/rules/workers.md`
+  的「结算有三条通道」一节，本文件不重抄。
+- `workers/hop_embed.py` 落在事务配额表的默认 `(0, 0)` 上（不 commit / 不 rollback），也落在
   `workers/*.py` 的 Settings 禁 import glob 里——所以 `build_embed_handler` 收标量参数
   （`collection` / `embedding_model` / `embedding_dim` / `retry`），把 Settings 翻成标量是注册点
   （P6 入口脚本）的事。handler 只读 job 的三个坐标（tenant / document / version），**业务事实取自库

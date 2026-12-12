@@ -116,16 +116,20 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 也最错的捷径：409 里大多数是两侧读到不一致（`LeaseLostError` / `JobStateError` /
 `VectorWriteStateError`），退避重跑正是解法；而 413/415/422 里藏着永久项。反向哨兵由
 `tests/test_core_error_permanence.py` 钉——它按 `pkgutil` 全量导入后核对**闭合集合**（当前恰好
-8 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNotIndexableError`），并逐类点名
+9 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNothingToIndexError` /
+`ChunkNotIndexableError`），并逐类点名
 `ConflictError` 等**不许**永久（基类挂上标记会让所有 409 一起判死）。新增永久成员必须同时改
 那份名单，等于逼作者在门禁上留一句「为什么重跑不会改变结果」。
 
 默认值必须是「再试一次」：裸 `Exception` / `ValueError`（我方 bug，规矩 21）/ `SQLAlchemyError`
 （可能瞬时）都不是 `AppError`，一律走 `fail`。判反的代价是一条数据永久出不来。
-`workers/handlers.py` 那三个 handler 抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」
-等的是 `dispatch_acl_change` 补行，是自愈合投影，判死等于把它变成工单。走这条通道的只有 PARSE
-从上游带出来的解析族错误（见下「PARSE 只写内容列」第 5 条），而且只有解析那一半——存储侧的摘要
-不符不带永久标记，判反的代价是「桶抖一下就永久判死一篇文档」。
+四个 hop 文件抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」等的是 `dispatch_acl_change`
+补行，是自愈合投影，判死等于把它变成工单；CHUNK 的 `ChunkWriteStateError` / `VectorWriteStateError`
+同为 409 而处置是「退避后重跑」，`StateConflictError`（入口判定与两条回读否决）同理。走这条通道的
+目前是 PARSE 从上游带出来的解析族错误（见下「PARSE 只写内容列」第 5 条）加上 CHUNK 的**一条**
+「切不出任何块」（见下「CHUNK 推一档并排下一跳」第 5 条）——存储侧的摘要不符**不带**永久标记，
+判反的代价是「桶抖一下就永久判死一篇文档」。同一层的错误按成因分两半、不按状态码划，
+是 `services/indexing/errors.py` 文件头那句话的现场。
 
 **未收口（2026-12-12 写下来，别当成已验）**：`rejected` 与 `DocumentVersion` 的联动没做——判死后
 版本停在 `parsing`，要落一列降级码才能对外说清「这一版为什么没有索引」；`RawIntegrityError` /
@@ -153,7 +157,7 @@ handler 自己的 deadline——没有超时就没有心跳的意义）；两个
 `now` 与心跳的 `utc_now`），于是 `renew` 的**时钟方向**从纸面隐患变成活隐患：注入时间超前于墙上
 时钟时，续租会把 `locked_at` **往回**推，租约反而提前到期。后者尚未加守卫。
 
-### PARSE 只写内容列，不推状态（`workers/handlers.py:build_parse_handler`）
+### PARSE 只写内容列，不推状态（`workers/hop_parse.py:build_parse_handler`）
 
 导入链路上第一个会读对象存储、也把结果写回 MySQL 的 handler。六条口径，前四条是「接错了也不会红」
 的形状，后两条是这层与结算/心跳分工的落点：
@@ -162,7 +166,8 @@ handler 自己的 deadline——没有超时就没有心跳的意义）；两个
    只有 PARSING（自环）——「这一版解析完了」的唯一证据是 `ir_object_key` 非空。状态列与内容列不许
    有两个真值源：多一档会让 CHUNK 的入口集多一种读法，并把「解析完但 IR 对象丢了」变成状态上看不
    出来的事。已认的有损代价：后台读 `PARSING` 分不出「还没解析」与「解析完等着分块」，与 CHUNK 出口
-   共用 `INDEXING` 是同一族（分辨要加列）。写这条 handler 时最容易顺手做的事（"解析完了就推一档"）
+   共用 `INDEXING` 是同一族（分辨要加列）——**两侧现在都落了**，CHUNK 那一侧的账见下一节第 2 条。
+   写这条 handler 时最容易顺手做的事（"解析完了就推一档"）
    正是被裁决掉的那个，`SET` 子句里出现 `status` 由用例直接判红。
 2. **顺序是硬的：判档 → 取坐标 → 读字节。** 反过来排的代价不是风格而是钱与延迟：每次误排先烧一趟
    50 MiB 下载。`tests/test_workers_parse.py::test_a_version_beyond_this_hop_is_refused_without_reading_bytes`
@@ -210,7 +215,96 @@ handler 自己的 deadline——没有超时就没有心跳的意义）；两个
 读字节之后 → 5 红。**最后两发的红话值得留意**：`ir_bucket` 少写那列同时让桶名注入与摘要对账三条
 跟着红——说明那几族用例其实是从「桶名与指纹自洽」这一个前提推的，拆不出更细的排查方向。
 
-`handlers.py` 因此涨到 695 行（house 建议 200–400，上限 800）。**下一个 handler（步 H 的 CHUNK）
-落地时该拆**：拆的缝已经清楚——`build_*` 三个入口一份、PARSE 的私有件一份、EMBED/ACL 的私有件一份。
-今天不拆是因为共享件（`_require_id` / `_resolve_document`）与事务配额表都按这个文件名钉着，拆早了
-两头都要返工。
+### CHUNK 推一档、排下一跳，并把块写成不可见（`workers/hop_chunk.py:build_chunk_handler`）
+
+导入链路上第一个**排下一跳**的 handler，也是第一个「既读对象存储又写业务表」的（PARSE 写的是
+version 的列，CHUNK 写的是 `chunk` 表的行）。链路上半截「谁写哪一列」的形状在这里第一次变成可执行的
+东西，所以它的口径比 PARSE 更像契约——下面每条都对应 `tests/test_workers_chunk.py` 的一族用例。
+
+1. **出口只有一档，就只写那一档，且先 `authorize` 再写。** `TRANSITIONS[CHUNK]` 的入口集是三档
+   （`parsing / indexing / failed`，实测值取自 `entry_states(StatusWriter.CHUNK)`），出口集只有
+   INDEXING，所以状态那条 UPDATE 的 SET 除 ORM 自动的 `updated_at` 只能有 `status`。写之前先
+   `authorize(StatusWriter.CHUNK, before, INDEXING)`：判据住在 `services/ingest/states.py`，handler
+   不复制一张迁移表，而**表改了 handler 没跟上时要炸成显式 bug**，不是静默写错档（变异「推档目标改
+   `READY`」一次红 26 条，正是这条断言在起作用）。`require_entry` 与 `authorize` 不许合：前者挡
+   **数据**的形状（409，可重放），后者挡**代码**的形状（`ValueError` → 500，是我方 bug）。
+2. **`is_active=False` 是裁决，不是遗漏，而它的代价要有配对。** 块落住不等于可检索——可见性由 EMBED
+   的 MySQL 侧结算整版翻（`services/indexing/vectorize.py` 口径 6），写块时就放行会让半版正文进检索。
+   `Chunk.is_active` 的**列默认值是 True**，所以「忘了传」在这一列上没有形状，必须显式给。代价：一次
+   CHUNK 重放会把已放行的行收回不可见（`chunks.py:_refresh_kept` 让行的可见性跟 target 走）；自愈靠
+   同一次运行重排的 EMBED。**「收回」与「一定重排」必须钉在同一条用例里**（
+   `test_a_replay_after_settlement_requeues_the_next_hop`），分开各自都成立、合起来才是不变式。
+   这条与 `PARSING` 那处是同一族已认的有损项：`VersionStatus` 没有 `CHUNKING` 档，CHUNK 与 EMBED 共用
+   `INDEXING`，后台读到这一档分不清「块写完了等向量」与「向量算到一半」——**两侧现在都落了**，
+   账目在 `.claude/rules/ingest.md` 与 `services/ingest/states.py:TRANSITIONS`。
+3. **桶名取自 version 行，与 PARSE 相反是有道理的。** `document` 侧没有 bucket 列（只有 `object_key`），
+   PARSE 只能信注入；IR 的四个坐标（`ir_bucket / ir_object_key / ir_sha256 / ir_size_bytes`）都在
+   `document_version` 上，缺任何一个报 409 而不是让桶侧报「对象不存在」——后者看的人以为 IR 被删了，
+   实际是坐标从来没落住（空串与纯空白算缺，同一族理由见 PARSE 第 3 条）。`ir_size_bytes` 不能省：
+   `load_ir` 的顺序是「先比长度、再比摘要」，没长度就读回一截被截断的 JSON，那一截**可能**刚好解得出
+   一个缺节点的计划（`from_json_bytes` 只验结构）。**不重抄 `IrLocation.__post_init__` 的摘要格式校验**
+   ——同一形状的判据写两处迟早只改一处（`services/ingest/keys.py` 的口径），代价是那条抛裸
+   `ValueError`（→ 500 形状），已记在下面未收口。
+4. **两条 UPDATE 各占一列，断言按「谁写这列」筛语句而不是按下标。** `chunk_count` 归
+   `write_chunks` 回填（谓词只有 id + tenant，**不带 status 谓词**），`status` 归本跳（带入口集）。
+   两条的先后是实现自由度，所以按 SET 列名解析语句；本步数的是「恰两条、`chunk_count` 是其中第二条」。
+   回填那一条此前**信 rowcount**（违 CLAUDE.md 规矩 12），2026-12-12 改成回读比数 + 两支不互顶的
+   reason（`version_missing` / `count_not_written`）——不修它，上面那句断言断的是一个已知会误判的形状。
+5. **空计划判死，且闸住在 hop 而不是 `write_chunks`。** `ChunkNothingToIndexError`
+   （`chunk_nothing_to_index`，422，**带** `is_permanent`）是永久族新增的第三个入库层成员，与
+   `ChunkUnstorableError` 是**同族不同门**：那一条说「切出来了但装不进列」（处置：拆块或改配置），
+   这一条说「根本没有东西可切」（处置：回头看内容本身，整篇只有标题 / 只有无 caption 的图片占位）。
+   合成一个码，运维看到它时不知道手该往哪边动（规矩 10）。判永久失败的理由与 `ChunkUnstorableError`
+   同一条：计划由 IR + 配置确定性算出，重跑必然撞同一个空结果。闸不放进 `write_chunks` 是因为那层
+   今天**合法接受**空计划并落 0 行（`tests/test_indexing_chunks.py` 有一族钉着，`eval_seed` 依赖它），
+   而「不许把 0 块的版本送去 EMBED」是作业链的口径。detail 里带分块层的 note 码而不是人读的话——
+   `last_error` 会截文案（`ERROR_TEXT_MAX_LENGTH`），码是稳定的。
+6. **排下一跳的幂等键轮次段取 `job.attempts`，不是 `FIRST_ATTEMPT`。** 写死第一轮会让「第 2 轮重切排出的
+   EMBED」撞上第一轮那条**已经终态**的行，`enqueue` 回读旧行直接返回——表现是「重切跑了、向量没重算」
+   且**零报错**。`services/ingest/keys.py` 那条口径（键只能由整数 id / 枚举 value 拼，
+   `(tenant_id, dedupe_key)` 作用域）在这一跳第一次有生产调用方。快照计数取 `result.chunk_ids`
+   （`write_chunks` 刚回读比过数）而不是 `len(plan.drafts)`；键名 `EXPECTED_CHUNKS_KEY` 从
+   `handlers.py` 导入而不重抄字面串——生产者与消费者（`hop_embed._report_drift`）必须指向同一个键，
+   抄两份会在改名时**静默断链**，而断链的表现是 EMBED 再也不报快照漂移，没有任何地方说它已经不看这个数。
+7. **顺序是硬的：判档 → 取坐标 → 读桶 → 切分 → 落库 → 推档 → 排下一跳。** 反过来排的代价是本步
+   实测出来的形状：把 `_queue_embed` 挪到推档之前，16 发变异里只有它**全绿存活**——因为两种排法的
+   提交后终态相同（`runner.run_once` 抛出时回滚整个 unit of work）。补的断言是两支否决用例各一条
+   `queued_embed_jobs(...) == []`，理由不是「让变异死」而是这句话本来就该由 handler 自己保证
+   （「这一跳没落成就不排下一跳」此前只由别处的回滚兜着）。**同一事务内的先后不需要并发就能观察**，
+   它不在下面那条「并发只能断语句形状」的排除之列。
+
+留痕两族（重切账目 / 分块层 note）不互相顶替、也不 early-return，与 PARSE 第 6 条同一形状：
+`reused / inserted / deleted` 三个数分开给（合成一个 EMBED 侧的账就对不上），note 逐条发因为
+`ChunkNote.ordinal` 要指到具体哪一块超了索引舒适区。**首切不发重切痕**（既无复用也无删除），否则每篇
+新文档自带一条噪声。两族 reason 的关键词刻意互斥（「重切」/「留痕」），测试按子串认族——共用关键词
+就让「两族并成一族」这个变异没有形状可红（一发即红，2026-12-12）。
+
+**并发那一维与 PARSE 同一取舍**：谓词挡覆盖断的是语句形状（WHERE 带 tenant + ` IN (` 且入口集取值
+出现在绑定参数里），两条否决靠 `moved_under_the_write` 在同连接同事务注入——**窗口真、来源假**，
+SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳那一段的实测结论）。
+
+16 发变异（2026-12-12 本机，暖 `__pycache__`，逐发单点改 `hop_chunk.py` 后跑
+`tests/test_workers_chunk.py` 48 条）：**首跑杀 15、存活 1，补断言后 16/16 全杀**。逐发数：
+摘 status 谓词 1、摘档位回读 1、`is_active` 写 True 2、attempt 写死第一轮 2、两支否决 reason 合并 1、
+内部自拼 `ChunkConfig()` 2、摘空计划闸 2、空计划顶用 `chunk_unstorable` 的码 2、快照计数改常量 1、
+两族痕共用 reason 1、推档目标改 `READY` 26、脏枚举不判 1、IR 四列少验 `ir_size_bytes` 1、
+留痕改 early-return 1、推档 UPDATE 顺手多写 `indexed_at` 1、排下一跳挪到推档之前 0（见上第 7 条）。
+脚本的替换式**不唯一或未命中即中止**，不静默跳过（一次跨行断词没命中就是靠这条发现的）。
+
+**未收口（2026-12-12 写下来，别读成已验）**：CHUNK 的三件真库事没量过——真 MySQL 8.4 上状态谓词实际
+挡住哪几档（SQLite 只给形状）；两个 worker 并跑同一版本时「前缀复用 + 删尾段」与本跳的状态谓词能否
+**各自独立成立**（用例分别断过，从未在真并发下同时跑，而交错出来的形状是撞 ordinal 唯一索引）；
+重放把已放行的块翻回不可见那个窗口有多长（本机同事务重排 ⇒ 窗口 0，真库取决于 EMBED 何时领走）。
+`rejected` 这一档现在是两个 handler 能产出的，**仍一次都没在真库上落过**。逐条见
+`docs/progress.md` 的「CHUNK 的替身级边界」。
+
+### 一跳一份的拆法（2026-12-12 步 H 落地）
+
+`handlers.py` 在步 G 末涨到 695 行（house 建议 200–400，上限 800），CHUNK 再进来就非拆不可。**按跳切**
+（`build_*` 每跳一份）而不是按「入口 / 私有件」切——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
+现状：`handlers.py` 172 行只放**两跳以上共用**的东西（六条口径 + `require_filled` /
+`require_job_id` / `resolve_document_id` 三个坐标守卫 + `EXPECTED_CHUNKS_KEY`），
+`hop_parse.py` 318 / `hop_chunk.py` 371 / `hop_embed.py` 124 / `hop_acl.py` 177。
+两条让拆变安全的既有门禁：事务配额表按 `workers/*.py` **非递归 glob** 用 AST 数调用，新文件自动落进
+默认 `(0, 0)`（不必加键，加提交就红）；Settings 禁 import 那道同样按 glob。共享件此前叫
+`_require_id` / `_resolve_document`，拆的时候一并去掉下划线（跨模块用就不是私有件了）。

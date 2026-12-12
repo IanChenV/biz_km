@@ -48,6 +48,7 @@ from __future__ import annotations
 from .acl_sync import AclSyncOutcome, AclSyncResult, sync_document_principals
 from .chunks import ChunkWriteResult, write_chunks
 from .errors import (
+    ChunkNothingToIndexError,
     ChunkNotIndexableError,
     ChunkUnstorableError,
     ChunkWriteStateError,
@@ -68,6 +69,7 @@ __all__ = [
     "AclSyncOutcome",
     "AclSyncResult",
     "ChunkNotIndexableError",
+    "ChunkNothingToIndexError",
     "ChunkSource",
     "ChunkTruth",
     "ChunkUnstorableError",

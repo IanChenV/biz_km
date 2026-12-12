@@ -213,7 +213,7 @@ def _positive_ids(ids: Iterable[int], what: str) -> tuple[int, ...]:
 
     - **挡 `bool`**：它是 `int` 的子类，不挡就会让请求体里的 `kb_ids=[true]` 静默变成
       `[0, 1]` 里的 `1`——用户拿到 1 号库的结果而不是一个 422。与
-      `acl/principals.py:principal_ref`、`workers/handlers.py:_require_id` 同一口径。
+      `acl/principals.py:principal_ref`、`workers/handlers.py:require_job_id` 同一口径。
     - **挡非正数**：`filters.py` 的 id 谓词只 `str(int(value))`，负数与 0 能拼进表达式且永不
       命中，inclusion 侧表现为「这个库没有结果」，exclusion 侧表现为「什么都没排掉」。
     - **挡浮点**：`int(3.7)` 静默截断，`[3.7, 3.2]` 还会互相吞掉——请求体里出现浮点本身就是

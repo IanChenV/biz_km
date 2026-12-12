@@ -61,7 +61,7 @@ from kb.services.storage import (
     store_raw,
 )
 from kb.workers import ClaimedJob, JobHandler, JobStateError, enqueue, run_once
-from kb.workers.handlers import build_parse_handler
+from kb.workers.hop_parse import build_parse_handler
 from storage_fakes import BUCKET, _s3_error, _StubStorage
 
 #: 领取时刻：naive UTC，与 `test_workers_handlers.py` 同一基准口径
@@ -101,7 +101,7 @@ _OTHER_COLUMNS: tuple[str, ...] = ("chunk_count", "indexed_at", "failure_reason"
 #: 「顺手多写一列」这个变异与它分不清。
 _AUTO_SET: frozenset[str] = frozenset({"updated_at"})
 
-#: 两种留痕的 reason。`handlers.py` 里的 `_REASON_*` 是给人读的中文，测试按**子串**认它
+#: 两种留痕的 reason。`hop_parse.py` 里的 `_REASON_*` 是给人读的中文，测试按**子串**认它
 #: （同 `test_workers_handlers.py` 的 `"缺 trigger" in str(...)`）——把文案抽成两边共享的常量，
 #: 就会让「改一句中文」红掉一条本想说「这两种痕互不顶替」的结构断言。
 REPARSE_HINT = "重解析"

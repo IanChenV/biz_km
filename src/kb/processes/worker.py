@@ -88,8 +88,9 @@ from ..services.indexing.acl_sync import AclSyncResult
 from ..services.storage import ObjectStorage, ObjectStoreConfig
 from ..vectorstore.client import open_client
 from ..workers.checks import WORKER_ID_MAX_LENGTH, require_worker_id
-from ..workers.handlers import build_acl_recompute_handler, build_embed_handler
 from ..workers.heartbeat import SessionFactory
+from ..workers.hop_acl import build_acl_recompute_handler
+from ..workers.hop_embed import build_embed_handler
 from ..workers.loop import LoopStop, LoopSummary, run_worker
 from ..workers.runner import JobHandler, unhandled_kinds
 

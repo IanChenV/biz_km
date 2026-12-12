@@ -84,7 +84,7 @@ from kb.vectorstore import schema as vs
 from kb.vectorstore.filters import ChunkVisibility
 from kb.workers import run_once
 from kb.workers.dispatch import dispatch_acl_change
-from kb.workers.handlers import build_acl_recompute_handler
+from kb.workers.hop_acl import build_acl_recompute_handler
 from server_gate import module_gate
 from storage_fakes import BUCKET, _StubStorage
 from stubs import DIM, MODEL, StubEmbedder, embedding_spec

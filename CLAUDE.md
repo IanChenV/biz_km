@@ -21,6 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `src/kb/services/agent/`、`llm/toolcall.py` | `rules/agent.md` | 图装配、四道闸、审计、MCP 桥 |
 | `src/kb/evaluation/`、`core/observability.py` | `rules/evaluation.md` | 事件账、金标闸、对账三态、测试门控表 |
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
+| `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
 | `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
@@ -124,10 +125,15 @@ make env-example # 由 Settings 反向生成 .env.example
 业务写端点 `POST /v1/documents` 已落（**只到替身级**：SQLite 文件库 + 内存桶，真 MySQL / 真 RustFS
 上零读数），第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz` 已真跑过；结算侧的永久失败
 通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在 `AppError.is_permanent` 而不是 `http_status`）
-也已落，同样只到替身级——`rejected` 这个 ENUM 值在真 MySQL 8.4 上还没落过一次。第一个业务
-handler（`build_parse_handler`，步 G）也已落：读原件 → 解析 → 写 IR → 一条 UPDATE 写 version 的
-七列，**一个状态字节都不写**（`VersionStatus` 没有 `PARSED` 档，「解析完了」的唯一证据是
-`ir_object_key` 非空），同样只到替身级，且**尚未注册进 `processes/worker.py`**（注册与四个 hop
-一起收敛在步 K）。仍在后面的是**查询侧**业务端点（检索/问答/授权写端）、其余三个 job kind 的
-handler 与注册点、`qa_message` 落库、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已实现 / 已在真服务端拿到读数」的分栏见 `docs/progress.md`；
-各模块仍未证的边界写在对应 `rules/*.md` 末尾。
+也已落，同样只到替身级——`rejected` 这个 ENUM 值在真 MySQL 8.4 上还没落过一次。导入链路的两个
+handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handler`（步 G）读原件 → 解析 → 写 IR →
+一条 UPDATE 写 version 的七列，**一个状态字节都不写**（`VersionStatus` 没有 `PARSED` 档，「解析完了」的
+唯一证据是 `ir_object_key` 非空）；`build_chunk_handler`（步 H）读 IR → 切分 → 写 `chunk` 表 →
+推 `INDEXING` 一档 + 同事务排 EMBED，块写成 `is_active=False`（可见性归 EMBED 结算翻）、空计划**判死**
+（第三个永久码 `chunk_nothing_to_index`）。两者同样**只到替身级**，且**都没注册进
+`processes/worker.py:build_handlers`**（那里今天仍只装 EMBED 与 ACL_RECOMPUTE；注册与四个 hop
+一起收敛在步 K）。六个 job kind 里还剩 `INDEX` 与 `REINDEX_ALL` 没有 handler。仍在后面的是**查询侧**
+业务端点（检索/问答/授权写端）、那两个 handler 与全部四个 hop 的注册点、`qa_message` 落库、
+P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已实现 / 已在真服务端拿到读数」的分栏见 `docs/progress.md`；
+各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
+它所属的小节走，别按位置找）。
