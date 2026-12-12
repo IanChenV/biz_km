@@ -81,6 +81,7 @@
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
 | `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
+| `state_conflict` | 409 | `StateConflictError` | `kb.services.ingest.states` |
 | `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
 | `chunk_unstorable` | 422 | `ChunkUnstorableError` | `kb.services.indexing.errors` |
 | `chunk_write_state` | 409 | `ChunkWriteStateError` | `kb.services.indexing.errors` |
@@ -96,10 +97,25 @@
 | `retrieval_error` | 500 | `RetrievalError` | `kb.services.retrieval.errors` |
 | `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | `kb.services.retrieval.errors` |
 | `ir_integrity_error` | 409 | `IrIntegrityError` | `kb.services.storage.ir_store` |
+| `raw_integrity_error` | 409 | `RawIntegrityError` | `kb.services.storage.raw_store` |
 | `object_not_found` | 404 | `ObjectNotFoundError` | `kb.services.storage.s3` |
 | `vectorstore_schema_drift` | 409 | `CollectionDriftError` | `kb.vectorstore.client` |
 | `job_lease_lost` | 409 | `LeaseLostError` | `kb.workers.errors` |
 | `job_state` | 409 | `JobStateError` | `kb.workers.errors` |
+
+两个 `*_integrity_error` 都是 409 且都是「MySQL 说对象在、存储说不是」，但**不合并成一个码**：
+`ir_integrity_error` 指向的是「重解析这一版」（IR 是派生物），`raw_integrity_error` 指向的是
+「请用户重传原件」（原件不可重建）。把两者合成一个码，运维要做的动作就得从错误之外推断。
+同理，`object_not_found`（404，「这个 key 压根没有」）与它们也不是一回事——走到 integrity 那一步
+说明库里已经记着位置，那是**两侧不一致**，409 才指向该修的那一侧。
+
+`state_conflict` 说的是「这一档不接受这一步」——上传受理里知识库已归档、或版本行停在
+上一跳没走完的档位。它是这一族 409 里**最靠外**的一个（另外几个是 `job_state` /
+`chunk_write_state` / `vector_write_state` / 两个 `*_integrity_error`），而 409 本身不携带
+「该去修谁」的信息，所以只能靠码分开：`job_state` 的处置是等租约过期或重领（不用人碰），
+`state_conflict` 的处置是改知识库档位或让管理员重跑那一版（必须人碰）。合成一格，
+「卡住的文档」列表里两种处置就会混成一条运维读不出动作的记录——与上面那两个 integrity
+码不合并是同一条理由。
 
 四个 `500`（`index_shape_error` / `retrieval_config_error` / `retrieval_error` 与兜底的
 `internal_error`）值得单独说一句：它们是**我方 bug** 的形状，不是「服务暂时不可用」。

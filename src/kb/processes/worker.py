@@ -19,8 +19,9 @@ P3-2 与 P5 两轮反复记着同一句欠账——「这套东西在库里能�
 - **1** = `FAILURES_EXHAUSTED`。含义只有一个，且必须只有一个：**让编排器重启它**。
   库里连续故障到上限时，原地继续跑只会把同一句报错刷满日志（`loop.py` 模块末段）。
   把它与 2 合成一个非零码，就分不清「该查配置」与「该查数据库」——而这两种排查的人不一样。
-- **2** = 装配失败：配置无效、handlers 装不出来、`--worker-id` 打错、**索引客户端**开不出来。
-  一次都没跑过的进程与跑坏了的进程不是一回事，运维手册上它们是两节。
+- **2** = 装配失败：配置无效（含对象存储那份翻不出来）、handlers 装不出来、`--worker-id` 打错、
+  **索引客户端或对象存储客户端**开不出来。一次都没跑过的进程与跑坏了的进程不是一回事，
+  运维手册上它们是两节。
 
   「连不上」只在这一段成立**一半**（2026-12-11 本机真跑实测）：`build_sync_engine` 是惰性的
   （`create_engine` 不发 SQL，`open_connections` 也不 preflight），所以 MySQL 不可达**不**退 2，
@@ -47,7 +48,7 @@ INDEX / REINDEX_ALL 四员的 job **不会被领走，也不会报错**，会安
 
 能证到哪一步要说清：`tests/test_process_worker.py` 全在假 `run_worker` / 假 client /
 内存 sink 上跑，验的是**装配与出口形状**（谁被调、传了什么标量、退出码怎么映）。
-「进程真的连着 MySQL 与 Milvus 跑通一条 job」不在其中——那是本机真跑清单要答的，
+「进程真的连着 MySQL、Milvus 与对象存储跑通一条 job」不在其中——那是本机真跑清单要答的，
 而「两个常驻 worker 并跑会不会互相抢行」仍归 `tests/test_workers_claim_mysql.py`。
 """
 
@@ -60,7 +61,7 @@ import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from types import FrameType
 
@@ -82,7 +83,9 @@ from ..llm.wiring import (
     embedding_retry_policy_from_settings,
     embedding_spec_from_settings,
 )
+from ..services import storage as object_storage
 from ..services.indexing.acl_sync import AclSyncResult
+from ..services.storage import ObjectStorage, ObjectStoreConfig
 from ..vectorstore.client import open_client
 from ..workers.checks import WORKER_ID_MAX_LENGTH, require_worker_id
 from ..workers.handlers import build_acl_recompute_handler, build_embed_handler
@@ -96,6 +99,7 @@ __all__ = [
     "EXIT_GREEN",
     "EXIT_UNAVAILABLE",
     "EXIT_UNHEALTHY",
+    "Connections",
     "StopChannel",
     "WorkerArgs",
     "build_handlers",
@@ -279,30 +283,73 @@ def build_handlers(
     }
 
 
+@dataclass(frozen=True, slots=True)
+class Connections:
+    """进程级的外部资源。四个字段都要**具名**取，理由各不相同。
+
+    不用四元组：`session_factory` 之外有三个都是客户端对象，位置写反（把索引客户端与存储
+    客户端互换）不报错也不改变类型，只有到第一次真调用才炸——而那次调用在 worker 里是
+    某条 PARSE 作业，报错会指向 handler 而不是装配根。
+
+    `store_bucket` 取的是**桶名字符串**而不是整个 `ObjectStoreConfig`：作业期唯一需要的是
+    `RawLocation.bucket`（`document` 表没有桶名列，见 `tests/test_storage_raw_store.py`），
+    而把 config 传下去等于让每个持有者都摸得到凭据字段。
+    """
+
+    session_factory: SessionFactory
+    index_client: MilvusClient
+    store_client: ObjectStorage
+    store_bucket: str
+
+
 @contextmanager
 def open_connections(
     settings: Settings,
-) -> Iterator[tuple[SessionFactory, MilvusClient]]:
-    """开两条外部连接，交给调用方，退出时**逐个关掉**（谁开的谁关）。
+    store_config: ObjectStoreConfig,
+) -> Iterator[Connections]:
+    """开三样外部资源（MySQL 引擎、索引客户端、对象存储客户端），退出时**逆序**释放。
 
-    `open_client` 每次调用都新建一个客户端（事实 10），所以这个 contextmanager 的存活期
-    就是客户端的存活期——常驻进程里只开一次，不是每条 job 一个。
+    索引那个 `open_client` 每次调用都新建一个客户端（事实 10），所以这个 contextmanager 的
+    存活期就是三个客户端的存活期——常驻进程里只开一次，不是每条 job 一个。
 
-    两种失败形状分开处理：`open_client` 抛错时引擎已经建好了，必须就地 dispose 再透传，
-    否则一次「地址配错」在进程被重启前会一直占着一个连接池；而 `yield` 之后的清理走
-    `finally`，让作业抛出的异常照样带着 traceback 出去，不被「关不干净」顶掉。
+    用 `ExitStack` 而不是两段 `finally`，靠的是它的三条性质，逐条都是手写版本给不了的：
+
+    1. **后开的先关**（LIFO）。引擎最先建、最后 dispose，`Session` 才可能在释放前还回连接。
+    2. **某个清理抛错不会跳过后面的**。写成 `finally: a.close(); b.dispose()` 时，`a.close()`
+       一抛，`b.dispose()` 那一行根本不会执行——一次退出期的连接池异常就变成永久泄漏。
+    3. **中途开不出来就把已经开掉的部分退掉**。`object_storage.open_client` 抛错时引擎与索引
+       客户端都在栈上，`close()` 会把它们收走；手写版本要为每个新资源补一对
+       `except BaseException: 前面全部释放; raise`，加第三个资源就漏一处。
+
+    两个 `open_client` 同名不同物（索引那个在 `vectorstore/client.py`，存储那个在
+    `services/storage/`），所以后者一律带 `object_storage.` 前缀取——与 `vectorize.py` 里
+    `vc.` / `vs.` 是同一套写法。存储那个还有一条要记住：**它不发请求**（`s3.py` 文件头），
+    挂进装配里因此不构成「启动时验过对象存储可用」，那句话只能在真打一发请求之后主张。
+    对象存储也**不进** `/readyz`（读链路不需要 IR 回读，把它判成 degraded 会让 503 与
+    「问答不可用」脱钩）。
     """
-    engine: Engine = build_sync_engine(settings)
+    stack = ExitStack()
     try:
-        client = open_client(settings)
+        engine: Engine = build_sync_engine(settings)
+        stack.callback(engine.dispose)
+        index_client = open_client(settings)
+        stack.callback(index_client.close)
+        store_client = object_storage.open_client(store_config)
+        stack.callback(object_storage.close_client, store_client)
+        session_factory = build_session_factory(engine)
     except BaseException:
-        engine.dispose()
+        stack.close()
         raise
+
     try:
-        yield build_session_factory(engine), client
+        yield Connections(
+            session_factory=session_factory,
+            index_client=index_client,
+            store_client=store_client,
+            store_bucket=store_config.bucket,
+        )
     finally:
-        client.close()
-        engine.dispose()
+        stack.close()
 
 
 class StopChannel:
@@ -400,9 +447,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     次序是旗标 → 配置 → 连接 → 装配 → 循环，每一段的失败都退 2 并写一行原因到 stderr；
     只有真的跑过循环之后才可能拿到 0 或 1。
 
-    「连接」段兜的是**索引**客户端（`open_client` 真建连接），MySQL 那一路是惰性的：
-    库不可达时装配成功，失败发生在循环里，于是 `--max-rounds` 到点会退 **0** 而不是 2。
+    「连接」段兜的是**索引**与**对象存储**两个客户端（`open_client` 真建连接），MySQL 那一路是
+    惰性的：库不可达时装配成功，失败发生在循环里，于是 `--max-rounds` 到点会退 **0** 而不是 2。
     读退出码的人要配 `failures` 与 `last_failure` 一起看，别把「退 0」读成「库是通的」。
+
+    资源的作用域与循环的作用域**必须交叠**：`Connections` 在 `run_worker` 返回之前不能释放，
+    否则 handler 拿到的是一批已关的客户端（形状见 `tests/test_process_worker.py` 里那条
+    「循环跑的时候三样都还开着」）。所以两个 `with` 是套着的而不是并排的。
     """
     try:
         args = parse_args(argv)
@@ -417,6 +468,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"配置无效：{_describe(exc)}\n")
         return EXIT_UNAVAILABLE
 
+    # 对象存储的配置翻译也归「配置」段，且排在 `setup_logging` 之前：所有配置类失败都要在日志
+    # 装好之前落到 stderr，否则一次坏配置只剩一行 JSON 让人去翻等级。
+    # 这一行带原文而上面那行不带，判据是**报错里回显的是什么**：`ObjectStoreConfig` 只回显
+    # endpoint / 桶名与凭据的**字节长度**（`_validate_credentials` 刻意不打串），所以原文可行动；
+    # pydantic 的 `ValidationError` 会回显提交值，那一路仍只取类型名（`_describe` 的口径）。
+    try:
+        store_config = ObjectStoreConfig.from_settings(settings)
+    except Exception as exc:
+        sys.stderr.write(f"配置无效：对象存储：{type(exc).__name__}：{exc}\n")
+        return EXIT_UNAVAILABLE
+
     # P5 记的那条债在这一行销账：发射器此前没有入口，`setup_logging` 在 worker 进程里
     # 根本没人调用，而 structlog 未 configure 时默认阈值是 WARNING——`emit` 的账会被静默丢弃。
     setup_logging(settings.log_level)
@@ -429,31 +491,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         heartbeat=args.heartbeat,
     )
 
-    try:
-        with open_connections(settings) as (session_factory, client):
-            handlers = build_handlers(settings, client=client, sinks=build_sinks())
-    except Exception as exc:
-        sys.stderr.write(f"连接不可用：{_describe(exc)}\n")
-        return EXIT_UNAVAILABLE
+    # 这个栈必须**罩住循环**：`open_connections` 在自己的 `with` 退出时就释放三样资源，而 handler
+    # 是在循环里被调用的。写成「连接段与循环段并排的两个 with」就是 P6 第二轮探查抓出来的那个作用域
+    # 错——装配成功、循环里拿到已关的客户端，形状与「上游坏了」无法区分。
+    with ExitStack() as stack:
+        try:
+            conns = stack.enter_context(open_connections(settings, store_config))
+            handlers = build_handlers(settings, client=conns.index_client, sinks=build_sinks())
+        except Exception as exc:
+            # 从 with 里 `return` 照样解栈，所以「配置阶段之后才失败就不释放」这个形状不成立
+            sys.stderr.write(f"连接不可用：{_describe(exc)}\n")
+            return EXIT_UNAVAILABLE
 
-    sys.stdout.write(render_unclaimed(unhandled_kinds(handlers)))
+        sys.stdout.write(render_unclaimed(unhandled_kinds(handlers)))
 
-    channel = StopChannel()
-    session: Session = session_factory()
-    try:
-        with handled_signals(channel):
-            summary = run_worker(
-                session,
-                worker_id=args.worker_id,
-                handlers=handlers,
-                sleeper=channel.sleep,
-                should_stop=channel.should_stop,
-                max_rounds=args.max_rounds,
-                # 心跳要的是**工厂**：每拍一个新 Session，且提交在另一条连接上
-                heartbeat_session_factory=session_factory if args.heartbeat else None,
-            )
-    finally:
-        session.close()
+        channel = StopChannel()
+        session: Session = conns.session_factory()
+        try:
+            with handled_signals(channel):
+                summary = run_worker(
+                    session,
+                    worker_id=args.worker_id,
+                    handlers=handlers,
+                    sleeper=channel.sleep,
+                    should_stop=channel.should_stop,
+                    max_rounds=args.max_rounds,
+                    # 心跳要的是**工厂**：每拍一个新 Session，且提交在另一条连接上
+                    heartbeat_session_factory=conns.session_factory if args.heartbeat else None,
+                )
+        finally:
+            session.close()
 
     sys.stdout.write(render_unclaimed(summary.unhandled))
     logger.info(

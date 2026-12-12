@@ -2,7 +2,9 @@
 
 三条会静默出错的约定，改这个文件前先读：
 
-1. **对象键只由整数 id 组成**（`ir/{tenant}/{document}/{version}/ir.json`），不含原始文件名。
+1. **对象键只由整数 id 组成**，不含原始文件名。两类键都是这个形状
+   （`ir/{tenant}/{document}/{version}/ir.json` 由本模块产，
+   `raw/{tenant}/{document}/source` 由 `raw_store` 产，段数不同是刻意的，见那边的文件头）。
    文件名进 key 会同时带来路径穿越面与日志泄漏面（文件名常含人名 / 项目名），而且同一文档
    换名重传会落两个对象，`DocumentVersion.ir_object_key` 与真相脱钩。
 2. **错误分两类**：「这个 key 不存在」（`ObjectNotFoundError`，404）与「存储此刻不可用」
@@ -19,7 +21,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from io import BytesIO
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, runtime_checkable
@@ -38,6 +40,8 @@ __all__ = [
     "ObjectResponse",
     "ObjectStorage",
     "build_ir_object_key",
+    "close_client",
+    "delete_bytes",
     "ensure_bucket",
     "fetch_bytes",
     "open_client",
@@ -171,13 +175,38 @@ def build_ir_object_key(*, tenant_id: int, document_id: int, version_id: int) ->
 
 
 def open_client(config: ObjectStoreConfig) -> Minio:
-    """按值对象建客户端。凭据形状已由 `ObjectStoreConfig.__post_init__` 校验。"""
+    """按值对象建客户端。**它不发请求**——凭据形状已由 `ObjectStoreConfig.__post_init__`
+    校验，但「端点不可达 / 凭据被轮换掉」要到第一次真调用才暴露。所以把它挂进装配里
+    **不构成**「启动时验过对象存储可用」，那句主张只能在真打一发请求后说。
+    """
     return Minio(
         endpoint=config.endpoint,
         access_key=config.access_key,
         secret_key=config.secret_key,
         secure=config.secure,
     )
+
+
+def close_client(client: Minio) -> None:
+    """尽力释放客户端底层的连接池。退出路径上的清理，不是协议的一部分。
+
+    三条实测决定了这个函数的形状（minio 7.2.20 + urllib3 2.8.0，2026-12-12 本机量过）：
+    `Minio` **没有** `close()`，所以不能写 `client.close()`；连接池挂在私有属性 `_http` 上，
+    那个是 `urllib3.PoolManager`，有 `clear()`；而 `_http` 是 SDK 的内部实现，没有任何公开
+    契约说它在下一版还叫这个名字。因此这里是「认得就清，认不出就什么都不做」——一次退出期的
+    清理失败不该让常驻进程带上非零状态，而「属性被改名」正是它最确定的失败方式。
+
+    两个不要：不要把它当资源泄漏的解药（真正的兜底是进程退出，池随连接一起没）；不要把它加进
+    `ObjectStorage` 协议（加进去 `Minio` 立刻不再满足协议，`_MINIO_SATISFIES_PROTOCOL` 那行
+    静态哨兵会红，而替身也没有义务实现一个测试用不上的方法）。
+    """
+    pool = getattr(client, "_http", None)
+    clear = getattr(pool, "clear", None)
+    if not callable(clear):
+        return
+    # 退出路径上的清理失败没有可行动作：日志留在调用方（worker 的关停账），这里不吞出第二种形态
+    with suppress(Exception):
+        clear()
 
 
 def ensure_bucket(client: ObjectStorage, *, bucket: str) -> None:
@@ -231,6 +260,19 @@ def fetch_bytes(client: ObjectStorage, *, bucket: str, key: str) -> bytes:
         client.get_object(bucket, key) as response,
     ):
         return response.read()
+
+
+def delete_bytes(client: ObjectStorage, *, bucket: str, key: str) -> None:
+    """删对象。**不返回「删掉了没有」**——这两个字面值在这一层都撒不了谎：
+
+    2026-12-08 在 RustFS 1.0.7 上实测，删一个不存在的 key 不报错（幂等 204）。于是返回
+    `True` 只能说明「请求成功」，说明不了对象曾经存在；返回 `False` 则需要一个前置的存在性读，
+    而那次读与删除之间照样有竞态。所以调用方要确认删干净只能**回读**，不是看这里的返回。
+    把它设计成布尔的冲动通常来自「想让清理任务统计删了几个」——那个数应该是回读得到的差额，
+    不是请求计数。
+    """
+    with _translate(f"删除对象失败 bucket={bucket} key={key}"):
+        client.remove_object(bucket, key)
 
 
 def _classify(exc: S3Error, context: str) -> AppError:

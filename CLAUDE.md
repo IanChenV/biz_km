@@ -427,15 +427,20 @@ ordinal, detail)`），而 `_FINGERPRINT_FORMAT` 只掺在首段里代表「字�
 
 ### 入库写路径（`services/indexing`，P3-2 第一轮）
 
-这一层是 ORM 之前最后一站，也是唯一**允许**在签名里出现 `Session` 与模型类的服务层（分块层
-刻意不允许）。两条已定的边界：
+这一层是 ORM 之前最后一站。**「只有 `indexing` 的签名里能出现 `Session` 与模型类」是旧口径，
+已不成立**：实测 `acl/{index_state,materialize}`、`agent/context`、`generation/answer`、
+`indexing/{chunks,inventory,vectorize}`、`retrieval/{citations,citations_rows,principals}`、
+`ingest/intake` 共十一个服务模块都收 `session: Session`，且全仓**没有**任何 AST 门禁执行那句话。
+准确形状是：`Session` 与 ORM 模型允许出现在**服务层**（`services/**`），而 `chunking` /
+`parsing` / `evaluation` 三个纯函数层不得出现（分块层刻意不允许，理由见上一节）。两条已定的边界：
 
 - **同步 `Session`，不是 `AsyncSession`**。理由不是省事：`aiosqlite` 未安装（`uv.lock` 零命中），
   异步 DB 代码在现有 `db_session` fixture 上一行都跑不了，与本轮「每行新代码真跑真断」直接冲突；
   入库天然是独立 worker 进程，`Settings.mysql_sync_dsn` 已存在（`migrations/env.py:24` 在用），
-  `pymilvus.MilvusClient` 本身也是同步客户端。Web 侧继续用 `core/db.py` 的异步引擎，互不牵动。
-  翻案条件写在 `indexing/__init__.py` 的 docstring 里（装 aiosqlite 且 worker 改异步），
-  别把它当疏漏「顺手修成 async」。
+  `pymilvus.MilvusClient` 本身也是同步客户端。**HTTP 侧也走同一条同步通路**——`core/db.py` 的
+  异步四件套已在 P6 第一轮删除（`core/db_sync.py`），全仓只剩一条 Session 装配；`aiomysql`
+  从直接依赖退场是本轮里程碑 E。翻案条件写在 `indexing/__init__.py` 与 `core/db_sync.py` 的
+  docstring 里（装 aiosqlite **且**服务层签名改异步，两处一起动），别把它当疏漏「顺手修成 async」。
 - **`config_digest` 由调用方显式传入**，写路径不 `ChunkConfig.from_settings`：后者会把
   `Settings` 拽进服务层，正是分块层那条边界的反面。构造期用 `_SHA256_HEX_RE` 钉 64 位小写十六进制
   （写坏它等于把重切闸换成噪声：大写或短串永远不等于任何 `digest()` 的输出，那批行会被反复判成
@@ -1094,8 +1099,11 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   基础设施故障伪装成内容缺失正是 `pipeline.py` 花力气避免的形状；`FAIL_FAST`（认证 / 参数 / 内容审查）
   原样上抛，只有 `REFUSE_WITH_SOURCES` 变 `model_exhausted` 并交出来源；交接后的失败看**有没有正文**：
   有则 `stream_aborted` 交半截真答案（那半截往往正是答案），一个字都没有是 502 而不是话术。
-- **本轮已认的两条有损项**（不是 bug，缺的都是 P6 的出口）：`degraded_codes` **没有对应的列**
-  （只进响应 meta 与日志，落库的是派生的 `is_degraded`）；`load_citations` 的 `DropReason` 分布既不到
+- **本轮已认的两条有损项**（不是 bug，缺的都是 P6 的出口）：`degraded_codes` **当时没有对应的列**
+  （只进响应 meta 与日志，落库的是派生的 `is_degraded`）——**这一条已由迁移 `0004_qa_degraded_codes`
+  补上**（`qa_message.degraded_codes JSON NOT NULL`，默认空 list），所以今天缺的不再是列而是
+  **写者**：`qa_message` 全仓仍零 ORM 构造点，落库通路属 P6 的 QA 持久化那一笔；
+  `load_citations` 的 `DropReason` 分布既不到
   `AnswerOutcome` 也不到日志——「召回了但引用全被摘掉」今天只能说出 `all_citations_dropped` 这一句，
   说不出摘掉的原因。两者与 P6 的响应装配、观测面一起补。
 
@@ -1123,13 +1131,13 @@ key**，见「模型接入」——换端点后**只重认了其中一半**：�
   手工试参数时容易把它误读成「这个网关拒 `enable_thinking`」——本次第一轮就是这么撞上的。
 
 以下**仍未实测**：DashScope 是否真发 SSE keepalive（不发则 `inter_chunk_seconds` 的实际松紧不同）、
-rerank 服务端 `documents` 的条数与长度上限（**这把 key 到不了 rerank 通路**，根因见「模型接入」：
-token-plan 上五个 rerank 名（含公网标准名 `gte-rerank` / `qwen3-rerank`）全回 `404 Model not exist`，
-而 `/compatible-api/v1/reranks` 在那台是裸 404；文档给的两台向量主机 `maas.qianwenaiapi.com` 与
-`cn-beijing.maas...` 对这把 key 一律 401。顺带一条**未经实测的形状提示**：重排接口自己带一个
+rerank 服务端 `documents` 的条数与长度上限（**通路本身已通**——2026-12-11 换按量计费的普通 key 后
+两条重排路由都拿到了逐位相同的分值，见「模型接入」；token-plan 那把 key 上「五个 rerank 名全回
+`404 Model not exist`」是**换 key 之前**的读数，只留判别方法。未量的是**上限**这一件事本身）。
+顺带一条**未经实测的形状提示**：重排接口自己带一个
 `instruct` 参数（问答检索 vs 语义等价，FAQ 场景文档显式给了不同指令），而 `llm/rerank.py` 现在
 不传它，取的是上游默认策略——真要调排序质量，这是我们没在用的一个旋钮，且它与 `documents`
-上限同属「接上真 rerank 那一轮再一起验」的清单）、
+上限同属「拿真上游量一轮再回来定口径」的清单）、
 真流断开时 `OpenAITimeoutError` 落进分类表的哪一支。按 `tools/probe_embeddings.py` 的形状留了
 手工探针的位置，本轮没有产出新探针——它与 REST 入口同属 P6。
 
@@ -1351,7 +1359,8 @@ token-plan 上五个 rerank 名（含公网标准名 `gte-rerank` / `qwen3-reran
 `tools/list_changed` 通知、`stdio` 与 `streamable_http` 的真实行为。**已认的有损项**：订单字段形状没有
 任何真实依据（是为验「多业务工具注册表」而造的第二个形状，不是对外契约）；限额是全公司一张表（真实
 标准按职级 / 城市 / 舱位分档）；`ToolExecutionError.detail` 的上游原文在这一层没有日志出口，与 P4 记的
-`degraded_codes` 无列、`DropReason` 分布不出门同属 P6 观测面。
+`DropReason` 分布不出门同属 P6 观测面（P4 那三条里的「`degraded_codes` 无列」已被迁移 `0004` 解掉，
+见「生成半边的跨层规矩」那条）。
 
 ### 评测与可观测的跨层规矩（P5 第一轮：`core/observability.py` + `services/indexing/inventory.py` + `evaluation/**` + `tools/{reconcile_index,probe_llm_judge,probe_token_calibration}.py` + `vectorstore/client.py` 的一致性档）
 
@@ -1422,9 +1431,13 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   第六类事件一辈子不出现在日志里），而字段形状漂移**只拒发**（账已算出来，发不出去是发射器的问题）；
   保留键 `event` / `level` / `timestamp` 必须挡，因为 `log.info(name, event=...)` **不是覆盖而是崩**
   （实测 `TypeError: got multiple values for argument 'event'`）；structlog 被 `configure()` 之前默认
-  阈值是 **WARNING**，`logger.info(...)` 会被静默丢弃，而本仓至今**没有 worker 入口脚本**（P6 名下）
-  ⇒ 自建一条 `wrap_logger` 链固定 INFO，但**共用** `LOG_JSON_RENDERER` 实例，否则两条链的
-  `ensure_ascii` 口径分叉，同一条 grep 在两边命中不同。
+  阈值是 **WARNING**，`logger.info(...)` 会被静默丢弃，而本轮交付时**连 worker 入口脚本都还没有**
+  （「谁去调 `setup_logging`」这件事无主）⇒ 自建一条 `wrap_logger` 链固定 INFO，但**共用**
+  `LOG_JSON_RENDERER` 实例，否则两条链的
+  `ensure_ascii` 口径分叉，同一条 grep 在两边命中不同。**那条「没有入口脚本」的债已在 P6 第一轮销账**
+  （`processes/worker.py` 调 `setup_logging(settings.log_level)`），而 `wrap_logger` 这条链**照样留着**：
+  它管的是没走进程入口的场合（测试、`tools/` 脚本、任何 import 了 observability 却没 configure 的
+  进程），别因为「现在有入口了」就把它改回依赖全局 `configure()`。
 - **事件字段名按「等于未来列名」设计，正文列除外**：`AnswerOutcome.column_values()` 含 `content`
   与带 `text` 的 `citations`，原样进日志就是未脱敏输出，所以 `answer` 事件的口径是「标量列同名，
   正文列换成读数」（`content_chars` / `citations_count`），并由哨兵串用例反证答案正文、引用正文、
@@ -1446,8 +1459,11 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   今天**零生产调用方**。
 - **评测内核只向下依赖，读库的那一步不在 `evaluation/`**：`kb.evaluation` 全树不 import
   `kb.core.config`（阈值/网格走常量）、非 `tools/` 树不得 import `kb.tools`、不 import `kb.api`；
-  门禁 AST **数节点**不按子串（这几份 docstring 成段写着被禁名字）。`Session` 与模型类只允许出现在
-  `services/indexing`（与分块层那条边界同源），所以对账的真相源侧清单住
+  门禁 AST **数节点**不按子串（这几份 docstring 成段写着被禁名字）。**「`Session` 与模型类只允许
+  出现在 `services/indexing`」是旧口径且已不成立**（见「入库写路径」一节：十余个服务模块都收
+  `session: Session`，且全仓没有执行那句话的门禁）——承重的那一条是**本条有门禁、那条没有**：
+  `evaluation/` 全树不得出现 `Session` 与 ORM 模型（`test_eval_layering.py` 按 AST 执行），
+  所以对账的真相源侧清单住
   `services/indexing/inventory.py`，`evaluation/reconcile.py` 只收值对象。**别把它与 `vectorize.py`
   的读者合并**：那边是写入协议的一部分（按 version 取数、要 `text` / `text_sha256` 判「向量可复用」、
   要求版本行存在），这边是只读的对账投影（按 document 覆盖**全部版本**、只要坐标与可见性），
@@ -1592,8 +1608,9 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   `instruct` 参数仍未在用；
   `ef_search` 轴的离线不可观测性
   （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上
-  未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`degraded_codes` 无列、`DropReason`
-  分布不出门、`audit_log` 无读端仍属 P6 观测面；`dispatch_acl_change` 仍零生产调用方。
+  未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`DropReason`
+  分布不出门、`audit_log` 无读端仍属 P6 观测面（本轮记的「`degraded_codes` 无列」已由迁移 `0004`
+  解掉，缺的换成「`qa_message` 零写者」）；`dispatch_acl_change` 仍零生产调用方。
 
 ### HTTP 层约定
 
@@ -1749,8 +1766,9 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
 - **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
   `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
   **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7）、
-  outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库、SSE 外吐
-  （加 `on_delta=` 即可，返回类型不用改）、`degraded_codes` 列化、metrics 端点、认证 / 限流 /
+  outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
+  的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者）、SSE 外吐
+  （加 `on_delta=` 即可，返回类型不用改）、metrics 端点、认证 / 限流 /
   CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
   说话」本轮已改指 `core/db_sync.get_session` 与 `workers/loop.run_once`。
 - **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈

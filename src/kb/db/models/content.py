@@ -70,6 +70,13 @@ OBJECT_KEY_MAX_LENGTH = 1024
 # 十六进制 sha256 恒为 64 字符。向量侧的 text_sha256 用同一个口径，
 # 避免「MySQL 存得下、Milvus 装不下」这类只在重灌时暴露的分歧
 SHA256_HEX_MAX_LENGTH = 64
+# `document.file_name` 与 `document.title` 的列宽，也就是下面两处 `String(512)` 的**唯一**声明处。
+# 受理层要按它判长度（不是截断）：列宽是我们自己声明的，越过去在真库上是 1406，
+# 而那条报错发生在 INSERT 上、看不出是「客户端给了超长文件名」还是「代码写坏了」。
+# 「常量确实等于列宽」由 `tests/test_ingest_intake.py` 按列名机器比对（同 `workers/checks.py`
+# 那三个常量的做法，只是那张表住在这里）。
+FILE_NAME_MAX_LENGTH = 512
+TITLE_MAX_LENGTH = 512
 
 
 class ModelProfileRecord(TimestampMixin, Base):
@@ -161,7 +168,7 @@ class Document(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Base):
     kb_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("knowledge_base.id", ondelete="RESTRICT"), nullable=False, index=True
     )
-    title: Mapped[str] = mapped_column(String(512), nullable=False)
+    title: Mapped[str] = mapped_column(String(TITLE_MAX_LENGTH), nullable=False)
     source: Mapped[str] = mapped_column(
         enum_column(DocumentSource), nullable=False, default=DocumentSource.UPLOAD.value
     )
@@ -171,13 +178,16 @@ class Document(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Base):
     acl_level: Mapped[str] = mapped_column(
         enum_column(AclLevel), nullable=False, default=AclLevel.DEPARTMENT.value
     )
-    # 归属部门在发布时定住，不从 created_by 的当前主部门推导：导入者调岗后，
-    # 已发布文档的范围跟着漂移等于悄悄扩权。部门被撤销时置空，重算按「无部门可见」
-    # 收敛（fail-closed），需要管理员显式改归属，见 services/acl/principals
+    # 归属部门在**受理落库时**从上传人的主部门快照进来，此后不再跟着 `user.primary_dept_id` 现值
+    # 走：导入者调岗后已发布文档的范围跟着漂移等于悄悄扩权（也等于悄悄收权），两种都该是显式动作。
+    # 快照点为什么在受理而不在发布/激活：ACL 物化跑在 CHUNK 跳（`services/acl/materialize.py`
+    # 读的就是这一列），等激活再填会让第一次物化读到 NULL 而**静默**收窄成「仅作者可见」。
+    # 部门被撤销或指向别租的脏值时置空（`intake._resolve_owner_dept` 的部门有效性读），
+    # 重算按「无部门可见」收敛（fail-closed），需要管理员显式改归属，见 services/acl/principals
     owner_dept_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("department.id", ondelete="SET NULL"), index=True
     )
-    file_name: Mapped[str | None] = mapped_column(String(512))
+    file_name: Mapped[str | None] = mapped_column(String(FILE_NAME_MAX_LENGTH))
     mime_type: Mapped[str | None] = mapped_column(String(128))
     size_bytes: Mapped[int | None] = mapped_column(BigInteger)
     # 原文件在对象存储里的位置；MySQL 只存坐标，不存内容

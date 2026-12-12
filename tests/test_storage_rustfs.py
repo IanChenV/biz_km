@@ -9,6 +9,12 @@
 RustFS 1.0.7 互通、覆盖写是不是真覆盖、删不存在的 key 报不报错。这三件事在生产里都以
 「偶发丢失 / 陈旧副本」的形态出现，而在桩件里永远绿（见 CLAUDE.md「验证结论要分层」）。
 
+`raw_store` 的四条操作（建键 / 存 / 读 / 删）也在这一层真跑一遍，替身级用例在
+`test_storage_raw_store.py`。这里只补**只有服务端能回答**的那几件：对象头里的 content-type
+实际是什么、桶有没有开版本控制（它决定「重传覆盖」与「删除即消失」是否成立）、以及缺 key 时
+服务端回的码是不是我们 `_MISSING_OBJECT_CODES` 里那个 `NoSuchKey`（回别的码就等于把一次
+「行在对象不在」路由成可重试的上游故障）。
+
 凭据只来自环境变量 / `.env`，本文件里没有任何默认密钥，断言也不回显凭据。
 """
 
@@ -21,6 +27,7 @@ from io import BytesIO
 from typing import Any
 
 import pytest
+from minio.error import S3Error
 
 from kb.core.config import Settings
 from kb.core.errors import UpstreamError
@@ -29,6 +36,13 @@ from kb.services.parsing.encoding import DecodedText
 from kb.services.parsing.markdown import parse_markdown
 from kb.services.storage.config import ObjectStoreConfig
 from kb.services.storage.ir_store import IrLocation, load_ir, store_ir
+from kb.services.storage.raw_store import (
+    RawIntegrityError,
+    build_raw_object_key,
+    delete_raw,
+    load_raw,
+    store_raw,
+)
 from kb.services.storage.s3 import (
     ObjectNotFoundError,
     build_ir_object_key,
@@ -64,6 +78,14 @@ def demo():
 #: 固定 id：重跑覆盖同一对象，不会在桶里堆测试垃圾
 IDS = {"tenant_id": 900_001, "document_id": 900_002, "version_id": 900_003}
 
+#: 原件键按文档建（`raw_store` 口径 1），所以这里没有版本段可传
+RAW_KEY = build_raw_object_key(tenant_id=IDS["tenant_id"], document_id=IDS["document_id"])
+
+#: 原件的真实形状：不是文本。含 NUL、非 UTF-8 高位字节与 zip 魔数，约 256KiB。
+#: 拿一段中文当样本会漏掉两类只有二进制才暴露的错——服务端按 content-type 转码，
+#: 以及 SDK 在长度与实发字节不一致时的静默截断。
+RAW_SAMPLE = bytes(range(256)) * 1024 + b"\x00PK\x03\x04"
+
 
 def _settings() -> Settings:
     return Settings()
@@ -95,7 +117,7 @@ def client() -> Iterator[Any]:
     yield raw
     # 清场：测试对象留在桶里会让「列表计数」类断言变成假绿。
     # 已实测 RustFS 删不存在的 key 不报错，所以这里不需要存在性判断。
-    for key in (*_PROBE_KEYS, build_ir_object_key(**IDS)):
+    for key in (*_PROBE_KEYS, build_ir_object_key(**IDS), RAW_KEY):
         raw.remove_object(config.bucket, key)
 
 
@@ -228,3 +250,125 @@ def test_bucket_creation_is_visible_to_a_second_client(client: Any) -> None:
 
     ensure_bucket(second, bucket=config.bucket)
     assert second.bucket_exists(config.bucket)
+
+
+# ---------------------------------------------------------------- 原件（raw_store 四条操作）
+
+
+def test_raw_bytes_round_trip_through_the_real_server(client: Any) -> None:
+    """store + load 在真服务端把一份**二进制原件**走一遍。
+
+    桩件证不了的两件事在这里才成立：SigV4 真打通过（替身没有签名这一层），以及 `put_bytes`
+    写的 `length` 与实发字节一致。后者是刻意的断法——长度写错时 SDK 的表现是「静默截断或卡住」
+    （见 `s3.py`），而截断后的字节照样能算出一个 sha256，只是与我们记的那个不同，于是
+    「列 `file_sha256` 可信」这句话在截断发生时就是假的。所以断**回读逐字相等**，
+    再拿服务端的 `content-length` 做第三方核对。
+    """
+    config = _config()
+
+    location = store_raw(
+        client,
+        payload=RAW_SAMPLE,
+        bucket=config.bucket,
+        tenant_id=IDS["tenant_id"],
+        document_id=IDS["document_id"],
+    )
+    stat = client.stat_object(config.bucket, location.object_key)
+
+    assert load_raw(client, location) == RAW_SAMPLE
+    assert location.sha256 == hashlib.sha256(RAW_SAMPLE).hexdigest()
+    assert stat.size == location.size_bytes == len(RAW_SAMPLE)
+
+
+def test_the_object_header_is_ours_not_a_client_claimed_mime(client: Any) -> None:
+    """口径 2（mime 不进对象头）的实证。
+
+    桩件记下的是**我们传给 SDK 的 kwargs**，只有服务端能说「SDK 真发出去了、网关真照原样回」。
+    断字面值而不是断「不等于某个客户端报上来的类型」：如果 RustFS 或 SDK 把它换成别的写法
+    （S3 对未声明类型的常见值是 `binary/octet-stream`），这条会红，那正是要人看一眼的时刻——
+    预签名下载那天，浏览器拿到的就是这一个头。
+    """
+    config = _config()
+
+    store_raw(
+        client,
+        payload=RAW_SAMPLE,
+        bucket=config.bucket,
+        tenant_id=IDS["tenant_id"],
+        document_id=IDS["document_id"],
+    )
+    stat = client.stat_object(config.bucket, RAW_KEY)
+
+    assert stat.content_type == "application/octet-stream"
+
+
+def test_re_uploading_the_same_document_replaces_the_object(client: Any) -> None:
+    """按文档建键的全部理由是「重传覆盖」，而这只有在真桶上才验得出来。
+
+    桩件里那是一次 dict 赋值；真服务端可能是「另存一个版本、把当前指针挪过去」。那个形状
+    坏得很难看：`load_raw` 读到陈旧那份，`document.file_sha256` 记的是新的，两侧对不上，
+    而它**只在重传之后**出现——第一轮跑测永远看不见。所以列举 + 回读内容 + 版本号三样一起断。
+
+    `version_id is None` 不只是读数，它还是下面那条删除用例的前置：桶上真开着版本控制时，
+    删除只是写一个 delete marker，「对象真没了」那句话就不成立了。
+    """
+    config = _config()
+
+    store_raw(
+        client,
+        payload=RAW_SAMPLE,
+        bucket=config.bucket,
+        tenant_id=IDS["tenant_id"],
+        document_id=IDS["document_id"],
+    )
+    updated = RAW_SAMPLE + b"\x00re-take"
+    location = store_raw(
+        client,
+        payload=updated,
+        bucket=config.bucket,
+        tenant_id=IDS["tenant_id"],
+        document_id=IDS["document_id"],
+    )
+    # 前缀限定到本租户：桶里若留着别人（或上一次中断的运行）的对象，全局列举就会假失败
+    prefix = f"raw/{IDS['tenant_id']}/"
+    # `recursive=True` 是实测逼出来的：默认（非递归）那一档在本机回的是 common prefix
+    # `raw/900001/900002/`（一条 size 0 的伪条目）而不是对象本身。将来写孤儿清理任务的人若照抄
+    # 默认档，会拿着一个从来不是对象键的「键」去删，而删除幂等——报表全绿、孤儿一个没少。
+    listing = list(client.list_objects(config.bucket, prefix=prefix, recursive=True))
+
+    assert [obj.object_name for obj in listing] == [RAW_KEY]
+    assert load_raw(client, location) == updated
+    assert client.stat_object(config.bucket, RAW_KEY).version_id is None
+
+
+def test_a_deleted_object_is_unreadable_and_reads_back_as_an_integrity_error(client: Any) -> None:
+    """delete + load 的联合形状，也是「409 而不是 404」这个映射唯一的实证。
+
+    分两个方向断：① 存储侧真没有——`stat_object` 报的码必须是 `NoSuchKey`，因为它同时排除了
+    delete marker 那种「删除成功但仍能读到旧版」的形状；② `load_raw` 把同一个缺 key 翻成
+    `RawIntegrityError`（409）。第 ② 点替身证不了：桩件抛的是我们自己造的 `S3Error`，
+    它证明不了真服务端缺 key 时回的就是 `s3._MISSING_OBJECT_CODES` 里那个码。若回的是别的码，
+    一次真实的「行在、对象不在」会落进 `UpstreamError` 被重试逻辑吞掉，永远修不好。
+    """
+    config = _config()
+    location = store_raw(
+        client,
+        payload=RAW_SAMPLE,
+        bucket=config.bucket,
+        tenant_id=IDS["tenant_id"],
+        document_id=IDS["document_id"],
+    )
+
+    delete_raw(client, bucket=config.bucket, object_key=RAW_KEY)
+
+    with pytest.raises(S3Error) as missing:
+        client.stat_object(config.bucket, RAW_KEY)
+    assert missing.value.code == "NoSuchKey"
+
+    with pytest.raises(RawIntegrityError) as raised:
+        load_raw(client, location)
+    assert raised.value.http_status == 409
+    assert raised.value.code == "raw_integrity_error"
+
+    # 幂等删除（已实测的形状）再走一遍：补偿路径可能被重放，第二次报错会让受理失败盖住真因
+    delete_raw(client, bucket=config.bucket, object_key=RAW_KEY)

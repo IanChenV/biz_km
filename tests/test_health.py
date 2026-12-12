@@ -86,7 +86,6 @@ def test_the_failed_probe_does_not_echo_the_connection_target(make_db_client) ->
         engine.dispose()
 
 
-
 class _IndexUnavailableError(RuntimeError):
     """替身探针抛的「索引连不上」。消息里刻意塞一段不该外泄的原文。"""
 
@@ -157,9 +156,9 @@ def test_an_absent_collection_is_available_not_degraded(make_db_client) -> None:
     """
     engine = _ready_engine()
     try:
-        response = make_db_client(
-            engine, index_probe=lambda _settings: health.INDEX_ABSENT
-        ).get("/readyz")
+        response = make_db_client(engine, index_probe=lambda _settings: health.INDEX_ABSENT).get(
+            "/readyz"
+        )
         body = response.json()
 
         assert response.status_code == 200

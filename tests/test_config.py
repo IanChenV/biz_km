@@ -107,6 +107,12 @@ _CONSTRAINED_PAIRS: tuple[tuple[dict[str, object], tuple[str, ...]], ...] = (
         {"agent_total_budget_seconds": 45, "llm_total_budget_seconds": 45},
         ("AGENT_TOTAL_BUDGET_SECONDS", "LLM_TOTAL_BUDGET_SECONDS"),
     ),
+    (
+        # 上传闸松于解析闸：坏文件能进库、烧一次 PARSE 才 413，
+        # 而第二次的报错完全不像配置问题（D3）。
+        {"upload_max_bytes": 60_000_000, "parse_max_bytes": 50_000_000},
+        ("UPLOAD_MAX_BYTES", "PARSE_MAX_BYTES"),
+    ),
 )
 
 
@@ -143,6 +149,10 @@ def test_contradictory_budgets_fail_at_construction(
         {"chunk_max_tokens": 512, "chunk_min_tokens": 80},
         {"agent_total_budget_seconds": 180, "llm_total_budget_seconds": 45},
         {"agent_total_budget_seconds": 46, "llm_total_budget_seconds": 45},
+        # 两闸**相等**在这里是合法的，与上面 AGENT/LLM 那条相反：两道闸量的是同一件事
+        # （字节数），相等只是「解析侧不再留余量」，不会让上传闸失去意义。
+        {"upload_max_bytes": 52_428_800, "parse_max_bytes": 52_428_800},
+        {"upload_max_bytes": 1024, "parse_max_bytes": 52_428_800},
     ],
 )
 def test_matching_budgets_are_accepted(overrides: dict[str, object]) -> None:

@@ -34,7 +34,7 @@ from .markdown import parse_markdown, parse_plain_text
 from .pdf import parse_pdf
 from .xlsx import parse_xlsx
 
-__all__ = ["Probe", "detect_format", "detect_probe", "parse_document"]
+__all__ = ["FORMAT_MIMES", "Probe", "detect_format", "detect_probe", "parse_document"]
 
 #: PDF 允许签名出现在前 1024 字节内的任意偏移（部分工具会在文件头前置垃圾字节）
 _PDF_MAGIC_WINDOW = 1024
@@ -60,13 +60,32 @@ EXTENSION_FORMATS: dict[str, SourceFormat] = {
     ".xlsx": SourceFormat.XLSX,
 }
 
-MIME_FORMATS: dict[str, SourceFormat] = {
-    "application/pdf": SourceFormat.PDF,
-    "text/markdown": SourceFormat.MARKDOWN,
-    "text/plain": SourceFormat.TEXT,
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": SourceFormat.DOCX,
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": SourceFormat.XLSX,
+#: 格式 → **规范 mime**。这是「一个已知格式该记哪个 mime 串」的唯一声明处。
+#:
+#: 受理层（`services/ingest/intake.py`）落 `document.mime_type` 时取的是这张表的值，
+#: **不是客户端报上来的那串**：`document.mime_type` 因此是「我们判定的格式」的可读形式，
+#: 而不是一个谁都能伪造的声明。若改成回显客户端原串，那一列就成了
+#: 「声明了 pdf 但内容被探测成 text」这类矛盾的第二个存放处——而矛盾在探测层已经拒收过一次，
+#: 落库存一份撒谎的副本只会让后台读不出哪个才是结论。
+#:
+#: 与下面的 `MIME_FORMATS` 是**同一份数据的两个方向**（今天双向唯一，所以 `MIME_FORMATS`
+#: 由它反推）。`tests/test_parsing_registry.py` 钉「反推后条数不减」——两格式共用一个 mime
+#: 时反推会静默吃掉一条，而那条正是探测层少认的一种声明。
+#:
+#: 它不从 `services/parsing/__init__.py` 导出：唯一的消费者（受理层）直接按子模块路径
+#: `parsing.registry.FORMAT_MIMES` 取，少一条别名就少一处「这表还有第二个产地吗」的疑问
+#: （`EXTENSION_FORMATS` / `MIME_FORMATS` 同样只在 `__all__` 之外）。最长的 value 是 71 字符，
+#: 由 `tests/test_ingest_intake.py` 与 `document.mime_type` 的 `String(128)` 机器比对——
+#: 加一个更长的 mime 而不同步列宽，SQLite 上看不见，真库是 1406。
+FORMAT_MIMES: dict[SourceFormat, str] = {
+    SourceFormat.PDF: "application/pdf",
+    SourceFormat.MARKDOWN: "text/markdown",
+    SourceFormat.TEXT: "text/plain",
+    SourceFormat.DOCX: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    SourceFormat.XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
+
+MIME_FORMATS: dict[str, SourceFormat] = {mime: fmt for fmt, mime in FORMAT_MIMES.items()}
 #: 这些 mime 不带格式信息（`octet-stream` 是缺省值，`zip` 分不出 docx/xlsx），只作旁证
 _UNINFORMATIVE_MIMES = frozenset(
     {

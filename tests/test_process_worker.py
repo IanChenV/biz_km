@@ -55,6 +55,7 @@ from kb.db.models.enums import JobKind
 from kb.llm.embeddings import EmbeddingSpec
 from kb.llm.policy import RetryPolicy
 from kb.processes import worker
+from kb.services.storage import ObjectStoreConfig, close_client
 from kb.workers.loop import LoopStop, LoopSummary
 
 _WORKERS_ROOT = Path(kb.__file__).resolve().parent / "workers"
@@ -71,6 +72,29 @@ EXPECTED_UNCLAIMED: tuple[JobKind, ...] = (
     JobKind.INDEX,
     JobKind.REINDEX_ALL,
 )
+
+#: 装配要过得去的对象存储形状。**值全是假的**，只为过 `ObjectStoreConfig.from_settings`
+#: 那道构造期闸门——它拦的三类（endpoint 带 scheme、凭据短于 RustFS 的启动下限、桶名不合
+#: S3 规则）在真配置里都是「启动看起来成功、第一次请求才炸」的形态，所以入口必须过它，
+#: 而替身不给一对合法长度的假凭据就会让 `main` 的每条用例整批退 2。
+#: 键数与 `ObjectStoreConfig.from_settings` 读的字段数同源（五个），由下面那条用例钉住。
+_STORE_SETTINGS: dict[str, Any] = {
+    "s3_endpoint": "127.0.0.1:19000",
+    "s3_bucket": "kb-test",
+    "s3_access_key": "fake-access",
+    "s3_secret_key": "fake-secret-long",
+    "s3_secure": False,
+}
+
+
+def _store_config(**overrides: Any) -> Any:
+    base: dict[str, Any] = {
+        "endpoint": "127.0.0.1:19000",
+        "bucket": "kb-test",
+        "access_key": "fake-access",
+        "secret_key": "fake-secret-long",
+    }
+    return ObjectStoreConfig(**{**base, **overrides})
 
 
 class _Recorder:
@@ -93,19 +117,32 @@ class _Recorder:
 
 
 class _FakeEngine:
-    def __init__(self) -> None:
+    """`trace` 只为「按次序断释放」那一组用例存在，平时传 None。
+
+    计数与串并列是刻意的：计数断「释放了几次」（重复 dispose 是 SQLAlchemy 允许的，
+    但栈里挂两次就是入口的错），串断「在第几个」。只看计数查不出「引擎先关、Session 后还」，
+    而那个形状正是 `ExitStack` LIFO 要挡的。
+    """
+
+    def __init__(self, trace: list[str] | None = None) -> None:
         self.disposed = 0
+        self._trace = trace
 
     def dispose(self) -> None:
         self.disposed += 1
+        if self._trace is not None:
+            self._trace.append("engine")
 
 
 class _FakeClient:
-    def __init__(self) -> None:
+    def __init__(self, trace: list[str] | None = None) -> None:
         self.closed = 0
+        self._trace = trace
 
     def close(self) -> None:
         self.closed += 1
+        if self._trace is not None:
+            self._trace.append("index")
 
 
 class _FakeSession:
@@ -124,8 +161,67 @@ class _FakeSession:
         raise AssertionError("入口层不得自己开事务")
 
 
+class _FakePool:
+    def __init__(self, trace: list[str] | None = None) -> None:
+        self.cleared = 0
+        self._trace = trace
+
+    def clear(self) -> None:
+        self.cleared += 1
+        if self._trace is not None:
+            self._trace.append("store")
+
+
+class _FakeStoreClient:
+    """对象存储客户端的替身。
+
+    带 `_http.clear()` 是为了**不替换 `close_client`**：真身靠 `getattr(client, "_http", None)`
+    认连接池（`s3.py` 那句「认得就清，认不出就什么都不做」），只有跑真函数，「对象存储被释放」
+    这条账才不是替身自己记的。
+    """
+
+    def __init__(self, trace: list[str] | None = None) -> None:
+        self._http = _FakePool(trace)
+
+
+class _FakeObjectStorage:
+    """顶掉 `worker.object_storage` 那**一个名字**，而不是往真模块上打补丁。
+
+    两个 `open_client` 同名不同物是本层的既有事实（索引那个在 `vectorstore/client.py`、
+    存储那个在 `services/storage/`）。顶整个模块让「入口取的是哪一个」在替身层面就是可断的：
+    `worker.open_client` 被 `fake_open_client` 顶、`worker.object_storage.open_client` 被这里顶，
+    只换名字而不换模块的话，两个开关会长成同一个。
+    """
+
+    def __init__(
+        self,
+        *,
+        open_error: BaseException | None = None,
+        trace: list[str] | None = None,
+    ) -> None:
+        self.open_error = open_error
+        self.trace = trace
+        self.clients: list[_FakeStoreClient] = []
+        self.configs: list[Any] = []
+
+    def open_client(self, config: Any) -> _FakeStoreClient:
+        if self.open_error is not None:
+            raise self.open_error
+        self.configs.append(config)
+        client = _FakeStoreClient(self.trace)
+        self.clients.append(client)
+        return client
+
+    #: 真身，不写假。见 `_FakeStoreClient` 的 docstring
+    close_client = staticmethod(close_client)
+
+
 def _settings(**overrides: Any) -> Any:
-    return worker.Settings(_env_file=None, dashscope_api_key="fake-key", **overrides)
+    return worker.Settings(
+        _env_file=None,
+        dashscope_api_key="fake-key",
+        **{**_STORE_SETTINGS, **overrides},
+    )
 
 
 def _patch_assembly(
@@ -134,12 +230,22 @@ def _patch_assembly(
     summary: LoopSummary | None = None,
     on_run: Any = None,
     open_client_error: BaseException | None = None,
+    store_open_error: BaseException | None = None,
+    settings_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """把 `main` 会碰的外部面换成替身，返回它们的记录。
 
     缺省的 `summary` 带着那四员未领 kind：真实循环报的就是注册表里缺的那些。替身若留空，
     「退出块」与「启动块」会在多数用例里同形，看不出两块各有来源（那条由
     `test_the_two_announcements_have_different_sources` 专门钉）。
+
+    `get_settings` 也在清单里，而且**必须**在：入口现在会把配置翻成 `ObjectStoreConfig`，
+    而环境里那份 `.env` 的两条 S3 凭据是空的（`.env*` 对代理禁读，所以这不是假设而是现状）。
+    不顶掉它，`main` 的每条用例都会退在配置阶段、拿不到循环。用例要自己换 `get_settings` 时
+    **先 `_patch_assembly` 再 setattr**，否则这个默认值会悄悄盖掉它（`explode` 那条就是这么撞的）。
+
+    `settings_overrides` 走的是**构造一个真 `Settings`** 的路子而不是替身：要炸的那一步
+    （`ObjectStoreConfig.from_settings`）吃的就是字段值，塞个假对象等于把被测的那道闸门绕过去。
     """
     engines: list[_FakeEngine] = []
     clients: list[_FakeClient] = []
@@ -171,19 +277,25 @@ def _patch_assembly(
         return "acl"
 
     def fake_run_worker(session_arg: Any, **kwargs: Any) -> LoopSummary:
-        run_calls.append({"session": session_arg, **kwargs})
+        # 探针收到的是**同一条记录**（含 session），于是「循环被调那一刻资源还在不在」
+        # 这类时序断言不必再靠外部变量猜会话是谁
+        call = {"session": session_arg, **kwargs}
+        run_calls.append(call)
         if on_run is not None:
-            on_run(kwargs)
+            on_run(call)
         if summary is not None:
             return summary
         return LoopSummary(stop_reason=LoopStop.STOPPED, unhandled=EXPECTED_UNCLAIMED)
 
     log = _Recorder()
     logging_calls: list[str] = []
+    store = _FakeObjectStorage(open_error=store_open_error)
     monkeypatch.setattr(worker, "logger", log)
+    monkeypatch.setattr(worker, "get_settings", lambda: _settings(**(settings_overrides or {})))
     monkeypatch.setattr(worker, "build_sync_engine", fake_build_sync_engine)
     monkeypatch.setattr(worker, "open_client", fake_open_client)
-    monkeypatch.setattr(worker, "build_session_factory", lambda _engine: (lambda: session))
+    monkeypatch.setattr(worker, "object_storage", store)
+    monkeypatch.setattr(worker, "build_session_factory", lambda _engine: lambda: session)
     monkeypatch.setattr(worker, "build_embed_handler", fake_embed)
     monkeypatch.setattr(worker, "build_acl_recompute_handler", fake_acl)
     monkeypatch.setattr(worker, "run_worker", fake_run_worker)
@@ -193,6 +305,7 @@ def _patch_assembly(
     return {
         "engines": engines,
         "clients": clients,
+        "store": store,
         "session": session,
         "embed": embed_specs,
         "acl": acl_specs,
@@ -469,18 +582,105 @@ def test_the_drift_ledger_is_a_log_line_and_deliberately_not_a_seventh_event(
 # ---------------------------------------------------------------------------
 
 
+def _patch_open(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    index_error: BaseException | None = None,
+    store_error: BaseException | None = None,
+) -> dict[str, Any]:
+    """按**次序**记录三样资源的释放，只服务 `open_connections` 这一组用例。
+
+    与 `_patch_assembly` 分开是因为要断的东西不同：那边断「谁被调、收到什么」，这边断
+    「退出时的先后」。次序得由被释放的那一方自己报，所以这里的替身带 trace，那边的不带。
+    对象存储那一路的 trace 是**真 `close_client`** 打出来的（`_FakeObjectStorage.close_client`
+    就是原函数），替身只负责提供一个有 `_http.clear()` 的客户端。
+    """
+    releases: list[str] = []
+    engine = _FakeEngine(releases)
+    clients: list[_FakeClient] = []
+
+    def fake_open_client(settings: Any) -> _FakeClient:
+        if index_error is not None:
+            raise index_error
+        client = _FakeClient(releases)
+        clients.append(client)
+        return client
+
+    store = _FakeObjectStorage(open_error=store_error, trace=releases)
+    monkeypatch.setattr(worker, "build_sync_engine", lambda _settings: engine)
+    monkeypatch.setattr(worker, "open_client", fake_open_client)
+    monkeypatch.setattr(worker, "object_storage", store)
+    return {"releases": releases, "engine": engine, "clients": clients, "store": store}
+
+
 def test_the_connections_are_closed_on_the_way_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    engine, client = _FakeEngine(), _FakeClient()
-    monkeypatch.setattr(worker, "build_sync_engine", lambda _cfg: engine)
-    monkeypatch.setattr(worker, "open_client", lambda _cfg: client)
+    """四个字段各归各处，且在 `with` 体内**一个都没释放**。
 
-    with worker.open_connections(_settings()) as (factory, opened_client):
-        assert opened_client is client
-        assert callable(factory)
-        assert engine.disposed == 0
+    `store_bucket` 断的是「传下去的是桶名而不是整个 config」——那是 `Connections` 的 docstring
+    许下的凭据边界，只在装配根说一遍不算数。
+    """
+    probe = _patch_open(monkeypatch)
+    config = _store_config()
 
-    assert client.closed == 1
-    assert engine.disposed == 1
+    with worker.open_connections(_settings(), config) as conns:
+        assert conns.index_client is probe["clients"][0]
+        assert conns.store_client is probe["store"].clients[0]
+        assert conns.store_bucket == "kb-test"
+        assert callable(conns.session_factory)
+        assert probe["releases"] == []
+
+    assert probe["releases"] == ["store", "index", "engine"]
+
+
+def test_the_store_config_is_passed_through_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
+    """入口不重抄、不改写、不重新校验配置——它已经把 `ObjectStoreConfig` 翻过一次了。
+
+    翻两次就意味着两份判词，而两份判词迟早漂移（与 `chunking` 那条「渲染只走一处」同一 doctrine）。
+    """
+    probe = _patch_open(monkeypatch)
+    config = _store_config()
+
+    with worker.open_connections(_settings(), config):
+        pass
+
+    assert probe["store"].configs == [config]
+    assert probe["store"].configs[0] is config
+
+
+def test_the_release_order_is_the_reverse_of_acquisition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LIFO 不是美学：引擎先 dispose 的话，还回连接的那一步就落在一个已释放的池上。
+
+    断的是**字面串列**而不是「store 在 index 之前」这类两两比较——后者挡不住把三个都写对、
+    只在中间插了第四个（`ExitStack` 换 callback 顺序时最容易这么坏）。
+    """
+    probe = _patch_open(monkeypatch)
+
+    with worker.open_connections(_settings(), _store_config()):
+        pass
+
+    assert probe["releases"] == ["store", "index", "engine"]
+
+
+def test_a_failed_store_open_still_releases_the_engine_and_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """加第三个资源时，「开一半也要退」那条手写版本要为它补一对 `except BaseException`。
+
+    `ExitStack` 的第三条性质就是这一条：前两样已在栈上，第三样抛错时它们**照关**。
+    漏掉的话，一次对象存储配错会让常驻进程每重启一次挂一个连接池，而重启曲线把它藏得很好。
+    """
+    probe = _patch_open(monkeypatch, store_error=RuntimeError("bucket missing"))
+
+    with (
+        pytest.raises(RuntimeError, match="bucket missing"),
+        worker.open_connections(_settings(), _store_config()),
+    ):
+        pytest.fail("对象存储没开成就该直接失败，不该带着半个连接进主体")
+
+    assert probe["releases"] == ["index", "engine"]
+    assert probe["store"].clients == []
 
 
 def test_a_failed_client_open_does_not_leak_the_engine_it_already_built(
@@ -488,32 +688,35 @@ def test_a_failed_client_open_does_not_leak_the_engine_it_already_built(
 ) -> None:
     """`open_client` 抛错时引擎已经建好了。漏 dispose 的形状不是报错而是**池一直挂着**：
     进程被重启之前，一次「地址配错」占着一个连接池，而重启次数曲线把它藏得很好。
+
+    这一组里对象存储**一次都不该被打开**：它的开点在索引之后，前面的失败不该继续往下走。
     """
-    engine = _FakeEngine()
-    monkeypatch.setattr(worker, "build_sync_engine", lambda _cfg: engine)
+    probe = _patch_open(monkeypatch, index_error=RuntimeError("bad uri"))
 
-    def refuse(settings: Any) -> Any:
-        raise RuntimeError("bad uri")
-
-    monkeypatch.setattr(worker, "open_client", refuse)
-
-    with pytest.raises(RuntimeError, match="bad uri"), worker.open_connections(_settings()):
+    with (
+        pytest.raises(RuntimeError, match="bad uri"),
+        worker.open_connections(_settings(), _store_config()),
+    ):
         pytest.fail("连接没建成就不该进入主体")
 
-    assert engine.disposed == 1
+    assert probe["engine"].disposed == 1
+    assert probe["store"].clients == []
 
 
 def test_an_exception_from_the_body_still_closes_everything(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    engine, client = _FakeEngine(), _FakeClient()
-    monkeypatch.setattr(worker, "build_sync_engine", lambda _cfg: engine)
-    monkeypatch.setattr(worker, "open_client", lambda _cfg: client)
+    probe = _patch_open(monkeypatch)
 
-    with pytest.raises(KeyError), worker.open_connections(_settings()):
+    with (
+        pytest.raises(KeyError),
+        worker.open_connections(_settings(), _store_config()),
+    ):
         raise KeyError("job blew up")
 
-    assert (client.closed, engine.disposed) == (1, 1)
+    assert probe["releases"] == ["store", "index", "engine"]
+    assert (probe["clients"][0].closed, probe["engine"].disposed) == (1, 1)
+    assert probe["store"].clients[0]._http.cleared == 1
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +806,38 @@ def test_the_session_is_closed_whatever_the_loop_did(monkeypatch: pytest.MonkeyP
     assert harness["session"].closed == 1
 
 
+def test_the_three_connections_are_still_open_while_the_loop_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`main` 的 docstring 许下的那条形状，这条是它唯一的锚。
+
+    `Connections` 必须活过整个循环，否则 handler 拿到的是一批已关的客户端。写坏它的形状**不是
+    崩溃而是推迟**：把 `with ExitStack()` 收窄到只包住构造，入口照样退 0、账照样打，直到第一条
+    PARSE 作业去 `load_raw` 才撞上一个已清空的连接池——而那次报错指向 handler，不指向装配根。
+    所以断的是**循环被调那一刻**的读数（退出之后的账归上一组用例管），且三样都断：只断索引
+    会让「对象存储提前关」这一条正好漏过，而那一正是本轮新增的资源。
+    """
+    seen: dict[str, Any] = {}
+
+    def probe(kwargs: dict[str, Any]) -> None:
+        seen["run_session"] = kwargs["session"]
+        seen["built"] = [len(harness["engines"]), len(harness["clients"])]
+        seen["engine_disposed"] = sum(engine.disposed for engine in harness["engines"])
+        seen["index_closed"] = sum(client.closed for client in harness["clients"])
+        seen["store_cleared"] = sum(
+            store_client._http.cleared for store_client in harness["store"].clients
+        )
+        seen["handler_session_closed"] = harness["session"].closed
+
+    harness = _patch_assembly(monkeypatch, on_run=probe)
+
+    assert worker.main([]) == worker.EXIT_GREEN
+    assert seen["built"] == [1, 1], "三样之外还多开了引擎/索引，说明开点被搬进了循环"
+    assert (seen["engine_disposed"], seen["index_closed"], seen["store_cleared"]) == (0, 0, 0)
+    assert seen["handler_session_closed"] == 0
+    assert seen["run_session"] is harness["session"]
+
+
 # ---------------------------------------------------------------------------
 # 清单 13：未领 kind 与退出码
 # ---------------------------------------------------------------------------
@@ -680,9 +915,7 @@ def test_the_two_announcements_have_different_sources(
         (LoopStop.FAILURES_EXHAUSTED, worker.EXIT_UNHEALTHY),
     ],
 )
-def test_the_exit_code_reads_only_the_stop_reason(
-    stop_reason: LoopStop, expected: int
-) -> None:
+def test_the_exit_code_reads_only_the_stop_reason(stop_reason: LoopStop, expected: int) -> None:
     assert worker.exit_code_for(LoopSummary(stop_reason=stop_reason)) == expected
 
 
@@ -737,15 +970,70 @@ def test_a_bad_config_exits_two_and_names_the_validation_error(
     def explode() -> Any:
         raise ValueError("mysql_port must be a valid integer")
 
-    monkeypatch.setattr(worker, "get_settings", explode)
     harness = _patch_assembly(monkeypatch)
+    # 顺序是承重的：`_patch_assembly` 自己会装一份能过对象存储那道闸的默认配置，
+    # 先 setattr 就会被它盖掉，`explode` 一辈子不被调用而这条用例照绿
+    monkeypatch.setattr(worker, "get_settings", explode)
 
     code = worker.main([])
     err = capsys.readouterr().err
 
     assert code == worker.EXIT_UNAVAILABLE
     assert "配置无效：ValueError" in err
+    assert "对象存储" not in err, "两段配置失败要分得开，否则运维不知道该查哪一个键"
     assert harness["engines"] == []
+
+
+def test_a_bad_store_config_exits_two_and_says_which_segment_of_the_config(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """这一行**带原文**，与上面那条 `get_settings` 的只带类型名是刻意的不对称。
+
+    判据是「回显的是什么」：`ObjectStoreConfig` 的错误文本点名 endpoint / bucket / 凭据的**字节
+    长度**，不含密钥本体，所以原文可行动；pydantic 的 `ValidationError` 会把提交值一起回显，
+    那一路只取类型名。想「统一」这两行，得先回答「运维看到哪一句能改对 `.env`」。
+    """
+    harness = _patch_assembly(
+        monkeypatch,
+        settings_overrides={"s3_endpoint": "http://127.0.0.1:19000"},
+    )
+
+    code = worker.main([])
+    err = capsys.readouterr().err
+
+    assert code == worker.EXIT_UNAVAILABLE
+    assert "配置无效：对象存储：ValueError" in err
+    assert "endpoint" in err and "scheme" in err
+    # 连接一段都没开：翻译配置排在开连接之前，否则坏配置要先撞一次网络
+    assert harness["engines"] == [] and harness["clients"] == []
+    assert harness["store"].clients == []
+    assert harness["run"] == []
+    # 配置类失败要落在日志装好之前，否则一次坏配置只剩一行 JSON 让人去翻等级
+    assert harness["logging"] == []
+
+
+def test_the_store_message_reports_credential_lengths_and_never_the_secret(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """与上一条是**一对**：只测「原文可行动」挡不住有人把 `exc` 换成 `repr(exc)`
+    或把字段值塞进消息，而那正是密钥被贴进工单的路径。
+
+    样本刻意短于服务端下限（8 字节），否则 `_validate_credentials` 根本不会被触发；
+    「看着像真凭据」是有意选的——它该出现在长度那一栏，不该出现在别处。
+    """
+    harness = _patch_assembly(
+        monkeypatch,
+        settings_overrides={"s3_secret_key": "s3cr3tX"},
+    )
+
+    code = worker.main([])
+    err = capsys.readouterr().err
+
+    assert code == worker.EXIT_UNAVAILABLE
+    assert "配置无效：对象存储" in err
+    assert "s3cr3tX" not in err, "密钥进了这行就等于进了工单"
+    assert "secret=7" in err, "可行动的那一半是长度，不是值"
+    assert harness["run"] == []
 
 
 def test_a_failed_connection_exits_two_without_repeating_the_upstream_text(
@@ -908,8 +1196,7 @@ def _transaction_quota_from_source(source: str) -> dict[str, tuple[int, int]]:
         else:
             continue
         if not any(
-            isinstance(target, ast.Name) and target.id == "_TRANSACTION_QUOTA"
-            for target in targets
+            isinstance(target, ast.Name) and target.id == "_TRANSACTION_QUOTA" for target in targets
         ):
             continue
         assert node.value is not None, "_TRANSACTION_QUOTA 没有值"

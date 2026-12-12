@@ -34,8 +34,17 @@ def test_non_positive_limits_are_rejected(field: str, value: int) -> None:
 
 
 def test_from_settings_reads_the_parse_fields() -> None:
-    """字段名对不上时必须立刻炸，不能静默回落到默认值。"""
-    limits = ParseLimits.from_settings(_settings(parse_max_bytes=1024, parse_pdf_max_pages=3))
+    """字段名对不上时必须立刻炸，不能静默回落到默认值。
+
+    这里**显式带上** `upload_max_bytes` 而不是让它取默认值：D3 在 Settings 构造期挡
+    「上传闸不得松于解析闸」，把 `parse_max_bytes` 压到 1024 而让 upload 留 20MiB，
+    报的是那个跨字段校验、压根到不了 `from_settings`。两个值取一样也**不影响**本用例要证的
+    事（`limits.max_bytes` 是否真从 `parse_max_bytes` 来），而 `test_config.py` 已经单独
+    覆盖了「上传闸松于解析闸必须构造期拒」，不必在这里重复一遍那条判据。
+    """
+    limits = ParseLimits.from_settings(
+        _settings(upload_max_bytes=1024, parse_max_bytes=1024, parse_pdf_max_pages=3)
+    )
 
     assert limits.max_bytes == 1024
     assert limits.pdf_max_pages == 3

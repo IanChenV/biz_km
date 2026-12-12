@@ -49,6 +49,12 @@ class Settings(BaseSettings):
     s3_bucket: str = "kb-documents"
     s3_secure: bool = False
 
+    # --- 上传受理上限：HTTP 边界的第一道闸 ---
+    # 默认**紧于** `parse_max_bytes`（20MiB 对 50MiB），因为原件是**整份读进内存**再落对象存储的
+    # （`api/deps.py` 的 `read_capped_body`），真正的成本驱动是「并发上传数 x 该值」而不是解析层
+    # 能不能吃下它。两道闸的成对关系由 `_validate_upload_budget` 在构造期挡（D3）。
+    upload_max_bytes: int = Field(default=20_971_520, gt=0)
+
     # --- 文档解析上限：超限即失败，不截断（截断等于让一部分内容静默不可检索）---
     parse_max_bytes: int = Field(default=52_428_800, gt=0)
     parse_pdf_max_pages: int = Field(default=800, gt=0)
@@ -235,6 +241,24 @@ class Settings(BaseSettings):
             raise ValueError(
                 "CHUNK_MIN_TOKENS 不能大于 CHUNK_MAX_TOKENS"
                 f"（收到 min={self.chunk_min_tokens}, max={self.chunk_max_tokens}）"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_upload_budget(self) -> Settings:
+        """上传闸必须**不松于**解析闸，否则坏形状会先烧一次作业预算。
+
+        放行一个解析层吃不下的文件，症状是「上传成功、页面显示排队中」，然后 PARSE 抛 413、
+        作业进 `max_attempts` 重烧——同一份字节数在两个地方各判一次，而第二次的报错完全不像
+        配置问题。与 `_validate_chunk_budget` 同族：跨字段矛盾必须在构造期结束。
+
+        报错文本按仓库纪律点出**两个** env 键名并回显收到的两个值：只说一个，读报错的人会去
+        改错的那个旋钮（把 `PARSE_MAX_BYTES` 调大是能「修好」这一条的，而那条修复是错的）。
+        """
+        if self.upload_max_bytes > self.parse_max_bytes:
+            raise ValueError(
+                "UPLOAD_MAX_BYTES 不能大于 PARSE_MAX_BYTES"
+                f"（收到 {self.upload_max_bytes} 与 {self.parse_max_bytes}）"
             )
         return self
 
