@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Request, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..core.config import Settings, get_settings
+from ..core.config import Settings
 from ..core.logging import get_logger
 from ..vectorstore.client import open_client
 
@@ -55,7 +55,17 @@ def probe_index(settings: Settings) -> str:
 
 
 @router.get("/healthz")
-async def liveness(settings: Annotated[Settings, Depends(get_settings)]) -> dict[str, Any]:
+async def liveness(request: Request) -> dict[str, Any]:
+    """存活探针。不碰任何依赖，唯一含义是「进程活着」。
+
+    `env` 读的是**这个应用**的配置（`request.app.state.settings`），不是 `Depends(get_settings)`
+    那份进程级缓存——缓存先建的话，`create_app(settings=...)` 注入的那份会被静默顶掉，于是
+    「本实例跑在哪个环境」这块看板格子会说谎（2026-12-12 实测：注入 `app_env=production` 的
+    应用回答 `local`）。同一条读法在上传上限上钉过（`api/documents.py:_upload_cap` 的注释），
+    `readiness` 也一直是这么读的。**这是 HTTP 侧最后一个 `get_settings()` 调用点**，摘掉之后
+    它只剩两个合法去处：`main.create_app` 的默认值、`processes/worker.py` 的进程入口。
+    """
+    settings: Settings = request.app.state.settings
     return {"success": True, "data": {"status": "ok", "env": settings.app_env}}
 
 
@@ -94,10 +104,15 @@ def readiness(request: Request, response: Response) -> dict[str, Any]:
       MySQL 故障把索引也坏了这件事藏起来，而运维要的是「今天哪几项不行」。
 
     关键依赖只有这两项，且**都是 critical**。Redis 仍无客户端（`redis_url` 只是配置项，
-    接入队列/缓存的那天必须在这里补探测，否则 Redis 挂掉实例仍然显示 ready）；
-    RustFS **有**客户端（`services/storage/s3.py`）但**不进** readiness——检索链路不需要
-    IR 回读，把一个不在读路径上的依赖判成 degraded，会让 503 与「问答不可用」脱钩，
-    而判据该随导入端点那一轮一起定。
+    接入队列/缓存的那天必须在这里补探测，否则 Redis 挂掉实例仍然显示 ready）。
+
+    RustFS **有**客户端，而且 `POST /v1/documents` 已经每请求开一个——它比第一轮时更贴近链路，
+    却**仍然不进** readiness。这里的理由与第一轮那句「检索不需要 IR 回读」已经不是一条了，
+    别说成同一条：`/readyz` 回答的是「这个实例现在能不能服务查询」，而对象存储只在**写路径**上。
+    把它算进 critical，一次 RustFS 抖动会让一批**查询完全正常**的实例拿到 503 被摘出流量池，
+    恰好制造它本想防的那种不可用。上传侧的失败另有归宿：502 `upstream_error` 带可读的
+    `error.message`，且整条请求回滚、不留半行（`tests/test_api_documents.py` 的 502 那条）。
+    **读路径哪天用上 IR 回读，这条要重判**——判据变了，不是「顺手加一项」。
     """
     settings: Settings = request.app.state.settings
     checks: dict[str, str] = {}

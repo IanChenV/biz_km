@@ -5,14 +5,25 @@ r"""上传请求体的两道上限闸。
 
 | 闸 | 防的是 | 依据 | 可否绕过 |
 |---|---|---|---|
-| `reject_oversized_request` | 整份体被泼到磁盘 | 客户端自报的头 | 能，把头改小即可 ⇒ 只能提前拒 |
+| `reject_oversized_request` | 过一个界还继续做功 | 自报的头 | 能，把头改小即可 |
 | `read_capped_body` | 整份体被读进内存 | 我方实读的字节数 | 不能，它是权威 |
 
-为什么磁盘那道必须存在（本机实测 starlette 1.10.0，不是推断）：
-`MultiPartParser` 给每个文件分块建的是 `SpooledTemporaryFile(max_size=1MB)`
-（`spool_max_size`），`await request.form()` 返回时**整份上传已经落盘**，我方代码此前
-一个字节都没读到。也就是说「先解析再判大小」这条路的上界是**客户端想发多少就多少**，
-而唯一能提前停下来的信息就是那个头。
+「继续做功」指的是：把体读进内存、算摘要、开库查库、写对象存储——四件里任何一件都不该
+为一个明显过界的请求发生。
+
+两道闸**都不挡「体被写到磁盘」**，这是本机实测而非推断（starlette 1.10.0）：FastAPI 的
+`get_request_handler` 先 `await request.form(**limits)` 再解依赖，而 `MultiPartParser` 给每个
+文件分块建的是 `SpooledTemporaryFile(max_size=1MB)`（`spool_max_size`）——端点第一行跑起来时
+整份上传已经在临时文件里，我方一个字节还没读。所以「先解析再判大小」这条路的上界是客户端想发
+多少就多少，那个头只是**提前收手**的线索，不是上界。
+
+starlette 确实有真上界：`max_body_size`（`RequestBodyLimitMiddleware`），实测头诚实时它在第一个
+`receive()` 就断，体不落盘。**本轮不用它**，代价在那一发响应上：实测两种下场分别是
+`text/plain` 的 `Content Too Large`（responder 自答）与 FastAPI 默认的
+`{"detail": "Content Too Large"}`（头谎报得小时，异常从 form 解析里冒出来、被内层
+`ExceptionMiddleware` 接走），**都不是统一信封**——调用方按 `error.code` 分支会拿到一个没有
+code 的 413（规矩 20）。要把它收进信封只能自建 ASGI 中间件，属后续轮；在那之前，
+「别让这么多字节上磁盘」这件事归网关（`client_max_body_size` 那一类）。
 
 三道口径写在这里是因为它们都会被「顺手优化」掉：
 
@@ -82,9 +93,12 @@ def _declared_body_bytes(headers: Mapping[str, str]) -> int | None:
 def reject_oversized_request(headers: Mapping[str, str], *, max_bytes: int) -> int | None:
     """按声明值提前拒掉明显过界的请求体，**在碰 body 之前**。
 
-    返回声明的字节数（用于日志），没表态时返回 `None`。抛 `ParseTooLargeError`（413
-    `payload_too_large`），与有界读取那一道同一个码——同一个用户可见条件不得因为
-    「这次带了头」而有两种响应体。
+    返回声明的字节数，没表态时返回 `None`。**今天的调用方把它丢掉**（413 那一支的值已经在
+    `detail` 里出到日志了，成功路径留不留痕属入口观测那一轮的活），所以这个返回值是留给调用方
+    的选择而不是一个已接线的出口——别把它读成「已经有人记了」。注意它**不能**与实读字节数比：
+    声明值含 multipart 框架开销，两者本来就不等，比出来的差不是谎报。
+    抛 `ParseTooLargeError`（413 `payload_too_large`），与有界读取那一道同一个码——同一个用户
+    可见条件不得因为「这次带了头」而有两种响应体。
 
     报的是 `declared_bytes` 而**不是** `size_bytes`：这一路上我方一个字节都没读，
     把客户端的声称写成实测值，等于让日志为它作伪证。

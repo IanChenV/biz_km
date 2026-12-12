@@ -397,6 +397,84 @@ def test_a_non_ascii_digit_header_is_rejected_at_the_seam(
         harness.close()
 
 
+def test_a_repeated_identity_header_is_refused_rather_than_first_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一个身份头出现两次 ⇒ 拒，而不是「取第一条」。
+
+    改前的实测形状（2026-12-12，fastapi 0.165.2 + starlette 1.10.0，`TestClient` 真发两条头）：
+    **先到者赢**——`x-user-id: carol` 后面跟一条 `x-user-id: alice`，`/v1/whoami` 回的是 carol；
+    而第二条**连合法性都不检查**（把它换成 `zz` 照样 200）。根因是接缝用的
+    `Headers.get` 只返回第一个匹配，`getlist` 才看得见全部。
+
+    这不是凭空假设的攻击链：`warn_trusted_identity` 那句话把「入口网关负责覆盖这两个头」写成了
+    部署前提，而**追加**（append）在若干网关里是与覆盖等价、甚至更常见的默认——届时客户端那一条
+    排在前面，身份就归了客户端。第一轮只有 `whoami` 消费这个接缝，顶号最多是让某人看错自己的计数；
+    步 E 起 `POST /v1/documents` 把它写进 `document.created_by` 与 `owner_dept_id`，顶号于是是
+    **归属伪造**，且事后从账目上看不出是谁传的。
+
+    判据是**出现次数**而不是「第一条能不能解析」，所以三条负例（两个合法值 / 一合法一垃圾 /
+    租户头重复）都落 422，正对照证明单条仍然 200——否则「一律拒重复头」会被写成「一律拒」。
+    分档沿用既有那条线：缺 → 401（还没建立身份），在场但不合法（含歧义）→ 422。
+    """
+    harness = _Harness(tmp_path, monkeypatch)
+    try:
+        with harness.factory() as session:
+            carol = f.make_user(session, harness.tenant_a, "carol")
+            session.commit()
+            carol_id = int(carol.id)
+        alice_id = int(harness.user_a.id)
+        tenant = str(harness.tenant_a.id)
+
+        two_valid = harness.client.get(
+            _WHOAMI,
+            headers=[
+                ("x-tenant-id", tenant),
+                ("x-user-id", str(carol_id)),
+                ("x-user-id", str(alice_id)),
+            ],
+        )
+        second_is_garbage = harness.client.get(
+            _WHOAMI,
+            headers=[
+                ("x-tenant-id", tenant),
+                ("x-user-id", str(alice_id)),
+                ("x-user-id", "zz"),
+            ],
+        )
+        repeated_tenant = harness.client.get(
+            _WHOAMI,
+            headers=[
+                ("x-tenant-id", tenant),
+                ("x-tenant-id", str(harness.tenant_b.id)),
+                ("x-user-id", str(alice_id)),
+            ],
+        )
+        # 计数要在正对照**之前**取：`single` 那发 200 本来就该进查询层，混进来会让下面那句
+        # 永远红（第一版就是这么写的，红在测试自己而不是实现）
+        calls_after_negatives = harness.calls
+        single = harness.get()
+
+        # 逐字对拍而不是 `in`：这句话里既不该有次数（数字）也不该有头值——回显任一条就等于告诉
+        # 攻击者我们读到了哪一条，而 `error.message` 是原样出到客户端的（`detail` 才只进日志）。
+        assert two_valid.status_code == 422, two_valid.text
+        assert second_is_garbage.status_code == 422, second_is_garbage.text
+        assert repeated_tenant.status_code == 422, repeated_tenant.text
+        assert _error_code(two_valid) == "validation_failed"
+        assert _error_code(second_is_garbage) == "validation_failed"
+        assert _error_code(repeated_tenant) == "validation_failed"
+        assert two_valid.json()["error"]["message"] == "身份头 x-user-id 出现多次，无法判定身份"
+        assert second_is_garbage.json()["error"]["message"] == two_valid.json()["error"]["message"]
+        assert repeated_tenant.json()["error"]["message"] == (
+            "身份头 x-tenant-id 出现多次，无法判定身份"
+        )
+        assert calls_after_negatives == 0, "歧义头该在接缝里就拒掉，不该先进查询层再判"
+        assert single.status_code == 200, "正对照：单条头的正常路径没被这条闸伤到"
+        assert harness.calls == 1, "正对照也得真的走到主体展开，否则上面那个 0 是空话"
+    finally:
+        harness.close()
+
+
 # --------------------------------------------- 租户边界与不可枚举（清单 7，本轮最重要的安全断言）
 
 

@@ -33,6 +33,13 @@ dependencies = [
     "openpyxl>=3.1.5",
     "langgraph>=1.3,<2.0",
     "langchain-mcp-adapters>=0.3,<0.4",
+    # `api/documents.py` 直接用 `Form` / `File` / `UploadFile`，multipart 解析器是它的地基。
+    # 今天它只是 `mcp`（← `langchain-mcp-adapters`）的传递依赖，而 MCP 那一轮尚未排期。缺它的
+    # 形状本机实测过（假 import 钩子挡住两个模块名，fastapi 0.165.2）：`import fastapi` 不炸，
+    # 带 `File(...)` 的路由在**装饰期**就抛 `RuntimeError`（`ensure_multipart_is_installed`），
+    # 也就是起进程时装配 `kb.api.documents` 当场失败——够响，所以这不是缺陷，是**依赖卫生**：
+    # 直接用的东西必须直接列，别跟着别人的版本漂（同上面 `lxml` 那条理由）。
+    "python-multipart>=0.0.34,<1.0",
 ]
 
 [dependency-groups]

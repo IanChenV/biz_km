@@ -14,7 +14,8 @@ description: 一轮交付收尾时使用。规定代码之后的文档闭环顺�
 | 本轮动了 | 必须连带 | 会红的门禁 |
 |---|---|---|
 | `Settings` 字段 | `make env-example`（模板禁手工维护） | `test_env_example.py` 三条：照模板冷构造 / 入库那份 == 生成器输出 / 模板经真 env 文件加载 |
-| 对外端点或响应字段 | `docs/api.md` 同步 | `tests/test_api_docs.py`（12 条，按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码对拍） |
+| 对外端点或响应字段 | `docs/api.md` 同步 | `tests/test_api_docs.py`（14 条，按运行时路由树 + 依赖树 + 真响应键集 + 真响应状态码 + AST 错误码对拍） |
+| 新的**写端点**（带请求体） | 文档写「成功状态码」那一行 + `tests/test_api_docs.py` 的 `_CALLS` 补一发请求形状 | 形状表键集与路由树同集那条（漏补即红，不是静默跳过）+ 成功码对拍 |
 | ORM 模型 | 迁移（见 `kb-migration-change`） | `tests/test_migrations.py` 双 DDL 流离线比对 |
 | 分块/渲染/合并规则 | `CHUNK_RULES_REVISION`、可能 `ESTIMATOR_VERSION` | `test_chunking_engine.py` 金标准指纹（炸一次要**人审**后重抄字面值） |
 | 新模块/新目录 | 对应 `.claude/rules/*.md` 回填 | 层界门禁（`test_eval_layering.py`、`workers/*.py` 的 Settings 禁 import、事务配额表） |

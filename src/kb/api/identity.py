@@ -53,6 +53,7 @@ from kb.core.db_sync import SessionDep
 from kb.core.errors import UnauthorizedError, ValidationError
 from kb.core.logging import get_logger
 from kb.db.models.audit import IP_MAX_LENGTH, USER_AGENT_MAX_LENGTH
+from kb.db.models.common import BIGINT_SIGNED_MAX
 from kb.services.agent.context import ActorContext
 from kb.services.retrieval.principals import principals_for_user
 
@@ -67,9 +68,9 @@ USER_HEADER = "x-user-id"
 #: 早在 BIGINT 那条判据上就拒了，这里挡的是「一个 100KB 的头值进 `int()`」这种无谓开销。
 ID_MAX_CHARS = 64
 
-#: `user.id` / `tenant.id` 是 `BigInteger`，即 MySQL 的有符号 64 位。超出去的值放过去不是 422
-#: 而是驱动层的越界报错——那是 500，且报错发生在查询上而不是发生在身份头上。
-_BIGINT_MAX = 9_223_372_036_854_775_807
+#: 身份头的上界用 `BIGINT_SIGNED_MAX`（住在 `db/models/common.py`，与它校验的那一列同一个
+#: 文件）。这里不另写一份字面值：`api/documents.py` 的 `kb_id` 是第二个消费者，两处各抄
+#: 一遍迟早有一位忘了改，而漏的那一位的下场是驱动层越界报错 ⇒ 一个查不到原因的 500。
 
 #: 纯 ASCII 十进制。**不用 `str.isdigit()`**：它对全角数字与阿拉伯-印度数字都返回 `True`，
 #: 而 `int()` 照样认它们——一条 `isdigit()` 判据会让一个全角写法的「1」变成合法身份，
@@ -148,8 +149,20 @@ def warn_trusted_identity(settings: Settings) -> None:
 
 
 def _identity_value(request: Request, header: str, missing_message: str) -> int:
-    """把一个身份头翻成正整数 id：缺 → 401，形状错 → 422，且都在任何查询之前。"""
-    raw = request.headers.get(header)
+    """把一个身份头翻成正整数 id：缺 → 401，形状错或**出现多次** → 422，且都在任何查询之前。
+
+    「出现多次」这条不是洁癖而是顶号面：`Headers.get` 取**第一个**匹配（2026-12-12 实测，
+    fastapi 0.165.2 + starlette 1.10.0），所以客户端抢先塞一条 `x-user-id` 就能在网关**追加**
+    而不是覆盖时挑走身份。开关那句话（`warn_trusted_identity`）把「网关负责覆盖」当成部署前提，
+    而接缝自己不验证它——`whoami` 时代这只是看错计数，`POST /v1/documents` 起它会写进
+    `document.created_by` 与 `owner_dept_id`，归属伪造事后不可追。判据按**次数**不按「第一条
+    是否可解析」：出现两次就拒，哪怕第二条是垃圾。
+    """
+    values = request.headers.getlist(header)
+    if len(values) > 1:
+        # 不报次数也不报值：两者都是「我们读到了哪一条」的旁证，而 message 原样出到客户端
+        raise ValidationError(f"身份头 {header} 出现多次，无法判定身份")
+    raw = values[0] if values else None
     # 前导/尾部空白不算内容：HTTP 自己就把 OWS 折掉（`h11` 到 uvicorn 那条路上已经剥过一遍），
     # 在 ASGI 层留着它只会让「直连进程」与「经网关」对同一个头给出不同答案。
     text = raw.strip() if raw is not None else ""
@@ -164,7 +177,7 @@ def _identity_value(request: Request, header: str, missing_message: str) -> int:
     value = int(text)
     if value <= 0:
         raise ValidationError(f"身份头 {header} 必须是正整数")
-    if value > _BIGINT_MAX:
+    if value > BIGINT_SIGNED_MAX:
         raise ValidationError(f"身份头 {header} 超出 id 的取值范围")
     return value
 

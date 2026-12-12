@@ -1,10 +1,12 @@
-"""FastAPI 应用工厂：装配的唯一入口，也是 `app.state` 那两个把手的唯一写入点。
+"""FastAPI 应用工厂：装配的唯一入口，也是 `app.state` 那几个把手的唯一写入点。
 
-`create_app(settings=None, *, session_factory=None, index_probe=None)` 的可选参数不是
-「方便起见」：测试注入 `session_factory` 才能把数据库指向自己的 engine，多个应用共用一个
-进程级 engine 时 A 用例建的表会泄漏进 B 用例（见 `core/db_sync.py` 第 3 条）；注入
-`index_probe` 才能让 `/readyz` 的用例不去开真的 Milvus 句柄。两个缝的 `None` 都读作
-「用模块里的真默认实现」，不是「关掉那一项」——见 `create_app` 自己的 docstring。
+`create_app(settings=None, *, session_factory=None, index_probe=None, object_storage=None)`
+的可选参数不是「方便起见」：测试注入 `session_factory` 才能把数据库指向自己的 engine，多个应用
+共用一个进程级 engine 时 A 用例建的表会泄漏进 B 用例（见 `core/db_sync.py` 第 3 条）；注入
+`index_probe` 才能让 `/readyz` 的用例不去开真的 Milvus 句柄；注入 `object_storage` 才能让上传
+端点的用例不碰 RustFS。三个缝的 `None` 都读作「用模块里的真默认实现」，不是「关掉那一项」——
+见 `create_app` 自己的 docstring，两处默认实现都是**请求期**才取（装配期取等于把
+`make test` 耦到上游连接上）。
 `uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose。
 
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
@@ -45,6 +47,7 @@ from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
 from .core.logging import bind_request_context, clear_request_context, get_logger, setup_logging
 from .services.agent.context import REQUEST_ID_MAX_CHARS
+from .services.storage.s3 import ObjectStorage
 
 logger = get_logger(__name__)
 
@@ -103,14 +106,21 @@ def create_app(
     *,
     session_factory: sessionmaker[Session] | None = None,
     index_probe: IndexProbe | None = None,
+    object_storage: ObjectStorage | None = None,
 ) -> FastAPI:
-    """装配一个应用。两个注入缝都是**默认走真实现、注入即替换**。
+    """装配一个应用。三个注入缝都是**默认走真实现、注入即替换**。
 
     `index_probe=None` 的含义是「用 `api/health.py:probe_index` 那个真探针」，**不是**
     「不探索引」。这一字之差要紧：若 `None` 读成「跳过」，一个忘记接线的部署会把
     「索引连不上」一路报成 ready——留静默绿灯比多一项 critical 危险得多。反过来也**不在装配期**
     调它：探针在请求期取，所以 `create_app()` 本身不碰 `open_client`，测试注入替身即可
     躲开 Lite 的 `.db` 句柄（`make test` 全程不开索引文件）。
+
+    `object_storage` 是同一个读法、同一个理由，并多一条硬约束：装配期**不能**碰它——
+    `ObjectStoreConfig.from_settings` 在凭据为空时构造期就抛 `ValueError`
+    （`services/storage/config.py:_validate_credentials`），而测试用的
+    `Settings(_env_file=None)` 凭据恒为空，于是「装配一个应用」会变成一件必须先配好 RustFS
+    才能做的事。缝的形状照抄探针，消费点在 `api/storage.py:get_object_storage`。
     """
     resolved = settings or get_settings()
     # 不依赖 lifespan 也要有结构化日志：启动期报错与未经 lifespan 的测试都走这里
@@ -129,6 +139,8 @@ def create_app(
     # 显式存 None 而不是「不挂这个属性」：端点读 `app.state.index_probe` 要么拿到替身、要么拿到
     # None，不会是一个 AttributeError。少挂一次就是把 500 换成「探针没跑」的另一种写法。
     app.state.index_probe = index_probe
+    # 同上：显式挂 None，让「没注入」在 `get_object_storage` 里读成「用真实现」而不是 AttributeError
+    app.state.object_storage = object_storage
     if session_factory is not None:
         # 注入方仍持有 engine，lifespan 据此跳过 dispose（谁开的谁关）
         app.state.db_engine = None

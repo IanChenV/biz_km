@@ -1,0 +1,142 @@
+"""`POST /v1/documents`：导入链路对外的第一个入口。
+
+链路本身（探测 → 落库 → 写对象 → 排队）住在 `services/ingest/intake.py`，本文件只做五件事：
+**读形状、量字节、把配置翻成标量、把 `IntakeResult` 渲染成信封、把表单字段挡在 pydantic 里**。
+业务判断一件都不放这里——`accept_upload` 收的全是标量，正是为了让端点是唯一需要做
+这个翻译的地方（`services/ingest/__init__.py` 头注释那条）。
+
+四件翻译里有一处**必须**在本轮做对：`upload_max_bytes` 同一个值要递给两道闸与受理层。
+递成两个不同来源（端点自己读一次 `Settings`、intake 再读一次）就会漂移成「上传上限」与
+「解析上限」两种说法，而它们是两个配置项。所以上限只在 `_upload_cap()` 取一次，往下传。
+
+multipart 的形状闸（`form_limits`）与大小闸（`api/deps.py` 两道）互不重叠：大小闸管单个文件
+多大，管不到「一千个小文件各建一个临时文件」；形状闸反之。三层都要，缺任何一层留下的都是
+一个静默的放大面。
+
+**成功码恒 200**，新建与去重命中同形：调用方要分支的是「有没有新作业要等」，那个事实住在
+`data.deduped` 与 `data.job_id` 里。把布尔事实编码进 200/201，是让每个客户端都写一遍状态码
+分支还看不出为什么。响应体九个字段的顺序就是 `IntakeResult` 的字段顺序（`dataclasses.asdict`），
+所以「加了个字段」在 `docs/api.md` 与两个门禁用例里同时可见。
+
+不在这里做的事，以及为什么（写下来是为了别让下一个人顺手补）：
+
+- **不建桶**（`s3.ensure_bucket` 仍零生产调用方）。桶由部署侧预置。在这里静默建桶会让
+  「桶名写错」变成「成功写进了一个新桶」——一次没人会发现的错。缺桶的下场是 502
+  `upstream_error`，看得见，且 `docs/api.md` 写着。
+- **不做流式落盘**。`read_capped_body` 把整份体读进内存（峰值约 2 倍上限），因为摘要、
+  探测与 `put_bytes` 都要全量字节。改成流式要动 `raw_store` 与探测层，是一轮独立改动。
+- **不挡「把体写到磁盘」**。这一层挡不住：starlette 在**任何依赖运行之前**就把 multipart 解完
+  并落进 `SpooledTemporaryFile`。为什么不用它自带的 `max_body_size`（那个确实能在字节上盘前断）、
+  以及实测的两种 413 形状，都写在 `api/deps.py` 的表下面，本文件不抄第二份。本轮交付的是
+  「我方不把它读进内存、不为它写库」，不是「它没到过磁盘」。
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from typing import Annotated, Any
+
+from fastapi import APIRouter, File, Form, Request, UploadFile
+
+from ..core.config import Settings
+from ..core.db_sync import SessionDep
+from ..db.models.common import BIGINT_SIGNED_MAX
+from ..services.ingest import accept_upload
+from .deps import read_capped_body, reject_oversized_request
+from .identity import ActorDep
+from .storage import ObjectStorageDep
+
+router = APIRouter(tags=["documents"])
+
+#: 一次上传只吃**一个**文件部件。留 1 而不是默认 1000 的理由不是省内存，是静默：
+#: 两个 `file` 部件时 starlette 会给出两条同名项，FastAPI 取最后一条、**不报错**——
+#: 于是「客户端以为传了两份」而库里只有一篇，且回执是 200。
+MAX_FILE_PARTS = 1
+
+#: 非文件部件的个数。这里给 2 而不是本端点声明的 1，是为了让「一个本该是文件的部件没有
+#: `filename=`」落到 pydantic 手里（422，`meta.problems` 会点名 `file` 字段），而不是被
+#: starlette 的字段上限挡成一句裸 400。判定权留给能解释它的那一层。
+MAX_FORM_FIELDS = 2
+
+#: 非文件部件的字节上限。`kb_id` 是十进制 id，4KiB 已经宽到离谱；给到 1MiB（starlette 默认）
+#: 就等于允许「往 `kb_id` 里塞一篇论文」，而那在 pydantic 那里也只是 422——白收一份体。
+#: 文件部件不受此值约束（`formparsers.py` 只在 `part.file is None` 时比它）。
+MAX_FORM_FIELD_BYTES = 4 * 1024
+
+
+def _upload_cap(settings: Settings) -> int:
+    """上传上限。端点里 `app.state.settings` 只读一次，这个数是它的一个派生值。
+
+    刻意不自己从 `Depends(get_settings)` 取：那条路返回的是进程级缓存那份，
+    `create_app(settings=...)` 注入的配置会被静默顶掉——测试里改了上限却读到 20MiB，
+    生产里同一个毛病会把闸配松（与 `api/health.py:readiness` 同一处读法）。
+    """
+    return settings.upload_max_bytes
+
+
+@router.post(
+    "/v1/documents",
+    form_limits={
+        "max_files": MAX_FILE_PARTS,
+        "max_fields": MAX_FORM_FIELDS,
+        "max_part_size": MAX_FORM_FIELD_BYTES,
+    },
+)
+def upload_document(
+    request: Request,
+    actor: ActorDep,
+    session: SessionDep,
+    storage: ObjectStorageDep,
+    file: Annotated[UploadFile, File()],
+    kb_id: Annotated[int, Form(gt=0, le=BIGINT_SIGNED_MAX)],
+) -> dict[str, Any]:
+    """收一份文件，落 `document` + `document_version` + `ingest_job`，返回受理账目。
+
+    同步 `def`：`accept_upload` 与对象存储 driver 都是同步的，写成协程会在事件循环里阻塞
+    （与 `/readyz` 同一条理由，`api/health.py` 的注释）。
+
+    `kb_id` **不给默认值**：实测带默认值的 Form 字段遇到空串会读成「未提供」而静默用默认值
+    （`kb_id=""` → 200 且落进默认那个库），那是把一个客户端笔误变成一次错误写入。
+
+    上下界都挡在 pydantic 层，各自挡掉一种 500。下界：`kb_id=0` 若放行，会走到
+    `workers/checks.require_positive_id` 抛裸 `ValueError`（规矩 21）。上界更反直觉——
+    越界的 id「库里没有」本该是 404，但它到不了那句 SELECT：2026-12-12 本机实测，SQLite 绑定
+    `2**70` 在 `cursor.execute` 就抛 `OverflowError: Python int too large to convert to
+    SQLite INTEGER`，不在 `AppError` 映射表里 ⇒ 500。数值 import 自 `db/models/common.py`
+    （与 `BigIntPK` 同一列、同一句话），不在这儿再抄一遍字面值。
+
+    端点体内的次序是「最便宜的在前」：先比一个头里的数（`reject_oversized_request`），再逐块读
+    并比实读的字节（`read_capped_body`），两者都在 `accept_upload` 之前——后者还要查库、算 sha、
+    写对象。**别说成「413 不烧一次库」**：FastAPI 先解依赖再进函数体，而 `ActorDep` 那一步已经
+    为身份展开查过若干次 SELECT（2026-12-12 核过执行序）。413 省的是**受理层自己的**那次查库与
+    写对象，不是整条请求的库往返。顺序本身是对的——身份闸必须在大小闸之前，否则匿名者可以拿
+    413/413 之外的差异试探上传上限。
+    """
+    # 配置在这个端点里只读这一次，`cap` 与 `s3_bucket` 都是它的派生值（读两遍会漂移成
+    # 「上限来自一份、桶来自另一份」）
+    settings: Settings = request.app.state.settings
+    cap = _upload_cap(settings)
+    reject_oversized_request(request.headers, max_bytes=cap)
+    raw = read_capped_body(file.file, max_bytes=cap)
+
+    # `file.filename` 的类型是 `str | None`，`accept_upload` 收 `str`。归到空串做两件事：让
+    # 类型过得了 mypy（去掉 `or ""` 是 `make type` 红，不是 `make test` 红——2026-12-12 变异复验
+    # 记的就是这一条），以及万一真递进来 `None`，落到 `_require_display_name` 是 422
+    # `empty_file_name` 而不是裸 `ValueError`（→ 500）。**空串那一支不由这里负责**：
+    # `"" or ""` 还是 `""`，让 `filename=""` 落成 422 的是受理层那道判空，不是这个回退。
+    # 而 `None` 今天从 HTTP 进不来——没有 filename 的部件根本不被当成文件部分
+    # （`test_a_part_without_a_filename_is_422_not_a_none_handed_downstream`）。
+    result = accept_upload(
+        session,
+        storage,
+        raw=raw,
+        file_name=file.filename or "",
+        kb_id=kb_id,
+        tenant_id=actor.tenant_id,
+        uploader_id=actor.actor_user_id,
+        bucket=settings.s3_bucket,
+        max_bytes=cap,
+        # 声明值只作探测的第三条证据，不入库（`intake.py` 的 `declared_mime` 注释）
+        declared_mime=file.content_type or None,
+    )
+    return {"success": True, "data": asdict(result)}

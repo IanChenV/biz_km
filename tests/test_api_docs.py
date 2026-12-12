@@ -1,10 +1,16 @@
 """`docs/api.md` 与实际注册的路由、依赖图、错误码、响应字段必须同源。
 
-文档的门禁价值不在「有没有写文档」，而在「改了代码不改文档会不会被发现」。十一条断言各挡一种
+文档的门禁价值不在「有没有写文档」，而在「改了代码不改文档会不会被发现」。十四条断言各挡一种
 静默形状：漏写端点或写了不存在的端点（调用方打不到 / 照着打拿 404）、身份标注写反（把要 401 的
-端点说成公开）、新增错误码不进表（调用方按不存在的码分支）、表里的 HTTP 抄上一行（413 写成 422
-在通用 4xx 分支里看不出文档说过别的）、响应字段改名而文档留旧名（照着解析拿 `None`）、
-把主体集合写进 `whoami`（交付一个枚举接口）。
+端点说成公开）、新增错误码不进表（调用方按不存在的码分支）、码在两张表里各留一份（「今天不可达」
+那句变成假话）、表里的 HTTP 抄上一行（413 写成 422 在通用 4xx 分支里看不出文档说过别的）、
+文档写的成功码与真响应不同（按 200 判成功的客户端把每次上传读成失败）、响应字段改名而文档留旧名
+（照着解析拿 `None`）、把主体集合写进 `whoami`（交付一个枚举接口）。
+
+写端点进来以后，「真打一发请求」从「无脑 GET」变成了一件要**记形状**的事：`POST /v1/documents`
+要带 multipart、要有一个真存在的 `kb_id`、要让对象存储有替身。那份形状记在 `_CALLS` 里而不是
+散在各用例里，因为两条断言（字段表、成功码）都要用同一发请求；`_CALLS` 的键集与运行时路由树
+对拍，所以**新增端点而不补 `_CALLS` 会红**——不是静默跳过，是红在「请求形状表少了这一端点」。
 
 判据有两类，各自避开一种具体的假绿：**路由与字段**取自运行时对象（`app.routes` 的递归叶子、
 `route.dependant` 的依赖树、端点真返回的键集），不是从源码文本里 grep——后者会把 docstring
@@ -19,10 +25,11 @@ from __future__ import annotations
 import ast
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
@@ -40,6 +47,7 @@ from kb.core.errors import error_envelope
 from kb.db.base import Base
 from kb.main import create_app
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS
+from storage_fakes import _StubStorage
 
 #: 文档落点。路径写在测试里而不是 CLI 参数：换位置是一次显式动作。
 DOC_PATH = Path(__file__).resolve().parents[1] / "docs" / "api.md"
@@ -93,16 +101,18 @@ def _prose(text: str, heading: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _Live:
-    """一个真跑起来的应用：文件库 SQLite（不是 `sqlite://` 内存库）。
+    """一个真跑起来的应用：文件库 SQLite（不是 `sqlite://` 内存库）+ 一个可写的知识库。
 
     必须是文件库——`def` 端点由 starlette 丢进线程池执行，而内存 SQLite 每条连接是一个独立空库，
-    跨线程读不到刚 seed 的行，`whoami` 会 403「用户不存在」，测的就不是文档了。
+    跨线程读不到刚 seed 的行，`whoami` 会 403「用户不存在」，测的就不是文档了。同一个理由现在
+    还多一条用处：`POST /v1/documents` 要一个**真存在**的 `kb_id`，否则每一发都停在 404 上。
     """
 
     app: FastAPI
     client: TestClient
     tenant_id: int
     user_id: int
+    kb_id: int
 
 
 @pytest.fixture
@@ -113,18 +123,28 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
     with factory() as session:
         tenant = f.make_tenant(session, "acme")
         user = f.make_user(session, tenant, "alice")
+        kb = f.make_kb(session, tenant, "hr")
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
-        tenant_id, user_id = int(tenant.id), int(user.id)
+        tenant_id, user_id, kb_id = int(tenant.id), int(user.id), int(kb.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下三个端点里只有一个可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下四个端点里只有两个可达
     app = create_app(
         Settings(_env_file=None, identity_source="trusted_headers"),
         session_factory=factory,
         index_probe=index_probe,
+        # 对象存储必须注入替身：真客户端在 `Settings(_env_file=None)` 下会在构造期就抛
+        # `ValueError`（凭据为空），文档门禁就成了「先配好 RustFS 才能跑」的用例
+        object_storage=_StubStorage(),
     )
     try:
-        yield _Live(app=app, client=TestClient(app), tenant_id=tenant_id, user_id=user_id)
+        yield _Live(
+            app=app,
+            client=TestClient(app),
+            tenant_id=tenant_id,
+            user_id=user_id,
+            kb_id=kb_id,
+        )
     finally:
         engine.dispose()
 
@@ -188,6 +208,20 @@ def _documented_identity(section: str) -> bool:
         return True
     assert lines[0].startswith("- 身份：不需要"), f"身份标注写成了别的：{lines[0]!r}"
     return False
+
+
+def _documented_success(section: str) -> int:
+    """取 `- 成功状态码：`200`` 里那个数。锚点与 `- 身份：` 同一族，缺行就红。
+
+    后缀允许带解释（`/readyz` 那节写的是「`200`（全部关键依赖可用）」），所以行尾用 `.*`；
+    但**必须**以反引号包住的三位数字开头——「`200` 或 `201`」这种含糊写法会红在这里，
+    而它正是一份契约文档里最不该出现的形式（调用方无法据此分支）。
+    """
+    lines = [line for line in section.splitlines() if line.startswith("- 成功状态码：")]
+    assert len(lines) == 1, f"该节要恰好一行 `- 成功状态码：`NNN``，实得 {lines}"
+    match = re.fullmatch(r"- 成功状态码：`(\d{3})`.*", lines[0])
+    assert match, f"成功状态码不合门禁格式：{lines[0]!r}"
+    return int(match.group(1))
 
 
 def _documented_table_keys(section: str, anchor: str, header: str) -> set[str]:
@@ -409,9 +443,18 @@ def _declared_errors() -> dict[str, _DeclaredError]:
     }
 
 
+#: 两张错误码表的章节标题。分开列在这里，是因为「拼起来查覆盖」与「分开查重复」是两件事。
+_REACHABLE_HEADING = "## 错误码"
+_PENDING_HEADING = "## 已定义但尚未对外的错误码"
+
+
+def _table_codes(heading: str) -> set[str]:
+    return set(re.findall(r"^\| `([a-z_]+)` \|", _prose(_doc(), heading), flags=re.MULTILINE))
+
+
 def _error_tables() -> str:
     """两张码表拼在一起核对：本文把「今天可达」与「已定义但尚未对外」分节写。"""
-    return _prose(_doc(), "## 错误码") + "\n" + _prose(_doc(), "## 已定义但尚未对外的错误码")
+    return _prose(_doc(), _REACHABLE_HEADING) + "\n" + _prose(_doc(), _PENDING_HEADING)
 
 
 def test_the_error_tables_covers_every_declared_code() -> None:
@@ -428,6 +471,17 @@ def test_the_error_tables_covers_every_declared_code() -> None:
 
     listed = set(re.findall(r"^\| `([a-z_]+)` \|", tables, flags=re.MULTILINE))
     assert listed <= reachable, f"表里列了代码产不出的码：{sorted(listed - reachable)}"
+
+
+def test_the_two_error_tables_do_not_share_a_code() -> None:
+    """同一个 `code` 不得在两张表里各留一行。
+
+    「可达 / 今天不可达」是第二张表存在的唯一理由。把码搬上第一张表时最省事的错法是
+    **加一行、忘了删另一行**——而上面那条按拼接后的全文查覆盖，看不见重复，于是第二张表开头
+    那句「它们今天没有可达路径」当场变成假话，且假得方向有害：有人据此认为客户端不必处理它。
+    """
+    shared = _table_codes(_REACHABLE_HEADING) & _table_codes(_PENDING_HEADING)
+    assert not shared, f"这些码同时出现在两张错误码表里：{sorted(shared)}"
 
 
 def test_the_documented_status_and_class_match_the_declaration() -> None:
@@ -459,32 +513,121 @@ def test_the_documented_status_and_class_match_the_declaration() -> None:
 # --------------------------------------------- 响应字段 vs 端点真返回的键集
 
 
-def _live_data_fields(live: _Live, method: str, path: str, *, identity: bool) -> set[str]:
+#: 一发成功请求的文件部件。字节内容只要能被探测成一种格式即可（这里是 markdown），
+#: 真正的格式判据住在 `test_api_documents.py`，本文件只关心「形状对不对得上文档」。
+_DOC_NAME = "差旅制度.md"
+_DOC_BODY = "# 差旅制度\n\n国内出差需提前一周申请。\n".encode()
+
+
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """一个端点「怎么打才成功一发」。
+
+    `files` / `data` 是**接 `_Live` 的函数**而不是字面值：`kb_id` 得从夹具拿，而夹具的 id
+    每个用例都不同（新建库、新建租户）。写成字面量就会钉死成 `1`，某天夹具的自增起点变了，
+    请求会停在 404 上，而 404 在字段表那条断言里表现为「拿不到 data 键集」——一条夹具问题
+    伪装成文档问题。
+
+    `data` 的入参叫 `live`（它真读 `kb_id`），`files` 的叫 `_live`（文件名与字节都是常量，
+    读不到夹具）。下划线只说「这一个没用」，不说「这个参数可以删」——签名是统一的，删掉那个
+    形参会把 `files` 从 `Callable[[_Live], ...]` 变成 `dict`，而 `_send` 对两侧走同一行代码。
+    """
+
+    method: str
+    path: str
+    identity: bool = False
+    files: Callable[[_Live], Mapping[str, tuple[str, bytes, str]]] | None = None
+    data: Callable[[_Live], Mapping[str, str]] | None = None
+
+
+#: 每个端点一发真请求的形状。**两条**断言共用这张表（响应字段表、成功状态码），所以它是一处
+#: 声明而不是两处各写一遍——写两遍的那一份会在某一次改端点后悄悄落后，而「文档与代码分叉」
+#: 正是本文件唯一存在的理由。键集与运行时路由树对拍（见字段表那条），所以
+#: **新增端点而不在这里补一发会当场红**，不会退化成「跳过这一个端点继续全绿」。
+_CALLS: dict[str, _Call] = {
+    "GET /healthz": _Call(method="GET", path="/healthz"),
+    "GET /readyz": _Call(method="GET", path="/readyz"),
+    "GET /v1/whoami": _Call(method="GET", path="/v1/whoami", identity=True),
+    "POST /v1/documents": _Call(
+        method="POST",
+        path="/v1/documents",
+        identity=True,
+        files=lambda _live: {
+            "file": (_DOC_NAME, _DOC_BODY, "text/markdown"),
+        },
+        data=lambda live: {"kb_id": str(live.kb_id)},
+    ),
+}
+
+
+def _send(live: _Live, call: _Call) -> httpx.Response:
     headers = (
-        {"x-tenant-id": str(live.tenant_id), "x-user-id": str(live.user_id)} if identity else {}
+        {"x-tenant-id": str(live.tenant_id), "x-user-id": str(live.user_id)}
+        if call.identity
+        else {}
     )
-    response = live.client.request(method, path, headers=headers)
-    assert response.status_code == 200, f"{method} {path} 没跑成功：{response.status_code}"
+    return live.client.request(
+        call.method,
+        call.path,
+        headers=headers,
+        files=call.files(live) if call.files is not None else None,
+        data=call.data(live) if call.data is not None else None,
+    )
+
+
+def _live_data_fields(live: _Live, call: _Call) -> set[str]:
+    response = _send(live, call)
+    if response.status_code != 200:
+        raise AssertionError(f"{call.method} {call.path} 没跑成功：{response.status_code}")
     body = response.json()
     assert body["success"] is True
     return set(body["data"])
 
 
 def test_the_documented_response_fields_are_the_real_ones(live: _Live) -> None:
-    """三个端点各发一发真请求，文档的 `data` 字段清单必须逐字等于返回的键集。
+    """每个端点各发一发真请求，文档的 `data` 字段清单必须逐字等于返回的键集。
 
     字段改名或加字段而文档不动，调用方按旧名解析拿到 `None`——那是最省的一种错法，
     因为「少了一个字段」与「这个端点从来没这个字段」在响应上完全同形。
+
+    顺带把请求形状表本身钉住：它必须与实际路由**同集**。少了这一句，「加了端点、文档也写了、
+    但没进 `_CALLS`」会让字段表与成功码两条断言一起安静地跳过那个端点——门禁看着在跑，
+    实际比的是缺一个端点的集合。
     """
     sections = _documented_endpoints(_doc())
-    expected = {
-        "GET /healthz": _live_data_fields(live, "GET", "/healthz", identity=False),
-        "GET /readyz": _live_data_fields(live, "GET", "/readyz", identity=False),
-        "GET /v1/whoami": _live_data_fields(live, "GET", "/v1/whoami", identity=True),
-    }
+    actual = {_route_key(route) for route in _leaf_api_routes(live.app)}
+    assert set(_CALLS) == actual, (
+        f"请求形状表与实际端点不同集：缺 {sorted(actual - set(_CALLS))}，"
+        f"多 {sorted(set(_CALLS) - actual)}"
+    )
 
-    for key, fields in expected.items():
-        assert _documented_data_fields(sections[key]) == fields, f"{key} 的响应字段表与实际不符"
+    for key, call in _CALLS.items():
+        assert _documented_data_fields(sections[key]) == _live_data_fields(live, call), (
+            f"{key} 的响应字段表与实际不符"
+        )
+
+
+def test_the_documented_success_status_is_the_real_one(live: _Live) -> None:
+    """文档写的 `- 成功状态码：NNN` 必须就是那一发真请求拿到的码。
+
+    字段表那条比的是「有哪些键」，比不到码。漏这一条最容易被写歪的形状恰好是写端点最常见的那个：
+    给 `POST /v1/documents` 加 `status_code=201`（FastAPI 教程里的默认写法），文档仍写 200，
+    而按 200 判成功的客户端会把每一次上传都读成失败。反向同样静默——把某个已有端点从 200 改成
+    204，键集断言会红，成功码断言在加了这条之后也会红。
+
+    判据取的是**文档里那一行**而不是常量：本轮四个端点全是 200，若测试里也写死 200，
+    这条就退化成「真响应是不是 200」的行为用例（那一层归 `test_api_documents.py`），
+    而不是「文档有没有说谎」。
+    """
+    sections = _documented_endpoints(_doc())
+
+    for key, call in _CALLS.items():
+        documented = _documented_success(sections[key])
+        response = _send(live, call)
+        assert response.status_code == documented, (
+            f"{key} 文档写成功码 {documented}，真响应是 {response.status_code}："
+            f"{response.text[:200]}"
+        )
 
 
 def test_the_documented_readiness_checks_are_the_real_ones(live: _Live) -> None:
@@ -526,7 +669,7 @@ def test_whoami_records_only_the_counts(live: _Live) -> None:
     做结构判定：解释句随便写，表里多一列必红。
     """
     documented = _documented_data_fields(_documented_endpoints(_doc())["GET /v1/whoami"])
-    actual = _live_data_fields(live, "GET", "/v1/whoami", identity=True)
+    actual = _live_data_fields(live, _CALLS["GET /v1/whoami"])
 
     for fields, origin in ((documented, "文档的字段表"), (actual, "端点的响应")):
         leaky = _looks_like_a_principal_set(fields)

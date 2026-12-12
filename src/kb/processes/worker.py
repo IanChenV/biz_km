@@ -325,8 +325,9 @@ def open_connections(
     `services/storage/`），所以后者一律带 `object_storage.` 前缀取——与 `vectorize.py` 里
     `vc.` / `vs.` 是同一套写法。存储那个还有一条要记住：**它不发请求**（`s3.py` 文件头），
     挂进装配里因此不构成「启动时验过对象存储可用」，那句话只能在真打一发请求之后主张。
-    对象存储也**不进** `/readyz`（读链路不需要 IR 回读，把它判成 degraded 会让 503 与
-    「问答不可用」脱钩）。
+    对象存储也**不进** `/readyz`：它只在写路径上，判成 degraded 会让一次上传故障把一批查询正常的
+    实例摘出流量池（判据见 `api/health.py:readiness`）。worker 这一侧不必补那一项——它自己就在
+    写路径上，配置翻不出来时装配直接退 2，真打请求才暴露的故障则进循环的失败账。
     """
     stack = ExitStack()
     try:

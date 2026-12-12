@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
-from kb.core.config import Settings
+from kb.core.config import Settings, get_settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import (
     AppError,
@@ -72,6 +72,33 @@ def test_client_request_id_is_propagated(client: TestClient) -> None:
     response = client.get("/healthz", headers={"x-request-id": "trace-abc"})
 
     assert response.headers["x-request-id"] == "trace-abc"
+
+
+def test_healthz_reports_the_settings_this_app_was_built_with() -> None:
+    """`/healthz` 里的 `env` 必须是**这个应用**的配置，不是进程级缓存那份。
+
+    `get_settings()` 带缓存，`create_app(settings=...)` 注入的那份会被它静默顶掉——同一条读法
+    在上传上限上钉过（`test_api_documents.py` 的变异 M9），在 `readiness` 里也已经按
+    `request.app.state.settings` 走。两个探针各读一份的后果不是崩溃而是**看板说谎**：注入
+    `app_env=production` 的实例回答 `local`，于是「`ValueError` 只在 local 有糖」这条定案
+    看起来生效着，实际读的是别人的配置。
+
+    用例刻意挑一个与缓存值**不同**的 env：同值时断言只是巧合通过，测不出读的是哪一份。
+    """
+    cached = get_settings().app_env
+    injected = "production" if cached != "production" else "local"
+
+    engine = create_engine("sqlite://")
+    try:
+        settings = Settings(_env_file=None, app_env=injected)
+        app = create_app(settings, session_factory=build_session_factory(engine))
+        response = TestClient(app).get("/healthz")
+    finally:
+        engine.dispose()
+
+    assert injected != cached
+    assert response.status_code == 200
+    assert response.json()["data"]["env"] == injected
 
 
 def test_app_error_maps_to_its_own_code_and_status() -> None:

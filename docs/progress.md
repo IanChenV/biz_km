@@ -1,3 +1,4 @@
+
 # 进度台账
 
 每完成一步就更新这份文档，**和该步的代码在同一个提交里**。理由不是礼貌：本仓的跨层规矩要求
@@ -29,7 +30,7 @@
 | B | ingest 前半作为独立提交落住（`states` / `keys` / `intake` / `raw_store` + 配套配置与测试） | 已交付 |
 | C | 请用户执行 `make env-example`，把入库模板与生成器重新对齐 | 已交付 |
 | D | `api/deps.py`：两道上限闸（`reject_oversized_request` 挡磁盘 + `read_capped_body` 挡内存），413 的判据与文案从 `services/ingest` 公开复用 | 已交付 |
-| E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 待办 |
+| E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 已交付 |
 | F | 结算侧永久失败通道（409 一族不再烧 `max_attempts`） | 待办 |
 | G | PARSE handler：`load_raw` → `parse_document` → `save_ir` → `PARSING→PARSED` | 待办 |
 | H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `CHUNKED` + 同事务排 EMBED | 待办 |
@@ -69,6 +70,129 @@
   - 删掉 `_compensate(...)` 调用 → 三条补偿用例全红（含「删除也失败时只 `add_note`、
     不盖原异常」那条）。补偿方向**有用例守着**。
 
+## 步 E 的读数（2026-12-12）
+
+- 基线从 4599 抬到 **`4636 passed / 4 skipped / 0 failed`**（82s）。新增分两批：步 E 主体 35 条
+  （`tests/test_api_documents.py` 30 条、`tests/test_api_storage.py` 3 条、`tests/test_api_docs.py`
+  从 12 条到 14 条），审查回合再补 2 条（重复身份头、`/healthz` 的配置源）。`make lint` /
+  `make type`（156 个源文件）/ `ruff format --check` 干净。中途总数掉过 1，是拆文件拆丢的，
+  见下面「步 E 的审查回合」——最终数以这一条为准。
+- 语句覆盖率 TOTAL 99%（12189 条语句，missed 从 94 降到 89）。本轮碰到的模块逐个：
+  `api/{deps,documents,health,identity,router,storage,whoami}.py`、`db/models/common.py`、
+  `main.py`、`services/ingest/{intake,keys,states}.py` 全 **100%**。**`storage.py` 那个 100%
+  是替身级的**——`open_client` / `close_client` 是被 patch 的，绿的只是「开一次、关一次、失败也关、注入时不碰」。
+- **一条推翻先入判断的实测**：越界 `kb_id` 走的不是 404。`2**70` 在 SQLite 绑定参数期就抛
+  `OverflowError: Python int too large to convert to SQLite INTEGER`（从 `cursor.execute`），
+  不在 `AppError` 映射表里 ⇒ 用户侧 500。原判断「越界 id 只进 WHERE，查不到就是 404」漏掉了
+  「到不了 WHERE 那一步」。修法是把上界与下界一起挡在 pydantic：数值取
+  `db/models/common.py:BIGINT_SIGNED_MAX`（与 `BigIntPK` 同一列同一句话），`api/identity.py`
+  原先那份 `_BIGINT_MAX` 局部常数改为共享同一个真值——漏一位的下场就是一个查不到原因的 500。
+- **starlette 的原生 `max_body_size` 本轮不用，依据是实测的两种下场**（不是印象）：头诚实时
+  `RequestBodyLimitResponder` 在第一个 `receive()` 就断、体不落盘（这点是好的），但它自己接住
+  超限异常回 `text/plain` 的 `Content Too Large`；头谎报得小时异常从 `await request.form()`
+  里冒出来，被内层 `ExceptionMiddleware` 转成 FastAPI 默认的 `{"detail": ...}`。**两种都不是
+  统一信封**（规矩 20），调用方按 `error.code` 分支会拿到一个没有 code 的 413。要收进信封只能
+  自建 ASGI 中间件，属后续轮；在那之前「别让这么多字节上磁盘」归网关。
+- 十二项变异复验。**十项当场红**（M1 删预检 / M3 受理层提前 commit / M4 去重分支翻成 `False` /
+  M5 去掉 `le=BIGINT_SIGNED_MAX` / M6 漏传 `declared_mime` / M7 文档形状表漏端点 / M8 摘掉
+  `form_limits` / M9 上限改读进程级 `get_settings()` / M13 删掉 `finally` 里的 `close` /
+  M14 把 `close` 挪到 `yield` 之后而无 `try`）。**两项一开始是绿的**，各自补了东西：
+  - **M2（有界读换成整读 `file.file.read()`）→ 所有 413 用例全绿**。原因不是用例弱，是
+    `read_capped_body` 的文案与错误码本就取自受理层那句 `require_within_upload_cap`（DRY 的
+    代价），换成整读后响应逐字不变，变的只是「整份进内存」——它在 HTTP 面上不可观测。补
+    `test_the_endpoint_wires_both_gates_on_one_cap`（直接看两道闸被调的次数、次序与 cap 同源），
+    再跑 M2 → 红。有界读的**字节上界**仍由 `test_api_deps.py` 那条 `bytes_read` 断言守，
+    两层加起来才是「机制 + 接线」。
+  - **M11（`MAX_FORM_FIELDS` 从 2 抬到 1000）→ 全绿**：那两个形状常数是注释里的决心，
+    没有用例接电。补 `test_extra_or_oversized_text_fields_are_refused_by_the_shape_gate`
+    （字段太多、单字段太大各一发 400），再跑 → 红。
+  - **M10（`file.filename or ""` 去掉回退）→ 用例全绿，但 `make type` 红**（`str | None` 递不进
+    `str`）。它的守卫是**类型层**，不是用例——本文件此前那条注释写的「兜的是 `filename=""`
+    那一支」是错的（`"" or ""` 仍是 `""`，让空串落 422 的是受理层的判空），已按实测改写成
+    「类型收窄 + 万一 `None` 进来落 422 而非 500」。
+- **一个只有写端点才会暴露的依赖错配**：`python-multipart` 此前**不是**本项目的直接依赖，它经
+  `mcp`（← `langchain-mcp-adapters`）传递进来，而 MCP 那一轮至今未排期（`uv.lock` 里除了本项目
+  新加的直接依赖，唯一的提供者仍只有 `mcp` 一处）。已提进 `pyproject.toml`，`uv lock` 只多两行、
+  解析版本未变（0.0.34），提完后 `make sync` + 三道门禁重跑，基线数不变。「缺它」的形状本机重测过
+  （假 import 钩子同时挡 `python_multipart` 与 `multipart`，fastapi 0.165.2）：`import fastapi`
+  **不炸**；带 `File(...)` 的路由在**装饰期**抛 `RuntimeError: Form data requires
+  "python-multipart" to be installed.`（`fastapi/dependencies/utils.py:142`
+  `ensure_multipart_is_installed`），`import kb.main` 死在同一处 ⇒ 起进程装配 `kb.api.documents`
+  当场失败。失败够响，所以这不是缺陷，是**依赖卫生**：直接用的东西必须是直接依赖（同 `lxml` 那条理由）。
+- **上面那条的第一版陈述是错的，连错法一起记**（它错得通用）：我最初写「starlette 的
+  `formparsers.py` 是模块级 `import python_multipart`，所以连 FastAPI 自己都进不来、整站起不来」。
+  实际上 starlette 1.10.0 把那段 import 包在 `try/except ModuleNotFoundError` 里（先试
+  `python_multipart`、退 `multipart`，两个都缺则把 `multipart = None` 交给后面），所以 `import
+  fastapi` 从来不该炸。它之所以在我第一发探针里炸了：钩子抛的是**裸 `ImportError`**，而
+  `ModuleNotFoundError` 才是它的子类——真缺包时解释器抛的一定是子类那个，于是那两个 `except`
+  接得住、我造的接不住。**我用一个不存在的场景量出了「实测读数」。** 教训：拿 import 钩子模拟
+  缺包必须抛对异常类型，否则量到的是自己捏的现场；「实测」两个字不能替探针的正确性背书。
+- `docs/api.md` 的门禁从 12 条长到 14 条，补的两条都是写端点带进来的新盲区：**成功状态码**
+  （此前只拍字段集，把 200 改成 201 文档不动也不红）与**两张错误码表不得共用一个码**
+  （「今天不可达」那句依赖它）。另外 `_CALLS` 请求形状表的键集与运行时路由树同集——新增端点
+  不补一发是**红**，不是静默跳过（M7 就是验这条，实测红在字段表那一条上）。
+
+## 步 E 的审查回合（2026-12-12）
+
+两个审查代理（`python-reviewer` / `security-reviewer`）跑本批未提交代码。**每条我自己复核过**——
+两条不成立、一条是我自己写进文档的错误陈述，都记在下面，因为「reviewer 说了」不是修它的理由，
+也不是不修的理由。
+
+- **成立并修掉的三条**：
+  - **重复身份头按「取第一条」放行**（security MEDIUM）。旧写法走 `Headers.get`，实测四发读数：
+    单条 → 200；两条 → **200 且取第一条**（返回 `user_id: 3`）；一条逗号拼接 → 422；
+    两条且第二条是垃圾 `zz` → **200**（第二条连合法性都不查）。风险不是看错计数而是**顶号**：
+    网关若追加而不覆盖，客户端抢先塞一条就挑走身份，而 `POST /v1/documents` 把它写进
+    `document.created_by` 与 `owner_dept_id`——归属伪造事后不可追。修法：`getlist` 量长度，
+    >1 → 422，判据按**次数**不按「第一条能否解析」。先写 RED 用例
+    `test_a_repeated_identity_header_is_refused_rather_than_first_wins`，首跑失败输出把漏洞
+    （`user_id: 3`）钉在记录里；`docs/api.md` 的形状判据同步加「每个头只允许出现一次」。
+  - **`/healthz` 读的是进程级缓存那份配置**（python MEDIUM）。`Depends(get_settings)` 与
+    `create_app(settings=...)` 是两份东西：RED 用例构造「注入 `production`、缓存 `local`」，
+    实测 `/healthz` 回 `local`。改成 `request.app.state.settings` 后，**HTTP 侧的 `get_settings()`
+    调用点归零**（只剩 `main.create_app` 的默认值与 `processes/worker.py` 入口）。这条比
+    「看板少一个准确字段」严重：`app_env` 是 `ValueError` 那条糖的唯一开关。
+  - **文档里那条并发兜底是假的**（python HIGH，见下面未验清单的改写）。
+- **不成立的两条**：
+  - 「multipart 的部件头没有上界，进闸前可以放大到几百 MB 内存」——**证伪**。
+    `python_multipart/multipart.py:180 DEFAULT_MAX_HEADER_SIZE = 4096 + 128`（本机 0.0.34 直接读
+    到的常量），手搭合法 multipart 体跑真端点的四发读数：正常形状 → 200（对象落住 1）；
+    `filename` 3000 字符 → 422「文件名超过 512 字符」（我方受理层闸先到）；`filename` 200000
+    字符 → **400 `http_error` "Invalid multipart data."**（仍在统一信封里）；单条部件头塞 5MB
+    → 同 400。**未量的只剩**「一个部件带很多条头」的总量（每条 4KB 级、条数没看到上限），
+    已写进 `rules/http-entry.md`。
+  - 「`_upload_cap` 与端点各读一次 `app.state.settings` 是重复读」这条方向对但结论错——真正的
+    问题不是重复而是**读了两遍同一个对象**（一次在函数体、一次在参数里），已收成一处派生。
+- **顺手做的两条一行级修正**：`documents.py` 里 `request.app.state.settings` 读两遍 → 读一次、
+  `_upload_cap(settings)` 只负责派生；`deps.reject_oversized_request` 的 docstring 写着
+  「返回声明的字节数（用于日志）」而调用点把返回值丢了 → 改成实话，并补一句**不能**拿它与实读
+  字节数比（声明值含 multipart 框架开销，两者本来就不等，比出来的差不是谎报——这条如果真去接
+  就会造一条天天误报的日志）。
+- **拆文件拆出的一次静默丢用例**：`tests/test_api_documents.py` 到 803 行（超 800 上限），拆成
+  受理侧 209 行 / 拒收侧 469 行 + 夹具 `tests/documents_api_support.py` 191 行（沿用
+  `acl_materialize_support.py` 的约定：跨模块引用的名字不带 `_` 前缀）。**第一版拆完少了 3 条**
+  （两条 415、一条零字节 422），全量数从 4634 掉到 **4633** 才暴露——不是退出码红的，是数红的。
+  规矩 24 说的「看 passed 数而不是看退出码」在这里以最少量的证据兑现了一次。补回后 **4636**。
+- **审查提出但本轮不改的三条**（不是驳回，是排期与决策，逐条写在哪一层可以读到）：
+  - **去重命中是一个存在性预言机**：`_find_duplicate` 命中时把 `document_id` / `version_id` /
+    `status` 原样回给调用方，而调用方只被验过「这个库可写」，没被验过「这篇他读得到」。同库内
+    按部门授权的文档，其存在性与状态就跨了 ACL 边界。**要改的是契约不是判据**（命中时改回中性
+    的「已受理过，作业复用中」而不给 id），所以等查询侧端点带上同一个可见性判定一起做，
+    记在步 L。
+  - **上传侧现在只有单次体积上限，没有配额**：`upload_max_bytes` 管一次多大，不管一个人一天多少、
+    一个库占多少。配额要新列与新判定，属后台那一轮；速率限制则完全在网关，**本仓无证**。
+  - **文件名不拦控制字符与 BIDI 覆盖符**（U+202E 之类）：落库前只判空与 512 宽度。界面欺骗
+    （RTL 覆盖把 `exe.md` 显示成 `md.exe`）是展示层的事，判据要和渲染侧一起定，不然会拦掉
+    合法文件名。
+  - **对象存储的失败消息把内部标识回给了客户端**（安全审查提出，本轮不改，**下一个提交做**）：
+    `services/storage/s3.py:248/259/274` 把 `bucket=… key=…` 拼进 `_translate` 的 context，而
+    context 进的是 `UpstreamError` 的 **message**（`errors.py:18` 那句「message 面向用户，detail
+    仅进日志」；`:77` 把它原样写进信封的 `error.message`）。同文件 `:283` 连桶名带 S3 code 一起
+    回。泄露面不大（桶名与 `raw/{tenant}/{doc}/source` 这种形状），但它违反的是自家分层承诺，而且
+    `_classify` 的注释正说着「detail 只进日志」。**全仓没有一条用例断过这些串**，所以现在是静默的。
+    下一提交按 TDD 走：先写「客户端 message 不含 bucket/key、日志 detail 含」的 RED 用例，再把
+    context 里的标识挪进 detail。同族的 `ir_store.py:162` / `raw_store.py:210` 一起看。
+
 ## 写这批用例时炸到的三个测试侧的坑
 
 记下来是因为它们都会**伪装成实现的 bug**，而实际动的是测试自己的代码：
@@ -89,17 +213,41 @@
   真幂等删除属 `test_storage_rustfs.py`（`RUN_INTEGRATION=1`，需真实凭据）。
 - **真 MySQL 8.4 上的列宽与唯一约束形状**：`document.file_name` / `title` / `mime_type` 的 1406、
   `uq_ingest_job_tenant_dedupe_key` 的 1062，SQLite 上**结构上证明不了**（列宽不强制）。
-- **并发上传同一份文件**：去重短路是「读到已有行就返回」，两个请求同时到达时的竞态未验——
-  靠的是 `(tenant_id, dedupe_key)` 唯一约束兜底，而「约束真挡住了」这件事只在单线程用例里
-  跳过。属步 L 要补的一条。
+- **并发上传同一份文件：已知竞态，且兜底不是唯一约束**（本条原先写成「靠 `(tenant_id,
+  dedupe_key)` 唯一约束兜底」，核对模型后**是错的**，已改写）。去重短路是「SELECT 读到已有行就
+  返回」，两个请求同时到达时都读不到对方，于是都走新建。约束挡不住这次重复，依据两处：
+  `db/models/content.py:195` 的 `file_sha256` 是 `index=True` 的**普通索引**（不是唯一约束），
+  而作业键 `intake.py:232` 走 `hop_dedupe_key(PARSE, version.id, ...)`——两条并发上传各有自己的
+  document 与 version，键本就不同，`uq_ingest_job_tenant_dedupe_key` 不会相撞。**下场是「两篇内容
+  相同的文档 + 两次解析」，不是 500**，静默、可召回、代价是存储与算力。三条出路各自有代价：给
+  `(tenant_id, kb_id, file_sha256)` 建唯一索引（要让撞 1062 那一支回读成同一个 200 去重响应，否则
+  把重复上传变成用户可见的失败）；或在锚点行上 `FOR UPDATE`（SQLite 上是空操作，且会把行锁横跨
+  `store_raw` 的网络 I/O——本轮**刻意没做**，锁跨网络是另一族静默事故）；或在对象存储侧幂等。
+  排期归步 L 一并处理；「真 MySQL 上两个并发请求到底各得什么」目前**零读数**。
 - **上传体的有界读取**（步 D 已交付，验的是替身级）：三道锚——Content-Length 谎报、过线即断、
   回绕——都在记账桩件上真跑并断到字节数，**但没有一条走真 starlette 的 multipart 解析**。
-  仍然未验的因此是三件事：(a) 真实请求体里 multipart 的框架开销是否恒 < 1MiB 余量（按边界行 +
-  两个分块头估算是几百字节，未拿真客户端量）；(b) 「预检排在读体之前」这个**次序**只能在步 E
-  的端点用例里钉（本模块看不到调用点）；(c) 峰值内存在 `b"".join` 那一瞬约 2 倍上限——
-  压到 1 倍要让摘要与落盘也流式化，属 `raw_store` 的另一轮，本轮只在 docstring 里认账。
+  仍然未验的是两件事（第三条原来在此列，步 E 已钉，挪到上面的读数）：(a) 真实请求体里
+  multipart 的框架开销是否恒 < 1MiB 余量（按边界行 + 两个分块头估算是几百字节，未拿真客户端量）；
+  (c) 峰值内存在 `b"".join` 那一瞬约 2 倍上限——压到 1 倍要让摘要与落盘也流式化，属
+  `raw_store` 的另一轮，本轮只在 docstring 里认账。原第 (b) 条「预检排在读体之前只能在端点用例里
+  钉」已由 `test_the_endpoint_wires_both_gates_on_one_cap` 兑现（次序 + cap 同源一起断）。
+- **落盘字节的上界不在本仓**：两道闸都不挡「体被写到磁盘」（`api/deps.py` 的表下有新写的实测
+  依据），所以一个谎报 `Content-Length` 的客户端仍然能让临时盘涨到它想发的量。挡它的是网关的
+  `client_max_body_size` 那一类，**本机没有任何证据证明部署侧配了**——属运维事实，写在这里是为了
+  别让下一轮把「内存有界」误读成「磁盘也有界」。
+- **真 Minio 客户端的开与关**：`api/storage.py` 那 5 行现在被用例覆盖到 100%，但覆盖它的是
+  patch 出来的替身。真 `open_client` 出来的连接、`close_client` 读的 SDK 私有属性 `_http`
+  在真 RustFS 上是否真回收，属 `test_storage_rustfs.py`（默认 skip）。
+- **客户端在响应开始前断开（anyio 取消）时依赖的 teardown**：`storage.py` 那条「异常路径也关」
+  在 404 上验过（正常返回路径），**断开**这条路径 `TestClient` 造不出来。`core/db_sync.py`
+  那边同族的问题是 `except BaseException` 的存在理由，同样只到推理级。
+- **真 MySQL 上的越界 `kb_id`**：SQLite 侧已实测是驱动层 `OverflowError`（⇒ 本轮把上界挡在
+  pydantic）。MySQL 侧到底是服务端报错、截断成 0 还是无匹配，**没跑过**——即便跑出来是「无匹配
+  ⇒ 404」，本轮那道 `le=` 也仍然要留：它挡的是「让一个明显的客户端笔误烧掉一次库往返」。
 - **四个 hop 的 handler**（步 G~J）：此前只有 EMBED 与 ACL_RECOMPUTE 有实现，
-  `## UNCLAIMED JOB KINDS (4)` 是启动时打印的事实，不是文档滞后。
+  `## UNCLAIMED JOB KINDS (4)` 是启动时打印的事实，不是文档滞后。对步 E 的直接后果要写明白：
+  **`POST /v1/documents` 返回 200 只代表「受理了，作业排队中」**，文档停在 `parsing`，检索侧
+  什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。
 
 ## 历史轮索引
 
@@ -116,7 +264,8 @@
 | Agentic 一轮 | LangGraph + 四道闸 + 审计 + MCP 桥 | tool_calls / `parallel_tool_calls` 已真量；判官仅一次形状读数 |
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
-| P6 二轮 | 导入链路 | 见上表：A~D 已交付（D 只到替身级），E 之后待办 |
+| P6 二轮 | 导入链路 | 见上表：A~E 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的
+  身份头），真 MySQL / 真 RustFS 上零读数；F 之后待办 |
 
 ---
 

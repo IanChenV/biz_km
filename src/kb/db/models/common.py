@@ -23,6 +23,22 @@ from sqlalchemy.orm import Mapped, mapped_column
 # SQLite 不接受 BIGINT 自增主键；本机无 Docker 时用 SQLite 校验 schema 与关系
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")
 
+#: MySQL 有符号 64 位的上界，也就是 `BigIntPK` 那一列能装下的最大 id。
+#:
+#: 它与本模块的关系是「生产者与校验者读同一句话」（同 `require_naive_utc` 的理由）：
+#: 凡是让**外部给的** id 进 `WHERE id == :v` 的地方都要挡在它之前，不是因为越界值会
+#: 「匹配不到」（那确实匹配不到），而是因为**绑定参数本身**在驱动层就炸——
+#: 2026-12-12 本机实测：SQLite 递 `2**70` 抛 `OverflowError: Python int too large to
+#: convert to SQLite INTEGER`，从 `cursor.execute` 抛出，我们的 `errors.py` 只映射
+#: `AppError` ⇒ 用户侧一个查不到原因的 500。**真 MySQL 那半边未验**（本机没有可达实例）：
+#: 按 pymysql 的客户端拼串形态推测会落进 SQL 字面量、由服务端报越界或无匹配，但那是推测，
+#: 未验项写在 `docs/progress.md`。无论哪种，都不该是 500，所以这里的闸与 SQLite 侧实测同值。
+#:
+#: 两个消费者：`api/identity.py`（身份头）与 `api/documents.py`（表单里的 `kb_id`）。
+#: 判据写成 `le=` / `value >` 而不是截断或取模——一个装不进列的 id 就是不存在，
+#: 把它折叠成另一个值是编造。
+BIGINT_SIGNED_MAX = 9_223_372_036_854_775_807
+
 # MySQL 侧精度到微秒：同一秒内导入多个分块时排序依赖它
 UTCDateTime = DateTime().with_variant(DATETIME(fsp=6), "mysql")
 

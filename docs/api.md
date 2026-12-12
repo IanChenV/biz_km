@@ -1,8 +1,15 @@
 # API 文档
 
-本文是对外 HTTP 接口的唯一契约来源。当前只交付 **P6 第一轮：进程入口与 REST 地基**，
-因此端点集合只有三个只读探针，**没有任何业务端点**（检索、问答、导入、授权、知识库管理
-都还没挂上，见文末「本轮未交付」）。
+本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）** 与
+**P6 第二轮的第一步（导入链路的受理端点）**：三个只读探针 + 一个写端点
+`POST /v1/documents`。检索、问答、授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
+
+**写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储、
+`document` / `document_version` / `ingest_job` 三行已提交，但解析与索引还没开始——那由 worker 领走。
+worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE` 还没有**（启动时打印一块
+`UNCLAIMED JOB KINDS (4)` 点名 PARSE / CHUNK / INDEX / REINDEX_ALL），所以上传后文档会停在
+`status="parsing"`，直到那几个 hop 接上（见文末）。这一点写在这里而不是藏在示例里：
+拿 200 就以为「文档可被检索到」的调用方，会等一个不会到来的变化。
 
 每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
 `tests/test_api_docs.py` 直接红而不是静默放过。
@@ -41,7 +48,7 @@
 
 ## 错误码
 
-**今天这三个只读端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+**今天的四个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
 出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
 所以「按未知错误处理」的兜底分支仍然必须留着）。
 
@@ -49,20 +56,41 @@
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
 | `permission_denied` | 403 | `PermissionDeniedError` | `principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权），文案逐字相同 |
-| `validation_failed` | 422 | `ValidationError` | 身份头形状错；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
-| `http_error` | 随原码 | `StarletteHTTPException` | 未注册路径（今天是 404）。**无对应异常类**，由兜底分支产出 |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库。**与「别的租户的库」逐字同句**（否则 kb id 可枚举） |
+| `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
+| `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
+| `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
+| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
+| `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
+| `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
 | `internal_error` | 500 | `Exception` | 未知异常。**无对应异常类**，`message` 恒为「服务内部错误」，原文只进日志 |
+| `http_error` | 随原码 | `StarletteHTTPException` | 未注册路径（404）；multipart 形状超限（400，如两个 `file` 部件）。**无对应异常类**，由兜底分支产出 |
 
 `401` 与 `403` 刻意不合并（P6 第一轮定案）：401 说「去取身份」，403 说「身份清楚了但无权」。
 并成一个码，看板上的「网关没转发身份头」与「这人被停权」就并成一个格子，而前者要改部署、
 后者要改授权。同理，403 的**文案在「不存在 / 跨租户 / 软删 / 停权」四种下场下逐字相同**——
-`user_id` 因此不可枚举，读这份文档时不要指望靠措辞分辨它们。
+`user_id` 因此不可枚举，读这份文档时不要指望靠措辞分辨它们。404 那一行的同句是同一件事的另一半：
+`kb_id` 也不该能被枚举出来。
+
+**413 只有一个码，但有两种 `message`**，因为过界这件事有两个判据（`src/kb/api/deps.py`）：
+「请求声明的大小……」来自 `Content-Length` 预检（我方一个字节都没读），「文件超过上传上限……」
+来自有界读取（实读字节数）。合并成一句、或让第二道用第一道的措辞，运维就去动错的旋钮——
+而客户端能看到的差别只有文案，码相同是刻意的（同一个用户可见条件不该因为「这次带了头」有两种响应体）。
+
+`state_conflict` 说的是「这一档不接受这一步」——上传受理里知识库已归档、或版本行停在
+上一跳没走完的档位。它是这一族 409 里**最靠外**的一个（另外几个是 `job_state` /
+`chunk_write_state` / `vector_write_state` / 两个 `*_integrity_error`，见下一节），而 409 本身不携带
+「该去修谁」的信息，所以只能靠码分开：`job_state` 的处置是等租约过期或重领（不用人碰），
+`state_conflict` 的处置是改知识库档位或让管理员重跑那一版（必须人碰）。合成一格，
+「卡住的文档」列表里两种处置就会混成一条运维读不出动作的记录——与下面那两个 integrity
+码不合并是同一条理由。
 
 ## 已定义但尚未对外的错误码
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
-就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有产出路径**：本轮还没有调这些服务层的端点。
-列在这里而不是删掉，是为了让「加一个错误类而漏写文档」在 `tests/test_api_docs.py` 里当场红
+就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
+代码（解析与索引的 handler 尚未接上，检索/问答端点还没挂）。列在这里而不是删掉，是为了让
+「加一个错误类而漏写文档」在 `tests/test_api_docs.py` 里当场红
 （新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
 
 按模块聚组，`HTTP` 列写的是**生效值**——半数字类不写 `http_status`，值从基类继承
@@ -72,26 +100,20 @@
 | --- | --- | --- | --- |
 | `app_error` | 400 | `AppError` | `kb.core.errors` —— 基类本身，子类不够用时才直接抛 |
 | `conflict` | 409 | `ConflictError` | `kb.core.errors` |
-| `not_found` | 404 | `NotFoundError` | `kb.core.errors` |
 | `rate_limited` | 429 | `RateLimitedError` | `kb.core.errors` —— 全仓零抛出点，留给出入口限流那一轮 |
-| `upstream_error` | 502 | `UpstreamError` | `kb.core.errors` —— 模型与对象存储的基类 |
 | `model_call_failed` | 502 | `ModelCallError` | `kb.llm.call` |
 | `embedding_response_invalid` | 502 | `EmbeddingResponseError` | `kb.llm.embeddings` |
 | `rerank_response_invalid` | 502 | `RerankResponseError` | `kb.llm.rerank` |
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
 | `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
-| `state_conflict` | 409 | `StateConflictError` | `kb.services.ingest.states` |
 | `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
 | `chunk_unstorable` | 422 | `ChunkUnstorableError` | `kb.services.indexing.errors` |
 | `chunk_write_state` | 409 | `ChunkWriteStateError` | `kb.services.indexing.errors` |
 | `vector_write_state` | 409 | `VectorWriteStateError` | `kb.services.indexing.errors` |
 | `decode_failed` | 422 | `DecodeFailedError` | `kb.services.parsing.errors` |
-| `empty_parse_result` | 422 | `EmptyParseError` | `kb.services.parsing.errors` |
 | `ir_unreadable` | 422 | `IrUnreadableError` | `kb.services.parsing.errors` |
 | `parse_failed` | 422 | `ParseFailedError` | `kb.services.parsing.errors` |
-| `payload_too_large` | 413 | `ParseTooLargeError` | `kb.services.parsing.errors` |
-| `unsupported_format` | 415 | `UnsupportedFormatError` | `kb.services.parsing.errors` |
 | `index_shape_error` | 500 | `IndexShapeError` | `kb.services.retrieval.errors` |
 | `retrieval_config_error` | 500 | `RetrievalConfigError` | `kb.services.retrieval.errors` |
 | `retrieval_error` | 500 | `RetrievalError` | `kb.services.retrieval.errors` |
@@ -102,6 +124,11 @@
 | `vectorstore_schema_drift` | 409 | `CollectionDriftError` | `kb.vectorstore.client` |
 | `job_lease_lost` | 409 | `LeaseLostError` | `kb.workers.errors` |
 | `job_state` | 409 | `JobStateError` | `kb.workers.errors` |
+
+`not_found` / `state_conflict` / `payload_too_large` / `unsupported_format` /
+`empty_parse_result` / `upstream_error` 六个已随 `POST /v1/documents` 搬到上一张表。搬是**删一行
+再补一行**，不是两处各留一份：门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
+一个码同时在两张表里出现时，「这一张里的码今天不可达」这句话就撒了谎，而它正是这张表存在的理由。
 
 两个 `*_integrity_error` 都是 409 且都是「MySQL 说对象在、存储说不是」，但**不合并成一个码**：
 `ir_integrity_error` 指向的是「重解析这一版」（IR 是派生物），`raw_integrity_error` 指向的是
@@ -149,8 +176,12 @@ x-user-id: 7
 ```
 
 两个头的形状判据（都在任何数据库查询**之前**，所以形状错不会变成 403）：纯 ASCII 十进制、
-正整数、长度 ≤ 64、不超过 BIGINT。不合法 ⇒ 422 `validation_failed`，且**不回显提交值**。
-`007` 与带两端空白的写法会被归一后接受；全角数字、负号、`abc` 当场拒。
+正整数、长度 ≤ 64、不超过 BIGINT，且**每个头只允许出现一次**。不合法 ⇒ 422 `validation_failed`，
+且**不回显提交值**。`007` 与带两端空白的写法会被归一后接受；全角数字、负号、`abc` 当场拒。
+
+「出现一次」不是洁癖：重复头按 HTTP 的写法等价于一条逗号分隔的值，而取第一条还是最后一条
+是解析器的版本行为。若我方默认取第一条，客户端就能在网关**追加**而不是覆盖时挑走身份，
+于是 `document.created_by` / `owner_dept_id` 归属伪造。判据按**次数**，哪怕第二条是垃圾也拒。
 
 `trusted_headers` 的安全含义是**把身份交给网络边界**：谁能往进程上打这两个头，谁就是那个人，
 而越权部分会被 `principals_for_user` 正确地展开出来——也就是说配错的一侧**没有任何报错**。
@@ -213,14 +244,85 @@ degraded 会让编排器永远不放行一个完全正常的实例；而它仍�
 真实报错细节进日志（`readiness_mysql_failed` / `readiness_index_failed`，后者额外带
 `collection`，集合名**只进日志不进响应体**）。
 
-Redis 与 RustFS 目前**不在** `checks` 里，理由不同：Redis 应用侧还没有客户端
-（`redis_url` 只是配置项，接入队列/缓存的那天必须补探测）；RustFS **有**客户端
-（`services/storage/s3.py`）但不在读路径上——检索不需要 IR 回读。把不在读路径上的依赖
-判成 degraded，会让 503 与「问答不可用」脱钩，判据该随导入端点那一轮一起定。
+Redis 与 RustFS 目前**不在** `checks` 里，理由不同，且 RustFS 那条的理由在导入端点交付后
+**换了一次**（不是补了一句）：Redis 应用侧还没有客户端（`redis_url` 只是配置项，接入队列/缓存
+的那天必须补探测）；RustFS 既有客户端也已经在生产链路上——`POST /v1/documents` 每请求开一个。
+它仍然不进 readiness，因为 `/readyz` 回答的是「这个实例现在能不能服务查询」，而对象存储只在
+**写路径**上：算进 critical，一次上传抖动会让一批查询完全正常的实例拿到 503 被摘出流量池，
+恰好制造它本想防的那种不可用。上传侧的失败另有归宿——502 `upstream_error`，整条请求回滚。
+**读路径哪天用上 IR 回读，这条要重判**，那是判据变了，不是「顺手加一项」。
 
 ```bash
 curl -si localhost:8010/readyz
 ```
+
+### POST /v1/documents
+
+导入链路的**受理**入口：收一份文件，落 `document` + `document_version` + `ingest_job` 三行，
+把原件写进对象存储，返回受理账目。解析、切分、索引都在后面由 worker 领走，不在这一发里。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（新建与去重命中同为 200，见下）
+
+`multipart/form-data`，两个部件都必填：
+
+| 部件 | 必填 | 说明 |
+| --- | --- | --- |
+| `file` | 是 | 恰好**一个**文件部件。两个同名部件会被 FastAPI 取最后一条且**不报错**，所以路由按形状挡成 400 |
+| `kb_id` | 是 | 目标知识库 id，正整数且不超过 BIGINT。**不给默认值**：带默认值的 Form 字段遇到空串会读成「未提供」而静默用默认值，那是把一个客户端笔误变成一次错误写入 |
+
+```bash
+curl -si -X POST localhost:8010/v1/documents \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' \
+  -F 'kb_id=1' -F 'file=@差旅制度.md;type=text/markdown'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `document_id` | int | 文档行 id（去重命中时是**既有**那篇的 id） |
+| `version_id` | int | 版本行 id |
+| `version_no` | int | 版本号；受理写的第一版恒为 `1`，重解析走别的路径 |
+| `status` | string | 受理后的版本状态，今天是 `"parsing"`。它是**原始字符串**而非枚举名 |
+| `file_sha256` | string | 原件摘要，也是去重判据 |
+| `size_bytes` | int | 本次上传的字节数（两条路径同取本次数，不读库） |
+| `mime_type` | string \| null | 探测出的 MIME。新写的行恒非空；去重命中老数据时可能是 `null` |
+| `deduped` | bool | 是否命中去重（同库内 sha256 相等） |
+| `job_id` | int \| null | 新排的 `PARSE` 作业 id；`deduped=true` 时恒为 `null` |
+
+三个不显然的口径：
+
+- **200 不区分新建与去重**。要分支的事实是「有没有新作业要等」，它住在 `deduped` 与 `job_id` 里。
+  把布尔事实编码进 200/201，是让每个客户端都写一遍状态码分支还看不出为什么。
+- **去重范围是 `(tenant_id, kb_id, file_sha256)`，且不看状态**。同一个库传第二遍不新建版本、
+  不写对象、不排作业（`job_id=null`）；**失败态的历史版本照样命中**——那条路的处置是「先看
+  那一版为什么失败」，不是「再传一次」。换库传同一份字节不算重复。
+- **`mime_type` 是探测值，不是声明值**。三条证据（扩展名、magic、客户端声明的 mime）里
+  探测优先，声明只作第三条旁证且不入库。声明 `application/pdf` 而内容是 markdown ⇒ 415。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `400` | `http_error` | multipart 形状超限（两个 `file` 部件）。由 starlette 抛出，故不带 `meta.problems` |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 身份展开失败（四种下场逐字同句，见 `GET /v1/whoami`） |
+| `404` | `not_found` | `kb_id` 查无此库，或那库属于别的租户（**两者同句**，不可枚举） |
+| `409` | `state_conflict` | 知识库已归档；或库里 `status` 落在枚举成员外（message 带那个值） |
+| `413` | `payload_too_large` | 见「413 只有一个码」那节：声明值预检或有界读取，两种文案 |
+| `415` | `unsupported_format` | 三条证据给不出格式；或声明的 mime 与内容打架 |
+| `422` | `validation_failed` | `kb_id` 缺失/非十进制/非正/超 BIGINT；缺 `file` 部件；体不是 multipart。带 `meta.problems`，不回显提交值 |
+| `422` | `empty_parse_result` | 零字节文件（「太大」与「没有正文」处置相反，所以不是 413） |
+| `502` | `upstream_error` | 对象存储写失败（含桶不存在）。三张表零行，整条请求随 `get_session` 回滚 |
+
+**上限是 `UPLOAD_MAX_BYTES`（默认 20MiB）**，两道闸的次序是「最便宜的在前」，所以 413 不需要
+一次数据库往返。两道闸都**不挡「请求体被写到磁盘」**：starlette 在任何依赖运行之前就把 multipart
+解完并落进临时文件（本机实测，`src/kb/api/deps.py` 有出处与它自带的 `max_body_size` 为什么没用）。
+要在字节上盘之前挡住，界得划在网关（`client_max_body_size` 那一类）。
+
+**受理层只 flush，唯一提交点是 `get_session`**。因此 502 与 409 的下场是「库里没有半行」，
+而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
 
 ### GET /v1/whoami
 
@@ -276,7 +378,9 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
-- 导入与文档管理（`documents` / `knowledge_bases` 的读写端点，PARSE / CHUNK / INDEX 链路）
+- 文档管理的其余端点（读、列表、重解析、删除）与 `knowledge_bases` 的读写端点
+- **`PARSE` / `CHUNK` / `INDEX` 的 handler**：`POST /v1/documents` 排出来的作业今天没人领。
+  结算侧的永久失败通道、激活那一跳也在同一段（`docs/progress.md` 的 F→K）
 - 检索与问答（`search` / `chat`，含 SSE 流式出口）
 - 授权写端（`acl_grant`）——它同时是 `dispatch_acl_change` 的第一个生产调用方
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
@@ -284,7 +388,7 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 
 ## 门禁
 
-`tests/test_api_docs.py` 核对本文，十一条断言。判据分两类，各自避开一种具体的假绿：
+`tests/test_api_docs.py` 核对本文，十四条断言。判据分两类，各自避开一种具体的假绿：
 **路由、依赖、响应字段取自运行时对象**（`app.routes` 的递归叶子、`route.dependant` 的依赖树、
 端点真返回的键集），**错误码反过来走 AST** 而不是 `AppError.__subclasses__()`——本文件的
 import 图里只看得见 33 个码中的 15 个，其余 18 个错误类因所在模块没被 import 而压根不在
@@ -297,30 +401,38 @@ import 图里只看得见 33 个码中的 15 个，其余 18 个错误类因所�
 2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
 3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
    登记业务端点」逃出上一条（第 1 条按类型过滤）。
-4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对三个端点各发一次真请求取键）。
-5. 三种信封形状各在「统一响应信封」一节展示过一次，且不多不少——`allowed` 取自
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对四个端点各发一发真请求取键），
+   且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
+   加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。
+5. 每节的 `- 成功状态码：`NNN`` 就是那一发真请求拿到的码。字段表比的是「有哪些键」，
+   比不到码；而给写端点加 `status_code=201`（FastAPI 教程的默认写法）在字段表上完全看不出来。
+6. 三种信封形状各在「统一响应信封」一节展示过一次，且不多不少——`allowed` 取自
    `error_envelope()` 本身，不在测试里抄第二份键清单。
+7. `/readyz` 的 `checks` 取值表与实际响应的键集对拍（第 4 条只取 `data` 顶层字段，
+   挡不住「加一项依赖、文档不加一行」）。
 
 身份：
 
-6. 每节的 `- 身份：需要/不需要` 与端点**真实的依赖图**一致（判据是递归找到
+8. 每节的 `- 身份：需要/不需要` 与端点**真实的依赖图**一致（判据是递归找到
    `kb.api.identity.get_actor`，不是靠人记得写）。这是本文最要紧的一栏。
-7. `/v1/whoami` 记的三种失败逐条真打一遍；403 的「不存在」与「跨租户」必须**逐字同句**，
+9. `/v1/whoami` 记的三种失败逐条真打一遍；403 的「不存在」与「跨租户」必须**逐字同句**，
    有人在接缝里加一句更具体的提示，这条红而行为用例照旧绿。
-8. `whoami` 的字段集（文档表与真响应两侧）里不得出现主体集合本身——判据是**字段名结构**
-   （`refs` / `*_ids` / `*_refs` / `*_names`），不是 grep 正文：解释「为什么不吐主体串」
-   的句子必须提到 `refs`，按子串判会把正确的文档判红。
+10. `whoami` 的字段集（文档表与真响应两侧）里不得出现主体集合本身——判据是**字段名结构**
+    （`refs` / `*_ids` / `*_refs` / `*_names`），不是 grep 正文：解释「为什么不吐主体串」
+    的句子必须提到 `refs`，按子串判会把正确的文档判红。
 
 错误码：
 
-9. 每个 AST 声明出来的 `code` 都出现在上面两张表之一，且表里不得列代码产不出的码。
-10. 表里的 HTTP 数与类名与代码声明一致（`HTTP` 是沿继承链补齐后的**生效值**）——
+11. 每个 AST 声明出来的 `code` 都出现在上面两张表之一，且表里不得列代码产不出的码。
+12. 一个码不得同时在两张表里出现——第 11 条按拼接后的全文查覆盖，看不见重复，
+    而重复会让「尚未对外」那张表的开头那句假掉。
+13. 表里的 HTTP 数与类名与代码声明一致（`HTTP` 是沿继承链补齐后的**生效值**）——
     只核「码在不在表里」挡不住「抄一行现成的改改名字，HTTP 列留着上一行的数」。
 
 数值：
 
-11. 文档里两处「长度 ≤ 64」各自核对来源常量（`REQUEST_ID_MAX_CHARS` 与 `ID_MAX_CHARS`）——
+14. 文档里两处「长度 ≤ 64」各自核对来源常量（`REQUEST_ID_MAX_CHARS` 与 `ID_MAX_CHARS`）——
     今天数值相同，改一个不动另一个完全可能。
 
-加端点、改响应字段、加错误码，都会在这里被逼着补文档。**改 `/readyz` 的 `checks` 也会**：
-第 4 条把那张取值表与实际键集绑在一起，P6 后续轮给 readiness 加一项依赖时本文必须同步。
+加端点、改响应字段、改状态码、加错误码，都会在这里被逼着补文档。**改 `/readyz` 的 `checks`
+也会**：第 7 条把那张取值表与实际响应的键集绑在一起（第 4 条只到 `data` 顶层，挡不住加一项依赖）。
