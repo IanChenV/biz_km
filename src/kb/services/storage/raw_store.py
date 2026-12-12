@@ -46,6 +46,7 @@ from .s3 import (
     ObjectStorage,
     delete_bytes,
     fetch_bytes,
+    object_coords,
     put_bytes,
 )
 
@@ -175,7 +176,7 @@ def store_raw(
         # 空原文件不是一次合法上传。`test_storage_rustfs.py` 已实测 0 字节对象在 RustFS 上能
         # 完整往返，所以拦它**不是**「写不进去」，而是不给下游留一个解释不了的形态：回读那侧
         # `size_bytes > 0` 的闸门（`RawLocation` 构造期）会让空对象永远读不成
-        raise RawIntegrityError(f"原文件字节为空，拒绝落盘 key={key}")
+        raise RawIntegrityError("原文件字节为空，拒绝落盘", detail=object_coords(bucket, key))
 
     # 摘要自己算：RustFS 的 etag 实测是 MD5（长 32），拿它当 sha256 等于没有校验
     digest = hashlib.sha256(payload)
@@ -202,24 +203,32 @@ def load_raw(client: ObjectStorage, location: RawLocation) -> bytes:
     顺序是「长度 → 摘要」，且不做反序列化——这层交出去的就是字节，格式判断属于解析层
     （`parsing.registry` 的探测）。反过来把探测搬到这里，就会有两个地方决定「这份文件是什么」。
     """
+    coords = object_coords(location.bucket, location.object_key)
     try:
         raw = fetch_bytes(client, bucket=location.bucket, key=location.object_key)
     except ObjectNotFoundError as exc:
         # `document` 行记着 key 而存储说没有：修复动作是「重传」，不是「文档被删」
         raise RawIntegrityError(
-            f"原文件对象缺失 bucket={location.bucket} key={location.object_key}",
-            detail={"sha256": location.sha256},
+            "原文件对象缺失",
+            detail={**coords, "sha256": location.sha256},
         ) from exc
 
     if len(raw) != location.size_bytes:
+        # 数值留着（那是「哪一类不符」的依据，且不含寻址信息），键挪进 detail：
+        # message 会原样进响应体，而这里的调用方未必有权读这篇文档
         raise RawIntegrityError(
-            f"原文件长度不符：记为 {location.size_bytes} 字节，读到 {len(raw)} 字节"
-            f"（key={location.object_key}）"
+            f"原文件长度不符：记为 {location.size_bytes} 字节，读到 {len(raw)} 字节",
+            detail=coords,
         )
     actual = hashlib.sha256(raw).hexdigest()
     if actual != location.sha256:
         raise RawIntegrityError(
-            f"原文件摘要不符：记为 {location.sha256}，实算 {actual}（key={location.object_key}）"
+            "原文件摘要不符",
+            detail={
+                **coords,
+                "recorded_sha256": location.sha256,
+                "actual_sha256": actual,
+            },
         )
     return raw
 

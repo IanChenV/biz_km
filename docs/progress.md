@@ -43,6 +43,9 @@
 步 F 排在 G 之前是刻意的：PARSE 的「内容坏了不该重试」正需要那条通道，先接 handler 再接通道
 会让中间提交带一组注定要改的用例。
 
+步 E 之后还插了一个**不属于上表任何一步**的收口提交（失败消息的分层，见下面同名小节）——它是步 E
+审查回合欠下的第四条，不插进来就会在步 F 的用例里继续以「没人断过」的形态存在。
+
 ## 本轮已拿到的读数
 
 - 基线：`4573 passed / 4 skipped / 0 failed`（`uv run pytest -q`，58s）。三条 skip 是
@@ -184,14 +187,42 @@
   - **文件名不拦控制字符与 BIDI 覆盖符**（U+202E 之类）：落库前只判空与 512 宽度。界面欺骗
     （RTL 覆盖把 `exe.md` 显示成 `md.exe`）是展示层的事，判据要和渲染侧一起定，不然会拦掉
     合法文件名。
-  - **对象存储的失败消息把内部标识回给了客户端**（安全审查提出，本轮不改，**下一个提交做**）：
-    `services/storage/s3.py:248/259/274` 把 `bucket=… key=…` 拼进 `_translate` 的 context，而
-    context 进的是 `UpstreamError` 的 **message**（`errors.py:18` 那句「message 面向用户，detail
-    仅进日志」；`:77` 把它原样写进信封的 `error.message`）。同文件 `:283` 连桶名带 S3 code 一起
-    回。泄露面不大（桶名与 `raw/{tenant}/{doc}/source` 这种形状），但它违反的是自家分层承诺，而且
-    `_classify` 的注释正说着「detail 只进日志」。**全仓没有一条用例断过这些串**，所以现在是静默的。
-    下一提交按 TDD 走：先写「客户端 message 不含 bucket/key、日志 detail 含」的 RED 用例，再把
-    context 里的标识挪进 detail。同族的 `ir_store.py:162` / `raw_store.py:210` 一起看。
+
+上面那条计数原本是「三」，审查当时还提了第四条（对象存储的失败消息把内部标识回给了客户端），
+**它没有留在「不改」里**：步 E 之后单独一个提交收口，见下一节。
+
+## 失败消息的分层收口（2026-12-12，步 E 之后单独一提交）
+
+审查记账的那一条：`s3.py` 把 `bucket=` / `key=` 拼进 `UpstreamError` 的 **message**，而 message
+原样进响应体（`errors.py:18` 的分工 + `:88` 的信封）。按 TDD 走：先 RED（17 条首跑全红，失败输出
+把原话术钉在记录里：`RawIntegrityError('原文件摘要不符：记为 ccc…(64)，实算 84d8…(64)（key=…）')`
+且 `.detail` 为 `None`），再改文案，最后补变异复验。
+
+- **改了四处**：`s3.py`（新增 `object_coords`，`_classify` / `_translate` 拆成 action + coords 两段，
+  四个动作全换）、`raw_store.py`、`ir_store.py`、`workers/runner.py`（新增 `_failure_text`）。
+  前两个是泄漏点，后两个是**同族第二处**：`raw_store` / `ir_store` 在网关之上又拼了一遍文案，
+  只改 `s3.py` 会漏在外面——这是本轮最值钱的一条发现，因为「已经修过一层」的错觉就在这里。
+- **`runner.py` 那一半不是附带清理，是这件事的前提**：`_run_one` 原先写
+  `last_error = f"{type(exc).__name__}: {exc}"`，而 `str(exc)` 就是 message。只清 message 会让
+  worker 侧那一列退化成「对象存储失败」六个字——桶名、键、S3 码一处都没有，而它恰好是唯一不必登
+  机器就能读到的故障现场。所以 `_failure_text` 折 detail 进去；不带 detail 的异常与空 detail
+  **文本逐字不变**（两条用例钉），否则等于给全仓失败文本挂一个 ` detail=None` 尾巴，把所有按文本
+  归类的看板和 grep 一起改写，收益为零。
+- **HTTP 侧的出口本轮才第一次有用例守**：`errors.py:87` 那句 `logger.warning(..., detail=...)`
+  此前语句覆盖是 100%（走过）但**零断言**，删掉它全仓不红。补了两条（`tests/test_app.py`）：
+  有 detail 时日志里逐项对上 + 响应体里探针串看不见；无 detail 时**不多打一行**。
+  按 recorder 断而不是 `caplog`——本仓 structlog 配的是 `PrintLoggerFactory`，caplog 恒空。
+- **基线从 4636 抬到 `4659 passed / 4 skipped / 0 failed`**（新增 23 条：storage 侧 17 +
+  worker 侧 4 + handler 侧 2）。`make lint` / `make type` / `ruff format` 全绿。
+- **五条变异复验**（逐条只改一处、跑完立刻还原，还原后重跑 21 passed 作正对照）：
+  M1 把 `bucket={bucket}` 拼回 put 的 action → 红 1 条；M2 删 `_failure_text` 的 detail 折叠 →
+  红 2 条且另 2 条**仍绿**（那两条正是「文本不变」，红绿分布符合预期）；M3 把 `_classify` 的
+  404 分支 detail 改成只留 `s3_code` → 红在 `KeyError`（证明 detail 断言不是只判非空）；
+  M4/M5 分别把键拼回 `ir_store` 长度不符、`raw_store` 摘要不符的 message → 各红 1 条。
+- **一次并发跑测的读数差**：编辑测试文件的同时后台 `make test` 报 4656，重跑 `-q` 得 4657
+  （与 `--collect-only` 的 4636+21 相符）。没查根因，只记形状：**同一批代码的两个 passed 数不一致时，
+  以重跑为准，且必须重跑**——规矩 24 的「看数量」在数量本身不稳时退化成噪声。教训是别把全量回归
+  和编辑同一个文件并行。
 
 ## 写这批用例时炸到的三个测试侧的坑
 
@@ -211,6 +242,13 @@
 
 - **RustFS 真存储**：raw 与 IR 两类对象的 put/get/delete 只在内存桩件上跑过。真桶、真摘要、
   真幂等删除属 `test_storage_rustfs.py`（`RUN_INTEGRATION=1`，需真实凭据）。
+- **失败消息的分层只到替身级**（上一节的三处改动同一栏）：(a) 那些 message 的新文案是在桩件抛
+  `S3Error(code=…)` 的形状下量的，真 RustFS 在缺桶 / 无权限 / 非法键下回什么 code **没量过**，
+  而 `_MISSING_OBJECT_CODES` 只认 `NoSuchKey` 一个——码集合错了不是泄漏，是**把 502 报成 404**；
+  (b) 日志侧只断到「handler 把 detail 交给了 logger」，那一行经 `LOG_JSON_RENDERER` 渲染成什么
+  形状（含 40 个键、4000 字符 blob 时的单行长度、采集端会不会截断）**零读数**；(c) `last_error`
+  折 detail 后撑破 `String(1024)` 的裁剪只在 SQLite 上验了「先折后裁 + 保头」，真 MySQL strict
+  下 1406 会不会以另一种形态出现属上面的列宽那一栏，同样未验。
 - **真 MySQL 8.4 上的列宽与唯一约束形状**：`document.file_name` / `title` / `mime_type` 的 1406、
   `uq_ingest_job_tenant_dedupe_key` 的 1062，SQLite 上**结构上证明不了**（列宽不强制）。
 - **并发上传同一份文件：已知竞态，且兜底不是唯一约束**（本条原先写成「靠 `(tenant_id,

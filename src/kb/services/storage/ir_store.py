@@ -32,6 +32,7 @@ from .s3 import (
     ObjectStorage,
     build_ir_object_key,
     fetch_bytes,
+    object_coords,
     put_bytes,
 )
 
@@ -133,7 +134,7 @@ def store_ir(
     if not payload:
         # 空对象不是「一份合法的空 IR」：写进去之后 load 会以更难解释的形态失败，在此拦住。
         # （`digest.size_bytes == len(payload)` 由 `IrDigest.__post_init__` 保证，不再重查一遍）
-        raise IrIntegrityError(f"IR 字节为空，拒绝落盘 key={key}")
+        raise IrIntegrityError("IR 字节为空，拒绝落盘", detail=object_coords(bucket, key))
     actual = hashlib.sha256(payload).hexdigest()
     if actual != digest.sha256:
         # 写侧拦住比读侧发现便宜：写进去就等于让 `ir_sha256` 指向一个校验不过的对象。
@@ -142,8 +143,12 @@ def store_ir(
         # **不查摘要是否等于 payload 的 sha256**。直接构造的 digest（重建索引时拿库里记的
         # sha256 配新读到的字节拼一个，是最顺手的写法）能带着不自洽的字段走到这里
         raise IrIntegrityError(
-            f"IR 摘要与字节不符，拒绝落盘 key={key}（记为 {digest.sha256[:8]}…，"
-            f"实算 {actual[:8]}…）"
+            "IR 摘要与字节不符，拒绝落盘",
+            detail={
+                **object_coords(bucket, key),
+                "recorded_sha256": digest.sha256,
+                "actual_sha256": actual,
+            },
         )
 
     put_bytes(client, bucket=bucket, key=key, payload=payload, content_type="application/json")
@@ -154,23 +159,27 @@ def store_ir(
 
 def load_ir(client: ObjectStorage, location: IrLocation) -> ParsedDocument:
     """按位置取回 IR 并重建 `ParsedDocument`。校验不过一律 `IrIntegrityError`，不降级返回。"""
+    coords = object_coords(location.bucket, location.object_key)
     try:
         raw = fetch_bytes(client, bucket=location.bucket, key=location.object_key)
     except ObjectNotFoundError as exc:
         # MySQL 说这个对象在，存储说不在：这是两侧不一致，要让修复动作指向「重解析 + 重写」
         raise IrIntegrityError(
-            f"IR 对象缺失 bucket={location.bucket} key={location.object_key}",
-            detail={"sha256": location.sha256},
+            "IR 对象缺失",
+            detail={**coords, "sha256": location.sha256},
         ) from exc
 
+    # 三条不符都只把「哪一类不符」写进 message：`message` 会原样进响应体，而键含
+    # tenant/document/version 三个 id，摘要更是内容指纹——那些是日志侧的东西（`object_coords`）
     if len(raw) != location.size_bytes:
         raise IrIntegrityError(
-            f"IR 长度不符：记为 {location.size_bytes} 字节，读到 {len(raw)} 字节"
-            f"（key={location.object_key}）"
+            f"IR 长度不符：记为 {location.size_bytes} 字节，读到 {len(raw)} 字节",
+            detail=coords,
         )
     actual = hashlib.sha256(raw).hexdigest()
     if actual != location.sha256:
         raise IrIntegrityError(
-            f"IR 摘要不符：记为 {location.sha256}，实算 {actual}（key={location.object_key}）"
+            "IR 摘要不符",
+            detail={**coords, "recorded_sha256": location.sha256, "actual_sha256": actual},
         )
     return from_json_bytes(raw)

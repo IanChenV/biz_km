@@ -55,6 +55,7 @@ from typing import Protocol
 
 from sqlalchemy.orm import Session
 
+from ..core.errors import AppError
 from ..db.models.enums import JobKind, JobStatus
 from .claim import ClaimedJob, claim_next_jobs
 from .heartbeat import HeartbeatReport, Lease, SessionFactory, open_lease
@@ -64,6 +65,26 @@ __all__ = ["JobHandler", "JobRunResult", "run_once", "unhandled_kinds"]
 
 #: 一次推进最多跑几条。默认 1：本轮要的是「单步」，批量由调用方显式抬
 RUN_ONCE_BATCH = 1
+
+
+def _failure_text(exc: BaseException) -> str:
+    """`ingest_job.last_error` 的文本：异常类型名 + message（+ `AppError` 的 detail）。
+
+    `detail` 原本只有两处出口——HTTP 的 `app_error` 日志与 traceback，worker 两者都不落库。
+    而「寻址坐标只进 detail」这条分层（见 `services/storage/s3.py:object_coords`）在 HTTP 侧
+    成立的前提，是**这里把它接回去**：否则同一个异常在响应里少一个键、在这一列也少一个键，
+    留痕随着 message 一起被清掉，那次改动就是把一种静默换成另一种静默（规矩 10）。
+    折成 `detail={...}` 的文本形态而不是拆成列，是因为这一列给人读、不参与查询。
+
+    两个刻意保持不变：不带 `detail` 的普通异常、以及 `detail` 为空（None / `{}`）的
+    `AppError`——给全仓失败文本统一挂一个 ` detail=None` 尾巴，会把既有按文本归类的看板与
+    grep 一起改写，而收益是零。裁剪住在 `settle.truncate_error_text`（本函数是它的输入），
+    所以「先折后裁」由 `tests/test_workers_failure_text.py` 钉，超长不会撑破 `String(1024)`。
+    """
+    head = f"{type(exc).__name__}: {exc}"
+    if not isinstance(exc, AppError) or not exc.detail:
+        return head
+    return f"{head} detail={exc.detail}"
 
 
 class JobHandler(Protocol):
@@ -214,7 +235,7 @@ def _run_one(
             job_id=job.job_id,
             worker_id=job.worker_id,
             now=now,
-            error=f"{type(exc).__name__}: {exc}",
+            error=_failure_text(exc),
         )
         return JobRunResult(
             job_id=job.job_id,

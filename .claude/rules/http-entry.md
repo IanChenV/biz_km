@@ -25,6 +25,24 @@ paths:
 索引那一项是三值 `ok / absent / error: 类型名`，其中 `absent`（集合未建）**算可用**，
 判据与「为什么不早退」见下一节。
 
+**`message` 里不许出现我方内部标识，坐标与指纹只进 `detail`**（2026-12-12 收口，起于
+`services/storage` 那一族）。这是上面那句分工的可执行形态，不是新偏好：`error_envelope` 把
+`exc.message` 原样写进响应体，于是把桶名与对象键（`raw/{tenant}/{document}/source`）拼进 message
+等于把内部目录结构发给调用方——那一侧可能是另一个租户，也可能只是一个只该拿到 404 的请求；两条
+64 位摘要并列在 message 里更糟，那是「库里记的」与「实算的」并列的**内容确认 oracle**（比键值得挪）。
+`s3.object_coords` 是这一族的唯一产点，字段名跟**列名**走（`bucket` / `object_key`）而不跟局部变量
+`key` 走——拿日志排障的人查的是库里那一列，两套词会让 grep 落空。
+**「挪进 detail」的另一半必须同时做，否则只是换了种静默**：HTTP 侧的唯一出口是 handler 里那句
+`logger.warning("app_error", ..., detail=...)`（`errors.py:87`），worker 侧是唯一入口
+`workers/runner.py:_failure_text`（把 detail 折进 `ingest_job.last_error`，不折那列就退化成
+「对象存储失败」六个字）。两侧同断，才不是「用运维可见性换客户端干净」（规矩 10）。用例：
+`tests/test_storage_error_text.py`（message 不含 + detail 必含，含两条正对照）、
+`tests/test_workers_failure_text.py`（持久化那一半）、`tests/test_app.py` 的两条（handler 那一半，
+按 monkeypatch 的 recorder 断，**不用 caplog**——`core/logging.py` 配的是
+`structlog.PrintLoggerFactory`，caplog 在这仓里恒空，那比没有断言更糟）。
+射程边界：形状闸抛的 `ValueError`（`ir_store._check_object_key` 那几条）**不在**这里——规矩 21 让
+它生产侧 500 且不回显原文，而那几个文案里只有长度数字、没有真实键。
+
 **每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档**（用户 2026-12-11 定的口径）。
 这条不靠人记：`tests/test_api_docs.py` **十四条**断言把文档与代码对拍，漏写端点、多余小节、字段表漂移、
 错误码抄错 HTTP、信封示例不是代码产出的形状，都会红。步 E（第一个带请求体的写端点）又抬出两条

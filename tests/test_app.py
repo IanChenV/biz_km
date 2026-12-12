@@ -12,12 +12,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
+from kb.core import errors as core_errors
 from kb.core.config import Settings, get_settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import (
     AppError,
     NotFoundError,
     PermissionDeniedError,
+    UpstreamError,
     error_envelope,
 )
 from kb.main import create_app
@@ -121,6 +123,72 @@ def test_unexpected_error_does_not_leak_internals() -> None:
     body = response.json()
     assert body["error"]["code"] == "internal_error"
     assert "/opt/secrets" not in response.text
+
+
+class _RecordingLogger:
+    """只记 `warning(event, **kwargs)` 这一形，与 `errors.py` 的调用点一致。
+
+    不借 `caplog`：`core/logging.py` 配的是 `structlog.PrintLoggerFactory`（实测，直接 print 到
+    stdout，不落 stdlib handler），caplog 那条路在这里恒空——一个空断言比没有断言更糟。
+    """
+
+    def __init__(self) -> None:
+        self.warnings: list[dict[str, object]] = []
+
+    def warning(self, event: str, **kwargs: object) -> None:
+        self.warnings.append({"event": event, **kwargs})
+
+
+def test_the_detail_half_reaches_the_log_and_not_the_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """「message 面向用户，detail 仅进日志」是**两句**，缺一句就整体是假的。
+
+    `services/storage` 那一族把桶名与对象键从 message 挪进 detail，依据正是这句分工；而 HTTP 侧
+    detail 的唯一出口是 handler 里那一行 `logger.warning(..., detail=...)`。那一行删掉后：响应体
+    更干净（对）、状态码不变（对）、`make test` 其余部分全绿——坐标就此从两条路上一起消失，比
+    原来的泄漏更难查（泄漏至少说明「我们知道是哪个对象」）。所以两侧同断：响应里没有、日志里有。
+
+    探针串与 `test_storage_error_text.py` 同族；worker 那一侧的对应断言在
+    `test_workers_failure_text.py`（那条走的是 `last_error` 列，不是日志）。
+    """
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(core_errors, "logger", recorder)
+    app = _probe_app()
+
+    @app.get("/boom/coords")
+    async def _coords() -> None:
+        raise UpstreamError(
+            "对象存储失败（写入对象失败）",
+            detail={"bucket": "leakprobe-bucket", "object_key": "raw/7/42/source"},
+        )
+
+    with TestClient(app, raise_server_exceptions=False) as probe:
+        response = probe.get("/boom/coords")
+
+    assert response.status_code == 502
+    assert "leakprobe-bucket" not in response.text
+    assert "raw/7/42/source" not in response.text
+    assert recorder.warnings == [
+        {
+            "event": "app_error",
+            "code": "upstream_error",
+            "detail": {"bucket": "leakprobe-bucket", "object_key": "raw/7/42/source"},
+        }
+    ]
+
+
+def test_an_error_without_detail_logs_nothing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`detail=None` 不发 `detail=None` 的日志行：`errors.py` 那句 `is not None` 判的是
+    「没有额外坐标就别占一行」，把它改成无条件打日志会让每个 404 都带一条空留痕，把真有坐标的
+    那几条淹掉。"""
+    recorder = _RecordingLogger()
+    monkeypatch.setattr(core_errors, "logger", recorder)
+
+    with TestClient(_probe_app(), raise_server_exceptions=False) as probe:
+        assert probe.get("/boom/404").status_code == 404
+
+    assert recorder.warnings == []
 
 
 # ------------------------------------------------- x-request-id 撑不坏请求（清单 9）

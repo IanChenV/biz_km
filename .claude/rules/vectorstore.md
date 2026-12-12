@@ -56,7 +56,12 @@ Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项�
 key 同时带来路径穿越面与日志泄漏面，且换名重传会落两个对象让「重跑覆盖同一对象」变成「留孤儿」。
 错误分类与 `s3.py` 刻意不同：`load_ir` 把「对象不存在」也报成 `IrIntegrityError`（409）而不是 404，
 因为走到这里意味着 MySQL 已记录位置，「存储说没有」是**两侧不一致**，409 才指向该修的那一侧；
-传输失败仍透传 `UpstreamError`（502）。校验顺序固定「长度 → 摘要 → `from_json_bytes`」——读回半个
+传输失败仍透传 `UpstreamError`（502）。
+**翻译时不许重建文案把坐标带回来**：`raw_store` / `ir_store` 在网关之上又各自拼了一次话术，
+「只改 `s3.py`」会漏掉这一族（实测原样如此）。桶名、对象键、两条摘要一律走
+`s3.object_coords` 进 detail——完整判据与「另一侧靠谁续上账」写在 `rules/http-entry.md` 的
+「`message` 里不许出现我方内部标识」那条，本文件不重抄。
+校验顺序固定「长度 → 摘要 → `from_json_bytes`」——读回半个
 IR 交给分块会先静默产出一批缺块草案，再在最难归因的地方炸。完整性摘要用 `ir_sha256`，
 **不是** `content_sha256`（后者两份不同解析器产出的同正文会互通过），也**不是** RustFS 的 etag
 （实测是 MD5）。RustFS 的真跑通冒烟在 `tests/test_storage_rustfs.py`，默认 skip 且受环境变量门控，

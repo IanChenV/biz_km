@@ -1,6 +1,6 @@
 """对象存储网关：字节进出的唯一通道（RustFS / MinIO 兼容，客户端是 `minio` SDK 打 SigV4）。
 
-三条会静默出错的约定，改这个文件前先读：
+四条会静默出错的约定，改这个文件前先读：
 
 1. **对象键只由整数 id 组成**，不含原始文件名。两类键都是这个形状
    （`ir/{tenant}/{document}/{version}/ir.json` 由本模块产，
@@ -13,6 +13,12 @@
    排障方向就全错了。
 3. **响应体要关**：`get_object` 返回的是带连接的 urllib3 响应，只读不关会漏连接，
    高并发下表现为「偶发连不上对象存储」。一律走 `with`。
+4. **message 说「哪一步坏了」，坐标只进 detail**（`object_coords`）。`core/errors.py` 的分工是
+   「message 面向用户，detail 仅进日志」，而 `error_envelope` 把 message 原样写进响应体——桶名与
+   键（含 tenant_id / document_id / version_id）拼进 message 等于把内部目录结构发给调用方。
+   worker 那一侧由 `workers/runner.py:_failure_text` 把 detail 折回 `last_error`，所以这条不是
+   「用运维可见性换客户端干净」；两侧都有，见 `tests/test_storage_error_text.py` 与
+   `tests/test_workers_failure_text.py`。
 
 `ObjectStorage` 是运行时可检查的 Protocol，替身与真 SDK 都满足它——SDK 升级砍掉任一方法时
 门禁就红，而不是等到第一次上传才抛 `AttributeError`。
@@ -20,7 +26,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, suppress
 from io import BytesIO
 from types import TracebackType
@@ -44,6 +50,7 @@ __all__ = [
     "delete_bytes",
     "ensure_bucket",
     "fetch_bytes",
+    "object_coords",
     "open_client",
     "put_bytes",
 ]
@@ -215,7 +222,7 @@ def ensure_bucket(client: ObjectStorage, *, bucket: str) -> None:
     本机 RustFS 缺桶时会自己建（Milvus 侧实测见过），但那是 Milvus 的行为，不是我们的：
     IR 桶由部署侧或这里显式创建，免得「桶名写错」变成「静默写进了另一个桶」。
     """
-    with _translate(f"建桶失败 bucket={bucket}"):
+    with _translate("建桶失败", object_coords(bucket)):
         if client.bucket_exists(bucket):
             return
         try:
@@ -245,7 +252,7 @@ def put_bytes(
 
     RustFS 的 `put` 对已存在的 key 是覆盖语义，所以重跑同一 version 不会产生第二个对象。
     """
-    with _translate(f"写入对象失败 bucket={bucket} key={key}"):
+    with _translate("写入对象失败", object_coords(bucket, key)):
         client.put_object(bucket, key, BytesIO(payload), len(payload), content_type=content_type)
 
 
@@ -256,7 +263,7 @@ def fetch_bytes(client: ObjectStorage, *, bucket: str, key: str) -> bytes:
     分类由 `_translate` 完成，这里不再 catch 一次（重复分类会让「哪一侧负责错误码」变成谜）。
     """
     with (
-        _translate(f"读取对象失败 bucket={bucket} key={key}"),
+        _translate("读取对象失败", object_coords(bucket, key)),
         client.get_object(bucket, key) as response,
     ):
         return response.read()
@@ -271,22 +278,41 @@ def delete_bytes(client: ObjectStorage, *, bucket: str, key: str) -> None:
     把它设计成布尔的冲动通常来自「想让清理任务统计删了几个」——那个数应该是回读得到的差额，
     不是请求计数。
     """
-    with _translate(f"删除对象失败 bucket={bucket} key={key}"):
+    with _translate("删除对象失败", object_coords(bucket, key)):
         client.remove_object(bucket, key)
 
 
-def _classify(exc: S3Error, context: str) -> AppError:
+def object_coords(bucket: str, object_key: str | None = None) -> dict[str, str]:
+    """日志侧的坐标表。字段名跟着**列名**走（`document.object_key` /
+    `DocumentVersion.ir_object_key`）而不是跟着本模块的局部变量 `key` 走：拿日志排障的人查的是
+    库里那一列，两套词会让 grep 落空。
+
+    这些值**只**进 detail。理由与 `core/errors.py` 的分工同句：`message` 原样进响应体
+    （`error_envelope`），而键的形状含 tenant_id / document_id——那是把内部目录结构发给调用方。
+    worker 那一侧不会因此丢坐标：`workers/runner.py` 折 detail 进 `last_error`。
+    """
+    coords = {"bucket": bucket}
+    if object_key is not None:
+        coords["object_key"] = object_key
+    return coords
+
+
+def _classify(exc: S3Error, action: str, coords: Mapping[str, str]) -> AppError:
     code = exc.code or ""
     if code in _MISSING_OBJECT_CODES:
-        return ObjectNotFoundError(f"对象不存在（{context}，code={code}）")
+        return ObjectNotFoundError(f"对象不存在（{action}）", detail={**coords, "s3_code": code})
     # S3Error 的 message 可能带上服务端的原始描述，不进异常 message（会回给客户端），只进 detail
-    return UpstreamError(f"对象存储失败（{context}）", detail={"s3_code": code})
+    return UpstreamError(f"对象存储失败（{action}）", detail={**coords, "s3_code": code})
 
 
 @contextmanager
-def _translate(context: str) -> Iterator[None]:
+def _translate(action: str, coords: Mapping[str, str]) -> Iterator[None]:
     """把 SDK 的异常形态收敛成两类 `AppError`。已经是 `AppError` 的原样穿过——
     网关内部的分层错误（比如 `ObjectNotFoundError`）不能被这一层再翻译一遍。
+
+    `action` 是「哪一步坏了」的中性短语（写入对象失败 / 读取对象失败 / …），它进 message，因为
+    调用方需要知道是哪一类操作失败；`coords` 进 detail，因为那是我方内部的寻址方式。
+    **两者不许互换**：把桶名或键拼进 action 就等于把它发给客户端。
 
     `urllib3` 的连接 / 协议 / 超时族**不是** `OSError` 的子类（2.8.0 实测基类是
     `Exception`），只 catch `OSError` 会让一次网络抖动变成未分类的 500。
@@ -294,9 +320,11 @@ def _translate(context: str) -> Iterator[None]:
     try:
         yield
     except S3Error as exc:
-        raise _classify(exc, context) from exc
+        raise _classify(exc, action, coords) from exc
     except (OSError, _Urllib3HTTPError) as exc:
-        raise UpstreamError(f"对象存储不可达（{context}）", detail=_describe(exc)) from exc
+        raise UpstreamError(
+            f"对象存储不可达（{action}）", detail={**coords, **_describe(exc)}
+        ) from exc
 
 
 def _describe(exc: BaseException) -> dict[str, Any]:
