@@ -4,6 +4,7 @@ paths:
   - "src/kb/main.py"
   - "src/kb/core/errors.py"
   - "src/kb/core/db_sync.py"
+  - "src/kb/core/logging.py"
   - "src/kb/processes/**"
   - "docs/api.md"
   - "tests/test_api*.py"
@@ -39,7 +40,10 @@ paths:
 `tests/test_storage_error_text.py`（message 不含 + detail 必含，含两条正对照）、
 `tests/test_workers_failure_text.py`（持久化那一半）、`tests/test_app.py` 的两条（handler 那一半，
 按 monkeypatch 的 recorder 断，**不用 caplog**——`core/logging.py` 配的是
-`structlog.PrintLoggerFactory`，caplog 在这仓里恒空，那比没有断言更糟）。
+`structlog.PrintLoggerFactory`，caplog 在这仓里恒空，那比没有断言更糟）。同一个文件里的
+`LOG_JSON_RENDERER` 是全仓**唯一**的渲染器实例，`core/observability.py` 的事件链共用它而不是自己
+再 `JSONRenderer(ensure_ascii=False)`：中文正文打成原样还是 `\uXXXX`，决定同一条 grep 在两条链上
+能不能命中，分两处写早晚分叉，而分叉的表现是「采集侧查不到」，没人会怀疑到渲染参数。
 射程边界：形状闸抛的 `ValueError`（`ir_store._check_object_key` 那几条）**不在**这里——规矩 21 让
 它生产侧 500 且不回显原文，而那几个文案里只有长度数字、没有真实键。
 
@@ -85,7 +89,11 @@ paths:
 
 零迁移、零新依赖、一个新 Settings 字段（`identity_source`）。补的是 P1→P5 攒下的那条主债：
 **链路在库里能跑，但没有任何进程真的跑过它**——`run_worker` / `sink_for` / 心跳工厂 /
-`dispatch_acl_change` 此前全零生产调用方，21 张表只有 4 张有 ORM writer。本轮仍**不做**业务端点：
+`dispatch_acl_change` 此前全零生产调用方，21 张表只有 4 张有 ORM writer（`chunk` / `document_acl` /
+`ingest_job` / `audit_log`）。P6 第二轮受理层落地后这个数是 **6**（新增 `document` +
+`document_version`，同写在 `services/ingest/intake.py` 的那个 unit of work 里；`services/parsing/docx.py`
+里那个 `Document(` 是 python-docx 的类，不是 ORM 构造点，按类名清点时会被算进去）。其余各表仍只由
+迁移建形。本轮仍**不做**业务端点：
 检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面。下面按「写错会静默出错」排序，
 完整推理在各模块 docstring 里，这里只留跨层的那一面。
 

@@ -3,7 +3,9 @@ paths:
   - "src/kb/services/acl/**"
   - "src/kb/vectorstore/filters.py"
   - "src/kb/workers/dispatch.py"
+  - "src/kb/core/crypto.py"
   - "tests/test_mainline_lite.py"
+  - "tests/test_db_identity.py"
 ---
 
 # ACL 物化的跨层规矩
@@ -117,4 +119,29 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
 - **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**生产调用方**（P6 授权 REST /
   P7 通讯录回调）、outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
   独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
-  `max_attempts`，结果 fail-closed 但有噪声，与「409 一族照烧预算」同一族，属结算侧改动）。
+  `max_attempts` 落 `failed`，结果 fail-closed 但有噪声。永久通道 `settle.abandon` 已在 P6 第二轮
+  步 F 落地，这一支**刻意不走**它——判据见 `.claude/rules/workers.md` 的「结算有三条通道」）。
+
+### PII 只落摘要（`core/crypto.py`，P7 通讯录的前置件；2026-12-12 归口）
+
+`user` 表不存手机号与邮箱明文：等值匹配靠 `phone_digest` / `email_digest`（带 pepper 的
+HMAC-SHA256），展示靠显式尾号列 `phone_last4`（`String(4)`）。存明文会同时撞「日志脱敏」与
+「送出前脱敏」两条既有约束——一旦有人把用户对象整体写进日志就泄漏。归在这里而不是 `core/` 的理由：
+这两列的**唯一读者是权限主体的匹配**，改了匹配口径等于改了 ACL 的输入。
+
+- **pepper 空白即 `RuntimeError`，绝不退化成无密钥哈希**：退化会让不同部署产出**可比对**的摘要，
+  等于把整张通讯录的结构交给任何能看到库的人。2026-12-12 核对：`PII_HASH_PEPPER` 不住在
+  `core/config.py` 的 `Settings` 里，因此它**不走 `make env-example` 的模板面**——读它的是调用方，
+  P7 落通讯录同步时要一并决定这一项的形状（否则现场会自拼一处 `os.environ`，绕开构造期的跨字段校验）。
+- **今天零生产调用方**：只有 `tests/test_db_identity.py` 用它填那三列。这是 P7 的前置件而不是
+  已接线的通路，写口径时别按「同步里已经在算摘要」。（同 `dispatch_acl_change` 那条老教训：
+  有实现、有测试、没有入口。）
+- **摘要前必须归一化**：`normalize_phone` 去掉非数字与 `86` / `0086` 前缀、`normalize_email` 去空白
+  转小写。同一号码带不带前缀算成两种摘要，表现是通讯录里同一个人匹配不上自己——不报错，只是召不回。
+  `tests/test_db_identity.py::test_phone_normalization_is_format_insensitive` 按
+  `+86 138-0000-1234` 与 `13800001234` 同摘要钉住；缺 pepper 那一支由同文件的
+  `test_missing_pepper_fails_loudly` 钉（它断的是 `RuntimeError` 文本里的 `PII_HASH_PEPPER`，
+  换成别的异常类型会红）。同文件还有一条「模型里不许出现明文 `phone` 属性」的 `hasattr` 断言，
+  是给「顺手把明文列加回来」准备的，别当冗余删掉。
+- `String(64)` 与 SHA-256 的 `hexdigest()` **等长，零余量**：换成 base64 或 sha512 会直接落不进列
+  （MySQL strict 下报错，SQLite 静默截断），这两列又都带索引，改摘要算法是一次迁移级动作。

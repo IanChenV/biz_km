@@ -2,6 +2,7 @@
 paths:
   - "migrations/**"
   - "src/kb/db/models/**"
+  - "src/kb/db/base.py"
   - "tests/test_migrations.py"
   - "tests/test_db_common.py"
 ---
@@ -104,3 +105,22 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
 所以 `docker-compose.yml` 的 mysql `command` 现在显式带 `--default-time-zone=+00:00`：
 同一台非 UTC 时区的容器里实测 `@@global.time_zone='+00:00'` 且 `NOW(6)=UTC_TIMESTAMP(6)` 成立。
 部署侧照抄这条，别指望宿主时区。
+
+### 约束名只由 `db/base.py` 的 `NAMING_CONVENTION` 推（2026-12-12 归口）
+
+五条模板（`ix_%(column_0_label)s`、`uq_%(table_name)s_%(column_0_name)s`、
+`ck_%(table_name)s_%(constraint_name)s`、`fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s`、
+`pk_%(table_name)s`）存在不是为整齐，是因为 **downgrade 要按名字 drop**：没声明过的约束名由 MySQL
+现编（`chunk_ibfk_3` 一类），换一次建表顺序就对不上，回滚语句要么指向不存在的名字、要么漏 drop
+（就是上面 1553 / 3730 那一族）。所以迁移里点约束只准用模板推出的名字，
+`tests/test_migrations.py::test_ring_foreign_key_is_restored_after_create_table` 按字面名
+`fk_document_current_version` 钉住这一条。
+
+模板只取 `column_0_name`，**多列唯一约束因此必须显式 `name=`**——`uq_knowledge_base_tenant_slug`
+就是这么命名的（`db/models/content.py`）。漏写 `name=` 不会报错，只会拿到
+`uq_knowledge_base_tenant_id` 这个只反映首列的名字，两张列集不同的同首列约束会撞名，
+而离线双流对拍两侧都读不到这个差异（名字来自同一个 metadata）。
+
+`Base` 住在 `db/base.py`，`db/models/__init__.py` 只 re-export 实体，所以
+**先 import `kb.db.models` 才有表注册**：直接 `from kb.db.base import Base` 读 `Base.metadata`
+得到的是空 metadata（2026-12-12 写清点脚本时踩到），据此写的对拍会「零张表也全绿」。
