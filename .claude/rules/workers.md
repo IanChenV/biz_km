@@ -122,8 +122,10 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 
 默认值必须是「再试一次」：裸 `Exception` / `ValueError`（我方 bug，规矩 21）/ `SQLAlchemyError`
 （可能瞬时）都不是 `AppError`，一律走 `fail`。判反的代价是一条数据永久出不来。
-`workers/handlers.py` 那两个 handler 抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」
-等的是 `dispatch_acl_change` 补行，是自愈合投影，判死等于把它变成工单。
+`workers/handlers.py` 那三个 handler 抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」
+等的是 `dispatch_acl_change` 补行，是自愈合投影，判死等于把它变成工单。走这条通道的只有 PARSE
+从上游带出来的解析族错误（见下「PARSE 只写内容列」第 5 条），而且只有解析那一半——存储侧的摘要
+不符不带永久标记，判反的代价是「桶抖一下就永久判死一篇文档」。
 
 **未收口（2026-12-12 写下来，别当成已验）**：`rejected` 与 `DocumentVersion` 的联动没做——判死后
 版本停在 `parsing`，要落一列降级码才能对外说清「这一版为什么没有索引」；`RawIntegrityError` /
@@ -150,3 +152,65 @@ MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以口径从「�
 handler 自己的 deadline——没有超时就没有心跳的意义）；两个时钟写同一列 `locked_at`（runner 注入的
 `now` 与心跳的 `utc_now`），于是 `renew` 的**时钟方向**从纸面隐患变成活隐患：注入时间超前于墙上
 时钟时，续租会把 `locked_at` **往回**推，租约反而提前到期。后者尚未加守卫。
+
+### PARSE 只写内容列，不推状态（`workers/handlers.py:build_parse_handler`）
+
+导入链路上第一个会读对象存储、也把结果写回 MySQL 的 handler。六条口径，前四条是「接错了也不会红」
+的形状，后两条是这层与结算/心跳分工的落点：
+
+1. **不新增 `PARSED` 档位，也不推状态。** `VersionStatus` 只有六档，`TRANSITIONS[PARSE]` 的出口集
+   只有 PARSING（自环）——「这一版解析完了」的唯一证据是 `ir_object_key` 非空。状态列与内容列不许
+   有两个真值源：多一档会让 CHUNK 的入口集多一种读法，并把「解析完但 IR 对象丢了」变成状态上看不
+   出来的事。已认的有损代价：后台读 `PARSING` 分不出「还没解析」与「解析完等着分块」，与 CHUNK 出口
+   共用 `INDEXING` 是同一族（分辨要加列）。写这条 handler 时最容易顺手做的事（"解析完了就推一档"）
+   正是被裁决掉的那个，`SET` 子句里出现 `status` 由用例直接判红。
+2. **顺序是硬的：判档 → 取坐标 → 读字节。** 反过来排的代价不是风格而是钱与延迟：每次误排先烧一趟
+   50 MiB 下载。`tests/test_workers_parse.py::test_a_version_beyond_this_hop_is_refused_without_reading_bytes`
+   断的是 `storage.names() == []`（一次存储调用都不发）。
+3. **两处窄读 + `cast(..., String())`**（version 与 document），绝不加载实体。`document_version.status` /
+   `document.status` 都是 `enum_column`，整实体读让枚举外的脏值在**行加载期**抛裸 `LookupError`
+   （规矩 11），而 `core/errors.py` 只映射 `AppError`。脏值走 409 且 `reason="unrecognized_status"`，
+   不许落到 `VersionStatus(...)` 的 `ValueError`（那是我方 bug 的形状）也不许落到 `require_entry`
+   （那条会把脏值当成一个档来报「不能在此开始」）。document 只取位置四列 + `mime_type`；位置列**空串
+   与纯空白算缺**（只判 `is None` 挡不住 `object_key=""`，走到桶侧报「对象不存在」，指不回坐标从没落住）。
+4. **一条 UPDATE 写完七列，然后回读判定**（规矩 12）：`parser / parser_version / ir_bucket /
+   ir_object_key / ir_sha256 / ir_size_bytes / content_sha256`。拆成两条就把「七列同批落住」变成两个
+   原子单位，中间失败留下的「有 key 没摘要」那行会被 `load_ir` 报成「IR 数据坏了」，而真正的成因
+   （写了一半）查不出来。谓词带 `tenant_id`（规矩 14）+ 状态入口集，状态那一半用 `type_coerce` 而不是
+   `cast`——要的是「别套 Enum 结果处理器」，不是「让数据库做一次类型转换」，定案出处
+   `indexing/chunks.py:_require_readable_enums`。回读的两条否决分列且**不合并**：`status_advanced`
+   （开始时该写、落下时不该）与 `ir_not_ours`（指纹没被我们占住，含「UPDATE 零匹配」与「匹配上又被
+   别处改写」两种成因）——顶替成一个码就看不出该查排队侧还是查并发推进的那一头。落到 SQL 的 SET 是
+   **八列**：`TimestampMixin` 的 `onupdate` 顺带带 `updated_at`，测试把它单列出来（否则「顺手多写一列」
+   这个变异与它分不清）。
+5. **不取 `FOR UPDATE`，这是决定不是遗漏。** 规矩 15 的默认动作是锁，这一跳刻意不锁：解析横跨对象
+   存储的一读一写（几百毫秒到秒级），持行锁会让同一版本的别的 job 全部排队等一次网络往返。正确性由
+   三件东西顶：租约（非持有者结算时 `succeed` 抛 `LeaseLostError` ⇒ 整事务回滚）、UPDATE 的 status
+   谓词、写完回读。永久失败判据只从上游错误带过来——`parsing` 六条（`is_permanent`）走 `abandon`
+   落 `rejected`，而 `RawIntegrityError`（桶里那坨字节与库里摘要不符）**不带**标记：它分不清「对象
+   被误删」与「桶抖了一下」，判反的代价是永久判死一篇本来能读的文档（该拆的那一类已记在下节未收口）。
+6. **留痕走注入的 `on_drift`，两族不互相顶替、也不 early-return**：重解析痕带
+   `vectors_reusable`（判据是 `content_sha256` 而不是 `ir_sha256`——只换解析器而正文没变时旧向量仍然
+   对，口径出处 `storage/ir_store.py` 文件头），告警痕带 `warning_codes`（`code.value` 元组）。
+   两族可以同时成立。回显的是解析器标识与一个布尔，不是两条 64 位十六进制指纹——`on_drift` 的去向
+   通常是日志，那串对读日志的人没有信息量。本模块不 `import logging`。
+
+**并发那一维在 SQLite 上只有两个可用的杠杆，都用了，都不能读成「并发已验」。** 「写时带 status
+谓词挡覆盖」断的是**语句形状**（WHERE 里出现状态列 + ` IN (` + `tenant_id`，绑定参数里出现入口集
+那几档）；两条回读否决用 `moved_under_the_write` 在 **同一连接、同一事务**里把行改成别的样子——
+窗口位置是真的（UPDATE 与回读之间），来源不是。库级写锁让「第二条连接在 handler 跑期间提交」结构上
+跑不起来（实测等满 busy timeout 报 `database is locked`，同上面心跳那一段）。真 MySQL 上「谓词实际
+挡住哪几档」「别的事务能否落进这个窗口」都还没拿到读数。
+
+11 发变异（2026-12-12 本机，clean `__pycache__` 下逐发单点改动后跑 `tests/test_workers_parse.py`
+46 条）**全部被杀，零存活**：摘 status 谓词 → 1 红；摘 tenant 谓词 → 1 红；两条摘要互换 → 19 红；
+窄读去 `cast` → 1 红（红话正是 `sqltypes.py` 那句裸 `LookupError`，M3 是这条口径最硬的存在证明）；
+摘入口判定 → 3 红；`.values` 里顺手推 status → 20 红；摘回读两条否决 → 2 红（各一条，一一对应）；
+位置列只判 None → 6 红（空白参数化那六条）；摘重解析痕 → 2 红；少写 `ir_bucket` → 4 红；判档挪到
+读字节之后 → 5 红。**最后两发的红话值得留意**：`ir_bucket` 少写那列同时让桶名注入与摘要对账三条
+跟着红——说明那几族用例其实是从「桶名与指纹自洽」这一个前提推的，拆不出更细的排查方向。
+
+`handlers.py` 因此涨到 695 行（house 建议 200–400，上限 800）。**下一个 handler（步 H 的 CHUNK）
+落地时该拆**：拆的缝已经清楚——`build_*` 三个入口一份、PARSE 的私有件一份、EMBED/ACL 的私有件一份。
+今天不拆是因为共享件（`_require_id` / `_resolve_document`）与事务配额表都按这个文件名钉着，拆早了
+两头都要返工。

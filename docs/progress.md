@@ -32,8 +32,8 @@
 | D | `api/deps.py`：两道上限闸（`reject_oversized_request` 挡磁盘 + `read_capped_body` 挡内存），413 的判据与文案从 `services/ingest` 公开复用 | 已交付 |
 | E | `POST /v1/documents` + `docs/api.md` 端点小节（不同步改文档则 `test_api_docs.py` 红） | 已交付 |
 | F | 结算侧永久失败通道（`JobStatus.REJECTED` + `settle.abandon` + `AppError.is_permanent`） | 已交付 |
-| G | PARSE handler：`load_raw` → `parse_document` → `save_ir` → `PARSING→PARSED` | 待办 |
-| H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `CHUNKED` + 同事务排 EMBED | 待办 |
+| G | PARSE handler：`load_raw` → `parse_document` → `store_ir` → 写 version 的 IR 七列，**状态不推进**（只交 handler + 用例，注册留到 K） | 已交付 |
+| H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `PARSING→INDEXING` + 同事务排 EMBED | 待办 |
 | I | `services/ingest/activation.py`：物化 ACL + 版本激活 + `dispatch_acl_change` 的首个生产调用方 | 待办 |
 | J | INDEX handler 接 `vectorize` 并落 READY / `indexed_at` | 待办 |
 | K | `processes/worker.py` 注册四个 hop，收敛 `## UNCLAIMED JOB KINDS` 点名 | 待办 |
@@ -42,6 +42,20 @@
 
 步 F 排在 G 之前是刻意的：PARSE 的「内容坏了不该重试」正需要那条通道，先接 handler 再接通道
 会让中间提交带一组注定要改的用例。
+
+G / H 两行原先写的 `PARSING→PARSED` 与 `CHUNKED` 是**表格里凭空多出来的档位**——
+`db/models/enums.py:VersionStatus` 只有六档（PENDING / PARSING / INDEXING / READY / FAILED /
+STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 PARSING（自环）。2026-12-12
+拍板**不新增档位**：状态列与内容列不能有两个真值源，「这一版解析完了」的唯一证据是
+`ir_object_key` 非空——它由同一条 UPDATE 与七列一起写，天然与字节一致，而多一档 `PARSED` 只会
+让 CHUNK 的入口集多一种读法，并把「解析完但 IR 对象丢了」变成状态上看不出来的事。
+代价要说清：后台读 `PARSING` 无法区分「还没解析」与「解析完等着分块」，这与 CHUNK 出口共用
+`INDEXING` 那一处是同一族已认的有损项（分辨要加列）。
+
+同一步还拍了第二个边界：**这一交只到 handler + 用例，`processes/worker.py:build_handlers` 一字未动**。
+不是省事——今天就注册 PARSE，常驻 worker 会在 CHUNK / INDEX 还不存在时真去吃 PARSE 任务，把文档推到
+「有 IR 但永远不会有分块」的中间态，而那个形状在启动时的 `## UNCLAIMED JOB KINDS` 里**看不见**：
+它数的是没人领的**作业类别**，不数半截的**文档**。注册与四个 hop 一起收敛在步 K。
 
 步 E 之后还插了一个**不属于上表任何一步**的收口提交（失败消息的分层，见下面同名小节）——它是步 E
 审查回合欠下的第四条，不插进来就会在步 F 的用例里继续以「没人断过」的形态存在。
@@ -289,6 +303,61 @@
   **stash 到 HEAD 跑同一条命令仍报 7**，所以不是本步引入，是步 E 那批的既有尾巴（记下来是因为它只在
   带 `--cov` 时浮出来，容易被读成「这次改动搞出来的」）。
 
+## 步 G 的读数（2026-12-12）
+
+- 基线从 4705 抬到 **`4751 passed / 4 skipped / 0 failed`**，新增 46 条全在一个新文件
+  `tests/test_workers_parse.py`（源文件数没变：`make type` 仍报 156 个）。
+  `ruff check` / `ruff format --check`（330 files）/ `mypy` 全绿。
+  `workers/handlers.py` 146 条语句 **100%**，TOTAL 仍是 **99% / missed 89**——与步 F 同一数，
+  即新增语句零 miss 也没让既有尾巴变长（missed 那 89 条的归属清单未变）。
+  时长记两个数：全量带 `--cov` **254s**，不带 **180s**（步 F 那批记的是带 cov 的 105s）。
+  46 条新用例单独跑是 14.9s（约 0.32s/条，每条都要建一个文件 SQLite 库再 `create_all`）——
+  **剩下那几十秒没归因**，本次跑之前还清过 `__pycache__`，所以这里不主张「时长没有回归」，
+  只主张「4751 全绿」。步 H 若再涨一批同型用例，先回头看那个 `engine` 夹具能不能按模块共享。
+- 按 TDD 走，RED 帧只有一种红：`ImportError: cannot import name 'build_parse_handler' from
+  'kb.workers.handlers'`——整文件 collect 期就死，46 条一条没跑。这条记在这儿是因为它是
+  「用例先于实现」的**存在证明**：三族用例里有两族的锚点（SET 列名名单、回读的两条 `reason`）
+  只能从「我要断什么」倒推出来，先看实现就会照着实现的漏网形状写断言。
+- **11 发变异全部被杀，零存活**（clean `__pycache__` 下逐发单点改 `handlers.py` 跑那 46 条；
+  口径与逐发红话见 `.claude/rules/workers.md` 末节）：摘 status 谓词 1 红、摘 tenant 谓词 1 红、
+  两条摘要互换 19 红、窄读去 `cast` 1 红、摘入口判定 3 红、`.values` 顺手推 status 20 红、
+  摘回读两条否决 2 红、位置列只判 None 6 红、摘重解析痕 2 红、少写 `ir_bucket` 4 红、
+  判档挪到读字节之后 5 红。**「窄读去 cast」那一发的红话正是
+  `sqlalchemy/sql/sqltypes.py:1895: LookupError`**——规矩 11 在这一跳是承重的，不是装饰。
+- **两处红话不够细，记下来而不是悄悄收下**：(a)「少写 `ir_bucket`」同时让桶名注入与摘要对账的
+  三条跟着红——那几族其实都从「桶名与指纹自洽」这一个前提推，一发变异炸四条；(b)「摘掉两条回读
+  否决」是一发改两个 `if`，各杀一条用例，但没有分别证「只摘其中一条」也红（两条各有独立用例，
+  归属清楚，代价是能接受）。
+- **一条口径是写完后自查改掉的**：初稿在 `_write_ir_columns` 的 docstring 里给 `type_coerce` 编了
+  一句理由——「`cast` 在 MySQL 上会把列本身转成 CHAR 从而绕开索引」。这不是定案原文，是我造的。
+  定案出处 `indexing/chunks.py:_require_readable_enums`：「要的是『别套 Enum 结果处理器』，不是
+  『让数据库做一次类型转换』。后者在两种方言上是两串不同的 SQL。」已按原文改写，并把
+  「SET 实际是八列（`updated_at` 由 `onupdate` 带入）」这条补进去——测试按名单认这八个，
+  不写清就会有下一个人把它当「多写了一列」修掉。
+- **并发那一维只用了两个诚实的杠杆**：谓词挡覆盖断的是**语句形状**（WHERE 里有状态列、` IN (`、
+  `tenant_id`，绑定参数里出现入口集那几档）；两条回读否决靠 `moved_under_the_write` 在**同一连接、
+  同一事务**里把行改成别的样子，注入点在 UPDATE 与回读之间——**窗口是真的，来源不是**。
+  SQLite 的库级写锁让「第二条连接在 handler 跑期间提交」结构上跑不起来（实测等满 busy timeout 报
+  `database is locked`，同上面心跳那一段的结论），所以这两条不许读成「并发已验」。
+- 测试侧的五个坑（都会伪装成实现的 bug）：(1) 锚点 `statement.lstrip().upper().startswith(
+  "UPDATE document_version")` 自相矛盾——`upper()` 之后比小写，永远不命中，红话是「期望恰有一条，
+  实得 0」，因为断言里带了数量所以是红而不是假绿；(2) `"status IN" in statement` 不成立，
+  `type_coerce` 渲染成 `CAST(status AS VARCHAR) IN (...)`，改断 WHERE 的三个成分而不是字面串；
+  (3) SET 里冒出 `updated_at`，是 `TimestampMixin.onupdate`，单列成 `_AUTO_SET` 而不是把它并入
+  七列名单（并进去就让「顺手多写一列」这个变异与它分不清）；(4) 重放用例算成 `4 == (2+1)`——
+  一次跑本来就发 get + put，断言要写「put 次数 = puts+1 且零 delete」而不是总调用数；
+  (5) 想让桩件在读取期抛错时我直接改了它的私有属性 `_fetch_error`，无先例且不诚实，改成构造期
+  `fetch_error=` 注入缝（同 `test_storage_rustfs.py` 与 `_StubStorage` 既有形状）。
+- **一处类型系统的事实**：`_read_raw_slot` 原先「过名单循环判 None」，mypy 报
+  `int(row[2]) has incompatible type "int | None"`——循环里的守卫收窄不了 `row[i]`。改成逐列调用
+  一个 PEP 695 泛型 helper `_require_present[T]`。两发 ruff 提示值得记：模块级 `TypeVar` 被判
+  UP047（本仓 target py313），改成语法后又判 UP049「类型参数不许下划线前缀」——先例见
+  `evaluation/metrics.py` 的 `Key`，同一个坑两条规则。
+- `handlers.py` 涨到 695 行（house 建议 200–400，上限 800），`tests/test_workers_parse.py` 1155 行
+  （既有 `test_workers_handlers.py` 1440 行，同量级）。**下一个 handler 落地时该拆**，拆缝已写进
+  `rules/workers.md`；今天不拆是因为 `_require_id` / `_resolve_document` 两个共享件与事务配额表
+  都按这个文件名钉着。
+
 ## 写这批用例时炸到的三个测试侧的坑
 
 记下来是因为它们都会**伪装成实现的 bug**，而实际动的是测试自己的代码：
@@ -347,13 +416,32 @@
 - **真 MySQL 上的越界 `kb_id`**：SQLite 侧已实测是驱动层 `OverflowError`（⇒ 本轮把上界挡在
   pydantic）。MySQL 侧到底是服务端报错、截断成 0 还是无匹配，**没跑过**——即便跑出来是「无匹配
   ⇒ 404」，本轮那道 `le=` 也仍然要留：它挡的是「让一个明显的客户端笔误烧掉一次库往返」。
-- **四个 hop 的 handler**（步 G~J）：此前只有 EMBED 与 ACL_RECOMPUTE 有实现，
-  `## UNCLAIMED JOB KINDS (4)` 是启动时打印的事实，不是文档滞后。对步 E 的直接后果要写明白：
-  **`POST /v1/documents` 返回 200 只代表「受理了，作业排队中」**，文档停在 `parsing`，检索侧
-  什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。
+- **四个 hop 的 handler**（步 G~J）：PARSE（步 G）**只有实现与用例，没注册**——`build_handlers`
+  仍只装 EMBED 与 ACL_RECOMPUTE，`## UNCLAIMED JOB KINDS (4)` 今天照旧是启动时打印的事实，不是
+  文档滞后。对步 E 的直接后果要写明白：**`POST /v1/documents` 返回 200 只代表「受理了，作业排队
+  中」**，文档停在 `parsing`，检索侧什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有
+  任何端点读它。步 K 把 PARSE 接上之后这句话才变：200 之后文档会推进到「有 IR」，但仍不会有分块。
+- **PARSE 的并发那一半只有替身级读数**（步 G）：谓词挡覆盖断的是语句形状，两条回读否决断的是
+  「同连接同事务里的注入」——**窗口真、来源假**。真 MySQL 8.4 + InnoDB 上还有三件事没量过：
+  (a) `UPDATE ... WHERE status IN (...)` 与另一事务的推进相遇时，实际挡住的是哪几档（MySQL 在
+  拿到行锁后会**重新求值** WHERE，这与 SQLite 的一次匹配不是一回事）；(b) 两个 worker 同时解析
+  同一版本时输的那一方拿到的是 `LeaseLostError` 还是 `status_advanced`——本跳刻意不取
+  `FOR UPDATE`（理由在 `handlers.py` 口径 6 的第二半），所以这条只能由租约 + 谓词 + 回读三件东西
+  合起来保证，而三件合起来的形状从未在真库上跑过；(c) 解析耗时接近 `CLAIM_TIMEOUT_SECONDS`（900s）
+  时租约易主、重放覆盖同一对象——需要心跳那一侧配合，属步 K/L。
+- **PARSE 的桶名不对称**（步 G）：`document` 上只有 `object_key` 而**没有 bucket 列**，读原件与写
+  IR 都用注册点注入的那一个桶名。两条用例把形状写清了（正向可用；把注入名改掉就读不到历史原件），
+  但**实际影响面没估**：换桶（迁移、多租户分桶、按环境改名）会让全部历史文档变成「坐标在、对象不
+  在」。要么给 `document` / `document_version` 各补一列 bucket，要么在部署手册上把「桶名不可变」
+  写成一条硬约束——本仓今天没有证据证明后者被写了。
+- **判死后 IR 对象成为无引用的孤儿**（步 G，`handlers.py` 口径 6 末段）：回读否决或 UPDATE 之后
+  的失败只回滚 MySQL，桶里那个 `ir/{tenant}/{document}/{version}/ir.json` 留着；正常重放覆盖它，
+  而 `rejected` 之后没有重放。受理侧的补偿只管原件。要收口得有一个「按版本清 IR」的补偿或后台
+  重排端点（同下条「判死后没有出口」）。
 - **永久判定整条通道只到替身级**（步 F）：`rejected` 这个 ENUM 值在真 MySQL 8.4 上**从未落过一次**——
-  0005 的 `MODIFY` 是否真能 INPLACE、`downgrade` 在**表里有数据**时是不是以 1265（`Data Truncated for
-  column`）炸，两条都属未验。离线双流比对证的是「模型与迁移描述同一套 DDL」，不证「这条 DDL 在真库上
+  步 G 让第一个真走到它的 handler（PARSE 的解析族错误）有了实现与用例，但用例跑的是 SQLite 上同名
+  的 ENUM 列，这一栏不因本步改变。0005 的 `MODIFY` 是否真能 INPLACE、`downgrade` 在**表里有数据**时
+  是不是以 1265（`Data Truncated for column`）炸，两条都属未验。离线双流比对证的是「模型与迁移描述同一套 DDL」，不证「这条 DDL 在真库上
   锁什么、要不要重建表」。复核清单在 `kb-migration-change` 第 3 节，本轮没跑（要真库）。
 - **`rejected` 与 `DocumentVersion` 不联动，是已知的缺口而非遗漏**：判死后版本停在 `parsing`，对外读不出
   「这一版为什么没有索引」。要补得先有一个新的降级码——`degraded_codes` 那一族，与作业终态是两个主体的

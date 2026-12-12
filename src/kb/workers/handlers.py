@@ -1,11 +1,12 @@
-"""两个真实 handler：`JobKind.EMBED` → `vectorize_version`，`JobKind.ACL_RECOMPUTE` → 主体集同步。
+"""三个真实 handler：`JobKind.PARSE` → 解析落 IR，`JobKind.EMBED` → `vectorize_version`，
+`JobKind.ACL_RECOMPUTE` → 主体集同步。
 
-本模块是「job 行」与「服务层」之间那道接缝的样板形状，四条口径都落成代码而不只是注释：
+本模块是「job 行」与「服务层」之间那道接缝的样板形状，六条口径都落成代码而不只是注释：
 
 1. **业务事实取自库，不取自 payload。** 领取快照是**排队那一刻**的意图，而 parse → chunk →
    embed 之间分块可能被重切、授权可能被改、正文可能被编辑。拿快照当事实的 handler 会把一个
-   已经不存在的计划跑完。两个 handler 都只从 `job` 取坐标（EMBED 用 tenant / document /
-   version，ACL_RECOMPUTE 只用前两个），其余一律现读库与索引。
+   已经不存在的计划跑完。三个 handler 都只从 `job` 取坐标（PARSE 与 EMBED 用 tenant / document /
+   version，ACL_RECOMPUTE 只用 tenant / document），其余一律现读库与索引。
 2. **不 commit、不 rollback。** 一条 job 的原子单位在 `runner.run_once` 里（领取一处、结算
    一处），handler 的业务写入要与它的结算一起落住。自己提交会把同批别的 job 尚未结算的写入
    一起落掉；配额由 `tests/test_workers_claim.py::_TRANSACTION_QUOTA` 的默认 `(0, 0)` 钉着
@@ -25,7 +26,20 @@
    `acl_sync` 事件。名字绑在工厂那一刻（不是发射点重抄）的理由、以及「为什么这两个位置
    不接受随手写的回调」都写在 `sink_for` 与 `complete.py:recorded` 里。注册点（P6 入口脚本）
    接上之前，这两个缝与 `dispatch_acl_change` 一样**零生产调用方**——本轮交付的是量具，
-   不是已经在响的读数。
+   不是已经在响的读数。PARSE 只有 `on_drift` 而没有 `on_report`：它不跨批、没有需要逐次记账的
+   上游调用，解析结果的度量属后台统计（P6 的报表侧），不属作业链的事件账。
+6. **状态推进由「这一跳的出口」决定，不由「这一跳跑完了」决定。** `TRANSITIONS` 里 PARSE 的
+   出口集只有 PARSING（自环），于是 `build_parse_handler` 一个状态字节都不写——「解析完了」写成
+   `ir_object_key IS NOT NULL`。不让它顺手加一档 `PARSED` 的理由是形状而非省事：状态列与内容列
+   各拿一半真值时，两边的不合上没有任何判据能看出来，而那次不合上恰好长得像「解析还在跑」。
+   代价（后台读 PARSING 分不清没解析与等着分块）与另两处时间戳的口径一起记进
+   `docs/progress.md` 的有损清单。同一跳另一处不省事的选择：**写完回读判定，不信 rowcount**
+   （规矩 12），且两支分开 reason——并发把档位推走与这一行被别处占据是两个动作，合成一条痕就
+   不知道该等一等还是去查谁写了表。同一跳的顺序还有一笔账要认：IR 是先 `store_ir` 落桶、再由那条
+   UPDATE 占位，所以回读否决（或 UPDATE 之后任何失败）回滚的是 MySQL，**桶里那个对象不回滚**。
+   key 是确定的（`ir/{tenant}/{document}/{version}/ir.json`），重放覆盖同一个对象，因此正常路径
+   不留孤儿；被 `rejected` 判死之后再没有重放，那个对象就永久留着而没人引用——受理侧的补偿
+   （`intake._compensate`）只覆盖原件，不覆盖这一跳。
 
 两条要知道的边界，别当成接线遗漏（第一条是真缺口，第二条是刻意不接）：
 
@@ -34,27 +48,30 @@
   都在了，缺的是**入口**：P6 的授权 REST 与 P7 的通讯录回调必须调 `dispatch_acl_change`。
   在那之前生产里跑 EMBED，读不到物化主体仍是 409「文档 N 没有物化主体，无法同步索引权限」——
   那**不是** embedding 服务坏了，是没人派发。
-- **永久失败的判死通道已经在了，但本模块两个 handler 基本不走它。** `settle.abandon` +
+- **永久失败的判死通道已经在了，但只有 PARSE 真走它。** `settle.abandon` +
   `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
-  `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。这两个 handler 抛的 409
-  绝大多数**仍然该重试**：「文档 N 没有物化主体」等的是 `dispatch_acl_change` 补上那一行，
-  是派发时序，不是内容非法——把它挂上永久标记会把一个自愈合投影变成一个工单。
-  真正会走这条通道的是上游 handler 抛出的解析/入库内容错误（`parsing` 六条、
-  `ChunkUnstorableError` / `ChunkNotIndexableError`）。
+  `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。`tests/test_workers_parse.py`
+  是这条通道第一次由真实内容错误驱动（`parsing` 的 `UnsupportedFormatError` 等六条带标记）；
+  另两个 handler 抛的 409 绝大多数**仍然该重试**：「文档 N 没有物化主体」等的是
+  `dispatch_acl_change` 补上那一行，是派发时序，不是内容非法——把它挂上永久标记会把一个
+  自愈合投影变成一个工单。`RawIntegrityError` 也刻意**不带**标记：摘要不符多半是对象被覆盖或
+  桶被清，重传能修好。
 """
 
 from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import String, cast, select, type_coerce, update
 from sqlalchemy.orm import Session
 
-from ..db.models import DocumentVersion
+from ..db.models import Document, DocumentVersion
 from ..db.models.common import utc_now
+from ..db.models.enums import VersionStatus
 from ..llm.embeddings import BatchReport, Embedder
 from ..llm.policy import RetryPolicy
 from ..services.acl import AclTrigger, Materialization, materialize_document_acl
@@ -66,6 +83,15 @@ from ..services.indexing import (
     sync_document_principals,
     vectorize_version,
 )
+from ..services.ingest.states import StateConflictError, StatusWriter, entry_states, require_entry
+from ..services.parsing import (
+    IrDigest,
+    ParsedDocument,
+    ParseLimits,
+    digest_document,
+    parse_document,
+)
+from ..services.storage import IrLocation, ObjectStorage, RawLocation, load_raw, store_ir
 from .claim import ClaimedJob
 from .dispatch import TRIGGER_PAYLOAD_KEY
 from .errors import JobStateError
@@ -76,19 +102,26 @@ if TYPE_CHECKING:
 
     from ..llm.breaker import CircuitBreaker
 
-__all__ = ["EXPECTED_CHUNKS_KEY", "build_acl_recompute_handler", "build_embed_handler"]
+__all__ = [
+    "EXPECTED_CHUNKS_KEY",
+    "build_acl_recompute_handler",
+    "build_embed_handler",
+    "build_parse_handler",
+]
 
 #: `payload` 里可选的对账键：入队那一刻的版本分块数。今天没有生产者（入队点属 P6），
 #: 键名写在这里是为了让「谁负责写它」有一个可以指的地方，而不是散落在注释里。
 EXPECTED_CHUNKS_KEY = "expected_chunks"
 
 #: `on_drift` 的留痕原因。写成常量：这是给人读也给人比的字符串，散着写迟早各自改一次。
-#: 前两条属 EMBED，后三条属 ACL_RECOMPUTE。
+#: 前两条属 EMBED，中间三条属 ACL_RECOMPUTE，最后两条属 PARSE。
 _REASON_NOT_AN_INTEGER = "payload 里的 expected_chunks 不是整数"
 _REASON_COUNT_MISMATCH = "排队快照的分块数与库里现数不符（多半是中间重切过一次）"
 _REASON_TRIGGER_MISSING = "payload 缺 trigger 键（ACL_RECOMPUTE 由 dispatch_acl_change 排，必带）"
 _REASON_TRIGGER_UNKNOWN = "payload 里的 trigger 不是已知的触发点（多半有人绕过 dispatch 直接写表）"
 _REASON_INDEX_UNTOUCHED = "MySQL 主体集有改动而索引侧一行都没碰（集合未建，或该文档尚无索引行）"
+_REASON_REPARSE = "同一版本被重解析出不同的 IR（旧向量按正文摘要判是否可复用）"
+_REASON_PARSE_WARNINGS = "解析成功但带告警（有损面随 IR 落库，后台要能回答「这篇少了什么」）"
 
 #: 判为「索引侧一行都没碰」的两个 outcome。
 #:
@@ -215,6 +248,276 @@ def build_acl_recompute_handler(
     return handle
 
 
+def build_parse_handler(
+    *,
+    client: ObjectStorage,
+    bucket: str,
+    limits: ParseLimits,
+    on_drift: Callable[[Mapping[str, object]], None] | None = None,
+) -> JobHandler:
+    """装出一个 PARSE handler：原件字节 → IR 对象 → `document_version` 的七列。
+
+    四条硬口径与另两个 handler 完全相同（见模块 docstring），这里只写这一跳独有的三处：
+
+    - **不推状态。** `TRANSITIONS[PARSE]` 的出口集只有 PARSING（自环），本跳一个状态字节都不写。
+      `VersionStatus` 没有 `PARSED` 档，而是「解析完了」写成 `ir_object_key IS NOT NULL`——状态列
+      与内容列不能各有半个真值源，否则两边会互相说不合上，而那次不一致没有判据可以看出。代价写在
+      `docs/progress.md`：后台读 `PARSING` 时分不清「还没解析」与「解析完等着分块」，与 CHUNK 出口
+      共用 `INDEXING` 一起记为已认的有损项。
+    - **不取 `FOR UPDATE`。** 这一跳横跨对象存储的两次读写（下载 50 MiB + 上传 IR），持行锁到
+      结算会把 document 按住几十秒（ACL 那一跳已经付过一次，见 `build_acl_recompute_handler`）。
+      正确性另有两道：租约（非持有者 `succeed` 抛 `LeaseLostError`，整个事务回滚）与写入时的
+      `status IN (入口集)` 谓词。挡的是「CHUNK 已把这一行推走，PARSE 又把档位倒回去」——那不打
+      报错，只让文档看起来退回上一跳。
+    - **写完回读判定，不信 rowcount**（CLAUDE.md 规矩 12：MySQL 报改变数、SQLite 报匹配数）。
+      两支分开：状态已离开口集 → `status_advanced`（并发，重放会自己走对）；状态还在而指纹不是
+      我们的 → `ir_not_ours`（这一行被别处改写，或 UPDATE 一条都没匹配上）。同一个 409 码、两个
+      reason，因为动作不同：前者等一等，后者要查是谁绕过状态机写表。
+
+    `bucket` 与 `limits` 由注册点翻出来（口径 3：本层不 import Settings）。**读原件与写 IR 共用
+    这一个桶名**——`document` 侧没有 bucket 列，只有 `object_key`，桶改名后历史对象寻不了址，
+    这条不对称记在 `docs/progress.md` 的未验清单里。`limits` 必须显式给：给默认值等于静默放宽
+    配置上限，一个 2 GB 的文件就会走进适配器。
+    """
+
+    def handle(session: Session, job: ClaimedJob) -> None:
+        version_id = _require_id("version_id", job.version_id, job=job)
+        document_id = _resolve_document(session, job=job, version_id=version_id)
+        # 顺序是硬的：先判档，再取坐标，最后才读字节。反过来排，每次误排都要先烧一趟 50 MiB 下载。
+        before = _read_version_slot(session, job=job, version_id=version_id)
+        location, file_name, mime_type = _read_raw_slot(
+            session, job=job, document_id=document_id, bucket=bucket
+        )
+        parsed = parse_document(
+            load_raw(client, location),
+            file_name=file_name,
+            mime_type=mime_type,
+            limits=limits,
+        )
+        digest = digest_document(parsed)
+        stored = store_ir(
+            client,
+            digest=digest,
+            bucket=bucket,
+            tenant_id=job.tenant_id,
+            document_id=document_id,
+            version_id=version_id,
+        )
+        _write_ir_columns(
+            session,
+            job=job,
+            version_id=version_id,
+            parsed=parsed,
+            location=stored,
+            digest=digest,
+        )
+        if on_drift is not None:
+            _report_parse_drift(
+                on_drift,
+                job=job,
+                version_id=version_id,
+                before=before,
+                parsed=parsed,
+                digest=digest,
+            )
+
+    return handle
+
+
+@dataclass(frozen=True)
+class _VersionSlot:
+    """PARSE 需要的 `document_version` 那几列，写之前的快照。
+
+    只装「判入口」与「判重解析」用得上的字段；`status` 是**原始串**而不是枚举成员——脏值要能
+    走到 `unrecognized_status` 那条 409 上，而不是在行加载期抛裸 `LookupError`（规矩 11）。
+    """
+
+    status: str
+    parser: str | None
+    parser_version: str | None
+    ir_sha256: str | None
+    content_sha256: str | None
+
+
+def _read_version_slot(session: Session, *, job: ClaimedJob, version_id: int) -> _VersionSlot:
+    """窄读状态与上一版的指纹，并判这一跳能不能开始。
+
+    不加载实体：`document_version` 上 `status` 是 `enum_column`，整实体读让脏值在加载期炸。
+    缺行报 409（`JobStateError`）而不是 404——job 行指向一个不存在的版本是**数据形状**问题，
+    与 `_resolve_document` 同一族；这里也没有「客户端在探测存在性」那层语义可给。
+    """
+    row = session.execute(
+        select(
+            cast(DocumentVersion.status, String()),
+            DocumentVersion.parser,
+            DocumentVersion.parser_version,
+            DocumentVersion.ir_sha256,
+            DocumentVersion.content_sha256,
+        ).where(DocumentVersion.id == version_id, DocumentVersion.tenant_id == job.tenant_id)
+    ).first()
+    if row is None:
+        raise JobStateError(
+            f"任务 {job.job_id} 指向的版本 {version_id} 在租户 {job.tenant_id} 下不存在",
+            detail={"job_id": job.job_id, "version_id": version_id, "tenant_id": job.tenant_id},
+        )
+    slot = _VersionSlot(
+        status=str(row[0]),
+        parser=row[1],
+        parser_version=row[2],
+        ir_sha256=row[3],
+        content_sha256=row[4],
+    )
+    if slot.status not in {item.value for item in VersionStatus}:
+        # 枚举外的值：判据不能落到 `VersionStatus(...)` 抛的 ValueError 上（那是我方 bug 的形状，
+        # 生产侧 500），也不能落到 `require_entry` 上——那条会把脏值当成一个档来报「不能在此开始」。
+        raise StateConflictError(
+            f"版本 {version_id} 的状态列不是已知档位：{slot.status!r}",
+            detail={
+                "version_id": version_id,
+                "current": slot.status,
+                "reason": "unrecognized_status",
+            },
+        )
+    require_entry(StatusWriter.PARSE, VersionStatus(slot.status))
+    return slot
+
+
+def _read_raw_slot(
+    session: Session, *, job: ClaimedJob, document_id: int, bucket: str
+) -> tuple[RawLocation, str, str | None]:
+    """窄读 `document` 的位置四列 + `mime_type`，拼出 `load_raw` 的入参。
+
+    `mime_type` 允许为空而其余四列不允许：格式判定走三路证据（扩展名 / magic / 声明的
+    MIME），前两路在就够了；一并拦下会让「历史行没填这列」变成再也解析不动，而那一列的来历
+    本身还在演进。缺列的 reason 不说「文档被删」——修复动作是重传，不是重建。
+    """
+    row = session.execute(
+        select(
+            Document.object_key,
+            Document.file_sha256,
+            Document.size_bytes,
+            Document.file_name,
+            Document.mime_type,
+        ).where(Document.id == document_id, Document.tenant_id == job.tenant_id)
+    ).first()
+    if row is None:
+        raise JobStateError(
+            f"任务 {job.job_id} 指向的文档 {document_id} 在租户 {job.tenant_id} 下不存在",
+            detail={"job_id": job.job_id, "document_id": document_id, "tenant_id": job.tenant_id},
+        )
+    object_key = _require_present("object_key", row[0], job=job, document_id=document_id)
+    sha256 = _require_present("file_sha256", row[1], job=job, document_id=document_id)
+    size_bytes = _require_present("size_bytes", row[2], job=job, document_id=document_id)
+    file_name = _require_present("file_name", row[3], job=job, document_id=document_id)
+    location = RawLocation(
+        bucket=bucket,
+        object_key=object_key,
+        sha256=sha256,
+        size_bytes=size_bytes,  # `load_raw` 靠它判「读回来短了一截」
+    )
+    return location, file_name, row[4]
+
+
+def _write_ir_columns(
+    session: Session,
+    *,
+    job: ClaimedJob,
+    version_id: int,
+    parsed: ParsedDocument,
+    location: IrLocation,
+    digest: IrDigest,
+) -> None:
+    """一条 UPDATE 写完七列，然后回读判定。
+
+    「恰好一条」是有讲究的：拆成两条就把「七列同批落住」变成两个原子单位，中间失败留下的
+    「有 key 没摘要」那一行会被 `load_ir` 报成「IR 数据坏了」，而真正的成因（写了一半）查不出来。
+    实际落到 SQL 的 SET 是八列——`TimestampMixin` 的 `onupdate` 会顺带带上 `updated_at`，那是
+    「这一行被改过」的事实，不是本跳的判定；测试按名单认这八个，多出来的列名一样会红。
+
+    谓词带 `tenant_id`（规矩 14）与「状态在入口集内」。状态那一半用 `type_coerce` 而不是
+    `cast`：要的是「别给这一列套 Enum 结果处理器」，不是「让数据库做一次类型转换」——后者在两种
+    方言上是两串不同的 SQL。定案出处 `indexing/chunks.py:_require_readable_enums`，同一取舍。
+    """
+    accepted = sorted(item.value for item in entry_states(StatusWriter.PARSE))
+    session.execute(
+        update(DocumentVersion)
+        .where(
+            DocumentVersion.id == version_id,
+            DocumentVersion.tenant_id == job.tenant_id,
+            type_coerce(DocumentVersion.status, String()).in_(accepted),
+        )
+        .values(
+            parser=parsed.parser,
+            parser_version=parsed.parser_version,
+            ir_bucket=location.bucket,
+            ir_object_key=location.object_key,
+            ir_sha256=location.sha256,
+            ir_size_bytes=location.size_bytes,
+            content_sha256=digest.content_sha256,
+        )
+    )
+    after = session.execute(
+        select(cast(DocumentVersion.status, String()), DocumentVersion.ir_sha256).where(
+            DocumentVersion.id == version_id, DocumentVersion.tenant_id == job.tenant_id
+        )
+    ).one()
+    coords = {"job_id": job.job_id, "version_id": version_id, "bucket": location.bucket}
+    if str(after[0]) not in accepted:
+        raise StateConflictError(
+            f"写入 IR 列时版本 {version_id} 已不在解析入口档位（现为 {after[0]}）",
+            detail={**coords, "current": after[0], "reason": "status_advanced"},
+        )
+    if after[1] != location.sha256:
+        # 状态还在口内而我们的指纹没落住：UPDATE 一条都没匹配上（或匹配上又被别处改写）。
+        raise StateConflictError(
+            f"版本 {version_id} 的 IR 列未被本次写入占据",
+            detail={**coords, "recorded": after[1], "reason": "ir_not_ours"},
+        )
+
+
+def _report_parse_drift(
+    on_drift: Callable[[Mapping[str, object]], None],
+    *,
+    job: ClaimedJob,
+    version_id: int,
+    before: _VersionSlot,
+    parsed: ParsedDocument,
+    digest: IrDigest,
+) -> None:
+    """两族痕：重解析、解析告警。两族可能同时成立，所以**不 early-return**（同 ACL 那一份）。
+
+    第一族说的是「已算好的向量还能不能复用」——判据是 `content_sha256` 而不是 `ir_sha256`：只换
+    解析器而正文没变时旧向量仍然对（口径出处 `ir_store` 文件头）。回显解析器标识与一个布尔，
+    不回显两条 64 位指纹：`on_drift` 的去向通常是日志，那串十六进制对读日志的人没有信息量。
+
+    第二族把「这份正文不是按 UTF-8 解出来的」这类事说出来。告警随 IR 落库是事实，但后台不会
+    去解一坨 JSON，而这条直接决定后面的乱码往哪查（规矩 10：静默的有损要能看见）。
+    """
+    if before.ir_sha256 is not None and before.ir_sha256 != digest.sha256:
+        on_drift(
+            {
+                "job_id": job.job_id,
+                "version_id": version_id,
+                "reason": _REASON_REPARSE,
+                "previous_parser": before.parser,
+                "previous_parser_version": before.parser_version,
+                "parser": parsed.parser,
+                "parser_version": parsed.parser_version,
+                "vectors_reusable": before.content_sha256 == digest.content_sha256,
+            }
+        )
+    codes = parsed.warning_codes
+    if codes:
+        on_drift(
+            {
+                "job_id": job.job_id,
+                "version_id": version_id,
+                "reason": _REASON_PARSE_WARNINGS,
+                "warning_codes": tuple(code.value for code in codes),
+            }
+        )
+
+
 def _require_id(name: str, value: object, *, job: ClaimedJob) -> int:
     """领取快照的坐标必须是正整数 id，缺了就是这条 job 本身不合格。
 
@@ -231,6 +534,22 @@ def _require_id(name: str, value: object, *, job: ClaimedJob) -> int:
         raise JobStateError(
             f"任务 {job.job_id} 是一类 {job.kind.value}，但 {name} 不是正整数",
             detail={"job_id": job.job_id, "field": name, "kind_received": type(value).__name__},
+        )
+    return value
+
+
+def _require_present[T](name: str, value: T | None, *, job: ClaimedJob, document_id: int) -> T:
+    """窄读回来的可空列，逐列判「有没有」，不做整实体加载。
+
+    空白串算缺：`object_key` 被写成 `"  "` 与写成 NULL 的后果是同一个（取不到原件），而后者
+    还能被 `store_raw` 的唯一约束拦住，前者不能。逐列调用而非循环过名单——循环里的守卫收窄不了
+    `row[i]` 的类型（mypy 报 `int` 收到 `int | None`），名单散着写会变成「改了读没改判」。
+    报 409 的理由同 `_require_id`：修复动作是重传原件，不是让调用方改参数。
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise JobStateError(
+            f"文档 {document_id} 缺 {name}，无从定位原件",
+            detail={"job_id": job.job_id, "document_id": document_id, "field": name},
         )
     return value
 
