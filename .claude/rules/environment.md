@@ -182,8 +182,13 @@ paths:
   (c) `attu` 服务带 `profiles: ["gui"]`，`up -d` 不起它（本轮容器里确实没有它），
   它的镜像是 `zilliz/attu:latest`——**要起 GUI 才需要给 mirror 前缀**，否则本机拉不到。
   本轮端口读数：MySQL 13336、RustFS 19020/19021、Milvus 19532 + metrics 9093、redis 16396；
-  网络两枚 `kbstepo_default` + `kbstepo-net`（后者由 `KB_MILVUS_NETWORK` 给，
-  `down-local-stack` 不透传它——拆完必查 `docker network ls`，同上一条步 L 的教训）。
+  起栈时网络两枚 `kbstepo_default` + `kbstepo-net`（后者由 `KB_MILVUS_NETWORK` 给）。
+  **拆的时候在进程环境里导出同一个 `KB_MILVUS_NETWORK`，`down-local-stack` 就把两枚都删净**
+  （2026-12-13 实测输出 `Network kbstepo-net Removing / Removed`，六枚卷同批删除，
+  主栈 `kb-mysql` / `kb-redis` / `kb-rustfs` 与另一 worktree 的 `kbrj-*` 未受影响）——
+  与步 L 那次「静默留一枚网络」的差别**只在有没有导出这个变量**，Makefile 本身没改。
+  不导出的下场仍是上一条记的 `No resource found to remove`，所以这条要写成习惯：**起栈用了什么
+  旋钮，拆时原样带上，拆完查 `docker network ls` 与 `docker volume ls` 两样**。
 
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），

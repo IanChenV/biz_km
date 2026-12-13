@@ -1098,6 +1098,13 @@ standalone + 真百炼 embedding 与 qwen3-rerank。链路前半段复用步 L �
 （`MilvusException: Fail connecting to server on 127.0.0.1:19999 … server unavailable`），
 红话指向栈而不是断言。`MILVUS_URI` 留空则是另一条路：门控把它报成「前置未满足」并 module 级 skip。
 
+**teardown 复核（同日，走的是上一条写下的处置）**：`KB_MILVUS_NETWORK=kbstepo-net make down-local-stack
+KB_STACK_PREFIX=kbstepo` 与起栈同一套凭据环境变量 → 六件容器移除、输出里有 `Network kbstepo-net Removing /
+Removed`、`docker volume ls` 与 `docker network ls` grep 不到 `kbstepo`；主栈三件与另一 worktree 的
+`kbrj-*` 全程 `Up (healthy)` 未动；凭据文件与三份跑测日志 `rm -P`。步 L 那条「拆完静默留一枚网络」
+本轮复现不出来——差别只在拆时有没有导出 `KB_MILVUS_NETWORK`，Makefile 没改，故已把
+`rules/environment.md` 的该条从「只写怎么发现」补成「怎么写才不留」。
+
 **首跑炸到的测试侧形状（当日）**：6 failed / 1 passed，全部 403「用户不存在或不属于当前租户」。
 根因不是权限层而是**夹具写成了普通返回式 + `try/finally`**——`finally` 在 `return` 求值时立刻跑掉，
 等于夹具建立当刻就把自己的两个租户删了。改成生成器夹具后全绿；形状与症状已写进
