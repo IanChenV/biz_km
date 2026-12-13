@@ -14,9 +14,15 @@ Create Date: 2026-12-12
 
 口径与边界：
 
-1. **新值追加在末尾**，不插在 `failed` 之后。MySQL 只有在 ENUM/SET 定义**末尾**追加成员时才能
-   INPLACE 且只改元数据（`ALGORITHM=INSTANT` 不行，但 INPLACE 不复制全表）；插到中间会改变既有
-   成员的序号，而磁盘上存的是序号，于是必须重建整表。枚举成员的**书写序因此是物理契约**，
+1. **新值追加在末尾**，不插在 `failed` 之后。MySQL 对 ENUM/SET 定义**末尾**追加成员可以原地改
+   元数据，插到中间则改变既有成员的序号、而磁盘上存的是序号，于是必须重建整表。两句都在
+   2026-12-13 真 MySQL 8.4.13 上量过（量具见文末），并且**修正了本文件首稿的一处断言**：
+   首稿按 8.0 的印象写「`ALGORITHM=INSTANT` 不行」，实测 8.4.13 上末尾追加连
+   `ALGORITHM=INSTANT` 都接受，且 `information_schema.innodb_tables.table_id` 不变；
+   `ALGORITHM=INPLACE, LOCK=NONE` 同样通过、table_id 也不变（⇒ 确实没复制全表）；
+   而插到中间时 `INPLACE` 被拒（1846 `Cannot change column type INPLACE`），改走 `COPY` 能通过
+   但 table_id 变了（1140 → 1141，物理上换了一张表）。**规矩一条不改**，改的只是它便宜的程度。
+   枚举成员的**书写序因此是物理契约**，
    与 `db/models/enums.py:JobStatus` 的成员序必须一致——这一点由 `tests/test_migrations.py` 的
    双流比对钉住（ENUM 定义两侧逐字符相等），不靠人眼。**「插到中间」是这条门禁唯一的盲区**：
    模型的 CREATE 与本文件的 MODIFY 会一起改掉，两侧照样逐字符相等，而库里已有行的序号被挪了。
@@ -39,6 +45,12 @@ Create Date: 2026-12-12
 6. downgrade 只把定义收窄回五个值，**不先删行**：库里存在 `rejected` 行时这条 ALTER 在 strict
    模式下会撞 1265（`Data truncated`）而失败——这是**故意让它失败**，把「有作业的终态要被抹掉」
    变成一次显式的运维决定，而不是悄悄把它们的 status 洗成 ''。运维顺序是先清/改那些行再降级。
+   2026-12-13 在真库上按这条跑过：`alembic downgrade 0004_qa_degraded_codes` 报
+   `(1265, "Data truncated for column 'status' at row 1")`，SQL 就是本文件渲染出的那条 ALTER，
+   且失败后 `alembic current` 仍停在 `0005_job_rejected_status (head)`、那行 `rejected` 原样还在
+   （DDL 非事务，但版本戳是 DML 且随事务回滚——所以「半途降级」这个担心在这里不成立）。
+   要把 1265 与「有人写了个非法枚举值」区分开只能靠上下文：**两者是同一个错误码、同一句话**
+   （同一轮量到 `insert ... values ('parse','not_a_status',…)` 也是 1265 同一文案）。
 
 生成方式：手写，与 0002 / 0003 / 0004 同一条理由（`migrations/env.py:24` 在 import 期反射真实
 MySQL，本机不一定有跑着的库）。与模型的一致性由 `tests/test_migrations.py` 的两条 DDL 流离线
@@ -46,9 +58,12 @@ MySQL，本机不一定有跑着的库）。与模型的一致性由 `tests/test
 TABLE 里那一列的定义原地替换成 ALTER 的文本），模型侧仍拿自己声明的那条去比，所以「迁移改的
 枚举串与模型不一致」照旧红。配套 `test_folding_of_modify_does_not_hide_a_spec_drift` 钉住这点。
 
-真实 MySQL 8.4 复核：**本轮未跑**。末尾追加 ENUM 成员是否真的 INPLACE（不复制表）、有数据时
-downgrade 的 1265 形状，都需要在一次性隔离库上真跑一次才算数，见 `rules/migrations.md` 的复核
-清单。本文件写完后它仍是待验项，不是已验。
+真实 MySQL 8.4 复核：**2026-12-13 已跑**（8.4.13，`make up-local-stack` 起的一次性隔离栈，
+库 `kb_mig_probe`，量具是一段一次性 pymysql 脚本 + `uv run alembic`，读数汇总见
+`rules/migrations.md`）。`rejected` 这个值域在真库上写进去并回读成功过（裸 INSERT，不是业务写
+路径——后者属步 L 的整链用例）；末尾追加 INPLACE/INSTANT 两侧与 downgrade 的 1265 形状都见上面
+第 1、6 条。**仍待验**的只剩业务写路径：`settle.abandon` 真把一行判死写进真库、以及那行此后
+不再被 `claim` 领走。
 """
 
 from __future__ import annotations

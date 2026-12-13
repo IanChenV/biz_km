@@ -87,6 +87,46 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
 
 这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
 
+2026-12-13 步 L 的 L3 又跑了一遍（`make up-local-stack` 的一次性隔离库 `kb_mig_probe`，8.4.13，
+一次性 pymysql 脚本 + `uv run alembic`，脚本不入库）。这一轮的对象数与两个 revision 的自陈未跑项：
+
+- `alembic upgrade head` 真跑完 0001→0005，`alembic check` 报 no new operations，`alembic current`
+  是 `0005_job_rejected_status (head)`。**列数两栏都对上**：`Base.metadata` 累加 261，真库「仅模型表」
+  261，含 `alembic_version` 则 262——比 P3-2 那轮的 260/261 各多一列，就是 `0004` 的 `degraded_codes`。
+- 索引这一栏这轮**算平到逐条可归因**，也顺手补上一条以前没写下来的东西：库里（不含版本表）是
+  `112 distinct / 147 statistics`，而 `Base.metadata` 只声明 101 个键（21 主键 + 60 `Index` +
+  20 `UniqueConstraint`）。**缺的 11 条是 InnoDB 为外键列自动建的单列索引**（本轮点名：
+  `fk_acl_grant_created_by_user`、`fk_chunk_parent_id_chunk`、`fk_department_parent_id_department`、
+  `fk_document_created_by_user`、`fk_document_current_version`、`fk_document_version_created_by_user`、
+  `fk_feedback_triaged_by_user`、`fk_knowledge_base_created_by_user`、`fk_knowledge_base_profile_id_model_profile`、
+  `fk_label_assignment_user_id_user`、`fk_user_primary_dept_id_department`——32 个外键里没有现成索引兜着的那 11 个）。
+  所以「库比模型多索引」**不是漂移**，对账时必须先把这 11 条加回去；两个口径的差额仍是
+  `147 - 112 = 35`（= `sum(seq_in_index - 1)`，与 2026-12-11 那个 `148 - 113` 同一批，差的 1 是版本表主键）。
+- 列注释这轮是**全量逐字对拍**而不是抽样：模型声明过注释 26 列，库里带非 ASCII 注释 26 列，
+  逐字不等 **0**（样例 `department.external_dept_id` 回读原样）。
+- `sql_mode` 第一次留了值：`ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,`
+  `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`——下面那几个「会炸而不是会截断」的结论全依赖
+  `STRICT_TRANS_TABLES`，换部署侧口径时它们一起失效。`NOW(6)=UTC_TIMESTAMP(6)` 为 1。
+- **0004 两侧都量**：省略 `degraded_codes` 的裸 INSERT 退 `1364 Field 'degraded_codes' doesn't have a
+  default value`，补上 `["probe"]` 就写入并原样读回；`information_schema` 里它是 `json` / NOT NULL /
+  `column_default` 为 NULL。附带一条判据：1364 按**表内列序**报第一个缺默认值的 NOT NULL 列（同时省掉
+  `content` 与 `degraded_codes` 时报的是 `content`），所以别拿错误里的列名反推「只缺了这一列」。
+- **0005 的便宜程度比首稿写的大**：末尾追加在 8.4.13 上连 `ALGORITHM=INSTANT` 都接受，
+  `ALGORITHM=INPLACE, LOCK=NONE` 也通过，两者 `innodb_tables.table_id` 都不变；插到中间则 `INPLACE`
+  被拒（1846 `Cannot change column type INPLACE`），只有 `COPY` 能过而 table_id 换了（1140 → 1141）。
+  规矩不变（仍只许末尾追加、书写序仍是物理契约），改的是「首稿说 INSTANT 不行」——那句是 8.0 的印象，
+  本轮推翻并已回填进 revision。另外 `insert … values ('parse','not_a_status',…)` 与降级撞的那条
+  **是同一个 1265、同一句文案**，错误码分不开这两件事。
+- **降级形状**：库里有 `rejected` 行时 `downgrade 0004` 退 `1265 Data truncated for column 'status'`，
+  失败后 `alembic current` 仍停在 0005、那行原样还在（DDL 非事务但版本戳是 DML，随事务回滚——
+  「半途降级」在这条上不成立）；把行改回 `failed` 后 `downgrade base` 在**有数据**的库上通过
+  （`qa_message` 1 行 + `ingest_job` 1 行，只剩 `alembic_version`，0004 担心的 1553 没触发），
+  再 `upgrade head` → `check` 复绿。
+- 一条**量具自身的坑**（本轮踩过）：判「ALTER 有没有重建表」不能用
+  `information_schema.tables.CREATE_TIME`——它是**秒粒度**，几条探针跑在同一秒里时恒得「未变」，
+  会把对照组一起洗掉。要判就用 `innodb_tables.table_id`（换表必换 id），且 `kb` 账号读它被拒 1142，
+  得走 root。`make -n` 那次教训的同族：量具不对，结论就只是看起来对。
+
 `utf8mb4_0900_ai_ci` 的代价要记着：实测 `'Ä'='A'` 与 `'a'='A'` 都为真，所以 slug 的唯一索引
 区分不了大小写与重音（`kb-40` 与 `KB-40` 撞 `uq_knowledge_base_tenant_slug`）。需要大小写
 敏感的那一列必须显式声明 `_bin` / `_as_cs` 排序规则，不能指望全局口径。
