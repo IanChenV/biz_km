@@ -50,7 +50,7 @@ PARSE / CHUNK 交错——那是下一轮，不是遗漏。
 测试驱动的服务层，中间两截各带一个真实 handler（`JobKind.EMBED` / `JobKind.ACL_RECOMPUTE`）——
 Web 侧的地基（同步 Session 装配、身份接缝、统一信封）与 worker 进程入口（`processes/worker.py`，
 `run_worker` 的第一调用方）都已就位。**当时差的是业务端点**：P6 第二轮把导入侧的受理端点落了
-（`POST /v1/documents`，只到替身级），步 K 又把那三个未领 kind 注册进去并补上排点，于是
+（`POST /v1/documents`，**当时**只到替身级，步 L 已补真依赖读数），步 K 又把那三个未领 kind 注册进去并补上排点，于是
 「传文件 → 能引用」这条链在进程侧接上了；仍差的是检索与问答端点，以及 `REINDEX_ALL`
 （它连 handler 本体都没有，是 worker 启动与退出时点名的最后一员——那一行因此**长期在场**，
 不是「等哪轮接线」的提示）。
@@ -99,10 +99,12 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 `*_server.py` 那三个模块——模块级 skip 各计一条，展开是 11 + 4 个用例），`RUN_INTEGRATION=1` 才跑；
 那两个 `*_server.py` 模块的 11 条在 2026-12-11 带真 standalone + 真 MySQL 8.4 跑过（合跑 11 passed），
 第三个（步 L 的整链真跑，4 条）在 2026-12-13 的四件真依赖隔离栈上跑过，
-前置与判据见下一节。另有 1 条**已知会红**：
-`test_the_committed_template_matches_the_generator` 在比对入库的 `.env.example` 与生成器的输出，
-前三轮新加的**九个**配置项让模板落后一步（三个 rerank + 五个 `agent_*` + P6 的 `identity_source`），
-重跑 `make env-example` 即回绿（模板由 Settings 反向生成，不手工维护）。
+前置与判据见下一节。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
+`test_the_committed_template_matches_the_generator` 比对入库的 `.env.example` 与生成器的输出。
+前三轮新加的九个配置项（三个 rerank + 五个 `agent_*` + P6 的 `identity_source`）曾让它长期红着，
+本轮步 C 请用户重跑 `make env-example` 后转绿，2026-12-13 复跑 `tests/test_env_example.py`
+→ **47 passed**。**它红不是回归，是在提醒补模板**——模板由 Settings 反向生成，禁手工维护，
+`.env*` 对代理禁写，所以加 `Settings` 字段的那一笔必须连带 `make env-example`。
 `identity_source` 是唯一一条 P6 加的，名字刻意不含 `key/token/secret`——否则会撞上
 `tools/env_example.py:is_secret` 的凭据 marker 而被渲染成空行，`cp .env.example .env` 后
 `Literal` 收空串直接拒。这两个数字只覆盖已写出来的部分，不代表产品链路可用，也不是契约——
@@ -416,12 +418,18 @@ SQLAlchemy 的 Cython 缓存钩子抛一个与配置无关的 `TypeError`，原�
 | 无后缀 | 无（SQLite + Lite + 替身） | 无 | 默认全跑 |
 | `*_lite.py` | 本机 Milvus Lite | 缺 `milvus_lite` / `jieba` 包 | 整组 skip |
 | `*_mysql.py` | 真 MySQL 8.4 | `RUN_INTEGRATION=1` + 可达的 `MYSQL_*` | module-level skip |
-| `*_server.py` | 真 Milvus standalone（`docker/milvus.yml`） | `RUN_INTEGRATION=1` + **非空** `MILVUS_URI` | 旗标缺 → skip；**旗标在而地址空 → 导入期直接抛** |
+| `*_server.py` | 真 Milvus standalone（`docker/milvus.yml`）；步 L 那发整链另需真 MySQL + 真 RustFS + 真百炼 key | `RUN_INTEGRATION=1` + **非空** `MILVUS_URI`（按需再判 `MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `DASHSCOPE_API_KEY`） | 旗标缺 → skip；**旗标在而任一被点名的前置空白 → 导入期直接抛** |
 | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip |
 
 最后那格的不对称是有意的：`MILVUS_URI` 留空会让连接**悄悄退回 Lite**，于是「服务端一致性」那一组
 断言在错误的后端上全绿——那比红更坏。所以 P5 第一轮把门控加了一档（先例那两组的 skip 只发生在
-旗标缺失时，「旗标在而前置缺」仍旧静默跳，正是「skip 得没有声音」）。**注意**形状：模块导入期抛
+旗标缺失时，「旗标在而前置缺」仍旧静默跳，正是「skip 得没有声音」）。
+**2026-12-13 门控从一样前置泛化成四样**（`tests/server_gate.py:module_gate` 加三个可选 keyword-only
+参：`None` 说「这项不是本模块的前置」、空串说「这是前置且没配」，所以两个既有调用点一字未改）。
+同一笔钉住的是**分层**：门控只判「配了没有」，绝不判「连得上没有」——四样全给明显连不上的值仍然
+放行，容器没起而凭据齐备就该让用例**真红**（红了去查栈）。把探活塞进门控会造出第三种静默：
+「栈坏了」在摘要里长成「这一轮没跑」。锚点在 `tests/test_server_gate.py`（32 passed，含行为侧与
+AST 结构侧两条）。**注意**形状：模块导入期抛
 异常走的是 pytest 的收集路径，摘要长这样 `ERROR collecting <file>` + `Interrupted: 1 error during
 collection` + **退出码 2**（2026-12-11 两种异常基类各一份最小复现，逐行同形）——拦得住的是收集中断
 本身，不是异常选了哪个基类。
