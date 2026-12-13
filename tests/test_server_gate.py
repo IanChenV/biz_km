@@ -3,7 +3,8 @@
 本文件**不受门控**：它测的是门控本身，如果它也跟着 skip，清单 20 就成了一个从不执行的一次性
 断言。默认 `make test` 必须跑到它。
 
-三条判据对应三种「看起来正常」：
+三条判据对应三种「看起来正常」（2026-12-13 步 L 的 L2 之后，「抛」那一支的前置从一样变成
+最多四样，判据的条数没变——一条链的三种形状不会因为前置变多而长出第四种）：
 
 1. 旗标缺失 → `Skipped`（我们的）而不是 `Failed`：门禁不能依赖容器在跑。
 2. 旗标在而地址空 → 导入期**抛**。这一支被写坏成 skip 时，服务端欠账会静默变成「本轮没红」，
@@ -21,6 +22,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import subprocess
 import sys
 from pathlib import Path
@@ -160,6 +162,106 @@ def test_the_gate_passes_when_the_prerequisite_is_in_place(milvus_uri: str) -> N
     assert module_gate(flag="1", milvus_uri=milvus_uri) is None
 
 
+# --- 判据 2 与 3 的延伸：一样前置扩到四样（步 L 的整链用例） ---------------------
+
+READY_URI = "http://127.0.0.1:19530"
+#: 三个**可选**前置对应的环境变量名。报错要报变量名，运维照着一行补齐即可，不必读源码。
+#: 键是 `module_gate` 的 kwarg 名——两边同名不是巧合而是判据的一部分：漏配一个 kwarg
+#: （比如把 `s3_access_key` 写成 `access_key`）会让 TypeError 冒充「前置没配」。
+OPTIONAL_PREREQUISITES = {
+    "mysql_password": "MYSQL_PASSWORD",
+    "s3_access_key": "S3_ACCESS_KEY",
+    "dashscope_api_key": "DASHSCOPE_API_KEY",
+}
+
+
+@pytest.mark.parametrize(("kwarg", "env_var"), sorted(OPTIONAL_PREREQUISITES.items()))
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_the_gate_fails_when_an_optional_prerequisite_is_passed_but_blank(
+    kwarg: str, env_var: str, blank: str
+) -> None:
+    """传了就判，且判据与 `milvus_uri` 完全同一条（strip 后非空）。
+
+    三种空白都必须拦，理由各不相同却没有一种长成「前置没配」这句话：
+
+    - `MYSQL_PASSWORD` 空 ⇒ `mysql_sync_dsn` 拼出 `mysql+pymysql://kb:@host:3306/kb`，
+      服务端回的是 1045（`using password: NO`）——一个凭据症状，不是配置症状。
+    - `S3_ACCESS_KEY` 空 ⇒ `ObjectStoreConfig.from_settings` 在**构造期**抛 `ValueError`
+      （低于服务端下限那条），装配根炸成一坨；更坏的一支是 RustFS 缺凭据只 WARN 并回落到
+      内置账号（`rules/vectorstore.md`，2026-12-08 实测），于是「上传真字节」测的是另一对身份。
+    - `DASHSCOPE_API_KEY` 空 ⇒ `Settings.require_dashscope_key()` 抛裸 `RuntimeError`，
+      而 embedding 不参与降级链，那一跳没有兜底。
+    """
+    with pytest.raises(ServerNotReadyError) as excinfo:
+        module_gate(flag="1", milvus_uri=READY_URI, **{kwarg: blank})
+    assert env_var in str(excinfo.value)
+
+
+@pytest.mark.parametrize("kwarg", sorted(OPTIONAL_PREREQUISITES))
+def test_an_unpassed_prerequisite_is_not_checked(kwarg: str) -> None:
+    """`None`（省略）与空串不是同一个意思：**没问** ≠ **问了且没配**。
+
+    这条是「两个既有调用点一字不改」能成立的唯一保证。若把 `None` 也当空白，
+    `test_consistency_window_server.py` 与 `test_index_reconcile_server.py` 会在没起 MySQL
+    的机器上从 skip 变成红——而它们断的撤销窗口与对账三态压根不碰 MySQL 与真 key。
+
+    顺带按 `inspect.signature` 核对 kwarg 形状：签名里必须是**只关键字 + 默认 None**。
+    写成位置参或必填参，两个既有调用点会被连带拦住（它们只传两样），那不再是「收紧门控」
+    而是门控自己把既有服务端欠账改成了常红。
+    """
+    param = inspect.signature(module_gate).parameters[kwarg]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY, f"{kwarg} 必须只能按关键字传"
+    assert param.default is None, f"{kwarg} 必须有 None 默认值，否则既有调用点会被连带拦住"
+    assert module_gate(flag="1", milvus_uri=READY_URI) is None
+
+
+def test_the_gate_passes_when_every_prerequisite_is_in_place() -> None:
+    """四样齐备 → 放行（步 L 的整链用例就是这一格）。"""
+    assert (
+        module_gate(
+            flag="1",
+            milvus_uri=READY_URI,
+            mysql_password="a-generated-one-off-password",
+            s3_access_key="a-generated-one-off-access-key",
+            dashscope_api_key="a-one-off-api-key",
+        )
+        is None
+    )
+
+
+def test_the_gate_judges_configuration_and_never_connectivity() -> None:
+    """四样前置全给「明显连不上」的值仍然放行——门控判的是**配了没有**。
+
+    这是刻意的分层，不是偷懒：栈坏了而配置齐备时用例会**真红**，而红话指向的是连接层
+    （1045 / Connection refused / 401），运维知道去查栈。把连通性探测塞进门控，
+    「栈坏了」就会在摘要里长成「这一轮没跑」——那正是 CLAUDE.md 规矩 24 与
+    `rules/evaluation.md` 那条「skip 得没有声音」要挡的同一种静默，只是换了个入口。
+    """
+    assert (
+        module_gate(
+            flag="1",
+            milvus_uri="http://127.0.0.1:1",
+            mysql_password="wrong-on-purpose",
+            s3_access_key="no-such-access-key",
+            dashscope_api_key="sk-not-a-real-key",
+        )
+        is None
+    )
+
+
+def test_a_module_can_name_its_own_prerequisite_set_in_the_skip_line() -> None:
+    """旗标缺失时的 skip 话术可以由调用方改写，默认值不变。
+
+    默认那句只提 `MILVUS_URI`（两个既有模块确实只欠这一样）。整链用例欠四样，
+    照抄默认话术会让 `-rs` 摘要**少报三项前置**——它不是错，但是不完整，
+    而「看摘要就能补上前置」正是那句话存在的全部理由。
+    """
+    with pytest.raises(pytest.skip.Exception) as excinfo:  # type: ignore[attr-defined]
+        module_gate(flag=None, milvus_uri=READY_URI, skip_reason="本模块还要 MYSQL_PASSWORD")
+    assert "MYSQL_PASSWORD" in str(excinfo.value)
+    assert SERVER_SKIP_REASON not in str(excinfo.value)
+
+
 # --- 结构断言：所有 `*_server.py` 共用这一个闸 ---------------------------------
 
 
@@ -188,6 +290,29 @@ def test_every_server_module_routes_through_the_shared_gate() -> None:
         assert "module_gate" in called, f"{name} 未走共享门控"
         assert "skip" not in skipped, f"{name} 自己拼了 skip，绕过了「旗标在而前置缺失要失败」"
         assert "importorskip" not in skipped, f"{name} 用 importorskip 静默跳过服务端断言"
+
+
+def test_the_gate_reads_no_env_and_imports_no_client() -> None:
+    """门控只吃调用方传进来的值：不许 `os.environ`，不许 import 任何客户端或 `kb`。
+
+    按 AST 数 import 的顶层名（`from __future__` 那句里也有 `import`，搜子串会误报）。
+    两条各自挡一种漂移：**读 env** ⇒ 判据从「解析后的 Settings 值」退回「键存在性」，
+    `MILVUS_URI=" "` 与 `MYSQL_PASSWORD=` 这两种形状就会漏过去（那是这条闸最初的立项理由）；
+    **import 客户端** ⇒ 门控悄悄长成连通性探测，上一条「只判配置不判连通」的分层随之塌掉。
+    白名单写成字面量集合，加一项是一次显式决定，不是顺手补的依赖。
+    """
+    tree = ast.parse((TESTS_DIR / "server_gate.py").read_text(encoding="utf-8"))
+    roots: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            roots.add(node.module.split(".")[0])
+    assert roots == {"__future__", "pytest"}, f"门控多带了依赖：{sorted(roots)}"
+    assert not any(
+        isinstance(node, ast.Attribute) and node.attr in {"environ", "getenv"}
+        for node in ast.walk(tree)
+    ), "门控不得读环境变量：判据必须是调用方传入的 Settings 值"
 
 
 @pytest.mark.parametrize("suffix", ["_mysql.py", "_server.py"])

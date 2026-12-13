@@ -44,6 +44,21 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   模块导入期抛异常一律走收集路径，摘要逐行同形（`ERROR collecting <file>` +
   `Interrupted: 1 error during collection` + **退出码 2**），所以「拦得住」来自收集中断本身
   （整轮非零退出），基类只在门控被移进 fixture/测试体（call 阶段）时才决定 failure vs error。
+- **门控泛化到四样前置，且它只判「配了没有」不判「连得上没有」（2026-12-13，L2）**：
+  `module_gate(*, flag, milvus_uri, mysql_password=None, s3_access_key=None, dashscope_api_key=None, skip_reason=None)`。
+  三条形状要记住，都是被具体事故形状逼出来的，不是设计偏好：**(1) 新前置是可选 kwarg，
+  `None`（省略）与空串两种输入不等价**——前者说「这项不是本模块的前置」，后者说「这是前置且没配」。
+  折叠成「None 也算空白」会让两个只欠 Milvus 的既有模块在没起 MySQL 的机器上从 skip 变红；
+  反过来把空串放行，就是让 `MYSQL_PASSWORD=` 拿 1045 冒充「栈没起」。锚：
+  `test_an_unpassed_prerequisite_is_not_checked` 按 `inspect.signature` 同时钉住「只关键字 + 默认 None」
+  的签名形状。**(2) 连通性探测禁止进门控**——配置齐备而容器没起 ⇒ 用例**真红**且红话指向连接层，
+  运维知道去查栈；门控一旦自己探活，「栈坏了」就在摘要里长成「这一轮没跑」，与规矩 24 要挡的
+  静默同形。锚是 `test_the_gate_judges_configuration_and_never_connectivity`（四样全给明显连不上的值
+  仍放行）+ `test_the_gate_reads_no_env_and_imports_no_client`（按 AST 钉 import 白名单 ==
+  `{__future__, pytest}`，顺带禁 `os.environ`——读 env 会把判据从「解析后的 Settings 值」退回
+  「键存在性」，那是这条闸最初的立项理由）。**(3) skip 话术可点名**：`skip_reason` 让前置更多的模块
+  改写默认那句，否则 `-rs` 摘要**少报**几项要补的东西（不是错，是不完整，而「看摘要就能补前置」
+  是那句话存在的全部理由）。
 - **测试后缀 ↔ 前置环境 ↔ 门控的对照表**（新后缀本轮起用）。`tests/test_server_gate.py` 用两条结构
   断言兜住这张表：按后缀 glob 钉「登记过的后缀真有文件」（后缀登记了却没有文件 = 有人删了服务端用例
   而文档还写着「已跑」），以及钉「每个 `*_server.py` 都调 `module_gate` 且**不得自带 skip**」
@@ -54,7 +69,7 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   |---|---|---|---|
   | 无后缀 | SQLite + Milvus Lite | 无 | `make test` 全跑 |
   | `*_mysql.py` | 真 MySQL 8.4 | `RUN_INTEGRATION=1` + 可达 `MYSQL_*` | module-level skip（`:70`） |
-  | `*_server.py` | 真 Milvus standalone | `RUN_INTEGRATION=1` + 非空 `MILVUS_URI` | 旗标缺 → skip；**旗标在而地址空 → 导入期抛** |
+  | `*_server.py` | 真 Milvus standalone（步 L 的整链那条另加 MySQL + RustFS + 真百炼 key） | `RUN_INTEGRATION=1` + 非空 `MILVUS_URI`，另可点名 `MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `DASHSCOPE_API_KEY` | 旗标缺 → skip；**旗标在而任一「已传」前置空白 → 导入期抛** |
   | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip（沿用旧形状） |
 
 - **评测库不引入，依据是四条 dry-run 事实而不是偏好**：`ragas` 会**降级 `jiter`**（`openai==3.65.0`

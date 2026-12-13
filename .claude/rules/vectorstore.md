@@ -71,3 +71,9 @@ IR 交给分块会先静默产出一批缺块草案，再在最难归因的地�
 （`127.0.0.1:19000`，凭据只在进程 env 里给）跑出来的——`.env` 里那两条是空的，容器自己的凭据我也读不到
 （`.env*` 对代理禁读）。走的是 `Settings` → `from_settings` 这条生产路径，环境变量压过 `.env`
 （pydantic-settings 的 os env 源优先级高于 env 文件），所以被验证的是客户端与语义，不是某个固定桶。
+
+2026-12-13 的 L2 让共享门控 `tests/server_gate.py:module_gate` 多了一个**可选**的 `s3_access_key`
+前置：整链用例要在导入期把「凭据没配」说成「凭据没配」，而不是等 `ObjectStoreConfig.from_settings`
+在装配根抛 `ValueError`。口径不变——**门控判的是配了没有，不是连得上没有**，所以 RustFS 容器停了
+而四个 `s3_*` 都齐备时用例是真红（红话来自连接层），不是 skip。`test_storage_rustfs.py` 仍沿用
+它自己那两道静默 skip，本轮没有改它的形状。
