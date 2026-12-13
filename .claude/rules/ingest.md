@@ -170,6 +170,35 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
   此前 PARSE / CHUNK / INDEX 的 pending 行只是在库里烂掉，现在它们是可领的了——`eval_seed` 灌的行、
   隔离栈残留的行，`make worker` 第一轮就会开始真跑。**上线前必须先清点 `ingest_job`**（这条写在
   `docs/progress.md` 的步 K 读数里，属上线动作而不是本步实现）。
-- **五格注册只有替身级读数。** 真 MySQL 8.4 / 真 RustFS / 真 Milvus 服务端上这条整链一次没跑过，
-  `rejected` 这个 ENUM 值也仍未在真库落过；逐条属步 L。`document.status` 与 `last_indexed_at`
+- **整链已在真依赖上跑通（2026-12-13 步 L 的 L1）。** `tests/test_mainline_stack_server.py`
+  四条用例走真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding，
+  一处上游都不顶（与 Lite 那条同名形状的唯一差别）。领取序
+  `parse → acl_recompute → chunk → embed → index → acl_recompute` 与档位序
+  `parsing / parsing / indexing / ready / ready / ready` 在真库上**与 Lite 那张表逐字相同**——
+  这条不是「反正一样」的确认，而是本步的一条风险结案：此前担心 MySQL 自增次序与真 RPC 交错会
+  改排序，量出来没改，所以 Lite 表继续当形状口径用。整链墙钟 1.67~2.24s（11 块 / 6 次 embedding
+  RPC；墙钟是真墙钟，`drain` 只在每轮之间把**业务时钟**前推 60s，否则重试那一发领不到）。
+  `document.status` 与 `last_indexed_at`
   依旧是零写者（见上「激活只写两列」第 1 条，别在那里重复记）。
+- **受理侧那条 ACL 在真链上必然空转一次，且它以 WARNING 落账。** 2026-12-13 真栈读到的两行：
+  `acl_sync outcome=nothing_indexed`（`index_rows_read=0`）紧跟
+  `job_drift` WARNING「MySQL 主体集有改动而索引侧一行都没碰」。这是步 K 那条排点的**直接后果**
+  （首版主体集排在 CHUNK/EMBED 之前），不是故障——INDEX 之后那一发才是真活
+  （`outcome=already_current`、`skipped_current=11`，因为 EMBED 已把 `acl_version` 写进索引）。
+  看板按「WARNING = 有事」统计的人会把它算成事故，所以口径写在这里：**新文档导入的一发
+  `job_drift` 是预期形状**。它同时说明另一件事：这条通路此前只在替身级跑过，
+  「首发空转」这个形状今天才有读数（`acl_sync` 那五个分支值的字面清单没变，不用改投影）。
+- **`_canonical_mime` 的三条证据探测在真字节上的下场（2026-12-13 真库读数）**：
+  文本字节冒充 `.docx`（声明 mime 与扩展名一致、magic bytes 缺席）**不在受理层被 415 挡**，
+  它拿到 200 并穿到 PARSE，死在 `ParseFailedError`（内层 `BadZipFile`）⇒ 落 `rejected`。
+  按 `parsing/registry.py` 的判定这是正确行为（三条证据不打架就放行，415 只挡真打架的），
+  但要写明白：**受理层的闸门挡不住「内容坏而声明自洽」的文件**，那一族只能在 PARSE 判死，
+  于是 `POST /v1/documents` 的 200 不等于「这篇最终会进索引」。整篇只有标题的 `.md` 同样 200，
+  死在 CHUNK 的 `chunk_nothing_to_index`。
+- **越界 `kb_id` 在真 MySQL 上既不 1264 也不静默截断。** 绕开 pydantic 直调
+  `accept_upload(kb_id=2**70)` 读到的是 `NotFoundError`（「知识库不存在」）——先撞的是
+  「查不到那行」而不是列宽溢出，`document` 一行没多。2026-12-12 在 SQLite 上量到的是绑定期
+  `OverflowError`，两方言的**结论一致而形状不同**，所以端点侧那道
+  `le=BIGINT_SIGNED_MAX` 保留的理由仍是「`ValueError` 不是 API 面」（规矩 21），
+  而不是「MySQL 会截断」。本步只把「不许静默写成一行」钉成断言，异常类型只进读数不钉死
+  （把某一种方言钉进判据 = 把上游行为写进产品契约）。

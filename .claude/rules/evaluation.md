@@ -71,6 +71,11 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   | `*_mysql.py` | 真 MySQL 8.4 | `RUN_INTEGRATION=1` + 可达 `MYSQL_*` | module-level skip（`:70`） |
   | `*_server.py` | 真 Milvus standalone（步 L 的整链那条另加 MySQL + RustFS + 真百炼 key） | `RUN_INTEGRATION=1` + 非空 `MILVUS_URI`，另可点名 `MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `DASHSCOPE_API_KEY` | 旗标缺 → skip；**旗标在而任一「已传」前置空白 → 导入期抛** |
   | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip（沿用旧形状） |
+  | `test_mainline_stack_server.py` | 四样齐备：真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 key（`make up-local-stack` 的一次性隔离栈） | `RUN_INTEGRATION=1` + 上面那四个 Settings 值全非空 | 旗标缺 → skip（`skip_reason` 点名四样）；任一空白 → 导入期抛 |
+
+  这张表今天有一次真跑背书（2026-12-13 步 L 的 L1：`4 passed in 10.70s`，默认门禁那边它是
+  `SKIPPED [1]` 且理由把那四样前置写全）。**表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个
+  口径的两半**：表说「哪些欠账在册」，字面量说「被删掉要看得见」，改一处必须改另一处。
 
 - **评测库不引入，依据是四条 dry-run 事实而不是偏好**：`ragas` 会**降级 `jiter`**（`openai==3.65.0`
   的依赖，三条已验 LLM 通路共用）且自带 litellm 客户端 = 第二条不经 `classify/policy/breaker` 的

@@ -36,9 +36,14 @@ SERVER_SUFFIX = "_server.py"
 #: 实测（2026-12-11）：收集中断的退出码是 2，而「用例跑完但有失败」是 1。写成 `!= 0`
 #: 就分不清这两种红，而后者恰恰说明门控没挡在收集之前
 EXIT_INTERRUPTED_BY_COLLECTION_ERROR = 2
-#: 本轮交付的两条。写成字面量而不是「 glob 到了几个」，是为了让「文件被删掉」也看得见——
-#: 删一个服务端用例与写一个不受门控的服务端用例，对门禁的影响是同一件事：欠账静默消失
-EXPECTED_SERVER_MODULES = ("test_consistency_window_server.py", "test_index_reconcile_server.py")
+#: 三条服务端欠账，逐个点名。写成字面量而不是「glob 到了几个」，是为了让「文件被删掉」也看得见——
+#: 删一个服务端用例与写一个不受门控的服务端用例，对门禁的影响是同一件事：欠账静默消失。
+#: 第三条是 2026-12-13 步 L 的整链真跑，它的前置是四样而不是 `MILVUS_URI` 一样。
+EXPECTED_SERVER_MODULES = (
+    "test_consistency_window_server.py",
+    "test_index_reconcile_server.py",
+    "test_mainline_stack_server.py",
+)
 
 
 # --- 判据 1：旗标缺失必须 skip，不是失败 --------------------------------------
@@ -273,7 +278,7 @@ def test_every_server_module_routes_through_the_shared_gate() -> None:
     """
     present = sorted(path.name for path in TESTS_DIR.glob(f"*{SERVER_SUFFIX}"))
     for name in EXPECTED_SERVER_MODULES:
-        assert name in present, f"缺少服务端用例 {name}（本轮交付的两条服务端欠账）"
+        assert name in present, f"缺少服务端用例 {name}（点名在册的三条服务端欠账）"
 
     for name in present:
         tree = ast.parse((TESTS_DIR / name).read_text(encoding="utf-8"))

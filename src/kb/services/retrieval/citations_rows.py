@@ -24,9 +24,11 @@ SQLite 侧那列本就是普通 VARCHAR（SQLAlchemy 的 `Enum` 默认不生成 
 两条边界要说准：
 
 - **`enum_column` 落库存的就是成员 value**（`db/models/enums.py` 的 `values_callable`），
-  所以 CAST 与枚举装载在正常行上同值；但 **CAST 的输出只在 SQLite 上验过，MySQL 8.4 上
-  未实测**。风险仅在「库里真有枚举外取值」时兑现，那种行拿到的是原始脏串，仍然落到
-  判读失败这一侧，方向不变。
+  所以 CAST 与枚举装载在正常行上同值。**CAST 在真 MySQL 8.4 上有读数了**（2026-12-13 步 L 的
+  L1，`tests/test_mainline_stack_server.py`：真链跑完 `load_citations` 装配出引用，`chunk.kind`
+  走的就是这一条；同轮另有两列读回 `'ready'` 与 `'rejected'`），口径与 SQLite 同值。
+  **仍未证的只剩「库里真有枚举外取值」那一支**（MySQL strict 下写不进去，要手工造行才量得到）：
+  那种行拿到的是原始脏串，仍然落到判读失败这一侧，方向不变。
 - 本模块其余查询**只取标量列**（`id / title / principal_ref`），枚举列根本不进结果集，
   因此不存在同一档暴露面。日后若要读 `Tenant.status` / `KnowledgeBaseStatus` 之类，
   得按同一条规矩加 CAST，而不是改回整实体加载。

@@ -108,6 +108,13 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 - `abandon` **不看计数**：落 `rejected` + `finished_at` + `last_error`，不写也不清 `run_after`。
   终态上给一个「下次可跑时间」是假承诺，而旧值作为留痕保留——与 `fail` 落终态那一支同一条取舍，
   不是第三种清理策略。`attempts` 保持真值（判死不篡改「这条被跑过几次」）。
+  **`last_error` 的逐字形状是「异常类名: 消息 detail={…}」**（`runner._failure_text`），
+  里面**没有 `AppError.code`**（2026-12-13 从真 MySQL 读回的两行就是证据：
+  `ParseFailedError: DOCX 打开失败 detail={'type': 'BadZipFile', …}`）。后果要说白：
+  **运维按 `parse_failed` / `chunk_nothing_to_index` grep 这一列是搜不到的**，能搜的是类名。
+  与上一条「`last_error` 会截文案而码是稳定的」合起来读——码稳定，但它今天不落在这列里。
+  这不是判据写错，是一条已知缺口：补它要动 `_failure_text`，属留痕口径变更（规矩 10 的族），
+  不在步 L 的 A 族范围里。
 - 三条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
   （见下「未收口」）。
 
@@ -142,8 +149,13 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 版本停在 `parsing`，要落一列降级码才能对外说清「这一版为什么没有索引」；`RawIntegrityError` /
 `IrIntegrityError` 未纳入永久族，得先拆「对象不存在」与「摘要不符」两类（不拆就会互相顶替，
 规矩 10）；判死后重传同一文件仍是去重命中（`job_id=None` 且那一行是死的），出口是后台用
-`attempt + 1` 键重排，而那个端点今天不存在。**整条通道只有替身级读数**（SQLite 文件库），
-`rejected` 这个 ENUM 值在真 MySQL 8.4 上从未落过一次。
+`attempt + 1` 键重排，而那个端点今天不存在。
+
+**真库读数已落（2026-12-13 步 L 的 L1，`tests/test_mainline_stack_server.py`）**：替身级那句作废。
+`rejected` 在真 MySQL 8.4 上落住两次（PARSE 与 CHUNK 各一条，`attempts = 1` 且
+`run_after IS NULL`），并且**空队之后再领一轮仍领不到**——「不再被领走」第一次不是靠 SQLite 的
+谓词形状推出来的。仍未证的仍是上面那三件（版本联动、`Raw*` 未纳入永久族、重排端点），
+加上「`rejected` 与 `failed` 在真库上并发结算」这一族（属被排除的 B 族）。
 
 **心跳的可证边界（2026-12-08 本机探针实测，不是推断）**：文件库 SQLite（`sqlite:///…`）是
 QueuePool，同线程两个 `Session(engine)` 拿到**不同物理连接**，跨线程 `renew` + `commit` 后主
