@@ -973,7 +973,7 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
 |---|---|---|
 | N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | **已交付且已真跑**（2026-12-13 两通退 0，六格读数在 `rules/model-access.md`；据它把 `LLM_MODEL` 默认档换成 `qwen3.8-flash`） |
 | O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
-| P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | 待办 |
+| P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | **已交付且已真跑**（真栈 8 passed，2026-12-13；见下「步 P 的读数」） |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
 | R | 去重命中改回中性话、不给 id（`docs/progress.md` 上那笔存在性预言机在此销账） | 待办 |
 | S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | 待办 |
@@ -1049,12 +1049,13 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
    `llm_total_budget_seconds=45`（跨字段构造期闸），那是一次整体重定墙钟上界的改动。
 3. **`chat.py` 口径 7（langchain 的 delta 转换丢掉思考）第一次有对拍证据**：flash-on 的裸 HTTP 里有
    44 个 `reasoning_content` 帧，同一发 SDK 通道首块 2.159s。keepalive 两发 raw 的注释行**都是 0**，
-   故帧层的 keepalive 帧（`ping`）仍无发射点（单点观测不足以判「上游不会发」）。
+   故 `api/stream.py:ping_frame` 仍无发射点（单点观测不足以判「上游不会发」）。
 
 **据它做的改动**：`core/config.py` 的 `llm_model` 默认值 `qwen3.7-plus` → **`qwen3.8-flash`**
 （退 0 + VERDICT「可以切」满足「先探针再切」与「只有退 0 才动」两个条件），已重跑 `make env-example`；
 连带把三个探针用例里「与 `Settings.llm_model` 默认值一致」的常量 `_MODEL` 同步换名
-（`test_tools_probe_{llm_judge,tool_calling,token_calibration}.py`，`--model` 那条对照值仍是 `qwen-max`）。
+（`test_tools_probe_{llm_judge,tool_calling,token_calibration}.py`，`--model` 那条对照值仍是 `qwen-max`），
+`api/stream.py:ping_frame` 的 docstring 从「没量到」换成真读数。
 
 **不主张**：答案质量（探针只证「上游答了那个问题」）、容量（单点观测）、思考内容对用户可见（格 3：拿不到）、
 `qwen3.8-flash` 的 tools 支持度（工具决策那一跳此前只在 `qwen3.7-plus` 上验过）。
@@ -1159,6 +1160,134 @@ Removed`、`docker volume ls` 与 `docker network ls` grep 不到 `kbstepo`；�
   在替身级有用例，真库上没造过「另一个租户的同 id 档位行」。
 - 撤销可见性：本轮只主张「表达式自挡」，不主张 standalone 与 Lite 的撤销窗口等价（规矩 13）。
 
+### 步 P 的读数（2026-12-13）
+
+五帧 SSE 契约 + `POST /v1/chat/stream` + `qa_session` / `qa_message` 的第一个写者 +
+规矩 5 的「HTTP 侧唯一提交点」改口成**两处**（含 AST 配额闸）。
+
+**交付面（文件级）**
+
+| 文件 | 内容 |
+|---|---|
+| `src/kb/api/stream.py` | 新建。`encode_sse`（全仓**唯一**拼装点）+ 五帧（`meta` / `delta` / `done` / `error` / `ping`）+ `DeltaRelay`（有界、永不抛、可封口）；`done` 键集 = `outcome.column_values()` 现拼 + `role` / `ordinal` |
+| `src/kb/api/chat.py` | 新建。`def` 端点：请求期物化主体集 → `_await_head` 同步 peek（首字前的失败原样 raise 走信封）→ daemon 线程 `kb-chat-{user_id}` 跑 `answer()` 并**自己 commit**（HTTP 侧第二处提交点，排在终帧之前）；断流只 `relay.stop()`，账照常落 |
+| `src/kb/api/fields.py` | 新建。`RequestId`（`strict=True` + 双界的 id 元素形状）从 `api/search.py` 提出——两个入口收的是同一个 `kb_ids`，「布尔顶替库 id」那条通路不能有两份判据 |
+| `src/kb/services/qanswer/` | 新建包。`open_qa_session`（快照档位与 `kb_ids`、标题钳 255）、`load_qa_session`（窄列取 id + 四种「不是你的」同句）、`next_ordinal`（先 `FOR UPDATE` 锁父会话行再 `MAX(ordinal)+1`，不读 rowcount）、`record_question`（**先落 user 行**）、`record_answer`（`**column_values()` 且显式带 list）、`touch_qa_session`、`build_sink_callbacks`（`MODEL_CALL` / `ANSWER` / `CITATION_DROP` / `EMBED_BATCH` 第一次有生产绑定）。**全程只 flush** |
+| `src/kb/services/generation/{answer,complete}.py` | `answer(on_delta=…)` 关键字默认 `None` 并透传；发射点只在 `complete.py` 的 `if text:` 之内（用例按 AST 数发射点，恒一处） |
+| `src/kb/core/errors.py` | 新增 `failure_reads(exc) -> (code, message)`：信封与 `error` 帧共用同一份投影，非 `AppError` 一律折成 `internal_error` + 固定话术（`detail` 与异常原文不进响应体） |
+| `src/kb/core/db_sync.py` | 决定 4 改口：HTTP 侧两处提交点，指针指向配额闸 |
+| `src/kb/main.py` / `src/kb/api/router.py` | `create_app` 到第七缝（新增 `chat`）；挂 `chat_router` |
+| `src/kb/api/search.py` | 改用 `api/fields.py` 的 `RequestId`（无行为变更） |
+| `docs/api.md` | 新端点小节（帧示例放**端点小节**、不进信封节）；`model_call_failed` / `generation_unavailable` 搬进可达表并写明「只在 `error` 帧」；`not_found` 那行补会话四种下场同句 |
+| `tests/test_api_stream.py`（25）/ `test_qanswer_records.py`（27）/ `test_api_chat.py`（23）/ `test_generation_delta.py`（11） | 替身级 86 条 |
+| `tests/test_api_chat_server.py`（8） | 真栈门控，默认 skip（四样前置） |
+| `tests/test_api_docs.py` | `_Call` 加 `stream`、`_send` 加分支、`_live_data_fields` 拆帧取 `done` 的键集并断**恰好一帧** |
+| `tests/test_app.py` | `_COMMIT_QUOTA` + `_WORKER_COMMIT_TOTAL` 那道 AST 闸（按调用数文本不算） |
+| `src/kb/services/ingest/activation.py`、`tests/test_{ingest_activation,api_documents_rejects}.py` | 把「worker 侧唯一提交点是 `runner.run_once`」三处旧话换成「提交点住在 `workers/` 里、由配额表按数量钉」（改口后那句话不再为真） |
+
+口径回填：`rules/http-entry.md` 新增「问答流式端点」一节（含门禁对 SSE 的四条实测形状）；
+`rules/generation.md` 末尾两笔从 P4 挂到现在的有损项按「各落了一半」改写（`citation_drop` 到日志、
+`degraded_codes` 有写者），并把「REST 入口仍没有」那两句换成真指路；`rules/model-access.md`
+把 keepalive 那一格指回真文件 `api/stream.py:ping_frame`、补上「真栈用例不继承默认档位名」的出处；
+`rules/evaluation.md` 的 `qwen3.7-plus` 卡点按切档 + 问答真跑销账；`CLAUDE.md` 规矩 5 改两处提交点
+并把现状段从「查询侧零入口」换成本轮；`README.md` 三处「检索与问答仍无 HTTP 入口」的旧话同步
+（步 O 提交时欠了一处，本批一起补）。
+
+**已实测（真依赖，`tests/test_api_chat_server.py` 8 passed / 16.73s）**
+
+一次性隔离栈 `KB_STACK_PREFIX=kbstepp`：真 MySQL 8.4 + 真 RustFS 1.0.7 + 真 Milvus **v2.6.8**
+standalone + 真百炼（embedding `qwen3.7-text-embedding` 6 批、生成 `qwen3.8-flash`）。
+链路前半段复用步 L 的读件（真 `POST /v1/documents` → 五跳 drain → `READY`，索引 11 行 / `chunk` 11 行），
+`create_app` 与 `api/storage.py` 的四缝**刻意不注入替身**——这一发要量的就是真接缝。六件只有真依赖给得出：
+
+1. **JSON 列落住的是 `[]` 而不是 `NULL`**：`degraded_codes` 与 `citations` 回读均为数组，
+   `citations` 5 项。SQLite 兜得住「写侧漏带显式 list」，这类 bug 在替身级结构上不可能被发现
+   （`models/qa.py` 只有 Python 侧 `default=list`、无 `server_default`；裸 INSERT 撞 1364 的读数在
+   `rules/migrations.md` 步 L）。元组进不了 pymysql 的 JSON 编码器也由这条通路量掉。
+2. **一发答案真出图且可回溯**：4 个 delta 共 22 字符，落库正文 22 字符，样本
+   `'单笔超过两千元的报销需要总经理审批 [1]。'`——`[1]` 的断言在真上游上通过（**不主张答案质量**，
+   只断标记在场、正文非空、引用可回溯）；`citations` 的 `chunk_id` / `ordinal` 与 `chunk` 表逐条对上，
+   `title` == `Document.title`（`差旅报销制度`，无扩展名）证明标题来自 MySQL 而不是索引或对象键。
+3. **账是真的**：`tokens_input/output` = 335 / 12（⇒ `stream_usage=True` 在公网百炼真回 usage 块，
+   而帧层仍只发一个 `done`）、`latency_ms` 1504、`is_degraded` False 且 `requested_model` ==
+   `model` == `qwen3.8-flash`。
+4. **`answer` 事件第一次真发射**：恰好一条，键集 15 个且**不含 `content`**（定案 7），
+   `content_chars` 与 `citations_count` 等于库里回读的数，`degraded_codes` 是逗号串且为空；
+   捕获的日志里检索不到正文前 80 字符（该负断言的牙齿来自 `LOG_JSON_RENDERER` 的
+   `ensure_ascii=False`）。同一次跑里没有 `chat_turn_failed`。
+5. **续聊在真 InnoDB 上走序**：同一会话第二发 → 四行序号 0..3、`qa_session` 仍一行、
+   `last_message_at` 前移 3.74s、`kb_ids` 落 `[]`（未绑库走默认档位）、标题 16 字符。
+   `next_ordinal` 的 `FOR UPDATE` + `MAX(ordinal)+1` 第一次落在真库上（语句形状另有替身级守着）。
+6. **存在性预言机在真库上成立**：局外人拿作者的 `session_id` 与拿一个不存在的 id，两个 404 的
+   `error` **逐字同句** `会话不存在`、`code == not_found`、`success is False`，且局外人的账前后仍是
+   (1, 2)——**这比计划原文更进一步**：计划允许这一条按替身级断，真跑之后它成了真读数。
+
+拒答那一发也在真库上落账：局外人拿到 `refusal_reason == no_relevant_sources`，会话与两行消息照写、
+答案行 19 字符（「没答上来」在账上可查，是规矩 10 在问答侧的形状）。
+
+**已实测（替身级 86 条）**：帧的字节形状与中文不转义、五词表封闭 + 「调用点造不出第六个帧名」
+（AST）、`DeltaRelay` 满时park生产者 / 封口后返回 False / `stop` 幂等 / 不自立容量常量；
+端点侧的帧序（`meta` 早于任何正文）、两行**先 commit 再交终帧**、身份四闸与 `session_id` 越界 422、
+缺凭据走信封不走帧、首帧之后的上游失败走 `error` 帧、断流仍落账且仍读完上游、零召回不烧生成；
+生成侧的两条不变式（delta 拼接串 == 落库正文 / `stream_aborted` 时等于半截 / 四个拒答出口恒空）
+与「发射点恒一处、且紧跟它镜像的那次 append」；服务层侧的谓词三件、`FOR UPDATE` 先锁父行、
+删除后序号不回退、`column_values` 逐列照搬、四格各绑自己的事件名、**服务层永不 commit**。
+
+**门禁与基线**：`make lint` 全绿、`ruff format --check src tests`（337 files already formatted）、
+`make type`（`mypy src`，172 source files）no issues、
+`uv run pytest -q` = **5140 passed / 7 skipped / 2 warnings**（步 O 基线 5051 passed / 6 skipped，
+差 89 条：本步 **87** = 替身级四文件 86 + `test_app.py` 的提交点配额闸 1，另 **2** 条属上一笔提交
+（`test_tools_probe_chat_model.py` 的思考期反证那两条），别把它们读成本步的量）。
+skip 由 6 变 **7** 是本步那一枚 `*_server.py`，**不是计划里写的 8**——第三枚属步 Q）。
+新模块逐文件覆盖（带 `--cov=src/kb` 全量那一通：5140 passed / 7 skipped / 12 warnings / 94.71s）：
+`api/stream.py` **100%**、`api/fields.py` **100%**、`api/chat.py` **95%**（未盖住的六句是
+`_await_head` 之后线程起不来的兜底与 `finally` 里两次「关闭失败不再抛」的 except 支——
+真要造它们需要注入一个抛异常的 factory，属把覆盖率凑到 100% 而不是补判据）、
+`services/qanswer/records.py` **100%**、`core/errors.py` **100%**、`generation/{answer,complete}.py`
+**100%**、全仓 99%。
+**warnings 计数在两通之间不稳**（不带 coverage 2 条、带 12 条，都是 `test_health.py` 夹具的
+`ResourceWarning: unclosed database`）——它由 GC 时机决定，同一份工作树两通只差 `--cov`，
+别把它读成回归，也别据此说「本轮引入了连接泄漏」。
+`make test` 里 `tests/test_api_chat_server.py` 默认 **skip** 是有意的静默（门控四样前置，
+不进默认路径），看 passed 数与 `-rs` 明细而不是看退出码（规矩 24）。
+
+**四次反证（不当反证就等于没验闸）**：新写的两道闸都要证明它们会红，红话指向真因。
+
+1. 往 `api/search.py` 追加一处 `session.commit()` → `test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`
+   红（未列名文件配额 0）；
+2. 往 `api/chat.py` 追加**第二**处 commit → 同一枚红（配额给的是数量不是位置，「落完问题先提交一次」
+   那种顺手改动当场被拦）；复原后绿。
+3. 从 `tests/test_api_docs.py::_CALLS` 删掉问答那一枚 → `test_the_documented_response_fields_are_the_real_ones`
+   红，**不是静默跳过**（键集与运行时路由树同集那条断的是集合相等）；
+4. 把 `docs/api.md` 的 `latency_ms` 改成 `latency_millis` → 同一枚红，说明 `done` 帧的字段表
+   经「拆帧取真响应键集」这条路仍然有牙齿（不是只比对了文档里的一张死表）。
+
+四处改动都是从 `/tmp` 备份原文件复原，复原后逐文件 `diff` 为空。
+
+**计划偏离（四条，都在实施中定案）**
+
+1. `error` 帧的错误名**不用**计划原文的「取 `GenerationCode` / `RefusalReason` 既有值」，改用
+   `core/errors.py:failure_reads`（即 `AppError.code`）。那两套枚举说的是「答案被降级 / 被拒」而不是
+   「这次请求失败了」，共用一格会把「返回拒答话术」与「线程在落库前崩了」混成同一件事，而处置人不同。
+   **不新增任何码**（规矩 8 同族）。
+2. 真栈用例把计划里「按替身级断」的局外人那条**也上了真库**，并加了「两个 404 逐字同句 + 账不变」，
+   按本轮新口径（替身级不算交付）这是应当而不是加戏。
+3. 新增一条计划没有的量具事实：`TestClient` 的传输层在 portal 跑完后一次性交整个响应体，
+   所以逐行读回的「首个 delta 时刻」**不是 TTFB**。真栈用例因此只 report 整段墙钟（1633ms），
+   要量首字得真起 uvicorn + `curl -N`，列入下一轮未验项。
+4. 档位名**不继承** `Settings.llm_model` 的默认值（真栈用例写死 `qwen3.8-flash`）：那一格本轮刚被换过，
+   跟着默认值漂会把账号问题读成链路问题。步 O 用自建档位 `qwen-plus` 是同处置先例。
+
+**本步未验证的（范围，不是遗漏）**
+
+- **并发族**：同一会话两个请求撞 `next_ordinal` 的父行锁、客户端断开后答案线程的落账时序——
+  用户裁决整族排除，属下一轮（断流落账在替身级有两条用例，那是形状不是并发）。
+- **TTFB** 与任何首字延迟：见偏离 3。
+- `stream_aborted` 与降级链在真上游上的触发：需要上游真断流，没量到就不编造条件。
+- `ping` 帧的发射点：步 N 两发 raw 注释行均为 0，条件仍是「量到了再发」。
+- `citation_drop` 事件的**真上游读数**：发射点已接且事件名钉住，但真栈那一发零丢弃。
+- `feedback` 表仍零写者；`qa_session.channel` 恒 `web`（企微入口属 P8）；撤销可见性与 Lite 等价（规矩 13）。
+
 ## 历史轮索引
 
 细节写进 `.claude/rules/*.md` 与本文件末尾的逐轮明细，这里只留一行「能不能信」：
@@ -1175,6 +1304,7 @@ Removed`、`docker volume ls` 与 `docker network ls` grep 不到 `kbstepo`；�
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
 | P6 二轮 | 导入链路 | 见上表：A~L 已交付。A~K 的口径仍建立在替身级上（SQLite 文件库 + 内存桶 + 注入的身份头 + 注入的模型名与切分配置）——那是形状证据，没被步 L 替换掉；**步 L 补的是同一套形状在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上的读数**（整链跑通三次、`rejected` 落真库、`ir_size_bytes` 三方对拍、真进程 readiness），并发族整体未跑（用户裁决排除，属 B 族） |
+| P6 三轮（进行中） | 查询侧端点：`POST /v1/search` + SSE `POST /v1/chat/stream` + `qa_message` 落库 + `acl_grant` 写端 + 去重契约改写 | 步 N 六格真读数（探针两通退 0，据此切 `LLM_MODEL`）、步 O 与步 P 各在一次性隔离栈上真跑（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding / 生成，问答那一发真出图、`[1]` 可回溯、JSON 列落 `[]` 不落 `NULL`）；授权写端与去重契约未做，并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
 
 ---
 

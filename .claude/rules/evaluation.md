@@ -253,8 +253,8 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   只是答的不是「批量上限」这个问题。
 - **仍未证 / 已认的有损项**：compatible-mode 的 batch 上限与 `dimensions` **已销账**
   （2026-12-11 换按量计费的普通 key 后 `probe_embeddings` 退 0，上限 20 / 21 被拒，七个维度全收，
-  见 `.claude/rules/model-access.md`）；**新替上来卡住的是**「`qwen3.7-plus` 在公网百炼上回 403『仅免费额度』」这一条，
-  它卡住问答与 judge 探针，不卡向量与重排；重排 `documents` 的条数与长度上限仍未量，
+  见 `.claude/rules/model-access.md`）；曾替上来卡住问答与 judge 探针的是「`qwen3.7-plus` 在公网百炼上回 403『仅免费额度』」这一条，
+  **2026-12-13 已销**：`probe_chat_model` 两通退 0 复核后 `LLM_MODEL` 默认档换成 `qwen3.8-flash`（问答链第一次在真上游上跑通，`tests/test_api_chat_server.py` 8 passed），账号那个「仅免费额度」模式仍在、只打在没额度的名字上；重排 `documents` 的条数与长度上限仍未量，
   `instruct` 参数仍未在用；
   `ef_search` 轴的离线不可观测性
   （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上

@@ -90,13 +90,18 @@ paths:
   基础设施故障伪装成内容缺失正是 `pipeline.py` 花力气避免的形状；`FAIL_FAST`（认证 / 参数 / 内容审查）
   原样上抛，只有 `REFUSE_WITH_SOURCES` 变 `model_exhausted` 并交出来源；交接后的失败看**有没有正文**：
   有则 `stream_aborted` 交半截真答案（那半截往往正是答案），一个字都没有是 502 而不是话术。
-- **本轮已认的两条有损项**（不是 bug，缺的都是 P6 的出口）：`degraded_codes` **当时没有对应的列**
-  （只进响应 meta 与日志，落库的是派生的 `is_degraded`）——**这一条已由迁移 `0004_qa_degraded_codes`
-  补上**（`qa_message.degraded_codes JSON NOT NULL`，默认空 list），所以今天缺的不再是列而是
-  **写者**：`qa_message` 全仓仍零 ORM 构造点，落库通路属 P6 的 QA 持久化那一笔；
-  `load_citations` 的 `DropReason` 分布既不到
-  `AnswerOutcome` 也不到日志——「召回了但引用全被摘掉」今天只能说出 `all_citations_dropped` 这一句，
-  说不出摘掉的原因。两者与 P6 的响应装配、观测面一起补。
+- **P4 认下的两条有损项，2026-12-13 步 P 各落了一半**（原先都写作「缺的是 P6 的出口」）：
+  - `degraded_codes` 的**列**由迁移 `0004_qa_degraded_codes` 就位（`JSON NOT NULL`，默认空 list），
+    **写者**现在是 `services/qanswer/records.py:record_answer`——`qa_session` / `qa_message`
+    不再是零 ORM 构造点。判据**只在真库上分得开**：SQLite 兜得住「写侧漏带显式 list」，而 MySQL 的
+    JSON 列不接受字面量 DEFAULT（裸 INSERT 撞 1364，读数见 `rules/migrations.md` 步 L），
+    漏带就是 1364 或 `NULL`。2026-12-13 在真 MySQL 8.4 上回读到 `[]` 而非 `NULL`
+    （`tests/test_api_chat_server.py`，8 passed），`citations` 同理。
+  - `load_citations` 的 `DropReason` 分布**到日志了**：`build_sink_callbacks` 把 `CITATION_DROP`
+    逐条发进事件账（`on_drop` 不折集合，定案 8；事件名与四格绑定钉在
+    `tests/test_qanswer_records.py`）。**仍不到 `AnswerOutcome`**——终帧里没有那一格，
+    「召回了但引用全被摘掉」在响应侧今天仍只有 `all_citations_dropped` 一句；而真栈那一发**零丢弃**，
+    所以 `citation_drop` 事件本身**没有真依赖读数**，别把「发射点已接」读成「服务端已验」。
 
 **本轮不主张服务端结论**：网络断言全部在注入的 httpx 替身 / 假 `ChatClient` 上真跑，但 SDK 参数
 装配走的是真 `ChatOpenAI` 与真 `dashscope.Client` 构造。
@@ -121,8 +126,12 @@ key**，见 `.claude/rules/model-access.md`——换端点后**只重认了其�
   **400** `invalid_parameter_error`，报的是 `'stream' and 'stream_options' must be set together`。
   手工试参数时容易把它误读成「这个网关拒 `enable_thinking`」——本次第一轮就是这么撞上的。
 
-以下**仍未实测**：DashScope 是否真发 SSE keepalive（不发则 `inter_chunk_seconds` 的实际松紧不同）、
-rerank 服务端 `documents` 的条数与长度上限（**通路本身已通**——2026-12-11 换按量计费的普通 key 后
+**SSE keepalive 已量过两通**（2026-12-13 `kb.tools.probe_chat_model --with-raw`，thinking 两档）：
+两发的 raw 注释行**都是 0**，所以帧层的 `ping` 有名字、无发射点（`api/stream.py:ping_frame`）。
+「上游不会发」这句话仍未证——思考期的字节间隔在 flash 上是 0.121s、开思考时首字前静默 15.78s，
+两种形状下会不会插注释行没有对照样本，因此条件是「没量到就不发」而不是「量到了不发」。
+
+以下**仍未实测**：rerank 服务端 `documents` 的条数与长度上限（**通路本身已通**——2026-12-11 换按量计费的普通 key 后
 两条重排路由都拿到了逐位相同的分值，见 `.claude/rules/model-access.md`；token-plan 那把 key 上「五个 rerank 名全回
 `404 Model not exist`」是**换 key 之前**的读数，只留判别方法。未量的是**上限**这一件事本身）。
 顺带一条**未经实测的形状提示**：重排接口自己带一个
@@ -130,4 +139,6 @@ rerank 服务端 `documents` 的条数与长度上限（**通路本身已通**�
 不传它，取的是上游默认策略——真要调排序质量，这是我们没在用的一个旋钮，且它与 `documents`
 上限同属「拿真上游量一轮再回来定口径」的清单）、
 真流断开时 `OpenAITimeoutError` 落进分类表的哪一支。按 `tools/probe_embeddings.py` 的形状留了
-手工探针的位置，本轮没有产出新探针——它与 REST 入口同属 P6。
+手工探针的位置。**这两项已在 P6 落地**：探针是 `src/kb/tools/probe_chat_model.py`（六格读数在
+`.claude/rules/model-access.md`，2026-12-13），REST 入口是 `api/chat.py` 的 `POST /v1/chat/stream`
+（口径见 `.claude/rules/http-entry.md` 的「问答流式端点」）。仍没量的是上面点名的那三件。

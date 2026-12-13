@@ -31,6 +31,7 @@ r"""HTTP 侧的运行时装配：索引客户端、embedding 与重排客户端�
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -40,14 +41,17 @@ from sqlalchemy.orm import Session
 from ..core.config import Settings
 from ..db.models.content import KnowledgeBase, ModelProfileRecord
 from ..domain.model_profile import ModelProfile
+from ..llm.chat import BailianChatClient, ChatClient
 from ..llm.embeddings import BailianEmbedder, Embedder
 from ..llm.rerank import BailianReranker
 from ..llm.wiring import (
+    chat_spec_from_profile,
     default_profile_from_settings,
     embedding_spec_from_settings,
     read_retry_policy_from_settings,
     rerank_base_url_from_settings,
     rerank_spec_from_profile,
+    timeout_policy_from_settings,
 )
 from ..services.retrieval.rerank import Reranker
 from ..vectorstore.client import open_client
@@ -55,18 +59,44 @@ from ..vectorstore.client import open_client
 __all__ = [
     "EmbedderDep",
     "IndexClientDep",
+    "borrowed_index_client",
     "get_embedder",
     "get_index_client",
+    "make_chat",
     "make_reranker",
     "resolve_profile",
 ]
 
 
+@contextmanager
+def borrowed_index_client(injected: object | None, settings: Settings) -> Iterator[object]:
+    """索引客户端「开与关」的**唯一**构造点。
+
+    为什么要有这一层，而不是让 `get_index_client` 自己 `yield` 完事：问答端点的流在 HTTP 依赖
+    teardown **之后**才开始跑（Starlette 0.106 起，带 yield 的依赖在响应体消费前就退出），
+    所以那个线程必须自己开一个客户端、自己关。两处各写一遍 `open_client` + `finally close`
+    就会漂成「依赖那条关了、线程那条没关」——症状是 grpc 通道数随问答量单调增长，
+    而它不在任何响应里可见。现在 `get_index_client` 只是它的一层薄适配器。
+
+    与 `api/storage.py` 同一读法：**注入的替身不关**（谁开的谁关）。
+    """
+    if injected is not None:
+        yield injected
+        return
+
+    client = open_client(settings)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
 def get_index_client(request: Request) -> Iterator[object]:
     """每请求一个索引客户端，正常返回与抛异常都关。
 
-    注入的替身不关（理由见模块 docstring 第 3 条），且 `close()` 在 `finally` 里——检索失败
-    （502 `retrieval_unavailable`）正是「索引坏了」的形态，漏一次就在请求量上漏一条 grpc 通道。
+    开与关的口径在上面那一层，这里只负责把 `app.state` 里的两格递进去（用例读的是本函数，
+    真值住在 `borrowed_index_client`）。检索失败（502 `retrieval_unavailable`）正是「索引坏了」
+    的形态，`close()` 不在 `finally` 里就会在请求量上漏一条 grpc 通道。
 
     `api/health.py:probe_index` 已经证明这条路可行，但它多一条**为什么现在要改**的话：探针是
     每秒一次的一次性 `has_collection`，现开现关的代价可以忽略；检索要发两跳 `search`
@@ -74,16 +104,10 @@ def get_index_client(request: Request) -> Iterator[object]:
     留给「后台看板 / 批量重建」那一轮——那时才有真摊销，而且那一轮会连带要回答
     「换凭据怎么办」这个今天不存在的问题。
     """
-    injected: object | None = request.app.state.index_client
-    if injected is not None:
-        yield injected
-        return
-
-    client = open_client(request.app.state.settings)
-    try:
+    with borrowed_index_client(
+        request.app.state.index_client, request.app.state.settings
+    ) as client:
         yield client
-    finally:
-        client.close()
 
 
 IndexClientDep = Annotated[object, Depends(get_index_client)]
@@ -143,6 +167,37 @@ def make_reranker(request: Request, profile: ModelProfile) -> Reranker:
         base_url=rerank_base_url_from_settings(settings),
         spec=rerank_spec_from_profile(profile, settings),
         retry=read_retry_policy_from_settings(settings),
+    )
+
+
+def make_chat(request: Request, profile: ModelProfile) -> ChatClient:
+    """按**这个请求解析出来的档位**造生成客户端。它同样不是依赖，理由与 `make_reranker` 一致。
+
+    与那一条不同的一点，也是这里唯一会写错的地方：**没有对应的关闭动作**，所以它可以安全地
+    在端点体内造好、递给 answer 线程。`BailianChatClient` 没有 `close` 这个公开成员
+    （`llm/chat.py` 每次调用现构一个 `ChatOpenAI`，构造本身不建连接，第一跳才发），因此不存在
+    「线程用完要不要关」这个问题——而索引客户端有（见 `borrowed_index_client`）。把两者当成
+    同一族、给 chat 也套一层 `try/finally close`，就会撞上 AttributeError，且只在真跑生成时炸。
+
+    `policy` 走 `timeout_policy_from_settings` 而不是档位：`chat_spec_from_profile` 刻意不含
+    超时（运维调的是集群负载，管理员调的是答案质量，两条线不该在同一个对象里交叉），而**它也不含
+    model**——链上是哪几个模型由 `CallChain` 说，在 `services/generation/answer.py` 里由
+    `model_chain(profile)` 拼。这里塞一个模型名进去就是两个真值来源。
+
+    缺凭据不翻译成业务码：`require_dashscope_key()` 抛裸 `RuntimeError` → 500，口径写在模块
+    docstring 末段。它发生在**开流之前**，问答端点因此仍走统一信封而不是 `error` 帧（前提见
+    `api/chat.py` 的「首字前失败不进帧」）。
+    """
+    injected: ChatClient | None = request.app.state.chat
+    if injected is not None:
+        return injected
+
+    settings: Settings = request.app.state.settings
+    return BailianChatClient(
+        api_key=settings.require_dashscope_key(),
+        base_url=settings.dashscope_base_url,
+        spec=chat_spec_from_profile(profile),
+        policy=timeout_policy_from_settings(settings),
     )
 
 

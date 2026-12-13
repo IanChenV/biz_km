@@ -72,8 +72,11 @@ make env-example # 由 Settings 反向生成 .env.example
 4. `chunking` / `parsing` / `evaluation` 是纯函数层：签名里不得出现 `Session` 与 ORM 模型
    （`evaluation` 有 AST 门禁，另两处靠 review）；`services/**` 允许。
 5. 数据库通路只有一条且是同步的（`core/db_sync.py`）。翻案要「装 aiosqlite」**且**「服务层签名改
-   异步」两处一起动。Session 绝不挂 `app.state`；HTTP 侧唯一提交点是 `get_session`，worker 侧唯一
-   提交点是 `runner.run_once`（事务配额表按数量钉），其余只 flush。
+   异步」两处一起动。Session 绝不挂 `app.state`；提交点由**两张 AST 配额表按数量钉**：HTTP 侧
+   恰好两处（普通请求的 `get_session`；问答流式端点 `api/chat.py` 的答案线程——带 yield 的依赖在
+   响应体开始消费**之前**就退出，流里那份 Session 只能自持自提，理由与三条口径在
+   `.claude/rules/http-entry.md`），worker 侧全部在 `workers/` 里（`tests/test_workers_claim.py`）。
+   其余层只 flush；改任一张表就是重新裁决事务边界。
 
 **上游与失败**
 
@@ -123,9 +126,11 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-阶段 P1→P5 已交付，当前在 **P6（后台与 REST API）第二轮**：导入链路的受理层、上传三道闸与第一个
+阶段 P1→P5 已交付，当前在 **P6（后台与 REST API）第三轮**：导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
-已真跑过；结算侧的永久失败通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在
+已真跑过；**查询侧的 `POST /v1/search`（步 O）与 `POST /v1/chat/stream`（步 P）也已落并各自在
+一次性隔离栈上真跑过**——问答那一发是五帧 SSE，也是 `qa_session` / `qa_message` 的第一个写者，
+`MODEL_CALL` / `ANSWER` / `CITATION_DROP` 三个事件名第一次有生产发射方；结算侧的永久失败通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在
 `AppError.is_permanent` 而不是 `http_status`）也已落。**步 L（2026-12-13）把这条链从替身级换成
 真依赖读数**：`tests/test_mainline_stack_server.py`（受四样前置门控，默认 skip）在真 MySQL 8.4 +
 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上跑通「上传真字节 → 能被引用」，
@@ -147,8 +152,10 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 于是六个 job kind 里只剩 `REINDEX_ALL` 既无 handler 也无生产者，而 `## UNCLAIMED JOB KINDS` 那块输出
 从此是长期在场的一行。新事实：**`make worker` 一启动就会吃历史 pending**（此前三格在表外，
 隔离栈与评测种子灌下的 PARSE / CHUNK / INDEX 行不被领走），上线前必须先清点 `ingest_job`。
-仍在后面的是**查询侧**业务端点（检索/问答/授权写端）、导入链的**并发族**（两个常驻 worker 并跑、
-PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态——**步 L 按裁决整族排除，不是跑过没写**）、
-`qa_message` 落库、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
+仍在后面的是查询侧剩下的**授权写端**（`acl_grant` 今天仍零生产写者）与**去重命中的契约改写**
+（那笔存在性预言机见 `docs/progress.md`）、导入链与问答的**并发族**（两个常驻 worker 并跑、
+PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
+**步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
+P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
 各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
 它所属的小节走，别按位置找）。

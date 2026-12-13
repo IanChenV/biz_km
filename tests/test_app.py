@@ -389,3 +389,68 @@ def test_the_envelope_has_exactly_one_construction_site() -> None:
                 sites.add(str(path.relative_to(_SRC_ROOT.parent)))
 
     assert sites == {"kb/core/errors.py"}, f"又一处手拼信封：{sorted(sites)}"
+
+
+#: 允许出现 `.commit()` **调用**的文件与处数（规矩 5 的「两处提交点」）。写成字面量而不是从
+#: 代码推导：改这张表就是重新裁决事务边界，要人的判断，不该由一次顺手改动代劳。
+_COMMIT_QUOTA: dict[str, int] = {
+    # HTTP 侧普通请求那一路：正常提交、异常回滚（`core/db_sync.py` 决定 4）
+    "core/db_sync.py": 1,
+    # 问答流式端点那一路：带 yield 的依赖在响应体开始消费**之前**就退出（Starlette 0.106+
+    # 的语义，实测前提 1），流里那份 Session 只能由答案线程自己提交
+    "api/chat.py": 1,
+}
+
+#: `workers/` 那一族的提交总数。逐文件配额住在 `tests/test_workers_claim.py::_TRANSACTION_QUOTA`，
+#: 这里再断一次总数**不是冗余**：上面那张表按目录排除了 `workers/`，一旦那份配额表被删或放宽，
+#: 这个排除就变成一个静默的洞——「worker 侧多了一处提交」在 HTTP 侧的门禁里完全看不见。
+_WORKER_COMMIT_TOTAL = 4
+
+
+def _commit_calls(source: str) -> int:
+    """按 AST 数 `.commit()` 调用，**不数文本**。
+
+    与 `test_workers_claim.py::_transaction_calls` 同一教训：本仓的 docstring 里成段在讲提交点
+    （`services/qanswer/__init__.py` 与 `tools/reconcile_index.py` 各有一句原文带
+    `session.commit()`），按子串计数会把解释本身数成违规。
+    """
+    return sum(
+        1
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "commit"
+    )
+
+
+def test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones() -> None:
+    """HTTP 侧的提交点从一处变成两处，且**只有**两处。
+
+    第二处不是「放宽」而是被语义逼出来的：问答的响应体在依赖 teardown 之后才产生，
+    沿用 `get_session` 那份 Session 会让线程读写一个已经 close 的 unit of work
+    （SQLAlchemy 的 Session 既非线程安全也非可重入）。要么端点自己持有一个并由答案线程提交，
+    要么把账推迟到下一次请求去补——后者就是「有答案没账」。
+
+    配额给**数量**而不只给位置：今天往 `api/chat.py` 再加一处 commit（例如「落完问题先提交一次」）
+    就会红，那正是要重新裁决的时刻——把 `qa_message` 两行拆成两个事务，兑现的是完全不同的承诺。
+    服务层同理：`services/**` 出现 commit 就是第三个提交点，红在这里而不是红在看板上。
+    """
+    workers_root = _SRC_ROOT / "workers"
+    worker_commits = 0
+    for path in sorted(_SRC_ROOT.rglob("*.py")):
+        commits = _commit_calls(path.read_text(encoding="utf-8"))
+        if path.is_relative_to(workers_root):
+            worker_commits += commits
+            continue
+        relative = str(path.relative_to(_SRC_ROOT))
+        quota = _COMMIT_QUOTA.get(relative, 0)
+        assert commits == quota, f"{relative} 提交了 {commits} 次，配额是 {quota}"
+
+    # 配额表里的文件被改名或删掉时，那条配额会静默失效（`get` 的默认值 0 顶上去），
+    # 于是「问答流有一处提交」这条裁决不再被任何断言守着。显式核对表本身还在覆盖真实文件。
+    stale = {name for name in _COMMIT_QUOTA if not (_SRC_ROOT / name).is_file()}
+    assert not stale, f"提交点配额表里有不存在的文件：{sorted(stale)}"
+    assert worker_commits == _WORKER_COMMIT_TOTAL, (
+        f"workers/ 的提交总数是 {worker_commits}，本表排除它的前提（共 {_WORKER_COMMIT_TOTAL} 处）"
+        "已不成立：要么那边改了边界，要么 `tests/test_workers_claim.py` 的逐文件配额表不在了"
+    )

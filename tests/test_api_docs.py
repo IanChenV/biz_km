@@ -12,6 +12,11 @@
 散在各用例里，因为两条断言（字段表、成功码）都要用同一发请求；`_CALLS` 的键集与运行时路由树
 对拍，所以**新增端点而不补 `_CALLS` 会红**——不是静默跳过，是红在「请求形状表少了这一端点」。
 
+问答（`POST /v1/chat/stream`，2026-12-13 步 P）把这件事又推了一格：它的「实际返回键集」不在
+响应体顶层，而在流里 `event: done` 那一帧。本文件因此按帧边界拆真响应再取键——仍然只读真响应，
+测试里没有第二份字段清单可抄。代价是一条**比不到的东西**要写清楚：SSE 的失败不改状态码，
+所以成功码那条断言对问答只核对「没被改成 201」，「这一发成没成」由「流里恰好一帧 done」承担。
+
 判据有两类，各自避开一种具体的假绿：**路由与字段**取自运行时对象（`app.routes` 的递归叶子、
 `route.dependant` 的依赖树、端点真返回的键集），不是从源码文本里 grep——后者会把 docstring
 里的说明也算成路由；**错误码**反过来必须走 AST 而不是 `AppError.__subclasses__()`，因为未被
@@ -45,11 +50,12 @@ from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
-from kb.llm.wiring import embedding_spec_from_settings
+from kb.llm.policy import model_chain
+from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS
 from storage_fakes import _StubStorage
-from stubs import SearchStub, StubEmbedder, identity_reranker
+from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker
 
 #: 文档落点。路径写在测试里而不是 CLI 参数：换位置是一次显式动作。
 DOC_PATH = Path(__file__).resolve().parents[1] / "docs" / "api.md"
@@ -130,8 +136,17 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
         tenant_id, user_id, kb_id = int(tenant.id), int(user.id), int(kb.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下五个端点里只有两个探针可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下六个端点里只有两个探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
+    # 问答那一发必须真走到终帧：字段表比的是 `done` 帧的键集，而终帧在 `answer()` 返回之后才投。
+    # 剧本按**档位模型链**逐名给（不是只给链首）：整链的名字只有 `model_chain(profile)` 知道，
+    # 只写链首的话，一旦降级分支被走到就是 `ChatStub.stream` 里的 KeyError——红话指向夹具而不是文档。
+    # 这里的档位与实际请求同源：夹具建的库不绑 `profile_id`，`resolve_profile` 因此回落到
+    # `default_profile_from_settings`（同一份 settings）。给库绑上档位时这一行要跟着改。
+    chat_script = {
+        name: [[ChatChunk("国内出差需提前一周申请。")]]
+        for name in model_chain(default_profile_from_settings(settings))
+    }
     app = create_app(
         settings,
         session_factory=factory,
@@ -146,6 +161,11 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         index_client=SearchStub(),
         embedder=StubEmbedder(spec=embedding_spec_from_settings(settings), log=[]),
         reranker=identity_reranker(),
+        # 这一格不是为了「让模型说话」——检索替身零命中，这一发走的是 `no_relevant_sources`
+        # 拒答，一次生成都不烧。它存在是因为**不注入就必须在装配生成客户端时拿到凭据**
+        # （`make_chat` → `require_dashscope_key()` 裸 `RuntimeError` → 500），
+        # 文档门禁于是变成「先配好百炼才能跑」，与上面那三格是同一条理由。
+        chat=ChatStub(chat_script),
     )
     try:
         yield _Live(
@@ -266,9 +286,14 @@ def _documented_table_keys(section: str, anchor: str, header: str) -> set[str]:
     return fields
 
 
-def _documented_data_fields(section: str) -> set[str]:
-    """取「`data` 字段：」之后紧挨着的那张表的第一列。"""
-    return _documented_table_keys(section, "`data` 字段：", "字段")
+def _documented_data_fields(section: str, anchor: str = "`data` 字段：") -> set[str]:
+    """取锚点行之后紧挨着的那张表的第一列。
+
+    锚点默认是普通响应的 `` `data` 字段：``；流式那一发传 `` `done` 帧字段：``。
+    **默认值不是省事，是让「新增一个普通端点」不必重复写锚点**——写锚点这件事只属于
+    形状不按信封走的那一个端点。
+    """
+    return _documented_table_keys(section, anchor, "字段")
 
 
 # ------------------------------------------------------------- 路由集与文档集
@@ -552,6 +577,23 @@ class _Call:
     #: 编码与 `Content-Type`，混用会让「这个端点收的是 multipart 还是 JSON」在门禁里看不出。
     #: 不叫 `json` 是为了不与文件顶部那个 `import json` 争读者。
     body: Callable[[_Live], Mapping[str, object]] | None = None
+    #: 流式端点：这一发的契约字段住在帧里，不能按「响应体顶层 `data` 的键」取。
+    #:
+    #: 它存在的理由不是「SSE 很特别」，而是**键集的来源不同**——普通端点的键集是响应体顶层
+    #: `data` 那一个对象的键，流式端点的键集是若干帧里 `event: done` 那一帧的 `data` 键。
+    #: 不分开就得在 `_live_data_fields` 里猜「这发是不是流」，而猜错的表现是把 `event: meta`
+    #: 的四个键当成契约字段表——文档立刻红，且红话看着像「文档写错了」。
+    #:
+    #: **它不改变传输方式**：请求仍走缓冲读（`response.text` 一次拿全）。两个理由。一是
+    #: 缓冲读不影响被测对象——`StreamingResponse` 的生成器照样逐帧产出，只是没人边到边处理。
+    #: 二是本机实测（2026-12-13, starlette TestClient）**`request()` 没有 `stream` 关键字**：
+    #: 传了直接 `TypeError`，要流式只能换 `client.stream(...)` 上下文管理器。为了门禁多引一套
+    #: 取响应的通路不值当——真流式的形状归 `test_api_chat.py` 与 `test_api_chat_server.py`。
+    stream: bool = False
+    #: 该端点「字段表」在文档里的锚点行。默认是普通响应的 `` `data` 字段：``；
+    #: 问答那一发指向 `` `done` 帧字段：``。判据仍是「锚点之后紧挨着的那张表的第一列」，
+    #: 不新增第二种解析——一个端点一份清单这件事对两种响应形状都成立。
+    anchor: str = "`data` 字段："
 
 
 #: 每个端点一发真请求的形状。**两条**断言共用这张表（响应字段表、成功状态码），所以它是一处
@@ -577,6 +619,14 @@ _CALLS: dict[str, _Call] = {
         identity=True,
         body=lambda live: {"query": "差旅报销", "kb_ids": [live.kb_id], "top_k": 3},
     ),
+    "POST /v1/chat/stream": _Call(
+        method="POST",
+        path="/v1/chat/stream",
+        identity=True,
+        body=lambda live: {"question": "差旅报销", "kb_ids": [live.kb_id]},
+        stream=True,
+        anchor="`done` 帧字段：",
+    ),
 }
 
 
@@ -596,20 +646,61 @@ def _send(live: _Live, call: _Call) -> httpx.Response:
     )
 
 
+def _sse_frames(text: str) -> list[tuple[str, dict[str, object]]]:
+    """按 SSE 的帧边界（空行）拆**真响应正文**，逐帧取 (事件名, data 对象)。
+
+    与 `api/stream.py:encode_sse` 的字节形状对拍，不引第三方 SSE 解析器：那一层解析规则
+    （多行 `data:` 拼接、注释行、`id:` / `retry:`）生产一个都不发，客户端按它写会写出
+    我们从不产生的分支。认不出的帧**直接红**——「一帧都没拆出来」如果退化成空集合，
+    字段表那条就变成「文档与空集比对」的假绿（本文反复在挡的正是这一族）。
+    """
+    frames: list[tuple[str, dict[str, object]]] = []
+    for block in text.split("\n\n"):
+        stripped = block.strip()
+        if not stripped:
+            continue
+        name = ""
+        payload = ""
+        for line in stripped.splitlines():
+            if line.startswith("event: "):
+                name = line[len("event: ") :]
+            elif line.startswith("data: "):
+                payload = line[len("data: ") :]
+        if not name or not payload:
+            raise AssertionError(f"SSE 帧缺事件名或缺 data：{block!r}")
+        parsed = json.loads(payload)
+        if not isinstance(parsed, dict):
+            raise AssertionError(f"SSE 帧的 data 不是对象：{payload!r}")
+        frames.append((name, parsed))
+    assert frames, "真响应里一帧 SSE 都没有"
+    return frames
+
+
 def _live_data_fields(live: _Live, call: _Call) -> set[str]:
     response = _send(live, call)
     if response.status_code != 200:
         raise AssertionError(f"{call.method} {call.path} 没跑成功：{response.status_code}")
+    if call.stream:
+        # 流式端点的契约字段住在终帧，不在响应体顶层。`done` 恰好一帧是端点自己的断言
+        # （`_frames` 在投完终帧就 return），这里重断一次是为了让「两帧 done」红在门禁里
+        # 而不是让后一帧静默覆盖前一帧。
+        done = [data for name, data in _sse_frames(response.text) if name == "done"]
+        assert len(done) == 1, f"真响应里的 done 帧应有恰好一帧，实得 {len(done)}"
+        return set(done[0])
     body = response.json()
     assert body["success"] is True
     return set(body["data"])
 
 
 def test_the_documented_response_fields_are_the_real_ones(live: _Live) -> None:
-    """每个端点各发一发真请求，文档的 `data` 字段清单必须逐字等于返回的键集。
+    """每个端点各发一发真请求，文档的字段清单必须逐字等于返回的键集。
 
     字段改名或加字段而文档不动，调用方按旧名解析拿到 `None`——那是最省的一种错法，
     因为「少了一个字段」与「这个端点从来没这个字段」在响应上完全同形。
+
+    「返回的键集」按端点的响应形状取两处：普通端点取信封 `data` 的键，流式端点取真流里
+    `event: done` 帧的 `data` 键（锚点由 `_Call.anchor` 指名）。两边都是**读真响应**，
+    测试里没有第二份字段清单——抄一份的话，改代码不改清单就会一直绿。
 
     顺带把请求形状表本身钉住：它必须与实际路由**同集**。少了这一句，「加了端点、文档也写了、
     但没进 `_CALLS`」会让字段表与成功码两条断言一起安静地跳过那个端点——门禁看着在跑，
@@ -623,9 +714,9 @@ def test_the_documented_response_fields_are_the_real_ones(live: _Live) -> None:
     )
 
     for key, call in _CALLS.items():
-        assert _documented_data_fields(sections[key]) == _live_data_fields(live, call), (
-            f"{key} 的响应字段表与实际不符"
-        )
+        documented = _documented_data_fields(sections[key], call.anchor)
+        actual_fields = _live_data_fields(live, call)
+        assert documented == actual_fields, f"{key} 的响应字段表与实际不符"
 
 
 def test_the_documented_success_status_is_the_real_one(live: _Live) -> None:
@@ -636,9 +727,14 @@ def test_the_documented_success_status_is_the_real_one(live: _Live) -> None:
     而按 200 判成功的客户端会把每一次上传都读成失败。反向同样静默——把某个已有端点从 200 改成
     204，键集断言会红，成功码断言在加了这条之后也会红。
 
-    判据取的是**文档里那一行**而不是常量：本轮四个端点全是 200，若测试里也写死 200，
+    判据取的是**文档里那一行**而不是常量：本轮六个端点全是 200，若测试里也写死 200，
     这条就退化成「真响应是不是 200」的行为用例（那一层归 `test_api_documents.py`），
     而不是「文档有没有说谎」。
+
+    问答那一发让「200」的含义变窄，得单独说清这条**比不到什么**：流式响应在首帧之后就再也没有
+    改状态码的机会，一次 `model_call_failed` 照样是 `200` + 一串帧。所以这里对问答只核对
+    「成功路径没被改成 201」；「这一发到底成没成」住在 `_live_data_fields`——那里要求流里
+    恰好一帧 `done`，只投出 `error` 帧的流会在那一条红，而不是在这里绿。
     """
     sections = _documented_endpoints(_doc())
 

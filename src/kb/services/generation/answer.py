@@ -97,6 +97,7 @@ def answer(
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
     on_call: Callable[[CallReport], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
     on_answer: Callable[[AnswerOutcome], None] | None = None,
     on_drop: Callable[[Dropped], None] | None = None,
     on_embed: Callable[[BatchReport], None] | None = None,
@@ -110,8 +111,12 @@ def answer(
     本函数**只 flush 不 commit**，也不新建 `QaMessage`：落库与提交仍归调用方的 unit of work
     （与 `workers/runner.py` 同一口径，一处一个事务）。
 
-    **四条观测缝（`on_call` / `on_answer` / `on_drop` / `on_embed`）默认 None**——本笔改的是
-    「能不能拿到账」，不是「默认就发」。四条各管一件事，别互相顶替：
+    **五条注入缝默认 None，但只有四条是观测缝**——`on_call` / `on_answer` / `on_drop` /
+    `on_embed` 记的是账，`on_delta` 吐的是**给用户看的正文**，两者不能混成一组：
+    账由 `on_answer` 一次交清（它是**唯一**的结算点），delta 只是同一段文字的分块外吐，
+    拿 delta 拼接串当落库口径就等于让「客户端收到的」与「库里存的」各算一遍。
+    P6 的 SSE 端点同时用这两类（`api/chat.py`）。四条观测缝本笔改的是「能不能拿到账」，
+    不是「默认就发」，`on_delta` 同样默认不发。四条各管一件事，别互相顶替：
     `on_embed` 是查询向量那一跳（透传给 `retrieve_by_text(on_report=)`，签名早已有之），
     `on_call` 是生成链每一跳，`on_answer` 是**唯一**的结算点，`on_drop` 是引用回查逐条。
     `on_drop` **逐条发、不折集合不折计数**（定案 8）：`all_citations_dropped` 只在「全丢」时
@@ -202,6 +207,7 @@ def answer(
         sleeper=sleeper,
         rng=rng,
         on_call=on_call,
+        on_delta=on_delta,
         on_answer=on_answer,
     )
 

@@ -31,7 +31,8 @@
    （由 `workers/hop_index.py` 在同一次事务里派发）。因此 CLAUDE.md 规矩 13（索引侧读要显式
    `Strong`）在本模块**根本不适用**——本模块不读索引。这件事值得写死，因为「激活」这个名字
    很容易让人以为它顺手要把索引翻一下。
-5. **只 flush 不 commit**（规矩 5）。worker 侧唯一的提交点是 `workers/runner.run_once`；
+5. **只 flush 不 commit**（规矩 5）。worker 侧的提交点全部住在 `workers/` 里，由
+   `tests/test_workers_claim.py` 的事务配额表按数量钉；
    在这里提交会把同批别的未结算写入一起落掉，并把「激活 + 派发」的原子性拆成两半。
 
 判据一律是**回读**而不是 rowcount（规矩 12）：`values(is_active=True)` 对一行本就 active 的记录，

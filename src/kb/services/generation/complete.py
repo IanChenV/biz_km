@@ -146,6 +146,7 @@ def complete(
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
     on_call: Callable[[CallReport], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
     on_answer: Callable[[AnswerOutcome], None] | None = None,
 ) -> AnswerOutcome:
     """已装配的证据 → 一条可直接落 `qa_message` 的答案账目。
@@ -166,6 +167,20 @@ def complete(
     就在最难复现的那一档上破了（拒答恰恰是看板最想看的那几条）。
     `on_call` 直接透传给 `_generate`，与 `reports.append` 共用同一个记录点——
     两个注入位各自接 `stream_chat(on_report=)` 会出现「一份账发两遍、另一份漏发」。
+
+    `on_delta` 是**逐块外吐**的接缝（P6 的 SSE 端点消费），三条口径绑在它身上：
+
+    - **发射点只有 `_generate` 里那一处**，紧跟在 `pieces.append(text)` 之后。从
+      `stream_chat` 那一层发要重抄一遍 `chunk_text` 的判据，于是「什么算正文」有两个真值来源，
+      而 usage-only 块与思考块恰好落在那个判据的边界上（`llm/chat.py` 口径 3、5）。
+    - **它不参与聚合**：落库与终帧只用 `on_answer` 交出的 `AnswerOutcome`。让 delta 通道
+      也能结算，就会有一个「客户端看到的」与「库里存的」分叉的窗口。
+    - **话术类拒答一律不发 delta**：`context_overflow` 与 `model_exhausted` 两条早退
+      分别排在 `_generate` 之前与「一个字都没吐」之后，`no_relevant_sources` /
+      `all_citations_dropped` 在 `answer()` 里就结了。于是「一个 delta 都没收到、
+      终帧带着话术」是合法形状，前端必须能只靠 `done` 渲染。唯一的例外是
+      `stream_aborted`——它的 delta 拼接串**等于**正文（那半截是真吐出来的）。
+      这条恒等关系由 `tests/test_generation_delta.py` 直接断，不靠这段注释。
     """
     requested = chain.models[0]
     codes: list[str] = list(prefilled_codes)
@@ -207,6 +222,7 @@ def complete(
             sleeper=sleeper,
             rng=rng,
             on_call=on_call,
+            on_delta=on_delta,
         )
     except ModelCallError as exc:
         if exc.action is not Action.REFUSE_WITH_SOURCES:
@@ -281,6 +297,7 @@ def _generate(
     sleeper: Callable[[float], None],
     rng: Callable[[], float],
     on_call: Callable[[CallReport], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> _Generated:
     """把整条流跑完，攒正文与计费数，并取出「实际跑通的是哪个模型」。
 
@@ -289,6 +306,10 @@ def _generate(
 
     这里**不做任何拒答判断**：裁决需要知道攒下了多少正文，而那只有循环结束（或中断）之后
     才知道。把两件事分开的另一个好处是 `_generate` 没有任何分支依赖拒答码表。
+
+    `on_delta` 在 `pieces.append(text)` 之后发，**顺序承重的理由与 `recorded` 那条一样**：
+    先攒后发，delta 通道就只能看到「已经算进正文的那一段」，于是「外吐串是落库正文的前缀」
+    在结构上成立。反过来发就有个窗口——客户端收到了一个字，而那个字因为随后中断没进 `content`。
     """
     pieces: list[str] = []
     reports: list[CallReport] = []
@@ -326,6 +347,13 @@ def _generate(
             text = chunk_text(chunk)
             if text:
                 pieces.append(text)
+                # 唯一的 delta 发射点，且**判据只有这一个 `if text:`**：思考块与 usage-only
+                # 块在这里天然不发（前者在 langchain 的转换里就被丢掉、后者 `chunk_text` 判空，
+                # 见 `llm/chat.py` 口径 3 与 5），帧层因此不需要再过滤一遍（`api/stream.py`
+                # 的 `delta_frame` 是哑管道）。不包 try/except 与 `recorded` 同一口径——
+                # 注入位只接受 `api/stream.py` 的 `DeltaRelay.offer`（永不抛）或等价产物。
+                if on_delta is not None:
+                    on_delta(text)
             counted = chunk_usage(chunk)
             if counted is not None:
                 usage = usage.merged(counted)

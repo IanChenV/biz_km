@@ -26,7 +26,9 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 `tests/test_mainline_stack_server.py` 4 passed）。
 两个身份头**必须恰好出现一次**：重复即 422，不按「取第一条」放行——网关若追加而不覆盖，
 客户端就能挑走身份，而写端点会把它落进 `created_by` 与 `owner_dept_id`。
-检索、问答、后台仍没有 HTTP 入口。导入链路**已经通到进程里**（2026-12-13 步 K）：五个 kind 全部注册进
+检索与问答**已有 HTTP 入口**（2026-12-13 步 O / 步 P）：`POST /v1/search` 与 SSE 端点
+`POST /v1/chat/stream`，两条各在一次性隔离栈上真跑过（真 MySQL + 真 RustFS + 真 Milvus standalone +
+真百炼）。后台与授权写端仍没有入口。导入链路**已经通到进程里**（2026-12-13 步 K）：五个 kind 全部注册进
 `processes/worker.py:build_handlers`，排点补齐三条（PARSE 排 CHUNK、EMBED 结算后排 INDEX、
 受理同一事务派发首版主体集），于是一篇文档从 `POST /v1/documents` 的字节到「能被引用」在真进程形状里
 跑得通，且 2026-12-13 步 L 起在四件真依赖上跑通过（同一批用例另有一次性真进程 `kb.processes.worker`
@@ -64,9 +66,10 @@ Web 侧的地基（同步 Session 装配、身份接缝、统一信封）与 wor
 参数校验 / 次数与墙钟）全在我们手里。业务系统第一版是**演示数据**（`services/agent/tools/mock.py`），
 它自报 `simulated`，所以每条涉假数据的答案在账目上都是 degraded——「生产还在用假数据」是运行时读数，
 不是靠人记住的注释。**那一轮还没有**业务 REST 端点（只有 `GET /v1/whoami` 一条只读接缝消费者）；
-P6 第二轮补上了导入侧的 `POST /v1/documents`，检索与问答侧仍是零。图的出口形状也仍是跑完返回一个
+P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `POST /v1/search` 与问答
+`POST /v1/chat/stream`（后者同时是 `qa_session` / `qa_message` 的第一个写者）。图的出口形状也仍是跑完返回一个
 `AgentOutcome`——worker 入口（P6 第一轮）已就位，步 K 起它注册的是导入链那五个 kind，
-**不含**问答（问答没有 job kind，它是查询侧端点，仍没有 HTTP 入口）。
+**不含**问答（问答没有 job kind，它是查询侧端点，2026-12-13 步 P 起走 SSE 出口）。
 **P5 第一轮给这条链加的是「量它的那把尺」与「把账送出去」**：一条金标用例链在 Lite 上驱动生产入口跑完
 「问题 → 带角标的答案」并钉死十五格读数，索引与真相源第一次有了只读的对账探针（三态 + 退 0/1/2 的 CLI，
 报「索引 ≠ MySQL」而不是替你补排），`load_citations` 算出却从没出门的 `DropReason` 八类现在逐条成结构化日志事件。

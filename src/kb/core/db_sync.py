@@ -26,11 +26,19 @@ B 端点走没有的那条，且两边都能跑绿。所以本轮把它收敛成
    而且「测试顺序相关」的失败极难归因。现在是显式装配 + 依赖注入：`create_app(session_factory=…)`
    注入即生效，**且注入的 engine 不由应用 dispose**（谁开的谁关，与 `tools/reconcile_index.py`
    同一条口径）。
-4. **提交点在 `get_session`，服务层继续只 flush。** 本仓第一次有人 commit，因此要钉的坏形状是
-   「异常路径提交了半套」（清单里那条红）与「没 close」（连接不还池，表现为排队而不是报错）。
-   **不包括「异常路径没 rollback」**——`close()` 隐式回滚兜着，删掉那句不会红（实测，见
-   `get_session` 的注释）。也不动服务层的 flush：worker 那条「写块与记 job 进度在同一个 unit of
-   work 里」的边界一旦被挪，红的是 `tests/test_workers_claim.py` 的事务配额表。
+4. `get_session` 覆盖普通请求，而 HTTP 侧今天有**两处**提交点。第二处是
+   `api/chat.py` 的答案线程：问答的响应体在依赖 teardown **之后**才产生（Starlette 0.106+ 的语义），
+   让线程复用 `get_session` 那份 Session 等于读写一个已经 close 的 unit of work，而 SQLAlchemy 的
+   `Session` 既非线程安全也非可重入。所以那条旧口径「HTTP 侧唯一提交点」在 2026-12-13 改成两处，
+   并由 `tests/test_app.py::test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`
+   按**数量**钉死（配额表 `{core/db_sync.py: 1, api/chat.py: 1}`，`workers/` 另有一张）。
+   推论：**新写端点不要照抄 `api/chat.py`**——它是流式响应逼出来的例外，不是给「我也想在流里写库」
+   开的口子；理由与三条线程口径见 `.claude/rules/http-entry.md`。
+
+   本决定原来要钉的坏形状不变：「异常路径提交了半套」（清单里那条红）与「没 close」
+   （连接不还池，表现为排队而不是报错）。**不包括「异常路径没 rollback」**——`close()` 隐式回滚兜着，
+   删掉那句不会红（实测，见 `get_session` 的注释）。也不动服务层的 flush：worker 那条「写块与记
+   job 进度在同一个 unit of work 里」的边界一旦被挪，红的是 `tests/test_workers_claim.py` 的配额表。
 """
 
 from __future__ import annotations

@@ -1,0 +1,399 @@
+r"""`POST /v1/chat/stream`：问答的流式出口，也是 `qa_message` 的第一个写者。
+
+链路的另一半早就在（`services/generation/answer.py`），缺的是这个装配点。它要同时定下四件
+「只在端点才知道」的事：**session 归谁、首字前的失败长什么样、账在什么时候落、断流之后落不落**。
+
+一、session 从交给线程那刻起只归线程（规矩 5 的两处提交点之一）
+
+带 yield 的依赖在响应体开始消费**之前**就退出了（Starlette 0.106+ 的语义，实测前提 1），所以
+`get_session` 那一格在这个端点上只做**读**（解析档位），它 commit 的是一个只读事务。写的那半
+另起一个 Session：`app.state.session_factory()` 现造，交给答案线程，端点手里一份都不留。
+
+这不是「换个地方拿 Session」，是本轮唯一一处**主动偏离** HTTP 侧旧口径的地方，理由写在
+`core/db_sync.py` 决定 4 与 `.claude/rules/http-entry.md`：流式响应的生命周期比依赖长，
+要么端点自己持有一个，要么把账推迟到下一次请求去补——后者就是「有答案没账」。
+
+三条跟着来的硬口径：
+
+- **不把 `actor.session` 递给线程。** `ActorContext.session` 是 `get_actor` 依赖注入的那个请求
+  Session，它已经 commit + close 了。线程只用 `actor` 里的三个身份标量与 `principal_view`
+  （主体集在请求期就物化好了，不占 session）。读错那一格的表现是
+  「Session 在另一个线程里被复用」—— SQLAlchemy 的 Session 既非线程安全也非可重入。
+- **提交点只有一个，且排在终帧之前**（`RelayDone` 的 docstring：先落账再交帧）。反过来写，
+  客户端会拿着一个还没提交的 `session_id` 去查历史。
+- **`except BaseException`**，与 `get_session` 同一读法：线程里没有任何人接得住异常，
+  而 anyio 的取消、`MemoryError` 都不在 `Exception` 里。
+
+二、首字之前的失败**不进帧**
+
+端点返回 `StreamingResponse` 之前先同步 peek 队首（`_await_head`）。是失败就原样 raise，
+由 `register_error_handlers` 落成统一信封 + 正确状态码——那时还没有响应体，规矩 20 不破。
+peek 等到的是 `RelayHead` 才开流。于是同一次失败有两条出口，且**分界线是明确的**：
+问答两行还没落住（会话不存在、越权、缺凭据、索引开不出来）⇒ 信封；已经落住 ⇒ `error` 帧。
+形状词汇两边共用 `core/errors.py:failure_reads`，所以不会出现「信封说 A、帧里说 B」。
+
+三、客户端走了，账还是要落
+
+生成器的 `finally` 只 `relay.stop()`（set 旗标），**不等线程、不取消线程**。答案线程照旧跑完
+`answer()` 并 commit 那两行。这是对早前草稿「宁缺半账」的改判：指针给规矩 10——留痕不许静默，
+而一次已经烧掉 embedding 与生成的问答，其账目恰恰是「为什么这次没答上来」的唯一证据。
+代价要说清：断流后我们仍在上游继续读完整段（`is_retryable(stream_started=True)` 已锁死不重试，
+但没有「客户端走了就掐上游」这回事），那笔 token 已经花了。
+
+四、`on_delta` 交的是 `DeltaRelay.offer` 的适配器，**永不抛**
+
+前提 4：`complete.py` 外面那个 `except Exception` 会把任何从注入位逃出来的异常收成
+`stream_aborted`，于是「我们的队列满了」会被记成「上游断了」。队列有界（容量 1）是有意的，
+满了就等一拍再看停止旗标，而不是丢弃、也不是扩容。
+
+`def` 而不是 `async def`：与 `/readyz`、`/v1/search` 同一条理由——同步 driver 与同步模型客户端
+会阻塞事件循环，`def` 端点由 starlette 丢进线程池。
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Annotated
+
+from fastapi import APIRouter, Body, Request
+from fastapi.responses import StreamingResponse
+
+from ..core.config import Settings
+from ..core.db_sync import SessionDep
+from ..core.logging import bind_request_context, clear_request_context, get_logger
+from ..db.models.common import BIGINT_SIGNED_MAX
+from ..db.models.enums import MessageRole
+from ..llm.policy import model_chain
+from ..llm.wiring import read_retry_policy_from_settings, timeout_policy_from_settings
+from ..services.acl.index_state import acl_version_of
+from ..services.agent.tools.kb_search import MAX_QUERY_CHARS
+from ..services.generation import answer as run_answer
+from ..services.qanswer import (
+    build_sink_callbacks,
+    load_qa_session,
+    next_ordinal,
+    open_qa_session,
+    record_answer,
+    record_question,
+)
+from ..services.retrieval.config import RetrievalConfig
+from .fields import RequestId
+from .identity import ActorDep
+from .stream import (
+    SSE_MEDIA_TYPE,
+    SSE_RESPONSE_HEADERS,
+    DeltaRelay,
+    RelayDelta,
+    RelayDone,
+    RelayFailure,
+    RelayHead,
+    delta_frame,
+    done_frame,
+    error_frame,
+    meta_frame,
+)
+from .wiring import (
+    EmbedderDep,
+    borrowed_index_client,
+    make_chat,
+    make_reranker,
+    resolve_profile,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session, sessionmaker
+
+    from ..domain.model_profile import ModelProfile
+    from ..llm.chat import ChatClient
+    from ..llm.embeddings import Embedder
+    from ..services.qanswer import QaSinks
+    from ..services.retrieval.principals import PrincipalView
+    from ..services.retrieval.rerank import Reranker
+
+router = APIRouter(tags=["chat"])
+logger = get_logger(__name__)
+
+#: 答案线程的名字前缀。带上它不是好看：`threading.enumerate()` 出现在 py-spy 与
+#: faulthandler 的转储里时，「有一串叫 `kb-chat-*` 的线程挂在 MySQL 上」就是断流与慢查询的
+#: 第一现场，而一条匿名 `Thread-7` 什么也说不出来。
+_THREAD_PREFIX = "kb-chat"
+
+#: 终帧里的角色。它**不是**从 `AnswerOutcome` 或请求里推出来的，而是指向 `record_answer` 写进
+#: 那一列的同一个枚举成员：帧与行说的是同一个角色，靠的是共用 `MessageRole.ASSISTANT`，
+#: 不是靠两处都写 `"assistant"`——字面量那份会随枚举改名而静默对不上号（规矩 10 的同族）。
+_ANSWER_ROLE = MessageRole.ASSISTANT.value
+
+
+@dataclass(frozen=True, slots=True)
+class _Turn:
+    """一次问答要的全部东西，在**端点体内**算好，之后线程只读不写。
+
+    为什么不把 `Request` 递进线程：请求对象的生命周期归 HTTP，线程持有它等于在读一个
+    可能已经被回收的对象（`request.app.state` 今天还活着，但 `request.state` 那一格不是契约）。
+    所以这里逐项翻成标量与值对象——多写一次显式投影，换来「线程能碰的东西全都看得见」。
+
+    `index_injected` 单独一格而不是把 `Request` 留下：索引客户端必须**在线程里**开
+    （见 `wiring.borrowed_index_client`），而「用注入的替身还是现开」这件事只有装配根知道。
+    """
+
+    factory: sessionmaker[Session]
+    relay: DeltaRelay
+    settings: Settings
+    sinks: QaSinks
+    tenant_id: int
+    owner_id: int
+    request_id: str
+    question: str
+    session_id: int | None
+    kb_ids: tuple[int, ...]
+    profile: ModelProfile
+    #: 请求期就物化好的主体视图（`ActorContext` 里那一格，frozen 值对象）。跨线程递它而不是
+    #: 递 `actor.session`：视图已经是**结果**，不再需要数据库。
+    principal_view: PrincipalView
+    chat: ChatClient
+    embedder: Embedder
+    reranker: Reranker
+    index_injected: object | None
+
+
+@router.post("/v1/chat/stream")
+def chat_stream(
+    request: Request,
+    actor: ActorDep,
+    session: SessionDep,
+    embedder: EmbedderDep,
+    question: Annotated[str, Body(min_length=1, max_length=MAX_QUERY_CHARS)],
+    session_id: Annotated[int | None, Body(gt=0, le=BIGINT_SIGNED_MAX, strict=True)] = None,
+    kb_ids: Annotated[list[RequestId] | None, Body()] = None,
+) -> StreamingResponse:
+    """一个问题 + 一个会话 → 一串 SSE 帧，顺带把问答两行落进 MySQL。
+
+    入参只有三个，分界线与 `/v1/search` 逐字相同：`kb_ids` 说的是「在哪些库里找」，
+    主体集由 `ActorDep` 在请求期物化好，**请求体里没有任何主体、部门、标签字段**。
+    `session_id` 缺省即开新会话（新会话的 id 只在 `meta` 帧里出现，所以断流的客户端
+    至少拿到一次），带值即续聊，归属不符则是 404 而不是帧。
+
+    两个 id 入参都是**严格**整数形状（元素判据与 `/v1/search` 共用 `api/fields.py:RequestId`）：
+    宽松模式下 `{"kb_ids": [true]}` 会静默变成 `[1]`，把服务层那道专门挡布尔的闸绕过去；
+    `{"session_id": true}` 同理会被读成「续聊会话 1」而不是被拒。
+
+    四件事都排在返回响应之前，各自挡一种坏法：
+
+    1. `resolve_profile`——档位决定链首与预算，「装配就错了」必须早于任何写入。
+    2. `load_qa_session`——越权/不存在的会话**根本不该起线程**。这也是那条 404 走信封的
+       唯一原因：此时一个字节都还没发出去。
+    3. `make_chat` / `make_reranker`——缺凭据在这里抛裸 `RuntimeError`（→ 500），
+       于是「部署没配好」不会变成一帧 `error`。
+    4. `_await_head`——见模块 docstring 第二节。
+
+    **本轮未挡的一种输入**：`question=" "`（只有空白）能过 `min_length=1`，于是白烧一次
+    embedding。`/v1/search` 同形，两处一起收进 `rules/http-entry.md` 的未收口项，
+    不在这里单边加一道闸——那会让两个入口对同一个服务层给出不同的话。
+    """
+    settings: Settings = request.app.state.settings
+    ids = tuple(kb_ids or ())
+
+    profile = resolve_profile(session, settings=settings, tenant_id=actor.tenant_id, kb_ids=ids)
+    if session_id is not None:
+        load_qa_session(
+            session, tenant_id=actor.tenant_id, owner_id=actor.actor_user_id, session_id=session_id
+        )
+
+    relay = DeltaRelay()
+    turn = _Turn(
+        factory=request.app.state.session_factory,
+        relay=relay,
+        settings=settings,
+        sinks=build_sink_callbacks(),
+        tenant_id=actor.tenant_id,
+        owner_id=actor.actor_user_id,
+        request_id=actor.request_id,
+        question=question,
+        session_id=session_id,
+        kb_ids=ids,
+        profile=profile,
+        principal_view=actor.principal_view,
+        chat=make_chat(request, profile),
+        embedder=embedder,
+        reranker=make_reranker(request, profile),
+        index_injected=request.app.state.index_client,
+    )
+    # `daemon=True` 不是省事：停机时不 join 一条还在读上游的线程，否则优雅停机的下界
+    # 就是 `llm_total_budget_seconds`。代价要写明——SIGTERM 之后**正在跑的那次问答会丢账**
+    # （线程随进程一起没，事务从未提交）。它与「客户端走了、账照落」不是一回事：后者是进程
+    # 活着时同一个线程跑完，前者没有地方能跑完。本轮接受这个范围。
+    threading.Thread(
+        target=_run_turn, args=(turn,), name=f"{_THREAD_PREFIX}-{turn.owner_id}", daemon=True
+    ).start()
+
+    head = _await_head(relay)
+    return StreamingResponse(
+        _frames(
+            relay,
+            head,
+            # `model_chain(profile)[0]` 与 `complete()` 里的 `chain.models[0]` 是同一个表达式、
+            # 同一个输入，所以首帧说的「你以为在用谁」与终帧的 `requested_model` 恒等
+            model=model_chain(profile)[0],
+            acl_version=acl_version_of(turn.principal_view.refs),
+        ),
+        media_type=SSE_MEDIA_TYPE,
+        headers=SSE_RESPONSE_HEADERS,
+    )
+
+
+def _await_head(relay: DeltaRelay) -> RelayHead:
+    """同步等首帧的原料。**这是全仓唯一一处「响应已经开始之前还可以改状态码」的窗口**。
+
+    `take()` 不带 timeout：这里没有入口级 deadline（与 `DeltaRelay.take` 记的是同一笔欠账，
+    要加得先给 `run_call` 装总预算），所以「端点压着不放」的上界是上游自己的超时。
+    """
+    event = relay.take()
+    if isinstance(event, RelayFailure):
+        # 原样上抛，不翻译：状态码与 code 由 `register_error_handlers` 按异常本体定，
+        # 在这里折成 `internal_error` 就把一次 404 说成了 500
+        raise event.error
+    if not isinstance(event, RelayHead):
+        # 只有「线程在写两行之前就投终局」才会走到这里，那是我方的顺序 bug（规矩 21）
+        msg = "问答线程在首帧之前投了别的东西"
+        raise RuntimeError(msg)
+    return event
+
+
+def _frames(relay: DeltaRelay, head: RelayHead, *, model: str, acl_version: int) -> Iterator[str]:
+    """把通道里的事件渲染成帧。**除了 `finally` 那句 `stop()`，这里不做任何业务判断。**
+
+    `finally` 在客户端断开时由 starlette 关生成器触发（`GeneratorExit`），它**只**封口：
+    不 join、不取消、不回滚——账由线程落，理由见模块 docstring 第三节。
+
+    一次 `RelayFailure` 或 `RelayDone` 之后立刻 `return`，于是「终帧之后还有 delta」
+    在结构上不成立（封口之后线程再投也进不来）。
+    """
+    try:
+        yield meta_frame(
+            session_id=head.session_id,
+            message_id=head.message_id,
+            model=model,
+            acl_version=acl_version,
+        )
+        while True:
+            event = relay.take()
+            if event is None:  # 只有带 timeout 的 take 会回 None，本端点不带
+                continue
+            if isinstance(event, RelayDelta):
+                yield delta_frame(event.text)
+            elif isinstance(event, RelayDone):
+                yield done_frame(outcome=event.outcome, role=event.role, ordinal=event.ordinal)
+                return
+            elif isinstance(event, RelayFailure):
+                yield error_frame(event.error)
+                return
+            else:
+                # 第二次 `RelayHead`：两行落了两次，账已经不可信了，续着流装没事更糟
+                msg = "问答线程投了第二个首帧"
+                raise RuntimeError(msg)
+    finally:
+        relay.stop()
+
+
+def _run_turn(turn: _Turn) -> None:
+    """答案线程的正文：**一个事务、一个提交点、一条失败出口**。
+
+    顺序是承重的，三处各挡一件事：
+
+    - `next_ordinal` 锁住父会话行**之后**才写两行 ⇒ `(session_id, ordinal)` 的唯一约束退化为
+      兜底而不是第一道闸（`records.py` 口径 3）。代价写在同一处：那把锁横跨整段生成。
+    - `RelayHead` 排在 `answer()` **之前**：`meta` 帧必须早于任何正文，否则断流的客户端
+      拿到一串没主的 delta。
+    - `commit()` 排在 `RelayDone` **之前**：反过来就是「客户端查一条还没提交的会话」。
+
+    索引客户端在本线程里开（`borrowed_index_client`）——HTTP 依赖那一份早就关掉了。
+    """
+    session = turn.factory()
+    try:
+        bind_request_context(turn.request_id)
+        with borrowed_index_client(turn.index_injected, turn.settings) as index:
+            _settle_turn(turn, session, index)
+    except BaseException as exc:  # 线程里没有任何人接得住，转成事件是这条链唯一出口
+        session.rollback()
+        # 两条日志的关系：首帧之前失败时，端点也会把那一个异常交给 handler 记一次
+        # （`app_error`）。这里这一条说的是「线程侧已经知道这次问答废了」，受众不同，不合并。
+        # 只记类型名：异常文本可能带 SQL 与用户正文（`failure_reads` 同一判据）。
+        logger.warning("chat_turn_failed", error_type=type(exc).__name__)
+        turn.relay.offer(RelayFailure(exc))
+    finally:
+        clear_request_context()
+        session.close()
+
+
+def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
+    """会话行 → 问题行 → 首帧 → 生成 → 答案行 → 提交 → 终帧。"""
+    session_id = (
+        turn.session_id
+        if turn.session_id is not None
+        else open_qa_session(
+            session,
+            tenant_id=turn.tenant_id,
+            owner_id=turn.owner_id,
+            profile_id=turn.profile.profile_id,
+            kb_ids=turn.kb_ids,
+            title_seed=turn.question,
+        )
+    )
+    ordinal = next_ordinal(session, tenant_id=turn.tenant_id, session_id=session_id)
+    question_id = record_question(
+        session,
+        tenant_id=turn.tenant_id,
+        session_id=session_id,
+        ordinal=ordinal,
+        content=turn.question,
+    )
+    turn.relay.offer(RelayHead(session_id=session_id, message_id=question_id))
+
+    outcome = run_answer(
+        turn.question,
+        session=session,
+        index=index,
+        embedder=turn.embedder,
+        chat=turn.chat,
+        profile=turn.profile,
+        principal_view=turn.principal_view,
+        tenant_id=turn.tenant_id,
+        config=RetrievalConfig.from_settings(turn.settings),
+        # 两个旋钮各自独立传同一个值对象：读侧只有一条重试预算（`llm/wiring.py` 那条硬编码为 1
+        # 的口径），而**参数是两个**这件事本身是承重的——合成一个，「把 embedding 的重试调小」
+        # 会顺手改掉生成的重试（`answer.py` 口径 4）。
+        retry=read_retry_policy_from_settings(turn.settings),
+        embed_retry=read_retry_policy_from_settings(turn.settings),
+        timeout=timeout_policy_from_settings(turn.settings),
+        reranker=turn.reranker,
+        kb_ids=turn.kb_ids,
+        on_delta=_delta_sink(turn.relay),
+        **turn.sinks.as_kwargs(),
+    )
+
+    answer_ordinal = ordinal + 1
+    record_answer(
+        session,
+        tenant_id=turn.tenant_id,
+        session_id=session_id,
+        ordinal=answer_ordinal,
+        outcome=outcome,
+    )
+    session.commit()
+    turn.relay.offer(RelayDone(outcome=outcome, role=_ANSWER_ROLE, ordinal=answer_ordinal))
+
+
+def _delta_sink(relay: DeltaRelay) -> Callable[[str], None]:
+    """`on_delta` 的生产绑定：**只投不抛**。写成本地函数而不是 lambda，是为了让
+    「这里没有任何 try/except」这件事在源码上可读（前提 4 的整个论证就挂在那一句上）。
+    """
+
+    def offer(text: str) -> None:
+        relay.offer(RelayDelta(text))
+
+    return offer
+
+
+__all__ = ["router"]

@@ -1,9 +1,10 @@
 # API 文档
 
 本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）**、
-**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的第一件事（检索端点）**：
-三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`。
-问答（SSE）、授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
+**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的前两件事（检索端点 + 问答流式端点）**：
+三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`
++ SSE 端点 `POST /v1/chat/stream`（它同时是 `qa_message` 的第一个写者）。
+授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -50,18 +51,25 @@
 
 ## 错误码
 
-**今天的五个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+**今天的六个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
 出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
 所以「按未知错误处理」的兜底分支仍然必须留着）。
 
-下面 `retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三行只由
-`POST /v1/search` 产出（2026-12-13 步 O 从下一节搬上来），其余各行由四个既有端点产出。
+下面 `retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三行由检索一跳产出
+（2026-12-13 步 O 从下一节搬上来），其余各行由另外五个端点产出——三个只读探针、
+`POST /v1/documents`、`POST /v1/chat/stream`。**三行是例外，各自要说一句**：
+`embedding_response_invalid` 也在 步 O 就该搬（检索一跳刻意不降级形状错的 embedding 响应，
+2026-12-13 步 P 补上这一步的漏）；`model_call_failed` 与 `generation_unavailable` 今天不在信封里，
+只在 `POST /v1/chat/stream` 的 `error` **帧**中。搬的理由不是「多了一个可达端点」那么轻——
+第二张表唯一在提供的事实是「调用方今天不必为它写分支」，而问答一旦上流，
+「上游彻底失败」就成了每个接入方必须分得出「答案被降级 / 答案没跑成」的那一格。
+分界判据（两行落住没有）写在 `### POST /v1/chat/stream` 的「失败分界」里。
 
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
 | `permission_denied` | 403 | `PermissionDeniedError` | `principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权），文案逐字相同 |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库。**与「别的租户的库」逐字同句**（否则 kb id 可枚举） |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种），否则 kb id 与会话 id 都可枚举 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
@@ -69,6 +77,9 @@
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
 | `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | 索引侧失败（集合未 load、RPC 超时、服务端拒绝）。**不是「没查到」**：召回为空是 200 加空 `chunks` |
+| `embedding_response_invalid` | 502 | `EmbeddingResponseError` | 上游回了**对不上形状**的 embedding 响应。检索一跳刻意不降级它（形状看不懂时降级只会把故障藏得更深，`ask.py` 口径 2），于是它穿过 `/v1/search` 的 200 分支直达信封。同族码在 `POST /v1/chat/stream` 走 `error` 帧 |
+| `model_call_failed` | 502 | `ModelCallError` | 上游一跳彻底失败（重试预算走完，或分类判不可重试）。今天只在 `POST /v1/chat/stream` 的 `error` **帧**里出现，信封里没有它 |
+| `generation_unavailable` | 502 | `GenerationUnavailableError` | 生成在吐出第一个字之前中断且一个字都没有（有半截正文时是 `stream_aborted` 拒答，不是 502）。同上，只在 `error` 帧 |
 | `retrieval_config_error` | 500 | `RetrievalConfigError` | 检索参数互相矛盾（候选宽度窄于最终条数、`ef` 小于 `limit`、`rrf_k` 非正、档位与集合维度对不上等）。`detail` 带冲突双方取值，`message` 不带 |
 | `index_shape_error` | 500 | `IndexShapeError` | 索引返回值形状漂移（主键不在顶层、不是「每条查询一组」的嵌套结构、空向量）。**不能靠重试解决**，也不降级 |
 | `internal_error` | 500 | `Exception` | 未知异常。**无对应异常类**，`message` 恒为「服务内部错误」，原文只进日志 |
@@ -97,7 +108,8 @@
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
 就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
-代码（问答与授权写端还没挂；解析 / 分块 / 激活三个 handler 已交付**且已接进 worker 注册点**，
+代码（问答端点 2026-12-13 步 P 已挂上，本表剩下的因此只有三类：授权写端那一族、机器人 / Agentic
+那一族、以及 worker 侧那一族；解析 / 分块 / 激活三个 handler 已交付**且已接进 worker 注册点**，
 但那是 worker 进程，不产出 HTTP 响应信封——那一族码的下场是 `ingest_job.last_error`）。
 列在这里而不是删掉，是为了让「加一个错误类而漏写文档」当场红
 （新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
@@ -110,12 +122,9 @@
 | `app_error` | 400 | `AppError` | `kb.core.errors` —— 基类本身，子类不够用时才直接抛 |
 | `conflict` | 409 | `ConflictError` | `kb.core.errors` |
 | `rate_limited` | 429 | `RateLimitedError` | `kb.core.errors` —— 全仓零抛出点，留给出入口限流那一轮 |
-| `model_call_failed` | 502 | `ModelCallError` | `kb.llm.call` |
-| `embedding_response_invalid` | 502 | `EmbeddingResponseError` | `kb.llm.embeddings` |
 | `rerank_response_invalid` | 502 | `RerankResponseError` | `kb.llm.rerank` |
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
-| `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
 | `active_version_conflict` | 409 | `ActiveVersionConflictError` | `kb.services.ingest.errors` |
 | `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
 | `chunk_nothing_to_index` | 422 | `ChunkNothingToIndexError` | `kb.services.indexing.errors` |
@@ -286,6 +295,134 @@ Redis 与 RustFS 目前**不在** `checks` 里，理由不同，且 RustFS 那�
 curl -si localhost:8010/readyz
 ```
 
+### POST /v1/chat/stream
+
+问答的流式出口：一个问题 → 一串 SSE 帧（正文逐块外吐），同时把**两行** `qa_message` 落进 MySQL
+——它是这张表的第一个写者。链路的另一半早就在（`services/generation/answer.py`），缺的是装配点。
+这一发也是 HTTP 侧的**第二个提交点**（`core/db_sync.py` 决定 4）：流式响应的生命周期比依赖长。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`
+
+JSON 请求体，三个入参，分界线与 `POST /v1/search` 逐字相同——`kb_ids` 说的是「在哪些库里找」，
+「这个人能看什么」永远不由调用方携带：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `question` | 是 | 1 到 512 个字符（`MAX_QUERY_CHARS`，与 `/v1/search` 同一个常量）。**只有空白的串能过闸**：`" "` 会白烧一次 embedding，属本轮未收口项 |
+| `session_id` | 否 | 严格正整数，上界 `2**63-1`。缺省即开新会话（新 id 只在 `meta` 帧出现一次）；带值即续聊，归属不符是 `404`（信封，不是帧） |
+| `kb_ids` | 否 | 严格正整数数组。缺省（或空数组）= 此人主体集可见的**全部**库 |
+
+两个 id 入参的元素**严格**是整数：`[true]`、`["1"]`、`[1.5]` 一律 422，不是「折算成 1」。
+与 `/v1/search` 共用同一份判据（`api/fields.py`）——宽松模式把 JSON 的 `true` 静默变成整数 `1`，
+服务层那道专门挡布尔的闸拿到的是已经合法化的 int；`{"session_id": true}` 则会被读成
+「续聊会话 1」而不是被拒。
+
+```bash
+curl -sN -X POST localhost:8010/v1/chat/stream \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
+  -d '{"question":"国内差旅报销标准","kb_ids":[1]}'
+```
+
+响应是 `text/event-stream`（规范定死 UTF-8，故不带 charset），另带两个头：
+`Cache-Control: no-cache, no-transform`（问答按人授权，中间层缓存一次答案等于造一条绕过权限的
+旁路，这一条比性能考虑优先）与 `X-Accel-Buffering: no`（缺了它的症状不是报错，而是「答案攒到
+最后一次到齐」——流式白做，且在本机直连时完全看不出来）。curl 侧要 `-N`。
+
+**帧名五只**。客户端必须预先登记它们：SSE 对未知事件名的一贯行为是**忽略而不是报错**，
+所以这里改一个名字的后果是已接入的页面静默收不到东西。
+
+| 帧 | 次数 | 说明 |
+| --- | --- | --- |
+| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文 |
+| `delta` | 0 到 N | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N） |
+| `done` | 恰好一次 | 终帧。成功与拒答**都**走它，字段见下表 |
+| `error` | 恰好一次，且仅在流已开始之后 | `{code, message}`。与信封共用同一份失败词汇，见「失败分界」 |
+| `ping` | 今天零发射 | keepalive 的名字已进契约而生产没有发射点（上游是否真发 SSE keepalive 那笔读数没拿到）。与「已定义但尚未对外的错误码」表是同一种处理：名字在场、不产出，是写清楚的范围不是遗漏 |
+
+`meta.message_id` 指**问题行**的 id——终帧那一刻答案行才存在。`ordinal` 在终帧里是答案行的，
+两者不是同一个数，别拿来互推。
+
+`done` 帧字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `content` | string \| null | 落库那一行的正文。**只有拒答类有新含义**：正常答案的正文已经从 delta 走过一遍，这里再给一份全文是为了让「一个 delta 都没收到就被拒」那种形状也有可读输出 |
+| `model` | string \| null | 实际跑通的模型。整条链没跑成时是 `null`，**不拿链首顶替**（那正是两列要分开的理由） |
+| `requested_model` | string \| null | 链首，即「用户以为在用的模型」，与 `meta.model` 恒等 |
+| `is_degraded` | bool | 口径变没变的唯一读法：`degraded_codes` 非空**或**有 `refusal_reason` |
+| `refusal_reason` | string \| null | 六档，见下 |
+| `degraded_codes` | array\<string\> | 降级证据，**空数组才是「完全按预期跑完」**。恒为数组，不会因「没有降级」变成 null |
+| `citations` | array | 进了答案的来源坐标，十一个字段，见下 |
+| `tokens_input` | int \| null | 上游 usage 记账。`null` 是「没记到」，**不是 0**——流断在半截时写 0 是把「没账」说成「没花钱」 |
+| `tokens_output` | int \| null | 同上 |
+| `latency_ms` | int \| null | 结算侧记的墙钟（毫秒） |
+| `role` | string | 恒为 `"assistant"`，取自 `qa_message.role` |
+| `ordinal` | int | 答案行在会话内的序号。**问题行占 `ordinal - 1`** |
+
+`citations` 的每一项：`number`（角标，从 1 稠密）、`chunk_id`、`document_id`、`version_id`、
+`ordinal`（版本内序号）、`title`、`kind`（**原始字符串**而非枚举名）、`heading`、`section_path`、
+`page_start`、`page_end`。**没有正文**：引用是「跳到原文那一处」的坐标，不是第二份正文；
+`text_sha256` 同理——它是引用回查的身份列，不是给调用方做缓存键的。
+
+`refusal_reason` 六档，各有归属、不互相顶替（规矩 10）。前五档的 `content` 是我们写的**话术**，
+可以直接整条展示：`no_relevant_sources`（检索没召回任何东西——**不是**「检索挂了」，后者是 502）、
+`all_citations_dropped`（召回了但每一条都在引用回查那一道闸被摘掉，处置人是权限与索引，
+不是知识库内容）、`context_overflow`（引用裁到零条仍装不下脚手架，收缩的是引用不是问题）、
+`model_exhausted`（整条链没跑成且没有退路：交出来源让用户自己判断）、
+`tool_queries_unresolved`（业务工具到配额用尽仍没答上来而知识库那半边是好的——本端点今天产不出，
+属机器人那一轮）。
+
+**第六档 `stream_aborted` 不在「话术」那一组**：它的 `content` 是**真半截正文**。前端要**同时**
+渲染「已中断」标记与那半截文字——只渲染标记就是把一段可能正是答案的内容丢掉。
+
+`degraded_codes` 今天可能含十档，且**值集与 `/v1/search` 的 `degraded` 有交集而不是子集**：
+检索层那七档原值透传（两套名字描述同一件事时，看板上就会有两套口径的曲线），加生成层三档——
+`model_fallback`（实际跑通的不是链首）、`context_shrunk`（至少一条来源被预算挤掉，与
+`context_overflow` 的区别是「还有来源」）、`citation_marker_dangling`（正文里出现了来源数之外的
+角标）。生成层另有十档属于 Agentic 路径（工具与业务事实的证据），本端点今天产不出来，故不列。
+
+失败分界只有一条判据——**问答两行落住了没有**：
+
+| 位置 | 形状 | 触发条件 |
+| --- | --- | --- |
+| 响应体之前 | HTTP 状态码 + 统一信封 | 身份（`401` / `403`）、体形状（`422`）、会话不存在或不属于此人（`404`）、生成客户端开不出来（缺凭据 → `500`）、两行之前的数据库错误 |
+| 响应体之后 | `200` + `error` 帧 | 首帧之后失败：`model_call_failed`、`generation_unavailable`、`retrieval_unavailable`、`index_shape_error`、`retrieval_config_error`、兜底的 `internal_error` |
+
+`error` 帧里的 `code` / `message` 与信封**同一套词汇**（同一个投影函数
+`core/errors.py:failure_reads`），客户端不必为两种出口各写一份码表。反过来，「首字之前的失败
+不进帧」是承重的：那时还没有响应体，把一次 404 折进 `error` 帧等于交付一个状态码恒为 200 的
+端点，而按状态码判失败的网关会把每一次会话越权记成成功。
+
+四条必须知道的口径：
+
+- **客户端走了，账还是要落**。生成器在断开时只封口（不再接收事件），**既不 join 也不取消**
+  答案线程：线程照旧跑完并 commit 那两行。一次已经烧掉 embedding 与生成的问答，它的账目正是
+  「为什么这次没答上来」的唯一证据（规矩 10）。代价要说清：断流后我们仍在上游把整段读完，
+  那笔 token 已经花了。
+- **delta 拼接串要么为空，要么是 `content` 的前缀**（`stream_aborted` 时相等，四条拒答出口恒为
+  空）。`done` / `error` 之后队列封口，不会再出现第二串 delta。
+- **`meta.acl_version` 是读方自己主体集的内容指纹**，说的是「这批 delta 是在哪一份权限快照下
+  算出来的」，与索引行上那个「文档主体集的指纹」**不是同一件事**——拿它去比对
+  `chunk.acl_version` 会得到一个永远不相等的结论。
+- **同一会话里的连续追问共用 `session_id`，而 `next_ordinal` 靠父会话行上的 `FOR UPDATE`
+  取号**。这意味着那把锁横跨整段生成：同一会话的并发提问会串行等待（不撞唯一约束，
+  但会等）。多会话并发不受影响。
+
+```text
+event: meta
+data: {"session_id":12,"message_id":33,"model":"qwen3.8-flash","acl_version":8392241120}
+
+event: delta
+data: {"text":"国内出差需提前一周"}
+
+event: delta
+data: {"text":"申请，报销走 OA。"}
+
+event: done
+data: {"content":"国内出差需提前一周申请，报销走 OA。[1]","model":"qwen3.8-flash","requested_model":"qwen3.8-flash","is_degraded":false,"refusal_reason":null,"degraded_codes":[],"citations":[{"number":1,"chunk_id":7,"document_id":3,"version_id":4,"ordinal":0,"title":"差旅制度","kind":"text","heading":"申请","section_path":"差旅制度/申请","page_start":null,"page_end":null}],"tokens_input":1203,"tokens_output":41,"latency_ms":2210,"role":"assistant","ordinal":3}
+```
+
 ### POST /v1/documents
 
 导入链路的**受理**入口：收一份文件，落 `document` + `document_version` + **两条** `ingest_job`
@@ -352,7 +489,8 @@ curl -si -X POST localhost:8010/v1/documents \
 解完并落进临时文件（本机实测，`src/kb/api/deps.py` 有出处与它自带的 `max_body_size` 为什么没用）。
 要在字节上盘之前挡住，界得划在网关（`client_max_body_size` 那一类）。
 
-**受理层只 flush，唯一提交点是 `get_session`**。因此 502 与 409 的下场是「库里没有半行」，
+**受理层只 flush，这条链的提交点是 `get_session`**（规矩 5 的 HTTP 侧两处之一，另一处是问答
+流式端点的答案线程）。因此 502 与 409 的下场是「库里没有半行」，
 而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
 
 ### POST /v1/search
@@ -514,9 +652,6 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 - **导入链在真依赖上的读数**：五个 kind 的注册与三条排点（PARSE→CHUNK、EMBED→INDEX、
   受理→首版主体集）已于 2026-12-13 步 K 落地，但只到替身级——真 MySQL 8.4 / 真 RustFS /
   真 Milvus 服务端上「上传 → 可引用」整条链一次都没跑过，属步 L
-- 问答端点（`POST /v1/chat/stream`，含 SSE 流式出口）与 `qa_message` / `qa_session` 的落库通路。
-  检索侧 `POST /v1/search` 已于 2026-12-13 步 O 交付，**问答仍零 HTTP 入口**——
-  `services/generation/answer` 至今没有生产调用方
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
@@ -548,7 +683,8 @@ AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 
 2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
 3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
    登记业务端点」逃出上一条（第 1 条按类型过滤）。
-4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对五个端点各发一发真请求取键），
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对六个端点各发一发真请求取键；
+   问答那一发的「键集」是流里 `event: done` 帧的 `data` 键，仍来自真响应，不是在测试里抄清单），
    且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
    加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。
 5. 每节的 `- 成功状态码：`NNN`` 就是那一发真请求拿到的码。字段表比的是「有哪些键」，

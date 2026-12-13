@@ -343,7 +343,7 @@ def test_the_activation_writes_no_other_table(db_session: Session) -> None:
 
     钉的是「激活 + 派发」这名字容易被读成的那件没做的事：**一个索引 RPC 都不发、一条 job 不排**。
     排 ACL_RECOMPUTE 的是 hop 侧的 `dispatch_acl_change`，不在这一层——否则提交权与排队权就一起跑到
-    服务层手里，而规矩 5 说 worker 侧唯一的提交点是 `runner.run_once`。
+    服务层手里，而规矩 5 说 worker 侧的提交点全部住在 `workers/` 里。
     因为没有索引读写，规矩 13（索引读要显式 `Strong`）在本步根本不适用。
     """
     world = seed(db_session)

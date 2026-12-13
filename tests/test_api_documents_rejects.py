@@ -456,7 +456,7 @@ def test_a_non_multipart_body_is_422(tmp_path: Path) -> None:
 def test_a_storage_failure_rolls_the_whole_request_back(tmp_path: Path) -> None:
     """存储写不进去（桶不存在那一族）⇒ 502 `upstream_error`，且三张表都干净。
 
-    这是「HTTP 侧唯一提交点是 `get_session`」在本轮的兑现时刻：`accept_upload` 在写对象之前
+    这是「普通请求的提交点是 `get_session`」在本轮的兑现时刻：`accept_upload` 在写对象之前
     已经 flush 了 `document` 行（对象键里要用 document_id），异常逃出端点后由 `get_session`
     回滚。留下「有文档行、没对象」正是设计点名不可恢复的那一侧（PARSE 回读 409，文档永远停在
     FAILED），所以这条不是「顺便没写脏数据」，它就是本用例存在的理由。

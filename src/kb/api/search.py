@@ -40,18 +40,17 @@ from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Request
-from pydantic import Field
 from sqlalchemy.orm import Session
 
 from ..core.config import Settings
 from ..core.db_sync import get_session
 from ..core.observability import EventName, sink_for
-from ..db.models.common import BIGINT_SIGNED_MAX
 from ..llm.wiring import read_retry_policy_from_settings
 from ..services.agent.tools.kb_search import MAX_QUERY_CHARS
 from ..services.retrieval.ask import retrieve_by_text
 from ..services.retrieval.citations import load_citations
 from ..services.retrieval.config import CANDIDATE_WIDTH, RetrievalConfig
+from .fields import RequestId
 from .identity import ActorDep
 from .wiring import EmbedderDep, IndexClientDep, make_reranker, resolve_profile
 
@@ -81,19 +80,8 @@ _DROP_SINK = sink_for(EventName.CITATION_DROP)
 #: 的正文以为是全文，就会拿它去做判断。
 SNIPPET_MAX_CHARS = 240
 
-#: 请求体里的 id 列表元素类型。`strict=True` 是**承重**的，不是风格：
-#: 实测（FastAPI 0.165 / pydantic v2 宽松模式）`list[int]` 会把 `[true]` 静默变成 `[1]`，
-#: 于是 `ask.py:_positive_ids` 那道专门挡 bool 的闸**在 HTTP 边上根本来不及拦**——它拿到的是
-#: 已经是 1 的 int。不 strict 就等于给「一个布尔顶替一个库 id」留了一条通路。
-#: 顺带挡掉 `"1"` 与 `1.0`：JSON 体里的形状错误该由客户端改，不该由我们猜。
-#: 上界与 `api/documents.py:91` 同一个（`BIGINT_SIGNED_MAX`）：`kb_ids` 要进
-#: `resolve_profile` 的 `IN` 谓词，超界的整数在 SQLite 是绑定期 `OverflowError`、在 MySQL 是
-#: 列值越界，两者都是**我方** 500 而不是调用方的 422。
-#:
-#: 这一层用 `Field` 而端点签名的顶层用 `Body`，不是笔误：`Field` 只在**嵌套模型**的字段上生效，
-#: 顶层标量标 `Field` 会被 FastAPI 推断成 query 参数（`?query=...`），于是同一个请求体字段
-#: 在两个位置都能传，而 OpenAPI 只描述其中一处。列表**元素**是嵌套结构，所以那里是 `Field`。
-_RequestId = Annotated[int, Field(gt=0, le=BIGINT_SIGNED_MAX, strict=True)]
+#: id 列表的元素形状住在 `api/fields.py`——`POST /v1/chat/stream` 收的是同一个 `kb_ids`，
+#: 那条「布尔顶替库 id」的通路在两个入口上是同一条，判据不能有两份。
 
 #: `top_k` 缺省即档位的 `rerank_top_n`，上限即候选宽度（比它大的请求永远拿不满，放行它等于
 #: 让客户端以为自己要多一点就多一些）。
@@ -127,8 +115,8 @@ def search(
     embedder: EmbedderDep,
     session: Annotated[Session, Depends(get_session)],
     query: Annotated[str, Body(min_length=1, max_length=MAX_QUERY_CHARS)],
-    kb_ids: Annotated[list[_RequestId] | None, Body()] = None,
-    exclude_document_ids: Annotated[list[_RequestId] | None, Body()] = None,
+    kb_ids: Annotated[list[RequestId] | None, Body()] = None,
+    exclude_document_ids: Annotated[list[RequestId] | None, Body()] = None,
     top_k: _TopK = None,
 ) -> dict[str, Any]:
     """一句话 → 若干条可引用的命中。身份只来自 `ActorDep`，请求体里**没有任何主体字段**。

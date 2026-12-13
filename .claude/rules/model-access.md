@@ -75,7 +75,7 @@ API key 与模型列表与其他环境**均不互通**，并且**它不提供 Em
   凡打 `llm_model` 的步骤（问答、生成、judge 探针）那时都会撞这一条**，要么充值/关掉「仅免费额度」，
   要么把 `LLM_MODEL` 换成一个有额度的名字。**2026-12-13 走的是后一条**：`probe_chat_model` 退 0 之后
   默认值已换成 `qwen3.8-flash`（逐格读数与「不主张什么」在下面步 N 那一节），`.env` 若仍写着旧名
-  则那条卡点照旧成立——手工跑问答链时别把档位名交给默认值漂移。顺带一条与 `enable_thinking` 同族的读数：
+  则那条卡点照旧成立——真栈用例因此**不继承** `.env` 的模型名，见 `docs/progress.md` 步 P。顺带一条与 `enable_thinking` 同族的读数：
   `qwen3.7-max` 在**没传** `enable_thinking` 时照样回了 `reasoning_content`，也就是公网百炼那台
   与 token-plan 一样**默认开思考**——`wiring.decision_chat_spec_from_profile` 恒置 `False` 那条
   在两台网关上都是承重的。
@@ -217,7 +217,7 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 - **格 4 usage-only**：四个 OK 格里恒 **1** ⇒ 帧层必须过滤，且过滤点只有一个
   （`services/generation/complete.py` 的 `if text:` 之内）。
 - **格 5 keepalive**：两发 raw 的**注释行都是 0** ⇒ 这一发没看到上游发 keepalive，但单点观测
-  不足以判「不会发」（两发的首字前静默形状差一个量级，没有对照样本）。所以帧层的 keepalive 帧（`ping`）
+  不足以判「不会发」（两发的首字前静默形状差一个量级，没有对照样本）。所以 `api/stream.py:ping_frame`
   **仍无发射点**，条件从「没量到」改成「量到了再说」。
 - **格 6 对照名**：`qwen-plus` / `qwen3.7-max`（后者第一通 0.824s）都是 200 ⇒ 403 是**单个名的免费
   额度 + 「仅免费额度」模式**，不是 key 失效也不是路由坏。这一格把 2026-12-11 那条「403 不是名单证据」

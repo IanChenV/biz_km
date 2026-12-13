@@ -114,8 +114,11 @@ paths:
 - **Session 绝不挂 `app.state`**（定案 2）。engine 与工厂是进程级的、线程安全；`Session` 既非
   线程安全也非可重入，而 `def` 端点跑在 starlette 线程池里。把 Session 挂上去是本轮最容易写出
   且最难查的形状：**单用例全绿，并发时两个请求交错写同一个 unit of work**。`get_session`
-  是唯一的提交点（正常 commit / 异常 rollback / `finally` 必 close），服务层继续只 flush——
+  覆盖普通请求（正常 commit / 异常 rollback / `finally` 必 close），服务层继续只 flush——
   本轮只给提交点**归属**，没挪边界，动服务层红的是 `tests/test_workers_claim.py` 的事务配额表。
+  **2026-12-13 步 P 起 HTTP 侧是两处而不是唯一一处**：另一处是 `api/chat.py` 的答案线程，
+  理由、三条线程口径与 AST 配额表见本节末尾的「问答流式端点」。**新端点不要照抄那一处**——
+  它是流式响应逼出来的例外，不是「我也想在响应体之后写库」的入口。
   两条要记住的偏差：**`except BaseException` 而不是 `Exception`**（客户端断开走 anyio 取消，
   只捕 `Exception` 会让连接带着未回滚的事务还池，下一个请求就在上面读它）；
   **`close` 放 `finally` 不放 `else`**（本仓 SQLAlchemy 2.1.10 的 `Session` 没有 close 类事件也
@@ -436,3 +439,73 @@ paths:
 **这条不是主张撤销可见性等价**（规矩 13），也不是主张并发：本轮未主张的是两个请求的**命中序逐位
 相同**（只 report，不 assert）、`snippet` 截断本身（`chunk_max_tokens=48` 下够不到 240 字符，
 用例断的是「未截」而不是「截断可用」）、答案质量、`dept_admin`。错误码两表的搬行见 `docs/api.md`。
+
+### 问答流式端点（P6 第三轮 步 P：`api/{chat,stream}.py` + `services/qanswer/`）
+
+零迁移、零新依赖、一个新注入位（`create_app(chat=…)`，第七格；步 O 那句「没有第四个 `chat`」到此失效，
+理由原本是「在这里开一个没人读的注入位等于让签名先于链路承诺能力」——今天它有了读者）。
+补的是三条从 P4/P5 挂着的债：`answer()` 的第一个生产调用方、
+`qa_session` / `qa_message` 的第一个 ORM 写者、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 的第一次真发射。
+四件「只在端点才知道」的事（session 归属、首字前的失败形状、落账时点、断流之后落不落）的完整推理在
+`api/chat.py` 的模块 docstring 与 `api/stream.py` 的五帧分工里，这里只留跨层的那一面。
+
+- **HTTP 侧的提交点今天是两处，且只有两处**（用户 2026-12-13 裁决，规矩 5 与 `core/db_sync.py` 决定 4
+  同步改口）。第二处不是放宽而是被语义逼出来的：前提 1（带 yield 的依赖在响应体开始消费**之前**就退出，
+  Starlette 0.106+）意味着沿用 `get_session` 那份 Session 会让答案线程读写一个已 close 的 unit of work。
+  钉它的是 `tests/test_app.py::_COMMIT_QUOTA`（字面量 `{core/db_sync.py: 1, api/chat.py: 1}` +
+  `_WORKER_COMMIT_TOTAL = 4`），**按 AST 数 `.commit()` 调用而不数文本**——本仓 docstring 里成段在讲
+  提交点（`services/qanswer/__init__.py` 有原文带 `session.commit()` 的句子），按子串计数会把解释
+  本身数成违规。改文件不改表即红；往 `api/chat.py` 里再加一处 commit（例如「落完问题先提交一次」）
+  同样红，配额给的是**数量**而不只位置。
+- **三条线程口径是承重的**，写歪的形状各不相同：`actor.session` **绝不递给线程**（那是已 commit + close
+  的请求 Session，表现是「Session 在另一个线程里被复用」，SQLAlchemy 的 Session 既非线程安全也非可重入）；
+  提交点**排在终帧之前**（先落账再交帧，反过来客户端会拿 `session_id` 去查一条还没提交的会话）；
+  `except BaseException` 而不是 `Exception`（与 `get_session` 同一读法，anyio 取消与 `MemoryError`
+  不在 `Exception` 里，而线程内没有任何人接得住）。**断流后仍照常落账**：生成器的 `finally` 只
+  `relay.stop()` set 旗标，不等也不取消线程——这推翻的是本轮早先草稿的「宁缺半账」，指针给规矩 10。
+  代价要说明白：断流后我们仍在上游读完整段，那笔 token 已经花了（`is_retryable(stream_started=True)`
+  只锁死重试，没有「客户端走了就掐上游」这回事）。
+- **首字之前的失败不进帧**。端点返回 `StreamingResponse` 之前先同步 peek 队首（`_await_head`），
+  是失败就原样 raise ⇒ 走 `register_error_handlers` 的统一信封 + 正确状态码，那时还没有响应体，
+  规矩 20 不破。这是全仓**唯一**一处「响应开始前还可以改状态码」的窗口，别把它读成 SSE 的通用写法。
+  分界线明确：问答两行还没落住（会话不存在、越权、缺凭据、索引开不出来）⇒ 信封；已落住 ⇒ `error` 帧。
+  两边共用 `core/errors.py:failure_reads`，所以不会出现「信封说 A、帧里说 B」。
+- **帧的拼装点全仓唯一**（`api/stream.py:encode_sse`）。终帧键集是 `outcome.column_values()` **现拼**
+  而不是抄清单，加一列 `qa_message` 时文档对拍会红；`role` / `ordinal` 两列取自 `qa_message` 而非
+  `AnswerOutcome`（共用 `MessageRole.ASSISTANT.value`，不写第二份字面量）。`ping` 帧**有名字无发射点**
+  （步 N 两通探针的 raw 注释行均为 0，见 `model-access.md`），单点观测不足以判「上游不会发」。
+- **门禁对 SSE 的四条实测形状**（写错就是静默跳过，不是红）：
+  1. `TestClient` 没有 `stream=` 关键字，且它的传输层在 portal 跑完后**一次性交整个响应体**——
+     逐行 `iter_lines()` 读到的「第一个 delta 在第几秒」**不是 TTFB**。要量首字得真起 uvicorn 再
+     `curl -N`，属下一轮（`test_api_chat_server.py` 因此只 report 整段墙钟，不主张首字延迟）。
+  2. 生产形状（未捕获异常 → 500 信封而不是 traceback）只在 `TestClient(app, raise_server_exceptions=False)`
+     上量得到，默认值 `True` 会把异常抛回测试里（沿用 `tests/test_app.py:107` 的取舍）。
+  3. `_live_data_fields` 的流式分支按 `\n\n` 拆帧、只取 `event: done` 的 `data` 键集，并断**恰好一帧**
+     ——不数帧数的话，后一帧会静默覆盖前一帧，字段表对拍就变成了比最后一份副本。
+  4. 文档里的 SSE 帧示例**只能放端点小节**：`_prose(..., "## 统一响应信封")` 只扫那一节的 ```json 块，
+     放进信封节会让「三种形状都展示全了」那条断言拿帧当信封。
+- **SQLAlchemy 2.1 删了 `is_false()`**（本机实测：`ColumnOperators` 上已无此名），过滤关闭的会话要写
+  `QaSession.is_closed.is_(False)`。同族的还有「`Session` 无 close 类事件也无 `__del__`」那条既有事实。
+- **`question=" "`（纯空白）过得了 `min_length=1`**，于是白烧一次召回加一次生成。**收进未收口项**，
+  与 `/v1/search` 的 `query` 同形同因（`api/chat.py:191` 明写本轮未挡）。真要收，判据应落在
+  `MAX_QUERY_CHARS` 那一侧的公共校验，而不是在两个端点各 `.strip()` 一遍（两个真值来源）。
+- **观测四格第一次有生产绑定**（`services/qanswer/records.py:build_sink_callbacks`：
+  `MODEL_CALL` / `ANSWER` / `CITATION_DROP` / `EMBED_BATCH`）。这销掉的是 `rules/generation.md` 末尾
+  「`DropReason` 分布既不到响应也不到日志」那笔——它现在到日志。负断言「正文不落日志」的牙齿来自
+  `core/logging.py:LOG_JSON_RENDERER = JSONRenderer(ensure_ascii=False)`（中文原样落盘）：换成默认
+  渲染器时 `\uXXXX` 让同一条子串判定恒不命中，那条断言就退化成装饰。`answer` 事件的键集在真上游上是
+  15 个且**不含 `content`**（2026-12-13 `tests/test_api_chat_server.py`）。
+- **步 P 的真栈读数**（2026-12-13，一次性隔离栈 `kbstepp`：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8
+  standalone + 真百炼，`tests/test_api_chat_server.py` **8 passed / 16.73s**）。只有真依赖给得出的六件：
+  `degraded_codes` 与 `citations` 在真 JSON 列上是 `[]` 而不是 `NULL`（SQLite 兜得住漏带 list 的写侧，
+  所以那类 bug 在替身级结构上不可能被发现）；元组进不了 pymysql 的 JSON 编码器这件事由真通路量掉；
+  一发答案 4 个 delta 共 22 字符、正文样本 `'单笔超过两千元的报销需要总经理审批 [1]。'`、整段墙钟
+  1633ms；账上 `citations` 5 项、`tokens_input/output` 335/12（⇒ `stream_usage=True` 在公网百炼真回
+  usage）、`latency_ms` 1504；续聊四行序号 0..3 且 `last_message_at` 前移（`next_ordinal` 的
+  `FOR UPDATE` + `MAX(ordinal)+1` 第一次落在真 InnoDB 上）；局外人拿作者的 `session_id` 与拿不存在的
+  id 两个 404 **逐字同句** `会话不存在`，且局外人的账仍是 (1, 2)。标题 `差旅报销制度` 证明 `title`
+  取自 MySQL 的 `Document.title` 而不是对象键。
+- **本轮不主张的（范围，不是遗漏）**：并发族——同一会话两个请求撞父行锁、断流后线程仍落账（用户裁决
+  整族排除，属下一轮）；答案质量（只断 `[1]` 在场、正文非空、引用可回溯，不断那句话对不对）；
+  `stream_aborted` 与降级链的真触发（需上游断流，没量到就不编造条件）；`feedback` 表仍零写者；
+  撤销可见性与 Lite 等价（规矩 13）；TTFB（见上面量具限制第 1 条）。

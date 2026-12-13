@@ -93,6 +93,29 @@ class RateLimitedError(AppError):
     code = "rate_limited"
 
 
+#: 未知失败对外的固定话术。原文只进日志（`_unexpected` 那行 `unhandled_error`）。
+_INTERNAL_CODE = "internal_error"
+_INTERNAL_MESSAGE = "服务内部错误"
+
+
+def failure_reads(exc: BaseException) -> tuple[str, str]:
+    """一次失败 → 对外可见的 `(code, message)`。**流式与非流式共用这一份投影。**
+
+    立项理由是同一个失败在这条链上有**两个出口**：首字之前它是 HTTP 信封里的
+    `error.code` / `error.message`（`error_envelope`），首字之后响应已经开始流、状态码改不动，
+    它只能进 SSE 的 `error` 帧（`api/stream.py`）。两处各写一遍判据，第一个改坏的样子是
+    「信封说是 `generation_unavailable`，帧里说成 `internal_error`」——客户端按码分支，
+    于是同一次故障有两条路径，而没人会去查为什么。
+
+    **只认 `AppError`**，其余一律折成固定话术：规矩 21 那句「越过 pydantic 逃出来的
+    `ValueError` 是我方 bug」在这里同样成立——异常文本可能带 SQL、连接串或用户正文，
+    它进不了响应体。`detail` 也不进（它本来就是 log-only 的，与 `_app_error` 同一读法）。
+    """
+    if isinstance(exc, AppError):
+        return exc.code, exc.message
+    return _INTERNAL_CODE, _INTERNAL_MESSAGE
+
+
 def error_envelope(code: str, message: str, status_code: int, *, meta: Any = None) -> JSONResponse:
     body: dict[str, Any] = {
         "success": False,
@@ -109,7 +132,8 @@ def register_error_handlers(app: FastAPI) -> None:
     async def _app_error(_: Request, exc: AppError) -> JSONResponse:
         if exc.detail is not None:
             logger.warning("app_error", code=exc.code, detail=exc.detail)
-        return error_envelope(exc.code, exc.message, exc.http_status)
+        code, message = failure_reads(exc)
+        return error_envelope(code, message, exc.http_status)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -128,6 +152,8 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
-        # 未知异常不回显原始信息，避免泄漏内部结构
+        # 未知异常不回显原始信息，避免泄漏内部结构。这两个字面值不住在这里，住在
+        # `failure_reads`——流式那半边（`api/chat.py` 的 `error` 帧）要报同一句话。
         logger.exception("unhandled_error", error=repr(exc))
-        return error_envelope("internal_error", "服务内部错误", 500)
+        code, message = failure_reads(exc)
+        return error_envelope(code, message, 500)
