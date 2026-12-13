@@ -19,7 +19,6 @@
 「已交付」不等于「已真跑」——桩件与 Milvus Lite 全绿不构成服务端结论。这两栏分不开，就是
 「门禁全绿但线上第一次跑就炸」的来源。
 
-
 ## 当前轮：P6 第二轮（导入链路：上传 → 解析 → 分块 → 索引）
 
 目标：让「一个文件进来一直到可被检索」在**有进程真的跑它**的前提下成立。P6 第一轮交的是地基
@@ -972,7 +971,7 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
 
 | 步 | 交付物 | 状态 |
 |---|---|---|
-| N | `src/kb/tools/probe_chat_model.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | 已交付（**六格读数未取**，见下） |
+| N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | 已交付（review 十条修正已落，见下）；**六格读数未取**——按新口径它不是可补验项，卡在凭据 |
 | O | `api/wiring.py` 四把请求期依赖 + `resolve_profile` + `POST /v1/search` | 待办 |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | 待办 |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
@@ -1006,6 +1005,40 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --pr
 步 P 的真栈问答用例因此按 `server_gate` 现有四样前置门控（不新增第五样），
 并且它的红话可能是 403 `AllocationQuota` 而不是形状错——那是 `rules/model-access.md`
 2026-12-11 那条读数说的账号模式，不是本步的缺陷。
+
+### 步 N 的 review 修正（2026-12-13，替身级口径改判之前先落这一步）
+
+一次针对探针的审查报了 3 条 HIGH + 7 条 MEDIUM，逐条对过 `llm/call.py:257`、`llm/chat.py:419`、
+`llm/policy.py:56-95`、`llm/streaming.py:157,285` 后**全部成立**，且没有一条会炸在旧用例上——
+旧用例把错的形状当成唯一形状钉住了（喂的是未包装的 `FirstTokenTimeoutError`、label 里带「生产预算」
+字样的行）。这就是「门禁全绿但结论是错的」那一族，按硬规矩 10 先修量具再开工步 O。
+
+修法（十处，全部有用例兜底）：
+
+1. **判死三列沿 `__cause__` 取**（HIGH）：`run_call` 把 pre-handoff 的流信号包成
+   `ModelCallError from exc`，只看最外层 ⇒ 旗标恒 False、`status` 与错误码读不到。新增
+   `_cause_chain` / `_first_stream_signal`，`Measurement` 多带 `type_name` 一列。
+2. **预算身份变成一个字段**（HIGH）：`Budget.MEASURE` / `Budget.PRODUCTION`，
+   `budget_statement` 的「生产预算下被判死（直接读数）」只认后者；宽预算那一发的判死改写成
+   另一句并写明窗口是 120s/60s。**不靠 label 措辞**。
+3. **裸通道 `status` 取真值**（HIGH）：`>=300` 短路并写 `failure`，不再「走到这行就是 200」；
+   `RawRun.frames_are_evidence` 成为 keepalive 结论的唯一入口，非证据行写「帧数不构成证据」。
+4. `status` / `error_code` 两类来源都追（openai 的 `.status_code` 与 httpx 的 `.response.status_code`）。
+5. 断流那一支先解析**已到达的行**再标失败（丢证据 ≠ 证据为零）。
+6. `error_code` 补上渲染点（`_failure_note` 与 `keepalive_statement` 各一处）。
+7. `main` 补 `ValidationError` 兜底 ⇒ 退 2 且说一句该动哪个变量（三种退 2）。
+8. `switch_statement` 两条：只取宽预算的 `thinking=off` 行（不拿紧预算顶位）；未跑通报「未测出」
+   而不是「不要切」。
+9. `StreamEmptyError` 从判死表里摘出去——它是流信号但不是我们的钟，责任侧写反会让人去抬预算。
+10. 泄漏断言换成整对象（`_FAKE_KEY not in str(run)`），并补一发非预期形状的失败体（HTML / 数组 /
+    空串 ⇒ `error_code=""`，状态码留住）。
+
+同时按 800 行上限把探针拆成两份（通路 + 报告 + CLI / 读数层），入口模块名与公开面不变。
+
+**已实测**：`make lint` / `ruff format --check src tests`（323 files）/ `make type`（165 files）全绿，
+`uv run pytest -q` = **5018 passed / 5 skipped**（上一基线 5000 + 本批 18 条，skip 数不变）；
+探针两文件逐文件覆盖 93% / 100%（合计 97%）。**未验证**：六格真读数（凭据不在进程环境，
+`.env*` 对代理禁读）——于是 `LLM_MODEL` 仍不动，步 P 的预算定档仍未落。
 
 ## 历史轮索引
 

@@ -158,9 +158,16 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 ### 生成侧的量具：`probe_chat_model`（2026-12-13 步 N 落，**六格读数未取**）
 
-`src/kb/tools/probe_chat_model.py` + 75 条离线用例（`tests/test_tools_probe_chat_model.py`，
-逐文件覆盖 95%；未盖住的十八格全在两个真触网体（`make_sampler` 的取样闭包、`raw_control` 的读流行）
-和 `__main__` 守卫里——把注入缝换掉它们才是可测的，别为此去 patch 网络层凑数）。
+`src/kb/tools/probe_chat_model.py`（通路 + 报告 + CLI）与 `src/kb/tools/probe_chat_read.py`
+（常量、数据类、判定、解析，**不 import 通路层**，依赖单向）+ 93 条离线用例
+（`tests/test_tools_probe_chat_model.py`，两文件合计覆盖 97%：读数层 100%，通路层 93%，未盖住的
+十五格是 `make_sampler` 的取样闭包（真 `BailianChatClient`，`client=` 缝之外没有别的替身法）、
+`_to_arrival` 的返回、`_config_error_line` 的空 `errors()` 兜底、`__main__` 守卫。`raw_control`
+**整段有离线覆盖**——`transport=httpx.MockTransport(...)` 是它唯一的注入缝，别去 patch 网络层凑数）。
+拆分的方向选在**读数层出去**而不是报告层出去：报告要用 `Measurement` / `RawRun` / `MEASURE_POLICY`，
+反向拆会形成循环 import。入口名 `kb.tools.probe_chat_model` 靠再导出保持不变，公开面一个字没改
+（用例仍从入口模块 import，只有一处例外：patch `Settings` 必须打在 `probe_chat_read` 上——
+名字在**定义它的模块**里查，打入口会静默失效）。
 它回答三问、落成六格读数：目标名（默认 `qwen3.8-flash`，带 `qwen-plus` / `qwen3.7-max` 两个已知 200 的对照）
 在当前公网百炼 `DASHSCOPE_BASE_URL` 上跑不跑得通；**被 langchain 丢掉的思考期吃掉多少秒**
 （决定 `llm_first_token_timeout_seconds=15.0` 动不动）；`stream_usage=True` 的 usage-only 块、
@@ -170,24 +177,29 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 **为什么它现在还是「量具已就位、结论没有」**：探针不读 `.env`（本仓 `.env*` 对代理禁读），
 凭据只从进程环境取，2026-12-13 本机没有导出 `DASHSCOPE_API_KEY`，所以只跑到退 2 那一步。
+**而这一格不再是「以后补验」**：本轮起替身级不算交付口径（除依赖本身未实现），所以步 P 的预算定档
+与 `LLM_MODEL` 的决定必须建立在这六格的真读数上，通道同步 L 那次——人放一份 `umask 077` 的临时
+凭据文件，代理 source 后真跑、输出按口令脱敏、用完 `rm -P`。
 连带一条被它卡住的改动：**`LLM_MODEL` 默认值没动，仍是 `qwen3.7-plus`**（`core/config.py:75`）——
 「先探针再切」是用户裁决，「只有退 0 才动」是计划原文。要读数请手工跑
 `DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --production-budget`，
 拿到后把 `## VERDICT` 抄回本节，并同步 `docs/progress.md` 步 N 那一行。
 
-判读时容易写错、且已经钉进代码形状的五条口径：
+判读时容易写错、且已经钉进代码形状的九条口径（后四条 2026-12-13 由一次 review 补上，每条都对应一个
+「报告看起来合理但结论是错的」实例）：
 
 - **403 不是「名字不可用」**。`classify._kind_from_status` 把 404 落 `BAD_REQUEST`（算名单证据）、
   把 **403 落 `AUTH`**（不算），而 `_REJECTING_KINDS` 只收 `BAD_REQUEST` / `CONTEXT_TOO_LONG` ⇒
   2026-12-11 那把 key 上 `qwen3.7-plus` 的 403 `AllocationQuota` 形状会落 INCONCLUSIVE。
   别据此去「充值列表里找一个并不存在的模型名」，403 说的是这一个模型的免费额度。
-- **我方预算判死绝不落进 REJECTED**。`StreamFailureError` 系（`FirstTokenTimeout` /
-  `StreamStalled` / `StreamEmpty`）说的是我们的超时，不是上游对请求形状说了不行；
-  这条做成了 `Measurement.__post_init__` 的**构造期不变式**（`from_deadline=True` 且判 `REJECTED`
-  即抛）而不只是文案，加一列时它会先炸而不是先骗人。
+- **我方预算判死绝不落进 REJECTED**。`FirstTokenTimeout` / `StreamStalled` 说的是我们的超时，
+  不是上游对请求形状说了不行；这条做成了 `Measurement.__post_init__` 的**构造期不变式**
+  （`from_deadline=True` 且判 `REJECTED` 即抛）而不只是文案，加一列时它会先炸而不是先骗人。
 - **宽预算测量 ≠ 生产预算判定**。矩阵跑的是 `MEASURE_POLICY = 10/120/60/300`，生产是
   `timeout_policy_from_settings` 的 5/15/10/45；不带 `--production-budget` 时「生产会不会判死」
-  那一句是**从比出来的数推导的**，报告会写明「推导」二字，别把它读成直接读数。真要动预算，
+  那一句是**从比出来的数推导的**，报告会写明「推导」二字，别把它读成直接读数。分界靠
+  `Measurement.budget` 这一列（`Budget.MEASURE` / `Budget.PRODUCTION`），**不靠 label 里有没有
+  「生产」两个字**——措辞会被改写，字段不会。真要动预算，
   抬 `first_token` 必须连带抬 `llm_total_budget_seconds=45`（`config.py:203` 有跨字段构造期闸），
   一次问答的墙钟上界整体重定，不能只动一个数。
 - **两通道的答案不能互相顶替**。`chat.py` 口径 7 说 `reasoning_content` 在 langchain 的 delta
@@ -201,10 +213,31 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   是「当前生产那一台能不能跑」，不是「哪一台能跑」。外部 demo 常指向
   `cn-beijing.maas.qianwenaiapi.com`（token-plan 专属环境），而上面已证 key 与 base_url 必须成对来自
   同一环境**且那台不提供 Embedding 与 Rerank** ⇒ 换环境是双凭据拆分，属 `Settings` 的独立一轮。
+- **失败那三列都沿 `__cause__` 取，且三列不合并**。`run_call` 在链耗尽时
+  `raise ModelCallError(...) from exc`（`llm/call.py:257`），所以 pre-handoff 的流信号到探针手上时
+  **外壳是 `ModelCallError`**；只在最外层判 `isinstance` 的话旗标恒 False、`status` 与错误码读不到，
+  而「首字超时」恰恰是本探针要量那一问。三列各说一件事：`type_name` 是我们抛出的那一个、
+  `signal_name` 是它包着的流信号、`from_deadline` 才是「我们的钟到点没有」。而
+  **`StreamEmptyError` 不在 `_DEADLINE_SIGNALS` 里**——它是流信号但不是我们的超时（上游一个字没发就
+  关流），算进判死会让人去抬预算，而预算对一个空流什么都改不了。交接后那一族走 `chat.py:419` 的
+  裸重抛（没被包），两种形状必须得同一个旗标。
+- **`status` 有两个来源**：openai 系挂在 `.status_code`，`httpx.HTTPStatusError` 只挂在
+  `.response.status_code`（`llm/classify.py:242` 两类都认）。只读前者会让第二种状态码在报告里变成
+  `status=None`，判别链在那一发上整个没读数。
+- **裸通道只报线上真回来的状态，且「没读到帧」不当读数**。`httpx.Client` 默认不跟重定向，把 3xx 硬写成
+  200 会让一次 base_url 配错读成「这个模型不回话」；中途断流时 `except httpx.HTTPError` 那一支仍先解析
+  **已到达的行**再标 `failure`，丢掉它们等于把「证据被丢弃」读成「证据为零」，而那两句话相反。
+  keepalive 的结论只从 `RawRun.frames_are_evidence`（2xx 且未断）那些行下，其余报告写「帧数不构成证据」。
+  `error_code` 两通道都有渲染点（`_failure_note` 与 `keepalive_statement`）——采集了不打印是死字段。
+- **`main` 的退 2 有三种，不是两种**：旗标敲错、`Settings` 构造期无效（`config.py:203` 那道跨字段闸，
+  拿 `LLM_FIRST_TOKEN_TIMEOUT_SECONDS=60` 撞默认 `total_budget=45` 就能当场复现）、没凭据。
+  裸 traceback 既不给人退 2 也不说该动哪个变量——跨字段矛盾在构造期就该拦（硬规矩 23）。
 
-另有一条与 `probe_embeddings`
-同源的教训在这里同样成立：**对照模型跑通不能替目标模型背书**（`switch_statement` 只认
-`thinking=off` 那一格、且按目标名前缀匹配，写法上就拒绝了越权背书）。
+另有一条与 `probe_embeddings` 同源的教训在这里同样成立：**对照模型跑通不能替目标模型背书**。
+`switch_statement` 只认目标名前缀下 `thinking=off` 那一格、只取 `Budget.MEASURE` 的行，写法上就
+拒绝了越权背书。它也不许拿紧预算那一发顶位——那一行说的是「预算太紧」不是「off 档跑不跑得通」；
+而那一格没跑通时报「**未测出**」不是「不要切」：「没量到」与「量到不行」是两个答案（硬规矩 10
+那句「码之间不许互相顶替」在这里的落点）。
 
 ### 模型失败控制只有一个入口
 

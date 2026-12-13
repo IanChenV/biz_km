@@ -1,6 +1,7 @@
 """生成通路探针的判定表：网络被收敛成两个注入点，于是结论逻辑可以离线全跑。
 
-`tools/probe_chat_model.py` 不进 `make test`（无凭据、无网络），它对仓库的唯一产出是
+`tools/probe_chat_model.py`（通路 + 报告 + CLI）与 `tools/probe_chat_read.py`（常量、数据类、
+判定、解析）都不进 `make test`（无凭据、无网络），前者对仓库的唯一产出是
 「可以抄进 `rules/model-access.md` 的那几行」。那句话最坏的错误不是报错，而是**看起来合理**：
 一次首字超时被读成「这个模型名不在名单里」，就会有人去改 `LLM_MODEL`——而真正该动的是预算。
 所以这里钉的全是判定表，尤其这三族：
@@ -25,10 +26,13 @@ import openai
 import pytest
 
 import kb.tools.probe_chat_model as probe_module
+import kb.tools.probe_chat_read as probe_read
 from kb.core.config import Settings
+from kb.llm.call import ModelCallError
 from kb.llm.policy import (
     FailureKind,
     FirstTokenTimeoutError,
+    StreamEmptyError,
     StreamStalledError,
     TimeoutPolicy,
 )
@@ -36,6 +40,7 @@ from kb.tools.probe_chat_model import (
     DEFAULT_MODELS,
     MEASURE_POLICY,
     Arrival,
+    Budget,
     Measurement,
     Outcome,
     RawRun,
@@ -295,12 +300,45 @@ def test_a_slow_first_text_is_reported_as_a_derivation() -> None:
 
 
 def test_a_point_killed_by_the_production_budget_is_reported_as_a_direct_reading() -> None:
-    rows = [_row("target 生产预算 thinking=off", Outcome.INCONCLUSIVE, "超时", from_deadline=True)]
+    rows = [
+        _row(
+            "target 生产预算 thinking=off",
+            Outcome.INCONCLUSIVE,
+            "超时",
+            from_deadline=True,
+            signal_name="FirstTokenTimeoutError",
+            budget=Budget.PRODUCTION,
+        )
+    ]
 
     text = probe_module.budget_statement(rows, _policy())
 
     assert "直接读数" in text
     assert "不是慢" in text
+    assert "FirstTokenTimeoutError" in text
+
+
+def test_a_point_killed_under_the_wide_budget_is_never_called_a_production_reading() -> None:
+    """口径 2 的落点。矩阵那发跑的是 `MEASURE_POLICY`（块间隔 60s），它死在这里说的是
+    「这条流会卡到 60s」，**不是**「生产 15s 会判死」。把两者混成一句，就凭空造出一条
+    从没发生过的生产读数，而它会被抄进 `rules/model-access.md`。"""
+    rows = [
+        _row(
+            "target thinking=on",
+            Outcome.INCONCLUSIVE,
+            "块间隔超时",
+            from_deadline=True,
+            signal_name="StreamStalledError",
+            budget=Budget.MEASURE,
+        )
+    ]
+
+    text = probe_module.budget_statement(rows, _policy())
+
+    assert "直接读数" not in text
+    assert "生产预算下被判死" not in text
+    assert "宽预算" in text
+    assert "StreamStalledError" in text
 
 
 def test_the_budget_question_stays_open_when_no_first_text_was_seen() -> None:
@@ -563,7 +601,9 @@ def test_the_probe_never_reads_the_env_file(monkeypatch: pytest.MonkeyPatch) -> 
         def __init__(self, **values: object) -> None:
             captured.update(values)
 
-    monkeypatch.setattr(probe_module, "Settings", _Capture)
+    # 打的是 `probe_chat_read` 不是入口模块：`Settings` 这个名字在**定义它的模块**里查，
+    # 拆出读数层后 patch 入口模块会静默失效（用例照样绿，断的那件事已经没人保证了）
+    monkeypatch.setattr(probe_read, "Settings", _Capture)
 
     build_context(llm_model="probe-only")
 
@@ -834,8 +874,24 @@ def test_raw_control_keeps_the_failure_status_and_drops_the_body() -> None:
 
     assert run.status == 403
     assert run.error_code == "AllocationQuota"
-    assert _FAKE_KEY not in run.label + run.failure
+    # 整对象：`error_code` 是上游自由文本最可能寄居的那一格，逐字段断言会漏掉它
+    assert _FAKE_KEY not in str(run)
     assert run.data_frames == 0
+
+
+@pytest.mark.parametrize("body", [b"<html>502 from the proxy</html>", b'[{"code": "Odd"}]', b""])
+def test_a_failure_body_that_is_not_the_expected_shape_yields_no_code(body: bytes) -> None:
+    """错误码只从 `{"error": {"code": ...}}` 那一格取。中间层（网关、代理）回的是 HTML 或数组时，
+    把整段回显折进 `error_code` 会让报告里出现一段没人能核对的自由文本，还可能带上游正文。"""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, content=body)
+
+    run = raw_control(_settings(), "target", thinking=False, transport=httpx.MockTransport(handler))
+
+    assert run.status == 502
+    assert run.error_code == ""
+    assert run.failure == "HTTP 502"
 
 
 def test_raw_control_reports_a_transport_break_as_a_failure_not_a_zero() -> None:
@@ -848,6 +904,229 @@ def test_raw_control_reports_a_transport_break_as_a_failure_not_a_zero() -> None
 
     assert run.status is None
     assert "ConnectError" in run.failure
+
+
+# -------------------------------- 真链路的包装与状态码（2026-12-13 review 补）
+
+
+def _wrapped(inner: Exception, kind: FailureKind) -> ModelCallError:
+    """按 `run_call` 的做法把流信号包一层（`llm/call.py:257` 那句 `raise ... from exc`）。
+
+    `__cause__` 由 raise 现场连上，不手赋：手赋测的是「我给某个字段赋了值」，
+    而生产链上是 raise 语句连的链。
+    """
+    try:
+        try:
+            raise inner
+        except Exception as exc:
+            raise ModelCallError(
+                f"模型 target 调用失败（{kind.value}）",
+                model="target",
+                attempt=1,
+                kind=kind,
+                action=None,
+            ) from exc
+    except ModelCallError as wrapped:
+        return wrapped
+
+
+def test_a_deadline_wrapped_by_run_call_still_reads_as_ours() -> None:
+    """生产链上 `open_stream` 的判死**不会原样到达**：它在 `run_call` 的保护区里，被包成
+    `ModelCallError`。只在最外层 `isinstance` 的话旗标恒 False，而「首字超时」正是这个探针
+    要量那一问——丢旗标的后果是把一次真实判死读成「所有点都在预算内」。"""
+    failure = classify_failure(
+        _wrapped(FirstTokenTimeoutError("首字超过 15.0 秒没到"), FailureKind.FIRST_TOKEN_TIMEOUT)
+    )
+
+    assert failure.from_deadline is True
+    assert failure.signal_name == "FirstTokenTimeoutError"
+    assert failure.type_name == "ModelCallError"
+    assert failure.kind is FailureKind.FIRST_TOKEN_TIMEOUT
+
+
+def test_the_point_keeps_both_the_outer_type_and_the_inner_signal() -> None:
+    """两列都得落到 `Measurement` 上：只有外壳就看不出「炸在哪一层」，只有信号就看不出它是不是
+    在重试保护区内被包住的。`budget` 那一列同批带上——没有它，这一行会被报告当成生产读数。"""
+    failure = classify_failure(
+        _wrapped(FirstTokenTimeoutError("首字超过 15.0 秒没到"), FailureKind.FIRST_TOKEN_TIMEOUT)
+    )
+
+    point = measure("m thinking=on", [_arrival(0.2)], failure, budget=Budget.PRODUCTION)
+
+    assert (point.type_name, point.signal_name) == ("ModelCallError", "FirstTokenTimeoutError")
+    assert point.budget is Budget.PRODUCTION
+
+
+def test_symptoms_fall_back_to_the_outer_type_when_no_signal_is_recorded() -> None:
+    """症状短语允许只带外壳名（比如 `httpx.ReadTimeout` 没被流信号包过）。写成恒取
+    `signal_name` 会让那种行报出一个空症状，读的人会以为「没信号=没判死」。"""
+    row = Measurement(
+        "tight",
+        Outcome.INCONCLUSIVE,
+        "note",
+        from_deadline=True,
+        type_name="ReadTimeout",
+        budget=Budget.PRODUCTION,
+    )
+
+    assert "`ReadTimeout`" in probe_module.budget_statement([row], _policy())
+
+
+def test_a_stalled_stream_after_handoff_is_still_our_deadline() -> None:
+    """交接后那一族走 `chat.py:419` 的裸重抛（没被包），两种形状都得同一个旗标——
+    否则报告对同一件事给两种答案。"""
+    failure = classify_failure(
+        _wrapped(StreamStalledError("块间隔超过 60.0 秒"), FailureKind.STREAM_STALLED)
+    )
+
+    assert failure.from_deadline is True
+    assert failure.signal_name == "StreamStalledError"
+
+
+def test_an_empty_stream_is_upstreams_doing_not_our_clock() -> None:
+    """`StreamEmptyError` 是流信号，但说的是「上游一个字没发就关流」，不是我们的钟到点。
+    责任侧写反会让人去抬预算，而预算对一个空流什么都改不了。"""
+    failure = classify_failure(
+        _wrapped(
+            StreamEmptyError("上游一条内容都没发就关流了"),
+            FailureKind.UPSTREAM_ERROR,
+        )
+    )
+
+    point = measure("m thinking=off", [_arrival(0.2)], failure)
+
+    assert failure.from_deadline is False
+    assert point.outcome is Outcome.INCONCLUSIVE
+    assert "我方预算超时" not in point.note
+    assert "StreamEmptyError" in point.note
+
+
+def test_the_error_code_is_read_through_the_wrapper() -> None:
+    """判别链（401/404/403/400）几乎全靠那个机器码，而 SDK 通道上它住在 `__cause__` 那一层。
+    `status` 追链、错误码不追，等于只给半条判别链：404 `Model not exist` 与 400 `url error`
+    就只剩状态码可分。"""
+    inner = _status_error(openai.NotFoundError, 404, {"error": {"code": "Model not exist"}})
+
+    failure = classify_failure(_wrapped(inner, FailureKind.BAD_REQUEST))
+
+    assert failure.status == 404
+    assert failure.error_code == "Model not exist"
+    assert "code=Model not exist" in measure("m thinking=off", [_arrival(0.1)], failure).note
+
+
+def test_an_httpx_status_error_keeps_its_code_on_the_response() -> None:
+    """`httpx.HTTPStatusError` 没有 `.status_code`，那个数挂在 `.response` 上，而
+    `llm/classify.py:242` 明确认这一类（探针的分类也不许另起判据）。只读前者的话，
+    这条链上第二种状态码来源整个没读数，报告会说 `status=None`。"""
+    request = httpx.Request("POST", "https://dashscope.invalid/chat/completions")
+    error = httpx.HTTPStatusError(
+        "Not Found", request=request, response=httpx.Response(404, request=request)
+    )
+
+    failure = classify_failure(error)
+
+    assert failure.status == 404
+    assert failure.kind is FailureKind.BAD_REQUEST
+
+
+def test_switch_statement_refuses_to_turn_an_unmeasured_point_into_a_verdict() -> None:
+    """一次 429、一次我方超时都不是「这个名字不行」。把未测出写成「不要切」，
+    口径 3 的两列就在 VERDICT 里并回了同一列。"""
+    rows = [_row("target thinking=off", Outcome.INCONCLUSIVE, "429 rate_limited")]
+
+    text = probe_module.switch_statement(rows, target="target", policy=_policy())
+
+    assert "不要切" not in text
+    assert "未测出" in text
+
+
+def test_switch_statement_does_not_borrow_the_tight_shot_for_the_off_arm() -> None:
+    """`--thinking on` 加 `--production-budget` 时矩阵里没有 off 行，唯一带 `thinking=off`
+    尾巴的是那条**紧预算**行。拿它当「off 档跑不跑得通」，就是把一次预算判死当成换名裁决。"""
+    rows = [
+        _ok_row("target thinking=on"),
+        _row(
+            "target 生产预算 thinking=off",
+            Outcome.INCONCLUSIVE,
+            "超时",
+            from_deadline=True,
+            signal_name="FirstTokenTimeoutError",
+            budget=Budget.PRODUCTION,
+        ),
+    ]
+
+    text = probe_module.switch_statement(rows, target="target", policy=_policy())
+
+    assert "未实测" in text
+
+
+def test_raw_control_keeps_a_redirect_as_a_status_instead_of_claiming_200() -> None:
+    """`httpx.Client` 默认不跟重定向。硬写 200 会把「base_url 少写 /v1」读成
+    「200 而这个模型不回话」——正是 `raw_control` docstring 说要防的那类误读，
+    而且它把状态码证据本身伪造了。"""
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(301, headers={"location": "https://dashscope.invalid/v1"})
+
+    run = raw_control(_settings(), "target", thinking=False, transport=httpx.MockTransport(handler))
+
+    assert run.status == 301
+    assert run.failure
+    assert run.data_frames == 0
+
+
+def test_raw_control_keeps_the_frames_that_arrived_before_the_break() -> None:
+    """发了注释帧之后卡死：把已到达的行扔掉，报告就把「证据被丢弃」读成「证据为零」。"""
+
+    class Breaking(httpx.SyncByteStream):
+        def __iter__(self) -> object:
+            yield b": ping\n\n"
+            yield b'data: {"choices": [{"delta": {"content": "a"}}]}\n\n'
+            raise httpx.ReadTimeout("stalled")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=Breaking())
+
+    run = raw_control(
+        _settings(),
+        "target",
+        thinking=False,
+        transport=httpx.MockTransport(handler),
+        clock=_counting_clock(),
+    )
+
+    assert "ReadTimeout" in run.failure
+    assert run.comment_lines == 1
+    assert run.content_frames == 1
+
+
+def test_keepalive_statement_does_not_read_a_failed_shot_as_zero_comments() -> None:
+    """非 2xx 或断流的那一发没有读帧，它对「上游发不发 keepalive」不构成证据。
+    拿它凑成「注释行 0 ⇒ 没看到」，与真相相反。"""
+    text = probe_module.keepalive_statement([RawRun(label="raw", status=301, failure="HTTP 301")])
+
+    assert "上游真发" not in text
+    assert "不构成证据" in text
+
+
+def test_keepalive_statement_prints_the_raw_error_code() -> None:
+    """裸通道正是拿 `AllocationQuota` 这类码与 SDK 通道互相印证的地方：采集了不打印=死字段。"""
+    row = RawRun(label="raw", status=403, error_code="AllocationQuota")
+
+    assert "AllocationQuota" in probe_module.keepalive_statement([row])
+
+
+def test_invalid_settings_are_a_plain_sentence_and_exit_two(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`config.py` 那道跨字段构造期闸（抬 first_token 必须连带抬 total_budget）是**运维配错**，
+    形状得说得出来。裸 traceback 既不给退 2（与 `main` 的退码口径冲突），也不说该动哪个变量。"""
+    monkeypatch.setenv("LLM_FIRST_TOKEN_TIMEOUT_SECONDS", "60")
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+
+    assert probe_module.main([]) == 2
+
+    assert "配置无效" in capsys.readouterr().err
 
 
 def _counting_clock() -> Callable[[], float]:
