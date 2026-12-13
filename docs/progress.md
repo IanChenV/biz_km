@@ -971,7 +971,7 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
 
 | 步 | 交付物 | 状态 |
 |---|---|---|
-| N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | 已交付（review 十条修正已落，见下）；**六格读数未取**——按新口径它不是可补验项，卡在凭据 |
+| N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | **已交付且已真跑**（2026-12-13 两通退 0，六格读数在 `rules/model-access.md`；据它把 `LLM_MODEL` 默认档换成 `qwen3.8-flash`） |
 | O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | 待办 |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
@@ -992,19 +992,9 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
   `from_deadline=True` 且判定 `REJECTED` 时抛（我方预算判死绝不算「请求形状被拒」），
   判定 OK 却缺「第一个正文字」的读数也抛，`first_text < first_byte` 同样抛。三条各有用例。
 
-**未实测的（范围，不是遗漏）**：六格读数一个都没取，因为探针不读 `.env`（口径见
-`.claude/rules/vectorstore.md`：`.env*` 对代理禁读）而本机进程环境里没有 `DASHSCOPE_API_KEY`。
-要拿读数得由人手工跑一次：
-
-```bash
-DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --production-budget
-```
-
-于是本轮有一件事被这条未验项**卡住**：`LLM_MODEL` 的默认值**没动**，仍是 `qwen3.7-plus`
-（`core/config.py:75`）。计划写死「只有探针退 0 才动它」，没有读数就没有退 0。
-步 P 的真栈问答用例因此按 `server_gate` 现有四样前置门控（不新增第五样），
-并且它的红话可能是 403 `AllocationQuota` 而不是形状错——那是 `rules/model-access.md`
-2026-12-11 那条读数说的账号模式，不是本步的缺陷。
+**这段当时是「未实测」**（当日先落量具，六格没取，因为探针不读 `.env` 而进程环境里没有
+`DASHSCOPE_API_KEY`）。**同日夜里通道打通后已补跑，见下一节「步 N 的六格真读数」**；
+本节以上那三条「已实测到的」仍然成立（退码顺序、三态构造期不变式、离线门禁），未受补跑影响。
 
 ### 步 N 的 review 修正（2026-12-13，替身级口径改判之前先落这一步）
 
@@ -1037,8 +1027,37 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --pr
 
 **已实测**：`make lint` / `ruff format --check src tests`（323 files）/ `make type`（165 files）全绿，
 `uv run pytest -q` = **5018 passed / 5 skipped**（上一基线 5000 + 本批 18 条，skip 数不变）；
-探针两文件逐文件覆盖 93% / 100%（合计 97%）。**未验证**：六格真读数（凭据不在进程环境，
-`.env*` 对代理禁读）——于是 `LLM_MODEL` 仍不动，步 P 的预算定档仍未落。
+探针两文件逐文件覆盖 93% / 100%（合计 97%）。**当时未验证**的是六格真读数，
+同日夜已补（下一节）；`llm_first_token_timeout_seconds = 15.0` 那一定档**没动**，理由见下。
+
+### 步 N 的六格真读数（2026-12-13 补跑，含 `LLM_MODEL` 切档）
+
+**已真跑**：`kb.tools.probe_chat_model --thinking both --with-raw`，宽预算与 `--production-budget`
+各一通，**均退 0**。凭据通道沿用步 L 的处方（人放一份 `umask 077` 的临时文件，代理 `source` 后真跑、
+输出按口令脱敏、用完 `rm -P`）；`.env*` 全程未读，报告里只印 host 与 key 长度。
+六格逐条读数、对照表与「每一格不能顶替什么」在 `.claude/rules/model-access.md`（canonical，本处不重抄）。
+三条决定性的：
+
+1. **旧默认档位在当天的生产凭据上一上线就必死**：`qwen3.7-plus` 两档均 `[inconclusive] kind=auth
+   status=403`，同 key 打 `qwen-plus` / `qwen3.7-max` 是 200。替身级（`ChatStub` 不吃真上游）
+   永远看不见这一条——它是「本轮起替身级不算交付口径」的第一笔直接兑现。
+2. **计划原文那条延迟减法在 SDK 通道上不成立**：四个 OK 格的「首块」与「首个正文字」**逐字相同**，
+   因为 SDK 迭代器在思考期一个块都不给，`arrivals[0]` 就是首字。思考期的长度只能读同名 off/on 对照
+   或 raw 的 reasoning 帧；连带推论是**思考期整段计入 `first_token` 时钟**——flash 是 +1.36s（无碍），
+   `qwen-plus` 开思考 **+15.2s，已超生产 15.0s**，所以「开思考的模型在生产链上会被判死」是直接读数。
+   `15.0` **本轮没动**：生产默认 `enable_thinking=False`，off 档两个名都在 1s 内；抬它要连带抬
+   `llm_total_budget_seconds=45`（跨字段构造期闸），那是一次整体重定墙钟上界的改动。
+3. **`chat.py` 口径 7（langchain 的 delta 转换丢掉思考）第一次有对拍证据**：flash-on 的裸 HTTP 里有
+   44 个 `reasoning_content` 帧，同一发 SDK 通道首块 2.159s。keepalive 两发 raw 的注释行**都是 0**，
+   故帧层的 keepalive 帧（`ping`）仍无发射点（单点观测不足以判「上游不会发」）。
+
+**据它做的改动**：`core/config.py` 的 `llm_model` 默认值 `qwen3.7-plus` → **`qwen3.8-flash`**
+（退 0 + VERDICT「可以切」满足「先探针再切」与「只有退 0 才动」两个条件），已重跑 `make env-example`；
+连带把三个探针用例里「与 `Settings.llm_model` 默认值一致」的常量 `_MODEL` 同步换名
+（`test_tools_probe_{llm_judge,tool_calling,token_calibration}.py`，`--model` 那条对照值仍是 `qwen-max`）。
+
+**不主张**：答案质量（探针只证「上游答了那个问题」）、容量（单点观测）、思考内容对用户可见（格 3：拿不到）、
+`qwen3.8-flash` 的 tools 支持度（工具决策那一跳此前只在 `qwen3.7-plus` 上验过）。
 
 ### 步 O 的读数（2026-12-13）
 

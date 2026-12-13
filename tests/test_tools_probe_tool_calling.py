@@ -57,7 +57,7 @@ _FAKE_KEY = "sk-probe-secret-must-not-leak"
 #: 状态码从这里读，路径本身不参与判定，但不能没有（httpx 会拒）。
 _PROBE_URL = "https://dashscope.invalid/compatible-mode/v1/chat/completions"
 #: 与 `Settings.llm_model` 的默认值一致；`--model` 那条用例改的就是一串之差的另一个值。
-_MODEL = "qwen3.7-plus"
+_MODEL = "qwen3.8-flash"
 
 _Entry = tuple[Outcome, str]
 """判定表的一项：一个探测点的 (结局, 文案)。"""

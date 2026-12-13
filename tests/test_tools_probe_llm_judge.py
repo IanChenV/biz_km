@@ -70,7 +70,7 @@ _FAKE_KEY = "sk-probe-secret-must-not-leak"
 #: 状态码从这里读，路径本身不参与判定，但不能没有（httpx 会拒）。
 _PROBE_URL = "https://dashscope.invalid/compatible-mode/v1/chat/completions"
 #: 与 `Settings.llm_model` 的默认值一致；`--model` 那条用例改的就是一串之差的另一个值。
-_MODEL = "qwen3.7-plus"
+_MODEL = "qwen3.8-flash"
 #: 判官正文里的原话哨兵。它**同时是**矛盾材料那句答案的逐字片段，所以「摘录漏进报告」这条
 #: 断言在报告真被写脏时一定会红——而不是因为哨兵挑得没人写才绿。
 _CLAIM_SENTINEL = "部门负责人口头批准即可突破上限"

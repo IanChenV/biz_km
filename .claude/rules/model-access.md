@@ -72,8 +72,10 @@ API key 与模型列表与其他环境**均不互通**，并且**它不提供 Em
   add funds or disable the "use free tier only" mode`，而 `qwen-plus` 与 `qwen3.7-max` 是 **200**，
   `qwen-turbo` 回 **429** `limit_requests`。也就是 403 说的是**这一个模型的免费额度**加上「仅免费
   额度」模式，不是 key 失效、也不是端点坏了——换名即通就是证据。副作用要说清：**P6 的真跑清单里
-  凡打 `llm_model` 的步骤（问答、生成、judge 探针）现在都会撞这一条**，要么充值/关掉「仅免费额度」，
-  要么把 `LLM_MODEL` 换成一个有额度的名字。顺带一条与 `enable_thinking` 同族的读数：
+  凡打 `llm_model` 的步骤（问答、生成、judge 探针）那时都会撞这一条**，要么充值/关掉「仅免费额度」，
+  要么把 `LLM_MODEL` 换成一个有额度的名字。**2026-12-13 走的是后一条**：`probe_chat_model` 退 0 之后
+  默认值已换成 `qwen3.8-flash`（逐格读数与「不主张什么」在下面步 N 那一节），`.env` 若仍写着旧名
+  则那条卡点照旧成立——手工跑问答链时别把档位名交给默认值漂移。顺带一条与 `enable_thinking` 同族的读数：
   `qwen3.7-max` 在**没传** `enable_thinking` 时照样回了 `reasoning_content`，也就是公网百炼那台
   与 token-plan 一样**默认开思考**——`wiring.decision_chat_spec_from_profile` 恒置 `False` 那条
   在两台网关上都是承重的。
@@ -156,10 +158,10 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 `llm_model`）。要不要接它属 P6 之后的模型档位那一轮，前提同样是**先验一次它在真上游上的行为**
 （它与 `qwen3.7-plus` 的 tools 支持度是否一致，完全未测）。
 
-### 生成侧的量具：`probe_chat_model`（2026-12-13 步 N 落，**六格读数未取**）
+### 生成侧的量具：`probe_chat_model`（2026-12-13 步 N 落，**六格读数已取**）
 
 `src/kb/tools/probe_chat_model.py`（通路 + 报告 + CLI）与 `src/kb/tools/probe_chat_read.py`
-（常量、数据类、判定、解析，**不 import 通路层**，依赖单向）+ 93 条离线用例
+（常量、数据类、判定、解析，**不 import 通路层**，依赖单向）+ 95 条离线用例
 （`tests/test_tools_probe_chat_model.py`，两文件合计覆盖 97%：读数层 100%，通路层 93%，未盖住的
 十五格是 `make_sampler` 的取样闭包（真 `BailianChatClient`，`client=` 缝之外没有别的替身法）、
 `_to_arrival` 的返回、`_config_error_line` 的空 `errors()` 兜底、`__main__` 守卫。`raw_control`
@@ -175,15 +177,57 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 单一注入缝 `client=`），不新建 vendor 客户端；退 0/1/2 同 `probe_embeddings` 的口径
 （0 = 有结论，1 = 至少一问未测出，2 = 没凭据或旗标敲错，**顺序是旗标 → 配置 → 凭据**，已实测退 2 那一发）。
 
-**为什么它现在还是「量具已就位、结论没有」**：探针不读 `.env`（本仓 `.env*` 对代理禁读），
-凭据只从进程环境取，2026-12-13 本机没有导出 `DASHSCOPE_API_KEY`，所以只跑到退 2 那一步。
-**而这一格不再是「以后补验」**：本轮起替身级不算交付口径（除依赖本身未实现），所以步 P 的预算定档
-与 `LLM_MODEL` 的决定必须建立在这六格的真读数上，通道同步 L 那次——人放一份 `umask 077` 的临时
-凭据文件，代理 source 后真跑、输出按口令脱敏、用完 `rm -P`。
-连带一条被它卡住的改动：**`LLM_MODEL` 默认值没动，仍是 `qwen3.7-plus`**（`core/config.py:75`）——
-「先探针再切」是用户裁决，「只有退 0 才动」是计划原文。要读数请手工跑
-`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --production-budget`，
-拿到后把 `## VERDICT` 抄回本节，并同步 `docs/progress.md` 步 N 那一行。
+**六格读数（2026-12-13，两通真跑，均退 0；量具 `kb.tools.probe_chat_model --thinking both --with-raw`，
+宽预算 120/300 那一发）**。凭据走的是生产那一对（`.env` 解析出的 base_url + key，由人放进程环境，
+代理不读 `.env`，输出只印 host 与 key 长度），问句固定且不含业务数据：
+
+| 名 / 思考 | 首块 | 首个正文字 | 块数（正文 / usage-only / 静默） | 最大间隔 | raw data 帧（reasoning / content）/ 注释行 |
+|---|---|---|---|---|---|
+| `qwen3.8-flash` off | 0.803s | 0.803s | 53（49 / 1 / 3） | 0.084s | 35（0 / 32）/ **0** |
+| `qwen3.8-flash` on | 2.159s | 2.159s | 73（27 / 1 / 45） | 0.121s | 72（**44** / 25）/ **0** |
+| `qwen-plus` off | 0.537s | 0.537s | 44（40 / 1 / 3） | 0.162s | 未取 |
+| `qwen-plus` on | **15.78s** | **15.78s** | 229（25 / 1 / 203） | 0.202s | 未取 |
+| `qwen3.7-plus` 两档 | — | — | `ModelCallError kind=auth status=403` | — | — |
+
+逐格结论与**它不能顶替什么**：
+
+- **格 1 通路**：`qwen3.8-flash` 在生产凭据 + 公网 compatible-mode 上 `stream=True` **跑通**，
+  两档都通。`qwen3.7-plus`（改之前的 `Settings.llm_model` 默认值）**两档都 403 `kind=auth`**，
+  宽预算与 `--production-budget` 各跑一次都是 403 ⇒ 生产默认档位在 2026-12-13 这天**一上线就必死**，
+  而替身级永远看不出来（`ChatStub` 不吃真上游）。这是「换名」这一格的真样本，不是推理。
+- **格 2 延迟（结论与计划原文相反，要按这一条读）**：四个 OK 格里 **`首块` 与 `首个正文字` 逐字相同**
+  （0.803/0.803、2.159/2.159、0.537/0.537、15.78/15.78）。原因是构造的：`derive_stats` 取
+  `arrivals[0]` 当 `first_byte`，而 SDK 迭代器在思考期**一个块都不给** ⇒ 那个减法（`first_text −
+  first_byte`，报告里印成「思考 0.0s」）**恒等于 0**，它量的不是「模型不思考」，而是「SDK 通道
+  把思考期整段塞进了首字时钟」。计划写的「两组延迟的差值就是被 langchain 丢掉的思考期」在
+  SDK 通道上**不成立**；思考期的长度只能读 (a) 同名 off/on 的首字对照，或 (b) raw 通道的
+  reasoning 帧。**连带推论（这一格最有用的部分）**：思考期整段计入 `first_token_timeout_seconds`
+  ——flash 是 +1.36s（0.803→2.159，无碍），`qwen-plus` 是 **+15.2s（0.537→15.78，已超生产 15.0s）**，
+  所以「开思考的模型在生产链上会被判死」是**直接读数**，不是从宽预算推导出来的（报告那句
+  「推导」指的是**预算档**是宽的，不是指首字那个数本身要推）。`15.0` **本轮没动**：
+  生产默认 `enable_thinking=False`（`domain/model_profile.py` 的字段默认与
+  `build_default_profile` 的入参默认都是 `False`，未绑档位的知识库走 `llm/wiring.py:
+  default_profile_from_settings` 拿到的就是它），off 档两个名都在 1s 内；
+  要抬它得连带抬 `llm_total_budget_seconds=45`（跨字段构造期闸）。
+- **格 3 raw 对照**：flash-on 的裸 HTTP 里有 **44 个 `reasoning_content` 帧**、25 个 content 帧，
+  而同一发 SDK 通道的首块在 2.159s ⇒ **`chat.py` 口径 7（langchain 的 delta 转换丢掉思考）第一次
+  拿到直接对拍证据**，此前它只是推理。另有一条不要写错的：静默块数（flash-on 45、`qwen-plus`-on 203）
+  与 reasoning 帧数（44）**不是同一批东西**——由 `arrivals[0]` 即首字可推，全部静默块都落在首字**之后**，
+  所以「静默块 = 思考块」这个等式**不成立**，本表不主张它是什么。
+- **格 4 usage-only**：四个 OK 格里恒 **1** ⇒ 帧层必须过滤，且过滤点只有一个
+  （`services/generation/complete.py` 的 `if text:` 之内）。
+- **格 5 keepalive**：两发 raw 的**注释行都是 0** ⇒ 这一发没看到上游发 keepalive，但单点观测
+  不足以判「不会发」（两发的首字前静默形状差一个量级，没有对照样本）。所以帧层的 keepalive 帧（`ping`）
+  **仍无发射点**，条件从「没量到」改成「量到了再说」。
+- **格 6 对照名**：`qwen-plus` / `qwen3.7-max`（后者第一通 0.824s）都是 200 ⇒ 403 是**单个名的免费
+  额度 + 「仅免费额度」模式**，不是 key 失效也不是路由坏。这一格把 2026-12-11 那条「403 不是名单证据」
+  从口径变成了带样本的读数。
+
+**据它做的改动（2026-12-13）**：`core/config.py` 的 `llm_model` 默认值由 `qwen3.7-plus` 换成
+**`qwen3.8-flash`**（退 0 + VERDICT「可以切」满足用户裁决的两个条件），并已重跑 `make env-example`。
+**主张**：默认档位在今天的生产凭据上跑得通、首字在预算内。**不主张**：答案质量（探针只证「上游答了
+那个问题」）、容量（单点观测）、思考内容对用户可见（格 3：拿不到）、`qwen3.8-flash` 的 tools
+支持度（工具决策那一跳此前只在 `qwen3.7-plus` 上验过，见上面 `decision-model` 那段）。
 
 判读时容易写错、且已经钉进代码形状的九条口径（后四条 2026-12-13 由一次 review 补上，每条都对应一个
 「报告看起来合理但结论是错的」实例）：
@@ -192,6 +236,9 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   把 **403 落 `AUTH`**（不算），而 `_REJECTING_KINDS` 只收 `BAD_REQUEST` / `CONTEXT_TOO_LONG` ⇒
   2026-12-11 那把 key 上 `qwen3.7-plus` 的 403 `AllocationQuota` 形状会落 INCONCLUSIVE。
   别据此去「充值列表里找一个并不存在的模型名」，403 说的是这一个模型的免费额度。
+  **这条口径 2026-12-13 被真样本兑现了一次**：`qwen3.7-plus` 在步 N 的两通里都是
+  `[inconclusive] kind=auth status=403` 而**不是** `REJECTED`，同 key 的 `qwen-plus` 是 200——
+  也就是分类表把「名字不在名单」与「这个账号当前用不了这个名字」分开判，这件事第一次有对照读数。
 - **我方预算判死绝不落进 REJECTED**。`FirstTokenTimeout` / `StreamStalled` 说的是我们的超时，
   不是上游对请求形状说了不行；这条做成了 `Measurement.__post_init__` 的**构造期不变式**
   （`from_deadline=True` 且判 `REJECTED` 即抛）而不只是文案，加一列时它会先炸而不是先骗人。

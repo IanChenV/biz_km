@@ -225,7 +225,9 @@ def test_first_text_cannot_precede_the_first_byte() -> None:
 
 
 def test_thinking_seconds_is_the_gap_between_first_byte_and_first_text() -> None:
-    """这一格是「被 langchain 丢掉的思考期」的唯一量化处（`chat.py` 口径 7）。"""
+    """这一格量的是「通道内看得见的那段静默」。合成形状里有静默块，所以减法给出 2.05s；
+    真跑时 langchain 在思考期**不下发块**（`chat.py` 口径 7），于是它恒 0——思考期的实际长度
+    要靠同名两档的首字对照读（`thinking_statement` 那个分支）。本例证的是减法本身，不是读数形状。"""
     stats = derive_stats([_arrival(0.1), _arrival(0.4), _arrival(2.15, "答")])
 
     assert stats.first_byte_seconds == pytest.approx(0.1)
@@ -363,6 +365,32 @@ def test_thinking_statement_names_the_slowest_point() -> None:
 
     assert "9.7s" in text
     assert "`b thinking=on`" in text
+
+
+def test_a_zero_in_channel_gap_is_not_reported_as_zero_thinking() -> None:
+    """2026-12-13 的读数形状：SDK 通道在思考期零个块下发，于是「首块」与「首个正文字」重合、
+    `thinking_seconds` 恒 0.0。印成「最长思考期 0.0s」是把「本通道看不见」说成「模型没思考」，
+    而同一发的 raw 通道里有 44 个 `reasoning_content` 帧——两种读法的决策相反。"""
+    rows = [
+        _ok_row("qwen3.8-flash thinking=off", first_text_seconds=0.803, thinking_seconds=0.0),
+        _ok_row("qwen3.8-flash thinking=on", first_text_seconds=2.159, thinking_seconds=0.0),
+    ]
+
+    text = probe_module.thinking_statement(rows)
+
+    assert "最长思考期" not in text
+    assert "不等于模型没思考" in text
+    assert "0.803s → 2.159s" in text
+    assert "+1.356s 计入 first_token" in text
+
+
+def test_thinking_contrast_is_refused_when_the_two_settings_were_not_both_run() -> None:
+    """只跑一档就没有对照，那句要说「不可读」而不是拿单个首字数去当思考期。"""
+    text = probe_module.thinking_statement(
+        [_ok_row("m thinking=on", first_text_seconds=2.159, thinking_seconds=0.0)]
+    )
+
+    assert "不可读" in text
 
 
 def test_thinking_is_unmeasured_when_no_point_reached_text() -> None:
@@ -746,7 +774,8 @@ def test_thinking_on_selects_only_the_thinking_arm(monkeypatch: pytest.MonkeyPat
 
 
 def test_the_default_runs_both_arms_with_off_first(monkeypatch: pytest.MonkeyPatch) -> None:
-    """两档都要跑，且不开思考的那发是基线——差值才是思考期。只跑一档就量不出这个差。"""
+    """两档都要跑，且不开思考的那发是基线——**同名两档的首字对照**才是思考期。
+    只跑一档就没有基线（通道内那个差值恒 0，见 `test_thinking_seconds_is_the_gap…`）。"""
     sampler = FakeSampler(_table_for(("m",), ((_arrival(0.1, "答"),), None)))
     monkeypatch.setattr(probe_module, "make_sampler", lambda _s, **_k: sampler)
 

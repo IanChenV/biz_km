@@ -67,7 +67,7 @@ _FAKE_KEY = "sk-probe-secret-must-not-leak"
 #: 状态码从这里读，路径本身不参与判定，但不能没有（httpx 会拒）。
 _PROBE_URL = "https://dashscope.invalid/compatible-mode/v1/chat/completions"
 #: 与 `Settings.llm_model` 的默认值一致；`--model` 那条用例改的就是一串之差的另一个值。
-_MODEL = "qwen3.7-plus"
+_MODEL = "qwen3.8-flash"
 #: `make_prober` 内部的两条 note（没有出口，故在本文件写一次），由真链用例逐字核对。
 _OK_NOTE = "上游报 {actual} token"
 _NO_USAGE_NOTE = "回包里没有可用的 input_tokens（无 usage 块，或值不是非负整数）"

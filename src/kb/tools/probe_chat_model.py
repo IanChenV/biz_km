@@ -13,7 +13,11 @@
 2. 思考模式下「上游开始回字节」与「第一个**正文**字到达」之间隔多久——`llm/chat.py` 口径 7 记着
    `reasoning_content` 会被 langchain 的 delta 转换**丢掉**，所以那段在我们的链路上是不可见的，
    而 `streaming.open_stream` 的「首字」判据正是「带文本」。思考期长过
-   `llm_first_token_timeout_seconds` 时，症状不是慢而是 502；
+   `llm_first_token_timeout_seconds` 时，症状不是慢而是 502。
+   **这一问 2026-12-13 有了答案，且不是原本预期的那种**：SDK 通道上「开始回字节」这件事
+   根本不发生（思考期零个块下发），所以那两个时刻**重合**、差值恒 0。问句要改成「开思考之后
+   首个正文字晚到几秒」，答案在 `thinking_statement` 的同名两档对照里（实测 flash +1.36s、
+   `qwen-plus` +15.2s——后者已超生产 15.0s）。别再把 `thinking_seconds` 那一列当思考期读。
 3. DashScope 是否真发 SSE keepalive（不发则 `inter_chunk_seconds` 的实际松紧与文档设想不同）。
 
 它探的是**生产通路的行为**：`BailianChatClient` → `stream_chat`（含 `open_stream` 的泵与
@@ -312,15 +316,59 @@ def _wide_death_note(rows: Sequence[Measurement]) -> str:
 
 
 def thinking_statement(rows: Sequence[Measurement]) -> str:
-    """思考期（首块 → 首个正文字）有多长。这一格决定 `enable_thinking` 开得起还是开不起。"""
-    measured = tuple(row for row in rows if row.thinking_seconds is not None)
-    if not measured:
-        return f"**{_UNMEASURED}**——没有既拿到思考又拿到正文的点"
-    worst = max(measured, key=lambda item: float(item.thinking_seconds or 0.0))
-    return (
-        f"最长思考期 {worst.thinking_seconds}s（见 `{worst.label}`）；这段在链路上不可见"
-        "（`chat.py` 口径 7），只吃首字预算不吃字节"
+    """思考期有多长。这一格决定 `enable_thinking` 开得起还是开不起。
+
+    **2026-12-13 的读数把这一格的读法改写了**：四个跑通的点里「首块」与「首个正文字」**逐字相同**
+    （0.803/0.803、2.159/2.159、0.537/0.537、15.78/15.78）。原因是构造的——`derive_stats` 取
+    `arrivals[0]` 当首块，而 langchain 在思考期**一个块都不下发**（`chat.py` 口径 7），于是
+    `thinking_seconds` 恒为 0.0。**这个 0.0 说的是「本通道看不见思考期」，不是「模型没思考」**；
+    把它印成「最长思考期 0.0s」会恰好把本格的结论说反（对照：raw 通道同一发里有 44 个
+    `reasoning_content` 帧）。思考段唯一可读的量是**同名两档的首字对照**——它整段计入
+    `first_token` 预算，所以那一格才是决策依据。
+    """
+    measured = tuple(
+        row for row in rows if row.budget is Budget.MEASURE and row.thinking_seconds is not None
     )
+    if not measured:
+        return f"**{_UNMEASURED}**——没有既拿到正文又落在宽预算的点"
+    if any(float(row.thinking_seconds or 0.0) > 0.0 for row in measured):
+        worst = max(measured, key=lambda item: float(item.thinking_seconds or 0.0))
+        return (
+            f"通道内可见的思考期最长 {worst.thinking_seconds}s（见 `{worst.label}`）；"
+            "这段在链路上不可见（`chat.py` 口径 7），只吃首字预算不吃字节"
+        )
+    return (
+        "通道内**看不见**思考期：宽预算各点的「首块」与「首个正文字」同时刻"
+        "（`thinking_seconds` 恒 0.0），因为思考期的块不下发到 SDK 迭代器"
+        "——**这不等于模型没思考**，别把它抄成结论。" + _thinking_contrast(measured)
+    )
+
+
+def _thinking_contrast(rows: Sequence[Measurement]) -> str:
+    """同名 `thinking=off` → `thinking=on` 的首字对照：思考段加进 first_token 预算的量。"""
+    pairs: list[str] = []
+    for row in rows:
+        if not row.label.endswith("thinking=on") or row.first_text_seconds is None:
+            continue
+        off = next(
+            (
+                item
+                for item in rows
+                if item.label == f"{row.label[: -len('thinking=on')]}thinking=off"
+            ),
+            None,
+        )
+        # 配对行的首字判据放在这里而不是生成器里：生成器的谓词不会把类型收窄传给 `next` 的结果。
+        if off is None or off.first_text_seconds is None:
+            continue
+        delta = round(float(row.first_text_seconds) - float(off.first_text_seconds), 3)
+        pairs.append(
+            f"`{row.label[: -len(' thinking=on')]}`：{off.first_text_seconds}s → "
+            f"{row.first_text_seconds}s（思考段 +{delta}s 计入 first_token）"
+        )
+    if not pairs:
+        return "；同名两档没有成对读数，所以思考段的长度今天不可读。"
+    return "可读的是同名两档的首字对照——" + "；".join(pairs)
 
 
 def usage_statement(rows: Sequence[Measurement]) -> str:

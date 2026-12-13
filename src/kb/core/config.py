@@ -72,7 +72,13 @@ class Settings(BaseSettings):
     # --- 阿里云百炼 ---
     dashscope_api_key: str = ""
     dashscope_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
-    llm_model: str = "qwen3.7-plus"
+    # 2026-12-13 由 `qwen3.7-plus` 换成 `qwen3.8-flash`：`kb.tools.probe_chat_model` 两通真跑
+    # （thinking 两档、宽预算与生产预算各一通，均退 0）量到旧名在当前生产凭据 + 公网 base_url 上
+    # **恒回 403 `ModelCallError kind=auth`**——也就是说问答链的默认档位今天一上线就必死，而替身级
+    # 看不出来（`ChatStub` 不吃真上游）。新名两档都跑通，生产默认 `enable_thinking=False` 那档
+    # 首字 0.803s，在 `first_token` 15s 预算内。**不主张答案质量**：探针只证「上游答了那个问题」，
+    # 读数与边界见 `.claude/rules/model-access.md`。
+    llm_model: str = "qwen3.8-flash"
     embedding_model: str = "qwen3.7-text-embedding"
     embedding_dim: int = Field(default=1024, gt=0)
     rerank_model: str = "qwen3.7-text-rerank"
