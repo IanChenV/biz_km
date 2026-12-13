@@ -48,7 +48,7 @@ def build_parse_handler(
 ) -> JobHandler:
     """装出一个 PARSE handler：原件字节 → IR 对象 → `document_version` 的七列。
 
-    四条硬口径与另两个 handler 完全相同（见模块 docstring），这里只写这一跳独有的三处：
+    四条硬口径与另外四份 handler 完全相同（见 `handlers.py`），这里只写这一跳独有的三处：
 
     - **不推状态。** `TRANSITIONS[PARSE]` 的出口集只有 PARSING（自环），本跳一个状态字节都不写。
       `VersionStatus` 没有 `PARSED` 档，而是「解析完了」写成 `ir_object_key IS NOT NULL`——状态列

@@ -4,8 +4,13 @@
 「计划与键的词汇」，但**零消费者**——计划表画好了而没人照着排队，等于撤销仍然没有路径生效。
 本模块是那张表进 `workers/` 的唯一入口，也是 `enqueues_job()` 的第一个消费者。
 
-放在 `workers/` 而不是 `services/acl/`：`services/*` 今天**一条都不 import** `workers/*`
-（入队是进程侧的事，权限判定不该顺带把任务队列撒进每个调用点），本轮不为任何模块破例。
+放在 `workers/` 而不是 `services/acl/`：判据是「**排任务**这件事不进权限判定层」，而不是「跨层
+import 被禁」——后者是本模块 2026-12-13 之前的自陈，且本来就已不成立（`services/ingest/keys.py`、
+`intake.py`、`activation.py` 都借了 `workers/checks.py` 的形状守卫）。真实边界因此更窄也更可守：
+`services/acl/**` 一条都不 import `workers/**`（这是事实陈述，仓里没有
+按 import 方向设的门禁），而排 ACL 作业只有本模块一个入口。撒「任务队列进每个权限调用点」这件事由
+**位置**挡住——授权侧要排队就得调 `dispatch_acl_change`，它顺手把 `enqueues_job()` 那道「该不该排」的
+判定一起做了，没有第二个地方能自己拼一行 `ingest_job`。
 
 四条口径：
 
@@ -28,7 +33,10 @@
 同一个 unit of work 里一起落住或一起回滚。「档位已写进 MySQL 而任务丢了」没有重试入口——
 那批索引会一直停在旧主体集上，而库面上看着完全正确。
 
-**今天本模块零生产调用方**（授权的 REST 端点属 P6、通讯录回调属 P7）。接入时必须带的信息：
+**调用方（2026-12-13 更新）**：第一个出现在生产代码里的调用点是 `workers/hop_index.py`（版本激活那
+一跳，`AclTrigger.VERSION_ACTIVATED`）——它**尚未注册**进 `processes/worker.py:build_handlers`，所以
+真进程今天仍跑不到这里，「没有入口」这件事只从「无人调用」变成「无人领到那条 job」。剩下的两个入口
+是授权写端（`acl_grant`，P6 后续轮）与通讯录回调（P7）。接入时必须带的信息：
 `batch` 在同批事件内稳定、跨批不同（uuid / 企微事件 id / 同步批次 id 都行）。
 """
 

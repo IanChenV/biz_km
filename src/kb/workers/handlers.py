@@ -1,7 +1,11 @@
-"""导入链上四个 handler 的**共同面**：六条口径 + 三个坐标守卫 + `expected_chunks` 键名。
+"""导入链上五个 handler 的**共同面**：六条口径 + 三个坐标守卫 + `expected_chunks` 键名。
 
-四个 handler 各自住在一跳一份的文件里——`hop_parse.py`（PARSE）、`hop_chunk.py`（CHUNK）、
-`hop_embed.py`（EMBED）、`hop_acl.py`（ACL_RECOMPUTE），本模块只放**两跳以上共用**的东西。
+五个 handler 各自住在一跳一份的文件里——`hop_parse.py`（PARSE）、`hop_chunk.py`（CHUNK）、
+`hop_embed.py`（EMBED）、`hop_acl.py`（ACL_RECOMPUTE）、`hop_index.py`（INDEX，步 I 新落），
+本模块只放**两跳以上共用**的东西。六个 `JobKind` 里只剩 `REINDEX_ALL` 没有 handler（全库回填要带
+并发预算，独立一轮）。**五份里只有 `hop_embed.py` 与 `hop_acl.py` 注册进了
+`processes/worker.py:build_handlers`**，PARSE / CHUNK / INDEX 三份仍是「有实现、有用例、没接线」——
+注册属步 K，所以本文件后半段描述的是形状，不是已经在响的读数。
 拆开的理由写在 `docs/progress.md` 的步 G 末段与 `.claude/rules/workers.md`：`handlers.py`
 在步 G 末已涨到 695 行（house 上限 800），CHUNK 再进来就非拆不可；按跳切比按「入口 / 私有件」
 切更好读——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
@@ -10,8 +14,9 @@
 
 1. **业务事实取自库，不取自 payload。** 领取快照是**排队那一刻**的意图，而 parse → chunk →
    embed 之间分块可能被重切、授权可能被改、正文可能被编辑。拿快照当事实的 handler 会把一个
-   已经不存在的计划跑完。四个 handler 都只从 `job` 取坐标（PARSE / CHUNK / EMBED 用 tenant /
-   document / version，ACL_RECOMPUTE 只用 tenant / document），其余一律现读库与索引。
+   已经不存在的计划跑完。五个 handler 都只从 `job` 取坐标（PARSE / CHUNK / EMBED / INDEX 用 tenant /
+   document / version，ACL_RECOMPUTE 只用 tenant / document），其余一律现读库与索引
+   （`document_id` 缺记时才由 `resolve_document_id` 现读，见那里的 docstring）。
 2. **不 commit、不 rollback。** 一条 job 的原子单位在 `runner.run_once` 里（领取一处、结算
    一处），handler 的业务写入要与它的结算一起落住。自己提交会把同批别的 job 尚未结算的写入
    一起落掉；配额由 `tests/test_workers_claim.py::_TRANSACTION_QUOTA` 的默认 `(0, 0)` 钉着
@@ -25,15 +30,17 @@
 4. **payload 只用于对账留痕，不参与判定。** `expected_chunks` 与库里现数不符**不改变结果**——
    那正是一次合法重切该有的样子，拿它当闸门会让每次重切都白烧 `max_attempts`。`trigger`
    同理：ACL_RECOMPUTE 该做什么与它因哪个触发点排起来**无关**（那是一次自愈合投影），
-   缺键或坏值只发一条痕。留痕走注入的 `on_drift`，四个 hop 文件都不 import `logging`（与
+   缺键或坏值只发一条痕。留痕走注入的 `on_drift`，五个 hop 文件都不 import `logging`（与
    `loop.py` 同一取舍：日志去向属于进程，不属于可测内核），没接观察者就等于不记，也就不会
    有人在 handler 里 `print`。
 5. **两个 `on_report` 的实参由 `core/observability.py:sink_for` 造，不在这里现写闭包。**
    EMBED 那侧收 `BatchReport` → `embed_batch` 事件，ACL_RECOMPUTE 那侧收 `AclSyncResult` →
    `acl_sync` 事件。名字绑在工厂那一刻（不是发射点重抄）的理由、以及「为什么这两个位置
-   不接受随手写的回调」都写在 `sink_for` 与 `complete.py:recorded` 里。注册点（P6 入口脚本）
-   接上之前，这两个缝与 `dispatch_acl_change` 一样**零生产调用方**——本轮交付的是量具，
-   不是已经在响的读数。PARSE 与 CHUNK 只有 `on_drift` 而没有 `on_report`：它们不跨批、没有
+   不接受随手写的回调」都写在 `sink_for` 与 `complete.py:recorded` 里。这两个缝的生产调用方
+   只有 `processes/worker.py:build_sinks`（P6 第一轮起，`sink_for(EMBED_BATCH)` 与
+   `sink_for(ACL_SYNC)` 各一次，随 `build_handlers` 传给那两跳）；本条口径在 2026-12-13 之前写的
+   是「零生产调用方」，那是入口脚本还没落时的话。PARSE / CHUNK 与 INDEX
+   只有 `on_drift` 而没有 `on_report`：它们不跨批、没有
    需要逐次记账的上游调用（一次对象存储读 + 若干 MySQL 写），结果的度量属后台统计（P6 的
    报表侧），不属作业链的事件账。
 6. **状态推进由「这一跳的出口」决定，不由「这一跳跑完了」决定。** `TRANSITIONS` 里 PARSE 的
@@ -42,8 +49,14 @@
    各拿一半真值时，两边的不合上没有任何判据能看出来，而那次不合上恰好长得像「解析还在跑」。
    代价（后台读 PARSING 分不清没解析与等着分块）与另两处时间戳的口径一起记进
    `docs/progress.md` 的有损清单。CHUNK 那一跳的出口集只有 INDEXING，于是它**只推这一档**，
-   不多写一个字节：分块数归 `write_chunks` 回填，`indexed_at` 归 INDEX 那一跳。
-   两处推档/写列的选择合起来是同一句话：**状态列只有一个写者时，它才是可解释的**。
+   不多写一个字节：分块数归 `write_chunks` 回填，`indexed_at` 与 `READY` 都归 EMBED 的 MySQL 侧结算
+   （`services/indexing/vectorize.py:_settle`）——**不是归 INDEX 那一跳**（这句话在 2026-12-13 之前
+   写的是「归 INDEX」，那是还没读 vectorize 就下的判断）。INDEX 那一跳
+   （`services/ingest/activation.py`）只写两列：版本级 `is_active`、
+   `document.current_version_id`，外加回滚支顺带重述的 `status`；
+   它一个索引 RPC 都不发。
+   三处推档/写列的选择合起来是同一句话：**状态列只有一个写者时，它才是可解释的**——而 INDEX 是这句话
+   的第一次例外（`status` 现有 EMBED 与 INDEX 两个写者，靠迁移表按写者点名兜住，两条边互不相交）。
 
    与口径 6 同族的另一处不省事的选择：**写完回读判定，不信 rowcount**（规矩 12），且两支分开
    reason——并发把档位推走与这一行被别处占据是两个动作，合成一条痕就不知道该等一等还是去查
@@ -55,20 +68,28 @@
 
 两条要知道的边界，别当成接线遗漏（第一条是真缺口，第二条是刻意不接）：
 
-- **`document_acl` 的生产者已经交付，但还没有人调用它。** 物化（`services/acl/materialize.py`）、
-  索引半边（`services/indexing/acl_sync.py`）、handler（`hop_acl.py`）与派发
-  （`workers/dispatch.py`）都在了，缺的是**入口**：P6 的授权 REST 与 P7 的通讯录回调必须调
-  `dispatch_acl_change`。在那之前生产里跑 EMBED，读不到物化主体仍是 409「文档 N 没有物化主体，
-  无法同步索引权限」——那**不是** embedding 服务坏了，是没人派发。同一族还有一条：**今天没有
-  谁排 CHUNK**（受理只排 PARSE，PARSE 的 handler 不排下一跳），链路的下半截要等步 I / 步 K。
-- **永久失败的判死通道已经在了，但走它的只有 PARSE 与 CHUNK。** `settle.abandon` +
+- **权限那一半缺的是「谁领到那条 job」，不再是「谁调用派发」。** 物化
+  （`services/acl/materialize.py`）、索引半边（`services/indexing/acl_sync.py`）、
+  handler（`hop_acl.py`）与派发
+  （`workers/dispatch.py`）都在，`dispatch_acl_change` 的第一个调用点也在了（`hop_index.py`，
+  2026-12-13 步 I）。但整条链仍**没有入口**：INDEX 这个 kind 既没注册进
+  `processes/worker.py:build_handlers`，也没有任何生产者排它——于是 ACL_RECOMPUTE 虽然注册了，
+  它唯一的生产者（派发）又只有 INDEX 这一条路能触发。真进程里一次激活都跑不起来。
+  剩下的两个派发调用点（P6 的授权 REST、P7 的通讯录回调）也还没写。在那之前生产里跑 EMBED，
+  读不到物化主体仍是 409「文档 N 没有物化主体，无法同步索引权限」——那**不是** embedding
+  服务坏了，是没人派发。同一族还有两条：**今天没人排 CHUNK 也没人排 INDEX**（受理只排 PARSE，
+  PARSE 不排下一跳，CHUNK 排的是 EMBED），链路的下半截要等步 K。
+- **永久失败的判死通道已经在了，走它的是 PARSE、CHUNK、INDEX 三跳。** `settle.abandon` +
   `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
   `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。`tests/test_workers_parse.py`
   是这条通道第一次由真实内容错误驱动（`parsing` 的 `UnsupportedFormatError` 等六条带标记），
-  CHUNK 接上的是「切不出任何块」这一条（`ChunkNothingToIndexError`）；另两个 handler 抛的 409
-  绝大多数**仍然该重试**：「文档 N 没有物化主体」等的是 `dispatch_acl_change` 补上那一行，是
-  派发时序，不是内容非法——把它挂上永久标记会把一个自愈合投影变成一个工单。`RawIntegrityError`
-  也刻意**不带**标记：摘要不符多半是对象被覆盖或桶被清，重传能修好。
+  CHUNK 接上的是「切不出任何块」这一条（`ChunkNothingToIndexError`），INDEX 接上的是
+  「同文档另有版本占着现役位」这一条（`ActiveVersionConflictError`，409 **且**永久——它不在
+  `core/errors.py` 基类那句「409 一族都该判死」的多数里，理由写在 `services/ingest/errors.py`）。
+  EMBED 与 ACL_RECOMPUTE 抛的 409 **仍然该重试**：「文档 N 没有物化主体」等的是
+  `dispatch_acl_change` 补上那一行，是派发时序，不是内容非法——把它挂上永久标记会把一个自愈合投影
+  变成一个工单。`RawIntegrityError` 也刻意**不带**标记：摘要不符多半是对象被覆盖或桶被清，
+  重传能修好。
 """
 
 from __future__ import annotations

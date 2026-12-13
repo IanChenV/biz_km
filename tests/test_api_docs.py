@@ -370,12 +370,12 @@ def _declared_errors() -> dict[str, _DeclaredError]:
     """AST 扫 `src/kb`，收每个类体里字面声明的 `code`，并沿基类链补齐 `http_status`。
 
     **为什么不用 `AppError.__subclasses__()`**（这是本轮炸出来的结论，不是风格偏好）：
-    本机实测（2026-12-11）本文件的 import 图里只有 **15** 个码，AST 侧是 **33** 个——
-    差的 18 个错误类因所在模块没被 import 而压根不在 `__subclasses__` 里。按类对象枚举的门禁
-    对「新增在一个还没人 import 的模块里的错误类」恰好是盲的——而那正是它最该红的一次，
-    且**盲区大小随测试选择变化**，
-    连「跑出来几个」都不稳定。与 `test_app.py` 数 `JSONResponse(...)` 同一口径：
-    按 AST 数，不按 import 图数。
+    按类对象枚举只对已 import 的类可见，而**盲区大小随测试选择变化**——2026-12-13 在同一份文件上
+    量到两个答案：AST 侧 37 个码，只跑本文件时可见 29 个（盲区 8 个：`chunk_*` 四条、`tool_*` 两条、
+    `vector_write_state`、`generation_unavailable`），带上 `test_core_error_permanence.py`
+    （它按 `pkgutil.walk_packages` 全量导入）后可见 37 个、盲区 0。该被抓住的那类正好在盲区侧——
+    步 H 的 `chunk_nothing_to_index` 在本文件的 import 图里根本不存在，连「跑出来几个」都不稳定。
+    与 `test_app.py` 数 `JSONResponse(...)` 同一口径：按 AST 数，不按 import 图数。
 
     状态沿链补齐是因为半数子类不写 `http_status`（`ModelCallError` 继承 `UpstreamError`
     的 502、`LeaseLostError` 继承 `JobStateError` 的 409）——响应里的数是生效值，

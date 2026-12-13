@@ -9,8 +9,8 @@ paths:
 
 > 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放该模块的口径与实测出处。原始全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
 
-本包三个模块（`states` / `keys` / `intake`）的完整推理各在模块 docstring 里，这里只记「改别的
-模块时会踩到」的那一面。`(tenant_id, dedupe_key)` 的作用域、`enqueue` 的回读判定与 128 列宽都在
+本包四个模块（`states` / `keys` / `intake` / `activation`）的完整推理各在模块 docstring 里，这里只记
+「改别的模块时会踩到」的那一面。`(tenant_id, dedupe_key)` 的作用域、`enqueue` 的回读判定与 128 列宽都在
 `rules/workers.md`，本文件只补「谁拼这个键、拼成什么形状」。
 
 ### 迁移表按写者点名，改表必红一次（`services/ingest/states.py`）
@@ -77,22 +77,78 @@ paths:
 - `require_within_upload_cap` 从本包**公开**，是为了 `api/deps.py` 的有界读取复用同一处判据与同一句话
   ——413 的文案写两处会漂成「上传上限」与「解析上限」两种说法，而它们是两个不同的配置项。
 
-### 证明范围（2026-12-12）
+### 激活只写两列，且只做首版（`services/ingest/activation.py`，2026-12-13 步 I）
 
-三个模块的用例在 `tests/test_ingest_{states,keys,intake}.py`，端点面在 `tests/test_api_documents*.py`
-（信封与对拍规矩见 `rules/http-entry.md`）。全部读数停在替身级：SQLite 文件库 + 内存对象存储，真
+导入链的最后一跳（`JobKind.INDEX`）的服务半边。它是 `DocumentVersion.is_active` 与
+`Document.current_version_id` 的**唯一写者**——这两列此前在全仓零写者，只有
+`tests/test_db_content.py` 手改，所以一篇文档在库里「算好了」而对外「不存在」。五条会被别的模块
+踩到的口径：
+
+- **同名不同义的两列，本跳都不写：`document.status` 与 `document.last_indexed_at` 仍是零写者。**
+  「哪一版对外生效」与「这篇文档整体走到哪一档」是两件事。指针那条 UPDATE 的 SET 列集由
+  `tests/test_ingest_activation.py::test_the_pointer_update_touches_no_other_document_column` 钉住
+  （2026-12-13，变异 M15「顺手多写 `status=READY`」首跑**存活**就是靠这条补死的）：
+  `DocumentStatus` 没有 `ready` 成员，SQLite 上多写这一列是**静默落一个枚举外的值**，真 MySQL 才炸成
+  数据截断——本机不红的那种坏法。
+- **只做首个版本生效，且今天生产产不出反例。** 同文档另有 active 版本 →
+  `ActiveVersionConflictError`（码 `active_version_conflict`，409 **且**带 `is_permanent`）。判永久
+  的理由挂在类上而非状态码（`core/errors.py` 基类那句「409 一族都该判死」是错的，本码是它的**反例**
+  而不是成员）：现役位被兄弟占住不会因退避而消失，重跑第几次读到的都是同一行。它与
+  `StateConflictError`（同为 409 而**可重试** = 等租约）分列两侧，是
+  `tests/test_core_error_permanence.py` 那条「同码两侧仍需各一」的活样本。之所以只做首版：索引侧
+  `is_active` 只有「置真」一条路（`vectorstore/client.py:activate_chunks`），MySQL 的降档**投影不到
+  Milvus**，就地换版会得到「MySQL 说新版生效、召回的是旧版」。所以接「重新导入产生 v2」那天要**先补
+  索引侧的降档**，而不是先放开这里——这条登记在下面「仍未落的」。
+- **`document_version.status` 从此有两个写者，靠迁移表按写者点名兜住。** EMBED 的 `_settle` 写
+  `INDEXING→READY`，本跳写 `STALE→READY`（`INDEX` 仍是唯一能走那条边的写者）。两条边互不相交，读表
+  就知道是谁写的（口径 6「状态列只有一个写者时它才是可解释的」在这里的第一次例外）。配套的两条硬形状：
+  入口是 READY 时**只**写 `is_active`（自环不重述 status），入口是 STALE 时**一条** UPDATE 同时写
+  `status` 与 `is_active`——分两条就不是原子的，而 `retrieval/citations.py` 明写 `status` 不参与判定，
+  「档位 STALE 而已放行」那种分裂行**不打报错**，只在后台显示成「这一版没生效」。两支各有用例
+  （`test_the_activation_writes_status_and_the_flag_in_exactly_one_statement` 等，2026-12-13）。
+- **零索引 RPC，因此规矩 13（索引侧读要显式 `Strong`）在这一跳根本不适用。** 主体集与索引行的同步是
+  ACL_RECOMPUTE 那一跳的事，由 `workers/hop_index.py` 在同一次事务里派发。这不是「还没接」而是设计
+  声明，形状由 `tests/test_workers_index.py::test_the_handler_takes_no_object_store_or_vector_client`
+  钉住（参数表里没有 `client` / `bucket`）。「激活」这个名字很容易让人以为它顺手要翻索引。
+- **`replayed` 需要两个事实同时成立，且取自写前读。** `slot.is_active and pointer_before == version`
+  ——只看 `is_active` 会把「上一轮只写了一半」说成重放，那一轮的指针就永远没人补了。判据一律是回读
+  而不是 rowcount（规矩 12）：`values(is_active=True)` 对一行本就 active 的记录，MySQL 报改变 0 行、
+  SQLite 报匹配 1，照计数判「重放」在两种方言上是两个答案而本机全绿。全局锁序是
+  `document → document_version`，与 `materialize_document_acl` 内部同序（两处都对该 document 行取
+  `FOR UPDATE`，同事务重入安全）；反过来排会与并发跑动的 ACL 作业形成环形等待。
+
+壳侧（`workers/hop_index.py`）另有两条：先写完激活列**再** `dispatch_acl_change`（激活被拒时一条 job
+都不许排；同一事务内的先后不需要并发就能观察），以及派发的 `batch` 复用本跳幂等键
+`hop_dedupe_key(INDEX, version_id, job.attempts)`——这是 `hop_dedupe_key` 的**第二个**生产调用方
+（第一个是 `hop_chunk._queue_embed`），轮次段同样不许写死第一轮。完整推理在两份 docstring 里。
+
+### 证明范围（2026-12-12，步 I 于 2026-12-13 追加）
+
+四个模块的用例在 `tests/test_ingest_{states,keys,intake,activation}.py`，壳在
+`tests/test_workers_index.py`，端点面在 `tests/test_api_documents*.py`
+（信封与对拍规矩见 `rules/http-entry.md`）。激活另有一条 Lite 端到端
+（`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`，
+2026-12-13：真排队 → 真领取 → 真 handler，断「索引字节一行没动」与「引用闸随之打开」）。
+全部读数停在替身级：SQLite 文件库 + 内存对象存储，真
 MySQL 8.4 上 `(tenant_id, dedupe_key)` 唯一索引与 ENUM 列行为还没有一次真跑，属步 L。
 
 ### 仍未落的（是范围不是遗漏）
 
-- `activation.py`（`JobKind.INDEX` 那一跳，`DocumentVersion.is_active` 与 `document.current_version_id`
-  的唯一写者，也是 `dispatch_acl_change` 的首个生产调用方）属步 I；四个 hop 的注册点属步 K。
-  今天这个包**只有**三个模块，不要按「应该还有激活」去猜第四个文件存在。
+- **激活已落（2026-12-13 步 I），但只做首版，索引侧没有降档能力。** 见上「激活只写两列」第 2 条：
+  `ActiveVersionConflictError` 那条判死支今天在生产里走不到（`intake` 恒写 `version_no=FIRST_VERSION_NO`），
+  它是「多版本替换尚未实现」的哨兵而不是路径。要放开它的前提是 `vectorstore/` 先有把版本级
+  `is_active` 写回 False 的通路——**MySQL 降档投影不到 Milvus**，先放开这里只会造双真相。同理，
+  版本级 `is_active` 从 True 降回 False 后索引侧看不看得见，本步不提供也没验。
+- **`dispatch_acl_change` 有了第一个调用点，但三个 hop 没注册。** `workers/hop_index.py` 是它在
+  生产代码里的首个调用方（此前该模块自陈「零生产调用方」），而 `processes/worker.py:build_handlers`
+  今天仍只装 `hop_embed` 与 `hop_acl` 两份（**注册数，不是 handler 数**：五份都已存在），
+  `hop_parse` / `hop_chunk` / `hop_index` 在表外，所以真进程里跑不到它——注册属步 K。授权写端（`acl_grant`，P6
+  后续）与通讯录回调（P7）是它剩下的两个调用点。
 - **本包不管 `Chunk.is_active`（块级）**，别把它与上面那条版本级 `is_active` 混成一件事：块级由
   `write_chunks` 按 target 写（步 H 起恒传 `False`，`workers/hop_chunk.py` 口径 2），放行发生在
   EMBED 的 MySQL 侧结算（`services/indexing/vectorize.py` 口径 6）。两个 `is_active` 同名、不同表、
   不同写者，**顺序上版本级一定晚于块级**——把它当成一列来推理会得出「块跟着版本走」的错结论。
-- **今天没有任何生产者排 CHUNK**（步 H 交付的是 handler 本身）：`accept_upload` 只排 PARSE，
-  `hop_parse.handle` 不排下一跳。所以 CHUNK 的 48 条用例跑的是「测试自己构造一条 CHUNK job」的形状，
-  不是生产里会自发出现的形状。排它的那行代码属步 K 的注册点之前的某个 hop 接线，写在
-  `docs/progress.md` 的「四个 hop 的 handler」那条未验项里。
+- **今天没有任何生产者排 CHUNK 与 INDEX**（步 H / 步 I 交付的都是 handler 本身）：`accept_upload` 只排
+  PARSE，`hop_parse.handle` 不排下一跳，`hop_chunk` 排的是 EMBED。所以这两跳的用例跑的是「测试自己
+  构造一条 job」的形状，不是生产里会自发出现的形状。排它们的那几行代码属步 K 的注册点之前的 hop
+  接线，写在 `docs/progress.md` 的「三个 hop 有实现、没注册」那条未验项里。

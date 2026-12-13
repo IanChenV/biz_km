@@ -6,7 +6,7 @@
 该给的行给好了」出发，而那个「该给」从来没被任何一段执行过。本文件把接缝本身变成被测对象，
 **全程不手写 `DocumentAcl` / `Chunk` / 索引行**，每一格都由上一层的真产出喂进来。
 
-五件只有整条跑下来才暴露的事：
+六件只有整条跑下来才暴露的事：
 
 1. **摘要与指纹跨四跳仍对齐**：`content_sha256` / `ir_sha256` / `ChunkConfig.digest()` /
    `acl_version_of` 各自段内自洽过，跨段漂移（version 记了解析前的摘要、chunk 记了工厂默认
@@ -31,6 +31,14 @@
    常量渲染的**（R14，两侧单测各自都绿的那种漂移）、facts 段排在来源段之后且**不带角标**、
    `audit_log` 的轨迹序与工具执行序一致（第一处生产者），以及假数据那一条降级码确实从网关
    一路走到 `degraded_codes`（定案 11 的读数在图上而不是在工具里）。
+6. **激活是引用闸的另一半，且它一个索引字节都不碰**（P6 第二轮步 I）：召回谓词读索引行的
+   `is_active`，引用回查读 MySQL 的 `DocumentVersion.is_active`——同名、不同表、不同写者。
+   上面第 4 条只量到了「未激活 ⇒ 全摘」那一侧；
+   `test_activating_a_version_is_what_makes_the_index_citable`
+   跑真 INDEX 跳（真排队 + 真领取），一次量到三件事：激活 ⇒ 只放被激活的那一版、前后逐行对比
+   索引不变（零 RPC），以及 `dispatch_acl_change` 排出的那条 `ACL_RECOMPUTE` 在真 handler 手里
+   确实跑得动。生成段那条用例**仍手工置 `is_active`**：它要两个版本同时生效，而步 I 只做首版
+   （`services/ingest/activation.py` 口径 2——多版本替换要先补索引侧的降档能力）。
 
 它**不主张服务端结论**：后端是 Milvus Lite，COSINE 与向量长度无关（假向量都沿同一根轴 ⇒ 所有行
 得分相同），所以召回断言一律按 `(document_id, version_id)` **集合**而不是次序；一致性窗口、IDF
@@ -110,8 +118,10 @@ from kb.services.indexing import (
     vectorize_version,
     write_chunks,
 )
+from kb.services.ingest.keys import FIRST_ATTEMPT, hop_dedupe_key
 from kb.services.parsing import ParseLimits, digest_document, parse_document
 from kb.services.retrieval import pipeline as pl
+from kb.services.retrieval.citations import DropReason, load_citations
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.pipeline import RetrievalResult
 from kb.services.retrieval.principals import principals_for_user
@@ -119,9 +129,10 @@ from kb.services.retrieval.query import RetrievalQuery
 from kb.services.storage import ensure_bucket, load_ir, store_ir
 from kb.vectorstore import client as vc
 from kb.vectorstore import schema as vs
-from kb.workers import run_once
+from kb.workers import enqueue, run_once
 from kb.workers.dispatch import dispatch_acl_change
 from kb.workers.hop_acl import build_acl_recompute_handler
+from kb.workers.hop_index import build_index_handler
 from storage_fakes import BUCKET, _StubStorage
 from stubs import (
     DIM,
@@ -615,6 +626,49 @@ def _recompute(
     return results[0], reports
 
 
+def _activation_view(
+    session: Session, *, document_id: int, version_id: int
+) -> tuple[bool, int | None]:
+    """窄读激活写的那两列（版本级 `is_active` + 文档现役指针）。
+
+    逐列 select 而不加载实体：`document_version.status` 是 `enum_column`，整实体读会在行加载期
+    抛裸 `LookupError`（同 `_status` 那条理由）。
+    """
+    flag = session.execute(
+        select(DocumentVersion.is_active).where(DocumentVersion.id == version_id)
+    ).scalar_one()
+    pointer = session.execute(
+        select(Document.current_version_id).where(Document.id == document_id)
+    ).scalar_one()
+    return bool(flag), None if pointer is None else int(pointer)
+
+
+def _run_index_hop(session: Session, *, world: Any, version: DocumentVersion) -> Any:
+    """真排队 → 真领取 → 真 handler，跑一次 INDEX 跳。返回那条 job 的落点。
+
+    幂等键用 `hop_dedupe_key(INDEX, version_id, FIRST_ATTEMPT)` 而不是随手一个串：生产里这一跳
+    的键由上一跳拼（步 K 接线），本文件要跑的就是那个形状。排队只 flush，所以这里自己提交——
+    生产里那一提交属于受理侧的事务，与 worker 的 `run_once` 是两个 unit of work（同 `_recompute`）。
+    """
+    enqueue(
+        session,
+        tenant_id=world.tenant.id,
+        kind=JobKind.INDEX,
+        dedupe_key=hop_dedupe_key(JobKind.INDEX, version.id, FIRST_ATTEMPT),
+        document_id=version.document_id,
+        version_id=version.id,
+    )
+    session.commit()
+    results = run_once(
+        session,
+        worker_id="mainline-worker",
+        now=_CLOCK,
+        handlers={JobKind.INDEX: build_index_handler(clock=lambda: _CLOCK)},
+    )
+    assert len(results) == 1, f"排了一条 INDEX 就该领到一条，实际 {len(results)}"
+    return results[0]
+
+
 # --- 用例 --------------------------------------------------------------
 
 
@@ -816,6 +870,92 @@ def test_revoking_the_only_grant_takes_the_document_out_of_the_index(
         select(func.count()).select_from(AclGrant).where(AclGrant.document_id == world.doc_b.id)
     ).one()
     assert int(remaining[0]) == 0
+
+
+def test_activating_a_version_is_what_makes_the_index_citable(
+    db_session: Session, collection: Any, store: _StubStorage, settings: Settings
+) -> None:
+    """INDEX 跳在真后端上的形状：它只写 MySQL 两列，而引用闸因此从「全摘」变成「放行本版」。
+
+    分段用例把版本直接种成活的，所以「激活」在单元层只能证到「那一列被写了」。整链才看得见它
+    **为什么必须存在**：召回谓词读的是索引行的 `is_active`（`vectorstore/filters.py`），引用回查
+    读的是 MySQL 版本行的 `DocumentVersion.is_active`（`retrieval/citations.py` 的
+    `VERSION_INACTIVE`）——两个同名不同表的列。EMBED 结算之后、激活之前，一篇文档
+    「召得回却一个字都引用不到」；步 I 之前全仓没有后一列的写者，那句话是永久形状而不是边界态。
+
+    三条各自要有形状可红：
+
+    - **激活是逐版的**：只激活 v1，则 v2 那批行（索引侧仍是活的）逐条按 `VERSION_INACTIVE` 摘掉，
+      而摘的依据来自 MySQL，不来自索引。
+    - **本跳零索引 RPC**：行数与 `is_active` / `principals` / `acl_version` 逐行不变。
+      「激活」这个名字最容易让人以为它顺手去翻索引（CLAUDE.md 规矩 13 因此在这一跳不适用）。
+    - **`dispatch_acl_change` 的首个生产调用方排出的那条 job 跑得动**：真 handler 领到它并落在
+      `ALREADY_CURRENT`——主体集没变，所以是一次幂等空转，而不是「排了个没人能跑的行」。
+
+    两次的引用输入是**同一批** `RetrievedChunk`（同一次召回的结果对象）：只有 MySQL 侧变了，
+    「摘掉的原因从 VERSION_INACTIVE 变成放行」才不是靠重新检索凑出来的。
+    """
+    world = _build(db_session, collection, store, settings)
+    tenant_id = world.tenant.id
+    document_id = world.doc_a.id
+    v1 = world.a_v1.version
+    v2 = world.a_v2.version
+
+    # 1. 前提：两版都没生效，而索引里全是活的行、同事两个版本都召得回
+    rows_before = _index_rows(collection, tenant_id=tenant_id, document_id=document_id)
+    assert rows_before and all(bool(row["is_active"]) for row in rows_before)
+    assert _activation_view(db_session, document_id=document_id, version_id=v1.id) == (False, None)
+    hits = _recall(db_session, collection, world=world, user=world.colleague)
+    assert _hits(hits) == _a_pairs(world), "召回池里没有两个版本的行，下面的对照不成立"
+    unpublished = load_citations(
+        db_session, tenant_id=tenant_id, chunks=hits.chunks, visibility=hits.visibility
+    )
+    assert unpublished.citations == ()
+    assert unpublished.dropped, "召得回却一条候选都没有——引用层根本没被喂到"
+    assert {item.reason for item in unpublished.dropped} == {DropReason.VERSION_INACTIVE}
+
+    # 2. 真跑一跳：真排队、真领取、真 handler（不注册进 processes/worker.py，那属步 K）
+    result = _run_index_hop(db_session, world=world, version=v1)
+    assert result.succeeded, result.error
+    assert _activation_view(db_session, document_id=document_id, version_id=v1.id) == (True, v1.id)
+    # `status` 与 `indexed_at` 都是 EMBED 结算留下的，本跳一个字节都不重述
+    assert _status(db_session, v1.id) == ("ready", _CLOCK)
+
+    # 3. 零索引 RPC
+    assert _index_rows(collection, tenant_id=tenant_id, document_id=document_id) == rows_before
+
+    # 4. 派发出去的那条 ACL_RECOMPUTE 在真 handler 手里跑得动
+    reports: list[Any] = []
+    follow = run_once(
+        db_session,
+        worker_id="mainline-worker",
+        now=_CLOCK,
+        handlers={
+            JobKind.ACL_RECOMPUTE: build_acl_recompute_handler(
+                client=collection,  # type: ignore[arg-type]
+                collection=COLLECTION,
+                clock=lambda: _CLOCK,
+                on_report=reports.append,
+            )
+        },
+    )
+    assert len(follow) == 1, "激活没有排出 ACL_RECOMPUTE，撤销链路在这里仍然是断的"
+    assert follow[0].succeeded, follow[0].error
+    assert reports[0].outcome is AclSyncOutcome.ALREADY_CURRENT
+    assert _index_rows(collection, tenant_id=tenant_id, document_id=document_id) == rows_before
+
+    # 5. 引用闸只放被激活的那一版
+    cited = load_citations(
+        db_session, tenant_id=tenant_id, chunks=hits.chunks, visibility=hits.visibility
+    )
+    assert cited.citations, "激活之后仍装配不出引用"
+    assert {int(item.version_id) for item in cited.citations} == {int(v1.id)}
+    v2_ids = {
+        int(one)
+        for one in db_session.execute(select(Chunk.id).where(Chunk.version_id == v2.id)).scalars()
+    }
+    assert {int(item.chunk_id) for item in cited.dropped} == v2_ids
+    assert {item.reason for item in cited.dropped} == {DropReason.VERSION_INACTIVE}
 
 
 # --- 生成段：只替最后一跳（chat 的剧本与重排器），其余全是真产出 ----------------

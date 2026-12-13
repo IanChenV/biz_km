@@ -6,9 +6,10 @@
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储、
 `document` / `document_version` / `ingest_job` 三行已提交，但解析与索引还没开始——那由 worker 领走。
-worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE` 还没有**（启动时打印一块
+worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler。`PARSE` / `CHUNK` / `INDEX`
+**的 handler 代码已交付但都没注册**（启动时打印一块
 `UNCLAIMED JOB KINDS (4)` 点名 PARSE / CHUNK / INDEX / REINDEX_ALL），所以上传后文档会停在
-`status="parsing"`，直到那几个 hop 接上（见文末）。这一点写在这里而不是藏在示例里：
+`status="parsing"`，直到注册点接上（见文末）。这一点写在这里而不是藏在示例里：
 拿 200 就以为「文档可被检索到」的调用方，会等一个不会到来的变化。
 
 每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
@@ -89,8 +90,8 @@ worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE`
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
 就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
-代码（解析与索引的 handler 尚未接上，检索/问答端点还没挂）。列在这里而不是删掉，是为了让
-「加一个错误类而漏写文档」在 `tests/test_api_docs.py` 里当场红
+代码（解析 / 分块 / 激活的 handler 已交付但**没接进 worker 注册点**，检索与问答端点还没挂）。
+列在这里而不是删掉，是为了让「加一个错误类而漏写文档」当场红
 （新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
 
 按模块聚组，`HTTP` 列写的是**生效值**——半数字类不写 `http_status`，值从基类继承
@@ -107,6 +108,7 @@ worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE`
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
 | `generation_unavailable` | 502 | `GenerationUnavailableError` | `kb.services.generation.complete` |
+| `active_version_conflict` | 409 | `ActiveVersionConflictError` | `kb.services.ingest.errors` |
 | `chunk_not_indexable` | 409 | `ChunkNotIndexableError` | `kb.services.indexing.errors` |
 | `chunk_nothing_to_index` | 422 | `ChunkNothingToIndexError` | `kb.services.indexing.errors` |
 | `chunk_unstorable` | 422 | `ChunkUnstorableError` | `kb.services.indexing.errors` |
@@ -130,6 +132,14 @@ worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler，**`PARSE`
 `empty_parse_result` / `upstream_error` 六个已随 `POST /v1/documents` 搬到上一张表。搬是**删一行
 再补一行**，不是两处各留一份：门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
 一个码同时在两张表里出现时，「这一张里的码今天不可达」这句话就撒了谎，而它正是这张表存在的理由。
+
+`active_version_conflict` 与 `state_conflict` / `job_state` 同为 409 而**不合并**，且它是这一族 409
+里唯一带**永久失败**标记的一条：那两条等的是「前驱跑完 / 租约过期」，退避重跑正是解法；这一条说的是
+「同文档另有版本占着现役位」，重跑第几次读到的都是同一行，判死而不是白烧三倍预算（`core/errors.py`
+基类 docstring 那句「409 一族都该判死」是错的，本码是它的反例而不是它的成员——判据挂在类上）。
+它的出现即「多版本替换尚未实现」这个代码缺口的哨兵：今天生产产不出这一支（受理层恒写 `version_no=1`），
+接上「重新导入产生 v2」那天它会先变红。只由 worker 抛出，所以在这张表而不是上一张——
+它不出现在任何端点的响应信封里，`detail` 折进 `ingest_job.last_error`。
 
 `chunk_unstorable` 与 `chunk_nothing_to_index` 同为 422 且都出自分块计划，但**不共用一个码**：
 前者说「切出来了但有一块装不进列容量」，处置是拆块或改切法；后者说「一块都没切出来」，处置是回头看
@@ -387,10 +397,17 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
 - 文档管理的其余端点（读、列表、重解析、删除）与 `knowledge_bases` 的读写端点
-- **`PARSE` / `CHUNK` / `INDEX` 的 handler**：`POST /v1/documents` 排出来的作业今天没人领。
-  结算侧的永久失败通道、激活那一跳也在同一段（`docs/progress.md` 的 F→K）
+- **`PARSE` / `CHUNK` / `INDEX` 三个 handler 的注册点**：handler 本体已交付（步 G / H / I，
+  `docs/progress.md` 的 F→K），只到替身级；`processes/worker.py:build_handlers` 今天仍只装
+  EMBED 与 ACL_RECOMPUTE，也没有任何生产者排 CHUNK 与 INDEX，所以 `POST /v1/documents`
+  排出来的作业**仍未被领**，文档停在 `status="parsing"`。缺的是接线，不是读对象存储的那几段代码
 - 检索与问答（`search` / `chat`，含 SSE 流式出口）
-- 授权写端（`acl_grant`）——它同时是 `dispatch_acl_change` 的第一个生产调用方
+- **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
+  （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
+  重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
+- 授权写端（`acl_grant`）——它是 `dispatch_acl_change` 的**后续**调用方：第一个调用点已在
+  `workers/hop_index.py`（版本激活，`AclTrigger.VERSION_ACTIVATED`），但那一跳没注册，
+  所以撤销在真进程里仍没有路径生效
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
 - 反馈、审计查询、metrics 端点
 
@@ -398,9 +415,14 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 
 `tests/test_api_docs.py` 核对本文，十四条断言。判据分两类，各自避开一种具体的假绿：
 **路由、依赖、响应字段取自运行时对象**（`app.routes` 的递归叶子、`route.dependant` 的依赖树、
-端点真返回的键集），**错误码反过来走 AST** 而不是 `AppError.__subclasses__()`——本文件的
-import 图里只看得见 33 个码中的 15 个，其余 18 个错误类因所在模块没被 import 而压根不在
-`__subclasses__` 里，那个集合的大小还随测试选择变化。
+端点真返回的键集），**错误码反过来走 AST** 而不是 `AppError.__subclasses__()`。按类对象枚举只对
+已 import 的类可见，而盲区大小**随测试选择变化**——2026-12-13 在同一份门禁文件上量到两个答案：
+AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 个：`chunk_*` 四条、`tool_*`
+两条、`vector_write_state`、`generation_unavailable`），带上 `tests/test_core_error_permanence.py`
+（它按 `pkgutil.walk_packages` 全量导入）后可见 37 个、盲区 0。步 I 新增的
+`active_version_conflict` 恰好落在第一种挂载的可见侧（`kb.main` 一路 import 到
+`services/ingest/errors.py`），而步 H 的 `chunk_nothing_to_index` 落在盲区侧——**该被抓住的那类
+正好在盲区里**，所以这句话只能按 AST 数，按 import 图数出来的「覆盖全部」是一条恒绿断言。
 
 端点与形状：
 

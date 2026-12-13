@@ -66,9 +66,13 @@ paths:
 
 - **两类判据不能互相顶替**。路由 / 依赖 / 响应字段取**运行时对象**（`app.routes` 递归叶子、
   `route.dependant` 依赖树、真打一发请求读回的键集）；错误码反过来**必须走 AST** 扫 `src/kb`。
-  反过来做就查不出东西：实测本门禁的 import 图里 `AppError.__subclasses__()` 只可见 **15** 个码，
-  AST 侧 **33** 个，差的 18 个住在未被 import 的模块里，而那个集合大小**随本轮选了哪些测试文件变化**
-  ——用运行时枚举写「覆盖全部错误码」是一条恒绿的断言。
+  反过来做就查不出东西：2026-12-13 在同一份门禁文件上量到两个答案——AST 侧 **37** 个码，只跑
+  `test_api_docs.py` 时 `AppError.__subclasses__()` 可见 **29** 个（盲区 8 个，`chunk_*` 四条 /
+  `tool_*` 两条 / `vector_write_state` / `generation_unavailable`），带上 `walk_packages` 全量导入的
+  `test_core_error_permanence.py` 再跑就是 **37** 个、盲区 0。同一个门禁、两个答案，
+  集合大小**随本轮选了哪些测试文件变化**——用运行时枚举写「覆盖全部错误码」是一条恒绿的断言。
+  步 I 的 `active_version_conflict` 恰好落在可见侧（`kb.main` → `api/documents` →
+  `services/ingest` → `errors.py`），所以它漏不掉是运气；步 H 的 `chunk_nothing_to_index` 在盲区侧。
 - **fixture 必须是文件库 SQLite**。`def`（非 async）端点跑在 starlette 线程池，而 `sqlite://`
   内存库**每条连接是一个独立空库**，线程池里那次读看不到建表连接的内容——症状是「端点 500」而不是
   「fixture 选错了」。
@@ -218,7 +222,9 @@ paths:
   它同时也是唯一能在真 MySQL 上把「头 → 主体集」整条链跑一遍而**不留脏数据**的形状。
 - **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
   `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
-  **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7）、
+  **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7。
+  **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳没注册也没有生产者，
+  「消费者为零」在运行时仍成立，口径见 `.claude/rules/ingest.md`）、
   outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
   的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者）、SSE 外吐
   （加 `on_delta=` 即可，返回类型不用改）、metrics 端点、认证 / 限流 /

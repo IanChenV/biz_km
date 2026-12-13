@@ -4,7 +4,10 @@
 同一份输入是否必然得到同一结果），不是 `http_status`。这两件事今天有几处恰好重合，于是很容易有人
 在新加错误类时顺手写 `if exc.http_status == 409: 判死`——那条捷径会把 `LeaseLostError` 这类
 「竞争，退避重跑正是解法」也判死，把可自愈的抖动变成人工工单（`core/errors.py` 基类 docstring）。
-所以这里不逐个问「为什么」，直接钉**闭合集合**：永久族恰好是这 8 条，多一条少一条都红。
+所以这里不逐个问「为什么」，直接钉**闭合集合**：永久族恰好是下面 `_PERMANENT_BY_NAME` 那一份，
+多一条少一条都红。集合的成员数刻意**不写进这句话**——它此前写成「恰好这 8 条」，而那时名单已经 9 条
+（2026-12-13 起是 10 条），注释先于名单漂移这件事本身就是「为什么要钉集合而不是钉数量」的现场。
+名单逐条的理由住在它自己那一行的注释里，不在这里。
 
 覆盖范围靠 `pkgutil.walk_packages` 全量导入撑开，而不是手工引几个模块：手工清单会让「新写了
 一个错误类但没加进这个测试」变成静默通过，而这条用例唯一要防的恰恰就是这个。
@@ -36,6 +39,9 @@ _PERMANENT_BY_NAME = frozenset(
         "ChunkUnstorableError",
         "ChunkNothingToIndexError",
         "ChunkNotIndexableError",
+        # 激活层：占着现役位的是**别的版本写的行**，退避不改变任何事实。与同为 409 的
+        # `StateConflictError` 分列两侧（见 `_MUST_STAY_RETRYABLE` 那条注释）
+        "ActiveVersionConflictError",
     }
 )
 

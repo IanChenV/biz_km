@@ -68,7 +68,8 @@ def build_chunk_handler(
 
     - **出口只有一档，就只写那一档。** `TRANSITIONS[CHUNK]` 的出口集只有 INDEXING，所以状态那条
       UPDATE 的 SET 里除 ORM 自动的 `updated_at` 只能有 `status`：`chunk_count` 归 `write_chunks`
-      回填（两条 UPDATE 各占一列，见下），`indexed_at` 归 INDEX 那一跳，版本级 `is_active` 归激活。
+      回填（两条 UPDATE 各占一列，见下）；`indexed_at`、`READY` 归 EMBED 的结算，
+      版本级 `is_active` 归激活（`services/ingest/activation.py`，步 I 于 2026-12-13 落）。
       先 `authorize(StatusWriter.CHUNK, before, INDEXING)` 再写这个字面值：判据住在 `states.py`，
       handler 不复制一张迁移表，而表改了 handler 没跟上时要炸成显式 bug，不是静默写错档。
     - **`is_active=False` 是裁决，不是遗漏。** 块落住不等于可检索：可见性由 EMBED 的 MySQL 侧结算

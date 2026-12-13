@@ -34,9 +34,9 @@
 | F | 结算侧永久失败通道（`JobStatus.REJECTED` + `settle.abandon` + `AppError.is_permanent`） | 已交付 |
 | G | PARSE handler：`load_raw` → `parse_document` → `store_ir` → 写 version 的 IR 七列，**状态不推进**（只交 handler + 用例，注册留到 K） | 已交付 |
 | H | CHUNK handler：`load_ir` → `chunk_document` → `write_chunks` → `PARSING→INDEXING` + 同事务排 EMBED（另含两处本步才有的裁决：块写 `is_active=False`、空计划判死） | 已交付 |
-| I | `services/ingest/activation.py`：物化 ACL + 版本激活 + `dispatch_acl_change` 的首个生产调用方 | 待办 |
-| J | INDEX handler 接 `vectorize` 并落 READY / `indexed_at` | 待办 |
-| K | `processes/worker.py` 注册四个 hop，收敛 `## UNCLAIMED JOB KINDS` 点名 | 待办 |
+| I | 版本激活：`services/ingest/activation.py`（只写版本级 `is_active` 与 `document.current_version_id` 两列，只做首版）+ 壳 `workers/hop_index.py`（激活之后同事务排一条 `ACL_RECOMPUTE`）+ `dispatch_acl_change` 在生产代码里的首个调用方 | 已交付（替身级） |
+| J | ~~INDEX handler 接 `vectorize` 并落 READY / `indexed_at`~~ **这一行的前提被证伪**：`vectorize_version` 由 EMBED 调用，`READY` 与 `indexed_at` 已由 `services/indexing/vectorize.py:_settle` 落；INDEX 那一跳真正缺的是 activation（已并入 I），零索引 RPC。剩下的「把 hop 接上生产者」并给 K | 作废（并入 I / K） |
+| K | `processes/worker.py:build_handlers` 注册 PARSE / CHUNK / INDEX 三个 hop，并补上排 CHUNK / INDEX 的那几行，收敛 `## UNCLAIMED JOB KINDS` 点名（届时只剩 `REINDEX_ALL`） | 待办 |
 | L | 导入链本机端到端真跑（一次性隔离栈：真 MySQL 8.4 + 真 RustFS） | 待办 |
 | M | 导入链路口径回填：新建 `.claude/rules/ingest.md` + CLAUDE.md 索引行 + README 那段 | 已交付（随步 H 那一批一起落，没单独提交） |
 | M′ | 步 D 欠的那笔：`api/deps.py` 两道上限闸的口径（413 的判据与文案为何只有一处）回填 CLAUDE.md 或 `http-entry.md`——今天它只活在 `deps.py` 的模块 docstring 与本文件里 | 待办 |
@@ -53,14 +53,14 @@ STALE），`services/ingest/states.py:TRANSITIONS[PARSE]` 的出口集也只有 
 代价要说清：后台读 `PARSING` 无法区分「还没解析」与「解析完等着分块」，这与 CHUNK 出口共用
 `INDEXING` 那一处是同一族已认的有损项（分辨要加列）。
 
-同一步还拍了第二个边界：**G / H 两交都没往 `processes/worker.py:build_handlers` 里加成员**
+同一步还拍了第二个边界：**G / H / I 三交都没往 `processes/worker.py:build_handlers` 里加成员**
 （步 H 那次「一跳一份」的拆让这个文件改了一行 import 指向，`worker.py:91`，注册表本身仍是
 EMBED + ACL_RECOMPUTE 两格）。不是省事——只注册 PARSE 时，常驻 worker 会在分块还不存在时真去吃 PARSE 任务，把文档推到
 「有 IR 但永远不会有分块」的中间态。步 H 落地后这个风险**没有消失，是换了一种形状**：注册 PARSE +
 CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_active=False`、EMBED 已排但没人放行），
 文档读起来像「正在索引」而永远进不了检索——比上一形态更难查，因为它在账目上是**自洽的**。两种形状在
 启动时的 `## UNCLAIMED JOB KINDS` 里都**看不见**：它数的是没人领的**作业类别**，不数半截的**文档**。
-注册与四个 hop 一起收敛在步 K。
+步 I 落了 INDEX 的 handler，这条风险仍没收敛——注册与三个 hop（PARSE / CHUNK / INDEX）一起收敛在步 K。
 
 步 E 之后还插了一个**不属于上表任何一步**的收口提交（失败消息的分层，见下面同名小节）——它是步 E
 审查回合欠下的第四条，不插进来就会在步 F 的用例里继续以「没人断过」的形态存在。
@@ -427,6 +427,75 @@ CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_activ
   README 与 CLAUDE.md 的「只装 EMBED / ACL_RECOMPUTE」两句是本轮新写的真话，但 `worker.py:266` 那张
   注册表（267 / 278 两格）一字未动，注册仍属步 K。
 
+## 步 I 的读数（2026-12-13）
+
+- 基线 **`4872 passed / 4 skipped / 0 failed`**（带 `--cov=src/kb` 全量 68s；skip 仍只那三条
+  `RUN_INTEGRATION` 门控），比步 H 记的 4802 净增 **70** 条：`tests/test_ingest_activation.py` 48 +
+  `tests/test_workers_index.py` 21 + `tests/test_mainline_lite.py` 1。`make lint` / `make fmt`
+  （末次全部 unchanged）/ `make type` 干净。
+- 覆盖：`services/ingest` 整包 **307 条语句 0 未命中 = 100%**（`--cov=kb.services.ingest`，
+  **按包名**——`activation.py` 91/0、`errors.py` 6/0、`__init__.py` 7/0 三行都在这张表里），
+  `workers/hop_index.py` 35/0 **100%**。全仓 TOTAL 仍是 **99%**（12536 条，missed **150**；
+  步 H 记的是 12402 / 88）。**missed 涨了 62 条没逐条归因**：本步新增的两个文件是 0 未命中，
+  涨的那一半只可能来自别处（候选是本批被改的 docstring 让语句行号重排），按规矩 24 只报数不指因。
+- **18 发单点变异：首跑 16 杀 / 1 存活 / 1 假杀；两处修好后复跑 18/18 全杀，末次「存活: 无」**
+  （逐发单点改 `activation.py` / `hop_index.py` 后跑 `tests/test_ingest_activation.py` +
+  `tests/test_workers_index.py`，脚本 `/tmp/mut_index.py` 未入库，替换式不唯一或未命中即 `sys.exit`
+  而不是静默跳过）。两发的处置要记，第二条比第一条更成问题：
+  - **M15（指针那条 UPDATE 顺手多写 `status`）首跑 68 条全绿存活**，补
+    `test_the_pointer_update_touches_no_other_document_column` 才杀（用例数因此从 68 涨到 69）。
+    根因不是用例弱，是 `DocumentStatus` **没有对应的成员**，SQLite 上静默落一个枚举外的值而本机全绿——
+    「窄读 + `cast`」那条口径（规矩 11）护住的是**读**侧，写侧的枚举越界在替身上根本没有形状。
+    真 MySQL 8.4 上同一发是数据截断（1265）而非静默入库，**没量过**。
+  - **M11（两族留痕共用一句话）首跑是「假杀」**：脚本打出 `KILLED  … ['1 error in 0.53s']`，
+    因为它的判据是 `"1 failed" in stdout or returncode != 0`——**导入期 `NameError` 的退码是 2，
+    被当成了命中**。成因是替换式把 `_REASON_REPLAY = _REASON_ROLLBACK` 排到了被引用常量之前。
+    变异造成语法/导入炸**不能算杀**（那一条用例根本没跑）。改成语义替换（把 repl 的字面串换成
+    rollback 那一句）后由 `test_the_three_trace_keywords_are_mutually_exclusive` 真红杀掉。
+    **下一轮的脚本要把 `returncode != 0` 拆成「有 failed」与「collect error」两类**，否则这一族仍会假杀。
+- 三道登记门禁各红一次，且是**当场取证**（今天在同一份工作区上重放，逐发红话）：
+  - `docs/api.md` 漏那一行 → `test_the_documented_status_and_class_match_the_declaration` 红在
+    `assert not ['active_version_conflict']`（:510 那条「漏登记」断言）。
+  - `tests/test_core_error_permanence.py` 的 `_PERMANENT_BY_NAME` 漏那个类名 →
+    `test_the_permanent_family_is_exactly_the_declared_membership` 红在
+    `Extra items in the left set: 'ActiveVersionConflictError'`（:93），闭合集合按名字点名。
+  - 把表里的 409 与类名改成别的声明的值 → 同一条用例红在 `assert 422 == 409`，红话把两侧实际值都打出来
+    （`_DeclaredError(cls='ActiveVersionConflictError', status=409, ...)`）。**这是「码不许互相顶替」
+    在文档面上的执行**：顶一个已存在的类名不会让门禁放过，因为它比的是声明处的真值。
+  三发均已还原（`md5` 对拍过备份文件），还原后复跑全绿。
+- 一条 Lite 端到端（`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`）：
+  真排队 → 真领取 → 真 handler 之后 MySQL 两列变了、**索引行逐字节不变**、同事务排出的那条
+  ACL_RECOMPUTE 被领到并判 `ALREADY_CURRENT`、引用闸从「全部 `VERSION_INACTIVE` 摘掉」翻成「本版可引」。
+  没走 `_ask` / ChatStub：`rerank_top_n` 截断叠上 Lite 的同分让「哪个版本活下来」不确定，所以复用同一次
+  召回的 `hits` 直接调 `load_citations`——两次输入完全相同，只有 MySQL 变。
+- **本步在文档面上炸出的四处假话**（都不是代码问题，是叙述过期，逐条已改）：
+  (a) `docs/progress.md` 的 J 行「INDEX handler 接 `vectorize` 并落 READY / `indexed_at`」被
+  `vectorize.py:_settle` 证伪——那两列 EMBED 早就写了，INDEX 缺的是 activation，J 行作废；
+  (b) `docs/api.md` 把 `dispatch_acl_change` 的首个调用方归给「授权写端（`acl_grant`）」，本步落地后
+  是 `hop_index.py`；(c) 我自己写进 `workers/handlers.py` 的「五个 hop 都没注册」是**新造的假话**，
+  读 `processes/worker.py:build_handlers` 才纠正成「三份未注册（EMBED / ACL_RECOMPUTE 已装）」——
+  **注册数与 handler 数是两个数**，这个混淆已散到 CLAUDE.md / README / 三份 rules，全部一起改；
+  (d) `tests/test_api_docs.py` 的 docstring 还写着 2026-12-11 的「import 图里只见 15 / 33」，
+  而门禁侧的 AST 数已涨到 37。
+  收尾复扫（按「零生产调用方 / 都没注册 / 两个 handler」这类**计数句**全仓 grep）又抓到四处，
+  其中前两条是本轮自己写进去的：(e) `activation.py` 口径 1 原写「`materialize_document_acl`
+  零生产调用方」——不成立，`workers/hop_acl.py:85` 一直在调它，而 ACL_RECOMPUTE 是**已注册**的那两格
+  之一；主体集为空的真成因是「没人派发那条 job」，改写完顺带把这条链的断点指对；
+  (f) `dispatch.py` 同一句「真实边界因此更窄也更可守：」被脚本替换重复了一次（脚本按整段替换，
+  新旧文本都含该句）；(g) `hop_parse.py` 的「四条硬口径与另两个 handler 完全相同」→ 另四份
+  （五份 hop 之后这句话的基数变了，而它不在任何用例里）；(h) README 的「四个未领 kind 的注册」
+  收成「三个的注册 + `REINDEX_ALL` 的 handler」——四个 kind 里有一个压根没有 handler，
+  混在一起说会让人以为步 K 只是加四行字典项。
+- 顺带把一个**长期只被断言、没被量过**的说法量了：`_declared_errors()` 与 `__subclasses__()` 的差
+  （「盲区」）。临时插件（`/tmp/probe_subclasses.py`，`pytest_sessionfinish` 里对拍，未入库）在同一份
+  门禁文件上按两种测试选择各跑一次：**只跑 `tests/test_api_docs.py` → AST 37 / 可见 29 / 盲区 8**
+  （`chunk_*` 四条、`tool_*` 两条、`vector_write_state`、`generation_unavailable`）；**带上
+  `tests/test_core_error_permanence.py`（它按 `pkgutil` 全量导入）→ 37 / 37 / 盲区 0**。
+  所以「盲区有多大」不是代码属性而是**测试选择属性**——这条已写进 `docs/api.md` 的门禁段与
+  `tests/test_api_docs.py` 的 docstring，替掉那个随挂载变化的旧数。本步的新码恰好落在可见侧
+  （`kb.main` 一路 import 到 `services/ingest/errors.py`），**它没漏是运气不是设计**，步 H 那个
+  `chunk_nothing_to_index` 在盲区侧。
+
 ## 四处口径归口（2026-12-13，零代码改动）
 
 四段补写，代码早就在仓库里、口径此前只活在 docstring 或压根没写。单独成一个提交是为了让
@@ -518,14 +587,16 @@ CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_activ
 - **真 MySQL 上的越界 `kb_id`**：SQLite 侧已实测是驱动层 `OverflowError`（⇒ 本轮把上界挡在
   pydantic）。MySQL 侧到底是服务端报错、截断成 0 还是无匹配，**没跑过**——即便跑出来是「无匹配
   ⇒ 404」，本轮那道 `le=` 也仍然要留：它挡的是「让一个明显的客户端笔误烧掉一次库往返」。
-- **四个 hop 的 handler**（步 G~J）：PARSE（步 G）与 CHUNK（步 H）**只有实现与用例，没注册**——
-  `build_handlers` 仍只装 EMBED 与 ACL_RECOMPUTE，`## UNCLAIMED JOB KINDS (4)` 今天照旧是启动时打印的
-  事实，不是文档滞后。对步 E 的直接后果要写明白：**`POST /v1/documents` 返回 200 只代表「受理了，作业
+- **三个 hop 有实现、没注册**（步 G / H / I）：PARSE（步 G）、CHUNK（步 H）与 INDEX（步 I）
+  **只有实现与用例，没注册**——`build_handlers` 仍只装 EMBED 与 ACL_RECOMPUTE 两份（**这是注册数，
+  不是 handler 数**：五份 hop 都已存在），`## UNCLAIMED JOB KINDS (4)` 今天照旧是启动时打印的事实，
+  不是文档滞后。对步 E 的直接后果要写明白：**`POST /v1/documents` 返回 200 只代表「受理了，作业
   排队中」**，文档停在 `parsing`，检索侧什么都查不到——`job_id` 是调用方唯一的进度锚点，而今天还没有
-  任何端点读它。步 H 让链路的**下半截**有了实现，但没让它**能跑**：今天没有任何生产者排 CHUNK
-  （`accept_upload` 只排 PARSE，`hop_parse.handle` 不排下一跳），所以 `tests/test_workers_chunk.py`
-  那 48 条跑的是「直接构造一条 CHUNK job 喂给 handler」的形状，不是生产里会自发出现的形状。
-  步 K 把四个 hop 接上之前，「导入 → 可检索」这句话的每一个箭头都还是测试代码替它走的。
+  任何端点读它。步 H 让链路的**下半截**有了实现，步 I 让**最后一跳**也有了，三交都没让它们**能跑**：
+  今天没有任何生产者排 CHUNK 与 INDEX（`accept_upload` 只排 PARSE，`hop_parse.handle` 不排下一跳，
+  `hop_chunk` 排的是 EMBED），所以 `tests/test_workers_chunk.py` 那 48 条与 `tests/test_workers_index.py`
+  那 21 条跑的是「测试自己构造一条 job 喂给 handler」的形状，不是生产里会自发出现的形状。
+  步 K 把这三个 hop 接上之前，「导入 → 可检索」这句话的每一个箭头都还是测试代码替它走的。
 - **PARSE 的并发那一半只有替身级读数**（步 G）：谓词挡覆盖断的是语句形状，两条回读否决断的是
   「同连接同事务里的注入」——**窗口真、来源假**。真 MySQL 8.4 + InnoDB 上还有三件事没量过：
   (a) `UPDATE ... WHERE status IN (...)` 与另一事务的推进相遇时，实际挡住的是哪几档（MySQL 在
@@ -546,8 +617,9 @@ CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_activ
 - **`ir_size_bytes` 与真对象长度的一致**（步 H）：`load_ir` 先比长度再比摘要，而长度列是 PARSE 写下的。
   「重放一次 PARSE 会不会改 IR 的字节数」本机推不出来（`store_ir` 是覆盖写同一个 key，序列化字节
   理论上确定，但没验过），且真 RustFS 上从来没让这两者对拍过。步 L 的端到端真跑要顺手量。
-- **`rejected` 这一档现在是两个 handler 能产出的，仍一次都没在真库上落过**（承接步 F 那条）：
-  CHUNK 让永久失败通道有了第二个生产形状（`chunk_nothing_to_index`），但 `JobStatus.REJECTED`
+- **`rejected` 这一档现在是三个 handler 能产出的，仍一次都没在真库上落过**（承接步 F 那条）：
+  CHUNK 让永久失败通道有了第二个生产形状（`chunk_nothing_to_index`），步 I 的
+  `active_version_conflict` 是第三个（也是这一族 409 里唯一带永久标记的那个），但 `JobStatus.REJECTED`
   这个 ENUM 值在真 MySQL 8.4 上依然是**零读数**——`tests/test_workers_chunk.py` 那两条走 `run_once`
   的用例落在 SQLite 文件库上。
 - **PARSE 的桶名不对称**（步 G）：`document` 上只有 `object_key` 而**没有 bucket 列**，读原件与写
@@ -566,7 +638,10 @@ CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_activ
   锁什么、要不要重建表」。复核清单在 `kb-migration-change` 第 3 节，本轮没跑（要真库）。
 - **`rejected` 与 `DocumentVersion` 不联动，是已知的缺口而非遗漏**：判死后版本停在 `parsing`，对外读不出
   「这一版为什么没有索引」。要补得先有一个新的降级码——`degraded_codes` 那一族，与作业终态是两个主体的
-  状态，硬拼会撞规矩 10（码不许互相顶替）。排期属步 I 之后。
+  状态，硬拼会撞规矩 10（码不许互相顶替）。**步 I 没做这件事**（2026-12-13 交的是激活本身，不是它的
+  反面），而且步 I 给它添了一条前置约束：索引侧今天没有把版本级 `is_active` 写回 False 的通路，
+  所以「判死后把版本降档」即便有了码也投影不到 Milvus——见 `.claude/rules/ingest.md`「仍未落的」第一条。
+  排期仍在步 I 之后。
 - **integrity 两族没进永久名单**：`RawIntegrityError` / `IrIntegrityError` 现在仍走重试、烧完预算落
   `failed`。理由是它们**混了两件事**——「对象不存在」与「摘要不符」，前者可能是刚落桶的窗口（可重试），
   后者重跑必然同样不符（永久）。不拆开就挂标记，两种下场会共用一个终态，等于把规矩 10 从码层挪到类层
@@ -590,8 +665,8 @@ CHUNK 而不注册 INDEX，版本会停在 `INDEXING`（块已落库、`is_activ
 | Agentic 一轮 | LangGraph + 四道闸 + 审计 + MCP 桥 | tool_calls / `parallel_tool_calls` 已真量；判官仅一次形状读数 |
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
-| P6 二轮 | 导入链路 | 见上表：A~H 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的
-  身份头 + 注入的模型名与切分配置），真 MySQL / 真 RustFS 上零读数；I 之后待办 |
+| P6 二轮 | 导入链路 | 见上表：A~I 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的
+  身份头 + 注入的模型名与切分配置），真 MySQL / 真 RustFS 上零读数；注册点与生产者仍待步 K |
 
 ---
 
@@ -643,7 +718,10 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   `principal_ref` 收紧为规范化十进制正整数，以及第一验收项 `tests/test_mainline_lite.py`
   （一条真链跑完导入 → 分块 → 物化 → 向量 → 召回 → 收权，3 条用例 + 五项变异复验）。
   **零迁移、零新依赖**，金标准指纹未移动。仍未证的边界与六条定案见
-  `.claude/rules/acl.md`；`dispatch_acl_change` 至今**零生产调用方**，接入属 P6/P7。
+  `.claude/rules/acl.md`；`dispatch_acl_change` 当时**零生产调用方**（2026-12-13 步 I 后已不成立：
+  第一个调用点在 `workers/hop_index.py`，而那一跳未注册，所以「真进程里跑不到」这句仍然成立。
+  canonical 口径在 `.claude/rules/ingest.md`「仍未落的」），剩下的两个调用点（授权写端、通讯录回调）
+  接入属 P6/P7。
 
 P4 同样分两轮：
 
@@ -702,7 +780,10 @@ P5 第一轮（2026-12-11）分八笔落地，把「链路能跑」升级成「�
   丢掉**的 `loaded.dropped` 逐条发出去（`pipeline.py` 那个把八类折成一个整数的形状就此在事件侧解开）、
   新增第六类 `tool_call` 与 `ToolTrace.as_event()`（`as_detail()` 含映射与 list，原样发出去是整条拒发）、
   `AclSyncResult` 补 `tenant_id` 坐标。`workers/handlers.py` 只改 docstring——两个 `on_report` 的实参
-  由 P6 注册点用 `sink_for` 造，所以那一面今天零生产调用方。
+  由 P6 注册点用 `sink_for` 造，所以那一面当时零生产调用方。**2026-12-13 已不成立**：
+  `processes/worker.py:build_sinks` 是全仓唯一的生产调用点（`sink_for(EMBED_BATCH)` 与
+  `sink_for(ACL_SYNC)` 各一次，随 `build_handlers` 传给那两跳），口径记在
+  `.claude/rules/evaluation.md` 与 `workers/handlers.py` 口径 5。
 - **③ = 评测内核 + 层界闸**：`evaluation/{corpus,dataset,metrics}.py`（语料是被跟踪的 Python
   常量、限额从 `MOCK_LIMITS_CENTS` 渲染；`EvalDataset` 构造期挡空期望集——那是把 recall
   钉成恒 100% 的形状）+ `tests/test_eval_layering.py`（AST 数节点三条断言）。**评测库不引入**，

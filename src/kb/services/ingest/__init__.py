@@ -1,18 +1,18 @@
 """导入链的服务层：从「一坨上传字节」到「一条可被领走的 job」，以及这条链的状态语义。
 
-三个模块，各自只有一件事：
+四个模块，各自只有一件事：
 
 | 模块 | 职责 |
 |---|---|
 | `states.py` | `document_version.status` 的迁移表——**唯一**声明处，按写者点名的六个边集 |
 | `keys.py` | 导入链四跳的 `dedupe_key` 拼串——**唯一**拼串处 |
 | `intake.py` | `accept_upload`：`document` + `document_version` + `store_raw` + `enqueue(PARSE)` |
+| `activation.py` | `activate_version`：版本级 `is_active` 与现役指针的**唯一写者**，并物化主体集 |
 
-后面还要落在这里的是 `activation.py`（`JobKind.INDEX` 那一跳，`DocumentVersion.is_active` /
-`document.current_version_id` 的唯一写者）与 `cancel_pending_jobs` 的服务侧包装。今天只有三个模块，
-所以下面那张表**就是**本包的全部——不要按「应该还有激活」去猜第四个模块存在。
+`errors.py` 是本包的错误声明处（今天只有 `ActiveVersionConflictError` 一条，永久失败）。
+后面还要落在这里的是 `cancel_pending_jobs` 的服务侧包装。今天这四个模块**就是**本包的全部。
 
-为什么这三样要放在同一个包里，而不是塞进 `services/indexing`：`indexing` 管的是「块与向量怎么写」，
+为什么这几样要放在同一个包里，而不是塞进 `services/indexing`：`indexing` 管的是「块与向量怎么写」，
 而这一层管的是「一份文件凭什么进入这条链、现在走到哪一档」。把迁移表放进 `indexing`，
 `workers/hop_parse.py` 的 PARSE handler 就要为一个状态判断 import 索引层——而 PARSE 连一次
 索引 RPC 都不发。
@@ -41,6 +41,8 @@
 
 from __future__ import annotations
 
+from .activation import ActivationResult, activate_version
+from .errors import ActiveVersionConflictError
 from .intake import (
     FIRST_VERSION_NO,
     INTAKE_STATUS,
@@ -66,11 +68,14 @@ __all__ = [
     "HOP_KINDS",
     "INTAKE_STATUS",
     "TRANSITIONS",
+    "ActivationResult",
+    "ActiveVersionConflictError",
     "Edge",
     "IntakeResult",
     "StateConflictError",
     "StatusWriter",
     "accept_upload",
+    "activate_version",
     "authorize",
     "entry_states",
     "exit_states",

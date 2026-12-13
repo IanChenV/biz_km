@@ -106,7 +106,8 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   **只接受 `sink_for` 的产物**：sink 真抛时会被 `complete()` 下面那个 `except Exception` 收成 `aborted`，
   表现是「流中断 + 已攒下的半截正文」而不是「日志坏了」——那是**假**的流中断。`workers/handlers.py`
   本笔只改了 docstring 里那一条口径（两个 `on_report` 的实参由 P6 注册点用 `sink_for` 造），所以那一面
-  今天**零生产调用方**。
+  当时**零生产调用方**（2026-12-11 的 P6 第一轮把 `processes/worker.py` 落下来后已不成立：那里
+  `sink_for(EMBED_BATCH)` 与 `sink_for(ACL_SYNC)` 各一次，是两个缝的第一也是唯一生产调用方）。
 - **评测内核只向下依赖，读库的那一步不在 `evaluation/`**：`kb.evaluation` 全树不 import
   `kb.core.config`（阈值/网格走常量）、非 `tools/` 树不得 import `kb.tools`、不 import `kb.api`；
   门禁 AST **数节点**不按子串（这几份 docstring 成段写着被禁名字）。**「`Session` 与模型类只允许
@@ -239,4 +240,5 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上
   未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`DropReason`
   分布不出门、`audit_log` 无读端仍属 P6 观测面（本轮记的「`degraded_codes` 无列」已由迁移 `0004`
-  解掉，缺的换成「`qa_message` 零写者」）；`dispatch_acl_change` 仍零生产调用方。
+  解掉，缺的换成「`qa_message` 零写者」）；`dispatch_acl_change` 当时仍零生产调用方（2026-12-13
+  步 I 起第一个调用点在 `workers/hop_index.py`，那一跳未注册，口径见 `.claude/rules/ingest.md`）。

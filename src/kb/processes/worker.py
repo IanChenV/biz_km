@@ -35,9 +35,11 @@ P3-2 与 P5 两轮反复记着同一句欠账——「这套东西在库里能�
 Session——`test_renewing_on_the_handlers_own_session_stays_invisible` 钉过：拿 handler 自己的
 Session 续租是无效形状，改动停在未提交的事务里，对别的连接与回收器都不可见。
 
-**未领 kind 必须点名**（启动一次、退出一次）。今天 `JobKind` 六员只有两个 handler，
-`claim_next_jobs` 的 `kinds` 又直接取注册表的键集（`runner.py` 口径 1）——于是 PARSE / CHUNK /
-INDEX / REINDEX_ALL 四员的 job **不会被领走，也不会报错**，会安静地 pending 到有人注册为止。
+**未领 kind 必须点名**（启动一次、退出一次）。今天 `JobKind` 六员里五员有 handler，而装进
+注册表的只有两个（2026-12-13 步 I 后 `hop_parse` / `hop_chunk` / `hop_index` 三份仍在表外，
+注册属步 K），`claim_next_jobs` 的 `kinds` 又直接取注册表的键集（`runner.py` 口径 1）——于是
+PARSE / CHUNK / INDEX / REINDEX_ALL 四员的 job **不会被领走，也不会报错**，
+会安静地 pending 到有人注册为止。
 这正是「导入莫名卡住」的形状，所以它写成一块 `## UNCLAIMED JOB KINDS` 的输出，并在
 `tests/test_process_worker.py` 里按**数量**断言四员逐个在场（不是「输出里含关键字」）。
 
@@ -242,7 +244,10 @@ def build_handlers(
     client: MilvusClient,
     sinks: Sinks,
 ) -> dict[JobKind, JobHandler]:
-    """按既有 wiring 产物装出今天存在的两个 handler。**只传标量。**
+    """按既有 wiring 产物装出**注册表里那两个** handler。**只传标量。**
+
+    「两个」是注册数不是 handler 数：导入链上五个 kind 都已有实现（`workers/hop_*.py`），
+    其余三个接进来属步 K。
 
     `collection` 取 `settings.milvus_collection`，`embedding_model` / `embedding_dim` 取
     `embedding_spec_from_settings(settings)` 的 `.model` / `.dim`——不是再读一次

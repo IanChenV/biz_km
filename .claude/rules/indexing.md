@@ -98,8 +98,10 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   「所有人都查不到」。RBAC 两轴统一落地时改 `index_state.py` 这一处（角色进主体集后，
   「物化集指纹还算不算版本」要重判）。
 - **`document_acl` 的生产者是 P3-3 第一轮的 `services/acl/materialize.py`**（此前全仓零写入点，
-  所以「EMBED 读不到主体就 409」是那条缺口的症状；现在缺的是**入口**——`dispatch_acl_change` 今天
-  零生产调用方，P6 授权 REST 与 P7 通讯录回调必须调它，见 `.claude/rules/acl.md`）。仍然成立的两句：「没物化过」与
+  所以「EMBED 读不到主体就 409」是那条缺口的症状；缺的是**入口**——`dispatch_acl_change` 在
+  2026-12-13 步 I 之前零生产调用方，今天的第一个调用点在 `workers/hop_index.py` 而那一跳未注册，
+  P6 授权 REST 与 P7 通讯录回调仍必须调它，见 `.claude/rules/acl.md` 与 `.claude/rules/ingest.md`）。
+  仍然成立的两句：「没物化过」与
   「权限被清空」在 `read_acl_index_state` 里同形、都报 409；空主体集**不写空数组**——空数组让整版块
   对所有人静默失踪，它的正确处置是 `delete_by_document` 摘行。
 - **顺序是硬的**：守卫（含全部校验，排在 `ensure_collection` 之前）→ 读 MySQL 现状（逐列 +

@@ -115,20 +115,27 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 `AppError.is_permanent`，`runner._is_permanent` 只读它）。写 `exc.http_status == 409` 是最省事
 也最错的捷径：409 里大多数是两侧读到不一致（`LeaseLostError` / `JobStateError` /
 `VectorWriteStateError`），退避重跑正是解法；而 413/415/422 里藏着永久项。反向哨兵由
-`tests/test_core_error_permanence.py` 钉——它按 `pkgutil` 全量导入后核对**闭合集合**（当前恰好
-9 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNothingToIndexError` /
-`ChunkNotIndexableError`），并逐类点名
+`tests/test_core_error_permanence.py` 钉——它按 `pkgutil` 全量导入后核对**闭合集合**（2026-12-13 起
+恰好 10 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNothingToIndexError` /
+`ChunkNotIndexableError` + `ActiveVersionConflictError`），并逐类点名
 `ConflictError` 等**不许**永久（基类挂上标记会让所有 409 一起判死）。新增永久成员必须同时改
-那份名单，等于逼作者在门禁上留一句「为什么重跑不会改变结果」。
+那份名单，等于逼作者在门禁上留一句「为什么重跑不会改变结果」。名单里的**数量只写在这里**：
+那份测试的 docstring 此前写成「恰好这 8 条」而名单已 9 条，注释先于名单漂移正是
+「钉集合而不是钉数量」的现场（2026-12-13 一并修掉）。
 
 默认值必须是「再试一次」：裸 `Exception` / `ValueError`（我方 bug，规矩 21）/ `SQLAlchemyError`
 （可能瞬时）都不是 `AppError`，一律走 `fail`。判反的代价是一条数据永久出不来。
-四个 hop 文件抛的 409 因此**刻意不接**这条通道：「文档 N 没有物化主体」等的是 `dispatch_acl_change`
-补行，是自愈合投影，判死等于把它变成工单；CHUNK 的 `ChunkWriteStateError` / `VectorWriteStateError`
-同为 409 而处置是「退避后重跑」，`StateConflictError`（入口判定与两条回读否决）同理。走这条通道的
-目前是 PARSE 从上游带出来的解析族错误（见下「PARSE 只写内容列」第 5 条）加上 CHUNK 的**一条**
-「切不出任何块」（见下「CHUNK 推一档并排下一跳」第 5 条）——存储侧的摘要不符**不带**永久标记，
-判反的代价是「桶抖一下就永久判死一篇文档」。同一层的错误按成因分两半、不按状态码划，
+五个 hop 文件抛的 409 **绝大多数刻意不接**这条通道：「文档 N 没有物化主体」等的是
+`dispatch_acl_change` 补行，是自愈合投影，判死等于把它变成工单；CHUNK 的
+`ChunkWriteStateError` / `VectorWriteStateError` 同为 409 而处置是「退避后重跑」，
+`StateConflictError`（入口判定与两条回读否决）同理。走这条通道的目前是 PARSE 从上游带出来的
+解析族错误（见下「PARSE 只写内容列」第 5 条）、CHUNK 的**一条**「切不出任何块」
+（见下「CHUNK 推一档并排下一跳」第 5 条），加上 2026-12-13 步 I 的 INDEX 一条
+`ActiveVersionConflictError`——**它是这一族 409 里唯一带永久标记的成员**。成立条件是
+「现役位被兄弟版本占住不会因为退避而消失」（代码缺口而非时序窗口），所以它反过来要求
+`core/errors.py` 那句「409 一族都该判死」不许有人照着写进代码。
+存储侧的摘要不符**不带**永久标记，判反的代价是「桶抖一下就永久判死一篇文档」。
+同一层的错误按成因分两半、不按状态码划，
 是 `services/indexing/errors.py` 文件头那句话的现场。
 
 **未收口（2026-12-12 写下来，别当成已验）**：`rejected` 与 `DocumentVersion` 的联动没做——判死后
@@ -295,16 +302,64 @@ SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳�
 挡住哪几档（SQLite 只给形状）；两个 worker 并跑同一版本时「前缀复用 + 删尾段」与本跳的状态谓词能否
 **各自独立成立**（用例分别断过，从未在真并发下同时跑，而交错出来的形状是撞 ordinal 唯一索引）；
 重放把已放行的块翻回不可见那个窗口有多长（本机同事务重排 ⇒ 窗口 0，真库取决于 EMBED 何时领走）。
-`rejected` 这一档现在是两个 handler 能产出的，**仍一次都没在真库上落过**。逐条见
-`docs/progress.md` 的「CHUNK 的替身级边界」。
+`rejected` 这一档现在是三个 handler 能产出的（PARSE / CHUNK / INDEX，2026-12-13 起），
+**仍一次都没在真库上落过**。逐条见
+`docs/progress.md` 的「CHUNK 的替身级边界」与「步 I 的读数」。
+
+### INDEX 只翻两列，派发排在激活之后（`workers/hop_index.py:build_index_handler`）
+
+导入链最后一跳的**壳**。业务判据（守卫次序、只做首版、两条写的形状、回读否决）全在
+`services/ingest/activation.py`，口径回填在 `.claude/rules/ingest.md` 的「激活只写两列」一节——
+本节只留壳这一层独有的三件事，写错它们不会红在服务层用例里：
+
+1. **先写完激活列，再排下游。** `activate_version` 与 `dispatch_acl_change` 那两行的先后是本壳唯一的
+   顺序内容：激活被拒（兄弟占位、档位不对、坐标缺）时一条 job 都不许排。反过来排的代价不在提交后的
+   终态里（`runner.run_once` 抛出时回滚整个 unit of work，两种排法落库相同），**只在抛出那一刻看得见**
+   ——与 CHUNK 那发全绿存活的变异同一族，所以它由两支否决用例各断一次 `queued(...)== []`
+   （`tests/test_workers_index.py`，2026-12-13）。同一事务内的先后不需要并发就能观察。
+2. **派发留在 workers 侧，不塞进 `activation.py`。** 换来 `services/ingest/activation.py` 只借
+   `workers/checks.py` 的形状守卫（与 `keys.py` / `intake.py` 同例，不新增跨层耦合），且提交权仍只在
+   `runner.run_once`（本文件的 AST 配额对新文件是默认的 `(0, 0)`，**别往配额表加键**，加提交就红）。
+3. **参数表里没有 `client` / `bucket` / 向量侧依赖。** 这不是「还没接」而是设计声明，由
+   `tests/test_workers_index.py::test_the_handler_takes_no_object_store_or_vector_client` 钉住形状。
+   规矩 13（索引侧读要显式 `Strong`）在这一跳根本不适用——它不读索引。
+
+`dispatch_acl_change` 在这里第一次有生产代码里的调用点（2026-12-13；该模块此前自陈「零生产调用方」，
+现改为「有调用点但未注册」）。批次的幂等段用本跳自己的键 `hop_dedupe_key(INDEX, version_id,
+job.attempts)`——轮次段取领取后的计数而不是 `FIRST_ATTEMPT`，与 CHUNK 那条同一条理由，且这一族的
+红形状在本跳第一次是「激活重跑了、索引主体集没重刷」而零报错（`tests/test_workers_index.py` 的
+M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互斥、不 early-return，与 PARSE 第 6 条同形状。
+
+**替身级边界（2026-12-13）**：18 发单点变异末次全杀、存活「无」，但两发的**首跑读数**要记住，
+因为它们各暴露一种「本机全绿而代码是错的」：
+- **M15 首跑 68 条全绿存活**（替换式是给指针那条 UPDATE 的 SET 里加 `status=_GOAL`）。根因是
+  **跨枚举串档**：`_GOAL` 是 `VersionStatus.READY`（value `"ready"`），而 `Document.status` 的枚举是
+  `DocumentStatus`（`draft / active / archived`，`db/models/enums.py:57-60`）——SQLite 的 VARCHAR
+  存储照收不误，写进去不报错，读出来才炸。补的是
+  `test_the_pointer_update_touches_no_other_document_column`（按 SET 列集判「这一句只碰指针」），
+  用例数因此 68 → 69。要记住的口径是：**规矩 11 的「窄读 + `cast`」只护读侧，写侧的枚举越界在替身
+  上没有形状**，只能靠「断这条 UPDATE 碰了哪几列」守着。真 MySQL 8.4 上同一发是 1265 数据截断，没量过。
+- **M11 首跑是「假杀」**：脚本打出 `KILLED` 而实际红话是 `1 error in 0.53s`——替换式把
+  `_REASON_REPLAY = _REASON_ROLLBACK` 排到被引用常量之前，导入期 `NameError`，判据
+  `"1 failed" in stdout or returncode != 0` 把退码 2 当成了命中。**变异造成语法/导入炸不算杀**
+  （那条用例压根没跑），改成语义替换后由 `test_the_three_trace_keywords_are_mutually_exclusive`
+  真红杀掉。下一轮的脚本要把「有 failed」与「collect error」分成两类——**一个只报「杀了几个」的
+  脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress.md` 的「步 I 的读数」。
+
+Lite 端到端只加了一条（`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`）：
+真排队 → 真领取 → 真 handler 之后，MySQL 两列变了、**索引行逐字节不变**、同事务排出的一条
+ACL_RECOMPUTE 被领到并判 `ALREADY_CURRENT`、引用闸从「全部 `VERSION_INACTIVE` 摘掉」翻成「本版可引」。
+没有走 `_ask` / ChatStub：`rerank_top_n` 截断叠加 Lite 同分让「哪个版本活下来」不确定，所以复用同一次
+召回的 `hits` 直接调 `load_citations`，两次输入完全相同、只有 MySQL 变。
 
 ### 一跳一份的拆法（2026-12-12 步 H 落地）
 
 `handlers.py` 在步 G 末涨到 695 行（house 建议 200–400，上限 800），CHUNK 再进来就非拆不可。**按跳切**
 （`build_*` 每跳一份）而不是按「入口 / 私有件」切——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
-现状：`handlers.py` 172 行只放**两跳以上共用**的东西（六条口径 + `require_filled` /
+现状：`handlers.py` 只放**两跳以上共用**的东西（六条口径 + `require_filled` /
 `require_job_id` / `resolve_document_id` 三个坐标守卫 + `EXPECTED_CHUNKS_KEY`），
-`hop_parse.py` 318 / `hop_chunk.py` 371 / `hop_embed.py` 124 / `hop_acl.py` 177。
+`hop_parse.py` 318 / `hop_chunk.py` 372 / `hop_embed.py` 124 / `hop_acl.py` 177 /
+`hop_index.py` 137（步 I 起）。行数只作量级参考：`handlers.py` 每轮被口径回填，别照抄这里的数。
 两条让拆变安全的既有门禁：事务配额表按 `workers/*.py` **非递归 glob** 用 AST 数调用，新文件自动落进
 默认 `(0, 0)`（不必加键，加提交就红）；Settings 禁 import 那道同样按 glob。共享件此前叫
 `_require_id` / `_resolve_document`，拆的时候一并去掉下划线（跨模块用就不是私有件了）。

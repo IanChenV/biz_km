@@ -117,7 +117,10 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   全部命中：查询侧 dept 串偏移、`acl_sync` 等值比较写反、emptied 分支永假、文档级读收窄成只刷最新版、
   `activate_chunks` 不翻 `is_active`。
 - **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**生产调用方**（P6 授权 REST /
-  P7 通讯录回调）、outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
+  P7 通讯录回调。**2026-12-13 步 I 更新**：第一个调用点已在生产代码里——`workers/hop_index.py`
+  以 `AclTrigger.VERSION_ACTIVATED` 派发，但那一跳既没注册进 `processes/worker.py:build_handlers`
+  也没有生产者，所以「撤销在真进程里没有生效路径」仍然成立。canonical 见 `.claude/rules/ingest.md`）、
+  outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
   独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
   `max_attempts` 落 `failed`，结果 fail-closed 但有噪声。永久通道 `settle.abandon` 已在 P6 第二轮
   步 F 落地，这一支**刻意不走**它——判据见 `.claude/rules/workers.md` 的「结算有三条通道」）。
