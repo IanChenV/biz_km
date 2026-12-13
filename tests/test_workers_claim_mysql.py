@@ -331,7 +331,15 @@ def test_the_queue_columns_are_real_enums_on_mysql(engine: Engine) -> None:
     types = {row[0]: row[1] for row in rows}
     assert types == {"kind": "enum", "run_after": "datetime", "status": "enum"}
     declared = {row[0]: row[2] for row in rows}
-    assert declared["status"] == "enum('pending','running','succeeded','failed','canceled')"
+    # `rejected` 必须在**末尾**：磁盘上存的是序号，插在中间会把既有五档的序号一起挪掉，
+    # 而这条断言只比字符串集合与顺序，比不出「库里存量行读出来变了含义」。判死通道的书写序
+    # 契约由 `tests/test_migrations.py::test_status_enum_only_grows_at_the_end` 在离线侧钉，
+    # 这一条是它在真库上的那一半（形状对不对，看的是 `information_schema` 而不是模型）。
+    # 2026-12-13 步 L 修：0005 落地后这里仍是五值字面，任何在 head 库上跑本文件的真跑都会红——
+    # 而本文件受门控，默认路径永远看不见它，正是规矩 24 说的那种静默。
+    assert declared["status"] == (
+        "enum('pending','running','succeeded','failed','canceled','rejected')"
+    )
     assert declared["kind"] == (
         "enum('parse','chunk','embed','index','acl_recompute','reindex_all')"
     )
