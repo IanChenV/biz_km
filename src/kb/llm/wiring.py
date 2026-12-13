@@ -44,6 +44,43 @@ def retry_policy_from_settings(settings: Settings) -> RetryPolicy:
     )
 
 
+#: 读侧的重试次数。**硬编码为 1，且刻意不新增 Settings 键**。
+#:
+#: 新增一个 `READ_MAX_ATTEMPTS` 环境变量要动 `.env.example`（由 `make env-example` 生成，
+#: 禁手工维护），而这个数的正确取值不是「按部署不同」而是「按有没有人在等」：写侧没人等，
+#: 读侧有。把它做成可覆盖的，等于给一个会让 `/search` 从 60s 变成 180s 的旋钮，而没有任何
+#: 一份文档能说清「调到 3 是对的」的那一刻是什么时候。
+#:
+#: 与 `Settings.llm_first_token_timeout_seconds` 那类真按负载不同的键不是一回事——那些没有
+#: 一个「显然正确」的值，这个有。
+_READ_MAX_ATTEMPTS = 1
+
+
+def read_retry_policy_from_settings(settings: Settings) -> RetryPolicy:
+    """读侧（检索、问答）的重试预算：**单次尝试**，退避曲线仍与写侧共用。
+
+    存在理由写在 `services/retrieval/ask.py` 的模块 docstring 里，那句话是命令而不是背景：
+    读侧没有入口级 deadline，等待上界就是 `spec.timeout_seconds * retry.max_attempts + 退避`——
+    按写侧现值（`EMBEDDING_TIMEOUT_SECONDS=60.0` 乘 `EMBEDDING_MAX_ATTEMPTS=3`）约 180 秒才落到
+    BM25 兜底。对交互式检索那比拒答更糟，所以**不要复用** `embedding_retry_policy_from_settings`。
+
+    只分 `max_attempts` 一个字段，与 `embedding_retry_policy_from_settings` 同一取舍：退避曲线
+    说的是「同一把上游捶打的节奏」，两套迟早漂移。**max_attempts=1 时那条曲线其实走不到**
+    （一次都不退避），仍然传进来是为了「有人把次数调上去时曲线跟着现有的那套」，
+    而不是让他在一个读侧专用策略里重新发明退避。
+
+    真要做入口级 deadline，得先给 `llm/call.py:run_call` 加总预算（`TimeoutPolicy
+    .total_budget_seconds` 今天全仓零消费者）。在那之前本函数是唯一的收紧手段，且它只收紧
+    「重试几次」，不收紧「单跳多久」——后者住在 `EmbeddingSpec.timeout_seconds`，是部署事实，
+    不在这里改。
+    """
+    return RetryPolicy(
+        max_attempts=_READ_MAX_ATTEMPTS,
+        backoff_base_ms=settings.llm_retry_base_ms,
+        backoff_cap_ms=settings.llm_retry_cap_ms,
+    )
+
+
 def breaker_policy_from_settings(settings: Settings) -> BreakerPolicy:
     return BreakerPolicy(
         failure_threshold=settings.breaker_failure_threshold,

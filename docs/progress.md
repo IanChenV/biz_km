@@ -972,7 +972,7 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
 | 步 | 交付物 | 状态 |
 |---|---|---|
 | N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | 已交付（review 十条修正已落，见下）；**六格读数未取**——按新口径它不是可补验项，卡在凭据 |
-| O | `api/wiring.py` 四把请求期依赖 + `resolve_profile` + `POST /v1/search` | 待办 |
+| O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | 待办 |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
 | R | 去重命中改回中性话、不给 id（`docs/progress.md` 上那笔存在性预言机在此销账） | 待办 |
@@ -1039,6 +1039,99 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --pr
 `uv run pytest -q` = **5018 passed / 5 skipped**（上一基线 5000 + 本批 18 条，skip 数不变）；
 探针两文件逐文件覆盖 93% / 100%（合计 97%）。**未验证**：六格真读数（凭据不在进程环境，
 `.env*` 对代理禁读）——于是 `LLM_MODEL` 仍不动，步 P 的预算定档仍未落。
+
+### 步 O 的读数（2026-12-13）
+
+装配根扩三个上游注入位 + `POST /v1/search` 落地，并在同一批把这条链换上**真依赖读数**。
+
+**交付面（文件级）**
+
+| 文件 | 内容 |
+|---|---|
+| `src/kb/api/wiring.py` | 新建。`get_index_client`（请求级开/关）、`get_embedder`（请求级构造，无 close）、`make_reranker`（**函数不是依赖**：档位每请求才算得出来）、`resolve_profile`（带租户谓词、多库取最宽、档位行缺失回落默认） |
+| `src/kb/api/search.py` | 新建。`POST /v1/search`：`top_k` 端点侧截断、命中过 `load_citations`、`dropped` 只报分布、`SNIPPET_MAX_CHARS = 240` 与 `snippet_truncated` 成对 |
+| `src/kb/llm/wiring.py` | 新增 `read_retry_policy_from_settings`（`max_attempts` 硬编码 1，**不新增 Settings 键**） |
+| `src/kb/main.py` | `create_app` 从三缝到六缝，三个新缝显式挂 `None`；docstring 写明**没有第四个 `chat`** |
+| `src/kb/api/router.py` | 挂 `search_router` |
+| `docs/api.md` | 新端点小节（请求四字段 + 响应七键十列）；`retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三行从「今天不可达」搬到可达表（删一行补一行）；`retrieval_error` **留在原表**并写明原因 |
+| `tests/test_api_search.py` | 新建，33 条替身级（闸、投影、丢弃留痕、失败分派、三缝装配期不开） |
+| `tests/test_api_search_server.py` | 新建，7 条真栈门控（四样前置，默认 skip） |
+| `tests/test_api_docs.py` | `_CALLS` 补 `POST /v1/search` 一发；`_live_data_fields` 与字段表跟着新端点 |
+| `tests/mainline_stack_support.py` | `wipe(conns, slugs=…)`：两个真栈文件共用同一套读件而数据必须分开（共用 slug 时谁先跑完谁的 teardown 就把对方的数据带走） |
+
+口径回填：`rules/http-entry.md` 新增「第一个查询侧端点」一节、`rules/indexing.md` 新增「读侧的预算
+与档位」一节、`rules/model-access.md` 新增「读侧两个消费点已落地」一节、`rules/environment.md`
+补步 O 的隔离栈复用读数。
+
+**已实测（真依赖，`tests/test_api_search_server.py`，7 passed / 19.90s）**
+
+一次性隔离栈 `KB_STACK_PREFIX=kbstepo`：真 MySQL 8.4 + 真 RustFS 1.0.7 + 真 Milvus **v2.6.8**
+standalone + 真百炼 embedding 与 qwen3-rerank。链路前半段复用步 L 那套读件（真 `POST /v1/documents`
+上传 `差旅报销制度.md` → 五跳 drain → `VersionStatus.READY`，索引侧 11 行 / `chunk` 表 11 行）。
+
+1. **作者拿到的是真坐标且 `degraded` 为空**：五条命中，逐条 `document_id` / `version_id` 等于库里
+   那一版，`source == "reranked"`、`degraded == []`、`acl_dropped == 0`、首条 `final_score`
+   **0.9570221244108754**。这是 `BailianReranker` 第一个生产构造点的首次真读数——判据不能是
+   「返回 200」，拿错 base_url 也返回 200（见下条口径）。
+2. **正文与标题来自 MySQL**：`snippet == chunk.text[:240]` 逐条对拍真库列，`title == document.title`，
+   并 `assert "title" not in 索引行` 证明标题不可能来自索引。本轮 `chunk_max_tokens=48` 下最长
+   snippet 50 字符、**被截 0 条**——所以「截断可用」**不在**本步的主张里（替身级那条
+   `test_snippet_truncation_is_flagged_in_both_directions` 才是它的证据）。
+3. **两次请求之间装配根客户端未被请求期关掉**：两次 200 之后，同一进程内直调 `recall()` 仍召回
+   同一批行。命中的**集合相同（True）、逐位相同（True）**——后者只 report 不 assert（序不是契约）。
+4. **局外人被服务端表达式自己挡住**：`chunks == []` 且 `dense_hits == 0`、`sparse_hits == 0`、
+   `fused_candidates == 0`、**`acl_dropped == 0`**、`degraded == []`。非零的 `acl_dropped` 说的是
+   「索引侧表达式与服务端行为不一致」，所以 0 才是「表达式真挡得住」的直接读数。
+5. **档位真落在条数上且 `top_k` 顶不穿**：`model_profile.rerank_top_n=2` 绑到库后，融合 11 条 →
+   交 2 条；请求体写 `top_k=5` 仍是 2 条；`exclude_document_ids` 给该文档 → 0 条。
+   跑完在 `finally` 里解绑 + 删档位行 + 回读确认删净（`model_profile` 是无 `tenant_id` 的全局表，
+   `wipe` 按租户删够不到它）。
+6. **`/readyz` 的 `milvus: "ok"` 第一次出现在真 standalone 上**：`{"mysql": "ok", "milvus": "ok"}`
+   且首访 **20.3ms**（上一轮同栈 13.7ms）。这把 `rules/http-entry.md` 里那句「506ms 的大头是每请求
+   新建 Lite 客户端」限定成**只对 Lite 成立**。
+7. **端到端墙钟**（含一次 query embedding + 两路 `search` + 一次 rerank RPC，9 发）：
+   372.9 / 413.7 / 665.8 / 682.8 / 738.2 / 845.0 / 969.3 / 1650.9 / **2000.1 ms**。
+   这是读路径的成本基线，不是 `ask.py` 那句「最坏 ~180s」的替代——那说的是上游全坏时重试预算耗尽。
+
+**反证（不反证就等于没验门控）**：把 `MILVUS_URI` 指向一个没人监听的端口（127.0.0.1:19999），
+其余四样前置齐备 ⇒ 门控放行、用例在 **3.38s** 内红在连接层
+（`MilvusException: Fail connecting to server on 127.0.0.1:19999 … server unavailable`），
+红话指向栈而不是断言。`MILVUS_URI` 留空则是另一条路：门控把它报成「前置未满足」并 module 级 skip。
+
+**首跑炸到的测试侧形状（当日）**：6 failed / 1 passed，全部 403「用户不存在或不属于当前租户」。
+根因不是权限层而是**夹具写成了普通返回式 + `try/finally`**——`finally` 在 `return` 求值时立刻跑掉，
+等于夹具建立当刻就把自己的两个租户删了。改成生成器夹具后全绿；形状与症状已写进
+`world` 的 docstring 与 `rules/http-entry.md`（那句话与身份层的文案逐字相同，所以 report 看起来
+像权限坏了，这是它难查的原因）。
+
+**门禁与基线**：`make lint` 全绿、`ruff format --check src tests` 327 files already formatted、
+`make type`（167 source files）no issues、`make test` = **5051 passed / 6 skipped**
+（步 N 基线 5018 passed / 5 skipped，本步 +33 替身级；skip 由 5 变 **6** 是本步那一枚门控文件，
+**不是计划里写的 8**——另两枚 `*_server.py` 属步 P 与步 Q）。
+新模块逐文件覆盖（替身级三文件跑的口径）：`api/search.py` **100%**、`api/wiring.py` **100%**
+（补 `test_a_dangling_profile_id_falls_back_to_the_default_instead_of_failing` 之前是 98%，
+未盖住的正是「档位行缺失回落」那一支）。
+
+**计划偏离（三条，都在实施中定案）**
+
+1. 计划写「四个注入位」，实际开**三个**：`chat` 的消费点是问答端点（步 P），在这里开一个没人读的
+   注入位等于让 `main` 的签名先于链路承诺一个还不存在的能力。
+2. 计划写「补一条 `tests/test_health.py:207` 同形状用例：装配期四缝均未开」，实际落在
+   `tests/test_api_search.py` 的 `_seams` 两例（三缝一起 + 失败请求也关）。同一形状在两处断就是
+   两个真值源，`test_health.py` 那条继续只钉 `index_probe`。
+3. `retrieval_error` **没有**跟着三个码搬进可达表：它是检索层基类、全仓零 `raise` 点，今天产不出
+   响应，留在「今天不可达」表才是真话。顺手「四个 500 一起搬」会让第一张表唯一在提供的事实失真。
+
+**本步未验证的（范围，不是遗漏）**
+
+- 并发与重放：两个请求同时打 `/v1/search`、同一发请求重复发送的幂等性——属步 L 就被整族排除的
+  并发那一半。
+- 上游全坏时的等待上界（`read_retry_policy_from_settings` 只收紧「重试几次」，单跳时长住在
+  `EmbeddingSpec.timeout_seconds`；入口级 deadline 要等 `TimeoutPolicy.total_budget_seconds` 有消费者）。
+- `ModelProfileRecord.is_enabled` 今天不判（全仓零写入点所以生产不可达），接档位写端那天必须回来判。
+- 跨租户 `profile_id`：`resolve_profile` 带 `tenant_id` 谓词的**反面**（拿别人的档位给自己定条数）
+  在替身级有用例，真库上没造过「另一个租户的同 id 档位行」。
+- 撤销可见性：本轮只主张「表达式自挡」，不主张 standalone 与 Lite 的撤销窗口等价（规矩 13）。
 
 ## 历史轮索引
 

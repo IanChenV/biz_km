@@ -45,9 +45,11 @@ from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
+from kb.llm.wiring import embedding_spec_from_settings
 from kb.main import create_app
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS
 from storage_fakes import _StubStorage
+from stubs import SearchStub, StubEmbedder, identity_reranker
 
 #: 文档落点。路径写在测试里而不是 CLI 参数：换位置是一次显式动作。
 DOC_PATH = Path(__file__).resolve().parents[1] / "docs" / "api.md"
@@ -128,14 +130,22 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
         tenant_id, user_id, kb_id = int(tenant.id), int(user.id), int(kb.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下四个端点里只有两个可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下五个端点里只有两个探针可达
+    settings = Settings(_env_file=None, identity_source="trusted_headers")
     app = create_app(
-        Settings(_env_file=None, identity_source="trusted_headers"),
+        settings,
         session_factory=factory,
         index_probe=index_probe,
         # 对象存储必须注入替身：真客户端在 `Settings(_env_file=None)` 下会在构造期就抛
         # `ValueError`（凭据为空），文档门禁就成了「先配好 RustFS 才能跑」的用例
         object_storage=_StubStorage(),
+        # 检索一跳的三个上游同一条理由。`SearchStub` 默认两路都空 → 零命中 → 200 且
+        # `chunks: []`，而字段表比的是键集不是条数。embedder 的 spec **必须从同一份 Settings
+        # 造**：`retrieve_by_text` 第一步就对账「声明维度 == 实际向量长度」，随手写一个 DIM=8
+        # 的替身规格会让这一发停在 500 上，红话指向夹具而不是文档。
+        index_client=SearchStub(),
+        embedder=StubEmbedder(spec=embedding_spec_from_settings(settings), log=[]),
+        reranker=identity_reranker(),
     )
     try:
         yield _Live(
@@ -523,7 +533,7 @@ _DOC_BODY = "# 差旅制度\n\n国内出差需提前一周申请。\n".encode()
 class _Call:
     """一个端点「怎么打才成功一发」。
 
-    `files` / `data` 是**接 `_Live` 的函数**而不是字面值：`kb_id` 得从夹具拿，而夹具的 id
+    `files` / `data` / `body` 是**接 `_Live` 的函数**而不是字面值：`kb_id` 得从夹具拿，而夹具的 id
     每个用例都不同（新建库、新建租户）。写成字面量就会钉死成 `1`，某天夹具的自增起点变了，
     请求会停在 404 上，而 404 在字段表那条断言里表现为「拿不到 data 键集」——一条夹具问题
     伪装成文档问题。
@@ -538,6 +548,10 @@ class _Call:
     identity: bool = False
     files: Callable[[_Live], Mapping[str, tuple[str, bytes, str]]] | None = None
     data: Callable[[_Live], Mapping[str, str]] | None = None
+    #: JSON 请求体。与 `data`（表单）分开而不是合成一个「体」字段：`httpx` 对两者走不同的
+    #: 编码与 `Content-Type`，混用会让「这个端点收的是 multipart 还是 JSON」在门禁里看不出。
+    #: 不叫 `json` 是为了不与文件顶部那个 `import json` 争读者。
+    body: Callable[[_Live], Mapping[str, object]] | None = None
 
 
 #: 每个端点一发真请求的形状。**两条**断言共用这张表（响应字段表、成功状态码），所以它是一处
@@ -557,6 +571,12 @@ _CALLS: dict[str, _Call] = {
         },
         data=lambda live: {"kb_id": str(live.kb_id)},
     ),
+    "POST /v1/search": _Call(
+        method="POST",
+        path="/v1/search",
+        identity=True,
+        body=lambda live: {"query": "差旅报销", "kb_ids": [live.kb_id], "top_k": 3},
+    ),
 }
 
 
@@ -572,6 +592,7 @@ def _send(live: _Live, call: _Call) -> httpx.Response:
         headers=headers,
         files=call.files(live) if call.files is not None else None,
         data=call.data(live) if call.data is not None else None,
+        json=call.body(live) if call.body is not None else None,
     )
 
 

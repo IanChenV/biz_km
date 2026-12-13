@@ -99,7 +99,8 @@ paths:
 里那个 `Document(` 是 python-docx 的类，不是 ORM 构造点，按类名清点时会被算进去）。其余各表仍只由
 迁移建形。本轮仍**不做**业务端点：
 检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面（**这句到 2026-12-13 步 K 为止
-已部分失效**：`POST /v1/documents` 与五个 kind 的注册都已落，剩下的业务端点是检索 / 问答 / 授权写端，
+已部分失效**，**同日步 O 再失效一次**：`POST /v1/documents` 与五个 kind 的注册都已落，
+`POST /v1/search` 也已挂上，剩下的业务端点是问答 / 授权写端，
 以及 `REINDEX_ALL` 那一员——它连 handler 都没有）。下面按「写错会静默出错」排序，
 完整推理在各模块 docstring 里，这里只留跨层的那一面。
 
@@ -384,3 +385,54 @@ paths:
   是否仍关连接——`TestClient` 造不出来；网关有没有配自己的字节界；并发上传同一份文件时唯一约束
   是否真挡住（属真栈未验的并发那一半）。逐条与读数见 `docs/progress.md` 的「步 E 的读数」
   与「步 L 的读数」。
+
+### 第一个查询侧端点（P6 第三轮 步 O：`api/{search,wiring}.py` + `llm/wiring.py`）
+
+零迁移、零新依赖、三个新注入位（`create_app(index_client=…, embedder=…, reranker=…)`）、
+一个真读上游的业务端点 `POST /v1/search`。它把 `services/retrieval` 从「只有一个 agent 工具消费者」
+接进 API 面。按「写错会静默出错」排序：
+
+- **六个缝都读作「没注入 = 用真默认实现」，且装配期一个都不开**。后三个的开点在 `api/wiring.py`：
+  `BailianEmbedder` / `BailianReranker` 在空 key 上是**构造期**抛 `RuntimeError`、`open_client`
+  会真建 grpc 连接，任何一处挪到 `create_app` 就让「装配一个应用」变成一件必须先配好百炼才能做的事
+  （`make test` 全红且红得莫名其妙）。钉这条的用例是
+  `tests/test_api_search.py::test_assembling_the_app_opens_none_of_the_three_seams`（三缝一起）与
+  `test_a_failed_search_still_closes_the_index_client`；**`tests/test_health.py` 那条只钉
+  `index_probe` 一格，本轮刻意不回填**——同一个形状在两处断就是两个真值源，改缝时必然只改一处。
+- **没有第四个 `chat`**。`BailianChatClient` 的消费点是问答端点（步 P），在这里开一个没人读的
+  注入位就是让 `main` 的签名先于链路对外承诺一个还不存在的能力（`create_app` docstring 明写）。
+  `index_client` 的标注是 `object` 而不是 `MilvusClient`：`retrieve_by_text` 收的就是 `object`
+  （真服务端与 Lite 是两种结构兼容的客户端），收窄会逼出一条 cast。
+- **`resolve_profile` 排在任何 RPC 之前**（端点第一行）：档位决定重排模型与最终条数，而
+  `retrieval_config_error`（500）这类「装配就错了」的判定必须早于烧掉一次 embedding。
+  判据与「为什么住 `api/` 不住 `services/`」见 `.claude/rules/indexing.md` 的读侧一节。
+- **四条对外口径**（完整推理在 `api/search.py` 的模块 docstring，这里只留名字）：
+  `top_k` 是端点侧截断，**绝不塞进 `RetrievalConfig.rerank_top_n`**（`ask.py` 先套 config 后
+  `applied_profile`，塞进去会被档位的同一个字段静默顶掉：客户端说 3 条、响应给 5 条、零报错）；
+  命中的 `title` 与 `snippet` 来自 **MySQL**（`load_citations`，与问答层同一份八闸判据，于是
+  「`/search` 召得回而 `/chat` 引不了」在结构上不存在）；**丢弃只报分布不报 id**（`dropped`
+  是 `{原因: 条数}`——被摘掉这件事本身泄露那行的存在）；`visibility` 与 `principals` 不外发。
+  `SNIPPET_MAX_CHARS = 240` 必须与 `snippet_truncated` 同时出现（规矩 10：截断不许静默）。
+- **`strict=True` 与可空写法都是承重的**，不是风格：pydantic v2 宽松模式把 `[true]` 静默变成
+  `[1]`，于是 `ask.py:_positive_ids` 那道专门挡 bool 的闸**在 HTTP 边上来不及拦**（拿到时已是 1）。
+  可空必须写 `Annotated[int | None, Body(...)]`，写成 `Annotated[int, Body(...)] | None` 是坏形状
+  （FastAPI 0.165 实测：`top_k: 0` 不报 422 而是 200 且值为 `None`——**约束随联合类型一起失效**，
+  越界请求被读成「没传」，正是这一族最怕的下场）。列表**元素**标 `Field`、顶层标 `Body` 同理：
+  顶层标 `Field` 会被推断成 query 参数，同一个字段在两个位置都能传而 OpenAPI 只描述一处。
+- **缺凭据不翻译成业务码**：`require_dashscope_key()` 抛裸 `RuntimeError` → 500 `internal_error`
+  （原文只进日志）。与 `api/storage.py` 的 `ObjectStoreConfig` 空凭据抛 `ValueError` 同形：
+  「部署没配好」不是客户端能分支的条件，给它专属码会让看板把它归进业务失败率（规矩 21）。
+- **带 teardown 的模块级夹具必须是生成器**（`tests/test_api_search_server.py::world`，
+  2026-12-13 首跑炸出来的）：写成 `return World(...)` + `try/finally`，`finally` 在 `return`
+  求值时就跑完，等于夹具建立当刻就把自己的租户删了。症状**不是**「夹具报错」而是每条用例 403
+  「用户不存在或不属于当前租户」——那句话与身份层的文案逐字相同，于是 report 是绿的、看起来像
+  权限层坏了。首次 6 failed / 1 passed 就是这么红的。
+
+**步 O 的真栈读数**（`tests/test_api_search_server.py`，7 passed，判据与逐条数见
+`.claude/rules/model-access.md` 与 `docs/progress.md`）：`/readyz` 第一次在真 standalone 上拿到
+`milvus: ok`；作者的五条命中 `source == "reranked"` 且 `degraded == []`；局外人两条召回路径
+**各回 0 行且 `acl_dropped == 0`**——非零的那一半含义是「索引侧表达式与服务端行为不一致」，
+所以 0 才是「服务端表达式自己挡住了」的直接读数，而不是「结果侧又拦了一遍」。
+**这条不是主张撤销可见性等价**（规矩 13），也不是主张并发：本轮未主张的是两个请求的**命中序逐位
+相同**（只 report，不 assert）、`snippet` 截断本身（`chunk_max_tokens=48` 下够不到 240 字符，
+用例断的是「未截」而不是「截断可用」）、答案质量、`dept_admin`。错误码两表的搬行见 `docs/api.md`。

@@ -172,6 +172,19 @@ paths:
   `MYSQL_USER` / `MYSQL_DATABASE` 在 compose 里是 `${...:-kb}`，与 `Settings.mysql_user/database`
   的默认值同名同值——**别在隔离栈里给这两个塞别的值**，一塞就和应用侧的默认漂开，而 healthcheck 恰好
   也按它们连，漂了会表现为「容器 healthy 但应用 1045」。
+- **步 O 又跑了一次同一套（2026-12-13，`KB_STACK_PREFIX=kbstepo`），三条复用性读数**：
+  (a) `docker/milvus.yml` 的 `MILVUS_IMAGE` 仍是 `${…:?pin an explicit milvusdb/milvus tag}`
+  **无默认**，带 mirror 前缀的镜像名由 `Makefile:LOCAL_MILVUS_IMAGE` 注入——所以「compose 文件里
+  没有 daocloud 前缀」不是漂移而是设计：部署侧的默认值归运维 `.env`，本机那两个只服务 `*-local`
+  目标。(b) `docker ps` 逐字读到的版本：milvus **v2.6.8**、etcd v3.5.18、rustfs 1.0.7、
+  mysql 8.4、redis 7-alpine，六件全 `Up (healthy)`——v2.6.8 与 `.claude/rules/vectorstore.md`
+  那条「2.5.10 建 jieba 集合被拒」的实测结论一致，别顺手抬到 2.5.x 或未 pin 的 latest。
+  (c) `attu` 服务带 `profiles: ["gui"]`，`up -d` 不起它（本轮容器里确实没有它），
+  它的镜像是 `zilliz/attu:latest`——**要起 GUI 才需要给 mirror 前缀**，否则本机拉不到。
+  本轮端口读数：MySQL 13336、RustFS 19020/19021、Milvus 19532 + metrics 9093、redis 16396；
+  网络两枚 `kbstepo_default` + `kbstepo-net`（后者由 `KB_MILVUS_NETWORK` 给，
+  `down-local-stack` 不透传它——拆完必查 `docker network ls`，同上一条步 L 的教训）。
+
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
   于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，

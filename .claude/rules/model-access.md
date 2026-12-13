@@ -239,6 +239,37 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 而那一格没跑通时报「**未测出**」不是「不要切」：「没量到」与「量到不行」是两个答案（硬规矩 10
 那句「码之间不许互相顶替」在这里的落点）。
 
+### 读侧两个消费点已落地（P6 第三轮 步 O，2026-12-13 真栈读数）
+
+`llm/wiring.py` 里那几个「造值对象」的函数此前只在写路径与评测路径被调过，步 O 起多了两个生产
+消费点，且都是**错了不报错**的那一族，所以把读数记在这里：
+
+- **重排的 base_url 只许走 `rerank_base_url_from_settings`**（原生 `/api/v1`），不是
+  `settings.dashscope_base_url`（OpenAI 兼容端点）。消费点 `api/wiring.py:make_reranker`。
+  拿错 base **不抛异常**：请求照发、回 404、折成一次 `rerank_failed` 降级，答案照出只是排序变差
+  （口径住在 `llm/wiring.py`，这里只记它第一次被真消费）。
+  判据因此不是「`/v1/search` 返回 200」而是**每条命中的 `source == "reranked"` 且 `degraded == []`**。
+- **读侧单次尝试**（`read_retry_policy_from_settings`）的两个消费点：`api/search.py` 传给
+  `retrieve_by_text(retry=...)`（查询 embedding 那一跳）与 `make_reranker`。取舍与「为什么不做成
+  环境变量」见 `.claude/rules/indexing.md` 的读侧一节，本文件不重抄。
+
+**2026-12-13 的一次性隔离栈读数**（`tests/test_api_search_server.py`，7 passed；真 MySQL 8.4 +
+真 RustFS 1.0.7 + 真 Milvus v2.6.8 standalone + 真百炼 embedding 与 qwen3-rerank；凭据只在临时
+env 文件里、输出按口令脱敏）：
+
+- 作者侧五条命中**逐条** `source == "reranked"`、`degraded == []`、首条 `final_score`
+  0.9570221244108754（RRF 融合分不是这个量纲，见 `api/search.py:_hit`）。这是 `BailianReranker`
+  第一个生产构造点的首次真读数。
+- `POST /v1/search` 端到端 9 发：**372.9 / 413.7 / 665.8 / 682.8 / 738.2 / 845.0 / 969.3 /
+  1650.9 / 2000.1 ms**。这个区间含一次 query embedding + 两路 `search` + 一次 rerank RPC，
+  所以它是**读路径的墙钟基线**，不是 `ask.py` 那句「最坏 ~180s」的替代——后者是「上游全坏时重试
+  预算耗尽」的上界，本轮没有量那种形状。
+- 档位真落在条数上：`model_profile.rerank_top_n=2` 绑到知识库后，融合 11 条 → 交 2 条，
+  且请求体里写 `top_k=5` **顶不穿**（`top_k` 只做端点侧截断，不塞进 `RetrievalConfig.rerank_top_n`，
+  理由见 `api/search.py` 模块 docstring 第一条）。
+- `/readyz` 首访 20.3ms 且 `checks = {"mysql": "ok", "milvus": "ok"}`（上一轮同栈 13.7ms）——
+  「506ms 的大头是每请求新建 Lite 客户端」那句从此只适用于 Lite，真服务端的首访量级是几十毫秒。
+
 ### 模型失败控制只有一个入口
 
 分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在

@@ -1,8 +1,9 @@
 # API 文档
 
-本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）** 与
-**P6 第二轮的第一步（导入链路的受理端点）**：三个只读探针 + 一个写端点
-`POST /v1/documents`。检索、问答、授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
+本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）**、
+**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的第一件事（检索端点）**：
+三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`。
+问答（SSE）、授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -49,9 +50,12 @@
 
 ## 错误码
 
-**今天的四个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+**今天的五个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
 出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
 所以「按未知错误处理」的兜底分支仍然必须留着）。
+
+下面 `retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三行只由
+`POST /v1/search` 产出（2026-12-13 步 O 从下一节搬上来），其余各行由四个既有端点产出。
 
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
@@ -64,6 +68,9 @@
 | `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
+| `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | 索引侧失败（集合未 load、RPC 超时、服务端拒绝）。**不是「没查到」**：召回为空是 200 加空 `chunks` |
+| `retrieval_config_error` | 500 | `RetrievalConfigError` | 检索参数互相矛盾（候选宽度窄于最终条数、`ef` 小于 `limit`、`rrf_k` 非正、档位与集合维度对不上等）。`detail` 带冲突双方取值，`message` 不带 |
+| `index_shape_error` | 500 | `IndexShapeError` | 索引返回值形状漂移（主键不在顶层、不是「每条查询一组」的嵌套结构、空向量）。**不能靠重试解决**，也不降级 |
 | `internal_error` | 500 | `Exception` | 未知异常。**无对应异常类**，`message` 恒为「服务内部错误」，原文只进日志 |
 | `http_error` | 随原码 | `StarletteHTTPException` | 未注册路径（404）；multipart 形状超限（400，如两个 `file` 部件）。**无对应异常类**，由兜底分支产出 |
 
@@ -90,7 +97,8 @@
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
 就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
-代码（解析 / 分块 / 激活的 handler 已交付但**没接进 worker 注册点**，检索与问答端点还没挂）。
+代码（问答与授权写端还没挂；解析 / 分块 / 激活三个 handler 已交付**且已接进 worker 注册点**，
+但那是 worker 进程，不产出 HTTP 响应信封——那一族码的下场是 `ingest_job.last_error`）。
 列在这里而不是删掉，是为了让「加一个错误类而漏写文档」当场红
 （新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
 
@@ -117,10 +125,7 @@
 | `decode_failed` | 422 | `DecodeFailedError` | `kb.services.parsing.errors` |
 | `ir_unreadable` | 422 | `IrUnreadableError` | `kb.services.parsing.errors` |
 | `parse_failed` | 422 | `ParseFailedError` | `kb.services.parsing.errors` |
-| `index_shape_error` | 500 | `IndexShapeError` | `kb.services.retrieval.errors` |
-| `retrieval_config_error` | 500 | `RetrievalConfigError` | `kb.services.retrieval.errors` |
-| `retrieval_error` | 500 | `RetrievalError` | `kb.services.retrieval.errors` |
-| `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | `kb.services.retrieval.errors` |
+| `retrieval_error` | 500 | `RetrievalError` | `kb.services.retrieval.errors` —— 检索层的**基类**，见下面那段 |
 | `ir_integrity_error` | 409 | `IrIntegrityError` | `kb.services.storage.ir_store` |
 | `raw_integrity_error` | 409 | `RawIntegrityError` | `kb.services.storage.raw_store` |
 | `object_not_found` | 404 | `ObjectNotFoundError` | `kb.services.storage.s3` |
@@ -129,8 +134,10 @@
 | `job_state` | 409 | `JobStateError` | `kb.workers.errors` |
 
 `not_found` / `state_conflict` / `payload_too_large` / `unsupported_format` /
-`empty_parse_result` / `upstream_error` 六个已随 `POST /v1/documents` 搬到上一张表。搬是**删一行
-再补一行**，不是两处各留一份：门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
+`empty_parse_result` / `upstream_error` 六个已随 `POST /v1/documents` 搬到上一张表，
+`retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三个已随
+`POST /v1/search`（2026-12-13 步 O）搬上去。搬是**删一行再补一行**，不是两处各留一份：
+门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
 一个码同时在两张表里出现时，「这一张里的码今天不可达」这句话就撒了谎，而它正是这张表存在的理由。
 
 `active_version_conflict` 与 `state_conflict` / `job_state` 同为 409 而**不合并**，且它是这一族 409
@@ -162,9 +169,14 @@
 「卡住的文档」列表里两种处置就会混成一条运维读不出动作的记录——与上面那两个 integrity
 码不合并是同一条理由。
 
-四个 `500`（`index_shape_error` / `retrieval_config_error` / `retrieval_error` 与兜底的
-`internal_error`）值得单独说一句：它们是**我方 bug** 的形状，不是「服务暂时不可用」。
+两个 `500`（`index_shape_error` / `retrieval_config_error`，与兜底的 `internal_error` 并列）
+值得单独说一句：它们是**我方 bug** 的形状，不是「服务暂时不可用」。
 把它们与 502 混成一档，看板会把「我们的装配写错了」记成「上游抖动」并自动重试。
+
+`retrieval_error` 是这一族唯一**没跟着搬上去**的：它是检索层的基类，全仓零 `raise` 点
+（只被 `except RetrievalError` 与 `__all__` 引用），于是它今天产不出响应，留在本表才是真话——
+「搬三个 500」的顺手写法会把它一起搬，而第一张表唯一在提供的事实就是可达性。哪天有人真的直接抛基类，
+它会先在这里变红（那条码的调用方分支写不出来），而不是先在文档里说谎。
 
 ## 关联 id：`x-request-id`
 
@@ -343,6 +355,107 @@ curl -si -X POST localhost:8010/v1/documents \
 **受理层只 flush，唯一提交点是 `get_session`**。因此 502 与 409 的下场是「库里没有半行」，
 而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
 
+### POST /v1/search
+
+混合检索的 HTTP 入口：一句话 → 若干条**可引用**的命中（dense + BM25 → RRF 融合 → 重排 →
+MySQL 回查引用）。链路本身早就在 `services/retrieval`，缺的是装配点——`retrieve_by_text` 此前
+只有一个消费者（机器人那条工具路径 `services/agent/tools/kb_search.py`）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`
+
+JSON 请求体。**没有任何主体、部门、标签字段**——`kb_ids` 说的是「在哪些库里找」，
+「这个人能看什么」永远不由调用方携带：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `query` | 是 | 1 到 512 个字符。上界与机器人那条路径共用同一个常量（`MAX_QUERY_CHARS`），两处各写一份迟早分叉 |
+| `kb_ids` | 否 | 正整数数组。缺省（或空数组）= 此人主体集可见的**全部**库 |
+| `top_k` | 否 | 1 到 50（`CANDIDATE_WIDTH`）。缺省取档位的 `rerank_top_n`（全局默认 5） |
+| `exclude_document_ids` | 否 | 正整数数组，把结果里属于这些文档的命中排掉 |
+
+两个 id 数组的元素**严格**是整数：`kb_ids: [true]`、`["1"]`、`[1.5]` 一律 422，不是「折算成 1」。
+这一层不是风格——`list[int]` 的宽松模式会把 JSON 的 `true` 静默变成整数 `1`，于是服务层那道
+专门挡布尔的闸门拿到的是一个已经合法化的 int，「一个布尔顶替一个库 id」就没有拦截点。
+上界 `2**63-1` 同 `POST /v1/documents` 的 `kb_id`。
+
+```bash
+curl -si -X POST localhost:8010/v1/search \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
+  -d '{"query":"国内差旅报销标准","kb_ids":[1],"top_k":3}'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `chunks` | array | 命中列表，按最终次序，条数 `<= top_k`（可以更少，被摘掉的不补） |
+| `dense_hits` | int | 稠密路召回条数（重排**之前**） |
+| `sparse_hits` | int | BM25 路召回条数（重排**之前**） |
+| `fused_candidates` | int | RRF 融合后送进重排的候选数 |
+| `acl_dropped` | int | 索引表达式放行、结果侧主体判据拦下的条数（索引与服务端行为不一致的证据） |
+| `degraded` | array<string> | 答案口径变了的证据，**空数组才是「链路完全按预期跑完」** |
+| `dropped` | object | 引用层的丢弃分布 `{原因: 条数}`，**只有条数、没有 id** |
+
+四个计数是召回账，`chunks` 是成品：`len(chunks)` 通常小于它们，差值依次来自
+「重排截断 → `top_k` 截断 → 引用层摘除」，最后那一段由 `dropped` 单独说话。
+
+`degraded` 有七档，各有归属、不互相顶替（规矩 10）：`dense_unavailable`（没向量或稠密路失败，
+只有 BM25）、`sparse_unavailable`（BM25 路失败，只有向量近邻）、`acl_dropped`（见上一行的计数）、
+`rerank_unavailable`（档位没配重排模型，次序来自融合）、`rerank_failed`（重排调用失败，退回融合序）、
+`rerank_trimmed`（重排返回条数少于问它的候选数）、`rerank_untrusted`（重排的下标或分值不可信，整份作废）。
+**前三档里 `dense_unavailable` 是「上游 embedding 打不通」的那一个**——它不是拒答，
+响应照常 200，只是排序质量变了，所以看板要读这一列而不是只读状态码。
+
+`dropped` 的八个键与 `degraded` 同理各有处置：`missing`（真源里没有那行）、
+`tenant_mismatch`、`chunk_inactive`、`version_inactive`、`document_deleted`、
+`acl_revoked`（撤销还没同步到索引）、`text_drift`（有人改了正文没重嵌）、
+`row_unreadable`（写路径放进过枚举外的 `kind`）。没被摘过就是 `{}`。
+
+`chunks` 的每一个元素固定十个字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `chunk_id` | int | 分块行 id，也是索引主键 |
+| `document_id` | int | 所属文档 |
+| `version_id` | int | 命中的那个版本（不是 `document.current_version_id` 的别名，是实际索引的那一版） |
+| `ordinal` | int | 版本内序号，从 0 稠密 |
+| `kind` | string | 分块类型，**原始字符串**而非枚举名 |
+| `title` | string | 文档标题，来自 MySQL |
+| `score` | number | **必须与 `source` 一起读**：`reranked` 时是模型相关性分，`fused` 时是 RRF 融合分——两个量纲，别跨响应比大小 |
+| `source` | string | `"reranked"` 或 `"fused"`，即 `score` 的解释列 |
+| `snippet` | string | 正文前 240 个字符 |
+| `snippet_truncated` | bool | 是否被截断。缺了它，用户会把半截正文读成全文 |
+
+四条不显然的口径：
+
+- **正文与标题来自 MySQL，不来自索引**。只读索引会给出一篇**已删除文档**的正文（集合里没有标题列，
+  而权限表达式不含软删谓词）。命中一律过 `load_citations`，与问答用的是**同一份判据**，
+  于是「`/search` 召得回而 `/chat` 引不了」这种分叉在结构上不存在。
+- **`top_k` 是端点侧截断**，不写进检索配置。档位的 `rerank_top_n` 在调用方配置**之后**套用，
+  塞进去会被静默顶掉：客户端说 3 条、档位说 5 条，响应给 5 条且全程零报错。
+- **丢弃只报分布、不报 id**。被摘掉这件事本身就泄露了那行的存在，所以 `dropped` 里没有任何
+  `chunk_id` / `document_id`；逐条坐标进 `citation_drop` 事件（日志侧），不进响应。
+- **`visibility` 与 `principals` 不外发**。后者是「谁能看这篇」的答案，检索端点没有资格回答它。
+  与 `GET /v1/whoami` 只回计数是同一条判据，这里更硬。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 身份展开失败（四种下场逐字同句）；或主体集为空/不合法（检索自己挡的） |
+| `422` | `validation_failed` | `query` 缺失或超 512 字符；`top_k` 越界；id 数组元素非严格正整数；体不是合法 JSON |
+| `500` | `retrieval_config_error` | 档位与集合维度对不上、候选宽度窄于最终条数等配置矛盾。**烧 embedding 之前**就能判出来 |
+| `500` | `index_shape_error` | 索引返回值形状漂移。不重试、不降级 |
+| `502` | `retrieval_unavailable` | 索引侧失败（dense 与 BM25 两路都没回来）。**与「召回为空」刻意不同**：空结果是 200 |
+| `500` | `internal_error` | 未知异常 |
+
+`retrieval_unavailable` 与 200 + 空 `chunks` 的这条分界是承重的：把「索引挂了」返回成空集，
+生成层会读成「知识库里没有这个内容」并触发拒答——基础设施故障被伪装成内容缺失，
+而拒答话术让用户去改提问。同理，Embedding 上游打不通**不是** 502：那一路退 BM25 并记
+`degraded: ["dense_unavailable"]`，用户仍拿到一份可用的结果。
+
 ### GET /v1/whoami
 
 返回**当前身份的主体集规模**，用于回答「他为什么看不到这篇」的前半句，以及把
@@ -401,7 +514,9 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 - **导入链在真依赖上的读数**：五个 kind 的注册与三条排点（PARSE→CHUNK、EMBED→INDEX、
   受理→首版主体集）已于 2026-12-13 步 K 落地，但只到替身级——真 MySQL 8.4 / 真 RustFS /
   真 Milvus 服务端上「上传 → 可引用」整条链一次都没跑过，属步 L
-- 检索与问答（`search` / `chat`，含 SSE 流式出口）
+- 问答端点（`POST /v1/chat/stream`，含 SSE 流式出口）与 `qa_message` / `qa_session` 的落库通路。
+  检索侧 `POST /v1/search` 已于 2026-12-13 步 O 交付，**问答仍零 HTTP 入口**——
+  `services/generation/answer` 至今没有生产调用方
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
@@ -433,7 +548,7 @@ AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 
 2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
 3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
    登记业务端点」逃出上一条（第 1 条按类型过滤）。
-4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对四个端点各发一发真请求取键），
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对五个端点各发一发真请求取键），
    且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
    加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。
 5. 每节的 `- 成功状态码：`NNN`` 就是那一发真请求拿到的码。字段表比的是「有哪些键」，

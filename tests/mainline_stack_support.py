@@ -1,5 +1,9 @@
 """整链真跑（`test_mainline_stack_server.py`）的常量、样本与「怎么读那三侧」的窄读件。
 
+`test_api_search_server.py` 复用同一套读件（`wipe` / `drain` / `recall` / `report`），因为「怎么读」
+在两个文件里必须一模一样——各写一份就会漂，而漂的方向是「一个文件读到了 Strong、另一个没读」。
+它用自己的两个租户 slug（`wipe` 的 `slugs` 入参），不与主文件那两套数据混。
+
 拆出来只有一个原因：主文件要装四条用例加六个夹具，连这些一起就越过 800 行的上限。分界线是
 **「主张什么」留在主文件，「怎么读」搬到这里**——改判据时不必在辅助件里翻，改读法时也不必碰断言。
 名字不带下划线前缀：跨模块引用的东西写不成私有名（口径同 `documents_api_support.py`）。
@@ -153,8 +157,14 @@ TEXT_AS_DOCX = ("这行字说明该文件根本不是 OOXML 包，只是被命�
 # --- 隔离与出口 ---------------------------------------------------------------
 
 
-def wipe(conns: Any) -> None:
-    """清掉本模块那两个租户的行，按依赖序（子表在前）。
+def wipe(conns: Any, slugs: Sequence[str] = SLUGS) -> None:
+    """清掉给定 slug 那几个租户的行，按依赖序（子表在前）。
+
+    `slugs` 可覆盖：`test_api_search_server.py` 用的是自己的两个租户，与本模块那两个**必须分开**
+    ——共用一套 slug 时，谁先跑完谁的 teardown 就把对方的数据带走，而对方的断言是「索引侧有 N 行」。
+    默认值仍是 `SLUGS`，主文件的调用点一字不改。
+    `model_profile` 不在这里：它没有 `tenant_id` 列（全局表），下面那个筛选够不到它，
+    要清的人在用例里显式删。
 
     表名不写死：取 `Base.metadata` 里**带 tenant_id 列**的那些，改模型不会让这里静默漏表。
     `alembic_version` 不在 metadata 里，因此碰不到它——它是主文件第一条用例的断言对象，不是数据。
@@ -165,7 +175,7 @@ def wipe(conns: Any) -> None:
     with conns.session_factory() as scope:
         tenant_ids = [
             int(one)
-            for one in scope.execute(select(Tenant.id).where(Tenant.slug.in_(SLUGS)))
+            for one in scope.execute(select(Tenant.id).where(Tenant.slug.in_(tuple(slugs))))
             .scalars()
             .all()
         ]

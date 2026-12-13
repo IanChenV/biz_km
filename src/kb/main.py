@@ -1,12 +1,14 @@
 """FastAPI 应用工厂：装配的唯一入口，也是 `app.state` 那几个把手的唯一写入点。
 
-`create_app(settings=None, *, session_factory=None, index_probe=None, object_storage=None)`
+`create_app(settings=None, *, session_factory=None, index_probe=None, object_storage=None,
+index_client=None, embedder=None, reranker=None)`
 的可选参数不是「方便起见」：测试注入 `session_factory` 才能把数据库指向自己的 engine，多个应用
 共用一个进程级 engine 时 A 用例建的表会泄漏进 B 用例（见 `core/db_sync.py` 第 3 条）；注入
 `index_probe` 才能让 `/readyz` 的用例不去开真的 Milvus 句柄；注入 `object_storage` 才能让上传
-端点的用例不碰 RustFS。三个缝的 `None` 都读作「用模块里的真默认实现」，不是「关掉那一项」——
-见 `create_app` 自己的 docstring，两处默认实现都是**请求期**才取（装配期取等于把
-`make test` 耦到上游连接上）。
+端点的用例不碰 RustFS；后三个是让 `POST /v1/search` 的用例不碰 Milvus / 百炼（凭据为空时
+`BailianEmbedder` 在构造期就抛，装配一个应用不该要先配好上游）。六个缝的 `None` 都读作
+「用模块里的真默认实现」，不是「关掉那一项」——见 `create_app` 自己的 docstring，
+上游那几处的默认实现都是**请求期**才取（装配期取等于把 `make test` 耦到上游连接上）。
 `uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose。
 
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
@@ -46,7 +48,9 @@ from .core.config import Settings, get_settings
 from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
 from .core.logging import bind_request_context, clear_request_context, get_logger, setup_logging
+from .llm.embeddings import Embedder
 from .services.agent.context import REQUEST_ID_MAX_CHARS
+from .services.retrieval.rerank import Reranker
 from .services.storage.s3 import ObjectStorage
 
 logger = get_logger(__name__)
@@ -107,8 +111,11 @@ def create_app(
     session_factory: sessionmaker[Session] | None = None,
     index_probe: IndexProbe | None = None,
     object_storage: ObjectStorage | None = None,
+    index_client: object | None = None,
+    embedder: Embedder | None = None,
+    reranker: Reranker | None = None,
 ) -> FastAPI:
-    """装配一个应用。三个注入缝都是**默认走真实现、注入即替换**。
+    """装配一个应用。六个注入缝都是**默认走真实现、注入即替换**。
 
     `index_probe=None` 的含义是「用 `api/health.py:probe_index` 那个真探针」，**不是**
     「不探索引」。这一字之差要紧：若 `None` 读成「跳过」，一个忘记接线的部署会把
@@ -121,6 +128,14 @@ def create_app(
     （`services/storage/config.py:_validate_credentials`），而测试用的
     `Settings(_env_file=None)` 凭据恒为空，于是「装配一个应用」会变成一件必须先配好 RustFS
     才能做的事。缝的形状照抄探针，消费点在 `api/storage.py:get_object_storage`。
+
+    `index_client` / `embedder` / `reranker` 是 `POST /v1/search` 的三个上游，同一套读法与同一
+    条「装配期不碰」（`BailianEmbedder` 与 `BailianReranker` 在空 key 上是构造期抛
+    `RuntimeError`，`open_client` 会真建连接）。三条都挂在 `api/wiring.py`，理由写在那儿。
+    **没有第四个 `chat`**：`BailianChatClient` 的消费点在问答端点（步 P），在这里开一个没人读的
+    注入位就是「零调用方的库」那一族——`main` 的签名会先于链路对外承诺一个还不存在的能力。
+    `index_client` 的类型是 `object` 而不是 `MilvusClient`：`retrieve_by_text` 收的就是 `object`
+    （真服务端与 Lite 是两种结构兼容的客户端），替身也不是那个类，收窄会逼出一条 cast。
     """
     resolved = settings or get_settings()
     # 不依赖 lifespan 也要有结构化日志：启动期报错与未经 lifespan 的测试都走这里
@@ -141,6 +156,11 @@ def create_app(
     app.state.index_probe = index_probe
     # 同上：显式挂 None，让「没注入」在 `get_object_storage` 里读成「用真实现」而不是 AttributeError
     app.state.object_storage = object_storage
+    # 检索一跳的三个上游，同一条读法（`api/wiring.py`）。三个都挂：只挂其中两个的话，第三个的
+    # 读取点会是一个 AttributeError 而不是「用真实现」，而那正是显式挂 None 要排掉的形状。
+    app.state.index_client = index_client
+    app.state.embedder = embedder
+    app.state.reranker = reranker
     if session_factory is not None:
         # 注入方仍持有 engine，lifespan 据此跳过 dispose（谁开的谁关）
         app.state.db_engine = None

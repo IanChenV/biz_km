@@ -1,0 +1,205 @@
+r"""HTTP 侧的运行时装配：索引客户端、embedding 与重排客户端、档位解析。
+
+与 `llm/wiring.py` 分两个文件，不是「大小写之分」而是**方向不同**：那边把 `Settings` 翻成值对象
+（`RetryPolicy` / `EmbeddingSpec` / `ChatSpec`），进程里任何位置都能调；这边把 `Settings` 翻成
+**请求期客户端**，因此要 `Request` 与 `app.state`。合并的下场是 worker 为了拿一条 `RetryPolicy`
+而 import 到 FastAPI，而 `workers/` 那条「不得 import Settings」的 AST 门禁管不住「间接 import
+了整个 HTTP 栈」。
+
+四个注入缝的读法与 `api/storage.py` 逐字同构——**`None` 是「用真默认实现」，不是「关掉这一项」**：
+
+1. **不在装配期开**。`create_app()` 期间构造客户端意味着每次装配都要按 `Settings` 建连接，而
+   测试用的 `Settings(_env_file=None)` 凭据恒为空，`BailianEmbedder` / `BailianReranker` 的
+   `__init__` 在空 key 上是**构造期**抛 `RuntimeError`——于是「装配一个应用」变成一件必须先配好
+   百炼才能做的事，`make test` 全红（`tests/test_health.py` 与 `tests/test_app.py` 各钉一条）。
+2. **不挂 `app.state` 常驻**。Session 不挂（`core/db_sync.py` 第 3 条），索引客户端与重排客户端
+   也不挂：挂上之后「换凭据要重启」从运维事实变成代码事实，而索引那条的 `close()` 就没有调用点。
+3. **注入了就不关**。替身没有池可清；更硬的理由是「谁开的谁关」（`main.py:lifespan` 里对
+   `db_engine` 同一句话）。关掉注入方递进来的客户端，等于在用例之间拆别人的连接。
+
+**缺凭据不翻译成业务码**：`settings.require_dashscope_key()` 在没配 `DASHSCOPE_API_KEY` 时抛
+`RuntimeError`，经 `register_error_handlers` 落成 500 `internal_error`（原文只进日志）。这看着
+不友好，但它与 `api/storage.py` 里 `ObjectStoreConfig` 空凭据抛裸 `ValueError` 是同一个形状：
+「部署没配好」不是一个客户端能分支的条件，给它一个专属码会让看板把它归进业务失败率，
+而正确处置永远是「去配 .env，然后重启」。规矩 21 那句「`ValueError` 不是 API 面」同样适用于它。
+
+`resolve_profile` 住在这里而不在 `services/`：它要读 `knowledge_base.profile_id`，而
+`services/retrieval/ask.py` 刻意不收 `Session`（那层的 `profile` 是调用方**已经解析好**的值对象）。
+把解析放进 `ask.py` 等于给检索入口开一条通往 ORM 的路，而「档位怎么来」是部署期的事，不是算法口径。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from typing import Annotated
+
+from fastapi import Depends, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..core.config import Settings
+from ..db.models.content import KnowledgeBase, ModelProfileRecord
+from ..domain.model_profile import ModelProfile
+from ..llm.embeddings import BailianEmbedder, Embedder
+from ..llm.rerank import BailianReranker
+from ..llm.wiring import (
+    default_profile_from_settings,
+    embedding_spec_from_settings,
+    read_retry_policy_from_settings,
+    rerank_base_url_from_settings,
+    rerank_spec_from_profile,
+)
+from ..services.retrieval.rerank import Reranker
+from ..vectorstore.client import open_client
+
+__all__ = [
+    "EmbedderDep",
+    "IndexClientDep",
+    "get_embedder",
+    "get_index_client",
+    "make_reranker",
+    "resolve_profile",
+]
+
+
+def get_index_client(request: Request) -> Iterator[object]:
+    """每请求一个索引客户端，正常返回与抛异常都关。
+
+    注入的替身不关（理由见模块 docstring 第 3 条），且 `close()` 在 `finally` 里——检索失败
+    （502 `retrieval_unavailable`）正是「索引坏了」的形态，漏一次就在请求量上漏一条 grpc 通道。
+
+    `api/health.py:probe_index` 已经证明这条路可行，但它多一条**为什么现在要改**的话：探针是
+    每秒一次的一次性 `has_collection`，现开现关的代价可以忽略；检索要发两跳 `search`
+    （dense + sparse）还要重排，连接复用的收益开始可测。这一轮仍按现开现关走，长持客户端
+    留给「后台看板 / 批量重建」那一轮——那时才有真摊销，而且那一轮会连带要回答
+    「换凭据怎么办」这个今天不存在的问题。
+    """
+    injected: object | None = request.app.state.index_client
+    if injected is not None:
+        yield injected
+        return
+
+    client = open_client(request.app.state.settings)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+IndexClientDep = Annotated[object, Depends(get_index_client)]
+
+
+def get_embedder(request: Request) -> Embedder:
+    """每请求构造一个 embedder。**没有对应的关闭动作**，所以它不是生成器依赖。
+
+    `BailianEmbedder` 内部是 `OpenAIEmbeddings`（langchain 持一个 httpx 客户端），构造本身
+    不建连接，第一跳才发——与 `BailianChatClient` 的 docstring 记的是同一件事。它没有 `close`
+    这个公开成员，也就没有 `close_client` 那样的显式调用点；给它加一个会把它拖出 `Embedder`
+    协议（协议刻意只有 `spec` + `embed` 两格，多一格就是「每个调用方都得会关」）。
+
+    单条查询 embedding 的 httpx 连接由 httpx 自己的连接池在垃圾回收时收。真到「每请求造一个
+    客户端」变成瓶颈，改的是加缓存（先回去看 `ModelProfile.cache_key` 是否覆盖了全部影响请求
+    形状的字段），不是给协议补 `close`。
+    """
+    injected: Embedder | None = request.app.state.embedder
+    if injected is not None:
+        return injected
+
+    settings: Settings = request.app.state.settings
+    return BailianEmbedder(
+        api_key=settings.require_dashscope_key(),
+        base_url=settings.dashscope_base_url,
+        spec=embedding_spec_from_settings(settings),
+    )
+
+
+EmbedderDep = Annotated[Embedder, Depends(get_embedder)]
+
+
+def make_reranker(request: Request, profile: ModelProfile) -> Reranker:
+    """按**这个请求解析出来的档位**造重排器。它是函数不是依赖：档位每请求才算得出来。
+
+    `get_reranker(request)` 做成 FastAPI 依赖的话，档位要么在依赖里重新解析一遍（两处读
+    `knowledge_base.profile_id`，分叉的方向是「两个库同一份配置但排序条数不同」），要么由依赖图
+    反向传递（`resolve_profile` 变成 `Depends`，端点就得在两个依赖之间排先后）。两种都比
+    「端点拿到档位后调一次这个函数」贵，而后者只多一行。
+
+    `base_url` 走 `rerank_base_url_from_settings` 而不是 `settings.dashscope_base_url`：后者是
+    OpenAI 兼容端点，重排要的是原生 `/api/v1`。拿错不报错——请求照发、回 404、一次
+    `RERANK_FAILED` 降级，答案照出只是排序变差，没人会去查配置（那条口径住在
+    `llm/wiring.py`，这里只是不重复它）。
+
+    重试走读侧那条 `read_retry_policy_from_settings`（单次尝试）而**不是**
+    `rerank_retry_policy_from_settings`（默认 2 跳）：重排在读路径是可选修饰，失败退回融合序，
+    多烧一跳是把用户的答案往后推 8 秒。写侧（入库重排）没有人在等，那条 2 跳仍是对的。
+    """
+    injected: Reranker | None = request.app.state.reranker
+    if injected is not None:
+        return injected
+
+    settings: Settings = request.app.state.settings
+    return BailianReranker(
+        api_key=settings.require_dashscope_key(),
+        base_url=rerank_base_url_from_settings(settings),
+        spec=rerank_spec_from_profile(profile, settings),
+        retry=read_retry_policy_from_settings(settings),
+    )
+
+
+def resolve_profile(
+    session: Session, *, settings: Settings, tenant_id: int, kb_ids: Sequence[int]
+) -> ModelProfile:
+    """这批知识库该用哪个档位。`kb_ids` 为空即「不限库」，走 Settings 推导的默认档位。
+
+    **结果必须显式传进 `retrieve_by_text(profile=...)`。** 那个入参漏传不报错
+    （`services/retrieval/ask.py` 口径：P5 评测与压测按全局默认跑是特权），生产读路径漏传的表现
+    是「某个库把最终条数调成 3，而线上仍交 5 条」——没有任何一处会说这件事。本函数存在的一半
+    理由就是让端点有一个能拿到档位的地方，另一半是让「查不到档位」有一个确定的下场。
+
+    三件会写错的事：
+
+    - **带 `tenant_id` 谓词**。`knowledge_base.id` 是全库自增的，不带租户就等于「拿别人的
+      `profile_id` 给自己定档位」，而档位会改最终条数与重排模型。索引侧的表达式挡不住这一跳：
+      它挡的是**行**，这里读的是**配置**。
+    - **多库不合并成「平均档位」，取最宽的那一个**，并把 `profile_id` 字典序当并列的破手。
+      跨库检索今天只有一趟 RPC，一趟只能有一个 `rerank_top_n` 与一个重排模型。取最宽的理由是
+      「宁可多召回几条、让客户端按 `top_k` 截」，而不是「哪个库先写就用哪个」（那会随请求里的
+      `kb_ids` 顺序变，同一份请求发两次给两种排序，违反检索层的确定性口径）。
+      **按库分别定序属后续轮**：那要每库一趟检索再归并，是另一个代价模型。
+    - **档位行缺失回落到默认档位**（`profile_id` 指向的 `model_profile` 行不存在）。生产侧外键
+      挡得住，但 SQLite 默认不强制外键，而「查不到就抛」会让一次库迁移的中间态变成整个检索
+      面 500。回落是确定的、可观测的（响应里 `chunks` 条数会变），不是静默丢数据。
+
+    **未收口**：`ModelProfileRecord.is_enabled` 今天不判。它的写者在档位管理端点上，那一轮还没做
+    （全仓零写入点），所以「停用的档位仍生效」在生产上不可达。接上档位写端那天必须回来判，
+    且要一并决定「停用了回落默认还是报 409」——那是产品决定，不该由检索端点顺手拍。
+
+    只选 `profile_id` 一列而不是整个 `KnowledgeBase` 实体：那张表有 `status` 枚举列
+    （`enum_column(KnowledgeBaseStatus)`），整实体加载会在行加载期抛裸 `LookupError`，
+    早于任何判定（规矩 11；同 `citations_rows.py` 的 CAST 口径）。
+    """
+    if not kb_ids:
+        return default_profile_from_settings(settings)
+
+    bound = {
+        str(profile_id)
+        for profile_id in session.scalars(
+            select(KnowledgeBase.profile_id).where(
+                KnowledgeBase.tenant_id == tenant_id,
+                KnowledgeBase.id.in_(tuple(int(kb_id) for kb_id in kb_ids)),
+            )
+        )
+        if profile_id
+    }
+    if not bound:
+        return default_profile_from_settings(settings)
+
+    records = session.scalars(
+        select(ModelProfileRecord).where(ModelProfileRecord.profile_id.in_(sorted(bound)))
+    ).all()
+    if not records:
+        return default_profile_from_settings(settings)
+
+    # 最宽优先，`profile_id` 字典序破并列：`min` 而不是 `max` 只为了让键的正负号读起来顺
+    widest = min(records, key=lambda record: (-record.rerank_top_n, record.profile_id))
+    return widest.to_domain()

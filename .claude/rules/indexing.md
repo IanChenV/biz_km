@@ -139,3 +139,29 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   （P6 入口脚本）的事。handler 只读 job 的三个坐标（tenant / document / version），**业务事实取自库
   不取自 payload**（排队之后分块可能被重切、授权可能被改）；`payload` 里的 `expected_chunks` 只用于
   对账留痕，走注入的 `on_drift`，不参与判定，也不在本模块 import logging。
+
+### 读侧的预算与档位（P6 第三轮 步 O：`llm/wiring.py:read_retry_policy_from_settings` + `api/wiring.py`）
+
+写侧那套值对象不能直接搬到读路径，两条都是「漏了不报错、只是变慢或变多」的形状：
+
+- **读侧必须用 `read_retry_policy_from_settings`，不复用 `embedding_retry_policy_from_settings`**。
+  后者是 `max_attempts=3`，读侧现值钉 **1**（模块级 `_READ_MAX_ATTEMPTS`，**刻意不新增 Settings 键**：
+  这个数的正确取值不按部署而按「有没有人在等」，做成可覆盖等于给一个能把 `/search` 从
+  60s 拉到 180s 的旋钮，而没有任何文档说得清「什么时候调到 3 是对的」）。等待上界的算术是
+  `spec.timeout_seconds × max_attempts + 退避`，按写侧现值约 180 秒才落到 BM25 兜底——那句命令
+  住在 `services/retrieval/ask.py` 的模块 docstring。**`max_attempts=1` 时退避曲线走不到**，
+  仍然把 `llm_retry_base_ms/cap_ms` 传进来是为了「有人抬次数时曲线跟着现有那套」，不在读侧另发明一条。
+  入口级 deadline 今天做不了：`TimeoutPolicy.total_budget_seconds` 全仓零消费者。
+- **重排也走这一条**（`api/wiring.py:make_reranker`）。`rerank_retry_policy_from_settings` 的默认
+  2 跳对写侧仍是对的——读路径上重排是可选修饰，失败退回融合序，多烧一跳是把答案推后 8 秒。
+- **`profile` 只能由 `api/wiring.py:resolve_profile` 显式传给 `retrieve_by_text(profile=...)`**。
+  漏传不报错，表现是「某个库把最终条数调成 3，线上仍交 5 条」，且全程没有一处会说这件事
+  （`ask.py` 那句「P5 评测与压测按全局默认跑是特权」是反向的许可，端点照抄就是 bug）。
+  三件已定的口径带 `resolve_profile` 的 docstring：带 `tenant_id` 谓词（读的是配置，索引表达式
+  挡不住）、多库取**最宽**而非平均或「先写先用」（后者随 `kb_ids` 顺序变，违反检索层确定性）、
+  档位行缺失回落默认而不是抛（SQLite 默认不强制外键）。**只选 `profile_id` 一列**是规矩 11：
+  `knowledge_base` 有 `status` 枚举列，整实体加载在行加载期就抛裸 `LookupError`。
+  `ModelProfileRecord.is_enabled` **今天不判**——它全仓零写入点，所以「停用的档位仍生效」在生产上
+  不可达；接档位写端那天必须回来判，并一起决定「停用是回落默认还是 409」。
+- **`resolve_profile` 住 `api/` 不住 `services/`**：`ask.py` 刻意不收 `Session`（那层的 `profile`
+  是调用方已解析好的值对象），把解析塞进去等于给检索入口开一条通往 ORM 的路。
