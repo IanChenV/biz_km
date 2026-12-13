@@ -19,7 +19,9 @@
    只经 `on_drift` 留一条痕；痕里不回显原始值（那是 JSON 列，可以装任意长文本，而
    `on_drift` 的去向通常是日志）。不接观察者就等于不记，也不炸。
 4. **重放**：同一版本跑第二遍不重算向量——`attempts` 意味着重跑是常态路径，而判据在索引那边。
-5. **ACL_RECOMPUTE 那一半**：同一条 job 里先物化 `document_acl` 再把主体集投影进索引。种子
+5. **排最后一跳**：EMBED 结算成功后同事务排出一条 INDEX（版本激活）。键的轮次段取领取后的
+   `attempts`，payload 刻意**不带**快照键——这一步排错顺序或写死第一轮都是零报错的静默错。
+6. **ACL_RECOMPUTE 那一半**：同一条 job 里先物化 `document_acl` 再把主体集投影进索引。种子
    **不手写授权行**（与 1~4 节的 `plant_vectorizable` 相反）——那张表的第一个生产者就是被测对象，
    替它写好等于把那一跳糊上。另外三件：MySQL 写与结算同一次提交、索引 RPC 抛错时物化行一起作废、
    两族留痕都不改变结果。
@@ -35,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -330,11 +332,19 @@ def _handler(
 
 
 def _drive(
-    engine: Engine, handler: JobHandler, *, kind: JobKind = JobKind.EMBED
+    engine: Engine,
+    handler: JobHandler,
+    *,
+    kind: JobKind = JobKind.EMBED,
+    now: datetime = T0,
 ) -> tuple[JobRunResult, ...]:
-    """推进一步。`handlers` 只装一种 kind——另一类任务领不到，正是「谁接哪类活」的形状。"""
+    """推进一步。`handlers` 只装一种 kind——另一类任务领不到，正是「谁接哪类活」的形状。
+
+    `now` 默认就是领取基准时刻；只有「失败退避之后跑第二轮」那种用例需要往后推，因为
+    `fail` 写了 `run_after`，仍按 `T0` 领取会一条都领不到，于是重跑那一步 silently 变成空操作。
+    """
     with Session(engine) as session:
-        return run_once(session, worker_id=WORKER, now=T0, handlers={kind: handler})
+        return run_once(session, worker_id=WORKER, now=now, handlers={kind: handler})
 
 
 def _version_state(session: Session, version_id: int) -> tuple[str | None, Any]:
@@ -615,9 +625,13 @@ def test_an_unmaterialized_document_is_refused_before_the_collection_is_built(
 
     排在 `ensure_collection` 之前是有意的：一个没配权限的文档不该先在向量库里留下一个空集合。
 
-    `document_acl` 的生产者本轮已交付（`materialize_document_acl`，见第 5 节），但它只在
+    `document_acl` 的生产者本轮已交付（`materialize_document_acl`，见第 6 节），但它只在
     ACL_RECOMPUTE 里跑。所以「先导入排队 EMBED、授权还没重算」这个顺序在生产里照样是常态，
     这条 409 仍然要说成「权限链没接上」而不是「embedding 坏了」。
+
+    （步 K 之后这条不再是常态：受理侧与 PARSE 同事务派发了一条 `DOCUMENT_LEVEL_CHANGED`，
+    领取序让 ACL 排在 EMBED 之前。这一条因此从「生产最常见」改成「授权还没跑到的那种坏形状」，
+    口径见 `docs/progress.md` 的步 K 一节。）
     """
     ids = _seed(engine, grants=())
     _enqueue(engine, ids)
@@ -797,7 +811,150 @@ def test_a_second_job_for_the_same_version_computes_no_vectors(engine: Engine) -
 
 
 # ---------------------------------------------------------------------------
-# 5. ACL_RECOMPUTE：物化 → 投影
+# 5. EMBED 排最后一跳（版本激活）
+# ---------------------------------------------------------------------------
+
+
+def queued_index_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
+    """本租户下 INDEX 那几条 job 的账目列。逐列取数（规矩 11），同一族理由。
+
+    `kind` 走**列值**而不是「取回整行再比枚举」：`ingest_job.kind` 是 `enum_column`，
+    整实体读会让库里一个陌生档位在行加载期抛裸 `LookupError`。
+    """
+    rows = session.execute(
+        select(
+            IngestJob.id,
+            IngestJob.document_id,
+            IngestJob.version_id,
+            IngestJob.dedupe_key,
+            IngestJob.payload,
+            cast(IngestJob.status, String()),
+        ).where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.INDEX.value)
+    ).all()
+    names = ("id", "document_id", "version_id", "dedupe_key", "payload", "status")
+    return [dict(zip(names, row, strict=True)) for row in rows]
+
+
+def test_a_settled_run_queues_the_activation_hop(engine: Engine) -> None:
+    """向量算完、READY 落住的同一刻，排出一条 pending 的 INDEX。
+
+    这一跳是链上「MySQL 侧写完了但没人让这一版生效」的那个缺口，而**没有任何观察者**
+    （`on_drift` / `on_report` 都没接）也必须排——把排点挂在观察者分支里是这一族最省字的
+    写法，也是错得最静的一种：注册点不注入 sink 的部署会整条链停在 EMBED 之后。
+    """
+    ids = _seed(engine)
+    _enqueue(engine, ids)
+
+    results = _drive(engine, _handler(IndexStub(), StubEmbedder(spec=embedding_spec(), log=[])))
+
+    assert [result.succeeded for result in results] == [True]
+    with Session(engine) as session:
+        jobs = queued_index_jobs(session, ids.tenant_id)
+    assert len(jobs) == 1
+    activation = jobs[0]
+    assert activation["status"] == "pending"
+    # 两个坐标都要在：`activation.py` 要配对校验（version 属于 document），少一个就是一句
+    # 「形状不对」的 409，而它报出来时已经烧完了一整版 embedding
+    assert (activation["document_id"], activation["version_id"]) == (
+        ids.document_id,
+        ids.version_id,
+    )
+    assert activation["dedupe_key"] == f"index:{ids.version_id}:a1"
+
+
+def test_the_queued_activation_job_carries_no_snapshot(engine: Engine) -> None:
+    """INDEX 的 payload 是**空的**：这一跳的对账材料由 `activation.py` 现读库，不吃排队快照。
+
+    顺手带一个 `expected_chunks` 不会报错，只会造出一个**没有消费者的字段**——`handlers.py`
+    口径 1 说快照是「排队那一刻的意图」，而本跳唯一的判定是「这一版该不该对外生效」，
+    它与块数无关。键名在这里也无处可借：`EXPECTED_CHUNKS_KEY` 归 EMBED 侧消费。
+    """
+    ids = _seed(engine)
+    _enqueue(engine, ids, payload={EXPECTED_CHUNKS_KEY: len(TEXTS)})
+
+    _drive(engine, _handler(IndexStub(), StubEmbedder(spec=embedding_spec(), log=[])))
+
+    with Session(engine) as session:
+        jobs = queued_index_jobs(session, ids.tenant_id)
+    assert len(jobs) == 1
+    assert jobs[0]["payload"] in ({}, None)
+
+
+def test_the_activation_hop_is_queued_after_the_version_settles(engine: Engine) -> None:
+    """语句序：`UPDATE document_version` 在前，`INSERT INTO ingest_job` 在后。
+
+    继承步 H 那 16 发变异里唯一全绿存活的一发（「推档与排下一跳换序」）的教训：
+    `runner.run_once` 抛出时回滚整个 unit of work，**两种排法的提交后终态相同**，所以只有
+    「否决支抛出那一刻一条 job 都没排」与「同一事务内的先后」这两句话能守住它。
+    同一事务内的先后不需要并发就能观察。
+    """
+    ids = _seed(engine)
+    _enqueue(engine, ids)
+
+    with _traced(engine) as trace:
+        _drive(engine, _handler(IndexStub(), StubEmbedder(spec=embedding_spec(), log=[])))
+
+    segments = _segments(trace)
+    assert [segment[-1] for segment in segments] == [_COMMIT, _COMMIT], segments
+    settle = segments[1]
+    assert _index_of(settle, "UPDATE document_version") < _index_of(
+        settle, "INSERT INTO ingest_job"
+    )
+
+
+def test_a_refused_vector_write_queues_no_index_job(engine: Engine) -> None:
+    """第 2 批 embedding 炸掉：一条 INDEX 都不排。
+
+    这一句**不能**只由「回滚会把排出去的 job 一起掀掉」兜着——那正是步 H 量出的形状：终态相同、
+    过程不同，回滚替你说对了结论却没替你保证顺序。排点排在 `vectorize_version` 之后，
+    否决支（`VectorWriteStateError` / 上游炸）根本不走到它。
+    """
+    ids = _seed(engine)
+    _enqueue(engine, ids, max_attempts=2)
+    log: list[str] = []
+
+    results = _drive(
+        engine,
+        _handler(IndexStub(log=log), StubEmbedder(spec=embedding_spec(), log=log, fail_on_call=1)),
+    )
+
+    assert [result.succeeded for result in results] == [False]
+    with Session(engine) as session:
+        assert queued_index_jobs(session, ids.tenant_id) == []
+
+
+def test_the_activation_key_follows_the_attempt_count(engine: Engine) -> None:
+    """第二轮跑成的 EMBED 排出 `index:{v}:a2`，而不是撞回第一轮那条键。
+
+    写死 `FIRST_ATTEMPT` 的表现是「向量重算了、激活没重跑」且**零报错**：第一轮那条 INDEX 已到
+    终态，`enqueue` 按 `(tenant_id, dedupe_key)` 回读旧行直接返回。`keys.py` 的轮次段口径
+    在 CHUNK 之后第二次有生产调用方。
+
+    时钟要往后推：`fail` 写了 `run_after`，仍以 `T0` 领取的话第二轮**领不到**，
+    那时 `attempts` 还是 1，这条用例就退化成上一条的副本。
+    """
+    ids = _seed(engine)
+    job_id = _enqueue(engine, ids, max_attempts=3)
+    handler = _handler(IndexStub(), StubEmbedder(spec=embedding_spec(), log=[]))
+
+    first_log: list[str] = []
+    _drive(
+        engine,
+        _handler(
+            IndexStub(log=first_log),
+            StubEmbedder(spec=embedding_spec(), log=first_log, fail_on_call=1),
+        ),
+    )
+    _drive(engine, handler, now=T0 + timedelta(days=1))
+
+    with Session(engine) as session:
+        assert _job_row(session, job_id)[:2] == ("succeeded", 2)
+        jobs = queued_index_jobs(session, ids.tenant_id)
+    assert [job["dedupe_key"] for job in jobs] == [f"index:{ids.version_id}:a2"]
+
+
+# ---------------------------------------------------------------------------
+# 6. ACL_RECOMPUTE：物化 → 投影
 # ---------------------------------------------------------------------------
 
 #: 种进索引的「撤销前」主体集与它的指纹。**用 `acl_version_of` 现算，不写死一个数**：那批行的

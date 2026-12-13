@@ -99,8 +99,11 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   「物化集指纹还算不算版本」要重判）。
 - **`document_acl` 的生产者是 P3-3 第一轮的 `services/acl/materialize.py`**（此前全仓零写入点，
   所以「EMBED 读不到主体就 409」是那条缺口的症状；缺的是**入口**——`dispatch_acl_change` 在
-  2026-12-13 步 I 之前零生产调用方，今天的第一个调用点在 `workers/hop_index.py` 而那一跳未注册，
-  P6 授权 REST 与 P7 通讯录回调仍必须调它，见 `.claude/rules/acl.md` 与 `.claude/rules/ingest.md`）。
+  2026-12-13 步 I 之前零生产调用方；同日步 K 起有**两个**且都真能被领到——`workers/hop_index.py`
+  （`VERSION_ACTIVATED`）与 `services/ingest/intake.py`（`DOCUMENT_LEVEL_CHANGED`，受理同一事务）。
+  后一个是本层能跑通的**先决条件**：不接它，一篇新文档的 EMBED 必在这里 409（物化点在 INDEX 那一跳，
+  而 INDEX 要 EMBED 结算后才排）。P6 授权 REST 与 P7 通讯录回调仍必须调它，
+  见 `.claude/rules/acl.md` 与 `.claude/rules/ingest.md`）。
   仍然成立的两句：「没物化过」与
   「权限被清空」在 `read_acl_index_state` 里同形、都报 409；空主体集**不写空数组**——空数组让整版块
   对所有人静默失踪，它的正确处置是 `delete_by_document` 摘行。
@@ -113,7 +116,10 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   **守卫阶段的 409 不产生任何索引副作用**这句话只适用于前半段：口径 9 的重读排在 upsert 之后，
   它报的 409 会留下一批 `is_active=False` 的行——不放行就召不回，方向安全，下一次 ACL_RECOMPUTE
   的 emptied 分支按文档摘掉它们。`DocumentVersion.is_active` 不碰——「向量算完了」与
-  「这一版对外生效」是两件事。
+  「这一版对外生效」是两件事。**「结算成功后排 INDEX 那一跳」也不在本层**（2026-12-13 步 K 定案，
+  排点在 `workers/hop_embed.py:_queue_index`）：`vectorize_version` 有三个调用方（EMBED handler、
+  主链用例、`tests/eval_seed.py`），排点进 `_settle` 会让评测种子一次灌进几百条 pending INDEX，
+  并把作业链口径塞进一个全绿的索引写入层——本包至今零 `workers/*` import。
 - **结算不信任 rowcount**：MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、SQLite 的是**匹配**
   行数，照它裁决的实现在本机全绿、上线第一次「值本来就都对」的重放（改变 0 行）就报「结算没落上」。
   所以 `synchronize_session=False` 的 bulk UPDATE 之后必须回读一次再判定。`plan_vector_sync` 是

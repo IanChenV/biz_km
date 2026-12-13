@@ -67,12 +67,23 @@ from sqlalchemy.orm import Session
 import factories as f
 from acl_materialize_support import acl_rows
 from kb.core.config import Settings
-from kb.db.models import AclGrant, AuditLog, Chunk, Document, DocumentVersion, QaMessage, Tenant
-from kb.db.models.enums import AclLevel, JobKind, JobStatus, PrincipalType
+from kb.core.observability import EventName
+from kb.db.models import (
+    AclGrant,
+    AuditLog,
+    Chunk,
+    Document,
+    DocumentVersion,
+    IngestJob,
+    QaMessage,
+    Tenant,
+)
+from kb.db.models.enums import AclLevel, JobKind, JobStatus, PrincipalType, VersionStatus
 from kb.domain.model_profile import ModelProfile
 from kb.llm.call import CallChain
 from kb.llm.chat import ChatRole
 from kb.llm.policy import RetryPolicy, TimeoutPolicy
+from kb.processes import worker
 from kb.services.acl import (
     AclTrigger,
     acl_version_of,
@@ -118,6 +129,7 @@ from kb.services.indexing import (
     vectorize_version,
     write_chunks,
 )
+from kb.services.ingest.intake import accept_upload
 from kb.services.ingest.keys import FIRST_ATTEMPT, hop_dedupe_key
 from kb.services.parsing import ParseLimits, digest_document, parse_document
 from kb.services.retrieval import pipeline as pl
@@ -647,8 +659,11 @@ def _run_index_hop(session: Session, *, world: Any, version: DocumentVersion) ->
     """真排队 → 真领取 → 真 handler，跑一次 INDEX 跳。返回那条 job 的落点。
 
     幂等键用 `hop_dedupe_key(INDEX, version_id, FIRST_ATTEMPT)` 而不是随手一个串：生产里这一跳
-    的键由上一跳拼（步 K 接线），本文件要跑的就是那个形状。排队只 flush，所以这里自己提交——
-    生产里那一提交属于受理侧的事务，与 worker 的 `run_once` 是两个 unit of work（同 `_recompute`）。
+    的键由上一跳拼（2026-12-13 步 K 起落在 `workers/hop_embed.py:_queue_index`，轮次段取领取后的
+    `job.attempts`，第一轮时与这里同值）。本 helper 仍是手排——它服务的用例只跑这一跳，注册表全链
+    那条形状由 `test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version` 承担。排队
+    只 flush，所以这里自己提交——生产里那次排点与 EMBED 的结算同批提交（`runner.run_once` 的两处
+    提交点之一），本文件把它拆开提交与 `_recompute` 同一取舍。
     """
     enqueue(
         session,
@@ -914,7 +929,8 @@ def test_activating_a_version_is_what_makes_the_index_citable(
     assert unpublished.dropped, "召得回却一条候选都没有——引用层根本没被喂到"
     assert {item.reason for item in unpublished.dropped} == {DropReason.VERSION_INACTIVE}
 
-    # 2. 真跑一跳：真排队、真领取、真 handler（不注册进 processes/worker.py，那属步 K）
+    # 2. 真跑一跳：真排队、真领取、真 handler。本用例只装一格注册表（测的是这一跳的落点），
+    #    五员注册表驱动整链的形状见下一条用例。
     result = _run_index_hop(db_session, world=world, version=v1)
     assert result.succeeded, result.error
     assert _activation_view(db_session, document_id=document_id, version_id=v1.id) == (True, v1.id)
@@ -956,6 +972,235 @@ def test_activating_a_version_is_what_makes_the_index_citable(
     }
     assert {int(item.chunk_id) for item in cited.dropped} == v2_ids
     assert {item.reason for item in cited.dropped} == {DropReason.VERSION_INACTIVE}
+
+
+# --- 注册表段：唯一一条「生产入口拼的表」跑全链的用例 ---------------------------
+
+
+#: `run_once` 一次只领一条（`runner.RUN_ONCE_BATCH = 1`），所以轮次数 == 领到的 job 数。
+#: 实测六轮：PARSE / ACL_RECOMPUTE / CHUNK / EMBED / INDEX / ACL_RECOMPUTE。上界留到 9 是给
+#: 余量——超上限还领得到东西时红话会打出已领序列，那比「循环没退出」可定位得多。
+_ROUND_CAP = 9
+
+#: `build_handlers` 里 `settings.require_dashscope_key()` 是**被顶掉的那个类的实参**，照样求值；
+#: 空凭据会抛 `RuntimeError`。这一串不是凭据，是让装配走到下一行的占位（同 `test_process_worker`）。
+_FAKE_UPSTREAM_KEY = "not-a-real-key"
+
+#: drift 的事件名。它**不在** `EventName` 里（`build_sinks.log_drift` 走 `logger.warning`，
+#: 账本六类之外），所以这里只能照字面写；`processes/worker.py` 没有把它做成公开常量，是因为
+#: 全仓只有它自己那一处产点。名字对不上时本用例红在「drift 为空」，不是静默通过。
+_EVENT_DRIFT = "job_drift"
+
+
+class _Ledger:
+    """账本与留痕的收件处：只记「谁被调、带了什么」。
+
+    **不用 caplog**——`core/logging.py` 是 `PrintLoggerFactory`，caplog 在本仓恒空（口径见
+    `rules/http-entry.md`）。`.info` 收两个账本事件名（`embed_batch` / `acl_sync`），`.warning`
+    收 `job_drift`。不 import `test_process_worker._Recorder`：`tests/` 不是包，跨文件取私有类
+    会让两个门禁文件互相牵着跑，而这里要的只是同一件十行的事。
+
+    **同一个实例要同时挂在两个位置上，这是实测出来的不是设计偏好**（2026-12-13）：
+    `build_sinks` 把 `embed` / `acl` 两个 sink 交给 `sink_for(..., logger=event_logger)`，而
+    `drift` 那条**刻意**走 `worker.py` 自己的模块 logger（`:243-244`，理由是 drift 的字段已被
+    `handlers._report_drift` 摊平，不再翻译一遍）。所以只顶 `event_logger` 时 drift 断言红成
+    `[]`，而 stdout 里那条 `job_drift … outcome=nothing_indexed` 照样打得出来——两个收件处
+    缺一处就是「有痕没读到」。取证因此是 `build_sinks(event_logger=ledger)` +
+    `monkeypatch.setattr(worker, "logger", ledger)` 两发。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def info(self, event: str, **fields: Any) -> None:
+        self.calls.append(("info", event, fields))
+
+    def warning(self, event: str, **fields: Any) -> None:
+        self.calls.append(("warning", event, fields))
+
+    def error(self, event: str, **fields: Any) -> None:
+        self.calls.append(("error", event, fields))
+
+    def names(self) -> list[str]:
+        return [event for _, event, _ in self.calls]
+
+    def drifts(self) -> list[dict[str, Any]]:
+        return [fields for _, event, fields in self.calls if event == _EVENT_DRIFT]
+
+
+def test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version(
+    db_session: Session,
+    collection: Any,
+    store: _StubStorage,
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """一篇真上传的 markdown，靠**生产那张五格注册表**走到「可引用」，中间没有一处是测试拼的。
+
+    本文件前五条用例的装配是手写的：每跳自己 `enqueue` 一条 job、自己递一张一格 `handlers`。
+    那证的是 hop 与 service 的接缝，**证不到 `processes/worker.py:build_handlers` 翻得对**——
+    注册表把 `spec.model` 抄成 `settings.embedding_model`、把 `bucket` 取成 `settings.s3_bucket`、
+    少给一格 `limits`，段内用例一条都不红，而 `make worker` 起得来、日志也漂亮，只是那三格的 job
+    永远 pending（`claim_next_jobs` 的 `kinds` 取注册表键集）。步 K 交付的正是这张表，所以它得有一条
+    以它为被测对象的用例。
+
+    只顶掉两处上游，且都不改生产签名：
+
+    - **`BailianEmbedder`** → 注入的 `StubEmbedder`（真凭据不可能进 `make test`）。先例
+      `tests/test_process_worker.py`。
+    - **`embedding_spec_from_settings`** → `stubs.embedding_spec(batch_size=BATCH_SIZE)`。这条
+      **不是**为了让装配省事：`Settings._validate_embedding_dim` 只收 {256, …, 2560}，而 Lite 集合
+      是按 `DIM=4` 建的（模块 fixture），所以「改 Settings 的字段值」这条路根本不成立。**留着这个
+      不一致才是有用的**：注册表若绕过 spec 去重读 `settings.embedding_model` / `embedding_dim`，
+      EMBED 会在烧第一颗 embedding 之前以 `ValidationError` 死掉（`vectorize.py` 口径 2），红落在
+      本用例而不是 `test_process_worker.py` 的 kwargs 表上。
+
+    第三处 `setattr` 顶的是 `worker.logger`，那不是上游而是**收件处**（`_Ledger` 里写了为什么一处
+    不够）。入口是 `accept_upload`，**不是** `_import_version`——后者直接写 IR 七列，绕过了 PARSE，
+    而本用例要的就是它不绕过。四件事各自有形状可红：
+
+    1. **领取序**：`intake` 同事务排 PARSE + ACL_RECOMPUTE，PARSE 又排 CHUNK。ACL 那条 id 比 PARSE
+       大而 CHUNK 比它更大，领取按 `(run_after ASC, id ASC)` ⇒ 第二轮是 ACL 而不是 CHUNK。这句
+       此前只写在 `rules/ingest.md`，今天第一次被跑出来。
+    2. **首版主体集有人物化**：第二轮 ACL 跳跑在 EMBED 之前，它把 `document_acl` 写出来，EMBED 才
+       读得到（少了 `intake` 那次派发，链子在 EMBED 409 退避到烧满 `max_attempts`）。它的实时证据
+       是一条 `nothing_indexed` 的 drift 痕——索引里那时一行都没有，**所以它是预期而不是噪声**。
+    3. **落点**：`DocumentVersion.is_active` 与 `document.current_version_id` 被 INDEX 跳写住
+       （此前全仓零写者），引用闸因此放行。
+    4. **账本事件名从入口贯通**：`embed_batch` 的条数 == 真批次数（chunk 数除以注入的
+       `batch_size`，向上取整），`acl_sync` 恰两条。注册表不接 `sinks` 的话这两串都是零。
+    """
+    embed_log: list[str] = []
+    embedder = StubEmbedder(spec=embedding_spec(batch_size=BATCH_SIZE), log=embed_log)
+    monkeypatch.setattr(worker, "BailianEmbedder", lambda **_kwargs: embedder)
+    monkeypatch.setattr(
+        worker,
+        "embedding_spec_from_settings",
+        lambda _settings: embedding_spec(batch_size=BATCH_SIZE),
+    )
+    # 只有两件是装配必需的：凭据占位、小分块预算（取模块 fixture 的同值，否则这篇正文只切出一块，
+    # 「分批 embed」这个除法就无从发生）。embedding_* 一个都不动，理由见 docstring 第 2 条。
+    chain_settings = Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        dashscope_api_key=_FAKE_UPSTREAM_KEY,
+        chunk_max_tokens=settings.chunk_max_tokens,
+        chunk_min_tokens=settings.chunk_min_tokens,
+    )
+    ledger = _Ledger()
+    # `drift` 那个 sink 绑的是本模块的 logger（不是注入的 event_logger），两处都得顶，理由见
+    # `_Ledger`。`log_drift` 在调用时才解析全局名，所以顶在这里与顶在 build_sinks 之前等价。
+    monkeypatch.setattr(worker, "logger", ledger)
+    handlers = worker.build_handlers(
+        chain_settings,
+        client=collection,  # type: ignore[arg-type]
+        store=store,  # type: ignore[arg-type]
+        bucket=BUCKET,
+        sinks=worker.build_sinks(event_logger=ledger),  # type: ignore[arg-type]
+    )
+    assert set(handlers) == {
+        JobKind.PARSE,
+        JobKind.CHUNK,
+        JobKind.EMBED,
+        JobKind.INDEX,
+        JobKind.ACL_RECOMPUTE,
+    }, "注册表不是五格：少的那一格 job 会安静 pending，且没有任何地方报错"
+
+    tenant = f.make_tenant(db_session, "chain")
+    kb = f.make_kb(db_session, tenant, slug="handbook")
+    dept = f.make_department(db_session, tenant, 100, "平台部")
+    author = f.make_user(db_session, tenant, "author", primary_dept_id=dept.id)
+    db_session.commit()
+    # 桶由部署侧预置（`api/documents.py` 明写端点不建桶），所以现场要自己造齐这个前提
+    ensure_bucket(store, bucket=BUCKET)
+
+    accepted = accept_upload(
+        db_session,
+        store,
+        raw=_DOC_A_V1.encode("utf-8"),
+        file_name="差旅报销制度.md",
+        kb_id=kb.id,
+        tenant_id=tenant.id,
+        uploader_id=author.id,
+        bucket=BUCKET,
+        max_bytes=settings.upload_max_bytes,
+    )
+    db_session.commit()
+    version_id = accepted.version_id
+    assert accepted.deduped is False and accepted.job_id is not None
+
+    # --- 逐轮领：kind 与版本档位成对记，缺一侧就说不清「是谁把档位推走的」 -----------
+    rounds: list[tuple[str, str]] = []
+    for _ in range(_ROUND_CAP):
+        batch = run_once(db_session, worker_id="chain-worker", now=_CLOCK, handlers=handlers)
+        if not batch:
+            break
+        assert len(batch) == 1, f"一轮领到 {len(batch)} 条，与 `RUN_ONCE_BATCH = 1` 不符"
+        result = batch[0]
+        assert result.succeeded, f"{result.kind.value} 没跑成：{result.error!r}"
+        assert result.settled_as is JobStatus.SUCCEEDED
+        rounds.append((result.kind.value, _status(db_session, version_id)[0]))
+
+    assert [kind for kind, _ in rounds] == [
+        JobKind.PARSE.value,
+        JobKind.ACL_RECOMPUTE.value,
+        JobKind.CHUNK.value,
+        JobKind.EMBED.value,
+        JobKind.INDEX.value,
+        JobKind.ACL_RECOMPUTE.value,
+    ], f"领取序与预期不符：{rounds}"
+    # PARSE 一个状态字节都不写（`VersionStatus` 没有 `PARSED` 档），第二跳 ACL 也不碰版本
+    assert [status for _, status in rounds] == [
+        VersionStatus.PARSING.value,
+        VersionStatus.PARSING.value,
+        VersionStatus.INDEXING.value,
+        VersionStatus.READY.value,
+        VersionStatus.READY.value,
+        VersionStatus.READY.value,
+    ], f"档位序列与预期不符：{rounds}"
+    # 队列真空，不是「领不动」：`run_after` 被推到期外的东西也会让上面的循环早退
+    assert (
+        db_session.execute(select(IngestJob.id).where(IngestJob.status == JobStatus.PENDING)).all()
+        == []
+    )
+
+    # --- 落点：激活写的那两列，以及它没顺手写的东西 -----------------------------
+    activated = _activation_view(
+        db_session, document_id=accepted.document_id, version_id=version_id
+    )
+    assert activated == (True, version_id)
+    # `indexed_at` 由 EMBED 结算写。注册表**不传 `clock`**（那是入口的自由度），所以这里走真
+    # `utc_now` 而不是注入的 `_CLOCK`——断「非空」而不是断等于 `_CLOCK`，否则这条红的是「入口给
+    # 不给时钟」，与它本该证的「链子把档位推到了 READY 并落了索引时间」无关。
+    assert _status(db_session, version_id)[1] is not None
+    rows = _index_rows(collection, tenant_id=tenant.id, document_id=accepted.document_id)
+    assert rows, "索引里没有这一版的行"
+    assert all(bool(row["is_active"]) for row in rows), "EMBED 结算没把块级可见性翻上来"
+    assert all(row[vs.PRINCIPALS_FIELD] for row in rows), "主体集是空的——intake 那次派发等于没跑"
+
+    # --- 查询侧：作者召得回，且引用闸放行（步 I 之前这一格永远停在 VERSION_INACTIVE）---
+    world = SimpleNamespace(tenant=tenant, kb=kb)
+    hits = _recall(db_session, collection, world=world, user=author)
+    assert _hits(hits) == {(accepted.document_id, version_id)}
+    cited = load_citations(
+        db_session, tenant_id=tenant.id, chunks=hits.chunks, visibility=hits.visibility
+    )
+    assert {int(item.version_id) for item in cited.citations} == {version_id}
+    assert cited.dropped == (), f"仍有来源被摘掉：{[item.reason for item in cited.dropped]}"
+
+    # --- 留痕与账本：一条痕 + 两串事件，数目都对得上真产出 --------------------------
+    drifts = ledger.drifts()
+    assert [item.get("outcome") for item in drifts] == [AclSyncOutcome.NOTHING_INDEXED.value], (
+        f"drift 不是那唯一一条：{drifts}"
+    )
+    chunk_count = len(_chunk_rows(db_session, version_id))
+    assert chunk_count > BATCH_SIZE, f"只切出 {chunk_count} 块，分批 embed 无从发生"
+    full, tail = divmod(chunk_count, BATCH_SIZE)
+    assert embed_log == [f"embed:{BATCH_SIZE}"] * full + ([f"embed:{tail}"] if tail else []), (
+        f"批次形状与块数不符：{embed_log} vs {chunk_count} 块"
+    )
+    assert ledger.names().count(EventName.EMBED_BATCH.value) == len(embed_log)
+    # 两条：受理派发那条（空索引，见上）与激活派发那条（已对齐，幂等空转）
+    assert ledger.names().count(EventName.ACL_SYNC.value) == 2
 
 
 # --- 生成段：只替最后一跳（chat 的剧本与重排器），其余全是真产出 ----------------

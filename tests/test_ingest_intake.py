@@ -25,7 +25,7 @@ import hashlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import String, cast, func, select, text
 
 from factories import (
     make_department,
@@ -51,6 +51,7 @@ from kb.db.models.enums import (
     VersionStatus,
 )
 from kb.db.models.job import IngestJob
+from kb.services.acl import AclTrigger, dedupe_key
 from kb.services.ingest import intake as intake_module
 from kb.services.ingest.intake import (
     FIRST_VERSION_NO,
@@ -68,6 +69,7 @@ from kb.services.parsing.errors import (
 from kb.services.parsing.ir import SourceFormat
 from kb.services.parsing.registry import FORMAT_MIMES
 from kb.services.storage.raw_store import RawIntegrityError
+from kb.workers.dispatch import TRIGGER_PAYLOAD_KEY
 from storage_fakes import BUCKET, _StubStorage
 
 if TYPE_CHECKING:
@@ -297,7 +299,7 @@ def test_every_rejection_leaves_no_rows_and_no_object(
 ) -> None:
     """前七步全部排在写任何东西之前（设计 §5「413/415/422 全在落库前」）。
 
-    断的是**四个后果一起没发生**：`document` 行、`document_version` 行、PARSE 作业、对象。
+    断的是**五个后果一起没发生**：`document` 行、`document_version` 行、两条作业、对象。
     只断行数会漏掉「对象先落了、行没落」那个孤儿形状——那是补偿分支，不是闸门分支。
     """
     ctx = _Ctx(db_session)
@@ -309,8 +311,14 @@ def test_every_rejection_leaves_no_rows_and_no_object(
     assert ctx.storage.names().count("put_object") == 0
 
 
-def test_the_happy_path_lands_all_four_things(db_session: Session) -> None:
-    """上一条的正对照：闸门全过时四样东西确实都在，且坐标互相对得上。"""
+def test_the_happy_path_lands_all_five_things(db_session: Session) -> None:
+    """上一条的正对照：闸门全过时五样东西确实都在，且坐标互相对得上。
+
+    五样 = `document` 行 + `document_version` 行 + 原件对象 + 两条作业。两条作业的分工、
+    ACL 那条的 `version_id` / `payload` / 键，以及「先排 PARSE 再排 ACL」的 id 序各由下面的
+    `test_intake_queues_the_content_hop_and_the_principal_hop` 与
+    `test_both_intake_jobs_are_claimable_and_the_content_hop_is_queued_first` 专责，本条只数齐。
+    """
     ctx = _Ctx(db_session)
     sha256 = hashlib.sha256(MD_BODY.encode()).hexdigest()
 
@@ -428,6 +436,141 @@ def test_an_empty_upload_is_422_not_a_storage_conflict(db_session: Session) -> N
     assert ctx.storage.names().count("put_object") == 0
 
 
+# --- 受理排出两条作业：内容链与首版主体集 --------------------------------------------
+
+
+def _job_ledger(session: Session, document_id: int) -> list[dict[str, Any]]:
+    """按 id 升序读回该文档名下的 job 账目。
+
+    逐列 + `cast(..., String())`（CLAUDE.md 规矩 11）：`ingest_job.kind / status` 都是
+    `enum_column`，整实体读会让库里一个陌生档位抛裸 `LookupError`——而本文件恰好有把状态写成
+    成员外的用例（`_dirty_status`），共用一个读法就会互相踩。
+    """
+    rows = session.execute(
+        select(
+            IngestJob.id,
+            cast(IngestJob.kind, String()),
+            IngestJob.version_id,
+            IngestJob.dedupe_key,
+            IngestJob.payload,
+            IngestJob.run_after,
+        )
+        .where(IngestJob.document_id == document_id)
+        .order_by(IngestJob.id.asc())
+    ).all()
+    names = ("id", "kind", "version_id", "dedupe_key", "payload", "run_after")
+    return [dict(zip(names, row, strict=True)) for row in rows]
+
+
+def test_intake_queues_the_content_hop_and_the_principal_hop(db_session: Session) -> None:
+    """一次受理排**两条** job：PARSE 走内容链，ACL_RECOMPUTE 走首版主体集。
+
+    第二条不是装饰。`services/indexing/vectorize.py` 在烧第一颗 embedding **之前**要读
+    `document_acl`，空集直接 409；而生产代码里 `materialize_document_acl` 唯一的调用点在
+    激活那一跳（INDEX），INDEX 又要 EMBED 结算后才排——于是「受理只排 PARSE」的形状是
+    PARSE 成 → CHUNK 成 → **EMBED 409 退避到烧满 `max_attempts`** → INDEX 永远排不出来。
+    主体集必须与内容链同批起排，这条断言就是那条因果在受理侧的落点。
+
+    `version_id` 恒为 `None`（`workers/dispatch.py` 口径 4：ACL 的作用域是文档，带 version
+    会把 EMBED 那套「一版一条」的坐标语义混进来，而「只刷这一版」恰是撤销滞留的形状）。
+    键不重抄格式，用 `dedupe_key` 反算——同 `hop_dedupe_key` 那句做法。
+    """
+    ctx = _Ctx(db_session)
+
+    result = ctx.upload()
+
+    ledger = _job_ledger(db_session, result.document_id)
+    assert [row["kind"] for row in ledger] == [
+        JobKind.PARSE.value,
+        JobKind.ACL_RECOMPUTE.value,
+    ]
+    parse, acl = ledger
+    assert (parse["version_id"], acl["version_id"]) == (result.version_id, None)
+    assert acl["payload"] == {TRIGGER_PAYLOAD_KEY: AclTrigger.DOCUMENT_LEVEL_CHANGED.value}
+    assert acl["dedupe_key"] == dedupe_key(
+        AclTrigger.DOCUMENT_LEVEL_CHANGED, result.document_id, batch=f"intake:{result.version_id}"
+    )
+
+
+def test_the_batch_segment_is_the_version_id_not_a_random_token(db_session: Session) -> None:
+    """batch 段取 `intake:{version_id}`，因此它与 PARSE 那条**同一条判断**同生同灭。
+
+    同 sha 重传走去重命中，既不建新 version 也不重排 PARSE；用 uuid 当批次时那条 ACL 键每次都不同，
+    于是「重传一份一模一样的字节」在主体集那一侧看起来是**一批新事件**——只要有人把命中支改成
+    「仍然补排一条 ACL」，就会白刷一遍整篇文档的索引权限，而「没新内容却重刷索引」正是要避免的。
+    取整数 id 也因此过了 `keys.py` 那条「键只能由整数 id / 枚举 value 拼」（`utf8mb4_0900_ai_ci`
+    折叠大小写与重音，拿文件名当键会撞）。
+    """
+    ctx = _Ctx(db_session)
+
+    first = ctx.upload()
+    # 正对照：先确认命中支确实一条都没多排，否则下面那句「键稳定」是在断一个没被走到的分支
+    before = _job_ledger(db_session, first.document_id)
+    again = ctx.upload()
+
+    assert again.deduped is True
+    assert _job_ledger(db_session, first.document_id) == before
+    assert [row["dedupe_key"] for row in before][1] == dedupe_key(
+        AclTrigger.DOCUMENT_LEVEL_CHANGED, first.document_id, batch=f"intake:{first.version_id}"
+    )
+
+
+def test_both_intake_jobs_are_claimable_and_the_content_hop_is_queued_first(
+    db_session: Session,
+) -> None:
+    """两条都是 pending、都没有 `run_after`，于是领取序就是插入序（PARSE 在前）。
+
+    `claim_next_jobs` 按 `(run_after ASC, id ASC)` 排（`workers/claim.py`）。受理侧写不出
+    「ACL 先跑」那种形状：它 id 更大。**第二轮真正领到 ACL 而不是 CHUNK** 靠的是 CHUNK 由
+    PARSE 之后才排出、id 更大——那件事只在整链跑起来时看得见，归
+    `tests/test_mainline_lite.py` 的逐轮断 kind，不在这里靠推理记账。
+    """
+    ctx = _Ctx(db_session)
+
+    result = ctx.upload()
+
+    ledger = _job_ledger(db_session, result.document_id)
+    assert len(ledger) == 2
+    assert all(row["run_after"] is None for row in ledger)
+    assert ledger[0]["id"] < ledger[1]["id"]
+    statuses = [
+        str(db_session.get(IngestJob, row["id"]).status)
+        for row in ledger  # type: ignore[union-attr]
+    ]
+    assert statuses == [JobStatus.PENDING.value, JobStatus.PENDING.value]
+
+
+def test_a_dispatch_failure_after_the_object_lands_removes_the_object(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """派发那一步炸掉走同一条补偿：对象摘掉、原样抛。
+
+    这一条钉的是**位置**——派发必须落在既有 `try:` 之内。挪到 `try:` 之外的形状是「作业行没落住
+    而原件躺在桶里」，方向不对称（有行没对象不可恢复，孤儿对象只有成本），所以它不是「少一条留痕」
+    而是「多一个清不干净的桶」。`enqueue` 那一步已经成功了，回滚会把两条 job 一起抹掉，
+    桶里那一坨没人管。
+    """
+    ctx = _Ctx(db_session)
+    boom = RuntimeError("派发这一步炸了")
+
+    def exploding_dispatch(*_args: Any, **_kwargs: Any) -> Any:
+        raise boom
+
+    monkeypatch.setattr(intake_module, "dispatch_acl_change", exploding_dispatch)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        ctx.upload()
+
+    assert excinfo.value is boom
+    assert ctx.storage.objects == {}
+    assert ctx.storage.names().count("remove_object") == 1
+    # PARSE 那一步确实先走完了（否则本例测的是「派发之前炸要不要补偿」，那是另一个问题）。
+    # 这一行是未提交的中间态，不是残留——下一句 rollback 之后它必须归零
+    assert ctx.counts() == (1, 1, 1)
+    db_session.rollback()
+    assert ctx.counts() == (0, 0, 0)
+
+
 # --- 文件名与标题 -------------------------------------------------------------------
 
 
@@ -504,7 +647,7 @@ def test_an_over_wide_name_is_refused_not_truncated(db_session: Session) -> None
         ctx.upload(file_name=wide)
     ctx.upload(file_name=exact)
 
-    assert ctx.counts() == (1, 1, 1)
+    assert ctx.counts() == (1, 1, 2)
 
 
 # --- 知识库闸门：同句不可枚举 + 归档与脏值分开 ---------------------------------------
@@ -523,7 +666,7 @@ def test_a_missing_and_a_cross_tenant_kb_share_one_sentence(db_session: Session)
     assert missing.value.message == cross.value.message == "知识库不存在"
     # 正对照：本租户那一个库过闸（过了才落到建行那一步）
     ctx.upload()
-    assert ctx.counts() == (1, 1, 1)
+    assert ctx.counts() == (1, 1, 2)
 
 
 def test_a_soft_deleted_kb_reads_as_missing_not_conflicted(db_session: Session) -> None:
@@ -668,7 +811,7 @@ def test_an_unusable_department_lands_null_instead_of_failing(
     assert document is not None
     assert document.owner_dept_id is None
     # 正对照：文档与作业照建——「落空」不等于「这一步白跑」
-    assert ctx.counts() == (1, 1, 1)
+    assert ctx.counts() == (1, 1, 2)
 
 
 def test_a_dirty_user_status_does_not_become_a_500(db_session: Session) -> None:
@@ -872,8 +1015,9 @@ def test_intake_never_opens_a_transaction(db_session: Session, monkeypatch: Any)
     """提交点只有 `core/db_sync.get_session` 与 `workers/runner.run_once`。
 
     断的不是「没调 commit」这一行代码，而是**回滚还能抹掉**：受理跑完再 rollback，
-    四样东西一起消失。中途任何一次提交都会让 rollback 那句变红，而那正是「谁顺手 commit」
-    唯一能在测试里被看见的形状。
+    三张表的四行（document + version + 两条作业）一起消失。中途任何一次提交都会让 rollback
+    那句变红，而那正是「谁顺手 commit」唯一能在测试里被看见的形状。原件对象不在 rollback
+    管辖内，它归 `_compensate`，见下一条。
     """
     ctx = _Ctx(db_session)
     commits: list[bool] = []
@@ -888,7 +1032,7 @@ def test_intake_never_opens_a_transaction(db_session: Session, monkeypatch: Any)
     ctx.upload()
 
     assert commits == []
-    assert ctx.counts() == (1, 1, 1)
+    assert ctx.counts() == (1, 1, 2)
     db_session.rollback()
     assert ctx.counts() == (0, 0, 0)
 

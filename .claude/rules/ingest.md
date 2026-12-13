@@ -132,6 +132,14 @@ paths:
 全部读数停在替身级：SQLite 文件库 + 内存对象存储，真
 MySQL 8.4 上 `(tenant_id, dedupe_key)` 唯一索引与 ENUM 列行为还没有一次真跑，属步 L。
 
+2026-12-13 步 K 另加了一条**以生产注册表为被测对象**的用例
+（`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）：
+入口是 `accept_upload`，装配只顶掉 `BailianEmbedder` 与 `embedding_spec_from_settings` 两处上游，
+handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 `(领到的 kind, 版本档位)`，
+实测序列是 **PARSE / ACL_RECOMPUTE / CHUNK / EMBED / INDEX / ACL_RECOMPUTE**，档位停在
+`parsing / parsing / indexing / ready / ready / ready`。前面每条 hop 用例都是「测试自己排一条 job、
+自己递一张一格 handlers」，证的是接缝；这条证的才是**那张表翻得对**。
+
 ### 仍未落的（是范围不是遗漏）
 
 - **激活已落（2026-12-13 步 I），但只做首版，索引侧没有降档能力。** 见上「激活只写两列」第 2 条：
@@ -139,16 +147,29 @@ MySQL 8.4 上 `(tenant_id, dedupe_key)` 唯一索引与 ENUM 列行为还没有�
   它是「多版本替换尚未实现」的哨兵而不是路径。要放开它的前提是 `vectorstore/` 先有把版本级
   `is_active` 写回 False 的通路——**MySQL 降档投影不到 Milvus**，先放开这里只会造双真相。同理，
   版本级 `is_active` 从 True 降回 False 后索引侧看不看得见，本步不提供也没验。
-- **`dispatch_acl_change` 有了第一个调用点，但三个 hop 没注册。** `workers/hop_index.py` 是它在
-  生产代码里的首个调用方（此前该模块自陈「零生产调用方」），而 `processes/worker.py:build_handlers`
-  今天仍只装 `hop_embed` 与 `hop_acl` 两份（**注册数，不是 handler 数**：五份都已存在），
-  `hop_parse` / `hop_chunk` / `hop_index` 在表外，所以真进程里跑不到它——注册属步 K。授权写端（`acl_grant`，P6
-  后续）与通讯录回调（P7）是它剩下的两个调用点。
+- **`dispatch_acl_change` 有两个生产调用点，五个 kind 全部注册。** `workers/hop_index.py`
+  （`VERSION_ACTIVATED`，步 I）与 `services/ingest/intake.py`（`DOCUMENT_LEVEL_CHANGED`，步 K）。
+  后一个是**先决条件**而不是补充：`vectorize.py` 在烧第一颗 embedding 之前就要读 `document_acl`，
+  而物化的唯一调用点在 INDEX 那一跳、INDEX 又要 EMBED 结算后才排——只有 INDEX 侧派发的形状是
+  「CHUNK 成 → EMBED 409 退避 → 烧满 `max_attempts` 落 `failed` → INDEX 永远排不出来」。代价是
+  `POST /v1/documents` 提交**四行**（document + version + 两条 job），对外契约的改法见 `docs/api.md`。
+  剩下的两个派发入口仍未接：授权写端（`acl_grant`，P6 后续）与通讯录回调（P7）——写端落地时必须
+  一并接派发，否则表现是「管理员撤了权，文档照旧可见」且不报错。
 - **本包不管 `Chunk.is_active`（块级）**，别把它与上面那条版本级 `is_active` 混成一件事：块级由
   `write_chunks` 按 target 写（步 H 起恒传 `False`，`workers/hop_chunk.py` 口径 2），放行发生在
   EMBED 的 MySQL 侧结算（`services/indexing/vectorize.py` 口径 6）。两个 `is_active` 同名、不同表、
   不同写者，**顺序上版本级一定晚于块级**——把它当成一列来推理会得出「块跟着版本走」的错结论。
-- **今天没有任何生产者排 CHUNK 与 INDEX**（步 H / 步 I 交付的都是 handler 本身）：`accept_upload` 只排
-  PARSE，`hop_parse.handle` 不排下一跳，`hop_chunk` 排的是 EMBED。所以这两跳的用例跑的是「测试自己
-  构造一条 job」的形状，不是生产里会自发出现的形状。排它们的那几行代码属步 K 的注册点之前的 hop
-  接线，写在 `docs/progress.md` 的「三个 hop 有实现、没注册」那条未验项里。
+- **排点已补齐，代价是「首版主体集只能排一次」。** 受理侧那条 ACL 的 batch 是 `intake:{version_id}`，
+  而 `enqueue` 对既有键**回读旧行直接返回**（不重置状态）——那一行一旦终态，同 batch 再派一次
+  `DOCUMENT_LEVEL_CHANGED` 什么都不会发生。永久失败判死后运维重排 PARSE（`attempt + 1` 键）会重新
+  排出 CHUNK / EMBED / INDEX，**但不会重排这条主体集**：那个重排端点今天不存在（见
+  `rules/workers.md` 的「结算有三条通道」末段），真要接的时候这一条必须一起想清楚，否则表现是
+  「重排之后 EMBED 又 409 一轮」且不指向受理侧那一行。用 version id 而不是 uuid 做 batch 正是为了让
+  **去重命中支不重排**——同 sha 重传不建新 version，两个下游（PARSE 与 ACL）必须一起静默。
+- **注册之后，常驻 worker 一启动就会吃历史 pending。** `claim_next_jobs` 的 `kinds` 取注册表键集，
+  此前 PARSE / CHUNK / INDEX 的 pending 行只是在库里烂掉，现在它们是可领的了——`eval_seed` 灌的行、
+  隔离栈残留的行，`make worker` 第一轮就会开始真跑。**上线前必须先清点 `ingest_job`**（这条写在
+  `docs/progress.md` 的步 K 读数里，属上线动作而不是本步实现）。
+- **五格注册只有替身级读数。** 真 MySQL 8.4 / 真 RustFS / 真 Milvus 服务端上这条整链一次没跑过，
+  `rejected` 这个 ENUM 值也仍未在真库落过；逐条属步 L。`document.status` 与 `last_indexed_at`
+  依旧是零写者（见上「激活只写两列」第 1 条，别在那里重复记）。

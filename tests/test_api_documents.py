@@ -41,11 +41,16 @@ from storage_fakes import BUCKET
 
 
 def test_a_upload_returns_the_intake_ledger_and_lands_every_piece(tmp_path: Path) -> None:
-    """一次正常上传：九个字段、三张表各一行、对象落进桶、`x-request-id` 回显。
+    """一次正常上传：九个字段、`document` / `document_version` 各一行、**两条** job、对象落进桶。
 
-    这是 P6 第二轮第一个**把作业排出去**的 HTTP 入口，所以断到 `ingest_job` 那一行为止：
+    这是 P6 第二轮第一个**把作业排出去**的 HTTP 入口，所以断到 `ingest_job` 那几行为止：
     响应里的 `job_id` 必须真指向一条 pending 的 PARSE。否则端点只是把用户的字节换了个地方
     存起来，而「文档卡在 0 个作业」在响应上完全看不出来。
+
+    job 是**两**条而不是一条：受理同事务还派发了一条 `ACL_RECOMPUTE`（首版主体集），
+    回执只给内容链那一条（见 `docs/api.md` 受理面）。少这一条的代价不在受理侧——
+    而是 EMBED 在烧第一颗 embedding 之前就要读 `document_acl`，空集 409，链子死在向量那一跳。
+    键与 payload 的断言在 `tests/test_ingest_intake.py`，这里只数行数。
     """
     with build_world(tmp_path) as world:
         response = upload(world)
@@ -64,7 +69,7 @@ def test_a_upload_returns_the_intake_ledger_and_lands_every_piece(tmp_path: Path
         assert data["job_id"] is not None
         assert response.headers["x-request-id"]
 
-        assert world.counts() == (1, 1, 1)
+        assert world.counts() == (1, 1, 2)
         assert list(world.storage.objects) == [
             (BUCKET, f"raw/{world.tenant_id}/{data['document_id']}/source")
         ]
@@ -96,7 +101,7 @@ def test_the_response_echoes_the_probed_mime_not_the_claimed_one(tmp_path: Path)
 
 
 def test_two_different_files_in_one_kb_are_two_documents(tmp_path: Path) -> None:
-    """不同字节进同一个库 = 两篇新文档（各 1 版、各一条作业、各一个对象键）。
+    """不同字节进同一个库 = 两篇新文档（各 1 版、各两条作业、各一个对象键）。
 
     受理层不做「同名就当成新版本」：版本推进是后台那条链的事，端点每次都是 `version_no=1`。
     这条顺带钉住 `store_raw` 的键按 document_id 走——若它按文件名走，第二次上传会把第一篇的
@@ -108,7 +113,7 @@ def test_two_different_files_in_one_kb_are_two_documents(tmp_path: Path) -> None
 
         assert second["document_id"] != first["document_id"]
         assert second["version_no"] == 1
-        assert world.counts() == (2, 2, 2)
+        assert world.counts() == (2, 2, 4)
         assert len(world.storage.objects) == 2
         assert len({first["file_sha256"], second["file_sha256"]}) == 2
 
@@ -133,15 +138,20 @@ def test_a_path_prefixed_file_name_lands_as_the_basename(tmp_path: Path) -> None
 # --- 去重 -------------------------------------------------------------------------
 
 
-def test_the_same_bytes_twice_dedupes_without_a_second_job(tmp_path: Path) -> None:
-    """第二次上传：200、`deduped=true`、`job_id=null`、对象只有一份、作业只有一条。
+def test_the_same_bytes_twice_dedupes_without_any_new_job(tmp_path: Path) -> None:
+    """第二次上传：200、`deduped=true`、`job_id=null`、对象只有一份、**两条作业一条都不再加**。
 
     成功码刻意新建与命中同形（都是 200）：调用方要分支的是「有没有新作业要等」，那个信息在
     `deduped` 与 `job_id` 里；把布尔事实编码进状态码，是让每个客户端都写一遍 200/201 分支。
     `put_object` 只发生一次是本用例的核心——多写一份对象在响应上完全看不出来，只有数桶才知道。
+
+    作业数断的是**等式**（命中之后与首次受理之后逐表相同）而不是字面量：受理现在一次排两条
+    （内容链 + 主体集），命中支必须两条一起静默。只数「还是 2 条」会把「重传补排了一条 ACL」
+    放过去——那正是「没新内容却重刷一遍整篇文档的索引权限」的形状。
     """
     with build_world(tmp_path) as world:
         first = upload(world).json()["data"]
+        after_first = world.counts()
         second = upload(world)
 
         assert second.status_code == 200, second.text
@@ -153,7 +163,7 @@ def test_the_same_bytes_twice_dedupes_without_a_second_job(tmp_path: Path) -> No
             first["version_id"],
         )
         assert world.storage.names().count("put_object") == 1
-        assert world.counts() == (1, 1, 1)
+        assert world.counts() == after_first == (1, 1, 2)
 
 
 def test_the_same_bytes_in_another_kb_are_not_a_duplicate(tmp_path: Path) -> None:
@@ -170,7 +180,7 @@ def test_the_same_bytes_in_another_kb_are_not_a_duplicate(tmp_path: Path) -> Non
 
         assert data["deduped"] is False
         assert data["document_id"] != first["document_id"]
-        assert world.counts() == (2, 2, 2)
+        assert world.counts() == (2, 2, 4)
         assert world.storage.names().count("put_object") == 2
 
 

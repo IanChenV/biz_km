@@ -3,11 +3,13 @@
 P3-2 与 P5 两轮反复记着同一句欠账——「这套东西在库里能跑，但没有任何进程真的跑过它」。
 本模块就是那一步：它**不含任何业务判断**，只做三件翻译，而这三件在 `workers/` 里都不允许做。
 
-1. **`Settings` → 标量。** `build_embed_handler` 收的是 `collection` / `embedding_model` /
-   `embedding_dim` 三个标量，不是配置对象（`workers/` 不得 import `Settings` 是那道 AST 门禁）。
-   翻标的动作只发生在 `build_handlers` 一处，测试按 kwargs 断言「传下去的没有一个成员是
-   Settings」——把 spec 的两个字段就地重抄一遍（`settings.embedding_model`）就会红，
-   而那两个名字将来与 `EmbeddingSpec` 分叉时，报错会发生在入库那一批行上而不是这里。
+1. **`Settings` → 标量与值对象。** `build_embed_handler` 收的是 `collection` / `embedding_model` /
+   `embedding_dim` 三个标量，`build_parse_handler` 收 `ParseLimits.from_settings(...)`，
+   `build_chunk_handler` 收 `ChunkConfig.from_settings(...)`，没有一个收到配置对象
+   （`workers/` 不得 import `Settings` 是那道 AST 门禁）。翻标的动作只发生在 `build_handlers`
+   一处，测试按 kwargs 断言「传下去的没有一个成员是 Settings」——把 spec 的两个字段就地重抄一遍
+   （`settings.embedding_model`）就会红，而那两个名字将来与 `EmbeddingSpec` 分叉时，
+   报错会发生在入库那一批行上而不是这里。
 2. **信号 → `threading.Event`。** `loop.py` docstring 第 6 条明写「不注册信号、不 `sys.exit`」，
    并给好处方：`sleeper` 传 `Event.wait` 的包装、信号处理器里 set 那个 Event。缺了这层包装，
    shutdown 的延迟下界是轮询间隔而不是即时，而 SIGTERM 会被当成一次基础设施故障计进预算。
@@ -35,13 +37,18 @@ P3-2 与 P5 两轮反复记着同一句欠账——「这套东西在库里能�
 Session——`test_renewing_on_the_handlers_own_session_stays_invisible` 钉过：拿 handler 自己的
 Session 续租是无效形状，改动停在未提交的事务里，对别的连接与回收器都不可见。
 
-**未领 kind 必须点名**（启动一次、退出一次）。今天 `JobKind` 六员里五员有 handler，而装进
-注册表的只有两个（2026-12-13 步 I 后 `hop_parse` / `hop_chunk` / `hop_index` 三份仍在表外，
-注册属步 K），`claim_next_jobs` 的 `kinds` 又直接取注册表的键集（`runner.py` 口径 1）——于是
-PARSE / CHUNK / INDEX / REINDEX_ALL 四员的 job **不会被领走，也不会报错**，
-会安静地 pending 到有人注册为止。
-这正是「导入莫名卡住」的形状，所以它写成一块 `## UNCLAIMED JOB KINDS` 的输出，并在
-`tests/test_process_worker.py` 里按**数量**断言四员逐个在场（不是「输出里含关键字」）。
+**未领 kind 必须点名**（启动一次、退出一次）。`claim_next_jobs` 的 `kinds` 直接取注册表的键集
+（`runner.py` 口径 1），所以「有 handler 没注册」与「有 job 没 handler」这两种缺口的表现**完全相同
+且都不报错**：那些 job 安静地 pending 着。这正是「导入莫名卡住」的形状，于是它写成一块
+`## UNCLAIMED JOB KINDS` 的输出，并在 `tests/test_process_worker.py` 里按**数量**断言逐个在场
+（不是「输出里含关键字」）。2026-12-13 步 K 起注册表是五格（PARSE / CHUNK / EMBED / INDEX /
+ACL_RECOMPUTE = `JobKind` 六员里的五员），这块输出今天只剩一员：`REINDEX_ALL`，
+且它连生产者都没有——所以那一行是**长期在场**的，读它的人别把它当成「等哪轮接线」的提示。
+
+**注册到五格带来的新事实：`make worker` 一启动就会吃历史 pending。** 此前那三格在表外，
+隔离栈与评测种子灌下的 PARSE / CHUNK / INDEX 行不会被领走；现在它们会，且 PARSE 与 CHUNK
+真去对象存储取原件。上线前清点 `ingest_job` 是必做动作，写在 `docs/progress.md` 的未验项里
+（本入口不提供「只跑某一类 kind」的旗标——那会把 `claim` 的谓词变成第二个真值源）。
 
 **账目走 `sink_for`，drift 走普通结构化日志**。六类事件名是要进采集查询的对外形状，
 「作业快照与现数不符」不是第七类账本——它既不是模型调用也不是权限同步，硬塞会让
@@ -86,13 +93,18 @@ from ..llm.wiring import (
     embedding_spec_from_settings,
 )
 from ..services import storage as object_storage
+from ..services.chunking import ChunkConfig
 from ..services.indexing.acl_sync import AclSyncResult
+from ..services.parsing import ParseLimits
 from ..services.storage import ObjectStorage, ObjectStoreConfig
 from ..vectorstore.client import open_client
 from ..workers.checks import WORKER_ID_MAX_LENGTH, require_worker_id
 from ..workers.heartbeat import SessionFactory
 from ..workers.hop_acl import build_acl_recompute_handler
+from ..workers.hop_chunk import build_chunk_handler
 from ..workers.hop_embed import build_embed_handler
+from ..workers.hop_index import build_index_handler
+from ..workers.hop_parse import build_parse_handler
 from ..workers.loop import LoopStop, LoopSummary, run_worker
 from ..workers.runner import JobHandler, unhandled_kinds
 
@@ -242,18 +254,32 @@ def build_handlers(
     settings: Settings,
     *,
     client: MilvusClient,
+    store: ObjectStorage,
+    bucket: str,
     sinks: Sinks,
 ) -> dict[JobKind, JobHandler]:
-    """按既有 wiring 产物装出**注册表里那两个** handler。**只传标量。**
+    """装出注册表里的**五格**（2026-12-13 步 K）。导入链只剩 `REINDEX_ALL` 无 handler。
 
-    「两个」是注册数不是 handler 数：导入链上五个 kind 都已有实现（`workers/hop_*.py`），
-    其余三个接进来属步 K。
+    **只传标量与已翻好的配置对象**——`workers/` 不得 import `Settings` 是那道 AST 门禁，
+    翻标的动作只发生在这里一处。`ParseLimits.from_settings` / `ChunkConfig.from_settings`
+    是同一件事的另一种形状：它们收 Settings、返回不可变值对象，翻译点仍在入口。
+
+    `bucket` 与 `store` 只给真读对象存储的两跳（PARSE / CHUNK）。INDEX 一格连 `client` 都不收
+    （`workers/hop_index.py` 的设计声明，由 `tests/test_workers_index.py` 钉住形状），
+    顺手把三个参数都喂给它是「接线员觉得对称」的典型产物：多给的那两个从此没人读，
+    而哪天激活真需要读桶时，签名已经在那里骗人了。
+
+    `bucket` 必须由调用方给，且**取 `Connections.store_bucket` 而不是 `settings.s3_bucket`**：
+    桶名口径的唯一来源是 `ObjectStoreConfig.from_settings`（它会做 S3 规则校验与规整），
+    两处各读一次迟早漂——漂了的表现是 PARSE 去一个不存在的那个桶里取原件，报「对象不存在」，
+    看图的人以为文件被删了。
 
     `collection` 取 `settings.milvus_collection`，`embedding_model` / `embedding_dim` 取
     `embedding_spec_from_settings(settings)` 的 `.model` / `.dim`——不是再读一次
     `settings.embedding_model`。`EmbeddingSpec.__post_init__` 是「声明维度与实际回来的向量
     长度是否一致」这条判据的唯一探测器（`wiring.py` 明写它不预先清洗），绕开 spec 取值
-    就等于让声明与校验分叉成两处。
+    就等于让声明与校验分叉成两处。CHUNK 那一格也拿 `spec.model`：它写进 `chunk.embedding_model`
+    列，与 EMBED 声明的不是一个来源时对账会在烧完 embedding 之后才 409。
 
     `breaker` 只给 EMBED：熔断是**进程内**状态（`CircuitBreaker` 非分布式），而常驻 worker
     正是它唯一有意义的生命期——一次导入会连着跑几十条 EMBED，没有它每条都重新捶一遍上游。
@@ -261,6 +287,10 @@ def build_handlers(
 
     ACL_RECOMPUTE 侧不传 `breaker` / `retry`：那条通路是索引写与 MySQL 对齐写，
     不走上游模型，`build_acl_recompute_handler` 的签名里就没有这两个参数。
+
+    三个内容 hop（PARSE / CHUNK / INDEX）只接 `on_drift`，**没有 report 面**：`Sinks` 里那两个
+    账本事件名（`embed_batch` / `acl_sync`）是对外可查询的形状，重解析痕与切分留痕不是第七类账本
+    （见模块 docstring 末段）。给它们补一个 `on_report` 就等于把日志族塞进账本表。
     """
     spec = embedding_spec_from_settings(settings)
     embedder = BailianEmbedder(
@@ -269,6 +299,18 @@ def build_handlers(
         spec=spec,
     )
     return {
+        JobKind.PARSE: build_parse_handler(
+            client=store,
+            bucket=bucket,
+            limits=ParseLimits.from_settings(settings),
+            on_drift=sinks.drift,
+        ),
+        JobKind.CHUNK: build_chunk_handler(
+            client=store,
+            embedding_model=spec.model,
+            config=ChunkConfig.from_settings(settings),
+            on_drift=sinks.drift,
+        ),
         JobKind.EMBED: build_embed_handler(
             client=client,
             embedder=embedder,
@@ -280,6 +322,7 @@ def build_handlers(
             on_report=sinks.embed,
             on_drift=sinks.drift,
         ),
+        JobKind.INDEX: build_index_handler(on_drift=sinks.drift),
         JobKind.ACL_RECOMPUTE: build_acl_recompute_handler(
             client=client,
             collection=settings.milvus_collection,
@@ -411,15 +454,20 @@ def render_unclaimed(kinds: Sequence[JobKind]) -> str:
     """未领 kind 的那一段文本。启动与退出各打一次，内容是同一份判据。
 
     写成纯函数（返回串而不是直接打印）是为了让「点名了几员」可断言——按数量断，
-    不是「输出里含 PARSE」。删掉这一行输出（变异复验 M7）会让四件事一起消失：
-    标题里的计数、四个 kind、以及那句「不会被领走」。
+    不是「输出里含 REINDEX_ALL」。删掉这一行输出（变异复验 M7）会让三件事一起消失：
+    标题里的计数、那几行 kind、以及那句「不会被领走」。
+
+    文案刻意**不写具体是哪个链路**：2026-12-13 步 K 之前这里指着「导入链路今天正卡在这里」，
+    注册到五格以后那句话就成了假话，而假话比空着一行更难查。现在这一段的含义随 `kinds` 变，
+    今天到场的是 `REINDEX_ALL`——它连生产者都没有，所以这块输出对它是**长期在场**的，
+    不是「等哪一轮接线」的提示。
     """
     if not kinds:
         return f"{UNCLAIMED_HEADER} (0)\n  全部 kind 都有 handler\n"
     lines = [
         f"{UNCLAIMED_HEADER} ({len(kinds)})",
         "  这些 kind 没有 handler：它们的 job 不会被领走，也不会报错，",
-        "  会一直 pending 到有人注册为止（导入链路今天正卡在这里）。",
+        "  会一直 pending 到有人注册为止。",
     ]
     lines += [f"  - {kind.value}" for kind in kinds]
     return "\n".join(lines) + "\n"
@@ -504,7 +552,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     with ExitStack() as stack:
         try:
             conns = stack.enter_context(open_connections(settings, store_config))
-            handlers = build_handlers(settings, client=conns.index_client, sinks=build_sinks())
+            handlers = build_handlers(
+                settings,
+                client=conns.index_client,
+                store=conns.store_client,
+                bucket=conns.store_bucket,
+                sinks=build_sinks(),
+            )
         except Exception as exc:
             # 从 with 里 `return` 照样解栈，所以「配置阶段之后才失败就不释放」这个形状不成立
             sys.stderr.write(f"连接不可用：{_describe(exc)}\n")

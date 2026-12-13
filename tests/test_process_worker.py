@@ -8,9 +8,14 @@
   `EmbeddingSpec`**（清单 12）。这条不能靠比对值来钉：`spec.model` 平时就是
   `settings.embedding_model`，两者相等，比多少轮都红不了。做法是把
   `embedding_spec_from_settings` 换成一个**与配置不同**的 spec，于是「重抄了一遍 settings」
-  立刻显形。
+  立刻显形。步 K 起同一招覆盖 CHUNK 的 `embedding_model`——那一列写进 `chunk` 表，与 EMBED
+  声明的不是一个来源时，对账会在烧完 embedding 之后才 409。
+- 步 K 注册到五格以后，本文件多了一族「接错线」的形状，各有一条用例：桶名必须是
+  `Connections.store_bucket` 而不是 `settings.s3_bucket`（两个来源会漂，差异构造才分得出）、
+  `store` 只给真读对象存储的两跳（INDEX 一格收了就是违背它自己 docstring 的设计声明）、
+  三个新 hop 只有 `on_drift` 而没有 report 面。
 - 未领 kind 要点名（清单 13 与变异 M7）。断的是**数量与逐条**：删掉那行输出、或把它
-  从两次减成一次，用例红；而「输出里含 PARSE」这种写法在四员只剩两员时照样绿。
+  从两次减成一次，用例红；而「输出里含 REINDEX_ALL」这种写法在两员缩到一员时照样绿。
   另有一条把启动块与退出块的**来源**分开钉——两块都读 `summary` 的话，装配完那一刻
   （还没有 summary）就没人知道自己少了什么。
 - 退出码只读 `stop_reason`（清单 13 与变异 M5）。这里额外钉一条：把 `failed` 数调大
@@ -64,14 +69,19 @@ _CLAIM_GATE_SOURCE = (Path(__file__).resolve().parent / "test_workers_claim.py")
     encoding="utf-8"
 )
 
-#: 今天没有 handler 的四员。写成字面量而不是从 `JobKind` 推导：推导出来的断言
-#: 在有人补上第三个 handler 时会跟着变短，而**那时正是该红的时候**。
-EXPECTED_UNCLAIMED: tuple[JobKind, ...] = (
+#: 注册表里该有的五员（2026-12-13 步 K）。写成字面量而不是从 `JobKind` 推导：推导出来的断言
+#: 在有人摘掉一格时会跟着变短，而**那时正是该红的时候**。
+REGISTERED_KINDS: tuple[JobKind, ...] = (
     JobKind.PARSE,
     JobKind.CHUNK,
+    JobKind.EMBED,
     JobKind.INDEX,
-    JobKind.REINDEX_ALL,
+    JobKind.ACL_RECOMPUTE,
 )
+
+#: 今天仍没有 handler 的那一员。`REINDEX_ALL` 连生产者都没有（全库重索引属后续轮），
+#: 所以它与另外五员不同：那五员是「有实现没接线」，它是「两半都空」。
+EXPECTED_UNCLAIMED: tuple[JobKind, ...] = (JobKind.REINDEX_ALL,)
 
 #: 装配要过得去的对象存储形状。**值全是假的**，只为过 `ObjectStoreConfig.from_settings`
 #: 那道构造期闸门——它拦的三类（endpoint 带 scheme、凭据短于 RustFS 的启动下限、桶名不合
@@ -224,6 +234,29 @@ def _settings(**overrides: Any) -> Any:
     )
 
 
+#: 注入进注册表的桶名。**刻意不等于** `_STORE_SETTINGS["s3_bucket"]`（那是 `kb-test`）：
+#: 两者相等就测不出「桶名取的是 `Connections.store_bucket` 还是重抄了一遍 settings」，而那
+#: 两个来源会漂——`ObjectStoreConfig.from_settings` 是桶名口径的唯一产地。
+_CONNECTION_BUCKET = "bucket-from-connections"
+
+
+def _wire(**overrides: Any) -> dict[str, Any]:
+    """`build_handlers` 那四个 keyword-only 参数，可逐个覆盖。
+
+    索引客户端与存储客户端是**两个不同的替身类**且都收：把两者写成同一个对象，「PARSE 收到的是
+    哪一个」在测试里就没有形状（两个都叫 `client`，只有类型不同——正是 `Connections` 的
+    docstring 拒绝用元组的那个理由）。
+    """
+    kwargs: dict[str, Any] = {
+        "client": _FakeClient(),
+        "store": _FakeStoreClient(),
+        "bucket": _CONNECTION_BUCKET,
+        "sinks": worker.build_sinks(event_logger=_Recorder()),
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
 def _patch_assembly(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -235,8 +268,8 @@ def _patch_assembly(
 ) -> dict[str, Any]:
     """把 `main` 会碰的外部面换成替身，返回它们的记录。
 
-    缺省的 `summary` 带着那四员未领 kind：真实循环报的就是注册表里缺的那些。替身若留空，
-    「退出块」与「启动块」会在多数用例里同形，看不出两块各有来源（那条由
+    缺省的 `summary` 带着 `EXPECTED_UNCLAIMED` 那几员未领 kind：真实循环报的就是注册表里缺
+    的那些。替身若留空，「退出块」与「启动块」会在多数用例里同形，看不出两块各有来源（那条由
     `test_the_two_announcements_have_different_sources` 专门钉）。
 
     `get_settings` 也在清单里，而且**必须**在：入口现在会把配置翻成 `ObjectStoreConfig`，
@@ -266,6 +299,9 @@ def _patch_assembly(
 
     embed_specs: list[dict[str, Any]] = []
     acl_specs: list[dict[str, Any]] = []
+    parse_specs: list[dict[str, Any]] = []
+    chunk_specs: list[dict[str, Any]] = []
+    index_specs: list[dict[str, Any]] = []
     run_calls: list[dict[str, Any]] = []
 
     def fake_embed(**kwargs: Any) -> str:
@@ -275,6 +311,18 @@ def _patch_assembly(
     def fake_acl(**kwargs: Any) -> str:
         acl_specs.append(kwargs)
         return "acl"
+
+    def fake_parse(**kwargs: Any) -> str:
+        parse_specs.append(kwargs)
+        return "parse"
+
+    def fake_chunk(**kwargs: Any) -> str:
+        chunk_specs.append(kwargs)
+        return "chunk"
+
+    def fake_index(**kwargs: Any) -> str:
+        index_specs.append(kwargs)
+        return "index"
 
     def fake_run_worker(session_arg: Any, **kwargs: Any) -> LoopSummary:
         # 探针收到的是**同一条记录**（含 session），于是「循环被调那一刻资源还在不在」
@@ -298,6 +346,9 @@ def _patch_assembly(
     monkeypatch.setattr(worker, "build_session_factory", lambda _engine: lambda: session)
     monkeypatch.setattr(worker, "build_embed_handler", fake_embed)
     monkeypatch.setattr(worker, "build_acl_recompute_handler", fake_acl)
+    monkeypatch.setattr(worker, "build_parse_handler", fake_parse)
+    monkeypatch.setattr(worker, "build_chunk_handler", fake_chunk)
+    monkeypatch.setattr(worker, "build_index_handler", fake_index)
     monkeypatch.setattr(worker, "run_worker", fake_run_worker)
     # 真 `setup_logging` 会重配全进程的 structlog，替身只留「被调了、带的什么级别」
     monkeypatch.setattr(worker, "setup_logging", lambda level: logging_calls.append(level))
@@ -309,6 +360,9 @@ def _patch_assembly(
         "session": session,
         "embed": embed_specs,
         "acl": acl_specs,
+        "parse": parse_specs,
+        "chunk": chunk_specs,
+        "index": index_specs,
         "run": run_calls,
         "logging": logging_calls,
         "log": log,
@@ -431,14 +485,15 @@ def test_the_embed_handler_gets_scalars_and_no_settings_object(
 
     monkeypatch.setattr(worker, "build_embed_handler", capture)
     monkeypatch.setattr(worker, "build_acl_recompute_handler", lambda **_kwargs: "acl")
+    monkeypatch.setattr(worker, "build_parse_handler", lambda **_kwargs: "parse")
+    monkeypatch.setattr(worker, "build_chunk_handler", lambda **_kwargs: "chunk")
+    monkeypatch.setattr(worker, "build_index_handler", lambda **_kwargs: "index")
     settings = _settings()
     client = _FakeClient()
 
-    handlers = worker.build_handlers(
-        settings, client=client, sinks=worker.build_sinks(event_logger=_Recorder())
-    )
+    handlers = worker.build_handlers(settings, **_wire(client=client))
 
-    assert set(handlers) == {JobKind.EMBED, JobKind.ACL_RECOMPUTE}
+    assert set(handlers) == set(REGISTERED_KINDS)
     assert captured, "EMBED 的 builder 压根没被调"
     offenders = [name for name, value in captured.items() if isinstance(value, worker.Settings)]
     assert offenders == []
@@ -455,8 +510,14 @@ def test_the_vector_coordinates_come_from_the_spec_not_a_second_read(
     「顺手重抄一遍 `settings.embedding_model`」立刻显形。为什么要较这个真——
     `EmbeddingSpec.__post_init__` 是「声明维度与实际回来的向量长度」这条判据的唯一探测器，
     绕过它取值就有两处会漂移，漂移的表现是入库那一批行的 dense 与集合 schema 对不上。
+
+    步 K 起同一招覆盖 CHUNK：它那个 `embedding_model` 是要**写进 `chunk` 表**的，EMBED 侧
+    拿它做「这批块是不是同一模型算的」的对账（`vectorize.py` 口径 2，排在首次 RPC 之前）。
+    两跳一个取 spec、一个取 settings 时，报错会落在 EMBED 而不是装配根，而那条 409 的话术
+    指向「两侧读到不一致」，没人会去查注册表。
     """
     captured: dict[str, Any] = {}
+    chunk_captured: dict[str, Any] = {}
     monkeypatch.setattr(
         worker,
         "embedding_spec_from_settings",
@@ -469,17 +530,23 @@ def test_the_vector_coordinates_come_from_the_spec_not_a_second_read(
         "build_embed_handler",
         lambda **kw: captured.update(kw) or "embed",
     )
+    monkeypatch.setattr(
+        worker,
+        "build_chunk_handler",
+        lambda **kw: chunk_captured.update(kw) or "chunk",
+    )
     monkeypatch.setattr(worker, "build_acl_recompute_handler", lambda **_kwargs: "acl")
+    monkeypatch.setattr(worker, "build_parse_handler", lambda **_kwargs: "parse")
+    monkeypatch.setattr(worker, "build_index_handler", lambda **_kwargs: "index")
     settings = _settings()
 
-    worker.build_handlers(
-        settings, client=_FakeClient(), sinks=worker.build_sinks(event_logger=_Recorder())
-    )
+    worker.build_handlers(settings, **_wire())
 
     assert settings.embedding_model != "declared-model"
     assert settings.embedding_dim != 7
     assert captured["embedding_model"] == "declared-model"
     assert captured["embedding_dim"] == 7
+    assert chunk_captured["embedding_model"] == "declared-model"
 
 
 def test_the_embedder_is_built_from_the_same_spec_and_the_configured_endpoint(
@@ -494,11 +561,12 @@ def test_the_embedder_is_built_from_the_same_spec_and_the_configured_endpoint(
     monkeypatch.setattr(worker, "BailianEmbedder", FakeEmbedder)
     monkeypatch.setattr(worker, "build_embed_handler", lambda **_kwargs: "embed")
     monkeypatch.setattr(worker, "build_acl_recompute_handler", lambda **_kwargs: "acl")
+    monkeypatch.setattr(worker, "build_parse_handler", lambda **_kwargs: "parse")
+    monkeypatch.setattr(worker, "build_chunk_handler", lambda **_kwargs: "chunk")
+    monkeypatch.setattr(worker, "build_index_handler", lambda **_kwargs: "index")
     settings = _settings()
 
-    worker.build_handlers(
-        settings, client=_FakeClient(), sinks=worker.build_sinks(event_logger=_Recorder())
-    )
+    worker.build_handlers(settings, **_wire())
 
     assert seen["api_key"] == "fake-key"
     assert seen["base_url"] == settings.dashscope_base_url
@@ -513,6 +581,10 @@ def test_only_the_vector_handler_carries_a_breaker_and_a_retry_policy(
 
     熔断的构造点在入口是**唯一可能**：它是进程内状态，而 `workers/` 不得 import
     `Settings`，策略全在配置里。
+
+    这里**刻意只顶掉 EMBED 与 ACL 两个 builder**，让 PARSE / CHUNK / INDEX 三份真身跑一遍：
+    注册表交出去的参数得能被真签名接住，否则「接线对不对」全由替身自己说了算。三个 hop 都是
+    纯闭包（构造期不校验、不发 IO），所以这一步不需要真桶与真客户端。
     """
     embed_kwargs: dict[str, Any] = {}
     acl_kwargs: dict[str, Any] = {}
@@ -523,17 +595,154 @@ def test_only_the_vector_handler_carries_a_breaker_and_a_retry_policy(
         worker, "build_acl_recompute_handler", lambda **kw: acl_kwargs.update(kw) or "acl"
     )
 
-    worker.build_handlers(
-        _settings(),
-        client=_FakeClient(),
-        sinks=worker.build_sinks(event_logger=_Recorder()),
-    )
+    handlers = worker.build_handlers(_settings(), **_wire())
 
     assert isinstance(embed_kwargs["breaker"], worker.CircuitBreaker)
     assert isinstance(embed_kwargs["retry"], RetryPolicy)
     assert "breaker" not in acl_kwargs
     assert "retry" not in acl_kwargs
     assert acl_kwargs["collection"] == embed_kwargs["collection"]
+    assert callable(handlers[JobKind.PARSE])
+    assert callable(handlers[JobKind.CHUNK])
+    assert callable(handlers[JobKind.INDEX])
+
+
+# ---------------------------------------------------------------------------
+# 清单 12b：导入链三跳的接线（2026-12-13 步 K）
+# ---------------------------------------------------------------------------
+
+
+def _capture_all(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, Any]]:
+    """把五个 builder 全换成「记下 kwargs」的替身，返回 `{kind.value: kwargs}`。
+
+    全顶掉是因为这一组断的是**注册表交出了什么**，不是 hop 内部怎么用。留真身跑的话，
+    「INDEX 那一格不该收到 store」这类负断言会因真签名根本不接受该参数而 TypeError，
+    红话指向参数名而不是接线决定。
+    """
+
+    def capture(store: dict[str, Any], name: str) -> Any:
+        def handle(**kwargs: Any) -> str:
+            store.update(kwargs)
+            return name
+
+        return handle
+
+    seen: dict[str, dict[str, Any]] = {}
+    for member in (JobKind.PARSE, JobKind.CHUNK, JobKind.INDEX):
+        # 走 `capture(...)` 而不是在循环里直接造 lambda：晚绑定会让三个替身最后都指向同一格，
+        # 于是「PARSE 收到了什么」读出来是 INDEX 的 kwargs。
+        record: dict[str, Any] = {}
+        seen[member.value] = record
+        monkeypatch.setattr(worker, f"build_{member.value}_handler", capture(record, member.value))
+    monkeypatch.setattr(worker, "build_embed_handler", lambda **_kw: "embed")
+    monkeypatch.setattr(worker, "build_acl_recompute_handler", lambda **_kw: "acl")
+    return seen
+
+
+def test_only_the_hops_that_read_objects_receive_the_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`store` 给 PARSE 与 CHUNK，INDEX 一格既不收 store 也不收索引客户端。
+
+    这条负断言是 `workers/hop_index.py` 那条设计声明（「零索引 RPC，规矩 13 在这一跳根本不适用」）
+    在注册侧的另一半：那边由参数表钉住签名，这边钉「接线时也没偷偷塞进去」。两个客户端**同名不同物**
+    （索引那个叫 `client`、存储那个在 hop 里也叫 `client`），所以入口这边刻意用两个不同的名字
+    （`client` / `store`）——把它们并成一个参数是接错线里最省事也最难查的一种。
+    """
+    seen = _capture_all(monkeypatch)
+    wire = _wire()
+
+    handlers = worker.build_handlers(_settings(), **wire)
+
+    assert set(handlers) == set(REGISTERED_KINDS)
+    assert seen[JobKind.PARSE.value]["client"] is wire["store"]
+    assert seen[JobKind.CHUNK.value]["client"] is wire["store"]
+    assert seen[JobKind.INDEX.value], "INDEX 的 builder 压根没被调"
+    for name in ("client", "store", "bucket"):
+        assert name not in seen[JobKind.INDEX.value], f"INDEX 那一格多收了 {name}"
+
+
+def test_the_bucket_handed_to_parse_is_the_connection_bucket_not_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """桶名只有一个产地：`Connections.store_bucket`（即 `ObjectStoreConfig.bucket`）。
+
+    差异构造，比对值无效——`settings.s3_bucket` 平时就是那个串，写 `bucket=settings.s3_bucket`
+    照样绿。为什么较这个真：`store_bucket` 走的是 `ObjectStoreConfig` 的**校验后**字段，而
+    `s3_bucket` 是配置原文；两条通路迟早分叉（去空白、大小写、默认值都会让其中一个先动），
+    分叉的表现是 PARSE 去一个不存在的桶里取原件——报「对象不存在」，指不回桶名分叉。
+    CHUNK 不在这条上：它从 version 行读 `ir_bucket`（`document` 侧压根没有桶名列）。
+    """
+    seen = _capture_all(monkeypatch)
+    settings = _settings()
+
+    worker.build_handlers(settings, **_wire(bucket=_CONNECTION_BUCKET))
+
+    assert settings.s3_bucket == "kb-test" != _CONNECTION_BUCKET
+    assert seen[JobKind.PARSE.value]["bucket"] == _CONNECTION_BUCKET
+    assert "bucket" not in seen[JobKind.CHUNK.value], "CHUNK 的桶名归 version 行，不归注入"
+
+
+def test_the_limit_objects_are_translated_at_the_root_and_stay_scalars(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ParseLimits` / `ChunkConfig` 在入口翻出来，字段逐项对得上配置。
+
+    这两个值对象不是 Settings——`workers/` 那道禁 import 的是 `core.config`，而值对象住在各自的
+    service 包里。翻标的动作只发生在注册表一处，所以 hop 里既看不见配置名也不需要做默认值兜底；
+    「字段名对不上时直接报错、不静默用默认值」这条由 `from_settings` 自己保证，本条只钉接线。
+    """
+    seen = _capture_all(monkeypatch)
+    # 取值刻意**不等于**默认值，且 `parse_max_bytes`（25 MiB）仍不小于 `upload_max_bytes`
+    # （20 MiB）：低于那个配对上限会在 `Settings` 构造期就被 D3 那道跨字段闸拒掉，
+    # 红话指向配置校验而不是接线。
+    settings = _settings(
+        chunk_max_tokens=777,
+        parse_max_bytes=26_214_400,
+        parse_pdf_max_pages=33,
+    )
+
+    worker.build_handlers(settings, **_wire())
+
+    limits = seen[JobKind.PARSE.value]["limits"]
+    config = seen[JobKind.CHUNK.value]["config"]
+    assert isinstance(limits, worker.ParseLimits)
+    assert isinstance(config, worker.ChunkConfig)
+    assert (limits.max_bytes, limits.pdf_max_pages) == (
+        settings.parse_max_bytes,
+        settings.parse_pdf_max_pages,
+    )
+    assert (limits.xlsx_max_rows, limits.xlsx_max_cols) == (
+        settings.parse_xlsx_max_rows,
+        settings.parse_xlsx_max_cols,
+    )
+    assert config.max_tokens == 777
+    offenders = [
+        name
+        for kwargs in seen.values()
+        for name, value in kwargs.items()
+        if isinstance(value, worker.Settings)
+    ]
+    assert offenders == []
+
+
+def test_the_content_hops_share_the_drift_sink_and_have_no_report_face(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """三跳只接 `on_drift`，不接 `on_report`——它们没有账本面。
+
+    `Sinks` 的三个字段里只有 drift 是跨 hop 共用的；把 ` sinks.embed` 顺手接给 CHUNK 会让
+    `sink_for(EMBED_BATCH)` 收到一份形状完全不同的记录（`observability.sink_for` 的立意正是
+    「事件名绑在工厂上」，字段随分支变就把它破掉）。反过来漏接 `on_drift` 更坏：那三跳的
+    留痕会**恒不触发**（默认 `None` 就是不发），全绿而没人知道自己少了什么。
+    """
+    sinks = worker.build_sinks(event_logger=_Recorder())
+    seen = _capture_all(monkeypatch)
+
+    worker.build_handlers(_settings(), **_wire(sinks=sinks))
+
+    for kind in (JobKind.PARSE, JobKind.CHUNK, JobKind.INDEX):
+        kwargs = seen[kind.value]
+        assert kwargs["on_drift"] is sinks.drift, f"{kind.value} 没接上 drift"
+        assert "on_report" not in kwargs, f"{kind.value} 多收了一个 report 面"
 
 
 # ---------------------------------------------------------------------------
@@ -838,6 +1047,38 @@ def test_the_three_connections_are_still_open_while_the_loop_runs(
     assert seen["run_session"] is harness["session"]
 
 
+def test_main_hands_the_opened_store_to_the_hops_that_read_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`main` 递给注册表的是**开出来的那个**对象存储客户端，桶名来自同一个配置对象。
+
+    这条与上一条不同：上一条证「资源活过循环」，这一条证**接的是哪一根线**。索引客户端与存储
+    客户端在两个 builder 的签名里**都叫 `client`**，接反了类型上也说得过去（两个都是客户端），
+    入口照样退 0、未领 kind 照样点名，直到第一条 PARSE 作业去索引客户端上调 `load_raw` 才炸——
+    而那次报错会指向 handler，不指向装配根。`Connections` 拒绝用四元组正是这个理由，这里把它兑现。
+
+    这里**不**假装能分辨桶名的产地：`main` 只从 `settings` 翻出一次 `ObjectStoreConfig`，
+    所以「取 `conns.store_bucket`」与「重抄 `settings.s3_bucket`」在这条路上是同一个串。那一半由
+    `test_the_bucket_handed_to_parse_is_the_connection_bucket_not_the_setting` 的差异构造钉
+    （注入一个与 settings 不同的桶名）。本条只补 main 这一段独有的三件事：真传了桶名、
+    传的是**开出来的那个**存储客户端，以及 EMBED / ACL 那两格收到的是**索引**客户端。
+    """
+    harness = _patch_assembly(monkeypatch)
+
+    assert worker.main([]) == worker.EXIT_GREEN
+
+    store_client = harness["store"].clients[0]
+    index_client = harness["clients"][0]
+    for kind in ("parse", "chunk"):
+        assert harness[kind][0]["client"] is store_client, f"{kind} 接的不是对象存储客户端"
+    assert harness["parse"][0]["bucket"] == "kb-test"
+    for kind in ("embed", "acl"):
+        assert harness[kind][0]["client"] is index_client, f"{kind} 接的不是索引客户端"
+        assert "store" not in harness[kind][0]
+        assert "bucket" not in harness[kind][0]
+    assert set(harness["index"][0]) <= {"clock", "on_drift"}
+
+
 # ---------------------------------------------------------------------------
 # 清单 13：未领 kind 与退出码
 # ---------------------------------------------------------------------------
@@ -846,7 +1087,8 @@ def test_the_three_connections_are_still_open_while_the_loop_runs(
 def test_the_unclaimed_kinds_are_named_one_by_one_and_not_summarised() -> None:
     text = worker.render_unclaimed(EXPECTED_UNCLAIMED)
 
-    assert f"{worker.UNCLAIMED_HEADER} (4)" in text
+    assert f"{worker.UNCLAIMED_HEADER} ({len(EXPECTED_UNCLAIMED)})" in text
+    assert "(1)" in text, "标题里的计数由 `len(kinds)` 现算，这里钉住它没变成常量 0"
     for kind in EXPECTED_UNCLAIMED:
         assert f"  - {kind.value}\n" in text, f"{kind.value} 没被单独点名"
 
@@ -857,17 +1099,17 @@ def test_a_fully_covered_registry_says_so_instead_of_printing_nothing() -> None:
 
     assert "(0)" in text
     assert "全部 kind 都有 handler" in text
-    assert len(EXPECTED_UNCLAIMED) == 4
+    assert len(EXPECTED_UNCLAIMED) == 1
 
 
 def test_the_unclaimed_registry_is_announced_on_the_way_in_and_on_the_way_out(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """启动一次、退出一次，且**按数量**断四员（变异 M7 的锚点）。
+    """启动一次、退出一次，且**按数量**点名（变异 M7 的锚点）。
 
     两次不是冗余：启动那次说的是「这个进程装配完少了什么」，退出那次说的是
-    「跑完之后仍然少这些」。删掉输出时，标题计数、四行 kind、以及「不会被领走」那句话
-    一起消失，本用例三处断言全红——而「输出里含 PARSE」那种写法一处都不会红。
+    「跑完之后仍然少这些」。删掉输出时，标题计数、那一行 kind、以及「不会被领走」那句话
+    一起消失，本用例三处断言全红——而「输出里含 REINDEX_ALL」那种写法一处都不会红。
     """
     harness = _patch_assembly(monkeypatch)
 
@@ -876,7 +1118,7 @@ def test_the_unclaimed_registry_is_announced_on_the_way_in_and_on_the_way_out(
 
     assert len(blocks) == 2
     for block in blocks:
-        assert block.startswith(" (4)")
+        assert block.startswith(" (1)")
         for kind in EXPECTED_UNCLAIMED:
             assert f"  - {kind.value}\n" in block
     assert harness["logging"], "结构化日志的入口就是这里，缺它则账目被静默丢弃"
@@ -889,22 +1131,25 @@ def test_the_two_announcements_have_different_sources(
 
     把两块合成一块（或让启动块也读 `summary`）在「一切正常」时看不出差别，只在两种时候坏：
     装配完那一刻（还没有 summary，读不到），以及有人在跑的过程中改了注册表。前者正是
-    「进程起来了但少两个 handler」最需要被看见的一刻——那时唯一的证据就是第一段输出。
+    「进程起来了但少一个 handler」最需要被看见的一刻——那时唯一的证据就是第一段输出。
+
+    假 summary 的 `unhandled` 在注册表收到五格后**必须改成空**：剩下的那一员两边同名，两块
+    输出会重新同形，这条用例就失去分辨力（收敛 UNCLAIMED 顺手带出来的新盲区，别漏）。
     """
     _patch_assembly(
         monkeypatch,
-        summary=LoopSummary(stop_reason=LoopStop.STOPPED, unhandled=(JobKind.REINDEX_ALL,)),
+        summary=LoopSummary(stop_reason=LoopStop.STOPPED, unhandled=()),
     )
 
     assert worker.main([]) == worker.EXIT_GREEN
     startup, exit_block = _blocks(capsys.readouterr().out)
 
-    assert startup.startswith(" (4)")
+    assert startup.startswith(" (1)")
     for kind in EXPECTED_UNCLAIMED:
         assert f"  - {kind.value}\n" in startup
-    assert exit_block.startswith(" (1)")
-    assert "  - reindex_all\n" in exit_block
-    assert "  - parse\n" not in exit_block
+    assert exit_block.startswith(" (0)")
+    assert "全部 kind 都有 handler" in exit_block
+    assert "  - reindex_all\n" not in exit_block
 
 
 @pytest.mark.parametrize(
@@ -1139,7 +1384,7 @@ def test_the_loop_gets_the_worker_id_and_round_cap_it_was_handed(
     assert call["worker_id"] == "w-9"
     assert call["max_rounds"] == 2
     assert call["session"] is harness["session"]
-    assert set(call["handlers"]) == {JobKind.EMBED, JobKind.ACL_RECOMPUTE}
+    assert set(call["handlers"]) == set(REGISTERED_KINDS)
     # 停止的两个读口必须挂在**同一个对象**上：一次 SIGTERM 既要让循环判出「该停了」，
     # 也要把正睡在轮询间隔里的那一发叫醒。配成两个 channel 的话，信号只治得了
     # 「恰好没在睡」的那一次，而那个形状在测试里看起来一切正常、在凌晨的 SIGTERM 上

@@ -4,13 +4,13 @@
 **P6 第二轮的第一步（导入链路的受理端点）**：三个只读探针 + 一个写端点
 `POST /v1/documents`。检索、问答、授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
 
-**写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储、
-`document` / `document_version` / `ingest_job` 三行已提交，但解析与索引还没开始——那由 worker 领走。
-worker 目前只注册了 `EMBED` 与 `ACL_RECOMPUTE` 两类 handler。`PARSE` / `CHUNK` / `INDEX`
-**的 handler 代码已交付但都没注册**（启动时打印一块
-`UNCLAIMED JOB KINDS (4)` 点名 PARSE / CHUNK / INDEX / REINDEX_ALL），所以上传后文档会停在
-`status="parsing"`，直到注册点接上（见文末）。这一点写在这里而不是藏在示例里：
-拿 200 就以为「文档可被检索到」的调用方，会等一个不会到来的变化。
+**写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
+`document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
+共四行已提交，但解析与索引还没开始——那由 worker 领走。2026-12-13 起导入链的五个 kind
+**全部注册进了** `processes/worker.py:build_handlers`，启动块只点名 `REINDEX_ALL` 一员，
+所以「上传完就没人管」这件事已经不再是端点的已知行为。
+但**「已注册」不等于「已可检索」**：受理只保证作业进了队列，走完链路的时长取决于有没有 worker 在跑；
+拿 200 就以为「文档可被检索到」的调用方仍会等一个不确定的时刻，而今天也没有读作业进度的端点。
 
 每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
 `tests/test_api_docs.py` 直接红而不是静默放过。
@@ -276,8 +276,9 @@ curl -si localhost:8010/readyz
 
 ### POST /v1/documents
 
-导入链路的**受理**入口：收一份文件，落 `document` + `document_version` + `ingest_job` 三行，
-把原件写进对象存储，返回受理账目。解析、切分、索引都在后面由 worker 领走，不在这一发里。
+导入链路的**受理**入口：收一份文件，落 `document` + `document_version` + **两条** `ingest_job`
+（共四行），把原件写进对象存储，返回受理账目。解析、切分、索引都在后面由 worker 领走，
+不在这一发里。
 
 - 身份：需要（`x-tenant-id` + `x-user-id`）
 - 成功状态码：`200`（新建与去重命中同为 200，见下）
@@ -307,7 +308,7 @@ curl -si -X POST localhost:8010/v1/documents \
 | `size_bytes` | int | 本次上传的字节数（两条路径同取本次数，不读库） |
 | `mime_type` | string \| null | 探测出的 MIME。新写的行恒非空；去重命中老数据时可能是 `null` |
 | `deduped` | bool | 是否命中去重（同库内 sha256 相等） |
-| `job_id` | int \| null | 新排的 `PARSE` 作业 id；`deduped=true` 时恒为 `null` |
+| `job_id` | int \| null | 新排的 `PARSE` 作业 id；`deduped=true` 时恒为 `null`。受理同事务还排了一条 `ACL_RECOMPUTE`（首版主体集），**它不外露**——回执要给客户端等的是内容链，主体集那条没有独立的客户端语义 |
 
 三个不显然的口径：
 
@@ -397,17 +398,18 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
 - 文档管理的其余端点（读、列表、重解析、删除）与 `knowledge_bases` 的读写端点
-- **`PARSE` / `CHUNK` / `INDEX` 三个 handler 的注册点**：handler 本体已交付（步 G / H / I，
-  `docs/progress.md` 的 F→K），只到替身级；`processes/worker.py:build_handlers` 今天仍只装
-  EMBED 与 ACL_RECOMPUTE，也没有任何生产者排 CHUNK 与 INDEX，所以 `POST /v1/documents`
-  排出来的作业**仍未被领**，文档停在 `status="parsing"`。缺的是接线，不是读对象存储的那几段代码
+- **导入链在真依赖上的读数**：五个 kind 的注册与三条排点（PARSE→CHUNK、EMBED→INDEX、
+  受理→首版主体集）已于 2026-12-13 步 K 落地，但只到替身级——真 MySQL 8.4 / 真 RustFS /
+  真 Milvus 服务端上「上传 → 可引用」整条链一次都没跑过，属步 L
 - 检索与问答（`search` / `chat`，含 SSE 流式出口）
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
-- 授权写端（`acl_grant`）——它是 `dispatch_acl_change` 的**后续**调用方：第一个调用点已在
-  `workers/hop_index.py`（版本激活，`AclTrigger.VERSION_ACTIVATED`），但那一跳没注册，
-  所以撤销在真进程里仍没有路径生效
+- 授权写端（`acl_grant`）——它是 `dispatch_acl_change` 剩下的两个调用点之一（另一个是 P7 的
+  通讯录回调）。已有的是两个：`workers/hop_index.py`（版本激活，`VERSION_ACTIVATED`）与
+  `services/ingest/intake.py`（受理，`DOCUMENT_LEVEL_CHANGED`），两步都已注册。
+  **因此「改授权」这件事今天既没有 API 面也没有生效路径**：`acl_grant` 连写端都没有，
+  而删一行 grant 本身不会排出任何作业
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
 - 反馈、审计查询、metrics 端点
 

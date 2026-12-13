@@ -133,11 +133,15 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 （第三个永久码 `chunk_nothing_to_index`）；`build_index_handler`（步 I）是最后一跳的壳，业务在
 `services/ingest/activation.py`——它是 `DocumentVersion.is_active` 与 `document.current_version_id`
 的**唯一写者**、只做首个版本（同文档另有现役版 → 第四个永久码 `active_version_conflict`，409 且
-`is_permanent`），并在此排入 `dispatch_acl_change` 生产代码里的第一个调用方。三者同样**只到替身级**，
-且**三份都没注册进 `processes/worker.py:build_handlers`**（那里今天仍只装 EMBED 与 ACL_RECOMPUTE——
-**注册数不是 handler 数**，五份 hop 都已存在；注册与排 CHUNK / INDEX 的那几行一起收敛在步 K）。
-六个 job kind 里只剩 `REINDEX_ALL` 没有 handler。仍在后面的是**查询侧**
-业务端点（检索/问答/授权写端）、那三个 hop 的注册点与生产者、`qa_message` 落库、
-P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
+`is_permanent`），并在此排入 `dispatch_acl_change` 的第一个生产调用方。三者同样**只到替身级**。
+**步 K 已把导入链接进生产进程**（2026-12-13）：`processes/worker.py:build_handlers` 现装**五格**
+（注册数 = handler 数），排点补齐三条——`hop_parse` 排 CHUNK、`hop_embed` 结算后排 INDEX、
+`intake` 受理同一事务派发首版主体集（`DOCUMENT_LEVEL_CHANGED`；不接它 EMBED 必在烧第一颗 embedding
+之前 409，链子死在向量那一跳，代价是 `POST /v1/documents` 提交**四行**而不是三行）。
+于是六个 job kind 里只剩 `REINDEX_ALL` 既无 handler 也无生产者，而 `## UNCLAIMED JOB KINDS` 那块输出
+从此是长期在场的一行。新事实：**`make worker` 一启动就会吃历史 pending**（此前三格在表外，
+隔离栈与评测种子灌下的 PARSE / CHUNK / INDEX 行不被领走），上线前必须先清点 `ingest_job`。
+仍在后面的是**查询侧**业务端点（检索/问答/授权写端）、整链在真 MySQL / 真 RustFS / 真 Milvus
+上的读数（步 L）、`qa_message` 落库、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
 各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
 它所属的小节走，别按位置找）。

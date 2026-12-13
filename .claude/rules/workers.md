@@ -306,6 +306,26 @@ SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳�
 **仍一次都没在真库上落过**。逐条见
 `docs/progress.md` 的「CHUNK 的替身级边界」与「步 I 的读数」。
 
+### EMBED 结算后同事务排最后一跳（`workers/hop_embed.py:_queue_index`，2026-12-13 步 K）
+
+EMBED 此前只是 `vectorize_version` 的一层壳（结算 + 快照对账留痕），步 K 起它多了一件「排下游」。
+形状照 `hop_chunk._queue_embed`，三条是这一族独有的：
+
+1. **排点与两个观察者无关。** `on_drift` / `on_report` 都没接也必须排得出。把排点挂进观察者分支是
+   这一族最省字也错得最静的写法——注册点不注入 sink 的部署会让整条链安静停在 EMBED 之后，
+   MySQL 里那一版永远 `indexing`、永远召不回，而 `make test` 全绿（用例都带着 sink）。
+   由 `tests/test_workers_handlers.py::test_a_settled_run_queues_the_activation_hop` 钉（它不接任何观察者）。
+2. **payload 是空的。** `EXPECTED_CHUNKS_KEY` 那份快照只给 EMBED 自己对账用，激活那一跳的账由
+   `services/ingest/activation.py` 现读库，不看块数。带一个没人读的字段会一直假装它是判定的一部分
+   （`handlers.py` 口径 4）。钉在 `test_the_queued_activation_job_carries_no_snapshot`。
+3. **排点不塞进 `services/indexing/vectorize.py:_settle`。** 这是用户裁决，理由是消费者清点：
+   `vectorize_version` 今天有三个调用方（`hop_embed.py`、`tests/test_mainline_lite.py`、
+   `tests/eval_seed.py`），排点进 `_settle` 会让评测种子一次灌进几百条 pending INDEX，并把作业链的
+   口径塞进一个全绿的索引写入层——`services/indexing/**` 至今零 `workers/*` import，不该在这一步破例。
+   次序仍然照 CHUNK 第 7 条：排在 `vectorize_version` 返回**之后**、`_report_drift` **之前**，
+   否决支抛出时一条 job 都不许排（`test_a_refused_vector_write_queues_no_index_job`）。
+   键的轮次段取 `job.attempts`（领取后的 EMBED 计数），与 CHUNK 那条一字不差的理由。
+
 ### INDEX 只翻两列，派发排在激活之后（`workers/hop_index.py:build_index_handler`）
 
 导入链最后一跳的**壳**。业务判据（守卫次序、只做首版、两条写的形状、回读否决）全在
@@ -324,8 +344,9 @@ SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳�
    `tests/test_workers_index.py::test_the_handler_takes_no_object_store_or_vector_client` 钉住形状。
    规矩 13（索引侧读要显式 `Strong`）在这一跳根本不适用——它不读索引。
 
-`dispatch_acl_change` 在这里第一次有生产代码里的调用点（2026-12-13；该模块此前自陈「零生产调用方」，
-现改为「有调用点但未注册」）。批次的幂等段用本跳自己的键 `hop_dedupe_key(INDEX, version_id,
+`dispatch_acl_change` 在这里有了生产代码里的调用点（2026-12-13；该模块此前自陈「零生产调用方」，
+后改为「有调用点但未注册」，同日步 K 起注册表已含 INDEX 一格，故改为「两个调用点且都真能被领到」——
+另一个是 `services/ingest/intake.py`）。批次的幂等段用本跳自己的键 `hop_dedupe_key(INDEX, version_id,
 job.attempts)`——轮次段取领取后的计数而不是 `FIRST_ATTEMPT`，与 CHUNK 那条同一条理由，且这一族的
 红形状在本跳第一次是「激活重跑了、索引主体集没重刷」而零报错（`tests/test_workers_index.py` 的
 M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互斥、不 early-return，与 PARSE 第 6 条同形状。
@@ -358,7 +379,7 @@ ACL_RECOMPUTE 被领到并判 `ALREADY_CURRENT`、引用闸从「全部 `VERSION
 （`build_*` 每跳一份）而不是按「入口 / 私有件」切——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
 现状：`handlers.py` 只放**两跳以上共用**的东西（六条口径 + `require_filled` /
 `require_job_id` / `resolve_document_id` 三个坐标守卫 + `EXPECTED_CHUNKS_KEY`），
-`hop_parse.py` 318 / `hop_chunk.py` 372 / `hop_embed.py` 124 / `hop_acl.py` 177 /
+`hop_parse.py` 356 / `hop_chunk.py` 372 / `hop_embed.py` 167 / `hop_acl.py` 177 /
 `hop_index.py` 137（步 I 起）。行数只作量级参考：`handlers.py` 每轮被口径回填，别照抄这里的数。
 两条让拆变安全的既有门禁：事务配额表按 `workers/*.py` **非递归 glob** 用 AST 数调用，新文件自动落进
 默认 `(0, 0)`（不必加键，加提交就红）；Settings 禁 import 那道同样按 glob。共享件此前叫

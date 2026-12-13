@@ -116,10 +116,13 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   （「局外人召不回」只有在「同事召得回」旁边成立时，断的才是收权而不是检索本身坏了）。五项变异复验
   全部命中：查询侧 dept 串偏移、`acl_sync` 等值比较写反、emptied 分支永假、文档级读收窄成只刷最新版、
   `activate_chunks` 不翻 `is_active`。
-- **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**生产调用方**（P6 授权 REST /
-  P7 通讯录回调。**2026-12-13 步 I 更新**：第一个调用点已在生产代码里——`workers/hop_index.py`
-  以 `AclTrigger.VERSION_ACTIVATED` 派发，但那一跳既没注册进 `processes/worker.py:build_handlers`
-  也没有生产者，所以「撤销在真进程里没有生效路径」仍然成立。canonical 见 `.claude/rules/ingest.md`）、
+- **本轮仍没有的（不是遗漏，是范围）**：`dispatch_acl_change` 的**授权侧调用方**（P6 授权 REST /
+  P7 通讯录回调。**2026-12-13 步 I**：第一个调用点在 `workers/hop_index.py`
+  以 `AclTrigger.VERSION_ACTIVATED` 派发，未注册；**同日步 K**：五个 kind 全部注册，且
+  `services/ingest/intake.py` 在受理同一事务里以 `DOCUMENT_LEVEL_CHANGED` 派发了首版主体集——于是
+  「撤销在真进程里没有生效路径」要拆成两句读：**新文档的主体集有路径了**（不接它 EMBED 必然 409），
+  **改授权仍没有路径**（删 `acl_grant` 这个动作本身不排出任何作业，要等下一个触发派发点的整轮
+  materialize）。canonical 见 `.claude/rules/ingest.md`）、
   outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
   独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
   `max_attempts` 落 `failed`，结果 fail-closed 但有噪声。永久通道 `settle.abandon` 已在 P6 第二轮

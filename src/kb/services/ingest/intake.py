@@ -1,8 +1,15 @@
-"""上传受理：`POST /v1/documents` 的服务层，一个 unit of work 里落三样东西。
+"""上传受理：`POST /v1/documents` 的服务层，一个 unit of work 里落五样东西。
 
-产出是 `document` 行 + `document_version` 行（状态 PARSING）+ 一条 pending 的 PARSE job，
-外加原文件落进对象存储。四样东西必须**同生**：行在而对象缺，PARSE 回读就是 409
+产出是 `document` 行 + `document_version` 行（状态 PARSING）+ **两条** pending 的 `ingest_job`，
+外加原文件落进对象存储。两条作业分工不同：**PARSE 走内容链**（原件 → IR → 那七列），
+**ACL_RECOMPUTE 走主体集**（把这一版该对谁可见第一次物化出来）。第二条不是可选项——
+向量那一跳在烧 embedding 之前就要读 `document_acl`，缺它整条链在 EMBED 处 409 到死，
+推理写在派发那一行的注释里。
+
+五样东西必须**同生**：行在而对象缺，PARSE 回读就是 409
 （`load_raw` 的「两侧不一致」），文档永远停在 FAILED；行没落而对象留下了，只是一个孤儿对象。
+两条作业同样在这一个 `try:` 里：任何一步失败都走同一条补偿，于是「有 PARSE 没主体集」
+那种半条链的形状在库里造不出来。
 
 补偿方向是不对称的，因此写入次序是硬的：
 
@@ -68,10 +75,12 @@ from ...db.models.enums import (
     VersionStatus,
 )
 from ...db.models.identity import Department, User
+from ...services.acl import AclTrigger
 from ...services.parsing.errors import EmptyParseError, ParseTooLargeError
 from ...services.parsing.registry import FORMAT_MIMES, detect_probe
 from ...services.storage.raw_store import delete_raw, store_raw
 from ...workers.checks import require_positive_id
+from ...workers.dispatch import dispatch_acl_change
 from ...workers.queue import enqueue
 from .keys import FIRST_ATTEMPT, hop_dedupe_key
 from .states import StateConflictError, StatusWriter, authorize
@@ -89,6 +98,14 @@ _PATH_SEPARATORS = ("\\", "/")
 
 #: 受理只会建第一版。重新导入（新版本）是后台的独立入口，不走这里，所以没有「取 max+1」这一支。
 FIRST_VERSION_NO = 1
+
+#: 首版主体集那条 `ACL_RECOMPUTE` 的批次段前缀，整段是 `intake:{version_id}`。
+#:
+#: 过 `services/acl/recompute.py:_BATCH_PATTERN` 的白名单（字母数字与 `._:-`，1-64），且**刻意由
+#: version id 决定而不是随机串**：同 sha 重传走去重命中，既不建新 version 也不重排 PARSE——两条
+#: 作业必须一起静默，否则「没新内容却重刷一遍整篇文档的索引权限」。随机串把这一步做成每传必刷，
+#: 而它在受理侧看不出区别（命中支压根不走到这里），只有重传时才现形。
+_INTAKE_BATCH_PREFIX = "intake"
 
 #: 受理后版本的入口档。**不是 PENDING**：设计 §5 的表把这一步的出口写成 PARSING，
 #: 因为受理已经排了 PARSE 作业，「等着被领」与「等着解析」之间没有别的生产者。
@@ -115,6 +132,10 @@ class IntakeResult:
     `deduped=True` 时 `job_id` 恒为 `None`：短路边没有新作业（既有文档的 PARSE 早在它
     自己那次受理里排过，重跑走后台的 retry，不是这里再排一条）。构造期挡这一条，
     是因为「deduped 但带 job_id」在响应上长成「给你新建了任务」的样子。
+
+    `job_id` 指向的是**内容链**那一条（PARSE）。同事务排出的第二条 `ACL_RECOMPUTE` 不进这个账目
+    也不进对外响应：调用方要等的是「我的文件什么时候有索引」，而主体集那一条的成败不改变这个问题的
+    答案；把两条塞进一个 `job_id` 要么改成列表（对外契约变形状），要么挑一条冒充全部（更坏）。
 
     `status` 是**原始字符串**而不是 `VersionStatus`，理由见模块 docstring 那三类错误；
     `mime_type` 可空只在去重命中的旧行上成立（那列在 0001 就是 nullable，受理写的新行恒非空），
@@ -232,6 +253,20 @@ def accept_upload(
             dedupe_key=hop_dedupe_key(JobKind.PARSE, version.id, FIRST_ATTEMPT),
             document_id=document.id,
             version_id=version.id,
+        )
+        # 第二条作业：首版主体集。少了它整条链在向量那一跳死掉——`services/indexing/vectorize.py`
+        # 在烧第一颗 embedding **之前**读 `document_acl`，而生产里 `materialize_document_acl` 唯一的
+        # 调用点在激活那一跳（INDEX），INDEX 又要 EMBED 结算后才排。于是「只排 PARSE」的形状是
+        # PARSE 成 → CHUNK 成 → EMBED 409 退避到烧满 `max_attempts` → 激活永远排不出来。
+        # 走 `dispatch_acl_change` 而不是自己 `enqueue(ACL_RECOMPUTE)`：`rules/acl.md` 写明
+        # 「排 ACL 作业只有本模块一个入口」，且它顺手把 `enqueues_job()` 那道「该不该排」一起判掉。
+        # 位置在 `try:` 之内是硬要求：派发失败也要摘掉已上传的对象，与 PARSE 同一条补偿边界。
+        dispatch_acl_change(
+            session,
+            tenant_id=tenant_id,
+            trigger=AclTrigger.DOCUMENT_LEVEL_CHANGED,
+            document_id=document.id,
+            batch=f"{_INTAKE_BATCH_PREFIX}:{version.id}",
         )
     except BaseException as exc:
         # 对象已经在了，行没落住 → 摘掉对象再原样抛。删除本身失败不许盖掉原始异常：

@@ -50,6 +50,7 @@ from kb.core.errors import AppError, UpstreamError
 from kb.db.base import Base
 from kb.db.models import Document, DocumentVersion, IngestJob
 from kb.db.models.enums import JobKind, JobStatus, VersionStatus
+from kb.services.ingest.keys import hop_dedupe_key
 from kb.services.ingest.states import StateConflictError, StatusWriter, entry_states
 from kb.services.parsing import ParseLimits, digest_document, parse_document
 from kb.services.parsing.errors import ParseTooLargeError, UnsupportedFormatError
@@ -1153,3 +1154,150 @@ def test_a_successful_run_lands_columns_and_settlement_together(engine: Engine) 
         assert run_after is None
         assert stored(other, seeded.version_id)["ir_object_key"] is not None
         assert status_of(other, seeded.version_id) == VersionStatus.PARSING.value
+
+
+# ---------------------------------------------------------------------------
+# 4. 排下一跳（CHUNK）
+# ---------------------------------------------------------------------------
+
+
+def queued_chunk_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
+    """本租户下 CHUNK 那几条 job 的账目列。逐列取数，同一族理由（规矩 11）。"""
+    rows = session.execute(
+        select(
+            IngestJob.id,
+            IngestJob.kind,
+            IngestJob.document_id,
+            IngestJob.version_id,
+            IngestJob.dedupe_key,
+            IngestJob.payload,
+            IngestJob.status,
+        ).where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.CHUNK.value)
+    ).all()
+    names = (
+        "id",
+        "kind",
+        "document_id",
+        "version_id",
+        "dedupe_key",
+        "payload",
+        "status",
+    )
+    return [dict(zip(names, row, strict=True)) for row in rows]
+
+
+def test_a_parsed_version_queues_the_chunk_hop(session: Session) -> None:
+    """解析落成 ⇒ 同事务排一条 CHUNK。这是导入链上**第一个**排下一跳的 hop。
+
+    步 K 之前 PARSE 是四份 handler 里唯一「干完活不排下游」的，于是注册它反而更危险：
+    作业被领走、IR 落进桶里、job 判 `succeeded`，而版本永远停在 `parsing` 等一条从来没存在的
+    CHUNK。MySQL 与桶两侧都留不下报错，`## UNCLAIMED JOB KINDS` 也不报它——那格已经注册了。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_parse(session, storage, seeded)
+
+    queued = queued_chunk_jobs(session, seeded.tenant_id)
+    assert len(queued) == 1
+    assert queued[0]["kind"] == JobKind.CHUNK.value
+    assert (queued[0]["document_id"], queued[0]["version_id"]) == (
+        seeded.document_id,
+        seeded.version_id,
+    )
+    assert str(queued[0]["status"]) == JobStatus.PENDING.value
+
+
+def test_the_queued_chunk_job_carries_no_snapshot(session: Session) -> None:
+    """payload 是空的。`EXPECTED_CHUNKS_KEY` 是 EMBED 的账，排 CHUNK 时那个数还不存在。
+
+    「顺手带个计数」在这里没有生产者：块数由 CHUNK 自己切出来才知道。带上一个猜的数会让
+    EMBED 的快照对账（`hop_embed._report_drift`）多一条没有来源的支路，而那条支路的判定
+    与 CHUNK 排 EMBED 时写的那个数撞在同一个键名上（规矩 10：码与键不许互相顶替）。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_parse(session, storage, seeded)
+
+    assert queued_chunk_jobs(session, seeded.tenant_id)[0]["payload"] == {}
+
+
+def test_the_chunk_hop_is_queued_after_the_ir_columns_land(session: Session) -> None:
+    """次序：先落 IR 七列，再排 CHUNK。
+
+    两条都在同一个 unit of work 里，提交后终态相同——但抛出那一刻不同：排点挪到 UPDATE 之前，
+    「回读判定否决 ⇒ 一条 job 都不排」这句就不成立了（否决时 INSERT 已经发出去）。
+    与步 H 那发全绿存活的变异同一族，所以次序由语句顺序钉，不由终态钉。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    with traced(session) as captured:
+        run_parse(session, storage, seeded)
+
+    statements = [item[0].lstrip().upper() for item in captured]
+    update_at = next(
+        i for i, stmt in enumerate(statements) if stmt.startswith("UPDATE DOCUMENT_VERSION")
+    )
+    insert_at = next(
+        i for i, stmt in enumerate(statements) if stmt.startswith("INSERT INTO INGEST_JOB")
+    )
+    assert insert_at > update_at, f"排点落在写列之前：{[s.split()[0] for s in statements]}"
+
+
+@pytest.mark.parametrize("column", ["status", "ir_sha256"])
+def test_a_refused_write_back_queues_no_chunk_job(session: Session, column: str) -> None:
+    """回读否决（`status_advanced` / `ir_not_ours`）⇒ 一条 CHUNK 都不排。
+
+    两条否决支各来一次：合并成一条断言会让「只在一支上漏了排点」绿过去，而那正是
+    「排点写在 try 的某一半里」的形状。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+    override = (
+        {"status": VersionStatus.INDEXING.value} if column == "status" else {"ir_sha256": "0" * 64}
+    )
+
+    with moved_under_the_write(session, seeded.version_id, **override), pytest.raises(AppError):
+        run_parse(session, storage, seeded)
+
+    assert queued_chunk_jobs(session, seeded.tenant_id) == []
+
+
+def test_a_permanent_parse_failure_queues_nothing(session: Session) -> None:
+    """判死的那一条链：格式认不出来 ⇒ 抛永久错误，CHUNK 一条都不排。
+
+    PARSE 是四跳里永久码最多的一个（解析族六条）。runner 会把它结算成 `rejected`，
+    所以 handler 侧漏掉抛出前的排点不会在终态上留痕迹——只有「抛出那一刻队列是空的」能挡住。
+
+    坐标照 `test_an_unrecognisable_file_propagates_and_writes_nothing` 给：三路证据（扩展名 /
+    magic / 声明的 MIME）要一起不成立才落到 `UnsupportedFormatError`——只换字节、留 `.md` 文件名的话
+    会先撞上解码那一档（错误类不同，见 `_read_raw_slot` 那句「三路证据」）。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage, raw=UNKNOWN_BYTES, file_name="setup.exe", mime_type=None)
+
+    with pytest.raises(UnsupportedFormatError):
+        run_parse(session, storage, seeded)
+
+    assert queued_chunk_jobs(session, seeded.tenant_id) == []
+    assert stored(session, seeded.version_id)["ir_object_key"] is None
+
+
+@pytest.mark.parametrize("attempts", [1, 2, 3])
+def test_the_chunk_key_follows_the_attempt_count(session: Session, attempts: int) -> None:
+    """幂等键的轮次段取**领取后的** `job.attempts`。
+
+    写死第一轮会让「第 2 轮重解析排出的 CHUNK」撞上第一轮那条已经终态的行，`enqueue` 回读
+    直接返回——表现是「IR 重刷了、块没重切」且零报错。同 `hop_chunk._queue_embed` 一条口径。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_parse(session, storage, seeded, attempts=attempts)
+
+    expected = hop_dedupe_key(JobKind.CHUNK, seeded.version_id, attempts)
+    assert [item["dedupe_key"] for item in queued_chunk_jobs(session, seeded.tenant_id)] == [
+        expected
+    ]

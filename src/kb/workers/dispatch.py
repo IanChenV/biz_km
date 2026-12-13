@@ -6,7 +6,8 @@
 
 放在 `workers/` 而不是 `services/acl/`：判据是「**排任务**这件事不进权限判定层」，而不是「跨层
 import 被禁」——后者是本模块 2026-12-13 之前的自陈，且本来就已不成立（`services/ingest/keys.py`、
-`intake.py`、`activation.py` 都借了 `workers/checks.py` 的形状守卫）。真实边界因此更窄也更可守：
+`intake.py`、`activation.py` 都借了 `workers/checks.py` 的形状守卫，而步 K 起 `intake.py` 还直接
+import 了本模块）。真实边界因此更窄也更可守：
 `services/acl/**` 一条都不 import `workers/**`（这是事实陈述，仓里没有
 按 import 方向设的门禁），而排 ACL 作业只有本模块一个入口。撒「任务队列进每个权限调用点」这件事由
 **位置**挡住——授权侧要排队就得调 `dispatch_acl_change`，它顺手把 `enqueues_job()` 那道「该不该排」的
@@ -33,11 +34,17 @@ import 被禁」——后者是本模块 2026-12-13 之前的自陈，且本来�
 同一个 unit of work 里一起落住或一起回滚。「档位已写进 MySQL 而任务丢了」没有重试入口——
 那批索引会一直停在旧主体集上，而库面上看着完全正确。
 
-**调用方（2026-12-13 更新）**：第一个出现在生产代码里的调用点是 `workers/hop_index.py`（版本激活那
-一跳，`AclTrigger.VERSION_ACTIVATED`）——它**尚未注册**进 `processes/worker.py:build_handlers`，所以
-真进程今天仍跑不到这里，「没有入口」这件事只从「无人调用」变成「无人领到那条 job」。剩下的两个入口
-是授权写端（`acl_grant`，P6 后续轮）与通讯录回调（P7）。接入时必须带的信息：
-`batch` 在同批事件内稳定、跨批不同（uuid / 企微事件 id / 同步批次 id 都行）。
+**调用方（2026-12-13 步 K 更新）**：两个，且**都真能被领到**（五个 kind 已全部注册进
+`processes/worker.py:build_handlers`）。`services/ingest/intake.py` 在受理同一事务里派
+`AclTrigger.DOCUMENT_LEVEL_CHANGED`，是**第一个在时间上跑通的**——一篇新文档的主体集必须有人第一次
+排出来，否则 EMBED 在烧第一颗 embedding 之前读 `document_acl` 必然 409，退避到烧满 `max_attempts`
+落 `failed`，而 INDEX 永远排不出来；`workers/hop_index.py`（步 I）在版本激活后派
+`AclTrigger.VERSION_ACTIVATED`，走的是同一批事实的「索引侧对齐」语义。两者不重叠也不互相兜底：
+前者保证有集合，后者保证新版生效时索引行跟着刷。剩下的两个入口是授权写端（`acl_grant`，P6 后续轮）
+与通讯录回调（P7）——写端落地时**必须一并接派发**，否则表现是「管理员撤了权，文档照旧可见」且不报错。
+接入时必须带的信息：`batch` 在同批事件内稳定、跨批不同（uuid / 企微事件 id / 同步批次 id 都行）。
+受理侧刻意用 `intake:{version_id}` 而不是 uuid：uuid 会让同 sha 重传（走去重命中、不建新 version）
+每次都排出一条新 job，而那一版的内容一点没变——`enqueue` 的回读幂等只在 batch 可复算时才是保护。
 """
 
 from __future__ import annotations

@@ -241,4 +241,5 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`DropReason`
   分布不出门、`audit_log` 无读端仍属 P6 观测面（本轮记的「`degraded_codes` 无列」已由迁移 `0004`
   解掉，缺的换成「`qa_message` 零写者」）；`dispatch_acl_change` 当时仍零生产调用方（2026-12-13
-  步 I 起第一个调用点在 `workers/hop_index.py`，那一跳未注册，口径见 `.claude/rules/ingest.md`）。
+  步 I 起第一个调用点在 `workers/hop_index.py`，同日步 K 起它是两个且都已注册，
+  口径见 `.claude/rules/ingest.md`）。

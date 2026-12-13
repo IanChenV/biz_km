@@ -3,9 +3,9 @@
 五个 handler 各自住在一跳一份的文件里——`hop_parse.py`（PARSE）、`hop_chunk.py`（CHUNK）、
 `hop_embed.py`（EMBED）、`hop_acl.py`（ACL_RECOMPUTE）、`hop_index.py`（INDEX，步 I 新落），
 本模块只放**两跳以上共用**的东西。六个 `JobKind` 里只剩 `REINDEX_ALL` 没有 handler（全库回填要带
-并发预算，独立一轮）。**五份里只有 `hop_embed.py` 与 `hop_acl.py` 注册进了
-`processes/worker.py:build_handlers`**，PARSE / CHUNK / INDEX 三份仍是「有实现、有用例、没接线」——
-注册属步 K，所以本文件后半段描述的是形状，不是已经在响的读数。
+并发预算，独立一轮）。**2026-12-13 步 K 起五份全部注册进了 `processes/worker.py:build_handlers`**
+（此前只有 EMBED / ACL_RECOMPUTE 两格），链路因此从「测试代码替它走」变成「真进程走得通」——
+读数仍只到替身级（SQLite 文件库 + 内存桶 + Lite 集合，见 `docs/progress.md` 的「步 K 的读数」）。
 拆开的理由写在 `docs/progress.md` 的步 G 末段与 `.claude/rules/workers.md`：`handlers.py`
 在步 G 末已涨到 695 行（house 上限 800），CHUNK 再进来就非拆不可；按跳切比按「入口 / 私有件」
 切更好读——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
@@ -66,19 +66,21 @@
    被 `rejected` 判死之后再没有重放，那个对象就永久留着而没人引用——受理侧的补偿
    （`intake._compensate`）只覆盖原件，不覆盖这一跳。
 
-两条要知道的边界，别当成接线遗漏（第一条是真缺口，第二条是刻意不接）：
+两条要知道的边界，别当成接线遗漏（第一条的缺口已换位置，第二条是刻意不接）：
 
-- **权限那一半缺的是「谁领到那条 job」，不再是「谁调用派发」。** 物化
-  （`services/acl/materialize.py`）、索引半边（`services/indexing/acl_sync.py`）、
-  handler（`hop_acl.py`）与派发
-  （`workers/dispatch.py`）都在，`dispatch_acl_change` 的第一个调用点也在了（`hop_index.py`，
-  2026-12-13 步 I）。但整条链仍**没有入口**：INDEX 这个 kind 既没注册进
-  `processes/worker.py:build_handlers`，也没有任何生产者排它——于是 ACL_RECOMPUTE 虽然注册了，
-  它唯一的生产者（派发）又只有 INDEX 这一条路能触发。真进程里一次激活都跑不起来。
-  剩下的两个派发调用点（P6 的授权 REST、P7 的通讯录回调）也还没写。在那之前生产里跑 EMBED，
-  读不到物化主体仍是 409「文档 N 没有物化主体，无法同步索引权限」——那**不是** embedding
-  服务坏了，是没人派发。同一族还有两条：**今天没人排 CHUNK 也没人排 INDEX**（受理只排 PARSE，
-  PARSE 不排下一跳，CHUNK 排的是 EMBED），链路的下半截要等步 K。
+- **内容链已闭合到替身级，缺的只剩「谁改授权」。** 物化（`services/acl/materialize.py`）、
+  索引半边（`services/indexing/acl_sync.py`）、handler（`hop_acl.py`）与派发
+  （`workers/dispatch.py`）都在，`dispatch_acl_change` 有**两个**生产调用点了：
+  `hop_index.py`（`VERSION_ACTIVATED`，步 I）与 `services/ingest/intake.py`
+  （`DOCUMENT_LEVEL_CHANGED`，2026-12-13 步 K——首版主体集必须有人第一次排出来，否则 EMBED 在
+  烧第一颗 embedding 之前读 `document_acl` 必然 409，退避到烧满 `max_attempts` 落 `failed`，
+  而 INDEX 永远排不出来）。五个 kind 全部注册之后，从 `POST /v1/documents` 到「可引用」在真进程
+  形状里跑通（`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）。
+  **仍没写的是另外两个派发入口**：P6 后续的授权写端（`acl_grant` 连写端都没有，撤销这件事
+  还没有 API 面）与 P7 的通讯录回调（部门/人员变了没人重算）。等写端落地时**必须一并接派发**，
+  否则表现是「管理员撤了权，文档照旧可见」且不报错——`document_acl` 是投影，只有下一轮
+  materialize 才收得掉旧集合，而「删 grant」这个动作本身不会排出那一轮。
+- **永久失败的判死通道已经在了，走它的是 PARSE、CHUNK、INDEX 三跳。**
 - **永久失败的判死通道已经在了，走它的是 PARSE、CHUNK、INDEX 三跳。** `settle.abandon` +
   `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
   `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。`tests/test_workers_parse.py`
@@ -111,6 +113,11 @@ __all__ = [
 #: `ingest_job.payload` 里那个对账键：**生产者**是 CHUNK 那一跳（`hop_chunk.py` 排 EMBED 时写），
 #: **消费者**是 EMBED（`hop_embed.py:_report_drift`）。键名写在两跳共用的本模块而不是任一侧，
 #: 是为了让「谁负责写它」有一个可以指的地方，而不是散落在注释里。
+#:
+#: 今天三个 hop 排点里**只有这一处带它**：`hop_parse._queue_chunk` 与 `hop_embed._queue_index` 的
+#: payload 都是空的，这不是漏——块数要到 CHUNK 自己切完才知道，而 INDEX 那一跳的账由
+#: `services/ingest/activation.py` 现读库（它不看块数）。在没有消费者的排点上顺手带一个数，
+#: 按口径 4 只会多出一条没有来源的支路。
 EXPECTED_CHUNKS_KEY = "expected_chunks"
 
 

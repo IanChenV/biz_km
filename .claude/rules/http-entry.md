@@ -98,7 +98,9 @@ paths:
 `document_version`，同写在 `services/ingest/intake.py` 的那个 unit of work 里；`services/parsing/docx.py`
 里那个 `Document(` 是 python-docx 的类，不是 ORM 构造点，按类名清点时会被算进去）。其余各表仍只由
 迁移建形。本轮仍**不做**业务端点：
-检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面。下面按「写错会静默出错」排序，
+检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面（**这句到 2026-12-13 步 K 为止
+已部分失效**：`POST /v1/documents` 与五个 kind 的注册都已落，剩下的业务端点是检索 / 问答 / 授权写端，
+以及 `REINDEX_ALL` 那一员——它连 handler 都没有）。下面按「写错会静默出错」排序，
 完整推理在各模块 docstring 里，这里只留跨层的那一面。
 
 - **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
@@ -176,9 +178,26 @@ paths:
   而 SIGTERM 会被当成一次基础设施故障计进预算。**心跳默认关**：`EMBED` 的单批超时在 `run_call`
   层而**整作业没有总预算**，此时开心跳就是把「卡死一行 900 秒被回收」换成「永远卡在那儿且看起来
   活着」；开与关都必须注入**工厂**而不是 Session。**未领 kind 必须逐个点名**（启动一次、退出一次，
-  一块 `## UNCLAIMED JOB KINDS` 输出 + 按**数量**断言四员在场）：`claim_next_jobs` 的 `kinds` 取
-  注册表键集，于是 PARSE / CHUNK / INDEX / REINDEX_ALL 的 job 不会被领走也不报错——这正是
-  「导入莫名卡住」的形状。
+  一块 `## UNCLAIMED JOB KINDS` 输出 + 按**数量**断言在场的那几员）：`claim_next_jobs` 的 `kinds` 取
+  注册表键集，未注册的 kind 的 job 不会被领走也不报错——这正是「导入莫名卡住」的形状。
+  **2026-12-13 步 K 起名单收到一员**（此前四员 PARSE / CHUNK / INDEX / REINDEX_ALL）：只剩
+  `REINDEX_ALL`，它连 handler 本体都没有，所以这一条从「导入链卡在这里」变成「全库回填没有入口」。
+  数量断言是**字面量**，改注册表不改它就红——而反过来的红形状（少注册一格）另有
+  `tests/test_job_chain_closed.py` 那条「注册 ⇒ 有生产者 / 被排 ⇒ 有 handler」的双向守卫，两者不重叠：
+  前者数的是「还剩几个没人领」，后者数的是「某个 kind 有 handler 却永远排不出来」。
+- **注册表现在五格，而入口是 Settings 的唯一翻译点**（2026-12-13 步 K）。三条只在入口成立的口径，
+  完整推理在 `processes/worker.py:build_handlers` 的 docstring 里：**`bucket` 取
+  `Connections.store_bucket` 而不是 `settings.s3_bucket`**（桶名口径的唯一来源是
+  `ObjectStoreConfig.from_settings`，两处各读一次会漂，漂了的表现是 PARSE 去一个不存在的桶里取原件、
+  报「对象不存在」，看图的人以为文件被删了）；**`store` / `bucket` 只给真读对象存储的两跳**，
+  INDEX 一格连 `client` 都不收（「接线员觉得对称」的典型产物是多给两个没人读的参数，而签名从此骗人）；
+  **`embedding_model` / `embedding_dim` 取 `embedding_spec_from_settings(...)` 而不是再读一次
+  `settings.embedding_model`**（`EmbeddingSpec.__post_init__` 是「声明维度与实际向量长度」这条判据的
+  唯一探测器）。三条各有用例（`tests/test_process_worker.py`）：
+  `test_the_bucket_handed_to_parse_is_the_connection_bucket_not_the_setting`（按「注入桶名 ≠
+  `settings.s3_bucket`」构造差异，断传进 builder 的是前者）、
+  `test_only_the_hops_that_read_objects_receive_the_store`、
+  `test_the_vector_coordinates_come_from_the_spec_not_a_second_read`。
 - **退 2 兜不住「数据库连不上」，这条是真跑炸出来的（2026-12-11）**：`build_sync_engine` →
   `create_engine` 是**惰性**的（不发 SQL），而 `open_connections` 只在 `open_client` 那一步真建连接，
   所以 MySQL 不可达时装配**成功**、失败发生在循环里。形状分两种：`--max-rounds 1` → 退 **0**
@@ -223,8 +242,10 @@ paths:
 - **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
   `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
   **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7。
-  **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳没注册也没有生产者，
-  「消费者为零」在运行时仍成立，口径见 `.claude/rules/ingest.md`）、
+  **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳当时没注册也没有生产者；
+  **同日步 K 更新**：两个调用点（另一个是 `services/ingest/intake.py`）且五个 kind 全部注册，
+  本项**从这份清单里划掉**——授权写端与通讯录回调仍缺，那是「改权限」那一侧，口径见
+  `.claude/rules/ingest.md` 与 `.claude/rules/acl.md`）、
   outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
   的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者）、SSE 外吐
   （加 `on_delta=` 即可，返回类型不用改）、metrics 端点、认证 / 限流 /

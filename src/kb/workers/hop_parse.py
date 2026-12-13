@@ -1,8 +1,13 @@
-"""PARSE 这一跳：原件字节 → IR 对象 → `document_version` 的七列。
+"""PARSE 这一跳：原件字节 → IR 对象 → `document_version` 的七列 → 排 CHUNK。
 
-六条跨 handler 的口径住在 `handlers.py` 的模块 docstring 里，这里只写这一跳独有的三处
-（不推状态、判档排在读字节之前、写完回读判定），它们都在 `build_parse_handler` 的
-docstring 里。`bucket` 与 `limits` 由注册点翻出来（口径 3），本模块不碰 Settings。
+六条跨 handler 的口径住在 `handlers.py` 的模块 docstring 里，这里只写这一跳独有的四处
+（不推状态、判档排在读字节之前、写完回读判定、回读通过才排下一跳），它们都在
+`build_parse_handler` 的 docstring 里。`bucket` 与 `limits` 由注册点翻出来（口径 3），本模块不碰
+Settings。
+
+2026-12-13 步 K 之前本跳是四份 handler 里唯一「干完活不排下游」的——那不是设计而是接线顺序：
+当时 PARSE 没注册进 `processes/worker.py:build_handlers`，排了也没人领。注册之后不排就变成最坏的
+形状（作业被领走、IR 落进桶里、job 判 `succeeded`，版本永远停在 `parsing`，MySQL 与桶两侧零报错）。
 """
 
 from __future__ import annotations
@@ -14,7 +19,8 @@ from sqlalchemy import String, cast, select, type_coerce, update
 from sqlalchemy.orm import Session
 
 from ..db.models import Document, DocumentVersion
-from ..db.models.enums import VersionStatus
+from ..db.models.enums import JobKind, VersionStatus
+from ..services.ingest.keys import hop_dedupe_key
 from ..services.ingest.states import StateConflictError, StatusWriter, entry_states, require_entry
 from ..services.parsing import (
     IrDigest,
@@ -27,6 +33,7 @@ from ..services.storage import IrLocation, ObjectStorage, RawLocation, load_raw,
 from .claim import ClaimedJob
 from .errors import JobStateError
 from .handlers import require_filled, require_job_id, resolve_document_id
+from .queue import enqueue
 from .runner import JobHandler
 
 __all__ = ["build_parse_handler"]
@@ -46,9 +53,9 @@ def build_parse_handler(
     limits: ParseLimits,
     on_drift: Callable[[Mapping[str, object]], None] | None = None,
 ) -> JobHandler:
-    """装出一个 PARSE handler：原件字节 → IR 对象 → `document_version` 的七列。
+    """装出一个 PARSE handler：原件字节 → IR 对象 → `document_version` 的七列 → 排 CHUNK。
 
-    四条硬口径与另外四份 handler 完全相同（见 `handlers.py`），这里只写这一跳独有的三处：
+    四条硬口径与另外四份 handler 完全相同（见 `handlers.py`），这里只写这一跳独有的四处：
 
     - **不推状态。** `TRANSITIONS[PARSE]` 的出口集只有 PARSING（自环），本跳一个状态字节都不写。
       `VersionStatus` 没有 `PARSED` 档，而是「解析完了」写成 `ir_object_key IS NOT NULL`——状态列
@@ -64,6 +71,10 @@ def build_parse_handler(
       两支分开：状态已离开口集 → `status_advanced`（并发，重放会自己走对）；状态还在而指纹不是
       我们的 → `ir_not_ours`（这一行被别处改写，或 UPDATE 一条都没匹配上）。同一个 409 码、两个
       reason，因为动作不同：前者等一等，后者要查是谁绕过状态机写表。
+    - **回读通过才排 CHUNK，且排在留痕之前。** 本跳不推状态，却仍是链路的一环：IR 列落住以后
+      必须把 CHUNK 排出去，否则注册进生产进程以后「解析完成」是一个没有下游的终态。次序与
+      理由见 `_queue_chunk`。这是本跳与另两份 hop 唯一不同的一点——CHUNK 排下游之前先推档，
+      EMBED 排下游之前结算已在 `vectorize_version` 里做完。
 
     `bucket` 与 `limits` 由注册点翻出来（口径 3：本层不 import Settings）。**读原件与写 IR 共用
     这一个桶名**——`document` 侧没有 bucket 列，只有 `object_key`，桶改名后历史对象寻不了址，
@@ -102,6 +113,7 @@ def build_parse_handler(
             location=stored,
             digest=digest,
         )
+        _queue_chunk(session, job=job, version_id=version_id, document_id=document_id)
         if on_drift is not None:
             _report_parse_drift(
                 on_drift,
@@ -273,6 +285,32 @@ def _write_ir_columns(
             f"版本 {version_id} 的 IR 列未被本次写入占据",
             detail={**coords, "recorded": after[1], "reason": "ir_not_ours"},
         )
+
+
+def _queue_chunk(session: Session, *, job: ClaimedJob, version_id: int, document_id: int) -> None:
+    """IR 列落住之后同事务排下一跳（CHUNK）。与 `hop_chunk._queue_embed` 同构，两处刻意不同。
+
+    位置是硬的：排在 `_write_ir_columns` 之后。回读判定那两支否决（`status_advanced` /
+    `ir_not_ours`）抛出时，排点若在前就已经把一条 CHUNK 塞进队列——而那一行的 IR 坐标可能根本没被
+    本次写入占据。两种排法的**提交后终态相同**（`runner.run_once` 抛出时回滚整个 unit of work），
+    只有「否决那一刻队列是空的」这句话守得住它，所以次序由用例直接钉，不由终态兜（步 H 那发全绿
+    存活的变异是同一族）。
+
+    **payload 是空的**：`EXPECTED_CHUNKS_KEY` 那份快照属于 EMBED，而块数要到 CHUNK 自己切完才知道。
+    在这里带一个猜的数会让下游对账多出一条没有来源的支路（规矩 10）。
+
+    键的轮次段取 `job.attempts`（领取之后的 PARSE 计数）而不是 `FIRST_ATTEMPT`：写死第一轮会让
+    「第 2 轮重解析排出的 CHUNK」撞上第一轮那条已经终态的行，`enqueue` 回读旧行直接返回——表现是
+    「IR 重刷了、块没重切」且零报错。`keys.py` 那条口径在本跳是第三个生产调用方。
+    """
+    enqueue(
+        session,
+        tenant_id=job.tenant_id,
+        kind=JobKind.CHUNK,
+        dedupe_key=hop_dedupe_key(JobKind.CHUNK, version_id, job.attempts),
+        document_id=document_id,
+        version_id=version_id,
+    )
 
 
 def _report_parse_drift(
