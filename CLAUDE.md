@@ -124,10 +124,13 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 现状
 
 阶段 P1→P5 已交付，当前在 **P6（后台与 REST API）第二轮**：导入链路的受理层、上传三道闸与第一个
-业务写端点 `POST /v1/documents` 已落（**只到替身级**：SQLite 文件库 + 内存桶，真 MySQL / 真 RustFS
-上零读数），第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz` 已真跑过；结算侧的永久失败
-通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在 `AppError.is_permanent` 而不是 `http_status`）
-也已落，同样只到替身级——`rejected` 这个 ENUM 值在真 MySQL 8.4 上还没落过一次。导入链路的三个
+业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
+已真跑过；结算侧的永久失败通道（`JobStatus.REJECTED` + `settle.abandon`，判据挂在
+`AppError.is_permanent` 而不是 `http_status`）也已落。**步 L（2026-12-13）把这条链从替身级换成
+真依赖读数**：`tests/test_mainline_stack_server.py`（受四样前置门控，默认 skip）在真 MySQL 8.4 +
+真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上跑通「上传真字节 → 能被引用」，
+`rejected` 第一次落真库并被证明不再被领走；`rejected` 之前那句「还没在真库落过一次」已作废。
+替身级那批用例**不因它改口径**：它证真库列上写住了，那些证的是语句形状。导入链路的三个
 handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handler`（步 G）读原件 → 解析 → 写 IR →
 一条 UPDATE 写 version 的七列，**一个状态字节都不写**（`VersionStatus` 没有 `PARSED` 档，「解析完了」的
 唯一证据是 `ir_object_key` 非空）；`build_chunk_handler`（步 H）读 IR → 切分 → 写 `chunk` 表 →
@@ -135,7 +138,8 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 （第三个永久码 `chunk_nothing_to_index`）；`build_index_handler`（步 I）是最后一跳的壳，业务在
 `services/ingest/activation.py`——它是 `DocumentVersion.is_active` 与 `document.current_version_id`
 的**唯一写者**、只做首个版本（同文档另有现役版 → 第四个永久码 `active_version_conflict`，409 且
-`is_permanent`），并在此排入 `dispatch_acl_change` 的第一个生产调用方。三者同样**只到替身级**。
+`is_permanent`），并在此排入 `dispatch_acl_change` 的第一个生产调用方。三跳的连接方式已有
+**真依赖读数**（步 L 的整链），但逐跳的边界条件（并发、重放覆盖同一对象、租约易主）仍是替身级。
 **步 K 已把导入链接进生产进程**（2026-12-13）：`processes/worker.py:build_handlers` 现装**五格**
 （注册数 = handler 数），排点补齐三条——`hop_parse` 排 CHUNK、`hop_embed` 结算后排 INDEX、
 `intake` 受理同一事务派发首版主体集（`DOCUMENT_LEVEL_CHANGED`；不接它 EMBED 必在烧第一颗 embedding
@@ -143,7 +147,8 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 于是六个 job kind 里只剩 `REINDEX_ALL` 既无 handler 也无生产者，而 `## UNCLAIMED JOB KINDS` 那块输出
 从此是长期在场的一行。新事实：**`make worker` 一启动就会吃历史 pending**（此前三格在表外，
 隔离栈与评测种子灌下的 PARSE / CHUNK / INDEX 行不被领走），上线前必须先清点 `ingest_job`。
-仍在后面的是**查询侧**业务端点（检索/问答/授权写端）、整链在真 MySQL / 真 RustFS / 真 Milvus
-上的读数（步 L）、`qa_message` 落库、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
+仍在后面的是**查询侧**业务端点（检索/问答/授权写端）、导入链的**并发族**（两个常驻 worker 并跑、
+PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态——**步 L 按裁决整族排除，不是跑过没写**）、
+`qa_message` 落库、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
 各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
 它所属的小节走，别按位置找）。

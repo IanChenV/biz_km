@@ -270,7 +270,13 @@ paths:
     「`absent ≠ degraded`」第一次在真进程上成立；那 506ms 的大头**不是**网络也不是 MySQL，是
     每请求新建 Lite 客户端（日志里紧跟着 `Loading faiss` 与
     `MilvusLite server started for …/kbp6_milvus.db on port 57911`）——这是事实 10 那条
-    「不缓存客户端就不做真探测」的代价被量出来的形状，真 standalone 上量级不同、未测。
+    「不缓存客户端就不做真探测」的代价被量出来的形状。
+    **2026-12-13 在真 standalone 上重量过**（一次性隔离栈 + 真进程 uvicorn）：首访 **63ms**、
+    稳态 **3.4~6.0ms**，响应体逐字仍是 `{"mysql":"ok","milvus":"absent"}`。所以「506ms」那个数
+    **是 Lite 的数**，不能当 `/readyz` 的成本基线搬给别人——那句「大头是每请求新建 Lite 客户端」
+    只对 Lite 成立：真服务端也每请求现开现关（定案 9 不变），但那份成本是几次 TCP 握手而不是
+    加载 faiss 与起一个本地进程。同轮 `/healthz` 首访 4.75ms、稳态 0.9ms（不碰依赖，那就是
+    进程自己的信封开销）。
   - **`GET /v1/whoami` 七条逐字 body**，索引侧仍是 Lite（`lite:true`），所以这一栏证的是
     「头 → 主体集 → 计数」整条链对真 MySQL 成立，不是「服务端权限正确」（那归 `test_mainline_lite.py`
     与 `*_server.py`）：默认 `disabled` 档带完整头 → **401**「身份来源未启用（IDENTITY_SOURCE=disabled），
@@ -367,8 +373,14 @@ paths:
   "Invalid multipart data."**（统一信封，`error.code` 在）。所以「解析器把无边界的头喂给我方」
   不成立；未量的只剩「一个部件带很多条头」的**总量**（每个 4KB 级、条数无上限）。别把这条读成
   「部件头是零成本」——它只是有界。
-- **步 E 仍未验的（别读成服务端已验）**：真 MySQL 上的越界 id 与 1406/1264；真 `open_client`
-  出来的 Minio 连接与 `close_client` 的回收（`api/storage.py` 那 100% 覆盖是 patch 出来的替身，
-  真跑属 `test_storage_rustfs.py`，默认 skip）；客户端在响应开始前断开（anyio 取消）时依赖
-  teardown 是否仍关连接——`TestClient` 造不出来；网关有没有配自己的字节界；并发上传同一份文件
-  时唯一约束是否真挡住。逐条与读数见 `docs/progress.md` 的「步 E 的读数」。
+- **步 E 欠的两条已在真栈上销账（2026-12-13 步 L）**：(a) 真 MySQL 上的越界 `kb_id` 既不是
+  1406 也不是 1264，而是 `NotFoundError`（先撞「查不到那行」），`document` 一行没多——所以端点
+  那道 `le=` 保留的理由是「`ValueError` 不是 API 面」，不是「MySQL 会截断」；(b) `api/storage.py`
+  的请求期开与关第一次跑在真客户端上（`test_mainline_stack_server.py` 的 HTTP 夹具**刻意不注入**
+  `object_storage`）：真 POST 200 之后同一进程里的后续作业仍打得通桶，说明 `finally` 里那句
+  `close_client` 关的是请求自己那个客户端，没碰 worker 从装配根拿的那一份。**这条不是给
+  `api/storage.py` 补覆盖率**——它默认路径上仍是替身级，只有那条受门控的用例才有真读数。
+- **仍然未验的（别读成服务端已验）**：客户端在响应开始前断开（anyio 取消）时依赖 teardown
+  是否仍关连接——`TestClient` 造不出来；网关有没有配自己的字节界；并发上传同一份文件时唯一约束
+  是否真挡住（属真栈未验的并发那一半）。逐条与读数见 `docs/progress.md` 的「步 E 的读数」
+  与「步 L 的读数」。

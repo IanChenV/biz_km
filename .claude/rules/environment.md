@@ -150,6 +150,17 @@ paths:
   `No such file or directory` 退 127——而它前面两个 project 的 down **已经成功**，所以症状是
   「容器网络都没了，卷静默留着」。改成把两个变量挂在 `xargs` 自己身上（由它继承给 docker）。
   幂等两条也真跑过：连跑两次 down 无错；不存在的 prefix 跑 down 退 0 并打印「隔离栈 … 无遗留卷」。
+- **但 down 读的也是同一份插值环境，2026-12-13 的最终拆栈就是从这里炸出两条**（主栈与 `kbrj_*`
+  全程没动，坏的都是隔离栈自己的收尾）：(a) `docker-compose.yml` 与 `milvus.yml` 的凭据是 `${X:?set in .env}`，
+  而 **`down` 同样要插值**——不 source 起栈时那份凭据文件就跑不通：两个 project 的 down 各退 1，
+  被目标里的 `-` 前缀吞成 `(ignored)`，可见的失败反而是后面的删卷报 `volume is in use`。
+  红话指向卷、根因是凭据，属于「把人支去找错东西」那一族。(b) `down-local-stack` **不透传** up 侧那四个
+  `KB_MILVUS_*` 旋钮（它只设 project 名与镜像名），所以带 `KB_MILVUS_NETWORK` 起的栈、down 时插值出来
+  的是默认的 `kb` → `Network kb / No resource found to remove`，而真正的
+  `kbstepl` 网络静默留下（`network inspect` 显示归 `kbstepl-srv`、0 个容器）。容器与卷都拆干净了，
+  残留只有一枚网络。**处置没改 Makefile**（那是 B 族之外的另一笔收口，且默认值路径已证过）：
+  记的是「起隔离栈时用了什么环境变量，拆的时候就得带同一套；拆完看 `docker network ls`，别只看
+  `docker ps` 与 `docker volume ls`」。
   **`compose healthy` 不等于「三样依赖真能用」**，起栈后要各打一发真探针（本轮读数）：MySQL 容器内与
   宿主侧（`pymysql` 走 13326，即应用真正用的驱动）都连上，`8.4.13` / 全局与会话 `+00:00` /
   `utf8mb4_0900_ai_ci` / 新卷 `kb` 库 **0 张表**（所以它是 L3 迁移复核要的干净库），且应用账号读

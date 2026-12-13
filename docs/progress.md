@@ -38,7 +38,7 @@
 | I | 版本激活：`services/ingest/activation.py`（只写版本级 `is_active` 与 `document.current_version_id` 两列，只做首版）+ 壳 `workers/hop_index.py`（激活之后同事务排一条 `ACL_RECOMPUTE`）+ `dispatch_acl_change` 在生产代码里的首个调用方 | 已交付（替身级） |
 | J | ~~INDEX handler 接 `vectorize` 并落 READY / `indexed_at`~~ **这一行的前提被证伪**：`vectorize_version` 由 EMBED 调用，`READY` 与 `indexed_at` 已由 `services/indexing/vectorize.py:_settle` 落；INDEX 那一跳真正缺的是 activation（已并入 I），零索引 RPC。剩下的「把 hop 接上生产者」并给 K | 作废（并入 I / K） |
 | K | `processes/worker.py:build_handlers` 注册 PARSE / CHUNK / INDEX 三个 hop（注册表五格），补上排 CHUNK / INDEX 的那几行，收敛 `## UNCLAIMED JOB KINDS` 点名（只剩 `REINDEX_ALL`）。**实施中多出第三条排点**（调研实测，非计划内）：`services/ingest/intake.py` 受理同一事务派发 `DOCUMENT_LEVEL_CHANGED`——不接它 EMBED 必在烧第一颗 embedding 之前 409，链子死在向量那一跳；代价是 `POST /v1/documents` 提交四行而非三行。另加一条「链路闭合」双向守卫用例与一条以生产注册表为被测对象的 Lite 全链 | 已交付（替身级） |
-| L | 导入链本机端到端真跑（一次性隔离栈：真 MySQL 8.4 + 真 RustFS） | 待办 |
+| L | 导入链本机端到端真跑。**范围比原定义宽**：原话只写「真 MySQL 8.4 + 真 RustFS」，用户裁决把**真 Milvus v2.6.8 standalone** 与**真百炼 embedding** 一起拉进来（EMBED 那一跳不 stub），链路终点停在 `load_citations`（不烧重排与生成模型）。交付 = 门控用例 `tests/test_mainline_stack_server.py` + 一次性真进程跑（不进用例）+ 下面「步 L 的读数」；并发族（B 族）整体排除 | 已交付（真依赖读数） |
 | M | 导入链路口径回填：新建 `.claude/rules/ingest.md` + CLAUDE.md 索引行 + README 那段 | 已交付（随步 H 那一批一起落，没单独提交） |
 | M′ | 步 D 欠的那笔：`api/deps.py` 两道上限闸的口径（413 的判据与文案为何只有一处）回填 CLAUDE.md 或 `http-entry.md`——今天它只活在 `deps.py` 的模块 docstring 与本文件里 | 待办 |
 
@@ -205,8 +205,9 @@ EMBED 结算后排 INDEX、受理时派发首版主体集）同批到位。上�
   - **去重命中是一个存在性预言机**：`_find_duplicate` 命中时把 `document_id` / `version_id` /
     `status` 原样回给调用方，而调用方只被验过「这个库可写」，没被验过「这篇他读得到」。同库内
     按部门授权的文档，其存在性与状态就跨了 ACL 边界。**要改的是契约不是判据**（命中时改回中性
-    的「已受理过，作业复用中」而不给 id），所以等查询侧端点带上同一个可见性判定一起做，
-    记在步 L。
+    的「已受理过，作业复用中」而不给 id），所以等查询侧端点带上同一个可见性判定一起做。
+    **原先写「记在步 L」，步 L 不接它**（2026-12-13 的范围裁决只做 A 族 = 导入链真跑 + 读数，
+    查询侧端点根本不在这一轮里）——改挂在「查询侧业务端点那一轮」，与 `acl_grant` 写端同批。
   - **上传侧现在只有单次体积上限，没有配额**：`upload_max_bytes` 管一次多大，不管一个人一天多少、
     一个库占多少。配额要新列与新判定，属后台那一轮；速率限制则完全在网关，**本仓无证**。
   - **文件名不拦控制字符与 BIDI 覆盖符**（U+202E 之类）：落库前只判空与 512 宽度。界面欺骗
@@ -659,6 +660,9 @@ M13 里守卫那一红是意外之得：`test_the_dispatch_call_sites_are_exactl
 `tests/test_api_docs.py` 的对拍面里（它比的是运行时路由树、依赖树、响应键集、状态码、AST 错误码），
 所以 `make test` 全绿**不代表**那句话与代码一致——它是人审项。本步的措辞是从
 `test_ingest_intake.py` 与 `test_api_documents.py` 的 `counts()` 反推的，两处都是真跑出来的数。
+**步 L 给这句话补了真库计数**（`test_mainline_stack_server.py` 在真 MySQL 8.4 上回读受理落下的
+`document` + `document_version` + 两条 `ingest_job`，共四行），但**门禁属性一字未改**：对拍的还是
+只有 SQLite 那两处 `counts()`，真库那条受四样前置门控、默认 skip。「人审项」没有变成「门禁项」。
 
 ### 上线前动作（本步新立，属运维不属代码）
 
@@ -668,12 +672,175 @@ PARSE / CHUNK / INDEX 行只是在库里烂掉，五格之后它们可领，且 
 kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值源，理由写在
 `src/kb/processes/worker.py` 的模块 docstring 里。
 
+## 步 L 的读数（2026-12-13）
+
+这一节把上面攒的六条「属步 L」的欠账逐条换成读数。读之前先看**范围裁决**，否则会把「没跑」读成
+「跑了没量」：
+
+- **A 族 = 整链真跑 + 读数，B 族整族排除**（用户拍板，不再讨论）：两个常驻 worker 并跑、PARSE/CHUNK
+  真并发、租约易主 + 心跳、并发上传去重竞态、multipart 并发开销——下面「本轮仍未验证的」里这三条
+  并发欠账因此**原样留着**，只标注归属。
+- **真 Milvus standalone 进本步**，EMBED 用**真百炼 embedding**（不 stub），链路终点是
+  `load_citations`：重排与生成模型都不烧，所以召回结果上 `degraded` 恒含 `RERANK_UNAVAILABLE`
+  （见下面 L1 那条断言的取舍）。
+- 交付形状两件都做：门控 pytest 用例 + 本节读数。另加一次**不进用例**的一次性真进程跑（L1b），
+  因为「常驻 worker 的启动/退出账」与「真 standalone 下的 readiness 毫秒」在生产进程里才有读数。
+
+### L0 起栈：两个 make 目标，四件真依赖第一次同场
+
+`make up-local-stack` / `make down-local-stack`，两个 compose project（`<prefix>` 跑
+`docker-compose.yml` + mirror override，`<prefix>-srv` 跑 `docker/milvus.yml`），**不是**合并编排。
+六个容器全 `Up (healthy)`：`kbstepl-mysql`(13326) / `kbstepl-redis`(16386) / `kbstepl-rustfs`
+(19010 应用桶) / `kbstepl-srv-{etcd,rustfs,standalone-1}`(19530/9091，srv 自己那套 RustFS 在 9002)。
+`healthy` 不算依赖能用，各打了一发真探针（MySQL `8.4.13`、新卷 `kb` 库 0 张表、宿主侧 `pymysql`
+连得上而应用账号读 `mysql.user` 被拒 1142；RustFS `/health` 200 而 `/` 403、新卷只有 `.rustfs*`
+两个内部目录；Milvus `:9091/healthz` 200、`pymilvus.list_collections()` 回空）。
+并跑冲突面**不对称**是这一步最贵的读数：端口写死撞了当场 `port is already allocated` 退 125，
+网络名写死撞了**只 warn、退 0、容器照建且真挂进别人的网络**——不报错那一种才是隔离栈的隐患。
+细节与「最终拆栈炸出的两条」（down 也要插值凭据、down 不透传 `KB_MILVUS_*` 旋钮会留一枚网络）
+见 `.claude/rules/environment.md` 的隔离栈一节。
+
+### L3 迁移侧真库复核（独立库 `kb_mig_probe`，用完即弃，已 drop）
+
+- 空库 `alembic upgrade head` 真跑 0001→**0005** → `alembic check` 干净 → `information_schema`
+  两口径计数：**22 表 / 262 列**（2026-12-11 那次是 261，差的正是 0004 的
+  `qa_message.degraded_codes`），中文列注释往返一致。
+- **0005 首稿那句被 8.4.13 推翻**：ENUM 末尾追加连 `ALGORITHM=INSTANT` 都接受（不是「INSTANT 不行」），
+  `INPLACE, LOCK=NONE` 同样通过，且 `innodb_tables.table_id` 两种算法都不变（确实没复制表）；
+  插到中间则 `INPLACE` 被拒（1846 `Cannot change column type INPLACE`），只有 `COPY` 过而
+  table_id 1140 → 1141。**规矩一条不改**（书写序仍是物理契约、仍只许末尾追加），改的是它便宜的程度。
+- downgrade 两侧都量了：有 `rejected` 行时 `downgrade 0004` 退 **1265 `Data truncated for column
+  'status'`**，失败后版本戳仍停在 0005、那行原样还在（DDL 非事务而 stamp 是 DML，所以「半途降级」
+  这条担心不成立）；改回 `failed` 后 `downgrade base` 在**有数据的库**上通过，0004 担心的 1553 没触发。
+  0004 的 1364 也按两侧量了（省掉 `degraded_codes` 的裸 INSERT → 1364；补上 → 写入并原样读回），
+  判据补一条：**1364 按表内列序报第一个缺默认值的列**。
+- 量具自身的坑：判 ALTER 是否重建表不能用 `information_schema.tables.CREATE_TIME`（秒粒度，探针
+  落在同一秒时恒得「未变」，把对照组一起洗掉——第一次的量就是这么废掉的），要读
+  `innodb_tables.table_id`，而 `kb` 账号读它被拒 1142，得走 root。
+- **只改注释，不碰 upgrade/downgrade 的语句**；`tests/test_migrations.py` 离线双流对拍复跑证明
+  DDL 没漂。读数回填进 `migrations/versions/0004_*.py`、`0005_*.py` 的 docstring 与
+  `.claude/rules/migrations.md`。
+
+### L2 门控泛化（L1 的硬前置）
+
+`tests/server_gate.py:module_gate` 从「只判 `milvus_uri`」泛化成四样前置，走**可选 kwarg** 而不是
+新造复合门：`None`（省略）与空串不是一回事——前者说「这项不是本模块的前置」，后者说「这是前置且
+没配」。于是两个既有调用点一字不改（`test_consistency_window_server.py` /
+`test_index_reconcile_server.py` 仍 2 skipped，理由仍是默认话术），新文件一次把四样判全。
+**语义分层钉成了用例**：门控只判「配了没有」，绝不判「连得上没有」——四样全给「明显连不上」的值
+仍然放行，import 白名单 == `{__future__, pytest}` 且不碰 `os.environ`。不写死这条，下一次有人嫌
+「栈没起却跑出一堆连接错」难看就把探活塞进门控，「栈坏了」会在摘要里长成「这一轮没跑」。
+`tests/test_server_gate.py` 32 passed（TDD：改判据前先写，红时 15 failed / 17 passed）。
+
+### L1 真栈读数（`tests/test_mainline_stack_server.py`，三次全绿）
+
+跑法（凭据一次性生成、只进进程环境，全程不读 `.env`）：
+`RUN_INTEGRATION=1 MYSQL_PORT=13326 S3_ENDPOINT=127.0.0.1:19010 MILVUS_URI=http://127.0.0.1:19530
+uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 passed in 10.70s**
+（另两次 11.43s / 14.89s）。
+
+1. **库是迁移建的那一套**：`@@version` 8. / 22 表 / 262 列 / `alembic_version` = 0005 /
+   `ingest_job.status` 的 `column_type` 逐字钉六值
+   `enum('pending','running','succeeded','failed','canceled','rejected')`——**顺序也是契约**。
+2. **领取序与档位序，与 Lite 那张表逐字相同**：`parse → acl_recompute → chunk → embed → index →
+   acl_recompute`，档位 `parsing / parsing / indexing / ready / ready / ready`。计划里点名「MySQL 的
+   autoinc 与真 RPC 可能让交错不同」，量出来是**没变**——这条是风险结案，不是没量。整链墙钟
+   1.67~2.24s（**`drain` 只推业务时钟，不含用例里 `session.commit()` 等墙钟**，这个更正已写进
+   `.claude/rules/ingest.md`）。
+3. **`rejected` 第一次落真库**：两份真上传的坏件（一份只有标题的 `.md` → `chunk_nothing_to_index`；
+   一份声明 docx 而内层坏了 → PARSE 永久码），两行回库读回 `status = rejected`、`finished_at` 非空、
+   **`run_after IS NULL`**（`abandon` 不推退避）、`attempts = 1`（真值不是占位），空队后再领一轮
+   **领不到**、pending = 0。对拍的是 `{(kind, 异常类名, code)}` 集合。
+4. **`ir_size_bytes` 三方对齐**：库里 2053 / 真对象 2053 / 纯函数重算 2053 字节。计划里写的「重放一次
+   PARSE」做不到——版本已停在 `ready`，PARSE 入口集必然 409——**降级成解析器确定性重算两次**，
+   证的东西少了一点（证的是「同一份 IR 两次算出同样字节」，不是「handler 重放幂等」），这条按原话记。
+5. **multipart 框架开销 = 请求体 1456 − 正文 1183 = 273 字节**，恒 < 1MiB 余量那条成立。
+6. **真 embedding**：11 块 / 批大小 2 ⇒ 真 `embed_batch` 恰好 6 行（`attempt=1`、`waited_ms=0`，
+   零重试），声明维度 1024 = 真回向量长度；`POST /v1/documents` 真耗时 18.9~55.1ms。
+7. **规矩 13 第一次在链路上（而不是探针里）成立**：索引侧显式 `Strong` 读回 11 行且与 MySQL 是
+   **同一批** `chunk_id`，`is_active` 全 True、`principals` 非空、`acl_version > 0`；作者召得回、
+   局外人召回空、`acl_dropped = 0`；`load_citations` 一条不摘。
+   那条召回断言的取舍写在用例里：`degraded` 断的是**恰等于** `(RERANK_UNAVAILABLE,)` 而不是空集
+   （`reranker=None` 是本步的范围决定，规矩 7 要的是它**报得出来**；断成 `()` 会红在一条本来正确的
+   行为上，整个不看则是放行静默），用精确等号是为了多出任何一个码都红。
+8. **受理侧那条 ACL 必然空转一次**：首发 `acl_sync outcome=nothing_indexed` + WARNING `job_drift`
+   （新文档导入的预期形状，不是故障），INDEX 之后那一发才是 `already_current` / `skipped_current=11`。
+9. **越界 `kb_id`** 直调受理层（端点侧被 pydantic 挡着，永远量不到）：真 MySQL 上既不是 1406 也不是
+   1264，而是 `NotFoundError / 知识库不存在`，`document` 一行没多。
+10. **`api/storage.py` 第一次跑在真客户端上**：HTTP 夹具**刻意不注入 `object_storage`**，请求期
+    真开真关；真 POST 200 之后同进程里的后续作业仍打得通桶 ⇒ `finally` 里那句 `close_client`
+    关的是请求自己那个客户端，没碰 worker 从装配根拿的那一份。**默认路径上它仍是替身级**，
+    别把这条读成覆盖率涨了。
+11. **一条诚实的返工记录**：`assert status == JobStatus.REJECTED.value` 与
+    `assert finished_at is not None` 在一次编辑中被误删，于是那次的「判死支通过」根本没有断
+    `rejected` 落进真库的列——内存里的 `settled_as` 证明不了列上写住了。已恢复并写进注释。
+    这是「绿的程度取决于断言在不在」的现场，按规矩 24 如实记，不当作无关紧要的返工。
+
+### L1b 真进程跑（不进用例，计划里点名的一次性读数）
+
+同一套栈上真起两个生产进程：`uvicorn`（`create_app` 生产装配）+ `python -m kb.processes.worker
+--max-rounds 8`。`factories` 灌一次性 tenant 13 / kb 9 / dept 16 / user 16，真 multipart 上传一份
+真 `.md` → `POST /v1/documents` **200 in 124.5ms**（document 13 / version 13 / job 45）→ 真 worker
+在**生产集合名 `kb_chunks`** 上建集合并写入 6 行。终态回读：version `ready`、`is_active=1`、
+`document.current_version_id=13`、6 chunks、六条 job 全 `succeeded`。
+
+- `worker_starting{heartbeat:false, max_rounds:8}` 与
+  `worker_stopped{rounds:8, claimed:6, succeeded:6, failed:0, reclaimed:0, aborted:0,
+  stop_reason:"rounds_exhausted"}`——两行账第一次在真栈上出，退码 0，墙钟 13.27s。
+- **`## UNCLAIMED JOB KINDS (1) - reindex_all`** 在启动与退出各打印一块，与步 K 的替身级读数一致；
+  六个 job kind 里只有 `REINDEX_ALL` 既无 handler 也无生产者，这一行从此长期在场。
+- **`/readyz` 在真 standalone 上重量过了**：首访 **63ms**、稳态 **3.4~6.0ms**，响应体逐字仍是
+  `{"mysql":"ok","milvus":"absent"}`。P6 第一轮那个 **506.4ms 是 Lite 的数**，不能当成本基线搬走
+  ——「大头是每请求新建 Lite 客户端」只对 Lite 成立：真服务端也每请求现开现关（定案 9 不变），
+  但那份成本是几次 TCP 握手，不是加载 faiss 与起一个本地进程。同轮 `/healthz` 首访 4.75ms、
+  稳态约 0.9ms（不碰依赖，那就是进程自己的信封开销）。`absent` 那一路第一次在真服务端上有读数。
+- 跑完做完整清理：删 tenant 13 的全部行、`drop_collection("kb_chunks")`、杀两个进程；复核后
+  真库业务表回到 0 行（22 表仍在，库不删）、`list_collections()` 回 `[]`。
+
+### 门禁与基线
+
+- 默认门禁 `uv run pytest -q` → **4925 passed / 5 skipped / 2 warnings in 60.02s**。
+  **skip 从 4 变 5 是本轮新文件按 module 级 skip——这是有意的静默**，按规矩 24 逐条点名（`-rs`）：
+  `[2] tests/server_gate.py:109`（consistency + reconcile，默认话术）、`[1] tests/server_gate.py:109`
+  （整链，自定义 `skip_reason` 把四样前置写全——`skip_reason` 这个参数的第一个调用方）、
+  `test_storage_rustfs.py:95` ×1、`test_workers_claim_mysql.py:74` ×1。集合与上一轮无新增。
+- `make lint` / `make fmt` / `make type` 全绿（mypy 163 source files）。整链文件默认 skip，故
+  **不适用覆盖率主张**（`--cov` 在默认路径上量的是一条跳过的用例）。
+- `tests/test_server_gate.py` + `tests/test_api_docs.py` 复跑 46 passed。
+
+### 两次反证（不反证就等于没验门控）
+
+1. 旗标在而 `MILVUS_URI` 空 → **退码 2 + `Interrupted` + 输出里没有 `skipped`**（既有子进程锚点，
+   四样前置下重跑仍成立）。
+2. 四样配置齐备、**故意停掉 RustFS** → `1 passed, 3 errors`，红话落在 `ensure_bucket` 的
+   `ConnectionRefusedError`（**栈坏了就真红**，不是 skip，也不是断言错）。
+
+### teardown 复核
+
+主栈三件（`kb-mysql` / `kb-redis` / `kb-rustfs`）仍 `Up (healthy)`、`biz_km_*` 三枚卷原样、
+别的 worktree 那套 `kbrj-*` 三件与 `kbrj_*` 三枚卷一字未动；隔离栈六件容器与六枚卷
+（`kbstepl_*` / `kbstepl-srv_*`）全部清掉；`kb_mig_probe` 已 drop。**残留一枚网络 `kbstepl`
+需手工删**（`down-local-stack` 不透传 up 侧的 `KB_MILVUS_NETWORK`），根因与处置已记进
+`.claude/rules/environment.md`——拆完要看 `docker network ls`，别只看 `docker ps` 与 `volume ls`。
+
+### 计划偏离（三条，都在实施中定案）
+
+- `poolclass=NullPool` **刻意没搬**：本文件的连接全出自生产 `build_sync_engine`（QueuePool），
+  另拼一套 engine 就是在测另一件事；A 族没有并发写，NullPool 要挡的「两条独立连接变成一个隐含
+  前提」在本文件不发生。搬过来的是另两条（跑前跑后各清一次 + `innodb_lock_wait_timeout`）。
+- 「重放一次 PARSE 看 IR 字节数是否不变」降级为**纯函数重算两次**（版本停在 `ready`，入口集必 409），
+  证的少了「handler 重放幂等」那一层。
+- 每轮墙钟由 `observe` 传入而不是在 `drain` 里取，免得把用例自己的 `commit()` 算进链路的数。
+
 ## 本轮仍未验证的（不要读成已验）
 
-- **RustFS 真存储**：raw 与 IR 两类对象的 put/get/delete 只在内存桩件上跑过。真桶、真摘要、
-  真幂等删除属 `test_storage_rustfs.py`（`RUN_INTEGRATION=1`，需真实凭据）。
+- **RustFS 真存储：put/get 已有真桶读数，delete 与失败码没有**（步 L 收窄）。raw 与 IR 两类对象
+  的写与读在真 RustFS 上跑通了（`test_mainline_stack_server.py` 整链：真上传 → 真取原件 →
+  真写 IR → CHUNK 再真读回来）。仍零读数的是 `test_storage_rustfs.py` 自己那一族——**真幂等删除**、
+  以及缺桶 / 无权限 / 非法键下服务端回什么 code（该文件默认 skip，本轮未改形，收编它不在 A 族）。
 - **失败消息的分层只到替身级**（上一节的三处改动同一栏）：(a) 那些 message 的新文案是在桩件抛
-  `S3Error(code=…)` 的形状下量的，真 RustFS 在缺桶 / 无权限 / 非法键下回什么 code **没量过**，
+  `S3Error(code=…)` 的形状下量的，真 RustFS 在缺桶 / 无权限 / 非法键下回什么 code **没量过**
+  （步 L 的整链走的全是成功支，一条失败支都没碰到），
   而 `_MISSING_OBJECT_CODES` 只认 `NoSuchKey` 一个——码集合错了不是泄漏，是**把 502 报成 404**；
   (b) 日志侧只断到「handler 把 detail 交给了 logger」，那一行经 `LOG_JSON_RENDERER` 渲染成什么
   形状（含 40 个键、4000 字符 blob 时的单行长度、采集端会不会截断）**零读数**；(c) `last_error`
@@ -691,32 +858,40 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
   `(tenant_id, kb_id, file_sha256)` 建唯一索引（要让撞 1062 那一支回读成同一个 200 去重响应，否则
   把重复上传变成用户可见的失败）；或在锚点行上 `FOR UPDATE`（SQLite 上是空操作，且会把行锁横跨
   `store_raw` 的网络 I/O——本轮**刻意没做**，锁跨网络是另一族静默事故）；或在对象存储侧幂等。
-  排期归步 L 一并处理；「真 MySQL 上两个并发请求到底各得什么」目前**零读数**。
+  「真 MySQL 上两个并发请求到底各得什么」至今**零读数**：**步 L 按用户裁决把并发族整族排除**
+  （A 族只做整链真跑 + 读数），排期因此从「步 L 一并处理」改成「后续并发那一轮」，
+  见上「步 L 的读数」的范围裁决。
 - **上传体的有界读取**（步 D 已交付，验的是替身级）：三道锚——Content-Length 谎报、过线即断、
   回绕——都在记账桩件上真跑并断到字节数，**但没有一条走真 starlette 的 multipart 解析**。
-  仍然未验的是两件事（第三条原来在此列，步 E 已钉，挪到上面的读数）：(a) 真实请求体里
-  multipart 的框架开销是否恒 < 1MiB 余量（按边界行 + 两个分块头估算是几百字节，未拿真客户端量）；
-  (c) 峰值内存在 `b"".join` 那一瞬约 2 倍上限——压到 1 倍要让摘要与落盘也流式化，属
+  仍要盯的只剩一件（(a) 已在步 L 量掉：真 multipart 请求体 1456 − 正文 1183 = **273 字节**，
+  恒 < 1MiB 余量那条成立，见上「步 L 的读数」第 5 条；(b) 那条已由 `test_the_endpoint_wires_both_gates_on_one_cap`
+  钉住）：(c) 峰值内存在 `b"".join` 那一瞬约 2 倍上限——压到 1 倍要让摘要与落盘也流式化，属
   `raw_store` 的另一轮，本轮只在 docstring 里认账。原第 (b) 条「预检排在读体之前只能在端点用例里
   钉」已由 `test_the_endpoint_wires_both_gates_on_one_cap` 兑现（次序 + cap 同源一起断）。
 - **落盘字节的上界不在本仓**：两道闸都不挡「体被写到磁盘」（`api/deps.py` 的表下有新写的实测
   依据），所以一个谎报 `Content-Length` 的客户端仍然能让临时盘涨到它想发的量。挡它的是网关的
   `client_max_body_size` 那一类，**本机没有任何证据证明部署侧配了**——属运维事实，写在这里是为了
   别让下一轮把「内存有界」误读成「磁盘也有界」。
-- **真 Minio 客户端的开与关**：`api/storage.py` 那 5 行现在被用例覆盖到 100%，但覆盖它的是
-  patch 出来的替身。真 `open_client` 出来的连接、`close_client` 读的 SDK 私有属性 `_http`
-  在真 RustFS 上是否真回收，属 `test_storage_rustfs.py`（默认 skip）。
+- **真 Minio 客户端的开与关：路径已真跑，回收本身仍未量**（步 L 收窄）。整链用例的 HTTP 夹具
+  **刻意不注入 `object_storage`**，于是 `open_client` → 请求 → `close_client` 第一次跑在真客户端上，
+  且后续作业仍打得通桶（说明关的是请求自己那个，没碰 worker 从装配根拿的那一份）。
+  **仍未量的是「socket 真回收了没有」**——`close_client` 读的是 SDK 私有属性 `_http`，那条代码
+  在真客户端上没抛异常，但 fd / 连接池有没有真的放掉，要数 fd 才能证，本仓没有这个量具。
+  `api/storage.py` 在默认路径上的 100% 覆盖仍是 patch 出来的替身。
 - **客户端在响应开始前断开（anyio 取消）时依赖的 teardown**：`storage.py` 那条「异常路径也关」
   在 404 上验过（正常返回路径），**断开**这条路径 `TestClient` 造不出来。`core/db_sync.py`
   那边同族的问题是 `except BaseException` 的存在理由，同样只到推理级。
-- **真 MySQL 上的越界 `kb_id`**：SQLite 侧已实测是驱动层 `OverflowError`（⇒ 本轮把上界挡在
-  pydantic）。MySQL 侧到底是服务端报错、截断成 0 还是无匹配，**没跑过**——即便跑出来是「无匹配
-  ⇒ 404」，本轮那道 `le=` 也仍然要留：它挡的是「让一个明显的客户端笔误烧掉一次库往返」。
-- **整链已注册，但真依赖上零读数**（步 K 的缺口，取代此前的「三个 hop 有实现、没注册」）：
-  `build_handlers` 现装五格，三条排点齐（PARSE 排 CHUNK、EMBED 结算后排 INDEX、受理时派发首版主体集），
-  `## UNCLAIMED JOB KINDS` 只剩 `REINDEX_ALL` 一员。链路闭合的证据仍只到替身级——SQLite 文件库 +
-  内存桶 + Lite 集合，真 MySQL 8.4 / 真 RustFS / 真 Milvus 服务端上「上传一份真文件 → 能被引用」
-  一次没跑过，`rejected` 这个 ENUM 值也仍未在真库落过；属步 L。对步 E 的后果**没变**：
+- **真 MySQL 上的越界 `kb_id` 已量（本条销账，结论留在这里）**：绕开端点直调 `accept_upload(kb_id=2**70)`，
+  MySQL 8.4 上既不是 1406 也不是 1264，而是先撞「查不到那个库」⇒ `NotFoundError`，`document`
+  一行没多（SQLite 侧则是驱动层 `OverflowError`——**两侧形状不同**，这正是要真跑的理由）。
+  端点那道 `le=` 仍保留，但理由要改写：挡的是「`ValueError` 不是 API 面」（规矩 21）与「别让一个
+  明显的客户端笔误烧掉一次库往返」，**不是**「MySQL 会截断成 0」。
+- **整链的真依赖读数已拿到，剩下的读数量在并发那一半**（本条原写「真依赖上零读数」，步 L 改掉
+  了它的前半）：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上，
+  「上传真字节 → 能被引用」跑通三次（4 passed，10.70s 一轮），`rejected` 也落了真库。
+  注册表五格、三条排点齐、`## UNCLAIMED JOB KINDS` 只剩 `REINDEX_ALL`，且那一行在**真进程**的
+  启动与退出各打印过一次。仍未跑的是**用户裁决排除的 B 族**（两个常驻 worker 并跑、真并发、
+  租约易主 + 心跳、并发上传去重竞态）。对步 E 的后果**没变**：
   **`POST /v1/documents` 返回 200 只代表「受理了，作业排队中」**，文档停在 `parsing`，
   检索侧什么都查不到——`job_id` 仍是调用方唯一的进度锚点，而今天还没有任何端点读它
   （受理同事务排出的第二条 `ACL_RECOMPUTE` 连 `job_id` 都不外露，见 `docs/api.md`）。
@@ -727,7 +902,8 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
 - **派发只有两个调用点，且都不在「改权限」那一侧**：`hop_index.py`（`VERSION_ACTIVATED`）与
   `intake.py`（`DOCUMENT_LEVEL_CHANGED`）。`acl_grant` 连写端都没有，**删一行 grant 不排出任何作业**，
   所以「撤销授权」今天有机制、没有入口。授权写端属 P6 后续轮，通讯录回调属 P7。
-- **PARSE 的并发那一半只有替身级读数**（步 G）：谓词挡覆盖断的是语句形状，两条回读否决断的是
+- **PARSE 的并发那一半只有替身级读数**（步 G；**属 B 族，步 L 按用户裁决没跑**，别读成「跑过但没写」）：
+  谓词挡覆盖断的是语句形状，两条回读否决断的是
   「同连接同事务里的注入」——**窗口真、来源假**。真 MySQL 8.4 + InnoDB 上还有三件事没量过：
   (a) `UPDATE ... WHERE status IN (...)` 与另一事务的推进相遇时，实际挡住的是哪几档（MySQL 在
   拿到行锁后会**重新求值** WHERE，这与 SQLite 的一次匹配不是一回事）；(b) 两个 worker 同时解析
@@ -735,8 +911,9 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
   `FOR UPDATE`（理由在 `hop_parse.py` 的 `build_parse_handler` docstring 第二条），所以这条只能由
   租约 + 谓词 + 回读三件东西
   合起来保证，而三件合起来的形状从未在真库上跑过；(c) 解析耗时接近 `CLAIM_TIMEOUT_SECONDS`（900s）
-  时租约易主、重放覆盖同一对象——需要心跳那一侧配合，属步 L（步 K 只动注册表与排点，没碰心跳）。
-- **CHUNK 的替身级边界**（步 H）：同一族，但有它自己没量过的三件。(a) 真 MySQL 8.4 上
+  时租约易主、重放覆盖同一对象——需要心跳那一侧配合（步 K 只动注册表与排点，没碰心跳）。
+  **原记「属步 L」，步 L 按裁决没跑**（心跳与真并发同属 B 族），改挂后续轮。
+- **CHUNK 的替身级边界**（步 H；同属 B 族，步 L 未跑）：同一族，但有它自己没量过的三件。(a) 真 MySQL 8.4 上
   `UPDATE document_version SET status='indexing' WHERE ... status IN ('failed','indexing','parsing')`
   实际挡住哪几档——SQLite 只给了语句形状；(b) 两个 worker 并跑同一版本（租约过期后的重放）时，
   `write_chunks` 的「前缀复用 + 删尾段」与本跳的状态谓词**能不能各自独立成立**——用例分别断过两件事，
@@ -744,14 +921,16 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
   翻回 `is_active=False` 的那个窗口有多长——本机同事务内立刻重排 EMBED，窗口是 0，真库上取决于
   EMBED 什么时候领走，**没量过**。出处 `tests/test_workers_chunk.py` 的
   `test_a_replay_after_settlement_requeues_the_next_hop`（钉的是「收回 + 一定重排」，不是「窗口长度」）。
-- **`ir_size_bytes` 与真对象长度的一致**（步 H）：`load_ir` 先比长度再比摘要，而长度列是 PARSE 写下的。
-  「重放一次 PARSE 会不会改 IR 的字节数」本机推不出来（`store_ir` 是覆盖写同一个 key，序列化字节
-  理论上确定，但没验过），且真 RustFS 上从来没让这两者对拍过。步 L 的端到端真跑要顺手量。
-- **`rejected` 这一档现在是三个 handler 能产出的，仍一次都没在真库上落过**（承接步 F 那条）：
-  CHUNK 让永久失败通道有了第二个生产形状（`chunk_nothing_to_index`），步 I 的
-  `active_version_conflict` 是第三个（也是这一族 409 里唯一带永久标记的那个），但 `JobStatus.REJECTED`
-  这个 ENUM 值在真 MySQL 8.4 上依然是**零读数**——`tests/test_workers_chunk.py` 那两条走 `run_once`
-  的用例落在 SQLite 文件库上。
+- **`ir_size_bytes` 与真对象长度已对拍（本条销账，留一层没证）**：真链上库里 2053 / 真对象
+  `content-length` 2053 / 纯函数重算 2053 字节三方一致。计划里那条「重放一次 PARSE 看字节数是否
+  不变」**做不到也没做**——版本停在 `ready`，PARSE 的入口集必然 409，于是降级成「同一份 IR 重算
+  两次」，证的是解析器确定性而不是 handler 重放幂等。`store_ir` 覆盖写同一 key 的重放形状仍零读数。
+- **`rejected` 已在真库落过（本条销账）**：三个 handler 能产出的那一档，步 L 用**两份真上传的坏件**
+  （不是 hand-craft 一条 job）把 `chunk_nothing_to_index` 与 PARSE 的永久码各落进真 MySQL 8.4 一次，
+  回库读回 `status = rejected` / `finished_at` 非空 / `run_after IS NULL` / `attempts = 1`，
+  再领一轮领不到。`tests/test_workers_chunk.py` 那两条仍跑 SQLite，**不受影响也不该改**：
+  它们证的是形状，真库那条证的是列上写住了。仍没落的只有 `active_version_conflict`（第四个永久码，
+  要两个现役版本才触发，A 族只做首版导入，构造它得改 `activation` 的入口集）。
 - **PARSE 的桶名不对称**（步 G）：`document` 上只有 `object_key` 而**没有 bucket 列**，读原件与写
   IR 都用注册点注入的那一个桶名。两条用例把形状写清了（正向可用；把注入名改掉就读不到历史原件），
   但**实际影响面没估**：换桶（迁移、多租户分桶、按环境改名）会让全部历史文档变成「坐标在、对象不
@@ -762,10 +941,14 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
   而 `rejected` 之后没有重放。受理侧的补偿只管原件。要收口得有一个「按版本清 IR」的补偿或后台
   重排端点（同下条「判死后没有出口」）。
 - **永久判定整条通道只到替身级**（步 F）：`rejected` 这个 ENUM 值在真 MySQL 8.4 上**从未落过一次**——
-  步 G 让第一个真走到它的 handler（PARSE 的解析族错误）有了实现与用例，但用例跑的是 SQLite 上同名
-  的 ENUM 列，这一栏不因本步改变。0005 的 `MODIFY` 是否真能 INPLACE、`downgrade` 在**表里有数据**时
-  是不是以 1265（`Data Truncated for column`）炸，两条都属未验。离线双流比对证的是「模型与迁移描述同一套 DDL」，不证「这条 DDL 在真库上
-  锁什么、要不要重建表」。复核清单在 `kb-migration-change` 第 3 节，本轮没跑（要真库）。
+  步 G 让第一个真走到它的 handler（PARSE 的解析族错误）有了实现与用例，步 L 把「整条通道只到替身级」
+  这句话改写了：**真库有读数**（见上第 3 条），SQLite 那些用例退成形状证。**迁移侧两条欠账也已由
+  L3 销账**：0005 的末尾追加在 8.4.13 上连 `ALGORITHM=INSTANT` 都接受（推翻首稿那句「INSTANT 不行」），
+  `downgrade` 在**有 `rejected` 行**的库上确实以 **1265 `Data truncated for column 'status'`** 炸，
+  且失败后版本戳仍停在 0005、那行原样还在。0004 的 1364 与 1553 也各自量过。
+  仍未验的是「**枚举外取值**那一支的 CAST 行为」——strict 模式下写不进去，要手工造行才量得到，
+  方向已推演（拿到原始脏串 ⇒ 落进判读失败那一侧）但没有读数。离线双流比对证的是「模型与迁移描述
+  同一套 DDL」，与真库上锁什么、要不要重建表是两件事，两条各自成立。
 - **`rejected` 与 `DocumentVersion` 不联动，是已知的缺口而非遗漏**：判死后版本停在 `parsing`，对外读不出
   「这一版为什么没有索引」。要补得先有一个新的降级码——`degraded_codes` 那一族，与作业终态是两个主体的
   状态，硬拼会撞规矩 10（码不许互相顶替）。**步 I 没做这件事**（2026-12-13 交的是激活本身，不是它的
@@ -795,7 +978,7 @@ kind」的旗标——那会让 `claim_next_jobs` 的谓词变成第二个真值
 | Agentic 一轮 | LangGraph + 四道闸 + 审计 + MCP 桥 | tool_calls / `parallel_tool_calls` 已真量；判官仅一次形状读数 |
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
-| P6 二轮 | 导入链路 | 见上表：A~K 已交付，**全部只到替身级**（SQLite 文件库 + 内存桶 + 注入的身份头 + 注入的模型名与切分配置），真 MySQL / 真 RustFS / 真 Milvus 服务端上零读数；步 K 已把五格注册与三条排点接上，导入链在生产进程里可跑通（替身级），整链的真依赖读数属步 L |
+| P6 二轮 | 导入链路 | 见上表：A~L 已交付。A~K 的口径仍建立在替身级上（SQLite 文件库 + 内存桶 + 注入的身份头 + 注入的模型名与切分配置）——那是形状证据，没被步 L 替换掉；**步 L 补的是同一套形状在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上的读数**（整链跑通三次、`rejected` 落真库、`ir_size_bytes` 三方对拍、真进程 readiness），并发族整体未跑（用户裁决排除，属 B 族） |
 
 ---
 
