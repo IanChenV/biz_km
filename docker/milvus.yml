@@ -7,6 +7,17 @@
 # 启动：MILVUS_IMAGE=milvusdb/milvus:<已核实版本> docker compose -f docker/milvus.yml up -d
 # 上线前先核实镜像架构：docker manifest inspect $MILVUS_IMAGE | grep -i architecture
 #
+# 宿主端口与网络名是可覆盖的，默认值就是原来那一套（19530 / 9091 / 127.0.0.1:9002，网络 `kb`）——
+# 不设变量时本文件的对外形态一字未改，由 tests/test_compose_env.py 按字面钉死。理由与根目录
+# docker-compose.yml 那三个 KB_*_PORT 同一条，但网络名那一处的撞法**比端口危险**，两种下场都
+# 是 2026-12-13 本机量出来的（compose v5.8.1 / Docker 29.10.1）：
+#   - 端口写死 → 第二套当场 `Bind for 0.0.0.0:19530 failed: port is already allocated`，退 125，
+#     先起的那套照常服务（量完 healthz 仍 200）。报错是好事。
+#   - 网络名写死 → 第二个 project 撞上别人建的 `kb` 时**不报错**：只打一条
+#     `a network with name kb exists but was not created for project "…"` 的 warning，
+#     退码 0、容器照建、而且真的挂进那个网络。不报错的那一种才是隔离栈的隐患——
+#     两套号称互不相干的容器其实在同一个二层里，要靠 `docker network inspect` 才看得出来。
+# 所以并跑第二套时除了让开三个端口，还要给 KB_MILVUS_NETWORK 换个名字（不设就是 `kb`）。
 # tag 不要选 2.5.x：schema.py 的 jieba 分词参数用的是细粒度对象形式
 # {"tokenizer": {"type": "jieba"}}，实测 v2.5.10 在建集合时直接拒绝
 # （code=2000 Tokenizer creation failed ... tokenizer name should be string param），
@@ -46,7 +57,7 @@ services:
     ports:
       # 不复用 9001：根 compose 的 kb-rustfs 已把控制台发到宿主机 9001，
       # 两份编排同时 up 会端口冲突；此处仅本机调试用（9001 是控制台），绑回环
-      - "127.0.0.1:9002:9001"
+      - "127.0.0.1:${KB_MILVUS_RUSTFS_CONSOLE_PORT:-9002}:9001"
     volumes:
       # 镜像默认 RUSTFS_VOLUMES=/data，且声明了 VOLUME /data，不写 command
       - rustfs_data:/data
@@ -71,8 +82,8 @@ services:
       MINIO_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set in .env}
       MINIO_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set in .env}
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "${KB_MILVUS_PORT:-19530}:19530"
+      - "${KB_MILVUS_METRICS_PORT:-9091}:9091"
     volumes:
       - milvus_data:/var/lib/milvus
     depends_on:
@@ -110,4 +121,4 @@ volumes:
 
 networks:
   kb:
-    name: kb
+    name: ${KB_MILVUS_NETWORK:-kb}

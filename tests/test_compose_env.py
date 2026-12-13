@@ -36,6 +36,10 @@ LOCAL_STACK_KNOBS = frozenset(
         "KB_REDIS_PORT",
         "KB_RUSTFS_PORT",
         "KB_RUSTFS_CONSOLE_PORT",
+        "KB_MILVUS_PORT",
+        "KB_MILVUS_METRICS_PORT",
+        "KB_MILVUS_RUSTFS_CONSOLE_PORT",
+        "KB_MILVUS_NETWORK",
     }
 )
 
@@ -200,3 +204,27 @@ def test_local_stack_knobs_default_to_the_original_names_and_ports() -> None:
     # 名字旋钮必须挂在 container_name 上，且三个服务各一次：漏掉一个就等于
     # 「换前缀并跑两套」在那一个服务上仍然 Conflict——这正是本轮实测到的故障。
     assert text.count("container_name: ${KB_STACK_PREFIX:-kb}-") == 3
+
+
+def test_milvus_stack_knobs_default_to_the_original_ports_and_network() -> None:
+    """`docker/milvus.yml` 的三个宿主端口与网络名同上：不设变量时对外形态一字未改。
+
+    这条不是重复劳动。主栈那三个端口有旋钮是 2026-12-08 撞过 Conflict 才补的，而
+    Milvus 那一套当时没人并跑过，端口与网络名写死；2026-12-13 起一次性隔离栈要同时
+    用两份编排，写死的三处立刻变成「并跑必撞」。两种撞法的**报案力度不一样**，这才是重点
+    （都在 2026-12-13 本机量过，见 `.claude/rules/environment.md`）：端口撞了当场
+    `port is already allocated` 退 125，报错是好事；网络名撞了只打一条 warning、退码 0、
+    容器照建并真的挂进别人的网络——不报错那一种才是隔离栈的隐患。
+    默认值按字面钉死，理由与上面那条同一条：改默认值没有任何运行时检查会发现。
+    """
+    text = (PROJECT_ROOT / "docker" / "milvus.yml").read_text(encoding="utf-8")
+
+    for knob, default in (
+        ("KB_MILVUS_PORT", "19530"),
+        ("KB_MILVUS_METRICS_PORT", "9091"),
+        ("KB_MILVUS_RUSTFS_CONSOLE_PORT", "9002"),
+    ):
+        assert f"${{{knob}:-{default}}}" in text, f"{knob} 的默认值不再是 {default}"
+
+    # 网络名同理：写死时第二个 compose project 复用同名网络会报标签不符
+    assert "name: ${KB_MILVUS_NETWORK:-kb}" in text

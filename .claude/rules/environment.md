@@ -125,6 +125,42 @@ paths:
   （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
   Milvus Standalone 在这台机器上跑得起来（见上一条的实测内存），
   权限与分区相关的复核不再需要先借一台 Linux 机器。
+- **一次性隔离栈是 `make up-local-stack` / `make down-local-stack`**（2026-12-13 落，量具就是那一轮
+  真跑：`KB_STACK_PREFIX=kbstepl` + 同值 `COMPOSE_PROJECT_NAME` + 四个让开的端口，凭据走
+  `umask 077` 的临时文件、全程不读 `.env`、输出按口令 sed 脱敏）。它是**两个 compose project**
+  而不是一份合并编排：`<prefix>` 跑 `docker-compose.yml`（容器 `<prefix>-{mysql,redis,rustfs}`、
+  卷 `<prefix>_*`、网络 `<prefix>_default`），`<prefix>-srv` 跑 `docker/milvus.yml`（容器
+  `<prefix>-srv-{etcd,rustfs,standalone}-1`、卷 `<prefix>-srv_*`、网络 `${KB_MILVUS_NETWORK:-kb}`）。
+  合并那条（一次 `-f` 两份）刻意不走：两份各有一个 `rustfs` 服务，merge 时 `ports` 是**追加**、
+  `networks` 一处有一处没有，要跑通得往已证文件里塞 `!override`。
+  **并跑的第二套要同时让开四个端口和一个网络名**，两者的报案力度完全不对称，这条是实测不是推理：
+  端口撞了当场 `Bind for 0.0.0.0:<p> failed: port is already allocated`、退 125，先起的那套照常服务
+  （撞完量了 healthz 仍 200），但那次失败的 `docker run` 会留下一个已创建的容器要手动 `docker rm -f`；
+  网络名撞了**只打一条** `a network with name kb exists but was not created for project "…"` 的
+  warning、退码 0、容器照建且真的挂进别人的网络——不报错那一种才是隔离栈的隐患（两套号称互不相干的
+  容器同处一个二层，只能靠 `docker network inspect` 看出来）。反过来 teardown 是安全的：手建一个不带
+  compose project label 的 `kb` 网络，再跑**不设** `KB_MILVUS_NETWORK` 的 `down-local-stack`，那个
+  外来网络**没被删**（compose 只拆自己 project 建的东西）。危险只在一侧，但那一侧足够坏。
+  `docker/milvus.yml` 的三个宿主端口与网络名因此改成了带默认值的旋钮，默认值按字面钉在
+  `tests/test_compose_env.py::test_milvus_stack_knobs_default_to_the_original_ports_and_network`
+  （改默认值没有任何运行时检查会发现，同主栈那条一个道理）。
+  **`down-local-stack` 的删卷那一步炸过一次 127，且是「`make -n` 全绿、真跑才炸」的老形状**：
+  写成 `echo $vols | xargs $(LOCAL_DOCKER_ENV) docker volume rm` 时，xargs 把第一个词
+  `DOCKER_CONFIG=/tmp/dockcfg` 当程序名去 exec（env 赋值前缀是 shell 语法，xargs 不解析），报
+  `No such file or directory` 退 127——而它前面两个 project 的 down **已经成功**，所以症状是
+  「容器网络都没了，卷静默留着」。改成把两个变量挂在 `xargs` 自己身上（由它继承给 docker）。
+  幂等两条也真跑过：连跑两次 down 无错；不存在的 prefix 跑 down 退 0 并打印「隔离栈 … 无遗留卷」。
+  **`compose healthy` 不等于「三样依赖真能用」**，起栈后要各打一发真探针（本轮读数）：MySQL 容器内与
+  宿主侧（`pymysql` 走 13326，即应用真正用的驱动）都连上，`8.4.13` / 全局与会话 `+00:00` /
+  `utf8mb4_0900_ai_ci` / 新卷 `kb` 库 **0 张表**（所以它是 L3 迁移复核要的干净库），且应用账号读
+  `mysql.user` 被拒（1142，最小权限在场）；RustFS `GET :19010/health` 200 而 `/` 403（与既有口径一致），
+  新卷里只有 `.rustfs*` 两个内部目录 ⇒ **应用桶尚未创建**，别把「桶存在」当前提；Milvus
+  `GET :9091/healthz` 200 且 `pymilvus` 按真 URI `list_collections()` 返回空。**起之前先清点场上是谁**：
+  本轮 `docker ps` 里另有 `kbrj-*`（另一个 worktree 的 Milvus 栈，占 19531/9092、网络 `kbr`），
+  19530/9091 是空着的，但那两个默认值是 `0.0.0.0` 发布而不是回环，同网段可访。
+  `MYSQL_USER` / `MYSQL_DATABASE` 在 compose 里是 `${...:-kb}`，与 `Settings.mysql_user/database`
+  的默认值同名同值——**别在隔离栈里给这两个塞别的值**，一塞就和应用侧的默认漂开，而 healthcheck 恰好
+  也按它们连，漂了会表现为「容器 healthy 但应用 1045」。
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
   于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，

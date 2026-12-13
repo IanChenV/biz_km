@@ -19,13 +19,28 @@ LOCAL_DOCKER_CONFIG ?= /tmp/dockcfg
 # 是 2026-12-08 真跑一次才炸出来的。环境变量两条路都解析到同一个 daemon，
 # up-local / down-local / ps-local 因此能用同一个口径，不必各记各的旗标位置。
 LOCAL_DOCKER_HOST ?= unix://$(HOME)/.docker/run/docker.sock
+# 那份 config.json 的准备工作（含 cliPluginsExtraDirs，否则 compose 子命令直接 unknown command）。
+# 提成变量而不是在两个目标里各抄一遍：up-local 与 up-local-stack 必须共用同一个 daemon 口径，
+# 分头记旗标位置正是 2026-12-08 那次 `docker compose -H …` 炸出来的形状。
+LOCAL_DOCKER_PREP = mkdir -p $(LOCAL_DOCKER_CONFIG) ; test -f $(LOCAL_DOCKER_CONFIG)/config.json || printf '{\n  "auths": {},\n  "cliPluginsExtraDirs": ["%s/.docker/cli-plugins", "/opt/homebrew/lib/docker/cli-plugins", "/usr/local/lib/docker/cli-plugins"]\n}\n' "$(HOME)" > $(LOCAL_DOCKER_CONFIG)/config.json
+LOCAL_DOCKER_ENV = DOCKER_CONFIG=$(LOCAL_DOCKER_CONFIG) DOCKER_HOST=$(LOCAL_DOCKER_HOST)
+# 隔离栈用的 mirror 镜像名。tag 在这里写死是有意的：这两个默认值只服务本机（Docker Hub 不可达），
+# 部署侧的 `up` 与手敲的 milvus.yml 仍然靠 .env 里运维自己 pin 的 MILVUS_IMAGE / RUSTFS_IMAGE。
+# 可覆盖（`make up-local-stack LOCAL_MILVUS_IMAGE=…`），换版本前先核 `docker/milvus.yml` 头部
+# 那条「2.5.x 建集合直接被拒」的实测结论。
+LOCAL_MILVUS_IMAGE ?= docker.m.daocloud.io/milvusdb/milvus:v2.6.8
+LOCAL_RUSTFS_IMAGE ?= docker.m.daocloud.io/rustfs/rustfs:1.0.7
 # 只起部分服务：make up-local SVC="mysql redis"。并行轨道各占一个 worktree 时，
 # 宿主的端口与 container_name 是共享的（rustfs 的 9000/9001 只有一个位置），
 # 「整套起不来」不等于「一件都不该起」。只作用于 up-local：部署侧的 up 保持原样，
 # 不给它加分叉。空值等价于全起，所以不传就是原来的行为。
 SVC ?=
+# 隔离栈的前缀，两个来源等价：`make up-local-stack KB_STACK_PREFIX=kbstepl`（compose 自己要读的
+# 名字）与 `make up-local-stack STACK_PREFIX=kbstepl`（只给 make 用，不指望它被导出到配方环境——
+# 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
+STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local down down-local ps-local down-volumes lint fmt type test test-cov eval run worker migrate revision env-example clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run worker migrate revision env-example clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -40,12 +55,48 @@ down: ## 停止本地依赖
 	$(COMPOSE) $(COMPOSE_FILES) down
 
 up-local: ## 本机启动依赖（走 mirror，需 Docker 运行时已起）；SVC="mysql redis" 只起部分
-	@mkdir -p $(LOCAL_DOCKER_CONFIG)
-	@test -f $(LOCAL_DOCKER_CONFIG)/config.json || printf '{\n  "auths": {},\n  "cliPluginsExtraDirs": ["%s/.docker/cli-plugins", "/opt/homebrew/lib/docker/cli-plugins", "/usr/local/lib/docker/cli-plugins"]\n}\n' "$(HOME)" > $(LOCAL_DOCKER_CONFIG)/config.json
-	DOCKER_CONFIG=$(LOCAL_DOCKER_CONFIG) DOCKER_HOST=$(LOCAL_DOCKER_HOST) $(COMPOSE) $(MIRROR_COMPOSE_FILES) up -d $(SVC)
+	@$(LOCAL_DOCKER_PREP)
+	$(LOCAL_DOCKER_ENV) $(COMPOSE) $(MIRROR_COMPOSE_FILES) up -d $(SVC)
+
+# 一次性隔离栈：同一份定义换前缀与端口再跑一遍（真 MySQL 8.4 + 真 RustFS），再叠一发
+# `docker/milvus.yml` 起真 Milvus standalone——两个 compose project，不是合并成一份。
+# 合并那条路（一次 -f 两份文件）刻意没走：两份文件各有一个 `rustfs` 服务，merge 时
+# `ports` 是**追加**而不是替换、`networks` 一处有一处没有，要跑通得往已证文件里塞 `!override`。
+# 前缀必须显式给（KB_STACK_PREFIX= 或 STACK_PREFIX=）：不设时 docker-compose.yml 回落到
+# `kb-*` 与 3306/9000，那就是主栈本身。COMPOSE_PROJECT_NAME 跟着前缀走是硬要求——
+# 命名卷的前缀来自 project name 而不是 KB_STACK_PREFIX，只给后者会让两套 mysqld
+# 共挂同一个 biz_km_mysql-data（2026-12-11 实测，比端口冲突严重：静默且推迟到 1045 才炸）。
+# 凭据不在这里生成也不在这里读：compose 自己从调用方环境或 .env 插值，那对 `:?` 守卫
+# 会在 config 阶段把空值炸出来（`SVC=` 挡不住整文件插值，所以 mysql 单独起也得给 S3_*）。
+# 并跑第二套时除了 KB_*_PORT，还要给 KB_MILVUS_NETWORK 换个名字：默认 `kb` 是写死在网络名上的
+# 共享资源，撞上别人建的同名网络时 compose 只 warn 不报错（两种撞法都在 2026-12-13 量过，
+# 见 docker/milvus.yml 头部）。
+up-local-stack: ## 起一次性隔离栈（真 MySQL + RustFS + Milvus standalone），前缀见注释
+	@test -n "$(STACK_NAME)" || (echo "要给前缀：make up-local-stack KB_STACK_PREFIX=kbstepl KB_MYSQL_PORT=… KB_RUSTFS_PORT=…" && echo "不设时回落到主栈的 kb-* 与 3306/9000" >&2; exit 1)
+	@$(LOCAL_DOCKER_PREP)
+	$(LOCAL_DOCKER_ENV) KB_STACK_PREFIX=$(STACK_NAME) COMPOSE_PROJECT_NAME=$(STACK_NAME) $(COMPOSE) $(MIRROR_COMPOSE_FILES) up -d
+	$(LOCAL_DOCKER_ENV) COMPOSE_PROJECT_NAME=$(STACK_NAME)-srv MILVUS_IMAGE=$(LOCAL_MILVUS_IMAGE) RUSTFS_IMAGE=$(LOCAL_RUSTFS_IMAGE) $(COMPOSE) -f docker/milvus.yml up -d
+	@echo "隔离栈前缀 $(STACK_NAME) 已起；宿主端口取 KB_MYSQL_PORT / KB_RUSTFS_PORT / KB_MILVUS_PORT（默认 3306 / 9000 / 19530，并跑时要让开）"
+
+# 拆干净要有证据：compose 的 down 只管它自己 project 的资源，命名卷要显式删
+# （`down -v` 会顺手删卷，但主栈与隔离栈共用一份定义时「顺手」的代价是别人的数据）。
+# 网络随 down 走：探针实测过同名网络被第二个 project 静默复用，所以留下的网络不是无害残留。
+down-local-stack: ## 拆一次性隔离栈（两个 project + <前缀>_* 卷），主栈容器与卷不碰
+	@test -n "$(STACK_NAME)" || (echo "要给前缀：make down-local-stack KB_STACK_PREFIX=kbstepl" >&2; exit 1)
+	@$(LOCAL_DOCKER_PREP)
+	-KB_STACK_PREFIX=$(STACK_NAME) $(LOCAL_DOCKER_ENV) COMPOSE_PROJECT_NAME=$(STACK_NAME) $(COMPOSE) $(MIRROR_COMPOSE_FILES) down
+	-$(LOCAL_DOCKER_ENV) COMPOSE_PROJECT_NAME=$(STACK_NAME)-srv MILVUS_IMAGE=$(LOCAL_MILVUS_IMAGE) RUSTFS_IMAGE=$(LOCAL_RUSTFS_IMAGE) $(COMPOSE) -f docker/milvus.yml down
+	@vols=$$($(LOCAL_DOCKER_ENV) docker volume ls -q | grep -E "^$(STACK_NAME)(-srv)?_" || true); \
+	 if [ -n "$$vols" ]; then \
+	   echo $$vols | DOCKER_CONFIG=$(LOCAL_DOCKER_CONFIG) DOCKER_HOST=$(LOCAL_DOCKER_HOST) xargs docker volume rm; \
+	 else echo "隔离栈 $(STACK_NAME) 无遗留卷"; fi
+# 那两个 daemon 变量必须挂在 xargs **自己身上**（由它继承给 docker），不能写成
+# `xargs $(LOCAL_DOCKER_ENV) docker …`：那种形状下 xargs 把第一个词 `DOCKER_CONFIG=…` 当成
+# 程序名去 exec，报 `No such file or directory` 退 127。2026-12-13 真跑 down-local-stack 时
+# 炸的就是这一处——前面两个 project 的 down 都已成功，只有删卷这一步失败，且卷静默留在库里。
 
 down-local: ## 本机停止依赖（与 up-local 同一套 config/host，否则停的是另一个上下文）
-	DOCKER_CONFIG=$(LOCAL_DOCKER_CONFIG) DOCKER_HOST=$(LOCAL_DOCKER_HOST) $(COMPOSE) $(MIRROR_COMPOSE_FILES) down
+	$(LOCAL_DOCKER_ENV) $(COMPOSE) $(MIRROR_COMPOSE_FILES) down
 
 ps-local: ## 看本机依赖的容器与健康检查状态
 	@DOCKER_CONFIG=$(LOCAL_DOCKER_CONFIG) DOCKER_HOST=$(LOCAL_DOCKER_HOST) docker ps --format '{{.Names}}\t{{.Status}}\t{{.Image}}'

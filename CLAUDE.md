@@ -41,6 +41,8 @@ make up-local    # 本机起依赖：叠 mirror override + 绕 credsStore，见 
 make up-local SVC="mysql redis"  # 只起部分服务（端口/名字被别的 worktree 占时）
 make down-local  # 停本机依赖（与 up-local 同一套 config/socket）
 make ps-local    # 看本机依赖容器与健康检查状态
+make up-local-stack KB_STACK_PREFIX=xxx KB_MYSQL_PORT=… # 一次性隔离栈：真 MySQL+RustFS+Milvus 两个 project
+make down-local-stack KB_STACK_PREFIX=xxx  # 拆它（含 <前缀>_* 卷），主栈容器与卷不碰
 make lint        # ruff check
 make fmt         # ruff format + --fix
 make type        # mypy
