@@ -156,6 +156,56 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 `llm_model`）。要不要接它属 P6 之后的模型档位那一轮，前提同样是**先验一次它在真上游上的行为**
 （它与 `qwen3.7-plus` 的 tools 支持度是否一致，完全未测）。
 
+### 生成侧的量具：`probe_chat_model`（2026-12-13 步 N 落，**六格读数未取**）
+
+`src/kb/tools/probe_chat_model.py` + 75 条离线用例（`tests/test_tools_probe_chat_model.py`，
+逐文件覆盖 95%；未盖住的十八格全在两个真触网体（`make_sampler` 的取样闭包、`raw_control` 的读流行）
+和 `__main__` 守卫里——把注入缝换掉它们才是可测的，别为此去 patch 网络层凑数）。
+它回答三问、落成六格读数：目标名（默认 `qwen3.8-flash`，带 `qwen-plus` / `qwen3.7-max` 两个已知 200 的对照）
+在当前公网百炼 `DASHSCOPE_BASE_URL` 上跑不跑得通；**被 langchain 丢掉的思考期吃掉多少秒**
+（决定 `llm_first_token_timeout_seconds=15.0` 动不动）；`stream_usage=True` 的 usage-only 块、
+静默块与上游 keepalive 各是什么形状。走生产链（真 `BailianChatClient.stream` + 真 `stream_chat`，
+单一注入缝 `client=`），不新建 vendor 客户端；退 0/1/2 同 `probe_embeddings` 的口径
+（0 = 有结论，1 = 至少一问未测出，2 = 没凭据或旗标敲错，**顺序是旗标 → 配置 → 凭据**，已实测退 2 那一发）。
+
+**为什么它现在还是「量具已就位、结论没有」**：探针不读 `.env`（本仓 `.env*` 对代理禁读），
+凭据只从进程环境取，2026-12-13 本机没有导出 `DASHSCOPE_API_KEY`，所以只跑到退 2 那一步。
+连带一条被它卡住的改动：**`LLM_MODEL` 默认值没动，仍是 `qwen3.7-plus`**（`core/config.py:75`）——
+「先探针再切」是用户裁决，「只有退 0 才动」是计划原文。要读数请手工跑
+`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --production-budget`，
+拿到后把 `## VERDICT` 抄回本节，并同步 `docs/progress.md` 步 N 那一行。
+
+判读时容易写错、且已经钉进代码形状的五条口径：
+
+- **403 不是「名字不可用」**。`classify._kind_from_status` 把 404 落 `BAD_REQUEST`（算名单证据）、
+  把 **403 落 `AUTH`**（不算），而 `_REJECTING_KINDS` 只收 `BAD_REQUEST` / `CONTEXT_TOO_LONG` ⇒
+  2026-12-11 那把 key 上 `qwen3.7-plus` 的 403 `AllocationQuota` 形状会落 INCONCLUSIVE。
+  别据此去「充值列表里找一个并不存在的模型名」，403 说的是这一个模型的免费额度。
+- **我方预算判死绝不落进 REJECTED**。`StreamFailureError` 系（`FirstTokenTimeout` /
+  `StreamStalled` / `StreamEmpty`）说的是我们的超时，不是上游对请求形状说了不行；
+  这条做成了 `Measurement.__post_init__` 的**构造期不变式**（`from_deadline=True` 且判 `REJECTED`
+  即抛）而不只是文案，加一列时它会先炸而不是先骗人。
+- **宽预算测量 ≠ 生产预算判定**。矩阵跑的是 `MEASURE_POLICY = 10/120/60/300`，生产是
+  `timeout_policy_from_settings` 的 5/15/10/45；不带 `--production-budget` 时「生产会不会判死」
+  那一句是**从比出来的数推导的**，报告会写明「推导」二字，别把它读成直接读数。真要动预算，
+  抬 `first_token` 必须连带抬 `llm_total_budget_seconds=45`（`config.py:203` 有跨字段构造期闸），
+  一次问答的墙钟上界整体重定，不能只动一个数。
+- **两通道的答案不能互相顶替**。`chat.py` 口径 7 说 `reasoning_content` 在 langchain 的 delta
+  转换里就被丢掉，所以「SDK 侧没看到思考」**证明不了**「上游没发思考」——后者只有 `--with-raw`
+  那发裸 HTTP 能答（`RawRun.reasoning_frames`）。同理 keepalive 的直接读数只在
+  `RawRun.comment_lines`（langchain 不给注释行），而间隔判据 `_widest_gap` 两通道共用一条且
+  对**全部到达的行**求（含 SSE 的空白分帧行）——把空白行剔掉会把上游的保活节奏量成卡顿，
+  2026-12-13 正是这条把一个用例炸红的。
+
+- **不换环境**。探针刻意复用 `Settings.dashscope_base_url` 且**没有 `--base-url` 旗标**：目标名要量的
+  是「当前生产那一台能不能跑」，不是「哪一台能跑」。外部 demo 常指向
+  `cn-beijing.maas.qianwenaiapi.com`（token-plan 专属环境），而上面已证 key 与 base_url 必须成对来自
+  同一环境**且那台不提供 Embedding 与 Rerank** ⇒ 换环境是双凭据拆分，属 `Settings` 的独立一轮。
+
+另有一条与 `probe_embeddings`
+同源的教训在这里同样成立：**对照模型跑通不能替目标模型背书**（`switch_statement` 只认
+`thinking=off` 那一格、且按目标名前缀匹配，写法上就拒绝了越权背书）。
+
 ### 模型失败控制只有一个入口
 
 分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在

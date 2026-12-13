@@ -963,6 +963,50 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
   `attempt + 1` 的键重排，而那个后台端点今天不存在（属 P6 之后的后台面）。所以本步交付的准确说法是
   「**队列不再替一个坏文件白烧三次**」，不是「运维有办法把它救回来」。
 
+## 下一轮开工：P6 第三轮（查询侧端点）
+
+目标：把检索、问答、授权三条链接上 HTTP 入口，同时销掉三笔从 P4/P5 挂着的欠账（`qa_message`
+零写者、`ANSWER`/`CITATION_DROP`/`MODEL_CALL` 零发射方、去重命中的存在性预言机）。
+计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（用户已裁九条，含「问答出口保持流式 SSE」
+与「先探针再切 `LLM_MODEL`」两条改判）。
+
+| 步 | 交付物 | 状态 |
+|---|---|---|
+| N | `src/kb/tools/probe_chat_model.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | 已交付（**六格读数未取**，见下） |
+| O | `api/wiring.py` 四把请求期依赖 + `resolve_profile` + `POST /v1/search` | 待办 |
+| P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | 待办 |
+| Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
+| R | 去重命中改回中性话、不给 id（`docs/progress.md` 上那笔存在性预言机在此销账） | 待办 |
+| S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | 待办 |
+
+### 步 N 的读数（2026-12-13）
+
+**已实测到的**（本机，无需凭据）：
+
+- `make lint` / `make fmt` / `make type` 全绿；`uv run pytest -q` = **5000 passed / 5 skipped**
+  （上一基线 4925 + 本步新增 75 条，skip 数不变）。75 条全部离线，不发网络；
+  探针文件自身逐行覆盖 95%，缺口是那两个真触网体（口径见 `rules/model-access.md`）。
+- 探针的退出码顺序在真进程上验过一发：无凭据时 `uv run python -m kb.tools.probe_chat_model`
+  **退 2** 且第一行就是 `DASHSCOPE_API_KEY is not configured`，另附「不读 `.env`，请显式导出后重跑」；
+  `--thinking bogus` 同样退 2（旗标那道闸在凭据之前，不会让人拿手打错的字母去查 key）。
+- 三态边界是**构造期不变式**而不只是文案：`Measurement.__post_init__` 在
+  `from_deadline=True` 且判定 `REJECTED` 时抛（我方预算判死绝不算「请求形状被拒」），
+  判定 OK 却缺「第一个正文字」的读数也抛，`first_text < first_byte` 同样抛。三条各有用例。
+
+**未实测的（范围，不是遗漏）**：六格读数一个都没取，因为探针不读 `.env`（口径见
+`.claude/rules/vectorstore.md`：`.env*` 对代理禁读）而本机进程环境里没有 `DASHSCOPE_API_KEY`。
+要拿读数得由人手工跑一次：
+
+```bash
+DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_chat_model --with-raw --production-budget
+```
+
+于是本轮有一件事被这条未验项**卡住**：`LLM_MODEL` 的默认值**没动**，仍是 `qwen3.7-plus`
+（`core/config.py:75`）。计划写死「只有探针退 0 才动它」，没有读数就没有退 0。
+步 P 的真栈问答用例因此按 `server_gate` 现有四样前置门控（不新增第五样），
+并且它的红话可能是 403 `AllocationQuota` 而不是形状错——那是 `rules/model-access.md`
+2026-12-11 那条读数说的账号模式，不是本步的缺陷。
+
 ## 历史轮索引
 
 细节写进 `.claude/rules/*.md` 与本文件末尾的逐轮明细，这里只留一行「能不能信」：
