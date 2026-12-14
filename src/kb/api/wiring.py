@@ -230,8 +230,9 @@ def resolve_profile(
     且要一并决定「停用了回落默认还是报 409」——那是产品决定，不该由检索端点顺手拍。
 
     只选 `profile_id` 一列而不是整个 `KnowledgeBase` 实体：那张表有 `status` 枚举列
-    （`enum_column(KnowledgeBaseStatus)`），整实体加载会在行加载期抛裸 `LookupError`，
-    早于任何判定（规矩 11；同 `citations_rows.py` 的 CAST 口径）。
+    （`enum_column(KnowledgeBaseStatus)`），整实体加载是**两种坏法**（规矩 11）：SQLite
+    在行加载期抛裸 `LookupError`，早于任何判定；MySQL 静默折成空串——两支都必须窄读。
+    （CAST 口径同 `citations_rows.py`。）
     """
     if not kb_ids:
         return default_profile_from_settings(settings)

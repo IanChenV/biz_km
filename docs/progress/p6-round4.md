@@ -1,4 +1,4 @@
-# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~X 已交付，Y 待办）
+# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~Y 已交付，整轮收口）
 
 > 上一轮：`p6-round3.md`（步 N~S 六格）；再往前 `p6-round2.md` + `p6-round2-readings.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（四件范围问题已由用户裁定）。
@@ -16,7 +16,7 @@
 | V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态、1213 环形等待 | **已交付且已真跑**（2026-12-14，三文件 4+6+3 passed + 第 9 格 1 passed；读数在下五节） |
 | W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py`（作业进度窄读） | **已交付且已真跑**（2026-12-14，替身级 27 passed + 真 MySQL 6 passed / 1.61s；**炸出一条在册主张被否证**——见读数之一） |
 | X | TTFB 真量具（`kb/tools/probe_first_token.py` + 判定层 `_read` 一份）+ `api/chat.py:256` 补覆盖 | **已交付且已真跑**（2026-12-14，离线 78 + chat 新增 2 passed；真上游三通拿到退 0/1/2 各一发；**首字节与 meta 帧逐字相同**；`--reuse-session` **否证了首字节的 INSERT 归因**；`chat.py` 一字未改） |
-| Y | 文档闭环 + teardown 复核 | 待办 |
+| Y | 文档闭环（`docs/api.md` 并发族改口 + rules 四处 + `CLAUDE.md` + README 五处）+ 规矩 11 同步债逐处清 + teardown 三张表 | **已交付**（2026-12-14，零新真跑；债的清单与「剥掉 15 处未兑现出处标签」在闭环清单第 3 条，`kb_p6r4` **没删**——判定与理由在 teardown 一节） |
 
 ---
 
@@ -694,7 +694,7 @@ parse / acl_recompute / chunk / embed / index / acl_recompute 六条（`id 12210
   **「V~Y 待办」**，而同一提交自己写着步 V 已真跑。**没有机器闸**（`test_api_docs.py` 只管 `docs/api.md`）。
   形状与步 U 那次「文件头状态行漏改」同源：**索引里同一个事实写了两处，而改的时候按上次的记忆只动了一处**。
   往后的做法：改 `docs/progress.md` 时把两张表**当一处改**，或在台账里给「待办」那句留一个
-  跨文件可 grep 的哨兵（本轮没加闸，属步 Y 的判定）。
+  跨文件可 grep 的哨兵（**步 Y 判定：不加闸**，理由在「步 Y 未验 / 不主张」第 3 条）。
 - **本轮欠的那笔「代价」已付：拆栈要拆两个 project**（2026-12-14 步 X 收工跑完，兑现上面
   「步 X 的前置与量具」那句承诺）。`docker compose ls -a` 里本轮起过的是
   `kbstepx-srv`（config `docker/milvus.yml`），主栈 `biz_km` 与别家 worktree 的 `kbrj` 一字未动。
@@ -715,11 +715,111 @@ parse / acl_recompute / chunk / embed / index / acl_recompute 六条（`id 12210
 - **`ingest_job` id 12196 那行 `status=''` 已归因**（不再是未知现象）：那是步 W 的用例用
   `set session sql_mode=''` 造出来的脏行（同库 `kb_p6r4`，见上面「步 W 未验」最后一条），
   不是 MySQL 8.4 自己把枚举列写成空串。步 X 清坐标时顺手回读撞到它，所以在这里点名挂着，
-  免得下一轮把它当新现象再查一遍。**它仍在库里**——scratch 库随拆栈一起处理，不做定向清理。
+  免得下一轮把它当新现象再查一遍。**它仍在库里**——步 Y 复核时把这句「scratch 库随拆栈一起处理」
+  **判作废**：那枚库在主栈 `kb-mysql` 里，而主栈不许碰，所以它不会随任何一轮的拆栈自己走；
+  处置已升级成交给用户裁的运维项（见下面 teardown 一节）。
 - **把 stderr 丢进 `/dev/null` 的查询不是「空结果」而是「没查」**（步 X 同一条流程债）：
   一次 `docker exec mysql mysql -e ...` 里 `chunk.document_version_id` 拼错列名，
   真话是 `Unknown column ...`，被 `2>/dev/null` 吞掉后读成「库里没有块」，进而差点把
   「语料切出 3 块」这条读数写成 0。此后跑真库对账一律**不吞 stderr**，且先 `describe` 再取列。
 - **`CLAUDE.md:197` 那句「未收口条目不在文件末尾」对 `ingest.md` 不成立**（它的
   「### 仍未落的」就是最后一节，2026-12-13 步 I 起就这样）。本轮照它所属小节续写，没做搬迁；
-  要么改 CLAUDE.md 那句措辞、要么把 ingest.md 那节挪进正文，属步 Y 的判定。
+  要么改 CLAUDE.md 那句措辞、要么把 ingest.md 那节挪进正文。**步 Y 选前者**：那句话的本意是
+  「别按位置找」而不是「不许有最后一节」，而搬动会打断若干指向小节名的指针（判定全文在闭环清单第 4 条）。
+
+---
+
+## 步 Y 的闭环清单（文档口径收口，零代码改动）
+
+顺序照 `kb-round-closure`：索引 → 本台账 → rules → `docs/api.md` → `CLAUDE.md` → README。
+**改动全部落在文档与 docstring**；`src/` 那 18 个文件只有注释与 docstring 变化（下面第 3 条给机器证明）。
+
+1. **`docs/api.md` 的并发族条目改口**（`:900-913`）。此前它写着「按裁决整族排除」，那句话本轮作废——
+   改成「已拿到读数」并列四件量具（`test_worker_processes_mysql.py` / `test_worker_lease_mysql.py` /
+   `test_ingest_hop_race_mysql.py` / `test_api_documents_race_rustfs.py`）+ **仍未量的三件逐条点名**
+   （真进程里心跳线程推 `locked_at`、handler 体内的并发、INDEX 那一支 `rejected`）+ 三条出路属第五轮裁决。
+   那句「不是没跑过，而是没跑这一族」因此**改了判**：它现在说的是没跑**某个交叠面**，不是整族。
+2. **rules 回填四处 + 一处故意不改**：
+   - `acl.md:143-148` 规矩 11 那句收窄成分方言，并写明**空串那一支在 `user.role` 上没单独量过**
+     （它是 `ingest_job.status` 那格读数的同一机制，别当本列的实测引用）。
+   - `indexing.md` 跨层规矩段拆两支（含「而是**根本不发生**」）、`cast(..., String())` 的理由改为
+     两支并列、`knowledge_base.status` 那句同样两支。
+   - `workers.md:249-252` 窄读理由改方言并列；`:375-377` 那句自相否证收窄为「PARSE / CHUNK 两支
+     步 L 已落真库，**仍未落的是 INDEX 那一支 `active_version_conflict`**」——它此前与同文件
+     「步 L 的 L1」那节互相否证，`CLAUDE.md` 现状段还专门写了「已作废」。
+   - `environment.md` 新增一条拆栈读数（`compose ls -a` 才看得懂 project ↔ config 归属；`down`
+     同样要带 `-p` + `--env-file`；**`down` 删容器与网络但不删命名卷**，所以「孤儿只剩网络」只适用于
+     `down-local-stack` 那一型）。
+   - **故意不改**：`workers.md:286`「窄读去 cast → 1 红（红话正是裸 `LookupError`）」。那是 SQLite
+     上的一次真读数记录，不是普适主张；把它「修正」成两支会抹掉一条实测的出处。**读数照原样留着，
+     主张才收窄**——这一处如果顺手批量替换就会改错。
+3. **规矩 11 的批量同步债已清，且分两层复核**（28 处候选，逐处判定，无 sed / 无正则替换）：
+   - 26 处改（`src/` 18 个文件的 docstring 与注释）、2 处判**不动**：`workers/runner.py:249` 那枚
+     `LookupError` 是代码（「kind 没有 handler」的自抛，与枚举读路径无关）；
+     `services/ingest/progress.py:31` 早已写明两支并带真库出处。
+   - **我在复核里剥掉了 15 处未兑现的出处标签**：那批改写把「2026-12-14 真库读数」挂在了
+     `chunk.kind` / `document_version.status` / `user.role` / `acl_grant.principal_type` 等列上，
+     而**真库那格只量过 `ingest_job.status`**。按规矩 10（码之间不许互相顶替）与规矩 24，
+     「同一机制」不能写成「本列实测」——一律改成 `规矩 11` 指针，出处只留在 `progress.py` 与
+     `CLAUDE.md` canonical 两处。同批补了一处漏网：`citations_rows.py:167` 的 `live_titles`
+     只说了 SQLite 那半，现改成两支（「SQLite 侧没有 500 的面，MySQL 侧也没有静默空串混进引用集的面」）。
+   - **机器证明「只动了 docstring」**：把每个文件的模块/类/函数 docstring 常量置空后比对 AST 转写
+     （`ast.parse` + `ast.dump`），18 个文件与 `HEAD` 逐字节相同 ⇒ 语句结构、字面量、签名一处未动。
+     这条比人工扫 diff 强，且它挡的正是这一族最怕的「顺手改了行为」。
+   - 四道门禁复跑（含上面那两处收口）：`ruff check` 全过、`ruff format --check` 355 files already
+     formatted、`mypy src` 178 文件无问题、`pytest -q` **5300 passed / 15 skipped / 88.88s**
+     ——与步 X 的 passed/skipped 计数一字不差（墙钟仍不是口径：同一棵树本轮读到 77.52 / 88.88 / 154.16s）。
+4. **`CLAUDE.md` 三处**：现状段补步 X（探针、首字节与 meta 帧逐字相同、`--reuse-session` 那条否证、
+   `chat.py:256` 升成用例保证）与「债已清」；仍在后面那串补上**真进程里心跳推 `locked_at`** 与
+   handler 体内并发两件；`:204-206` 那句「未收口条目绝大多数不在文件末尾」补上判定——
+   **`rules/ingest.md` 是例外**（它的「### 仍未落的」自 2026-12-13 步 I 起就是最后一节），
+   本轮选择**改 CLAUDE.md 的措辞、不搬那一节**：搬动会打断若干指向小节名的指针，而那句话的本意
+   是「别按位置找」，不是「不许有最后一节」。
+5. **README 五处过期断言**：`:27`「今天还没有任何端点读 `ingest_job`」与 `:43` 自相矛盾 → 改为指针；
+   `:52`「**仍未跑过的是并发那一半**」→ 改成第四轮已拿到读数 + 未量三件点名（这是本轮最后一次
+   与代码冲突的 README 断言，`grep` 复扫为空）；`:132-139` `api/chat.py` 95%→**97%** 并写明
+   256 / 259-260 已由步 X 钉住、剩 283 / 294-295 不是判据欠账；`:141-146` grants 那段由「仍未验」
+   换成步 V 的两格真库读数；skip 段由「8 条 / 八枚 / 六个 server」重写为 **15 条 / 十五枚**
+   （含 server 那五行里 `[2]` 是 P4/P5 共用一句理由）并保留「跑过一次 ≠ 已验完」。
+6. **散文计数复扫**（无机器闸那四处）：`grep -rn "九个端点\|九枚端点" docs/ README.md tests/ .claude/ CLAUDE.md`
+   → 只剩两处**描述这次改动本身**的句子（本台账步 W 那条验收记录、`rules/http-entry.md` 步 W
+   的连带必改清单），断言式的「九个」已空；`grep -rn "读作业进度" docs/api.md` → 零命中（文首那句
+   「今天也没有读作业进度的端点」随步 W 删除，新那节用的是端点名）。
+
+## 步 Y 的 teardown 复核（三张表，2026-12-14 收工时重跑）
+
+`docker ps -a` / `docker volume ls` / `docker network ls` 里**没有任何本轮前缀**
+（`kbstep*`、`kbp6` 均零命中）。在场的是：
+
+| 件 | 归属 | 判定 |
+|---|---|---|
+| `kb-mysql` / `kb-redis` / `kb-rustfs`（+ `biz_km_*` 三枚卷、`biz_km_default` 网络） | 主栈 project `biz_km` | **不许碰**，本轮全程复用未新建 |
+| `kbrj-standalone-1` / `kbrj-rustfs-1` / `kbrj-etcd-1`（+ `kbrj_*` 三枚卷、`kbr` 网络） | 另一个 worktree 的 project `kbrj` | 同上，一字未动 |
+| `rustfs-meta` | **不属于任何 compose project**：`docker inspect` 无 project 标签，创建于 **2026-12-08 08:00** | 早于本轮，不是残留。核过再判：本轮前缀全是 `kbstep*` |
+
+`docker compose ls -a` 只有 `biz_km running(3)` 与 `kbrj running(3)` —— `kbstepx-srv` 已不在表内，
+兑现步 X 那笔「拆栈要拆两个 project」的账。
+
+**`kb_p6r4` 没有删**，这是一个判定而不是遗漏：它是本轮真库读数的**证据本体**（台账点名了
+`12196`、`12210..12215` 等行号与 `status=''` 那枚脏行），而计划的授权措辞是「核残留 + 临时产物
+`rm -P`」，不含删库。且它**不随本轮拆栈消失**——它在主栈 `kb-mysql` 容器里，而主栈不许碰，
+所以步 W 那句「scratch 库随拆栈一起处理」当场作废：**它不会随任何一轮的拆栈自己走**。
+⇒ 登记为**运维项交给用户裁**：留着（占主栈几十 MB，且是下一轮并发格的现成靶子）或定向
+`DROP DATABASE kb_p6r4`。本轮两边都不做。
+
+**临时产物**：`/tmp/probe_enum{,2,3,4}.py`（步 W 那格方言探针）、`/tmp/stepy_ast_check.py`、
+`/tmp/stepy_strip_provenance.py`、`/tmp/stepy_files.txt` 全部 `rm -P`。
+`/tmp` 里另有 Dec 13 那批（`kbstepp.env`、`kbA_*.py`、`cov_stepp.log` 等）属第三轮，
+**本轮不清**——不是我建的就不顺手删，要清该由建它的那一轮或用户点名。
+
+## 步 Y 未验 / 不主张
+
+- 本轮**没有新跑任何真依赖用例**（步 Y 是文档闭环）。台账里所有「已真跑」仍指步 T~X 各自那几通。
+- `kb_p6r4` 的处置未定 ⇒ 本轮的并发读数**不可复现第二次**（要复现得先升库或改名）；这条挂在
+  下一轮开工第一步，而不是已交付项。
+- `docs/progress.md` 两张表**仍无机器闸**：本轮的判定是**不加闸**（它是索引，事实住在本台账；
+  为一个散文加 AST 闸等于给文档再开一份真值源），改成口径「改 `docs/progress.md` 时把两张表当一处改」，
+  已写在上面「运维账与流程账」第 2 条。
+- rules 的收窄只覆盖**本轮点名的位置**。`grep -rn "LookupError" src/` 现在每一处要么两支并列、
+  要么是代码本身（`runner.py:249`），但**`docs/progress/p6-round2-readings.md` 等历史台账里的旧措辞
+  没改**——历史记录按当日认知留档，改它会伪造「当日就知道」的假象。要读现在的主张看 `CLAUDE.md` 规矩 11。

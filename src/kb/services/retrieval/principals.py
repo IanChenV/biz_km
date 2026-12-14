@@ -22,9 +22,11 @@
    表现为「所有人都查不到」，而权限代码看起来是对的。
 2. **本层自己补自反闭包行**。同步侧漏写 `(x, x, 0)` 时，只按 `ancestor_id` 查会得到
    「本部门的人看不见本部门文档」。正确性不能押在闭包表完整上，所以种子部门无条件并入。
-3. **`user` 逐列读，认不出的 `status` 停权**。`select(User)` 的整体加载会在行加载期因
-   `role / status / source` 三个 `enum_column` 抛 `LookupError`（实测），脏一行就是这个人的
-   每次检索 500；`status` 走 `cast(..., String)` 取回后才能落到 fail-closed 那条分支上。
+3. **`user` 逐列读，认不出的 `status` 停权**。`select(User)` 的整体加载因
+   `role / status / source` 三个 `enum_column` 在两种方言上是两种坏法（规矩 11）：SQLite
+   在行加载期抛 `LookupError`（实测），脏一行就是这个人的每次检索 500；真 MySQL 不抛，
+   静默折成空串（规矩 11 的 MySQL 那支）；`status` 走 `cast(..., String)` 取回后才能落到
+   fail-closed 那条分支上。
    方向选停权不选放行：脏 `status` 换来越权比换到「这个人查不到」贵得多。但**用户可见文案
    与 `left` / `disabled` 同一句**——分成两句就让调用方能探测「这行数据脏了」，区分只进
    log-only 的 `detail`。本层其余四条查询（归属表 / 闭包表 / 判活 / 标签归属）只取整型 id 列，
@@ -115,8 +117,9 @@ def _load_user(session: Session, *, tenant_id: int, user_id: int) -> _UserFacts:
 
     **不** `select(User)`：`user` 表上 `role / status / source` 三列都是 `enum_column`，
     整体加载时行加载器会在**加载期**抛 `LookupError`（实测），一条脏行就把这个人的每次检索
-    变成 500，而下面的 fail-closed 分支根本走不到。`status` 因此走
-    `cast(..., String)` 取回原始串；CAST 的输出只在 SQLite 上验过，MySQL 8.4 上未实测。
+    变成 500，而下面的 fail-closed 分支根本走不到；MySQL 那支换成静默空串（模块口径 3、
+    规矩 11）。`status` 因此走 `cast(..., String)` 取回原始串；CAST 的输出只在 SQLite 上
+    验过，MySQL 8.4 上未实测。
     """
     row = session.execute(
         select(

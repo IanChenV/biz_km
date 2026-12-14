@@ -898,10 +898,19 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
 - 文档管理的其余端点（读、列表、重解析、删除）与 `knowledge_bases` 的读写端点
-- **导入链的并发族**：两个常驻 worker 并跑、PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态。
-  2026-12-13 步 L 把「上传真字节 → 能被引用」整条链在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 +
-  真百炼上跑通了（`tests/test_mainline_stack_server.py`，受四样前置门控，默认 skip），
-  但**按裁决整族排除并发那一维**，所以这里不是「没跑过」而是「没跑这一族」
+- **导入链的并发族：2026-12-14 第四轮已拿到读数，未量的逐条点名在下面**（此前它是「按裁决整族排除」，
+  那句话已作废）。四格量具都在真 MySQL 8.4 上跑过，默认 skip、受门控：
+  `tests/test_worker_processes_mysql.py`（三个真子进程并跑：领取集合两两不相交、SIGTERM 打断、
+  崩在半路的租约被下一进程 `reclaimed` 而不是 `failed`）、`tests/test_worker_lease_mysql.py`
+  （双持有者心跳互不踩，进程内两条真连接）、`tests/test_ingest_hop_race_mysql.py`
+  （PARSE / CHUNK 的谓词竞态与交错写块）、`tests/test_api_documents_race_rustfs.py`
+  （并发上传同摘要 → **两篇文档、两条 PARSE 键、全程零报错**，去重窗口第一次有形状）。
+  逐条读数与「哪句话被实测否证了」在 `docs/progress/p6-round4.md`。
+  **仍未量的三件**：真进程里心跳线程把 `locked_at` 推前（`main(argv)` 没有间隔/时钟缝，
+  要证得先给运维面加旋钮，属独立裁决）；PARSE / CHUNK **handler 体内**的并发（子进程那格证的是
+  领取层，体内的读写交错是双连接那格的形状证明）；INDEX 那一支的 `rejected`（见上面错误码表说明）。
+  **本轮只拿读数、不改判据**：并发去重那格的三条出路（唯一索引 / 锚点行 `FOR UPDATE` /
+  对象存储侧幂等）会动规矩 14 的键作用域，属第五轮的裁决
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路

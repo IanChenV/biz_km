@@ -132,7 +132,8 @@ class _VersionSlot:
     """PARSE 需要的 `document_version` 那几列，写之前的快照。
 
     只装「判入口」与「判重解析」用得上的字段；`status` 是**原始串**而不是枚举成员——脏值要能
-    走到 `unrecognized_status` 那条 409 上，而不是在行加载期抛裸 `LookupError`（规矩 11）。
+    走到 `unrecognized_status` 那条 409 上，而不是交给行加载器：SQLite 那支抛裸
+    `LookupError`，MySQL 那支静默折成空串（规矩 11）。
     """
 
     status: str

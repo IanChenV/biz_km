@@ -83,10 +83,11 @@ def require_grant_admin(session: Session, *, tenant_id: int, user_id: int) -> No
 
     **全仓第一次读 `user.role`**，因此形状照 `materialize._read_document_facts`：
     `select(cast(User.role, String()))` 取窄列，不 `session.get(User, …)`。理由是规矩 11——
-    枚举列的读路径在**行加载期**抛裸 `LookupError`，而 `core/errors.py` 只映射 `AppError`，
-    于是「DBA 手工往 role 列塞了一个新值」会变成用户侧 500。窄列 + 自己 `UserRole(...)`
-    把那个意外变成一条**可归因的 403**（`unrecognized_role` 进 detail），且顺手避开加载
-    整行带来的 `phone_digest` 等无关列。
+    枚举列的读下场**分方言两种**：SQLite 在**行加载期**抛裸 `LookupError`，而 `core/errors.py`
+    只映射 `AppError`，于是「DBA 手工往 role 列塞了一个新值」会变成用户侧 500；MySQL 那支
+    不抛、静默折成空串（机制在 `ingest_job.status` 上量过，本列未单独实测，见
+    `rules/acl.md`）。窄列 + 自己 `UserRole(...)` 把**两支**意外都变成一条**可归因的 403**
+    （`unrecognized_role` 进 detail），且顺手避开加载整行带来的 `phone_digest` 等无关列。
 
     与身份层的分工：那层判「你是谁」（401/403 的**存在性**），这里只判「够不够格」。
     所以这里**不重复** `status` / `left_at` 那套裁决（`api/identity.py` 口径：绝不重复查询层

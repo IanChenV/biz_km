@@ -247,8 +247,9 @@ MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以那一条的�
    50 MiB 下载。`tests/test_workers_parse.py::test_a_version_beyond_this_hop_is_refused_without_reading_bytes`
    断的是 `storage.names() == []`（一次存储调用都不发）。
 3. **两处窄读 + `cast(..., String())`**（version 与 document），绝不加载实体。`document_version.status` /
-   `document.status` 都是 `enum_column`，整实体读让枚举外的脏值在**行加载期**抛裸 `LookupError`
-   （规矩 11），而 `core/errors.py` 只映射 `AppError`。脏值走 409 且 `reason="unrecognized_status"`，
+   `document.status` 都是 `enum_column`，整实体读让枚举外的脏值在**行加载期**就出事（规矩 11，
+   2026-12-14 起那一支分方言：SQLite 抛裸 `LookupError` 而 `core/errors.py` 只映射 `AppError` ⇒ 500，
+   真 MySQL 静默折成空串 ⇒ 零报错且它不等于任何一档）。脏值走 409 且 `reason="unrecognized_status"`，
    不许落到 `VersionStatus(...)` 的 `ValueError`（那是我方 bug 的形状）也不许落到 `require_entry`
    （那条会把脏值当成一个档来报「不能在此开始」）。document 只取位置四列 + `mime_type`；位置列**空串
    与纯空白算缺**（只判 `is None` 挡不住 `object_key=""`，走到桶侧报「对象不存在」，指不回坐标从没落住）。
@@ -371,8 +372,12 @@ SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳�
 错话）；交错撞法**最先撞到的不是唯一索引而是 1205**，只有读视图先在 A 提交前建立才轮到 1062；
 块翻转与下游 EMBED 排出在**同一个提交**里（提交前另一条连接两件都看不见）——那句「窗口有多长」在
 本档只能证到形状，真 EMBED 结算那一半属 `*_server.py`。**仍未收口**的是下面那条 `rejected`。
-`rejected` 这一档现在是三个 handler 能产出的（PARSE / CHUNK / INDEX，2026-12-13 起），
-**仍一次都没在真库上落过**。逐条见
+`rejected` 这一档现在是三个 handler 能产出的（PARSE / CHUNK / INDEX，2026-12-13 起）。
+**「一次都没在真库上落过」这句到 2026-12-13 步 L 就不再成立，收窄成只剩一支**：
+PARSE 与 CHUNK 两支的 `rejected` 各在真 MySQL 8.4 + 真 RustFS 上落过（步 L 的 L1/L2，
+`CLAUDE.md` 现状段那句「已作废」记的就是这件事）；**仍未落的是 INDEX 那一支**
+（`active_version_conflict`，要造「同文档已有另一现役版」的形状，四道闸的入口条件在替身级证过）。
+逐条见
 `docs/progress/p6-round2.md` 的「CHUNK 的替身级边界」与 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
 
 ### EMBED 结算后同事务排最后一跳（`workers/hop_embed.py:_queue_index`，2026-12-13 步 K）

@@ -235,6 +235,8 @@ def _require_pairing(slot: _VersionSlot, *, document_id: int, version_id: int) -
 
 def _require_known_status(status_raw: str, *, version_id: int) -> VersionStatus:
     """枚举外的值报 409 并指名「读不懂」，不许落到裸 `LookupError` 或 `ValueError`（规矩 11）。
+    MySQL 是另一支：不窄读的话行加载不抛、脏值静默折成空串（规矩 11 的 MySQL 那支），
+    窄读 + 这一道判定才是把那种沉默翻回可归因 409 的地方。
 
     与「档位合法但不在入口集」分两支（规矩 10）：前者要去查是谁绕过 ORM 写了这一行，
     后者是链路的正常时序。`require_entry` 收到脏值会把它当成一个合法档去比，那句话说的是

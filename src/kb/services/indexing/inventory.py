@@ -65,10 +65,11 @@ def read_document_chunk_truth(
        另一侧没筛」会被 diff 成漂移。更重要的是：`is_active` 恰是 `stale_visibility` 那条要
        找的列，在这里当过滤条件用，那个形状就永远进不了视野——而它是
        `tests/test_mainline_lite.py` 第 3 条用例真立过的鬼。
-    3. **逐列取数，不加载实体。** `chunk.kind` 是 `Enum` 列，行加载期遇到枚举外的值抛裸
-       `LookupError`（`sqlalchemy/sql/sqltypes.py:1895`），而 `core/errors.py` 只映射
-       `AppError`——对账会炸成「未知异常」，而它正是被派来找数据不一致的。四列里没有 `kind`，
-       连 `cast(..., String())` 都不必（CLAUDE.md「枚举列的读路径」三种出路里的第一种）。
+    3. **逐列取数，不加载实体。** `chunk.kind` 是 `Enum` 列，枚举外的值在行加载期是两种坏法
+       （规矩 11）：SQLite 抛裸 `LookupError`（`sqlalchemy/sql/sqltypes.py:1895`）而
+       `core/errors.py` 只映射 `AppError`——对账会炸成「未知异常」，而它正是被派来找数据
+       不一致的；MySQL 静默折成空串（规矩 11 的另一支）——连这声炸都没有。四列里没有
+       `kind`，连 `cast(..., String())` 都不必（CLAUDE.md 规矩 11 三种出路里的第一种）。
     4. **空清单返回空元组，不报错。** 「有主体集但一块都没有」是合法中间态（新文档还没跑
        EMBED，或上一版刚被摘掉）。在这里抛 409 会让一篇卡住的文档带走整轮扫描的读数——
        对账是批量工具，它的每篇文档都要产出一个结论，哪怕那个结论是 `INCONCLUSIVE`。

@@ -12,7 +12,10 @@
 `select(Chunk)` 这类整体加载由 SQLAlchemy 的行加载器把 `chunk.kind` 送进 `Enum` 的结果
 处理器，遇到枚举外的取值**在加载期**就抛 `LookupError`（本机 SQLite 实测：
 `'ghost' is not among the defined enum values. Enum name: chunkkind`）。那一抛比调用方
-任何判定都早——一条脏行不是丢一条，而是把整批引用装配变成 500。而且这不是理论风险：
+任何判定都早——一条脏行不是丢一条，而是把整批引用装配变成 500。**这句只对 SQLite 成立**：
+真 MySQL 的行加载不抛，`mysql.ENUM` 把成员外的值静默折成空串（CLAUDE.md 规矩 11；机制量在
+`ingest_job.status` 上，见 `services/ingest/progress.py` 的模块口径三）——500 换成零信号，
+只能窄读这一点两支都一样。而且这不是理论风险：
 SQLite 侧那列本就是普通 VARCHAR（SQLAlchemy 的 `Enum` 默认不生成 CHECK，实测建表 DDL
 里没有），MySQL 非 strict 的 `sql_mode` 会把枚举外的值写成空串，再加上「代码里枚举收窄了、
 库里还留着旧取值」，三条路都能造出读不出来的行。
@@ -144,9 +147,10 @@ def active_version_ids(session: Session, version_ids: Sequence[int]) -> frozense
     缺失与 inactive 在这里合并成同一个答案：对引用而言两者都是「这一版对外不生效」。
 
     这里**不**受枚举列加载问题影响，是有意选择的形状而非疏漏：只 select `DocumentVersion.id`，
-    `status`（同为 `enum_column`）根本不进结果集，行加载器无从触发 `LookupError`。
-    判活只需要 `is_active`，`status` 的语义（PENDING / READY / FAILED）与「能不能引用」无关，
-    把它取回来只会新增一条「脏 status 让整批引用 500」的暴露面。
+    `status`（同为 `enum_column`）根本不进结果集，规矩 11 的两支下场（SQLite 的
+    `LookupError`、MySQL 的静默空串）都无从触发。判活只需要 `is_active`，`status` 的语义
+    （PENDING / READY / FAILED）与「能不能引用」无关，把它取回来只会新增一条
+    「脏 status 让整批引用 500（MySQL 侧则是沉默）」的暴露面。
     """
     if not version_ids:
         return frozenset()
@@ -161,7 +165,8 @@ def live_titles(session: Session, document_ids: Sequence[int]) -> dict[int, str]
     """未软删文档的标题。不在结果里就等于「不可引用」，不再区分软删与缺失。
 
     同 `active_version_ids`：只取 `id / title`，`Document` 上那三个枚举列
-    （`source / status / acl_level`）不进结果集，因此没有脏枚举导致装配 500 的面。
+    （`source / status / acl_level`）不进结果集，因此规矩 11 的两支下场都不在：SQLite 侧没有
+    脏枚举把装配打成 500 的面，MySQL 侧也没有静默空串混进引用集的面。
     """
     if not document_ids:
         return {}
@@ -181,9 +186,10 @@ def materialized_principals(
     别人的授权读进本进程再丢掉。
 
     `principal_type` 走 `cast(..., String)` 而不是直接选列：那列的 ORM 类型是
-    `Enum(PrincipalType)`，读到枚举外的值会先抛 `LookupError`（实测），于是
-    `_compose_principal` 的 fail-closed 分支**永远到不了**。取回原始串才让「读不懂就丢
-    这一条」成为事实而不是承诺。
+    `Enum(PrincipalType)`，读到枚举外的值会先抛 `LookupError`（本机 SQLite 实测），于是
+    `_compose_principal` 的 fail-closed 分支**永远到不了**；MySQL 那支更安静——不抛，
+    静默折成空串（规矩 11）。取回原始串才让「读不懂就丢这一条」
+    成为事实而不是承诺。
     """
     if not document_ids:
         return {}

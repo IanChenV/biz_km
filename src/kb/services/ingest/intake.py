@@ -34,10 +34,11 @@
   不是 API 面」）。
 - **数据边界错误 → `AppError` 子类**。413 超上限 / 422 空正文 / 422 文件名 / 404 知识库不存在 /
   409 知识库不可写 / 403 上传人查无此人 / 415 格式探测不过。
-- **枚举列的脏值 → 不在这个模块炸**。`KnowledgeBase.status` 是 `enum_column`，整实体加载会在
-  **行加载期**抛裸 `LookupError`（CLAUDE.md「枚举读路径」那条），所以那一处走
+- **枚举列的脏值 → 不在这个模块炸**。`KnowledgeBase.status` 是 `enum_column`，整实体加载是
+  **两种坏法**（CLAUDE.md 规矩 11）：SQLite 在**行加载期**抛裸
+  `LookupError`，MySQL 静默折成空串——所以那一处走
   `select(cast(col, String()))` 窄读，脏值原样走到 409 `unrecognized_status` 上——把一条历史脏值
-  变成 500「未知异常」，比把脏值本身报出去难查得多。`DocumentVersion.status` 这一支更省事：
+  变成 500「未知异常」或沉默，都比把脏值本身报出去难查得多。`DocumentVersion.status` 这一支更省事：
   **2026-12-13 中性化之后命中判据压根不读它**（只判存在），于是它既不会在这里炸，也不会被回出去。
 
 两条与相邻模块的分工：
@@ -430,7 +431,8 @@ def _require_writable_kb(session: Session, *, kb_id: int, tenant_id: int) -> Non
     """知识库必须在本租户下存在、未删、且是 active。
 
     窄读而不是 `session.get`：`status` 是 `enum_column(KnowledgeBaseStatus)`，整实体加载会让
-    一条脏值在行加载期抛裸 `LookupError`（→ 500，且没有任何线索指向「这一行的枚举落在成员外」）。
+    一条脏值分方言坏事（规矩 11）：SQLite 在行加载期抛裸 `LookupError`
+    （→ 500），MySQL 静默折成空串（→ 零信号）——两支都没有线索指向「这一行的枚举落在成员外」。
     `cast(..., String())` 拿原始串，脏值因此能走到下面那条 `unrecognized_status` 的 409 上。
 
     「不存在」与「跨租户」同句（404）——与身份那一族同理，可枚举性只对探测有意义，
@@ -467,7 +469,8 @@ def _resolve_owner_dept(session: Session, *, uploader_id: int, tenant_id: int) -
 
     走窄读（`select(User.id, User.primary_dept_id)`）而不是 `session.get(User, ...)`：
     `User.status / role / source` 三列都是 `enum_column`，整实体加载会让一条脏值在**行加载期**
-    抛裸 `LookupError`（→ 500），而这里要判断的事实里没有一个是那三列。
+    坏事（SQLite 抛裸 `LookupError` → 500；MySQL 静默折成空串 → 零信号，规矩 11），
+    而这里要判断的事实里没有一个是那三列。
 
     两条判据的**不对称**是刻意的：
 
@@ -537,8 +540,8 @@ def _has_duplicate(session: Session, *, kb_id: int, tenant_id: int, file_sha256:
     - **不看 `DocumentVersion.status`**：FAILED 也算命中。同样的字节重传一百次还是一百次
       失败，而「让运维重跑这一版」是后台 retry（`attempts + 1`，见 `keys.py` 为什么键里带轮次），
       不是这里再排一条作业。调用方看不出它卡在哪一档，这是中性化的已认代价。
-      顺带一条：这一列是 `enum_column`，**不加载实体**就不会在行加载期抛裸 `LookupError`
-      （CLAUDE.md「枚举读路径」），脏值因此既炸不了也出不去。
+      顺带一条：这一列是 `enum_column`，**不加载实体**就绕开了规矩 11 的两支下场
+      （SQLite 的行加载期裸 `LookupError` 与 MySQL 的静默空串），脏值因此既炸不了也出不去。
     - **软删的文档不算命中**：读端已经把它藏了，回一个「已存在」指向用户看不见的行，
       表现就是「我明明删了，为什么传不上去」。那一行的字节留在存储里，是删除流程的代价，
       不是这里的判据。

@@ -9,9 +9,10 @@
 1. **只 flush，不 commit。** 提交点是 `api/chat.py` 的 answer 线程（规矩 5 的两处之一，
    由 `tests/test_app.py` 的 AST 配额表钉住）。这里出现 `commit()` 就是第三个提交点，
    而「服务层自己提交」正是 `db_sync.py` 决定 2 花了一整段挡掉的东西。
-2. **读会话只 `select(QaSession.id)`，不加载实体。** `channel` 与 `role` 是枚举列，
-   行加载期会对外部取值抛裸 `LookupError`，而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500
-   （规矩 11）。归属判定只需要「有没有这一行」，那就只取那一个整数。
+2. **读会话只 `select(QaSession.id)`，不加载实体。** `channel` 与 `role` 是枚举列，外部取值
+   在行加载期是两种坏法（规矩 11）：SQLite 抛裸 `LookupError` 而
+   `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500；MySQL 静默折成空串 ⇒ 零报错。
+   归属判定只需要「有没有这一行」，那就只取那一个整数。
 3. **序号靠回读，不靠 rowcount，也不靠 `+1` 猜**（规矩 12）：`FOR UPDATE` 锁住父会话行之后
    `coalesce(MAX(ordinal), -1) + 1`。锁是这条的正确性来源——没有它，同一会话的两个并发请求
    会算出同一个序号，然后**其中一发**在 `(session_id, ordinal)` 唯一约束上撞死。

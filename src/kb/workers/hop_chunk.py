@@ -138,7 +138,8 @@ class _VersionSlot:
     """CHUNK 需要的 `document_version` 那几列，写之前的快照。
 
     `status` 是**原始串**而不是枚举成员——脏值要能走到 `unrecognized_status` 那条 409 上，而不是在
-    行加载期抛裸 `LookupError`（规矩 11）。四列 IR 坐标原样带着，`_ir_location` 只判「有没有」。
+    行加载期抛裸 `LookupError`（MySQL 那支是不抛的静默空串，规矩 11 的两支，同
+    `hop_parse._VersionSlot`）。四列 IR 坐标原样带着，`_ir_location` 只判「有没有」。
     """
 
     status: str

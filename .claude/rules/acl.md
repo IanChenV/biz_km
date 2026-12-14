@@ -141,9 +141,13 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   当场升成全局管理员，那是**扩权**，且是放行时看不出、只有越权事后才看得见的那一种（未收口项见下）。
   `auditor` 同理：它的既有语义从没承诺过能改授权。
 - **全仓第一次读 `user.role`，因此必须走窄列**：`select(cast(User.role, String()))`，
-  不 `session.get(User, …)`。规矩 11 在这一列的形状是「DBA 手工塞一个新值 → 行加载期裸
-  `LookupError` → 用户侧 500」，而窄列 + 自己 `UserRole(...)` 把同一个意外变成一条**可归因的 403**
-  （`unrecognized_role` 进 detail）。范例同 `materialize._read_document_facts`。
+  不 `session.get(User, …)`。规矩 11 在这一列的形状是**分方言的**（canonical 在 CLAUDE.md 那条）：
+  DBA 手工塞一个新值，SQLite 在行加载期抛裸 `LookupError` → 用户侧 500，真 MySQL 则由
+  `mysql.ENUM` 静默折成空串且零报错。**空串那一支在 `user.role` 上没单独量过**——它是
+  `ingest_job.status` 那格真库读数（2026-12-14 步 W）的同一机制，别当本列的实测引用。
+  窄列 + 自己 `UserRole(...)` 把**两支**都收进同一条可归因的 403
+  （`unrecognized_role` 进 detail）——少了「自己判」那半步，MySQL 侧只剩沉默。
+  范例同 `materialize._read_document_facts`。
 - **闸内三种失败共用一句话，但不与身份层同句——承重的是次序**：
   「查无此人 / 角色不够 / 角色列读不懂」若是三种话术，调用方就能拿响应文案**枚举租户内角色分布**；
   而「该用户无权修改文档授权」与身份层那句「用户不存在或不属于本租户」**刻意分开**——

@@ -188,8 +188,9 @@ def _read_document_facts(session: Session, *, tenant_id: int, document_id: int) 
     2. **`with_for_update()`**：同一文档的两个 ACL 作业（改档位与加授权几乎同时到达）不该互相
        穿插。SQLite 上它是 no-op，真串行要在 MySQL 8.4 上复验（与 `claim.py` 同先例）。
     3. **`acl_level` 走 `cast(..., String())` 逐列取原始串**，不在行加载期过 `Enum` 结果处理器：
-       那会抛裸 `LookupError`，而 `core/errors.py` 只映射 `AppError`（CLAUDE.md「枚举列的读路径」，
-       2026-12-08 在 indexing 与 retrieval 各炸过一次）。
+       SQLite 上那会抛裸 `LookupError`，而 `core/errors.py` 只映射 `AppError`（2026-12-08 在
+       indexing 与 retrieval 各炸过一次）；MySQL 上则不抛、静默折成空串（CLAUDE.md 规矩 11）
+       ——两支都必须窄读。
     4. **作者取 `created_by`**：`Document` 没有 `owner_user_id` 列，「谁能看见自己的文档」这条基线
        用的就是导入者。`DocumentAclInput.owner_user_id` 是那个概念在表单上的名字，别以为这里读
        错了列。

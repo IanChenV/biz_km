@@ -183,7 +183,8 @@ def resolve_document_id(session: Session, *, job: ClaimedJob, version_id: int) -
     的 `_require_target` 直接改表，现读会把它悄悄修好而没人知道库里有过这么一行。
 
     现读那一条只取 `document_id` 一个 int 列，不加载实体——`document_version.status` 是
-    `enum_column`，整实体读会在行加载期抛裸 `LookupError`（CLAUDE.md「枚举列的读路径」）。
+    `enum_column`，整实体读的下场分方言：SQLite 在行加载期抛裸 `LookupError`，MySQL 静默
+    折成空串（CLAUDE.md 规矩 11）。
     版本行缺失在这里就报 409：比让它走到 `vectorize_version` 再报早一步，而这一步不发任何
     RPC，索引不会留下半版现场。
     """

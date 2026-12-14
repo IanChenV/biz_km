@@ -24,7 +24,8 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 一次桶抖动会让一批查询完全正常的实例被摘出流量池。上传侧的失败另有归宿（502 + 整条回滚）。
 `POST /v1/documents` 的 **200 只代表「受理了，作业排队中」**：跑是异步的，坏文件会在某一跳落
 `rejected`（`POST /v1/documents` 的 200 不等于「这篇最终会进索引」），
-`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。**重复上传同为 200 且不回任何库内坐标**
+`job_id` 是调用方唯一的进度锚点，读端从 2026-12-14 步 W 起有了（`GET /v1/jobs/{job_id}`，
+形状与边界见下面「作业进度的读端已落」那一段，**不在这里重述**）。**重复上传同为 200 且不回任何库内坐标**
 （2026-12-13 步 R：命中支的 `document_id` / `version_id` / `version_no` / `status` 一律 `null`，
 要分支只看 `deduped` 与 `job_id`）——判据一个字没动，改的只是对外可见性。
 **这条 200 两侧都有读数**：替身级那一份（SQLite 文件库 + 内存桶）是默认门禁跑的，真依赖那一份是
@@ -48,8 +49,11 @@ worker 领走；同批做了反证与 teardown 复核，那一跑炸出一个写
 `processes/worker.py:build_handlers`，排点补齐三条（PARSE 排 CHUNK、EMBED 结算后排 INDEX、
 受理同一事务派发首版主体集），于是一篇文档从 `POST /v1/documents` 的字节到「能被引用」在真进程形状里
 跑得通，且 2026-12-13 步 L 起在四件真依赖上跑通过（同一批用例另有一次性真进程 `kb.processes.worker`
-跑完六条 job）。**仍未跑过的是并发那一半**：两个常驻 worker 并跑、租约易主 + 心跳、真并发下的
-PARSE / CHUNK 交错——那是下一轮，不是遗漏。
+跑完六条 job）。**并发那一半已于 2026-12-14 第四轮拿到真库读数**：三个真子进程并跑（领取集合两两不相交、
+SIGTERM 打断、崩在半路的租约被下一进程 `reclaimed` 而不是 `failed`）、双持有者的心跳、PARSE / CHUNK
+的谓词竞态与交错写块、并发上传同摘要（→ 两篇文档两条键、全程零报错）。四件量具与逐条读数在
+`docs/api.md` 文末那条与 `docs/progress/p6-round4.md`；**仍未量的三件**（真进程里心跳线程推 `locked_at`、
+handler 体内的并发、INDEX 那一支的 `rejected`）也在那两处逐条点名，且本轮只拿读数、不改判据。
 六个 job kind 里只剩 `REINDEX_ALL` 既无 handler 也无生产者。
 
 **对外契约只有一份：[`docs/api.md`](docs/api.md)**。每个端点一小节，写清请求头、响应字段与
@@ -130,21 +134,31 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 `__main__` 守卫里那句，pytest 下结构上跑不到，不为它造桩件。
 第三轮新建的模块里只剩一处不满 100%：`api/{search,wiring,stream,fields,acl}.py`、
 `services/qanswer/records.py`、`workers/dispatch.py` 与 `services/acl/grants.py` 逐文件 100%，
-`api/chat.py` 95%（缺的六句是 `_await_head` / `_frames` 的四类顺序兜底：256「relay 第一个事件就是失败」、
+`api/chat.py` **97%**（110 语句缺 3 句。原先那四类顺序兜底是 256「relay 第一个事件就是失败」、
 259-260「首帧之前投了别的东西」、283「`take()` 回 None」、294-295「投了第二个首帧」，
-其中**只有 256 那一支是判据射程内的欠账**——「首字之前的失败走信封」那条用例走的是起线程前抛，
-不经过 relay）、`services/acl/guards.py` 97%（缺 `:110` 的 `unknown_user` 支，
+**判据射程内的两格（256 与 259-260）已由 2026-12-14 步 X 的用例钉住**——让答案线程在首帧之前就投
+`RelayFailure`，断的是 404 信封且码跟着异常本体，并把「首字之前的失败走信封」从「由代码顺序保证」
+升成「由用例保证」；各变异复验一次，把 `raise event.error` 换成裸 `RuntimeError` 得
+`assert 500 == 404`。剩下 283 / 294-295 在 `_frames` 里，是两条顺序空转兜底，不是判据欠账）、`services/acl/guards.py` 97%（缺 `:110` 的 `unknown_user` 支，
 经 HTTP 到不了——`ActorDep` 已保证人是本租户的，正解属 P7 那条不经身份层的通路）。
-`grants.py` 的第一批是 96%（缺 `except IntegrityError` → 回读那一支），第二批补齐，
-但**补法是 monkeypatch 不是真库并发**：语句覆盖了，「两个管理员同键」这件事仍未验（属整族排除的并发族）。
+`grants.py` 的第一批是 96%（缺 `except IntegrityError` → 回读那一支），第二批补齐。
+它当时那句「补法是 monkeypatch，两个管理员同键仍未验」**已由 2026-12-14 步 V 换成真库读数**：
+`tests/test_api_acl_race_mysql.py` 第 1 格量到生产通路上真正串行的是 `_lock_document` 那把**文档父行锁**
+（B 等满 A 的持锁时长、落 `already`、库里恰好一行），第 2 格把 `grants.py` 那句 InnoDB **next-key 主张**
+单独量出来（按住一行**不存在**的键、不经父行锁，另一连接插同键 → 等满 `1205`，放锁后那行没进去）。
+⇒ 那条唯一索引今天仍是兜底而不是常态路径；「锁定读不受本事务一致性读视图约束」也第一次有对照读数。
 逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
-8 条 skip 是默认关闭的**八枚模块级门控**（RustFS 那一组 13 条、`workers` 的真 MySQL 那一组 15 条、
-`*_server.py` 那**六个**模块——各计一条，展开是 11 + 4 + 7 + 8 + 3 个用例），`RUN_INTEGRATION=1` 才跑；
-那 11 条（一致性窗口 + 对账）在 2026-12-11 带真 standalone + 真 MySQL 8.4 跑过（合跑 11 passed），
-步 L 的整链真跑 4 条、步 O 的 `/v1/search` 7 条、步 P 的 `/v1/chat/stream` 8 条在 2026-12-13
-的四件真依赖隔离栈上跑过；**步 Q 那 3 条于 2026-12-14 步 S 跑绿**（三枚授权写端，含真 InnoDB 上的
-派发失败回滚），前置与判据见下一节；所以「八个门控模块」与「跑过六个」仍是两件事
-（剩下两枚属 P4/P5 那两组），**别把 skip 数读成已验数**。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
+**15 条 skip 是十五枚默认关闭的模块级门控**（`RUN_INTEGRATION=1` 才跑）：九枚 `*_mysql.py` /
+`*_rustfs.py` 只付 MySQL 或再加 RustFS，六枚 `*_server.py` 走 `tests/server_gate.py` 的四样前置
+（`-rs` 明细里 server 那五行的 `[2]` 是 P4/P5 那两枚共用一句理由，不是数错）。
+**到 2026-12-14 第四轮为止，这十五枚各自都在真依赖上跑过一次**——六枚 server 依次是
+一致性窗口 + 对账那 11 条（2026-12-11）、整链 4 条（步 L）、`/v1/search` 7 条（步 O）、
+`/v1/chat/stream` 8 条（步 P）、三枚授权写端 3 条（步 S，含真 InnoDB 上的派发失败回滚）；
+九枚单文件里 `workers` 的领取与 RustFS 那两枚更早，其余七枚是第四轮的并发族
+（步 T 的 `4 + 4`、步 U 的 `8 + 14`、步 V 的 `4 + 6 + 3`、步 W 的 `6`）。
+**但「跑过一次」不等于「已验完」**：skip 是静默的（规矩 24），要数 passed 与 `-rs` 明细；
+而每一枚各自**没量到的边界**写在对应 `rules/*.md` 的未收口条目与 `docs/progress/p6-round4.md`，
+别把这句读成「十五枚全绿 = 并发族收口」。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
 `test_the_committed_template_matches_the_generator` 比对入库的 `.env.example` 与生成器的输出。
 前三轮新加的九个配置项（三个 rerank + 五个 `agent_*` + P6 的 `identity_source`）曾让它长期红着，
 本轮步 C 请用户重跑 `make env-example` 后转绿，2026-12-13 复跑 `tests/test_env_example.py`

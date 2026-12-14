@@ -131,9 +131,10 @@ def read_acl_index_state(
     1. **谓词带 tenant_id。** 这张表按文档查主体，而文档 id 是全局自增的，不带租户条件
        等于把别人的授权读进本进程再拼进本租户的索引行。与 `_require_target` 同族规矩。
     2. **`principal_type` 走 `cast(..., String())` 逐列取原始串。** 那列的 ORM 类型是
-       `Enum(PrincipalType)`，行加载期遇到枚举外的值会抛裸 `LookupError`，而
+       `Enum(PrincipalType)`，行加载期遇到枚举外的值在 SQLite 抛裸 `LookupError`，而
        `core/errors.py` 只映射 `AppError`——worker 侧会拿到一条没有「这是数据坏了」形状的
-       失败。先取串再自己判读，才让 fail-closed 分支真的可达（同 `citations_rows.py`）。
+       失败；真 MySQL 上不抛，静默折成空串（规矩 11）。先取串再自己
+       判读，才让 fail-closed 分支在两支上都真的可达（同 `citations_rows.py`）。
     3. **读不懂就 409，不是丢掉那一条。** 这与查询侧
        （`_compose_principal` 认不出就返回 None）刻意不对称：查询侧丢一条是收窄可见性，
        方向是安全的；写入侧丢一条会让**索引里的主体集比 MySQL 小**，而下一次的

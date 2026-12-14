@@ -56,8 +56,9 @@ _SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 def _enum_columns_of_chunk() -> tuple[tuple[Column[Any], tuple[str, ...]], ...]:
     """`chunk` 上会走 `Enum` 结果处理器的列，连同各自的合法取值。
 
-    **从 mapper 元数据推导，不手写名单**：漏掉一列的形态正是下面那条守卫要抓的
-    `LookupError`，而漏的人永远是「以后加枚举列的人」，不是本轮写它的人。
+    **从 mapper 元数据推导，不手写名单**：漏掉一列的形态正是下面那条守卫要抓的行加载期
+    下场——SQLite 抛裸 `LookupError`，MySQL 连炸都不炸、静默折成空串（规矩 11 的两支），
+    而漏的人永远是「以后加枚举列的人」，不是本轮写它的人。
     取值也一并从元数据拿（`Enum.enums` 就是 `values_callable` 落出来的那串），
     免得这里再抄一份 `ChunkKind` 成员表变成第二口径。
     """
@@ -167,10 +168,12 @@ def _require_version(session: Session, target: ChunkWriteTarget) -> None:
 
 
 def _require_readable_enums(session: Session, target: ChunkWriteTarget) -> None:
-    """库里枚举列的取值必须仍在代码枚举内，否则报 409，**不要**让行加载去抛 `LookupError`。
+    """库里枚举列的取值必须仍在代码枚举内，否则报 409，**不要**让行加载去出规矩 11 的下场
+    （SQLite 抛裸 `LookupError`；MySQL 更安静，见下）。
 
     `_existing_rows` 加载的是 `Chunk` 实体，而 `enum_column` 的结果处理器在行加载期就把枚举外的
-    取值抛成 `LookupError`（实测 `sqlalchemy/sql/sqltypes.py:1895`）。`core/errors.py` 只把
+    取值抛成 `LookupError`（本机 SQLite 实测 `sqlalchemy/sql/sqltypes.py:1895`；真 MySQL 上
+    这一步不抛，`mysql.ENUM` 把脏值静默折成空串，规矩 11 的 MySQL 那支）。`core/errors.py` 只把
     `AppError` 映射成 4xx，所以那一档异常在 HTTP 侧是 500「未知异常」、在 worker 侧是一条没有
     「数据坏了」这个形状的失败——而它明明是「两侧不一致，该修的是那一行」，与 ordinal 不稠密同族，
     所以走 `ChunkWriteStateError`（409）。

@@ -235,6 +235,22 @@ Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子�
 本轮并发读数用的是另一个库 `kb_p6r4`，
 所以那句落后**不影响本轮**，但下次有人拿主栈 `kb` 库跑业务要当心——是否 `make migrate` 由用户定。
 
+- **2026-12-14 步 X：前置不齐时「只补缺那一员」是允许的，代价写在拆栈那一侧。**
+  问答首字探针需要 MySQL + RustFS + Milvus + 百炼四样，主栈只有前两样，于是**单独起
+  `docker/milvus.yml` 一个 project**（`-p kbstepx-srv`，自带 etcd / rustfs / standalone）而**不跑**
+  `make up-local-stack` 的两 project 全套。百炼那一样由探针自己经 `Settings` 读 `.env`
+  （`core/config.py` 的 `env_file=".env"`；测试/进程环境只 export MySQL / S3 / Milvus 三组，
+  key 不进任何脚本也不印出）——这与上面步 V 那条「`DASHSCOPE_API_KEY` 借不到」不矛盾：
+  借不到指的是**容器 `Config.Env` 里没有它**，而探针是宿主进程，它本来就能读 `.env`。
+  三条拆栈读数：(a) **`docker compose ls -a` 才看得出 project 归哪份 config**
+  （`docker ps` 只看容器名，`kbstepx-srv-*` 与主栈 `kb-*` 在同一张表里长得一样）；
+  (b) **`down` 带 `-p` + `--env-file` 才插得出值**（与上面「down 读的也是同一份插值环境」同一条陷阱，
+  这次是在手动 compose 路径上复现），少了它红话指向卷而根因是凭据；
+  (c) **`down` 删容器也删网络，但不删命名卷**——那一跑可见
+  `Network kbstepx-net Removing / Removed`，而 `kbstepx-srv_{etcd,milvus,rustfs}_data` 三枚在
+  `down` 之后仍在 `docker volume ls` 里，要 `docker volume rm` 指名。所以「孤儿只剩网络」那句
+  （上文 (b) 那条）**只对 `down-local-stack` 那个不透传旋钮的脚本成立**，直接跑 compose 的孤儿是**卷**。
+  拆完三张表核过：容器 / 卷 / 网络里 `kbstepx` 全空，主栈 `kb-*` 与别家 `kbrj-*` 一字未动。
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
   于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，

@@ -43,10 +43,10 @@
   `document_acl.tenant_id` 与 `chunk.tenant_id` 两处守住。
 - **查询条数不随命中数增长**：最多四条（chunk / version / document / acl 各一次批量 `IN`），
   命中为空时**一条都不发**。逐条回查在检索路径上是延迟问题，且不会当场暴露。
-- **枚举列在取数那侧就按原始串读**，本模块只判读、不碰 SQLAlchemy。理由（整实体加载会在
-  行加载期抛 `LookupError`，比任何判定都早）与 CAST 的未实测边界都写在
-  `citations_rows.py` 的模块 docstring 里；这里只承担结论：`known_kind` 回 `None` 的行
-  记 `ROW_UNREADABLE`，**不**降级成 `text` 引用。
+- **枚举列在取数那侧就按原始串读**，本模块只判读、不碰 SQLAlchemy。理由（整实体加载在两种
+  方言上是两种坏法——SQLite 抛 `LookupError`、MySQL 静默空串，规矩 11——且都比任何判定都早）
+  与 CAST 的未实测边界都写在 `citations_rows.py` 的模块 docstring 里；这里只承担结论：
+  `known_kind` 回 `None` 的行记 `ROW_UNREADABLE`，**不**降级成 `text` 引用。
 
 `DocumentVersion.status` 不参与判定：`is_active` 才是对外可见开关，两者语义见
 `db/models/content.py` 的列注释。同理，命中行自带的 `document_id / version_id / ordinal`

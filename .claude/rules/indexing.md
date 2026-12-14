@@ -60,10 +60,14 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 不稠密都报 `ChunkWriteStateError`（409，与 `storage.load_ir` 的「两侧不一致指向该修的那一侧」同族）。
 
 **枚举列的读路径是一条跨层规矩（2026-12-08 在 indexing 与 retrieval 各撞一次）**：`enum_column`
-读路径把 `Enum` 结果处理器挂在**行加载期**，取值落在枚举外就抛裸 `LookupError`
-（`sqlalchemy/sql/sqltypes.py:1895`），而 `core/errors.py` 只映射 `AppError`——用户侧是 500
-「未知异常」，worker 侧是一条没有「这是数据坏了」形状的失败，**它挡不住任何 fail-closed 分支，
-因为它比那些分支更早发生**。脏值进库有两条真路径，都不必假设：SQLite 侧 `Enum` 默认不生成 CHECK
+读路径把 `Enum` 结果处理器挂在**行加载期**，取值落在枚举外的下场**分方言**（canonical 是
+CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两支；此前这里写的「就抛裸
+`LookupError`」只对 SQLite 成立）：SQLite 抛裸 `LookupError`（`sqlalchemy/sql/sqltypes.py:1895`）
+而 `core/errors.py` 只映射 `AppError`——用户侧是 500「未知异常」，worker 侧是一条没有「这是数据坏了」
+形状的失败，**它挡不住任何 fail-closed 分支，因为它比那些分支更早发生**；真 MySQL 由
+`mysql.ENUM` 把成员外的值**静默折成空串**（`dialects/mysql/enumerated.py:96-104` 明写放过空串），
+零报错、拿到一个不等于任何档位的 `""`——**比 500 更坏**，因为 fail-closed 分支不是「更早发生」，
+而是**根本不发生**（走进「谁都不匹配」那条 else 或直接什么都判不到）。脏值进库有两条真路径，都不必假设：SQLite 侧 `Enum` 默认不生成 CHECK
 （实测建表 DDL 里没有）；MySQL 侧列定义虽是 ENUM 且 strict 拒非法值，但**枚举成员被删或改名**后
 旧行立刻落在代码枚举外——回滚一次部署即可复现。三种出路按需要多少列来选：
 **逐列取数**（`select(Model.a, Model.b)` 不碰枚举列）、`type_coerce(col, String())` /
@@ -111,7 +115,8 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   「权限被清空」在 `read_acl_index_state` 里同形、都报 409；空主体集**不写空数组**——空数组让整版块
   对所有人静默失踪，它的正确处置是 `delete_by_document` 摘行。
 - **顺序是硬的**：守卫（含全部校验，排在 `ensure_collection` 之前）→ 读 MySQL 现状（逐列 +
-  `cast(..., String())`，避开 `enum_column` 的行加载期 `LookupError`）→ 读 ACL →
+  `cast(..., String())`，避开 `enum_column` 行加载期那一支——SQLite 抛裸 `LookupError`、
+  MySQL 静默给空串，见上面那条跨层规矩）→ 读 ACL →
   `read_indexed_rows` → 分批 `embed_batch` → 分批 upsert（`is_active=False`）→ 删 stale →
   **放行前重读主体集（口径 9，见 `.claude/rules/acl.md`）** → 重写落后的 principals → `activate_chunks` →
   同一个 MySQL unit of work 里翻 `chunk.is_active` 并置 READY/`indexed_at`（只 flush，提交仍在
@@ -163,7 +168,8 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
   三件已定的口径带 `resolve_profile` 的 docstring：带 `tenant_id` 谓词（读的是配置，索引表达式
   挡不住）、多库取**最宽**而非平均或「先写先用」（后者随 `kb_ids` 顺序变，违反检索层确定性）、
   档位行缺失回落默认而不是抛（SQLite 默认不强制外键）。**只选 `profile_id` 一列**是规矩 11：
-  `knowledge_base` 有 `status` 枚举列，整实体加载在行加载期就抛裸 `LookupError`。
+  `knowledge_base` 有 `status` 枚举列，整实体加载会在行加载期先撞上规矩 11 那一支
+  （SQLite 裸 `LookupError` ⇒ 500，MySQL 静默空串 ⇒ 判不到档位且零报错）。
   `ModelProfileRecord.is_enabled` **今天不判**——它全仓零写入点，所以「停用的档位仍生效」在生产上
   不可达；接档位写端那天必须回来判，并一起决定「停用是回落默认还是 409」。
 - **`resolve_profile` 住 `api/` 不住 `services/`**：`ask.py` 刻意不收 `Session`（那层的 `profile`

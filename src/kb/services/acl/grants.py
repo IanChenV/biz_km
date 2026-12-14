@@ -269,7 +269,8 @@ def revoke_grant(
     _lock_document(session, tenant_id=tenant_id, document_id=document_id)
 
     # 只取 id，且是锁定读：读 `principal_type` 会在这张表碰上脏值时于行加载期抛裸
-    # `LookupError` → 用户侧 500（规矩 11），于是「修掉那条脏授权」变成不可能。
+    # `LookupError` → 用户侧 500（SQLite 那支；MySQL 那支不抛、静默折成空串——规矩 11
+    # 的两种坏法都收在窄读里），于是「修掉那条脏授权」变成不可能。
     locked_id = session.execute(
         select(AclGrant.id)
         .where(

@@ -315,7 +315,8 @@ def _read_version_state(
     """读「这一版现在是什么」，返回 `(kb_id, 分块来源)`；任一条对不上就 409。
 
     一律逐列取数：`document_version.status` / `document.acl_level` / `chunk.kind` 都是
-    `enum_column`，整实体加载会在**行加载期**抛裸 `LookupError`（CLAUDE.md「枚举列的读路径」）。
+    `enum_column`，整实体加载是两种坏法：SQLite 在**行加载期**抛裸 `LookupError`，
+    MySQL 静默折成空串（CLAUDE.md 规矩 11）。
     本层不读 status（重放 READY 版本是合法路径），也不读 kind（它不进索引行）。
 
     `kb_id` 只能从库里读——`chunk` 表没有这一列，而它是检索过滤条件之一：写错的行不会报错，
