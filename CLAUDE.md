@@ -163,7 +163,12 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 `version_id` / `version_no` / `status` 四列一律 `null`，九个键仍在场，代价是调用方看不出命中的那一版
 卡在哪儿。**判据一字未动**（同租户同库同摘要 + 未软删 + join 版本行），改的只有可见性；同样只到
 **替身级**，真 MySQL 上未跑。
-仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
+**步 S（2026-12-14）只做了文档闭环那一半**：回填 `http-entry.md`（含第二轮 M′ 那笔 413 口径）、
+`generation.md`（`on_delta` 四不变式逐条点名用例）、`indexing.md`（`api/` 从此有 `llm/` 消费者）、
+`migrations.md`（本轮零迁移是判定不是遗漏），三条 AST 闸各故意弄红一次复验「它真的会红」并提交点配额表
+不静默；`make test` = 5191 passed / 8 skipped。**另一半未做**：`tests/test_api_acl_server.py` 三条、
+一次反证、teardown 复核——缺的是带凭据的那一跑（`docs/progress/p6-round3.md` 的「步 S 的读数」第 4 条），
+所以「`GRANT_ADDED` 落真库」至今仍是主张而非读数。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
 PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
 **步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
 P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；

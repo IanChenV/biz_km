@@ -8,19 +8,24 @@
 > 本文件面向人。给编码代理看的项目约定（阶段划分、门禁细节、环境约束的来龙去脉）在
 > [CLAUDE.md](CLAUDE.md)，两边口径应当一致；发现不一致时以代码为准并回头修文档。
 
-## 当前状态（2026-12-13）
+## 当前状态（2026-12-14）
 
-**现在能跑的是应用骨架与两个真进程**（Web 与 worker），业务端点有了**第一个**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）、
-`/readyz`（degraded 时返回 503）、`GET /v1/whoami`（只读，回身份接缝解出来的**计数**）与
-`POST /v1/documents`（写端点，multipart 上传）；`make worker` 起常驻 worker，它是 `run_worker` / `sink_for` / 心跳工厂**至今唯一的生产调用方**。
+**现在能跑的是应用骨架与两个真进程**（Web 与 worker），业务端点**九枚**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）、
+`/readyz`（degraded 时返回 503）、`GET /v1/whoami`（只读，回身份接缝解出来的**计数**）、
+`POST /v1/documents`（写端点，multipart 上传）、`POST /v1/search`、`POST /v1/chat/stream`（SSE 五帧）、
+以及三枚文档授权端点（`GET|POST /v1/documents/{document_id}/acl` 与 `DELETE …/acl/{grant_id}`）；
+`make worker` 起常驻 worker，它是 `run_worker` / `sink_for` / 心跳工厂**至今唯一的生产调用方**。
 `/readyz` **真探两项且都是 critical**：MySQL 与索引。索引那一项三值
 `ok / absent / error: 类型名`——`absent`（集合还没建）**算可用**，否则全新部署在第一次导入前
 永远不放行；但 `absent` 原样出现在响应体里，所以「集合名配错」仍然看得见。
 Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求开一个）但**不进** readiness：
 `/readyz` 回答的是「这个实例现在能不能服务**查询**」，而对象存储只在**写路径**上——把它算进 critical，
 一次桶抖动会让一批查询完全正常的实例被摘出流量池。上传侧的失败另有归宿（502 + 整条回滚）。
-`POST /v1/documents` 的 **200 只代表「受理了，作业排队中」**：文档停在 `parsing`，检索侧什么都查不到，
-`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。
+`POST /v1/documents` 的 **200 只代表「受理了，作业排队中」**：跑是异步的，坏文件会在某一跳落
+`rejected`（`POST /v1/documents` 的 200 不等于「这篇最终会进索引」），
+`job_id` 是调用方唯一的进度锚点，而今天还没有任何端点读它。**重复上传同为 200 且不回任何库内坐标**
+（2026-12-13 步 R：命中支的 `document_id` / `version_id` / `version_no` / `status` 一律 `null`，
+要分支只看 `deduped` 与 `job_id`）——判据一个字没动，改的只是对外可见性。
 **这条 200 两侧都有读数**：替身级那一份（SQLite 文件库 + 内存桶）是默认门禁跑的，真依赖那一份是
 2026-12-13 步 L 的一次性隔离栈（真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 embedding，
 `tests/test_mainline_stack_server.py` 4 passed）。
@@ -31,7 +36,9 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 真百炼）。授权写端**也已落**（2026-12-13 步 Q：`GET|POST /v1/documents/{document_id}/acl` 与
 `DELETE /v1/documents/{document_id}/acl/{grant_id}`，`acl_grant` 从零写者变成有一个写者，加与撤都在
 同一事务里派 `ACL_RECOMPUTE`），但**这一格只到替身级**——`tests/test_api_acl_server.py` 三条真栈用例
-写好了没跑（排在步 S 的验收项）。管理后台的其余端点（知识库读写、文档列表 / 删除）仍没有入口。
+写好了没跑——步 S 的文档闭环已于 2026-12-14 落，而那一跑连同反证与 teardown 复核**仍挂着**，
+等的是一份按处方放的临时凭据文件（`.env*` 对代理禁读，见 `docs/progress/p6-round3.md` 的「步 S 的读数」）。
+管理后台的其余端点（知识库读写、文档列表 / 删除、**作业进度的读端**）仍没有入口。
 导入链路**已经通到进程里**（2026-12-13 步 K）：五个 kind 全部注册进
 `processes/worker.py:build_handlers`，排点补齐三条（PARSE 排 CHUNK、EMBED 结算后排 INDEX、
 受理同一事务派发首版主体集），于是一篇文档从 `POST /v1/documents` 的字节到「能被引用」在真进程形状里
@@ -98,14 +105,15 @@ P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `
 | P4 | 检索与 RAG 生成 | 两轮完成（检索半边 + 生成半边，各零迁移、零新依赖） | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。查询向量已接进检索（入口吃「文本 + embedder」，不再由调用方自己算）。生成半边交付 `llm/streaming.py`（四段预算由注入时钟判，泵只让阻塞的 `next()` 不再决定返回时机）、`llm/chat.py`（全仓第一个 `ChatOpenAI` 构造点）、`llm/rerank.py`（重排的生产实现，**改判**为 `dashscope` 原生 SDK——`langchain_community.DashScopeRerank` 包的是 1.x shim 且无条件覆盖模型名）、`services/generation/`（提示装配 + 角标 + 拒答码 + 失败分派表的唯一入口），重排器接上后**档位级 `rerank_top_n` 才真的进入检索次序**。出口是跑完整条流再返回 frozen `AnswerOutcome`，逐列对齐 `qa_message` 但**本轮不落库**（属 P6）。四段流式的语义超时、SDK 参数装配（`request_timeout` / `stream_usage` / `extra_body`）在替身级全证，六项变异复验命中；**未实测**：`enable_thinking` 是否被服务端接受、DashScope 是否真发 SSE keepalive、重排服务端 `documents` 的条数与长度上限、真流断开时超时落在分类表的哪一支（本机无凭据只能 401） |
 | Agentic | Supervisor + tools：让一句里有两个事实来源的问题一次答完（P4 之上的第一轮，六笔落地） | 第一轮完成（零迁移，一个新依赖族 `langgraph` + `langchain-mcp-adapters`） | `decide → tools → evaluate → complete` 四节点图 + 三个工具（知识库检索 / 报销 / 订单）+ MCP 桥全部就位，`services/agent/**` 与 `llm/toolcall.py` 逐文件 100%；主链路第五段跑完「两个事实来源一句话答完」并做九条变异复验（每条红都落在 Agentic 段用例，不伪装成前置段的连带）。LangGraph / MCP 侧的接口形状已用真包探针核过（`recursion_limit` 只认 config 顶层且默认值是哨件、`add_node(timeout=)` 对同步节点直接拒、`handle_tool_errors` 默认 `True` 会把失败渲染成正常文本），**未实测**的是服务端：`tools` 是否被 compatible-mode 接受、非流式 + tools 在默认模型上是否可行、`parallel_tool_calls=False` 是否真串行、一轮可否带多个 tool_calls（探针 `kb.tools.probe_tool_calling` 需带真 key 跑一次）；真 MySQL 上的 `audit_log` 写入与 MCP 的握手 / 鉴权 / 两种传输同样未跑 |
 | P5 | 评测集与可观测 | 第一轮完成（八笔，零新依赖 / 零迁移 / 零 metrics 端点 / 零新 Settings 字段） | 可观测半边：`core/observability.py` 是唯一发射器（六类事件 `model_call` / `embed_batch` / `acl_sync` / `answer` / `citation_drop` / `tool_call`，只吃已摊平的标量、非标量整条拒发并落一行 `observability_rejected` warning），② 把既有 `on_report` 缝接上——`load_citations` 算出却从没出门的 `DropReason` 八类改**逐条**成行，答案账的正文列换成读数（`content_chars` / `citations_count`）并由哨兵串反证漏不出来；降级码在 `answer` 事件里是**逗号串 + 计数**而不是逐条（一条答案的属性集合不是一份分布）。评测半边：`evaluation/` 的语料是被跟踪的 Python 常量（限额从 `MOCK_LIMITS_CENTS` 渲染，不留第二份真值源）、`EvalDataset` 构造期挡空期望集、六个指标纯函数手点小盘、三把尺子（断裂看 `parent_id + ordinal` 的结构判定 / token 误差 / `fuse(rrf_k=)` 扫参且**线上常数一字未改**）、八用例 × 十五格字面值的金标闸 + `make eval`、索引对账三态（`DRIFT` 优先于 `INCONCLUSIVE`，读不全永不 OK）+ 只读 CLI 退 0/1/2、judge 判据单一源与两个带凭据探针。**评测库不引入**，依据是四条 `--dry-run` 实测（ragas 降级共用的 `jiter`、deepeval 塞三个全局 pytest 插件…），理由与退出条款写在 CLAUDE.md。**服务端两条欠账本机真跑完**：撤销可见性窗口在真 standalone 上量出 Bounded 约 114-287ms / 写入方向 218-483ms、Strong 首读 24 次全部最新值（据此把 `vectorstore/client.py` 五处 `query` 一律显式带 Strong），对账端到端在真库真索引上注入漂移→报 `DRIFT`→补排归零。**余下**：三个带凭据探针（judge / token 标定 / tool calling）已在 2026-12-11 拿到真读数，embeddings 探针同日随后也退 0——但 judge 那次读数只证「判官**有判别力**」不证「判得对」（无人工标注集），中文 token 高估已量（均值 1.31）而 **ASCII 与中英混排是低估**（0.73–0.81），所以分块那句「块只会切小不会撑爆」只对中文成立；RRF 常数**无敏感性读数**（离线量不到 `ef_search`，Lite 侧驱动未跑）；金标数字来自 Lite + 替身，**不是线上质量背书**；第四节点（图内自评）刻意不做；落库 / 看板 / REST / `qa_message` 写端属 P6 |
-| P6 | 管理后台与 REST API | 第一轮**已交付**（六笔全落：① 同步 Session 装配、② 身份接缝 + `GET /v1/whoami`、③ 错误出口收口、④ worker 进程入口、⑤ `/readyz` 探索引、⑥ 文档回填；零迁移、零新依赖、一个新 Settings 字段 `identity_source`）；第二轮步 A~K **已交付**（导入受理层 + 上传三道闸 + `POST /v1/documents` + PARSE / CHUNK / INDEX 三个 handler 本体并全部注册进 worker + 三条排点补齐，零新装包（只把已在锁文件里的 `python-multipart` 提为直接依赖）、一个新 Settings 字段 `upload_max_bytes`（步 D 落，与 `parse_max_bytes` 的成对关系在构造期挡）；**步 A~K 只到替身级**；步 L 把整链搬上真依赖：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding，`tests/test_mainline_stack_server.py` 4 passed，另有一次性真进程 `kb.processes.worker --max-rounds 8` 跑完六条 job 退 0；**并发族整体未验**）；第三轮步 N~Q **已交付**（`POST /v1/search` 与 SSE 端点 `POST /v1/chat/stream`
+| P6 | 管理后台与 REST API | 第一轮**已交付**（六笔全落：① 同步 Session 装配、② 身份接缝 + `GET /v1/whoami`、③ 错误出口收口、④ worker 进程入口、⑤ `/readyz` 探索引、⑥ 文档回填；零迁移、零新依赖、一个新 Settings 字段 `identity_source`）；第二轮步 A~K **已交付**（导入受理层 + 上传三道闸 + `POST /v1/documents` + PARSE / CHUNK / INDEX 三个 handler 本体并全部注册进 worker + 三条排点补齐，零新装包（只把已在锁文件里的 `python-multipart` 提为直接依赖）、一个新 Settings 字段 `upload_max_bytes`（步 D 落，与 `parse_max_bytes` 的成对关系在构造期挡）；**步 A~K 只到替身级**；步 L 把整链搬上真依赖：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding，`tests/test_mainline_stack_server.py` 4 passed，另有一次性真进程 `kb.processes.worker --max-rounds 8` 跑完六条 job 退 0；**并发族整体未验**）；第三轮步 N~R **已交付**、步 S 的文档闭环已落（`POST /v1/search` 与 SSE 端点 `POST /v1/chat/stream`
 **已真跑**——真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼，7 条与 8 条；
-三枚授权写端**只到替身级**，真栈三条写好了未跑。零迁移、零新依赖、零新配置） | 已能证的：同步 `Session` 通路唯一（`core/db_sync.py`，`core/db.py` 的异步四件套已删，并按 AST 断 src 树零 `mysql_async_dsn` 消费者）；`api/identity.py` 是全仓唯一「HTTP 请求 → `ActorContext`」的接缝，开关默认 `disabled` ⇒ 带着完整身份头也是 401，而「跨租户的 user_id」与「查无此人」文案**逐字相同**（不可枚举）；`/v1/whoami` 只回计数、不回主体串；响应信封只有一个构造点（按 AST 数 `JSONResponse` 调用，全仓唯一），`ValueError` **不是 API 面**（只在 `local` 翻成 422，生产 500 且不回显原文）；`x-request-id` 先验形再当关联键，不合格**丢弃并自生成**而不是截断（截断会让两个请求在 `audit_log.request_id` 上并成一行）；`processes/worker.py` 是 `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（退出码三态 0/1/2、SIGTERM → Event、未领 kind 启动与退出各点名一次、心跳默认关）；`/readyz` 两项 critical 且**跑完才裁决**，索引三值 `ok/absent/error` 里 `absent` 算可用但不折进 `ok`。**对外契约在 [`docs/api.md`](docs/api.md)，由 `tests/test_api_docs.py` 按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码枚举核对**（**当时**十二条断言，本轮把「`checks` 取值表 ↔ 实际键集」那条此前只写在文档里的承诺做实；第二轮起十四条，见「测试与门禁」）。八条计划变异里 **M4 是等价变异**（删 `rollback` 不红，`close()` 隐式回滚兜住了），已如实记为「用例不守它」而不是已验。**仍欠**（导入链路那一半已在第二轮步 A~K 落住，只到替身级）：`REINDEX_ALL` 的 handler（连本体都没有，是启动块点名那一行的唯一成员）、整链的并发那一半在真库上仍零读数（两个常驻 worker 并跑、租约易主 + 心跳、PARSE/CHUNK 真并发）、`RequestMeta` 的落库、outbox 三 topic（仍零生产者）、`audit_log` 的读端、`feedback` 落库、metrics 端点、认证 / 限流 / CORS。**第三轮从这份清单里划掉的**：检索端点与问答端点（含 SSE 逐块外吐、`qa_session` / `qa_message` 的写者、`degraded_codes` 列化、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 三个事件名的发射方）与授权写端及其派发点。**没划掉的**：`dept_admin` 的部门范围授权（放行它等于把部门管理员当场升成全局管理员，需要一条「这篇文档归哪个部门」的新数据，独立一轮）。**本机真跑清单已执行**（2026-12-11，一次性隔离栈，用完 down + 删自己的卷）：空库 0001→0002→0003 真跑完且 `alembic check` 报无新操作、`information_schema` 出行 22 表 / 261 列（仅模型 21 / 260）与 32 外键 / 1 CHECK；`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`（首次 506.4ms，大头是每请求新建 Lite 客户端——同一句在真 standalone 上于 2026-12-13 重量：首访 63ms、稳态 3.4~6.0ms，`absent` 那一路在真服务端第一次有读数）；`/v1/whoami` 七条逐字 body —— 默认 `disabled` 档带完整头仍 401（话术指向部署），开 `trusted_headers` 后装配期一条 warning、缺头 401（话术指向客户端）、真库上 200 且六个计数键（`ref_count` 4 / 2 与「恒含公开主体 + user + depts + labels」的算术逐字对上）、另一租户的 user_id 与查无此人的 **403 body 逐字相同**、全角数字与零各落 422 两种话术；worker `--max-rounds 1` 退 0 且启动/退出各点名一块 `## UNCLAIMED JOB KINDS (4)`——那是注册表两格时的读数；**2026-12-13 在真栈重跑**（`--max-rounds 8`）：两块都只剩 `(1)` 点名 `reindex_all`，退 0，账目 `claimed=6 / succeeded=6 / failed=0 / stop_reason=rounds_exhausted`。真跑炸出的唯一新事实是「退 2 兜不住 MySQL 不可达」（见上面 `make worker` 那行）。**这些证的是进程能起、接缝能用、账能落地，不是「服务端已验证权限正确」**——后者仍归 `test_mainline_lite.py` 与 `*_server.py` |
+三枚授权写端与去重中性化**只到替身级**，`tests/test_api_acl_server.py` 那三条写好了未跑（缺的是
+带凭据的隔离栈那一跑，不是代码）。零迁移、零新依赖、零新配置） | 已能证的：同步 `Session` 通路唯一（`core/db_sync.py`，`core/db.py` 的异步四件套已删，并按 AST 断 src 树零 `mysql_async_dsn` 消费者）；`api/identity.py` 是全仓唯一「HTTP 请求 → `ActorContext`」的接缝，开关默认 `disabled` ⇒ 带着完整身份头也是 401，而「跨租户的 user_id」与「查无此人」文案**逐字相同**（不可枚举）；`/v1/whoami` 只回计数、不回主体串；响应信封只有一个构造点（按 AST 数 `JSONResponse` 调用，全仓唯一），`ValueError` **不是 API 面**（只在 `local` 翻成 422，生产 500 且不回显原文）；`x-request-id` 先验形再当关联键，不合格**丢弃并自生成**而不是截断（截断会让两个请求在 `audit_log.request_id` 上并成一行）；`processes/worker.py` 是 `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（退出码三态 0/1/2、SIGTERM → Event、未领 kind 启动与退出各点名一次、心跳默认关）；`/readyz` 两项 critical 且**跑完才裁决**，索引三值 `ok/absent/error` 里 `absent` 算可用但不折进 `ok`。**对外契约在 [`docs/api.md`](docs/api.md)，由 `tests/test_api_docs.py` 按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码枚举核对**（**当时**十二条断言，本轮把「`checks` 取值表 ↔ 实际键集」那条此前只写在文档里的承诺做实；第二轮起十四条，见「测试与门禁」）。八条计划变异里 **M4 是等价变异**（删 `rollback` 不红，`close()` 隐式回滚兜住了），已如实记为「用例不守它」而不是已验。**仍欠**（导入链路那一半已在第二轮步 A~K 落住，只到替身级）：`REINDEX_ALL` 的 handler（连本体都没有，是启动块点名那一行的唯一成员）、整链的并发那一半在真库上仍零读数（两个常驻 worker 并跑、租约易主 + 心跳、PARSE/CHUNK 真并发）、`RequestMeta` 的落库、outbox 三 topic（仍零生产者）、`audit_log` 的读端、`feedback` 落库、metrics 端点、认证 / 限流 / CORS。**第三轮从这份清单里划掉的**：检索端点与问答端点（含 SSE 逐块外吐、`qa_session` / `qa_message` 的写者、`degraded_codes` 列化、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 三个事件名的发射方）与授权写端及其派发点。**没划掉的**：`dept_admin` 的部门范围授权（放行它等于把部门管理员当场升成全局管理员，需要一条「这篇文档归哪个部门」的新数据，独立一轮）。**本机真跑清单已执行**（2026-12-11，一次性隔离栈，用完 down + 删自己的卷）：空库 0001→0002→0003 真跑完且 `alembic check` 报无新操作、`information_schema` 出行 22 表 / 261 列（仅模型 21 / 260）与 32 外键 / 1 CHECK；`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`（首次 506.4ms，大头是每请求新建 Lite 客户端——同一句在真 standalone 上于 2026-12-13 重量：首访 63ms、稳态 3.4~6.0ms，`absent` 那一路在真服务端第一次有读数）；`/v1/whoami` 七条逐字 body —— 默认 `disabled` 档带完整头仍 401（话术指向部署），开 `trusted_headers` 后装配期一条 warning、缺头 401（话术指向客户端）、真库上 200 且六个计数键（`ref_count` 4 / 2 与「恒含公开主体 + user + depts + labels」的算术逐字对上）、另一租户的 user_id 与查无此人的 **403 body 逐字相同**、全角数字与零各落 422 两种话术；worker `--max-rounds 1` 退 0 且启动/退出各点名一块 `## UNCLAIMED JOB KINDS (4)`——那是注册表两格时的读数；**2026-12-13 在真栈重跑**（`--max-rounds 8`）：两块都只剩 `(1)` 点名 `reindex_all`，退 0，账目 `claimed=6 / succeeded=6 / failed=0 / stop_reason=rounds_exhausted`。真跑炸出的唯一新事实是「退 2 兜不住 MySQL 不可达」（见上面 `make worker` 那行）。**这些证的是进程能起、接缝能用、账能落地，不是「服务端已验证权限正确」**——后者仍归 `test_mainline_lite.py` 与 `*_server.py` |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **5188 条测试通过、语句覆盖率 99%**（13549 条语句缺 110 行；`make test-cov`，
-2026-12-13 第三轮步 Q 审查第二批收尾那一通；不带 `--cov` 的那通 73.24s，
+门禁口径是 **5191 条测试通过、语句覆盖率 99%**（13552 条语句缺 110 行；`make test-cov`，
+2026-12-14 第三轮步 S 文档闭环那一通；不带 `--cov` 的那通 70.52s，
 两通的 warnings 数不同而**都不是回归**，组成与理由写在 `docs/progress/p6-round3.md` 的「步 Q 的读数」。
 P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/indexing/inventory.py`、
 `evaluation/` 全部九个模块）；P6 第一轮已落地的模块同样逐文件 100%（`core/db_sync.py`、
@@ -113,11 +121,16 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 只有 `processes/worker.py` 差一行（149 条语句缺 1）；
 `tools/` 那六个入口脚本也各差一行——这七行缺的是**同一个东西**：`raise SystemExit(main())`，
 `__main__` 守卫里那句，pytest 下结构上跑不到，不为它造桩件。
-第三轮的新模块**不是一份 100%**：`api/{search,wiring,stream,fields,acl}.py` 与
-`services/qanswer/records.py`、`workers/dispatch.py` 逐文件 100%，`api/chat.py` 95%、
-`services/acl/grants.py` 96%、`services/acl/guards.py` 97%——缺的那几支各有归属
-（线程起不来的兜底 / `except IntegrityError` 的回读支 / `unknown_user` 支），
-凑到 100% 要造假注入而不是补判据，逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
+第三轮新建的模块里只剩一处不满 100%：`api/{search,wiring,stream,fields,acl}.py`、
+`services/qanswer/records.py`、`workers/dispatch.py` 与 `services/acl/grants.py` 逐文件 100%，
+`api/chat.py` 95%（缺的六句是 `_await_head` / `_frames` 的四类顺序兜底：256「relay 第一个事件就是失败」、
+259-260「首帧之前投了别的东西」、283「`take()` 回 None」、294-295「投了第二个首帧」，
+其中**只有 256 那一支是判据射程内的欠账**——「首字之前的失败走信封」那条用例走的是起线程前抛，
+不经过 relay）、`services/acl/guards.py` 97%（缺 `:110` 的 `unknown_user` 支，
+经 HTTP 到不了——`ActorDep` 已保证人是本租户的，正解属 P7 那条不经身份层的通路）。
+`grants.py` 的第一批是 96%（缺 `except IntegrityError` → 回读那一支），第二批补齐，
+但**补法是 monkeypatch 不是真库并发**：语句覆盖了，「两个管理员同键」这件事仍未验（属整族排除的并发族）。
+逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
 8 条 skip 是默认关闭的**八枚模块级门控**（RustFS 那一组 13 条、`workers` 的真 MySQL 那一组 15 条、
 `*_server.py` 那**六个**模块——各计一条，展开是 11 + 4 + 7 + 8 + 3 个用例），`RUN_INTEGRATION=1` 才跑；
 那 11 条（一致性窗口 + 对账）在 2026-12-11 带真 standalone + 真 MySQL 8.4 跑过（合跑 11 passed），

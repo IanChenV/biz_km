@@ -102,6 +102,34 @@ paths:
     `tests/test_qanswer_records.py`）。**仍不到 `AnswerOutcome`**——终帧里没有那一格，
     「召回了但引用全被摘掉」在响应侧今天仍只有 `all_citations_dropped` 一句；而真栈那一发**零丢弃**，
     所以 `citation_drop` 事件本身**没有真依赖读数**，别把「发射点已接」读成「服务端已验」。
+- **`on_delta` 的四条不变式在 2026-12-13 步 P 变成有牙的**（此前它只是 `outcome.py` 里备案过的
+  「将来加参数」）。推理在 `services/generation/complete.py:171-183` 与 `api/stream.py:248-261`，
+  这里只留跨层的那一面，且**每条都点名钉它的用例**——因为这一族写歪的形状全都不报错：
+
+  - **发射点全仓一处**，紧跟 `pieces.append(text)`。从 `stream_chat` 那一层发要重抄一遍 `chunk_text`
+    的判据，于是「什么算正文」有两个真值来源，而 usage-only 块与思考块恰好落在那条判据的边界上
+    （`llm/chat.py` 口径 3、5）。钉的是 AST 而不是行为：
+    `test_the_generation_module_has_exactly_one_delta_emission_point`、
+    `test_the_emission_sits_behind_the_append_it_mirrors`、
+    `test_nothing_above_the_emission_point_renders_a_delta_of_its_own`。
+  - **恒等关系而不只是前缀**：正常答案的 delta 拼接串**等于**落库正文
+    （`test_deltas_concatenate_to_exactly_the_stored_answer`），`stream_aborted` 时等于那半截真正文
+    （`test_an_abort_midway_leaves_the_deltas_equal_to_the_half_answer`），四类话术拒答**恒空**
+    （`test_a_budget_refusal_emits_nothing_before_the_final_frame` /
+    `test_a_chain_that_never_produces_a_token_refuses_without_a_delta`）。⇒ 「一个 delta 都没收到而
+    终帧带着话术」是合法形状，前端必须能只靠 `done` 渲染。`on_delta` **不参与聚合**：落库与终帧只用
+    `on_answer` 交出的 `AnswerOutcome`，让 delta 通道也能结算就开出一个「客户端看到的」与「库里存的」
+    分叉的窗口。
+  - **回调永不抛**，注入位只接受 `api/stream.py:DeltaRelay.offer` 或等价产物。理由是 P5 那条 sink 教训的
+    翻版：`_generate` 外面那个 `except Exception` 会把回调自己的异常收成假的 `stream_aborted`——
+    队列满 / 客户端已走时若 `offer` 抛，表现是「流中断 + 半截正文」，真实原因却是我们自己弃流。
+    relay 的另一半是**可封口**：`done` / `error` 之后 `stop()`，已排队的仍交出去而后续投递返回
+    `False`（`test_a_stopped_channel_keeps_already_queued_events_and_reports_false`、
+    `test_stop_is_idempotent`），所以任何失败路径都不会发第二串 delta。
+  - **帧名五只、拼装点唯一**（`encode_sse`），且「不许有第六个名字」也是按 AST 数的
+    （`test_the_frame_vocabulary_is_exactly_the_five_agreed_names`、
+    `test_no_call_site_can_invent_a_sixth_frame_name`）。`ping` 有名字无发射点，条件是「没量到就不发」
+    而不是「量到了不发」（见下面 keepalive 那一节）。
 
 **本轮不主张服务端结论**：网络断言全部在注入的 httpx 替身 / 假 `ChatClient` 上真跑，但 SDK 参数
 装配走的是真 `ChatOpenAI` 与真 `dashscope.Client` 构造。

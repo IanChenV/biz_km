@@ -18,7 +18,7 @@
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | **已交付且已真跑**（真栈 8 passed，2026-12-13；见下「步 P 的读数」） |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | **已交付（替身级 45 + 层界闸 3）**，含审查后的第二批收尾；真栈三条已写**未跑**（`tests/test_api_acl_server.py`，默认 skip，排在步 S 验收项 4）；见下「步 Q 的读数」 |
 | R | 去重命中改回中性话、不给 id（`p6-round2-readings.md` 上那笔存在性预言机在此销账） | **已交付（替身级）**，判据未动、九键未减，`_has_duplicate` 只答布尔 + 构造期双向不变式；真 MySQL 上未跑（见下「步 R 的读数」，那一格的优先级低于步 Q 的三条） |
-| S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | 进行中：**台账按轮次拆分已落**（见文末「台账拆分」），其余待办 |
+| S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | **文档闭环已落**（2026-12-14：四份 rules 回填 + 三条 AST 闸各红一次 + M′ 销账，见下「步 S 的读数」与「第二轮 M′ 的销账」）；**真栈三条 / 反证 / teardown 未做**——等用户按处方放凭据文件，在那之前本轮不主张「S 已交付」。台账按轮次拆分已落（见文末「台账拆分」） |
 
 ### 步 N 的读数（2026-12-13）
 
@@ -282,9 +282,11 @@ standalone + 真百炼（embedding `qwen3.7-text-embedding` 6 批、生成 `qwen
 （`test_tools_probe_chat_model.py` 的思考期反证那两条），别把它们读成本步的量）。
 skip 由 6 变 **7** 是本步那一枚 `*_server.py`，**不是计划里写的 8**——第三枚属步 Q）。
 新模块逐文件覆盖（带 `--cov=src/kb` 全量那一通：5140 passed / 7 skipped / 12 warnings / 94.71s）：
-`api/stream.py` **100%**、`api/fields.py` **100%**、`api/chat.py` **95%**（未盖住的六句是
-`_await_head` 之后线程起不来的兜底与 `finally` 里两次「关闭失败不再抛」的 except 支——
-真要造它们需要注入一个抛异常的 factory，属把覆盖率凑到 100% 而不是补判据）、
+`api/stream.py` **100%**、`api/fields.py` **100%**、`api/chat.py` **95%**（未盖住的六句**当时写错了归属**，
+**2026-12-14 步 S 按 `coverage report -m` 的 Missing 列改口**：是 `256 / 259-260 / 283 / 294-295`
+四处顺序兜底，不在 `finally` 里（那里的 `relay.stop()` 无 except 支）。其中 `259-260` 与 `294-295`
+真要造需要注入一个抛异常的 factory，属把覆盖率凑到 100% 而不是补判据，而 `256` 是**判据射程内的欠账**，
+拆解记在「步 S 的读数」第 4 条）、
 `services/qanswer/records.py` **100%**、`core/errors.py` **100%**、`generation/{answer,complete}.py`
 **100%**、全仓 99%。
 **warnings 计数在两通之间不稳**（不带 coverage 2 条、带 12 条）——它由 GC 时机决定，同一份工作树
@@ -555,6 +557,95 @@ as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetim
 
 ---
 
+### 步 S 的读数（2026-12-14，文档闭环 + 三条 AST 闸复验）
+
+S 的落点是「把本轮四步的口径送回它们该住的地方」，代码只动过两处、且都还原了——那些改动是
+为了拿红证据（下面第 2 条）。
+
+**1. 文档闭环的落点（六份 rules + 三份对外面）**
+
+| 文件 | 补的是哪一笔 |
+|---|---|
+| `.claude/rules/http-entry.md` | 六处：M′ 三条（见下节）、「200 只代表受理」那段随步 K/L/R 改口、端点「提交点仍唯一」那句改成「HTTP 侧两处但本端点没多出来」、第一轮「剩下的业务端点」补两次失效、步 O 的「空结果不是可达码」、步 P 的六枚帧内码与信封的分界 |
+| `.claude/rules/generation.md` | 新增 `on_delta` 四条不变式一大条（发射点唯一 / 恒等而非前缀 / 永不抛 / 五帧名唯一），**每条点名钉它的用例**——这一族写歪的形状全都不报错 |
+| `.claude/rules/indexing.md` | 「`api/` 到今天仍没有 `llm/` 消费者」改口：步 O 起 `api/wiring.py` 直接 import 四个模块（实测 `:43-46`），是 HTTP 侧唯一消费点 |
+| `.claude/rules/migrations.md` | 新增一小节「P6 第三轮零迁移，且零是判定不是遗漏」：head 仍是 `0005`，三张表的**形**在 `0001` 就有（`qa_session` / `qa_message` / `acl_grant` 三条 `create_table`），本轮缺的是写者不是列 |
+| `.claude/rules/acl.md`、`ingest.md`、`workers.md` | 已在步 Q / R 各自那笔提交里回填，本步不重做 |
+| `CLAUDE.md`、`README.md`、`docs/api.md` | 规矩 5 的两提交点 + 现状段（步 P/Q/R 各改一次）、端点清单与门禁基线、三枚端点小节与错误码搬表——同样已在各步随代码提交，本步只复核一致性 |
+
+复核用的是规矩 20 那句「`docs/api.md` 与代码同步」，判据是门禁本身而不是人读：
+`tests/test_api_docs.py` **14 条全绿**，它按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码对拍。
+
+**2. 三条 AST 闸的「先红」证据**（计划验收项 2；闸只在绿的时候不算闸，所以每道都故意弄红一次）
+
+| 闸 | 怎么弄红 | 红话落在哪 |
+|---|---|---|
+| 提交点配额表（`tests/test_app.py::_COMMIT_QUOTA`） | 在 `api/search.py` 里加一个只调 `session.commit()` 的函数 | `1 failed`，红在 `test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`（`:447`），报的是配额表两侧差集而不是「测试没找到」 |
+| 端点形状表（`tests/test_api_docs.py::_CALLS`） | 删掉 `"GET /healthz"` 那一格 | **1 failed / 13 passed**，红在 `:779` 的 `assert set(_CALLS) == actual`——**不是静默跳过**：少一格会同时让「键集同路由树」与那条端点的对拍失效，而它选的是前者 |
+| 作业链闭合（`tests/test_job_chain_closed.py`） | 步 Q 已复验（派发点从两处变四处时它红过一次） | 本步不复验，指针在「步 Q 的读数」 |
+
+两次弄红都**当场还原**，`git status` 复核过；本步的提交里 `src/` 一字未动。
+
+**3. 门禁基线**：`make lint` / `make fmt`（341 files unchanged）/ `make type`（174 files）全绿；
+`uv run pytest -q` = **5191 passed / 8 skipped / 4 warnings**，与步 R 逐项相同——
+本步只改文档与还原两次弄红，用例数不该动，**动了就是改错了**。
+8 条 skip 的组成与理由写在「步 Q 的读数」那条里（三个 `*_server.py` 模块各计一条 module 级门控在其中）。
+
+**4. 复核覆盖率时炸出来的一处口径空档**（不是本步造的，是本步读数字时看见的）
+
+`coverage report -m` 重读 `api/chat.py`：**95%，缺 `256 / 259-260 / 283 / 294-295`**。前三组是
+「线程投了第二个首帧 / 投了非首帧 / `take()` 回 None」这类顺序兜底，结构上跑不到，凑它要造假 factory。
+但 `:256` 那一组不一样——它是 `_await_head` 里「relay 的**第一个事件**就是失败 ⇒ 原样上抛走信封」那一支，
+而 `http-entry.md` 把「首字之前的失败不进帧」写成了一条硬口径。现有那条
+`test_missing_generation_credentials_is_an_envelope_not_a_frame` 的失败发生在**起线程之前**
+（`make_chat` 抛裸 `RuntimeError`），不进 relay，所以它证的是「起线程前抛 ⇒ 信封」，
+**没有证「线程第一个事件是失败 ⇒ 也是信封」**。于是那条口径今天由代码顺序保证、不由用例保证。
+补法是一条「让答案线程第一次投递就是 `RelayFailure`」的替身级用例（判据不动），**本步未做**，
+记在 `.claude/rules/http-entry.md` 的「首字之前的失败不进帧」那条末尾。
+同一次重读里 `services/acl/grants.py` 已从第一批的 96% 变成 **100%**（`except IntegrityError` → 回读
+那一支被第二批补上，补法是 monkeypatch——语句覆盖 ≠ 竞态验过，那句限定见「步 Q 的读数」），
+README 与台账「测试与门禁」的百分比此前停在 96%，本次一并改口。
+
+**5. 没做完的三件（都是同一类：要凭据）**
+
+- 验收项 4 的 `tests/test_api_acl_server.py` 三条：栈是现成的（`make up-local-stack` 那套，
+  `KB_STACK_PREFIX=kbstepp` 的六件在本机已 `Up (healthy)` 十四小时），缺的是那份 `umask 077` 的
+  临时凭据文件——处方在「步 N 的六格真读数」开头（人放文件、代理 `source` 后真跑、用完 `rm -P`），
+  `.env*` 对代理禁读所以不能自取。
+- 验收项 5 的反证（停 RustFS 或置空 `MILVUS_URI`，断用例真红且红话指向栈）：同上，得在真栈上做，
+  在 skip 上做反证证不出任何事。
+- 验收项 6 的 teardown 复核（主栈六件仍健康、无 `<prefix>_*` 卷与孤儿网络残留）：与上面两条同一批做，
+  顺带把 `kbstepp-*` 拆掉——那六件是步 P 真跑后留下的，**没拆是因为它现在正是下一步要用的栈**，
+  不是忘了。**在这三件跑完之前，本轮不主张「步 S 已交付」**，也不主张授权写端有真依赖读数。
+
+**不主张**：本步没有任何一条结论来自真上游；覆盖率数字见「测试与门禁」那节（取本次 `make test-cov` 输出，
+替身级已含全部新模块）；文档回填本身不经门禁的部分（四条过期断言的改口）是靠逐条 grep 回代码核对的，
+核对记录在上面那张表的第三列。
+
+---
+
+### 第二轮 M′ 的销账（2026-12-14，本步 S 顺手清）
+
+`p6-round2.md` 步表里唯一还写「待办」的一格：`api/deps.py` 两道上限闸的口径只活在模块 docstring
+与那份台账里，改 HTTP 入口的人命中不到。回填落在 `.claude/rules/http-entry.md`，三条：
+
+- **判据与文案的单一产地**是 `services/ingest/intake.py:require_within_upload_cap`，两道闸共用它，
+  所以「上传上限」与「解析上限」不会漂成两种说法，同一个用户可见条件只有一个码
+  （`payload_too_large`）与同一句话。量的用例点名到
+  `test_the_verdict_and_the_message_come_from_the_same_gate` /
+  `test_both_gates_share_one_code_so_clients_see_one_condition`。
+- **`deps.py` 余下四条口径的坏法全是「不报错」**（非正的 `max_bytes` 两道闸同形抛裸 `ValueError` → 500、
+  声明值不参与任何预算、读不懂的 `Content-Length` 当没有、有界读要先 `seek(0)` 否则空体 → 422
+  「没有可检索内容」）。每条点名它的用例，是因为这一族的失败模式没有现象，只能靠红一条用例记住。
+- **`MULTIPART_FRAMING_ALLOWANCE_BYTES = 1MiB` 按字面值钉住**，理由与量级推导留在 `deps.py` 的常量
+  注释里（本文件只写「调大它是让预检整条形同虚设的最短路径」），避免同一个口径两处真值。
+
+**不主张的部分**：这只是一次口径回填，`tests/test_api_deps.py` 十九个函数（参数化后 26 条）**没有**真栈门控用例，两道闸在真
+MySQL + 真 RustFS 上没被打过一次（字节是从 `SpooledTemporaryFile` 读的，与后端无关，所以这一步的
+未验面比步 Q 那三条窄）。第二轮那份「已认的代价」清单里关于 M′ 的说法随本次一起改口，不留「待办」。
+
+---
+
 ### 台账拆分（2026-12-13，用户请求）
 
 `docs/progress.md` 长成 1693 行的单文件后，读一次要滚过四轮，而每一步开工时只需要它自己那一轮。
@@ -563,7 +654,7 @@ as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetim
 | 文件 | 内容 | 行数 |
 |---|---|---|
 | `docs/progress.md` | 索引（去哪份读 / 状态词 / 历史轮一行 / 阶段路线） | 67 |
-| `docs/progress/p6-round3.md` | 当前轮：步表 N~S + 四段读数 + 未验清单 | 五百级 |
+| `docs/progress/p6-round3.md` | 当前轮：步表 N~S + 逐步读数 + 未验清单 | 六百级 |
 | `docs/progress/p6-round2.md` | 第二轮：步表 A~M′ + 轮次结论 + 未验清单 | 二百级 |
 | `docs/progress/p6-round2-readings.md` | 第二轮：步 E~L 的读数流水 | 七百级 |
 | `docs/progress/p6-round1.md` | 第一轮六笔明细 | 五十级 |

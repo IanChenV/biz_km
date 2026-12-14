@@ -80,7 +80,10 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 
 `llm/` 在这一轮第一次有消费者，但**只有两个文件**（`services/indexing/vectorize.py` 与
 `workers/hop_embed.py`，后者原名 `workers/handlers.py`，P6 第二轮步 H 一并拆成「一跳一份」）；
-`api/` 到今天仍然没有。P4 两轮之后 `llm/` 又多了三个消费者——
+`api/` 在那两轮仍没有。**这句到 2026-12-13 步 O 起过期**：`api/wiring.py` 现在直接 import
+`llm/{chat,embeddings,rerank,wiring}` 四个模块，是 HTTP 侧唯一的 `llm/` 消费点（判据是「装配期一个
+客户端都不开」，见 `rules/http-entry.md` 的步 O 一节），读侧的 `RetryPolicy` 也在那里翻（下面读侧
+一节）。P4 两轮之后 `llm/` 又多了三个消费者——
 `services/retrieval/ask.py`（查询向量）、`llm/rerank.py`（重排通路，见 `.claude/rules/generation.md`）、
 `services/generation/`（流式生成，同一节）。下面按「写错会静默出错」排序，每条的完整推理在对应模块的 docstring 里，这里只留跨层的那一面。
 

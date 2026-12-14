@@ -99,9 +99,10 @@ paths:
 里那个 `Document(` 是 python-docx 的类，不是 ORM 构造点，按类名清点时会被算进去）。其余各表仍只由
 迁移建形。本轮仍**不做**业务端点：
 检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面（**这句到 2026-12-13 步 K 为止
-已部分失效**，**同日步 O 再失效一次**：`POST /v1/documents` 与五个 kind 的注册都已落，
-`POST /v1/search` 也已挂上，剩下的业务端点是问答 / 授权写端，
-以及 `REINDEX_ALL` 那一员——它连 handler 都没有）。下面按「写错会静默出错」排序，
+已部分失效**，**同日步 O 再失效一次**，**同日步 P 与步 Q 各再失效一次**：`POST /v1/documents` 与
+五个 kind 的注册都已落，`POST /v1/search`、SSE `POST /v1/chat/stream` 与三枚 `.../acl` 授权端点
+也已挂上——所以那句「剩下的业务端点」今天剩下的只有**读作业进展的那一枚**，
+以及 `REINDEX_ALL` 那一员，它连 handler 都没有）。下面按「写错会静默出错」排序，
 完整推理在各模块 docstring 里，这里只留跨层的那一面。
 
 - **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
@@ -341,6 +342,26 @@ paths:
   `error.code` 分支会拿到一个没有 code 的 413（规矩 20）。收进信封要自建 ASGI 中间件，属后续轮；
   在那之前**磁盘上界归网关**（`client_max_body_size` 那一类），而「配没配」是部署事实、本仓无证。
   别把「内存有界」说成「字节有界」。
+- **413 的判据与文案只有一处，两道闸共用**（2026-12-14 步 S 清掉第二轮的 M′——此前这几句只活在
+  `api/deps.py` 的模块 docstring 与台账里，本文件只有上面那条）。产地是
+  `services/ingest/intake.py:require_within_upload_cap`；「它为什么为这件事公开」与「写两处会漂成
+  两种说法」canonical 在 `rules/ingest.md` 末尾那条，这里只补 HTTP 侧那半句：预检与有界读**共用它**，
+  于是同一个用户可见条件只有一个码（`payload_too_large`）与同一句话，两条用例各钉一侧
+  （`test_the_verdict_and_the_message_come_from_the_same_gate`、
+  `test_both_gates_share_one_code_so_clients_see_one_condition`）。
+- **`api/deps.py` 余下四条口径的坏法全是「不报错」**，推理与量级算在那份 docstring 里，这里只留名字、
+  用例与跨层那一句：非正的 `max_bytes` 两道闸**同形**抛裸 `ValueError` → 500——只让一道炸的话，
+  坏配置暴不暴露就取决于「这次请求带没带 `Content-Length`」（`test_both_gates_refuse_to_judge_a_nonsense_cap`）；
+  **声明值不参与任何预算**，不预分配、不当预期长度，否则一次谎报就让我方按 10GB 备缓冲，内存峰值
+  只由上限决定，「过线即断」那一块的过冲上界由 `test_the_cap_stops_reading_at_the_line` 钉；
+  **读不懂的头当没有**，不新增 400，数字判定用 `[0-9]+` 而**不是** `\d+`（与上面身份头那条同一课）；
+  有界读**先 `seek(0)`**，漏掉的下场不是 413 而是空体 → 422「没有可检索内容」，排查的人会去查那个
+  文件而不是查我方（`test_it_rewinds_before_reading`）。
+- **`MULTIPART_FRAMING_ALLOWANCE_BYTES = 1MiB` 按字面值钉住**
+  （`test_the_framing_allowance_is_pinned_and_small`；为什么是这个量级、不给余量会误伤谁写在
+  `deps.py` 那条常量注释里，别在这里重述）。跨层只有一件：**调大它是让预检整条形同虚设的最短路径**，
+  所以钉字面值而不是只钉行为。**`reject_oversized_request` 的返回值今天没人接**（成功路径留痕属
+  入口观测那一轮）——那是留给调用方的选择，别读成「已经有人记了」。
 - **注入缝在请求期，不在装配期**（`api/storage.py`）。`ObjectStoreConfig.from_settings` 在凭据
   为空时**构造期**就抛裸 `ValueError`（access ≥3、secret ≥8 字节），所以 `create_app()` 期间碰它
   就等于「装配一个应用要先配好对象存储」——`make test` 全体变红且红得莫名其妙。三条与
@@ -362,11 +383,16 @@ paths:
   把库内四列置 `None` 只由 `IntakeResult.__post_init__` 守着，端点不再判形状，所以「改响应字段」这类
   改动要么落在服务层的构造期、要么根本没人守——别把它当成普通的模板渲染点顺手加判断。
   同一条原因也让**九键形状不许改成「命中时少几列」**：`test_api_docs.py` 比的是键集，删字段在文档、
-  门禁、客户端三处都静默。**200 只代表受理**：PARSE handler
-  还没接（步 G），文档停在 `parsing`，检索侧什么都查不到，而今天也没有读 `job_id` 的端点。
+  门禁、客户端三处都静默。**200 只代表受理**，而这句话的含义在 2026-12-12 步 G 之后**换过**：
+  四个 hop 如今都已注册、整链也在真依赖上跑通过（步 K / 步 L），所以它说的不是「还没人跑这一跳」，
+  而是「跑是异步的」——回执落下时版本仍是 `parsing`，检索侧要等 INDEX 结算才召得到那一版；坏文件
+  会在某一跳落 `rejected`（`rules/ingest.md`：受理层的闸门挡不住「内容坏而声明自洽」的文件），
+  于是 200 从来不等于「这篇最终会进索引」。读 `job_id` 进展的端点**今天仍不存在**。
 - **端点只做翻译**：读形状、量字节、把配置翻成标量、把 `IntakeResult` 渲染成信封、把表单字段挡在
-  pydantic 里。业务判断一件不放这里（`accept_upload` 收的全是标量）。提交点仍然唯一是
-  `get_session`——变异 M3（受理层提前 `commit()`）红在「存储失败整条回滚」那条上，那是本轮
+  pydantic 里。业务判断一件不放这里（`accept_upload` 收的全是标量）。本端点的提交点仍是
+  `get_session` 那一处——**2026-12-13 步 P 起 HTTP 侧一共两处**（另一处是 `api/chat.py` 的答案线程，
+  见下面问答流式端点一节），但**这一处没有多出来**，别把那句「两处」读成「端点里也可以自己 commit」。
+  变异 M3（受理层提前 `commit()`）红在「存储失败整条回滚」那条上，那是本轮
   唯一守着这条边界的用例。
 - **`kb_id` 不给默认值**：实测带默认值的 Form 字段遇到空串读成「未提供」而静默用默认值
   （`kb_id=""` → 200 且落进默认那个库）。把一个客户端笔误变成一次错误写入的形状，本轮已排掉。
@@ -439,6 +465,15 @@ paths:
   求值时就跑完，等于夹具建立当刻就把自己的租户删了。症状**不是**「夹具报错」而是每条用例 403
   「用户不存在或不属于当前租户」——那句话与身份层的文案逐字相同，于是 report 是绿的、看起来像
   权限层坏了。首次 6 failed / 1 passed 就是这么红的。
+- **`POST /v1/search` 的可达码集里，「空结果」不是其中一个**（2026-12-14 步 S 补这段，逐行的 HTTP
+  与文案以 `docs/api.md` 为准，这里只留会被改错的判定点）。召回为空是 **200 + `chunks: []`**，
+  `retrieval_unavailable`（502）只在 dense 与 BM25 **两路都没回来**时产——把空折进 502 就让
+  「这个库里没内容」与「索引挂了」共用一个信号，而前者的处置人是后台导入、后者是运维。
+  `retrieval_config_error`（500，档位与集合维度对不上）判点**在烧 embedding 之前**，所以它必然早于
+  任何上游往返（上面 `resolve_profile` 那条）；`index_shape_error`（500）是索引返回值的形状漂移，
+  两支都**不重试不降级**——降级会把「我们的解析假设错了」洗成「上游慢」。401 / 403 / 422 沿用身份层
+  与 pydantic 层，本端点不自建权限码。三枚 5xx 是从「已定义但尚未对外」表**搬**进可达表的
+  （删一行补一行），两表不得共用一个码由 `tests/test_api_docs.py` 那条对拍兜着。
 
 **步 O 的真栈读数**（`tests/test_api_search_server.py`，7 passed，判据与逐条数见
 `.claude/rules/model-access.md` 与 `docs/progress/p6-round3.md`）：`/readyz` 第一次在真 standalone 上拿到
@@ -477,8 +512,20 @@ paths:
 - **首字之前的失败不进帧**。端点返回 `StreamingResponse` 之前先同步 peek 队首（`_await_head`），
   是失败就原样 raise ⇒ 走 `register_error_handlers` 的统一信封 + 正确状态码，那时还没有响应体，
   规矩 20 不破。这是全仓**唯一**一处「响应开始前还可以改状态码」的窗口，别把它读成 SSE 的通用写法。
-  分界线明确：问答两行还没落住（会话不存在、越权、缺凭据、索引开不出来）⇒ 信封；已落住 ⇒ `error` 帧。
-  两边共用 `core/errors.py:failure_reads`，所以不会出现「信封说 A、帧里说 B」。
+  分界线明确：问答两行还没落住（会话不存在、越权、缺凭据、索引开不出来）⇒ 信封（401 / 403 / 404 /
+  422 / 500）；已落住 ⇒ `error` 帧，而帧里的码只有六枚——`model_call_failed`、`generation_unavailable`、
+  `retrieval_unavailable`、`index_shape_error`、`retrieval_config_error` 加兜底的 `internal_error`。
+  后四枚与 `/v1/search` **同名同义**（两套出口描述同一批故障，别给问答另造一份码表）。
+  两边共用 `core/errors.py:failure_reads`，所以不会出现「信封说 A、帧里说 B」。`docs/api.md` 的总表
+  （错误码那一节）**六枚全在**，其中只有 `model_call_failed` 与 `generation_unavailable` 逐行标了
+  「今天只在 `error` 帧里，信封里没有它」（步 P 补的那道漏，2026-12-13）；另四枚是 `/v1/search`
+  本来就产出的，两处共用同一批名字。**别为问答另起一张码表**：一处的码表分两张，客户端就会有一份过期的副本。
+  **peek 那一支本身只到「现象级」**（2026-12-14 步 S 核覆盖率时炸出来的）：`chat.py:256`
+  （`isinstance(event, RelayFailure)` → `raise event.error`）没被任何用例走过——现有那条
+  `test_missing_generation_credentials_is_an_envelope_not_a_frame` 的失败发生在**起线程之前**
+  （`make_chat` 抛裸 `RuntimeError`），根本不进 relay。所以「首字之前的失败走信封」这句在替身级是
+  **由代码顺序保证、不由用例保证**。要补的是一条「让答案线程第一个事件就投 `RelayFailure`」的用例，
+  不是改判据；属下一轮，别把它读成已验。
 - **帧的拼装点全仓唯一**（`api/stream.py:encode_sse`）。终帧键集是 `outcome.column_values()` **现拼**
   而不是抄清单，加一列 `qa_message` 时文档对拍会红；`role` / `ordinal` 两列取自 `qa_message` 而非
   `AnswerOutcome`（共用 `MessageRole.ASSISTANT.value`，不写第二份字面量）。`ping` 帧**有名字无发射点**

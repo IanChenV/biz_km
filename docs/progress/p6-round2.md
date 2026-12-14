@@ -22,7 +22,7 @@
 | K | `processes/worker.py:build_handlers` 注册 PARSE / CHUNK / INDEX 三个 hop（注册表五格），补上排 CHUNK / INDEX 的那几行，收敛 `## UNCLAIMED JOB KINDS` 点名（只剩 `REINDEX_ALL`）。**实施中多出第三条排点**（调研实测，非计划内）：`services/ingest/intake.py` 受理同一事务派发 `DOCUMENT_LEVEL_CHANGED`——不接它 EMBED 必在烧第一颗 embedding 之前 409，链子死在向量那一跳；代价是 `POST /v1/documents` 提交四行而非三行。另加一条「链路闭合」双向守卫用例与一条以生产注册表为被测对象的 Lite 全链 | 已交付（替身级） |
 | L | 导入链本机端到端真跑。**范围比原定义宽**：原话只写「真 MySQL 8.4 + 真 RustFS」，用户裁决把**真 Milvus v2.6.8 standalone** 与**真百炼 embedding** 一起拉进来（EMBED 那一跳不 stub），链路终点停在 `load_citations`（不烧重排与生成模型）。交付 = 门控用例 `tests/test_mainline_stack_server.py` + 一次性真进程跑（不进用例）+ `p6-round2-readings.md` 里的「步 L 的读数」；并发族（B 族）整体排除 | 已交付（真依赖读数） |
 | M | 导入链路口径回填：新建 `.claude/rules/ingest.md` + CLAUDE.md 索引行 + README 那段 | 已交付（随步 H 那一批一起落，没单独提交） |
-| M′ | 步 D 欠的那笔：`api/deps.py` 两道上限闸的口径（413 的判据与文案为何只有一处）回填 CLAUDE.md 或 `http-entry.md`——今天它只活在 `deps.py` 的模块 docstring 与本台账里 | 待办 |
+| M′ | 步 D 欠的那笔：`api/deps.py` 两道上限闸的口径（413 的判据与文案为何只有一处）回填 CLAUDE.md 或 `http-entry.md`——当时它只活在 `deps.py` 的模块 docstring 与本台账里 | **已销（2026-12-14 挂在第三轮步 S 清）**，回填落在 `.claude/rules/http-entry.md`；只到替身级（`tests/test_api_deps.py` 十九个函数 / 参数化后 26 条，无真栈门控用例） |
 
 步 F 排在 G 之前是刻意的：PARSE 的「内容坏了不该重试」正需要那条通道，先接 handler 再接通道
 会让中间提交带一组注定要改的用例。
@@ -263,7 +263,10 @@ EMBED 结算后排 INDEX、受理时派发首版主体集）同批到位。上�
 ---
 
 P6 第二轮（2026-12-12 起）拆成 A~M′ 十四格推进，明细见本文件上面那张步表；A~M 已交付，
-只剩 M′（`api/deps.py` 两道上限闸的口径回填）待办，那一格挂在 P6 第三轮的步 S。
+M′ 挂在第三轮步 S，**2026-12-14 已销**：回填落在 `.claude/rules/http-entry.md`（413 的判据与文案
+只有一处产地、`deps.py` 余下四条「写错不报错」的口径、1MiB 那个字面量为什么钉住），
+**只到替身级**——`tests/test_api_deps.py` 十九个函数（参数化后 26 条）没有真栈门控用例，两道闸在真 MySQL + 真 RustFS 上
+没被打过一次。至此十四格无待办，仍未收口的都写在上面那张「已认的代价」清单里。
 本轮之后，`CLAUDE.md` 已从 116K 的单文件重构成「硬规矩 + 索引」，模块口径落在
 `.claude/rules/*.md`、操作步骤落在 `.claude/skills/*/SKILL.md`（快照：
 `docs/archive/CLAUDE.md.2026-12-12.md`）。因此本节里凡写「CLAUDE.md 某节」的地方，
