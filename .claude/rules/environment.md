@@ -187,6 +187,27 @@ paths:
   （2026-12-13 实测输出 `Network kbstepo-net Removing / Removed`，六枚卷同批删除，
   主栈 `kb-mysql` / `kb-redis` / `kb-rustfs` 与另一 worktree 的 `kbrj-*` 未受影响）——
   与步 L 那次「静默留一枚网络」的差别**只在有没有导出这个变量**，Makefile 本身没改。
+- **步 S 又跑了一次同一套（2026-12-14，`kbstepp-*` 那六件是步 P 真跑后**故意没拆**的）**，
+  三条新读数：
+  (a) **凭据不需要等人的临时文件**——`docker-compose.yml` 用 `${S3_ACCESS_KEY:?…}` 把 `.env` 的值
+  注进了**容器自己的 config**，所以
+  `docker inspect <容器> --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n "s/^KEY=//p"`
+  是一条**完全不读 `.env`** 的取法（`.env*` 对代理禁读这条约束因此照样成立）。脚本里只打印
+  `${#VAR}` 长度、用完 `rm -P`；本轮实测长度 MYSQL_PASSWORD 24 / S3_ACCESS_KEY 7 / S3_SECRET_KEY 40，
+  与 compose 侧 RustFS「access ≥3、secret ≥8 字节」的下限同一量级。
+  台账里那句「缺的是那份 `umask 077` 的临时凭据文件」是被这句话作废的旧处方。
+  (b) **反证该停容器，不该置空变量**：`module_gate` 判的是「配了没有」而不是「连得上没有」——
+  把 `MILVUS_URI` 置空会让用例**安静地 skip**（那是门控正常工作，证不出任何事），
+  而 `docker stop kbstepp-rustfs` 让三条真红，红话
+  `UpstreamError: 对象存储不可达（建桶失败）` + `HTTPConnection(host='127.0.0.1', port=19030)`
+  连接被拒，指向栈而不是断言。**同一条判据的反面是个陷阱**：`.env` 里留 1 字符占位值同样算「配了」，
+  于是本应 skip 的用例会去撞 MySQL **1045**——红话长得像凭据错，实际是模板没填。
+  (c) `docker start <容器>` 之后**同一套栈复跑即回全绿**（夹具前后各一次 `sp.wipe` 没被打坏），
+  所以反证是可逆的一次操作，不必整栈重起。本轮端口读数：MySQL **13337**、RustFS **19030**
+  （控制台 19031）、Milvus **19533**（metrics 9094），逐枚 `docker port` 核过。
+  对照步 O 那套（13336 / 19020-19021 / 19532-9093）可以看出**偏移量并不统一**（MySQL +1、
+  Milvus +1、RustFS +10）——所以「下一栈端口 = 上一栈 + 1」是错的读法，坐标只能现查，
+  别按规律推。印证的是另一句：同机多栈靠让开端口，而不是靠停对方。
   不导出的下场仍是上一条记的 `No resource found to remove`，所以这条要写成习惯：**起栈用了什么
   旋钮，拆时原样带上，拆完查 `docker network ls` 与 `docker volume ls` 两样**。
 

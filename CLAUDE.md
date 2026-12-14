@@ -156,19 +156,27 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 让 `acl_grant` 第一次有写者，角色闸是全仓第一次读 `user.role`（窄列 + `cast(..., String())`），
 `created` / `revoked` 两支在**同一事务**里派 `GRANT_ADDED` / `GRANT_REVOKED`——派发调用点因此从
 两格变成**四处三文件**，`tests/test_job_chain_closed.py` 的根集也新增一类「端点型根」。
-**步 Q 只到替身级**：真栈那三条在 `tests/test_api_acl_server.py`，写好了但还没在隔离栈上跑过
-（排在本轮步 S 的验收项 4），所以「`GRANT_ADDED` 第一次落真库」这句现在还是**主张而非读数**。
+**步 Q 的真栈三条已于 2026-12-14 步 S 跑绿**（`tests/test_api_acl_server.py`，
+`GRANT_ADDED` / `GRANT_REVOKED` 第一次落真库并被 worker 领走、撤后 `acl_version` 逐字回到加前那个数）。
+**那一跑炸出一个真 bug**：`add_grant` 把索引侧的复合串 `user:9` 写进 `acl_grant.principal_ref`，
+而那两列（`acl_grant` / `document_acl`）的口径是**原始标识** `9`——`user:9` 只活在 Milvus 的
+principals 数组里。症状不是报错而是**授权加了永不上效**（materialize 撞脏值整列 409，端点仍回 200），
+形状是「调对函数、存错列」。两侧形状、修法与那条往返用例见 `.claude/rules/acl.md`。
 **步 R（2026-12-13）撤掉那笔存在性预言机**（账挂在 `docs/progress/p6-round2-readings.md`，读数在
 `docs/progress/p6-round3.md`）：`POST /v1/documents` 命中去重时不再回库内坐标——`document_id` /
 `version_id` / `version_no` / `status` 四列一律 `null`，九个键仍在场，代价是调用方看不出命中的那一版
 卡在哪儿。**判据一字未动**（同租户同库同摘要 + 未软删 + join 版本行），改的只有可见性；同样只到
 **替身级**，真 MySQL 上未跑。
-**步 S（2026-12-14）只做了文档闭环那一半**：回填 `http-entry.md`（含第二轮 M′ 那笔 413 口径）、
+**步 S（2026-12-14）两半都落**：前半是文档闭环——回填 `http-entry.md`（含第二轮 M′ 那笔 413 口径）、
 `generation.md`（`on_delta` 四不变式逐条点名用例）、`indexing.md`（`api/` 从此有 `llm/` 消费者）、
 `migrations.md`（本轮零迁移是判定不是遗漏），三条 AST 闸各故意弄红一次复验「它真的会红」并提交点配额表
-不静默；`make test` = 5191 passed / 8 skipped。**另一半未做**：`tests/test_api_acl_server.py` 三条、
-一次反证、teardown 复核——缺的是带凭据的那一跑（`docs/progress/p6-round3.md` 的「步 S 的读数」第 4 条），
-所以「`GRANT_ADDED` 落真库」至今仍是主张而非读数。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
+不静默；后半是真栈那一跑（验收项 4 的三条全绿 + 项 5 的反证：停 RustFS 后红话是
+`UpstreamError: 对象存储不可达（建桶失败）` 而不是 skip，恢复后复跑仍绿），**炸出上面那笔写侧 bug**
+并修掉；`make test` = 5192 passed / 8 skipped（+1 是补的 materialize 往返用例）。
+**只剩验收项 6**：拆 `kbstepp-*` 后的卷与孤儿网络复核。
+**取凭据不需要等人的临时文件**这件事本身是一条口径：compose 已把 `.env` 的值注入容器 config，
+`docker inspect` 就是不读 `.env` 的取法（见 `docs/progress/p6-round3.md` 步 S 第 5 条与
+`rules/environment.md`）。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
 PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
 **步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
 P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；

@@ -157,6 +157,20 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   收权路径不能被脏数据挡住。反过来 `GET` 列表与 `materialize._read_grants` 遇到脏值报整列 409，
   因为跳过它会算出一份「看起来完整」的账面，管理员照着删完还以为收干净了。同一条数据，两侧处置相反，
   而**正是**这个相反让 GET 那句 409 的处置（「拿 `grant_id` 去调 `DELETE`」）做得动。
+- **两张表存的是原始标识，不是索引侧那个复合串**（2026-12-14 步 S 真栈炸出来的；canonical 在
+  `services/acl/grants.py` 的模块口径五）：`acl_grant.principal_ref` 与 `document_acl.principal_ref`
+  都存 `9`，`user:9` 只活在 Milvus 的 principals 数组里。同一次真栈读数把两侧并排量出来了：
+  用例直接读 `acl_grant` / `document_acl` 那两列拿到裸 id（`str(outsider_id)`），
+  而同一条链在索引侧的 principals 是 `['department:15', 'user:15']`。写侧因此仍以 `principal_ref` 为**唯一**校验与
+  归一地点（规矩 16 不动），入库取 `parse_principal_ref` 拆回来那一段；直接 `str(principal_id)`
+  会给「`007` → `7`」的归一开出第二个产地。
+  **坏法是静默的**：`user:9` 写得进去、GET 回得出来、端点回 200，而 `materialize._read_grants`
+  拿裸 id 去校验撞脏值整列报 409 ⇒ **授权加了却永不上效**，`document_acl` 一字未改。
+  钉它的是往返用例 `test_a_grant_written_through_the_endpoint_survives_the_materialize_round_trip`
+  （`tests/test_api_acl.py`，本文件此前从不调 `materialize`，正是这条缺位让 bug 活到真栈才炸）。
+  负对照不可省：把那一行涂回 `user:9` 后 materialize 必报 409，否则「materialize 压根没被跑到」也绿。
+  同一条教训的一般形状——**断言不能与被测实现在同一份形状认知下诞生**：替身级那五处期望当时是照写侧
+  输出抄的，于是两边一起错而全绿，真栈首跑才把写侧读出来。
 - **`result` 说的是 grant 行的**前态**，不是作业的新旧**。`dispatch_acl_change` 对「新排」与
   「命中既有」不给区分（`workers/dispatch.py` 自陈），所以 `created` 配一个早就存在的 `job_id`
   是正常形状；反过来 `already` / `absent` **零写入零派发**且 `job_id=null`。拿 `job_id` 去推
@@ -173,6 +187,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `RELEASE SAVEPOINT` 之后 `connection.in_transaction` 变 `False`，外层 `rollback()` 成 no-op，
   那一行留在库里。`tests/test_api_acl.py` 因此只断响应形状，原子性那条移交真栈文件——
   这不是降低覆盖，是**避免一条会教错人的断言**。
+  **2026-12-14 步 S 真栈落到位**（真 MySQL 8.4 / InnoDB）：注入「真 dispatch 跑完再抛」后
+  grant 0→0 行、作业 +0、无 pending ACL 作业；撤净后重发拿到 grant 21 / 作业 85 作正对照，
+  所以那句「零行」不是写路径本身坏了。而「两行一起回滚」这件事真做到了，就是
+  `RELEASE SAVEPOINT` 之后外层事务仍在（未被隐式提交）的**间接**读数——用例断的是行不在，
+  不是 `in_transaction`。
 - **预检带 `with_for_update()`，而 SQLite 上它是 no-op**。「两个管理员同时加同一条 grant」那一支
   （撞 `uq_acl_grant_document_principal` → 回读再判）在替身级**不会自然走到**——真并发只有真库才有。
   但**别据此说那两条分支没测**：2026-12-13 用 monkeypatch 把它们强行到位，各一条用例
@@ -220,12 +239,19 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   形状），但「人已离职、grant 仍有效且没人收」今天确实成立，用例
   `test_a_departed_user_can_still_be_granted_today` 只钉住这个现状，等 P7 通讯录那轮判「离职是否
   等于撤权」；
-  **脏 `principal_ref` 只证了对外那一半**——GET 原样回显、DELETE 撤得掉（各有用例），而
-  `materialize._read_grants` 遇脏 ref 报 409 那一支没有端到端用例，「同一条脏行使列表说得出、
-  重算跑不动」这个不对称仍靠读代码；
+  **脏 `principal_ref` 那一支的不对称已有用例**（2026-12-14 步 S 补，替身级）：
+  `test_a_grant_written_through_the_endpoint_survives_the_materialize_round_trip` 先证写侧的行能被
+  `materialize` 读回（主体串在场且 `rows_written > 0`），再把同一行涂成 `user:9` 复跑必报 409——
+  「列表说得出、重算跑不动」从此不是只靠读代码。仍**未**在真 MySQL 上重跑，但判据住在
+  `_read_grants` 的校验里、与引擎无关，故不再列作未收口，只留这一句限定；
+  **修复前写下的带前缀行没有批量清理入口**：旧写法 `user:9` 与新写法 `9` 在
+  `uq_acl_grant_document_principal` 下互不认（同一条授权会并成两行），单条仍有出口
+  （GET 原样回显 `grant_id` + DELETE 的谓词不看 `principal_type`，正上方那条），但「全库数一下
+  还剩几条脏行」今天没人做，属**未上线**故无历史包袱——真环境若已跑过写端，这条要先清点；
   **`revoke_grant` 是物理删除且零留痕**——撤了谁、撤的是哪条，只在 `ingest_job` 的 payload 里
   间接可见，`audit_log` 至今零业务写者，归属「写审计」那一轮（不是本轮遗漏）；
-  **真栈只跑过 `user` 与 `department` 两支各一遍**，`absent`（撤一条不存在的）在真 InnoDB 上没落过，
+  **真栈三条已于 2026-12-14 步 S 跑绿**（`user` 与 `department` 两支各一遍 + 派发失败回滚那条），
+  `absent`（撤一条不存在的）在真 InnoDB 上仍没落过，
   撤销生效的时间上界与 `document_acl` 的投影行数刻意不主张（见 `rules/http-entry.md` 步 Q 一节）。
 
 ### PII 只落摘要（`core/crypto.py`，P7 通讯录的前置件；2026-12-12 归口）

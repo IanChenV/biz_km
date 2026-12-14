@@ -46,6 +46,13 @@ paths:
 能不能命中，分两处写早晚分叉，而分叉的表现是「采集侧查不到」，没人会怀疑到渲染参数。
 射程边界：形状闸抛的 `ValueError`（`ir_store._check_object_key` 那几条）**不在**这里——规矩 21 让
 它生产侧 500 且不回显原文，而那几个文案里只有长度数字、没有真实键。
+**反方向的边界同样会被写坏**（2026-12-14 步 S 真栈首跑炸出来，红在一条用例而不是实现）：那条断言把
+「不回显」理解成「`AppError.message` 里我方自拟的文案也不许出现在响应体里」。实际分工是
+`AppError.message` **就是**面向用户的话术、按设计原样外发，被扣下的只有非 `AppError` 的原文与
+`detail`（`failure_reads` 只认 `AppError`，`error_envelope` 的 body 只有 `{code, message}`）。
+于是「断 message 不回显」的正确实现必红、把话术也掐掉的实现必绿——那是这一族少见的**反向假绿**。
+要断不回显就注入 marker 断 `detail`，并配 message 等值作正对照（第三例，前两例是
+`tests/test_app.py:142` 与 storage 那一族；本例在 `tests/test_api_acl_server.py` 第 3 条）。
 
 **每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档**（用户 2026-12-11 定的口径）。
 这条不靠人记：`tests/test_api_docs.py` **十四条**断言把文档与代码对拍，漏写端点、多余小节、字段表漂移、
@@ -623,12 +630,27 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
 红并点名 `services/acl/grants.py:add_grant`，复原后 12 passed。派发调用点那张清单也从两格改成
 四格三文件——它是按 AST 数 `(文件, 函数)` 的，不改会红。
 
-**步 Q 的真栈用例：已写、未跑**（`tests/test_api_acl_server.py`，三条，受 `server_gate` 四样前置
-门控、默认 skip；**替身级 45 条不因它改口径**——它证真库列上写住了，那些证的是语句形状）。
-下面这份是那个文件**要证**的清单，不是读数；跑它排在步 S 验收项 4，跑完再回来把这段改成读数
-（规矩 24：skip 是静默的，「没红」不等于「跑过」）。它要证的是 `GRANT_ADDED` / `GRANT_REVOKED` **第一次落真库并被 worker 真领走**、
-「加得上 / 撤得下」第一次不是 Lite 读数（规矩 13）、`acl_grant → document_acl → 索引 principals`
-三层同步收敛第一次在真 MySQL + 真 standalone 上跑通、以及上面那条 savepoint 口径的真值
-（派发失败的包装用**真 dispatch 跑完再抛**，让 `ingest_job` 的 INSERT 真发生过——替换成直接抛的话
-「作业表零行」是句空话）。不主张：`document_acl` 投影的行数（只断那一支主体在不在）、
-撤销后索引残留的**上界**（只断「下一次读读不到」，不主张第几毫秒）、`dept_admin`、标签主体通路。
+**步 Q 的真栈用例已跑绿（2026-12-14 步 S，验收项 4）**——`tests/test_api_acl_server.py` 三条
+（`3 passed / 16.17s`，一次性隔离栈 `kbstepp`：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8
+standalone + 真百炼）。**替身级 46 条不因它改口径**——它证真库列上写住了，那些证的是语句形状。
+`GRANT_ADDED` / `GRANT_REVOKED` 第一次落真库并被 worker 真领走，「加得上 / 撤得下」第一次不是 Lite
+读数（规矩 13），`acl_grant → document_acl → 索引 principals` 三层同步收敛第一次跑在真 InnoDB +
+真 standalone 上。逐条读数：链路就位时索引侧 11 行、基线 `acl_version 942318693544255518`、
+索引侧主体集 `['department:15', 'user:15']`（**复合串只在索引那一侧**，库里两列是裸 id——
+见 `rules/acl.md` 的「两张表存的是原始标识」）；加授权 → grant 14 / job 67、键
+`acl_recompute:grant_added:8:grant:14`（可复算串那条第一次在真库上兑现），worker 领到且
+`succeeded=True`，局外人召回 5 条、`acl_version` 变 `1020165157310430185`；
+部门支加 15 撤 15 → **撤后指纹逐字回到加前那个数**（`acl_version` 是内容指纹而非单调计数，
+这条以前只有推理，现在有真读数）；派发失败回滚 → grant 0→0 行、作业 +0、无 pending ACL 作业
+（上面那条 savepoint 口径的真值；包装用**真 dispatch 跑完再抛**，所以「作业表零行」不是空话），
+撤净后重发正对照 grant 17 / 作业 72。
+**首跑炸出三处，只有一处是我方产品 bug**：`add_grant` 把复合串写进 `acl_grant`（真 bug，
+症状是「授权加了永不上效」，已修并随本轮提交，口径在 `rules/acl.md`）；另两处是测试自身——
+`:429` 那一格照写侧输出抄、`_projection_refs` 读的是裸 id 而用例拿复合串比，
+外加上面刚补的那条 message/detail 反向边界。
+**反证（验收项 5）**：停 `kbstepp-rustfs` 后复跑，红话是
+`UpstreamError: 对象存储不可达（建桶失败）` 指向 `127.0.0.1:19030` 连接被拒——**是红不是 skip**
+（`server_gate` 判「配了没有」而非「连得上没有」），恢复容器后复跑仍 3 passed。
+不主张：`document_acl` 投影的行数（只断那一支主体在不在）、撤销后索引残留的**上界**
+（只断「下一次读读不到」，不主张第几毫秒）、`absent` 档（真 InnoDB 上仍未落）、
+`dept_admin`、标签主体通路、并发族整族。

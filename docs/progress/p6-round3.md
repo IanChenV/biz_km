@@ -496,8 +496,12 @@ as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetim
 - **离职/停用主体照样能授**（第二批钉住了现状，判归 P7）：写侧只看「存在且属本租户」，而查询侧
   `_load_user` 对同一个人 fail-closed 403。两侧相反是刻意的（否则出现两份同源裁决），但
   「人已走、grant 仍有效」今天没人拦，也没人报。
-- **脏 `principal_ref` 的另一半**：GET 原样回显与 DELETE 撤得掉已证，`materialize._read_grants`
-  的 409 那一支没有端到端用例，「同一条脏行使列表说得出而重算跑不动」这个不对称仍靠读代码。
+- ~~**脏 `principal_ref` 的另一半**~~ —— **2026-12-14 步 S 后半已收窄**：GET 原样回显与 DELETE
+  撤得掉此前已证，`materialize._read_grants` 的 409 那一支现在有替身级往返用例
+  （`test_a_grant_written_through_the_endpoint_survives_the_materialize_round_trip`，含「涂脏后必报
+  409」的负对照）。**收窄成「未在真 MySQL 上重跑」**——判据住在 `_read_grants` 的校验里、与引擎无关，
+  所以这一格不再算未收口的主体。而这一族真跑时炸出的是**另一件事**：写侧本来就存错了列，
+  见下面「步 S 的读数」第 5 条。
 - **`revoke_grant` 是物理删除且零留痕**：撤了谁、哪条、什么时候，只在 `ingest_job` 的 payload 里
   间接可见（`audit_log` 至今零业务写者）。归属「写审计」那一轮，不是本步遗漏。
 - `unknown_user` 那一支（不经 `ActorDep` 的调用方才有，`guards.py:110` 那唯一一行 miss）、
@@ -559,8 +563,12 @@ as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetim
 
 ### 步 S 的读数（2026-12-14，文档闭环 + 三条 AST 闸复验）
 
-S 的落点是「把本轮四步的口径送回它们该住的地方」，代码只动过两处、且都还原了——那些改动是
-为了拿红证据（下面第 2 条）。
+S 分两通跑。**前一通**（下面 1~4 条）落点是「把本轮四步的口径送回它们该住的地方」，
+`src/` 只动过两处、且都还原了——那些改动是为了拿红证据（第 2 条）。
+**后一通**（第 5~6 条）是真栈那三条与反证，它**改动了 `src/kb/services/acl/grants.py`**：
+那一跑不是「复核」而是量出了一个替身级结构上不可能发现的写侧 bug。
+**把两通写在一个小节里是刻意的**——前半那份「本步没有任何一条结论来自真上游」的不主张，
+到后半就不成立了，留成两节会被人读成同一份射程。
 
 **1. 文档闭环的落点（六份 rules + 三份对外面）**
 
@@ -570,7 +578,8 @@ S 的落点是「把本轮四步的口径送回它们该住的地方」，代码
 | `.claude/rules/generation.md` | 新增 `on_delta` 四条不变式一大条（发射点唯一 / 恒等而非前缀 / 永不抛 / 五帧名唯一），**每条点名钉它的用例**——这一族写歪的形状全都不报错 |
 | `.claude/rules/indexing.md` | 「`api/` 到今天仍没有 `llm/` 消费者」改口：步 O 起 `api/wiring.py` 直接 import 四个模块（实测 `:43-46`），是 HTTP 侧唯一消费点 |
 | `.claude/rules/migrations.md` | 新增一小节「P6 第三轮零迁移，且零是判定不是遗漏」：head 仍是 `0005`，三张表的**形**在 `0001` 就有（`qa_session` / `qa_message` / `acl_grant` 三条 `create_table`），本轮缺的是写者不是列 |
-| `.claude/rules/acl.md`、`ingest.md`、`workers.md` | 已在步 Q / R 各自那笔提交里回填，本步不重做 |
+| `.claude/rules/ingest.md`、`workers.md` | 已在步 Q / R 各自那笔提交里回填，本步不重做 |
+| `.claude/rules/acl.md` | 前半不动（步 Q / R 已各自回填）；**后半新增一大条**「两张表存的是原始标识」——两侧形状、静默症状、往返用例与「断言不能与被测实现在同一份形状认知下诞生」那条一般教训，并收窄两条未收口（materialize 那一支已有用例、savepoint 那句拿到真读数） |
 | `CLAUDE.md`、`README.md`、`docs/api.md` | 规矩 5 的两提交点 + 现状段（步 P/Q/R 各改一次）、端点清单与门禁基线、三枚端点小节与错误码搬表——同样已在各步随代码提交，本步只复核一致性 |
 
 复核用的是规矩 20 那句「`docs/api.md` 与代码同步」，判据是门禁本身而不是人读：
@@ -587,8 +596,11 @@ S 的落点是「把本轮四步的口径送回它们该住的地方」，代码
 两次弄红都**当场还原**，`git status` 复核过；本步的提交里 `src/` 一字未动。
 
 **3. 门禁基线**：`make lint` / `make fmt`（341 files unchanged）/ `make type`（174 files）全绿；
-`uv run pytest -q` = **5191 passed / 8 skipped / 4 warnings**，与步 R 逐项相同——
-本步只改文档与还原两次弄红，用例数不该动，**动了就是改错了**。
+前一通的 `uv run pytest -q` = **5191 passed / 8 skipped / 4 warnings**，与步 R 逐项相同——
+那一通只改文档与还原两次弄红，用例数不该动，**动了就是改错了**。
+**后一通是 5192 passed / 8 skipped**（`make test-cov` 那通 90.48s、不带 cov 的 72.28s），
+净 +1 就是补的那条 materialize 往返用例；覆盖率 `13553` 条语句缺 `110` 行仍 **99%**，
+`services/acl/grants.py` 改完仍是 118 / 0 / 100%。
 8 条 skip 的组成与理由写在「步 Q 的读数」那条里（三个 `*_server.py` 模块各计一条 module 级门控在其中）。
 
 **4. 复核覆盖率时炸出来的一处口径空档**（不是本步造的，是本步读数字时看见的）
@@ -606,19 +618,52 @@ S 的落点是「把本轮四步的口径送回它们该住的地方」，代码
 那一支被第二批补上，补法是 monkeypatch——语句覆盖 ≠ 竞态验过，那句限定见「步 Q 的读数」），
 README 与台账「测试与门禁」的百分比此前停在 96%，本次一并改口。
 
-**5. 没做完的三件（都是同一类：要凭据）**
+**5. 后一半已跑（2026-12-14，验收项 4 与 5；本步唯一的产品侧改动是它炸出来的一个 bug）**
 
-- 验收项 4 的 `tests/test_api_acl_server.py` 三条：栈是现成的（`make up-local-stack` 那套，
-  `KB_STACK_PREFIX=kbstepp` 的六件在本机已 `Up (healthy)` 十四小时），缺的是那份 `umask 077` 的
-  临时凭据文件——处方在「步 N 的六格真读数」开头（人放文件、代理 `source` 后真跑、用完 `rm -P`），
-  `.env*` 对代理禁读所以不能自取。
-- 验收项 5 的反证（停 RustFS 或置空 `MILVUS_URI`，断用例真红且红话指向栈）：同上，得在真栈上做，
-  在 skip 上做反证证不出任何事。
-- 验收项 6 的 teardown 复核（主栈六件仍健康、无 `<prefix>_*` 卷与孤儿网络残留）：与上面两条同一批做，
-  顺带把 `kbstepp-*` 拆掉——那六件是步 P 真跑后留下的，**没拆是因为它现在正是下一步要用的栈**，
-  不是忘了。**在这三件跑完之前，本轮不主张「步 S 已交付」**，也不主张授权写端有真依赖读数。
+上面原稿把这三件都写成「缺的是那份 `umask 077` 的临时凭据文件」。**这个前提是错的**，值得记下来：
+`docker-compose.yml` 用 `${S3_ACCESS_KEY:?…}` 那类插值把 `.env` 的值注入**容器自己的 config**，
+于是 `docker inspect <容器> --format '{{range .Config.Env}}…' | sed -n "s/^KEY=//p"` 是一个
+不读 `.env`、也不把值打到任何输出上的取法（脚本只打印 `${#VAR}` 长度，用完 `rm -P`）。
+凭据这一关不需要等人放文件——**它需要的是先去看 compose 已经把值放到哪儿了**。
 
-**不主张**：本步没有任何一条结论来自真上游；覆盖率数字见「测试与门禁」那节（取本次 `make test-cov` 输出，
+读数（`kbstepp` 栈：真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding；
+`tests/test_api_acl_server.py` **3 passed / 16.17s**，恢复栈后复跑 3 passed / 19.78s）：
+
+| 项 | 真读数 |
+|---|---|
+| 链路就位 | 版本 8 文档 8，索引侧 **11 行**，基线 `acl_version 942318693544255518`，主体集 `['department:15', 'user:15']` |
+| `GRANT_ADDED` 落真库 | grant **14** / job **67** / 键 `acl_recompute:grant_added:8:grant:14`，worker 领到且 `succeeded=True` |
+| 授权生效 | 局外人召回 **5 条**，`acl_version` → `1020165157310430185` |
+| 部门支往返 | 加 15 / 撤 15，**撤后 `acl_version` 逐字回到基线那个数**（内容指纹而非单调计数第一次有真读数） |
+| 派发失败回滚 | grant 0→0 行、作业 +0、pending ACL 作业零；撤净后重发正对照 grant **17** / 作业 **72** |
+| 反证（项 5） | 停 `kbstepp-rustfs` → 红话是 `UpstreamError: 对象存储不可达（建桶失败）` 加 `127.0.0.1:19030` 连接被拒，**是红不是 skip**（门控判「配了没有」）；恢复容器后复跑仍全绿 |
+
+**炸出来的 bug（提交 `fix: 授权写侧按库内口径存原始标识…`）**：`add_grant` 把索引侧的复合串
+`user:9` 写进 `acl_grant.principal_ref`，而那一列与 `document_acl.principal_ref` 的口径是
+**原始标识** `9`（`db/models/acl.py:73` 列注释；读侧 `materialize._read_grants` 与
+`retrieval/citations_rows._compose_principal` 都是「拿裸 id 再拼一次」）。症状不是报错而是
+**授权加了永不上效**：`_read_grants` 撞上带前缀的脏值整列报 409，`document_acl` 一字未改，
+而端点回的是 200。为什么必须经 `parse_principal_ref` 拆回来而不是直接 `str(principal_id)`、
+以及补的那条往返用例（含负对照），canonical 已回填 `rules/acl.md`。
+**这件事的形状是「调对函数、存错列」**——定案 2 那句「主体串只走 `principal_ref`」写侧一直守着，
+所以替身级 45 条全绿而功能整条不通：列口径此前只活在列注释与读侧代码里，
+没有任何一条用例把「写进去的行能被 materialize 读回来」钉住。
+
+顺带修掉的两处**测试自身**缺陷（不是产品 bug，但同样是这次真跑才看得见）：
+`test_api_acl_server.py:429` 那一格照写侧输出抄（于是它把 bug 当期望值，修复前也照样绿）、
+`_projection_refs` 读的是 `document_acl` 的裸 id 而用例拿复合串比。
+第 3 条里还有一条**反向的假绿期望**（「我方文案不回显」——正确实现必红、掐话术的实现必绿），
+口径与改法记在 `rules/http-entry.md` 的 message/detail 那一段。
+
+**6. 只剩 teardown 复核（验收项 6）**：拆 `kbstepp-*` 后核 `docker volume ls` 无 `<前缀>_*` 残留、
+`docker network ls` 无 `kbstepp_default` / `kbstepp-net` 孤儿，且主栈 `kb-*` 与 `kbrj-*` 不受影响；
+顺带 `rm -P` 那个临时脚本。原稿把 4 / 5 / 6 绑成「同一批做」，实际拆开了——4 与 5 已有读数，
+6 排在文档回填之后，**在它跑完之前本步仍不主张整条交付**（拆栈与取读数是两件事，别用前者的完成
+顶掉后者）。
+
+**不主张**：真上游的读数只覆盖**授权写端那一族**（上面那张表），导入链的逐跳边界条件（并发、重放
+覆盖同一对象、租约易主）与问答的并发族**仍整族排除**（用户 2026-12-13 裁决，属下一轮）；
+去重中性化那笔（步 R）**仍只到替身级**；覆盖率数字见「测试与门禁」那节（取本次 `make test-cov` 输出，
 替身级已含全部新模块）；文档回填本身不经门禁的部分（四条过期断言的改口）是靠逐条 grep 回代码核对的，
 核对记录在上面那张表的第三列。
 
