@@ -23,14 +23,12 @@ r"""文档授权的 HTTP 面：列出、加一条、撤一条。
 `/v1/search` 不外发 `principals`（`api/search.py` 口径三），如果这枚列表端点谁都能调，
 那两处的克制一起作废。所以 `data.grants` 是管理员视图，不是成员自查视图。
 
-**四、路径参数不复用 `fields.RequestId`。** 那个别名带 `strict=True`，是给 JSON / 表单里的
-整数用的；路径值**永远是字符串**。2026-12-13 本机实测（fastapi 0.165.2）：把带 `strict=True`
-的注解放在路径参数上，`GET /v1/whoami` 式的整数路径直接 422「Input should be a valid integer
-（input_type 'str'，input `'7'`）」——端点恒不可用，且红话看着像客户端写错了。
-所以这里另写 `Annotated[int, Path(gt=0, le=BIGINT_SIGNED_MAX)]`：**同一对边界、同一个理由，
-不同的标记、不带 strict**。上下界仍两条都要：下界挡 `services/acl` 的 422，上界挡
-「`2**70` 在 SQLite 绑定参数期抛 `OverflowError` → 用户侧 500」那条实测
-（`rules/http-entry.md` 的 `BIGINT_SIGNED_MAX` 一节）。
+**四、文档坐标取自 `api/fields.py` 的 `DocumentIdPath`，本文件不再定义它。** 2026-12-14 步 AA
+起 `GET /v1/documents/{document_id}` 也成了它的消费者——同一个坐标留两份注解就是两个真值来源，
+而「不带 `strict=True`」那条理由的 canonical 随注解搬进了 `fields.py`（注释跟着注解走；
+`GrantIdPath` 只有本文件两枚端点用，留在原地，是 YAGNI 不是遗漏）。上下界仍然两条都要：
+下界挡 `services/acl` 的 422，上界挡「`2**70` 在 SQLite 绑定参数期抛 `OverflowError` →
+用户侧 500」那条实测（`rules/http-entry.md` 的 `BIGINT_SIGNED_MAX` 一节）。
 """
 
 from __future__ import annotations
@@ -44,12 +42,13 @@ from ..db.models.acl import GRANT_REASON_MAX_LENGTH
 from ..db.models.common import BIGINT_SIGNED_MAX
 from ..db.models.enums import PrincipalType
 from ..services.acl.grants import GrantChange, add_grant, list_grants, revoke_grant
+from .fields import DocumentIdPath
 from .identity import ActorDep
 
 router = APIRouter(tags=["acl"])
 
-#: 文档与授权的坐标。**不带 `strict=True`**，理由见模块 docstring 第四条。
-DocumentIdPath = Annotated[int, Path(gt=0, le=BIGINT_SIGNED_MAX)]
+#: 授权的坐标。文档坐标 import 自 `api/fields.py`（口径四）；这一枚只有下面撤销那一枚端点用，
+#: 留在本文件。**不带 `strict=True`**，理由与 `DocumentIdPath` 同一条，canonical 在 `fields.py`。
 GrantIdPath = Annotated[int, Path(gt=0, le=BIGINT_SIGNED_MAX)]
 
 

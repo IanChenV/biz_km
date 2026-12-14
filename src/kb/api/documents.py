@@ -1,9 +1,13 @@
-"""`POST /v1/documents`：导入链路对外的第一个入口。
+"""文档域的 HTTP 面。今天两枚路由：`POST /v1/documents`（导入链路对外的第一个入口）与
+`GET /v1/documents/{document_id}`（兑现 `docs/api.md` 挂着的那笔在册欠账——回执交出坐标，
+而此前全仓没有任何端点读得回它）。列表与删除落地后仍长在本文件（**三枚同域端点同文件**；
+`jobs.py` 单独成文件是因为那是另一个域：作业账目不是文档主档）。
 
-链路本身（探测 → 落库 → 写对象 → 排队）住在 `services/ingest/intake.py`，本文件只做五件事：
-**读形状、量字节、把配置翻成标量、把 `IntakeResult` 渲染成信封、把表单字段挡在 pydantic 里**。
-业务判断一件都不放这里——`accept_upload` 收的全是标量，正是为了让端点是唯一需要做
-这个翻译的地方（`services/ingest/__init__.py` 头注释那条）。
+上传的业务本身（探测 → 落库 → 写对象 → 排队）住在 `services/ingest/intake.py`，详情的业务
+（窄读、指针判据、脏枚举、软删隐身）住在 `services/documents/reads.py`。两个端点合起来，
+本文件只做五件事：**读形状、量字节、把配置翻成标量、把值对象渲染成信封、把入参挡在 pydantic
+里**。业务判断一件都不放这里——`accept_upload` 与 `read_document_detail` 收的全是标量，
+正是为了让端点是唯一需要做这个翻译的地方（`services/ingest/__init__.py` 头注释那条）。
 
 四件翻译里有一处**必须**在本轮做对：`upload_max_bytes` 同一个值要递给两道闸与受理层。
 递成两个不同来源（端点自己读一次 `Settings`、intake 再读一次）就会漂移成「上传上限」与
@@ -24,6 +28,11 @@ multipart 的形状闸（`form_limits`）与大小闸（`api/deps.py` 两道）�
 这里不加判断也不该加——在端点里补一道「命中就抹掉」的清洗，就有两个真值来源，而漏掉的那一个
 长得和正确的那个一样。九个**键**不许在命中时省略：客户端按键名分支，`test_api_docs.py` 比的也是
 键集，删字段与「这个端点从来没这个字段」在响应上完全同形。
+
+**两种渲染并存是刻意的**：上传 `asdict` 直出，详情走 `_document_reads` 逐键显式渲染。差别不在
+风格，在服务层有没有构造期那道闸——`IntakeResult.__post_init__` 挡得住形状，`DocumentDetail`
+没有那道闸，`asdict` 就会把「服务层多取一列」静默变成「对外多承诺一列」，而这一步不红
+（规矩 20：进字段表就要同步文档并红门禁）。`api/jobs.py:_progress_reads` 是显式那一支的先例。
 
 不在这里做的事，以及为什么（写下来是为了别让下一个人顺手补）：
 
@@ -48,8 +57,10 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 from ..core.config import Settings
 from ..core.db_sync import SessionDep
 from ..db.models.common import BIGINT_SIGNED_MAX
+from ..services.documents import DocumentDetail, read_document_detail
 from ..services.ingest import accept_upload
 from .deps import read_capped_body, reject_oversized_request
+from .fields import DocumentIdPath
 from .identity import ActorDep
 from .storage import ObjectStorageDep
 
@@ -147,3 +158,70 @@ def upload_document(
         declared_mime=file.content_type or None,
     )
     return {"success": True, "data": asdict(result)}
+
+
+@router.get("/v1/documents/{document_id}")
+def read_document(
+    actor: ActorDep,
+    session: SessionDep,
+    document_id: DocumentIdPath,
+) -> dict[str, Any]:
+    """读回一篇文档的主档与现役版进展。上传回执里那个 `document_id` 从这里读回去。
+
+    **可见性只到租户边界**：不加角色闸、不判 owner——与 `GET /v1/jobs/{job_id}` 逐字一致
+    （判据出处 `rules/http-entry.md` 的作业进度读端一节）。删除端点（步 AC）会设
+    `require_document_admin`，「读端不设、写端设」那条不对称是判定，别顺手统一。
+
+    读不到的三种事实（不存在 / 属别的租户 / 已软删）⇒ 404 同一句「文档不存在」，与
+    `services/acl/grants.py` 三枚端点同一句话术——分开报就把这枚端点做成文档 id 枚举机。
+    **坐标越界经 HTTP 到不了服务层**：`DocumentIdPath` 的双界先跑（422，`api/fields.py`），
+    服务层那道同形自查只为绕开 pydantic 的直调方活着，两侧各挡一次、不互相顶替。
+
+    `status` / `version_no` / `current_version_id` 三列同生同灭：**激活前恒 null**——指针
+    `current_version_id` 的唯一写者是 `services/ingest/activation.py`，这不是缺数据而是
+    「还没有任何一版对外生效」的形状。`status` 的词汇表与上传回执**同一套**
+    （`VersionStatus`，不是 `DocumentStatus`）；`Document.status` 零写者，不外发
+    （`services/documents/reads.py` 口径二）。判版本取指针不取 `MAX(version_no)`，
+    也不嵌作业进展（`rules/ingest.md` 把 `read_job_progress` 定为唯一通路）。
+
+    同步 `def`：服务层是同步 Session，与上传端点、`/readyz` 同一条理由。
+    """
+    detail = read_document_detail(
+        session,
+        tenant_id=actor.tenant_id,
+        document_id=document_id,
+    )
+    return {"success": True, "data": _document_reads(detail)}
+
+
+def _document_reads(detail: DocumentDetail) -> dict[str, Any]:
+    """`DocumentDetail` → 对外十四格。
+
+    键集与 `docs/api.md` 的字段表由 `tests/test_api_docs.py` 拿真响应对拍，它取的是
+    `set(body["data"])`——**只比顶层**，所以这里平铺、不嵌 `current_version: {...}` 一层：
+    嵌了子格每一列都脱离字段表，改名加列删列全不红，而这道闸存在的全部理由就是
+    「文档字段 == 真响应键集」。
+
+    不 `dataclasses.asdict`：枚举要显式 `.value`（`asdict` 出成 repr 还是对象取决于序列化路径，
+    而字段表拍的是 JSON 里那个串，`api/jobs.py:_progress_reads` 同例）。`created_at` /
+    `updated_at` 是 naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**——库里存的就是裸值
+    （`db/models/common.py` 的 `UTCDateTime`），这里补时区等于凭空造一个库没有的事实
+    （与 `api/jobs.py` 那条逐字同判据）。`file_sha256` 与 `size_bytes` 已由上传回执对外，
+    带上不新增暴露面；`object_key` 是对象存储坐标，`a9523b5` 那笔裁决把它挡在响应体外。
+    """
+    return {
+        "document_id": detail.document_id,
+        "kb_id": detail.kb_id,
+        "title": detail.title,
+        "file_name": detail.file_name,
+        "mime_type": detail.mime_type,
+        "size_bytes": detail.size_bytes,
+        "file_sha256": detail.file_sha256,
+        "source": detail.source.value,
+        "acl_level": detail.acl_level.value,
+        "status": None if detail.status is None else detail.status.value,
+        "version_no": detail.version_no,
+        "current_version_id": detail.current_version_id,
+        "created_at": detail.created_at.isoformat(),
+        "updated_at": detail.updated_at.isoformat(),
+    }

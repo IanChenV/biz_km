@@ -132,3 +132,96 @@ uv run pytest -q -rs                      → 5300 passed / 15 skipped in 83.41s
   就说明本格没消干净**。
 - `docs/api.md` 的错误码两张表本格只改了前言那两句，**表体逐行未复核**（哪一行由哪枚端点产出）。
   步 AC 要往里加 `job_document_deleted` 时才需要逐行核，届时再验。
+
+## 步 AA 的读数
+
+`GET /v1/documents/{document_id}` 落地，兑现 `docs/api.md:896` 挂着的那笔在册欠账
+（「回执交出坐标，而坐标没有读者」——步 W 在作业侧还掉的同族债，这一格在文档侧还）。
+
+### 1. 交付清单
+
+| 件 | 内容 |
+|---|---|
+| `src/kb/api/fields.py` | `DocumentIdPath` 从 `acl.py` 搬入（定义 + 「不带 `strict=True`」的理由段跟着注解走），`acl.py` 与 `documents.py` 各 import 一次；`acl.py` 原处留指针注释 |
+| `src/kb/api/documents.py` | 第二枚路由 `read_document` + 显式渲染 `_document_reads`（十四键平铺，不用 `asdict`——`DocumentDetail` 没有 `IntakeResult.__post_init__` 那道构造期闸） |
+| `src/kb/services/documents/` | 新包：`reads.py`（窄读、指针判版、三枚 `_checked_*` 枚举自判、`_is_plausible_id` 短路、`_unreadable_row` 的「表名只在跨表时进列名」指向规则）+ `__init__.py` 出口 |
+| `tests/test_api_documents_detail.py` | 替身级 **30 发**：十四键、指针赢过最新行、激活前三列同 null、三事同句 404、脏枚举 409 指向、`Document.status` 不外发、提交点/行锁的 AST 负断言 |
+| `tests/test_api_documents_detail_mysql.py` | 真库 **6 格**（新文件，租户哨兵 990_108） |
+| `tests/test_api_docs.py` | `_CALLS` 补一发（用 seed 那篇无版本行的文档——字段表比键集不比值，null 不减键） |
+| `docs/api.md` | 新小节按路径字典序插在 `.../acl` 之前：14 行字段表 + 五条口径 bullet + 失败表（409 两支：脏枚举点名 / 悬空指针） |
+
+### 2. 门禁与基线
+
+```
+ruff check src tests                      → All checks passed!（初跑 3 发 E501，都在替身级文件的
+                                             docstring/注释，按语义断行修掉，不改措辞）
+mypy src                                  → Success: no issues found in 180 source files
+uv run pytest tests/test_api_docs.py -q   → 14 passed（_CALLS 补发 + 小节落位后才跑，先跑即绿=三闸同过）
+uv run pytest -q -rs                      → 5330 passed / 16 skipped in 77.77s
+```
+
+5330 = 基线 5300 + 本格 30，skip 16 = 15 + 新 `*_mysql.py` 的模块级跳（`-rs` 明细点名
+`test_api_documents_detail_mysql.py:53`）。**提交里枚数句零改动**——步 Z 第 6 节那句「若还得顺手改
+枚数就说明没消干净」的第一次实战检验：过了。
+
+### 3. 真库档读数与反证
+
+```
+RUN_INTEGRATION=1 MYSQL_DATABASE=kb_p6r5 … pytest tests/test_api_documents_detail_mysql.py -q
+→ 6 passed / 1.29s（库在主栈 kb-mysql 容器里，步 AA 开头新建并升到 head）
+反证 MYSQL_PORT=1 → 6 errors，红话 OperationalError (2003, Can't connect …)——是红不是 skip
+```
+
+六格各自「只有真库给得出」的点：`CAST(col AS CHAR)` 在 native ENUM 上回 **value 串**（`upload`
+而非序号——那是整套窄读自判在真库上的地基，SQLite 上列本就是 VARCHAR，量不到）；两族脏枚举 409
+各一发（`document.source` 不带表名 / `document_version.status` 带全名，且 `detail["value"] == ""`
+——真库折空串的形状，替身级是原样词）；严格模式反证（成员外的值**写不进** `document.source`，
+1265——那两支 409 在「严格真库 + 我方写路径」上不可达，防的是非严格部署与历史行）；越界 `2**70`
+是「谓词恒不成立」而不是绑定期 `OverflowError`（两方言对外同为 404、**理由不同**）；软删隐身
+`deleted_at IS NULL` 在真 InnoDB 上跨连接可见（步 AC 写侧的地基读数）。
+
+### 4. 首跑红话与新实测：`onupdate` 不吃「同值重设」
+
+真库档第一次写出来跑，红在时间戳的逐字拍上：
+
+```
+assert '2026-12-14T12:34:45.041202' == '2026-12-14T12:05:06.654321'
+```
+
+机制（`db/models/common.py:98-104`，`TimestampMixin.updated_at` 带 `onupdate=utc_now`）：
+seed 时 kwargs 已把 `updated_at` 插成目标值，随后 `setattr` **同值**不构成脏——UPDATE 语句根本
+不带这一列，于是 SQLAlchemy 在 flush 时按 onupdate 把列盖成 `utc_now`。「我显式写了值所以 onupdate
+不会动它」只在**该列出现在同一条 UPDATE 的 SET 里**时成立（替身级 30 发里指针那条 UPDATE 显式带
+`updated_at = UPDATED`，所以那边一直没炸）。修法：seed 把两枚时间列都写成 CLOCK，只有指针那次
+UPDATE 才显式写 UPDATED——两侧用例同批改，红话进注记。
+
+### 5. 三发变异复验（每发记红点与绿的一侧）
+
+| 变异 | 结果（逐字） | 绿的一侧 |
+|---|---|---|
+| M-A 摘掉 `reads.py:124` 的越界自查（`if not _is_plausible_id(…)` → `if False:`） | `FAILED …::test_an_absurd_document_id_is_404_not_a_driver_error` — `E Failed: DID NOT RAISE NotFoundError`（`for absurd in (True, OVERSIZED, 0, -1)` 第一颗 `True` 就中——垃圾被读成「租户的第一篇文档」） | 同文件其余 29 发**全绿**，含 HTTP 越界那组（pydantic `le=` 先跑）⇒「端点 422 / 服务层 404 互不顶替」由绿侧证成 |
+| M-B 详情嵌一层 `current_version: {...}` | 替身级 6 红（`test_the_success_body_has_exactly_fourteen_keys` / `…record_shape` / `…null_progress_columns` / `…pointer_wins…` / `…shares_the_upload_receipt_vocabulary` / `…stays_unexposed`）+ `tests/test_api_docs.py::test_the_documented_response_fields_are_the_real_ones`：`E AssertionError: GET /v1/documents/{document_id} 的响应字段表与实际不符 / Extra items in the left set: 'version_no' 'current_version_id' 'status'` | 文档小节集合对拍那条仍绿（键名没变、只挪层级——**平铺才有闸**这句话的红侧与绿侧各拿到一次） |
+| M-C `status` 渲染成 `DocumentStatus` 词汇（`"draft"` 顶替指针版的 `parsing`） | 替身级 4 红，设计靶 `test_the_unwritten_record_status_column_stays_unexposed` 在场；话术对齐格红话 `E AssertionError: assert 'draft' == 'parsing'` | `test_api_docs.py` 14 条全绿（键集没变、值不在对拍射程）⇒「同一词汇表」只由行为用例守着，文档闸顶替不了它 |
+
+恢复纪律照旧：未跟踪文件 `cp` 基线 + 替换式 `assert count==1` 不唯一即中止，复验后 sha256 回
+`e2df1a2c…`（documents.py）与 `c95a1cc4…`（reads.py），与变异前逐字一致。
+
+### 6. 夹具侧新事实
+
+- `factories.make_tenant(session, slug=…)` **不开放 `id_`**——真库档的固定租户必须直构造
+  `Tenant(id=…, name=…, slug=…)`（自增号会让 `_wipe` 的 `where tenant_id = :t` 删不到本轮的行）；
+  形状回码 `test_api_jobs_mysql.py:119`。租户哨兵占用集记为
+  990_101~105 / 107 已占，本格取 **990_108**。
+- `_Live` 夹具的 seed 文档**没有版本行**（指针 NULL），详情对拍拿到 200 + 进度三列 null——
+  字段表比键集不比值，`null` 不减键，所以门禁这一发不必另造「已激活」世界。
+
+### 7. 本格未验（不是遗漏）
+
+- **详情读的并发形状**：本格普通窄读不取 `FOR UPDATE`（判定，AST 负断言钉写法），但「读端与
+  激活/软删写端交错时读到什么」没有真库读数——去重竞态族整格挂在步 AE，激活竞态未单列。
+- `Document.status` 与 `deleted_at` 零写者 ⇒ 两列**恒为默认值/NULL** 这件事只在替身级 seed 与
+  `test_ingest_activation.py` 的在册断言里成立；真库上它恒 `draft` 没有单独取数（不外发所以不取）。
+- 详情端点经 HTTP 打到真 MySQL **未做**：`create_app` 没有接真库的缝（与 jobs 档同一取舍，
+  信封侧由替身级 30 发覆盖，真库 6 格直调服务层）。
+- 悬空指针 409（`current_version_id` 指向不存在的版本行）只有替身级读数——真库上它需要绕过
+  外键才能造出来，本格没造。

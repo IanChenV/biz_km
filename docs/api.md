@@ -518,6 +518,71 @@ curl -si -X POST localhost:8010/v1/documents \
 流式端点的答案线程）。因此 502 与 409 的下场是「库里没有半行」，
 而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
 
+### GET /v1/documents/{document_id}
+
+读回一篇文档的主档与现役版进展。`POST /v1/documents` 回执交出的 `data.document_id`，
+此前在全仓**没有任何读者**——2026-12-14 步 AA 兑现的就是这个坐标的读端。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`
+
+```bash
+curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `document_id` | int | 回显路径里那个坐标。轮询者本来就有它，带上只为让一条日志能脱离请求上下文被归因 |
+| `kb_id` | int | 所属知识库 |
+| `title` | string | 展示标题（上传时取自文件名，可改属后续轮） |
+| `file_name` | string \| null | 原件文件名；手工创建的文档没有原件，为 `null` 的形状属后续轮 |
+| `mime_type` | string \| null | 探测出的 MIME（声明值只作探测证据，不入库） |
+| `size_bytes` | int \| null | 原件字节数 |
+| `file_sha256` | string \| null | 原件摘要。已由上传回执对外，这里带上不新增暴露面 |
+| `source` | string | `upload` / `manual` / `robot`（后两档今天零写者，`robot` 属 P8） |
+| `acl_level` | string | `private` / `department` / `public`；今天恒 `department`——改档位的写端属后续轮 |
+| `status` | string \| null | **现役版**的进展：`pending` / `parsing` / `indexing` / `ready` / `failed` / `stale`。词汇表与上传回执的 `status` **同一套**（`VersionStatus`，不是 `DocumentStatus`）；`pending` 是列默认值，受理通路直接写 `parsing` |
+| `version_no` | int \| null | 现役版版本号 |
+| `current_version_id` | int \| null | 现役版坐标 |
+| `created_at` | string | 文档创建时刻 |
+| `updated_at` | string | 文档主档最后写入时刻 |
+
+两个时间列是 **naive UTC** 的 ISO 串，**不带 `Z` 也不带 `+00:00`**——与作业进度那一发逐字同判据，
+出处写在它的表下面。
+
+五条只在读侧成立的口径：
+
+- **可见性只到租户边界，不加角色闸、不判 owner。** 与 `GET /v1/jobs/{job_id}` 一致：读完详情
+  什么也做不了，而「自己刚上传的那篇长什么样」正是上传者最需要的读。删除端点（写侧）设角色闸——
+  「读端不设、写端设」这条不对称是判定，不是没来得及统一。per-owner 收窄属后续轮。
+- **进展三列同生同灭，判版看指针不看 `MAX(version_no)`。** `status` / `version_no` /
+  `current_version_id` 取自 `current_version_id` 指针指向的那一版，而该指针的唯一写者是激活环节
+  ——**激活之前恒为三个 `null`**，这不是缺数据而是「还没有任何一版对外生效」的形状。新版已落行
+  但尚未激活时，这里读的仍是旧现役版；「走到哪一档」要逐作业看，走 `GET /v1/jobs/{job_id}`。
+- **读不到一律 404 且三种下场逐字同句**「文档不存在」：不存在 / 属别的租户 / 已软删。分开报就把
+  这一枚做成了一台文档 id 枚举机。身份层的 403 那句与它**不合并**。坐标越界或非整数经 HTTP
+  走 `422`（路径形状的闸在 pydantic 那层先跑），服务层还有一道同形自查为绕开 pydantic 的直调方
+  活着（404 且不触库）——两侧各挡一次、不互相顶替。
+- **`Document.status` 与对象存储坐标都不在这份契约上。** 前者今天零写者，渲染出去等于对外承诺
+  一个没人维护的值；`object_key` / `external_ref` / `last_indexed_at` / `deleted_at` 各有归属轮次
+  （原件坐标自 2026-12-14 起不进任何响应体；导入批次与重建属后续轮；软删列在 404 判据之后恒
+  `null`，没有信息量）。作业的进展与失败原因也不嵌进详情——`ingest_job` 从 HTTP 只有一枚读端。
+- **这一发不给 `document` 那一行加行锁。** 与进度读端同一条理由，且在这里更常规：读端点的并发面
+  比 worker 大，读一篇文档不该把它的激活、物化、重算排在一次慢轮询后面。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `404` | `not_found` | 文档不存在 / 跨租户 / 已软删，**三者同句** |
+| `409` | `conflict` | 两种：库里枚举列（`source` / `acl_level` / `document_version.status`）落在成员外，`message` 点名**哪一列**（跨表的列给表限定全名）且不带脏值；或 `current_version_id` 指向的版本行读不到（外键保证结构上不可达，到场即数据坏，不翻成 404） |
+| `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
 ### GET /v1/documents/{document_id}/acl
 
 这篇文档当前的**显式授权集**（`acl_grant` 的账面）。2026-12-13 步 Q 落地，是 `acl_grant` 这张表

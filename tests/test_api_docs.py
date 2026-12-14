@@ -673,6 +673,15 @@ _CALLS: dict[str, _Call] = {
         stream=True,
         anchor="`done` 帧字段：",
     ),
+    "GET /v1/documents/{document_id}": _Call(
+        method="GET",
+        path="/v1/documents/{document_id}",
+        identity=True,
+        # 与作业那一发同理：坐标必须真存在，404 时字段表会红在夹具上而不是红在文档上。
+        # 这发用的是 seed 的那篇（无版本行、指针 NULL），所以 `status` / `version_no` /
+        # `current_version_id` 三列取回 null——字段表比的是**键集**，null 值不减键。
+        path_args=lambda live: {"document_id": live.document_id},
+    ),
     "GET /v1/documents/{document_id}/acl": _Call(
         method="GET",
         path="/v1/documents/{document_id}/acl",
