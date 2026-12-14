@@ -124,9 +124,19 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `GRANT_ADDED` / `GRANT_REVOKED` 派发，于是「改授权没有生效路径」那句不再成立，
   新增口径见下一节。canonical 见 `.claude/rules/ingest.md`）、
   outbox 三 topic 的落行与投递器（继续零生产者）、全库回填入口（要带并发预算，
-  独立一轮）、「文档软删后清理 pending ACL_RECOMPUTE」（会跑进 materialize 的 409 分支重放至
-  `max_attempts` 落 `failed`，结果 fail-closed 但有噪声。永久通道 `settle.abandon` 已在 P6 第二轮
-  步 F 落地，这一支**刻意不走**它——判据见 `.claude/rules/workers.md` 的「结算有三条通道」）。
+  独立一轮）。**「文档软删后清理 pending ACL_RECOMPUTE」已于 2026-12-14 步 AC 落前半**——
+  新通道 `settle.discard_pending`（不是 `abandon`，判据不套「无持有者」那半条）按
+  `(tenant_id, document_id, kind ∈ 白名单, PENDING)` 定点判死，白名单**含** `ACL_RECOMPUTE`；
+  **而它能扫到那一员靠的是候选键取 `document_id` 而不是 `version_id`**——`dispatch_acl_change`
+  排它时 `version_id` 恒 NULL（`workers/dispatch.py:68-71`，权限变更挂在文档上），
+  按版本键扫会**静默漏掉**（零行命中而回执仍报「冻结了 N 条」）。
+  **后半没做**：running 那一族撞上墓碑时，接住它的仍是 `materialize._read_document_facts`
+  那句 `deleted_at IS NULL` → 409 **不带**永久标记 → 重放到 `max_attempts` 落 `failed`。
+  结果 fail-closed（已删文档不会被刷进索引），代价是多烧三轮 + 终态与其余四跳分叉
+  （`rejected` = 无人跑、`failed` = 跑过且每次 409）。不在本跳入口加判定的两条理由与「结算有
+  **四条**通道」那条一起写在 `.claude/rules/workers.md`；翻后半要单独裁，
+  它动的是本节定案那一族「不存在 / 跨租户 / 已软删同句」的不可枚举性——在入口再判一次
+  等于给同一件事第二个真值来源。
 
 ### 文档授权的写侧（P6 第三轮 步 Q：`services/acl/{grants,guards}.py` + `api/acl.py`）
 
@@ -256,7 +266,9 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `tests/test_api_acl_server.py` 的模块 docstring 逐条点名）；脏 `principal_ref` 的历史行清点入口
   按用户裁决属第五轮，不是遗漏；
   `label` 主体这条通路（`principal_ref` 认得 `label:{id}`，但那条主体要有 `label_assignment` 持有者
-  才有意义，属 P7）；「文档软删后清理 pending ACL_RECOMPUTE」（同上一节那条，仍未做）。
+  才有意义，属 P7）；~~「文档软删后清理 pending ACL_RECOMPUTE」~~ 的**前半已落**（2026-12-14 步 AC 的
+  `discard_pending`，见上面「本轮仍没有的」那节），只剩 running 那一支仍走 materialize 的 409 重放
+  落 `failed`——**同一裁决，不是漏接**。
   步 Q 审查后**新增四条**，都钉现状而非主张：
   **离职/停用主体照样能被授权**——`_writable_subject` 只看「存在且属本租户」，不看 `left_at` 与
   `disabled`，而查询侧 `retrieval/principals.py:_load_user` 对同一个人是 fail-closed 403。

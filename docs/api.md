@@ -3,15 +3,17 @@
 本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）**、
 **P6 第二轮的第一步（导入链路的受理端点）**、**P6 第三轮的三件事（检索端点 + 问答流式端点 +
 授权写端）**、**P6 第四轮的那一枚读端点（作业进度）** 与
-**P6 第五轮已落的两枚文档读端（详情 + 列表）**：三个只读探针 + 写端点
+**P6 第五轮已落的三枚（文档详情、文档列表、文档软删）**：三个只读探针 + 写端点
 `POST /v1/documents` + 业务读端点 `POST /v1/search`
 + SSE 端点 `POST /v1/chat/stream`（它同时是 `qa_message` 的第一个写者）+ 三枚授权端点
 `GET|POST /v1/documents/{document_id}/acl` 与 `DELETE /v1/documents/{document_id}/acl/{grant_id}`
 （它们是 `acl_grant` 的第一个读者与第一个写者）+ 读端点 `GET /v1/jobs/{job_id}`
 （它是 `ingest_job` 的第一个 HTTP 读者，也是回执坐标 `data.job_id` 的第一个去处）
 + 文档读端两枚 `GET /v1/documents/{document_id}`（回执坐标 `data.document_id` 的第一个读者，
-十四键平铺）与 `GET /v1/documents`（全仓第一枚带查询参数的端点，也是第一个带 `meta` 的成功体）。
-知识库管理、文档删除与重解析仍未挂上，见文末「本轮未交付」。
+十四键平铺）与 `GET /v1/documents`（全仓第一枚带查询参数的端点，也是第一个带 `meta` 的成功体）
++ 写端点 `DELETE /v1/documents/{document_id}`（`document.deleted_at` 那个软删列在全仓的**第一个写者**——
+此前它只有读者）。
+知识库管理与重解析（以及物理删除、回收站）仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -85,7 +87,7 @@
 同码而读者不同（一个是管理员修账面，一个是运维修作业），不写列名就让人从两列里猜。它**不带**
 `is_permanent`（`core/errors.py` 的反向哨兵钉着），所以 worker 侧
 撞到它仍是退避重跑而不是判死——这一族 409 的处置是「等下一轮 materialize 修数据」，见
-`.claude/rules/workers.md` 的「结算有三条通道」。
+`.claude/rules/workers.md` 的「结算有四条通道」。
 
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
@@ -162,6 +164,7 @@
 | `raw_integrity_error` | 409 | `RawIntegrityError` | `kb.services.storage.raw_store` |
 | `object_not_found` | 404 | `ObjectNotFoundError` | `kb.services.storage.s3` |
 | `vectorstore_schema_drift` | 409 | `CollectionDriftError` | `kb.vectorstore.client` |
+| `job_document_deleted` | 409 | `JobDocumentDeletedError` | `kb.workers.errors` |
 | `job_lease_lost` | 409 | `LeaseLostError` | `kb.workers.errors` |
 | `job_state` | 409 | `JobStateError` | `kb.workers.errors` |
 
@@ -179,6 +182,18 @@
 它的出现即「多版本替换尚未实现」这个代码缺口的哨兵：今天生产产不出这一支（受理层恒写 `version_no=1`），
 接上「重新导入产生 v2」那天它会先变红。只由 worker 抛出，所以在这张表而不是上一张——
 它不出现在任何端点的响应信封里，`detail` 折进 `ingest_job.last_error`。
+
+`job_document_deleted` 是同族 409 里第二条带**永久失败**标记的，且它是 worker 自己判的而不是
+内容层带出来的：`DELETE /v1/documents/{document_id}`（见端点那一节）落一块 `document.deleted_at`
+墓碑并冻住本篇仍 pending 的作业，而**正在 running** 的那一条只能由 handler 起跑前的入口判定接住
+（`workers/handlers.py:require_document_alive`，PARSE / CHUNK / EMBED / INDEX 四跳共用）。
+它与 `vector_write_state` 说的是同一件事（这篇已删）而**刻意不合并**：后者是「MySQL 现状与写侧
+声明不符」那一族三件事共用的 409，**不带**永久标记，且 `tests/test_mainline_lite.py` 与
+`tests/eval_seed.py` 直调 `vectorize_version` 时仍要靠它 fail-closed——两个码各挡一段（入口 →
+`rejected`，窗口内后到 → 重试后由下一轮入口判死），合并就把直调方那条防线摘掉了。
+ACL_RECOMPUTE 不在那一族里：它 running 时仍由 `materialize` 的谓词接住，落 `failed` 而非
+`rejected`（结果 fail-closed，代价是多烧三轮），口径在 `services/documents/removal.py` 的模块
+docstring。只由 worker 抛出，与上一码同样不进任何端点的响应信封。
 
 `chunk_unstorable` 与 `chunk_nothing_to_index` 同为 422 且都出自分块计划，但**不共用一个码**：
 前者说「切出来了但有一块装不进列容量」，处置是拆块或改切法；后者说「一块都没切出来」，处置是回头看
@@ -606,6 +621,84 @@ curl -si -X POST localhost:8010/v1/documents \
 **受理层只 flush，这条链的提交点是 `get_session`**（规矩 5 的 HTTP 侧两处之一，另一处是问答
 流式端点的答案线程）。因此 502 与 409 的下场是「库里没有半行」，
 而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
+
+### DELETE /v1/documents/{document_id}
+
+给一篇文档落墓碑（写 `document.deleted_at`），并在**同一事务**里把它仍 pending 的导入作业定点判死。
+2026-12-14 步 AC 落地。那一列此前在全仓**只有读者、没有写者**——详情、列表、授权、引用层四处在挡它，
+却没有任何通路写得出它；本端点把「软删」补成一件写得出去的事，代价是下面那批口径必须逐条成立。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`），且要 `kb_admin` / `super_admin`
+- 成功状态码：`200`（本次删成与早就删过同为 200）
+
+```bash
+curl -si -X DELETE localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `document_id` | int | 回显路径里那个坐标。本端点**不新增任何坐标**——命中哪一篇是调用方自己填的 |
+| `deleted_at` | string | 墓碑时刻，**库里那一行的真值**：新删那支是本次注入的时刻，重放那支是第一次删除的时刻 |
+| `already_applied` | bool | `false` = 本次落的墓碑；`true` = 早就删过，本次零写入 |
+| `jobs_rejected` | int | 本次冻结了几条 pending 作业（终态 `rejected`）。**计数而不是 id 清单**：终态行不可回退，那份清单对外没有可跟进的动作 |
+
+`deleted_at` 是 **naive UTC** 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（库里存的就是裸值，
+`db/models/common.py` 的 `UTCDateTime`；补时区等于凭空造一个库没有的事实）。与详情、作业进度两枚读端
+逐字同判据。
+
+七条只在写侧成立的口径：
+
+- **角色闸排在最前，且与三枚授权端点共用同一份角色读。** 放行集相同、话术不同（「该用户无权删除文档」
+  对「该用户无权修改文档授权」）——「够不够格删」与「够不够格改权限」是两件事，合成一句运维就分不清
+  该找谁。非管理员拿一个不存在的坐标得到 **403 而不是 404**：不可枚举性靠的是**次序**（闸先跑，403
+  不进文档读），不是靠把两种下场并成一句。
+- **读端不设闸、写端设**，这条不对称是判定：读一篇文档的元数据什么也做不了，而删除会冻结导入链路、
+  判死别人排出的作业、让这篇在引用层立刻引不出。日后若给读端补闸，要连带回答「上传者为什么读不到
+  自己刚上传的那篇」并改本表的可达码，那是另一个裁决。
+- **一次删除是两个主体的两次写，顺序是硬的：先落墓碑，再冻作业。** 反过来排在**提交后的终态上看不出
+  区别**，只在抛出那一刻看得见——墓碑没落而作业已被判死，等于把一篇还活着的文档的链路掐了，而作业行
+  进了终态不可回退（`uq_ingest_job_tenant_dedupe_key` 是永久的，重传同一文件会命中那条死行）。
+- **冻结只覆盖 pending，且按 kind 白名单点名。** `discard_pending` 是第四枚终态通道，也是唯一一枚
+  **调用方不是 worker** 的通道；它落 `rejected` 而**不用 `canceled`**（那一档全仓零写者、零读者、
+  零成文语义）。白名单是 PARSE / CHUNK / EMBED / INDEX / ACL_RECOMPUTE 五员，**刻意不是 `JobKind`
+  全集**：新增 kind 要过这条清单的 review，配一条守卫用例（全集减白名单恰为 `{REINDEX_ALL}`）。
+  判据键是 `document_id` 而不是 `version_id`——`ACL_RECOMPUTE` 行的 `version_id` 恒 `NULL`，
+  按版本过滤恰好漏掉软删最该清的那一族。
+- **正在 running 那一跳不强写终态**（它的持有者还在写 MySQL，强写会丢掉那次真实结果）。running 的一半
+  由 worker 侧接住：PARSE / CHUNK / EMBED / INDEX **四跳入口**各读一次 `document.deleted_at`，
+  有墓碑就抛 `job_document_deleted`（409 且**带永久标记**），走 runner 既有永久通道，第一轮就落
+  `rejected` 且一颗 embedding 都不烧。**第五格 ACL_RECOMPUTE 只有 pending 那一半**——它 running 时
+  撞上墓碑，接住它的是 materialize 那句 `deleted_at IS NULL`（409，不带永久标记）⇒ 重放到上限落
+  `failed` 而不是 `rejected`。结果仍是 fail-closed，代价多烧三轮；这是已认的代价，不是漏接。
+- **幂等重放零冻结**：`already_applied=true` 那一支**根本不去扫作业**，所以 `jobs_rejected` 恒为 `0`。
+  第二次删除不得把别人刚排出去的 pending 行判掉——那是「幂等」与「每次都扫一遍」的分界。
+- **删除的生效射程只在引用层。** 软删后这篇立刻引不出、答不出（`retrieval/citations_rows.live_titles`
+  带 `deleted_at IS NULL`，而 `/v1/search` 的命中一律过 `load_citations`），**但 Milvus 里的行仍在、
+  `DocumentVersion.is_active` 也没翻**，`document_acl` 投影一行不动（它是派生值，手删等于把投影当
+  真相源改）。`current_version_id` 与版本状态列**保留原值**——那是日后恢复的前提，所以下场是
+  「对外不可见但状态字段没被洗掉」。索引清理、恢复、物理删除属回收站那一轮。
+
+因为「命中已软删」回 200 而详情把同一事实回 404，本端点是全仓**第一处**「同一租户内可分辨某个 id
+曾经存在」的通路。它是认下的代价而不是漏掉的检查，三道限定缺一不可：判据只在 `kb_admin` /
+`super_admin` 后面（闸先跑，403 不进读）；回的是调用方自己填的 `document_id`，一个坐标都不新增；
+「已软删文档的清单」本来就是回收站那一轮要给同一批角色的正式能力，这条缝比它窄。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 两族话术**不合并**：身份层四种下场一句（`用户不存在或不属于当前租户`），角色闸一句（`该用户无权删除文档`——查无此人 / 角色不够 / 库里 `user.role` 读不懂，三者在闸内同句） |
+| `404` | `not_found` | 文档不存在 / 属别的租户（**两者同句**）。**已软删不在这一档**——它回 200 + `already_applied=true`，与详情把三者并成一句刻意相反 |
+| `409` | `conflict` | 落墓碑的 UPDATE 之后回读不到值。结构上不可达（外键 RESTRICT + 本事务持文档行锁），到场即「这一篇没删成」——要的是证据，不让端点回 200 说「已删」 |
+| `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
+**零提交点**：本端点全程只 flush，提交点在 `core/db_sync.get_session`（`tests/test_app.py` 的
+`_COMMIT_QUOTA` 按 AST 数数量，`api/documents.py` 的配额是 0）。墓碑与那批作业的 `finished_at`
+是**同一时刻**——时钟由端点读一次注入，服务层不自己取（两处各取一次会让「删除那一刻」在账目上变成两个时刻）。
 
 ### GET /v1/documents/{document_id}
 
@@ -1054,11 +1147,18 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
-- 文档管理的其余端点（重解析、删除）与 `knowledge_bases` 的读写端点。**读端两枚已交付**
+- 文档管理的其余端点（**重解析**）与 `knowledge_bases` 的读写端点。**读端两枚已交付**
   （2026-12-14 步 AA 的 `GET /v1/documents/{document_id}` 与步 AB 的 `GET /v1/documents`，
-  各自带真 MySQL 档 6 格与 5 格）。**删除**那一枚不是「加一条 UPDATE」：它要连带第四枚结算通道
-  （把该文档仍 pending 的作业终态化）与 worker 四跳的冻结排点，排本轮步 AC；
-  **重解析**需要一个「把已激活版本降回未激活」的索引侧通路（见下面「多版本替换」那条），属更后面
+  各自带真 MySQL 档 6 格与 5 格）；**软删也已交付**（同日步 AC 的
+  `DELETE /v1/documents/{document_id}`，替身级 104 发 + 真 MySQL 8.4 上 6 格）——
+  它不是「加一条 UPDATE」：连带第四枚结算通道 `settle.discard_pending`（本篇仍 pending 的作业
+  按 kind 白名单终态化）与 worker 四跳的入口墓碑判定。**没做的是物理删除与回收站**：
+  墓碑只让文档对外不可见，`current_version_id` 与 `DocumentVersion.is_active` 保留原值
+  （那是恢复的前提），而**索引侧一行都没动**——Milvus 里的行仍在，「删了就检索不到」的射程
+  只在引用层（`citations_rows.live_titles` 带 `deleted_at IS NULL`）。恢复与物删要一起设计：
+  `Document.kb_id` 的外键是 RESTRICT、`document_version` 是 CASCADE，两者的列级后果不是一回事。
+  **重解析**需要一个「把已激活版本降回未激活」的索引侧通路（见下面「多版本替换」那条），属更后面，
+  且它的载体 `REINDEX_ALL` 今天既无 handler 也无生产者
 - **导入链的并发族：2026-12-14 第四轮已拿到读数，未量的逐条点名在下面**（此前它是「按裁决整族排除」，
   那句话已作废）。四格量具都在真 MySQL 8.4 上跑过，默认 skip、受门控：
   `tests/test_worker_processes_mysql.py`（三个真子进程并跑：领取集合两两不相交、SIGTERM 打断、

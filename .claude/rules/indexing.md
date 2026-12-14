@@ -140,7 +140,7 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
   （`settle.abandon` → `JobStatus.REJECTED`，判据挂在 `AppError.is_permanent` 而不是 `http_status`），
   本模块只管抛对错误类，逐类该判死还是退避重跑由结算侧统一裁决。通道本身、永久集合的哨兵
   （「`ConflictError` 等不许挂标记」）与本模块那几条 409 的归类，见 `.claude/rules/workers.md`
-  的「结算有三条通道」一节，本文件不重抄。
+  的「结算有四条通道」一节，本文件不重抄。
 - `workers/hop_embed.py` 落在事务配额表的默认 `(0, 0)` 上（不 commit / 不 rollback），也落在
   `workers/*.py` 的 Settings 禁 import glob 里——所以 `build_embed_handler` 收标量参数
   （`collection` / `embedding_model` / `embedding_dim` / `retry`），把 Settings 翻成标量是注册点

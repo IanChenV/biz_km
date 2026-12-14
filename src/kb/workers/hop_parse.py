@@ -32,7 +32,12 @@ from ..services.parsing import (
 from ..services.storage import IrLocation, ObjectStorage, RawLocation, load_raw, store_ir
 from .claim import ClaimedJob
 from .errors import JobStateError
-from .handlers import require_filled, require_job_id, resolve_document_id
+from .handlers import (
+    require_document_alive,
+    require_filled,
+    require_job_id,
+    resolve_document_id,
+)
 from .queue import enqueue
 from .runner import JobHandler
 
@@ -85,6 +90,9 @@ def build_parse_handler(
     def handle(session: Session, job: ClaimedJob) -> None:
         version_id = require_job_id("version_id", job.version_id, job=job)
         document_id = resolve_document_id(session, job=job, version_id=version_id)
+        # 墓碑排在读字节之前：下一行之后就是一趟几十 MiB 的原件下载 + 一次解析 + 一次写桶，
+        # 已删文档不该再花这一趟（理由与不取行锁的取舍在 handlers.require_document_alive）。
+        require_document_alive(session, job=job, document_id=document_id)
         # 顺序是硬的：先判档，再取坐标，最后才读字节。反过来排，每次误排都要先烧一趟 50 MiB 下载。
         before = _read_version_slot(session, job=job, version_id=version_id)
         location, file_name, mime_type = _read_raw_slot(

@@ -45,6 +45,15 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   `settle._lock_job` / `reclaim_stale` 四处一律 `FOR UPDATE` + `populate_existing`：**锁挡的是
   「别人同时改」，挡不住「别人已经改完」**。少那一处的实测形状是易主后 `renew` 仍返回 True、
   僵尸 worker 能把别人正在跑的行判成自己的终态。
+  **`settle.discard_pending` 的候选窄读是这个形状里的例外，别照抄上面那句**（2026-12-14 步 AC 加）：
+  它 `FOR UPDATE` 而**不带 `populate_existing`**——`select(IngestJob.id)` 只取主键，不碰 identity
+  map，所以那半句「内存值不被覆盖」在这里无从发生；补上它只是给一个不存在的对象加提示。
+  它是 `settle.py` 里第五处 `FOR UPDATE`，也是唯一「锁读主键 → UPDATE → 回读判数」而不是
+  「锁读实体 → 判持有者」的那一处。**它的锁今天只有源码级证据、没有行为级证据**：2026-12-15
+  变异复验量到摘掉 `with_for_update()` 后真库那一格仍绿，因为紧跟的 UPDATE 自己在同一批行上
+  取 X 锁——**同一笔未提交事务里「读时锁」与「写时锁」从库外不可区分**。要分出两者得让第二个
+  写者插进「候选读与 UPDATE 之间」，本轮裁决不做。所以钉它的是 AST 闸
+  `test_the_candidate_read_is_locked_in_the_source`，别把那条真库用例读成它的证据。
 - **并发的 worker「空手一轮」是合法结果，库里此刻仍有 pending 也不例外**（2026-12-14 步 T，
   `tests/test_worker_processes_mysql.py` + 四支一次性探针，`docs/progress/p6-round4.md` 读数之一）。
   机制不在谓词上：优化器一旦选**聚簇索引全扫**，队头那条 `FOR UPDATE` 就把**扫过的每一行**（外加
@@ -118,7 +127,7 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
   「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
 
-### 结算有三条通道，`rejected` 与 `failed` 不许互相顶替（`workers/settle.py`）
+### 结算有四条通道，`rejected` 与 `failed` 不许互相顶替（`workers/settle.py`）
 
 `succeed` / `fail` / `abandon` 共用同一对闸（`_lock_job` 的 `FOR UPDATE` + `populate_existing`
 与 `_require_holder`）与同一个出口快照（`JobSettlement`）——**不开第二条租约判定路径**，多一处
@@ -136,7 +145,25 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   与上一条「`last_error` 会截文案而码是稳定的」合起来读——码稳定，但它今天不落在这列里。
   这不是判据写错，是一条已知缺口：补它要动 `_failure_text`，属留痕口径变更（规矩 10 的族），
   不在步 L 的 A 族范围里。
-- 三条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
+- **`discard_pending` 是第四枚，但它不是 worker 通道**（2026-12-14 步 AC 落，服务
+  `DELETE /v1/documents/{document_id}`）。三条差别只在落点与两个「不写」，**它连共用的那对闸都不走**：
+  无 `job_id`、无持有者判定（没有 `_require_holder` 这一环）、**调用方不是 runner 而是 HTTP**。
+  它按 `(tenant_id, document_id, kind ∈ 白名单, status = PENDING)` 批量判死，落 `rejected` +
+  `finished_at` + `last_error`，`attempts` 不动（没跑过就是 0），只 flush 不提交。
+  四件写错不红的，逐条有用例（`tests/test_workers_discard.py` 29 发）：
+  **候选键必须是 `document_id` 而不是 `version_id`**——`ACL_RECOMPUTE` 由 `dispatch_acl_change`
+  排点时把 `version_id` 恒置 NULL（权限变更挂在文档上，不在某一个版本上），按版本键扫会
+  **静默漏掉它**（谓词不匹配 ⇒ 零行命中，回执仍然回「冻结了 N 条」，N 少一个）；
+  于是键的选择与白名单互为前提，两处各有守卫，**别顺手把它们收成「按版本清」**；
+  **回读判数而不是信 rowcount**（规矩 12，与上面 `abandon` 同一族——MySQL 报改变数、
+  SQLite 报匹配数，幂等重放两侧都是 0）；**`last_error` 前缀是 `document_deleted:`，
+  刻意不带 worker 那侧的形状**——同一列上两支必须分得开（规矩 10），worker 侧是
+  `JobDocumentDeletedError: … detail={…}`，运维据此知道该查排点还是查持有者；
+  **候选窄读带 `FOR UPDATE`**，但它的杀者不是行为用例：2026-12-15 变异复验量到摘掉它
+  **真库那格照样绿**（紧跟的 UPDATE 自己在同一批行上取 X 锁，事务内不可区分），
+  所以这一句只能由 AST 闸 `test_the_candidate_read_is_locked_in_the_source` 钉。
+  **别拿「真库第 4 格绿」读成「那句锁有行为证据」**——它与 `removal.py` 的锁序归因同批收窄。
+- 四条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
   （见下「未收口」）。
 
 **判据住在错误类上，不在 `http_status` 上**（`core/errors.py:PermanentFailureError` ⇒
@@ -145,7 +172,12 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 `VectorWriteStateError`），退避重跑正是解法；而 413/415/422 里藏着永久项。反向哨兵由
 `tests/test_core_error_permanence.py` 钉——它按 `pkgutil` 全量导入后核对**闭合集合**（2026-12-13 起
 恰好 10 条：`parsing` 六条 + `ChunkUnstorableError` / `ChunkNothingToIndexError` /
-`ChunkNotIndexableError` + `ActiveVersionConflictError`），并逐类点名
+`ChunkNotIndexableError` + `ActiveVersionConflictError`。**2026-12-14 步 AC 起是 11 条**，新增
+`JobDocumentDeletedError`（`workers/errors.py`）——成立条件是「文档已软删不会因为退避而消失」，
+**与 `ActiveVersionConflictError` 同族而不同因**：那一枚是「兄弟版本占了现役位」（代码缺口），
+这一枚是「调用方先把文档删了」（用户动作），所以 handler 侧必须与 `JobStateError`
+（「行读不到，可能正在提交」，可重试）**分码**：并成一支等于把「别重试」与「该重试」顶掉，
+正是本段开头那条不重不漏判据的反面。名单里的**数量只写在这里**，别处指向本句），并逐类点名
 `ConflictError` 等**不许**永久（基类挂上标记会让所有 409 一起判死）。新增永久成员必须同时改
 那份名单，等于逼作者在门禁上留一句「为什么重跑不会改变结果」。名单里的**数量只写在这里**：
 那份测试的 docstring 此前写成「恰好这 8 条」而名单已 9 条，注释先于名单漂移正是
@@ -459,3 +491,28 @@ ACL_RECOMPUTE 被领到并判 `ALREADY_CURRENT`、引用闸从「全部 `VERSION
 两条让拆变安全的既有门禁：事务配额表按 `workers/*.py` **非递归 glob** 用 AST 数调用，新文件自动落进
 默认 `(0, 0)`（不必加键，加提交就红）；Settings 禁 import 那道同样按 glob。共享件此前叫
 `_require_id` / `_resolve_document`，拆的时候一并去掉下划线（跨模块用就不是私有件了）。
+
+**「按跳切」让四跳的入口判定无处安放，这件事到 2026-12-14 步 AC 才被迫回答，答案是 C1。**
+`handlers.py` 从此有第四个共用件 `require_document_alive`（PARSE / CHUNK / EMBED / INDEX 四跳
+**函数体第一句**都调它，住在 `handlers.py` 而非任一份 `hop_*.py`）：判定跨四跳，落任一跳等于
+给另外三跳留一条「已删文档照样跑完」的通路——那是**写错不报错**，不是风格问题。
+三份文件从此互相 import，`handlers.py` 因此**不能再被任何 `hop_*.py` import**（循环 import），
+本文件上面那句「只放两跳以上共用的东西」从此是**硬约束而不是整理建议**。
+其余四件同样只在共用件这一层成立，各自写错的形状不同：
+
+- 两个 `hop_*.py` 此前各自内联的那段「行读不到 ⇒ `JobStateError`」从此收敛到一个名字，
+  **两种事实第一次分得开**：读不到 document 行（可能正在提交，可重试）与读到墓碑（永不再跑，
+  判死）。并成一支就是「该重试的不重试 / 不该重试的烧满 `max_attempts`」那一族老错的新实例。
+  所以它抛的 `JobDocumentDeletedError` **必须与 `JobStateError` 分码**（规矩 10），且分码的依据
+  写在错误类上而不是状态码上——两枚都是 409。
+- **`ACL_RECOMPUTE` 那一跳刻意不接**（与 `rules/acl.md` 那条「永久通道这一支不走」同一裁决）：
+  它读到的墓碑已经被 `materialize._read_document_facts` 的 `deleted_at IS NULL` 折进
+  「不存在 / 跨租户 / 已软删」那同一句 409，再判一次等于给同一件事第二个真值来源。
+  代价说白：已删文档的 ACL 作业会烧到 `max_attempts` 落 `failed` 而不是第一轮 `rejected`，
+  **结果 fail-closed、留痕分叉**（`rejected` = 无人跑、`failed` = 跑过且每次 409）。
+- 墓碑的读法走**窄读 `(Document.id, Document.deleted_at)` + `.first()`**，不碰那三枚枚举列
+  （规矩 11 的两种坏法因此不在射程内）；行不在**仍走既有 `JobStateError`**，不改既有 hop 用例的口径。
+- **这一道入口判定不取 `FOR UPDATE`，是决定不是遗漏**：判据是「这篇还在不在」，锁它等于让
+  每跳去与 HTTP 删除抢同一把 `document` 行锁，而一次导入排四跳——**把读路径挂在写锁上**。
+  后果要写明白：入口放行后并发来的删除由**下一跳的入口判定**接住，本跳半途的写入仍在，
+  所以它是「尽量早停」而不是「原子上线」；真要做到原子得让 handler 在持锁下重读，属另一族。

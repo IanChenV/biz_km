@@ -253,7 +253,7 @@ def test_an_out_of_range_coordinate_matches_nothing(book: SessionBook) -> None:
     """`2**70` 作 BIGINT 比较：真 MySQL 回「不匹配」，而不是在绑定期报错。
 
     对照替身级：同一个值在 SQLite 从 `cursor.execute` 抛 `OverflowError` ⇒ 用户侧 500——那正是
-    服务层 `_is_plausible_id` 短路的存在理由。真库上**不短路也是 404**（`read_document_detail`
+    服务层 `is_plausible_id` 短路的存在理由。真库上**不短路也是 404**（`read_document_detail`
     的自查仍在，这一格读到的 404 走的是「查无此行」支而不是「越界不触库」支——两方言对外同码、
     内部路径不同，这句话只有两边都跑过才写得出来）。
     """

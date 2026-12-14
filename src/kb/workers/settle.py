@@ -4,17 +4,27 @@
 回收是唯一一个「替别人结算」的入口（原持有者已经不在了）。三条不交叉，才不会有两处
 把同一行改回 pending。
 
-终态有两个来源，分家是刻意的（规矩 10）：`fail` 在预算用尽时落 `failed`——「跑坏了」，
-排查方向是退避与上游健康；`abandon` 直接落 `rejected`——「压根不该跑」，排查方向是这份输入
-本身。两者的**账目形状**也相反：前者由 `attempts >= max_attempts` 驱动，后者根本不看计数。
-混成一列就失去了「该动哪个旋钮」的线索，所以 0005 才单独加了枚举值。
+终态有**三个来源**（2026-12-14 步 AC 起），分家是刻意的（规矩 10）：`fail` 在预算用尽时落
+`failed`——「跑坏了」，排查方向是退避与上游健康；`abandon` 直接落 `rejected`——「压根不该跑」，
+排查方向是这份输入本身。两者的**账目形状**也相反：前者由 `attempts >= max_attempts` 驱动，
+后者根本不看计数。混成一列就失去了「该动哪个旋钮」的线索，所以 0005 才单独加了枚举值。
+第三枚是 `discard_pending`——同落 `rejected`，但**它不是 worker 通道**：写它的人是 HTTP 侧的
+软删端点，目标行是 pending 而不是 running，因而既没有 `worker_id` 也没有持有者校验（它靠的是
+谓词 + 行锁）。前三枚都是「跑的人结算自己那一行」，第四枚是「没人跑，一行被判给未来」——
+把它的判定并到 `abandon` 里会让「谁有权判死」这件事在本模块出现两种答案。
 
-持有者校验的两种失败形状，故意用了不同的处理方式：
+持有者校验的两种失败形状，加上第四枚通道的「压根不校验」，故意用了三种不同的处理方式：
 
 - `renew` 返回 `False`：续租失败是常规分支，调用方按「我该放弃了」处理。
 - `succeed` / `fail` / `abandon` 抛 `LeaseLostError`（409）：结算时不持有租约意味着**两个 worker
   都跑完了同一条 job**，那是必须被看见的事件（租约太短 / handler 卡死 / 时钟不一致）。静默返回
   False 会让僵尸 worker 把自己的结果写成「什么都没发生」，而它的副作用已经落库了。
+- `discard_pending` **压根不做持有者校验**，这是第四枚通道的形状而不是漏掉的一闸：它的调用方
+  不是跑这条 job 的人，「持有者是谁」在 pending 行上恒为空（`claim` 写入 `locked_by` 的那一刻
+  才把它交给某个人）。要它校验就得让调用方伪造一个 worker 标识，而伪造出来的东西会被写进留痕——
+  规矩 10 说的那一族。替代闸门是**谓词 + 行锁**：tenant / document / kind 白名单 / `status ==
+  PENDING` 四件，加一发 `FOR UPDATE` 把候选按住（领取侧走 `SKIP LOCKED`，于是 worker 是**绕开**
+  这些行而不是被卡住）。
 
 `started_at` 与 `last_error` 在结算后都**保留**：前者是「第一次开跑的时刻」，后者对一条
 最终成功的重试任务来说是「曾经错在哪」的唯一线索。清掉它们换来的是一张干净的表和一摊
@@ -31,14 +41,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.orm import Session
 
 from ..db.models import IngestJob
-from ..db.models.enums import JobStatus
+from ..db.models.enums import JobKind, JobStatus
 from ..db.models.job import CLAIM_TIMEOUT_SECONDS
 from .backoff import next_run_after
 from .checks import (
@@ -55,6 +66,7 @@ __all__ = [
     "JobSettlement",
     "ReclaimResult",
     "abandon",
+    "discard_pending",
     "fail",
     "reclaim_stale",
     "succeed",
@@ -259,6 +271,151 @@ def abandon(
     row.finished_at = moment
     session.flush()
     return _settlement(row)
+
+
+def _require_kind_whitelist(kinds: Collection[JobKind]) -> tuple[JobKind, ...]:
+    """白名单：非空、逐个是成员、按声明序归一。三件事各挡一种静默。
+
+    **空集合必须报错而不是当成「什么都不做」。** 传空的人以为自己什么都没判掉，实际拿到的是一个
+    长度 0 的返回元组——与「本篇确实没有 pending 作业」逐字相同。`checks.require_limit` 的
+    `limit=0` 那条是同一家族：下界一放开，故障就长得跟正常结果一样。
+
+    **只认成员，不做裸串归一**（与 `claim._coerce_kinds` 刻意不同）。那一枚的入参来自 worker 的
+    handler 注册表，链路上可能有配置与命令行，容错裸串有实际收益；这里的 `kinds` 是**我们自己
+    模块里的一个常量**（软删白名单，见 `services/documents/removal.py`），容错它只会多养一份
+    「什么算合法 kind」的判据——而这类判据有两份时，改的那一份通常是没人查的那一份。
+    裸串的真下场也不是静默：`enum_column` 的绑定层会抛 `LookupError`，loud 但形状难看（规矩 21
+    那族：我方 bug 走 500）。mypy 与绑定层两处都在，本函数因此不再重复第三遍。
+
+    **归一到声明序**是为了让落到 SQL 的 `IN (...)` 逐字稳定。集合的迭代次序带
+    `PYTHONHASHSEED`（`JobKind` 的哈希按成员名走），跨进程会漂；一旦有人拿语句文本对拍
+    （`tests/sql_trace_support.py` 那族断言就是），绑定参数的顺序漂移会红成「谓词变了」。
+    """
+    wanted: set[JobKind] = set()
+    for item in kinds:
+        if not isinstance(item, JobKind):
+            raise ValueError(f"kind 必须是 JobKind 成员（收到 {item!r}）")
+        wanted.add(item)
+    if not wanted:
+        raise ValueError("kinds 不能为空：空集合一条也不会冻结，却返回一个看着正常的空元组")
+    return tuple(kind for kind in JobKind if kind in wanted)
+
+
+def discard_pending(
+    session: Session,
+    *,
+    tenant_id: int,
+    document_id: int,
+    kinds: Collection[JobKind],
+    now: datetime,
+    error: str,
+) -> tuple[int, ...]:
+    """软删一篇文档时，把它**仍 pending** 的作业定点判死，返回真被翻成 `rejected` 的 id。
+
+    这是第四枚终态通道，也是唯一一枚**调用方不是 worker** 的通道。分给它的只有一族事实：
+    「这一行压根不必再跑，因为它的目标对象已经被删了」——与 `abandon` 那句「压根不该跑」同源，
+    所以落同一个枚举值 `REJECTED`，**不用 `CANCELED`**（那一档全仓零写者、零读者、零成文语义，
+    用它等于让删除端点成为一个没人定义过的状态的唯一产地；`canceled` 留给「用户主动取消作业」
+    那一轮去定义）。
+
+    **不能复用 `abandon`，两格都不满足**（这条推翻「永久通道已经落地，所以直接调它」那个顺手预期，
+    是把它写进 docstring 的理由）：`abandon` 先过 `require_worker_id`——HTTP 侧没有 worker 身份，
+    硬塞一个会抛裸 `ValueError`（越过 pydantic 的 `ValueError` 按规矩 21 是 500，把「运维配错」
+    的形状都不给）；再走 `_require_holder`，那闸要 `status == RUNNING` **且**
+    `locked_by == worker_id`，而目标行此刻是 pending、`locked_by` 恒 NULL，两格都撞，得到的是
+    `LeaseLostError`——一句「租约被抢」的假话，真现场是压根没有过租约。伪造持有者还会污染留痕：
+    判死这一行的人是一个 HTTP 调用方，那件事必须能从 `last_error` 读出来，而不是读成一个不存在的
+    worker。
+
+    三步形状照规矩 12（不信 rowcount，回读再判定）：
+
+    1. `select(IngestJob.id)` 窄读 + `FOR UPDATE` 拿到候选 id。只取 id 一列：候选行不进 identity
+       map，也就不需要 `populate_existing`（规矩 15 那句「别人已经改完」在这里由行锁与第二、三步
+       的谓词一起挡）。
+    2. `update(IngestJob).where(id IN 候选, tenant_id, status == PENDING)` 一次批量写
+       `status / last_error / finished_at`。带 `status == PENDING` 的**第二遍**是安全网：万一候选
+       在读与写之间被别处领走（真库上锁挡住了，SQLite 上 `FOR UPDATE` 是 no-op），那行不该被覆盖——
+       覆盖掉一次已经发生的真实结果比留一条没判死的行更坏。
+    3. 回读只筛 `id IN 候选 AND status == REJECTED`，翻成功的才算数。**rowcount 在这里两种方言
+       给的是两种不同的错数**（MySQL 报改变数、SQLite 报匹配数），拿它当「判死了几条」就是把
+       `jobs_rejected` 建在一个自己会撒谎的数上。
+
+    **键是 `document_id`，不是 `version_id`。** 四条 hop 行两列都带，而 `ACL_RECOMPUTE` 行的
+    `version_id` **恒 NULL**（`workers/dispatch.py`，理由是「带 version 就是只刷这一版那个滞留
+    形状」）——按版本过滤恰好漏掉软删最该清的那一族：已删文档的主体集重算作业跑起来只会撞
+    materialize 的 409，一路烧到 `failed`（fail-closed 但是噪声）。
+
+    **只判 pending，不动 running。** 正在跑那一跳的持有者还在写 MySQL，把它强写成终态会让它的
+    `succeed` / `fail` 撞 `_require_holder`，且那一次真实结果一起丢。running 那一支由 handler
+    入口的软删判据在它**排下一跳之前**接住（同一轮的 worker 侧半件，落 `job_document_deleted`）。
+
+    保留不写的列，逐条与 `abandon` 同一条取舍：`run_after` 不清（终态上给一个「下次可跑时间」是
+    假承诺，旧值当留痕），`attempts` 不改（**pending 行也可能 attempts > 0**——`fail` 退回 pending
+    时留着真实计数，这里判死同样不该篡改「这条被跑过几次」），租约列不动。**最后那条要读成空转的
+    真话**：pending 行的 `locked_by` / `locked_at` 由 `claim` 的语义保证恒 NULL，我们既没保留也没
+    清掉什么，只是没碰。写成「主动保留租约留痕」就是假话——留痕在那一列上压根不存在。
+
+    文本由调用方给，本函数**不改写、不补前缀**，只过 `truncate_error_text`（列宽 `String(1024)`）。
+    理由是留痕的整体形状只能有一个产地：`runner._failure_text` 折的是「异常类名: 消息 detail={…}」，
+    这一族是 HTTP 侧的另一句人话；两处各拼一半，运维就没法知道 grep 什么能搜到这一列。
+
+    **只 flush 不提交。** 提交点由两张 AST 配额表按数量钉：HTTP 侧唯一两处（普通请求的
+    `get_session`、问答流式端点的答案线程），worker 侧全在 `workers/` 的 runner / heartbeat / loop
+    三格里。本模块不在 worker 配额表里，**那是 `(0, 0)` 的默认值而不是豁免**——这里多一处
+    `commit` 会红在 `test_only_the_step_driver_opens_a_transaction`，改表不是修法。
+
+    **并发那一维只能到替身级。** SQLite 上 `FOR UPDATE` 被静默丢掉，「删除事务与 worker 领取同时
+    盯着同一批 pending 行」这个交错在文件库上结构上跑不起来（库级写锁，见 `rules/workers.md` 心跳
+    那一节）。SQLite 用例证的是**语句形状**（锁子句出现在 SQL 里、谓词带 tenant、回读真的发了），
+    真库上的实际串行性属步 AC 的 `*_mysql.py` 档。
+    """
+    moment = require_naive_utc(now, "now")
+    scope = require_positive_id("tenant_id", tenant_id)
+    target = require_positive_id("document_id", document_id)
+    wanted = _require_kind_whitelist(kinds)
+
+    candidates = tuple(
+        session.scalars(
+            select(IngestJob.id)
+            .where(
+                IngestJob.tenant_id == scope,
+                IngestJob.document_id == target,
+                IngestJob.kind.in_(wanted),
+                IngestJob.status == JobStatus.PENDING,
+            )
+            .order_by(IngestJob.id.asc())
+            .with_for_update()
+        ).all()
+    )
+    if not candidates:
+        # 早退不发 UPDATE：本篇没有待判死的行是正常结果（重放第二发、或全链早已跑完）。
+        # 但「没候选」与「没查」在返回值上同形，所以调用方只在真的调过之后取这个数。
+        return ()
+
+    session.execute(
+        update(IngestJob)
+        .where(
+            IngestJob.id.in_(candidates),
+            IngestJob.tenant_id == scope,
+            IngestJob.status == JobStatus.PENDING,
+        )
+        .values(
+            status=JobStatus.REJECTED,
+            last_error=truncate_error_text(error),
+            finished_at=moment,
+        )
+    )
+
+    return tuple(
+        session.scalars(
+            select(IngestJob.id)
+            .where(
+                IngestJob.id.in_(candidates),
+                IngestJob.status == JobStatus.REJECTED,
+            )
+            .order_by(IngestJob.id.asc())
+        ).all()
+    )
 
 
 def _stale_predicate(moment: datetime) -> ColumnElement[bool]:

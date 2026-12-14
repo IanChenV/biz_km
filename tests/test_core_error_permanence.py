@@ -6,7 +6,8 @@
 「竞争，退避重跑正是解法」也判死，把可自愈的抖动变成人工工单（`core/errors.py` 基类 docstring）。
 所以这里不逐个问「为什么」，直接钉**闭合集合**：永久族恰好是下面 `_PERMANENT_BY_NAME` 那一份，
 多一条少一条都红。集合的成员数刻意**不写进这句话**——它此前写成「恰好这 8 条」，而那时名单已经 9 条
-（2026-12-13 起是 10 条），注释先于名单漂移这件事本身就是「为什么要钉集合而不是钉数量」的现场。
+（第 10 条是 2026-12-13 落的，第 11 条 2026-12-14 步 AC 落的），注释先于名单漂移这件事本身就是
+「为什么要钉集合而不是钉数量」的现场。
 名单逐条的理由住在它自己那一行的注释里，不在这里。
 
 覆盖范围靠 `pkgutil.walk_packages` 全量导入撑开，而不是手工引几个模块：手工清单会让「新写了
@@ -42,6 +43,11 @@ _PERMANENT_BY_NAME = frozenset(
         # 激活层：占着现役位的是**别的版本写的行**，退避不改变任何事实。与同为 409 的
         # `StateConflictError` 分列两侧（见 `_MUST_STAY_RETRYABLE` 那条注释）
         "ActiveVersionConflictError",
+        # 作业链入口：`document.deleted_at` 是一块**已提交的墓碑**，退避不会让删除自己撤销。
+        # 与同一层的 `JobStateError` / `LeaseLostError` 分列两侧——那两条说的是「对面还没提交完」，
+        # 这一条说的是「这一条不该再跑」。判反的代价（白烧一整版 embedding 然后落 `failed`）
+        # 写在 `kb.workers.errors` 那条类的 docstring 里
+        "JobDocumentDeletedError",
     }
 )
 

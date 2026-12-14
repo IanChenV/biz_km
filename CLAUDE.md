@@ -132,12 +132,21 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 现状
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第四轮已于 2026-12-14 整轮收口（步 T~Y 五格真跑 + 一步文档闭环），
-第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB 已交付**——Z 是一笔零行为改动的
+第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB / AC 已交付**——Z 是一笔零行为改动的
 文档面预备，**从此散文里不写端点总数**，口径与两条复扫处方在 `rules/http-entry.md` 末节；
 AA 落 `GET /v1/documents/{document_id}`（详情十四键，替身级 30 发 + 真 MySQL 8.4 上 6 格），
 AB 落 `GET /v1/documents`（**全仓第一枚带查询参数的端点、第一个带 `meta` 的成功体**，替身级 29 发 +
-真库 5 格），基线 5359 passed / 17 skipped；那一族的口径 canonical **随步 AF 落**，
-在此之前只有 `docs/api.md` 小节与 `services/documents/reads.py` 的模块 docstring 两处）。
+真库 5 格）；**AC 落 `DELETE /v1/documents/{document_id}`**，它是 `document.deleted_at` 的
+**全仓唯一写者**（此前该列零写者、四处读——「软删」只存在于读侧），替身级 104 发 + 真库 6 格，
+基线 5463 passed / 18 skipped。一次删除做两件事：落墓碑 + 把本篇仍 pending 的作业按 kind 白名单
+定点判死（第四枚结算通道 `settle.discard_pending`，落 `rejected`，`ACL_RECOMPUTE` 靠
+`document_id` 而不是 `version_id` 才被扫到）；正在跑的四跳由 handler 入口的墓碑判定接住
+（新码 `job_document_deleted`，永久名单第十一员，**必须与可重试的 `JobStateError` 分码**——
+两枚都是 409）。那一族的口径 canonical **随步 AF 落**，在此之前只有 `docs/api.md` 三枚小节与
+`services/documents/{reads,removal}.py` 的模块 docstring 两处。**AC 另当场改掉两句假话**：
+`removal.py` 那句「worker 领取后是 ingest_job → document」被源码否证（`activation.py` 全文零
+`IngestJob`，`runner.run_once` 领取后先提交释放锁），真反序者是 hop 排下游的那条 INSERT 经外键取父锁；
+以及**本轮只写判据、不量交错**——真库那两格只证两端各自真的持锁，**别读成「死锁已排除」**。
 射程与踩坑在 `docs/progress/p6-round5.md`。下面这段按轮次倒序写到步 Y，开工前先看 `docs/progress.md` 那行索引。导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
 已真跑过；**查询侧的 `POST /v1/search`（步 O）与 `POST /v1/chat/stream`（步 P）也已落并各自在

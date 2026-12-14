@@ -1,4 +1,4 @@
-# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AB 已交付，AC~AF 待办）
+# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AC 已交付，AD~AF 待办）
 
 > 上一轮：`p6-round4.md`（步 T~Y 六格，整轮收口）；再往前 `p6-round3.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（九条裁决已由用户定，含三条追裁）。
@@ -18,7 +18,7 @@
 | Z | 文档面预备（零行为改动）：消掉**五处**端点总数句 + 四处同族；修 `http-entry.md` 那句同文件自相否证；新立「散文不写端点总数」口径 | **已交付**（2026-12-14，纯文档；门禁三绿 5300 passed / 15 skipped；读数在下） |
 | AA | `GET /v1/documents/{document_id}` 详情读端（含先建 scratch 库 `kb_p6r5`） | **已交付**（2026-12-14；替身级 30 发 + 真 MySQL 6 格；基线 5330 passed / 16 skipped） |
 | AB | `GET /v1/documents` 列表端点 + 分页五口径（新立） | **已交付**（2026-12-14；替身级 29 发 + 真 MySQL 5 格；基线 5359 passed / 17 skipped） |
-| AC | `DELETE /v1/documents/{document_id}` 软删 + 第四枚结算通道 `discard_pending` + worker 侧冻结排点 | 待办 |
+| AC | `DELETE /v1/documents/{document_id}` 软删 + 第四枚结算通道 `discard_pending` + worker 侧冻结排点 | **已交付**（代码与替身级用例 2026-12-14 落，真库读数与变异复验 2026-12-15 落；替身级 104 发 + 真 MySQL 6 格；基线 5463 passed / 18 skipped） |
 | AD | 端到端串链用例（上传 → 列表 → 详情 → 授权 → 引用 → 删除） | 待办 |
 | AE | 去重竞态落地（`_has_duplicate` 拆两条单表锁定读并提到事务首句；kb 锚点降为 G3 的退路） | 待办（**优化项，按用户追裁排后**） |
 | AF | 文档闭环（`kb-round-closure` 顺序）+ teardown 三张表 + `CLAUDE.md` 现状段 | 待办 |
@@ -389,3 +389,184 @@ uv run ruff check src tests / uv run mypy src            → 全绿 / 180 files
 - 结构性那条要落进 AF 的 `rules/http-entry.md` 加端点必改一节：**「假话句当场改、旧数整族留到闭环」**。
   此前那一节只按「会红 / 不会红」分界，没按「是否此刻已在误导读者」分界——所以两格交付完，
   文档仍然否认自己交付过的东西。这条判据不立，同样的窗口期每轮都会重现。
+
+---
+
+## 步 AC 的读数
+
+**证据层级：替身级 + 真 MySQL 8.4 方言级**。三件事先说清楚，它们决定下面每句话能读多远：
+
+- **不含并发交错**（用户裁决「本轮只写判据、不量交错」）⇒ 本步**没有**排除死锁，
+  只证了两端各自真的持锁。
+- 真库档**不打 HTTP**（与 `test_api_jobs_mysql.py` / `test_api_documents_detail_mysql.py`
+  同一取舍：`create_app` 没有接真 MySQL 的缝），信封侧全部由替身级 36 条覆盖。
+- **整链真栈（真 RustFS + 真 Milvus + worker 子进程）没跑**，那是步 AD 的处方。
+
+**日期分两批**（避免半年后分不清）：代码与替身级用例 **2026-12-14** 落，真库读数与变异复验
+**2026-12-15** 落。所以源码注释里那些「2026-12-14」指的是本体，不是这批读数。
+
+### 交付了什么
+
+| 落点 | 内容 |
+|---|---|
+| `src/kb/services/acl/guards.py` | 角色读抽成内部 `_require_role`（窄列 + `cast(..., String())`，两处共用），新增 `require_document_admin`（放行集同授权端点、话术「该用户无权删除文档」）——用户裁的那条「闸不复用文案」 |
+| `src/kb/workers/settle.py` | 第四枚结算通道 `discard_pending`（:304-412）：候选窄读 `FOR UPDATE` → 空候选早退 → UPDATE（三重谓词）→ 回读；只 flush 不提交 |
+| `src/kb/services/documents/removal.py`（新） | `document.deleted_at` 的**全仓唯一写者**；五条口径见该文件 docstring |
+| `src/kb/api/documents.py` | `DELETE /v1/documents/{document_id}`，平铺四键（`document_id / deleted_at / already_applied / jobs_rejected`） |
+| `src/kb/workers/{errors,handlers}.py` | `JobDocumentDeletedError` → `job_document_deleted`（409 且永久），四跳 handler 的入口共同面 `require_document_alive` |
+| `src/kb/workers/{hop_parse,hop_chunk,hop_embed,hop_index}.py`、`workers/__init__.py` | 接上入口判定；`_FROZEN_KINDS` 白名单（`REINDEX_ALL` 刻意排除） |
+| 替身级四份（新） | `test_api_documents_delete.py` **36** / `test_workers_discard.py` **29** / `test_workers_tombstone.py` **14** / `test_acl_role_gates.py` **25** = **104 发** |
+| 真库档（新） | `test_api_documents_delete_mysql.py` **6 格**（`6 passed / 5.46s`，两次一致） |
+| 契约面 | `docs/api.md` 新小节 + 409 表新增 `job_document_deleted` + 那条在册欠账改口；`test_api_docs.py` 的 `_CALLS` 补一发 |
+
+零迁移、零新依赖、零新配置、**零新提交点**（`_COMMIT_QUOTA` 仍是两格——`removal.py` 全程只 flush）。
+
+### 门禁与覆盖率（现量，不心算）
+
+```
+uv run ruff check src tests            → All checks passed!
+uv run mypy src                        → Success: no issues found in 181 source files
+uv run pytest -q                       → 5463 passed / 18 skipped / 96 warnings / 106.79s
+make test-cov（同一次跑）              → TOTAL 14322 语句缺 321 行 = 98%
+```
+
+基线 **5359 / 17 → 5463 / 18**：+104 是替身级四文件（逐份 collect 现量为
+36 / 29 / 14 / 25），+1 skip 是本格新增的第 **18** 枚门控文件
+（`*_mysql.py` 十枚 + `*_rustfs.py` 两枚 + `*_server.py` 六枚，与 `-rs` 明细同数）。
+`README.md` 那句「5192 条 / 缺 110 行」与 `guards.py` 97% 仍**一字未动**——按计划留给 AF
+（三个数一起换）。本步摸到的覆盖率只写在这里，不进 README：
+
+| 文件 | 语句 | 缺 | |
+|---|---|---|---|
+| `services/documents/removal.py` | 43 | 1 | 缺的是 :268，`_stamp_tombstone` 回读为空那一支 |
+| `services/documents/reads.py` | 101 | 0 | 100%（步 AA 落的，本步未动） |
+| `services/acl/guards.py` | 37 | 0 | 100%——README 那句 97% 已被本步的两处改动带过线，AF 回填 |
+| `workers/settle.py` | 115 | 0 | 100% |
+| `workers/handlers.py` / `workers/errors.py` | 29 / 11 | 0 | 100% |
+| `api/documents.py` | 47 | 0 | 100% |
+
+:268 那一行**不是漏接**：它结构上不可达（FK RESTRICT + 本事务持锁），与 `reads.py` 指针那一格
+同判据——「不可达仍要留」。替身级造不出「UPDATE 之后行不见了」，真库档也没为它开缝（要造得绕过
+ORM 物删，属另一族）。
+
+### 一处假话当场改：`removal.py` 的锁序归因
+
+第一版口径五末节写「worker 领取后是 `ingest_job → document`，`activation.py` 持 INDEX 作业行
+再锁 document 主行」。**两句都是假的**，2026-12-15 复核源码否证：
+
+1. `services/ingest/activation.py` 全文不出现 `IngestJob`；三处 `with_for_update()` 在 :176 /
+   :204 / :282（document 指针、版本行、占位者扫描），模块口径 3 明写「全局锁序是
+   `document → document_version`」——它是**正序者**，不是反序者。
+2. `workers/runner.py:run_once` 在领取之后**先提交一次**（:201），claim 的行锁当场释放；
+   handler 与结算共用下一个事务，而 `settle._lock_job` 排在这个事务的末尾（:207 才提交）
+   ⇒ worker 单事务内的次序也是 `document → ingest_job`，**与本通路同向**。
+
+真正的反序者是 **hop 排下游的那条 INSERT**（`hop_parse._queue_chunk` / `hop_chunk._queue_embed` /
+`hop_embed._queue_index`）：它先持 `document_version` 行锁，再经
+`fk_ingest_job_document_id_document` 对父 `document` 取隐式锁——**先子后父**，步 V 已在真库量到
+1213（读数在 `rules/ingest.md`）。本通路落进的是同一族，但**成环与否取决于两支是否重叠**，
+不取决于本模块排了什么。处置是**改文档不改代码**——与步 W（规矩 11 的真库否证）、步 X
+（首字归因降级）同一批裁决形状，这条已经攒成一组：三例都是「在册主张被现读源码/现跑真库否证」，
+不是「跑出来的新事实」。
+
+### 锁面只能取行为证据（两枚探针读数）
+
+```
+SELECT ... FROM performance_schema.data_locks          → 1142 SELECT command denied to user 'kb'@'192.168.65.1'
+SELECT ... FROM information_schema.innodb_trx          → 1227 需要 PROCESS 权限
+```
+
+2026-12-15 现测，与 `docs/progress/p6-round4.md` 步 T 那枚 1045 同族。所以第 3~4 格**不数锁**，
+改成让第二条连接去要同一把行锁、等满 `innodb_lock_wait_timeout=2` 拿 **1205**——
+两支独立 1205 覆盖两张表。边界要写白：**锁的「模式」没直读到**（步 V 那一格同样的上界），
+且 1205 只说「等不到」，不说「谁持着」。
+
+### 真库六格，每格只取只有真库给得出的一件
+
+1. **墓碑与冻结落在同一个提交**：另一条连接在提交前两者都读不到（MVCC），提交后同时可见。
+   SQLite 的库级写锁让这件事结构上跑不起来。附带一条只在本引擎出现的连接语义——
+   REPEATABLE READ 下同一条连接的旧快照看不见后来的提交，第二问必须换 Session。
+2. **已软删文档的作业不再被领走**（`FOR UPDATE SKIP LOCKED` 的锁范围随计划漂移）。
+   两条正对照同格在场：活文档的 PARSE 领得到、白名单外的 `REINDEX_ALL` 也领得到
+   （断的是 `claimed_ids == {live_parse_job_id, reindex_job_id}`），所以「领不到」不是恒真；
+   另断 `locked_by` 全 NULL、五行 `rejected`、零 pending 残留。
+3. **删除事务按住 `document` 主行**：第二支 1205。
+4. **冻结的锁 reach 到 `ingest_job` 行**：第三支 1205。**这格的主张被变异收窄过**，见下。
+5. **两支留痕在同一列上分得开**（规矩 10 的真列读数）：替身 handler 走 `run_once` 既有永久通道，
+   HTTP 侧的 `document_deleted: …` 与 worker 侧的 `JobDocumentDeletedError: … detail={…}`
+   同为 `rejected` 而前缀互不包含、中文逐字可 grep。
+6. **注入时刻与枚举回读逐字回来**：`DATETIME(6)` 保住微秒、`attempts=0`、`run_after` 仍 NULL、
+   `max_attempts ≥ 1`、`mysql.ENUM` 读回 `JobStatus.REJECTED` 成员而不是空串（规矩 11 的**合法值**那一支）。
+
+**反证（不是 skip）**：`MYSQL_PORT=1` 复跑 ⇒ **6 errors**，红话逐字
+`sqlalchemy.exc.OperationalError: (pymysql.err.OperationalError) (2003, "Can't connect to MySQL
+server on '127.0.0.1' ([Errno 61] Connection refused)")`，输出里没有 "skipped"。与步 S 那次「停 RustFS 后
+红话是上游不可达而不是 skip」同一判据：`*_mysql.py` 那批只在 `RUN_INTEGRATION != 1` 或
+口令空白时模块级跳过。
+
+### 变异复验：本段七发，6 杀 1 存活
+
+四份源文件的 md5 在跑前跑后核对一致（`SOURCES RESTORED`）；每发都是**语义替换**
+（M11 那一课：造成 import/语法炸的变异不算杀），且替换命中数 ≠ 1 即中止。
+
+| 发 | 改哪 | 下场 |
+|---|---|---|
+| AC-M1 | 摘掉 `discard_pending` 候选窄读的 `with_for_update()` | **存活**（真库档）→ 见下 |
+| AC-M2 | 候选键 `document_id` 改回 `version_id` | 杀，5 failed |
+| AC-M3 | 摘掉 UPDATE 的 `finished_at` | 杀，1 failed |
+| AC-M4 | 摘掉 UPDATE 谓词里的 `status == PENDING` | 杀，2 failed |
+| AC-M5 | 白名单改成 `JobKind` 全集（连 `REINDEX_ALL` 一起冻） | 杀，4 failed |
+| AC-M6 | 删除闸复用授权那句文案 | 杀，1 failed；同批 `test_api_acl.py` 46 条**逐字全绿**（用户裁的那条不许动） |
+| AC-M7 | 墓碑判定折回可重试那一支（`JobStateError`） | 杀，3 failed |
+
+**AC-M1 存活不是「用例没牙」，是「本格主张写宽了」。**真库第 4 格绿是因为紧跟的那条 UPDATE 自己
+就在同一批行上取 X 锁——**从库外面看，「读时锁」与「写时锁」在同一笔未提交事务里没有可观察差别**。
+要分出两者，得让第二个写者插进「候选读与 UPDATE 之间」，正是本轮裁决不做的交错。处置三件：
+
+- 真库档头部第 4 件与第 4 格 docstring 收窄射程，写明「只证这笔事务在 `ingest_job` 上持锁，
+  不证那句 `FOR UPDATE` 单独有效」；
+- 点名它的杀者是替身级 AST 闸 `test_workers_discard.py::test_the_candidate_read_is_locked_in_the_source`
+  ——**同一发变异在那边是 1 failed / 28 passed**（现跑复验），所以这条判据没失守，只是换了钉法；
+- 生产代码一字未改，也没为它新开测试缝（开了就等于是为量交错而量交错）。
+
+上一段（写代码当天）已做 12 发：11 杀、1 等价存活。两批合计 **19 发，12 杀 / 2 存活**
+（两枚存活各有明确归因：AC-M1 上面这条，另一枚是 `get_session` 的 rollback 等价——
+`close()` 对未提交事务隐式回滚，两种写法结果等价，`rules/http-entry.md` 已诚实记录）。
+**别把「19 发」读成覆盖了全部判据**：替身级 104 发里未逐格变异的那一族，是剩下那 85 发。
+
+### 在册的代价与未收口
+
+- **scratch 库 `kb_p6r5` 留在主栈 `kb-mysql` 容器里**，不随拆栈消失，与 `kb_p6r4` 同一处置：
+  收尾向用户报告交裁决，本轮不擅自 DROP。
+- **第五格 `ACL_RECOMPUTE` 只有前半**（pending 冻结，running 那支由 `materialize` 的
+  `deleted_at IS NULL` 接住 → 409 不带永久标记 → 烧到 `max_attempts` 落 `failed`）；
+  结果 fail-closed，代价是多烧三轮且终态记成 `failed`。翻后半要单独裁（`rules/acl.md` 那句
+  「永久通道这一支刻意不走」是上一轮裁决）。
+- **「删了就检索不到」的射程只在引用层**：`citations_rows.live_titles` 带 `deleted_at IS NULL`，
+  Milvus 里的行仍在、`is_active` 没翻。物理删除与回收站仍没做。
+- **running 那一族的入口判定不取 `FOR UPDATE`**（`handlers.py:213-261` 明写「决定不是遗漏」）：
+  判定是「这篇还在不在」，锁它等于让 handler 与 HTTP 删除抢同一把 document 锁——
+  那把锁的等待窗口是本项挂在未收口里的那件。
+- 未收口另三件：`canceled` 一档仍零生产者；`jobs_rejected` 是计数不是 id 清单；
+  「删除事务与 hop INSERT 是否真能成环」整族没量（步 AD/AE 之后另裁）。
+### 文档回填与本步改口 / 没改口的分界
+
+随本批回填的是 `rules/{workers,acl,ingest,indexing,http-entry}.md` 五处 + `CLAUDE.md` 现状段 +
+`docs/progress.md` 索引行 + README（首段端点清单、正文软删那段、目录树两处、skip 三句）。
+按上一节那条**「假话当场改 / 旧数留闭环」**的分界，本步的处置逐条点名：
+
+- **当场改**（无锚点、读者按当下读）：`docs/api.md` 文首与文末「本轮未交付」那两句「没有入口」；
+  README 首段端点清单与「管理后台的其余端点」那句；README 的 skip 枚数（**17 → 18**，
+  `*_mysql.py` 九枚 → 十枚，现量自本次 `pytest -q -rs`）；
+  三处指向 `rules/workers.md`「结算有三条通道」的**小节名指针**（`indexing.md:143`、
+  `ingest.md:255`、`docs/api.md:90`）——标题改成四条后它们就成了悬空指针，与上一节那条
+  `reads.py` 的悬空指针同族，**改标题必须连指针一起改**。
+- **留 AF**（自带轮次/日期锚点、读起来是历史）：`README.md:143`「门禁口径是 5192 条…
+  （2026-12-14 第三轮步 S…）」那三个数（passed / 13553 语句缺 110 行 / 覆盖率），
+  以及同段 `guards.py` 97% 那一行——本批 `make test-cov` **已有真数**（见上），
+  但仍按计划**三个一起换**，不在这里逐处补，避免同一句里两个时刻的数混着写。
+- **本步新写的口径**（不是回填而是立规）：`rules/http-entry.md` 的「加一枚端点走七件」+
+  「假话句当场改、旧数整族留到闭环」+「读端不设闸 / 写端设闸这条不对称」；
+  `rules/workers.md` 的「`discard_pending` 不是 worker 通道」+「它那条锁只有源码级证据」+
+  「`require_document_alive` 落在共用件是 C1 判定」；`rules/ingest.md` 的「软删造五枚死行，
+  撞的那一天是恢复」。三处都带日期与用例名，按 `kb-round-closure` 第 3 节的格式。

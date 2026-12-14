@@ -252,9 +252,22 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
   而 `enqueue` 对既有键**回读旧行直接返回**（不重置状态）——那一行一旦终态，同 batch 再派一次
   `DOCUMENT_LEVEL_CHANGED` 什么都不会发生。永久失败判死后运维重排 PARSE（`attempt + 1` 键）会重新
   排出 CHUNK / EMBED / INDEX，**但不会重排这条主体集**：那个重排端点今天不存在（见
-  `rules/workers.md` 的「结算有三条通道」末段），真要接的时候这一条必须一起想清楚，否则表现是
+  `rules/workers.md` 的「结算有四条通道」末段），真要接的时候这一条必须一起想清楚，否则表现是
   「重排之后 EMBED 又 409 一轮」且不指向受理侧那一行。用 version id 而不是 uuid 做 batch 正是为了让
   **去重命中支不重排**——同 sha 重传不建新 version，两个下游（PARSE 与 ACL）必须一起静默。
+- **软删一次可以造出五枚死行，而上面那条「键永久」的代价因此有了第二个生产者**
+  （2026-12-14 步 AC，`services/documents/removal.py` → `settle.discard_pending`）。
+  此前 `rejected` 只有 worker 侧一个来源（runner 判永久失败）；现在 HTTP 删除也写它，
+  于是**「删除 → 重传同一文件」这条路必然撞键**：去重谓词只看「同摘要 + 未软删」，
+  而墓碑让那一行**不再命中去重**（`rules/ingest.md` 上面那条 `(tenant_id, kb_id, file_sha256)` +
+  未软删），所以重传会新建 document 与新 version——**但旧文档那五条 dedupe 键仍是死的且永久占位**
+  （`uq_ingest_job_tenant_dedupe_key` 不带删除语义）。今天的形状是安全的：新文档的新 version id
+  必然不同，键派生自 `(kind, document_id[, version_id])` 因此不撞。
+  **会撞的那一天是「恢复」**：回收站若把同一篇文档翻回未删并重排 PARSE，
+  `enqueue` 会回读到那枚 `rejected` 旧行**直接返回、不重置状态**——
+  「恢复了但什么都没跑」且零报错，正是上面「首版主体集只能排一次」的同一个机制换生产者。
+  所以恢复那一轮必须先给 `attempt + 1` 那族键一个出口，别指望 `discard_pending` 反向可逆
+  （它只 `PENDING → REJECTED`，**没有**任何回退通路，这是设计：终态不可回退）。
 - **注册之后，常驻 worker 一启动就会吃历史 pending。** `claim_next_jobs` 的 `kinds` 取注册表键集，
   此前 PARSE / CHUNK / INDEX 的 pending 行只是在库里烂掉，现在它们是可领的了——`eval_seed` 灌的行、
   隔离栈残留的行，`make worker` 第一轮就会开始真跑。**上线前必须先清点 `ingest_job`**（这条写在

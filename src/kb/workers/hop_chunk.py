@@ -34,6 +34,7 @@ from .claim import ClaimedJob
 from .errors import JobStateError
 from .handlers import (
     EXPECTED_CHUNKS_KEY,
+    require_document_alive,
     require_filled,
     require_job_id,
     resolve_document_id,
@@ -104,6 +105,10 @@ def build_chunk_handler(
         # 反过来排，每次误排（READY 的版本被重放一次 CHUNK）都要先下载整个 IR 再说。
         slot = _read_version_slot(session, job=job, version_id=version_id)
         document_id = resolve_document_id(session, job=job, version_id=version_id)
+        # 墓碑排在读 IR 之前：切完的块马上要被 EMBED 烧整版 embedding，而落库那一步本身
+        # 也是给一篇引不出的文档添行。判据只有一句，成本各不相同——所以四跳各调一次而不是
+        # 只在入口调一次（handlers.require_document_alive）。
+        require_document_alive(session, job=job, document_id=document_id)
         location = _ir_location(slot, job=job, document_id=document_id)
         plan = chunk_document(load_ir(client, location), config)
         _require_something_to_index(plan, job=job, version_id=version_id)

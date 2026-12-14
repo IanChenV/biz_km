@@ -121,6 +121,11 @@ class _Live:
     「客户端随便填」绕过的字段，404 与 200 的差别全在这行 seed 上。
     `job_id`（第四轮步 W 起）是同一件事的第二例——作业进度读端读的是 `POST /v1/documents`
     回执里那个坐标，seed 不出来这一发就是恒 404，字段表那条会红在夹具上。
+
+    `victim_document_id`（第五轮步 AC 起）是**删除那一发专用的第二篇文档**，不复用 `document_id`：
+    `DELETE` 会把目标打上墓碑，而同一份 `live` 夹具被字段表与成功码两条断言**逐端点共用**——
+    借用 `document_id` 会让排在它后面的每一发（详情、列表、三枚授权）读到一个已软删的靶子，
+    红话是「某端点的响应字段表与实际不符」，真相是夹具自相残杀。多 seed 一篇的代价只有一行。
     """
 
     app: FastAPI
@@ -130,6 +135,7 @@ class _Live:
     kb_id: int
     document_id: int
     job_id: int
+    victim_document_id: int
 
 
 @pytest.fixture
@@ -146,6 +152,8 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         user = f.make_user(session, tenant, "alice", role=UserRole.KB_ADMIN)
         kb = f.make_kb(session, tenant, "hr")
         document = f.make_document(session, tenant, kb)
+        # 删除那一发的靶子（见 `_Live.victim_document_id`）：必须是**另一篇**，不能拿上面那篇凑数。
+        victim = f.make_document(session, tenant, kb)
         # 作业进度读端要的是**库里真有一行**：`enqueue` 只 flush，坐标在同一事务里取得到。
         # kind 取 ACL_RECOMPUTE 而不是 PARSE——PARSE 的键形状要一个真版本行，而本夹具不建版本；
         # 这一格只为字段表供形状，不测排队语义（那是 `test_api_jobs.py` 的活）。
@@ -163,6 +171,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         kb_id = int(kb.id)
         document_id = int(document.id)
         job_id = int(job.id)
+        victim_document_id = int(victim.id)
 
     # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
@@ -204,6 +213,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             kb_id=kb_id,
             document_id=document_id,
             job_id=job_id,
+            victim_document_id=victim_document_id,
         )
     finally:
         engine.dispose()
@@ -721,6 +731,16 @@ _CALLS: dict[str, _Call] = {
         # 与上面那枚 `grant_id` 相反，这一格用的是**真存在**的 id：读端点没有「幂等缺席」那一档，
         # 编一个不存在的坐标只会拿到 404，字段表那条就红在夹具上而不是红在文档上。
         path_args=lambda live: {"job_id": live.job_id},
+    ),
+    # 删除那一发刻意排在**最后**：这张表里其余各发要么只读、要么只新增，只有它会 destroy 一个坐标
+    # 的可见性。放最后 + 用专用靶子（`victim_document_id`）是同一件事的两道保险——万一将来有人
+    # 图省事把靶子换成 `live.document_id`，前面那些端点的字段表也已经比过了，红话不会串成
+    # 「N 个端点同时不符」。
+    "DELETE /v1/documents/{document_id}": _Call(
+        method="DELETE",
+        path="/v1/documents/{document_id}",
+        identity=True,
+        path_args=lambda live: {"document_id": live.victim_document_id},
     ),
 }
 

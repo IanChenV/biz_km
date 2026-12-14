@@ -33,7 +33,7 @@ from ..services.ingest import ActivationResult, activate_version
 from ..services.ingest.keys import hop_dedupe_key
 from .claim import ClaimedJob
 from .dispatch import dispatch_acl_change
-from .handlers import require_job_id, resolve_document_id
+from .handlers import require_document_alive, require_job_id, resolve_document_id
 from .runner import JobHandler
 
 __all__ = ["build_index_handler"]
@@ -72,6 +72,9 @@ def build_index_handler(
     def handle(session: Session, job: ClaimedJob) -> None:
         version_id = require_job_id("version_id", job.version_id, job=job)
         document_id = resolve_document_id(session, job=job, version_id=version_id)
+        # 这一跳的墓碑判定最靠近「对外可见」：activate_version 是 Document.is_active 与
+        # document.current_version_id 的唯一写者，放行就等于把已删文档翻成现役并排出 ACL 重写。
+        require_document_alive(session, job=job, document_id=document_id)
         result = activate_version(
             session,
             tenant_id=job.tenant_id,

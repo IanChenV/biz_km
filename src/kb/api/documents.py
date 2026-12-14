@@ -1,14 +1,17 @@
-"""文档域的 HTTP 面。今天三枚路由：`POST /v1/documents`（导入链路对外的第一个入口）、
-`GET /v1/documents`（列表，分页判据新立）与 `GET /v1/documents/{document_id}`（详情，兑现
-`docs/api.md` 挂着的那笔在册欠账——回执交出坐标，而此前全仓没有任何端点读得回它）。
-删除落地后仍长在本文件（**同域端点同文件**；
+"""文档域的 HTTP 面。今天四枚路由：`POST /v1/documents`（导入链路对外的第一个入口）、
+`GET /v1/documents`（列表，分页判据新立）、`GET /v1/documents/{document_id}`（详情，兑现
+`docs/api.md` 挂着的那笔在册欠账——回执交出坐标，而此前全仓没有任何端点读得回它）与
+`DELETE /v1/documents/{document_id}`（软删 + 冻结本篇仍 pending 的作业）。
+删除**长在本文件而不是新开一份**是既有裁决（**同域端点同文件**；
 `jobs.py` 单独成文件是因为那是另一个域：作业账目不是文档主档）。
 
 上传的业务本身（探测 → 落库 → 写对象 → 排队）住在 `services/ingest/intake.py`，详情的业务
-（窄读、指针判据、脏枚举、软删隐身）住在 `services/documents/reads.py`。两个端点合起来，
+（窄读、指针判据、脏枚举、软删隐身）住在 `services/documents/reads.py`，删除的业务
+（角色闸 → 锁读 → 落墓碑 → 冻作业）住在 `services/documents/removal.py`。四个端点合起来，
 本文件只做五件事：**读形状、量字节、把配置翻成标量、把值对象渲染成信封、把入参挡在 pydantic
-里**。业务判断一件都不放这里——`accept_upload` 与 `read_document_detail` 收的全是标量，
-正是为了让端点是唯一需要做这个翻译的地方（`services/ingest/__init__.py` 头注释那条）。
+里**。业务判断一件都不放这里——`accept_upload`、`read_document_detail` 与
+`soft_delete_document` 收的全是标量，正是为了让端点是唯一需要做这个翻译的地方
+（`services/ingest/__init__.py` 头注释那条）。
 
 四件翻译里有一处**必须**在本轮做对：`upload_max_bytes` 同一个值要递给两道闸与受理层。
 递成两个不同来源（端点自己读一次 `Settings`、intake 再读一次）就会漂移成「上传上限」与
@@ -57,12 +60,14 @@ from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 
 from ..core.config import Settings
 from ..core.db_sync import SessionDep
-from ..db.models.common import BIGINT_SIGNED_MAX
+from ..db.models.common import BIGINT_SIGNED_MAX, utc_now
 from ..services.documents import (
     DocumentDetail,
     DocumentListItem,
+    DocumentRemoval,
     list_documents,
     read_document_detail,
+    soft_delete_document,
 )
 from ..services.ingest import accept_upload
 from .deps import read_capped_body, reject_oversized_request
@@ -245,8 +250,9 @@ def read_document(
     """读回一篇文档的主档与现役版进展。上传回执里那个 `document_id` 从这里读回去。
 
     **可见性只到租户边界**：不加角色闸、不判 owner——与 `GET /v1/jobs/{job_id}` 逐字一致
-    （判据出处 `rules/http-entry.md` 的作业进度读端一节）。删除端点（步 AC）会设
-    `require_document_admin`，「读端不设、写端设」那条不对称是判定，别顺手统一。
+    （判据出处 `rules/http-entry.md` 的作业进度读端一节）。同路径的 `DELETE` 设
+    `require_document_admin`，「读端不设、写端设」那条不对称是判定，别顺手统一
+    （为什么这一侧不设：用户裁的是读端可见性 = 租户边界，判据在 `guards.py` 那枚闸的 docstring）。
 
     读不到的三种事实（不存在 / 属别的租户 / 已软删）⇒ 404 同一句「文档不存在」，与
     `services/acl/grants.py` 三枚端点同一句话术——分开报就把这枚端点做成文档 id 枚举机。
@@ -268,6 +274,64 @@ def read_document(
         document_id=document_id,
     )
     return {"success": True, "data": _document_reads(detail)}
+
+
+@router.delete("/v1/documents/{document_id}")
+def remove_document(
+    actor: ActorDep,
+    session: SessionDep,
+    document_id: DocumentIdPath,
+) -> dict[str, Any]:
+    """软删一篇文档：落 `document.deleted_at`，并把本篇仍 pending 的作业定点判死。
+
+    **坐标是详情那个同一个对象**：`DocumentIdPath` 从 `api/fields.py` import，不在本文件
+    再写一枚 `Annotated[int, Path(...)]`。「同一对边界、同一个理由」在这里必须是字面意义上的
+    同一个对象——写两枚就会有一枚先漂，而路径坐标的上下界是挡 SQLite 绑定期
+    `OverflowError` → 500 的那道闸（`fields.py` 的注释与本文件 `kb_id` 那一段同源）。
+
+    **设角色闸，且闸在任何文档读之前**（判据与服务层位置全在 `services/acl/guards.py` 的
+    `require_document_admin`）：非管理员拿一个不存在的坐标得到 **403 而不是 404**。这条与
+    「读端不设闸」（详情/列表只到租户边界）的不对称是判定，别顺手统一。
+
+    **成功码 200，重放幂等**：命中已软删 ⇒ 200 + `already_applied=True`，`deleted_at` 回库里
+    那一行的真值而不是本次时刻（`removal.py` 口径三）。一次网络重试不该逼出客户端的错误分支，
+    与三枚授权端点的 `absent` 同一族判据。响应体平铺四格、不嵌一层，理由与 `_document_reads`
+    同一条（字段表闸只比 `set(body["data"])` 顶层）。
+
+    `now = utc_now()` 在**端点里读一次**再注入：服务层不自己取时钟（`workers/**` 全部时间入口
+    同一条口径——时钟由调用方给，否则替身级没法断言「墓碑与作业 `finished_at` 是同一时刻」）。
+    只读一次也是承重的：两处各取一次会得到两个时刻，而「删除那一刻」在账目上必须是一个时刻。
+
+    本端点**零提交**——提交点在 `core/db_sync.get_session`（`tests/test_app.py::_COMMIT_QUOTA`
+    按数量钉，`api/documents.py` 的配额是 0）。也不碰索引、不碰 `document_acl`：删除后这篇
+    在**引用层**立刻引不出（`live_titles` 的 `deleted_at IS NULL`，而 `/v1/search` 的命中一律过
+    `load_citations`），Milvus 里的行仍在——**「删了就检索不到」的射程只有引用层那么宽**，
+    索引侧清理属后续轮（`removal.py` 口径四）。
+    """
+    removal = soft_delete_document(
+        session,
+        tenant_id=actor.tenant_id,
+        operator_id=actor.actor_user_id,
+        document_id=document_id,
+        now=utc_now(),
+    )
+    return {"success": True, "data": _removal_reads(removal)}
+
+
+def _removal_reads(removal: DocumentRemoval) -> dict[str, Any]:
+    """`DocumentRemoval` → 对外四格。显式逐键，与 `_document_reads` 同一判据（无构造期闸）。
+
+    `deleted_at` 是 naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（库里存的就是裸值，
+    `db/models/common.py` 的 `UTCDateTime`；补时区等于凭空造一个库没有的事实）。
+    `jobs_rejected` 是**计数**而不是 id 清单——它是规矩 10 那一格：「冻结了 0 条」与
+    「压根没去看」必须在响应上分得开，而清单本身对外没有可跟进的动作（终态行不可回退）。
+    """
+    return {
+        "document_id": removal.document_id,
+        "deleted_at": removal.deleted_at.isoformat(),
+        "already_applied": removal.already_applied,
+        "jobs_rejected": removal.jobs_rejected,
+    }
 
 
 def _document_reads(detail: DocumentDetail) -> dict[str, Any]:

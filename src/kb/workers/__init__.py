@@ -33,9 +33,12 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    在 import 期就需要一份可用配置，而 worker 进程的配置恰恰是最容易缺的那一份。
    `tests/test_workers_claim.py::test_the_worker_layer_never_imports_settings` 钉着这条。
 3. **`runner.run_once` 管一条 job 的原子单位，共两处提交：领取之后、每条 job 结算之后。**
-   其余入口（`enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `reclaim_stale`）一律
-   只 `flush`——它们要能被调用方拼进自己的 unit of work，`enqueue` 尤其必须（它通常与「落 version
-   行」「记审计」同事务）。为什么不是「整步一个事务」：那会让租约与 `attempts` 在 handler 跑完前
+   其余入口（`enqueue` / `claim_next_jobs` / `renew` / `succeed` / `fail` / `abandon` /
+   `discard_pending` / `reclaim_stale`）一律只 `flush`——它们要能被调用方拼进自己的 unit of work，
+   `enqueue` 尤其必须（它通常与「落 version 行」「记审计」同事务）。上面那份清单 2026-12-14 步 AC
+   补齐过：`abandon` 在步 F 落地时漏改这里，这句话于是数出六个入口而本层有七个。**同步债的形状
+   不是写错，是写少**——少列一个入口不会让任何闸变红，只会让下一个人以为新通道该自带提交。
+   为什么不是「整步一个事务」：那会让租约与 `attempts` 在 handler 跑完前
    对谁都不可见，于是崩溃型 handler 无限重跑、挂死的行连回收都够不到。
    分工由 `test_only_the_step_driver_opens_a_transaction` 按**数量**钉住，配额表现在有三个键：
 
@@ -137,7 +140,15 @@ from .loop import (
 )
 from .queue import DEDUPE_KEY_MAX_LENGTH, enqueue
 from .runner import JobHandler, JobRunResult, run_once, unhandled_kinds
-from .settle import JobSettlement, ReclaimResult, abandon, fail, reclaim_stale, succeed
+from .settle import (
+    JobSettlement,
+    ReclaimResult,
+    abandon,
+    discard_pending,
+    fail,
+    reclaim_stale,
+    succeed,
+)
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
@@ -172,6 +183,7 @@ __all__ = [
     "SessionFactory",
     "abandon",
     "claim_next_jobs",
+    "discard_pending",
     "enqueue",
     "fail",
     "next_run_after",

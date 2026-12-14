@@ -1,4 +1,4 @@
-"""导入链上五个 handler 的**共同面**：六条口径 + 三个坐标守卫 + `expected_chunks` 键名。
+"""导入链上五个 handler 的**共同面**：六条口径 + 坐标守卫与存活判定 + `expected_chunks` 键名。
 
 五个 handler 各自住在一跳一份的文件里——`hop_parse.py`（PARSE）、`hop_chunk.py`（CHUNK）、
 `hop_embed.py`（EMBED）、`hop_acl.py`（ACL_RECOMPUTE）、`hop_index.py`（INDEX，步 I 新落），
@@ -18,7 +18,8 @@
    embed 之间分块可能被重切、授权可能被改、正文可能被编辑。拿快照当事实的 handler 会把一个
    已经不存在的计划跑完。五个 handler 都只从 `job` 取坐标（PARSE / CHUNK / EMBED / INDEX 用 tenant /
    document / version，ACL_RECOMPUTE 只用 tenant / document），其余一律现读库与索引
-   （`document_id` 缺记时才由 `resolve_document_id` 现读，见那里的 docstring）。
+   （`document_id` 缺记时才由 `resolve_document_id` 现读，见那里的 docstring；
+   `document.deleted_at` 则每跳都现读一次，见 `require_document_alive`）。
 2. **不 commit、不 rollback。** 一条 job 的原子单位在 `runner.run_once` 里（领取一处、结算
    一处），handler 的业务写入要与它的结算一起落住。自己提交会把同批别的 job 尚未结算的写入
    一起落掉；配额由 `tests/test_workers_claim.py::_TRANSACTION_QUOTA` 的默认 `(0, 0)` 钉着
@@ -83,17 +84,21 @@
   还没有 API 面）与 P7 的通讯录回调（部门/人员变了没人重算）。等写端落地时**必须一并接派发**，
   否则表现是「管理员撤了权，文档照旧可见」且不报错——`document_acl` 是投影，只有下一轮
   materialize 才收得掉旧集合，而「删 grant」这个动作本身不会排出那一轮。
-- **永久失败的判死通道已经在了，走它的是 PARSE、CHUNK、INDEX 三跳。**
-- **永久失败的判死通道已经在了，走它的是 PARSE、CHUNK、INDEX 三跳。** `settle.abandon` +
+- **永久失败的判死通道已经在了；走它的是 PARSE、CHUNK、INDEX 三跳的内容判定，加上 2026-12-14
+  步 AC 起四跳共用的入口墓碑判定。** `settle.abandon` +
   `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
-  `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。`tests/test_workers_parse.py`
+  `core/errors.py:PermanentFailureError` 为什么不能按状态码划）。后一族的产地是本模块的
+  `require_document_alive`——它不是某一跳的内容错误，而是「这一跳该不该起跑」的前置判定，
+  挂在 `services/documents/removal.py` 落的那块墓碑上。`tests/test_workers_parse.py`
   是这条通道第一次由真实内容错误驱动（`parsing` 的 `UnsupportedFormatError` 等六条带标记），
   CHUNK 接上的是「切不出任何块」这一条（`ChunkNothingToIndexError`），INDEX 接上的是
   「同文档另有版本占着现役位」这一条（`ActiveVersionConflictError`，409 **且**永久——它不在
   `core/errors.py` 基类那句「409 一族都该判死」的多数里，理由写在 `services/ingest/errors.py`）。
   EMBED 与 ACL_RECOMPUTE 抛的 409 **仍然该重试**：「文档 N 没有物化主体」等的是
   `dispatch_acl_change` 补上那一行，是派发时序，不是内容非法——把它挂上永久标记会把一个自愈合投影
-  变成一个工单。`RawIntegrityError` 也刻意**不带**标记：摘要不符多半是对象被覆盖或桶被清，
+  变成一个工单。这句话**不含**上面那一族入口判定：同一跳在两处判同一件事，落点不同
+  （入口的墓碑 → `rejected`，服务层的现状不符 → 重试），别把它读成「EMBED 永远不会落 rejected」。
+  `RawIntegrityError` 也刻意**不带**标记：摘要不符多半是对象被覆盖或桶被清，
   重传能修好。
 """
 
@@ -102,12 +107,13 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db.models import DocumentVersion
+from ..db.models import Document, DocumentVersion
 from .claim import ClaimedJob
-from .errors import JobStateError
+from .errors import JobDocumentDeletedError, JobStateError
 
 __all__ = [
     "EXPECTED_CHUNKS_KEY",
+    "require_document_alive",
     "require_filled",
     "require_job_id",
     "resolve_document_id",
@@ -202,3 +208,55 @@ def resolve_document_id(session: Session, *, job: ClaimedJob, version_id: int) -
             detail={"job_id": job.job_id, "version_id": version_id, "tenant_id": job.tenant_id},
         )
     return int(stored)
+
+
+def require_document_alive(session: Session, *, job: ClaimedJob, document_id: int) -> None:
+    """起跑前问一句「这篇还在不在」。四跳共用，且必须排在**任何字节读与 RPC 之前**。
+
+    为什么要有这一道：`grep -rn deleted_at src/kb/workers/` 在 2026-12-14 步 AC 之前零命中——
+    worker 从来不看墓碑。于是 `DELETE /v1/documents/{id}` 只能冻住**删除那一刻还没起跑**的
+    pending 行（`services/documents/removal.py` 调 `settle.discard_pending`），正在 running 的那一条
+    跑完照样排下一跳，一路把已删文档激活、烧完整条 embedding。两个半截合起来才是「冻结」这句
+    话，缺这道判定就是假话。**这一处的职责是把成本挡在前面**，可见性的真值不在这儿
+    （读侧靠 `deleted_at IS NULL` 谓词，写侧靠 `vectorize` / `activation` / `materialize` 那几处
+    既有判定——它们一道都没被本函数替掉，见 `errors.JobDocumentDeletedError` 的分工那一段）。
+
+    两种读不到的下场**刻意不是同一个码**：
+
+    - 墓碑在场 ⇒ `JobDocumentDeletedError`（永久，第一轮落 `rejected`）。软删是**合法的租户内
+      动作**，"这一条不必再跑"是一个决定，不是一个故障，终态要说得出这两者的区别。
+    - 行根本不在（含跨租户）⇒ **复用既有的 `JobStateError`**，不新造码。全仓今天没有文档物删
+      通路（`Document.kb_id` 的 FK 是 RESTRICT），所以这一支只可能是有人绕过 ORM 直接改了表——
+      那是机制损伤，该烧完重试落 `failed` 让运维去查写侧，而不该伪装成「按决定判死」。
+      与 `resolve_document_id` 的缺行支同判据，两处不各写一套。
+
+    **不取 `FOR UPDATE`，这是决定不是遗漏**（同 `rules/workers.md` 里 PARSE 第 5 条那一族）：
+    本函数所在的那个事务会一路开到结算，锁会按住整跳（PARSE 的几十 MiB 下载、EMBED 的整版
+    embedding），把一个亚秒级判定变成同文档所有写者的串行点，而**正确性一分不多**——墓碑在
+    判定之后落，本来就由后面那几处既有守卫接住（fail-closed，只是多烧一次）。这一档要的是
+    「少做注定没用的功」，不是「与删除请求互斥」。
+
+    窄读只取 `(id, deleted_at)` 两列 + `.first()`，不 `scalar_one_or_none()` 取单列：后者会把
+    「行不存在」与「活文档的墓碑是 NULL」并成同一个 `None`——而这两支在上面恰恰要**分开报**。
+    多取一列 `Document.id` 让它们分得开，且不需要第二次回读（`removal.py` 的锁读同一形状，
+    两处判据不同但读法同源）。不加载实体：`document.source / acl_level / status` 三列是
+    `enum_column`，整实体读的下场分方言（CLAUDE.md 规矩 11），而本判定一列都不需要它们。
+    谓词带 `tenant_id`（规矩 14）：`document_id` 取自 job 行，而那一列是可空且能被绕过 `enqueue`
+    直接写表改坏的，不带租户就是让 B 租户的作业去读 A 租户的墓碑。
+    """
+    row = session.execute(
+        select(Document.id, Document.deleted_at).where(
+            Document.id == document_id,
+            Document.tenant_id == job.tenant_id,
+        )
+    ).first()
+    if row is None:
+        raise JobStateError(
+            f"任务 {job.job_id} 指向的文档 {document_id} 在租户 {job.tenant_id} 下不存在",
+            detail={"job_id": job.job_id, "document_id": document_id, "tenant_id": job.tenant_id},
+        )
+    if row.deleted_at is not None:
+        raise JobDocumentDeletedError(
+            f"任务 {job.job_id} 指向的文档已删除，这一跳不必再跑",
+            detail={"job_id": job.job_id, "document_id": document_id},
+        )

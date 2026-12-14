@@ -11,9 +11,12 @@ r"""文档主档的窄读：服务 `GET /v1/documents/{document_id}`（详情）
 **一、读不到的一律同一句 404「文档不存在」，且与身份层那句不合并。** 不存在 / 跨租户 /
 已软删，三种事实共用一句话：分开报就把这枚端点做成了一台文档 id 枚举机。`services/acl/grants.py`
 的三枚端点已经对外承诺过同一句 404（`_read_document`），本模块跟着**同一句话术**——同一个
-「这篇文档不在」在两条通路上长两种样子，运维据此分不了该查授权还是该查坐标。
+「这篇文档不在」在两条通路上长两种样子，运维据此分不了该查授权还是该查坐标。步 AC 起本包的
+`removal.py` 也共用这两件（`is_plausible_id` / `document_not_found`），它们因此去掉了下划线：
+**同一条判据与同一句话术各留一份产地的代价正是上面那句**，而私有命名挡不住第二份——它只会让
+下一个人另造一份（`src/kb` 里零处 import 别模块的 `_` 前件，那是既有纪律而不是巧合）。
 坐标越界是**第四种事实但 HTTP 通路上够不到**：路径参数在 pydantic 那关就 422 了
-（`api/fields.py` 的 `DocumentIdPath`），本模块的 `_is_plausible_id` 自查只为绕开 pydantic 的
+（`api/fields.py` 的 `DocumentIdPath`），本模块的 `is_plausible_id` 自查只为绕开 pydantic 的
 直调方（P7 回调、运维脚本）活着。不触库这一步是必需的：越界整数在 SQLite **绑定参数期**抛
 `OverflowError` → 用户侧 500（2026-12-13 实测形状，`rules/http-entry.md` 的
 `BIGINT_SIGNED_MAX` 一节）。HTTP 与服务层两侧各挡一次、不互相顶替——与
@@ -98,6 +101,8 @@ __all__ = [
     "DocumentDetail",
     "DocumentListItem",
     "DocumentPage",
+    "document_not_found",
+    "is_plausible_id",
     "list_documents",
     "read_document_detail",
 ]
@@ -153,8 +158,8 @@ def read_document_detail(session: Session, *, tenant_id: int, document_id: int) 
       把「输入是垃圾」读成「租户的第一篇文档」。
     """
     tenant = require_positive_id("tenant_id", tenant_id)
-    if not _is_plausible_id(document_id):
-        raise _not_found(tenant, document_id)
+    if not is_plausible_id(document_id):
+        raise document_not_found(tenant, document_id)
 
     row = session.execute(
         select(
@@ -179,7 +184,7 @@ def read_document_detail(session: Session, *, tenant_id: int, document_id: int) 
         .limit(1)
     ).first()
     if row is None:
-        raise _not_found(tenant, document_id)
+        raise document_not_found(tenant, document_id)
 
     current_version_id = None if row.current_version_id is None else int(row.current_version_id)
     version_no: int | None = None
@@ -270,7 +275,7 @@ def list_documents(
     - `page_size < 1` ⇒ 裸 `ValueError`。HTTP 侧 `ge=1` 在前面另有其人，这一道为绕开 pydantic
       的直调方活着。放行 0 的下场不是报错而是**游标停住**：多取一行变 `limit(1)`，空数组配
       `has_more=true`（第 0 行不存在，游标无处可取），翻页的客户端永远停在同一位置。
-    - `kb_id` 越界/非整数 ⇒ 空页且**不触库**，复用详情的 `_is_plausible_id`（同一判据不许有
+    - `kb_id` 越界/非整数 ⇒ 空页且**不触库**，复用详情的 `is_plausible_id`（同一判据不许有
       第二份，`:195` 那条注释点过名）。`bool` 是承重的一半：`True` 是 `int` 1，不短路就把
       「输入是垃圾」读成「租户的第一库」。越界半边挡 SQLite 绑定期 `OverflowError` → 500。
     - `before_id` 非整数 ⇒ 裸 `ValueError`。游标是**我方发出去的数**，收到垃圾是装配 bug，
@@ -282,7 +287,7 @@ def list_documents(
 
     conditions = [Document.tenant_id == tenant, Document.deleted_at.is_(None)]
     if kb_id is not None:
-        if not _is_plausible_id(kb_id):
+        if not is_plausible_id(kb_id):
             return DocumentPage(items=(), has_more=False, next_before_id=None)
         conditions.append(Document.kb_id == int(kb_id))
     if before_id is not None:
@@ -324,11 +329,13 @@ def list_documents(
     return DocumentPage(items=items, has_more=has_more, next_before_id=next_before_id)
 
 
-def _is_plausible_id(value: object) -> bool:
+def is_plausible_id(value: object) -> bool:
     """`document_id` 是否可能是某一行的主键。越界与非整数一律「不可能」，由调用方翻成 404。
 
-    步 AC 的 `removal.py` **必须复用这一枚**而不是再写一遍 `1 <= v <= BIGINT_SIGNED_MAX`：
-    判据有两份，详情与删除的越界下场就会分叉——那正是对外看不出来、只在真库上分得开的一族。
+    步 AC 起 `removal.py` 与列表共用这一枚（当时写的「必须复用而不是再写一遍」已经兑现）。
+    名字因此去掉了下划线——**全仓 `src/kb` 零处 import 别模块的 `_` 前件**（2026-12-14 核对），
+    跨模块共用的件写成私有的，下一个人只会另造一份。判据有两份的代价是：详情与删除的越界下场
+    会分叉，而那正是对外看不出来、只在真库上分得开的一族。
     （`progress.py` 里的同名函数不归本包调：跨包顶替私有件等于把两个模块钉死，
     而两族端点允许各自演化下场。）
     """
@@ -392,7 +399,14 @@ def _dangling_pointer(*, document_id: int, version_id: int) -> ConflictError:
     )
 
 
-def _not_found(tenant_id: int, document_id: object) -> NotFoundError:
+def document_not_found(tenant_id: int, document_id: object) -> NotFoundError:
+    """「文档不存在」那一句 404 的唯一构造点。步 AC 起删除侧共用它，不另造一句。
+
+    三种事实（不存在 / 属别的租户 / 已软删）共用这一句，模块口径一点名过；分开报就把这枚端点
+    做成了文档 id 枚举机。名字去掉下划线是因为 `removal.py` 要调它——**同一条 404 在两条通路上
+    长两种样子**（详情说「文档不存在」、删除说别的）正是运维据此分不了该查坐标还是该查授权
+    那一族的反面，所以那句话术与那身 `detail` 键必须只有一个产地。
+    """
     return NotFoundError(
         _NOT_FOUND_MESSAGE,
         detail={"tenant_id": tenant_id, "document_id": str(document_id)},

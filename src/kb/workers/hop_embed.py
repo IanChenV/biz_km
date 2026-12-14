@@ -22,7 +22,12 @@ from ..llm.policy import RetryPolicy
 from ..services.indexing import VectorWriteResult, VectorWriteTarget, vectorize_version
 from ..services.ingest.keys import hop_dedupe_key
 from .claim import ClaimedJob
-from .handlers import EXPECTED_CHUNKS_KEY, require_job_id, resolve_document_id
+from .handlers import (
+    EXPECTED_CHUNKS_KEY,
+    require_document_alive,
+    require_job_id,
+    resolve_document_id,
+)
 from .queue import enqueue
 from .runner import JobHandler
 
@@ -75,6 +80,9 @@ def build_embed_handler(
         # 提成局部变量而不是内联进 target：`VectorWriteResult` 没有 document_id，排下一跳要用它，
         # 再调一次 `resolve_document_id` 就是第二次 SELECT，且两次读之间那一行可能已易主。
         document_id = resolve_document_id(session, job=job, version_id=version_id)
+        # 四跳里最贵的一挡：下一行之后就是整版 embedding（数秒到数分钟的上游往返），
+        # 而 MySQL 不存向量——白烧的那笔钱追不回来，只能重算。
+        require_document_alive(session, job=job, document_id=document_id)
         target = VectorWriteTarget(
             tenant_id=job.tenant_id,
             document_id=document_id,
