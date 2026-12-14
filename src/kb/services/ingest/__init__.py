@@ -1,6 +1,6 @@
 """导入链的服务层：从「一坨上传字节」到「一条可被领走的 job」，以及这条链的状态语义。
 
-四个模块，各自只有一件事：
+五个模块，各自只有一件事：
 
 | 模块 | 职责 |
 |---|---|
@@ -8,9 +8,14 @@
 | `keys.py` | 导入链四跳的 `dedupe_key` 拼串——**唯一**拼串处 |
 | `intake.py` | `accept_upload`：`document` + `document_version` + `store_raw` + `enqueue(PARSE)` |
 | `activation.py` | `activate_version`：版本级 `is_active` 与现役指针的**唯一写者**，并物化主体集 |
+| `progress.py` | `read_job_progress`：`ingest_job` 的窄读，HTTP 面读作业进度的**唯一**通路 |
 
 `errors.py` 是本包的错误声明处（今天只有 `ActiveVersionConflictError` 一条，永久失败）。
-后面还要落在这里的是 `cancel_pending_jobs` 的服务侧包装。今天这四个模块**就是**本包的全部。
+后面还要落在这里的是 `cancel_pending_jobs` 的服务侧包装。今天这五个模块**就是**本包的全部。
+
+前四个写「文档与版本」，`progress.py` 读「作业」——放进来而不是塞进 `workers/` 的理由与其余四个相同：
+`workers/` 的两个出口按 `workers/__init__.py:66` 那条裁决**只给快照、不给 `IngestJob` 实体**，
+而 HTTP 侧要的既不是 `ClaimedJob`（它没有 `status` / `finished_at`）也不该是实体。
 
 为什么这几样要放在同一个包里，而不是塞进 `services/indexing`：`indexing` 管的是「块与向量怎么写」，
 而这一层管的是「一份文件凭什么进入这条链、现在走到哪一档」。把迁移表放进 `indexing`，
@@ -51,6 +56,7 @@ from .intake import (
     require_within_upload_cap,
 )
 from .keys import FIRST_ATTEMPT, HOP_KINDS, hop_dedupe_key
+from .progress import JobProgress, read_job_progress
 from .states import (
     TRANSITIONS,
     Edge,
@@ -72,6 +78,7 @@ __all__ = [
     "ActiveVersionConflictError",
     "Edge",
     "IntakeResult",
+    "JobProgress",
     "StateConflictError",
     "StatusWriter",
     "accept_upload",
@@ -80,6 +87,7 @@ __all__ = [
     "entry_states",
     "exit_states",
     "hop_dedupe_key",
+    "read_job_progress",
     "require_entry",
     "require_within_upload_cap",
 ]

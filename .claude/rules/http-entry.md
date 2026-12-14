@@ -108,8 +108,9 @@ paths:
 检索、问答、授权写端、导入链路、四个未领 kind 的 handler 都还在后面（**这句到 2026-12-13 步 K 为止
 已部分失效**，**同日步 O 再失效一次**，**同日步 P 与步 Q 各再失效一次**：`POST /v1/documents` 与
 五个 kind 的注册都已落，`POST /v1/search`、SSE `POST /v1/chat/stream` 与三枚 `.../acl` 授权端点
-也已挂上——所以那句「剩下的业务端点」今天剩下的只有**读作业进展的那一枚**，
-以及 `REINDEX_ALL` 那一员，它连 handler 都没有）。下面按「写错会静默出错」排序，
+也已挂上；**2026-12-14 步 W 再失效一次**——`GET /v1/jobs/{job_id}` 挂上，那枚回执坐标从此有读者）。
+所以那句「剩下的业务端点」今天剩下的是**文档读端 / 列表 / 删除 / 知识库读写**那一族（`docs/api.md`
+文末「本轮未交付」点名），以及 `REINDEX_ALL` 那一员——它连 handler 都没有。下面按「写错会静默出错」排序，
 完整推理在各模块 docstring 里，这里只留跨层的那一面。
 
 - **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
@@ -381,7 +382,12 @@ paths:
   large to convert to SQLite INTEGER`（从 `cursor.execute`），不在 `AppError` 映射表里 ⇒ 用户侧
   500（规矩 21 的反面：这不是客户端能造成的形状，是我方让一个客户端笔误走到了驱动层）。
   于是 Form 字段的上下界都要挡：下界 `gt=0` 挡 `require_positive_id` 的裸 `ValueError`，
-  上界 `le=BIGINT_SIGNED_MAX` 挡这个 `OverflowError`。真 MySQL 上到底是哪种下场**未验**。
+  上界 `le=BIGINT_SIGNED_MAX` 挡这个 `OverflowError`。
+  **真 MySQL 那一半已于 2026-12-14 步 W 量掉**（`tests/test_api_jobs_mysql.py::test_an_out_of_range_coordinate_matches_nothing`）：
+  `id = 2**70` 既不报错也不截断，谓词**恒不成立** ⇒ `count(*) = 0`，于是窄读走「查无此行」那一支。
+  两方言对外都是 404，但**理由不同**：SQLite 必须靠 `_is_plausible_id` 那道闸短路才到得了 404，
+  MySQL 不短路也是 404——所以那句「上界是为了挡 `OverflowError`」只对替身成立，别把它写成
+  「上界是防截断」；上界与短路两侧各挡一次，不互相顶替。
 - **成功码恒 200，新建与去重命中同形**。调用方要分支的是「有没有新作业要等」，那个事实住在
   `data.deduped` 与 `data.job_id` 里；把布尔事实编码进 200/201 是让每个客户端写一遍状态码分支
   还看不出为什么。响应体九个字段就是 `IntakeResult` 的字段顺序（`dataclasses.asdict`），所以
@@ -663,3 +669,55 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 不主张：`document_acl` 投影的行数（只断那一支主体在不在）、撤销后索引残留的**上界**
 （只断「下一次读读不到」，不主张第几毫秒）、`absent` 档（真 InnoDB 上仍未落）、
 `dept_admin`、标签主体通路、并发族整族。
+
+### 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`）
+
+零迁移、零新依赖、零新配置、**零新提交点**。销的是 `docs/api.md` 挂着的那笔在册欠账——「`data.job_id`
+返回的是一个坐标，而没有任何端点读它」。四条只在 HTTP 面成立的口径，服务层那四条（不取行锁、
+三类列不外发、脏枚举、软删隐身）canonical 在 `services/ingest/progress.py` 的模块 docstring。
+
+- **这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。** 它**不扩
+  `ClaimedJob`**（`workers/claim.py` 那个 DTO 没有 `status` / `finished_at` / `last_error`），也不从
+  worker 出口取实体——`workers/__init__.py:66` 那条「两个出口只给快照」的裁决因此不必重开。新写的
+  `read_job_progress` 住在 `services/ingest/`（本包第五个模块），理由同前四个：它是链路语义而不是
+  HTTP 拼装。
+- **授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。** 那三枚正面回答「谁能看这篇」——是
+  **裁决结果**，所以必须管理员视图；这一枚回答「我排的那条作业走到哪儿了」，而**排队的人正是普通
+  上传者**（`POST /v1/documents` 不因你是管理员才受理）。给它加 `require_grant_admin` 等于让最需要的
+  读者拿不到最需要的那句话。风险不在「谁读得到进度」，在**它外发 `document_id`**：这是全仓第一处
+  「同租户内把作业坐标翻成文档坐标」的通路，所以边界必须是租户 + 可见性，而不是「调用方自己填一个
+  id」。per-owner（只有上传者读得到自己那篇）属文档读端那一轮。
+- **四种读不到的下场逐字同句 `作业不存在`**（404）：不存在 / 跨租户 / 所属文档已软删 / 坐标越界或
+  非整数。分开报就做成了一台 id 枚举机。**软删那一支要有独立用例**：外键是 `SET NULL`，删文档不删
+  作业，那一行仍在库里且窄读读得到——没有第二道谓词它就是 200，而调用方会一直等一个永不落地的终态。
+  身份层那句 403「用户不存在或不属于当前租户」与这句**不合并**：那是身份、这是坐标，运维据此分得清
+  该查装配还是该查数据。
+- **规矩 11 那句「枚举列在行加载期抛裸 `LookupError`」在真 MySQL 上不成立——它是 SQLite 的形状**
+  （2026-12-14 步 W 第一次在真库上跑，`tests/test_api_jobs_mysql.py`）。MySQL 方言把 `sqltypes.Enum`
+  适配成 `mysql.ENUM`（`dialects/mysql/base.py:1239` 的 `col_type_map`），而后者对成员外的值
+  **静默返回空串**（`dialects/mysql/enumerated.py:96-104`，上游注释：MySQL 自己不做校验、直接截成
+  空串）。所以同一行脏数据在两种引擎上是两种坏法：SQLite 抛裸异常 ⇒ 用户侧 500，MySQL 给一个
+  合法-looking 的 `""` ⇒ **零报错**，且它不等于任何一档。这把规矩 11 的**修法**变强（窄读之后必须自己
+  判，否则 MySQL 侧只是把 500 换成沉默）而把它的**症状描述**收窄到替身。同一批读数里
+  `CAST(col AS CHAR)` 回的是 **value 串**（`embed`）而不是序号——那正是窄读能自判的地基。
+- **本端点不给 `get_session` 添第三处提交点**，且这一点由机器钉：`tests/test_app.py::_COMMIT_QUOTA`
+  按 AST 数 `.commit()`，新文件配额是 0。变异复验（2026-12-14）：往 `api/jobs.py` 塞一处
+  `session.commit()` ⇒ 红话逐字是「api/jobs.py 提交了 1 次，配额是 0」，不是静默通过。
+- **加一枚端点的连带必改是六件，其中四处没有闸**（全靠人核，这就是它们该写在这里的理由）：
+  `docs/api.md` 新小节（按路径字典序）+ 文首两句改口（「已交付」清单加第四轮那枚、「今天也没有读作业
+  进度的端点」要删）+ **四处「九个端点」→「十枚」**（`docs/api.md:60`、`:940`、
+  `tests/test_api_docs.py:167`、`README.md:568`）+ `_CALLS` 补一发 + `live` 夹具多 seed 一行作业 +
+  删掉那条在册欠账。会红的三件：键集同集（漏补 `_CALLS` 是**红**，复验过：红话
+  「请求形状表与实际端点不同集：缺 ['GET /v1/jobs/{job_id}']」）、小节集合对拍、成功码那一行。
+  `_Live.job_id` 用 `JobKind.ACL_RECOMPUTE` 而不是 `PARSE`——PARSE 的键形状要一个真版本行，而本夹具
+  不建版本；这一格只为字段表供形状，不测排队语义。
+- **真库档 6 格已跑绿（2026-12-14）**：`tests/test_api_jobs_mysql.py`（`*_mysql.py` 档，主栈容器里的
+  scratch 库 `kb_p6r4`，MySQL 8.4，**6 passed / 1.61s**）。反证同批跑：`MYSQL_PORT=1` ⇒ **6 errors**，红话是
+  `OperationalError: (2003, Can't connect to MySQL server…)` 指向连接层，**不是 skip**（`*_mysql.py`
+  那批只在 `RUN_INTEGRATION != 1` 或 `mysql_password` 空白时模块级跳过）。该档**不打 HTTP**：枚举
+  列的读写在 SQLAlchemy 结果处理器里，与信封隔着三层，真库多出来的只有方言——把 `TestClient` 接到真
+  MySQL 需要 `create_app` 的第二套注入，本轮没有这个缝。
+- **仍未收口（范围，不是遗漏）**：`last_error` 不进契约 ⇒ 「作业为什么判死」在本端点上问到
+  `status="rejected"` 为止，要放开得先给 `workers/runner._failure_text` 补一个码（规矩 10 那一族）；
+  只有读没有出口（重排 / 取消属文档管理那一族）；`canceled` 一档零生产者；per-owner 可见性；
+  替身级 27 条不因真库那 6 格改口径——那些证的是语句形状，这些证的是方言。

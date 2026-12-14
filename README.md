@@ -10,10 +10,11 @@
 
 ## 当前状态（2026-12-14）
 
-**现在能跑的是应用骨架与两个真进程**（Web 与 worker），业务端点**九枚**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）、
+**现在能跑的是应用骨架与两个真进程**（Web 与 worker），业务端点**十枚**：`make run` 起 FastAPI，提供 `/healthz`（不探测依赖，恒 200）、
 `/readyz`（degraded 时返回 503）、`GET /v1/whoami`（只读，回身份接缝解出来的**计数**）、
 `POST /v1/documents`（写端点，multipart 上传）、`POST /v1/search`、`POST /v1/chat/stream`（SSE 五帧）、
-以及三枚文档授权端点（`GET|POST /v1/documents/{document_id}/acl` 与 `DELETE …/acl/{grant_id}`）；
+三枚文档授权端点（`GET|POST /v1/documents/{document_id}/acl` 与 `DELETE …/acl/{grant_id}`）、
+以及一枚作业进度读端（`GET /v1/jobs/{job_id}`，2026-12-14 步 W）；
 `make worker` 起常驻 worker，它是 `run_worker` / `sink_for` / 心跳工厂**至今唯一的生产调用方**。
 `/readyz` **真探两项且都是 critical**：MySQL 与索引。索引那一项三值
 `ok / absent / error: 类型名`——`absent`（集合还没建）**算可用**，否则全新部署在第一次导入前
@@ -39,7 +40,10 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 `tests/test_api_acl_server.py` **3 passed**，`GRANT_ADDED` / `GRANT_REVOKED` 第一次落真 MySQL 并被
 worker 领走；同批做了反证与 teardown 复核，那一跑炸出一个写侧真 bug 并已修，
 见 `docs/progress/p6-round3.md` 的「步 S 的读数」）。
-管理后台的其余端点（知识库读写、文档列表 / 删除、**作业进度的读端**）仍没有入口。
+管理后台的其余端点（知识库读写、文档列表 / 删除）仍没有入口。**作业进度的读端已落**
+（2026-12-14 步 W：`GET /v1/jobs/{job_id}`，`ingest_job` 的第一个 HTTP 读者——受理回执与两枚授权
+端点给出去的 `job_id` 从此有去处）。它**只到进度、不到原因**：九个键里没有 `last_error`，
+失败原因那一列折着对象存储坐标且没有可分支的码，所以「为什么判死」仍归运维看日志。
 导入链路**已经通到进程里**（2026-12-13 步 K）：五个 kind 全部注册进
 `processes/worker.py:build_handlers`，排点补齐三条（PARSE 排 CHUNK、EMBED 结算后排 INDEX、
 受理同一事务派发首版主体集），于是一篇文档从 `POST /v1/documents` 的字节到「能被引用」在真进程形状里
@@ -311,6 +315,7 @@ src/kb/
 │   ├── chat.py         POST /v1/chat/stream：HTTP 侧第二处提交点（答案线程自持 Session）
 │   ├── stream.py       SSE 五帧契约的唯一拼装点（`encode_sse`，端点不许自拼 `data:`）
 │   ├── acl.py          三枚文档授权端点：全仓唯一正面回答「谁能看这篇」的地方
+│   ├── jobs.py         GET /v1/jobs/{job_id}：作业进度读端，九个键里没有失败原因
 │   ├── wiring.py       请求期客户端的四个开点（index / embedder / reranker / chat）+ `resolve_profile`
 │   └── fields.py       跨端点复用的字段注解（`BIGINT_SIGNED_MAX` 双界；路径参数不带 `strict`）
 ├── core/               config / db_sync（同步 engine 与 Session 工厂，Web 与 worker 同源）/
@@ -349,6 +354,7 @@ src/kb/
 │   ├── ingest/         导入受理（intake 字节 → 文档 + 版本 + 作业的一个 unit of work /
 │   │                   activation 最后一跳：`DocumentVersion.is_active` 与
 │   │                   `document.current_version_id` 的唯一写者 / keys 幂等键 / states 迁移表 /
+│   │                   progress `ingest_job` 的窄读（HTTP 读进度的唯一通路，不取行锁）/
 │   │                   errors 永久失败码）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
 │   ├── qanswer/        问答的账（records：`qa_session` / `qa_message` 的唯一写者 + 观测四格的生产绑定；
@@ -559,8 +565,8 @@ embedder、语料与判据同出一手，所以它回答的是「链路形状对
 FastAPI 自带那四条文档路由仍是原样）、身份（`- 身份：需要/不需要` 与端点是否依赖 `get_actor` 一致，
 且文档记的三种失败逐条真打一遍、403 的说法不可枚举）、错误码（两张码表双向覆盖 AST 枚举出的
 全部 `AppError` 子类，HTTP 数与类名逐行核，**且两表不得共用一个码**——「今天不可达」那句话全靠
-它）、响应字段与状态码（九个端点各发一发真请求，文档的 `data` 字段清单必须逐字等于返回键集，
-**文档写的成功码也必须等于真返回的码**；第三轮起其中三枚带路径参数，由 `_Call.path_args`
+它）、响应字段与状态码（十枚端点各发一发真请求，文档的 `data` 字段清单必须逐字等于返回键集，
+**文档写的成功码也必须等于真返回的码**；第三轮起其中三枚带路径参数、第四轮起是四枚，由 `_Call.path_args`
 从同一份活数据现算坐标再替换 `{…}`，**不引入第二套路由解析**；`/readyz` 的 `checks` **取值表**另有一条拿真响应键集对拍的
 断言——此前那份文档末尾承诺过这条绑定而它并不存在，加一项依赖、文档不加一行两道门禁都不红；
 `whoami` 另有一条「只能是计数」的结构判据，**同时**跑在文档表与真响应两侧）、

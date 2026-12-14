@@ -21,7 +21,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `src/kb/services/agent/`、`llm/toolcall.py` | `rules/agent.md` | 图装配、四道闸、审计、MCP 桥 |
 | `src/kb/evaluation/`、`core/observability.py` | `rules/evaluation.md` | 事件账、金标闸、对账三态、测试门控表 |
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
-| `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序 |
+| `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
 | `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
@@ -94,8 +94,13 @@ make env-example # 由 Settings 反向生成 .env.example
 
 10. 留痕不许静默，且**码之间不许互相顶替**：降级码、截断码、丢弃原因、对账漂移类型各有归属，
     合并计数就失去了「该动哪个旋钮」的线索。缺证据要写成未验项。
-11. 枚举列的读路径在行加载期抛裸 `LookupError`，而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧
-    500。要么逐列取数、要么 `cast(..., String())`、要么别读（deferred 后 setattr 会搬炸点）。
+11. 枚举列的脏值在两种方言上是**两种坏法**，两侧都不许整实体读：SQLite 在行加载期抛裸
+    `LookupError`（而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500），真 MySQL 则由
+    `mysql.ENUM` 把成员外的值**静默折成空串**（2026-12-14 步 W 真库读数；上游
+    `dialects/mysql/enumerated.py:96-104` 明写放过空串）——它不等于任何一档，于是走进
+    「谁都不匹配」那条分支且零报错。要么逐列取数、要么 `cast(..., String())`、要么别读
+    （deferred 后 setattr 会搬炸点）；窄读之后**必须自己判**（把 `Enum(...)` 的 `ValueError`
+    翻成 409），否则 MySQL 侧只是把 500 换成了沉默。
 12. 批量写与结算**不信 rowcount**（MySQL 报改变数、SQLite 报匹配数），回读再判定；分页读满
     `DEFAULT_QUERY_PAGE_LIMIT` 即抛——静默截断会被编排当成「索引里没有的行」而删掉活数据。
 13. 索引侧读要显式 `Strong`：撤销可见性窗口在真服务端约 0.2s，**Lite 上复现不出来**，所以
@@ -185,6 +190,13 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 同键 grant 的 next-key 主张**单独也成立**、`next_ordinal` 的「锁是正确性来源」有一句未写出的前提
 （视图先建立照样撞 1062，今天安全靠的是**语句次序**）、**1213 量到了而反序者是 PARSE 自己**、
 **并发上传同摘要 → 两篇文档两条 PARSE 键、零报错**，那条唯一索引结构性地不出场）。
+**步 W 落了第十枚端点 `GET /v1/jobs/{job_id}`**（替身级 27 passed + 真 MySQL 6 passed / 1.61s）：
+`data.job_id` 从此有读端，业务在 `services/ingest/progress.py`——本包第五个模块，也是「从 HTTP 读
+`ingest_job`」的唯一通路（不扩 `ClaimedJob`、零新提交点、`last_error` 不外发）。
+**那一跑炸出一条在册主张被否证**：规矩 11 那句「枚举脏值在行加载期抛裸 `LookupError` ⇒ 用户侧 500」
+**只对 SQLite 成立**，真 MySQL 由 `mysql.ENUM` 把成员外的值**静默折成空串**（上游
+`enumerated.py:96-104` 明写放过）——症状从噪声变成沉默，所以窄读更有必要。裁决是**改文档不改代码**，
+全仓旧措辞的批量同步债登记在 `docs/progress/p6-round4.md` 步 W 一节。
 **本轮只拿读数、一字未改并发判据**：`intake.py` 仍零 `FOR UPDATE`，去重竞态的三条出路（唯一索引 /
 锚点行锁 / 对象存储侧幂等）都动规矩 14 的键作用域，属独立一轮。仍在后面的是
 `rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、

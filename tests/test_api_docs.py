@@ -50,11 +50,12 @@ from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
-from kb.db.models.enums import UserRole
+from kb.db.models.enums import JobKind, UserRole
 from kb.llm.policy import model_chain
 from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS
+from kb.workers import enqueue
 from storage_fakes import _StubStorage
 from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker
 
@@ -118,6 +119,8 @@ class _Live:
 
     `document_id`（步 Q 起）同理是给三枚授权端点的一个真存在的坐标：路径参数不是一个可以被
     「客户端随便填」绕过的字段，404 与 200 的差别全在这行 seed 上。
+    `job_id`（第四轮步 W 起）是同一件事的第二例——作业进度读端读的是 `POST /v1/documents`
+    回执里那个坐标，seed 不出来这一发就是恒 404，字段表那条会红在夹具上。
     """
 
     app: FastAPI
@@ -126,6 +129,7 @@ class _Live:
     user_id: int
     kb_id: int
     document_id: int
+    job_id: int
 
 
 @pytest.fixture
@@ -142,14 +146,25 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         user = f.make_user(session, tenant, "alice", role=UserRole.KB_ADMIN)
         kb = f.make_kb(session, tenant, "hr")
         document = f.make_document(session, tenant, kb)
+        # 作业进度读端要的是**库里真有一行**：`enqueue` 只 flush，坐标在同一事务里取得到。
+        # kind 取 ACL_RECOMPUTE 而不是 PARSE——PARSE 的键形状要一个真版本行，而本夹具不建版本；
+        # 这一格只为字段表供形状，不测排队语义（那是 `test_api_jobs.py` 的活）。
+        job = enqueue(
+            session,
+            tenant_id=int(tenant.id),
+            kind=JobKind.ACL_RECOMPUTE,
+            dedupe_key="acl_recompute:apidocs",
+            document_id=int(document.id),
+        )
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
         tenant_id = int(tenant.id)
         user_id = int(user.id)
         kb_id = int(kb.id)
         document_id = int(document.id)
+        job_id = int(job.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下九个端点里只有两个探针可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下十枚端点里只有两个探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
     # 问答那一发必须真走到终帧：字段表比的是 `done` 帧的键集，而终帧在 `answer()` 返回之后才投。
     # 剧本按**档位模型链**逐名给（不是只给链首）：整链的名字只有 `model_chain(profile)` 知道，
@@ -188,6 +203,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             user_id=user_id,
             kb_id=kb_id,
             document_id=document_id,
+            job_id=job_id,
         )
     finally:
         engine.dispose()
@@ -684,6 +700,14 @@ _CALLS: dict[str, _Call] = {
             "document_id": live.document_id,
             "grant_id": _ABSENT_GRANT_ID,
         },
+    ),
+    "GET /v1/jobs/{job_id}": _Call(
+        method="GET",
+        path="/v1/jobs/{job_id}",
+        identity=True,
+        # 与上面那枚 `grant_id` 相反，这一格用的是**真存在**的 id：读端点没有「幂等缺席」那一档，
+        # 编一个不存在的坐标只会拿到 404，字段表那条就红在夹具上而不是红在文档上。
+        path_args=lambda live: {"job_id": live.job_id},
     ),
 }
 

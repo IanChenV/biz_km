@@ -9,7 +9,7 @@ paths:
 
 > 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放该模块的口径与实测出处。原始全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
 
-本包四个模块（`states` / `keys` / `intake` / `activation`）的完整推理各在模块 docstring 里，这里只记
+本包五个模块（`states` / `keys` / `intake` / `activation` / `progress`）的完整推理各在模块 docstring 里，这里只记
 「改别的模块时会踩到」的那一面。`(tenant_id, dedupe_key)` 的作用域、`enqueue` 的回读判定与 128 列宽都在
 `rules/workers.md`，本文件只补「谁拼这个键、拼成什么形状」。
 
@@ -46,9 +46,14 @@ paths:
 - `INDEX` 是唯一能写 `STALE → READY` 的写者（回滚到旧版本只有这条边能走）；刻意没有 `(STALE, STALE)`，
   留这条边等于让「降错了对象」在表里合法。`SETTLE` 写不到 `READY`/`STALE`：内容已算好的版本失败在
   激活那一跳，写成 FAILED 会把好版本显示成坏的。
-- **本模块不兜脏枚举值**。`current` 是调用方从库里读来的，规矩 11 的行加载期 `LookupError` 在这里同样
-  成立——读侧要么窄读 + `cast(..., String())` 自己判，要么接受炸成 500。把脏数据折进本模块会让它与
-  「表外迁移」共用一个形状，而前者要修数据、后者要修代码。
+- **本模块不兜脏枚举值**。`current` 是调用方从库里读来的，规矩 11 那条「枚举列脏值」的后果在这里同样
+  落在调用侧——读侧要么窄读 + `cast(..., String())` 自己判，要么把整实体读的下场交出去。
+  **而那个下场是分方言的（2026-12-14 步 W 真库读数）**：SQLite 在行加载期抛裸 `LookupError` ⇒ 用户侧
+  500，真 MySQL 由 `mysql.ENUM` 把成员外的值**静默折成空串** ⇒ 零报错且它不等于任何一档。所以「接受炸
+  成 500」这句只对替身成立，生产上接受的是**沉默**——那更坏：本模块的入口集会把它当成一个不认识的
+  档位走「表外迁移」那一支，或者根本什么都分支不到。把脏数据折进本模块会让它与「表外迁移」共用一个
+  形状，而前者要修数据、后者要修代码。逐条读数与机制在 `tests/test_api_jobs_mysql.py`、
+  `rules/http-entry.md` 的步 W 一节，canonical 是 CLAUDE.md 规矩 11。
 
 ### 四跳的键只在一处拼（`services/ingest/keys.py`）
 
@@ -167,15 +172,50 @@ paths:
 `hop_dedupe_key(INDEX, version_id, job.attempts)`——这是 `hop_dedupe_key` 的**第二个**生产调用方
 （第一个是 `hop_chunk._queue_embed`），轮次段同样不许写死第一轮。完整推理在两份 docstring 里。
 
-### 证明范围（2026-12-12，步 I 于 2026-12-13 追加）
+### 作业进度只有一处窄读（`services/ingest/progress.py`，2026-12-14 步 W）
 
-四个模块的用例在 `tests/test_ingest_{states,keys,intake,activation}.py`，壳在
+它是「从 HTTP 读 `ingest_job`」的**唯一**通路，也是 `GET /v1/jobs/{job_id}` 的唯一被调方。四条口径
+逐字在模块 docstring 里，端点侧（身份、路径参数上界、`_progress_reads` 的九键）在
+`rules/http-entry.md` 的步 W 一节，这里只记服务层侧容易写错的四件：
+
+- **不扩 `ClaimedJob`，另开 `JobProgress`。** `workers/__init__.py:66` 那句裁决（「两个出口都只给快照，
+  不给 `IngestJob` 实体」）不是嫌麻烦，是把实体外流挡在 worker 边界上；从 HTTP 侧反向挤同一个 DTO 等于
+  把 `status` / `finished_at` / `last_error` 三列塞进领取快照，而领取侧要的恰恰是**不含**这三列的形状
+  （`claim.py` 的 UPDATE 逐字靠「不写回的列就不读」）。两个快照分开，各自随各自的调用方演化。
+  `JobProgress` 只装标量与枚举：带实体的返回值在会话关闭后被读属性就是 `DetachedInstanceError`，
+  与 `IntakeResult` / `ActivationResult` 同一条理由。
+- **`last_error` 不外发，且这不是截断能补救的。** 它的逐字形状是「异常类名: 消息 detail={…}」
+  （`workers/runner._failure_text`），里面**折进了对象存储坐标**——桶名与对象键经
+  `s3.object_coords` 进 detail，那正是 2026-12-14 `a9523b5` 从错误响应里摘掉的东西。从另一扇门放回去
+  等于把那个提交作废。而且这一列**没有 `AppError.code`**，外发它给不出可分支的信息，只给得出内部结构。
+  「读不到失败原因」是范围不是遗漏：处置是拿 `job_id` 去 grep `request_id`，要让调用方按原因分支得先给
+  `_failure_text` 补码——那是规矩 10 那一族的留痕口径变更。
+- **两个 id 的坏法不对称，别顺手统一。** `tenant_id` 坏 → 裸 `ValueError`（我方装配错了，规矩 21 ⇒ 500）；
+  `job_id` 坏 → 就地 404 且**不触库**。不触库那一步是必需的：越界整数在 SQLite 绑定参数期抛
+  `OverflowError`，从 `cursor.execute` 出来而不在 `AppError` 映射表里 ⇒ 用户侧 500（2026-12-13 实测）。
+  真让越界值触库，谓词只是恒不成立，于是把「装配错了」读成「查无此作业」。**`bool` 必须单挡**——它是
+  `int` 的子类，`job_id=True` 会让谓词变成 `id == 1`，把「输入是垃圾」读成「租户的第一条作业」。
+- **判脏枚举的那一支在严格模式的真库上不可达，仍要留。** 本库默认 `sql_mode` 含 `STRICT_TRANS_TABLES`，
+  成员外的枚举值**写不进来**（1265，2026-12-14 真库读数，`tests/test_api_jobs_mysql.py`），而
+  `intake` / `settle` 写的都是合法成员。它防的是两类现实：非严格模式的部署，以及**迁移删掉成员后留下的
+  历史行**——后者才是主路径，所以它不是白写的防御，但也不是「今天就能走到」的分支，别按可达性删它。
+  规矩 11 那句症状描述的方言限定了（SQLite 抛裸 `LookupError`、MySQL 静默折成空串）见上「迁移表」一节
+  与 CLAUDE.md 规矩 11，canonical 在那儿。
+
+### 证明范围（2026-12-12，步 I 于 2026-12-13 追加，步 W 于 2026-12-14 追加）
+
+五个模块的用例在 `tests/test_ingest_{states,keys,intake,activation}.py` 与
+`tests/test_api_jobs.py`（`progress.py` 没有同名的 `test_ingest_progress.py`——它唯一的一个消费者就是
+那枚端点，用例按被测面归到 API 那侧，与被 `acl/grants.py` 的做法一致），壳在
 `tests/test_workers_index.py`，端点面在 `tests/test_api_documents*.py`
 （信封与对拍规矩见 `rules/http-entry.md`）。激活另有一条 Lite 端到端
 （`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`，
 2026-12-13：真排队 → 真领取 → 真 handler，断「索引字节一行没动」与「引用闸随之打开」）。
-全部读数停在替身级：SQLite 文件库 + 内存对象存储，真
-MySQL 8.4 上 `(tenant_id, dedupe_key)` 唯一索引与 ENUM 列行为还没有一次真跑，属步 L。
+**「真 MySQL 上还没跑过」这句在 2026-12-13 步 L 之后就不成立了**（当时这里没同步，2026-12-14 步 W
+一并改口）：`(tenant_id, dedupe_key)` 唯一索引、ENUM 列、幂等重放在真库 8.4 上都有过读数，
+分别落在 `tests/test_mainline_stack_server.py`、`tests/test_api_jobs_mysql.py`、
+`tests/test_ingest_hop_race_mysql.py`。**其余仍是替身级**——SQLite 文件库 + 内存对象存储，
+本包那四个写侧模块没有一条直接打真库的用例（它们经步 L / 步 U 的整链与逐跳竞态用例间接过了一遍）。
 
 2026-12-13 步 K 另加了一条**以生产注册表为被测对象**的用例
 （`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）：
@@ -251,3 +291,14 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
   `le=BIGINT_SIGNED_MAX` 保留的理由仍是「`ValueError` 不是 API 面」（规矩 21），
   而不是「MySQL 会截断」。本步只把「不许静默写成一行」钉成断言，异常类型只进读数不钉死
   （把某一种方言钉进判据 = 把上游行为写进产品契约）。
+- **作业的读端只到进度，不到原因，也没有出口（2026-12-14 步 W 落地时的边界）。** 三件各有归属，别当成
+  一处「顺手就能加」：
+  1. **失败原因**——`last_error` 不外发（见上「窄读」第二条），要放它得先给 `_failure_text` 补一个
+     `AppError.code`，那是规矩 10 的留痕口径变更，属独立一轮。
+  2. **判死后的重排**——`rejected` 的作业在这里只能**读到**，读端不给任何重排动作；重排端点今天仍不
+     存在（见上「排点已补齐」末段与 `rules/workers.md`），所以调用方看到 `rejected` 之后的下一步是
+     重新上传，不是重试这一条。
+  3. **owner 粒度**——授权只有「同租户 + 所属文档未软删」，没有 per-user。这是本仓**第一处**把作业坐标
+     翻成文档坐标（`document_id` / `version_id` 外发）的通路，所以下一轮接文档读端时必须一起想清楚：
+     要么这一格跟着收到 owner 上，要么两处的可见性口径分叉。
+  列表 / 按文档查作业 / 取消作业全部不在册（`docs/api.md` 的「已定义但尚未对外」那一节记着同一件事）。

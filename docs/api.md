@@ -1,11 +1,13 @@
 # API 文档
 
 本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）**、
-**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的三件事（检索端点 + 问答流式端点 +
-授权写端）**：三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`
+**P6 第二轮的第一步（导入链路的受理端点）**、**P6 第三轮的三件事（检索端点 + 问答流式端点 +
+授权写端）** 与 **P6 第四轮的那一枚读端点（作业进度）**：三个只读探针 + 写端点
+`POST /v1/documents` + 业务读端点 `POST /v1/search`
 + SSE 端点 `POST /v1/chat/stream`（它同时是 `qa_message` 的第一个写者）+ 三枚授权端点
 `GET|POST /v1/documents/{document_id}/acl` 与 `DELETE /v1/documents/{document_id}/acl/{grant_id}`
-（它们是 `acl_grant` 的第一个读者与第一个写者）。
+（它们是 `acl_grant` 的第一个读者与第一个写者）+ 读端点 `GET /v1/jobs/{job_id}`
+（它是 `ingest_job` 的第一个 HTTP 读者，也是回执坐标 `data.job_id` 的第一个去处）。
 知识库管理、文档读端仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
@@ -14,7 +16,9 @@
 **全部注册进了** `processes/worker.py:build_handlers`，启动块只点名 `REINDEX_ALL` 一员，
 所以「上传完就没人管」这件事已经不再是端点的已知行为。
 但**「已注册」不等于「已可检索」**：受理只保证作业进了队列，走完链路的时长取决于有没有 worker 在跑；
-拿 200 就以为「文档可被检索到」的调用方仍会等一个不确定的时刻，而今天也没有读作业进度的端点。
+拿 200 就以为「文档可被检索到」的调用方仍会等一个不确定的时刻。那个时刻**怎么读**从 2026-12-14 起
+有了答案（`GET /v1/jobs/{job_id}`），但**「为什么失败」不在那份答案里**——那一格是范围不是遗漏，
+判据写在端点小节的四条口径第一条。
 
 每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
 `tests/test_api_docs.py` 直接红而不是静默放过。
@@ -53,7 +57,7 @@
 
 ## 错误码
 
-**今天的九个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+**今天的十枚端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
 出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
 所以「按未知错误处理」的兜底分支仍然必须留着）。
 
@@ -68,10 +72,13 @@
 分界判据（两行落住没有）写在 `### POST /v1/chat/stream` 的「失败分界」里。
 
 `conflict` 一行由授权写端那一族产出（2026-12-13 步 Q 从下一节搬上来）：`GET /v1/documents/{document_id}/acl`
-读到一行 `principal_type` 落在枚举成员外时抛它。搬的理由与 `state_conflict` 那行**逐字同一族**——
-「库里 status 落在枚举成员外」与「库里 principal_type 落在枚举成员外」是同一件事的两个列，
-处置都是修数据（规矩 10：不合并计数，但同因同码）；而它此前躺在第二张表里，那句「今天没有可达路径」
-在步 Q 起就是假话。它**不带** `is_permanent`（`core/errors.py` 的反向哨兵钉着），所以 worker 侧
+读到一行 `principal_type` 落在枚举成员外时抛它。**今天它有两个产点**（2026-12-14 步 W 起）：
+`GET /v1/jobs/{job_id}` 读到 `ingest_job.kind` 或 `status` 落在成员外时抛同一个码。搬的理由与
+`state_conflict` 那行**逐字同一族**——「库里某列落在枚举成员外」是一件事的多个列，处置都是修数据
+（规矩 10：不合并计数，但同因同码）；而它此前躺在第二张表里，那句「今天没有可达路径」
+在步 Q 起就是假话。两处的 `message` 都**点名是哪一列**（`principal_type` / `kind` / `status`）——
+同码而读者不同（一个是管理员修账面，一个是运维修作业），不写列名就让人从两列里猜。它**不带**
+`is_permanent`（`core/errors.py` 的反向哨兵钉着），所以 worker 侧
 撞到它仍是退避重跑而不是判死——这一族 409 的处置是「等下一轮 materialize 修数据」，见
 `.claude/rules/workers.md` 的「结算有三条通道」。
 
@@ -79,9 +86,9 @@
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
 | `permission_denied` | 403 | `PermissionDeniedError` | **两族，各族内部逐字同句**：`principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权）恒为「用户不存在或不属于当前租户」；三枚授权端点的角色闸三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）恒为「该用户无权修改文档授权」。两族分开是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员，那句话对他不含新信息；六种 `reason` 的区分只进 `detail` |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种），否则 kb id、会话 id 与文档 id 都可枚举 |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种），否则 kb id、会话 id、文档 id 与作业 id 都可枚举 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
-| `conflict` | 409 | `ConflictError` | 库里 `acl_grant.principal_type` 落在枚举成员外（`GET /v1/documents/{document_id}/acl` 唯一产点）。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面。写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` 而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方 |
+| `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，两处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
 | `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
@@ -669,6 +676,72 @@ curl -si -X DELETE localhost:8010/v1/documents/7/acl/3 \
 | `422` | `validation_failed` | `document_id` 或 `grant_id` 非正 / 非十进制 / 超 BIGINT |
 | `500` | `internal_error` | 未知异常 |
 
+### GET /v1/jobs/{job_id}
+
+读一条入库作业的进度。`POST /v1/documents` 回执里的 `data.job_id`、两枚授权端点排出的
+`ACL_RECOMPUTE` 的 `job_id`，从这里读回来——2026-12-14 步 W 之前，那两个坐标在全仓**没有任何读者**。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`
+
+```bash
+curl -si localhost:8010/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `job_id` | int | 回显路径里那个坐标。轮询者本来就有它，带上只为让一条日志能脱离请求上下文被归因 |
+| `kind` | string | 作业类型的**落库值**：`parse` / `chunk` / `embed` / `index` / `acl_recompute` / `reindex_all` |
+| `status` | string | `pending` / `running` / `succeeded` / `failed` / `canceled` / `rejected`（`canceled` 今天零生产者） |
+| `attempts` | int | 已被领取的次数；与下一列一起读才知道「烧到几次判死」 |
+| `max_attempts` | int | 重试上限。耗尽落 `failed`，**不**落 `rejected`——后者是「重试不会改变结果」 |
+| `run_after` | string \| null | 退避到几点之前不可领。`null` 是「立刻可跑」的形状，不是缺列 |
+| `finished_at` | string \| null | 落终态的时刻；未终态恒为 `null` |
+| `document_id` | int \| null | 作业所属文档。没有文档坐标的作业（`reindex_all`）为 `null` |
+| `version_id` | int \| null | 作业所属的文档版本；同上 |
+
+两个时间列是 **naive UTC** 的 ISO 串，**不带 `Z` 也不带 `+00:00`**——库里存的就是裸值
+（`db/models/common.py` 的 `UTCDateTime`）。调用方按 UTC 解释即可；我方在这里补时区等于凭空造一个
+库里没有的事实。
+
+四条只在读侧成立的口径：
+
+- **九个键里没有 `last_error`，「为什么失败」不在这份契约上。** 那一列的逐字形状是
+  「异常类名: 消息 detail={…}」，里面**折进了对象存储坐标**（桶名与对象键）——那正是 2026-12-14
+  从错误响应里摘掉的东西，没有理由从另一扇门放回来；且它**不含**可分支的 `AppError.code`，外发只给
+  得出内部结构、给不出信息。它的读者是运维（日志与 `ingest_job` 表），处置是拿 `job_id` 去 grep
+  那次的 `request_id`。所以「作业为什么判死」在本端点上只能问到 `status="rejected"` 为止——
+  **这是范围不是遗漏**，要让调用方按原因分支得先给留痕补一个码（规矩 10 那一族），另属一轮。
+  同理不外发的还有 `payload`（`batch` / `expected_chunks` 这类内部键名）与 `dedupe_key`
+  （幂等键，`parse:36:a1` 形状）——把后者吐出去等于把「键怎么拼」升级成对外契约。
+- **不加角色闸，与三枚授权端点刻意相反。** 那三枚正面回答「谁能看这篇」，是裁决结果，必须管理员
+  视图；这一枚回答「我排的那条作业走到哪儿了」，而**排队的人正是普通上传者**（`POST /v1/documents`
+  不因你是管理员才受理）。给它加角色闸等于让最需要的读者拿不到最需要的那句话，端点用途当场作废。
+  这里的边界是租户隔离 + 软删隐身；per-owner（只有上传者读得到自己那篇）属文档读端那一轮。
+- **读不到一律 404 且四种下场逐字同句**：作业不存在 / 属别的租户 / 所属文档已软删 / 坐标越界或非
+  整数。分开报就把这一枚做成了一台 id 枚举机——它外发 `document_id`，而全仓此前没有任何通路能把
+  一个整数翻成本租户的文档坐标。**所属文档已软删**这一支单说一句：外键是 `SET NULL`，删文档不删
+  作业，所以那一行还在库里；回 200 等于让调用方继续等一个永不落地的终态。身份层那句（403
+  「用户不存在或不属于当前租户」）与这句**不合并**：那是身份，这是坐标，运维据此分得清该查装配
+  还是该查数据。
+- **这一发不给 `ingest_job` 那一行加行锁。** `get_session` 在响应之后才提交，读端点若持住那一行，
+  锁的持有期等于整个响应期；而结算侧对同一行走的是**阻塞**的 `FOR UPDATE`（领取侧才是
+  `SKIP LOCKED`）。于是一次慢客户端的轮询就能挡住 worker 给这条作业落终态——进度读端把自己读成
+  队列的瓶颈。它要的答案是「刚才那一阵它走到哪儿」，不是「与结算逐字节一致」。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `404` | `not_found` | 作业不存在 / 跨租户 / 所属文档已软删 / 坐标越界或非整数，**四者同句** |
+| `409` | `conflict` | 库里 `ingest_job.kind` 或 `status` 落在枚举成员外。`message` 点名是**哪一列**并带 `job_id`，不带脏值（脏值只进日志）——原样回显那个串更坏：调用方分支不进任何一支而端点仍回 200，假装契约没变 |
+| `422` | `validation_failed` | `job_id` 非正 / 非十进制 / 超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
 ### POST /v1/search
 
 混合检索的 HTTP 入口：一句话 → 若干条**可引用**的命中（dense + BM25 → RRF 融合 → 重排 →
@@ -838,8 +911,9 @@ IDENTITY_SOURCE=trusted_headers curl -si \
   **已交付的是**：`acl_grant` 的读写端（2026-12-13 步 Q），`GRANT_ADDED` / `GRANT_REVOKED`
   第一次有生产者，`dispatch_acl_change` 的调用点因此是**四处三文件**（另两格是
   `workers/hop_index.py` 的版本激活与 `services/ingest/intake.py` 的受理）
-- **作业进度的读端**：`data.job_id` 返回的是一个坐标，而今天没有任何端点读它。管理员加完授权
-  拿到的 `job_id` 只能用于人肉排障，「撤销生效了吗」这个问题目前只能靠再 `GET /v1/search` 试探
+- **作业的读端只到进度，不到原因，也没有出口**：`GET /v1/jobs/{job_id}`（2026-12-14 步 W）能回答
+  「走到哪一档、烧了几次」，回答不了「为什么判死」，也不能重排或取消一条作业。判死之后的重排入口
+  仍属文档管理那一族（见上面第一条的「重解析」）
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
 - 反馈、审计查询、metrics 端点
 
@@ -863,7 +937,7 @@ AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 
 2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
 3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
    登记业务端点」逃出上一条（第 1 条按类型过滤）。
-4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对九个端点各发一发真请求取键；
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对十枚端点各发一发真请求取键；
    问答那一发的「键集」是流里 `event: done` 帧的 `data` 键，仍来自真响应，不是在测试里抄清单），
    且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
    加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。

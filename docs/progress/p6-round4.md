@@ -1,4 +1,4 @@
-# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~V 已交付，W~Y 待办）
+# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~W 已交付，X~Y 待办）
 
 > 上一轮：`p6-round3.md`（步 N~S 六格）；再往前 `p6-round2.md` + `p6-round2-readings.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（四件范围问题已由用户裁定）。
@@ -14,7 +14,7 @@
 | T | 两个真子进程常驻 worker 并跑（领取不相交 / SIGTERM / 崩在半路的租约 / 死库退 0）+ 进程内双持有者心跳 | **已交付且已真跑**（2026-12-14，两文件各 4 passed；读数在下三节） |
 | U | 逐跳谓词竞态：PARSE 的 (a)(b)(c) + CHUNK 的 (b)(c)（`tests/test_ingest_hop_race_mysql.py`） | **已交付且已真跑**（2026-12-14，MySQL 8 格 9.9s + RustFS 14 格 2.1s；读数在下五节） |
 | V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态、1213 环形等待 | **已交付且已真跑**（2026-12-14，三文件 4+6+3 passed + 第 9 格 1 passed；读数在下五节） |
-| W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py` | 待办 |
+| W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py`（作业进度窄读） | **已交付且已真跑**（2026-12-14，替身级 27 passed + 真 MySQL 6 passed / 1.61s；**炸出一条在册主张被否证**——见读数之一） |
 | X | TTFB 真量具（`kb/tools/probe_first_token.py`）+ `api/chat.py:256` 补覆盖 | 待办 |
 | Y | 文档闭环 + teardown 复核 | 待办 |
 
@@ -414,7 +414,128 @@ handler 则要撞上「同一文档同时有 PARSE 重放与 INDEX 结算」这�
 `src/kb/` 本步**一个字节未动**，所以三张 AST 提交点配额表（HTTP 两处 / worker 四处）不必改也未被碰——
 「一字不动」在这里是结构事实，不是「改了又改回来」。
 
-## 运维账（不是本轮交付，但本轮读到）
+## 步 W 的前置与量具
+
+- **端点 `GET /v1/jobs/{job_id}` + 服务层窄读 `services/ingest/progress.py`**（新文件），挂载点在
+  `api/router.py` 的 `acl_router` 之后。它是本轮**唯一动 `src/kb/` 的一步**，所以也是唯一要过
+  「三张 AST 配额表一字不动」这项复验的一步。
+- **真库那一发不打 HTTP**（量具取舍，写在 `tests/test_api_jobs_mysql.py` 的模块 docstring）：枚举列的
+  读写发生在 SQLAlchemy 结果处理器里，与信封隔着三层；信封那侧已被替身级 27 条覆盖，真库多出来的只有
+  **方言**。把 `TestClient` 接到真 MySQL 需要 `create_app` 的第二套注入（本轮没有这个缝），换来的只是
+  同一个断言换个入口再跑一遍。所以本文件只取「只有真库给得出」的四件，一件不与替身级重复。
+- **前置仍然只有 MySQL**（`*_mysql.py` 档，模块级 skip 允许）：主栈 `kb-mysql` 里那枚 scratch 库
+  `kb_p6r4`，租户固定 `990_107`，清场只按本文件租户删。凭据取法与步 T 逐字相同
+  （`docker inspect` 读容器 config，**不读 `.env`、不回显值**，本步印出的是
+  `user_len=2 pw_len=24 db_len=2`）。
+
+## 步 W 的读数之一：规矩 11 那句在真 MySQL 上不成立——症状是静默，不是 500
+
+CLAUDE.md 规矩 11 与 `.claude/rules/*` 反复写的那句「**枚举列的读路径在行加载期抛裸 `LookupError`，
+而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500**」此前只有 SQLite 读数。2026-12-14 第一次在真库上
+量，**结论是那句只对替身成立**：
+
+- **机制**：MySQL 方言把通用 `sqltypes.Enum` 适配成 `mysql.ENUM`（`dialects/mysql/base.py:1239`
+  的 `col_type_map`），而 `mysql.ENUM._object_value_for_elem`（`dialects/mysql/enumerated.py:96-104`）
+  对空串**直接放行**——上游注释写明这是 MySQL 自己的截断行为。
+- **两方言的两个答案**：SQLite 侧脏值原样留着（那列本来就是 `VARCHAR`）→ 处理器查不到 → 裸
+  `LookupError` → 500；MySQL 侧脏值被折成 `""` → 处理器**故意放过** → 一个合法-looking 的 `str`，
+  谁都不报错。
+- **真库逐字读数**（`tests/test_api_jobs_mysql.py`）：整实体读回来 `entity read: '' str`；
+  `"" not in {m.value for m in JobStatus}` 成立，即它**不等于任何一档**；
+  `dialect_impl(Enum) is 通用 Enum` → **False**（适配确实发生了）。同一条用例配「合法值仍返回枚举成员」
+  作正对照（`entity.status is JobStatus.PENDING`），证明处理器没被整体关掉——所以那是空串这个值的
+  特例，不是「MySQL 压根不校验」。
+- **所以坏形状是沉默而不是噪声**：这一行读得出来、却不等于任何一档，下游任何 `if status is X` 都静默
+  落空。窄读那一条**同一行**给出可归因的 409（`ConflictError`，`detail` 逐字
+  `{"job_id": …, "column": "status", "value": ""}`）。**修法因此更有必要，症状描述要收窄。**
+- **裁决：改文档，不改代码。** 按「量到主张不成立 → 改文档」那条走，把规矩 11 的症状限定到 SQLite，
+  同时补上 MySQL 那一支。已回填四处：`CLAUDE.md` 规矩 11（唯一真值）、
+  `services/ingest/progress.py` 模块口径三、`tests/test_api_jobs_mysql.py` 的两格、
+  `rules/http-entry.md` 的步 W 一节。**同步债登记在下面「步 W 未验 / 不主张」第 5 条**——
+  全仓批量改措辞不在本轮做，那会把一步的读数摊成一次无人复核的大改。
+- **顺带量掉的两条挂着的主张**：
+  1. `CAST(enum_col AS CHAR)` 回的是 **value 串**（`embed` / `pending`）而不是 ENUM 磁盘上的序号。
+     这是「窄读 + 自己 `JobKind(...)`」整套读法在 MySQL 侧的**地基**——若它回 `1`，每一发进度读都会
+     409。SQLite 上那句 CAST 是恒等变换，所以此前从没量过。
+  2. `2**70` 作 BIGINT 比较：真 MySQL 谓词**恒不成立**（`count(*) = 0`），不是在绑定期报错。
+     两方言对外都是 404 而**理由不同**（SQLite 抛绑定期 `OverflowError`，必须靠 `_is_plausible_id`
+     短路才到得了 404）——这句话只有两边都跑过才写得出来。`rules/http-entry.md` 步 E 那句
+     「真 MySQL 上到底是哪种下场未验」因此改成实测。
+- **另一件必须写白的可达性**：本库默认 `sql_mode` 含 `STRICT_TRANS_TABLES`，成员外的枚举值
+  **写不进来**（真库报 **1265**，`Data truncated for column 'status'`）。所以「窄读 → 409」那一支在
+  「严格模式的真库 + 我方写路径」上是**不可达**的；它防的是非严格模式的部署，以及迁移删成员后留下的
+  历史行（后者是主路径）。不写这一句，读者会以为那个 409 是白写的防御。
+
+## 步 W 的读数之二：端点落地的形状（替身级 27 格 + 真库 6 格）
+
+- **替身级**（`tests/test_api_jobs.py`，**27 passed**）：九键逐一在场且三类列（`payload` /
+  `dedupe_key` / `last_error`）不外发、跨租 / 不存在 / 软删 / 越界坐标**同一句 404**、
+  脏枚举 409 且 message 点名列名、401/403 两支、`job_id=True` 那条 `bool` 单挡、
+  路径参数带 `le=BIGINT_SIGNED_MAX` 而**不带 `strict=True`**。
+  **「不取 `FOR UPDATE`」由 AST 用例钉**（照 `list_grants` 的先例）——那句是形状断言，
+  在 SQLite 上跑不出阻塞，所以它归替身级而不是真库档。
+- **真库**（`tests/test_api_jobs_mysql.py`，**6 passed / 1.61s**）：上面读数之一那四件 +
+  软删隐身（**另一条连接**看得见我方 UPDATE，`NullPool` 保证这一点是前提而不是假设）。
+- **零新提交点**：端点走 `get_session`，所以 HTTP 侧配额表**不必改**。这一句要用变异证明它是闸在起作用
+  而不是恰好没配闸：临时在 `api/jobs.py` 加一处 `commit()` → 红话逐字
+  「**api/jobs.py 提交了 1 次，配额是 0**」；临时给 `workers/hop_parse.py` 加一处提交 →
+  「**hop_parse.py 的事务调用是 (1, 0)，配额是 (0, 0)**」。两处各弄红一次并**复原**（新文件未被跟踪，
+  `git checkout` 接不住，改用字符串撤销后 grep 验证无残留）。第三处变异是 `_CALLS` 删掉
+  `GET /v1/jobs/{job_id}` 那一发 → 「**请求形状表与实际端点不同集：缺
+  ['GET /v1/jobs/{job_id}']**」——**是红，不是静默跳过**（验收项 4）。
+- **反证（验收项 6）**：把 `MYSQL_PORT` 指到不存在的端口 ⇒ **6 errors 而非 skip**，红话是
+  `OperationalError: (2003, "Can't connect to MySQL server on '127.0.0.1' …")`，指向连接层而不是断言。
+- **文档与配置的级联**：`docs/api.md` 新节（字段表九行 + 四条口径 + 失败码表 401/403/404/409/422/500）、
+  文首「已交付」报进第四轮并删掉「今天也没有读作业进度的端点」、`conflict` 与 `not_found` 两行改口、
+  那条在册欠账从「作业进度的读端」改写为「读端只到进度，不到原因，也没有出口」。
+  **四处「九个」→ 十枚全无机器闸**（`docs/api.md:56`、`docs/api.md:866`、
+  `tests/test_api_docs.py:152`、`README.md:562`），只能人核 + grep：
+  `grep -rn "九个端点\|九枚端点" docs/ README.md tests/` → **空**；
+  `grep -n "读作业进度" docs/api.md` → 只剩新写的那一节。
+  `docs/api.md:477` 那句「九个**键**」是响应体键数，不动。
+- **覆盖率**：`api/jobs.py` 与 `services/ingest/progress.py` 逐文件 **100%**（定向
+  `pytest --cov=src/kb --cov-report=term-missing`，不按模块名传）。
+- **门禁**：`ruff check` 全过、`ruff format` 352 files left unchanged、`mypy src`
+  **176 source files** 无问题（174 → 176 是本步那两个新文件）、
+  `make test` = **5220 passed / 15 skipped**（两通分别 75.74s / 92.71s，**墙钟随负载抖，计数才是口径**）。
+  相对步 V 之后（5193 / 14）是
+  **+27 passed / +1 skipped**——那 27 格正是替身级新文件（真库 6 格在默认 skip 里），多的那条 skip
+  逐字点名是 `tests/test_api_jobs_mysql.py:59`，**有意的静默**（规矩 24）。
+
+## 步 W 未验 / 不主张
+
+- **端点本体没在真 MySQL 上打过一发 HTTP**。真库那 6 格走的是服务层直调（`read_job_progress`），
+  信封、依赖注入、身份接缝与路由树只在替身级证过。「作业读端在真库可用」这句**只到服务层**。
+- **`_is_plausible_id` 与 `le=` 那道上界不是防截断**（步 E 那句旧理由已按实测改掉）：真 MySQL 上越界值
+  既不 1264 也不静默截断，它只是匹配不到。保留它的理由是「`ValueError` 不是 API 面」（规矩 21）
+  加上 SQLite 侧的绑定期 `OverflowError`——**同一道闸，两个方言的理由不同**，别写成一条。
+- **失败原因是范围不是遗漏**：`last_error` 不外发（它的逐字形状折进了对象存储坐标，正是 `a9523b5`
+  从响应里摘掉的东西）。要让调用方按原因分支，得先给 `workers/runner._failure_text` 补一个
+  `AppError.code`——那是规矩 10 的留痕口径变更，属独立一轮。
+- **授权只到「同租户 + 文档未软删」，没有 per-user**。这是本仓第一处把作业坐标翻成文档坐标
+  （`document_id` / `version_id` 外发）的通路；owner 粒度归文档读端那一轮，接它时必须一起想清楚，
+  否则两处可见性口径分叉。**无角色闸是判定而不是遗漏**：作业行本身不含内容，读它不构成越权读取，
+  而外发 `document_id` 的风险由租户 + 软删两道担着（`rules/http-entry.md` 步 W 一节第 2 条）。
+- **已记录的同步债（步 Y 统一改口，不在本轮批量改）**：规矩 11 的旧症状描述还散在
+  `src/` 约 20 份文件的 docstring、`.claude/rules/{acl:145, indexing:63/114/166, workers:250/286}`、
+  以及历史台账 `p6-round2.md:79` / `p6-round2-readings.md:247` / `p6-round3.md:393`。
+  **窄读纪律本身一字不变**，变的只有「不窄读会怎样」那句症状——历史台账是当日读数快照，不回改；
+  `src/` 与 rules 那批要在步 Y 逐处核过再改，一次批量替换会把「哪处有实测」这个线索一起抹掉。
+- **`CLAUDE.md:24` 的 `rules/ingest.md` 索引行已跟着改成四件**（补「作业进度的唯一窄读」），
+  因为本包从四个模块变成五个。除此之外没做全仓措辞统一——理由见上一条。
+- 不主张 MySQL 8.4 之外的版本；不主张「非严格模式部署上就是这个形状」（1265 那一格证的是**默认
+  严格模式拒绝写入**，非严格模式的空串是**另一条**用例用 `set session sql_mode` 造出来的）。
+
+## 运维账与流程账（不是本轮交付，但本轮读到）
 
 - 主栈 `kb` 库**落后 head 四枚迁移**（本轮用的 `kb_p6r4` 是新升到 head 的）。
   要不要在主栈跑 `make migrate` 归用户决定——它会改 `kb` 库的表结构，不在本轮授权范围内。
+- **`docs/progress.md` 那两张表会漏改其中一张**（2026-12-14 步 W 读索引时发现，同批改掉）：
+  步 V 的提交更新了「去哪一份里读」那行，却把「历史轮索引」里 P6 四轮的最后一句留在
+  **「V~Y 待办」**，而同一提交自己写着步 V 已真跑。**没有机器闸**（`test_api_docs.py` 只管 `docs/api.md`）。
+  形状与步 U 那次「文件头状态行漏改」同源：**索引里同一个事实写了两处，而改的时候按上次的记忆只动了一处**。
+  往后的做法：改 `docs/progress.md` 时把两张表**当一处改**，或在台账里给「待办」那句留一个
+  跨文件可 grep 的哨兵（本轮没加闸，属步 Y 的判定）。
+- **`CLAUDE.md:197` 那句「未收口条目不在文件末尾」对 `ingest.md` 不成立**（它的
+  「### 仍未落的」就是最后一节，2026-12-13 步 I 起就这样）。本轮照它所属小节续写，没做搬迁；
+  要么改 CLAUDE.md 那句措辞、要么把 ingest.md 那节挪进正文，属步 Y 的判定。
