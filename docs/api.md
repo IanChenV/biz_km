@@ -443,6 +443,92 @@ event: done
 data: {"content":"国内出差需提前一周申请，报销走 OA。[1]","model":"qwen3.8-flash","requested_model":"qwen3.8-flash","is_degraded":false,"refusal_reason":null,"degraded_codes":[],"citations":[{"number":1,"chunk_id":7,"document_id":3,"version_id":4,"ordinal":0,"title":"差旅制度","kind":"text","heading":"申请","section_path":"差旅制度/申请","page_start":null,"page_end":null}],"tokens_input":1203,"tokens_output":41,"latency_ms":2210,"role":"assistant","ordinal":3}
 ```
 
+### GET /v1/documents
+
+读本租户的一页文档主档。2026-12-14 步 AB 落地，是仓内**第一枚带查询参数与分页判据的端点**
+（此前 `src/kb/api/` 零 `Query(...)` 消费者），也是第一枚成功体带 `meta` 的端点。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空页仍是 200 + `documents: []`——「这一页没有」不是「这篇读不到」，后者才归 404 那族）
+
+```bash
+curl -si 'localhost:8010/v1/documents?kb_id=1&page_size=20' \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+查询参数（三个都可省，全部越界**报 422 不夹取**）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `20` | `1..100`（`DOCUMENTS_PAGE_SIZE_DEFAULT` / `DOCUMENTS_PAGE_SIZE_MAX`）。下界承重：`page_size=0` 若放行，「多取一行」的预判会给出**空数组配 `has_more=true`**，游标停住且零报错。上界越界不夹取：夹成 100 会让客户端按 500 记账、按实际条数推进游标，步长成两套数 |
+| `before_id` | int \| 省略 | 省略（第一页） | `1..BIGINT` 的**排他**游标：只回 `id < before_id` 的行。取整数值而非时间戳，因为排序键就是它（见下） |
+| `kb_id` | int \| 省略 | 省略（全租户） | 收窄到单个知识库，谓词仍带租户。**跨租户与不存在同回空页**（不可枚举），不做 404 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `documents` | array | 本页文档元素，按 `id` **降序**（自增 id 单调即时间序）。空页是 `[]`，不是缺键 |
+
+每个元素固定五列（**元素内部的列没有任何机器闸**——字段表对拍只比 `data` 顶层键集，
+这是列表端点与详情端点在门禁上的结构性差，逐列清单以本表为准）：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `document_id` | int | 文档行 id，也是游标坐标 |
+| `kb_id` | int | 所属知识库 |
+| `title` | string | 展示标题 |
+| `created_at` | string | 创建时刻，naive UTC 的 ISO 串（不带 `Z`，与详情同一判据） |
+| `updated_at` | string | 主档最后写入时刻，同上 |
+
+`meta` 字段（全仓第一枚非空 `meta` 的成功体；分页信号不许折进 `data`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`），不数第二遍库 |
+| `next_before_id` | int \| null | 下一页的游标。**空页 ⇒ `null`；末页也给数**——客户端照游标再发一发拿到的是空页而不是错误 |
+
+五条只在列表侧成立的口径（详情那一发逐字相反的地方会点名）：
+
+- **可见性只到租户边界**，不加角色闸、不判 owner，与详情和 `GET /v1/jobs/{job_id}` 逐字一致。
+  「读端不设、写端设」的不对称是判定（删除端点的 `require_document_admin` 属步 AC）。
+- **排序与游标键同一列**（`id DESC` 配 `before_id`）。不排 `created_at`：并列要额外破，
+  两个排序键的游标就得编码两个字段。页码式分页被否——新行随时插到头部，「第 N 页」在两次
+  请求之间不稳定；游标只影响未读部分的内容，不影响已读过的边界。
+- **不交 `total`**。它需要一个今天没人核对过的聚合语句，且随并发写变动；「计数与行集来自两个
+  快照」这笔账索性不开。客户端要「还有没有」看 `has_more`，要进度自己数收过的页。
+- **列表根本不 SELECT `source` / `status` / `acl_level` 三枚枚举列**——与详情的「窄读 + 自判、
+  读不懂 409」**刻意相反**，且相反是判定：详情一行，409 可归因；列表一整页，一行脏值让整页 409
+  不可接受，逐行丢掉又违反「留痕不许静默」。代价：脏枚举行仍会出现在列表里（列的是不过枚举的
+  五列），同一篇的详情会 409。规矩 11 的三条出路在这里取的是「要么别读」。
+- **不 join `knowledge_base`**：join 会把那张表的枚举列拉进结果，而列表不需要它的任何一列。
+  代价是**软删知识库后它的文档仍出现在列表里**——这与 `/v1/search` 今天不按 kb 软删收窄是同一
+  现状，判定非遗漏；kb 软删的连带效果整族属「知识库读写」那一轮。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `422` | `validation_failed` | 三个查询参数任一越界或非整数（`page_size=0` / `page_size=101` / `before_id=0` / 非十进制串 / 超 BIGINT）。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 404**：列表端点不吃坐标，「查无一行」是 200 + 空数组。也没有 409——它不读枚举列，
+脏值挡不住它（见上面第四条口径）。
+
+两个可空查询参数取 `Annotated[int | None, Query(...)]` 写法，与 `search.py` 的 `Body` 好形状
+两族统一。**不写成**「另一种写法会让约束随联合失效」：那条读数（FastAPI 0.165，`top_k: 0` 不报
+422 而是 200 且值为 `null`）只量在 `Body` 上，2026-12-14 首跑把它外推到 `Query` **被否证**——
+`?before_id=0` 在两种写法下都回 422。约束在查询侧仍生效这件事由用例里的内联哨兵格钉住
+（它断 422 + `greater_than`；若未来版本让 `Query` 也丢约束，那格会红）。
+`page_size` 的默认值则是**语法约束**：`Query` 不接受 `Annotated` 内的默认值（装饰期
+`AssertionError`，`Form`/`Body` 允许而这一族只许 `...` 或省略），默认值只能写在 Python 侧。
+
+游标推进的完整配方：首省略 `before_id` 拿第一页 → 之后每发带上一次响应的
+`meta.next_before_id` → 直到 `documents` 为空。`has_more=false` 时可以先停，但按游标多发一发
+拿到空页同样是合法收尾（末页给游标正是为它）。
+
 ### POST /v1/documents
 
 导入链路的**受理**入口：收一份文件，落 `document` + `document_version` + **两条** `ingest_job`

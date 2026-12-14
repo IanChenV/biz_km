@@ -225,3 +225,111 @@ UPDATE 才显式写 UPDATED——两侧用例同批改，红话进注记。
   信封侧由替身级 30 发覆盖，真库 6 格直调服务层）。
 - 悬空指针 409（`current_version_id` 指向不存在的版本行）只有替身级读数——真库上它需要绕过
   外键才能造出来，本格没造。
+
+## 步 AB 的读数
+
+`GET /v1/documents` 落地：全仓**第一枚查询参数**（此前 `grep -rn "Query(" src/kb` 零命中）、
+第一枚分页读端、第一个带 `meta` 的成功体。五条分页口径新立（游标而非页码、不交 `total`、
+`id DESC` 全序且游标键与排序键同列、列表根本不读枚举列、越界不夹取落 422），canonical 回填
+在 `reads.py` 模块 docstring 与 `docs/api.md` 小节，`rules/http-entry.md` 那一节随步 AF 落。
+
+### 1. 交付清单
+
+| 件 | 内容 |
+|---|---|
+| `src/kb/services/documents/reads.py` | 列表半：`list_documents` + `DocumentListItem` / `DocumentPage` 值对象；五列 SELECT 不碰枚举列（规矩 11 的第三条出路「要么别读」，与详情格**刻意相反**且相反是判定）；`deleted_at.is_(None)`、`order_by(Document.id.desc())`、`limit(page_size + 1)` 多取一行判 `has_more`；服务层自查 `page_size < 1` 与 `_is_plausible_id`（越界空页不触库）、游标 `min(before_id, BIGINT_SIGNED_MAX)` 夹取 |
+| `src/kb/api/documents.py` | 第三枚路由 `read_documents`（:181）：两枚 `Annotated` + `Query` 形状、`DOCUMENTS_PAGE_SIZE_DEFAULT = 20` / `DOCUMENTS_PAGE_SIZE_MAX = 100` 具名常量（:93/:99，不做签名里的字面量）；成功体首次带 `meta`（`has_more` / `next_before_id`） |
+| `tests/test_api_documents_list.py` | 替身级 **29 发**：默认页降序、游标链 6 行/每页 2 条走满三页且 flags `(True, True, False)`、每行恰好一次、三向越界 422、`kb_id` 收窄、空页 `next_before_id=null`、软删隐身、只读语句的 AST 负断言 |
+| `tests/test_api_documents_list_mysql.py` | 真库 **5 格**（新文件，租户哨兵 990_109——接续 107 jobs / 108 详情） |
+| `tests/test_api_docs.py` | `_CALLS` 补一发 `GET /v1/documents` |
+| `docs/api.md` | 新小节按路径字典序插在 `/v1/documents/{document_id}` 之前：查询参数表 + `data` 两键 + `meta` 两键 + 五条口径 bullet + 失败表；**列表元素内部列不经字段表对拍**这句话写在小节里（门禁只比 `set(body["data"])` 顶层） |
+
+### 2. 门禁与基线
+
+```
+ruff check src tests                      → All checks passed!（过程中 3 族：RUF002 docstring 标点、
+                                             I001 import 序、F401 未用 import，--fix + 语义断行）
+mypy src                                  → Success: no issues found in 180 source files
+uv run pytest tests/test_api_docs.py -q   → 14 passed
+uv run pytest tests/test_api_documents_list.py -q → 29 passed
+uv run pytest -q -rs                      → 5359 passed / 17 skipped in 78.32s
+```
+
+5359 = 步 AA 基线 5330 + 本格替身级 29。**passed 不因新增真库格而涨**——那 5 格默认模块级
+skip，涨的是 skip（16 → 17，`-rs` 明细点名 `test_api_documents_list_mysql.py:57`）。规矩 24 的
+反向读法在这里成立一次：只看 passed 会以为真库档没写进仓。
+
+### 3. 真库档读数与反证
+
+```
+RUN_INTEGRATION=1 MYSQL_DATABASE=kb_p6r5 … pytest tests/test_api_documents_list_mysql.py -q --no-cov
+→ 5 passed / 0.89s
+反证 MYSQL_PORT=1 → 5 errors，红话逐字
+  pymysql.err.OperationalError: (2003, "Can't connect to MySQL server on '127.0.0.1'
+  ([Errno 61] Connection refused)")
+→ 是红不是 skip（与步 W 反证同形）
+```
+
+五格各自「只有真库给得出」的点：**正对照**——真库列得出三行且按 id 降序（谓词写错时这格必红，
+见下面 M-A 的实际读数）；软删隐身跨连接可见（裸 SQL UPDATE + 另一条 Session，删前同用例正对照）；
+`LIMIT -1` 当场 **1064**（第 4 节的类型纠正）；夹取地基两侧各一次数——`id < 2**70` **匹配全部**
+（所以服务的 `min(...)` 是免费保险不是语义改动）、`id = 2**70` **零行**（步 W 的「恒不成立」换到
+document 主键重新点名，列不同不顶替）；**脏枚举行列表 200、详情 409** 同一行同一刻并列取数
+（「详情窄读自判」与「列表根本不读」这对刻意相反第一次有真库并列读数）。
+
+### 4. 首跑红话与新实测（三发）
+
+1. **FastAPI 0.165 的 `Query` 不接受 `Annotated` 内默认值**：`Annotated[int, Query(20, ge=1, …)]`
+   在**装饰期**抛 `AssertionError`（`fastapi/dependencies/utils.py:467`），应用直接装配失败。
+   默认值只能写在 Python 签名侧（`= DOCUMENTS_PAGE_SIZE_DEFAULT`），约束留在 `Query(...)` 里。
+   全仓第一枚查询参数撞的语法硬约束，不是风格选择——`Path` 没有这条，抄现成形状反而躲不开。
+2. **「坏可空形状丢约束」外推到 `Query` 被否证**：`search.py:90-92` 那条 `Body` 读数
+   （`Annotated[int, Body(...)] | None` 让越界被读成「没传」）**没有**落在 query 上——
+   `?before_id=0` 在 `Annotated[int | None, Query(ge=1, …)]` 与
+   `Annotated[int, Query(ge=1, …)] | None` 两种写法下**都回 422**。本格用例断的是第一枚写法，
+   否证记的是「不能拿 Body 的机制解释 Query 的行为」；`Annotated[int | None, …]` 仍是钉死的写法，
+   只是它的理由降级为「与既有口径一致」而不是「另一写法会静默」。
+3. **`LIMIT -1` 的异常类型纠正**：初稿按步 W 那条 `2003` 读数断 `OperationalError`，真库回的是
+   **`ProgrammingError`**——pymysql 把 1064 映射进 `error_map`，`2003` 那种不在表里的才落回
+   `OperationalError`（`pymysql/err.py:154`）。**同族「SQL 被库拒绝」在驱动侧不是一枚异常类型**，
+   这句是我起初写错、被真读数改的。
+
+### 5. 三发变异复验 + 一发计划外组合探针
+
+| 变异 | 结果（逐字） | 绿的一侧 |
+|---|---|---|
+| M-A `deleted_at.is_(None)` → `is_(False)` | **两档同红，计划预期被否证**。替身级 `13 failed / 16 passed`，红话 `AssertionError: assert 0 == (5 + 1)` `+ where 0 = len([])`（`test_api_documents_list.py:349`）；真库 `4 failed / 1 passed`，红话 `assert 0 == 3`，`() = DocumentPage(items=(), has_more=False, next_before_id=None).items`（`test_api_documents_list_mysql.py:151`） | 唯一没倒的真库格是不经该谓词的那发（裸 SQL 计数格）⇒ 两档互为对证。「SQLite 全绿、真库才红」原是「NULL 比较在 SQLite 上宽容」的**外推**——处置按「改文档不改代码」：`reads.py` 口径五其三与真库档两处 docstring 已按读数重写 |
+| M-B 摘 HTTP 的 `ge=1` | **替身级 29 发全绿（等价变异）**。机制：服务闸 `reads.py:278` 接住 `page_size < 1` 抛裸 `ValueError`，而测试装配是 `app_env=local`，`main.py:224` 的 local-only handler 把它糖成 422——**同一个 422 分不出是哪枚闸产的**（生产档该支走 `Exception` 分支 = 500） | 全绿本身就是读数：`ge=1` 在生产的作用是「把下场钉成 pydantic 422（带 `meta.problems`）而非 500」，这条替身级结构上区分不了，已写进 `documents.py` 下界段与越界格射程说明 |
+| 组合探针（计划外，M-B 全绿后加跑：`ge=1` 与服务闸 `< 1`→`< 0` **双闸齐摘**） | 量出计划预言的**停摆形状逐字**：`?page_size=0` → `status 200`、`documents []`、`meta {'has_more': True, 'next_before_id': None}`（`limit(0+1)` 多取一行预判的下场） | 双闸全绿 ⇒ 单摘任一都不构成「这格被用例守着」；「下界承重」由设计理由升为实测，**两闸互备、都不可少** |
+| M-C 摘 `order_by(Document.id.desc())` | 替身级 **3 failed**：默认页降序格、游标链格（红话 `assert [True, False] == [True, True, False]`，flags 少一环，`test_api_documents_list.py:376`）、SELECT 语句形状 AST 格 | 其余 26 发绿（谓词/越界/多取一行不受影响）⇒ 排序键只在「顺序断言 + 形状闸」两层有主 |
+
+恢复纪律照旧：`cp` 基线进 `/tmp/ab_mut/` + sha256 登记（`reads.py` `361034e7…`、
+`documents.py` `3b946c50…`），替换式一律 python3 heredoc 且 `assert s.count(old) == 1` 不唯一即
+中止；每发复原后核 sha256 三度吻合，复原后替身级 29 passed、真库 5 passed 重验绿。
+临时凭据文件 `/tmp/.ab_pw`（0600，取自主栈容器 env）已在真库跑毕后 `rm -P` 覆写删除；
+`/tmp/ab_mut/` 只有两份源码副本、无凭据，`rm -rf` 被权限拒绝后**未再尝试**——留给用户手清。
+
+### 6. 夹具与量具侧新事实
+
+- **`build_world` 是 `@contextmanager`**：直接 `next()` 报
+  `TypeError: '_GeneratorContextManager' object is not an iterator`，量具直探必须
+  `with build_world(pathlib.Path(td)) as world:`；且脚本要 `sys.path.insert(0, "tests")`，
+  否则 `import factories` 落空（`ModuleNotFoundError`）。
+- **local 档的 `ValueError`→422 糖（`main.py:224`）是变异判定的一处盲区**：摘闸后「端点格应红」
+  的预期会被它掩盖成绿（M-B），而生产档同一支是 500。替身级跑的是 local 形状——此后每发「摘闸
+  应红」的变异，红之前先问「是不是被糖住了」。
+- 租户哨兵占用集更新：990_101~105 / 107（jobs）/ 108（详情）已占，本格取 **990_109**。
+
+### 7. 本格未验（不是遗漏）
+
+- **生产档的摘闸下场未实测**：「`ge=1` 摘掉后生产回 500」是从 `main.py` 的分支形状推的
+  （三个 env 拉一起对拍的那组用例覆盖的是未知异常，不覆盖这一支），本步只量到 local 糖与停摆形状。
+- 列表端点**经 HTTP 打到真 MySQL 未做**（与 jobs/详情档同一取舍：`create_app` 没有接真库的缝，
+  真库 5 格直调服务层或裸 SQL）。
+- **`has_more` 的并发写窗口未量**：多取一行与新行插入交错时第一页边界读成什么，单线程游标链
+  证不了；整族挂步 AE 的并发预算。
+- 越界 422 那一组**只断码不断 `meta.problems` 内容**（:550 的在册注释）：problems 的形状归信封层
+  既有判据（`core/errors.py`），本格不重复钉——「越界不夹取落 422」在真库 HTTP 上没有读数。
+- `LIMIT -1` 只到**方言层**：它证的是「MySQL 拒绝负 LIMIT」，不是「我方任何通路会发出它」——
+  写路径恒发 `page_size + 1 >= 2`，反事实（服务闸摘掉后 HTTP 能不能把负值递下去）由 M-B/组合探针
+  间接覆盖，负值真打未测。

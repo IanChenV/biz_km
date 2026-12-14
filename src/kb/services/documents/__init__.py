@@ -1,4 +1,4 @@
-"""文档主档的服务层：读（详情，后续还有列表）与后续的软删。
+"""文档主档的服务层：读（详情 + 列表）与后续的软删。
 
 为什么不塞进 `services/ingest`：那一包管的是「一份文件凭什么进入这条链、现在走到哪一档」——
 链路语义；本包读的是 **MySQL 主档本身**（目录语义）。「碰 document 表就进 ingest」会把那包
@@ -13,6 +13,18 @@
 
 from __future__ import annotations
 
-from .reads import DocumentDetail, read_document_detail
+from .reads import (
+    DocumentDetail,
+    DocumentListItem,
+    DocumentPage,
+    list_documents,
+    read_document_detail,
+)
 
-__all__ = ["DocumentDetail", "read_document_detail"]
+__all__ = [
+    "DocumentDetail",
+    "DocumentListItem",
+    "DocumentPage",
+    "list_documents",
+    "read_document_detail",
+]

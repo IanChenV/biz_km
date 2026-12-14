@@ -1,6 +1,7 @@
-"""文档域的 HTTP 面。今天两枚路由：`POST /v1/documents`（导入链路对外的第一个入口）与
-`GET /v1/documents/{document_id}`（兑现 `docs/api.md` 挂着的那笔在册欠账——回执交出坐标，
-而此前全仓没有任何端点读得回它）。列表与删除落地后仍长在本文件（**三枚同域端点同文件**；
+"""文档域的 HTTP 面。今天三枚路由：`POST /v1/documents`（导入链路对外的第一个入口）、
+`GET /v1/documents`（列表，分页判据新立）与 `GET /v1/documents/{document_id}`（详情，兑现
+`docs/api.md` 挂着的那笔在册欠账——回执交出坐标，而此前全仓没有任何端点读得回它）。
+删除落地后仍长在本文件（**同域端点同文件**；
 `jobs.py` 单独成文件是因为那是另一个域：作业账目不是文档主档）。
 
 上传的业务本身（探测 → 落库 → 写对象 → 排队）住在 `services/ingest/intake.py`，详情的业务
@@ -52,12 +53,17 @@ from __future__ import annotations
 from dataclasses import asdict
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 
 from ..core.config import Settings
 from ..core.db_sync import SessionDep
 from ..db.models.common import BIGINT_SIGNED_MAX
-from ..services.documents import DocumentDetail, read_document_detail
+from ..services.documents import (
+    DocumentDetail,
+    DocumentListItem,
+    list_documents,
+    read_document_detail,
+)
 from ..services.ingest import accept_upload
 from .deps import read_capped_body, reject_oversized_request
 from .fields import DocumentIdPath
@@ -80,6 +86,17 @@ MAX_FORM_FIELDS = 2
 #: 就等于允许「往 `kb_id` 里塞一篇论文」，而那在 pydantic 那里也只是 422——白收一份体。
 #: 文件部件不受此值约束（`formparsers.py` 只在 `part.file is None` 时比它）。
 MAX_FORM_FIELD_BYTES = 4 * 1024
+
+#: 列表默认页大小。取 20 不是基准而是「后台一屏 + 一次往返」的量级判断；真正进契约的是
+#: **两枚数都对外写在 `docs/api.md`**，客户端据此决定并发拉几页。不写进函数签名当字面量
+#: （照 `search.py:93` 的 `CANDIDATE_WIDTH` / `SNIPPET_MAX_CHARS` 的既有习惯）。
+DOCUMENTS_PAGE_SIZE_DEFAULT = 20
+
+#: 列表页大小上界。越界**报 422 而不是夹取**——判据与 `search.py:87-88` 的 `top_k` 同一条
+#: （放行 500 等于让客户端以为自己要多一点就多一些），而游标分页上夹取多一层坏处：
+#: `has_more` 与 `next_before_id` 跟着实际条数走，客户端按 500 记账、按 100 收到，
+#: 游标推进的步长就成了两套数。
+DOCUMENTS_PAGE_SIZE_MAX = 100
 
 
 def _upload_cap(settings: Settings) -> int:
@@ -160,6 +177,65 @@ def upload_document(
     return {"success": True, "data": asdict(result)}
 
 
+@router.get("/v1/documents")
+def read_documents(
+    actor: ActorDep,
+    session: SessionDep,
+    page_size: Annotated[int, Query(ge=1, le=DOCUMENTS_PAGE_SIZE_MAX)] = (
+        DOCUMENTS_PAGE_SIZE_DEFAULT
+    ),
+    before_id: Annotated[int | None, Query(gt=0, le=BIGINT_SIGNED_MAX)] = None,
+    kb_id: Annotated[int | None, Query(gt=0, le=BIGINT_SIGNED_MAX)] = None,
+) -> dict[str, Any]:
+    """读本租户的一页文档主档。游标分页，判据全部住在 `services/documents/reads.py` 口径五。
+
+    **`before_id` / `kb_id` 取 `Annotated[int | None, Query(...)]` 写法**，与 `search.py` 的
+    `Body` 好形状两族统一。原稿给的理由是「另一种写法会让约束整条失效」（`search.py:90-92`
+    在 `Body` 上的已量读数）并把外推到 `Query` 当成本端点的承重——2026-12-14 首跑**否证了
+    外推**：`Annotated[int, Query(...)] | None` 在 `Query` 上约束照旧生效（`?before_id=0` 仍是
+    422），`Body` 那侧更像字段被找错了地方而非约束被放宽。写法不改，理由改为「一处真值 +
+    两族同形」；「越界被读成没传」在游标上的下场名（**回到第一页**）仍由 `?before_id=0` 的
+    422 用例与内联哨兵格各自钉住（`tests/test_api_documents_list.py`）。
+
+    `page_size` 的默认值**只能**写 Python 默认值：初稿把它放进 `Query(...)`，FastAPI 0.165 在
+    **装饰期**直接 `AssertionError`（`` `Query` default value cannot be set in `Annotated` ``，
+    2026-12-14 首跑炸出——`Query` 与 `Form`/`Body` 不同族，后两族允许，这一族只许 `...` 或省略）。
+    「形状与缺省分居两处早晚漂移」的担心因此不是可选项，是版本钉死的语法。上下界都要——
+    下界 `ge=1` 挡的不是审美，是「游标停住且零报错」。2026-12-14 变异复验把它的承重
+    量成了实际读数：**只摘 `ge=1` 替身级 29 格全绿**（服务层 `page_size < 1` 那道闸接住，
+    local 档 `ValueError`→422 的糖；而生产走 `Exception` 分支是 **500**——`ge=1` 在生产
+    的真实作用是把这一下场钉成 pydantic 的 422）；**双闸齐摘才量出停摆形状**：
+    `?page_size=0` → 200 + `documents: []` + `has_more=true` + `next_before_id=null`，
+    翻页客户端永远停在第一页且零报错（`limit(0+1)` 多取一行预判的逐字下场）。两闸互备、
+    都不可少，单摘任一都不构成「这格被用例守着」的证据。
+    上界越界**报 422 不夹取**（`DOCUMENTS_PAGE_SIZE_MAX` 那条注释）。不带 `strict=True`：
+    查询串与路径一样恒为字符串，`?page_size=20` 的串形态应当 200——步 Q 那条只量过路径参数，
+    这里是 `Query` 侧的第一发实测（用例同名钉住）。
+
+    **可见性只到租户边界**，与详情、作业进度逐字一致（用户裁决；不对称在「写端设角色闸」——
+    `require_document_admin` 属步 AC，别「顺手统一」）。空页仍 200 + `documents: []`：
+    「这一页没有」与「这篇读不到」是两件事，后者才归 404 那族同句。不交 `total`、
+    不 join `knowledge_base`（软删库的文档仍列出——与 `/v1/search` 同一现状，判定非遗漏，
+    逐条在 `docs/api.md` 本节与 `reads.py` 口径五）。
+
+    本端点也是全仓**第一枚成功体带 `meta` 的端点**：`{success, data, meta}` 的信封里 `meta`
+    本来就可选（`core/errors.py` 只钉失败体），分页判据是它第一个消费者——游标的两枚信号
+    不许折进 `data`（与字段表对拍抢层级），也不许用「`documents` 空」顶替 `has_more`。
+    """
+    page = list_documents(
+        session,
+        tenant_id=actor.tenant_id,
+        page_size=page_size,
+        kb_id=kb_id,
+        before_id=before_id,
+    )
+    return {
+        "success": True,
+        "data": {"documents": [_document_list_row(item) for item in page.items]},
+        "meta": {"has_more": page.has_more, "next_before_id": page.next_before_id},
+    }
+
+
 @router.get("/v1/documents/{document_id}")
 def read_document(
     actor: ActorDep,
@@ -224,4 +300,26 @@ def _document_reads(detail: DocumentDetail) -> dict[str, Any]:
         "current_version_id": detail.current_version_id,
         "created_at": detail.created_at.isoformat(),
         "updated_at": detail.updated_at.isoformat(),
+    }
+
+
+def _document_list_row(item: DocumentListItem) -> dict[str, Any]:
+    """`DocumentListItem` → 对外五格。
+
+    显式逐键而非 `asdict`：`DocumentDetail` 那一支的理由在这里同样成立（值对象没有构造期
+    闸时，`asdict` 会把「服务层多取一列」静默变成「对外多承诺一列」）。列表还多一层裸奔：
+    `test_api_docs.py` 的字段表闸只比 `data` 顶层（这里只有 `documents` 一格），**元素内部的
+    列没有任何机器闸**——清单靠这份函数与 `docs/api.md` 的人审对齐，用例
+    `test_an_element_carries_exactly_five_columns` 是同集断言的唯一代班（它在，但它在的是
+    本文件而不是门禁，这句话同步写在小节与台账里，别让下一个人以为这里有对拍）。
+
+    时间列与详情同一判据：naive UTC 的 ISO 串，不带 `Z` 也不带 `+00:00`
+    （库里存的就是裸值，`db/models/common.py` 的 `UTCDateTime`）。
+    """
+    return {
+        "document_id": item.document_id,
+        "kb_id": item.kb_id,
+        "title": item.title,
+        "created_at": item.created_at.isoformat(),
+        "updated_at": item.updated_at.isoformat(),
     }

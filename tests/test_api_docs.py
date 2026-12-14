@@ -650,6 +650,10 @@ _CALLS: dict[str, _Call] = {
     "GET /healthz": _Call(method="GET", path="/healthz"),
     "GET /readyz": _Call(method="GET", path="/readyz"),
     "GET /v1/whoami": _Call(method="GET", path="/v1/whoami", identity=True),
+    # 列表端点没有路径参数，也没有 body——它的三个查询参数全带默认值，缺一发不带参数的请求
+    # 恰好是字段表要拍的那个形状（空页与满页的顶层键集相同）。夹具租户下有 seed 的那篇文档，
+    # 所以这一发走的是非空页；游标推进的语义不在门禁射程内（test_api_documents_list.py 钉）。
+    "GET /v1/documents": _Call(method="GET", path="/v1/documents", identity=True),
     "POST /v1/documents": _Call(
         method="POST",
         path="/v1/documents",

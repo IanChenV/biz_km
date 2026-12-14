@@ -1,11 +1,12 @@
-r"""文档主档的窄读：今天只服务 `GET /v1/documents/{document_id}`，别处不许借它。
+r"""文档主档的窄读：服务 `GET /v1/documents/{document_id}`（详情）与 `GET /v1/documents`（列表），
+别处不许借它。
 
 `POST /v1/documents` 从 P6 第二轮起就回 `document_id`，而**全仓没有任何端点读得回那一格**——
 拿着坐标没地方查，是 `docs/api.md` 挂着的那笔在册欠账（P6 第五轮步 AA 兑现第一枚）。
 与 `services/ingest/progress.py` 同一族的存在理由：没有这一处窄读，「库里现在有什么」与
 「对外承诺什么」就会混成一件事——改列名等于改 API 而没人知道。
 
-四条只在读侧成立的口径。
+五条只在读侧成立的口径（一至四是详情与列表共同的，五是列表特有的，且与详情刻意相反）。
 
 **一、读不到的一律同一句 404「文档不存在」，且与身份层那句不合并。** 不存在 / 跨租户 /
 已软删，三种事实共用一句话：分开报就把这枚端点做成了一台文档 id 枚举机。`services/acl/grants.py`
@@ -49,6 +50,29 @@ NULL**——所以刚上传的文档在这里是 `status / version_no / current_
 `external_ref` / `last_indexed_at` 的写者属 P7 与重建那一轮（进字段表就是对外承诺）、
 `deleted_at` 非空那支已判成 404（恒 NULL 的列进响应是给客户端一个永远为假的字段）、
 `acl_version` 与主体串只活在索引侧（规矩 16）。
+
+**五、列表（`GET /v1/documents`）特有，三件，方向都与详情相反且各自是判定。**
+其一，**不 SELECT `source` / `acl_level` / `document_version.status`**——这是规矩 11 的第三条出路
+「要么别读」。详情只有一行，读不懂 ⇒ 那一行 409 可归因；列表一整页，一行脏值让整页 409 是不可
+接受的形状，逐行丢掉又违反「留痕不许静默」（规矩 10）。两侧唯一各自干净的解就是「详情窄读 +
+自判」与「列表根本不取那几列」——**别「顺手统一」**，往哪个方向统一都错（canonical 在
+`rules/http-entry.md` 的文档读端一族）。代价是脏行仍会出现在列表里，这是接受项而不是漏网：
+它恰是「列表只外发五列」这个决定换来的。
+其二，**游标分页的三向越界各走各的**（`list_documents` 内逐条注释）：等值坐标（`kb_id`）越界 ⇒
+空页且**不触库**；游标上溢 ⇒ **夹取**到 `BIGINT_SIGNED_MAX` 谓词照发（真库 `id < 2**70` 匹配全部，
+2026-12-14 步 AA 真库读数的对偶——夹取不改变任何行的去留，只是让同一谓词在 SQLite 上不发抖）；
+游标下溢 ⇒ 谓词照发、自然空页（「翻过头」如实回空，回首页才是撒谎）。三者方向不同、修法不同，
+合并成「一律夹取」会把等值坐标的垃圾读成一个合法坐标（`kb_id` 夹到上界去匹配那一行）。
+`has_more` 由**多取一行**判（`limit(page_size + 1)`，截断交在 Python 侧），不数第二遍库；
+排序键与游标键同为 `document.id`（BigIntPK 自增，单调即时间序），全序自洽是游标链不重不漏的前提。
+不交 `total`：那需要一个全仓没人核对过的 `count(*)`，且它随并发写变动（裁决过程在
+`rules/http-entry.md` 的分页六条）。
+其三，软删谓词是 **`deleted_at.is_(None)` 而不是 `is_(False)`**：MySQL 拿 `IS 0` 与可空时间戳比
+**恒不成立**——写成后者是「SQLite 全绿、真库永远空列表」的假绿族（正对照格在两个档位都有，
+`tests/test_api_documents_list.py` 与 `tests/test_api_documents_list_mysql.py`，规矩 13）。
+不 join `knowledge_base`：那一族的 `status` 是枚举列，整表进结果就进两种坏法的射程，而列表不需要
+它的任何一列。代价「软删库后其文档仍列出」与今天 `/v1/search` 不按 kb 软删收窄是同一个现状，
+已写进 `docs/api.md`；kb 软删的连带效果整族属「知识库读写」那一轮。
 """
 
 from __future__ import annotations
@@ -68,7 +92,13 @@ from ...workers.checks import require_positive_id
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-__all__ = ["DocumentDetail", "read_document_detail"]
+__all__ = [
+    "DocumentDetail",
+    "DocumentListItem",
+    "DocumentPage",
+    "list_documents",
+    "read_document_detail",
+]
 
 #: 读不到时的同一句话。三种事实（不存在 / 属别的租户 / 已软删）共用它；越界那支经 HTTP 到不了
 #: （pydantic 先 422），只服务绕开 pydantic 的直调方，理由见模块口径一。
@@ -190,6 +220,106 @@ def read_document_detail(session: Session, *, tenant_id: int, document_id: int) 
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentListItem:
+    """列表元素：**只有五列，没有一枚枚举列**。这不是性能取舍，是模块口径五的第一条——
+    三枚枚举列根本不进 SELECT，脏值就没有「读不懂」的下场可言。
+
+    与 `DocumentDetail` 同一条理由不挂 ORM 实体。`kb_id` 带上是调用方收窄下一页（`?kb_id=`）
+    的坐标，不新增暴露面（详情已对外承诺同一格）。
+    """
+
+    document_id: int
+    kb_id: int
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentPage:
+    """一页文档 + 两枚游标判据。`meta.has_more` / `meta.next_before_id` 从这里渲染。
+
+    `next_before_id` 的契约（`docs/api.md` 逐字同步）：**空页 ⇒ `None`，非空页 ⇒ 本页末项**
+    ——末页也给数，「停不停」由 `has_more` 判而不是由游标是否消失判；两种信号合并成一种
+    （末页抹掉游标）会让「恰好整页的末页」与「还有下一页」在响应上同形。
+    """
+
+    items: tuple[DocumentListItem, ...]
+    has_more: bool
+    next_before_id: int | None
+
+
+def list_documents(
+    session: Session,
+    *,
+    tenant_id: int,
+    page_size: int,
+    kb_id: int | None = None,
+    before_id: int | None = None,
+) -> DocumentPage:
+    """按 (租户, 可选 kb, 可选游标) 读一页文档。分页口径见模块第五条，这里只放逐支裁决。
+
+    坐标坏法的分界与 `read_document_detail` 同一族、但**三向各走各的**，别合并（口径五之二）：
+
+    - `tenant_id` 坏 ⇒ 裸 `ValueError`（`ActorContext` 已过闸，坏成非正是我方装配错，规矩 21）。
+    - `page_size < 1` ⇒ 裸 `ValueError`。HTTP 侧 `ge=1` 在前面另有其人，这一道为绕开 pydantic
+      的直调方活着。放行 0 的下场不是报错而是**游标停住**：多取一行变 `limit(1)`，空数组配
+      `has_more=true`（第 0 行不存在，游标无处可取），翻页的客户端永远停在同一位置。
+    - `kb_id` 越界/非整数 ⇒ 空页且**不触库**，复用详情的 `_is_plausible_id`（同一判据不许有
+      第二份，`:195` 那条注释点过名）。`bool` 是承重的一半：`True` 是 `int` 1，不短路就把
+      「输入是垃圾」读成「租户的第一库」。越界半边挡 SQLite 绑定期 `OverflowError` → 500。
+    - `before_id` 非整数 ⇒ 裸 `ValueError`。游标是**我方发出去的数**，收到垃圾是装配 bug，
+      与「调用方填的坐标」方向不同（口径五之二）。上溢夹取、下溢照发，见下面两处注释。
+    """
+    tenant = require_positive_id("tenant_id", tenant_id)
+    if isinstance(page_size, bool) or not isinstance(page_size, int) or page_size < 1:
+        raise ValueError(f"page_size 必须是正整数（收到 {page_size!r}）")
+
+    conditions = [Document.tenant_id == tenant, Document.deleted_at.is_(None)]
+    if kb_id is not None:
+        if not _is_plausible_id(kb_id):
+            return DocumentPage(items=(), has_more=False, next_before_id=None)
+        conditions.append(Document.kb_id == int(kb_id))
+    if before_id is not None:
+        if isinstance(before_id, bool) or not isinstance(before_id, int):
+            raise ValueError(f"before_id 是整数游标（收到 {before_id!r}）")
+        # 上溢夹取（口径五之二）：真库上 `id < 2**70` 本来就匹配全部，夹到 BIGINT_SIGNED_MAX
+        # 不改变任何行的去留，只是让同一谓词在 SQLite 上不在绑定期炸 500。
+        conditions.append(Document.id < min(before_id, BIGINT_SIGNED_MAX))
+
+    rows = session.execute(
+        select(
+            Document.id,
+            Document.kb_id,
+            Document.title,
+            Document.created_at,
+            Document.updated_at,
+        )
+        .where(*conditions)
+        # 排序键与游标键同一列（全序自洽，链才不重不漏）；`id DESC` 因 BigIntPK 自增单调即时间序
+        .order_by(Document.id.desc())
+        # 多取一行判 `has_more`：第二遍 `count(*)` 会随并发写漂移，且不交 total 就没有第二次快照
+        .limit(page_size + 1)
+    ).all()
+
+    has_more = len(rows) > page_size
+    items = tuple(
+        DocumentListItem(
+            document_id=int(row.id),
+            kb_id=int(row.kb_id),
+            title=str(row.title),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+        for row in rows[:page_size]
+    )
+    # 游标只在**有行**时给数（空页 ⇒ None 是契约，见 DocumentPage）；下溢（`before_id <= 0`）
+    # 走到这里自然是空页——谓词 `id < 0` 照发，不如实回空、改回首页才是撒谎
+    next_before_id = None if not items else items[-1].document_id
+    return DocumentPage(items=items, has_more=has_more, next_before_id=next_before_id)
 
 
 def _is_plausible_id(value: object) -> bool:
