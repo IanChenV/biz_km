@@ -542,20 +542,28 @@ paths:
   （错误码那一节）**六枚全在**，其中只有 `model_call_failed` 与 `generation_unavailable` 逐行标了
   「今天只在 `error` 帧里，信封里没有它」（步 P 补的那道漏，2026-12-13）；另四枚是 `/v1/search`
   本来就产出的，两处共用同一批名字。**别为问答另起一张码表**：一处的码表分两张，客户端就会有一份过期的副本。
-  **peek 那一支本身只到「现象级」**（2026-12-14 步 S 核覆盖率时炸出来的）：`chat.py:256`
-  （`isinstance(event, RelayFailure)` → `raise event.error`）没被任何用例走过——现有那条
-  `test_missing_generation_credentials_is_an_envelope_not_a_frame` 的失败发生在**起线程之前**
-  （`make_chat` 抛裸 `RuntimeError`），根本不进 relay。所以「首字之前的失败走信封」这句在替身级是
-  **由代码顺序保证、不由用例保证**。要补的是一条「让答案线程第一个事件就投 `RelayFailure`」的用例，
-  不是改判据；属下一轮，别把它读成已验。
+  **peek 那一支现在由用例保证**（2026-12-14 步 X 收口，此前它只到「现象级」）：
+  `tests/test_api_chat.py::test_a_thread_failure_before_the_head_is_an_envelope_with_its_own_code`
+  让答案线程在首帧之前就投 `RelayFailure`（注入闸断在第一行 INSERT 上，抛 `NotFoundError`），
+  断的是**信封且状态码跟着异常本体**（404 不是 500）。配一条
+  `test_the_head_peek_passes_a_head_through_and_refuses_any_other_first_event` 作正对照
+  （`RelayHead` 原样通过 + 别的首事件走 `RuntimeError`）。两格各变异复验：把 `chat.py:256` 的
+  `raise event.error` 换成裸 `RuntimeError` ⇒ 2 failed，红话
+  `{"error":{"code":"internal_error",…}}` / `assert 500 == 404`——**「原样上抛，不翻译」是有牙齿的**，
+  折叠一次就把 404 说成 500。`chat.py` 本体一字未改（补的是覆盖，不是判据），
+  缺失行从 6 降到 3，仍缺的 `283` / `294-295` 在 `_frames`（`take()` 回 None 的空转支、
+  第二次 `RelayHead` 那支），**与 `_await_head` 无关**——别把「peek 那支没覆盖」这句话留在后面。
 - **帧的拼装点全仓唯一**（`api/stream.py:encode_sse`）。终帧键集是 `outcome.column_values()` **现拼**
   而不是抄清单，加一列 `qa_message` 时文档对拍会红；`role` / `ordinal` 两列取自 `qa_message` 而非
   `AnswerOutcome`（共用 `MessageRole.ASSISTANT.value`，不写第二份字面量）。`ping` 帧**有名字无发射点**
   （步 N 两通探针的 raw 注释行均为 0，见 `model-access.md`），单点观测不足以判「上游不会发」。
 - **门禁对 SSE 的四条实测形状**（写错就是静默跳过，不是红）：
   1. `TestClient` 没有 `stream=` 关键字，且它的传输层在 portal 跑完后**一次性交整个响应体**——
-     逐行 `iter_lines()` 读到的「第一个 delta 在第几秒」**不是 TTFB**。要量首字得真起 uvicorn 再
-     `curl -N`，属下一轮（`test_api_chat_server.py` 因此只 report 整段墙钟，不主张首字延迟）。
+     逐行 `iter_lines()` 读到的「第一个 delta 在第几秒」**不是 TTFB**。这条限制本身没变，变的是
+     「有没有别的量具」：2026-12-14 步 X 落了 `src/kb/tools/probe_first_token.py`（真起 uvicorn +
+     `curl -N`，三态退码各拿到真读数），首字节 / meta 帧 / 首个带正文 delta 三个时刻**已有数字**，
+     读数与「首字节不能按 INSERT 次数归因」那条否证在 `rules/model-access.md`。
+     `test_api_chat_server.py` 仍只 report 整段墙钟——**门禁不测时延**（会漂），量时延的是探针。
   2. 生产形状（未捕获异常 → 500 信封而不是 traceback）只在 `TestClient(app, raise_server_exceptions=False)`
      上量得到，默认值 `True` 会把异常抛回测试里（沿用 `tests/test_app.py:107` 的取舍）。
   3. `_live_data_fields` 的流式分支按 `\n\n` 拆帧、只取 `event: done` 的 `data` 键集，并断**恰好一帧**
@@ -586,7 +594,8 @@ paths:
 - **本轮不主张的（范围，不是遗漏）**：并发族——同一会话两个请求撞父行锁、断流后线程仍落账（用户裁决
   整族排除，属下一轮）；答案质量（只断 `[1]` 在场、正文非空、引用可回溯，不断那句话对不对）；
   `stream_aborted` 与降级链的真触发（需上游断流，没量到就不编造条件）；`feedback` 表仍零写者；
-  撤销可见性与 Lite 等价（规矩 13）；TTFB（见上面量具限制第 1 条）。
+  撤销可见性与 Lite 等价（规矩 13）；TTFB（见上面量具限制第 1 条；**2026-12-14 步 X 已由
+  `kb.tools.probe_first_token` 量到，步 P 那一通仍只有整段墙钟**）。
 
 ### 授权写端（P6 第三轮 步 Q：`api/acl.py`）
 

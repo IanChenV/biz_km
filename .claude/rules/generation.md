@@ -159,6 +159,12 @@ key**，见 `.claude/rules/model-access.md`——换端点后**只重认了其�
 「上游不会发」这句话仍未证——思考期的字节间隔在 flash 上是 0.121s、开思考时首字前静默 15.78s，
 两种形状下会不会插注释行没有对照样本，因此条件是「没量到就不发」而不是「量到了不发」。
 
+**上面全是「上游 → 我们」那一段的时钟；「我们 → 客户端」那一段今天也有数了**（2026-12-14 步 X 的
+`kb.tools.probe_first_token`，真起 uvicorn + `curl -N`）：首字节 0.053~0.287s 且与 meta 帧逐字相同，
+首个带正文 delta 1.298~1.866s。别把两段混成一句话——上游的首字超时（`first_token_timeout_seconds`）
+与用户看见的首字之间还隔着一次检索，逐格读数与「首字节不能按 INSERT 次数归因」那条否证在
+`rules/model-access.md`。
+
 以下**仍未实测**：rerank 服务端 `documents` 的条数与长度上限（**通路本身已通**——2026-12-11 换按量计费的普通 key 后
 两条重排路由都拿到了逐位相同的分值，见 `.claude/rules/model-access.md`；token-plan 那把 key 上「五个 rerank 名全回
 `404 Model not exist`」是**换 key 之前**的读数，只留判别方法。未量的是**上限**这一件事本身）。

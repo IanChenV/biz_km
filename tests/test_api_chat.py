@@ -48,8 +48,11 @@ from starlette.testclient import TestClient
 import factories as f
 import kb.db.models  # noqa: F401  # 登记全部模型，否则 create_all 漏表
 from documents_api_support import auth
+from kb.api.chat import _await_head
+from kb.api.stream import RelayDelta, RelayDone, RelayFailure, RelayHead
 from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
+from kb.core.errors import NotFoundError
 from kb.db.base import Base
 from kb.db.models.acl import DocumentAcl
 from kb.db.models.enums import AclSource, MessageRole, PrincipalType, SessionChannel
@@ -250,6 +253,45 @@ class World:
             yield seen
         finally:
             event.remove(self.engine, "before_cursor_execute", note)
+
+    @contextmanager
+    def break_the_first_row_insert(self, error: BaseException) -> Iterator[list[str]]:
+        """让问答侧**第一条 INSERT**（会话行或问题行，谁先来）抛 `error`，回实际被打断的语句名。
+
+        这是「线程已跑起来、`RelayHead` 还没投」那唯一一格的可控缝：那两行是首帧之前的最后
+        一步（`api/chat.py:_settle_turn` 的次序是 会话行 → 问题行 → 首帧），在它们上面失败就必定
+        让线程的**第一个**事件是 `RelayFailure`，不需要睡、不需要猜时序。
+
+        只放一次闸（`fired` 旗标）：同一个异常若在答案行那次 INSERT 再抛一遍，测的就不是
+        peek 那一支而是别的东西了。监听器挂在 engine 上、退出即摘——不留全局 hook。
+        异常**不被 SQLAlchemy 包装**（2026-12-14 量过：从 `before_cursor_execute` 抛出的
+        非 DBAPI 异常原样穿过 `Session.flush()`），所以注入 `AppError` 就能断「状态码来自异常本体」
+        而不是来自 handler 的兜底。
+        """
+        broken: list[str] = []
+        fired = False
+
+        def trip(
+            _conn: Any,
+            _cursor: Any,
+            statement: str,
+            _parameters: Any,
+            _context: Any,
+            _executemany: Any,
+        ) -> None:
+            nonlocal fired
+            head = statement.lstrip().upper()
+            if fired or not head.startswith(("INSERT INTO QA_SESSION", "INSERT INTO QA_MESSAGE")):
+                return
+            fired = True
+            broken.append(head.split()[2])
+            raise error
+
+        event.listen(self.engine, "before_cursor_execute", trip)
+        try:
+            yield broken
+        finally:
+            event.remove(self.engine, "before_cursor_execute", trip)
 
 
 @contextmanager
@@ -668,6 +710,92 @@ def test_missing_generation_credentials_is_an_envelope_not_a_frame(tmp_path: Pat
         assert response.json()["error"]["message"] == _INTERNAL_MESSAGE
         assert _FAKE_KEY not in response.text
         assert world.counts() == (0, 0)
+
+
+def test_a_thread_failure_before_the_head_is_an_envelope_with_its_own_code(
+    tmp_path: Path,
+) -> None:
+    """线程已跑起来、`RelayHead` 还没投就失败：信封（404 `not_found`）而不是 200 + `error` 帧。
+
+    这一格补的是 2026-12-14 步 S 核覆盖率时炸出来的那条欠账：`chat.py:_await_head` 里
+    `isinstance(event, RelayFailure)` → `raise event.error` 那两行**此前没有任何用例走过**。
+    上面那条 500 的失败发生在**起线程之前**（`make_chat` 抛裸 `RuntimeError`），下面那条上游失败
+    发生在**首帧之后**，中间的「线程已经起来、两行还没落住」从来没有被测过——而 `_await_head` 是
+    全仓**唯一**一处「响应开始前还可以改状态码」的窗口，也是唯一会把线程内异常交回 handler 的地方。
+    **由代码顺序保证不等于由用例保证**，这是那条分界线第一次有闸。
+
+    注入点是夹具（一次 engine 事件监听），不是生产故障的形状：生产上走到这里的是「两行写坏 /
+    死锁牺牲 / 连接断」那一族（步 V 在真 MySQL 上量到过 1213 整事务回滚）。本条断的是**出口形状**，
+    三件各挡一种写歪：
+
+    - 状态码与码来自**异常本体**（404 `not_found`）——把它折成 `internal_error` 就把一次 404
+      说成了 500，而这条分支的全部价值就在「不翻译」；
+    - 正文里**一帧都没有**（既无 `meta` 也无 `error`）——证 peek 拿到的第一个事件就是失败，
+      而不是「先流半条再补一帧」；
+    - 问答两行**零落库**——`_run_turn` 的 `session.rollback()` 接得住，账不会留一半。
+    """
+    with build_world(tmp_path) as world:
+        world.arm(0)
+        probe = TestClient(world.app, raise_server_exceptions=False)
+        with world.break_the_first_row_insert(NotFoundError("注入：两行还没落住")) as broken:
+            response = probe.post(URL, headers=world.headers(), json={"question": QUESTION})
+
+        assert broken, "注入的闸没被打到，那一发根本没走到首帧之前"
+        assert response.status_code == 404, response.text
+        assert not response.headers["content-type"].startswith("text/event-stream")
+        assert response.json()["error"]["code"] == "not_found"
+        assert "event: meta" not in response.text
+        assert "event: error" not in response.text
+        assert world.counts() == (0, 0)
+
+
+class _OneEventRelay:
+    """一只只装着**一个事件**的假通道，喂给 `_await_head` 直接读那一支。
+
+    上面那条已把「首帧之前失败 ⇒ 信封」在 HTTP 上证完；这里补的是同一支里**另外两个出口**
+    （拿到非失败事件就返回、拿到别的就报我方顺序 bug）。它们是规矩 21 那一族的形状，
+    从 HTTP 打不进去（要让线程「第一个投 RelayDone」得改生产代码），而 `_await_head` 是
+    模块私有纯函数——直接调它比再造一套夹具诚实。
+    """
+
+    def __init__(self, event: object) -> None:
+        self._event = event
+        self.stopped = False
+
+    def take(self) -> object:
+        event, self._event = self._event, None
+        return event
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def test_the_head_peek_passes_a_head_through_and_refuses_any_other_first_event() -> None:
+    """peek 的三条出口：失败原样上抛、首帧放行、别的东西算我方 bug。
+
+    第二条那句 `raise event.error` **不带 except**：在这里翻译一次，404 就变 500（上面那条 HTTP
+    用例钉的就是它）。第三条的 `RuntimeError` 不进 `AppError` 映射表 ⇒ 生产侧 500 + 日志，
+    这正是规矩 21 要的：越过判据的形状是我方顺序错了，不该伪装成一种客户端能分支的失败。
+    """
+    failure = NotFoundError("编号 7 的会话不存在")
+    with_head = _OneEventRelay(RelayHead(session_id=7, message_id=8))
+
+    assert _await_head(with_head) == RelayHead(session_id=7, message_id=8)  # type: ignore[arg-type]
+
+    for alien in (
+        RelayFailure(failure),
+        RelayDelta("半截正文"),
+        RelayDone(outcome=None, role="assistant", ordinal=2),  # type: ignore[arg-type]
+        None,
+    ):
+        relay = _OneEventRelay(alien)
+        if isinstance(alien, RelayFailure):
+            with pytest.raises(NotFoundError) as raised:
+                _await_head(relay)  # type: ignore[arg-type]
+            assert raised.value is failure
+            continue
+        with pytest.raises(RuntimeError):
+            _await_head(relay)  # type: ignore[arg-type]
 
 
 # --------------------------------------------------------- 流内失败与断流

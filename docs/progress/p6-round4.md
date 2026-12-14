@@ -1,4 +1,4 @@
-# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~W 已交付，X~Y 待办）
+# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~X 已交付，Y 待办）
 
 > 上一轮：`p6-round3.md`（步 N~S 六格）；再往前 `p6-round2.md` + `p6-round2-readings.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（四件范围问题已由用户裁定）。
@@ -15,7 +15,7 @@
 | U | 逐跳谓词竞态：PARSE 的 (a)(b)(c) + CHUNK 的 (b)(c)（`tests/test_ingest_hop_race_mysql.py`） | **已交付且已真跑**（2026-12-14，MySQL 8 格 9.9s + RustFS 14 格 2.1s；读数在下五节） |
 | V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态、1213 环形等待 | **已交付且已真跑**（2026-12-14，三文件 4+6+3 passed + 第 9 格 1 passed；读数在下五节） |
 | W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py`（作业进度窄读） | **已交付且已真跑**（2026-12-14，替身级 27 passed + 真 MySQL 6 passed / 1.61s；**炸出一条在册主张被否证**——见读数之一） |
-| X | TTFB 真量具（`kb/tools/probe_first_token.py`）+ `api/chat.py:256` 补覆盖 | 待办 |
+| X | TTFB 真量具（`kb/tools/probe_first_token.py` + 判定层 `_read` 一份）+ `api/chat.py:256` 补覆盖 | **已交付且已真跑**（2026-12-14，离线 78 + chat 新增 2 passed；真上游三通拿到退 0/1/2 各一发；**首字节与 meta 帧逐字相同**；`--reuse-session` **否证了首字节的 INSERT 归因**；`chat.py` 一字未改） |
 | Y | 文档闭环 + teardown 复核 | 待办 |
 
 ---
@@ -526,6 +526,165 @@ CLAUDE.md 规矩 11 与 `.claude/rules/*` 反复写的那句「**枚举列的读
 - 不主张 MySQL 8.4 之外的版本；不主张「非严格模式部署上就是这个形状」（1265 那一格证的是**默认
   严格模式拒绝写入**，非严格模式的空串是**另一条**用例用 `set session sql_mode` 造出来的）。
 
+## 步 X 的前置与量具
+
+四样前置第一次同时在场（前三轮的 `*_server.py` 走的是整套 `make up-local-stack`，本轮只缺一员）：
+
+| 依赖 | 来源 | 本轮读数 |
+|---|---|---|
+| MySQL 8.4 | 主栈容器 `kb-mysql`（复用，未新起） | scratch 库 `kb_p6r4`（步 W 升到 head 的那份） |
+| RustFS | 主栈 `kb-rustfs` @ `127.0.0.1:9000` | 桶 `kb-stepx-ttfb` |
+| Milvus v2.6.8 standalone | **只跑第二个 compose project**（`docker/milvus.yml`，自带 etcd + rustfs + standalone） | `http://127.0.0.1:19530`，集合 `xprobe_ttfb` |
+| 百炼 | 探针自己经 `.env` 读到（口径 2），代理不读不回显 | 进程环境只 export MySQL / S3 / Milvus 三组 |
+
+不起整套隔离栈是判定不是省事：本轮缺的只有索引那一员，MySQL 与对象存储主栈里就有真值。**代价写在
+文末运维账**——拆栈要拆两个 project，且第二个的 `down` 必须带同一套插值变量。
+
+**两条处方形状相反，别猜**：
+
+- **桶要自己建**。`api/documents.py:30` 明写「不建桶（`s3.ensure_bucket` 仍零生产调用方），桶由部署侧
+  预置」，所以 `--seed` 真上传之前必须先 `ensure_bucket`，否则第一发是 502 而不是 200。本轮由 `/tmp`
+  里的一次性前置脚本建（探针自己不建，它只管问答那一发）。
+- **集合不许手建**。`services/indexing/vectorize.py:235` 的 `ensure_collection` 由 EMBED 跳自建；
+  手建等于绕开「声明维度与实际向量长度对不上」那条真会炸的路径，量到的就不是生产形状。
+
+坐标也由脚本灌（`tenant 990115` / `user 59` / `kb 156 报销与出差`）——**探针刻意不建租户**，
+`check_coordinates` 只读不写，三枚窄 SELECT 各取 `id`。另建一枚空库 `kb 157` 专为退 1 那一发。
+语料是四节「差旅与报销制度」的 markdown，真跑切成 **3 块**（`version_id=95`、`is_active` 全 1、
+ordinal 0..2、估算 token 244；`document.title` 落的是文件名 `kb_stepx_corpus` 而不是正文首标题，
+那是受理层的标题口径，本轮未查）。
+
+## 步 X 的读数之一：首字节与 meta 帧逐字相同——这把尺子的要害成立
+
+退 0 那一通（`--seed` + `--repeat 3`，每发新会话）。readyz 2.77s（**不计入任何时刻**）；
+灌种子 HTTP 200 → document 12131 / version 95 / `status=parsing`；排空
+`rounds=60 claimed=6 succeeded=6 failed=0 reclaimed=0 aborted=0`——回库点名正是
+parse / acl_recompute / chunk / embed / index / acl_recompute 六条（`id 12210..12215`），
+**步 K 补的那三条排点第一次以真行形状对上**，且 `acl_recompute` 两条各 1 次尝试全成功。
+
+| 发 | 首字节 | meta 帧 | 首个带正文 delta | 末帧 | meta→正文 | delta 帧 | 正文字符 | 字节 |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 0.287 | 0.287 | 1.866 | 2.906 | 1.579 | 37 | 141 | 2967 |
+| 2 | 0.053 | 0.053 | 1.395 | 2.460 | 1.342 | 36 | 141 | 2935 |
+| 3 | 0.056 | 0.056 | 1.298 | 2.224 | 1.242 | 33 | 138 | 2821 |
+| 聚合 | 0.053 / 0.056 / 0.287 | 同左 | 1.298 / 1.395 / 1.866 | 2.224 / 2.460 / 2.906 | — | — | — | — |
+
+（聚合三列依次是 min / median / max。）
+
+- **三发的「首字节」与「meta 帧」逐字相同**。这不是巧合而是可核对性：`_run_turn` 的次序是
+  「会话行 → 问题行 → `RelayHead` → `run_answer`」（`api/chat.py:352`），首字节就是 meta 帧的第一枚
+  字节。报告里并列这两列**就是为了证这件事**——它一旦不等，说明有别的帧抢在 meta 之前落地，那是契约变更。
+- 于是「首个带正文 delta」才是业务意义上的 TTFB；「首字节」量的是响应头之后的第一段字节，**不含上游**。
+- run 1 的 0.287s 比后两发高一个量级，**未拆开归因**（首发的连接与线程池预热是最省的猜想）。
+  只能写成观察，不能写成「首热 = 230ms」。
+- `meta→正文` 1.24~1.58s 是「检索 + 生成首字」的**合计**，本探针拆不开两者。对照上一轮
+  `/v1/search` 端到端 9 发的 0.372~2.000s（`rules/model-access.md`），两个区间**重叠**——
+  所以这组数**不支持**「生成首字另外加了一秒」这种读法，减法不是归因。
+
+## 步 X 的读数之二：少一行 INSERT，首字节没有可辨变化
+
+`--reuse-session` 让第 2、3 发带上首帧的 `session_id`，服务端因此不写会话行、只写问题行
+（readyz 2.71s，同库同语料）：
+
+| 发 | 首字节 | 首个带正文 delta | 末帧 | meta→正文 | delta 帧 | 字符 | 字节 |
+|---|---|---|---|---|---|---|---|
+| 1（新会话） | 0.138 | 1.572 | 2.592 | 1.434 | 38 | 139 | 2987 |
+| 2（续聊） | 0.060 | 1.259 | 2.240 | 1.199 | 35 | 141 | 2903 |
+| 3（续聊） | 0.076 | 1.492 | 2.581 | 1.417 | 41 | 163 | 3204 |
+
+续聊两发的首字节（0.060 / 0.076）与上一通首问的第 2、3 发（0.053 / 0.056）**同量级且分不出高低**。
+所以探针 docstring 第 1 问那句「首字节是两行 INSERT + 线程调度 + 帧装配的成本」里，
+**「两行 INSERT」不是可分辨的那一份**——少掉一行，首字节不动，它量到的更像「起线程 + 拿一次连接」
+的下界（几十毫秒级）。按「量到主张不成立就改文档不改代码」处置：docstring 那句话已加上这条否证，
+并把「成本」降格为「包含但不主导」。**逻辑一字未动**（这是读数层的措辞，不是判据）。
+
+## 步 X 的读数之三：三态退码各一发真读数
+
+验收项「报三态与退码」到位——**0 / 1 / 2 三个真退码都拿到了，且 1 与 2 不合并**：
+
+- **退 2（前置不齐）**：把 `MYSQL_PASSWORD` 指成空口令撞主栈 ⇒
+  `前置不齐：数据库读不通 -> OperationalError`。它同时反证 preflight 的另外三支（无 curl /
+  `--repeat < 1` / `DASHSCOPE_API_KEY` 空白）都没拦下这一发，也就是**那一串次序是真跑出来的**，
+  不是只写过没跑过。`Settings` 构造期被拒与空 key 两支是同一分支族，本轮**没有单独跑到**——
+  别把「退 2 拿到了」读成「退 2 的三支都拿到了」。
+- **退 0（VERDICT ok）**：上面读数之一那一通。
+- **退 1（VERDICT refused）**：打空库 `kb 157`（有主体、有租户、零内容）——
+  `run 1: refused | 首字节 0.145s | meta 0.145s | 首个正文 delta —— | 末帧 0.725s | delta 帧 0 |
+  正文字符 0 | 字节 430`，注话逐字是「只有终帧没有正文 delta ⇒ 这一发是拒答，第二问未量到
+  （该查索引里有没有可召回的内容，不该查帧装配）」。**这条兑现了口径 4**：拒答不是失败，
+  也**不许**写成「端点不发 delta」——端点发了 meta 与终帧（430 字节在场），只是没有内容 delta。
+  未量到的那一列在报告里是 `——` 而不是 0（`aggregate_of` 让空列整列消失）。
+
+**量具的离线面**：`probe_first_token_read.py`（判定层，纯函数）+ `probe_first_token.py`（触网层 + CLI），
+78 条离线用例（`tests/test_tools_probe_first_token.py`）。拆两份的方向与 `probe_chat_model` /
+`probe_chat_read` 一致——依赖单向，判定层不 import 通路层，入口再导出公开名。
+**触网那四段（`spawn_server` / `run_streamed` / `upload_seed` / `run_worker_drain`）没有离线覆盖**，
+这是范围不是遗漏（口径 6：不进 `make test`）。
+
+五格变异各故意弄红一次并**按校验和复原**（新文件未跟踪，`git checkout` 接不住——见运维账）：
+
+| 变异 | 红在哪条 |
+|---|---|
+| 空串 delta 当「带正文」 | 2 failed（`test_an_empty_delta_is_not_the_first_content_delta` + `test_a_delta_without_a_text_key_reads_as_empty`） |
+| 拒答并入断流（`REFUSED` → `ABORTED`） | 2 failed（判定那条 + 报告注话那条） |
+| 聚合空列填 `(0,0,0)` | 1 failed（`test_a_column_without_any_reading_disappears_instead_of_being_zero`） |
+| 退 2 并入退 1 | 1 failed（`test_the_exit_code_separates_did_not_measure_from_could_not_run[outcomes6-2]`） |
+| 偶数中位数取上中位 | 1 failed（`test_the_median_averages_the_two_middle_values_of_an_even_run`） |
+
+**五格各红在自己的用例上、互不重叠**——这是「报告看起来合理但数字是错的」那一族 bug 唯一的防线。
+
+## 步 X 的前半：`chat.py:256` 从「由代码顺序保证」升成「由用例保证」
+
+两条新用例（`tests/test_api_chat.py` 23 → **25 passed**）：
+
+- `test_a_thread_failure_before_the_head_is_an_envelope_with_its_own_code`——让答案线程在**首帧之前**
+  就投 `RelayFailure`（注入的闸断在第一行 INSERT 上，抛 `NotFoundError`），断响应是信封且
+  **状态码与 code 跟着异常本体**（404 而不是 500）。
+- `test_the_head_peek_passes_a_head_through_and_refuses_any_other_first_event`——正对照
+  （`RelayHead` 原样通过）加「别的的首事件一律拒」，钉的是那条 `RuntimeError`（规矩 21：它不进
+  `AppError` 映射表 ⇒ 生产侧 500 + 日志）。
+
+两格变异复验（改完立刻 `git checkout --` 复原，`chat.py` 与 HEAD 逐字一致）：
+
+- 把 `raise event.error` 换成裸 `RuntimeError` ⇒ **2 failed**，红话逐字
+  `AssertionError: {"success":false,"data":null,"error":{"code":"internal_error","message":"服务内部错误"}}`
+  / `assert 500 == 404`（`tests/test_api_chat.py:744`）。**这一格就是那条主张的牙齿**：
+  「原样上抛，不翻译」如果被折叠，404 就说成了 500。
+- 删掉「首帧之前投了别的东西」那一支 ⇒ **1 failed**，红话 `DID NOT RAISE RuntimeError`。
+
+**`src/kb/api/chat.py` 一字未改**——这一步补的是覆盖，不是判据。`chat.py` 的缺失行从 6 降到 **3**
+（`110 stmts / 3 miss / 97%`），仍缺的 `283` 与 `294-295` 在 `_frames` 里（`take()` 回 None 的
+空转支、以及「第二次 `RelayHead`」那支），**与 `_await_head` 无关**——别把「peek 那支没覆盖」
+这句残留到本轮之后。
+
+## 步 X 的门禁与配额表
+
+- `ruff check src tests` 全过；`ruff format --check` **355 files already formatted**（352 → 355 =
+  探针两份 + 用例一份）；`mypy src` **no issues in 178 source files**（176 → 178 是本步那两个新文件）；
+  `make test` = **5300 passed / 15 skipped**（步 W 之后 5220 / 15 ⇒ **+80 passed、skipped 一字未动**：
+  78 格离线判定 + 2 格 chat 新用例，本步没有新增受门控的文件，所以那条「有意静默」这次不在场）。
+  计数是口径、墙钟不是：同一份树两通 **77.52s / 154.16s**（后一通与拆栈并发跑）。
+- **三张 AST 配额表一字未动**：`git status --short` 里 `tests/test_app.py` /
+  `tests/test_workers_claim.py` / `tests/test_process_worker.py` **都不出现**，`src/kb/` 只有两枚
+  `??` 的新工具文件——本步业务侧零改动，HTTP 提交点仍是两处、worker 提交点仍在 `workers/` 里。
+  配额表不红，因此这里不需要「各故意弄红一次复验」（那是步 W 加端点时的验收项 3）。
+
+## 步 X 未验 / 不主张
+
+- **这不是容量结论，也不是 P50**。三发同库同问句、本机回环、同一个上游档位；`--repeat` 抬到几十
+  才谈得上分位数，本轮没做（口径 3）。
+- **首字节的构成拆不开**：读数之二只证「少一行 INSERT 不改变它」，**没有**证「它主要是线程成本」——
+  要给这一格上机器，得在 `api/chat.py` 里加计时点，那是改代码，本轮不做。
+- **检索与生成之间的缝没有**：`meta→正文` 是合计。别拿它减去上一轮 `/v1/search` 的数当「生成首字」——
+  两次跑的上游负载、语料、集合都不一样，区间还重叠。
+- **退 2 只跑到三支里的一支**（库读不通）；`Settings` 构造期被拒与 `DASHSCOPE_API_KEY` 空白两支
+  有离线用例、无真跑读数。
+- **`STREAM_ERROR` 与 `NOT_SSE` 两态本轮没有真样本**（要上游流内失败 / 首字之前失败各造一发）。
+  离线用例覆盖了判定，真依赖上没量到就不写。
+- **退 1 那一发用的是空库**，不是「有内容但召不回」——后者要权限或质量条件，本轮没造。
+- 不主张撤销可见性与 Lite 等价（规矩 13）；不主张答案质量（探针只报字符数与帧数，正文不回显，口径 5）；
+  不主张 `ping` 帧会被上游触发（`model-access.md` 那条「有名字无发射点」未变）。
+
 ## 运维账与流程账（不是本轮交付，但本轮读到）
 
 - 主栈 `kb` 库**落后 head 四枚迁移**（本轮用的 `kb_p6r4` 是新升到 head 的）。
@@ -536,6 +695,31 @@ CLAUDE.md 规矩 11 与 `.claude/rules/*` 反复写的那句「**枚举列的读
   形状与步 U 那次「文件头状态行漏改」同源：**索引里同一个事实写了两处，而改的时候按上次的记忆只动了一处**。
   往后的做法：改 `docs/progress.md` 时把两张表**当一处改**，或在台账里给「待办」那句留一个
   跨文件可 grep 的哨兵（本轮没加闸，属步 Y 的判定）。
+- **本轮欠的那笔「代价」已付：拆栈要拆两个 project**（2026-12-14 步 X 收工跑完，兑现上面
+  「步 X 的前置与量具」那句承诺）。`docker compose ls -a` 里本轮起过的是
+  `kbstepx-srv`（config `docker/milvus.yml`），主栈 `biz_km` 与别家 worktree 的 `kbrj` 一字未动。
+  `down` 必须带**同一套插值变量**（`-p kbstepx-srv --env-file /tmp/kb_stepx_milvus.env`）——
+  少了它插值出不来，红话指向卷而不是指向你没带 env。三件容器 + `kbstepx-net` 一并清掉。
+  **`down` 不删命名卷**：`kbstepx-srv_{etcd_data,milvus_data,rustfs_data}` 三枚在 `down` 之后仍在
+  `docker volume ls` 里，要 `docker volume rm` 指名（上面那笔「孤儿」教训原来不只网络一种形状）。
+  **清 `/tmp/kb_stepx_*.env` 排在拆栈之后**（`rules/environment.md` 步 S (d) 那条：compose 已把
+  `.env` 的值注入容器 config，插值期还要读它）。
+- **未跟踪文件的变异复验接不住 `git checkout --`**（2026-12-14 步 X 踩到，流程债）：
+  `probe_first_token_read.py` 当时是 `??`，`git checkout -- <file>` **静默无操作**——不报错、也不还原，
+  症状是五格变异叠在同一份文件上跑（FAILED 列表出现「上一格的用例也红了」的串味）。
+  改用「反向字符串替换」复原又撞上第二件事：**撤销锚点在变异之后不再唯一**（把 `REFUSED` 改成
+  `ABORTED` 后，那句锚点有两处匹配），于是复原中断在中途，落出 `return Outcome.ABORTED` 这种
+  既非基线也非变异的第三种形状。**往后的做法**：变异前 `cp` 一份基线到 `/tmp`，每格跑完 `cp` 回去并
+  **比 sha256**（`git diff --quiet` 对未跟踪文件同样无效，不能当校验）。tracked 文件仍走
+  `git checkout --` + `git diff --quiet` 复验（本轮 `chat.py` 那两格就是这么收的）。
+- **`ingest_job` id 12196 那行 `status=''` 已归因**（不再是未知现象）：那是步 W 的用例用
+  `set session sql_mode=''` 造出来的脏行（同库 `kb_p6r4`，见上面「步 W 未验」最后一条），
+  不是 MySQL 8.4 自己把枚举列写成空串。步 X 清坐标时顺手回读撞到它，所以在这里点名挂着，
+  免得下一轮把它当新现象再查一遍。**它仍在库里**——scratch 库随拆栈一起处理，不做定向清理。
+- **把 stderr 丢进 `/dev/null` 的查询不是「空结果」而是「没查」**（步 X 同一条流程债）：
+  一次 `docker exec mysql mysql -e ...` 里 `chunk.document_version_id` 拼错列名，
+  真话是 `Unknown column ...`，被 `2>/dev/null` 吞掉后读成「库里没有块」，进而差点把
+  「语料切出 3 块」这条读数写成 0。此后跑真库对账一律**不吞 stderr**，且先 `describe` 再取列。
 - **`CLAUDE.md:197` 那句「未收口条目不在文件末尾」对 `ingest.md` 不成立**（它的
   「### 仍未落的」就是最后一节，2026-12-13 步 I 起就这样）。本轮照它所属小节续写，没做搬迁；
   要么改 CLAUDE.md 那句措辞、要么把 ingest.md 那节挪进正文，属步 Y 的判定。
