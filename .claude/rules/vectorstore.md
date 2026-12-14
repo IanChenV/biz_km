@@ -72,6 +72,15 @@ IR 交给分块会先静默产出一批缺块草案，再在最难归因的地�
 （`.env*` 对代理禁读）。走的是 `Settings` → `from_settings` 这条生产路径，环境变量压过 `.env`
 （pydantic-settings 的 os env 源优先级高于 env 文件），所以被验证的是客户端与语义，不是某个固定桶。
 
+**重放覆盖在真桶上的读数（2026-12-14 步 U，`tests/test_storage_rustfs.py::test_ir_replay_overwrites_and_a_stale_location_fails_loud`）**
+：同 `ir/{tenant}/{document}/{version}/ir.json` 写第二坨**等长而不同摘要**的 IR，实测
+键不变、列举只剩一个对象、`version_id is None`；带旧坐标的 `load_ir` 报 `IrIntegrityError`
+（409 `ir_integrity_error`）且文案点名**摘要**而不是长度——「先校验后交付」在真服务端成立，
+不是桩件的性质。这条替 `docs/progress/p6-round2.md:225` 那一格拿到读数，也是 PARSE 租约易主后
+「赢家覆盖同一对象」的存储侧半截（库侧那半在 `tests/test_ingest_hop_race_mysql.py` 第 3 格）。
+**等长是前提而不是巧合**：两版正文做了等长替换，否则长度闸门会替摘要闸门说话，那条断言就没信息量——
+改样本时要一起改（用例里有红话兜着）。
+
 2026-12-13 的 L2 让共享门控 `tests/server_gate.py:module_gate` 多了一个**可选**的 `s3_access_key`
 前置：整链用例要在导入期把「凭据没配」说成「凭据没配」，而不是等 `ObjectStoreConfig.from_settings`
 在装配根抛 `ValueError`。口径不变——**门控判的是配了没有，不是连得上没有**，所以 RustFS 容器停了

@@ -187,3 +187,26 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
   并带上两条已有读数：0001→0005 在真 MySQL **8.4.13** 上整链真跑过（步 L 的 L3，隔离库
   `kb_mig_probe`），0004 的 1364 与 0005 的「末尾追加连 `ALGORITHM=INSTANT` 都接受」都是那一次量的
   ——**「首稿说 INSTANT 不行」是 8.0 的印象，已被推翻**，别再抄进新迁移的 docstring。
+
+### P6 第四轮 步 U 零迁移，但量到了一张「外键拓扑」的账
+
+本轮六步（含新端点 `GET /v1/jobs/{job_id}`）**零 DDL**，head 仍是 `0005_job_rejected_status`；
+零的理由与第三轮那条同形（缺的是写者与读端，不是列）。真正落进这一节的是**另一类事实**：
+2026-12-14 从真库 `information_schema.key_column_usage` 数出的外键全集是**七条**，其中
+
+- **`document` 与 `document_version` 互为父子**（`fk_document_version_document_id_document` +
+  `fk_document_current_version`）。这不是命名问题：环的存在意味着「反向加锁在库里是可达的」，
+  而 `activation.py:27-29` 那句成文锁序只写了两元；
+- 另五条挂在 `acl_grant` / `document_acl` / `chunk` / `ingest_job`（两枚）上。
+  **`chunk` 与 `acl_grant` 从没出现在任何锁序叙述里**，这一格的读数（未提交子行 INSERT 会锁住父行）
+  canonical 写在 `rules/indexing.md` 的「逐跳谓词竞态的真库读数」，本处只留指针。
+
+对**写迁移**的直接含义有两条：
+
+1. **加表或改列时，`document ↔ document_version` 那一环不能拆一半。** 只 drop 其中一条外键会让
+   另一条的降级语句指向已不存在的父键（`1553 / 3730` 那一族的变体），而离线双流对拍**读不出运行期的
+   锁行为差异**——它比的是 DDL 文本，不是 InnoDB 的加锁次序。
+2. **新外键会自动带上这条隐式父锁，且它不报错、只是等待。** 生产 `innodb_lock_wait_timeout = 50`
+   （本轮实测值），所以「多一条 FK」在纸面上是一次约束、在并发上是一次**跨表阻塞面**。
+   `tests/test_ingest_hop_race_mysql.py` 把该值压到 2 秒：那是防挂死，不是防错。
+   按 `NAMING_CONVENTION` 的 `fk_` 模板点名字，别让它落 `*_ibfk_N`（同上「约束名只由模板推」那一节）。

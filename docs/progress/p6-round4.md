@@ -1,4 +1,4 @@
-# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T 已交付，U~Y 待办）
+/# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T 已交付，U~Y 待办）
 
 > 上一轮：`p6-round3.md`（步 N~S 六格）；再往前 `p6-round2.md` + `p6-round2-readings.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（四件范围问题已由用户裁定）。
@@ -12,7 +12,7 @@
 | 步 | 交付物 | 状态 |
 |---|---|---|
 | T | 两个真子进程常驻 worker 并跑（领取不相交 / SIGTERM / 崩在半路的租约 / 死库退 0）+ 进程内双持有者心跳 | **已交付且已真跑**（2026-12-14，两文件各 4 passed；读数在下三节） |
-| U | 逐跳谓词竞态：PARSE 的 (a)(b)(c) + CHUNK 的 (b)(c)（`tests/test_ingest_hop_race_mysql.py`） | 待办 |
+| U | 逐跳谓词竞态：PARSE 的 (a)(b)(c) + CHUNK 的 (b)(c)（`tests/test_ingest_hop_race_mysql.py`） | **已交付且已真跑**（2026-12-14，MySQL 8 格 9.9s + RustFS 14 格 2.1s；读数在下五节） |
 | V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态 | 待办 |
 | W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py` | 待办 |
 | X | TTFB 真量具（`kb/tools/probe_first_token.py`）+ `api/chat.py:256` 补覆盖 | 待办 |
@@ -159,6 +159,118 @@ object_schema / object_name`——**没有 `lock_table` / `lock_index`**。
   （归属史三条 + 那条闭合等式），不是靠探针；探针的作用是回答「断言为什么不写成 `claimed == N*R`」。
 - ACL_RECOMPUTE 的 handler 在子进程里跑通了，但**没量它的业务结果**（`document_acl` 的行数、
   `acl_version` 的推进）——那一格归步 V（同键 grant 的 next-key 主张）。
+
+## 步 U 的前置与量具（首跑 306 秒，最后 9.9 秒——三笔都修在量具上）
+
+- 真 MySQL **8.4.13** 隔离库 `kb_p6r4`（主栈 `kb-mysql` 容器仍在，凭据按步 T 那条取法：
+  `docker inspect` 的 `Config.Env`，**不读 `.env`**，只印长度）。租户哨件 `990_102`，
+  autouse `clean` 按它外键次序清场，别家库与租户一字不碰。
+- 连接一律 `poolclass=NullPool`（「一个 Session 一条物理连接」是事实而不是假设），
+  交错靠**真线程**——顺序执行里不存在「阻塞中」这个状态，所以第 1、2、3、5 格必须跨线程。
+- **首跑三笔量具错，各自的红话都指向别处**（记下来是因为下一份并发文件一定会重踩）：
+  1. `set session innodb_lock_wait_timeout = 2` 挂在 Session 上——`NullPool` 下 `commit()` **真的关掉
+     连接**，那句设置活不过第一次提交（本该两秒返回的 1205 等了二十几秒）。改成挂引擎的 `connect`
+     事件（`_pin_lock_wait`），覆盖此后每一条物理连接。顺带一条：`set session …` 不是表读，
+     **它不建立读视图**（读视图在本事务第一次一致读时才建）——第 6 格靠这个分别，所以监听里
+     不能「连上就先 SELECT 一下」。
+  2. 用例末尾的 `.close()` 在中途失败时执行不到，未关的 Session 是一条活连接挂着未提交事务，
+     下一格的清场 `DELETE` 等满锁超时 ⇒ **7 格跑成 306 秒**。登记在案（`_OPEN`）+ teardown 统一收尾。
+  3. `storage.on_ir_stored = event.set`——那根缝递的是对象键而 `Event.set` 不收参数，
+     `put_object` 里抛 `TypeError`，主线程只等到 `wait()` 超时；红话是「交错没摆出来」，真因在量具上。
+     包一层 `_flag_stored(event)`。同类一条：`_ThreadRun(...).finish()` 忘了 `start()` 会让 `join()`
+     抛 `RuntimeError`，**读数字段整段丢失**——补了 `start_and_wait()`。
+- 分档按前提 1 收：PARSE (c) 的「重放覆盖同一 IR 对象」要对象存储，**没塞进 `*_mysql.py`**，
+  另有一格落在 `tests/test_storage_rustfs.py`（该文件从 13 条到 **14 passed / 2.13s**）。
+- **一次反证**（验收项 6 的形状）：把 `MYSQL_PORT` 指到不存在的 13399 ⇒ 该文件 **8 errors**（不是 skip），
+  红话是 `(2003, "Can't connect to MySQL server … [Errno 61] Connection refused")`，来自 `engine` 夹具。
+  两文件合跑 **22 passed / 11.31s**（8 + 14）。
+- **`src/kb/` 一字未动**：本步只加用例、加文档。三张提交点配额表
+  （`test_app.py:396-407` / `test_workers_claim.py:2057-2064` / `test_process_worker.py:1427-1451`）
+  与 `test_job_chain_closed.py` 的根集因此不必改——新增的是**只读交错**的测试，不是一个新写者。
+  默认门禁从 5192 passed / 10 skipped 变 **5193 passed / 11 skipped**：+1 是状态机那格新用例，
+  +1 是本文件的模块级 skip（规矩 24：skipped 涨了要看明细，别把它读成「少跑了一条」）。
+- 一条**不主张**的观察：探针里见过一次 `pymysql.err.InternalError: Packet sequence number wrong`
+  （从 1205 之后的 `rollback()` 抛出）。八格真跑没再出现，**不作为读数**，也不去 catch 它。
+
+## 步 U 的读数之一：不取 `FOR UPDATE` 不等于非阻塞
+
+第 1 格（A 按住版本行不提交，B 跑 PARSE）实测 `waited_seconds=2.03`、
+`raised=OperationalError`（1205）。第 5 格同形：A 写完块没提交，B 写同一批 ordinal 是
+**等锁等到超时（1205）而不是撞唯一索引（1062）**，`waited_seconds=2.02`，等待期间库里 `rows_after=2`
+——那两行是 A 的，B 一行都没落。**「这一跳刻意不取锁，所以它不会被并发卡住」是错话**：
+`hop_parse` / `hop_chunk` 的 docstring 只说了不取 `FOR UPDATE`，没说不阻塞，而生产默认是 **50 秒**。
+
+## 步 U 的读数之二：状态谓词挡住的是倒退，不是等待
+
+第 2 格（A 在 B 等锁期间把档位推到 `indexing` 并提交）：B 的 UPDATE 拿到行锁后**重新求值** WHERE，
+`status IN (入口集)` 匹配 0 行，回滚后 IR 那三列一个字节都不是 B 写的（`recorded=None`）——
+那句谓词是真闸门。**但回读报了错名字**：`reason=ir_not_ours`，而库里 `in_db=indexing` 说明
+真实原因是「档位被推走了」。这是规矩 10「码之间不许互相顶替」的**实测例外**，
+顶替发生在**读视图层**（B 的普通 SELECT 仍看见旧快照），不在 handler 的分支层——
+分支顺序没错，喂给它的数据是旧的。后果要认账：写侧安全，错的只有分诊方向；
+要拿新档位只能 `FOR UPDATE` + `populate_existing`（规矩 15），而本跳刻意不取锁。
+**本轮不改判据**，口径回填在 `rules/indexing.md`。
+
+## 步 U 的读数之三：租约易主后，赢家的字节与恰好一条下游
+
+第 3 格（注入时钟推过 `CLAIM_TIMEOUT_SECONDS` 造易主）：输家 `loser=LeaseLostError`；
+桶里同一对象被写两次（`ir_writes=2`，赢家**覆盖**）；下游只剩一条 CHUNK，键 `chunk:36:a2`
+（**attempt=2**——轮次段取自 job 行，不是写死第一轮，`rules/ingest.md` 那条第一次有真库读数）。
+换字节用的是**等长替换**，所以「列里的摘要等于桶里那份字节」这一断言没有长度闸门可藏。
+
+## 步 U 的读数之四：外键的隐式父锁——那句锁序只有半截成文
+
+第 4 格是本轮计划前提 6 那笔「未成文半截」的第一次读数，也是全清单最意外的一格：
+**没提交的 PARSE 事务挡住的不是版本行，还有它一列都没写过的 `document` 主行**
+（`waited_seconds=2.05`；A 回滚后同一语句 `after_rollback=0.025` 通过——归因清楚，挡它的就是那个事务）。
+机制不在 `hop_parse` 里，在外键：一条**未提交的子行 INSERT** 会在被引用的父行上取锁，
+而 PARSE 结算排的是 CHUNK 那条 `ingest_job`（`fk_ingest_job_version_id_document_version`）。
+2026-12-14 从 `information_schema.key_column_usage` 数出的全集是七条，其中
+**`fk_document_current_version` 与 `fk_document_version_document_id_document` 让
+`document` 与 `document_version` 互为父子**——`activation.py:27-29` 那句「全局锁序
+`document → document_version`」只是两元，`chunk` / `acl_grant` 从没出现在任何锁序叙述里。
+
+**后果不是死锁而是分叉**：`store_raw` 在那条 `UPDATE document` **之前**，回滚够不到桶
+⇒ 桶里是 RAW_B 而 `file_sha256` 仍是 RAW_A 的摘要，此后 `load_raw` **恒 409**
+（实测断的是报错文案点名**摘要**而不含「长度」——等长样本让摘要闸门单独说话）。
+今天产不出这个形状（`intake` 恒 `version_no=FIRST_VERSION_NO`，没有第二版的写路径），
+属「同一文档重传成新版本」那一天。**锁模式（S / IX）没有直读**——
+`performance_schema.data_locks` 对 `kb` 账号是 1045，只主张「效应 + 归因」这两件。
+**1213 环形等待一次都没量到**（八格全是单向等待），指名步 V。
+
+## 步 U 的读数之五：CHUNK 的交错撞法分三层，重放是全复用
+
+第 6 格（B 的读视图在 A 提交前建立）：B 按「库里一块都没有」算 reconcile，等 A 释放后**插入**才撞
+`code=1062 / index=uq_chunk_version_ordinal`，`rows=2`。这是前提 6 里最硬那一格的**第一次读数**，
+按裁决**只测不修**。第 7 格给出处境的下一拍：1062 之后开新事务重放同一份计划，
+`reused=2 / inserted=0`，主键一字不动（reconcile 在新读视图下认得出那些行——
+`chunk.id` 是 Milvus 主键，复用不是优化而是必需）。第 8 格证 CHUNK 结算的原子性：
+「块翻回不可见」与「EMBED 排出去」在**同一个提交**里，提交前另一条连接两件都看不见、
+提交后同时看见（`window_opens=chunk committed`，`window_closes=EMBED settle（本档未量）`）。
+
+RustFS 那一格（PARSE (c) 的存储侧半截）：同键写第二坨等长而不同摘要的 IR，实测**键不变、
+列举只剩一个对象、`version_id is None`**，带旧坐标的 `load_ir` 报 `IrIntegrityError`
+（409 `ir_integrity_error`）且文案点名摘要——「先校验后交付」在真服务端成立，不是桩件的性质。
+
+## 顺带补的一格状态机用例（替身级）
+
+`tests/test_ingest_states.py::test_a_settled_version_cannot_be_carry_back_into_chunking`
+（该文件 47 → **48 passed**）：`entry_states(CHUNK) == {parsing, indexing, failed}` 与
+`exit_states(EMBED) == {ready}` **不相交**，所以已放行档位推不回 CHUNKING（409 而不是静默重切）。
+字面边集一字未动——这是判定不是遗漏，理由写在 `rules/ingest.md` 的新那一格。
+
+## 步 U 未验 / 不主张
+
+- **只拿并发读数，不改并发判据**：`ir_not_ours` 顶替 `status_advanced`、交错撞 `uq_chunk_version_ordinal`
+  两笔都不修。前者要 `FOR UPDATE` + `populate_existing` 才治得了，而那等于推翻「本跳不取锁」的取舍；
+  后者要成文的锁序，而锁序的另一半今天才有第一条读数。
+- **1213 环形等待没量到**（八格全是单向等待）；`document ↔ document_version` 互为父子的成环路径
+  要另一族用例，**指名步 V**。
+- 外键锁的**模式**未直读（1045），只主张效应与归因。
+- 「CHUNK 翻不可见 → EMBED 结算翻回可见」那个窗口的**长度**在本档只证到提交边界，
+  真 EMBED 结算那一半属 `*_server.py`（规矩 13 的撤销可见性另说，本文件不主张与 Lite 等价）。
+- 八格只到 MySQL **8.4.13** 一个版本；不主张 8.0 同样（50 秒默认值与锁等待的边界会挪）。
+- 探针不入库（`/tmp/p6r4_probe_*.py` 用完 `rm -P`）；可复现性靠八格断言，不靠探针。
 
 ## 运维账（不是本轮交付，但本轮读到）
 

@@ -35,7 +35,7 @@ from kb.services.parsing import digest_document, normalized_text
 from kb.services.parsing.encoding import DecodedText
 from kb.services.parsing.markdown import parse_markdown
 from kb.services.storage.config import ObjectStoreConfig
-from kb.services.storage.ir_store import IrLocation, load_ir, store_ir
+from kb.services.storage.ir_store import IrIntegrityError, IrLocation, load_ir, store_ir
 from kb.services.storage.raw_store import (
     RawIntegrityError,
     build_raw_object_key,
@@ -74,6 +74,11 @@ def demo():
     return "代码块也要进 IR"
 ```
 """
+
+#: 与 SOURCE **逐字节等长**的另一版：两处替换各换四个字（UTF-8 下各 12 字节），markdown 结构一字
+#: 不动。等长是刻意的——`load_ir` 先比长度再比摘要，长度若不同就永远走不到摘要那一问，而 PARSE 重放
+#: 恰好就是「长度可能相同、内容一定不同」那一族（改几个字的重新导入）。
+SOURCE_ALT = SOURCE.replace("国内出差", "国外出差").replace("未经审批", "无需审批")
 
 #: 固定 id：重跑覆盖同一对象，不会在桶里堆测试垃圾
 IDS = {"tenant_id": 900_001, "document_id": 900_002, "version_id": 900_003}
@@ -149,6 +154,53 @@ def test_location_is_reconstructible_from_plain_column_values(client: Any) -> No
     )
 
     assert normalized_text(load_ir(client, rebuilt)) == normalized_text(_document())
+
+
+def test_ir_replay_overwrites_and_a_stale_location_fails_loud(client: Any) -> None:
+    """PARSE 重放（同 tenant/document/version 再写一次 IR）在真桶上的三件后果。
+
+    替身级那一份只证了「`build_ir_object_key` 是纯函数」，而纯函数不等于服务端真覆盖——
+    `docs/progress/p6-round2.md:225` 在册的正是这一格。三件各挡一种坏法：
+
+    1. **键不变、只有一个对象**：若桶开了版本控制或网关「同名另存」，重放会留下两份而
+       `ir_object_key` 只指一份，重建索引时读到陈旧那份且不报错。列举 + `version_id is None`
+       一起断（同 `test_re_uploading_the_same_document_replaces_the_object` 的口径）。
+    2. **`size_bytes` 相同而 `sha256` 不同**：这是「长度闸门让位给摘要闸门」的前置，也是本格与
+       上一条删除用例的分工——那里测「对象没了」，这里测「对象换了内容」。
+    3. **陈旧坐标必须报错而不是读到新字节**：`load_ir(stale)` 走的是「列里记的指纹与桶里那份
+       不符」，报 `IrIntegrityError`（409）且 message 点名**摘要**而不是长度。反过来说，
+       `load_ir(fresh)` 正常读出新版内容。若真桶上顺序反了（先读到再校验），症状是「用旧摘要校验
+       新字节」那一档永远不出现，而 worker 侧会把它当成功——那才是本文件要防的静默。
+
+    这一格同时是步 U 第 3 格（租约易主后赢家覆盖同一对象）的存储侧半截：库侧的「列里的摘要等于桶里
+    那份字节」在 `tests/test_ingest_hop_race_mysql.py` 断，桶侧的「覆盖真发生且旧坐标不可读」在这里
+    断。
+    """
+    config = _config()
+    key = build_ir_object_key(**IDS)
+    stale = store_ir(client, digest=digest_document(_document()), bucket=config.bucket, **IDS)
+    second = parse_markdown(SOURCE_ALT, decoded=DecodedText(SOURCE_ALT, "utf-8", False))
+    fresh = store_ir(client, digest=digest_document(second), bucket=config.bucket, **IDS)
+
+    assert fresh.object_key == stale.object_key == key
+    assert fresh.size_bytes == stale.size_bytes, (
+        "两版 IR 不再等长：本格的长度闸门前提变了，摘要那一问根本没被走到"
+    )
+    assert fresh.sha256 != stale.sha256
+    prefix = f"ir/{IDS['tenant_id']}/"
+    listing = list(client.list_objects(config.bucket, prefix=prefix, recursive=True))
+
+    assert [obj.object_name for obj in listing] == [key], (
+        f"重放留下了多个对象：{[obj.object_name for obj in listing]}"
+    )
+    assert client.stat_object(config.bucket, key).version_id is None
+    assert normalized_text(load_ir(client, fresh)) == normalized_text(second)
+
+    with pytest.raises(IrIntegrityError) as raised:
+        load_ir(client, stale)
+    assert "摘要" in str(raised.value), f"报的是长度那一档：等长前提没落住：{raised.value}"
+    assert raised.value.http_status == 409
+    assert raised.value.code == "ir_integrity_error"
 
 
 def test_overwriting_the_same_key_leaves_exactly_one_object(client: Any) -> None:

@@ -24,6 +24,14 @@ paths:
 - **每一跳的入口集含它自己的出口值（自环）是表的内容，不是注释**：租约超时后 worker 重领同一条 job，
   而上一跳很可能已经把状态推到出口，入口只认前驱档会让重放永久 409 直到烧尽 `max_attempts`。
   自环不等于跳过这一跳——这一跳的内容本来就必须幂等。
+- **自环只覆盖「同跳重放」，不覆盖「把已放行的档位推回去」（2026-12-14 补的用例）**
+  ：`CHUNK` 的入口集是 `{parsing, indexing, failed}`，而 `exit_states(EMBED) == {ready}` 与它**不相交**，
+  所以 EMBED 结算完之后重放 CHUNK 是 409 `StateConflictError` 而不是静默重切。钉它的是
+  `tests/test_ingest_states.py::test_a_settled_version_cannot_be_carry_back_into_chunking`
+  （48 条里新增那一格，字面边集没动——**这是判定不是遗漏**：真要允许就地重切得先给 `SETTLE` 一条
+  退回 `INDEXING` 的边，而那等于让「已对外可见的版本」在重放中途变回不可见，撞规矩 13 那一族）。
+  同一形状在真库上有配套读数：CHUNK 的结算把「块翻回不可见」与「EMBED 排出去」放进**同一个提交**
+  （提交前另一条连接两件都看不见，提交后同时看见），见 `rules/indexing.md` 的步 U 那节。
 - **已认的有损项（P6 第二轮的范围，不是遗漏）**：枚举没有 `CHUNKING` 档，`CHUNK` 与 `EMBED` 共用
   `INDEXING` 出口，后台读到 `INDEXING` 分不清「块写完了等向量」与「向量算到一半」。分辨要加列，
   本轮迁移预算已用尽；写 CHUNK/EMBED 两侧的账目时都要带上这一条限定，别当成可推的中间态。
@@ -124,6 +132,12 @@ paths:
   SQLite 报匹配 1，照计数判「重放」在两种方言上是两个答案而本机全绿。全局锁序是
   `document → document_version`，与 `materialize_document_acl` 内部同序（两处都对该 document 行取
   `FOR UPDATE`，同事务重入安全）；反过来排会与并发跑动的 ACL 作业形成环形等待。
+- **那句「全局锁序」只有两元，未成文的另一半 2026-12-14 有了读数。** 外键全集（七条）与
+  **`document ↔ document_version` 互为父子**、以及「一条未提交的子行 INSERT 会在父行上取隐式锁，
+  于是没写 `document` 任何一列的 PARSE 事务照样挡住 `UPDATE document`」——逐条实测在
+  `rules/indexing.md` 的「逐跳谓词竞态的真库读数」那节，本处不重抄。对激活这一跳的直接含义：
+  它那句「反过来排会成环形等待」不只是**推理**了——互为父子意味着反向顺序在库里是**可达**的，
+  而真正的 1213 环形等待本轮**没量到**（全是单向等待），挂在步 V。
 
 壳侧（`workers/hop_index.py`）另有两条：先写完激活列**再** `dispatch_acl_change`（激活被拒时一条 job
 都不许排；同一事务内的先后不需要并发就能观察），以及派发的 `batch` 复用本跳幂等键

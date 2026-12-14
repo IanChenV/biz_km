@@ -168,6 +168,25 @@ def test_entry_and_exit_are_derived_from_the_same_edges(writer: StatusWriter) ->
     assert None not in entry_states(writer)
 
 
+def test_a_settled_version_cannot_be_carry_back_into_chunking() -> None:
+    """`exit_states(EMBED)` 与 `entry_states(CHUNK)` **不相交**：READY 的版本重放一次 CHUNK 走不到。
+
+    这条集合等式不是趣味题，它是 `tests/test_ingest_hop_race_mysql.py` 最后一格（CHUNK (c)：翻
+    可见性与排 EMBED 同批落库）的前置，那条要说白的正是「**这一族窗口今天没有生产入口**」：
+    EMBED 结算只翻 `chunk.is_active`、不推档位（`services/indexing/vectorize.py` 口径 6），
+    所以「块已整版放行 → 有人重放 CHUNK 把可见性收回」这条路在迁移表上是断的。真库那一格因此只能
+    手搓 `indexing` + `is_active=True` 的形状，而**它手搓的形状在表里合法**——就是这条断言的反面：
+    READY 那一档不合法。两件事分开写，才不会有人把真库那格读成「生产里会发生」。
+
+    放在默认门禁里而不是那条 skip 之后：它是口径，不是读数（口径要一直在，读数按档付前置）。
+    """
+    assert exit_states(StatusWriter.EMBED) == frozenset({READY})
+    assert entry_states(StatusWriter.CHUNK) == frozenset({PARSE, IDX, FAIL})
+    assert not exit_states(StatusWriter.EMBED) & entry_states(StatusWriter.CHUNK)
+    with pytest.raises(StateConflictError):
+        require_entry(StatusWriter.CHUNK, READY)
+
+
 # ---------------------------------------------------------------------------
 # require_entry：数据形状的闸（409）
 # ---------------------------------------------------------------------------
