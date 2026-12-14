@@ -83,9 +83,9 @@ module_gate(
 _SLUGS = ("l1api-search-author", "l1api-search-odd")
 #: 档位那一行也是全局表（无 `tenant_id`，`sp.wipe` 够不到），用例结束时显式删。
 _PROFILE_ID = "l1api-search-narrow"
-#: 查询文本与 `sp.recall` 内部那串逐字相同（那个名字是私有的，跨模块取它就成了第二真值源；
-#: 同串才能让「端点召回」与「`sp.recall` 召回」说的是同一件事）。
-_QUERY = "总经理审批"
+#: 查询文本**引用** `sp.QUERY` 而不是在这里重抄一遍字面量：同串才能让「端点召回」与
+#: 「`sp.recall` 召回」说的是同一件事，而抄一次就是立第二个真值源（与
+#: `test_api_acl_server.py` 同一处改口，2026-12-13）。
 
 #: 一条命中恰好这十列（`docs/api.md` 的字段表与此对拍的是替身级那份，见 `test_api_search.py`）。
 _HIT_KEYS = frozenset(
@@ -249,7 +249,7 @@ def _search(
     payload = http.post(
         "/v1/search",
         headers={TENANT_HEADER: str(world.tenant_id), USER_HEADER: str(user_id)},
-        json={"query": _QUERY, **body},
+        json={"query": sp.QUERY, **body},
     )
     return payload.status_code, payload.json()
 

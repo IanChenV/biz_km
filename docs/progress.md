@@ -898,9 +898,12 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
   `eval_seed` 灌下的与隔离栈残留的 PARSE / CHUNK / INDEX 行只是在库里烂掉；五格之后它们可领，
   且 PARSE / CHUNK 会真去对象存储取原件。**跑 `make worker` 前必须清点 `ingest_job`**。
   入口不提供「只跑某类 kind」的旗标（会让 `claim` 的谓词变成第二个真值源）。
-- **派发只有两个调用点，且都不在「改权限」那一侧**：`hop_index.py`（`VERSION_ACTIVATED`）与
+- **派发只有两个调用点，且都不在「改权限」那一侧**（2026-12-13 步 I / 步 K 期间的状态，
+  **同日步 Q 已作废**，沿革留着读这一族债是怎么还的）：`hop_index.py`（`VERSION_ACTIVATED`）与
   `intake.py`（`DOCUMENT_LEVEL_CHANGED`）。`acl_grant` 连写端都没有，**删一行 grant 不排出任何作业**，
-  所以「撤销授权」今天有机制、没有入口。授权写端属 P6 后续轮，通讯录回调属 P7。
+  所以「撤销授权」今天有机制、没有入口。**今天**是四处三文件（新增 `services/acl/grants.py` 的
+  `add_grant` / `revoke_grant`，两档 `GRANT_ADDED` / `GRANT_REVOKED` 第一次有生产者），
+  只剩通讯录回调属 P7；canonical 在 `.claude/rules/ingest.md`，本步读数见下「步 Q 的读数」。
 - **PARSE 的并发那一半只有替身级读数**（步 G；**属 B 族，步 L 按用户裁决没跑**，别读成「跑过但没写」）：
   谓词挡覆盖断的是语句形状，两条回读否决断的是
   「同连接同事务里的注入」——**窗口真、来源假**。真 MySQL 8.4 + InnoDB 上还有三件事没量过：
@@ -974,7 +977,7 @@ uv run pytest tests/test_mainline_stack_server.py -q --no-cov -rs -s` → **4 pa
 | N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | **已交付且已真跑**（2026-12-13 两通退 0，六格读数在 `rules/model-access.md`；据它把 `LLM_MODEL` 默认档换成 `qwen3.8-flash`） |
 | O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | **已交付且已真跑**（真栈 8 passed，2026-12-13；见下「步 P 的读数」） |
-| Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | 待办 |
+| Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | **已交付（替身级 45 + 层界闸 3）**，含审查后的第二批收尾；真栈三条已写**未跑**（`tests/test_api_acl_server.py`，默认 skip，排在步 S 验收项 4）；见下「步 Q 的读数」 |
 | R | 去重命中改回中性话、不给 id（`docs/progress.md` 上那笔存在性预言机在此销账） | 待办 |
 | S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | 待办 |
 
@@ -1245,9 +1248,13 @@ skip 由 6 变 **7** 是本步那一枚 `*_server.py`，**不是计划里写的 
 真要造它们需要注入一个抛异常的 factory，属把覆盖率凑到 100% 而不是补判据）、
 `services/qanswer/records.py` **100%**、`core/errors.py` **100%**、`generation/{answer,complete}.py`
 **100%**、全仓 99%。
-**warnings 计数在两通之间不稳**（不带 coverage 2 条、带 12 条，都是 `test_health.py` 夹具的
-`ResourceWarning: unclosed database`）——它由 GC 时机决定，同一份工作树两通只差 `--cov`，
-别把它读成回归，也别据此说「本轮引入了连接泄漏」。
+**warnings 计数在两通之间不稳**（不带 coverage 2 条、带 12 条）——它由 GC 时机决定，同一份工作树
+两通只差 `--cov`，别把它读成回归，也别据此说「本轮引入了连接泄漏」。
+（**步 Q 收尾时更正这条的组成描述**：这里当时写的「都是 `test_health.py` 夹具的
+`ResourceWarning`」是错的——不带 `--cov` 那 2 条是
+`DeprecationWarning: The default datetime adapter is deprecated`（pysqlite 绑 datetime 参数），
+带 `--cov` 多出来的那些里也只有一部分在 `test_health.py`。逐条读数见上面「步 Q 的读数」的
+门禁与基线一段，本步结论（不是回归、别当泄漏信号）不变。）
 `make test` 里 `tests/test_api_chat_server.py` 默认 **skip** 是有意的静默（门控四样前置，
 不进默认路径），看 passed 数与 `-rs` 明细而不是看退出码（规矩 24）。
 
@@ -1288,6 +1295,178 @@ skip 由 6 变 **7** 是本步那一枚 `*_server.py`，**不是计划里写的 
 - `citation_drop` 事件的**真上游读数**：发射点已接且事件名钉住，但真栈那一发零丢弃。
 - `feedback` 表仍零写者；`qa_session.channel` 恒 `web`（企微入口属 P8）；撤销可见性与 Lite 等价（规矩 13）。
 
+### 步 Q 的读数（2026-12-13）
+
+三枚授权端点 + `acl_grant` 的第一个写者 + **全仓第一次读 `user.role`** + 同事务派发
+`GRANT_ADDED` / `GRANT_REVOKED`。零迁移、零新依赖、零新配置、**零新提交点**。
+派发调用点从两格变四处三文件，`tests/test_job_chain_closed.py` 的根集因此长出**第二类根**。
+
+**这一栏只到替身级**：`tests/test_api_acl_server.py` 三条用例**写好了没跑**（排在步 S 验收项 4）。
+所以「`GRANT_ADDED` 第一次落真库」在本轮进度里是**主张不是读数**，与步 N/O/P 那三栏不同形态。
+
+**交付面（文件级）**
+
+| 文件 | 内容 |
+|---|---|
+| `src/kb/api/acl.py` | 新建。`GET\|POST /v1/documents/{document_id}/acl` + `DELETE …/acl/{grant_id}`；三枚都是 `def`、都在角色闸之后（**GET 也在**，它是全仓唯一正面回答「谁能看这篇」的端点）；成功体是裸 `{success, data}`，不经 `error_envelope` |
+| `src/kb/services/acl/grants.py` | 新建。`add_grant` / `revoke_grant` / `list_grants` + `GrantResult` / `GrantChange` / `GrantEntry`；守卫次序（角色闸 → 形状 → 主体存在性 → 才碰 `document` 行锁）；INSERT 包在 `begin_nested()` 里；**全程只 flush** |
+| `src/kb/services/acl/guards.py` | 新增 `require_grant_admin`，放行 `{kb_admin, super_admin}`，按规矩 11 走 `select(cast(User.role, String()))` 窄列；`__all__` 一格变两格 |
+| `src/kb/db/models/acl.py` | 新增 `GRANT_REASON_MAX_LENGTH = 255`，`reason` 列宽与两道闸（pydantic `max_length` / 服务层 `_checked_reason`）共读它。写两份 255 的漂法是「库放宽到 512 而端点仍挡 255」，症状为「按文档传 300 字一直 422」，`test_api_docs.py` 拍不到（它只拍字段名集合） |
+| `src/kb/services/acl/__init__.py` | 只改 docstring：记一条**本机复现过两次的 import 环**（`grants` 不进取 `__init__` 的理由，以及两种插法的下场分岔） |
+| `src/kb/api/router.py` / `src/kb/workers/dispatch.py` | 挂 `acl_router`；`dispatch.py` 的「调用方」段改口成三个文件共四处 |
+| `docs/api.md` | 三枚端点小节（按路径字典序插）；`conflict`（409）从「已定义但尚未对外」**搬进**可达表，唯一产点是 GET 的脏 `principal_type`；「本轮未交付」里 `dept_admin` 那条改写成「已交付的是…」 |
+| `tests/test_api_acl.py`（45） | 替身级：角色闸四档各一、闸内三种下场同句而**排在任何文档读之前**（非管理员拿不存在的 `document_id` 得 403 不是 404）、四种 `result` 只有两种派发、逐列回执、越界坐标 422、脏 `principal_type` 整列 409、主体存在性 422、`reason` 的**服务层**上界（直调 `add_grant` 绕过 pydantic）。审查后第二批 +6：竞态两支（monkeypatch 强行到位）、id 上界两支（`document_id` / `principal_id` 各一直调）、离职主体一支、脏 `principal_ref` 的 GET/DELETE 闭环一支 |
+| `tests/test_api_acl_server.py`（3） | 真栈门控，默认 skip（四样前置）。**本步未跑** |
+| `tests/test_acl_layer_boundaries.py`（+3） | `AclGrant` 写入点闸（扫 `src/kb` 全体，与既有那条扫 `services/acl` 的方向相反）；探测器自身的三种绕法用例（别名 import / 文件内再赋值 / 全限定属性）；`__init__` 不得 re-export `grants` |
+| `tests/test_api_docs.py` | `_Call` 加 `path_args`、`_send` 按 `{…}` 段 `str.format` 替换后再发（**不引入第二套路由解析**；键名格式已由前提 8 核实） |
+| `tests/test_job_chain_closed.py` | 两处口径：派发调用点清单两格 → 四处；`_ENTRY_FILES` 新增 `api/acl.py` 作为**端点型根** |
+| `tests/mainline_stack_support.py` + `tests/test_api_acl_server.py` + `tests/test_api_search_server.py` | 审查第二批：那串查询文本此前在三个文件各抄一份，理由是「跨模块 import 私有名会成第二真值源」——**判反了**，真值源恰恰是抄出来的。`_QUERY` 改公开 `QUERY`，两个 server 文件删本地字面量改引用它；`test_api_acl_server.py` 的作业谓词顺带对齐主流写法（`IngestJob.kind == JobKind.ACL_RECOMPUTE.value`，与替身级那份逐字一致） |
+
+口径回填：`rules/acl.md` 新增「文档授权的写侧」一节（角色闸的放行集与 `dept_admin` 为什么刻意不在、
+窄列取数、闸内三种失败共用一句但与身份层**刻意分开**、读写两侧方向相反、`result` 读前态、可复算
+`batch`、savepoint 在两种引擎上的差、import 环那条）；`rules/http-entry.md` 新增「授权写端」一节
+（只在 HTTP 面成立的五件 + 门禁那一格 + 根集那一类新成员）；`rules/ingest.md` 与 `rules/workers.md`
+把派发点的数量与归属改口并互指；`CLAUDE.md` 现状段换成步 Q，且明写「真栈那三条还没跑」。
+
+`README.md` 本步动了六处，其中**四处是补漂移而不是写新事**（记在这里是为了下次别再欠着）：
+「当前状态」的第三轮那一段与阶段表 P3/P6 两行（含「测试与门禁」里错误码 18 + 21 的实测分配，
+旧话写的 11 + 28 从步 O 起就不对）；**门禁口径那两句是数出来的**（第一批那通 5182 passed /
+99% / 13541 缺 115，八枚模块级门控与各自展开的用例数——旧话停在 4354 与「5 条 skip 四组」，
+差的是步 E/O/P/Q 四轮；审查第二批收尾后是 **5188 / 13549 缺 110**，见下「门禁与基线」）；
+「## 代码结构」那棵树补齐 `api/` 九个文件与 `services/{ingest,qanswer}/`、
+`workers/` 的五份 hop + `payload` + `errors`、`llm/` 的 `chat` / `streaming` / `rerank`、
+`tools/` 的第五枚探针与它的读数层拆分——**这棵树此前漏的不是步 Q 一个新文件，是三轮的**，
+顺手也修了开头那句里混进来的 `q1` 两个字符（无意义前缀，`git show HEAD:README.md` 可证是既有笔误）。
+
+**已实测（替身级 45 + 层界闸 3）**
+
+- **角色闸**：`member` / `auditor` / `dept_admin` 三档各拿 403 且**逐字同句**，`kb_admin` 与
+  `super_admin` 放行；闸内三种失败（查无此人 / 角色不够 / 角色列读不懂）共用一句，而与身份层那句
+  「用户不存在或不属于当前租户」**刻意不同句**——「你是不是本租户的人」与「你够不够格」是两件事。
+  不可枚举性真正靠的是**次序**：非管理员 + 不存在的 `document_id` 拿到 403，不是 404。
+- **全仓第一次读 `user.role`**：库里手工塞一个枚举外的值 → 闸给一条可归因的 403（`unrecognized_role`
+  进 detail），而不是行加载期的裸 `LookupError` → 用户侧 500（规矩 11 第一次在这一列上落地）。
+- **四种 `result` 只有两种派发**：`created` / `revoked` 各排一条 `ACL_RECOMPUTE`，`already` /
+  `absent` 零写入零派发且 `job_id=null`；作业行逐列断（`kind` / `version_id IS NULL` /
+  `payload == {"trigger": "grant_added"}` / 键串 `acl_recompute:grant_added:{doc}:grant:{gid}`）。
+- **`GET` 的脏 `principal_type` 报整列 409** 而 `POST` / `DELETE` 不读那一列（两侧方向刻意相反），
+  于是 409 的处置——「拿 `grant_id` 去调 `DELETE`」——真做得动。
+- **两条新 AST 闸有牙齿**：`AclGrant` 构造点全仓恰好一处；`_AG = AclGrant` 之后写 `_AG(...)`、
+  `Clone = AclGrant`、`m.AclGrant(...)` 三种绕法各配一条**正对照**（原实现按字面量判时，别名那种
+  实测报 passed，是假绿）。
+
+审查后第二批（同日）补上的六件，逐条写清**证到哪一层**：
+
+- **`IntegrityError` 的两条回读分支到位了，但方式要说明白**：SQLite 上 `with_for_update()` 是
+  no-op，那两支**不会自然走到**，于是用 monkeypatch 强行到位——`test_a_race_on_the_unique_key_answers_already`
+  让第一次 `_find_grant` 返回 `None`、第二次走真函数（断 `already`、`grant_id` 是第一条的、
+  `job_id=null`、行数与作业数各不变）；`test_an_integrity_error_from_another_constraint_is_not_a_fake_already`
+  让两次都返回 `None`（断 500 + `internal_error`，且不粉成 `already`）。**这是「代码分支对不对」的
+  读数，不是「两个管理员同时点保存会怎样」的读数**——后者属整族排除的并发族，两句话不许并成一句。
+- **id 上界两侧都有**：`guards.positive_id` 现自带 `> BIGINT_SIGNED_MAX`（数仍 import
+  `db/models/common.py`，不重抄），`test_an_out_of_range_id_is_422_at_the_service_layer_too`
+  按 `document_id` / `principal_id` 两档直调 `add_grant`，断的是 `ValidationError` 而**不是**驱动层
+  那句裸 `OverflowError`（后者会走成我方 500）。与端点侧 `test_path_coordinates_are_422_not_500`
+  不重复：那证 HTTP 形状，这证服务层自守（P7 回调与脚本不经 pydantic）。
+- **守卫次序那条从「断状态码」升级为「断没写行」**：`test_the_service_layer_reason_gate_runs_without_pydantic`
+  现在在**同一个 Session 内** `COUNT(acl_grant) == 0`——此前只断异常类型，一个「先插后抛」的实现
+  照样绿，而那条脏行会被下一轮 materialize 读成 409。
+- **离职主体能被授权（钉现状，不是主张）**：`_writable_subject` 不看 `left_at` / `disabled`，而查询侧
+  `_load_user` 对同一个人 fail-closed 403。两侧相反是刻意的（写侧再判一遍就是第二份裁决），
+  但这件事今天确实成立，`test_a_departed_user_can_still_be_granted_today` 把它钉住，判归 P7。
+- **脏 `principal_ref` 只证了对外那一半**：`test_a_malformed_principal_ref_is_listed_verbatim_and_still_revocable`
+  灌一条 `department:staff-01`，断 GET 原样回显（不吞、不报形状错）且 DELETE 撤得掉；
+  `materialize._read_grants` 那一支的 409 仍无端到端用例，已登记未收口。
+- **一条审查建议被实测否证**：「`_write_grant_row` 的 except 分支缺 `session.expunge(job)`」不成立——
+  2026-12-13 用 `/tmp/probe_savepoint_expunge.py` 量到 SQLAlchemy 2.1.10 + SQLite 下存盘点回滚**已把
+  pending 对象移出 session**（`loser in session` → `False`）。那条补法是一处永不生效的防御，
+  结论写进了 `grants.py` 的注释而不是照抄建议。
+
+**门禁与基线**（四个数都是本步实测，2026-12-13 审查收尾那一通；上一通 5182 是第一批的数）：
+`make lint` 全绿、`ruff format --check src tests` → **341 files already formatted**（步 P 的 337 +
+本步四个新文件）、`make type`（`mypy src`，**174 source files**）no issues、`uv run pytest -q` =
+**5188 passed / 8 skipped / 4 warnings in 73.24s**（步 P 基线 5140 passed / 7 skipped；差 48 条 =
+`test_api_acl.py` 45 + `test_acl_layer_boundaries.py` 3）。
+带 `--cov=src/kb` 全量那一通 = **5188 passed / 8 skipped / 14 warnings / 93.11s**，全仓
+`TOTAL 13549 stmts / 110 miss / **99%**`。
+skip 由 7 变 **8**——本轮第三枚 `*_server.py`（整仓已六枚）到这一步才出现，
+**计划里那个 8 到本步对齐**（步 O/P 两栏各解释过一次「不是 8」）。
+warnings 两通不同**不是回归，也不是「本轮引入了连接泄漏」**，且步 P 那栏「都是 `test_health.py`
+夹具的 `ResourceWarning`」那句**不准**，按本步实测重写（2026-12-13 逐条数过 14 个 summary 块）：
+不带 `--cov` 的 4 条全是同一条 `DeprecationWarning: The default datetime adapter is deprecated
+as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetime` 参数时触发），
+落点是 `test_services_acl_materialize_guards.py` 两条 + `test_api_acl.py` 两条
+（`test_a_foreign_missing_and_soft_deleted_document_are_one_sentence` 与审查第二批新加的
+`test_a_departed_user_can_still_be_granted_today`——后者是**裸 SQL 灌 `left_at`** 触发的，
+不是 ORM 写）——**步 P 那个「2」就是前两条**（单独跑那个文件复验：`20 passed, 2 warnings`），
+与 `test_health.py` 无关。带 `--cov` 多出的 10 条才是 `ResourceWarning: unclosed database`，
+且**不只** `test_health.py`（6 条在那儿，另有 `test_indexing_chunks.py` 2 条、
+`test_workers_claim.py` 2 条），由 GC 时机决定。两通只差 `--cov`，别拿这个数当回归信号。
+新文件逐文件覆盖（`coverage report -m` 的 Missing 列，不是按百分比猜）：`api/acl.py` **100%**
+（26 句 0 缺）、`workers/dispatch.py` **100%**（26 句 0 缺）、
+`services/acl/grants.py` **100%**（117 句 0 缺）、
+`services/acl/guards.py` **97%**（32 句缺 1，`:110`＝`unknown_user` 那一支，经 HTTP 到不了——
+`ActorDep` 已保证人是本租户的，那支是给不走身份层的调用方（P7 回调、脚本）留的）。
+`grants.py` 第一批是 **96%（112 句缺 5，`165-174`＝`except IntegrityError` → 回读那一支）**，
+第二批补的正是它，补法是 monkeypatch 而不是真库并发。**这句话要读准**：语句覆盖了，
+「两个管理员同键」这件事**仍未验**（属整族排除的并发族）——覆盖率在这里买的是「分支逻辑本身对不对」，
+买不到「竞态真的会发生时被怎样处理」。剩下这一句缺的那一行是**判据的射程边界**而不是漏测，
+它的正解是 P7 那条不经 `ActorDep` 的通路，届时补直调用例即可。
+
+**三次反证**（新写的闸都要证明它会红，且红话指向真因）
+
+1. 把 `api/acl.py` 里那一行 `add_grant(...)` 断开（换成 `_noop(`）→
+   `test_no_enqueue_site_hangs_off_the_call_graph` 红并点名 `services/acl/grants.py:add_grant`；
+   复原后该文件 12 passed。这条证的是**根落在端点而不是服务层**才有牙齿——落服务层等于宣布
+   「这两个函数有人调」不需要证。
+2. 把 `AclGrant` 的构造点用别名绕（`from kb.db.models import AclGrant as _AG` 之后写 `_AG(...)`）→
+   **第一版探测器报 passed**，这是本步唯一一次「反证先于修闸」；改成解析绑定后同一发变红，
+   三种绕法连同「`select` / `session.get` 不算写入点」一起固化成用例。
+3. 往 `services/acl/__init__.py` 补一行 `from .grants import add_grant`（两种位置各试一次）→
+   按字母序插：本文件在**收集期**就 `ImportError`；追加到末尾：`import kb.main` **仍退 0**，
+   而新那条 AST 闸红。第二种正是「CI 抓不到、起 worker 才发现」的形状，也是这条闸存在的理由。
+
+**计划偏离（四条，都在实施中定案）**
+
+1. 计划写「非 `kb_admin`/`super_admin` 抛 `PermissionDeniedError`，复用 403 同句文案」。落地后改成：
+   **闸内三种下场共用一句，但不与身份层那句合并**——「查无此人」与「角色不够」合并是不给枚举角色
+   分布，与「不是本租户的人」合并是让运维分不清该加人还是该改角色。`guards.py` 第一版按原计划写，
+   与代码对拍后改口（`rules/acl.md` 记了这条沿革）。
+2. `_ENTRY_FILES` 长出**第二类根**（框架调用的端点文件），计划里没有。判据不是「哪里排点就填哪里」：
+   直接排点的服务文件与经调用链才到排点的端点文件，两种断线的红形状不同，而拓扑闭包那条必须拿
+   服务文件当种子（换成 `api/documents.py` 种子是空集，整格全红）——这条限制写进了 `_ENTRY_FILES` 注释。
+3. `reason` 的上界常量落到**模型侧**（`GRANT_REASON_MAX_LENGTH`）而不是 `grants.py`：列宽是 schema
+   事实，端点与服务层都得跟着它，放服务层会让 `api/acl.py` 反向 import 一个业务模块拿列宽。
+4. 原子性那条（「派发失败 → grant 行与 job 行一起回滚」）从替身级**移到真栈文件**。起因是量到
+   pysqlite 不给 `SAVEPOINT` 发隐式 `BEGIN`：`RELEASE SAVEPOINT` 后 `in_transaction` 变 `False`，
+   外层 `rollback()` 成 no-op，那一行留在库里——**替身级测了会测反**。InnoDB 上
+   `RELEASE SAVEPOINT` 不提交外层事务，真值只有真库能给（第 3 条真栈用例）。这不是降低覆盖，
+   是避免留下一条会教错人的断言。
+
+**本步未验证的（范围，不是遗漏）**
+
+- **真栈三条一条没跑**：`GRANT_ADDED` / `GRANT_REVOKED` 落真库、`acl_grant → document_acl → 索引
+  principals` 三层收敛、「加得上撤得下」在真 standalone 上的读数——全部排在步 S 验收项 4。
+  步 P/O 那两栏是「已交付且已真跑」，本栏不是。
+- **并发族整族**（用户裁决排除，属下一轮）：两个管理员同键竞态、`_lock_document` 在真 InnoDB 上的
+  实际串行性、HTTP 事务与 ACL 作业抢同一把 `document` 锁时 `run_once` 的等待窗口。
+  **第二批补的 monkeypatch 两支不是这一项的解**：它们证的是「撞上唯一约束之后代码往哪走」，
+  证不了「真的会撞上」——SQLite 上 `with_for_update()` 是 no-op，竞态在替身级结构上不可能发生。
+- **离职/停用主体照样能授**（第二批钉住了现状，判归 P7）：写侧只看「存在且属本租户」，而查询侧
+  `_load_user` 对同一个人 fail-closed 403。两侧相反是刻意的（否则出现两份同源裁决），但
+  「人已走、grant 仍有效」今天没人拦，也没人报。
+- **脏 `principal_ref` 的另一半**：GET 原样回显与 DELETE 撤得掉已证，`materialize._read_grants`
+  的 409 那一支没有端到端用例，「同一条脏行使列表说得出而重算跑不动」这个不对称仍靠读代码。
+- **`revoke_grant` 是物理删除且零留痕**：撤了谁、哪条、什么时候，只在 `ingest_job` 的 payload 里
+  间接可见（`audit_log` 至今零业务写者）。归属「写审计」那一轮，不是本步遗漏。
+- `unknown_user` 那一支（不经 `ActorDep` 的调用方才有，`guards.py:110` 那唯一一行 miss）、
+  `label` 主体通路（要有 `label_assignment` 持有者才有意义，属 P7）、`dept_admin` 的部门范围判定
+  （与闸现有入参形状不兼容，独立一轮）。真栈那三条只断 `created` / `already` / `revoked` 三档，
+  **`absent` 在真库上没落过**（替身级三条用例覆盖它，那条判据是「谓词不命中时零写零派」，
+  与引擎无关，所以这一格挪进真栈的优先级低于同键竞态）。
+- 越界路径参数在真 MySQL 上是哪种下场（沿用步 E 那条未验：SQLite 上是绑定参数期 `OverflowError`，
+  端点那道 `le=` 保留的理由是「`ValueError` 不是 API 面」，不是「MySQL 会截断」）。
+
 ## 历史轮索引
 
 细节写进 `.claude/rules/*.md` 与本文件末尾的逐轮明细，这里只留一行「能不能信」：
@@ -1304,7 +1483,11 @@ skip 由 6 变 **7** 是本步那一枚 `*_server.py`，**不是计划里写的 
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
 | P6 二轮 | 导入链路 | 见上表：A~L 已交付。A~K 的口径仍建立在替身级上（SQLite 文件库 + 内存桶 + 注入的身份头 + 注入的模型名与切分配置）——那是形状证据，没被步 L 替换掉；**步 L 补的是同一套形状在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上的读数**（整链跑通三次、`rejected` 落真库、`ir_size_bytes` 三方对拍、真进程 readiness），并发族整体未跑（用户裁决排除，属 B 族） |
-| P6 三轮（进行中） | 查询侧端点：`POST /v1/search` + SSE `POST /v1/chat/stream` + `qa_message` 落库 + `acl_grant` 写端 + 去重契约改写 | 步 N 六格真读数（探针两通退 0，据此切 `LLM_MODEL`）、步 O 与步 P 各在一次性隔离栈上真跑（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding / 生成，问答那一发真出图、`[1]` 可回溯、JSON 列落 `[]` 不落 `NULL`）；授权写端与去重契约未做，并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
+| P6 三轮（进行中） | 查询侧端点：`POST /v1/search` + SSE `POST /v1/chat/stream` + `qa_message` 落库 + `acl_grant` 写端 + 去重契约改写 | 步 N 六格真读数（探针两通退 0，据此切 `LLM_MODEL`）、步 O 与步 P 各在一次性隔离栈上真跑（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding / 生成，问答那一发真出图、`[1]` 可回溯、JSON 列落 `[]` 不落 `NULL`）；**步 Q 的三枚授权写端已交付**
+（替身级 45 条 + 层界闸 3 条，角色闸第一次读 `user.role`），但它的**真栈三条已写未跑**
+（`tests/test_api_acl_server.py` 默认 skip，挂在步 S 验收项 4）——所以这一行里 N/O/P 是「真跑过」，
+Q 只到「替身级已交付 + 真栈用例待跑」，两件事不许并成一句。去重契约改写（步 R）与文档闭环（步 S）未做，
+并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
 
 ---
 
@@ -1360,7 +1543,8 @@ P3 分轮推进：**P3-1 = 分块纯函数层 + 对象存储换 RustFS（含 IR 
   （第一个调用点 `workers/hop_index.py`）也没有解开——那一跳未注册，所以「真进程里跑不到」当时仍成立。
   **2026-12-13 步 K 把它解开了**：两个调用点（`hop_index.py` 的 `VERSION_ACTIVATED` 与
   `intake.py` 的 `DOCUMENT_LEVEL_CHANGED`）且两格都已注册，新文档的主体集在真进程里第一次有了
-  生产路径。**「改授权」那一侧仍没有**：剩下的两个调用点（授权写端、通讯录回调）接入属 P6/P7。
+  生产路径。**「改授权」那一侧仍没有**（当日**步 Q 已补**：`services/acl/grants.py` 的加与撤各一处，
+  派发点到四处三文件）——剩下通讯录回调一路属 P7。
   canonical 口径在 `.claude/rules/ingest.md`「仍未落的」。
 
 P4 同样分两轮：

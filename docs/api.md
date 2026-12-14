@@ -1,10 +1,12 @@
 # API 文档
 
 本文是对外 HTTP 接口的唯一契约来源。已交付 **P6 第一轮（进程入口与 REST 地基）**、
-**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的前两件事（检索端点 + 问答流式端点）**：
-三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`
-+ SSE 端点 `POST /v1/chat/stream`（它同时是 `qa_message` 的第一个写者）。
-授权写端、知识库管理仍未挂上，见文末「本轮未交付」。
+**P6 第二轮的第一步（导入链路的受理端点）** 与 **P6 第三轮的三件事（检索端点 + 问答流式端点 +
+授权写端）**：三个只读探针 + 写端点 `POST /v1/documents` + 业务读端点 `POST /v1/search`
++ SSE 端点 `POST /v1/chat/stream`（它同时是 `qa_message` 的第一个写者）+ 三枚授权端点
+`GET|POST /v1/documents/{document_id}/acl` 与 `DELETE /v1/documents/{document_id}/acl/{grant_id}`
+（它们是 `acl_grant` 的第一个读者与第一个写者）。
+知识库管理、文档读端仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -51,7 +53,7 @@
 
 ## 错误码
 
-**今天的六个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
+**今天的九个端点能产出的** `error.code`。调用方可以按这张表分支——表以外的码今天不会
 出现在响应里（但见下一节：那些类已经存在，服务层抛出去时 `register_error_handlers` 会原样翻译，
 所以「按未知错误处理」的兜底分支仍然必须留着）。
 
@@ -65,12 +67,21 @@
 「上游彻底失败」就成了每个接入方必须分得出「答案被降级 / 答案没跑成」的那一格。
 分界判据（两行落住没有）写在 `### POST /v1/chat/stream` 的「失败分界」里。
 
+`conflict` 一行由授权写端那一族产出（2026-12-13 步 Q 从下一节搬上来）：`GET /v1/documents/{document_id}/acl`
+读到一行 `principal_type` 落在枚举成员外时抛它。搬的理由与 `state_conflict` 那行**逐字同一族**——
+「库里 status 落在枚举成员外」与「库里 principal_type 落在枚举成员外」是同一件事的两个列，
+处置都是修数据（规矩 10：不合并计数，但同因同码）；而它此前躺在第二张表里，那句「今天没有可达路径」
+在步 Q 起就是假话。它**不带** `is_permanent`（`core/errors.py` 的反向哨兵钉着），所以 worker 侧
+撞到它仍是退避重跑而不是判死——这一族 409 的处置是「等下一轮 materialize 修数据」，见
+`.claude/rules/workers.md` 的「结算有三条通道」。
+
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
-| `permission_denied` | 403 | `PermissionDeniedError` | `principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权），文案逐字相同 |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种），否则 kb id 与会话 id 都可枚举 |
+| `permission_denied` | 403 | `PermissionDeniedError` | **两族，各族内部逐字同句**：`principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权）恒为「用户不存在或不属于当前租户」；三枚授权端点的角色闸三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）恒为「该用户无权修改文档授权」。两族分开是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员，那句话对他不含新信息；六种 `reason` 的区分只进 `detail` |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种），否则 kb id、会话 id 与文档 id 都可枚举 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
+| `conflict` | 409 | `ConflictError` | 库里 `acl_grant.principal_type` 落在枚举成员外（`GET /v1/documents/{document_id}/acl` 唯一产点）。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面。写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` 而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
 | `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
@@ -108,9 +119,10 @@
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
 就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
-代码（问答端点 2026-12-13 步 P 已挂上，本表剩下的因此只有三类：授权写端那一族、机器人 / Agentic
-那一族、以及 worker 侧那一族；解析 / 分块 / 激活三个 handler 已交付**且已接进 worker 注册点**，
-但那是 worker 进程，不产出 HTTP 响应信封——那一族码的下场是 `ingest_job.last_error`）。
+代码（问答端点 2026-12-13 步 P 已挂上，授权写端同日步 Q 也挂上并把 `conflict` 搬走了，本表剩下的
+因此只有两类：机器人 / Agentic 那一族、以及 worker 侧那一族；解析 / 分块 / 激活三个 handler 已交付
+**且已接进 worker 注册点**，但那是 worker 进程，不产出 HTTP 响应信封——那一族码的下场是
+`ingest_job.last_error`）。
 列在这里而不是删掉，是为了让「加一个错误类而漏写文档」当场红
 （新增类必须补一张表之一，门禁按 AST 枚举全部声明，见文末）。
 
@@ -120,7 +132,6 @@
 | code | HTTP | 类 | 声明处 |
 | --- | --- | --- | --- |
 | `app_error` | 400 | `AppError` | `kb.core.errors` —— 基类本身，子类不够用时才直接抛 |
-| `conflict` | 409 | `ConflictError` | `kb.core.errors` |
 | `rate_limited` | 429 | `RateLimitedError` | `kb.core.errors` —— 全仓零抛出点，留给出入口限流那一轮 |
 | `rerank_response_invalid` | 502 | `RerankResponseError` | `kb.llm.rerank` |
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
@@ -493,6 +504,166 @@ curl -si -X POST localhost:8010/v1/documents \
 流式端点的答案线程）。因此 502 与 409 的下场是「库里没有半行」，
 而不是「有一篇文档的对象没写进去」——后者是本链路点名不可恢复的形状。
 
+### GET /v1/documents/{document_id}/acl
+
+这篇文档当前的**显式授权集**（`acl_grant` 的账面）。2026-12-13 步 Q 落地，是 `acl_grant` 这张表
+的第一个读者，也是全仓唯一一处正面回答「谁能看这篇」的端点。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（零条授权也是 200 + 空数组）
+
+路径参数 `document_id` 是正整数且不超过 BIGINT，越界一律 422（`src/kb/api/acl.py` 第四节写了
+为什么路径上不能复用请求体那个整数形状）。
+
+```bash
+curl -si localhost:8010/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `grants` | array | 该文档的显式授权，按 `grant_id` **升序**；没有授权就是 `[]` |
+
+每一个元素固定四格：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `grant_id` | int | 撤销要用它。列表**必须**给 id，否则「撤哪一条」只能靠记住上一次响应里的位置 |
+| `principal_type` | string | `"user"` / `"department"` / `"label"`（`"everyone"` 存进过这张表，但写端点不允许新建） |
+| `principal_ref` | string | 主体标识，形如 `"user:7"`。**是规范化十进制 id，不是姓名或 slug** |
+| `reason` | string \| null | 授权理由。列可空是给历史与导入通路的口子，写端点要求非空 |
+
+三条口径：
+
+- **只有 `kb_admin` / `super_admin` 拿得到**，判据住在 `services/acl/guards.py:require_grant_admin`
+  （不是端点里的一行装饰器）。`dept_admin` 的「只改本部门」本轮**不做**——放行它等于把部门管理员
+  直接升成全局管理员，那是扩权，且放行时看不出。
+- **不加 `FOR UPDATE`**。`get_session` 在响应之后才提交，读端点若持文档主行的排他锁，一次慢客户端
+  GET 就能把整轮权限重算挡在门外。因此这个列表读到的可能是**几百毫秒前**的账面；要精确值请在撤销
+  后重读，`document_acl`（生效集）由 `ACL_RECOMPUTE` 作业对齐，不是这一发同步的。
+- **一行 `principal_type` 读不懂 ⇒ 整列 409 `conflict`，不是跳过那一条**。跳过会给管理员一份看起来
+  完整的账面，他照着删完还以为收干净了，而脏行仍在表里继续参与物化。`message` 给出那行的
+  `grant_id`，处置就是拿它调 `DELETE /v1/documents/{document_id}/acl/{grant_id}`——**闭环在 HTTP 面
+  做得动**，靠的是下面那条相反的方向。写侧方向**刻意相反**：加/撤都不读那一列，所以脏行也撤得掉
+  （否则一条脏授权永远撤不掉）。这是同一族判据在两个读者面前的两种说法，与 worker 侧那句
+  「先修数据」不冲突：那里的读者没有 DELETE 可用。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 角色不够（或库里 `user.role` 的值读不懂）。闸内三种 reason 逐字同句「该用户无权修改文档授权」，角色分布因此不可枚举；**与身份层那句不同**（那是「用户不存在或不属于当前租户」），且身份层排在前面 |
+| `404` | `not_found` | `document_id` 不存在 / 属别的租户 / 已软删，三者同句 |
+| `409` | `conflict` | 库里某一行的 `principal_type` 落在枚举成员外。**整列 409，不是跳过那一条**；`message` 点名是哪一条的 `grant_id`（脏值只进 `detail`），拿到它就照那句调 `DELETE` 撤掉 |
+| `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
+### POST /v1/documents/{document_id}/acl
+
+给一篇文档加一条显式授权，并在**同一事务**里排一次 `ACL_RECOMPUTE`。这是 `acl_grant` 的第一个
+生产写者——在那之前 `GRANT_ADDED` 这一档在重算计划表里有位置、零生产者。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（四种 `result` 同为 200，见下）
+
+JSON 请求体，三个字段都必填：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `principal_type` | 是 | `"user"` / `"department"` / `"label"`。认不出的串 → 422；`"everyone"` 是**合法枚举值但本端点不写**（归可见性档位管）→ 422 |
+| `principal_id` | 是 | 那个人 / 那个部门 / 那个标签的库内 id，**严格正整数**（`true` 与 `"7"` 一律 422，不折算） |
+| `reason` | 是 | 1 到 255 个字符。上界与 `acl_grant.reason` 的列宽同一个常量，两道闸（pydantic 与服务层）共读它 |
+
+**请求体里没有操作人字段**。`acl_grant.created_by` 取身份头解析出来的那个人——能被客户端指定的
+归属字段等于伪造审计主体，且事后不可追。
+
+```bash
+curl -si -X POST localhost:8010/v1/documents/7/acl \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
+  -d '{"principal_type":"user","principal_id":42,"reason":"项目协作，2026Q1"}'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `"created"` / `"already"`。说的是 **grant 行的前态** |
+| `grant_id` | int \| null | 那一行的 id。`already` 时是**既有**那行的 id，不是新写的 |
+| `job_id` | int \| null | 同事务排出的 `ACL_RECOMPUTE` 作业 id；`already` 恒为 `null` |
+
+四条口径：
+
+- **`result` 与 `job_id` 不是一回事，别拿后者推前者**。`dispatch_acl_change` 对「新插一条作业」与
+  「幂等命中既有那条」不给区分（`src/kb/workers/dispatch.py` 自陈），所以 `created` + 一个早就存在的
+  `job_id` 是正常形状。反过来 `already` 恒 `job_id=null`——零写入就不排作业。
+- **重复授权不是错误**。同 `(document_id, principal_type, principal_ref)` 再发一次 → 200 +
+  `already`，不新建行、不重排作业。幂等键的批次段用可复算的 `grant:{grant_id}` 而不是 uuid，
+  理由与受理侧 `intake:{version_id}` 同一条（uuid 会让重放多排一个作业）。
+- **200 只代表 grant 行落住了，不代表索引已经改**。生效集 `document_acl` 与向量库的主体列由
+  worker 领走那条作业之后才对齐，窗口内旧可见性照旧。要等到哪一刻，本端点不提供——
+  作业状态没有对外读端。
+- **成功码恒 200，编码进 201 会让每个客户端多写一个分支**；要分支的事实（「这次真写了行没有」）
+  住在 `result` 里，与 `POST /v1/documents` 的 `deduped` 同一族取舍。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 角色不是 `kb_admin` / `super_admin`，或库里 `user.role` 的值读不懂。两档同句，判据与「为什么不与身份层那句合并」见「统一响应信封」的 `permission_denied` 行 |
+| `404` | `not_found` | `document_id` 不存在 / 跨租户 / 已软删，三者同句 |
+| `422` | `validation_failed` | 三个字段任一形状不合（含 `everyone`、`principal_id` 为布尔或字符串、`reason` 空/超 255、`document_id` 越界） |
+| `422` | `validation_failed` | **主体行不存在**：`principal_id` 指的是本租户里没有的用户/部门/标签。与上一条同码同句族但**成因不同**——那是「这次填的坐标不对」，客户端改参数即可，所以不是 409 |
+| `500` | `internal_error` | 未知异常 |
+
+**不做 label 的「至少一人持有」检查**：标签是先建后打标的（打标是异步的），硬拒会挡掉正常顺序。
+代价是一条暂时无人持有的授权会看起来成功而暂时无效，已记进 `.claude/rules/acl.md` 的未收口项。
+
+### DELETE /v1/documents/{document_id}/acl/{grant_id}
+
+撤一条显式授权，并在**同一事务**里排一次 `ACL_RECOMPUTE`。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（撤掉与本来就没有同为 200）
+
+```bash
+curl -si -X DELETE localhost:8010/v1/documents/7/acl/3 \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `"revoked"` / `"absent"` |
+| `grant_id` | int \| null | 被撤掉那行的 id；`absent` 时为 `null` |
+| `job_id` | int \| null | 同事务排出的 `ACL_RECOMPUTE` 作业 id；`absent` 恒为 `null` |
+
+三条口径：
+
+- **撤不存在的行是 200 + `absent`，不是 404**。幂等是这里的主要用途：一次网络重试、跑第二遍的收权
+  脚本、通讯录回调重放，都不该逼调用方专门接一个错误分支。404 只留给「这个坐标根本不属于你」，
+  即 `document_id` 那一级。
+- **`grant_id` 属于另一篇文档时同样回 `absent`**（删除谓词带 `document_id`），不回 404——否则
+  「别人文档的 grant id」成为一个可探测的差值。
+- **不提供「按主体撤」**。同一主体可经多条路径授权到同一篇文档上（导入打的标签、后台单开的一条），
+  按主体撤要么撤错要么撤多条。管理员先 GET 看账面，再按 `grant_id` 撤。
+- 撤完**生效集不会立刻变**（同上，等 worker 领作业）。`acl_grant` 是真相、`document_acl` 是投影，
+  所以「撤销授权」在这套口径下**只有一个含义**：删 `acl_grant` 行。绕过本端点直写 `document_acl`
+  的那一行，下一轮重算会收掉。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `403` | `permission_denied` | 角色不够，或库里 `user.role` 的值读不懂（同 `POST`，两档同句） |
+| `404` | `not_found` | `document_id` 不存在 / 跨租户 / 已软删 |
+| `422` | `validation_failed` | `document_id` 或 `grant_id` 非正 / 非十进制 / 超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
 ### POST /v1/search
 
 混合检索的 HTTP 入口：一句话 → 若干条**可引用**的命中（dense + BM25 → RRF 融合 → 重排 →
@@ -649,17 +820,21 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
 
 - 文档管理的其余端点（读、列表、重解析、删除）与 `knowledge_bases` 的读写端点
-- **导入链在真依赖上的读数**：五个 kind 的注册与三条排点（PARSE→CHUNK、EMBED→INDEX、
-  受理→首版主体集）已于 2026-12-13 步 K 落地，但只到替身级——真 MySQL 8.4 / 真 RustFS /
-  真 Milvus 服务端上「上传 → 可引用」整条链一次都没跑过，属步 L
+- **导入链的并发族**：两个常驻 worker 并跑、PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态。
+  2026-12-13 步 L 把「上传真字节 → 能被引用」整条链在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 +
+  真百炼上跑通了（`tests/test_mainline_stack_server.py`，受四样前置门控，默认 skip），
+  但**按裁决整族排除并发那一维**，所以这里不是「没跑过」而是「没跑这一族」
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
-- 授权写端（`acl_grant`）——它是 `dispatch_acl_change` 剩下的两个调用点之一（另一个是 P7 的
-  通讯录回调）。已有的是两个：`workers/hop_index.py`（版本激活，`VERSION_ACTIVATED`）与
-  `services/ingest/intake.py`（受理，`DOCUMENT_LEVEL_CHANGED`），两步都已注册。
-  **因此「改授权」这件事今天既没有 API 面也没有生效路径**：`acl_grant` 连写端都没有，
-  而删一行 grant 本身不会排出任何作业
+- **`dept_admin` 的部门范围授权**。三枚授权端点的角色闸只放 `kb_admin` / `super_admin`
+  （`services/acl/guards.py`），放行 `dept_admin` 需要一条「这篇文档归哪个部门」的范围判定，
+  而闸手里只有「调用者是谁」——放行它等于把部门管理员升成全局管理员，那是扩权且放行时看不出。
+  **已交付的是**：`acl_grant` 的读写端（2026-12-13 步 Q），`GRANT_ADDED` / `GRANT_REVOKED`
+  第一次有生产者，`dispatch_acl_change` 的调用点因此是**四处三文件**（另两格是
+  `workers/hop_index.py` 的版本激活与 `services/ingest/intake.py` 的受理）
+- **作业进度的读端**：`data.job_id` 返回的是一个坐标，而今天没有任何端点读它。管理员加完授权
+  拿到的 `job_id` 只能用于人肉排障，「撤销生效了吗」这个问题目前只能靠再 `GET /v1/search` 试探
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
 - 反馈、审计查询、metrics 端点
 
@@ -683,7 +858,7 @@ AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 
 2. 小节顺序 = 路径字典序（纯排版，但让「漏写」在 diff 里只出现一处）。
 3. 顶层非 `APIRoute` 的路由逐字等于 FastAPI 自带那四条——挡「用裸 starlette `Route`
    登记业务端点」逃出上一条（第 1 条按类型过滤）。
-4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对六个端点各发一发真请求取键；
+4. 每节记录的 `data` 字段名与该端点**实际返回的键集**相等（对九个端点各发一发真请求取键；
    问答那一发的「键集」是流里 `event: done` 帧的 `data` 键，仍来自真响应，不是在测试里抄清单），
    且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
    加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。

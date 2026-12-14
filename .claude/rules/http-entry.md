@@ -249,11 +249,15 @@ paths:
   **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳当时没注册也没有生产者；
   **同日步 K 更新**：两个调用点（另一个是 `services/ingest/intake.py`）且五个 kind 全部注册，
   本项**从这份清单里划掉**——授权写端与通讯录回调仍缺，那是「改权限」那一侧，口径见
-  `.claude/rules/ingest.md` 与 `.claude/rules/acl.md`）、
+  `.claude/rules/ingest.md` 与 `.claude/rules/acl.md`；
+  **同日步 Q 更新**：「改权限」那一侧也落了，派发点到**四处三文件**（新增
+  `services/acl/grants.py` 的 `add_grant` / `revoke_grant`，`tests/test_job_chain_closed.py`
+  那张清单同步改口，它是按 AST 数调用点的，不改会红），只剩 P7 通讯录回调）、
   outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
-  的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者）、SSE 外吐
-  （加 `on_delta=` 即可，返回类型不用改）、metrics 端点、认证 / 限流 /
-  CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
+  的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者。**步 P 更新**：`qa_session` / `qa_message`
+  的写者已就位，`feedback` 仍零写者）、SSE 外吐
+  （加 `on_delta=` 即可，返回类型不用改。**步 P 已落**，见下面问答流式端点一节）、metrics 端点、
+  认证 / 限流 / CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
   说话」本轮已改指 `core/db_sync.get_session` 与 `workers/loop.run_once`。
 - **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈
   （`KB_STACK_PREFIX=kbp6` + `COMPOSE_PROJECT_NAME=kbp6` + 临时端口 13316/16386 + 一次性生成的
@@ -509,3 +513,70 @@ paths:
   整族排除，属下一轮）；答案质量（只断 `[1]` 在场、正文非空、引用可回溯，不断那句话对不对）；
   `stream_aborted` 与降级链的真触发（需上游断流，没量到就不编造条件）；`feedback` 表仍零写者；
   撤销可见性与 Lite 等价（规矩 13）；TTFB（见上面量具限制第 1 条）。
+
+### 授权写端（P6 第三轮 步 Q：`api/acl.py`）
+
+零迁移、零新依赖、零新配置、**零新提交点**（`tests/test_app.py::_COMMIT_QUOTA` 仍是
+`{core/db_sync.py: 1, api/chat.py: 1}` 两格——步 P 开的那条例外**没有**第三处；`api/acl.py` 与
+`services/acl/grants.py` 全程只 flush，`begin_nested()` 是 savepoint 不是提交）。
+三枚端点把 `acl_grant` 从「有表有形零写者」接到 HTTP 面：
+`GET|POST /v1/documents/{document_id}/acl`、`DELETE /v1/documents/{document_id}/acl/{grant_id}`。
+服务层口径（角色闸放行集、`result` 的含义、脏 `principal_type` 的两侧方向、可复算 `batch`、
+savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「文档授权的写侧」，
+本节只留只在 HTTP 面成立的五件。
+
+- **成功体是裸 dict `{success, data}`，不经 `error_envelope`**——与 `documents.py` / `search.py`
+  同一形状，规矩 20 那句「构造点全仓唯一」指的是**失败体**。这条不是复述而是防一个具体改法：
+  有人为了「统一」会把成功路径也塞进 envelope 构造函数，那会让 `data` 外面多一层且
+  `tests/test_app.py` 那条按 AST 数 `JSONResponse(...)` 的闸看不见（它数的是响应构造，不是 dict 返回）。
+- **GET 也在角色闸后面**，且这是全仓唯一一处正面回答「谁能看这篇文档」。`whoami` 只回计数、
+  `/v1/search` 不外发 `principals`（上面步 O 那条口径），如果这枚列表端点谁都能调，那两处的克制
+  **一起作废**——拿到 `grants` 数组就等于拿到主体串清单。所以 `data.grants` 是管理员视图，
+  不是成员自查视图。
+- **路径参数不带 `strict=True`，但双界照给**（`DocumentIdPath` / `GrantIdPath`）。
+  2026-12-13 本机实测（fastapi 0.165.2）：把 `api/fields.py:RequestId`（带 `strict=True`，
+  那是给 JSON / 表单里的整数用的）放到路径参数上，端点**恒不可用**——路径值永远是字符串，
+  pydantic 直接 422「Input should be a valid integer（input_type 'str'，input `'7'`）」，
+  红话看着像客户端写错了。另写一个不带 strict 的注解，**同一对边界、同一个理由、不同的标记**：
+  下界 `gt=0` 挡服务层的 422，上界 `le=BIGINT_SIGNED_MAX` 挡「`2**70` 在 SQLite 绑定参数期抛
+  `OverflowError` → 用户侧 500」那条既有实测。真 MySQL 上越界是哪种下场仍未验（同上面步 E 那条）。
+  **2026-12-13 步 Q 收尾时 `guards.positive_id` 也补了同一条上界**，于是这件事两侧都有——与下面那条
+  「`everyone` 只在服务层判」不矛盾，别看成一处漏改：上界是**形状**（哪一层先看到越界值就该由谁挡，
+  绕开端点的调用方根本没有 pydantic 那道），`everyone` 是**业务语义**（判据只许有一份）。
+  两侧各钉一条用例：`test_path_coordinates_are_422_not_500` 打端点（`2**70` 那一档），
+  `test_an_out_of_range_id_is_422_at_the_service_layer_too` 直调 `add_grant`。
+- **`everyone` 走 pydantic 放行、走服务层 422**，别把它挡在请求形状里。它是合法枚举值，
+  FastAPI 按取值校验会放过；把「`everyone` 不该走 grant」再写进 pydantic 就有**两份判据**，
+  而 P7 通讯录回调那条通路根本不走 pydantic。同理 `principal_id` 的 `strict=True` 是承重的
+  （JSON 里的 `true` 宽松模式静默变 `1`），**与上一条的枚举刻意相反**——一个是形状，一个是语义。
+- **四种 `result` 全 200，`absent` 不是 404**。幂等是这里的主要用途：一次网络重试、一个跑第二遍的
+  收权脚本、一次回调重放，都不该逼调用方接一个错误分支。404 只留给「这个坐标根本不属于你」，
+  即 `document_id` 那一级；`grant_id` 属于另一篇文档也按 `absent` 处理（谓词带 `document_id`），
+  否则端点就成了跨文档的 id 探测口。`conflict`（409）从「已定义但尚未对外」那表**搬进**可达表，
+  唯一产点是 GET 的脏 `principal_type`。
+
+**门禁扩了一格，扩的是「带路径参数的端点怎么真打一发」**：`_Call` 加
+`path_args: Callable[[_Live], Mapping[str, object]] | None`，`_send` 按 `{...}` 段
+`str.format` 替换后再发——**不引入第二套路由解析**（键名格式已由前提 8 核实：`_route_key` 就是
+`f"{method} {route.path}"`，路径参数逐字带花括号进键名，文档小节标题同步）。
+`path_args` 是**可调用**而不是常量：`document_id` 得从 `_Live` 里拿（同一份活数据供 GET→POST→DELETE
+闭环），而门禁只允许一处真值来源。三条 `_CALLS` 的键集对拍仍与运行时路由树同集——漏补是红不是静默跳过。
+
+**另一处门禁改动不在本文件射程内但必须在这里点名，因为它改了根集的形状**：
+`tests/test_job_chain_closed.py` 的 `_ENTRY_FILES` 从此有两类根——直接排点的服务文件
+（`services/ingest/intake.py`，拓扑闭包那条要拿它当种子）与**框架调用的端点文件**
+（`api/acl.py`，它自己不排 job，排点在它调的 `services/acl/grants.py` 里）。落在端点而不是服务层
+是有意的：落服务层等于宣布「这两个函数有人调」不需要证。已按变异复验（2026-12-13）：把
+`create_document_grant` 里那一行 `add_grant(...)` 断开，`test_no_enqueue_site_hangs_off_the_call_graph`
+红并点名 `services/acl/grants.py:add_grant`，复原后 12 passed。派发调用点那张清单也从两格改成
+四格三文件——它是按 AST 数 `(文件, 函数)` 的，不改会红。
+
+**步 Q 的真栈用例：已写、未跑**（`tests/test_api_acl_server.py`，三条，受 `server_gate` 四样前置
+门控、默认 skip；**替身级 45 条不因它改口径**——它证真库列上写住了，那些证的是语句形状）。
+下面这份是那个文件**要证**的清单，不是读数；跑它排在步 S 验收项 4，跑完再回来把这段改成读数
+（规矩 24：skip 是静默的，「没红」不等于「跑过」）。它要证的是 `GRANT_ADDED` / `GRANT_REVOKED` **第一次落真库并被 worker 真领走**、
+「加得上 / 撤得下」第一次不是 Lite 读数（规矩 13）、`acl_grant → document_acl → 索引 principals`
+三层同步收敛第一次在真 MySQL + 真 standalone 上跑通、以及上面那条 savepoint 口径的真值
+（派发失败的包装用**真 dispatch 跑完再抛**，让 `ingest_job` 的 INSERT 真发生过——替换成直接抛的话
+「作业表零行」是句空话）。不主张：`document_acl` 投影的行数（只断那一支主体在不在）、
+撤销后索引残留的**上界**（只断「下一次读读不到」，不主张第几毫秒）、`dept_admin`、标签主体通路。

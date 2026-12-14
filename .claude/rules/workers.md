@@ -358,7 +358,8 @@ EMBED 此前只是 `vectorize_version` 的一层壳（结算 + 快照对账留�
 
 `dispatch_acl_change` 在这里有了生产代码里的调用点（2026-12-13；该模块此前自陈「零生产调用方」，
 后改为「有调用点但未注册」，同日步 K 起注册表已含 INDEX 一格，故改为「两个调用点且都真能被领到」——
-另一个是 `services/ingest/intake.py`）。批次的幂等段用本跳自己的键 `hop_dedupe_key(INDEX, version_id,
+另一个是 `services/ingest/intake.py`；**同日步 Q 起是三个文件四处**，清点在 `rules/ingest.md`，
+本处只记这一跳的沿革）。批次的幂等段用本跳自己的键 `hop_dedupe_key(INDEX, version_id,
 job.attempts)`——轮次段取领取后的计数而不是 `FIRST_ATTEMPT`，与 CHUNK 那条同一条理由，且这一族的
 红形状在本跳第一次是「激活重跑了、索引主体集没重刷」而零报错（`tests/test_workers_index.py` 的
 M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互斥、不 early-return，与 PARSE 第 6 条同形状。

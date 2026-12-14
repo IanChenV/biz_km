@@ -12,6 +12,10 @@ IR 落进桶里、job 判 `succeeded`、版本永远停在 `parsing`，MySQL 与
 `hop_parse.py` 排 CHUNK，于是三条主断言全绿，而断的正是本文件开头那个形状。所以探针从注册表里
 的构造函数与受理入口出发走一遍调用图，**够不着的排点不算排点**。
 
+**根集在 2026-12-13 步 Q 长出一类新成员**：`api/acl.py` 的三枚端点。它自己不排 job，但它是框架
+调用的入口，而它调的 `services/acl/grants.py` 排——把根落在端点上而不是服务层，是为了让「端点
+断开了与派发之间那一行」也变成一条会红的形状（详见 `_ENTRY_FILES` 的注释）。
+
 断言清单（缺任何一条其余几条退化成装饰）：
 
 1. **完备**：`JobKind` 每一员要么在注册表里、要么被点名（防「加了个枚举档就自动被照顾到了」）
@@ -19,7 +23,7 @@ IR 落进桶里、job 判 `succeeded`、版本永远停在 `parsing`，MySQL 与
 3. **被排出来 ⇒ 有 handler**：反向，防半接线（排了没人领，运行时只打印一次就再没人提）
 4. **`_PRODUCERS` 表 ↔ 可达实测**：逐文件比，表漂了当场红（同 `test_api_docs.py` 按 AST 对拍的理由）
 5. **没有挂空的排点**：函数体内排 job 却没人调它 ⇒ 红（上面那发注入由这条杀）
-6. **派发调用点恰好两处** + **非字面量排点只有一处**：间接那一员的两个前提
+6. **派发调用点恰好四处（三个文件）** + **非字面量排点只有一处**：间接那一员的两个前提
 7. **可达闭包**：注册表每一格都能从受理入口走过去（挡「两条 hop 互为下游的死环」）
 8. **探针自检**：让 2/3/4/5 不至于因为「探针挂了」而恒绿
 
@@ -41,9 +45,16 @@ from kb.db.models.enums import JobKind
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "kb"
 _WORKER_ENTRY = "processes/worker.py"
 
-#: 「不是 handler、却排得出 job」的入口文件。它的模块级**公有**函数算根——公有是硬的：
-#: 私有函数够不着就不算排点——注入 I2（删掉一行调用、留着函数定义）靠的就是这条。
-_ENTRY_FILES: frozenset[str] = frozenset({"services/ingest/intake.py"})
+#: 「不是 handler，却排得出 job（或走到排点）」的入口文件。它的模块级**公有**函数算根——公有是
+#: 硬的：私有函数够不着就不算排点——注入 I2（删掉一行调用、留着函数定义）靠的就是这条。
+#:
+#: 两格不是同一种根，这个区别是 2026-12-13 步 Q 落下来的，别把它抹平：
+#: - `services/ingest/intake.py` 是**直接排点**：它自己 `enqueue(kind=JobKind.PARSE)`，
+#:   第 7 节那条拓扑闭包要拿它当种子（换成 `api/documents.py` 的话种子是空集，整格全红）。
+#: - `api/acl.py` 是**框架调用的根**：它自己不排 job，排点在它调的 `services/acl/grants.py` 里。
+#:   把根落在端点而不是 `grants.py` 上是有意的——落在服务层等于宣布「这两个函数有人调」不需要证，
+#:   而「端点忘了调派发那一步」正是本文件开头那一族的形状（不报错，只是授权永远不生效）。
+_ENTRY_FILES: frozenset[str] = frozenset({"services/ingest/intake.py", "api/acl.py"})
 
 #: 「两半都空」的点名豁免。**只**在断言 3 上生效，且成员要过
 #: `test_the_exempted_kinds_are_fully_unwired`——否则这里变成藏身处。
@@ -57,12 +68,21 @@ _INDIRECT_KIND = JobKind.ACL_RECOMPUTE.value
 #: 「没人排」的 kind 不写在这里（写进 `_WITHOUT_HANDLER`），两处各表一个意思迟早只改一处。
 #: `ACL_RECOMPUTE` 一支列的是**调用点**而不是机制文件自身：`dispatch_acl_change` 体内那句
 #: `enqueue(kind=kind)` 不是字面量，探针算不出它产哪一员；它由第 6 节两条单独钉。
+#: 三个调用点各自的身份（步 Q 之前只有前两个）：受理层排首版主体集（没有它 EMBED 必 409 至死）、
+#: `hop_index` 排激活后的重写、`services/acl/grants.py` 排「加了/撤了一条 grant」——最后这一格是
+#: **改授权**那一侧的第一个生产者，在它落地之前「授权写端有入口但重算没人排」是真实形状。
 _PRODUCERS: dict[str, frozenset[str]] = {
     JobKind.PARSE.value: frozenset({"services/ingest/intake.py"}),
     JobKind.CHUNK.value: frozenset({"workers/hop_parse.py"}),
     JobKind.EMBED.value: frozenset({"workers/hop_chunk.py"}),
     JobKind.INDEX.value: frozenset({"workers/hop_embed.py"}),
-    _INDIRECT_KIND: frozenset({"services/ingest/intake.py", "workers/hop_index.py"}),
+    _INDIRECT_KIND: frozenset(
+        {
+            "services/ingest/intake.py",
+            "services/acl/grants.py",
+            "workers/hop_index.py",
+        }
+    ),
 }
 
 _DISPATCH_MODULE = "workers/dispatch.py"
@@ -482,24 +502,33 @@ def test_no_enqueue_site_hangs_off_the_call_graph() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_dispatch_call_sites_are_exactly_two() -> None:
-    """`dispatch_acl_change` 在生产代码里只有两个调用点：受理层与 INDEX 那一跳。
+def test_the_dispatch_call_sites_are_exactly_four() -> None:
+    """`dispatch_acl_change` 在生产代码里只有四个调用点，分布在三个文件、三种身份。
 
     这是 `_PRODUCERS[_INDIRECT_KIND]` 的节点版对应物，也是「排 ACL 作业只有本模块一个入口」
     （`rules/acl.md`）在调用侧的清点：多一个入口等于多一份「什么时候该重刷主体集」的判据。
-    今天两处身份明确——`intake.accept_upload` 排首版主体集（步 B，没有它 EMBED 必 409 至死），
-    `hop_index` 排激活后的重写（步 I）。授权写端与通讯录回调属后续轮，届时这条要连带改，
-    `docs/api.md` 与 `rules/acl.md` 的叙述也得跟着走。
+    四处各自的身份——`intake.accept_upload` 排首版主体集（步 B，没有它 EMBED 必 409 至死）、
+    `hop_index` 排激活后的重写（步 I）、`grants.add_grant` / `grants.revoke_grant` 排
+    `GRANT_ADDED` / `GRANT_REVOKED`（步 Q，**改授权那一侧的第一个生产者**：在它之前
+    `acl_grant` 有表有形零写者，「写了 grant 但主体永远召不回」这条根本无处发生）。
+
+    第四处之后这条不再是「2 + 2 个 hop」的形状，而是**两个文件各两处**——`grants.py` 那一对
+    刻意分开数，因为「加与撤共用一个派发点」是错的形状：两者的 trigger 不同，合并成一个函数
+    就等于把幂等键的 `batch` 段（`grant:{grant_id}`）与前后态判定搅在一起。
+    剩下的第四类触发点（P7 通讯录回调）属后续轮，届时这条要连带改，`docs/api.md` 与
+    `rules/acl.md` 的叙述也得跟着走。
 
     顺带它是探针的存在证明之一：`dispatchers` 非空说明 `ast.walk` 真的走进了闭包
-    （两处调用都在 `handle` / 函数体里，不在模块级第一层）。
+    （hop 那两处的调用写在 `handle` 里，不在模块级第一层）。
     """
     facts = _facts()
     sites = {f"{rel}:{name}" for (rel, name) in facts.dispatchers}
     assert sites == {
+        "services/acl/grants.py:add_grant",
+        "services/acl/grants.py:revoke_grant",
         "services/ingest/intake.py:accept_upload",
         "workers/hop_index.py:build_index_handler",
-    }, f"派发调用点与步 K 的交付不符：{sorted(sites)}"
+    }, f"派发调用点与本轮交付不符：{sorted(sites)}"
     assert (_DISPATCH_MODULE, _DISPATCH_FUNCTION) in _reachable(facts), "派发机制不在可达集里"
 
 

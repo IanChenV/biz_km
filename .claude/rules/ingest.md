@@ -147,14 +147,18 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
   它是「多版本替换尚未实现」的哨兵而不是路径。要放开它的前提是 `vectorstore/` 先有把版本级
   `is_active` 写回 False 的通路——**MySQL 降档投影不到 Milvus**，先放开这里只会造双真相。同理，
   版本级 `is_active` 从 True 降回 False 后索引侧看不看得见，本步不提供也没验。
-- **`dispatch_acl_change` 有两个生产调用点，五个 kind 全部注册。** `workers/hop_index.py`
-  （`VERSION_ACTIVATED`，步 I）与 `services/ingest/intake.py`（`DOCUMENT_LEVEL_CHANGED`，步 K）。
-  后一个是**先决条件**而不是补充：`vectorize.py` 在烧第一颗 embedding 之前就要读 `document_acl`，
+- **`dispatch_acl_change` 有四个生产调用点（三个文件），五个 kind 全部注册。**
+  清点归 `tests/test_job_chain_closed.py`（按 AST 数 `(文件, 函数)`，加一格它就红），本处只列身份：
+  `workers/hop_index.py`（`VERSION_ACTIVATED`，步 I）、`services/ingest/intake.py`
+  （`DOCUMENT_LEVEL_CHANGED`，步 K）、`services/acl/grants.py` 的 `add_grant` / `revoke_grant`
+  （`GRANT_ADDED` / `GRANT_REVOKED`，2026-12-13 步 Q，口径 canonical 在 `rules/acl.md`）。
+  受理那一格是**先决条件**而不是补充：`vectorize.py` 在烧第一颗 embedding 之前就要读 `document_acl`，
   而物化的唯一调用点在 INDEX 那一跳、INDEX 又要 EMBED 结算后才排——只有 INDEX 侧派发的形状是
   「CHUNK 成 → EMBED 409 退避 → 烧满 `max_attempts` 落 `failed` → INDEX 永远排不出来」。代价是
   `POST /v1/documents` 提交**四行**（document + version + 两条 job），对外契约的改法见 `docs/api.md`。
-  剩下的两个派发入口仍未接：授权写端（`acl_grant`，P6 后续）与通讯录回调（P7）——写端落地时必须
-  一并接派发，否则表现是「管理员撤了权，文档照旧可见」且不报错。
+  剩下的派发入口只有一个未接：通讯录回调（P7）。授权写端那一对已于步 Q 落地，它当初要防的形状——
+  「管理员撤了权，文档照旧可见」且不报错——正是它必须与 grant 写入**同一事务**派发的理由，
+  判据与 `begin_nested` 的回滚实测在 `rules/acl.md`。
 - **本包不管 `Chunk.is_active`（块级）**，别把它与上面那条版本级 `is_active` 混成一件事：块级由
   `write_chunks` 按 target 写（步 H 起恒传 `False`，`workers/hop_chunk.py` 口径 2），放行发生在
   EMBED 的 MySQL 侧结算（`services/indexing/vectorize.py` 口径 6）。两个 `is_active` 同名、不同表、

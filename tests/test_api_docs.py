@@ -50,6 +50,7 @@ from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
+from kb.db.models.enums import UserRole
 from kb.llm.policy import model_chain
 from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
@@ -114,6 +115,9 @@ class _Live:
     必须是文件库——`def` 端点由 starlette 丢进线程池执行，而内存 SQLite 每条连接是一个独立空库，
     跨线程读不到刚 seed 的行，`whoami` 会 403「用户不存在」，测的就不是文档了。同一个理由现在
     还多一条用处：`POST /v1/documents` 要一个**真存在**的 `kb_id`，否则每一发都停在 404 上。
+
+    `document_id`（步 Q 起）同理是给三枚授权端点的一个真存在的坐标：路径参数不是一个可以被
+    「客户端随便填」绕过的字段，404 与 200 的差别全在这行 seed 上。
     """
 
     app: FastAPI
@@ -121,6 +125,7 @@ class _Live:
     tenant_id: int
     user_id: int
     kb_id: int
+    document_id: int
 
 
 @pytest.fixture
@@ -130,13 +135,21 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
     factory = build_session_factory(engine)
     with factory() as session:
         tenant = f.make_tenant(session, "acme")
-        user = f.make_user(session, tenant, "alice")
+        # `role` 在此之前**全仓零消费者**（`db/models/identity.py` 那一列只有迁移有形），所以
+        # 升成 kb_admin 对另外六个端点一个字节都不变；它只为三枚授权端点的角色闸存在。
+        # 不复用同一个夹具跑「非管理员拿 403」那一族——那是 `test_api_acl.py` 的判据，本文件只
+        # 关心「文档写的形状与真响应是否同源」，拿 200 那条路径才有字段表可比。
+        user = f.make_user(session, tenant, "alice", role=UserRole.KB_ADMIN)
         kb = f.make_kb(session, tenant, "hr")
+        document = f.make_document(session, tenant, kb)
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
-        tenant_id, user_id, kb_id = int(tenant.id), int(user.id), int(kb.id)
+        tenant_id = int(tenant.id)
+        user_id = int(user.id)
+        kb_id = int(kb.id)
+        document_id = int(document.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下六个端点里只有两个探针可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下九个端点里只有两个探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
     # 问答那一发必须真走到终帧：字段表比的是 `done` 帧的键集，而终帧在 `answer()` 返回之后才投。
     # 剧本按**档位模型链**逐名给（不是只给链首）：整链的名字只有 `model_chain(profile)` 知道，
@@ -174,6 +187,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             tenant_id=tenant_id,
             user_id=user_id,
             kb_id=kb_id,
+            document_id=document_id,
         )
     finally:
         engine.dispose()
@@ -553,6 +567,14 @@ def test_the_documented_status_and_class_match_the_declaration() -> None:
 _DOC_NAME = "差旅制度.md"
 _DOC_BODY = "# 差旅制度\n\n国内出差需提前一周申请。\n".encode()
 
+#: `DELETE …/acl/{grant_id}` 那一发的坐标：一个**注定不存在**的 grant id。
+#:
+#: 不是偷懒。撤不存在的行回的是 200 + `result="absent"`，而它的键集与「真撤掉了一条」
+#: **逐字相同**（`result` / `grant_id` / `job_id`，见 `api/acl.py:_change_reads`），所以字段表与
+#: 成功码两条断言在两种结果下拍的是同一份契约——没必要为此先 POST 一发再 DELETE。反过来，
+#: 用这个 id 也**证不到**「撤销真删了行」，那条判据在 `tests/test_api_acl.py`。
+_ABSENT_GRANT_ID = 4_000_000_001
+
 
 @dataclass(frozen=True, slots=True)
 class _Call:
@@ -594,6 +616,14 @@ class _Call:
     #: 问答那一发指向 `` `done` 帧字段：``。判据仍是「锚点之后紧挨着的那张表的第一列」，
     #: 不新增第二种解析——一个端点一份清单这件事对两种响应形状都成立。
     anchor: str = "`data` 字段："
+    #: 路径参数（2026-12-13 步 Q 起）。`path` 里的 `{name}` 段按这份映射 `str.format` 替换。
+    #:
+    #: **刻意只做替换，不解析路由**：门禁已经握着运行时路由树（`_leaf_api_routes`），
+    #: 另一条「从 `route.path_format` 反推要填哪几格」的通路会让本文件出现第二套路由语义，
+    #: 而它的漂移形状是「键名对上但值类型不对」——那种错该由端点的形状闸报，不该由夹具代答。
+    #: 键名与 FastAPI 的占位符逐字相等已由前提核实（同一份 `path` 字符串既是文档标题又是模板），
+    #: 拼错键名会在 `KeyError` 上红，不会退化成「带着 `{document_id}` 字面量去打然后 404」。
+    path_args: Callable[[_Live], Mapping[str, object]] | None = None
 
 
 #: 每个端点一发真请求的形状。**两条**断言共用这张表（响应字段表、成功状态码），所以它是一处
@@ -627,7 +657,46 @@ _CALLS: dict[str, _Call] = {
         stream=True,
         anchor="`done` 帧字段：",
     ),
+    "GET /v1/documents/{document_id}/acl": _Call(
+        method="GET",
+        path="/v1/documents/{document_id}/acl",
+        identity=True,
+        path_args=lambda live: {"document_id": live.document_id},
+    ),
+    "POST /v1/documents/{document_id}/acl": _Call(
+        method="POST",
+        path="/v1/documents/{document_id}/acl",
+        identity=True,
+        path_args=lambda live: {"document_id": live.document_id},
+        # 主体用夹具里那个真存在的用户：`_writable_subject` 会查主体行，缺行是 422 而不是 200，
+        # 字段表那条就会红在夹具上而不是红在文档上。
+        body=lambda live: {
+            "principal_type": "user",
+            "principal_id": live.user_id,
+            "reason": "文档门禁的一发真请求",
+        },
+    ),
+    "DELETE /v1/documents/{document_id}/acl/{grant_id}": _Call(
+        method="DELETE",
+        path="/v1/documents/{document_id}/acl/{grant_id}",
+        identity=True,
+        path_args=lambda live: {
+            "document_id": live.document_id,
+            "grant_id": _ABSENT_GRANT_ID,
+        },
+    ),
 }
+
+
+def _resolved_path(live: _Live, call: _Call) -> str:
+    """把 `path` 模板里的 `{name}` 段换成夹具坐标。
+
+    键名拼错会在 `str.format` 抛 `KeyError` 而不是安静留下一个花括号——留下的话这一发打的是
+    字面量路径，FastAPI 匹配不上 → 404 `http_error`，红话是「没跑成功：404」，指向错的对方。
+    """
+    if call.path_args is None:
+        return call.path
+    return call.path.format(**call.path_args(live))
 
 
 def _send(live: _Live, call: _Call) -> httpx.Response:
@@ -638,7 +707,7 @@ def _send(live: _Live, call: _Call) -> httpx.Response:
     )
     return live.client.request(
         call.method,
-        call.path,
+        _resolved_path(live, call),
         headers=headers,
         files=call.files(live) if call.files is not None else None,
         data=call.data(live) if call.data is not None else None,

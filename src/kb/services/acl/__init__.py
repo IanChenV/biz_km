@@ -16,6 +16,22 @@ P3-3 第一轮补上了**写侧**（`materialize`：`document_acl` 的唯一生�
 那不是 embedding 坏了，是权限链断在这一格。读写两侧的失败方向刻意相反（读侧宁可炸也不少刷
 一条主体，写侧宁可多删一行也不留没人认领的旧主体），理由见 `materialize` 的模块 docstring，
 别把其中一侧「顺手对齐」成另一侧。
+
+P6 第三轮步 Q 补上**授权写侧**（`grants`：`acl_grant` 的第一个生产者）。它是本包**唯一不在下面
+re-export 清单里的模块**，这不是漏写：`grants` 顶层 import `kb.workers.dispatch`（同事务派发
+`ACL_RECOMPUTE`），而 `dispatch` 顶层 import 本包的 `AclTrigger / dedupe_key / enqueues_job /
+plan_for`。把 `grants` 再挂进 `__init__`，那条 import 链就成了环。坏的位置**取决于插在哪儿**，
+两种都在 2026-12-13 复现过（改回后两条 `import` 通路各退 0）：
+
+- 按字母序插在既有 import 块里 → 装应用当场失败：`ImportError: cannot import name 'AclTrigger'
+  from partially initialized module 'kb.services.acl'`。这种至少是响的。
+- 追加在文件末尾 → `import kb.main` **仍然是绿的**，只有先 import `kb.workers.dispatch` 的通路报
+  `cannot import name 'dispatch_acl_change' from partially initialized module`。这种才是要挡的：
+  「这次改动有没有坏」变成取决于测试收集的先后，而不是链路本身。
+
+所以用 `grants` 的一律走全路径 `from kb.services.acl.grants import …`，
+`tests/test_acl_layer_boundaries.py::test_the_acl_package_does_not_reexport_the_grants_module`
+按 AST 钉着这条（两种插法都红，已变异复验）。
 """
 
 from .index_state import AclIndexState, acl_version_of, read_acl_index_state

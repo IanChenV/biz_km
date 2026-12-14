@@ -47,6 +47,15 @@ PRINCIPAL_REF_MAX_LENGTH = 128
 EVERYONE_REF = "*"
 """PrincipalType.EVERYONE 的占位标识，避免 NULL 参与唯一约束与索引比较。"""
 
+GRANT_REASON_MAX_LENGTH = 255
+"""`acl_grant.reason` 的列宽，**授权写侧的两道闸共读这一个数**。
+
+住在模型侧而不是 `services/acl/grants.py`：列宽是 schema 事实，`api/acl.py` 的 pydantic
+`max_length` 与服务层的判据都必须跟着它，两边各写一份 255 就是两个真值来源——把列放宽到 512
+而端点仍挡 255，症状是「客户端按文档传 300 字一直 422」，而库里明明装得下。
+`tests/test_api_docs.py` 拍不到这个（它只拍字段名集合）。
+"""
+
 
 class AclGrant(TimestampMixin, TenantMixin, OwnedMixin, Base):
     """导入时或后台里显式添加的授权。created_by 即授权人。"""
@@ -64,8 +73,9 @@ class AclGrant(TimestampMixin, TenantMixin, OwnedMixin, Base):
         comment="user/department/label 一律存数值 id，everyone 存 '*'；"
         "存 slug 会让改名等于悄悄收权，见 services/acl/principals",
     )
-    # 授权理由要留痕：半年后「为什么他能看」必须有答案，否则只能靠猜或全量收权
-    reason: Mapped[str | None] = mapped_column(String(255))
+    # 授权理由要留痕：半年后「为什么他能看」必须有答案，否则只能靠猜或全量收权。
+    # 列**可空**是给历史与导入通路的口子；后台写端点要求非空，判据在 services/acl/grants.py。
+    reason: Mapped[str | None] = mapped_column(String(GRANT_REASON_MAX_LENGTH))
 
     __table_args__ = table_args(
         UniqueConstraint(

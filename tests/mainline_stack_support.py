@@ -83,7 +83,12 @@ ROUND_GAP_SECONDS = 60
 #: （注册表不传 clock），所以主文件对它只断非空、不断等于这个值。
 NOW: list[datetime] = [datetime(2026, 12, 13, 3, 4, 5, tzinfo=UTC).replace(tzinfo=None)]
 
-_QUERY = "总经理审批"
+#: 召回用的查询文本。`recall` 用它，`test_api_search_server.py` 与 `test_api_acl_server.py` 也把它
+#: 逐字发进 `POST /v1/search`——**必须是同一个串**，否则「端点召回」与「`recall` 召回」说的不是
+#: 同一件事。2026-12-13 之前那两个文件各自重抄了一份字面量（当时写的理由是「跨模块 import 私有名
+#: 会成第二真值源」，判反了：真值源恰恰是**抄**出来的，引用才是并成一份）。本模块不做门控，
+#: 导入它没有副作用，所以引用是安全的。
+QUERY = "总经理审批"
 #: 索引侧要回看的列。`acl_version` 是字面量——`schema.py` 里它只有 FieldSchema 名字，没有常量
 _INDEX_FIELDS = (
     "chunk_id",
@@ -305,7 +310,7 @@ def _query_vector() -> tuple[float, ...]:
         api_key=CHAIN.require_dashscope_key(),
         base_url=CHAIN.dashscope_base_url,
         spec=SPEC,
-    ).embed([_QUERY])
+    ).embed([QUERY])
     return tuple(float(item) for item in vectors[0])
 
 
@@ -314,7 +319,7 @@ def recall(
 ) -> RetrievalResult:
     view = principals_for_user(session, tenant_id=tenant_id, user_id=user_id)
     query = RetrievalQuery.create(
-        text=_QUERY,
+        text=QUERY,
         vector=_query_vector(),
         tenant_id=tenant_id,
         principal_refs=view.refs,
