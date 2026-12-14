@@ -12,7 +12,8 @@
 
 | 文件 | 内容 | 行数级别 |
 |---|---|---|
-| `progress/p6-round3.md` | **当前轮**（P6 第三轮 查询侧端点）步表、步 N~Q 读数、未验清单 | 五百级 |
+| `progress/p6-round4.md` | **当前轮**（P6 第四轮 并发族 + 作业进度读端）步表、步 T 的三节读数（含一次被实测否证的归因）、未验清单 | 一百五十级 |
+| `progress/p6-round3.md` | P6 第三轮（查询侧端点）步表、步 N~S 读数、未验清单 | 五百级 |
 | `progress/p6-round2.md` | P6 第二轮步表（A~M′）、本轮已拿到的读数、四处口径归口、仍未验证 | 二百级 |
 | `progress/p6-round2-readings.md` | P6 第二轮的逐步读数流水（步 E ~ 步 L） | 七百级 |
 | `progress/p6-round1.md` | P6 第一轮（地基轮）六笔明细 | 五十级 |
@@ -59,7 +60,8 @@
 `add_grant` 把索引侧复合串写进 `acl_grant.principal_ref`，症状是「授权加了永不上效」而非报错，已修）。**步 R 的去重契约改写已交付**（判据未动、九键未减、命中支四列回 `null`；替身级，真 MySQL 未跑）；
 **步 S 整条已交付**（2026-12-14 分两通：rules 回填 + 三条 AST 闸各红一次；真栈三条 3 passed + 反证真红；
 teardown 复核拆净 `kbstepp*` 的六件容器 / 两枚网络 / 六枚卷，主栈与别家不受影响）；
-并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
+并发族与 TTFB 当时整族未跑（裁决排除，属下一轮 = 第四轮） |
+| P6 四轮（进行中） | 并发族真依赖读数 + 作业进度读端 | **步 T 已交付且已真跑**（2026-12-14，scratch 库 `kb_p6r4`，两文件各 4 passed）：三个真子进程并跑一个队列第一次证「没有一条 job 被领过两次」（claimed 16/18、空手 2、未领 8 == 余量 6 + 空手 2 那条闭合等式）；SIGTERM 退 0 + `stop_reason=stopped`、被 SIGKILL 的死行留在 `running` 且回收**不涨 attempts**、库不可达时**退 0 而账上 1 次故障**——三句纸面主张各有真进程读数；双持有者心跳四格（多拍 5/侧、易主后旧持有者被**谓词**而非时钟守卫挡下、冒名者零写入、混两把时钟的 `ValueError` 分诊）。**顺带否证一次归因**：并跑空手不是 `kind IN` 降级计划造成的，是聚簇索引全扫时 `FOR UPDATE` 锁住全表（`performance_schema.data_locks` 直接数到 ×11 条记录锁），不丢作业、只白睡一轮——治不治是独立一轮。**U~Y 待办**（逐跳谓词 / 写端竞态 / 进度读端 / TTFB / 文档闭环） |
 
 ---
 
@@ -70,4 +72,5 @@ P5 评测与可观测 → P6 后台与 REST API → P7 企微登录与通讯录 
 后续路线图（知识治理闭环、反馈进排序、钉钉/飞书身份映射）尚未 task 化。
 
 P3 起分轮推进，逐轮明细：`progress/p0-p5.md`（P1~P5）、`progress/p6-round1.md`、
-`progress/p6-round2.md` + `progress/p6-round2-readings.md`、`progress/p6-round3.md`。
+`progress/p6-round2.md` + `progress/p6-round2-readings.md`、`progress/p6-round3.md`、
+`progress/p6-round4.md`（当前轮）。

@@ -45,6 +45,24 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   `settle._lock_job` / `reclaim_stale` 四处一律 `FOR UPDATE` + `populate_existing`：**锁挡的是
   「别人同时改」，挡不住「别人已经改完」**。少那一处的实测形状是易主后 `renew` 仍返回 True、
   僵尸 worker 能把别人正在跑的行判成自己的终态。
+- **并发的 worker「空手一轮」是合法结果，库里此刻仍有 pending 也不例外**（2026-12-14 步 T，
+  `tests/test_worker_processes_mysql.py` + 四支一次性探针，`docs/progress/p6-round4.md` 读数之一）。
+  机制不在谓词上：优化器一旦选**聚簇索引全扫**，队头那条 `FOR UPDATE` 就把**扫过的每一行**（外加
+  supremum）都锁住——`performance_schema.data_locks` 直接数到 `RECORD/X@PRIMARY ×11`（10 行 + 1），
+  于是并发的 `SKIP LOCKED` 返回 0 行。**首次归因给了 `kind IN (...)` 让计划降级，那是错的**：
+  不带 `kinds` 的对照同样复现，且悬崖随「被锁行占表的比例」非单调移动（pool=8 A 锁 4 → 0 手，
+  A 锁 6 → 20/20 手）。代价只有一个白睡的 `WORKER_IDLE_POLL_SECONDS` 加一次 `--max-rounds` 预算，
+  **不丢作业、不重复领取**。**读它的人别顺手改 `claim_next_jobs`**（加索引提示或改谓词会牵动
+  「该重试的不重试」那一族分区，治不治是独立一轮的裁决）。
+  三条含义：写并发用例**不许断 `claimed == 进程数 × 轮数`**（首版就是这么错的）；要断只断闭合等式
+  `未领行数 == 池子余量 + 空手轮数`（把日志侧与库侧扣在一起，任一侧说谎就不成立）；几十行的队列
+  正好落在「全扫比走索引便宜」那个成本区间，所以常驻 worker 一天中大部分时间在悬崖附近，
+  **不要按「有 pending 就该领到」写运维告警**。
+- **回收后的退避挂在「回收时刻」而非领取时刻**（2026-12-14 同批读数）：`reclaim_stale` 写
+  `run_after = next_run_after(回收时刻, attempts)`，实测一条死行读回来是 `locked_at + 906s`
+  （900 租期 + 5 退避）。所以**一条 job 的总不可用时长≈一整个租期再加退避**，不是「回收即领得到」——
+  按后者写用例会假红（这一步就是这么撞上的）。同批还钉住**回收不吃 `attempts` 预算**
+  （死行 `attempts` 仍是 1，涨数的是**领取**），这是 `settle.py:287-289` 那句话的第一次真库两侧对照。
 - **一条 job 的原子单位只在 `runner.run_once` 里提交，共两处：领取之后、每条 job 结算之后。**
   其余入口只 `flush`，好让调用方把它们拼进自己的 unit of work（`enqueue` 尤其必须）。由
   `test_only_the_step_driver_opens_a_transaction` 按**数量**钉，配额写成
@@ -92,8 +110,11 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   `handlers={}` 在构造期就拒：那不是「什么都不干」而是**永远空转且看起来健康**
   （`run_once` 的 `kinds` 取键集，队列全在 pending 里烂掉而进程安静）。
   它在 SQLite + 注入时钟上证的是**顺序语义**（节奏、各类计数、回滚、退出原因）；
-  「两个常驻 worker 并跑会不会互相抢行、抢输的一方是不是只算易主」不在 `make test` 证明范围内，
-  与并发领取同属 `tests/test_workers_claim_mysql.py`（受环境变量门控，见下一段）。
+  「两个常驻 worker 并跑会不会互相抢行、抢输的一方是不是只算易主」不在 `make test` 证明范围内。
+  后半句（**抢输那一方记的是 `aborted` 还是 `reclaimed`**）今天仍只有替身级——真进程那一批里
+  易主没发生（`aborted=0 / reclaimed=0`，因为领取不相交）；`exit_code_for` **按设计不读
+  `aborted`**（`worker.py:482`），所以这一格只能从 `worker_stopped` 那行 JSON 的计数读，别拿退码
+  当证据。前半句已于 2026-12-14（步 T）跨到真进程，量具分工见下文「心跳的可证边界」那一节末尾。
   循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
   「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
 
@@ -155,7 +176,8 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 `rejected` 在真 MySQL 8.4 上落住两次（PARSE 与 CHUNK 各一条，`attempts = 1` 且
 `run_after IS NULL`），并且**空队之后再领一轮仍领不到**——「不再被领走」第一次不是靠 SQLite 的
 谓词形状推出来的。仍未证的仍是上面那三件（版本联动、`Raw*` 未纳入永久族、重排端点），
-加上「`rejected` 与 `failed` 在真库上并发结算」这一族（属被排除的 B 族）。
+加上「`rejected` 与 `failed` 在真库上并发结算」这一族（B 族已于第四轮开工，但步 T 只量领取与
+租约两条通道，**并发结算排在步 U/V**）。
 
 **心跳的可证边界（2026-12-08 本机探针实测，不是推断）**：文件库 SQLite（`sqlite:///…`）是
 QueuePool，同线程两个 `Session(engine)` 拿到**不同物理连接**，跨线程 `renew` + `commit` 后主
@@ -166,15 +188,44 @@ Session（expire 后）与第三条连接都读得到新 `locked_at`——所以
 `session.get_bind()` 自己造。「handler 正在写时心跳照常续租」SQLite **结构上**给不出：库级写锁下
 实测等满 busy timeout（5.22 秒）后报 `database is locked`，只有 InnoDB 的行锁 + MVCC 才成立——
 那三条在 `tests/test_workers_claim_mysql.py` 第 3 节，**2026-12-11 已带凭据真跑**（隔离栈上的
-MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以口径从「待复验」换成
-「真库上并行续租成立，但它证的是**两条真连接**（`poolclass=NullPool`）而不是两个常驻进程」——
-两个 `python -m kb.processes.worker` 并跑时交叠的不止领取（还有信号处理、心跳线程、`run_once`
-的两处提交），那件事本文件不主张，今天仍是「SQLite 替身级证了语义，真多进程未证」。
+MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以那一条的边界是
+「证的是**两条真连接**（`poolclass=NullPool`）而不是两个常驻进程」。
 
-两个**接受的取舍**：开心跳后「handler 挂死但进程还活着」不再由租约兜底（心跳一直续，上界挪到
-handler 自己的 deadline——没有超时就没有心跳的意义）；两个时钟写同一列 `locked_at`（runner 注入的
-`now` 与心跳的 `utc_now`），于是 `renew` 的**时钟方向**从纸面隐患变成活隐患：注入时间超前于墙上
-时钟时，续租会把 `locked_at` **往回**推，租约反而提前到期。后者尚未加守卫。
+**这条边界已于 2026-12-14（步 T）跨过，分两个量具、各证一半，不许互相顶替**
+（`docs/progress/p6-round4.md` 的步 T 三节）：
+
+- 真子进程（`tests/test_worker_processes_mysql.py`，scratch 库 `kb_p6r4`，4 passed）走生产入口
+  `python -m kb.processes.worker`，量的是**只有进程边界才有的那三样**：信号只在主线程装
+  （`processes/worker.py:440-443`，所以同进程并跑拿不到 SIGTERM 那个形状）、`main(argv)` 的装配根、
+  退码。三进程共队 24 条 claimed 16 / 空手 2 / 未领 8，闭合在「未领 == 余量 + 空手」那条等式上，
+  且 `sum(attempts) == 领取数 == 被领过的行数` ⇒ **没有一条 job 被领过两次**，这是替身级与双连接
+  都给不出的那句话的第一次读数。
+- 心跳那一格**改档到进程内**（`tests/test_worker_lease_mysql.py`，4 passed），理由是硬的：
+  间隔 = `CLAIM_TIMEOUT_SECONDS // 3` = **300 秒墙上时钟**，而 `main(argv)` 只透传 `--heartbeat`
+  开关、**没有任何间隔/时钟缝**（`worker.py:582`）⇒ 子进程里要看见第二拍就得真睡五分钟。
+  **本轮不为读数加运维旋钮**（给测试开生产旗标是拿产品面换读数）。所以
+  「**真进程里**心跳线程把 `locked_at` 推前」这一格**仍未证**，指名属第五轮，
+  前提是先给 `main(argv)` 一个间隔缝——那是产品旋钮，得单独裁。
+  进程内那一份证到的是：双持有者各 5 拍、`failures=0`、`lost=false`，且**续租的 UPDATE 只打在
+  `job_id` 那一行**（handler 正在写的另一行逐字停在领取那一刻）；同一行上非持有者那一拍
+  `renewals=0 / lost=true / failures=[]` 且四列不动。两把时钟混写同一列的用法在这里有反例：
+  注入时钟 claim + 墙上时钟 renew 会让每一拍都 `ValueError`，于是「两个心跳互不踩」退化成
+  「一拍都没打成」而 `lost is False` **照样绿**——所以同一 job 的 claim / reclaim / renew
+  必须共用一把时钟，只有第四格故意混（见下）。
+
+两个**接受的取舍**（2026-12-14 各自拿到真库读数，口径按读数收窄）：
+
+1. 开心跳后「handler 挂死但进程还活着」不再由租约兜底（心跳一直续，上界挪到 handler 自己的
+   deadline——没有超时就没有心跳的意义）。同一条取舍反过来在第四格看得见：`run_once(now=未来)`
+   时 `locked_at` 停在超前那一刻，**回收器按 `locked_at < cutoff` 永远追不上它**。
+2. 两个时钟写同一列 `locked_at`（runner 注入的 `now` 与心跳的 `utc_now`）。**原话「续租会把
+   `locked_at` 往回推，租约反而提前到期」已于 2026-12-08 之后被守卫改掉，本文件的这句是过时的**：
+   `claim.renew` 现在有 `_require_clock_moves_forward`（`claim.py:196` / `:276`），往回拨**抛
+   `ValueError` 而不是写进去**。实测形状（`test_worker_lease_mysql.py` 第四格）：账目是
+   `renewals=0`、`failures` **恰好 1 条**（一拍之后不再敲库）、`lost=false`（不冒充易主）、
+   `stopped=true`、结算仍 `succeeded`。所以残留的隐患不是「租约被提前到期」而是
+   **「租约永不到期 + 不再续租」**——`heartbeat.py` 的三态分诊把 `ValueError` 族判成永久，
+   于是那一拍之后没人再推 `locked_at`。改这条要动的是分诊表，别顺手把守卫摘掉。
 
 ### PARSE 只写内容列，不推状态（`workers/hop_parse.py:build_parse_handler`）
 
