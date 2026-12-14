@@ -106,7 +106,7 @@ P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `
 
 门禁口径是 **5188 条测试通过、语句覆盖率 99%**（13549 条语句缺 110 行；`make test-cov`，
 2026-12-13 第三轮步 Q 审查第二批收尾那一通；不带 `--cov` 的那通 73.24s，
-两通的 warnings 数不同而**都不是回归**，组成与理由写在 `docs/progress.md` 的「步 Q 的读数」）。
+两通的 warnings 数不同而**都不是回归**，组成与理由写在 `docs/progress/p6-round3.md` 的「步 Q 的读数」。
 P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/indexing/inventory.py`、
 `evaluation/` 全部九个模块）；P6 第一轮已落地的模块同样逐文件 100%（`core/db_sync.py`、
 `api/identity.py`、`api/whoami.py`、`api/router.py`、`api/health.py`，`main.py` 收口后也回到 100%），
@@ -117,7 +117,7 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 `services/qanswer/records.py`、`workers/dispatch.py` 逐文件 100%，`api/chat.py` 95%、
 `services/acl/grants.py` 96%、`services/acl/guards.py` 97%——缺的那几支各有归属
 （线程起不来的兜底 / `except IntegrityError` 的回读支 / `unknown_user` 支），
-凑到 100% 要造假注入而不是补判据，逐条写在 `docs/progress.md` 对应步的读数里。
+凑到 100% 要造假注入而不是补判据，逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
 8 条 skip 是默认关闭的**八枚模块级门控**（RustFS 那一组 13 条、`workers` 的真 MySQL 那一组 15 条、
 `*_server.py` 那**六个**模块——各计一条，展开是 11 + 4 + 7 + 8 + 3 个用例），`RUN_INTEGRATION=1` 才跑；
 那 11 条（一致性窗口 + 对账）在 2026-12-11 带真 standalone + 真 MySQL 8.4 跑过（合跑 11 passed），
@@ -246,7 +246,7 @@ make worker ARGS="--max-rounds 1"     # 跑一轮 worker 领干队列，退 0 �
 **跑 `make worker` 之前先清点 `ingest_job`**：步 K 起注册表是五格，历史上排下的 PARSE / CHUNK / INDEX
 行（评测种子灌的、隔离栈残留的）从此**可领**，而 PARSE 与 CHUNK 会真去对象存储取原件。本入口不提供
 「只跑某一类 kind」的旗标——那会让领取谓词变成第二个真值源（理由写在 `processes/worker.py` 的模块
-docstring 里）。上线前的清点动作见 `docs/progress.md` 的「步 K 的读数」。
+docstring 里）。上线前的清点动作见 `docs/progress/p6-round2-readings.md` 的「上线前动作」。
 
 `/v1/whoami` 需要 `IDENTITY_SOURCE=trusted_headers` 才认身份头，默认 `disabled` 时带着
 完整的 `x-tenant-id` / `x-user-id` 也一律 401——**那不是坏了，是那个开关的含义**：

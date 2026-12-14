@@ -41,7 +41,7 @@ DDL」的辅助函数都要核对**出现次数 == 命中组数**：失配返回
 - [ ] `information_schema` 对象数与基线对得上，**分两栏记口径**：仅模型表与含 `alembic_version`
       的差（版本表只有 `version_num` 一列，且不在 `Base.metadata` 里）。索引两个口径都要记：
       `count(distinct table_name, index_name)` 与 `statistics` 出行数（后者按**列**出行，
-      差额 = 各多列索引的 `sum(seq_in_index - 1)`）。基线数取自 `docs/progress.md` 最新一轮。
+      差额 = 各多列索引的 `sum(seq_in_index - 1)`）。基线数取自 `docs/progress/` 里当前轮那份。
 - [ ] 容器内 `@@global.time_zone='+00:00'`、`NOW(6)=UTC_TIMESTAMP(6)`、collation
       `utf8mb4_0900_ai_ci`——compose 的 `--default-time-zone` 真生效。
 - [ ] 新列的真类型行为（例：可空 JSON 能写能读；ENUM 在 strict 下拒非法值）。

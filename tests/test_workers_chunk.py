@@ -30,7 +30,8 @@
 `hop_chunk.py` 的 docstring 里，并由 `test_a_replay_after_settlement_requeues_the_next_hop` 钉住
 「收回之后一定重新排了 EMBED」这半条自愈路径。
 
-未验（写进 `docs/progress.md` 步 H 一节，别在这里当已验）：真 MySQL 8.4 上状态谓词实际挡住哪几档、
+未验（写进 `docs/progress/p6-round2-readings.md` 的「步 H 的读数」，别在这里当已验）：
+真 MySQL 8.4 上状态谓词实际挡住哪几档、
 `FOR UPDATE` 缺失时两个 worker 并跑同一版本的真实交错（SQLite 的库级锁给不出）、
 `ir_size_bytes` 与实际对象长度在真 RustFS 上的一致（重放覆盖写会改大小吗——不会，但没验过）。
 """

@@ -316,7 +316,7 @@ SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳�
 重放把已放行的块翻回不可见那个窗口有多长（本机同事务重排 ⇒ 窗口 0，真库取决于 EMBED 何时领走）。
 `rejected` 这一档现在是三个 handler 能产出的（PARSE / CHUNK / INDEX，2026-12-13 起），
 **仍一次都没在真库上落过**。逐条见
-`docs/progress.md` 的「CHUNK 的替身级边界」与「步 I 的读数」。
+`docs/progress/p6-round2.md` 的「CHUNK 的替身级边界」与 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
 
 ### EMBED 结算后同事务排最后一跳（`workers/hop_embed.py:_queue_index`，2026-12-13 步 K）
 
@@ -378,7 +378,7 @@ M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互�
   `"1 failed" in stdout or returncode != 0` 把退码 2 当成了命中。**变异造成语法/导入炸不算杀**
   （那条用例压根没跑），改成语义替换后由 `test_the_three_trace_keywords_are_mutually_exclusive`
   真红杀掉。下一轮的脚本要把「有 failed」与「collect error」分成两类——**一个只报「杀了几个」的
-  脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress.md` 的「步 I 的读数」。
+  脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
 
 Lite 端到端只加了一条（`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`）：
 真排队 → 真领取 → 真 handler 之后，MySQL 两列变了、**索引行逐字节不变**、同事务排出的一条

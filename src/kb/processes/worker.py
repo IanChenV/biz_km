@@ -47,7 +47,8 @@ ACL_RECOMPUTE = `JobKind` 六员里的五员），这块输出今天只剩一员
 
 **注册到五格带来的新事实：`make worker` 一启动就会吃历史 pending。** 此前那三格在表外，
 隔离栈与评测种子灌下的 PARSE / CHUNK / INDEX 行不会被领走；现在它们会，且 PARSE 与 CHUNK
-真去对象存储取原件。上线前清点 `ingest_job` 是必做动作，写在 `docs/progress.md` 的未验项里
+真去对象存储取原件。上线前清点 `ingest_job` 是必做动作，写在
+`docs/progress/p6-round2-readings.md` 的「上线前动作」里
 （本入口不提供「只跑某一类 kind」的旗标——那会把 `claim` 的谓词变成第二个真值源）。
 
 **账目走 `sink_for`，drift 走普通结构化日志**。六类事件名是要进采集查询的对外形状，

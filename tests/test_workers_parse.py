@@ -26,7 +26,8 @@
 **同一个连接、同一个事务**里把行改成别的样子，注入点在 UPDATE 与回读之间——窗口是真的，来源不是。
 「别的事务能不能在真 MySQL 上落进这个窗口」仍未验，别把这两条当并发已证。
 
-未验（写进 `docs/progress.md` 步 G 一节，别在这里当已验）：真 MySQL 8.4 上「谓词实际挡住哪几档」、
+未验（写进 `docs/progress/p6-round2-readings.md` 的「步 G 的读数」，别在这里当已验）：
+真 MySQL 8.4 上「谓词实际挡住哪几档」、
 `document` 没有 bucket 列导致的桶名不对称（桶改名后历史原件读不到）、不取 `FOR UPDATE` 时的
 真实串行性（这一跳的正确性靠租约 + 谓词，不靠行锁，见 `handlers.py` 口径 6 的第二半）。
 """
@@ -482,7 +483,7 @@ def test_the_two_digests_are_not_interchangeable(session: Session) -> None:
 def test_the_state_and_time_columns_are_untouched(session: Session) -> None:
     """PARSE 不推状态，也不写时间：入口是自环 PARSING→PARSING，出口集里只有 PARSING。
 
-    这条是本步定案的可执行版本（`docs/progress.md` 的 G 行）。「解析完了」的证据是
+    这条是本步定案的可执行版本（`docs/progress/p6-round2.md` 步表的 G 行）。「解析完了」的证据是
     `ir_object_key` 非空，不是多一档 `PARSED`。`indexed_at` 若被写住，后台会把一篇刚解析完的
     文档读成「已索引」；`failure_reason` 属结算侧（`StatusWriter.SETTLE`），handler 里写它
     会被那次 `rollback()` 一起丢掉。
@@ -974,7 +975,7 @@ def test_a_renamed_bucket_leaves_the_old_raw_unreadable(session: Session) -> Non
     """换个桶名就跑不动历史文档：报的是「对象缺失」，不是解析出一份空 IR。
 
     这一条把上面那条的代价写出来——桶改名后旧对象**寻不了址**（`document` 没有 bucket 列可回填）。
-    真 RustFS 上的实际影响面记进 `docs/progress.md` 的未验清单，别在这里当已验。
+    真 RustFS 上的实际影响面记进 `docs/progress/p6-round2.md` 的未验清单，别在这里当已验。
     """
     storage = _StubStorage()
     seeded = seed(session, storage)

@@ -32,7 +32,8 @@ BigIntPK = BigInteger().with_variant(Integer, "sqlite")
 #: convert to SQLite INTEGER`，从 `cursor.execute` 抛出，我们的 `errors.py` 只映射
 #: `AppError` ⇒ 用户侧一个查不到原因的 500。**真 MySQL 那半边未验**（本机没有可达实例）：
 #: 按 pymysql 的客户端拼串形态推测会落进 SQL 字面量、由服务端报越界或无匹配，但那是推测，
-#: 未验项写在 `docs/progress.md`。无论哪种，都不该是 500，所以这里的闸与 SQLite 侧实测同值。
+#: 未验项写在 `docs/progress/p6-round2.md` 的未验清单。无论哪种都不该是 500，
+#: 所以这里的闸与 SQLite 侧实测同值。
 #:
 #: 两个消费者：`api/identity.py`（身份头）与 `api/documents.py`（表单里的 `kb_id`）。
 #: 判据写成 `le=` / `value >` 而不是截断或取模——一个装不进列的 id 就是不存在，

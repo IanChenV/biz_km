@@ -26,7 +26,7 @@ description: 一轮交付收尾时使用。规定代码之后的文档闭环顺�
 ## 2. 收尾顺序
 
 1. `make lint && make type && make test`（再 `make test-cov` 看新模块逐文件覆盖）。
-2. 更新 `docs/progress.md`：**已交付**与**已真跑**分两栏写，基线数（passed/skipped/覆盖率）
+2. 更新 `docs/progress/` 里**当前轮**那一份（轮次结构变了才动 `docs/progress.md` 索引）：**已交付**与**已真跑**分两栏写，基线数（passed/skipped/覆盖率）
    取本次真实输出。
 3. 回填 `.claude/rules/<模块>.md`：只写「写错会静默出错」的口径 + 实测出处（日期 + 量具名）。
    跨模块的那一条才进 `CLAUDE.md` 的硬规矩清单。

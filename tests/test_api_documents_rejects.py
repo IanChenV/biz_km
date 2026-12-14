@@ -17,7 +17,7 @@ r"""`POST /v1/documents` 的**拒收面**：该挡的挡住，且挡的时候说
 `identity_source=trusted_headers`。真 MySQL 上「越界 `kb_id` 到底是服务端报错还是无匹配」未验
 （SQLite 侧已实测是驱动层 `OverflowError`，见
 `test_an_out_of_range_kb_id_is_rejected_before_the_driver`）；网关有没有配自己的字节界属部署
-事实。逐条见 `docs/progress.md`。
+事实。逐条见 `docs/progress/p6-round2.md`。
 """
 
 from __future__ import annotations
@@ -341,7 +341,7 @@ def test_an_out_of_range_kb_id_is_rejected_before_the_driver(tmp_path: Path) -> 
 
     这不牺牲任何合法输入：雪花 id 之类的大整数落在 2^63 以内，与列宽同界。真 MySQL 那半边
     未验（本机没有可达实例，按 pymysql 的拼串形态推测是服务端越界报错或无匹配），
-    未验项写在 `docs/progress.md`——但无论哪一种都不该是 500，替身级先钉住这一点。
+    未验项写在 `docs/progress/p6-round2.md`——但无论哪一种都不该是 500，替身级先钉住这一点。
     """
     with build_world(tmp_path) as world:
         response = upload(world, kb_id=2**70)

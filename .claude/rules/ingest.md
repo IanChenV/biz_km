@@ -173,7 +173,7 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
 - **注册之后，常驻 worker 一启动就会吃历史 pending。** `claim_next_jobs` 的 `kinds` 取注册表键集，
   此前 PARSE / CHUNK / INDEX 的 pending 行只是在库里烂掉，现在它们是可领的了——`eval_seed` 灌的行、
   隔离栈残留的行，`make worker` 第一轮就会开始真跑。**上线前必须先清点 `ingest_job`**（这条写在
-  `docs/progress.md` 的步 K 读数里，属上线动作而不是本步实现）。
+  `docs/progress/p6-round2-readings.md` 的「步 K 的读数」里，属上线动作而不是本步实现）。
 - **整链已在真依赖上跑通（2026-12-13 步 L 的 L1）。** `tests/test_mainline_stack_server.py`
   四条用例走真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding，
   一处上游都不顶（与 Lite 那条同名形状的唯一差别）。领取序

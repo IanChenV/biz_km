@@ -631,7 +631,7 @@ def test_an_unmaterialized_document_is_refused_before_the_collection_is_built(
 
     （步 K 之后这条不再是常态：受理侧与 PARSE 同事务派发了一条 `DOCUMENT_LEVEL_CHANGED`，
     领取序让 ACL 排在 EMBED 之前。这一条因此从「生产最常见」改成「授权还没跑到的那种坏形状」，
-    口径见 `docs/progress.md` 的步 K 一节。）
+    口径见 `docs/progress/p6-round2-readings.md` 的「步 K 的读数」。）
     """
     ids = _seed(engine, grants=())
     _enqueue(engine, ids)

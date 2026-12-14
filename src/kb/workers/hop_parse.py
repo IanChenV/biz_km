@@ -60,8 +60,8 @@ def build_parse_handler(
     - **不推状态。** `TRANSITIONS[PARSE]` 的出口集只有 PARSING（自环），本跳一个状态字节都不写。
       `VersionStatus` 没有 `PARSED` 档，而是「解析完了」写成 `ir_object_key IS NOT NULL`——状态列
       与内容列不能各有半个真值源，否则两边会互相说不合上，而那次不一致没有判据可以看出。代价写在
-      `docs/progress.md`：后台读 `PARSING` 时分不清「还没解析」与「解析完等着分块」，与 CHUNK 出口
-      共用 `INDEXING` 一起记为已认的有损项。
+      `docs/progress/p6-round2.md`：后台读 `PARSING` 时分不清「还没解析」与「解析完等着分块」，
+      与 CHUNK 出口共用 `INDEXING` 一起记为已认的有损项。
     - **不取 `FOR UPDATE`。** 这一跳横跨对象存储的两次读写（下载 50 MiB + 上传 IR），持行锁到
       结算会把 document 按住几十秒（ACL 那一跳已经付过一次，见 `build_acl_recompute_handler`）。
       正确性另有两道：租约（非持有者 `succeed` 抛 `LeaseLostError`，整个事务回滚）与写入时的
@@ -78,8 +78,8 @@ def build_parse_handler(
 
     `bucket` 与 `limits` 由注册点翻出来（口径 3：本层不 import Settings）。**读原件与写 IR 共用
     这一个桶名**——`document` 侧没有 bucket 列，只有 `object_key`，桶改名后历史对象寻不了址，
-    这条不对称记在 `docs/progress.md` 的未验清单里。`limits` 必须显式给：给默认值等于静默放宽
-    配置上限，一个 2 GB 的文件就会走进适配器。
+    这条不对称记在 `docs/progress/p6-round2.md` 的「PARSE 的桶名不对称」。`limits` 必须显式给：
+    给默认值等于静默放宽配置上限，一个 2 GB 的文件就会走进适配器。
     """
 
     def handle(session: Session, job: ClaimedJob) -> None:

@@ -32,7 +32,7 @@ class ActiveVersionConflictError(PermanentFailureError):
     本码不在它说的那个多数里。「兄弟版本是 active」**不会因为退避而消失**——那一行是别的版本写的，
     重跑第 2 次、第 3 次读到的还是同一个事实，完全落在同一个 docstring 给的定义上（:33
     「重跑同一行、同一份输入，必然得到同一个结果」）。它是**代码缺口**（多版本替换没做，见
-    `docs/progress.md` 的未收口项），不是时序窗口。反过来，与它同码族的 `StateConflictError`
+    `.claude/rules/ingest.md` 的未收口项），不是时序窗口。反过来，与它同码族的 `StateConflictError`
     （409、**不**永久）等的是前驱跑完，两者挂同一个 code 就是把「改 handler」与「等一等」压进
     一条日志（规矩 10）。这一对同为 409 而 `is_permanent` 相反，正是
     `tests/test_core_error_permanence.py` 那条「标记由族声明、不由状态码推断」的活样本。

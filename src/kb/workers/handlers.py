@@ -5,10 +5,12 @@
 本模块只放**两跳以上共用**的东西。六个 `JobKind` 里只剩 `REINDEX_ALL` 没有 handler（全库回填要带
 并发预算，独立一轮）。**2026-12-13 步 K 起五份全部注册进了 `processes/worker.py:build_handlers`**
 （此前只有 EMBED / ACL_RECOMPUTE 两格），链路因此从「测试代码替它走」变成「真进程走得通」——
-读数仍只到替身级（SQLite 文件库 + 内存桶 + Lite 集合，见 `docs/progress.md` 的「步 K 的读数」）。
-拆开的理由写在 `docs/progress.md` 的步 G 末段与 `.claude/rules/workers.md`：`handlers.py`
-在步 G 末已涨到 695 行（house 上限 800），CHUNK 再进来就非拆不可；按跳切比按「入口 / 私有件」
-切更好读——一跳的窄读、写入、留痕在同一个文件里从上往下读得完。
+读数仍只到替身级（SQLite 文件库 + 内存桶 + Lite 集合，
+口径见 `docs/progress/p6-round2-readings.md` 的「步 K 的读数」）。
+拆开的理由写在 `docs/progress/p6-round2-readings.md` 的「步 G 的读数」末段
+与 `.claude/rules/workers.md`：
+`handlers.py` 在步 G 末已涨到 695 行（house 上限 800），CHUNK 再进来就非拆不可；
+按跳切比按「入口 / 私有件」切更好读——一跳的窄读、写入、留痕在同一个文件里读得完。
 
 本模块是「job 行」与「服务层」之间那道接缝的样板形状，六条口径都落成代码而不只是注释：
 
@@ -48,7 +50,8 @@
    `ir_object_key IS NOT NULL`。不让它顺手加一档 `PARSED` 的理由是形状而非省事：状态列与内容列
    各拿一半真值时，两边的不合上没有任何判据能看出来，而那次不合上恰好长得像「解析还在跑」。
    代价（后台读 PARSING 分不清没解析与等着分块）与另两处时间戳的口径一起记进
-   `docs/progress.md` 的有损清单。CHUNK 那一跳的出口集只有 INDEXING，于是它**只推这一档**，
+   `docs/progress/p6-round2.md` 里那处已认的有损项。CHUNK 那一跳的出口集只有 INDEXING，
+   于是它**只推这一档**，
    不多写一个字节：分块数归 `write_chunks` 回填，`indexed_at` 与 `READY` 都归 EMBED 的 MySQL 侧结算
    （`services/indexing/vectorize.py:_settle`）——**不是归 INDEX 那一跳**（这句话在 2026-12-13 之前
    写的是「归 INDEX」，那是还没读 vectorize 就下的判断）。INDEX 那一跳

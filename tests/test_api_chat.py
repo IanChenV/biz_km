@@ -623,7 +623,7 @@ def test_session_id_range_is_a_422_not_an_overflow(tmp_path: Path, value: int) -
 def test_the_four_ways_a_session_is_not_yours_share_one_envelope(tmp_path: Path) -> None:
     """别人的、跨租户的、已关闭的、根本不存在——**四种下场逐字同句且都是 404 信封**。
 
-    分开发话就把「会话 id 是否属于别人」变成了一个可查询的事实（同 `docs/progress.md` 步 R
+    分开发话就把「会话 id 是否属于别人」变成了一个可查询的事实（同 `docs/progress/p6-round3.md` 步 R
     那一族存在性预言机）。这一条同时钉住「首字之前的失败不进帧」：`content-type` 是
     `application/json`，正文里没有 `event:`——此时一个字节都还没流出去。最后那半句断的是
     四种越权都**不落行**：起了线程再说「不行」的实现给得出同样的 404。

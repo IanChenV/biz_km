@@ -16,7 +16,8 @@ r"""`POST /v1/search`：混合检索的 HTTP 入口。
 **二、命中的正文与标题来自 MySQL，不来自索引。**
 Milvus 那条记录里没有标题（集合字段只有 `dense / sparse / text / principals / chunk_id` 加若干
 动态列），而 `visibility_expression` 也不含软删谓词——只读索引会给出一篇**已删除文档**的正文，
-标题却查不到，那是「存在性预言机」在检索面上的翻版（同一族，见 `docs/progress.md` 的步 R）。
+标题却查不到，那是「存在性预言机」在检索面上的翻版（同一族，见
+`docs/progress/p6-round3.md` 的步 R）。
 所以命中一律过 `load_citations`：它与生成层用的是**同一份判据**（八个撤销点），于是
 「`/search` 召得回而 `/chat` 引不了」这种分叉在结构上不存在。代价是多四条批量 SQL，
 而它们本来就在问答路径上跑着。

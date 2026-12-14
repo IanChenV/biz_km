@@ -12,7 +12,7 @@ r"""`POST /v1/documents` 的**受理侧**：正常上传换了哪些字节、落
 
 **证明范围**（别读成服务端已验证）：SQLite 文件库 + 内存对象存储替身 +
 `identity_source=trusted_headers`。真 MySQL 上的 1406/1264、真 RustFS 上的 SigV4 **不在**本文件
-的射程内，未验清单见 `docs/progress.md`。
+的射程内，未验清单见 `docs/progress/p6-round2.md`。
 """
 
 from __future__ import annotations

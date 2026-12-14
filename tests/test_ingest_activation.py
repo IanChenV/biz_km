@@ -33,7 +33,8 @@
 扫描是锁定读」断的都是**语句形状**。真串行属步 L 的 MySQL 复核项。
 
 `document_version.is_active` 从 True 降回 False 之后索引侧看不看得见，本步**不提供**也**没验**：
-全仓没有把版本级 `is_active` 写回 False 的代码，那条缺口登记在 `docs/progress.md` 的未收口项里。
+全仓没有把版本级 `is_active` 写回 False 的代码，那条缺口登记在
+`docs/progress/p6-round2.md` 的未验清单里。
 """
 
 from __future__ import annotations

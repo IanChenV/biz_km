@@ -15,7 +15,8 @@
 接上真东西以后，仍能从真字节走到可引用」。于是三样客户端来自生产装配根
 （`processes/worker.py:open_connections`）、EMBED 烧的是真百炼、原件与 IR 进出的是真 RustFS、
 HTTP 侧**刻意不注入 `object_storage`**——`api/storage.py` 会在请求期真开真关一个客户端，那一格的
-回收此前只在 patch 出来的替身上覆盖到 100%（`docs/progress.md` 的欠账），这里是它第一次有真读数。
+回收此前只在 patch 出来的替身上覆盖到 100%（欠账记在 `docs/progress/p6-round2.md`），
+这里是它第一次有真读数。
 
 五条只有真依赖才能给出的读数（跑完由 `support.report` 打到 stdout，`-s` 可见）：
 

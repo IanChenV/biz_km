@@ -10,7 +10,7 @@ description: 在本仓跑验收、或要主张「某个行为已经验证」时�
 ## 1. 默认路径（无网络、无容器）
 
 ```bash
-make lint && make type && make test      # 全量条数与覆盖率基线取 docs/progress.md 最新一轮
+make lint && make type && make test      # 全量条数与覆盖率基线取 docs/progress/ 当前轮那份
 make test-cov                            # 覆盖率唯一入口
 make eval                                # 单跑 P5 金标闸
 ```
@@ -19,7 +19,7 @@ make eval                                # 单跑 P5 金标闸
   `_cache_key_ch` 抛 `TypeError: 'InternalTraversal' object is not callable`——报错指向
   SQLAlchemy 而不是命令行，别把它当真 bug 追。
 - 单条用例：`uv run pytest tests/test_health.py::test_xxx -q`。
-- 基线数取自 `docs/progress.md`，不取自记忆；每次交付回填新数。
+- 基线数取自 `docs/progress/` 里当前轮那份，不取自记忆；每次交付回填新数。
 
 ## 2. 四层证据，别互相顶替
 

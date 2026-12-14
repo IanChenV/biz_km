@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **本文件只管两件事**：跨模块硬规矩（唯一真值在这里）+「改什么先读哪份」的索引。
 
 模块口径、实测事实、踩坑记录已拆到 `.claude/rules/*.md`（按 `paths:` 命中文件时自动加载）；
-操作步骤在 `.claude/skills/*/SKILL.md`（按需调用）；进度与测试基线数在 `docs/progress.md`；
+操作步骤在 `.claude/skills/*/SKILL.md`（按需调用）；进度与测试基线数在 `docs/progress.md`（索引）与 `docs/progress/*.md`（一轮一份）；
 对外契约在 `docs/api.md`。拆分前的 116K 全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
 
 ## 改什么先读哪份
@@ -158,10 +158,10 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 两格变成**四处三文件**，`tests/test_job_chain_closed.py` 的根集也新增一类「端点型根」。
 **步 Q 只到替身级**：真栈那三条在 `tests/test_api_acl_server.py`，写好了但还没在隔离栈上跑过
 （排在本轮步 S 的验收项 4），所以「`GRANT_ADDED` 第一次落真库」这句现在还是**主张而非读数**。
-仍在后面的是**去重命中的契约改写**（那笔存在性预言机见 `docs/progress.md`，属步 R）、
+仍在后面的是**去重命中的契约改写**（那笔存在性预言机见 `docs/progress/p6-round2-readings.md`，销账属步 R（`docs/progress/p6-round3.md`））、
 导入链与问答的**并发族**（两个常驻 worker 并跑、
 PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
 **步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
-P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md`；
+P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；
 各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
 它所属的小节走，别按位置找）。

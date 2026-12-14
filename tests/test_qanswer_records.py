@@ -185,7 +185,8 @@ def test_the_four_ways_a_session_is_not_yours_share_one_message(
     """四种下场逐字同句同码。
 
     分开写就交付一个可查询的事实：「这个 id 存在但不属于你」与「这个 id 不存在」在响应上必须
-    同形，会话 id 才不可枚举。与 `docs/progress.md` 步 R 那条存在性预言机同一族。
+    同形，会话 id 才不可枚举。与 `docs/progress/p6-round2-readings.md` 那笔存在性预言机同一族
+     （销账属 `docs/progress/p6-round3.md` 的步 R）。
     """
     tenant, owner = _seed(db_session)
     other_tenant, other_user = _seed(db_session, "other")

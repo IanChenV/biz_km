@@ -375,7 +375,7 @@ paths:
   直接用的必须直接列，别跟着别人的版本漂）。哪天动 `Form` / `File` / `UploadFile` 之外的传输层依赖，
   记得这条理由只绑在 multipart 上，不要外推。**用 import 钩子量「缺包」时抛的必须是
   `ModuleNotFoundError`**：抛裸 `ImportError` 会让 starlette 那两个 `except` 接不住，于是量出一个
-  不存在的场景（本条第一版就是这么错的，读数见 `docs/progress.md`）。
+  不存在的场景（本条第一版就是这么错的，读数见 `docs/progress/p6-round2-readings.md`）。
 - **multipart 的部件头有上界，且不在我方**：`python_multipart.multipart.DEFAULT_MAX_HEADER_SIZE`
   = 4096+128（本机 0.0.34 直接读到），实测一个部件塞 5MB 头 → **400 `http_error`
   "Invalid multipart data."**（统一信封，`error.code` 在）。所以「解析器把无边界的头喂给我方」
@@ -390,7 +390,7 @@ paths:
   `api/storage.py` 补覆盖率**——它默认路径上仍是替身级，只有那条受门控的用例才有真读数。
 - **仍然未验的（别读成服务端已验）**：客户端在响应开始前断开（anyio 取消）时依赖 teardown
   是否仍关连接——`TestClient` 造不出来；网关有没有配自己的字节界；并发上传同一份文件时唯一约束
-  是否真挡住（属真栈未验的并发那一半）。逐条与读数见 `docs/progress.md` 的「步 E 的读数」
+  是否真挡住（属真栈未验的并发那一半）。逐条与读数见 `docs/progress/p6-round2-readings.md` 的「步 E 的读数」
   与「步 L 的读数」。
 
 ### 第一个查询侧端点（P6 第三轮 步 O：`api/{search,wiring}.py` + `llm/wiring.py`）
@@ -436,7 +436,7 @@ paths:
   权限层坏了。首次 6 failed / 1 passed 就是这么红的。
 
 **步 O 的真栈读数**（`tests/test_api_search_server.py`，7 passed，判据与逐条数见
-`.claude/rules/model-access.md` 与 `docs/progress.md`）：`/readyz` 第一次在真 standalone 上拿到
+`.claude/rules/model-access.md` 与 `docs/progress/p6-round3.md`）：`/readyz` 第一次在真 standalone 上拿到
 `milvus: ok`；作者的五条命中 `source == "reranked"` 且 `degraded == []`；局外人两条召回路径
 **各回 0 行且 `acl_dropped == 0`**——非零的那一半含义是「索引侧表达式与服务端行为不一致」，
 所以 0 才是「服务端表达式自己挡住了」的直接读数，而不是「结果侧又拦了一遍」。

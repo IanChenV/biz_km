@@ -58,7 +58,7 @@ _ENTRY_FILES: frozenset[str] = frozenset({"services/ingest/intake.py", "api/acl.
 
 #: 「两半都空」的点名豁免。**只**在断言 3 上生效，且成员要过
 #: `test_the_exempted_kinds_are_fully_unwired`——否则这里变成藏身处。
-#: `REINDEX_ALL` 是六员里唯一没 handler 也没人排的（见 `docs/progress.md`）。
+#: `REINDEX_ALL` 是六员里唯一没 handler 也没人排的（见 `docs/progress/p6-round2.md` 的步表）。
 _WITHOUT_HANDLER: frozenset[str] = frozenset({JobKind.REINDEX_ALL.value})
 
 #: 间接排出那一员：`kind` 是变量（`plan_for(trigger).job_kind`），只能按派发调用点算。
@@ -482,7 +482,8 @@ def test_no_enqueue_site_hangs_off_the_call_graph() -> None:
     断言 2/3/4 读的都是「kind → 文件集」的**投影**，而投影藏形状：`_queue_chunk` 那行调用删掉以后
     文件仍在表里、CHUNK 仍算产出（`hop_chunk` 那边也排 CHUNK 时更是全绿）。这条把投影还原成节点：
     排点函数逐个点名，够不着就是死代码——它不会跑，也就不会报错，只让链路上留一个没人补的缺口。
-    这正是本步实测到的那条 bug 的形状，注入复验见 `docs/progress.md`。
+          这正是本步实测到的那条 bug 的形状，注入复验见
+      `docs/progress/p6-round2-readings.md` 的「步 K 的读数」。
 
     机制文件自身不在射程里：`workers/queue.py:enqueue` 不排任何 kind（它排调用方给的参数），
     `workers/dispatch.py` 排的是变量，由第 6 节两条单独管。
