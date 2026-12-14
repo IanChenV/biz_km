@@ -71,9 +71,17 @@ paths:
   本层不收 `ParseLimits`，用不上的字段收进来等于骗读代码的人。
 - `INTAKE_STATUS` 恒为 `PARSING` 而不是 `PENDING`（受理已经排了 PARSE，中间没有别的生产者），并在
   **导入期**就 `authorize` 一次——改表会让本模块起不来，而不是等到第一次上传才发现。
-- `IntakeResult.status` 是原始字符串不是 `VersionStatus`（把历史脏值变成 500「未知异常」比把脏值报出去
-  难查）；`deduped=True` 时 `job_id` 恒为 `None` 由构造期挡住，因为「deduped 但带 job_id」在响应上长成
-  「给你新建了任务」的样子。
+- **`IntakeResult` 的库内四列只在新建支非空**（2026-12-13 步 R 中性化）。`status` 因此是本层写下的
+  常量 `parsing`，不是读数；`mime_type` 取本次探测值（两支都非空，旧行那列可空这件事不再进契约）。
+  放宽成 `int | None` 的同时构造期**双向收紧**：`deduped=True`  ⇒ `job_id` 与那四列全 `None`，
+  `deduped=False` ⇒ 四列与 `job_id` 全非空。端点是 `asdict()` 直出、中间没有第二道渲染层，
+  「忘了置 None」在类型上合法，只有这里拦得住——「deduped 但带 job_id」与「deduped 但带 id」
+  是同一族错，前者在响应上长成「给你新建了任务」，后者长成「那一篇是几号」。
+- **去重那一问只答布尔**（`intake.py:_has_duplicate`，2026-12-13 之前叫 `_find_duplicate`）。判据没变：
+  `(tenant_id, kb_id, file_sha256)` + 未软删 + join `document_version`（没有版本行 = 内容链上从没跑过
+  作业，不该当命中），且**不看 status**。谁要是为了「让调用方看见那一版卡在哪」回去 SELECT
+  `DocumentVersion.status`，就同时退回两笔账：把库内存在性做成可探测的预言机，以及把枚举列的
+  行加载期炸点（规矩 11）重新接进受理路径。排序也一并去掉了——一列都不回，`limit(1)` 判存在就够。
 - `require_within_upload_cap` 从本包**公开**，是为了 `api/deps.py` 的有界读取复用同一处判据与同一句话
   ——413 的文案写两处会漂成「上传上限」与「解析上限」两种说法，而它们是两个不同的配置项。
 

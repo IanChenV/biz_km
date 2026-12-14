@@ -873,7 +873,7 @@ def test_a_declared_mime_that_fights_the_content_is_415(db_session: Session) -> 
 
 
 def test_the_same_bytes_in_the_same_kb_short_circuits(db_session: Session) -> None:
-    """命中不建新行、不排新作业、**不写第二个对象**。
+    """命中不建新行、不排新作业、**不写第二个对象**，也不回任何库内坐标。
 
     对象那一句是这一条最承重的部分：漏了它会为同一份字节攒孤儿，而 `remove` 不存在也不报错
     （RustFS 口径），所以「删干净了」永远证不出「曾经重复写过」。
@@ -887,12 +887,14 @@ def test_the_same_bytes_in_the_same_kb_short_circuits(db_session: Session) -> No
 
     assert again.deduped is True
     assert again.job_id is None
-    assert (again.document_id, again.version_id, again.version_no) == (
-        first.document_id,
-        first.version_id,
-        first.version_no,
+    assert (again.document_id, again.version_id, again.version_no, again.status) == (
+        None,
+        None,
+        None,
+        None,
     )
-    assert again.status == first.status
+    # 调用方自己的事实照旧回：摘要由它传的字节算出，不是库里的秘密
+    assert again.file_sha256 == first.file_sha256
     assert ctx.counts() == before
     assert ctx.storage.names().count("put_object") == puts
 
@@ -901,7 +903,8 @@ def test_a_failed_version_still_counts_as_a_hit(db_session: Session) -> None:
     """不看 `status`：同样的字节重传一百次还是一百次失败。
 
     重跑走后台 retry（`attempts + 1`，见 `keys.py` 为什么键里带轮次），不是这里再排一条作业。
-    响应里带 status，调用方看得出它卡在哪儿。
+    中性化之后调用方**看不出**那一版卡在 FAILED，这是已认的取舍而不是遗漏：判据要读那一列，
+    回执就得带它，而回执的读者只被验过「能往这个库写」——进展归后台，不归受理。
     """
     ctx = _Ctx(db_session)
     first = ctx.upload()
@@ -912,16 +915,17 @@ def test_a_failed_version_still_counts_as_a_hit(db_session: Session) -> None:
 
     hit = ctx.upload()
 
-    assert (hit.deduped, hit.status, hit.version_id) == (True, "failed", first.version_id)
-    assert hit.job_id is None
+    assert (hit.deduped, hit.job_id, hit.status) == (True, None, None)
+    assert ctx.counts() == (1, 1, 2)
 
 
-def test_the_hit_reports_status_as_a_raw_string(db_session: Session) -> None:
-    """历史脏值不能变成 500。
+def test_a_dirty_status_on_a_duplicate_row_reaches_nobody(db_session: Session) -> None:
+    """库里的枚举脏值既不变成 500，也不原样出去。
 
-    `IntakeResult.status` 是 `str` 而不是 `VersionStatus`：把库里那条成员外的值
-    `VersionStatus(...)` 一遍，报的是 `ValueError`（→ 500「未知异常」），而「这条状态是脏的」
-    正是这一行要告诉调用方的**事实**。构造期不校验取值就是让脏值原样出去，由后台读端各自判读。
+    中性化之前这一条断的是「脏值以字符串出去」（比把它折成 500「未知异常」好查）。现在命中支
+    一列都不读 `document_version`，两个要求一起满足：不加载实体就不会在**行加载期**抛裸
+    `LookupError`（CLAUDE.md「枚举列的读路径」），不读那一列也就没有外发。留着它是为了挡
+    「为了让调用方看见状态，把那列重新 SELECT 回来」——那会把两件事一起退回去。
     """
     ctx = _Ctx(db_session)
     first = ctx.upload()
@@ -930,7 +934,7 @@ def test_the_hit_reports_status_as_a_raw_string(db_session: Session) -> None:
     hit = ctx.upload()
 
     assert hit.deduped is True
-    assert hit.status == "ghostly"
+    assert hit.status is None
 
 
 def test_a_soft_deleted_document_is_not_a_hit(db_session: Session) -> None:
@@ -972,11 +976,12 @@ def test_the_same_bytes_in_another_kb_or_tenant_are_not_a_hit(db_session: Sessio
 
 
 def test_a_document_without_version_rows_is_not_a_hit(db_session: Session) -> None:
-    """join `document_version` 不是顺手写的：`IntakeResult.version_id` 是必填 int。
+    """join `document_version` 不是顺手写的：没有版本行就没有可复用的现场。
 
-    「有文档没版本」的行（迁移前的历史行、手工造的行）给不出 version_id。不 join 的话返回的
-    是 `version_id=None`——而 `IntakeResult` 的构造期只管 deduped/job_id 那一对，管不到它，
-    于是端点会把一个 None 当版本号回出去。
+    「有文档没版本」（迁移前的历史行、手工造的行）意味着内容链上从没有作业在它身上跑过。把它当
+    命中，回执说的是一件根本没在发生的事（「已受理过，等着索引」），而新建支当场就能把 PARSE 与
+    首版主体集排出去。中性化之前这个 join 的理由是「`version_id` 是必填 int，给不出就别回」——
+    那条理由随坐标一起撤掉了，判据本身要留着，所以这条用例换的是注释而不是断言。
     """
     ctx = _Ctx(db_session)
     sha256 = hashlib.sha256(MD_BODY.encode()).hexdigest()
@@ -988,24 +993,30 @@ def test_a_document_without_version_rows_is_not_a_hit(db_session: Session) -> No
     assert ctx.counts()[0] == 2
 
 
-def test_the_newest_version_wins(db_session: Session) -> None:
-    """取最新版：`current_version_id` 在激活前恒 NULL，用它反而拿不到刚受理的那一版。"""
+def test_a_multi_version_document_hits_without_naming_a_version(db_session: Session) -> None:
+    """同文档已有两版仍命中，且不告诉调用方落点在哪一版。
+
+    旧版按 `version_no desc` 取最新版回它的坐标——那正是存在性预言机要的读数：一个只被验过
+    「能往这个库写」的调用方，凭它就能读出库里已有几版。中性化后查询只判存在（`limit(1)`、
+    **不排序**）：既然一列都不回，排序就不再是正确性要求，留着它只会让人以为「命中的是哪一版」
+    还有意义。取最新版那句旧注释（`current_version_id` 在激活前恒 NULL）也随之作废。
+    """
     ctx = _Ctx(db_session)
     first = ctx.upload()
     document = db_session.get(Document, first.document_id)
     assert document is not None
-    second = make_version(
-        ctx.session, ctx.tenant, document, version_no=2, status=VersionStatus.READY.value
-    )
+    make_version(ctx.session, ctx.tenant, document, version_no=2, status=VersionStatus.READY.value)
 
     hit = ctx.upload()
 
-    assert (hit.deduped, hit.version_id, hit.version_no, hit.status) == (
-        True,
-        second.id,
-        2,
-        VersionStatus.READY.value,
+    assert hit.deduped is True
+    assert (hit.document_id, hit.version_id, hit.version_no, hit.status) == (
+        None,
+        None,
+        None,
+        None,
     )
+    assert ctx.counts() == (1, 2, 2)
 
 
 # --- 补偿方向与事务边界 -------------------------------------------------------------
@@ -1182,13 +1193,43 @@ def test_a_new_document_without_a_job_id_is_refused_at_construction() -> None:
         _result(deduped=False, job_id=None)
 
 
-def test_the_hit_shape_is_constructible_without_a_job() -> None:
-    """命中那一支的合法组合：`deduped=True` 且 `job_id=None`，且 `mime_type` 可为 None。
+def test_deduped_with_any_library_coordinate_is_refused() -> None:
+    """命中支的四列库内坐标一列都不许带上构造期。
 
-    旧行的 `mime_type` 在 0001 就是 nullable（受理写的新行恒非空），构造期挡它等于让
-    「去重命中一条没有 mime 的历史行」变成 500。
+    字段放宽成 `int | None` 之后，「忘了置 None」在类型上是合法的，而端点是
+    `dataclasses.asdict()` 直出、中间没有第二道渲染层能挡——存在性预言机就此悄悄复活。
+    逐列断（不是断一个组合）：把校验写成「只要有一个非 None 就抛」时，漏掉任意一列仍然全绿。
     """
-    assert _result(deduped=True, job_id=None, mime_type=None).job_id is None
+    coordinates = {"document_id": 1, "version_id": 2, "version_no": 1, "status": "parsing"}
+    for column, value in coordinates.items():
+        cleared = dict.fromkeys(coordinates, None)
+        with pytest.raises(ValueError, match="不回库内坐标"):
+            _result(deduped=True, job_id=None, **{**cleared, column: value})
+
+
+def test_a_new_document_without_full_coordinates_is_refused() -> None:
+    """新建支反向也要挡：自己刚写的行给不出坐标，说明上游那条 INSERT 没落住。
+
+    放宽类型是双向的——命中支可以不回，新建支必须回全。缺一列就是「受理声称建了文档，
+    却指不出是哪一篇」，那与命中支回坐标是同一族错，只是方向相反。
+    """
+    for column in ("document_id", "version_id", "version_no", "status"):
+        with pytest.raises(ValueError, match="新建文档必须回全坐标"):
+            _result(**{column: None})
+
+
+def test_the_hit_shape_is_constructible_without_a_job() -> None:
+    """命中那一支的合法组合：`deduped=True`，坐标与 `job_id` 一起是 None。"""
+    hit = _result(
+        document_id=None,
+        version_id=None,
+        version_no=None,
+        status=None,
+        deduped=True,
+        job_id=None,
+    )
+
+    assert (hit.job_id, hit.status, hit.mime_type) == (None, None, "text/markdown")
 
 
 def test_the_result_is_immutable() -> None:

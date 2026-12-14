@@ -53,7 +53,8 @@
 | P5 评测与可观测 | 唯一发射器 + 三把尺子 + 金标闸 + 对账 | 五处 `query` 显式 `Strong` 是服务端真跑炸出来的 |
 | P6 一轮 | 进程入口 + 身份接缝 + 一条同步 DB 通路 + `/readyz` | 隔离栈真跑清单已执行（炸出「退 2 兜不住库连不上」） |
 | P6 二轮 | 导入链路 | 步表在 `progress/p6-round2.md`：A~M 已交付、M′ 待办。A~K 的口径仍建立在替身级上（SQLite 文件库 + 内存桶 + 注入的身份头 + 注入的模型名与切分配置）——那是形状证据，没被步 L 替换掉；**步 L 补的是同一套形状在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding 上的读数**（整链跑通三次、`rejected` 落真库、`ir_size_bytes` 三方对拍、真进程 readiness），并发族整体未跑（用户裁决排除，属 B 族） |
-| P6 三轮（进行中） | 查询侧端点：`POST /v1/search` + SSE `POST /v1/chat/stream` + `qa_message` 落库 + `acl_grant` 写端 + 去重契约改写 | 步 N 六格真读数（探针两通退 0，据此切 `LLM_MODEL`）、步 O 与步 P 各在一次性隔离栈上真跑（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding / 生成，问答那一发真出图、`[1]` 可回溯、JSON 列落 `[]` 不落 `NULL`）；**步 Q 的三枚授权写端已交付**（替身级 45 条 + 层界闸 3 条，角色闸第一次读 `user.role`），但它的**真栈三条已写未跑**（`tests/test_api_acl_server.py` 默认 skip，挂在步 S 验收项 4）——所以这一行里 N/O/P 是「真跑过」，Q 只到「替身级已交付 + 真栈用例待跑」，两件事不许并成一句。去重契约改写（步 R）与文档闭环（步 S）未做，并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
+| P6 三轮（进行中） | 查询侧端点：`POST /v1/search` + SSE `POST /v1/chat/stream` + `qa_message` 落库 + `acl_grant` 写端 + 去重契约改写 | 步 N 六格真读数（探针两通退 0，据此切 `LLM_MODEL`）、步 O 与步 P 各在一次性隔离栈上真跑（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding / 生成，问答那一发真出图、`[1]` 可回溯、JSON 列落 `[]` 不落 `NULL`）；**步 Q 的三枚授权写端已交付**（替身级 45 条 + 层界闸 3 条，角色闸第一次读 `user.role`），但它的**真栈三条已写未跑**（`tests/test_api_acl_server.py` 默认 skip，挂在步 S 验收项 4）——所以这一行里 N/O/P 是「真跑过」，Q 只到「替身级已交付 + 真栈用例待跑」，两件事不许并成一句。**步 R 的去重契约改写已交付**（判据未动、九键未减、命中支四列回 `null`；替身级，真 MySQL 未跑）；
+文档闭环（步 S）进行中（台账拆分已落），并发族与 TTFB 整体未跑（裁决排除，属下一轮） |
 
 ---
 

@@ -17,7 +17,7 @@
 | O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | **已交付且已真跑**（真栈 8 passed，2026-12-13；见下「步 P 的读数」） |
 | Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | **已交付（替身级 45 + 层界闸 3）**，含审查后的第二批收尾；真栈三条已写**未跑**（`tests/test_api_acl_server.py`，默认 skip，排在步 S 验收项 4）；见下「步 Q 的读数」 |
-| R | 去重命中改回中性话、不给 id（`p6-round2-readings.md` 上那笔存在性预言机在此销账） | 待办 |
+| R | 去重命中改回中性话、不给 id（`p6-round2-readings.md` 上那笔存在性预言机在此销账） | **已交付（替身级）**，判据未动、九键未减，`_has_duplicate` 只答布尔 + 构造期双向不变式；真 MySQL 上未跑（见下「步 R 的读数」，那一格的优先级低于步 Q 的三条） |
 | S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | 进行中：**台账按轮次拆分已落**（见文末「台账拆分」），其余待办 |
 
 ### 步 N 的读数（2026-12-13）
@@ -506,6 +506,52 @@ as of Python 3.12`（`sqlalchemy/engine/default.py:1192`，pysqlite 绑 `datetim
 - 越界路径参数在真 MySQL 上是哪种下场（沿用步 E 那条未验：SQLite 上是绑定参数期 `OverflowError`，
   端点那道 `le=` 保留的理由是「`ValueError` 不是 API 面」，不是「MySQL 会截断」）。
 
+
+---
+
+### 步 R 的读数（2026-12-13，替身级）
+
+撤掉 `p6-round2-readings.md` 那笔存在性预言机：**判据一字未动，改的只有对外可见性**。
+`POST /v1/documents` 的调用方只被验过「能往这个知识库写」，而命中支原先把既有行的
+`document_id` / `version_id` / `version_no` / `status` 原样回出去——重传因此能逐篇读出库里的
+行数、版本拓扑与哪一版卡在 FAILED，那些行的可见性归别人的 ACL 判。
+
+| 文件 | 改动 |
+|---|---|
+| `src/kb/services/ingest/intake.py` | `_find_duplicate` → `_has_duplicate`：只 SELECT `Document.id` + `limit(1)`，**去掉 ORDER BY**（不再回任何一列，排序成了纯开销），不再 `cast(DocumentVersion.status, String())`；命中支在 `accept_upload` 里就地构造（形状只有一处产地）；`IntakeResult` 四列放宽为可空 + `mime_type` 收紧为 `str` + `__post_init__` **双向**不变式；新建支的 `mime_type` 取本地探测值而不是回读 `document.mime_type`（那一列在 0001 nullable，回读会把契约拖成可空） |
+| `tests/test_ingest_intake.py` | 去重族五条改写 + 新增两条构造期用例。`test_the_hit_reports_status_as_a_raw_string` 改判成 `test_a_dirty_status_on_a_duplicate_row_reaches_nobody`（同一格脏值，断言从「以字符串出去」翻成「既不出界也不炸」）；`test_the_newest_version_wins` 的主题随排序一起消失，换成 `test_a_multi_version_document_hits_without_naming_a_version` |
+| `tests/test_api_documents.py` | 命中两支的等值断改 null；新增 `test_a_duplicate_hit_carries_no_followable_id` |
+| `docs/api.md` | 字段表四列改 `int \| null` / `mime_type` 改恒非空，「三个不显然的口径」→四条（新增中性化那条，含代价） |
+| `.claude/rules/ingest.md` / `http-entry.md` | 前者换掉 `IntakeResult.status` 那条并新增「去重那一问只答布尔」；后者在步 E 那条成功码下补「`asdict` 直出＝端点没有第二道渲染层」 |
+
+**已实测（替身级：SQLite 文件库 + 内存桶）**：
+
+- `make lint` / `make fmt` / `make type` 全绿；`uv run pytest -q` = **5191 passed / 8 skipped**
+  （上一基线 5188，净 +3：新增三条、改写三条不增数）。
+- 先红后绿：改测试后未动实现时 **9 failed**（`test_ingest_intake.py` 六条 + `test_api_documents.py`
+  三条），正是命中支那几处形状，没有连带红。
+- 新构造期不变式是**逐列**验的而不是验一个组合：`test_deduped_with_any_library_coordinate_is_refused`
+  对四列各造一次「只有这一列非 None」的输入。写成「只要有一个非 None 就抛」的那种实现，
+  漏掉任意一列仍然全绿——这条是照着那个失败模式设计的。
+- 「命中响应里没有可跟进的 id」按**结构**断（`data.values()` 里除 `size_bytes` 外不许有整数，
+  bool 单独排除因为 `isinstance(True, int)` 为真），不按子串 grep。子串那条**实测会假红**：
+  夹具这篇的 `document_id` 是 `1`，而 `file_sha256` =
+  `0ac8ce717af2f4ef3597889626f02f7147f919084cefea06787c1ded17e73a3a` 里就含 `1` 与 `2`。
+- 键集没动：`documents_api_support.py:EXPECTED_FIELDS` 与 `test_api_docs.py` 的字段表对拍**没改一行**
+  仍然绿——这是刻意的取舍（九个键全在场、命中时为 `null`，客户端按键名分支的形状不变）。
+
+**未验证 / 已认的代价**：
+
+- 全部是替身级。真 MySQL 8.4 上这一支没跑过：命中路径不发 RPC、不写行，与 SQLite 的差别只剩
+  `utf8mb4_0900_ai_ci` 的摘要比对（`file_sha256` 是小写十六进制，不参与大小写折叠），
+  所以这一格挪进真栈的优先级低于步 Q 那三条。**没有真依赖读数之前，本步不主张「真库上已生效」**。
+- 调用方看不出命中的那一版是 READY 还是 FAILED。这是中性化买来的代价，写在
+  `IntakeResult` 与 `docs/api.md` 的口径里，不是遗漏；进展的可观测出口属后台读端（未排期）。
+- 契约变更**没有版本化也没有公告**：这是内部服务、`docs/api.md` 是唯一对外面，按「已交付未上线」
+  处理。若将来有外部客户端依赖命中回执里的 id，那是一条需要独立一轮的破坏性改动。
+- `mime_type` 由 `str | null` 收紧为 `str`：真库里确实可能有 `document.mime_type IS NULL` 的历史行
+  （0001 那列 nullable），而现在两支都回本次探测值。**这是一处有意的语义变更**——回执说的
+  是「我这次把你这份认成了什么」，不再是「库里那行写着什么」。未曾在真库上验过两者不一致的形状。
 
 ---
 

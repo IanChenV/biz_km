@@ -34,11 +34,11 @@
   不是 API 面」）。
 - **数据边界错误 → `AppError` 子类**。413 超上限 / 422 空正文 / 422 文件名 / 404 知识库不存在 /
   409 知识库不可写 / 403 上传人查无此人 / 415 格式探测不过。
-- **枚举列的脏值 → 原样交出去，不在这个模块炸**。`KnowledgeBase.status` 与
-  `DocumentVersion.status` 都是 `enum_column`，整实体加载会在**行加载期**抛裸 `LookupError`
-  （CLAUDE.md「枚举读路径」那条），所以这里两处都走 `select(..., cast(col, String()))` 窄读。
-  去重命中那一支因此把状态**作为字符串**交回 `IntakeResult.status`，不 `VersionStatus(...)`——
-  把一条历史脏值变成 500「未知异常」，比把脏值本身报出去难查得多。
+- **枚举列的脏值 → 不在这个模块炸**。`KnowledgeBase.status` 是 `enum_column`，整实体加载会在
+  **行加载期**抛裸 `LookupError`（CLAUDE.md「枚举读路径」那条），所以那一处走
+  `select(cast(col, String()))` 窄读，脏值原样走到 409 `unrecognized_status` 上——把一条历史脏值
+  变成 500「未知异常」，比把脏值本身报出去难查得多。`DocumentVersion.status` 这一支更省事：
+  **2026-12-13 中性化之后命中判据压根不读它**（只判存在），于是它既不会在这里炸，也不会被回出去。
 
 两条与相邻模块的分工：
 
@@ -129,37 +129,54 @@ _UNKNOWN_UPLOADER_MESSAGE = "用户不存在或不属于当前租户"
 class IntakeResult:
     """受理的账目。端点据此拼响应，排障据此定位是哪一行落歪了。
 
-    `deduped=True` 时 `job_id` 恒为 `None`：短路边没有新作业（既有文档的 PARSE 早在它
-    自己那次受理里排过，重跑走后台的 retry，不是这里再排一条）。构造期挡这一条，
-    是因为「deduped 但带 job_id」在响应上长成「给你新建了任务」的样子。
+    字段分三组，**分界线是「这个事实是谁的」**：
+
+    - `file_sha256` / `size_bytes` / `mime_type` 两条路径都取**本次请求**的读数（摘要由调用方传的
+      字节算出，长度是它自己发的，mime 是我们探测的），所以永远非空、永远是真话。命中支也能把它们
+      答对：去重判据是 sha256 相等，而摘要相等就必然长度相等，于是既不必读库里那两列（它们可空），
+      也不会与库里的值分叉；
+    - `document_id` / `version_id` / `version_no` / `status` 是**库内坐标**，只有新建支回；
+    - `deduped` / `job_id` 是「有没有新作业要等」这一件事的两面。
+
+    命中支那四列回 `None` 不是省事，是撤掉一台**存在性预言机**：`POST /v1/documents` 的调用方只被
+    验过「能往这个知识库写」，而把既有文档的 id、版本号与状态原样回给它，等于允许用重传逐篇读出
+    库里的行数、版本拓扑与卡在哪一档——那些都在别人的 ACL 底下。判据本身没变（同租户同库同摘要
+    且未软删），变的只是**对外可见性**：回执说的是「已受理过，作业复用中」，不是「那一篇是几号」。
+    代价写在这条取舍的账上：调用方看不出命中的那一版是 READY 还是 FAILED，进展归后台读。
+
+    放宽成可空之后，构造期不变式**双向收紧**（见 `__post_init__`）：端点是 `asdict()` 直出、
+    中间没有第二道渲染层，「忘了置 None」在类型上完全合法，只有这里拦得住。
 
     `job_id` 指向的是**内容链**那一条（PARSE）。同事务排出的第二条 `ACL_RECOMPUTE` 不进这个账目
     也不进对外响应：调用方要等的是「我的文件什么时候有索引」，而主体集那一条的成败不改变这个问题的
     答案；把两条塞进一个 `job_id` 要么改成列表（对外契约变形状），要么挑一条冒充全部（更坏）。
 
-    `status` 是**原始字符串**而不是 `VersionStatus`，理由见模块 docstring 那三类错误；
-    `mime_type` 可空只在去重命中的旧行上成立（那列在 0001 就是 nullable，受理写的新行恒非空），
-    取 None 而不是空串：本仓的偏好是「缺失用 None」，`chunk.chunking_config_sha256` 那个反例
-    是因为它进谓词，这一列从不进谓词。
-    `size_bytes` 两条路径都取**本次上传的字节数**：命中去重的判据是 sha256 相等，
-    摘要相等就必然长度相等，于是这里既不必读那一列（可空），也不会与库里的值分叉。
+    `status` 因此只可能是新建支自己写下的 `parsing`——它是常量而不是读数，也就没有「历史脏值
+    被 `VersionStatus(...)` 折成 500」那一档要处理了（`mime_type` 的可空性同理随之消失：旧行的
+    那列在 0001 是 nullable，但我们不再读它）。
     """
 
-    document_id: int
-    version_id: int
-    version_no: int
-    status: str
+    document_id: int | None
+    version_id: int | None
+    version_no: int | None
+    status: str | None
     file_sha256: str
     size_bytes: int
-    mime_type: str | None
+    mime_type: str
     deduped: bool
     job_id: int | None
 
     def __post_init__(self) -> None:
-        if self.deduped and self.job_id is not None:
-            raise ValueError("命中去重时不排新作业（job_id 必须是 None）")
-        if not self.deduped and self.job_id is None:
+        coordinates = (self.document_id, self.version_id, self.version_no, self.status)
+        if self.deduped:
+            if self.job_id is not None:
+                raise ValueError("命中去重时不排新作业（job_id 必须是 None）")
+            if any(value is not None for value in coordinates):
+                raise ValueError("命中去重时不回库内坐标（那四列必须是 None）")
+        elif self.job_id is None:
             raise ValueError("新建文档必须带上 PARSE 的 job_id")
+        elif any(value is None for value in coordinates):
+            raise ValueError("新建文档必须回全坐标（刚写下的行给不出 id 说明上游没落住）")
 
 
 def accept_upload(
@@ -201,11 +218,19 @@ def accept_upload(
     mime_type = _canonical_mime(raw, display_name=display_name, declared_mime=declared_mime)
 
     sha256 = hashlib.sha256(raw).hexdigest()
-    hit = _find_duplicate(
-        session, kb_id=kb_id, tenant_id=tenant_id, file_sha256=sha256, size_bytes=size_bytes
-    )
-    if hit is not None:
-        return hit
+    if _has_duplicate(session, kb_id=kb_id, tenant_id=tenant_id, file_sha256=sha256):
+        # 中性回执：九个键都在场（客户端仍可按键名分支），但库内那一侧一个字节都不透出
+        return IntakeResult(
+            document_id=None,
+            version_id=None,
+            version_no=None,
+            status=None,
+            file_sha256=sha256,
+            size_bytes=size_bytes,
+            mime_type=mime_type,
+            deduped=True,
+            job_id=None,
+        )
 
     document = Document(
         tenant_id=tenant_id,
@@ -281,7 +306,9 @@ def accept_upload(
         status=version.status,
         file_sha256=location.sha256,
         size_bytes=size_bytes,
-        mime_type=document.mime_type,
+        # 取本地探测值而不是回读 `document.mime_type`：那一列在 0001 就是 nullable，回读会让
+        # `IntakeResult.mime_type` 只能是 `str | None`，而这一支永远写的是非空串。
+        mime_type=mime_type,
         deduped=False,
         job_id=job.id,
     )
@@ -488,39 +515,38 @@ def _canonical_mime(raw: bytes, *, display_name: str, declared_mime: str | None)
     return FORMAT_MIMES[probe.format]
 
 
-def _find_duplicate(
-    session: Session, *, kb_id: int, tenant_id: int, file_sha256: str, size_bytes: int
-) -> IntakeResult | None:
-    """同库同租户同摘要 ⇒ 不再建一份。命中就短路返回，**不排新作业**。
+def _has_duplicate(session: Session, *, kb_id: int, tenant_id: int, file_sha256: str) -> bool:
+    """同库同租户同摘要且已有版本 ⇒ 已经受理过。**只答是或否，不回任何一列**。
+
+    2026-12-13 之前这叫 `_find_duplicate`，返回一个填好库内坐标的 `IntakeResult`。判据一字未动，
+    动的是可见性：一个只被验过「能往这个知识库写」的调用方，拿得到既有行的 id / 版本号 / 状态，
+    就把重传变成了一台逐篇扫描的存在性预言机（口径与代价写在 `IntakeResult` 的 docstring）。
+    既然答案只有一个布尔，函数名也就改成它问的那句话。
 
     几个判据的形状要说清：
 
     - **谓词必须带 tenant_id**：与 `workers/queue.py` 那条「租户条件写在谓词里而不是取回来
       再比」同一条规矩。只按 kb_id 查的话，kb 已经挡了跨租，但这条查询在别的调用点（不带 kb
       的全库导入去重）复用时会把存在性做成可探测的。
-    - **join `document_version` 是必需的，不是顺手**：`IntakeResult.version_id` 是必填 int，
-      而「有文档没版本」的行（迁移前的历史行、或手工造的行）给不出 version_id。带上 join 后
-      那种行压根不算命中，于是调用方拿到的答案永远是真的。取**最新版**（`version_no desc`），
-      因为 `document.current_version_id` 在激活前恒为 NULL，用它反而拿不到刚受理的那一版。
-      `Document.id desc` 再兜一层：同摘要在理论上可以有两行（软删后重传），取新建的那一条，
-      于是排序是全序、结果与 SQLite/MySQL 的行序无关。
+    - **join `document_version` 仍然必需，但理由换了**：以前是「`version_id` 必填 int，给不出
+      就别回」；现在是「没有版本行 = 内容链上从没跑过作业」，那种行当命中就是在承诺一件没在发生
+      的事（回执说「作业复用中」而它没有作业），而新建支当场能把 PARSE 与首版主体集排出去。
+    - **不再排序**：以前按 `Document.id desc, DocumentVersion.version_no desc` 取「最新那一版」
+      回它的坐标。现在一列都不回，`limit(1)` 只判存在，排序成了纯开销——留着它反而误导「命中
+      对应哪一版」还有意义。
     - **不看 `DocumentVersion.status`**：FAILED 也算命中。同样的字节重传一百次还是一百次
       失败，而「让运维重跑这一版」是后台 retry（`attempts + 1`，见 `keys.py` 为什么键里带轮次），
-      不是这里再排一条作业。响应里带 status，调用方看得出它卡在哪儿。
+      不是这里再排一条作业。调用方看不出它卡在哪一档，这是中性化的已认代价。
+      顺带一条：这一列是 `enum_column`，**不加载实体**就不会在行加载期抛裸 `LookupError`
+      （CLAUDE.md「枚举读路径」），脏值因此既炸不了也出不去。
     - **软删的文档不算命中**：读端已经把它藏了，回一个「已存在」指向用户看不见的行，
       表现就是「我明明删了，为什么传不上去」。那一行的字节留在存储里，是删除流程的代价，
       不是这里的判据。
 
     走 `ix_document_file_sha256`（`file_sha256` 是普通索引、非唯一），不需要新索引。
     """
-    row = session.execute(
-        select(
-            Document.id,
-            DocumentVersion.id,
-            DocumentVersion.version_no,
-            cast(DocumentVersion.status, String()),
-            Document.mime_type,
-        )
+    hit = session.execute(
+        select(Document.id)
         .join(DocumentVersion, DocumentVersion.document_id == Document.id)
         .where(
             Document.tenant_id == tenant_id,
@@ -528,22 +554,9 @@ def _find_duplicate(
             Document.file_sha256 == file_sha256,
             Document.deleted_at.is_(None),
         )
-        .order_by(Document.id.desc(), DocumentVersion.version_no.desc())
         .limit(1)
     ).first()
-    if row is None:
-        return None
-    return IntakeResult(
-        document_id=row[0],
-        version_id=row[1],
-        version_no=row[2],
-        status=row[3],
-        file_sha256=file_sha256,
-        size_bytes=size_bytes,
-        mime_type=row[4],
-        deduped=True,
-        job_id=None,
-    )
+    return hit is not None
 
 
 def _compensate(

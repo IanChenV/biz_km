@@ -158,8 +158,12 @@ handler 也已落，`workers/` 现按「一跳一份」切：`build_parse_handle
 两格变成**四处三文件**，`tests/test_job_chain_closed.py` 的根集也新增一类「端点型根」。
 **步 Q 只到替身级**：真栈那三条在 `tests/test_api_acl_server.py`，写好了但还没在隔离栈上跑过
 （排在本轮步 S 的验收项 4），所以「`GRANT_ADDED` 第一次落真库」这句现在还是**主张而非读数**。
-仍在后面的是**去重命中的契约改写**（那笔存在性预言机见 `docs/progress/p6-round2-readings.md`，销账属步 R（`docs/progress/p6-round3.md`））、
-导入链与问答的**并发族**（两个常驻 worker 并跑、
+**步 R（2026-12-13）撤掉那笔存在性预言机**（账挂在 `docs/progress/p6-round2-readings.md`，读数在
+`docs/progress/p6-round3.md`）：`POST /v1/documents` 命中去重时不再回库内坐标——`document_id` /
+`version_id` / `version_no` / `status` 四列一律 `null`，九个键仍在场，代价是调用方看不出命中的那一版
+卡在哪儿。**判据一字未动**（同租户同库同摘要 + 未软删 + join 版本行），改的只有可见性；同样只到
+**替身级**，真 MySQL 上未跑。
+仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
 PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
 **步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
 P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；

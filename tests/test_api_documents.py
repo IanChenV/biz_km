@@ -139,7 +139,7 @@ def test_a_path_prefixed_file_name_lands_as_the_basename(tmp_path: Path) -> None
 
 
 def test_the_same_bytes_twice_dedupes_without_any_new_job(tmp_path: Path) -> None:
-    """第二次上传：200、`deduped=true`、`job_id=null`、对象只有一份、**两条作业一条都不再加**。
+    """第二次上传：200、`deduped=true`、坐标与 `job_id` 一起 null、对象只有一份、作业一条不加。
 
     成功码刻意新建与命中同形（都是 200）：调用方要分支的是「有没有新作业要等」，那个信息在
     `deduped` 与 `job_id` 里；把布尔事实编码进状态码，是让每个客户端都写一遍 200/201 分支。
@@ -158,12 +158,43 @@ def test_the_same_bytes_twice_dedupes_without_any_new_job(tmp_path: Path) -> Non
         data = second.json()["data"]
         assert data["deduped"] is True
         assert data["job_id"] is None
-        assert (data["document_id"], data["version_id"]) == (
-            first["document_id"],
-            first["version_id"],
-        )
+        assert (data["document_id"], data["version_id"]) == (None, None)
         assert world.storage.names().count("put_object") == 1
         assert world.counts() == after_first == (1, 1, 2)
+        # 正对照：第一次上传确实回了坐标，否则上面那句 null 是在断一个从没被填满的字段
+        assert first["document_id"] is not None
+
+
+def test_a_duplicate_hit_carries_no_followable_id(tmp_path: Path) -> None:
+    """命中响应里没有任何「拿去跟进」的库内 id——包括不藏在那四个字段名底下的那些。
+
+    存在性预言机的形状不是「回不回 `document_id`」一句话，而是**整份回执**：只要有个整数从别的
+    字段溜出去（换成 `version_no` 回真实版本号、把 id 塞进 `status` 当备注），调用方照样能拿
+    重传探测库里的行数。所以这里断的是结构而不是子串——`file_sha256` 是十六进制串，里面**必然**
+    能 grep 到十进制 id 的任意片段，按字符串断会把一条正确的实现判成红。
+    九个键仍在场（键名不变，值变 null），客户端仍可按键名分支。
+    """
+    with build_world(tmp_path) as world:
+        first = upload(world).json()["data"]
+
+        data = upload(world).json()["data"]
+
+        assert data["deduped"] is True
+        assert {"document_id", "version_id", "version_no", "status", "job_id"} <= set(data)
+        assert [data["document_id"], data["version_id"], data["version_no"]] == [None, None, None]
+        assert data["status"] is None
+        # 剩下两列是本请求自己的事实（调用方传的字节 + 我们探测出的格式），不是库里的秘密
+        assert data["size_bytes"] == len(MD_BODY)
+        assert data["mime_type"] == MD_MIME
+        # 除 size_bytes 之外，整个 data 里不许有任何整数——那才是「可跟进的 id」的形状
+        integers = [
+            value
+            for value in data.values()
+            if isinstance(value, int) and not isinstance(value, bool)
+        ]
+        assert integers == [len(MD_BODY)]
+        # 正对照：新建支真的给过 id，本条断的才是「撤掉了」而不是「从来没有」
+        assert first["job_id"] is not None
 
 
 def test_the_same_bytes_in_another_kb_are_not_a_duplicate(tmp_path: Path) -> None:
@@ -187,9 +218,10 @@ def test_the_same_bytes_in_another_kb_are_not_a_duplicate(tmp_path: Path) -> Non
 def test_a_failed_version_still_counts_as_a_duplicate(tmp_path: Path) -> None:
     """FAILED 的那版仍然命中：重传同一份字节不再排作业，也不再落对象。
 
-    命中判据**不看** `DocumentVersion.status`（`_find_duplicate` 的口径：同样的字节重传一百次
-    还是一百次失败，「让运维重跑」是后台 retry，不是这里再排一条 PARSE）。响应带 `status`，
-    调用方看得出它卡在哪儿——把 FAILED 伪装成 PARSING 才是这里最坏的错。
+    命中判据**不看** `DocumentVersion.status`（`intake.py` 的口径：同样的字节重传一百次还是一百次
+    失败，「让运维重跑」是后台 retry，不是这里再排一条 PARSE）。中性化之后响应也不再带那一列：
+    判据读得到的东西，回执就藏不住——调用方看不出它卡在哪儿，进展要去后台读。这里断的两件事
+    因此是「仍然命中」与「一列都不回」，缺一不可：只断前者会把「整支不查了」也放过去。
     """
     with build_world(tmp_path) as world:
         with world.factory() as session:
@@ -204,16 +236,13 @@ def test_a_failed_version_still_counts_as_a_duplicate(tmp_path: Path) -> None:
                 size_bytes=len(MD_BODY),
                 file_name=MD_NAME,
             )
-            version = make_version(session, tenant, document, status=VersionStatus.FAILED.value)
-            coords = (int(document.id), int(version.id), int(kb.id))
+            make_version(session, tenant, document, status=VersionStatus.FAILED.value)
+            kb_id = int(kb.id)
             session.commit()
 
-        data = upload(world, kb_id=coords[2]).json()["data"]
+        # 种子开在另一个库里，去重按 (tenant, kb) 判，所以这一发必须传到同一个库
+        data = upload(world, kb_id=kb_id).json()["data"]
 
-        assert (data["document_id"], data["version_id"], data["status"]) == (
-            coords[0],
-            coords[1],
-            VersionStatus.FAILED.value,
-        )
         assert data["deduped"] is True
+        assert (data["document_id"], data["version_id"], data["status"]) == (None, None, None)
         assert world.storage.names() == [], "命中短路不该再落一份对象"
