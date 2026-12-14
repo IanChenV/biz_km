@@ -213,8 +213,13 @@ UPDATE 非文本列——只回写 `ordinal` / `text` 之外的列（`_IDENTITY_
 （首跑 7 格跑成 306 秒）——登记在案、teardown 统一收尾；`storage.on_ir_stored` 递的是对象键，
 直接接 `threading.Event.set` 会在 `put_object` 里抛 `TypeError`，红话指向「交错没摆出来」而真因在量具上。
 
-**这一族仍未量的**（范围，不是遗漏）：1213 环形等待**一次都没量到**（本轮全是单向等待），
-`document ↔ document_version` 互为父子的成环路径要另一族用例，指名步 V；
+**1213 环形等待在 2026-12-14 步 V 量到了**（`tests/test_ingest_hop_race_mysql.py` 第 9 格）：反序者不是
+ACL 作业而是 **PARSE 自身**，且判据要按错误号（1213 与 1205 同为 `OperationalError`）——
+归因与逐条读数在 `rules/ingest.md` 的「激活只写两列」末尾，本处只留对本节的影响：**上一段那批「全是单向
+等待」的格子不是没成环，而是成环要第三支写者**（两个生产函数各按自己的次序跑），别把「本轮没量到」
+读成「这条路径不存在」。
+
+**这一族仍未量的**（范围，不是遗漏）：
 「CHUNK 把块翻回不可见 → EMBED 结算翻回可见」那个窗口的**长度**在本档只能证「提交前另一条连接
 一件都看不见、提交后同时看见」，真 EMBED 结算那一半属 `*_server.py`；两个常驻 worker 进程下的
 PARSE / CHUNK 体内并发未证（步 T 的子进程跑的是别的 kind，见 `rules/workers.md`）。

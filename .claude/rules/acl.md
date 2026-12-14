@@ -200,6 +200,25 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   两次都瞎 → 原样 `raise` 换 500，**不把别的约束粉成幂等成功**）。**那是「代码分支对不对」的读数，
   不是「两个人同时点保存会怎样」的读数**——后者仍属下面整族排除的并发族。第二种写法挡的变异是
   「把 `raise` 改成 `return GrantChange(ALREADY, …)`」：那种实现回 200 而库里什么都没写。
+- **那两层保护 2026-12-14 步 V 各有了一条真库读数，两层都成立**（`tests/test_api_acl_race_mysql.py`，
+  4 passed）：
+  - **生产通路上串行的是父行锁**——同键两发 `add_grant`，后发那支等过先发那支的提交（实测等 0.61s，
+    下界是持锁 0.6s），落 `already`、`job_id is None`、库里一行、键恰一条
+    `acl_recompute:grant_added:{doc}:grant:{id}`。⇒ 那条 `(document_id, principal_type, principal_ref)`
+    唯一索引今天仍是**兜底而不是常态路径**（第 1 格）。
+  - **`_find_grant` 的 next-key 主张单独也成立**——生产通路量不到它（父行锁先把两发排开了），所以那一格
+    直接调那个函数、按住一行**不存在**的键，另一条连接插同键：**等满 2.02s 拿 `OperationalError 1205`
+    且那一行没进去**（第 2 格）。所以 `grants.py:455-478` 那句「让『查了再插』是原子的」不是纸面话；
+    若哪天它变成假话，兜住重复的只剩唯一索引，而 `_write_grant_row` 的 `except IntegrityError` 回读会在
+    「对面未提交」时落空 → 原样抛 → 用户侧 500，**要改的是 docstring 而不是代码**。
+  - **同一格还钉住 `_lock_document` 口径 2**：锁定读不受该事务一致性读视图约束（B 的视图建立在 A 提交
+    之前，而它的 `_find_grant` 仍回读到 A 那一行）。这与 `rules/generation.md` 步 V 那节是同一件事的两面
+    ——那一节证的是**快照读会**读旧值。哪天有人把 `_find_grant` 改成普通 SELECT，这一格先红。
+  - 另两格是给「四种结果只有两种派发」与「撤净」的并发版：撤→加同键 → 两个 grant id、三条键**有序**
+    且互不吞（`added:old / revoked:old / added:new`，「先撤后加不能折叠成一条」第一次有真库读数——
+    替身级只数了条数，而 SQLite 上没有行锁，两支其实从未真的并过）；两发撤同一条 → 第二支落
+    `GrantResult.ABSENT`，**断分类不断条数**（两支若都「撤成功」，两条同键会被幂等吞回一条，账面看着对
+    而实际是**用幂等键遮掉了锁的失效**）。
 - **`guards.positive_id` 自带 `> BIGINT_SIGNED_MAX`，不依赖 pydantic 那一层**（2026-12-13 补，
   端点侧那三处 `le=` 同步保留）。HTTP 那道只挡这次请求，P7 回调与运维脚本直调 `add_grant` 时没有它，
   而越界整数的真实下场是驱动层裸 `OverflowError` → 我方 500（形状在 `rules/http-entry.md` 步 E
@@ -227,9 +246,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   之间那一行」变红。这条已按变异复验（断 `add_grant(...)` 那一行 → `test_no_enqueue_site_hangs_off_the_call_graph`
   点名 `services/acl/grants.py:add_grant`，复原 12 passed）。
 - **未收口 / 仍未落的**：`dept_admin` 的部门范围判定（需要「文档归哪个部门」这条新数据，
-  与闸现有的入参形状不兼容，独立一轮）；**并发族整族**（两个管理员同键竞态、`_lock_document`
-  在真库上的实际串行性、HTTP 事务与 ACL 作业抢同一把 document 锁时 `run_once` 的等待窗口——
-  用户 2026-12-13 裁决排除，`tests/test_api_acl_server.py` 的模块 docstring 逐条点名）；
+  与闸现有的入参形状不兼容，独立一轮）；**并发族里前两项已有读数（2026-12-14 步 V，见上一条）**：
+  「两个管理员同键竞态」与「`_lock_document` 在真库上的实际串行性」不再是整族未量，只剩
+  **HTTP 事务与 ACL 作业抢同一把 document 锁时 `run_once` 的等待窗口**未量（步 S 那次排除仍成立，
+  `tests/test_api_acl_server.py` 的模块 docstring 逐条点名）；脏 `principal_ref` 的历史行清点入口
+  按用户裁决属第五轮，不是遗漏；
   `label` 主体这条通路（`principal_ref` 认得 `label:{id}`，但那条主体要有 `label_assignment` 持有者
   才有意义，属 P7）；「文档软删后清理 pending ACL_RECOMPUTE」（同上一节那条，仍未做）。
   步 Q 审查后**新增四条**，都钉现状而非主张：

@@ -1,4 +1,4 @@
-/# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T 已交付，U~Y 待办）
+# P6 第四轮 · 并发族真依赖读数 + 作业进度读端（步 T~V 已交付，W~Y 待办）
 
 > 上一轮：`p6-round3.md`（步 N~S 六格）；再往前 `p6-round2.md` + `p6-round2-readings.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（四件范围问题已由用户裁定）。
@@ -13,7 +13,7 @@
 |---|---|---|
 | T | 两个真子进程常驻 worker 并跑（领取不相交 / SIGTERM / 崩在半路的租约 / 死库退 0）+ 进程内双持有者心跳 | **已交付且已真跑**（2026-12-14，两文件各 4 passed；读数在下三节） |
 | U | 逐跳谓词竞态：PARSE 的 (a)(b)(c) + CHUNK 的 (b)(c)（`tests/test_ingest_hop_race_mysql.py`） | **已交付且已真跑**（2026-12-14，MySQL 8 格 9.9s + RustFS 14 格 2.1s；读数在下五节） |
-| V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态 | 待办 |
+| V | 写端竞态族：同键 grant 的 next-key 主张、`next_ordinal` 父行锁、并发上传同摘要去重竞态、1213 环形等待 | **已交付且已真跑**（2026-12-14，三文件 4+6+3 passed + 第 9 格 1 passed；读数在下五节） |
 | W | `GET /v1/jobs/{job_id}` + `services/ingest/progress.py` | 待办 |
 | X | TTFB 真量具（`kb/tools/probe_first_token.py`）+ `api/chat.py:256` 补覆盖 | 待办 |
 | Y | 文档闭环 + teardown 复核 | 待办 |
@@ -271,6 +271,148 @@ RustFS 那一格（PARSE (c) 的存储侧半截）：同键写第二坨等长而
   真 EMBED 结算那一半属 `*_server.py`（规矩 13 的撤销可见性另说，本文件不主张与 Lite 等价）。
 - 八格只到 MySQL **8.4.13** 一个版本；不主张 8.0 同样（50 秒默认值与锁等待的边界会挪）。
 - 探针不入库（`/tmp/p6r4_probe_*.py` 用完 `rm -P`）；可复现性靠八格断言，不靠探针。
+
+## 步 V 的前置与量具
+
+四份量具，只有一份付对象存储：
+
+- `tests/mysql_race_support.py`（新）——三件同名量具收进一处：`mysql8_engine`（`NullPool` +
+  connect 事件钉 `innodb_lock_wait_timeout`）、`SessionBook`（台账式收尾，刻意不写成 context
+  manager）、`ThreadCall`（异常**不重抛**——对面那条线程的失败形状本身就是读数）。
+  **`tests/test_ingest_hop_race_mysql.py` 不折进来**：它那九格已跑绿并落账，折一次要重跑九格
+  换一点整洁，而本轮预算是给未量的读数。
+- `tests/test_api_acl_race_mysql.py`（4 passed / 5.1s，私有租户 `990_105`）。
+- `tests/test_qanswer_records_mysql.py`（6 passed / 4.0s，`990_103` + 第二租户 `990_104`）。
+- `tests/test_api_documents_race_rustfs.py`（3 passed / 5.6s，`990_107`）——真 MySQL + 真 RustFS。
+- `tests/test_ingest_hop_race_mysql.py` 扩到九格（+1 是下面的 1213）。
+
+**一处档位偏离（要报出来的改道）**：计划把「并发上传同摘要」排在 `*_server.py` 那档（四样前置）。
+2026-12-14 清点后凑不齐——主栈没有 Milvus 容器（`kbrj-*` 属另一个 worktree，不可借），而
+`DASHSCOPE_API_KEY` 只在 `.env` 里（`.env*` 对本代理禁读；按裁决「取不到就回来找用户，不猜、
+不用空值硬跑」）。改道的依据不是「少两样依赖更省事」而是**四样前置里没有一样在靶子上**：
+`POST /v1/documents` 不碰 Milvus（`api/documents.py` 没有向量侧依赖），也不碰百炼（embedding 属
+EMBED 那一跳）。塞进 `*_server.py` 的代价是**恒 skip**——一条永远不跑的用例比没写更坏（规矩 24）。
+所以该文件自成第三档：模块级 skip 只挂 `RUN_INTEGRATION` 与两项凭据（先例 `test_storage_rustfs.py`；
+`tests/test_server_gate.py:323-331` 只要求 `_mysql.py` / `_server.py` 各有文件，不禁第三个后缀）。
+
+**注入缝里放的是「包住真 Minio 的记号代理」**（`_ParkingStore`），字节真打到 RustFS——顶掉客户端就
+退化成替身级，而这一格存在的理由恰是「替身级证不了并发」。能这么包的前提在 `api/storage.py`：
+注入的客户端**不调** `close_client`。代价写清楚：这一格因此**不复证**「请求期真开真关」（那半件
+由步 L 的 HTTP 夹具证过，它刻意不注入这一缝）。
+
+**首跑炸出一处量具 bug（1 failed / 2 passed，修在夹具不在判据）**：记号代理原写成「谁第一个
+`put_object` 谁停」，于是顺序对照那一格把自己那发停死、等满 20 秒放行超时。改成 `arm()` 按格点名
+（一次一发，用完自动解除）。口径值得留：**交错点必须按格点名，不能按调用序**——否则「对照组」
+这个概念在带记号的夹具里根本不存在。顺带一条：`p6-round4.md` 文件头那句状态行在步 U 的提交里
+漏改（仍写「步 T 已交付」），本批一起补上。
+
+## 步 V 的读数之一：授权写端的串行靠父行锁，而 next-key 那句单独也成立
+
+第 1 格（同键两发 `add_grant`）：B 等了 0.61s（断言下界是 A 的持锁 0.6s）、落 `already`、
+`job_id is None`、库里恰好一行（grant id 6）、幂等键恰好一条
+`acl_recompute:grant_added:12079:grant:6`。⇒ 生产通路上真正串行的是 `_lock_document` 那把
+**文档父行锁**，那条 `(document_id, principal_type, principal_ref)` 唯一索引今天仍是兜底而不是
+常态路径。同一格还第一次用真库读数把「锁定读不受该事务一致性读视图约束」钉住：B 的视图建立在
+A 提交**之前**（B 的第一句是角色闸那句 `SELECT user`），而它的 `_find_grant` 仍回读到 A 那一行——
+与下面读数之二第 2 格是同一件事的两面（那一格证快照读**会**读旧值）。
+
+第 2 格把 `grants.py:455-478` 那句 next-key 主张**单独**量出来（按住一行**不存在**的键、不经
+`_lock_document`，另一条连接插同键）：等满 2.02s 拿 `OperationalError 1205`，且放锁后那一行没进去。
+⇒ 那句「让『查了再插』是原子的」为真，**两层保护各自成立**（父行锁 + next-key），而不是只有第一层。
+若量反了，要改的是 docstring（「靠唯一索引兜」）而不是代码——本轮只测不修。
+
+第 3 格（撤→加同键）：两个 grant id、三条键有序
+（`…grant_added:{doc}:grant:{old}` / `…grant_revoked:{doc}:grant:{old}` /
+`…grant_added:{doc}:grant:{new}`）⇒「同一文档先撤后加不能折叠成一条」第一次有真库读数（替身级是靠
+数条数证的，而 SQLite 上没有行锁，两支其实从未真的并过）。
+第 4 格（两发撤同一条）：第二支落 `ABSENT`——**断的是分类不是作业条数**：两支若都「撤成功」，两条键
+相同会被 `(tenant_id, dedupe_key)` 幂等吞回一条，账面看着对而实际是**用幂等键遮掉了锁的失效**。
+
+## 步 V 的读数之二：`FOR UPDATE` 序列化写者，但不保证回读拿到新值
+
+第 1 格（正向）：A 按住父会话行，B 等过 A 的提交才拿到序号，账面 `[0, 1]` 不撞死。耗时是承重的——
+没有它，「B 立刻拿到 1」与「B 等过锁才拿到 1」不可区分，而前者意味着锁根本没生效。
+第 2 格是本轮最值钱的一条**新事实**：B 先做一次普通 SELECT（一致读视图在这一句建立），A 再跑完并提交，
+B 随后调 `next_ordinal`——加锁读必然成功，但紧接着那句 `MAX(ordinal)` 读的是旧快照，于是又算出 0，
+插入撞 `uq_qa_message_session_ordinal`（1062 而不是留下两行同序号）。
+⇒ `records.py` 口径 3 那句「锁是这条的正确性来源」有一句**未写出的前提**：本事务在拿锁之前不得已
+建立一致读视图。今天的安全来自 `api/chat.py:_settle_turn` 把 `next_ordinal` 放在该事务**第一条语句**——
+是**语句次序**而不是设计。谁为「让调用方先读点别的」把一句 SELECT 挪到它前面，这一格就是他的闸。
+第 3 格是对照而非重复：READ COMMITTED 下同样交错**不复现**（`MAX` 看得见刚提交的行）⇒ 那笔账挂在
+REPEATABLE READ 上，不在锁上。**不主张生产该换隔离级别**（那是影响整个服务的独立裁决）。
+附带一条实测：`str(engine.url)` 把口令渲染成 `***`，照它建第二条引擎报的是 1045 而不是「级别没生效」——
+要 `render_as_string(hide_password=False)`。
+第 4 格：`MAX + 1` 而非 `count(*)`——删掉中间那一行后序号**不回退**（账面 `[0, 2, 3]`）。
+第 5 格给「已认的成本」划上界：锁粒度是**行**，A 按住一个会话时同租户另一个会话在上界 0.4s 内落定，
+不等也不报错。否则那句成本就从「单人连续对话」扩大成「全站问答排队」。
+第 6 格是一条**否证**：`records.py:135-136` 写着「谓词带 `tenant_id`：锁一个别人的会话行，本身就是
+那条越权路径」。真库上的读数是反的——越权那一发**等满 2.03s 拿 1205**（主键等值定位先取到那一行的
+记录锁，`tenant_id` 不匹配是服务端在锁**之后**才过滤的），放锁后重跑才看得见谓词真正在做的事：**回 0**
+（只挡读数）。于是那句结论比原先更硬：归属判定在 `next_ordinal` 里连**防御性**作用都不剩。
+今天不可达（`api/chat.py:200` 的 `load_qa_session` 在起答案线程之前就把越权判掉），按裁决只记账
+不改代码；它是一条**未爆的代价**——将来有别的路径（后台重放、P8 机器人入口）把会话 id 直接喂进结算，
+「一个外人 id 就能让真主那一发卡住」就从纸面担忧变成可用形状。
+
+## 步 V 的读数之三：1213 量到了，而反序的写者是 PARSE 自己
+
+`activation.py:22-27` 那句「反过来排会与并发跑动的 **ACL 作业**形成环形等待」把风险认在了 ACL 上，
+读码 + 真库读数显示**反序者是 PARSE 这一跳本身**：`hop_parse` 的实际次序是
+`_write_ir_columns`（UPDATE `document_version`，拿版本行 X 锁）→ `_queue_chunk` / `enqueue`
+（INSERT `ingest_job`，经 `fk_ingest_job_document_id_document` 对父 `document` 行取隐式锁）。
+正序者是 `activation._read_pointer → _read_version_slot`。两个写者都是生产函数，交错由事件钉住。
+
+实测：`victim='activation'`、`parse_seconds=0.368 / activation_seconds=0.350`——两者都远小于 2s 的
+锁超时上界，说明是**死锁检测生效**而不是两支各等满 1205（判据按**错误号** 1213，不按异常类型：
+1213 与 1205 同为 `OperationalError`，只看类型会把相反的兩個结论混成一件事）。牺牲者那一支
+**整事务**回滚：版本列与它排出的下游作业一起消失。断言写成「恰好一发拿 1213、另一发落定」，
+不钉死哪一侧——InnoDB 按 undo 量挑牺牲者，钉固定一侧的用例下次内核换策略就红在量具上。
+
+这一格是**复刻不是 handler 本体**：真跑 `activate_version` 要先造齐「整版已放行」的列，真跑两个
+handler 则要撞上「同一文档同时有 PARSE 重放与 INDEX 结算」这个今天没有生产入口的时序（激活只做首版）。
+所以它证的是**锁序的形状**，不主张「线上已经死过」。归因修正回填 `rules/ingest.md` 与 `rules/workers.md`。
+
+## 步 V 的读数之四：并发同摘要上传 → 两篇文档、两条 PARSE 键、全程零报错
+
+在册那条推理链（`_has_duplicate` 不带 `FOR UPDATE` → 各建 document/version → 两个 version id →
+两个不同 PARSE 键 → 唯一索引永不相撞）第一次有真库读数，**每一环都成立**：
+
+- A 停在 `put_object` 里时 B 跑完：`a=0.253s / b=0.140s`。两发的回执都是 `deduped=False`、
+  坐标非空且互不相同（document 12101 / 12102，同一枚摘要 `0ac8ce71…`）。
+- 库里**两篇文档**、四条作业键：`parse:69:a1`、`parse:70:a1` 与两条
+  `acl_recompute:document_level_changed:{doc}:intake:{version}` ⇒ `uq_ingest_job_tenant_dedupe_key`
+  在这一族里**一次都没出场**，「会不会撞 500」那个担忧到此结案：**不撞**。
+- B 的 0.140s 远小于 2s 的锁超时上界 ⇒ **两发之间没有任何锁参与**（这个数字只 report 不 assert：
+  它不是判据，判据是「B 返回时 A 仍停在 PUT 里」那条 `parked`）。
+- 顺序对照（同摘要第二发）：`deduped=True`、四列库内坐标全 `null`、`job_id is None`、库里 1 篇，
+  往返 0.021s ⇒ 第 1 组失效的是**窗口**（未提交那行读不见），不是判据本身。
+- 竞态之后的第三发：`deduped=True`、行数**停在 2**、键数仍是 4，往返 0.018s ⇒ 窗口是**一次性的**；
+  去重既不会把已造成的重复折叠掉，也不会为它补一行。
+
+所以准确说法是「**去重只在两发重叠的那段时间里失效**」，而不是「去重不工作」。代价是双份内容 +
+双份解析成本且**零报错**——这正是它难查的原因。三条出路（唯一索引 / 锚点行 `FOR UPDATE` /
+对象存储侧幂等）是独立一轮的裁决，它动规矩 14 的键作用域；`_has_duplicate` 走的是
+`ix_document_file_sha256`——普通索引、非唯一，所以这一族连「撞死在唯一键上」的兜底都没有。
+
+## 步 V 未验 / 不主张
+
+- **判据一字未动**：`intake.py` 全文件仍零 `FOR UPDATE`。量到的是现状，不是被认可的现状。
+- 竞态窗口由注入缝钉住，**不是**两个真 HTTP 进程对撞；两发共用一具应用与一条引擎（`NullPool` ⇒
+  一 Session 一物理连接，这一点是前提而不是假设）。
+- 该档**不付 Milvus 也不付百炼**，因此不主张「上传竞态在带索引侧的完整栈上也这样」——那一半没有
+  Milvus 参与的结构理由（`api/documents.py` 无向量侧依赖），但理由在本文件是推理不是读数。
+- 1213 那一格不复现「桶新字节 + 库旧坐标」那半件（它不走 handler，`ir_objects_in_bucket=0` 就是
+  这条的证据）；外推属步 U 第 5 格，不属本格。
+- 不主张 MySQL 8.4 之外的版本；不主张生产该换 READ COMMITTED；`next_ordinal` 那句否证**今天不可达**，
+  记的是未爆的代价。
+- `absent` / `active_version_conflict` 落真库、脏 `principal_ref` 的历史行清点、空白 `query` 的公共
+  校验——按用户裁决不进本轮（属第五轮），不是遗漏。
+
+**门禁基线**：`ruff check` 全过、`ruff format` 348 files left unchanged、`mypy src` 174 files 无问题、
+`make test` **5193 passed / 14 skipped in 80.19s**。**passed 数与步 U 之后一字未动**（5193）——
+本步新增的 14 格（4 + 6 + 3 + 第 9 格那 1 格）全在默认 skip 的模块里；skipped 由 11 → **14**，
+三个新文件各贡献一条模块级 skip，这是**有意的静默**（规矩 24）。
+`src/kb/` 本步**一个字节未动**，所以三张 AST 提交点配额表（HTTP 两处 / worker 四处）不必改也未被碰——
+「一字不动」在这里是结构事实，不是「改了又改回来」。
 
 ## 运维账（不是本轮交付，但本轮读到）
 

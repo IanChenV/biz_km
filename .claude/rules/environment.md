@@ -224,6 +224,17 @@ paths:
   要排在拆栈之后。绕开 compose 直接 `docker rm -f` + `docker volume rm` + `docker network rm`
   是理论上的逃生口（它不插值，因此不吃这个错），**没实测**，别当已验处置用。
 
+**2026-12-14 步 V：主栈能借，但四样前置借不齐。** 复用 `kb-mysql` / `kb-rustfs`（同一台机、同一个
+docker socket，凭据同上一条 (a) 的取法、只印长度）——MySQL 24 / S3 AK 9 / S3 SK 13 字节，够跑并发族。
+缺的是 `DASHSCOPE_API_KEY`：它只在 `.env` 里，任何在场容器的
+`Config.Env` 都不含它（`kb-*` 是依赖栈，业务进程不在里面），而 `kbrj-*` 属另一 worktree **不可借**；
+主栈也没有 Milvus 容器（`docker ps` 只有 mysql / redis / rustfs）。按裁决「取不到就回来找用户，
+不猜、不用空值硬跑」，于是那一格从 `*_server.py` 档改到第三档（真 MySQL + 真 RustFS，不付
+Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子上**，不是省事。运维侧多出一条待办：
+主栈 `kb` 库落后 head 四枚迁移（读数与出处见 `docs/progress/p6-round4.md` 的「运维账」），
+本轮并发读数用的是另一个库 `kb_p6r4`，
+所以那句落后**不影响本轮**，但下次有人拿主栈 `kb` 库跑业务要当心——是否 `make migrate` 由用户定。
+
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），
   于是「卷里是旧口令、`.env` 换了新口令」这种漂移会让容器照常 healthy，故障推迟到应用报 1045，

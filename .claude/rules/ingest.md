@@ -90,6 +90,18 @@ paths:
   作业，不该当命中），且**不看 status**。谁要是为了「让调用方看见那一版卡在哪」回去 SELECT
   `DocumentVersion.status`，就同时退回两笔账：把库内存在性做成可探测的预言机，以及把枚举列的
   行加载期炸点（规矩 11）重新接进受理路径。排序也一并去掉了——一列都不回，`limit(1)` 判存在就够。
+- **受理侧的去重在并发下失效（2026-12-14 步 V 第一次有真库读数）**。`_has_duplicate` 不带
+  `with_for_update()`（`intake.py:518-559` 一带，全文件零 `FOR UPDATE`），于是两发同摘要并发时
+  各自看不见对面未提交的 `document` 行、各建一篇：`a=0.253s / b=0.140s`、两篇文档同一枚摘要、
+  两条 PARSE 键（`parse:{version_id}:a1` 的两个不同 id）加两条主体集键，**全程零报错**。
+  那条唯一索引兜不住它——`document.file_sha256` 只有普通索引，而 `uq_ingest_job_tenant_dedupe_key`
+  因键里带 version id 而**结构上不可能**撞上。窗口是一次性的：竞态之后的第三发 0.018s 命中去重、
+  行数停在 2，已造成的重复不会被折叠。
+  **这条记录的是现状，不是被认可的现状**：判据一字未动（用户裁决「本轮只拿读数、不改并发判据」），
+  三条出路——`file_sha256` 上唯一索引 / 以 `(tenant_id, kb_id, file_sha256)` 做锚点行 `FOR UPDATE` /
+  对象存储侧幂等——各自都动规矩 14 的键作用域或去重语义，属独立一轮。代价也要写明白：双份内容 +
+  双份解析成本且**不报错**，这正是它难查的原因。量具与逐条数在
+  `docs/progress/p6-round4.md` 的「步 V 的读数之四」。
 - `require_within_upload_cap` 从本包**公开**，是为了 `api/deps.py` 的有界读取复用同一处判据与同一句话
   ——413 的文案写两处会漂成「上传上限」与「解析上限」两种说法，而它们是两个不同的配置项。
 
@@ -136,8 +148,19 @@ paths:
   **`document ↔ document_version` 互为父子**、以及「一条未提交的子行 INSERT 会在父行上取隐式锁，
   于是没写 `document` 任何一列的 PARSE 事务照样挡住 `UPDATE document`」——逐条实测在
   `rules/indexing.md` 的「逐跳谓词竞态的真库读数」那节，本处不重抄。对激活这一跳的直接含义：
-  它那句「反过来排会成环形等待」不只是**推理**了——互为父子意味着反向顺序在库里是**可达**的，
-  而真正的 1213 环形等待本轮**没量到**（全是单向等待），挂在步 V。
+  它那句「反过来排会成环形等待」不只是**推理**了——互为父子意味着反向顺序在库里是**可达**的。
+- **那半句归因错了，2026-12-14 步 V 把 1213 量到时顺手改掉**：`activation.py:22-27` 写的是「反过来排
+  会与并发跑动的 **ACL 作业**形成环形等待」，而真库上第一次量到的那对反序写者是 **PARSE 自己**——
+  `hop_parse` 的实际次序是「UPDATE `document_version`（拿版本行锁）→ INSERT `ingest_job`
+  （经 `fk_ingest_job_document_id_document` 对父 `document` 取隐式锁）」，即**先子后父**；正序者是
+  `activation._read_pointer → _read_version_slot`。两者都是生产函数，不需要人为造第二支。读数
+  （`tests/test_ingest_hop_race_mysql.py` 第 9 格）：`victim='activation'`、
+  `parse_seconds=0.368 / activation_seconds=0.350`——两支都**远小于** 2s 的锁超时上界，所以是
+  **死锁检测生效**而非各等满 1205；牺牲者那一支**整事务**回滚（版本列与它排出的下游作业一起消失）。
+  两条口径：判据按**错误号 1213** 而不是异常类型（1213 与 1205 同为 `OperationalError`，只看类型会把
+  相反结论混成一件事），且断「恰好一发拿 1213」不钉死哪一侧（InnoDB 按 undo 量挑牺牲者，钉固定一侧
+  会在内核换策略时红在量具上）。这一格是**复刻不是 handler 本体**（桶里零 IR 对象即证据），
+  所以它证的是锁序形状，**不主张线上已经死过**；`hop_parse` 侧那条实际锁序另已回填 `rules/workers.md`。
 
 壳侧（`workers/hop_index.py`）另有两条：先写完激活列**再** `dispatch_acl_change`（激活被拒时一条 job
 都不许排；同一事务内的先后不需要并发就能观察），以及派发的 `batch` 复用本跳幂等键

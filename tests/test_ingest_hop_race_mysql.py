@@ -62,6 +62,7 @@ from kb.db.models.enums import JobKind, JobStatus, VersionStatus
 from kb.db.models.job import CLAIM_TIMEOUT_SECONDS
 from kb.services.chunking import ChunkConfig, ChunkPlan, chunk_document
 from kb.services.indexing import ChunkWriteTarget, write_chunks
+from kb.services.ingest import activation
 from kb.services.ingest.keys import hop_dedupe_key
 from kb.services.ingest.states import StateConflictError
 from kb.services.parsing import ParseLimits, digest_document, parse_document
@@ -111,6 +112,10 @@ _LOCK_WAIT_SECONDS = 2
 _MIN_WAIT_SECONDS = 1.2
 
 _JOIN_TIMEOUT_SECONDS = 30.0
+
+#: 让「对面已经排在第二把锁上」成为事实再放行第三个写者。取 `0.3s` 是量级而不是精度：这一格要的是
+#: 两支都进了等待队列，不是某个纳秒级的交错（真交错由第 3 格那种信号缝负责）
+_INTERLEAVE_SECONDS = 0.3
 
 #: 注入的模型名。刻意与 `test_workers_chunk.py` 那个不同：两处种出的块若混了，列值会说话
 MODEL = "bge-m3-race"
@@ -1159,3 +1164,128 @@ def test_the_chunk_flip_and_the_next_hop_land_in_one_commit(
     print({"window_opens": "chunk committed", "window_closes": "EMBED settle（本档未量）"})
     observer.close()
     worker.close()
+
+
+# ---------------------------------------------------------------------------
+# 步 U 记下的那句「1213 未量」：把它量掉（步 V）
+# ---------------------------------------------------------------------------
+
+
+def _is_deadlock(error: BaseException | None) -> bool:
+    """按**错误号**判死锁，不按异常类型。
+
+    1213 与 1205 都是 `OperationalError`，只看类型会把「两支各自等满超时」读成「死锁被检测出来」——
+    而这两件事的结论正好相反（前者说明环形等待成立且内核接住了，后者说明锁语义被改坏了）。
+    """
+    return isinstance(error, OperationalError) and "1213" in str(error)
+
+
+def test_a_reverse_lock_order_between_parse_and_activation_deadlocks(
+    engine: Engine, storage: _SignallingStorage
+) -> None:
+    """反着排的两个真写者形成环形等待，InnoDB 判的是 1213 而不是两发各自等满 1205。
+
+    第 5 格末尾那句「环形等待（1213）本轮没量，指名属步 V」在这一格补上。**两个写者都是生产函数**，
+    不是凭空排的两句 SQL：
+
+    - **正序**那一支是 `activation._read_pointer` → `_read_version_slot`，即模块头第 3 条那句
+      「全局锁序是 `document` → `document_version`」；
+    - **反序**那一支是 `hop_parse` 今天的实际次序：`_write_ir_columns` 先 UPDATE `document_version`
+      （拿版本行 X 锁），随后 `_queue_chunk` 插一条 `ingest_job`——那根外键
+      （`fk_ingest_job_document_id_document`，第 5 格刚从 `information_schema` 数到）让插入先对
+      父 `document` 行取隐式锁。**PARSE 这一跳本身就是反序的**，而 `activation.py:22-27` 那句
+      「反过来排会与并发跑动的 **ACL 作业**形成环形等待」把风险点认在了 ACL 上。
+
+    两点读数的价值不同，别混成一句「有死锁检测就没事」：
+
+    1. **代价是整事务回滚，不只是那条撞死的语句**：牺牲者那一支的两步（版本列 + 下游作业）一起消失，
+       两句都得重新跑过。生产里 PARSE 的第一拍还多一件——`store_ir` 排在事务之外，于是同一族
+       「桶新字节 + 库旧坐标」的分叉会由死锁触发而不只由 1205 触发（第 5 格量的是后一条）。
+       **本格不复现那半件**：它直接写列、不走 handler，所以桶里一个 IR 对象都没有（`print` 那项
+       就是这条的证据），外推的那一句属第 5 格，不属本格。
+    2. **谁死不由我们定**。InnoDB 按 undo 量挑牺牲者（这里两支的写入量不同），所以断言只能写成
+       「恰好一发拿到 1213、另一发落定」，不许写成「PARSE 那一支一定赢」。把它写成固定一侧的用例，
+       下一次内核换策略就会红在量具上。
+
+    **这是复刻而不是 handler 本体**（本轮的裁决）：真跑 `activate_version` 要先造齐「整版已放行」
+    的列（`_require_version_landed`），真跑两个 handler 则要撞上「同一文档同时有 PARSE 重放与
+    INDEX 结算」这个今天没有生产入口的时序（激活只做首版）。所以这一格证的是**锁序的形状**，
+    不主张「线上已经死过」。
+    """
+    seeded = _seed(_session(engine), storage)
+    ir_key = build_ir_object_key(
+        tenant_id=_TENANT, document_id=seeded.document_id, version_id=seeded.version_id
+    )
+    parked = threading.Event()
+    pointing = threading.Event()
+    release = threading.Event()
+    holder = _session(engine)
+    activator = _session(engine)
+
+    def _parse_side() -> None:
+        """PARSE 的次序：先写版本行，再排下一跳（那根外键顺带要父文档行的隐式锁）。"""
+        holder.execute(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.id == seeded.version_id,
+                DocumentVersion.tenant_id == _TENANT,
+            )
+            .values(ir_object_key=ir_key)
+        )
+        parked.set()
+        assert release.wait(_JOIN_TIMEOUT_SECONDS), "对面没放行：这一格根本没形成环"
+        _queue_hop(holder, seeded, JobKind.CHUNK)
+        holder.commit()
+
+    def _activation_side() -> None:
+        """激活的次序：模块头第 3 条那句 `document` → `document_version`，两步都是生产函数。"""
+        activation._read_pointer(activator, tenant_id=_TENANT, document_id=seeded.document_id)
+        pointing.set()
+        activation._read_version_slot(activator, tenant_id=_TENANT, version_id=seeded.version_id)
+        activator.commit()
+
+    parse = _ThreadRun(_parse_side)
+    parse.start()
+    assert parked.wait(_JOIN_TIMEOUT_SECONDS), "版本行没锁上：seed 的形状变了"
+    actor = _ThreadRun(_activation_side)
+    actor.start()
+    assert pointing.wait(_JOIN_TIMEOUT_SECONDS), "对面没拿到父行锁：`_read_pointer` 的形状变了"
+    # 等对面真的排到版本行那把锁上，而不是还排在父行之前——否则放出去的是两条互不相干的等待
+    time.sleep(_INTERLEAVE_SECONDS)
+    release.set()
+    parse_elapsed, parse_error = parse.finish()
+    act_elapsed, act_error = actor.finish()
+
+    parse_lost = _is_deadlock(parse_error)
+    assert parse_lost != _is_deadlock(act_error), (
+        f"环形等待没形成，或两支一起被判死：parse={parse_error!r} activation={act_error!r}"
+    )
+    survivor_error = act_error if parse_lost else parse_error
+    assert survivor_error is None, f"活下来的那支也没走完：{survivor_error!r}"
+    assert max(parse_elapsed, act_elapsed) < _LOCK_WAIT_SECONDS, (
+        f"两支分别等了 {parse_elapsed:.2f}s / {act_elapsed:.2f}s：那是 1205 各等满，不是死锁检测"
+    )
+    assert not isinstance(parse_error, AppError) and not isinstance(act_error, AppError), (
+        "自造异常混进锁层：1213 在 runner 那侧应进 fail 通道而不是死案"
+    )
+
+    slot = _slot_of(engine, seeded.version_id)
+    kinds = [hop[0] for hop in _hops_of(engine, seeded.version_id)]
+    if parse_lost:
+        assert slot.ir_object_key is None, (
+            f"牺牲者的版本列还在（{slot.ir_object_key}）：1213 回滚的是整事务而不是那一条语句"
+        )
+        assert kinds == [], f"牺牲者排出的作业留下了：{kinds}"
+    else:
+        assert slot.ir_object_key == ir_key
+        assert kinds == [JobKind.CHUNK.value], f"赢家那一支的下游不完整：{kinds}"
+    print(
+        {
+            "victim": "parse" if parse_lost else "activation",
+            "parse_seconds": round(parse_elapsed, 3),
+            "activation_seconds": round(act_elapsed, 3),
+            "ir_objects_in_bucket": len(_ir_objects(storage)),
+        }
+    )
+    holder.close()
+    activator.close()

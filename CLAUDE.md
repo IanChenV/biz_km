@@ -178,9 +178,16 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 **取凭据不需要等人的临时文件**这件事本身是一条口径：compose 已把 `.env` 的值注入容器 config，
 `docker inspect` 就是不读 `.env` 的取法；它的代价是**生命线在「容器还在」**——所以清 `.env` 占位要排在
 拆栈之后，否则 `make down-local-stack` 会在插值期失败而红话指向卷（见 `docs/progress/p6-round3.md`
-步 S 第 5~6 条与 `rules/environment.md`）。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
-PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
-**步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
-P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；
+步 S 第 5~6 条与 `rules/environment.md`）。**P6 第四轮把那个整族排除收了大半**（2026-12-14 步 T~V，全在真 MySQL 8.4 上，`docs/progress/p6-round4.md`）：
+第一次在同仓起第二个 worker **子进程**并跑（步 T：三进程领取不相交、SIGTERM 退 0、进程死在 handler 里
+的租约回收）；逐跳谓词落真库（步 U：**不取 `FOR UPDATE` 不等于非阻塞**，状态谓词挡的是倒退不是等待，
+外键的隐式父锁让「没写过的列也会被挡」，`document ↔ document_version` 互为父子）；写端竞态族（步 V：
+同键 grant 的 next-key 主张**单独也成立**、`next_ordinal` 的「锁是正确性来源」有一句未写出的前提
+（视图先建立照样撞 1062，今天安全靠的是**语句次序**）、**1213 量到了而反序者是 PARSE 自己**、
+**并发上传同摘要 → 两篇文档两条 PARSE 键、零报错**，那条唯一索引结构性地不出场）。
+**本轮只拿读数、一字未改并发判据**：`intake.py` 仍零 `FOR UPDATE`，去重竞态的三条出路（唯一索引 /
+锚点行锁 / 对象存储侧幂等）都动规矩 14 的键作用域，属独立一轮。仍在后面的是
+`rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、
+`feedback` 表（仍零写者）、P7 企微登录与通讯录、P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；
 各模块仍未证的边界写在对应 `rules/*.md` 的「未收口 / 仍未落的」条目里（**不在文件末尾**，跟着
 它所属的小节走，别按位置找）。
