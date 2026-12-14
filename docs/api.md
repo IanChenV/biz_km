@@ -536,7 +536,7 @@ curl -si localhost:8010/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | --- | --- | --- |
 | `grant_id` | int | 撤销要用它。列表**必须**给 id，否则「撤哪一条」只能靠记住上一次响应里的位置 |
 | `principal_type` | string | `"user"` / `"department"` / `"label"`（`"everyone"` 存进过这张表，但写端点不允许新建） |
-| `principal_ref` | string | 主体标识，形如 `"user:7"`。**是规范化十进制 id，不是姓名或 slug** |
+| `principal_ref` | string | 主体标识，**是库里的原样值**（形如 `"7"`）。类型前缀不在这格里——它是 `principal_type` 那一列，两列合起来才等于索引侧那个 `"user:7"` 串。**规范化十进制 id，不是姓名或 slug** |
 | `reason` | string \| null | 授权理由。列可空是给历史与导入通路的口子，写端点要求非空 |
 
 三条口径：

@@ -51,7 +51,7 @@ import kb.db.models  # noqa: F401  # 登记全部模型，否则 create_all 漏�
 from documents_api_support import auth
 from kb.core.config import Settings
 from kb.core.db_sync import build_session_factory
-from kb.core.errors import ValidationError
+from kb.core.errors import ConflictError, ValidationError
 from kb.db.base import Base
 from kb.db.models import AclGrant, IngestJob
 from kb.db.models.acl import GRANT_REASON_MAX_LENGTH
@@ -60,6 +60,7 @@ from kb.db.models.enums import JobKind, JobStatus, PrincipalType, UserRole
 from kb.main import create_app
 from kb.services.acl import grants as grants_module
 from kb.services.acl.guards import _NOT_GRANT_ADMIN_MESSAGE
+from kb.services.acl.materialize import materialize_document_acl
 from kb.services.acl.principals import AclTrigger
 
 DEFAULT_REASON = "项目协作，2026Q1"
@@ -249,6 +250,26 @@ class World:
             value=raw_ref,
             id=grant_id,
         )
+
+    def materialize(self, document_id: int | None = None) -> tuple[tuple[str, ...], int, int]:
+        """把刚写进去的 grant 走一遍**读侧**，返回 `(主体串, 写入行, 删除行)`。
+
+        这条通路是 2026-12-14 补的：写侧第一版把索引侧的复合串 `user:7` 落进了
+        `acl_grant.principal_ref`，而读侧按列注释把它当**原始 id** 再拼一次，于是每轮重算必
+        409、`document_acl` 一字不动。当时全部替身级用例只断「端点回什么」与「库里那一格是什么」
+        ——两边都照着写侧的输出抄，所以**一起错而全绿**，是这一步真栈跑出来才红的。本文件此前
+        不调 `materialize_document_acl`（见那条脏 ref 用例的自陈「本轮未证 materialize 那一半」），
+        缺的正是这条往返。
+        """
+        with self.factory() as session:
+            done = materialize_document_acl(
+                session,
+                tenant_id=self.tenant_id,
+                document_id=self.document_id if document_id is None else document_id,
+                now=CLOCK,
+            )
+            session.commit()
+            return done.principals, done.rows_written, done.rows_deleted
 
     def _raw(self, statement: str, **binds: Any) -> None:
         """**必须走裸 SQL**：`enum_column` 的绑定处理会先把枚举外的值拒掉（`LookupError`），
@@ -471,7 +492,7 @@ def test_adding_a_grant_writes_the_row_and_queues_a_recompute(tmp_path: Path) ->
         assert set(data) == CHANGE_KEYS
         grant_id = int(data["grant_id"])
         assert world.grant_rows() == [
-            (grant_id, "user", f"user:{world.subject_id}", DEFAULT_REASON, world.admin_id)
+            (grant_id, "user", str(world.subject_id), DEFAULT_REASON, world.admin_id)
         ]
         jobs = world.acl_jobs()
         assert len(jobs) == 1
@@ -624,8 +645,8 @@ def test_the_read_delete_loop_closes_on_http_ids(tmp_path: Path) -> None:
         assert [entry["grant_id"] for entry in listed] == [user_grant, dept_grant]
         assert {frozenset(entry) for entry in listed} == {ENTRY_KEYS}
         assert [entry["principal_ref"] for entry in listed] == [
-            f"user:{world.subject_id}",
-            f"department:{world.dept_id}",
+            str(world.subject_id),
+            str(world.dept_id),
         ]
         assert [entry["reason"] for entry in listed] == [DEFAULT_REASON, DEFAULT_REASON]
 
@@ -704,7 +725,7 @@ def test_a_departed_user_can_still_be_granted_today(tmp_path: Path) -> None:
         world.mark_departed(world.subject_id)
         departed = world.created()
         assert int(departed["grant_id"]) > 0
-        assert world.grant_rows()[0][2] == f"user:{world.subject_id}"
+        assert world.grant_rows()[0][2] == str(world.subject_id)
         assert len(world.acl_jobs()) == 1
 
         again = data_of(world.add())
@@ -722,7 +743,7 @@ def test_a_label_nobody_holds_yet_is_accepted(tmp_path: Path) -> None:
         data = world.created(principal_type="label", principal_id=world.label_id)
 
         assert data["grant_id"] is not None
-        assert world.grant_rows()[0][2] == f"label:{world.label_id}"
+        assert world.grant_rows()[0][2] == str(world.label_id)
 
 
 def test_reason_bounds_are_enforced_by_two_gates_that_agree(tmp_path: Path) -> None:
@@ -1026,12 +1047,53 @@ def test_a_malformed_principal_ref_is_listed_verbatim_and_still_revocable(
 
         assert [entry["grant_id"] for entry in listed] == [good, bad]
         assert [entry["principal_ref"] for entry in listed] == [
-            f"user:{world.subject_id}",
+            str(world.subject_id),
             "department:staff-01",
         ]
 
         assert data_of(world.revoke(bad))["result"] == "revoked"
         assert [e["grant_id"] for e in data_of(world.read())["grants"]] == [good]
+
+
+def test_a_grant_written_through_the_endpoint_survives_the_materialize_round_trip(
+    tmp_path: Path,
+) -> None:
+    """**闭环用例**：端点写进去的那一行，重算必须读得回去并真的把它变成生效主体。
+
+    这条是 2026-12-14 补上的缺口，也是那条写侧 bug 唯一能被判红的形状。写侧第一版把
+    `principal_ref(USER, 7)` 的**产物** `user:7` 落进 `acl_grant.principal_ref`，而
+    `materialize._read_grants` 按列注释把同一列当**原始 id** 再拼一次 → 每轮 ACL_RECOMPUTE 撞
+    409、`document_acl` 一字不动、索引 principals 停在旧集。后果不是报错而是**授权加了永不上效**：
+    grant 行在、作业排了、worker 真领走了，全程零异常回到调用方（HTTP 面回 200 + created）。
+
+    为什么其余用例全绿而抓不住它：本文件其余断言只到「端点回什么」与「库里那一格是什么」，
+    两边都以写侧的输出为准——写侧错了，期望值就跟着一起错（那条 `f"user:{subject_id}"` 就是
+    现场）。只有把**读侧**接进来，两套理解才会当面对撞。所以这里断的是三件事，缺一件抓不住：
+
+    1. `materialize` 不抛（不抛才有下一步；409 会在这一行直接炸）；
+    2. 主体串里**真有**那个人——`principals` 是拼好的索引侧串，`user:7` 出现在这里是**对的**，
+       它与 `acl_grant` 里那格的 `7` 不是同一个东西，正是「库里存原始 id、串在拼串处现产」的
+       形状本身；
+    3. `document_acl` 真的落了一行（`rows_written > 0`）。只断前两条的话，一个「读得懂但不对齐」
+       的实现照样过——而定案 4 说的失效形状恰恰是「看起来重算成功而管理员那条没生效」。
+
+    负对照在最后：把那一格改回旧写法，同一发重算必须**改口报 409**。它挡住的是「这条用例只是
+    因为 materialize 压根没被跑到」而绿——没有它，把 `world.materialize()` 内部写成常量返回值
+    也能过。
+    """
+    with build_world(tmp_path) as world:
+        grant_id = int(world.created()["grant_id"])
+
+        principals, written, _ = world.materialize()
+
+        assert principals == (f"user:{world.subject_id}",)
+        assert written > 0
+        # 库里那一格是**裸 id**，不是上面那个串（口径五）。与上一条并列才看得出两侧各存什么。
+        assert world.grant_rows()[0][2] == str(world.subject_id)
+
+        world.poison_grant_ref(grant_id, f"user:{world.subject_id}")
+        with pytest.raises(ConflictError, match="读不懂"):
+            world.materialize()
 
 
 def test_a_legacy_row_with_null_reason_is_listed_as_null(tmp_path: Path) -> None:
@@ -1040,7 +1102,12 @@ def test_a_legacy_row_with_null_reason_is_listed_as_null(tmp_path: Path) -> None
     列可空是留给历史与导入通路的口子（写端点要求非空），所以读侧必须能表达「这条没有理由」。
     把 `None` 折成 `""` 会让「没写理由」与「写了一个空格」在响应里长得一样，而前者才是要补的。
     直接 INSERT 绕过服务层——这条测的正是「绕过写端点落进去的行读起来是什么」，同时钉
-    `principal_ref` 是**原样回显**而非重新拼串（重拼会改掉历史写法，而它是物化读回来的那一份）。
+    `principal_ref` 是**原样回显**而非重新拼串（重拼会把库里那条永远改不掉：写侧存 `7` 而回显
+    `user:7`，管理员照着响应去比对时对不上）。
+
+    那一格刻意写成 `user:{id}` ——**正是修复前 `add_grant` 自己写进去的形状**（把索引侧的复合串
+    当库值存，见 `grants.py` 模块口径五）。所以它同时是「历史脏行」与「旧写法的产物」，
+    读侧必须原样回显、删侧必须删得掉，而**重算读不回去**（下一条用例钉这一件）。
     """
     with build_world(tmp_path) as world:
         legacy_ref = f"user:{world.subject_id}"

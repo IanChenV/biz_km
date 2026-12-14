@@ -93,6 +93,9 @@ _SLUGS = ("l1api-acl-grantor",)
 
 #: 成功回执恰好这三格（`docs/api.md` 的字段表与此对拍的是替身级那份，见 `test_api_acl.py`）。
 _CHANGE_KEYS = frozenset({"result", "grant_id", "job_id"})
+#: 只许进日志、不许进响应体的探针值（同 `tests/test_app.py:_LEAK_MARKER` 的用途，不复用它的常量：
+#: 那个是 `test_app.py` 为 handler 本身立的读数，这里是**本端点**的错误通路，两处各断各的）。
+_DETAIL_MARKER = "acl-dispatch-detail-DO-NOT-ECHO"
 
 
 @dataclass(frozen=True)
@@ -426,8 +429,11 @@ def test_a_grant_lands_in_the_real_queue_and_the_subject_starts_recalling(
     job_id = int(data["job_id"])
 
     _rewound(session)
+    # 那一格是**裸 id**（`acl_grant` 与 `document_acl` 两列都存原始标识，`user:7` 只活在索引里，
+    # 见 `services/acl/grants.py` 模块口径五）。首稿在这里写的是 `ref`——它把 bug 当成了期望值，
+    # 于是这一条在修复前也照样绿（这一格错了，而断言跟着一起错）。
     assert _grant_rows(session, tenant_id=world.tenant_id, document_id=world.document_id) == [
-        (grant_id, "user", ref)
+        (grant_id, "user", str(world.outsider_id))
     ]
     kind, job_status, document_id, version_id, key, blob, finished = _job_view(session, job_id)
     assert (kind, job_status, document_id) == ("acl_recompute", "pending", world.document_id)
@@ -507,8 +513,13 @@ def test_revoking_the_grant_is_what_stops_the_subject_from_recalling(
     （查询期靠闭包展开命中，不在物化时摊开成人），以及每条用例自己把队列与账面清干净。
     """
     ref = f"department:{world.outsider_dept_id}"
+    # 同一个主体的**两种写法**：`ref` 是索引侧的复合串，`raw` 是 `document_acl.principal_ref` 里
+    # 那一格（`_align` 走 `parse_principal_ref(ref)[1]` 存裸 id，与 `acl_grant` 同一口径）。
+    # 首稿两处都用 `ref`，于是 532 那句「重算没把 grant 投进 document_acl」在替身与真库里都只会
+    # 红在**错的那一侧**——修好写侧后它才第一次真的在比投影。
+    raw = str(world.outsider_dept_id)
     _rewound(session)
-    assert ref not in _projection_refs(
+    assert raw not in _projection_refs(
         session, tenant_id=world.tenant_id, document_id=world.document_id
     ), "基线里已经有那个部门"
     assert _search(http, world, world.outsider_id)[1]["data"]["chunks"] == []
@@ -529,7 +540,7 @@ def test_revoking_the_grant_is_what_stops_the_subject_from_recalling(
     granted_projection = _projection_refs(
         session, tenant_id=world.tenant_id, document_id=world.document_id
     )
-    assert ref in granted_projection, "重算没把 grant 投进 `document_acl`"
+    assert raw in granted_projection, "重算没把 grant 投进 `document_acl`"
     granted_state = _indexed_state(conns, world)
     assert all(ref in refs for refs, _ in granted_state.values())
     assert _search(http, world, world.outsider_id)[1]["data"]["chunks"], "部门授权没生效"
@@ -550,7 +561,7 @@ def test_revoking_the_grant_is_what_stops_the_subject_from_recalling(
 
     _rewound(session)
     assert _grant_rows(session, tenant_id=world.tenant_id, document_id=world.document_id) == []
-    assert ref not in _projection_refs(
+    assert raw not in _projection_refs(
         session, tenant_id=world.tenant_id, document_id=world.document_id
     ), "删了 grant 而行还留在投影里——定案 4 的「撤销的唯一含义」没成立"
     revoked_state = _indexed_state(conns, world)
@@ -591,6 +602,11 @@ def test_a_dispatch_failure_after_the_job_row_lands_rolls_the_grant_back(
     然后才抛。替换成直接抛的话「作业表零行」是句空话——什么都没写过，回没回滚都读不出区别。
     抛 `UpstreamError`（502 信封）而不是裸异常：要的是「失败已经发完响应、库里却没留行」这个
     组合，与 `api/storage.py` 那条「上游失败整条回滚」同一条通路。
+
+    失败同时带一条 `detail`，为的是把「回显」这件事断在**正确的边界**上（2026-12-14 真栈首跑到
+    这一行才炸出来的口径错）。首稿断的是「我方文案不回显」，那与 `core/errors.py` 的分工相反：
+    `AppError.message` 就是面向用户的话术、原样进体（`failure_reads` 只把**非** `AppError` 的原文
+    折成固定话术），真不回显的是 `detail`。按首稿写，一个正确地什么都不漏的实现必然红。
     """
     real = grants_module.dispatch_acl_change
     principal = world.outsider_id
@@ -598,7 +614,10 @@ def test_a_dispatch_failure_after_the_job_row_lands_rolls_the_grant_back(
     def _boom(*args: Any, **kwargs: Any) -> Any:
         dispatched = real(*args, **kwargs)
         assert dispatched is not None, "派发本身没排出来，本用例就无从谈回滚"
-        raise UpstreamError("派发之后的失败（用例注入）")
+        raise UpstreamError(
+            "派发之后的失败（用例注入）",
+            detail={"marker": _DETAIL_MARKER, "job_pk": dispatched.id},
+        )
 
     _rewound(session)
     jobs_before = _job_count(session, tenant_id=world.tenant_id, document_id=world.document_id)
@@ -611,7 +630,11 @@ def test_a_dispatch_failure_after_the_job_row_lands_rolls_the_grant_back(
         )
     assert status == 502, payload
     assert payload["error"]["code"] == "upstream_error"
-    assert "派发之后的失败" not in str(payload)  # 不回显我方文案原文（对外只见 code 与话术）
+    # 边界是「话术外发、detail 不外发」，两侧各一条：只断负侧的话，一个把 message 也掐掉的实现
+    # 同样能过（那才是真坏了——客户端只能看见一个没有话的 502）。
+    assert payload["error"]["message"] == "派发之后的失败（用例注入）"
+    assert set(payload["error"]) == {"code", "message"}
+    assert _DETAIL_MARKER not in str(payload)
 
     _rewound(session)
     assert _grant_rows(session, tenant_id=world.tenant_id, document_id=world.document_id) == (

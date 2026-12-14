@@ -27,6 +27,16 @@ job 的返回值去推 `result`，会把重放读成新建。
 **四、主体标识只走 `principals.principal_ref`（规矩 16），且它在最前面过角色闸。**
 闸排第一不是为了省一次查询，是为了**不可枚举**：让「你不是管理员」的请求先于任何存在性判定返回，
 越权者就拿不到「这个 document_id 存在吗」的差异。
+
+**五、这两张表存的是**原始标识**，不是索引侧那个复合串**（2026-12-14 步 S 真栈炸出来后补）：
+`acl_grant.principal_ref` 与 `document_acl.principal_ref` 两列都存 `9`，`user:9` 只活在 Milvus 的
+principals 数组里（列注释 `db/models/acl.py:73`、读侧 `materialize._read_grants` 与
+`retrieval/citations_rows.py:220` 都是「拿到裸 id 再拼一次」）。写侧第一版把
+`compose_principal_ref(...)` 的**产物**直接落库，读侧于是每轮都把那条授权判成脏值报 409，
+`document_acl` 一字不动——症状不是报错而是**授权加了却永不上效**，且替身级全绿（期望值是照着
+写侧输出抄的，两边一起错）。所以现在的口径是：`principal_ref` 仍是唯一的校验与归一地点（规矩 16
+不破），但入库的是它拆回来那一段。`parse_principal_ref` 是它的逆函数，走「拼一遍再拆回来」而不是
+`str(principal_id)`，是为了让归一化判据（`"007"` → `"7"`）继续只有 `principals.py` 一处产地。
 """
 
 from __future__ import annotations
@@ -45,7 +55,7 @@ from kb.db.models.enums import PrincipalType
 from kb.workers.dispatch import dispatch_acl_change
 
 from .guards import positive_id, require_grant_admin
-from .principals import AclTrigger
+from .principals import AclTrigger, parse_principal_ref
 from .principals import principal_ref as compose_principal_ref
 
 if TYPE_CHECKING:
@@ -93,6 +103,8 @@ class GrantEntry:
     grant_id: int
     principal_type: str
     principal_ref: str
+    # 库里那一列的**原样值**（裸 id，`9`，不是 `user:9`）。列里躺着脏值时也原样回显，
+    # 不重新拼——见 `list_grants` 那句「原样回显而非重新拼串」。
     reason: str | None
 
 
@@ -136,12 +148,16 @@ def add_grant(
         principal_id=principal_id,
     )
     note = _checked_reason(reason)
-    # 规矩 16：主体串只有这一个产地。放在形状校验之后，是因为它抛裸 `ValueError` 的四种入参
+    # 规矩 16：主体串的拼法只有这一个产地。放在形状校验之后，是因为它抛裸 `ValueError` 的四种入参
     # （非正、非数字、slug、超过 BIGINT 上限）到这里都已被挡掉：第一与第四由 `guards.positive_id`
     # （上界那一条 2026-12-13 起也住在服务层，不依赖 pydantic 那一层），第二与第三由
     # `_writable_subject` 的枚举收窄。所以**从任何通路**进来都不会出现「principal_ref 抛
     # ValueError → 生产 500」；P7 回调与运维脚本绕过 pydantic 直调本函数时同样成立。
-    ref = compose_principal_ref(kind, principal_id)
+    #
+    # 拼完立刻拆回裸 id 再入库（模块口径五）：`acl_grant.principal_ref` 存的是 `9` 而不是 `user:9`，
+    # 后者只活在索引侧。真正落库的是 `identity`，`composed` 只当校验与归一化的载体。
+    composed = compose_principal_ref(kind, principal_id)
+    _, identity = parse_principal_ref(composed)
 
     _lock_document(session, tenant_id=tenant_id, document_id=document_id)
 
@@ -150,7 +166,7 @@ def add_grant(
         tenant_id=tenant_id,
         document_id=document_id,
         kind=kind,
-        ref=ref,
+        identity=identity,
         reason=note,
         operator_id=operator_id,
     )
@@ -180,17 +196,21 @@ def _write_grant_row(
     tenant_id: int,
     document_id: int,
     kind: PrincipalType,
-    ref: str,
+    identity: str,
     reason: str,
     operator_id: int,
 ) -> tuple[GrantResult, int]:
     """落那一行，返回 `(前态, grant_id)`。前态只有 `created` 与 `already` 两种。
 
+    `identity` 是**裸标识**（`9`），不是索引侧的复合串（`user:9`）——名字刻意不叫 `ref`，
+    因为本仓里 `principal_ref` 这个名字同时指「那一列」与「拼串函数」，而这一格两者都不是
+    （模块口径五）。
+
     拆成独立函数不只是「`add_grant` 太长」：这一段的三条不变式（savepoint 不是提交、撞约束要
     回读、回读落空必须原样抛）各有一句理由，混在编排里就会变成「注释比代码长的一段」。
     """
     existing = _find_grant(
-        session, tenant_id=tenant_id, document_id=document_id, kind=kind, ref=ref
+        session, tenant_id=tenant_id, document_id=document_id, kind=kind, identity=identity
     )
     if existing is not None:
         return GrantResult.ALREADY, existing
@@ -204,7 +224,7 @@ def _write_grant_row(
                 tenant_id=tenant_id,
                 document_id=document_id,
                 principal_type=kind,
-                principal_ref=ref,
+                principal_ref=identity,
                 reason=reason,
                 created_by=operator_id,
             )
@@ -220,7 +240,7 @@ def _write_grant_row(
         # pending 对象移出 session（`loser in session` → `False`，随后的 flush 不再插第二遍），
         # 那里那句 expunge 在 2.1 上是 no-op。别照着它「补齐」成一处永不生效的防御。
         raced = _find_grant(
-            session, tenant_id=tenant_id, document_id=document_id, kind=kind, ref=ref
+            session, tenant_id=tenant_id, document_id=document_id, kind=kind, identity=identity
         )
         if raced is None:
             raise
@@ -438,7 +458,7 @@ def _find_grant(
     tenant_id: int,
     document_id: int,
     kind: PrincipalType,
-    ref: str,
+    identity: str,
 ) -> int | None:
     """按唯一键锁定读那一行的 id。只取 id，不碰实体——理由同 `revoke_grant` 里的脏值那一条。
 
@@ -452,7 +472,7 @@ def _find_grant(
             AclGrant.tenant_id == tenant_id,
             AclGrant.document_id == document_id,
             AclGrant.principal_type == kind,
-            AclGrant.principal_ref == ref,
+            AclGrant.principal_ref == identity,
         )
         .with_for_update()
     ).scalar_one_or_none()
