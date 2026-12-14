@@ -188,7 +188,7 @@ paths:
   主栈 `kb-mysql` / `kb-redis` / `kb-rustfs` 与另一 worktree 的 `kbrj-*` 未受影响）——
   与步 L 那次「静默留一枚网络」的差别**只在有没有导出这个变量**，Makefile 本身没改。
 - **步 S 又跑了一次同一套（2026-12-14，`kbstepp-*` 那六件是步 P 真跑后**故意没拆**的）**，
-  三条新读数：
+  四条新读数（(d) 是拆栈那天补的，与上文「但 down 读的也是同一份插值环境」那条配对读）：
   (a) **凭据不需要等人的临时文件**——`docker-compose.yml` 用 `${S3_ACCESS_KEY:?…}` 把 `.env` 的值
   注进了**容器自己的 config**，所以
   `docker inspect <容器> --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n "s/^KEY=//p"`
@@ -208,8 +208,21 @@ paths:
   对照步 O 那套（13336 / 19020-19021 / 19532-9093）可以看出**偏移量并不统一**（MySQL +1、
   Milvus +1、RustFS +10）——所以「下一栈端口 = 上一栈 + 1」是错的读法，坐标只能现查，
   别按规律推。印证的是另一句：同机多栈靠让开端口，而不是靠停对方。
-  不导出的下场仍是上一条记的 `No resource found to remove`，所以这条要写成习惯：**起栈用了什么
-  旋钮，拆时原样带上，拆完查 `docker network ls` 与 `docker volume ls` 两样**。
+  (d) **拆栈同批复验了上一条那两条处置，并且同一条陷阱又真踩了一次**（`kbstepp` 那六件已拆净）：
+  第一次 `make down-local-stack` 的失败长这样——四条
+  `error while interpolating …: required variable … is missing a value: set in .env`，两个 project 的
+  down 各退 1 被 `-` 前缀吞成 `(ignored)`，最后可见的却是六条 `volume is in use`。红话指向卷、
+  根因是凭据，与上文「但 down 读的也是同一份插值环境」那条的 (a) 记的形状逐字一致，
+  **所以它不是一次历史，是一个还活着的陷阱**。
+  起因是顺序：用户把 `.env` 里那三枚 1 字符占位改回空白，正好落在「取完读数」与「拆栈」之间。
+  处置是把本条 (a) 的取法用在拆栈上（`docker inspect` 拿四枚凭据 + `KB_MILVUS_NETWORK=kbstepp-net`
+  一起导出，重跑即全清），读数：`Network kbstepp_default Removed` 与 `Network kbstepp-net Removed`
+  两行都在、六枚卷逐枚删除、`grep kbstepp` 在容器 / 网络 / 卷三张表里全空，主栈 `kb-*` 与
+  `kbrj-*` 及其 `biz_km_*` / `kbrj_*` 卷、网络 `kbr` 的成员一字未动。
+  由此多出一条**顺序**口径而非编排口径：**`docker inspect` 这条取法的生命线是「容器还在」**——
+  容器一删，凭据就只剩 `.env` 一个来源，而 `.env` 为空的栈既起不来也拆不掉。所以清 `.env` 占位
+  要排在拆栈之后。绕开 compose 直接 `docker rm -f` + `docker volume rm` + `docker network rm`
+  是理论上的逃生口（它不插值，因此不吃这个错），**没实测**，别当已验处置用。
 
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），

@@ -1,4 +1,4 @@
-# P6 第三轮 · 查询侧端点（进行中）
+# P6 第三轮 · 查询侧端点（步 N~S 六格已交付，范围收口）
 
 > 上一轮：`p6-round2.md`（轮次表与未验清单）+ `p6-round2-readings.md`（逐步读数，含步 L 的真栈处方）。
 > 步 L 的隔离栈处方与 teardown 清单在 `p6-round2-readings.md`，本轮的真跑复用那一份。
@@ -16,9 +16,13 @@
 | N | `src/kb/tools/probe_chat_model.py` + `probe_chat_read.py`：量生成通路的模型可用性、被 langchain 丢掉的思考期、块语义与 keepalive | **已交付且已真跑**（2026-12-13 两通退 0，六格读数在 `rules/model-access.md`；据它把 `LLM_MODEL` 默认档换成 `qwen3.8-flash`） |
 | O | `api/wiring.py` 三把请求期依赖 + `resolve_profile` + `POST /v1/search` | **已交付且已真跑**（7 条真栈用例全 passed，2026-12-13 隔离栈；见下「步 O 的读数」） |
 | P | `api/stream.py` 五帧契约 + `POST /v1/chat/stream` + `services/qanswer/records.py` 落 `qa_message` + 规矩 5 改两处提交点（含 AST 配额闸） | **已交付且已真跑**（真栈 8 passed，2026-12-13；见下「步 P 的读数」） |
-| Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | **已交付（替身级 45 + 层界闸 3）**，含审查后的第二批收尾；真栈三条已写**未跑**（`tests/test_api_acl_server.py`，默认 skip，排在步 S 验收项 4）；见下「步 Q 的读数」 |
+| Q | `api/acl.py` 三枚授权写端 + `services/acl/grants.py` + 角色闸（全仓第一次读 `user.role`）+ 同事务派发 `ACL_RECOMPUTE` | **已交付且已真跑**：替身级交付时 45 条 + 层界闸 3 条（该文件现有 6 条，其中 3 条本轮加），步 S 修那个 bug 时补一条往返用例 ⇒ `test_api_acl.py` 现 46 条；真栈三条于 2026-12-14 在 `kbstepp` 隔离栈 **3 passed**（读数在下「步 S 的读数」第 5 条，不在本条——本条只有替身级）；见下「步 Q 的读数」 |
 | R | 去重命中改回中性话、不给 id（`p6-round2-readings.md` 上那笔存在性预言机在此销账） | **已交付（替身级）**，判据未动、九键未减，`_has_duplicate` 只答布尔 + 构造期双向不变式；真 MySQL 上未跑（见下「步 R 的读数」，那一格的优先级低于步 Q 的三条） |
-| S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | **文档闭环已落**（2026-12-14：四份 rules 回填 + 三条 AST 闸各红一次 + M′ 销账，见下「步 S 的读数」与「第二轮 M′ 的销账」）；**真栈三条 / 反证 / teardown 未做**——等用户按处方放凭据文件，在那之前本轮不主张「S 已交付」。台账按轮次拆分已落（见文末「台账拆分」） |
+| S | 文档闭环（六份 rules + `api.md` + CLAUDE.md + README）与三条真栈门控用例、反证、teardown 复核 | **已交付且已真跑**（2026-12-14 两通都落）：文档闭环（四份 rules 回填 + 三条 AST 闸各红一次 + M′ 销账）在 `257190c`，真栈三条 3 passed + 反证真红在 `3a00b2d`（那一跑炸出一个写侧真 bug），teardown 复核与临时产物清理在本条第 6 项。台账按轮次拆分已落（见文末「台账拆分」）。**原稿那句「等用户按处方放凭据文件」是错的前提，已作废**——凭据在容器 config 里，不必等人放文件 |
+
+**轮次结论（2026-12-14）**：六步全交付。真依赖读数覆盖 N（探针六格）、O（7 条）、P（8 条）、
+Q（3 条，随步 S 跑）与 S（反证 + 拆栈复核）；**只有 R 仍停在替身级**——那是裁决排的序（去重那格的
+真库一发优先级低于步 Q 那三条），不是遗漏。导入链与问答的**并发族整族属下一轮**。
 
 ### 步 N 的读数（2026-12-13）
 
@@ -655,17 +659,44 @@ README 与台账「测试与门禁」的百分比此前停在 96%，本次一并
 第 3 条里还有一条**反向的假绿期望**（「我方文案不回显」——正确实现必红、掐话术的实现必绿），
 口径与改法记在 `rules/http-entry.md` 的 message/detail 那一段。
 
-**6. 只剩 teardown 复核（验收项 6）**：拆 `kbstepp-*` 后核 `docker volume ls` 无 `<前缀>_*` 残留、
-`docker network ls` 无 `kbstepp_default` / `kbstepp-net` 孤儿，且主栈 `kb-*` 与 `kbrj-*` 不受影响；
-顺带 `rm -P` 那个临时脚本。原稿把 4 / 5 / 6 绑成「同一批做」，实际拆开了——4 与 5 已有读数，
-6 排在文档回填之后，**在它跑完之前本步仍不主张整条交付**（拆栈与取读数是两件事，别用前者的完成
-顶掉后者）。
+**6. teardown 复核已跑（2026-12-14，验收项 6）**：原稿把 4 / 5 / 6 绑成「同一批做」，实际拆开了——
+6 排在文档回填之后，跑的时候**同一条拆栈陷阱又踩了一次**，而且是它有记录以来第二次真炸。
 
-**不主张**：真上游的读数只覆盖**授权写端那一族**（上面那张表），导入链的逐跳边界条件（并发、重放
+第一次 `make down-local-stack KB_STACK_PREFIX=kbstepp` 直接失败，红话不是「拆不掉」而是插值：
+
+```
+error while interpolating services.mysql.environment.MYSQL_PASSWORD: required variable … is missing a value: set in .env
+（四条同形，另两个是 MYSQL_ROOT_PASSWORD / S3_ACCESS_KEY / S3_SECRET_KEY）
+make: [down-local-stack] Error 1 (ignored)      ← 两个 project 各一条
+Error response from daemon: remove kbstepp_*: volume is in use   ← 唯一露出来的六条
+```
+
+这正是 `rules/environment.md` 那条「**但 down 读的也是同一份插值环境**」记过的形状：两枚 `-` 前缀把真错
+咽成 `(ignored)`，可见失败反而指向卷。根因不是编排变了，是**顺序**：真栈那一跑期间 `.env` 里那三枚
+凭据是 1 字符占位（值由用户在代理之外改的，`rules/environment.md` 步 S 的 (b) 记着它带来的另一头陷阱），
+拆栈前它们已被改回空白——于是插值守卫当场炸死。**改 `.env` 这一动作必须排在拆栈之后**。
+处置用的是本步第 5 条刚立的
+取法——`docker inspect` 栈内容器的 config 拿四枚凭据（只印长度，不读 `.env`）导出到进程环境，
+连同 `KB_MILVUS_NETWORK=kbstepp-net` 一起重跑，两个 project 全清。
+
+| 复核项 | 读数 |
+|---|---|
+| 卷 | 六枚逐一 `Removed`：`kbstepp_{mysql,redis,rustfs}-data` + `kbstepp-srv_{etcd,milvus,rustfs}_data`；`docker volume ls \| grep kbstepp` 空 |
+| 网络（`rules/environment.md` 那条「不导出就静默留一枚孤儿」的正对照） | `Network kbstepp_default Removed` 与 `Network kbstepp-net Removed` 两行都在输出里 ⇒ **「拆时导出同一个网络名」这条处置跨前缀复验管用**（此前只在 `kbstepl` 上量过反面：不导出就静默留一枚孤儿） |
+| 主栈 | `kb-mysql` / `kb-redis` / `kb-rustfs` 仍 `Up 21 hours (healthy)`，`biz_km_*` 三卷原样在场 |
+| 别家 | `kbrj-*` 三件仍 Up；网络 `kbr` 拆前拆后成员都是 `kbrj-rustfs-1 kbrj-standalone-1 kbrj-etcd-1`，没被顺手删；`docker network ls` 全表只剩 `biz_km_default / bridge / host / kbr / none` |
+| 临时产物 | `rm -P` 两份：`/tmp/run_stepp_acl.sh`（凭据导出 + pytest 命令）与 `/tmp/kb-stepp-creds.sh`（**0 字节**，是按已被作废的旧处方 `umask 077` 建的空占位，从没写进值） |
+
+由此多出一条**顺序**口径（不是编排口径）：**拆栈要在凭据仍可取得时做**。`docker inspect` 那条取法的
+生命线是「容器还在」——容器一删，凭据就只剩 `.env` 一个来源，而 `.env` 空白的栈既起不来也拆不掉。
+逃生口是绕开 compose 直接 `docker rm -f` + `docker volume rm` + `docker network rm`（它不插值），
+**这一条没实测**，是推理，别当已验的处置用。
+
+**不主张**：真上游的读数只覆盖**授权写端那一族**（第 5 条那张表），导入链的逐跳边界条件（并发、重放
 覆盖同一对象、租约易主）与问答的并发族**仍整族排除**（用户 2026-12-13 裁决，属下一轮）；
 去重中性化那笔（步 R）**仍只到替身级**；覆盖率数字见「测试与门禁」那节（取本次 `make test-cov` 输出，
-替身级已含全部新模块）；文档回填本身不经门禁的部分（四条过期断言的改口）是靠逐条 grep 回代码核对的，
-核对记录在上面那张表的第三列。
+替身级已含全部新模块）；文档回填里不经门禁的那部分（四条过期断言的改口，落点见第 1 条那张表）
+是靠逐条 grep 回代码核对的——**人读对文档没有闸**，这一点和规矩 24 是同一族，别把「已回填」读成「已验证」。
 
 ---
 

@@ -172,11 +172,13 @@ principals 数组里。症状不是报错而是**授权加了永不上效**（ma
 `migrations.md`（本轮零迁移是判定不是遗漏），三条 AST 闸各故意弄红一次复验「它真的会红」并提交点配额表
 不静默；后半是真栈那一跑（验收项 4 的三条全绿 + 项 5 的反证：停 RustFS 后红话是
 `UpstreamError: 对象存储不可达（建桶失败）` 而不是 skip，恢复后复跑仍绿），**炸出上面那笔写侧 bug**
-并修掉；`make test` = 5192 passed / 8 skipped（+1 是补的 materialize 往返用例）。
-**只剩验收项 6**：拆 `kbstepp-*` 后的卷与孤儿网络复核。
+并修掉；`make test` = 5192 passed / 8 skipped（+1 是那次修复补的写读往返用例，`test_api_acl.py` 现 46 条）。
+验收项 6 的 teardown 同批跑完：`kbstepp*` 的六件容器、两枚网络、六枚命名卷全清，主栈 `kb-*` 与另一
+worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 **取凭据不需要等人的临时文件**这件事本身是一条口径：compose 已把 `.env` 的值注入容器 config，
-`docker inspect` 就是不读 `.env` 的取法（见 `docs/progress/p6-round3.md` 步 S 第 5 条与
-`rules/environment.md`）。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
+`docker inspect` 就是不读 `.env` 的取法；它的代价是**生命线在「容器还在」**——所以清 `.env` 占位要排在
+拆栈之后，否则 `make down-local-stack` 会在插值期失败而红话指向卷（见 `docs/progress/p6-round3.md`
+步 S 第 5~6 条与 `rules/environment.md`）。仍在后面的是导入链与问答的**并发族**（两个常驻 worker 并跑、
 PARSE/CHUNK 真并发、租约易主 + 心跳、并发上传去重竞态、同一会话两发撞 `next_ordinal` 的父行锁——
 **步 L 按裁决整族排除，不是跑过没写**）、`feedback` 表（仍零写者）、P7 企微登录与通讯录、
 P8 机器人入口。逐轮交付与「已交付 / 已真跑」的分栏见 `docs/progress.md` 与 `docs/progress/`；

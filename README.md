@@ -35,9 +35,10 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 `POST /v1/chat/stream`，两条各在一次性隔离栈上真跑过（真 MySQL + 真 RustFS + 真 Milvus standalone +
 真百炼）。授权写端**也已落**（2026-12-13 步 Q：`GET|POST /v1/documents/{document_id}/acl` 与
 `DELETE /v1/documents/{document_id}/acl/{grant_id}`，`acl_grant` 从零写者变成有一个写者，加与撤都在
-同一事务里派 `ACL_RECOMPUTE`），但**这一格只到替身级**——`tests/test_api_acl_server.py` 三条真栈用例
-写好了没跑——步 S 的文档闭环已于 2026-12-14 落，而那一跑连同反证与 teardown 复核**仍挂着**，
-等的是一份按处方放的临时凭据文件（`.env*` 对代理禁读，见 `docs/progress/p6-round3.md` 的「步 S 的读数」）。
+同一事务里派 `ACL_RECOMPUTE`）**并在同一套隔离栈上真跑过**（2026-12-14 步 S：
+`tests/test_api_acl_server.py` **3 passed**，`GRANT_ADDED` / `GRANT_REVOKED` 第一次落真 MySQL 并被
+worker 领走；同批做了反证与 teardown 复核，那一跑炸出一个写侧真 bug 并已修，
+见 `docs/progress/p6-round3.md` 的「步 S 的读数」）。
 管理后台的其余端点（知识库读写、文档列表 / 删除、**作业进度的读端**）仍没有入口。
 导入链路**已经通到进程里**（2026-12-13 步 K）：五个 kind 全部注册进
 `processes/worker.py:build_handlers`，排点补齐三条（PARSE 排 CHUNK、EMBED 结算后排 INDEX、
