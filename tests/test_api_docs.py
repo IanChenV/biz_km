@@ -140,7 +140,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
     with factory() as session:
         tenant = f.make_tenant(session, "acme")
         # `role` 在此之前**全仓零消费者**（`db/models/identity.py` 那一列只有迁移有形），所以
-        # 升成 kb_admin 对另外六个端点一个字节都不变；它只为三枚授权端点的角色闸存在。
+        # 升成 kb_admin 对授权那一族以外的端点一个字节都不变；它只为那三枚的角色闸存在。
         # 不复用同一个夹具跑「非管理员拿 403」那一族——那是 `test_api_acl.py` 的判据，本文件只
         # 关心「文档写的形状与真响应是否同源」，拿 200 那条路径才有字段表可比。
         user = f.make_user(session, tenant, "alice", role=UserRole.KB_ADMIN)
@@ -164,7 +164,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         document_id = int(document.id)
         job_id = int(job.id)
 
-    # 开身份：文档门禁要真跑到 200，`disabled` 下十枚端点里只有两个探针可达
+    # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
     # 问答那一发必须真走到终帧：字段表比的是 `done` 帧的键集，而终帧在 `answer()` 返回之后才投。
     # 剧本按**档位模型链**逐名给（不是只给链首）：整链的名字只有 `model_chain(profile)` 知道，
@@ -820,7 +820,7 @@ def test_the_documented_success_status_is_the_real_one(live: _Live) -> None:
     而按 200 判成功的客户端会把每一次上传都读成失败。反向同样静默——把某个已有端点从 200 改成
     204，键集断言会红，成功码断言在加了这条之后也会红。
 
-    判据取的是**文档里那一行**而不是常量：本轮六个端点全是 200，若测试里也写死 200，
+    判据取的是**文档里那一行**而不是常量：把码写死在测试里（哪怕是今天恰好全对的 `200`），
     这条就退化成「真响应是不是 200」的行为用例（那一层归 `test_api_documents.py`），
     而不是「文档有没有说谎」。
 

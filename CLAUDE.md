@@ -132,7 +132,9 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 现状
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第四轮已于 2026-12-14 整轮收口（步 T~Y 五格真跑 + 一步文档闭环），
-第五轮尚未开册**：下面这段按轮次倒序写到步 Y，开工前先看 `docs/progress.md` 那行索引。导入链路的受理层、上传三道闸与第一个
+第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；步 Z 已交付，是一笔零行为改动的文档面预备——
+**从此散文里不写端点总数**，口径与两条复扫处方在 `rules/http-entry.md` 末节，射程与踩坑在
+`docs/progress/p6-round5.md`）。下面这段按轮次倒序写到步 Y，开工前先看 `docs/progress.md` 那行索引。导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
 已真跑过；**查询侧的 `POST /v1/search`（步 O）与 `POST /v1/chat/stream`（步 P）也已落并各自在
 一次性隔离栈上真跑过**——问答那一发是五帧 SSE，也是 `qa_session` / `qa_message` 的第一个写者，
