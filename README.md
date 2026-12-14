@@ -17,7 +17,9 @@
 `/readyz`（degraded 时返回 503）、`GET /v1/whoami`（只读，回身份接缝解出来的**计数**）、
 `POST /v1/documents`（写端点，multipart 上传）、`POST /v1/search`、`POST /v1/chat/stream`（SSE 五帧）、
 三枚文档授权端点（`GET|POST /v1/documents/{document_id}/acl` 与 `DELETE …/acl/{grant_id}`）、
-以及一枚作业进度读端（`GET /v1/jobs/{job_id}`，2026-12-14 步 W）；
+以及一枚作业进度读端（`GET /v1/jobs/{job_id}`，2026-12-14 步 W）、
+两枚文档读端（`GET /v1/documents/{document_id}` 详情与 `GET /v1/documents` 游标列表，
+2026-12-14 步 AA / 步 AB，各自在真 MySQL 8.4 上跑过 6 格与 5 格）；
 `make worker` 起常驻 worker，它是 `run_worker` / `sink_for` / 心跳工厂**至今唯一的生产调用方**。
 `/readyz` **真探两项且都是 critical**：MySQL 与索引。索引那一项三值
 `ok / absent / error: 类型名`——`absent`（集合还没建）**算可用**，否则全新部署在第一次导入前
@@ -44,7 +46,12 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 `tests/test_api_acl_server.py` **3 passed**，`GRANT_ADDED` / `GRANT_REVOKED` 第一次落真 MySQL 并被
 worker 领走；同批做了反证与 teardown 复核，那一跑炸出一个写侧真 bug 并已修，
 见 `docs/progress/p6-round3.md` 的「步 S 的读数」）。
-管理后台的其余端点（知识库读写、文档列表 / 删除）仍没有入口。**作业进度的读端已落**
+管理后台的其余端点（知识库读写、文档删除 / 重解析）仍没有入口。**文档读端两枚已落**
+（2026-12-14 步 AA / 步 AB：`GET /v1/documents/{document_id}` 详情与 `GET /v1/documents`
+游标列表）——上传回执交出的 `data.document_id` 从此有读者，替身级 30 + 29 发、真 MySQL 8.4
+上 6 格 + 5 格。两枚都**只到租户边界**——不加角色闸、不判 owner，与作业进度读端同一取舍；
+详情读不到时三种下场共用一句 404（不存在 / 跨租户 / 已软删），分开报就成了 id 枚举机。
+**作业进度的读端已落**
 （2026-12-14 步 W：`GET /v1/jobs/{job_id}`，`ingest_job` 的第一个 HTTP 读者——受理回执与两枚授权
 端点给出去的 `job_id` 从此有去处）。它**只到进度、不到原因**：九个键里没有 `last_error`，
 失败原因那一列折着对象存储坐标且没有可分支的码，所以「为什么判死」仍归运维看日志。
@@ -151,17 +158,19 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 单独量出来（按住一行**不存在**的键、不经父行锁，另一连接插同键 → 等满 `1205`，放锁后那行没进去）。
 ⇒ 那条唯一索引今天仍是兜底而不是常态路径；「锁定读不受本事务一致性读视图约束」也第一次有对照读数。
 逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
-**15 条 skip 是十五枚默认关闭的模块级门控**（`RUN_INTEGRATION=1` 才跑）：九枚 `*_mysql.py` /
+**17 条 skip 是十七枚默认关闭的模块级门控**（`RUN_INTEGRATION=1` 才跑）：十一枚 `*_mysql.py` /
 `*_rustfs.py` 只付 MySQL 或再加 RustFS，六枚 `*_server.py` 走 `tests/server_gate.py` 的四样前置
 （`-rs` 明细里 server 那五行的 `[2]` 是 P4/P5 那两枚共用一句理由，不是数错）。
-**到 2026-12-14 第四轮为止，这十五枚各自都在真依赖上跑过一次**——六枚 server 依次是
+**到 2026-12-14 第五轮步 AB 为止，这十七枚各自都在真依赖上跑过一次**——六枚 server 依次是
 一致性窗口 + 对账那 11 条（2026-12-11）、整链 4 条（步 L）、`/v1/search` 7 条（步 O）、
 `/v1/chat/stream` 8 条（步 P）、三枚授权写端 3 条（步 S，含真 InnoDB 上的派发失败回滚）；
-九枚单文件里 `workers` 的领取与 RustFS 那两枚更早，其余七枚是第四轮的并发族
-（步 T 的 `4 + 4`、步 U 的 `8 + 14`、步 V 的 `4 + 6 + 3`、步 W 的 `6`）。
+十一枚单文件里 `workers` 的领取与 RustFS 那两枚更早，七枚是第四轮的并发族
+（步 T 的 `4 + 4`、步 U 的 `8 + 14`、步 V 的 `4 + 6 + 3`、步 W 的 `6`），
+两枚是第五轮的文档读端（步 AA 详情的 `6`、步 AB 列表的 `5`，各配一发 `MYSQL_PORT=1` 的反证——
+红话是 `OperationalError (2003)` 而不是 skip）。
 **但「跑过一次」不等于「已验完」**：skip 是静默的（规矩 24），要数 passed 与 `-rs` 明细；
 而每一枚各自**没量到的边界**写在对应 `rules/*.md` 的未收口条目与 `docs/progress/p6-round4.md`，
-别把这句读成「十五枚全绿 = 并发族收口」。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
+别把这句读成「十七枚全绿 = 并发族收口」。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
 `test_the_committed_template_matches_the_generator` 比对入库的 `.env.example` 与生成器的输出。
 前三轮新加的九个配置项（三个 rerank + 五个 `agent_*` + P6 的 `identity_source`）曾让它长期红着，
 本轮步 C 请用户重跑 `make env-example` 后转绿，2026-12-13 复跑 `tests/test_env_example.py`
@@ -325,7 +334,9 @@ src/kb/
 │   │                   `absent` 算可用，两个探针都跑完才裁决）
 │   ├── identity.py     全仓唯一一处「HTTP 请求 → ActorContext」（受信头 → PrincipalView）
 │   ├── whoami.py       GET /v1/whoami：身份接缝的第一个消费者，只回计数
-│   ├── documents.py    POST /v1/documents：上传字节 → 受理层（三道闸 + 回执九个字段）
+│   ├── documents.py    POST /v1/documents：上传字节 → 受理层（三道闸 + 回执九个字段）；
+│   │                   GET /v1/documents/{document_id}（详情，十四键平铺）与
+│   │                   GET /v1/documents（游标列表，第一个带 `meta` 的成功体）——两枚读端不设角色闸
 │   ├── deps.py         两道 413 大小闸与有界读（声明头那档可绕，有界读才是权威）
 │   ├── storage.py      请求期的对象存储客户端（开在请求期、`finally` 必关，装配期一个都不开）
 │   ├── search.py       POST /v1/search：把 services/retrieval 接进 API 面；丢弃只报分布不报 id
@@ -373,6 +384,8 @@ src/kb/
 │   │                   `document.current_version_id` 的唯一写者 / keys 幂等键 / states 迁移表 /
 │   │                   progress `ingest_job` 的窄读（HTTP 读进度的唯一通路，不取行锁）/
 │   │                   errors 永久失败码）
+│   ├── documents/      文档读端（reads：详情窄读 + 枚举脏值自判翻 409、列表不取枚举列 + 游标谓词夹取；
+│   │                   不是纯函数层，`Session` 止于本层，零写所以连 flush 都没有）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
 │   ├── qanswer/        问答的账（records：`qa_session` / `qa_message` 的唯一写者 + 观测四格的生产绑定；
 │   │                   全程只 flush，提交点在 `api/chat.py` 的答案线程）
