@@ -152,7 +152,7 @@ def add_grant(
     # （非正、非数字、slug、超过 BIGINT 上限）到这里都已被挡掉：第一与第四由 `guards.positive_id`
     # （上界那一条 2026-12-13 起也住在服务层，不依赖 pydantic 那一层），第二与第三由
     # `_writable_subject` 的枚举收窄。所以**从任何通路**进来都不会出现「principal_ref 抛
-    # ValueError → 生产 500」；P7 回调与运维脚本绕过 pydantic 直调本函数时同样成立。
+    # ValueError → 生产 500」；步 C' 的名册写端与运维脚本绕过 pydantic 直调本函数时同样成立。
     #
     # 拼完立刻拆回裸 id 再入库（模块口径五）：`acl_grant.principal_ref` 存的是 `9` 而不是 `user:9`，
     # 后者只活在索引侧。真正落库的是 `identity`，`composed` 只当校验与归一化的载体。

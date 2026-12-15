@@ -109,7 +109,8 @@ def read_job_progress(session: Session, *, tenant_id: int, job_id: int) -> JobPr
       那句话对垃圾输入同样成立，所以就地 404，不触库。不触库这一步是必需的：越界整数在 SQLite
       **绑定参数期**抛 `OverflowError` → 用户侧 500（2026-12-13 实测形状，
       `rules/http-entry.md` 的 `BIGINT_SIGNED_MAX` 一节）。HTTP 那层 `le=` 挡的是这次请求，
-      挡不住绕开 pydantic 的直调方（P7 回调、运维脚本），与 `services/acl/guards.py:positive_id`
+      挡不住绕开 pydantic 的直调方（本轮步 C' 的名册写端、运维脚本），与
+      `services/acl/guards.py:positive_id`
       为何自己再判一遍上界是同一条判断。`bool` 必须单挡——它是 `int` 的子类，
       `job_id=True` 会让谓词变成 `id == 1`，把「输入是垃圾」读成「租户的第一条作业」。
     """

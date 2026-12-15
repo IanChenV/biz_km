@@ -46,8 +46,19 @@ _NON_ALNUM = re.compile(r"[^0-9a-z]+")
 #: 破口 B 要的正是「模型可以填 order_id，归属由网关挡」。把它当身份词根拒掉，`order` 工具
 #: 就没法按 id 查单了——这一条由用例钉住，改判要连着破口 B 一起看。
 _IDENTITY_STEMS = (
-    # 人：企微（P7 身份源）的 `userid` / `open_userid` / `unionid` 与 `mobile` 一类能唯一指到
-    # 人的写法都在这里。让「按别人的 id 查」在结构上不成立是这一组存在的理由。
+    # 人：自建名册（本轮步 B'/C' 的身份源）里能唯一指到人的写法——`username` / `user_id` /
+    # `login_name` / `employee_no` / `mobile` / `phone` / `email` 各档，2026-12-15 拿
+    # `is_identity_name` 逐个现量全部命中；旧措辞点名的是「企微的 `userid` / `open_userid` /
+    # `unionid`」，那一族随三家 IM 整族作废，而这几档词根因归一化（去分隔符与 casefold）本就
+    # 覆盖它们，所以换的是主语不是名单。让「按别人的 id 查」在结构上不成立是这一组存在的理由。
+    #
+    # 同一次现量量到**未命中**的一族，登记不在此修：`session_id` / `session` / `cookie` /
+    # `token` / `access_token` / `password` / `principal_view` / `display_name` / `emp_id`
+    # 全为 False。前六格是步 B' 要引入的凭据与会话坐标——「模型填一个会话 id 冒充另一个人的
+    # 上下文」与「模型填一个 user_id」是同一件事的两种写法，而今天只有后者有形状。
+    # `emp_id` 是另一回事，它**今天就能**进 schema：表里有 `empl` 没有 `emp`，于是
+    # `empl_id` / `employee_id` / `staff_id` 命中而 `emp_id` / `empId` 不命中（2026-12-15
+    # 拿 `is_identity_name` 逐个现量）。补词根是行为改动，判它得连着定案 7 与 B' 一起看。
     "user",
     "actor",
     "employee",

@@ -52,7 +52,8 @@ def positive_id(value: object, *, name: str) -> None:
     在 SQLite 绑定参数期就抛 `OverflowError`（从 `cursor.execute`，不在 `AppError` 映射表里
     ⇒ 用户侧 500），真 MySQL 上是哪种下场仍未验。HTTP 侧那一层（`api/acl.py` 的 `le=`、
     `api/fields.py:RequestId`、`api/identity.py:_identity_value`）挡的是**这次请求**，挡不住
-    服务层的直调方（P7 通讯录回调、运维脚本都绕过 pydantic）。上界的唯一真值住在
+    服务层的直调方（本轮步 C' 的名册写端、运维脚本都绕过 pydantic；2026-12-15 之前这里点名的是
+    「P7 通讯录回调」，那一族随三家 IM 整族作废）。上界的唯一真值住在
     `db/models/common.py:BIGINT_SIGNED_MAX`，此处只 import 不另写常数。
     """
     if isinstance(value, bool) or not isinstance(value, int):
@@ -85,7 +86,9 @@ _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER
 #: **这一句与身份层那句不同**（`用户不存在或不属于当前租户`），别把它读成「与身份层四种下场同句」：
 #: 身份层先跑，已保证这个人属于本租户且未停权未软删，所以经 HTTP 只有 `insufficient_role` 与
 #: 脏 `user.role` 的 `unrecognized_role` 两支可达，`unknown_user` 是给不走 `ActorDep` 的调用方
-#: （P7 回调、脚本）留的。两族分开报是刻意的——「你是不是本租户的人」与「你够不够格」是两件事，
+#: （本轮步 C' 的名册写端、步 D' 的 `processes/bootstrap.py`、运维脚本）留的——2026-12-15 之前
+#: 这里点名的是「P7 回调」，回调一族随三家 IM 整族作废，而「有人绕过 `ActorDep` 直调」这个形状没变。
+#: 两族分开报是刻意的——「你是不是本租户的人」与「你够不够格」是两件事，
 #: 合成一句运维就分不清该加人还是该改角色。不可枚举性靠的是**闸内同句** + **闸排在文档读之前**
 #: 这个次序，不靠与身份层同句。用例：`tests/test_api_acl.py` 的
 #: `test_the_gate_answers_before_the_document_exists` 与 `test_missing_identity_is_401_...`。

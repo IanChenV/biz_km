@@ -110,7 +110,9 @@ def create_document_grant(
 
     `principal_type` 由 FastAPI 按枚举取值挡形状（认不出的串 → 422），而 `everyone` 是**合法枚举值
     但本端点不写**——它归可见性档位管，放行到服务层才 422。这不是漏挡：把「`everyone` 不该走 grant」
-    写进 pydantic 会有两份判据，而 P7 通讯录回调那条通路不走 pydantic。
+    写进 pydantic 会有两份判据，而不走 pydantic 的通路始终存在：本轮步 C' 的名册写端、步 D' 的
+    `processes/bootstrap.py`、以及绕过 `ActorDep` 直调服务层的运维脚本。（2026-12-15 之前这里点名
+    「P7 通讯录回调」，那一族已随三家 IM 作废。）
 
     `principal_id` 带 `strict=True`：JSON 里的 `true` 在 pydantic 宽松模式下会静默变成 `1`，
     于是「布尔顶替库 id」这条通路从 `ask.py:_positive_ids` 挪到了 HTTP 边上（`api/fields.py`
@@ -148,7 +150,8 @@ def delete_document_grant(
     """撤一条授权，并在同一事务里排一次权限重算。
 
     **撤不存在的行是 200 + `result="absent"`，不是 404。** 幂等是这里的主要用途：一次网络重试、
-    一个跑第二遍的收权脚本、一次通讯录回调重放，都不该逼调用方专门接一个错误分支。
+    一个跑第二遍的收权脚本、一次重放的名册变更，都不该逼调用方专门接一个错误分支。
+    （2026-12-15 之前这里写的是「一次通讯录回调重放」，回调一族已作废，而幂等要挡的形状没变。）
     404 只留给「这个坐标根本不属于你」——即 `document_id` 那一级。
 
     `grant_id` 从 GET 列表拿：不提供「按主体撤」的写法，是因为同一主体可以经多条路径授权到同一篇

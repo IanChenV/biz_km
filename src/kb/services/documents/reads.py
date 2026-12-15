@@ -17,7 +17,8 @@ r"""文档主档的窄读：服务 `GET /v1/documents/{document_id}`（详情）
 下一个人另造一份（`src/kb` 里零处 import 别模块的 `_` 前件，那是既有纪律而不是巧合）。
 坐标越界是**第四种事实但 HTTP 通路上够不到**：路径参数在 pydantic 那关就 422 了
 （`api/fields.py` 的 `DocumentIdPath`），本模块的 `is_plausible_id` 自查只为绕开 pydantic 的
-直调方（P7 回调、运维脚本）活着。不触库这一步是必需的：越界整数在 SQLite **绑定参数期**抛
+直调方（本轮步 C' 的名册写端、运维脚本）活着。不触库这一步是必需的：
+越界整数在 SQLite **绑定参数期**抛
 `OverflowError` → 用户侧 500（2026-12-13 实测形状，`rules/http-entry.md` 的
 `BIGINT_SIGNED_MAX` 一节）。HTTP 与服务层两侧各挡一次、不互相顶替——与
 `services/ingest/progress.py` 口径的写法逐字同族。

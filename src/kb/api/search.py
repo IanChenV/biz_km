@@ -1,7 +1,7 @@
 r"""`POST /v1/search`：混合检索的 HTTP 入口。
 
 链路早就在（`services/retrieval`），缺的是装配点：`retrieve_by_text` 此前只有一个消费者
-（`services/agent/tools/kb_search.py`，即机器人走的工具）。这一节把它接进 API 面，同时把三件
+（`services/agent/tools/kb_search.py`，即 Agentic 那条工具路径）。这一节把它接进 API 面，同时把三件
 「只在装配点才知道」的事定下来：**档位从哪来、读侧的重试预算是几条、失败的形状落在哪个码上**。
 
 三个不显然的口径。

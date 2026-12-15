@@ -72,18 +72,21 @@
 
 两条要知道的边界，别当成接线遗漏（第一条的缺口已换位置，第二条是刻意不接）：
 
-- **内容链已闭合到替身级，缺的只剩「谁改授权」。** 物化（`services/acl/materialize.py`）、
+- **内容链已闭合到替身级，缺的只剩「谁改名册」。** 物化（`services/acl/materialize.py`）、
   索引半边（`services/indexing/acl_sync.py`）、handler（`hop_acl.py`）与派发
-  （`workers/dispatch.py`）都在，`dispatch_acl_change` 有**两个**生产调用点了：
-  `hop_index.py`（`VERSION_ACTIVATED`，步 I）与 `services/ingest/intake.py`
+  （`workers/dispatch.py`）都在，`dispatch_acl_change` 有**四处调用点、住在三个文件**：
+  `hop_index.py`（`VERSION_ACTIVATED`，步 I）、`services/ingest/intake.py`
   （`DOCUMENT_LEVEL_CHANGED`，2026-12-13 步 K——首版主体集必须有人第一次排出来，否则 EMBED 在
   烧第一颗 embedding 之前读 `document_acl` 必然 409，退避到烧满 `max_attempts` 落 `failed`，
-  而 INDEX 永远排不出来）。五个 kind 全部注册之后，从 `POST /v1/documents` 到「可引用」在真进程
-  形状里跑通（`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）。
-  **仍没写的是另外两个派发入口**：P6 后续的授权写端（`acl_grant` 连写端都没有，撤销这件事
-  还没有 API 面）与 P7 的通讯录回调（部门/人员变了没人重算）。等写端落地时**必须一并接派发**，
-  否则表现是「管理员撤了权，文档照旧可见」且不报错——`document_acl` 是投影，只有下一轮
-  materialize 才收得掉旧集合，而「删 grant」这个动作本身不会排出那一轮。
+  而 INDEX 永远排不出来），以及 `services/acl/grants.py` 的 `add_grant` / `revoke_grant`
+  （同日步 Q，「改授权」那一侧第一次接上派发）。五个 kind 全部注册之后，从 `POST /v1/documents` 到
+  「可引用」在真进程形状里跑通（`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）。
+  **仍没接派发的只剩一个入口：名册变更**（本轮步 C' 的 `services/roster/` 写端——部门/人员变了没人
+  重算。2026-12-15 之前这里点名的是「P7 通讯录回调」，那一族随三家 IM 整族作废；同批被这句否证的
+  还有它自己那句「`acl_grant` 连写端都没有」，步 Q 已落三枚授权端点）。
+  等写端落地时**必须一并接派发**，
+  否则表现是「调过组织之后可见范围照旧」且不报错——`document_acl` 是投影，只有下一轮
+  materialize 才收得掉旧集合，而改名册这个动作本身不会排出那一轮。
 - **永久失败的判死通道已经在了；走它的是 PARSE、CHUNK、INDEX 三跳的内容判定，加上 2026-12-14
   步 AC 起四跳共用的入口墓碑判定。** `settle.abandon` +
   `runner._is_permanent` 让带 `AppError.is_permanent` 的失败第一轮就落 `rejected`（见
