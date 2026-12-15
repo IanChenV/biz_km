@@ -94,10 +94,10 @@ MAX_FORM_FIELD_BYTES = 4 * 1024
 
 #: 列表默认页大小。取 20 不是基准而是「后台一屏 + 一次往返」的量级判断；真正进契约的是
 #: **两枚数都对外写在 `docs/api.md`**，客户端据此决定并发拉几页。不写进函数签名当字面量
-#: （照 `search.py:93` 的 `CANDIDATE_WIDTH` / `SNIPPET_MAX_CHARS` 的既有习惯）。
+#: （照 `api/search.py` 里 `CANDIDATE_WIDTH` / `SNIPPET_MAX_CHARS` 的既有习惯）。
 DOCUMENTS_PAGE_SIZE_DEFAULT = 20
 
-#: 列表页大小上界。越界**报 422 而不是夹取**——判据与 `search.py:87-88` 的 `top_k` 同一条
+#: 列表页大小上界。越界**报 422 而不是夹取**——判据与 `api/search.py` 的 `top_k` 上界同一条
 #: （放行 500 等于让客户端以为自己要多一点就多一些），而游标分页上夹取多一层坏处：
 #: `has_more` 与 `next_before_id` 跟着实际条数走，客户端按 500 记账、按 100 收到，
 #: 游标推进的步长就成了两套数。
@@ -195,8 +195,8 @@ def read_documents(
     """读本租户的一页文档主档。游标分页，判据全部住在 `services/documents/reads.py` 口径五。
 
     **`before_id` / `kb_id` 取 `Annotated[int | None, Query(...)]` 写法**，与 `search.py` 的
-    `Body` 好形状两族统一。原稿给的理由是「另一种写法会让约束整条失效」（`search.py:90-92`
-    在 `Body` 上的已量读数）并把外推到 `Query` 当成本端点的承重——2026-12-14 首跑**否证了
+    `Body` 好形状两族统一。原稿给的理由是「另一种写法会让约束整条失效」（`api/search.py`
+    的 `_TopK` 在 `Body` 上的已量读数）并把外推到 `Query` 当成本端点的承重——2026-12-14 首跑**否证了
     外推**：`Annotated[int, Query(...)] | None` 在 `Query` 上约束照旧生效（`?before_id=0` 仍是
     422），`Body` 那侧更像字段被找错了地方而非约束被放宽。写法不改，理由改为「一处真值 +
     两族同形」；「越界被读成没传」在游标上的下场名（**回到第一页**）仍由 `?before_id=0` 的

@@ -52,7 +52,7 @@ paths:
   DotEnv 源里是 `SettingsError: error parsing value`（实测），所以工厂要提前调一次、渲染真值。
   调工厂走 `field.get_default(call_default_factory=True, validated_data={})`，**不要**自己
   `field.default_factory()`：pydantic 允许 `Callable[[], Any]` 与 `Callable[[dict], Any]` 两种
-  签名（`fields.py:55`），后者按已校验的兄弟字段算默认值，零参调用它是 TypeError（mypy 也直接报
+  签名（`fields.py`），后者按已校验的兄弟字段算默认值，零参调用它是 TypeError（mypy 也直接报
   call-arg）。代价是这类字段的模板行**写死了冷启动值**，而 env 文件优先级高于工厂——实测
   `DATA_AWARE_HOST` 加载后是模板里的 `h-fallback` 而不是跟着 `SEED_HOST` 重算。这个取舍绕不开
   （留空对 `str` 是 `""`、对 `int` 直接拒，更糟），今天 `Settings` 里没有一参工厂字段；

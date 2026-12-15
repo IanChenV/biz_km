@@ -128,7 +128,7 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   新通道 `settle.discard_pending`（不是 `abandon`，判据不套「无持有者」那半条）按
   `(tenant_id, document_id, kind ∈ 白名单, PENDING)` 定点判死，白名单**含** `ACL_RECOMPUTE`；
   **而它能扫到那一员靠的是候选键取 `document_id` 而不是 `version_id`**——`dispatch_acl_change`
-  排它时 `version_id` 恒 NULL（`workers/dispatch.py:68-71`，权限变更挂在文档上），
+  排它时 `version_id` 恒 NULL（`workers/dispatch.py`，权限变更挂在文档上），
   按版本键扫会**静默漏掉**（零行命中而回执仍报「冻结了 N 条」）。
   **后半没做**：running 那一族撞上墓碑时，接住它的仍是 `materialize._read_document_facts`
   那句 `deleted_at IS NULL` → 409 **不带**永久标记 → 重放到 `max_attempts` 落 `failed`。
@@ -222,7 +222,7 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
     唯一索引今天仍是**兜底而不是常态路径**（第 1 格）。
   - **`_find_grant` 的 next-key 主张单独也成立**——生产通路量不到它（父行锁先把两发排开了），所以那一格
     直接调那个函数、按住一行**不存在**的键，另一条连接插同键：**等满 2.02s 拿 `OperationalError 1205`
-    且那一行没进去**（第 2 格）。所以 `grants.py:455-478` 那句「让『查了再插』是原子的」不是纸面话；
+    且那一行没进去**（第 2 格）。所以 `grants.py` 那句「让『查了再插』是原子的」不是纸面话；
     若哪天它变成假话，兜住重复的只剩唯一索引，而 `_write_grant_row` 的 `except IntegrityError` 回读会在
     「对面未提交」时落空 → 原样抛 → 用户侧 500，**要改的是 docstring 而不是代码**。
   - **同一格还钉住 `_lock_document` 口径 2**：锁定读不受该事务一致性读视图约束（B 的视图建立在 A 提交

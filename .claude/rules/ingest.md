@@ -193,7 +193,7 @@ paths:
   于是没写 `document` 任何一列的 PARSE 事务照样挡住 `UPDATE document`」——逐条实测在
   `rules/indexing.md` 的「逐跳谓词竞态的真库读数」那节，本处不重抄。对激活这一跳的直接含义：
   它那句「反过来排会成环形等待」不只是**推理**了——互为父子意味着反向顺序在库里是**可达**的。
-- **那半句归因错了，2026-12-14 步 V 把 1213 量到时顺手改掉**：`activation.py:22-27` 写的是「反过来排
+- **那半句归因错了，2026-12-14 步 V 把 1213 量到时顺手改掉**：`activation.py` 写的是「反过来排
   会与并发跑动的 **ACL 作业**形成环形等待」，而真库上第一次量到的那对反序写者是 **PARSE 自己**——
   `hop_parse` 的实际次序是「UPDATE `document_version`（拿版本行锁）→ INSERT `ingest_job`
   （经 `fk_ingest_job_document_id_document` 对父 `document` 取隐式锁）」，即**先子后父**；正序者是
@@ -217,7 +217,7 @@ paths:
 逐字在模块 docstring 里，端点侧（身份、路径参数上界、`_progress_reads` 的九键）在
 `rules/http-entry.md` 的步 W 一节，这里只记服务层侧容易写错的四件：
 
-- **不扩 `ClaimedJob`，另开 `JobProgress`。** `workers/__init__.py:66` 那句裁决（「两个出口都只给快照，
+- **不扩 `ClaimedJob`，另开 `JobProgress`。** `workers/__init__.py` 那句裁决（「两个出口都只给快照，
   不给 `IngestJob` 实体」）不是嫌麻烦，是把实体外流挡在 worker 边界上；从 HTTP 侧反向挤同一个 DTO 等于
   把 `status` / `finished_at` / `last_error` 三列塞进领取快照，而领取侧要的恰恰是**不含**这三列的形状
   （`claim.py` 的 UPDATE 逐字靠「不写回的列就不读」）。两个快照分开，各自随各自的调用方演化。

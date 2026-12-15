@@ -97,7 +97,7 @@ make env-example # 由 Settings 反向生成 .env.example
 11. 枚举列的脏值在两种方言上是**两种坏法**，两侧都不许整实体读：SQLite 在行加载期抛裸
     `LookupError`（而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500），真 MySQL 则由
     `mysql.ENUM` 把成员外的值**静默折成空串**（2026-12-14 步 W 真库读数；上游
-    `dialects/mysql/enumerated.py:96-104` 明写放过空串）——它不等于任何一档，于是走进
+    `sqlalchemy/dialects/mysql/enumerated.py:96-104` 明写放过空串）——它不等于任何一档，于是走进
     「谁都不匹配」那条分支且零报错。要么逐列取数、要么 `cast(..., String())`、要么别读
     （deferred 后 setattr 会搬炸点）；窄读之后**必须自己判**（把 `Enum(...)` 的 `ValueError`
     翻成 409），否则 MySQL 侧只是把 500 换成了沉默。
@@ -127,12 +127,27 @@ make env-example # 由 Settings 反向生成 .env.example
 23. 跨字段矛盾在 Settings 构造期拒，别让它活到 worker 里才失败——worker 的失败没有「这是运维配错」
     的形状。
 24. 验证结论要分层写：`make test` 全绿只到替身级；skip 是静默的，看 passed 数而不是看退出码。
-    见 `kb-verification`。
+    **基线数那一通要独占工作树**——改动落在测量中途，coverage 会把整张行表错位并伪造出一笔回归
+    （2026-12-15 步 AF 实测两通报 70% 与 98%，代码一字未动）。见 `kb-verification`。
+25. **行号引用不进活文档**：`.claude/rules/**`、`CLAUDE.md`、`README.md`、`docs/api.md`、当前轮台账、
+    `src/` 的 docstring 里，指针只允许**路径 / 小节名 / 测试函数名**三种（2026-12-15 步 AD 立规矩、
+    步 AF 立分界）。已收口的历史台账（`docs/progress/p6-round1~4*.md`）与 `docs/archive/` 的冻结快照
+    例外——那是带日期锚点的证据本体，改它等于用今天的行号重写昨天的读数。**复扫判据必须同时跑
+    三种形状**：`.py:NN`、`.md:NN`、裸 `:NNN`（第三种还会把端口 `:9001` 误抓进来）。只跑 `.py:NN`
+    那一族的那条 grep，当场被证明漏掉了同一份文件里的另两种形状。
+    **另有第四族不在射程内**：指向第三方包源码的坐标（`sqlalchemy/dialects/mysql/enumerated.py:96-104`
+    一类，现量 `rules/**` 9 处 + `CLAUDE.md` 2 处，本条自己那句举例不计）。它引的是 `.venv` 里**已钉版本**的上游实现，
+    是「我们读到的事实」而不是「要回去改的地方」，换成小节名反而丢掉可核对性——它随依赖升级会漂，
+    所以按族登记、不做全仓清零。
+    **写计数债必须同时写判据命令**：同一天、同一个仓，「排除 vendor」与「不排除 vendor」两种管道
+    量出 69/96 与 72/102 两组数（步 AF 收尾自查否证的是**它自己初稿写下的那个数**）——
+    不带命令的计数读起来像事实，但下一位只能重新发明一套过滤法并得到第三个数。
 
 ## 现状
 
-阶段 P1→P5 已交付，**P6（后台与 REST API）第四轮已于 2026-12-14 整轮收口（步 T~Y 五格真跑 + 一步文档闭环），
-第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB / AC / AD / AE 已交付**——Z 是一笔零行为改动的
+阶段 P1→P5 已交付，**P6（后台与 REST API）第五轮已于 2026-12-15 整轮收口（步 Z~AE 六格 + 一步文档闭环 AF）**，
+第四轮此前已于 2026-12-14 收口（步 T~Y 五格真跑 + 一步文档闭环）——**下面这段按轮次倒序写到步 Y，
+第五轮的口径在它上面**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB / AC / AD / AE 已交付**——Z 是一笔零行为改动的
 文档面预备，**从此散文里不写端点总数**，口径与两条复扫处方在 `rules/http-entry.md` 末节；
 AA 落 `GET /v1/documents/{document_id}`（详情十四键，替身级 30 发 + 真 MySQL 8.4 上 6 格），
 AB 落 `GET /v1/documents`（**全仓第一枚带查询参数的端点、第一个带 `meta` 的成功体**，替身级 29 发 +
@@ -142,8 +157,9 @@ AB 落 `GET /v1/documents`（**全仓第一枚带查询参数的端点、第一�
 定点判死（第四枚结算通道 `settle.discard_pending`，落 `rejected`，`ACL_RECOMPUTE` 靠
 `document_id` 而不是 `version_id` 才被扫到）；正在跑的四跳由 handler 入口的墓碑判定接住
 （新码 `job_document_deleted`，永久名单第十一员，**必须与可重试的 `JobStateError` 分码**——
-两枚都是 409）。那一族的口径 canonical **随步 AF 落**，在此之前只有 `docs/api.md` 三枚小节与
-`services/documents/{reads,removal}.py` 的模块 docstring 两处。**AC 另当场改掉两句假话**：
+两枚都是 409）。那一族的口径 canonical 在 `rules/http-entry.md` 末节「文档读端一族与软删」
+（六条分页口径、那条刻意不对称、软删的两处反差），对外字段表在 `docs/api.md` 三枚小节，
+服务层完整推理在 `services/documents/{reads,removal}.py` 两份 docstring——**三处各管一层，别互相抄**。**AC 另当场改掉两句假话**：
 `removal.py` 那句「worker 领取后是 ingest_job → document」被源码否证（`activation.py` 全文零
 `IngestJob`，`runner.run_once` 领取后先提交释放锁），真反序者是 hop 排下游的那条 INSERT 经外键取父锁；
 以及**本轮只写判据、不量交错**——真库那两格只证两端各自真的持锁，**别读成「死锁已排除」**。
@@ -167,7 +183,34 @@ canonical 在 `rules/ingest.md`「受理侧的去重窗口」那节。第四轮�
 **到这一步不再成立**，两代数字并列写在 `docs/progress/p6-round5.md` 与 `rules/http-entry.md`。
 仍未量的三件：生产 50s 上限下的真实形状、慢对象存储 PUT 撑开的锁窗口长度、以及**死锁整族**
 （只写判据不量交错，同第四轮裁决——**别读成「死锁已排除」**）。
-射程与踩坑在 `docs/progress/p6-round5.md`。下面这段按轮次倒序写到步 Y，开工前先看 `docs/progress.md` 那行索引。导入链路的受理层、上传三道闸与第一个
+**AF 是整轮文档闭环，零行为改动**（2026-12-15，基线 5470 passed / 20 skipped、`src/kb` 覆盖率 98%）：
+除上面那三处 canonical 落位，另清了行号引用一族，而这族实际有**三种形状**：`.py:NN`（步 AE 那条 grep
+唯一能抓的）、`.md:NN`（那条 grep 完全抓不到）、裸 `:NNN`（两种都抓不到）。老→新现量：
+`rules/**` + `CLAUDE.md` 的**仓内坐标** 32→0（同一条 grep 的 43 处老命中里有 11 处是第三方包坐标，
+它们不在射程内——AF 只把其中 7 处裸名换成带包名的全路径以消歧义，于是 vendor 命中从 4 涨到 12；
+按过滤器口径写的「40→0」是把裸名 vendor 数进了仓内债，那句已作废）、
+本轮台账 25→0 再剥 21 枚 `.md:NN` 与 14 枚裸号、本轮 `src/` footprint
+4→0、README 5 处裸号清完。**新立一条分界**：活文档（rules / CLAUDE / README / api.md / 当前轮台账 /
+`src/` docstring）不写行号，指针只允许路径、小节名、测试函数名；**已收口的历史台账保留原行号**——
+那是带日期锚点的证据本体，改它等于用今天的行号重写昨天的读数。复扫当场**验伪 21 枚 md 指针，
+2 枚真坏**（3 枚可疑，第三枚是 archive 的合法命中、假阳性）：`rules/workers.md` 那一枚指着空行，
+而它写下的那一刻目标句就不在那个行号上（偏 31 行，不是漂移）——
+所以「行号当场核过」这句话本身不成立，核的是句子在不在。另有 `reads.py` 那枚**活悬空指针**
+（它引的 rules 小节当时还没写，是本轮闭环才落的）——它是第三种形状：**期货式引用**，
+判据不在 grep 上，在「闭环节有没有回去兑现」。同一条处方还留两个方向的噪声：裸号判据会把
+`:9001`（RustFS 控制台端口）当行号抓。**在册未清**：判据写成可复现的一行
+（`grep -rnE '\.(py|md):[0-9]+' <路径> --include='*.py'`），跑出来 `src/kb` **72 处 / 35 个文件**
+（其中 12 处是 vendor 坐标，含 `_base_client.py:1223` 一类裸名）、`tests/` **102 处 / 47 个文件**。
+AF 前一版把这里写成「69 / 96，涉及 82 个文件」——那是换一种过滤法得到的另一个数，
+**「一个债数」如果不带判据命令就没有可复现性**，这正是本步要立的第三条口径。
+还立一条量具口径：**取基线数的那一通必须独占工作树**——本轮实测两通 `make test-cov` 差 12 行
+（`removal.py` 70% vs 98%），代码一字未动，差别只在第一通跑的过程中改了被测文件的 docstring。
+teardown 现量：`kbstep*` 前缀零残留，与第四轮那张表逐字复现（主栈三件 + `kbrj` 三件 +
+`rustfs-meta` 无 project 标签）；**三枚 scratch 库 `kb` / `kb_p6r4` / `kb_p6r5` 仍住在主栈
+`kb-mysql` 容器里未删**（拆栈授权只含核残留与临时产物 `rm -P`，删库要用户明说）。
+两枚 scratch 库现量在 head（`0005`），主栈 `kb` 停在 `0001` ⇒ 落后 4 枚——下一轮要复现那批并发读数，
+得先升库或改名。
+射程与踩坑在 `docs/progress.md` 那行索引与 `docs/progress/p6-round5.md`。导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
 已真跑过；**查询侧的 `POST /v1/search`（步 O）与 `POST /v1/chat/stream`（步 P）也已落并各自在
 一次性隔离栈上真跑过**——问答那一发是五帧 SSE，也是 `qa_session` / `qa_message` 的第一个写者，
@@ -231,13 +274,13 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 `ingest_job`」的唯一通路（不扩 `ClaimedJob`、零新提交点、`last_error` 不外发）。
 **那一跑炸出一条在册主张被否证**：规矩 11 那句「枚举脏值在行加载期抛裸 `LookupError` ⇒ 用户侧 500」
 **只对 SQLite 成立**，真 MySQL 由 `mysql.ENUM` 把成员外的值**静默折成空串**（上游
-`enumerated.py:96-104` 明写放过）——症状从噪声变成沉默，所以窄读更有必要。裁决是**改文档不改代码**，
+`sqlalchemy/dialects/mysql/enumerated.py:96-104` 明写放过）——症状从噪声变成沉默，所以窄读更有必要。裁决是**改文档不改代码**，
 那条批量同步债（`src/` 的 docstring 与 rules 各处旧措辞）**已于步 Y 逐处核过改完，不做批量替换**。
 **步 X 把「首字那一刻」从量具限制变成有数字**（2026-12-14）：新探针 `kb.tools.probe_first_token`
 （真起 uvicorn + `curl -N`，判定层与通路层拆两份、三态退码各拿到一发真读数）量到首字节
 0.053~0.287s 且**与 SSE `meta` 帧逐字相同**、首个带正文 delta 1.298~1.866s；而 `--reuse-session`
 那一发**否证了「首字节可按 INSERT 次数归因」**（0.138 / 0.060 / 0.076 与首问同量级），措辞降为
-「包含但不主导」——同一个「改文档而不是改代码」的裁决。同批把 `api/chat.py:256`「首字之前的失败
+「包含但不主导」——同一个「改文档而不是改代码」的裁决。同批把 `api/chat.py` 那句「首字之前的失败
 走信封」从「由代码顺序保证」升成「由用例保证」（各变异复验，红话 `assert 500 == 404`）。
 逐格读数与那条否证在 `rules/model-access.md`，台账在 `docs/progress/p6-round4.md`。
 **第四轮只拿读数、一字未改并发判据**（当时 `intake.py` 零 `FOR UPDATE`，去重竞态的三条出路——唯一索引 /

@@ -8,7 +8,7 @@
 > 本文件面向人。给编码代理看的项目约定（阶段划分、门禁细节、环境约束的来龙去脉）在
 > [CLAUDE.md](CLAUDE.md)，两边口径应当一致；发现不一致时以代码为准并回头修文档。
 
-## 当前状态（2026-12-14）
+## 当前状态（2026-12-15）
 
 **现在能跑的是应用骨架与两个真进程**（Web 与 worker），业务端点逐枚列在下面（**完整清单以
 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由门禁按运行时路由树双向对拍；
@@ -34,7 +34,8 @@ Redis 仍无客户端；RustFS **有**客户端（`POST /v1/documents` 每请求
 `job_id` 是调用方唯一的进度锚点，读端从 2026-12-14 步 W 起有了（`GET /v1/jobs/{job_id}`，
 形状与边界见下面「作业进度的读端已落」那一段，**不在这里重述**）。**重复上传同为 200 且不回任何库内坐标**
 （2026-12-13 步 R：命中支的 `document_id` / `version_id` / `version_no` / `status` 一律 `null`，
-要分支只看 `deduped` 与 `job_id`）——判据一个字没动，改的只是对外可见性。
+要分支只看 `deduped` 与 `job_id`）——步 R 改的只是对外可见性，四条判据一字未动；
+2026-12-15 步 AE 动的是**读法**（同一条判重从普通读换成两条单表锁定读，谓词集仍是那四条）。
 **这条 200 两侧都有读数**：替身级那一份（SQLite 文件库 + 内存桶）是默认门禁跑的，真依赖那一份是
 2026-12-13 步 L 的一次性隔离栈（真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 embedding，
 `tests/test_mainline_stack_server.py` 4 passed）。
@@ -70,16 +71,23 @@ worker 领走；同批做了反证与 teardown 复核，那一跑炸出一个写
 跑得通，且 2026-12-13 步 L 起在四件真依赖上跑通过（同一批用例另有一次性真进程 `kb.processes.worker`
 跑完六条 job）。**并发那一半已于 2026-12-14 第四轮拿到真库读数**：三个真子进程并跑（领取集合两两不相交、
 SIGTERM 打断、崩在半路的租约被下一进程 `reclaimed` 而不是 `failed`）、双持有者的心跳、PARSE / CHUNK
-的谓词竞态与交错写块、并发上传同摘要（→ 两篇文档两条键、全程零报错）。四件量具与逐条读数在
-`docs/api.md` 文末那条与 `docs/progress/p6-round4.md`；**仍未量的三件**（真进程里心跳线程推 `locked_at`、
-handler 体内的并发、INDEX 那一支的 `rejected`）也在那两处逐条点名，且本轮只拿读数、不改判据。
+的谓词竞态与交错写块、并发上传同摘要。最后那一条**当时的读数是「两篇文档两条键、全程零报错」，
+而这个窗口已于 2026-12-15 第五轮步 AE 关掉**：同摘要并发现在是**一篇**，后到的那发拿 1205 或 1213
+并以 500 收场（判重升成两条单表锁定读、排在事务首句；牵连面是 gap 级而非摘要级）。两代数字并列写在
+`docs/progress/p6-round4.md`（步 V）与 `docs/progress/p6-round5.md`（步 AE），canonical 在
+`rules/ingest.md`「受理侧的去重窗口」那一节。四件量具与逐条读数另见 `docs/api.md` 文末那条。
+**仍未量的三件**（真进程里心跳线程推 `locked_at`、handler 体内的并发、INDEX 那一支的 `rejected`）
+也在那两处逐条点名。第四轮那句「只拿读数、不改判据」到步 AE 兑现了一半——**去重那一族改了判据**，
+激活 / 软删写端与 hop INSERT 的交错仍只有判据没有量，而死锁整族按同一条裁决不量。
 六个 job kind 里只剩 `REINDEX_ALL` 既无 handler 也无生产者。
 
 **对外契约只有一份：[`docs/api.md`](docs/api.md)**。每个端点一小节，写清请求头、响应字段与
-错误码（错误码分「今天可达」与「已定义但尚未对外」两张表，18 + 21 共 39 行——总数没变而分配变了，
-三轮各往上搬了几行；除
-`http_error` / `internal_error` 两条只由 HTTP handler 产出外，其余 37 个各对应一个 `AppError` 子类，映射已经在位，异常一逃出
-服务层就会按下发）。它不是靠人维护的说明文档：`tests/test_api_docs.py` 拿**运行时路由树**、
+错误码（错误码分「今天可达」与「已定义但尚未对外」两张表。
+**这里不写行数**——两张表各自涨落（三轮各往上搬了几行，2026-12-14 步 AC 又往下加了
+`job_document_deleted`），而枚数是一句没有闸的话：写死它，下一次加码只会被读成「文档没跟上」而不是
+「码表变了」。**有闸的是集合**：`test_api_docs.py` 把两张表拼在一起与 AST 枚举出的全部 `AppError`
+子类对拍，漏一行、多一行都会红。`http_error` 与 `internal_error` 两行只由 HTTP handler 产出，
+其余每一行各对应一个子类，映射已经在位，异常一逃出服务层就按表里的 HTTP 与 `code` 下发）。它不是靠人维护的说明文档：`tests/test_api_docs.py` 拿**运行时路由树**、
 **依赖树**与**端点真返回的键集**去核对，另外用 AST 枚举 `src/kb` 下全部 `AppError` 子类——
 少写一个端点、字段表与实际响应漂移、错误码抄错 HTTP 状态、漏一个码，都会红。
 （错误码那半边只能走 AST：`AppError.__subclasses__()` 只对已 import 的类可见，2026-12-13 在同一份
@@ -138,28 +146,52 @@ P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `
 三枚授权写端**也已真跑**（2026-12-14 步 S，`tests/test_api_acl_server.py` 3 passed：
 `GRANT_ADDED` / `GRANT_REVOKED` 第一次落真库并被 worker 领走，撤后 `acl_version` 逐字回到加前那个数；
 那一跑炸出 `add_grant` 把索引侧复合串写进库列的**真 bug**——症状是授权加了永不上效，已修）。
-去重中性化**仍只到替身级**（真 MySQL 未跑，判据未动）。零迁移、零新依赖、零新配置） | 已能证的：同步 `Session` 通路唯一（`core/db_sync.py`，`core/db.py` 的异步四件套已删，并按 AST 断 src 树零 `mysql_async_dsn` 消费者）；`api/identity.py` 是全仓唯一「HTTP 请求 → `ActorContext`」的接缝，开关默认 `disabled` ⇒ 带着完整身份头也是 401，而「跨租户的 user_id」与「查无此人」文案**逐字相同**（不可枚举）；`/v1/whoami` 只回计数、不回主体串；响应信封只有一个构造点（按 AST 数 `JSONResponse` 调用，全仓唯一），`ValueError` **不是 API 面**（只在 `local` 翻成 422，生产 500 且不回显原文）；`x-request-id` 先验形再当关联键，不合格**丢弃并自生成**而不是截断（截断会让两个请求在 `audit_log.request_id` 上并成一行）；`processes/worker.py` 是 `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（退出码三态 0/1/2、SIGTERM → Event、未领 kind 启动与退出各点名一次、心跳默认关）；`/readyz` 两项 critical 且**跑完才裁决**，索引三值 `ok/absent/error` 里 `absent` 算可用但不折进 `ok`。**对外契约在 [`docs/api.md`](docs/api.md)，由 `tests/test_api_docs.py` 按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码枚举核对**（**当时**十二条断言，本轮把「`checks` 取值表 ↔ 实际键集」那条此前只写在文档里的承诺做实；第二轮起十四条，见「测试与门禁」）。八条计划变异里 **M4 是等价变异**（删 `rollback` 不红，`close()` 隐式回滚兜住了），已如实记为「用例不守它」而不是已验。**仍欠**（导入链路那一半已在第二轮步 A~K 落住，只到替身级）：`REINDEX_ALL` 的 handler（连本体都没有，是启动块点名那一行的唯一成员）、整链的并发那一半在真库上仍零读数（两个常驻 worker 并跑、租约易主 + 心跳、PARSE/CHUNK 真并发）、`RequestMeta` 的落库、outbox 三 topic（仍零生产者）、`audit_log` 的读端、`feedback` 落库、metrics 端点、认证 / 限流 / CORS。**第三轮从这份清单里划掉的**：检索端点与问答端点（含 SSE 逐块外吐、`qa_session` / `qa_message` 的写者、`degraded_codes` 列化、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 三个事件名的发射方）与授权写端及其派发点。**没划掉的**：`dept_admin` 的部门范围授权（放行它等于把部门管理员当场升成全局管理员，需要一条「这篇文档归哪个部门」的新数据，独立一轮）。**本机真跑清单已执行**（2026-12-11，一次性隔离栈，用完 down + 删自己的卷）：空库 0001→0002→0003 真跑完且 `alembic check` 报无新操作、`information_schema` 出行 22 表 / 261 列（仅模型 21 / 260）与 32 外键 / 1 CHECK；`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`（首次 506.4ms，大头是每请求新建 Lite 客户端——同一句在真 standalone 上于 2026-12-13 重量：首访 63ms、稳态 3.4~6.0ms，`absent` 那一路在真服务端第一次有读数）；`/v1/whoami` 七条逐字 body —— 默认 `disabled` 档带完整头仍 401（话术指向部署），开 `trusted_headers` 后装配期一条 warning、缺头 401（话术指向客户端）、真库上 200 且六个计数键（`ref_count` 4 / 2 与「恒含公开主体 + user + depts + labels」的算术逐字对上）、另一租户的 user_id 与查无此人的 **403 body 逐字相同**、全角数字与零各落 422 两种话术；worker `--max-rounds 1` 退 0 且启动/退出各点名一块 `## UNCLAIMED JOB KINDS (4)`——那是注册表两格时的读数；**2026-12-13 在真栈重跑**（`--max-rounds 8`）：两块都只剩 `(1)` 点名 `reindex_all`，退 0，账目 `claimed=6 / succeeded=6 / failed=0 / stop_reason=rounds_exhausted`。真跑炸出的唯一新事实是「退 2 兜不住 MySQL 不可达」（见上面 `make worker` 那行）。**这些证的是进程能起、接缝能用、账能落地，不是「服务端已验证权限正确」**——后者仍归 `test_mainline_lite.py` 与 `*_server.py` |
+去重中性化**已不只到替身级**（2026-12-14 步 V 首次在真 MySQL 上跑，2026-12-15 步 AE 复跑仍四列全 `null`；同年步 AE 把判重的**读法**换成两条单表锁定读并提到事务首句，四条判据未动，代价是同摘要并发从「两篇两条键、全程零报错」变成一篇、后到的那发以 500 收场）。零迁移、零新依赖、零新配置）；
+**第四轮步 T~Y 已整轮收口**（2026-12-14，主轴 = 并发族 + 作业进度读端：第一次在同仓起两个 worker **子进程**并跑、
+逐跳谓词与写端竞态族落真 MySQL 8.4、`GET /v1/jobs/{job_id}` 让回执坐标第一次有读者、
+首字时刻第一次有数字。那一轮炸出两笔在册主张被否证——规矩 11 那句「枚举脏值抛裸 `LookupError`」
+**只对 SQLite 成立**（真 MySQL 静默折成空串），以及步 V 那句并发读数到步 AE 不再成立）；
+**第五轮步 Z~AF 已整轮收口**（2026-12-14~15，主轴 = 文档读端一族 + 去重竞态：
+`GET /v1/documents/{document_id}`、`GET /v1/documents`（全仓第一枚带查询参数的端点、第一个带 `meta` 的成功体）、
+`DELETE /v1/documents/{document_id}`（`document.deleted_at` 的**全仓唯一写者**——此前该列零写者、四处读，
+「软删」只存在于读侧）、端到端串链两档、以及步 AE 把受理侧去重窗口关掉；
+步 Z 与 AF 是两笔零行为改动的文档面交付——**散文从此不写端点总数**，
+且**行号引用不进活文档**（规矩 25，指针只允许路径 / 小节名 / 测试函数名） | 已能证的：同步 `Session` 通路唯一（`core/db_sync.py`，`core/db.py` 的异步四件套已删，并按 AST 断 src 树零 `mysql_async_dsn` 消费者）；`api/identity.py` 是全仓唯一「HTTP 请求 → `ActorContext`」的接缝，开关默认 `disabled` ⇒ 带着完整身份头也是 401，而「跨租户的 user_id」与「查无此人」文案**逐字相同**（不可枚举）；`/v1/whoami` 只回计数、不回主体串；响应信封只有一个构造点（按 AST 数 `JSONResponse` 调用，全仓唯一），`ValueError` **不是 API 面**（只在 `local` 翻成 422，生产 500 且不回显原文）；`x-request-id` 先验形再当关联键，不合格**丢弃并自生成**而不是截断（截断会让两个请求在 `audit_log.request_id` 上并成一行）；`processes/worker.py` 是 `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（退出码三态 0/1/2、SIGTERM → Event、未领 kind 启动与退出各点名一次、心跳默认关）；`/readyz` 两项 critical 且**跑完才裁决**，索引三值 `ok/absent/error` 里 `absent` 算可用但不折进 `ok`。**对外契约在 [`docs/api.md`](docs/api.md)，由 `tests/test_api_docs.py` 按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码枚举核对**（**当时**十二条断言，本轮把「`checks` 取值表 ↔ 实际键集」那条此前只写在文档里的承诺做实；第二轮起十四条，见「测试与门禁」）。八条计划变异里 **M4 是等价变异**（删 `rollback` 不红，`close()` 隐式回滚兜住了），已如实记为「用例不守它」而不是已验。**仍欠**（导入链路那一半已在第二轮步 A~K 落住，只到替身级）：`REINDEX_ALL` 的 handler（连本体都没有，是启动块点名那一行的唯一成员）、整链的并发那一半在真库上仍零读数（两个常驻 worker 并跑、租约易主 + 心跳、PARSE/CHUNK 真并发）、`RequestMeta` 的落库、outbox 三 topic（仍零生产者）、`audit_log` 的读端、`feedback` 落库、metrics 端点、认证 / 限流 / CORS。**第三轮从这份清单里划掉的**：检索端点与问答端点（含 SSE 逐块外吐、`qa_session` / `qa_message` 的写者、`degraded_codes` 列化、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 三个事件名的发射方）与授权写端及其派发点。**没划掉的**：`dept_admin` 的部门范围授权（放行它等于把部门管理员当场升成全局管理员，需要一条「这篇文档归哪个部门」的新数据，独立一轮）。**本机真跑清单已执行**（2026-12-11，一次性隔离栈，用完 down + 删自己的卷）：空库 0001→0002→0003 真跑完且 `alembic check` 报无新操作、`information_schema` 出行 22 表 / 261 列（仅模型 21 / 260）与 32 外键 / 1 CHECK；`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`（首次 506.4ms，大头是每请求新建 Lite 客户端——同一句在真 standalone 上于 2026-12-13 重量：首访 63ms、稳态 3.4~6.0ms，`absent` 那一路在真服务端第一次有读数）；`/v1/whoami` 七条逐字 body —— 默认 `disabled` 档带完整头仍 401（话术指向部署），开 `trusted_headers` 后装配期一条 warning、缺头 401（话术指向客户端）、真库上 200 且六个计数键（`ref_count` 4 / 2 与「恒含公开主体 + user + depts + labels」的算术逐字对上）、另一租户的 user_id 与查无此人的 **403 body 逐字相同**、全角数字与零各落 422 两种话术；worker `--max-rounds 1` 退 0 且启动/退出各点名一块 `## UNCLAIMED JOB KINDS (4)`——那是注册表两格时的读数；**2026-12-13 在真栈重跑**（`--max-rounds 8`）：两块都只剩 `(1)` 点名 `reindex_all`，退 0，账目 `claimed=6 / succeeded=6 / failed=0 / stop_reason=rounds_exhausted`。真跑炸出的唯一新事实是「退 2 兜不住 MySQL 不可达」（见上面 `make worker` 那行）。**这些证的是进程能起、接缝能用、账能落地，不是「服务端已验证权限正确」**——后者仍归 `test_mainline_lite.py` 与 `*_server.py` |
 | P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
 | P8 | 企微机器人问答入口 | 未开始 | — |
 
-门禁口径是 **5192 条测试通过、语句覆盖率 99%**（13553 条语句缺 110 行；`make test-cov`，
-2026-12-14 第三轮步 S 真栈那一通（+1 条是补的 `materialize` 往返用例）；不带 `--cov` 的那通 72.28s，
+门禁口径是 **5470 条测试通过、语句覆盖率 98%**（14326 条语句缺 321 行；`make test-cov`，
+2026-12-15 第五轮步 AF 收口那一通 107.75s / 96 warnings；不带 `--cov` 的那通 85.70s / 63 warnings，
 两通的 warnings 数不同而**都不是回归**，组成与理由写在 `docs/progress/p6-round3.md` 的「步 Q 的读数」。
 P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/indexing/inventory.py`、
 `evaluation/` 全部九个模块）；P6 第一轮已落地的模块同样逐文件 100%（`core/db_sync.py`、
 `api/identity.py`、`api/whoami.py`、`api/router.py`、`api/health.py`，`main.py` 收口后也回到 100%），
-只有 `processes/worker.py` 差一行（149 条语句缺 1）；
-`tools/` 那六个入口脚本也各差一行——这七行缺的是**同一个东西**：`raise SystemExit(main())`，
+只有 `processes/worker.py` 差一行（174 条语句缺 1）；
+`tools/` 那六个入口脚本（`env_example` / `probe_embeddings` / `probe_llm_judge` /
+`probe_token_calibration` / `probe_tool_calling` / `reconcile_index`）也各差一行——
+这七行缺的是**同一个东西**：`raise SystemExit(main())`，
 `__main__` 守卫里那句，pytest 下结构上跑不到，不为它造桩件。
+**这句不覆盖第四轮起新增的探针**（2026-12-15 现量）：`probe_chat_read.py` 100%、
+`probe_first_token_read.py` 99%（缺 2 句：空 `data` 的 `continue`、`--data-binary` 之外的 form 支）、
+`probe_chat_model.py` 93%（缺 15 句，含 `sample()` 那段真网络闭包与 pydantic 错误格式化那支）、
+`probe_first_token.py` **只有 20%**（265 句缺 211）。最后那枚不是判据欠账：
+它的通路层要真起 uvicorn + `curl -N`，按规矩 9 带凭据的量具不进 `make test`，
+判定层另有 `tests/` 钉着——**别拿这个百分比读成「探针没测」**。
 第三轮新建的模块里只剩一处不满 100%：`api/{search,wiring,stream,fields,acl}.py`、
 `services/qanswer/records.py`、`workers/dispatch.py` 与 `services/acl/grants.py` 逐文件 100%，
-`api/chat.py` **97%**（110 语句缺 3 句。原先那四类顺序兜底是 256「relay 第一个事件就是失败」、
-259-260「首帧之前投了别的东西」、283「`take()` 回 None」、294-295「投了第二个首帧」，
-**判据射程内的两格（256 与 259-260）已由 2026-12-14 步 X 的用例钉住**——让答案线程在首帧之前就投
+`api/chat.py` **97%**（110 语句缺 3 句。原先那四类顺序兜底是「relay 第一个事件就是失败」、
+「首帧之前投了别的东西」、「`take()` 回 None」、「投了第二个首帧」，
+**判据射程内的前两格已由 2026-12-14 步 X 的用例钉住**——让答案线程在首帧之前就投
 `RelayFailure`，断的是 404 信封且码跟着异常本体，并把「首字之前的失败走信封」从「由代码顺序保证」
 升成「由用例保证」；各变异复验一次，把 `raise event.error` 换成裸 `RuntimeError` 得
-`assert 500 == 404`。剩下 283 / 294-295 在 `_frames` 里，是两条顺序空转兜底，不是判据欠账）、`services/acl/guards.py` 97%（缺 `:110` 的 `unknown_user` 支，
-经 HTTP 到不了——`ActorDep` 已保证人是本租户的，正解属 P7 那条不经身份层的通路）。
+`assert 500 == 404`。剩下两格在 `_frames` 里，是两条顺序空转兜底，不是判据欠账）。
+`services/acl/guards.py` **已到 100%**（37 句缺 0，2026-12-15 现量）——原先那句「缺 `unknown_user` 支、
+经 HTTP 到不了」由步 AC 的软删用例补上（`tests/test_acl_role_gates.py` 那两格「软删行走
+`unknown_user` 那一支」），走的正是当年说「到不了」的那条不经 `ActorDep` 的通路。
+第五轮新建的模块逐文件：`api/documents.py` / `api/fields.py` / `services/documents/reads.py` /
+`services/ingest/intake.py` **100%**，`services/documents/removal.py` **98%**（43 句缺 1：回读墓碑时
+那一支「UPDATE 说落了、回读却是 None」的 `ConflictError`，是规矩 12 要求写的防御分支，
+构造它得让库自己说谎，不为它造桩件）。
 `grants.py` 的第一批是 96%（缺 `except IntegrityError` → 回读那一支），第二批补齐。
 它当时那句「补法是 monkeypatch，两个管理员同键仍未验」**已由 2026-12-14 步 V 换成真库读数**：
 `tests/test_api_acl_race_mysql.py` 第 1 格量到生产通路上真正串行的是 `_lock_document` 那把**文档父行锁**
@@ -167,19 +199,24 @@ P5 第一轮的新模块逐文件 100%（`core/observability.py`、`services/ind
 单独量出来（按住一行**不存在**的键、不经父行锁，另一连接插同键 → 等满 `1205`，放锁后那行没进去）。
 ⇒ 那条唯一索引今天仍是兜底而不是常态路径；「锁定读不受本事务一致性读视图约束」也第一次有对照读数。
 逐条写在 `docs/progress/` 里对应轮、对应步的读数中。
-**18 条 skip 是十八枚默认关闭的模块级门控**（`RUN_INTEGRATION=1` 才跑）：十二枚 `*_mysql.py` /
-`*_rustfs.py` 只付 MySQL 或再加 RustFS，六枚 `*_server.py` 走 `tests/server_gate.py` 的四样前置
-（`-rs` 明细里 server 那五行的 `[2]` 是 P4/P5 那两枚共用一句理由，不是数错）。
-**到 2026-12-15 第五轮步 AC 为止，这十八枚各自都在真依赖上跑过一次**——六枚 server 依次是
-一致性窗口 + 对账那 11 条（2026-12-11）、整链 4 条（步 L）、`/v1/search` 7 条（步 O）、
-`/v1/chat/stream` 8 条（步 P）、三枚授权写端 3 条（步 S，含真 InnoDB 上的派发失败回滚）；
-十二枚单文件里 `workers` 的领取与 RustFS 那两枚更早，七枚是第四轮的并发族
-（步 T 的 `4 + 4`、步 U 的 `8 + 14`、步 V 的 `4 + 6 + 3`、步 W 的 `6`），
-三枚是第五轮的文档面（步 AA 详情的 `6`、步 AB 列表的 `5`、步 AC 软删的 `6`，
-各配一发 `MYSQL_PORT=1` 的反证——红话是 `OperationalError (2003)` 而不是 skip）。
+**20 条 skip 是二十枚默认关闭的模块级门控**（`RUN_INTEGRATION=1` 才跑）：十三枚 `*_mysql.py` /
+`*_rustfs.py` 只付 MySQL 或再加 RustFS，七枚 `*_server.py` 走 `tests/server_gate.py` 的四样前置
+（`-rs` 明细里 server 只占六行，多出来那枚是 P4/P5 那两份共用一句理由，不是数错）。
+**到 2026-12-15 第五轮整轮收口（步 AF，零 `tests/` 新增）为止，这二十枚各自都在真依赖上跑过一次**——七枚 server 是
+一致性窗口与对账（2026-12-11）、整链（步 L）、`/v1/search`（步 O）、`/v1/chat/stream`（步 P）、
+三枚授权写端（步 S，含真 InnoDB 上的派发失败回滚）、**步 AD 的端到端串链**（第一次一发走完
+「上传 → 六个 kind → 激活 → 引用 → 软删」）；十三枚单文件里 `workers` 的领取与 RustFS 那两枚更早，
+七枚是第四轮的并发族（步 T 的两个 worker 进程档与租约档、步 U 的逐跳谓词档、
+步 V 的 grant 竞态 + 并发上传 + 问答落库三档、步 W 的作业进度档），
+四枚是第五轮（步 AA 详情、步 AB 列表、步 AC 软删——各配一发 `MYSQL_PORT=1` 的反证，
+红话是 `OperationalError (2003)` 而不是 skip；步 AE 的 `test_ingest_dedupe_mysql.py` 八格是
+**全仓第一份直接量锁形状**的 `intake` 用例，判据是等待时长与 errno 而不是返回值）。
+**这里刻意不写每枚几格**：那份数会随每一步变，逐枚的格数与红/绿写在对应轮的台账里。
 **但「跑过一次」不等于「已验完」**：skip 是静默的（规矩 24），要数 passed 与 `-rs` 明细；
-而每一枚各自**没量到的边界**写在对应 `rules/*.md` 的未收口条目与 `docs/progress/p6-round4.md`，
-别把这句读成「十八枚全绿 = 并发族收口」（步 AC 那六格**没有一格是并发交错**——它只证两端各自持锁）。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
+而每一枚各自**没量到的边界**写在对应 `rules/*.md` 的未收口条目与 `docs/progress/` 对应轮的台账，
+别把这句读成「二十枚全绿 = 并发族收口」：步 AC 那六格**没有一格是并发交错**（只证两端各自持锁），
+步 AE 那八格是真的两线程交错，但射程只有去重那一族——**激活/软删写端与 hop INSERT 的交错仍未量**，
+而死锁整族按第四轮同一条裁决「只写判据、不量交错」，量到 1213 不等于「死锁已排除」。另有一条**门禁属性特殊的**要说明，别再照旧话读成「已知会红」：
 `test_the_committed_template_matches_the_generator` 比对入库的 `.env.example` 与生成器的输出。
 前三轮新加的九个配置项（三个 rerank + 五个 `agent_*` + P6 的 `identity_source`）曾让它长期红着，
 本轮步 C 请用户重跑 `make env-example` 后转绿，2026-12-13 复跑 `tests/test_env_example.py`

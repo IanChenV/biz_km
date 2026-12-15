@@ -1165,13 +1165,21 @@ IDENTITY_SOURCE=trusted_headers curl -si \
   崩在半路的租约被下一进程 `reclaimed` 而不是 `failed`）、`tests/test_worker_lease_mysql.py`
   （双持有者心跳互不踩，进程内两条真连接）、`tests/test_ingest_hop_race_mysql.py`
   （PARSE / CHUNK 的谓词竞态与交错写块）、`tests/test_api_documents_race_rustfs.py`
-  （并发上传同摘要 → **两篇文档、两条 PARSE 键、全程零报错**，去重窗口第一次有形状）。
-  逐条读数与「哪句话被实测否证了」在 `docs/progress/p6-round4.md`。
+  （并发上传同摘要 → 当时是**两篇文档、两条 PARSE 键、全程零报错**，去重窗口第一次有形状）。
+  **那句形状到 2026-12-15 步 AE 已改**：判重换成两条单表锁定读并提到事务首句后，同摘要真并发变成
+  **一篇**，后到的那发拿 1213 或 1205（夹具把 `innodb_lock_wait_timeout` 压到 2s；生产默认 50s）。
+  逐条读数与「哪句话被实测否证了」在 `docs/progress/p6-round4.md`，两代数字并列在 `p6-round5.md`。
   **仍未量的三件**：真进程里心跳线程把 `locked_at` 推前（`main(argv)` 没有间隔/时钟缝，
   要证得先给运维面加旋钮，属独立裁决）；PARSE / CHUNK **handler 体内**的并发（子进程那格证的是
   领取层，体内的读写交错是双连接那格的形状证明）；INDEX 那一支的 `rejected`（见上面错误码表说明）。
-  **本轮只拿读数、不改判据**：并发去重那格的三条出路（唯一索引 / 锚点行 `FOR UPDATE` /
-  对象存储侧幂等）会动规矩 14 的键作用域，属第五轮的裁决
+  第四轮那句「只拿读数、不改判据」在**第五轮步 AE** 部分作废：**读法改了，判据没改**。
+  四条判据（同租户同库同摘要 + 未软删 + join 版本行）一字未动，换的是它的执行形状；
+  那三条结构性出路（唯一索引 / 锚点行 `FOR UPDATE` / 对象存储侧幂等）会动规矩 14 的键作用域，
+  **仍未采纳**——步 AE 量到「空结果集的锁定读挡得住对面的 INSERT」，于是连锚点行的退路都不必启用。
+  代价两条写在 `rules/ingest.md`：后到的那发越过 pydantic 是裸 `OperationalError` ⇒ 生产侧 500
+  `internal_error`（与「服务端真坏了」同形，本轮裁决不加新码、只登记暴露面）；
+  排除是 **gap 级不是摘要级**（判重走单列索引，`tenant_id` / `kb_id` 不参与定位），
+  生产 50s 上限下那就是长等待后 500
 - **多版本替换（同一文档换现役版）**：激活那一跳只做首个版本生效，撞上兄弟占位就判死
   （`active_version_conflict`，见上文错误码表）。今天没有可达路径——受理层恒写 `version_no=1`，
   重传同一文件走去重分支。放开它的前提是索引侧先有把版本级 `is_active` 降回 False 的通路
@@ -1181,9 +1189,13 @@ IDENTITY_SOURCE=trusted_headers curl -si \
   **已交付的是**：`acl_grant` 的读写端（2026-12-13 步 Q），`GRANT_ADDED` / `GRANT_REVOKED`
   第一次有生产者，`dispatch_acl_change` 的调用点因此是**四处三文件**（另两格是
   `workers/hop_index.py` 的版本激活与 `services/ingest/intake.py` 的受理）
-- **作业的读端只到进度，不到原因，也没有出口**：`GET /v1/jobs/{job_id}`（2026-12-14 步 W）能回答
-  「走到哪一档、烧了几次」，回答不了「为什么判死」，也不能重排或取消一条作业。判死之后的重排入口
-  仍属文档管理那一族（见上面第一条的「重解析」）
+- **作业的读端只到进度，不到原因**：`GET /v1/jobs/{job_id}`（2026-12-14 步 W）能回答
+  「走到哪一档、烧了几次」，回答不了「为什么判死」（`last_error` 不进契约），端点本身也只做读。
+  「没有出口」那句**到同日步 AC 起要分两半读**：`rejected` 从此有了 HTTP 侧的生产者——
+  `DELETE /v1/documents/{document_id}` 按 kind 白名单把本篇仍 pending 的作业定点判死
+  （第四枚结算通道 `settle.discard_pending`， caller 在 HTTP 侧、不带 `worker_id`），
+  所以「判死」不再只能由 worker 失败路径产生；而**重排与取消仍然没有**，判死之后的重排入口
+  属文档管理那一族（见上面第一条的「重解析」）
 - 企微登录（P7，届时替换 `IDENTITY_SOURCE=trusted_headers`）与机器人入口（P8）
 - 反馈、审计查询、metrics 端点
 

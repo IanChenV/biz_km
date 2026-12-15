@@ -60,8 +60,8 @@ NULL**——所以刚上传的文档在这里是 `status / version_no / current_
 接受的形状，逐行丢掉又违反「留痕不许静默」（规矩 10）。两侧唯一各自干净的解就是「详情窄读 +
 自判」与「列表根本不取那几列」——**别「顺手统一」**，往哪个方向统一都错。
 对外的逐列取舍写在 `docs/api.md` 的 `GET /v1/documents` 与 `.../{document_id}` 两枚小节里，
-`rules/http-entry.md` 的「文档读端一族」那一节随步 AF 落——在那之前**这一段就是推理的唯一落点**，
-别处找不到（这不是遗漏，是那一格排在闭环步上）。代价是脏行仍会出现在列表里，这是接受项而不是漏网：
+跨层的口径在 `rules/http-entry.md` 的「文档读端一族与软删」（2026-12-15 步 AF 落）。
+代价是脏行仍会出现在列表里，这是接受项而不是漏网：
 它恰是「列表只外发五列」这个决定换来的。
 其二，**游标分页的三向越界各走各的**（`list_documents` 内逐条注释）：等值坐标（`kb_id`）越界 ⇒
 空页且**不触库**；游标上溢 ⇒ **夹取**到 `BIGINT_SIGNED_MAX` 谓词照发（真库 `id < 2**70` 匹配全部，
@@ -70,8 +70,8 @@ NULL**——所以刚上传的文档在这里是 `status / version_no / current_
 合并成「一律夹取」会把等值坐标的垃圾读成一个合法坐标（`kb_id` 夹到上界去匹配那一行）。
 `has_more` 由**多取一行**判（`limit(page_size + 1)`，截断交在 Python 侧），不数第二遍库；
 排序键与游标键同为 `document.id`（BigIntPK 自增，单调即时间序），全序自洽是游标链不重不漏的前提。
-不交 `total`：那需要一个全仓没人核对过的 `count(*)`，且它随并发写变动（裁决过程在
-`rules/http-entry.md` 的分页六条）。
+不交 `total`：那需要一个全仓没人核对过的 `count(*)`，且它随并发写变动（六条分页口径的裁决在
+`rules/http-entry.md` 的「文档读端一族与软删」第 1~3 条）。
 其三，软删谓词是 **`deleted_at.is_(None)` 而不是 `is_(False)`**：MySQL 拿 `IS 0` 与可空时间戳比
 **恒不成立**——写成后者是「SQLite 全绿、真库永远空列表」的假绿族（正对照格在两个档位都有，
 `tests/test_api_documents_list.py` 与 `tests/test_api_documents_list_mysql.py`，规矩 13）。

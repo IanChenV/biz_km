@@ -76,7 +76,8 @@ IR 交给分块会先静默产出一批缺块草案，再在最难归因的地�
 ：同 `ir/{tenant}/{document}/{version}/ir.json` 写第二坨**等长而不同摘要**的 IR，实测
 键不变、列举只剩一个对象、`version_id is None`；带旧坐标的 `load_ir` 报 `IrIntegrityError`
 （409 `ir_integrity_error`）且文案点名**摘要**而不是长度——「先校验后交付」在真服务端成立，
-不是桩件的性质。这条替 `docs/progress/p6-round2.md:225` 那一格拿到读数，也是 PARSE 租约易主后
+不是桩件的性质。这条替 `docs/progress/p6-round2.md`「本轮仍未验证的」那一格里「`store_ir` 覆盖写同一 key
+的重放形状仍零读数」那条拿到读数，也是 PARSE 租约易主后
 「赢家覆盖同一对象」的存储侧半截（库侧那半在 `tests/test_ingest_hop_race_mysql.py` 第 3 格）。
 **等长是前提而不是巧合**：两版正文做了等长替换，否则长度闸门会替摘要闸门说话，那条断言就没信息量——
 改样本时要一起改（用例里有红话兜着）。

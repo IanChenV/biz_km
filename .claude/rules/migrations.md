@@ -196,7 +196,7 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
 
 - **`document` 与 `document_version` 互为父子**（`fk_document_version_document_id_document` +
   `fk_document_current_version`）。这不是命名问题：环的存在意味着「反向加锁在库里是可达的」，
-  而 `activation.py:27-29` 那句成文锁序只写了两元；
+  而 `activation.py` 那句成文锁序只写了两元；
 - 另五条挂在 `acl_grant` / `document_acl` / `chunk` / `ingest_job`（两枚）上。
   **`chunk` 与 `acl_grant` 从没出现在任何锁序叙述里**，这一格的读数（未提交子行 INSERT 会锁住父行）
   canonical 写在 `rules/indexing.md` 的「逐跳谓词竞态的真库读数」，本处只留指针。

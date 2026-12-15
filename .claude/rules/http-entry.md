@@ -34,7 +34,7 @@ paths:
 `s3.object_coords` 是这一族的唯一产点，字段名跟**列名**走（`bucket` / `object_key`）而不跟局部变量
 `key` 走——拿日志排障的人查的是库里那一列，两套词会让 grep 落空。
 **「挪进 detail」的另一半必须同时做，否则只是换了种静默**：HTTP 侧的唯一出口是 handler 里那句
-`logger.warning("app_error", ..., detail=...)`（`errors.py:87`），worker 侧是唯一入口
+`logger.warning("app_error", ..., detail=...)`（`errors.py`），worker 侧是唯一入口
 `workers/runner.py:_failure_text`（把 detail 折进 `ingest_job.last_error`，不折那列就退化成
 「对象存储失败」六个字）。两侧同断，才不是「用运维可见性换客户端干净」（规矩 10）。用例：
 `tests/test_storage_error_text.py`（message 不含 + detail 必含，含两条正对照）、
@@ -52,7 +52,7 @@ paths:
 `detail`（`failure_reads` 只认 `AppError`，`error_envelope` 的 body 只有 `{code, message}`）。
 于是「断 message 不回显」的正确实现必红、把话术也掐掉的实现必绿——那是这一族少见的**反向假绿**。
 要断不回显就注入 marker 断 `detail`，并配 message 等值作正对照（第三例，前两例是
-`tests/test_app.py:142` 与 storage 那一族；本例在 `tests/test_api_acl_server.py` 第 3 条）。
+`tests/test_app.py` 与 storage 那一族；本例在 `tests/test_api_acl_server.py` 第 3 条）。
 
 **每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档**（用户 2026-12-11 定的口径）。
 这条不靠人记：`tests/test_api_docs.py` **十四条**断言把文档与代码对拍，漏写端点、多余小节、字段表漂移、
@@ -116,8 +116,9 @@ paths:
 所以那句「剩下的业务端点」今天剩下的是**文档重解析 / 知识库读写**那一族（`docs/api.md`
 文末「本轮未交付」点名），加 `REINDEX_ALL` 那一员——它连 handler 都没有，而它恰是重解析的载体，
 **所以那枚端点今天落不成**：受理侧没有「重新解析一个已存在的版本」这件事的形状（`rules/ingest.md`）。
-**文档读端与软删的口径 canonical 随步 AF 落在本文件的新节**，在那之前只有
-`docs/api.md` 三枚小节的对外字段表与 `services/documents/{reads,removal}.py` 的模块 docstring 两处。
+**文档读端与软删的口径 canonical 已随 2026-12-15 步 AF 落在本文件末节「文档读端一族与软删」**
+（在那之前的两处是 `docs/api.md` 三枚小节的对外字段表与 `services/documents/{reads,removal}.py`
+的模块 docstring——那两处仍是完整的逐列取舍与服务层推理，那一节只收跨层的那一面，不抄字段表）。
 下面按「写错会静默出错」排序，完整推理在各模块 docstring 里，这里只留跨层的那一面。
 
 - **数据库通路只有一条，且它是同步的**（`core/db_sync.py`，本轮**删掉**了 `core/db.py` 的异步
@@ -560,7 +561,7 @@ paths:
   让答案线程在首帧之前就投 `RelayFailure`（注入闸断在第一行 INSERT 上，抛 `NotFoundError`），
   断的是**信封且状态码跟着异常本体**（404 不是 500）。配一条
   `test_the_head_peek_passes_a_head_through_and_refuses_any_other_first_event` 作正对照
-  （`RelayHead` 原样通过 + 别的首事件走 `RuntimeError`）。两格各变异复验：把 `chat.py:256` 的
+  （`RelayHead` 原样通过 + 别的首事件走 `RuntimeError`）。两格各变异复验：把 `chat.py` 的
   `raise event.error` 换成裸 `RuntimeError` ⇒ 2 failed，红话
   `{"error":{"code":"internal_error",…}}` / `assert 500 == 404`——**「原样上抛，不翻译」是有牙齿的**，
   折叠一次就把 404 说成 500。`chat.py` 本体一字未改（补的是覆盖，不是判据），
@@ -578,7 +579,7 @@ paths:
      读数与「首字节不能按 INSERT 次数归因」那条否证在 `rules/model-access.md`。
      `test_api_chat_server.py` 仍只 report 整段墙钟——**门禁不测时延**（会漂），量时延的是探针。
   2. 生产形状（未捕获异常 → 500 信封而不是 traceback）只在 `TestClient(app, raise_server_exceptions=False)`
-     上量得到，默认值 `True` 会把异常抛回测试里（沿用 `tests/test_app.py:107` 的取舍）。
+     上量得到，默认值 `True` 会把异常抛回测试里（沿用 `tests/test_app.py` 的取舍）。
   3. `_live_data_fields` 的流式分支按 `\n\n` 拆帧、只取 `event: done` 的 `data` 键集，并断**恰好一帧**
      ——不数帧数的话，后一帧会静默覆盖前一帧，字段表对拍就变成了比最后一份副本。
   4. 文档里的 SSE 帧示例**只能放端点小节**：`_prose(..., "## 统一响应信封")` 只扫那一节的 ```json 块，
@@ -586,7 +587,7 @@ paths:
 - **SQLAlchemy 2.1 删了 `is_false()`**（本机实测：`ColumnOperators` 上已无此名），过滤关闭的会话要写
   `QaSession.is_closed.is_(False)`。同族的还有「`Session` 无 close 类事件也无 `__del__`」那条既有事实。
 - **`question=" "`（纯空白）过得了 `min_length=1`**，于是白烧一次召回加一次生成。**收进未收口项**，
-  与 `/v1/search` 的 `query` 同形同因（`api/chat.py:191` 明写本轮未挡）。真要收，判据应落在
+  与 `/v1/search` 的 `query` 同形同因（`api/chat.py` 明写本轮未挡）。真要收，判据应落在
   `MAX_QUERY_CHARS` 那一侧的公共校验，而不是在两个端点各 `.strip()` 一遍（两个真值来源）。
 - **观测四格第一次有生产绑定**（`services/qanswer/records.py:build_sink_callbacks`：
   `MODEL_CALL` / `ANSWER` / `CITATION_DROP` / `EMBED_BATCH`）。这销掉的是 `rules/generation.md` 末尾
@@ -683,7 +684,7 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 撤净后重发正对照 grant 17 / 作业 72。
 **首跑炸出三处，只有一处是我方产品 bug**：`add_grant` 把复合串写进 `acl_grant`（真 bug，
 症状是「授权加了永不上效」，已修并随本轮提交，口径在 `rules/acl.md`）；另两处是测试自身——
-`:429` 那一格照写侧输出抄、`_projection_refs` 读的是裸 id 而用例拿复合串比，
+`tests/test_api_acl_server.py` 里那一格照写侧输出抄、`_projection_refs` 读的是裸 id 而用例拿复合串比，
 外加上面刚补的那条 message/detail 反向边界。
 **反证（验收项 5）**：停 `kbstepp-rustfs` 后复跑，红话是
 `UpstreamError: 对象存储不可达（建桶失败）` 指向 `127.0.0.1:19030` 连接被拒——**是红不是 skip**
@@ -700,7 +701,7 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 
 - **这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。** 它**不扩
   `ClaimedJob`**（`workers/claim.py` 那个 DTO 没有 `status` / `finished_at` / `last_error`），也不从
-  worker 出口取实体——`workers/__init__.py:66` 那条「两个出口只给快照」的裁决因此不必重开。新写的
+  worker 出口取实体——`workers/__init__.py` 那条「两个出口只给快照」的裁决因此不必重开。新写的
   `read_job_progress` 住在 `services/ingest/`（本包第五个模块），理由同前四个：它是链路语义而不是
   HTTP 拼装。
 - **授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。** 那三枚正面回答「谁能看这篇」——是
@@ -717,8 +718,8 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   该查装配还是该查数据。
 - **规矩 11 那句「枚举列在行加载期抛裸 `LookupError`」在真 MySQL 上不成立——它是 SQLite 的形状**
   （2026-12-14 步 W 第一次在真库上跑，`tests/test_api_jobs_mysql.py`）。MySQL 方言把 `sqltypes.Enum`
-  适配成 `mysql.ENUM`（`dialects/mysql/base.py:1239` 的 `col_type_map`），而后者对成员外的值
-  **静默返回空串**（`dialects/mysql/enumerated.py:96-104`，上游注释：MySQL 自己不做校验、直接截成
+  适配成 `mysql.ENUM`（`sqlalchemy/dialects/mysql/base.py:1239` 的 `col_type_map`），而后者对成员外的值
+  **静默返回空串**（`sqlalchemy/dialects/mysql/enumerated.py:96-104`，上游注释：MySQL 自己不做校验、直接截成
   空串）。所以同一行脏数据在两种引擎上是两种坏法：SQLite 抛裸异常 ⇒ 用户侧 500，MySQL 给一个
   合法-looking 的 `""` ⇒ **零报错**，且它不等于任何一档。这把规矩 11 的**修法**变强（窄读之后必须自己
   判，否则 MySQL 侧只是把 500 换成沉默）而把它的**症状描述**收窄到替身。同一批读数里
@@ -784,8 +785,78 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   MySQL 需要 `create_app` 的第二套注入，本轮没有这个缝。
 - **仍未收口（范围，不是遗漏）**：`last_error` 不进契约 ⇒ 「作业为什么判死」在本端点上问到
   `status="rejected"` 为止，要放开得先给 `workers/runner._failure_text` 补一个码（规矩 10 那一族）；
-  只有读没有出口（重排 / 取消属文档管理那一族）；`canceled` 一档零生产者；per-owner 可见性；
+  ~~只有读没有出口~~（**2026-12-14 步 AC 起要分两半读**：`rejected` 从此有了 HTTP 侧的生产者
+  ——`DELETE /v1/documents/{document_id}`，见下一节；重排 / 取消确实仍然没有，且本端点照旧只读）；
+  `canceled` 一档零生产者；per-owner 可见性；
   替身级 27 条不因真库那 6 格改口径——那些证的是语句形状，这些证的是方言。
+
+### 文档读端一族与软删（P6 第五轮 步 AA / AB / AC：`api/{documents,fields}.py` + `services/documents/{reads,removal}.py`）
+
+零迁移、零新依赖、零新配置、**零新提交点**（三枚全走 `get_session`；`_COMMIT_QUOTA` 与
+`_TRANSACTION_QUOTA` 两张表**一字未动**——这是判定不是遗漏，`api/documents.py` 与
+`api/fields.py` 都不在表里，`services/documents/**` 只 flush）。对外字段表在 `docs/api.md` 的三枚小节
+（详情十四键、列表元素五列 + `meta` 两键，键集由 `tests/test_api_docs.py` 双向对拍），服务层的完整推理
+在 `services/documents/{reads,removal}.py` 两份模块 docstring。本节只收「跨层、写错会静默出错」的那几件。
+
+- **列表是全仓第一枚带查询参数的端点，分页的六条口径是它立下来的，别在下一枚上重写一遍**：
+  1. **游标而不是页码**：`before_id` + `document.id`（BigIntPK 自增，单调即时间序）。页码在并发写下
+     会重漏，且它需要一个全仓没人核对过的 `count(*)`。
+  2. **不交 `total`**：同一条理由。`meta` 只有 `page_size` 与 `has_more` / `next_before_id`——这是
+     **全仓第一个带 `meta` 的成功体**，而信封那层的闸（`error_envelope()` 构造点全仓唯一）因此没有
+     第二处真值：`meta` 是成功体的一部分，不进 `core/errors.py`。
+  3. **`has_more` 由多取一行判**（`limit(page_size + 1)`，截断交在 Python 侧），不数第二遍库。
+     这与规矩 12「不信 rowcount」同族：第二遍读会与第一遍看到不同的库。
+  4. **三向越界各走各的**：等值坐标（`kb_id`）越界 ⇒ 空页且**不触库**；游标上溢 ⇒ **夹取**到
+     `BIGINT_SIGNED_MAX` 谓词照发；游标下溢 ⇒ 谓词照发、自然空页（「翻过头」如实回空，回首页才是
+     撒谎）。合并成「一律夹取」会把等值坐标的垃圾读成一个合法坐标（夹到上界去匹配那一行）。
+  5. **软删谓词是 `deleted_at.is_(None)`，不是 `is_(False)`**：MySQL 拿 `IS 0` 与可空时间戳比
+     **恒不成立** ⇒ 「SQLite 全绿、真库永远空列表」的假绿族。这是规矩 13 的同族，正对照格两档都有
+     （`tests/test_api_documents_list.py` 与 `..._mysql.py`）。
+  6. **页大小上界由 pydantic 报 422，不夹取**：夹取会让 `has_more` 与 `next_before_id` 跟着实际条数走，
+     客户端按上界记账、按上界的一半收到，**游标推进的步长就成了两套数**。
+- **第六件是本轮唯一一条「变异复验否证了计划预期」的样本，判据要连着它的否证一起读**：摘掉
+  HTTP 侧的 `ge=1` 在替身级**全绿（等价变异）**——服务层那道下界闸接住 `page_size < 1` 抛裸
+  `ValueError`，而测试装配是 `app_env=local`，`main.py` 的 local-only handler 把它糖成同一个 422，
+  于是**一个 422 分不出是哪枚闸产的**。`ge=1` 在生产档的作用是「钉成 pydantic 422（带 `meta.problems`）
+  而不是 500」，替身级结构上区分不了（生产该支走 `Exception` 分支）。同批另一条否证：
+  「坏可空形状丢约束」是 `api/search.py` 在 **`Body`** 上量到的读数，外推到 `Query` **不成立**——
+  `Annotated[int, Query(...)] | None` 的约束照旧生效（`?before_id=0` 仍是 422）。写法不改，
+  理由改成「一处真值 + 两族同形」。
+- **详情窄读自判，列表根本不读枚举列——一条刻意不对称，别「顺手统一」**（规矩 11 的两条出路各取一条）：
+  详情只有一行，读不懂 ⇒ 那一行 409 可归因；列表一整页，一行脏值让整页 409 是不可接受的形状，
+  逐行丢掉又违反规矩 10（留痕不许静默）。**往任一方向统一都错**，所以两侧各自干净的解是
+  「详情 `cast(..., String())` + 自己判」与「列表不 SELECT `source` / `acl_level` /
+  `document_version.status`」。代价说白：脏行仍会出现在列表里——那是「列表只外发五列」换来的接受项，
+  不是漏网。真库读数：一行脏 `status` 让详情 409 而列表照旧列出（`tests/test_api_documents_list_mysql.py`）。
+- **`require_document_admin` 与 `require_grant_admin` 共用同一枚内部角色读**（`guards._require_role`，
+  2026-12-14 步 AC 抽出）：判定只有一份，所以 README 那句「`api/acl.py` 是全仓唯一正面回答
+  『谁能看这篇』的地方」指的是**判定**而不是闸本身，加第二枚闸不等于两个真值。抽出来的连带读数：
+  `guards.py` 从 97% 到 **100%**——原先那句「`unknown_user` 支经 HTTP 到不了（`ActorDep` 已保证人是
+  本租户的）」由步 AC 的软删用例走通：**软删用户在角色闸眼里就是「不存在」**（两格，
+  `tests/test_acl_role_gates.py`，其中一格专断「漏掉租户条件的实现照样红」）。
+- **软删与不存在：详情合并，删除分叉，这个反差是设计。** 详情把 不存在 / 跨租户 / 已软删
+  并成同一句 404（`document_not_found`，与身份层那句 403 **不合并**——那是身份、这是坐标）；
+  `DELETE` 对「已软删」回**幂等成功** + 库里那一行的**真 `deleted_at`**（不是本次时刻）。
+  于是它是全仓**第一处**「同一租户内可分辨某个 id 曾经存在」的通路，三道限定缺一不可：闸先跑
+  （非管理员拿不存在的坐标得 403，不可枚举性靠**次序**）；回的是调用方自己填的 `document_id`，
+  一个坐标都不新增；「已软删文档的清单」本来就是回收站那一轮给同一批角色的正式能力。
+- **一次删除是两个主体两次写，次序是硬的：先落墓碑，再冻作业。** 反过来排在**提交后的终态上看不出
+  区别**，只在抛出那一刻看得见——墓碑没落而作业已被判死，等于把一篇还活着的文档的链路掐了，而作业行
+  进终态不可回退（`uq_ingest_job_tenant_dedupe_key` 永久占位）。同一事务内的先后不需要并发就能观察，
+  所以它由用例钉。`_FROZEN_KINDS` 是**白名单**且由 AST 用例守（加一枚 kind 会红），
+  第四枚结算通道 `settle.discard_pending` 的口径在 `rules/workers.md`（那节从「三条通道」改口为四条：
+  **无 `worker_id`、目标行是 pending、caller 在 HTTP 侧**，所以它不是 worker 通道）。
+  重放支**根本不调** `discard_pending`：第二次删除不得把别人刚排出去的 pending 行判掉。
+- **`job_document_deleted` 必须与可重试的 `JobStateError` 分码，两枚都是 409**：前者是「这篇文档已经
+  没有下一跳」（永久），后者是「等租约」（可重试）；合并成一个码就把「该死的」与「该等的」压成一档。
+  新码进**永久名单**是第三处同步（`tests/test_core_error_permanence.py` 会红，红话不告诉你是哪一种，
+  见步 W 那一节）。
+- **仍未收口（范围，不是遗漏）**：物理删除与回收站（`Document.kb_id` 是 RESTRICT、`document_version`
+  是 CASCADE，两者的列级后果完全不同）；索引侧清理（`document_acl` 是投影不是真相，不手删它的行）；
+  kb 软删的连带（**软删库的文档仍列在列表里**，与今天 `/v1/search` 不按 kb 软删收窄是同一个现状）；
+  per-owner 可见性（与 `api/jobs.py` 同一取舍，收窄属后续轮且要三处一起）；重解析（`REINDEX_ALL`
+  连 handler 都没有）；**以及一条不许写的话**——真库那两格只证「两端各自真的持锁」，
+  **别读成「死锁已排除」**，激活 / 软删写端与 hop INSERT 的交错仍未量（第四轮同一条裁决）。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 

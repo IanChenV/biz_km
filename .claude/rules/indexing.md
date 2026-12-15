@@ -22,7 +22,7 @@ paths:
 
 - **同步 `Session`，不是 `AsyncSession`**。理由不是省事：`aiosqlite` 未安装（`uv.lock` 零命中），
   异步 DB 代码在现有 `db_session` fixture 上一行都跑不了，与本轮「每行新代码真跑真断」直接冲突；
-  入库天然是独立 worker 进程，`Settings.mysql_sync_dsn` 已存在（`migrations/env.py:24` 在用），
+  入库天然是独立 worker 进程，`Settings.mysql_sync_dsn` 已存在（`migrations/env.py` 在用），
   `pymilvus.MilvusClient` 本身也是同步客户端。**HTTP 侧也走同一条同步通路**——`core/db.py` 的
   异步四件套已在 P6 第一轮删除（`core/db_sync.py`），全仓只剩一条 Session 装配；`aiomysql`
   从直接依赖退场是本轮里程碑 E。翻案条件写在 `indexing/__init__.py` 与 `core/db_sync.py` 的
@@ -65,7 +65,7 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
 `LookupError`」只对 SQLite 成立）：SQLite 抛裸 `LookupError`（`sqlalchemy/sql/sqltypes.py:1895`）
 而 `core/errors.py` 只映射 `AppError`——用户侧是 500「未知异常」，worker 侧是一条没有「这是数据坏了」
 形状的失败，**它挡不住任何 fail-closed 分支，因为它比那些分支更早发生**；真 MySQL 由
-`mysql.ENUM` 把成员外的值**静默折成空串**（`dialects/mysql/enumerated.py:96-104` 明写放过空串），
+`mysql.ENUM` 把成员外的值**静默折成空串**（`sqlalchemy/dialects/mysql/enumerated.py:96-104` 明写放过空串），
 零报错、拿到一个不等于任何档位的 `""`——**比 500 更坏**，因为 fail-closed 分支不是「更早发生」，
 而是**根本不发生**（走进「谁都不匹配」那条 else 或直接什么都判不到）。脏值进库有两条真路径，都不必假设：SQLite 侧 `Enum` 默认不生成 CHECK
 （实测建表 DDL 里没有）；MySQL 侧列定义虽是 ENUM 且 strict 拒非法值，但**枚举成员被删或改名**后
@@ -78,7 +78,7 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
 指出 ordinal。三条要记住的口径：谓词里的合法取值取 `col.type.enums`（就是 `values_callable` 落出来
 的那串），别再抄一份 `ChunkKind` 成员表；`NULL NOT IN (...)` 是 UNKNOWN，可空枚举列的 NULL 不会被
 误捞，而 `None` 过结果处理器本来也不报错；报错 `message` 不回显库里的原始串、原始串只进 `detail`
-（`detail` 仅进日志，见 `errors.py:75-77`）。
+（`detail` 仅进日志，见 `errors.py`）。
 
 ### 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/hop_embed.py`）
 
@@ -178,7 +178,7 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
 ### 逐跳谓词竞态的真库读数（P6 第四轮 步 U：`tests/test_ingest_hop_race_mysql.py`）
 
 `workers/__init__.py` 文件头那句「SQLite 静默丢掉 `FOR UPDATE SKIP LOCKED`」意味着**并发在替身级结构上
-不可能发生**——`test_workers_chunk.py:23-26` 因此整族排除并发那一维，改用 `moved_under_the_write`
+不可能发生**——`test_workers_chunk.py` 因此整族排除并发那一维，改用 `moved_under_the_write`
 在 UPDATE 与回读之间注入窗口（「窗口是真的，来源不是」）。2026-12-14 第一次把来源换成真 InnoDB
 （两条真连接、真行锁、真读版本）。五笔要记住的：
 
@@ -200,7 +200,7 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
   `UPDATE document SET file_sha256 …`——实测等 2.05s 后 1205，回滚同一语句 0.025s 通过。
   2026-12-14 从 `information_schema.key_column_usage` 数出的全集是七条，其中
   **`fk_document_current_version` 与 `fk_document_version_document_id` 让 `document` 与
-  `document_version` 互为父子**：`activation.py:27-29` 那句「全局锁序 `document → document_version`」
+  `document_version` 互为父子**：`activation.py` 那句「全局锁序 `document → document_version`」
   只是两元，`chunk` / `acl_grant` 从没出现在任何锁序叙述里（计划里说的「未成文半截」）。
   **后果不是死锁而是分叉**：`store_raw` 在那条 UPDATE 之前，回滚够不到桶 ⇒ 桶里是新字节而
   `file_sha256` 是旧摘要，此后 `load_raw` **恒 409**（实测：长度过、摘要不过）。今天产不出这形状

@@ -247,7 +247,7 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   那一句是**从比出来的数推导的**，报告会写明「推导」二字，别把它读成直接读数。分界靠
   `Measurement.budget` 这一列（`Budget.MEASURE` / `Budget.PRODUCTION`），**不靠 label 里有没有
   「生产」两个字**——措辞会被改写，字段不会。真要动预算，
-  抬 `first_token` 必须连带抬 `llm_total_budget_seconds=45`（`config.py:203` 有跨字段构造期闸），
+  抬 `first_token` 必须连带抬 `llm_total_budget_seconds=45`（`config.py` 有跨字段构造期闸），
   一次问答的墙钟上界整体重定，不能只动一个数。
 - **两通道的答案不能互相顶替**。`chat.py` 口径 7 说 `reasoning_content` 在 langchain 的 delta
   转换里就被丢掉，所以「SDK 侧没看到思考」**证明不了**「上游没发思考」——后者只有 `--with-raw`
@@ -261,22 +261,22 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   `cn-beijing.maas.qianwenaiapi.com`（token-plan 专属环境），而上面已证 key 与 base_url 必须成对来自
   同一环境**且那台不提供 Embedding 与 Rerank** ⇒ 换环境是双凭据拆分，属 `Settings` 的独立一轮。
 - **失败那三列都沿 `__cause__` 取，且三列不合并**。`run_call` 在链耗尽时
-  `raise ModelCallError(...) from exc`（`llm/call.py:257`），所以 pre-handoff 的流信号到探针手上时
+  `raise ModelCallError(...) from exc`（`llm/call.py`），所以 pre-handoff 的流信号到探针手上时
   **外壳是 `ModelCallError`**；只在最外层判 `isinstance` 的话旗标恒 False、`status` 与错误码读不到，
   而「首字超时」恰恰是本探针要量那一问。三列各说一件事：`type_name` 是我们抛出的那一个、
   `signal_name` 是它包着的流信号、`from_deadline` 才是「我们的钟到点没有」。而
   **`StreamEmptyError` 不在 `_DEADLINE_SIGNALS` 里**——它是流信号但不是我们的超时（上游一个字没发就
-  关流），算进判死会让人去抬预算，而预算对一个空流什么都改不了。交接后那一族走 `chat.py:419` 的
+  关流），算进判死会让人去抬预算，而预算对一个空流什么都改不了。交接后那一族走 `chat.py` 的
   裸重抛（没被包），两种形状必须得同一个旗标。
 - **`status` 有两个来源**：openai 系挂在 `.status_code`，`httpx.HTTPStatusError` 只挂在
-  `.response.status_code`（`llm/classify.py:242` 两类都认）。只读前者会让第二种状态码在报告里变成
+  `.response.status_code`（`llm/classify.py` 两类都认）。只读前者会让第二种状态码在报告里变成
   `status=None`，判别链在那一发上整个没读数。
 - **裸通道只报线上真回来的状态，且「没读到帧」不当读数**。`httpx.Client` 默认不跟重定向，把 3xx 硬写成
   200 会让一次 base_url 配错读成「这个模型不回话」；中途断流时 `except httpx.HTTPError` 那一支仍先解析
   **已到达的行**再标 `failure`，丢掉它们等于把「证据被丢弃」读成「证据为零」，而那两句话相反。
   keepalive 的结论只从 `RawRun.frames_are_evidence`（2xx 且未断）那些行下，其余报告写「帧数不构成证据」。
   `error_code` 两通道都有渲染点（`_failure_note` 与 `keepalive_statement`）——采集了不打印是死字段。
-- **`main` 的退 2 有三种，不是两种**：旗标敲错、`Settings` 构造期无效（`config.py:203` 那道跨字段闸，
+- **`main` 的退 2 有三种，不是两种**：旗标敲错、`Settings` 构造期无效（`config.py` 那道跨字段闸，
   拿 `LLM_FIRST_TOKEN_TIMEOUT_SECONDS=60` 撞默认 `total_budget=45` 就能当场复现）、没凭据。
   裸 traceback 既不给人退 2 也不说该动哪个变量——跨字段矛盾在构造期就该拦（硬规矩 23）。
 
@@ -330,7 +330,7 @@ env 文件里、输出按口令脱敏）：
 它量两个时刻，而**这两个时刻不是一回事**：
 
 - `first_byte_at`——响应头之后的第一段字节。真跑三通里**它与 meta 帧逐字相同**（下表六发全是），
-  因为 `_run_turn` 的次序是「会话行 → 问题行 → `RelayHead` → `run_answer`」（`api/chat.py:352`）。
+  因为 `_run_turn` 的次序是「会话行 → 问题行 → `RelayHead` → `run_answer`」（`api/chat.py`）。
   报告并列两列就是为了证这件事：**它一旦不等，说明有别的帧抢在 meta 之前落地，那是 SSE 契约变更**，
   不是「这次数没读准」。
 - `first_content_delta_at`——首个**带正文**的 delta。这才是业务意义上的 TTFB。

@@ -34,7 +34,8 @@ r"""文档主档的软删：服务 `DELETE /v1/documents/{document_id}`，别处
 **设计**（不可枚举性，`rules/acl.md` 定案那一族），在入口再判一次等于给同一件事第二个真值来源；
 二是 `rules/acl.md` 挂着的那句「永久通道这一支刻意不走」是上一轮的裁决，本轮只兑现了它的前半
 （pending 冻结），翻后半要单独裁。代价说白：**结果 fail-closed（已删文档不会被刷进索引），
-只是多烧三轮、终态记成 `failed`**。逐处口径随步 AF 回填 `rules/acl.md` 与 `rules/workers.md`。
+只是多烧三轮、终态记成 `failed`**。逐处口径已随 2026-12-15 步 AF 回填 `rules/acl.md` 与
+`rules/workers.md`（后者那节从「结算有三条通道」改口为四条）。
 
 **三、命中已软删 ⇒ 幂等成功，且这一支刻意让「软删」与「不存在」分叉。** 返回
 `already_applied=True` + **库里那一行的真 `deleted_at`**（不是本次时刻——回自己的时钟等于把
@@ -51,12 +52,13 @@ pending 行判掉（那是「幂等」与「每次都扫一遍」的分界，用
 **四、不碰索引、不碰 `document_acl`、不洗状态列。** `document_acl` 是投影不是真相（定案 4），
 手删它的行等于把派生值当真相源改；索引侧删除要真 Milvus，本轮不开那一档。「删了就检索不到」
 这句话的**射程只在引用层**：`retrieval/citations_rows.live_titles` 带 `deleted_at IS NULL`，
-而 `/v1/search` 的命中一律过 `load_citations`（`api/search.py:158`），所以软删后那篇引不出、
-也答不出——这一格在替身级就可证（真 SQLite 谓词 + 假索引），**但它证的是引用层谓词，
-不是索引删除**：Milvus 里的行仍在，`is_active` 也没翻。`current_version_id` 与
-`DocumentVersion.is_active` **保留原值**，那是日后恢复的前提；下场是「对外不可见但状态字段
-没被洗掉」。物理删除属回收站那一轮（`Document.kb_id` 的 FK 是 RESTRICT、`document_version`
-是 CASCADE，两者的列级后果完全不同，不是一回事的两个强度）。
+而 `/v1/search` 的命中一律过 `load_citations`（`api/search.py` 口径二那句「命中一律过」），
+所以软删后那篇引不出、也答不出——这一格在替身级就可证（真 SQLite 谓词 + 假索引），
+**但它证的是引用层谓词，不是索引删除**：Milvus 里的行仍在，`is_active` 也没翻。
+`current_version_id` 与 `DocumentVersion.is_active` **保留原值**，那是日后恢复的前提；
+下场是「对外不可见但状态字段没被洗掉」。物理删除属回收站那一轮
+（`Document.kb_id` 的 FK 是 RESTRICT、`document_version` 是 CASCADE，
+两者的列级后果完全不同，不是一回事的两个强度）。
 
 **五、`deleted_at` 由 UPDATE + 回读定，不信 rowcount，也不用内存里那个时刻当返回值。**
 规矩 12 在这一列的形状：MySQL 报**改变行数**、SQLite 报**匹配行数**，而 UPDATE 带

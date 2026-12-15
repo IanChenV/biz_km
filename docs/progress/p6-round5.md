@@ -1,4 +1,4 @@
-# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AE 已交付，AF 待办）
+# P6 第五轮 · 文档读端一族 + 去重竞态（整轮已收口：步 Z~AE 六格真跑 + 一步文档闭环 AF）
 
 > 上一轮：`p6-round4.md`（步 T~Y 六格，整轮收口）；再往前 `p6-round3.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（九条裁决已由用户定，含三条追裁）。
@@ -21,7 +21,7 @@
 | AC | `DELETE /v1/documents/{document_id}` 软删 + 第四枚结算通道 `discard_pending` + worker 侧冻结排点 | **已交付**（代码与替身级用例 2026-12-14 落，真库读数与变异复验 2026-12-15 落；替身级 104 发 + 真 MySQL 6 格；基线 5463 passed / 18 skipped） |
 | AD | 端到端串链用例（上传 → 列表 → 详情 → 授权 → 引用 → 删除），**Lite 档 + 真栈档各一份**，零 `src/` 改动 | **已交付**（2026-12-15；替身级 3 发 + 真依赖四样齐 3 发；反证「停容器必须真红」拿到；变异复验五发全杀；基线 5466 passed / 19 skipped） |
 | AE | 去重竞态落地（`_has_duplicate` 拆两条单表锁定读并提到事务首句；kb 锚点降为 G3 的退路） | **已交付**（2026-12-15；替身级新增 4 发（`test_ingest_intake.py` 76 → 80）+ 真库八格 + HTTP 面三格复跑；G3 量到 1205 ⇒ **锚点不启用**；基线 5470 passed / 20 skipped；代价是后到的那发裸 1205 → 500，登记为已知暴露面不加码） |
-| AF | 文档闭环（`kb-round-closure` 顺序）+ teardown 三张表 + `CLAUDE.md` 现状段 | 待办 |
+| AF | 文档闭环（`kb-round-closure` 顺序）+ teardown 三张表 + `CLAUDE.md` 现状段 | **已交付**（2026-12-15；零行为改动、零新真跑读数；canonical 三处落位，行号引用一族按**三种形状**分别复扫（`.py:NN` / `.md:NN` / 裸 `:NNN`），`rules/**`+`CLAUDE.md` 40→0、本轮台账 25→0、本轮 `src/` footprint 4→0，另抓到 3 枚**写的时候就错**的 md 指针；门禁两通 5470 passed / 20 skipped、`src/kb` 14326 句缺 321 = 98%；teardown 四张清单现量，三枚 scratch 库交用户裁） |
 
 ---
 
@@ -39,8 +39,8 @@
 |---|---|---|
 | `docs/api.md` 错误码表前言 | 「**今天的十枚端点能产出的** `error.code`」 | 「**下面各端点能产出的**」+ 指向本文「## 端点」那一节，并写明那边是双向对拍的真列表 |
 | `docs/api.md` 门禁第 4 条 | 「对**十枚端点**各发一发真请求取键」 | 「对「## 端点」那一节里的**每一枚**各发一发真请求取键」 |
-| `tests/test_api_docs.py:167` 夹具注释 | 「`disabled` 下**十枚端点**里只有两个探针可达」 | 「`disabled` 下只有 `/healthz` 与 `/readyz` 两枚探针可达」（改成点名，比数数更可核） |
-| `README.md:13` 「当前状态」段 | 「业务端点**十枚**：」 | 「业务端点逐枚列在下面（完整清单以 `docs/api.md` 的「端点」一节为准）」+ 就地写明为什么不写总数 |
+| `tests/test_api_docs.py` 的 disabled 夹具注释 | 「`disabled` 下**十枚端点**里只有两个探针可达」 | 「`disabled` 下只有 `/healthz` 与 `/readyz` 两枚探针可达」（改成点名，比数数更可核） |
+| `README.md` 「当前状态」段 | 「业务端点**十枚**：」 | 「业务端点逐枚列在下面（完整清单以 `docs/api.md` 的「端点」一节为准）」+ 就地写明为什么不写总数 |
 | `README.md` 「测试与门禁」段 | 「**十枚端点**各发一发真请求」 | 「文档「端点」那一节里的每一枚各发一发真请求」 |
 
 四处同族、同样会在加端点那天变假（**不在计划点名的五处之内，是复扫时另捞的**）：
@@ -51,9 +51,9 @@
 2. `README.md` 「测试与门禁」里「**第三轮起**其中三枚带路径参数、**第四轮起**是四枚」——步 AA/AC
    各会再加一枚带路径参数的端点，这句到步 AA 就假。改成「带路径参数的那几枚（授权那一族与作业进度
    读端起，此后每加一枚都算在内）」。
-3. `tests/test_api_docs.py:143` 夹具注释「升成 kb_admin 对另外**六个端点**一个字节都不变」→
+3. `tests/test_api_docs.py` 的 kb_admin 夹具注释「升成 kb_admin 对另外**六个端点**一个字节都不变」→
    「对授权那一族以外的端点一个字节都不变」。
-4. `tests/test_api_docs.py:823` 成功码用例 docstring「本轮**六个端点**全是 200」→
+4. `tests/test_api_docs.py` 成功码用例 docstring「本轮**六个端点**全是 200」→
    「把码写死在测试里（哪怕是今天恰好全对的 `200`）」——顺带修掉「本轮」这个会随轮次推移变指称的锚点。
 
 ### 2. 复扫处方：两条，且第一条不足以证消干净
@@ -64,44 +64,45 @@ grep -rn "端点.\{0,4\}[一二三四五六七八九十][个枚]" docs README.md
 ```
 
 **这一格踩到的事实**：计划原验收句只写了 `九[个枚]端点\|十[个枚]端点` 一条处方。它在改前只命中
-四处，`README.md:13` 那句「业务端点**十枚**」因**词序相反 + markdown 加粗**躲过；把处方放宽成
+四处，`README.md` 那句「业务端点**十枚**」因**词序相反 + markdown 加粗**躲过；把处方放宽成
 `[一二三四五六七八九十][个枚]端点` 仍然躲（同一族）。真正抓到它的是「端点在前、数词在后」那条。
 所以两条都要跑，且**任何一条单独跑出的零命中不构成结论**——这条已写进
 `.claude/rules/http-entry.md` 的「散文不写端点总数」那一节。
 
 两条跑完的净命中全部落在**四类豁免**里（逐条点过，不是「大概都是噪声」）：
 
-- **台账与 `CLAUDE.md` 现状段的历史序数**：`docs/progress.md:15`/`:78`、`p6-round4.md:493`/`:784`
-  （后两条是当时那两条 grep 处方本身）、`CLAUDE.md:194`「步 W 落了第十枚端点」。说的是「当时第几枚」，
+- **台账与 `CLAUDE.md` 现状段的历史序数**：`docs/progress.md` 与 `docs/progress/p6-round4.md`
+  各两处（后两条是当时那两条 grep 处方本身）、`CLAUDE.md`「步 W 落了第十枚端点」。说的是「当时第几枚」，
   是锚点；抹掉它反而毁掉可追溯性。
-- **数固定一族而非全库总数**：`api/acl.py` 的「三枚端点」（`http-entry.md:608`、`jobs.py:6`、
-  `test_api_acl.py` 六处、`test_job_chain_closed.py:15`、`test_api_jobs.py:424`）。那一族由 route
+- **数固定一族而非全库总数**：`api/acl.py` 的「三枚端点」（`rules/http-entry.md` 的「三枚端点把 `acl_grant` 接到 HTTP 面」那句、
+  `api/jobs.py` 模块 docstring 的授权段、`test_api_acl.py` 六处、
+  `test_job_chain_closed.py` 的「端点型根」那段、`test_api_jobs.py` 的「普通上传者读得到」那一格）。那一族由 route
   文件钉住，加别的端点不变假——但新加一枚进**那一族**时同样要顺手改，这条限定也写进了 rules。
 - **`docs/archive/` 的冻结快照**：`CLAUDE.md.2026-12-12.md:1955`（拆分前的全文快照，按定义不再改）。
-- **「一个」当量词用**：「少写一个端点都会红」（`README.md:68`）、「门禁比的是缺一个端点的集合」
-  （`docs/api.md:955`）、「本端点只吃一个文档」、「加一枚端点的连带必改是五件」。断的不是枚数。
+- **「一个」当量词用**：「少写一个端点都会红」（`README.md` 的门禁段）、「门禁比的是缺一个端点的集合」
+  （`docs/api.md` 的门禁节）、「本端点只吃一个文档」、「加一枚端点的连带必改是五件」。断的不是枚数。
 
 ### 3. 顺带修掉的一处同文件自相否证（步 E 那一节末）
 
 `http-entry.md` 的「第一个带请求体的写端点」一节曾写着「读 `job_id` 进展的端点**今天仍不存在**」，
 而同文件下面的「作业进度读端」一节明写 `GET /v1/jobs/{job_id}` 已于 2026-12-14 步 W 挂上——
-**同一份文件内自相否证**，与步 Y 收窄的 `workers.md` 那处（`docs/progress/p6-round4.md:747` 记的
-「`:375-377` 那句自相否证收窄为 PARSE / CHUNK 两支」）**同族**。按同一裁决「改文档不改代码」处理，
+**同一份文件内自相否证**，与步 Y 收窄的 `workers.md` 那处（`docs/progress/p6-round4.md` 步 Y 那节记的
+「`workers.md` 那句自相否证收窄为 PARSE / CHUNK 两支」）**同族**。按同一裁决「改文档不改代码」处理，
 形状照 `workers.md` 的既有先例：**rules 只留收窄后的现状断言 + 日期，纠错流水写在这里**。
 
 同格把步 W 那节的「加一枚端点的连带必改」清单校正过：旧句记「六件，其中四处没有闸」并把
 「**四处「九个端点」→「十枚」**」列在其中一件，那份位置清单里两处行号已漂
-（`docs/api.md:940` → `:949`、`README.md:568` → `:582`）且漏了 `README.md:13`；现在计数句整族已消，
+（`docs/api.md` 与 `README.md` 各一处，改后各下移 9 行 / 14 行）且漏了 `README.md`「当前状态」段那句；现在计数句整族已消，
 那件从清单里摘掉，句子改成「五件，其中三处没有闸」。**旧行号为什么会漂本身就是这条口径的理由**，
 但逐处流水只记在本台账，不留进 rules。
 
 ### 4. 两条都核过但**判定不改**的在场句
 
-- `.claude/rules/workers.md:173`「判死后重传同一文件仍是去重命中……出口是后台用 `attempt + 1` 键
+- `.claude/rules/workers.md`「判死后重传同一文件仍是去重命中……出口是后台用 `attempt + 1` 键
   重排，而**那个端点今天不存在**」——**仍为真**：它指的是「重排」那一族（`http-entry.md` 步 W 那节末
   「只有读没有出口（重排 / 取消属文档管理那一族）」同一件事），不是步 W 那枚只读进度端点。
   不改。留在这里是为了让下一次 grep 到「今天不存在」的人不必再重推一遍。
-- `README.md:49`「九个键里没有 `last_error`」——数的是**响应字段**（作业进度那一发的 `data` 键集），
+- `README.md`「九个键里没有 `last_error`」——数的是**响应字段**（作业进度那一发的 `data` 键集），
   那族有 `test_api_docs.py` 的键集对拍钉着，改代码会红。不属本口径射程，保留。
 
 ### 5. 零行为改动的机器证法与本格门禁
@@ -135,7 +136,7 @@ uv run pytest -q -rs                      → 5300 passed / 15 skipped in 83.41s
 
 ## 步 AA 的读数
 
-`GET /v1/documents/{document_id}` 落地，兑现 `docs/api.md:896` 挂着的那笔在册欠账
+`GET /v1/documents/{document_id}` 落地，兑现 `docs/api.md` 挂着的那笔在册欠账
 （「回执交出坐标，而坐标没有读者」——步 W 在作业侧还掉的同族债，这一格在文档侧还）。
 
 ### 1. 交付清单
@@ -161,7 +162,7 @@ uv run pytest -q -rs                      → 5330 passed / 16 skipped in 77.77s
 ```
 
 5330 = 基线 5300 + 本格 30，skip 16 = 15 + 新 `*_mysql.py` 的模块级跳（`-rs` 明细点名
-`test_api_documents_detail_mysql.py:53`）。**提交里枚数句零改动**——步 Z 第 6 节那句「若还得顺手改
+那枚新 `*_mysql.py` 的文件级 `skipif`）。**提交里枚数句零改动**——步 Z 第 6 节那句「若还得顺手改
 枚数就说明没消干净」的第一次实战检验：过了。
 
 ### 3. 真库档读数与反证
@@ -188,7 +189,7 @@ RUN_INTEGRATION=1 MYSQL_DATABASE=kb_p6r5 … pytest tests/test_api_documents_det
 assert '2026-12-14T12:34:45.041202' == '2026-12-14T12:05:06.654321'
 ```
 
-机制（`db/models/common.py:98-104`，`TimestampMixin.updated_at` 带 `onupdate=utc_now`）：
+机制（`db/models/common.py` 的 `TimestampMixin.updated_at` 带 `onupdate=utc_now`）：
 seed 时 kwargs 已把 `updated_at` 插成目标值，随后 `setattr` **同值**不构成脏——UPDATE 语句根本
 不带这一列，于是 SQLAlchemy 在 flush 时按 onupdate 把列盖成 `utc_now`。「我显式写了值所以 onupdate
 不会动它」只在**该列出现在同一条 UPDATE 的 SET 里**时成立（替身级 30 发里指针那条 UPDATE 显式带
@@ -199,7 +200,7 @@ UPDATE 才显式写 UPDATED——两侧用例同批改，红话进注记。
 
 | 变异 | 结果（逐字） | 绿的一侧 |
 |---|---|---|
-| M-A 摘掉 `reads.py:124` 的越界自查（`if not _is_plausible_id(…)` → `if False:`） | `FAILED …::test_an_absurd_document_id_is_404_not_a_driver_error` — `E Failed: DID NOT RAISE NotFoundError`（`for absurd in (True, OVERSIZED, 0, -1)` 第一颗 `True` 就中——垃圾被读成「租户的第一篇文档」） | 同文件其余 29 发**全绿**，含 HTTP 越界那组（pydantic `le=` 先跑）⇒「端点 422 / 服务层 404 互不顶替」由绿侧证成 |
+| M-A 摘掉 `reads.py` 的越界自查（`if not _is_plausible_id(…)` → `if False:`） | `FAILED …::test_an_absurd_document_id_is_404_not_a_driver_error` — `E Failed: DID NOT RAISE NotFoundError`（`for absurd in (True, OVERSIZED, 0, -1)` 第一颗 `True` 就中——垃圾被读成「租户的第一篇文档」） | 同文件其余 29 发**全绿**，含 HTTP 越界那组（pydantic `le=` 先跑）⇒「端点 422 / 服务层 404 互不顶替」由绿侧证成 |
 | M-B 详情嵌一层 `current_version: {...}` | 替身级 6 红（`test_the_success_body_has_exactly_fourteen_keys` / `…record_shape` / `…null_progress_columns` / `…pointer_wins…` / `…shares_the_upload_receipt_vocabulary` / `…stays_unexposed`）+ `tests/test_api_docs.py::test_the_documented_response_fields_are_the_real_ones`：`E AssertionError: GET /v1/documents/{document_id} 的响应字段表与实际不符 / Extra items in the left set: 'version_no' 'current_version_id' 'status'` | 文档小节集合对拍那条仍绿（键名没变、只挪层级——**平铺才有闸**这句话的红侧与绿侧各拿到一次） |
 | M-C `status` 渲染成 `DocumentStatus` 词汇（`"draft"` 顶替指针版的 `parsing`） | 替身级 4 红，设计靶 `test_the_unwritten_record_status_column_stays_unexposed` 在场；话术对齐格红话 `E AssertionError: assert 'draft' == 'parsing'` | `test_api_docs.py` 14 条全绿（键集没变、值不在对拍射程）⇒「同一词汇表」只由行为用例守着，文档闸顶替不了它 |
 
@@ -210,7 +211,7 @@ UPDATE 才显式写 UPDATED——两侧用例同批改，红话进注记。
 
 - `factories.make_tenant(session, slug=…)` **不开放 `id_`**——真库档的固定租户必须直构造
   `Tenant(id=…, name=…, slug=…)`（自增号会让 `_wipe` 的 `where tenant_id = :t` 删不到本轮的行）；
-  形状回码 `test_api_jobs_mysql.py:119`。租户哨兵占用集记为
+  形状回码那一格（`test_api_jobs_mysql.py`）。租户哨兵占用集记为
   990_101~105 / 107 已占，本格取 **990_108**。
 - `_Live` 夹具的 seed 文档**没有版本行**（指针 NULL），详情对拍拿到 200 + 进度三列 null——
   字段表比键集不比值，`null` 不减键，所以门禁这一发不必另造「已激活」世界。
@@ -238,7 +239,7 @@ UPDATE 才显式写 UPDATED——两侧用例同批改，红话进注记。
 | 件 | 内容 |
 |---|---|
 | `src/kb/services/documents/reads.py` | 列表半：`list_documents` + `DocumentListItem` / `DocumentPage` 值对象；五列 SELECT 不碰枚举列（规矩 11 的第三条出路「要么别读」，与详情格**刻意相反**且相反是判定）；`deleted_at.is_(None)`、`order_by(Document.id.desc())`、`limit(page_size + 1)` 多取一行判 `has_more`；服务层自查 `page_size < 1` 与 `_is_plausible_id`（越界空页不触库）、游标 `min(before_id, BIGINT_SIGNED_MAX)` 夹取 |
-| `src/kb/api/documents.py` | 第三枚路由 `read_documents`（:181）：两枚 `Annotated` + `Query` 形状、`DOCUMENTS_PAGE_SIZE_DEFAULT = 20` / `DOCUMENTS_PAGE_SIZE_MAX = 100` 具名常量（:93/:99，不做签名里的字面量）；成功体首次带 `meta`（`has_more` / `next_before_id`） |
+| `src/kb/api/documents.py` | 第三枚路由 `read_documents`：两枚 `Annotated` + `Query` 形状、`DOCUMENTS_PAGE_SIZE_DEFAULT = 20` / `DOCUMENTS_PAGE_SIZE_MAX = 100` 具名常量（不做签名里的字面量）；成功体首次带 `meta`（`has_more` / `next_before_id`） |
 | `tests/test_api_documents_list.py` | 替身级 **29 发**：默认页降序、游标链 6 行/每页 2 条走满三页且 flags `(True, True, False)`、每行恰好一次、三向越界 422、`kb_id` 收窄、空页 `next_before_id=null`、软删隐身、只读语句的 AST 负断言 |
 | `tests/test_api_documents_list_mysql.py` | 真库 **5 格**（新文件，租户哨兵 990_109——接续 107 jobs / 108 详情） |
 | `tests/test_api_docs.py` | `_CALLS` 补一发 `GET /v1/documents` |
@@ -256,7 +257,7 @@ uv run pytest -q -rs                      → 5359 passed / 17 skipped in 78.32s
 ```
 
 5359 = 步 AA 基线 5330 + 本格替身级 29。**passed 不因新增真库格而涨**——那 5 格默认模块级
-skip，涨的是 skip（16 → 17，`-rs` 明细点名 `test_api_documents_list_mysql.py:57`）。规矩 24 的
+skip，涨的是 skip（16 → 17，`-rs` 明细点名那枚新 `*_mysql.py` 的文件级 `skipif`）。规矩 24 的
 反向读法在这里成立一次：只看 passed 会以为真库档没写进仓。
 
 ### 3. 真库档读数与反证
@@ -283,7 +284,7 @@ document 主键重新点名，列不同不顶替）；**脏枚举行列表 200�
    在**装饰期**抛 `AssertionError`（`fastapi/dependencies/utils.py:467`），应用直接装配失败。
    默认值只能写在 Python 签名侧（`= DOCUMENTS_PAGE_SIZE_DEFAULT`），约束留在 `Query(...)` 里。
    全仓第一枚查询参数撞的语法硬约束，不是风格选择——`Path` 没有这条，抄现成形状反而躲不开。
-2. **「坏可空形状丢约束」外推到 `Query` 被否证**：`search.py:90-92` 那条 `Body` 读数
+2. **「坏可空形状丢约束」外推到 `Query` 被否证**：`api/search.py` 那条 `Body` 读数
    （`Annotated[int, Body(...)] | None` 让越界被读成「没传」）**没有**落在 query 上——
    `?before_id=0` 在 `Annotated[int | None, Query(ge=1, …)]` 与
    `Annotated[int, Query(ge=1, …)] | None` 两种写法下**都回 422**。本格用例断的是第一枚写法，
@@ -298,10 +299,10 @@ document 主键重新点名，列不同不顶替）；**脏枚举行列表 200�
 
 | 变异 | 结果（逐字） | 绿的一侧 |
 |---|---|---|
-| M-A `deleted_at.is_(None)` → `is_(False)` | **两档同红，计划预期被否证**。替身级 `13 failed / 16 passed`，红话 `AssertionError: assert 0 == (5 + 1)` `+ where 0 = len([])`（`test_api_documents_list.py:349`）；真库 `4 failed / 1 passed`，红话 `assert 0 == 3`，`() = DocumentPage(items=(), has_more=False, next_before_id=None).items`（`test_api_documents_list_mysql.py:151`） | 唯一没倒的真库格是不经该谓词的那发（裸 SQL 计数格）⇒ 两档互为对证。「SQLite 全绿、真库才红」原是「NULL 比较在 SQLite 上宽容」的**外推**——处置按「改文档不改代码」：`reads.py` 口径五其三与真库档两处 docstring 已按读数重写 |
-| M-B 摘 HTTP 的 `ge=1` | **替身级 29 发全绿（等价变异）**。机制：服务闸 `reads.py:278` 接住 `page_size < 1` 抛裸 `ValueError`，而测试装配是 `app_env=local`，`main.py:224` 的 local-only handler 把它糖成 422——**同一个 422 分不出是哪枚闸产的**（生产档该支走 `Exception` 分支 = 500） | 全绿本身就是读数：`ge=1` 在生产的作用是「把下场钉成 pydantic 422（带 `meta.problems`）而非 500」，这条替身级结构上区分不了，已写进 `documents.py` 下界段与越界格射程说明 |
+| M-A `deleted_at.is_(None)` → `is_(False)` | **两档同红，计划预期被否证**。替身级 `13 failed / 16 passed`，红话 `AssertionError: assert 0 == (5 + 1)` `+ where 0 = len([])`（`test_the_default_page_lists_the_tenants_documents_newest_first`）；真库 `4 failed / 1 passed`，红话 `assert 0 == 3`，`() = DocumentPage(items=(), has_more=False, next_before_id=None).items`（真库档的 `test_the_real_database_lists_rows_newest_first`） | 唯一没倒的真库格是不经该谓词的那发（裸 SQL 计数格）⇒ 两档互为对证。「SQLite 全绿、真库才红」原是「NULL 比较在 SQLite 上宽容」的**外推**——处置按「改文档不改代码」：`reads.py` 口径五其三与真库档两处 docstring 已按读数重写 |
+| M-B 摘 HTTP 的 `ge=1` | **替身级 29 发全绿（等价变异）**。机制：服务层那道 `page_size` 下界闸（`reads.py`）接住 `page_size < 1` 抛裸 `ValueError`，而测试装配是 `app_env=local`，`main.py` 的 local-only handler 把它糖成 422——**同一个 422 分不出是哪枚闸产的**（生产档该支走 `Exception` 分支 = 500） | 全绿本身就是读数：`ge=1` 在生产的作用是「把下场钉成 pydantic 422（带 `meta.problems`）而非 500」，这条替身级结构上区分不了，已写进 `documents.py` 下界段与越界格射程说明 |
 | 组合探针（计划外，M-B 全绿后加跑：`ge=1` 与服务闸 `< 1`→`< 0` **双闸齐摘**） | 量出计划预言的**停摆形状逐字**：`?page_size=0` → `status 200`、`documents []`、`meta {'has_more': True, 'next_before_id': None}`（`limit(0+1)` 多取一行预判的下场） | 双闸全绿 ⇒ 单摘任一都不构成「这格被用例守着」；「下界承重」由设计理由升为实测，**两闸互备、都不可少** |
-| M-C 摘 `order_by(Document.id.desc())` | 替身级 **3 failed**：默认页降序格、游标链格（红话 `assert [True, False] == [True, True, False]`，flags 少一环，`test_api_documents_list.py:376`）、SELECT 语句形状 AST 格 | 其余 26 发绿（谓词/越界/多取一行不受影响）⇒ 排序键只在「顺序断言 + 形状闸」两层有主 |
+| M-C 摘 `order_by(Document.id.desc())` | 替身级 **3 failed**：默认页降序格、游标链格（红话 `assert [True, False] == [True, True, False]`，flags 少一环，`test_the_cursor_chain_walks_every_document_exactly_once`）、SELECT 语句形状 AST 格 | 其余 26 发绿（谓词/越界/多取一行不受影响）⇒ 排序键只在「顺序断言 + 形状闸」两层有主 |
 
 恢复纪律照旧：`cp` 基线进 `/tmp/ab_mut/` + sha256 登记（`reads.py` `361034e7…`、
 `documents.py` `3b946c50…`），替换式一律 python3 heredoc 且 `assert s.count(old) == 1` 不唯一即
@@ -315,7 +316,7 @@ document 主键重新点名，列不同不顶替）；**脏枚举行列表 200�
   `TypeError: '_GeneratorContextManager' object is not an iterator`，量具直探必须
   `with build_world(pathlib.Path(td)) as world:`；且脚本要 `sys.path.insert(0, "tests")`，
   否则 `import factories` 落空（`ModuleNotFoundError`）。
-- **local 档的 `ValueError`→422 糖（`main.py:224`）是变异判定的一处盲区**：摘闸后「端点格应红」
+- **local 档的 `ValueError`→422 糖（`main.py` 那个 handler）是变异判定的一处盲区**：摘闸后「端点格应红」
   的预期会被它掩盖成绿（M-B），而生产档同一支是 500。替身级跑的是 local 形状——此后每发「摘闸
   应红」的变异，红之前先问「是不是被糖住了」。
 - 租户哨兵占用集更新：990_101~105 / 107（jobs）/ 108（详情）已占，本格取 **990_109**。
@@ -328,7 +329,7 @@ document 主键重新点名，列不同不顶替）；**脏枚举行列表 200�
   真库 5 格直调服务层或裸 SQL）。
 - **`has_more` 的并发写窗口未量**：多取一行与新行插入交错时第一页边界读成什么，单线程游标链
   证不了；整族挂步 AE 的并发预算。
-- 越界 422 那一组**只断码不断 `meta.problems` 内容**（:550 的在册注释）：problems 的形状归信封层
+- 越界 422 那一组**只断码不断 `meta.problems` 内容**（`tests/test_api_documents_list.py` 里的在册注释）：problems 的形状归信封层
   既有判据（`core/errors.py`），本格不重复钉——「越界不夹取落 422」在真库 HTTP 上没有读数。
 - `LIMIT -1` 只到**方言层**：它证的是「MySQL 拒绝负 LIMIT」，不是「我方任何通路会发出它」——
   写路径恒发 `page_size + 1 >= 2`，反事实（服务闸摘掉后 HTTP 能不能把负值递下去）由 M-B/组合探针
@@ -355,7 +356,7 @@ document 主键重新点名，列不同不顶替）；**脏枚举行列表 200�
 
 | 落点 | 旧句怎么坏 | 改成 |
 |---|---|---|
-| `docs/api.md:3-11` 首段 | 「知识库管理、文档读端仍未挂上」直接否证已交付的两枚端点 | 首段的轮次清单补「第五轮已落的两枚文档读端」，末句改成「知识库管理、文档**删除与重解析**仍未挂上」 |
+| `docs/api.md` 首段 | 「知识库管理、文档读端仍未挂上」直接否证已交付的两枚端点 | 首段的轮次清单补「第五轮已落的两枚文档读端」，末句改成「知识库管理、文档**删除与重解析**仍未挂上」 |
 | `docs/api.md` 文末「本轮未交付」第一条 | 「文档管理的其余端点（**读、列表**、重解析、删除）」 | 只剩重解析与删除，并点名读端两枚的步与真库格数 |
 | `README.md` 首段端点清单 | 「业务端点**逐枚**列在下面」却少列两枚（自相否证） | 补两枚 GET，带真库读数 |
 | `README.md`「管理后台的其余端点…」 | 括号里点名「文档列表 / 删除」仍没有入口 | 改成「知识库读写、文档删除 / 重解析」+ 新增一句「文档读端两枚已落」并写明可见性口径 |
@@ -410,7 +411,7 @@ uv run ruff check src tests / uv run mypy src            → 全绿 / 180 files
 | 落点 | 内容 |
 |---|---|
 | `src/kb/services/acl/guards.py` | 角色读抽成内部 `_require_role`（窄列 + `cast(..., String())`，两处共用），新增 `require_document_admin`（放行集同授权端点、话术「该用户无权删除文档」）——用户裁的那条「闸不复用文案」 |
-| `src/kb/workers/settle.py` | 第四枚结算通道 `discard_pending`（:304-412）：候选窄读 `FOR UPDATE` → 空候选早退 → UPDATE（三重谓词）→ 回读；只 flush 不提交 |
+| `src/kb/workers/settle.py` | 第四枚结算通道 `discard_pending`（第四枚通道那一族）：候选窄读 `FOR UPDATE` → 空候选早退 → UPDATE（三重谓词）→ 回读；只 flush 不提交 |
 | `src/kb/services/documents/removal.py`（新） | `document.deleted_at` 的**全仓唯一写者**；五条口径见该文件 docstring |
 | `src/kb/api/documents.py` | `DELETE /v1/documents/{document_id}`，平铺四键（`document_id / deleted_at / already_applied / jobs_rejected`） |
 | `src/kb/workers/{errors,handlers}.py` | `JobDocumentDeletedError` → `job_document_deleted`（409 且永久），四跳 handler 的入口共同面 `require_document_alive` |
@@ -438,14 +439,14 @@ make test-cov（同一次跑）              → TOTAL 14322 语句缺 321 行 =
 
 | 文件 | 语句 | 缺 | |
 |---|---|---|---|
-| `services/documents/removal.py` | 43 | 1 | 缺的是 :268，`_stamp_tombstone` 回读为空那一支 |
+| `services/documents/removal.py` | 43 | 1 | 缺的是 `_stamp_tombstone` 回读为空那一支 |
 | `services/documents/reads.py` | 101 | 0 | 100%（步 AA 落的，本步未动） |
 | `services/acl/guards.py` | 37 | 0 | 100%——README 那句 97% 已被本步的两处改动带过线，AF 回填 |
 | `workers/settle.py` | 115 | 0 | 100% |
 | `workers/handlers.py` / `workers/errors.py` | 29 / 11 | 0 | 100% |
 | `api/documents.py` | 47 | 0 | 100% |
 
-:268 那一行**不是漏接**：它结构上不可达（FK RESTRICT + 本事务持锁），与 `reads.py` 指针那一格
+那一行**不是漏接**：它结构上不可达（FK RESTRICT + 本事务持锁），与 `reads.py` 指针那一格
 同判据——「不可达仍要留」。替身级造不出「UPDATE 之后行不见了」，真库档也没为它开缝（要造得绕过
 ORM 物删，属另一族）。
 
@@ -454,11 +455,10 @@ ORM 物删，属另一族）。
 第一版口径五末节写「worker 领取后是 `ingest_job → document`，`activation.py` 持 INDEX 作业行
 再锁 document 主行」。**两句都是假的**，2026-12-15 复核源码否证：
 
-1. `services/ingest/activation.py` 全文不出现 `IngestJob`；三处 `with_for_update()` 在 :176 /
-   :204 / :282（document 指针、版本行、占位者扫描），模块口径 3 明写「全局锁序是
+1. `services/ingest/activation.py` 全文不出现 `IngestJob`；三处 `with_for_update()`（document 指针、版本行、占位者扫描），模块口径 3 明写「全局锁序是
    `document → document_version`」——它是**正序者**，不是反序者。
-2. `workers/runner.py:run_once` 在领取之后**先提交一次**（:201），claim 的行锁当场释放；
-   handler 与结算共用下一个事务，而 `settle._lock_job` 排在这个事务的末尾（:207 才提交）
+2. `workers/runner.py:run_once` 在领取之后**先提交一次**，claim 的行锁当场释放；
+   handler 与结算共用下一个事务，而 `settle._lock_job` 排在这个事务的末尾
    ⇒ worker 单事务内的次序也是 `document → ingest_job`，**与本通路同向**。
 
 真正的反序者是 **hop 排下游的那条 INSERT**（`hop_parse._queue_chunk` / `hop_chunk._queue_embed` /
@@ -544,7 +544,7 @@ server on '127.0.0.1' ([Errno 61] Connection refused)")`，输出里没有 "skip
   「永久通道这一支刻意不走」是上一轮裁决）。
 - **「删了就检索不到」的射程只在引用层**：`citations_rows.live_titles` 带 `deleted_at IS NULL`，
   Milvus 里的行仍在、`is_active` 没翻。物理删除与回收站仍没做。
-- **running 那一族的入口判定不取 `FOR UPDATE`**（`handlers.py:213-261` 明写「决定不是遗漏」）：
+- **running 那一族的入口判定不取 `FOR UPDATE`**（`handlers.py` 明写「决定不是遗漏」）：
   判定是「这篇还在不在」，锁它等于让 handler 与 HTTP 删除抢同一把 document 锁——
   那把锁的等待窗口是本项挂在未收口里的那件。
 - 未收口另三件：`canceled` 一档仍零生产者；`jobs_rejected` 是计数不是 id 清单；
@@ -560,8 +560,7 @@ server on '127.0.0.1' ([Errno 61] Connection refused)")`，输出里没有 "skip
   README，见步 AD 那一节）；
   README 首段端点清单与「管理后台的其余端点」那句；README 的 skip 枚数（**17 → 18**，
   `*_mysql.py` 九枚 → 十枚，现量自本次 `pytest -q -rs`）；
-  三处指向 `rules/workers.md`「结算有三条通道」的**小节名指针**（`indexing.md:143`、
-  `ingest.md:255`、`docs/api.md:90`）——标题改成四条后它们就成了悬空指针，与上一节那条
+  三处指向 `rules/workers.md`「结算有三条通道」的**小节名指针**（`indexing.md` / `ingest.md` / `docs/api.md` 各一处）——标题改成四条后它们就成了悬空指针，与上一节那条
   `reads.py` 的悬空指针同族，**改标题必须连指针一起改**。
 - **留 AF**（自带轮次/日期锚点、读起来是历史）：`README.md`「门禁口径是 5192 条…
   （2026-12-14 第三轮步 S…）」那三个数（passed / 13553 语句缺 110 行 / 覆盖率）
@@ -695,7 +694,7 @@ Lite 结构上杀不掉它」）、`rules/evaluation.md`（门控表第七枚 + 
 
 - **剥掉两处未兑现出处**（`rules/http-entry.md`，与第四轮步 Y 那 15 处同族，但更难查——
   引用方写对了「要带出处」的规矩，出处本身是编的）。核过的方法与结论：
-  1. 原文两处都写 `docs/api.md:1150`。**AC 前那份 api.md 只有 1146 行**
+  1. 原文两处都写 `docs/api.md:1150`（**引的是当时的错号，本条之后不再当指针跟**）。**AC 前那份 api.md 只有 1146 行**
      （`git show 9648a38~1:docs/api.md | wc -l`），`:1150` 无处可指；
   2. 被引的那两句——「文档删除（软删与回收站）都还没有入口」与「上传 → 作业 → worker → 激活
      只在替身级跑通」——**在 api.md 里从未存在**：AC 前版本 `grep 回收站 / 替身级` 各自零命中，
@@ -708,7 +707,7 @@ Lite 结构上杀不掉它」）、`rules/evaluation.md`（门控表第七枚 + 
      同一 bullet 里的「步 AA/AB 各带真 MySQL 档 6 格与 5 格」自带日期锚点、留闭环，判据一字未变。
 - **台账自己也被这两处带偏过**：上面「步 AC 的读数」的「当场改」那一行原写「`docs/api.md` 文首
   与文末『本轮未交付』那两句『没有入口』」——文件名对、句子错，已改成逐字句面；
-  「留 AF」那一行原指 `README.md:143`——**它在写下的当时就已经是错的**：AC 之前那句在 136 行
+  「留 AF」那一行原指 `README.md:143`（同上，错号本身是证据）——**它在写下的当时就已经是错的**：AC 之前那句在 136 行
   （`git show 9648a38~1:README.md`），AC 把那一节推了 9 行，现量 145，而台账当时写的是 143。
   已改成句面引用。这就是「引用别处的句子不写行号」那条的读数来源——**行号不只随后续编辑漂，
   它在这条被写下来的那一秒就可能不对**，因为写下它的人测的是自己改动之前的文件。
@@ -839,7 +838,7 @@ HTTP 面三格 **2 failed / 1 passed**，红话逐字是「窗口里就留下了
    且取记号必须排在 `release.set()` **之前**（放在 `finally` 里就是恒假）。同批立的一条已在
    `rules/http-entry.md`：**引用别处的句子要嘛逐字抄、要嘛写句面，不写行号**——本步新写的散文里
    零枚 `file.py:NN`（`grep "\.py:[0-9]"` 五份改动文件全空），并把上一批留下的
-   `workers/hop_parse.py:65` 换成句面引用。
+   `workers/hop_parse.py` 那句换成句面引用。
 5. **一条绿话没有工具输出就不算绿**（规矩 24 的另一面）：本批更早的会话里曾无输出地声称过
    「`make lint` 通过了」，而当时它正红在三处 E501 上。上面每一句绿话都带现跑输出。
 
@@ -872,8 +871,210 @@ HTTP 面三格 **2 failed / 1 passed**，红话逐字是「窗口里就留下了
 - `docs/progress/p6-round4.md` 那句「`intake.py` 全文件仍零 `FOR UPDATE`」：它带第四轮锚点，
   **不是假话句**，按「旧数留闭环」处置——在 AF 里给它加一句指向本节的旁注，不改原句。
   `CLAUDE.md` 同义那句无锚点，已在本步当场改口（见上面）。
-- 既有行号引用整族扫一遍换成句面：`tests/test_app.py:107`、`workers/__init__.py:66`、
-  `errors.py:87`、`CLAUDE.md` 里的 `api/chat.py:256`、`enumerated.py:96-104`（上游文件的行号
-  是**别人的**文件，可保留但要写明是上游路径）。
+- 既有行号引用整族扫一遍换成句面：`tests/test_app.py` 的装配断言那格、`workers/__init__.py` 的
+  两个出口那句裁决、`core/errors.py` 的 `logger.warning` 分工句、`CLAUDE.md` 里的 `api/chat.py` 那处、
+  以及上游 `enumerated.py`（上游文件的行号是**别人的**文件，可保留但要写明是上游路径）。
 - 本步新写的散文里零枚 `file.py:NN`（`grep -n "\.py:[0-9]"` 五份改动文件全空），这条判据
   要在 AF 里对整轮复扫一次，别只信本步。
+
+---
+
+## 步 AF 的读数（整轮文档闭环 + teardown，2026-12-15）
+
+**证据层级：文档级 + 门禁级**。本格零行为改动（`src/` 只动 docstring 里的指针）、零新真依赖读数——
+本轮的真跑读数在 Z~AE 六格已拿完。AF 要证的只有两条：**同一个口径只有一处真值**，
+以及**散文里没有会被下一步顶假的句子**。两条各有机器证法，逐条在下面。
+
+### 1. canonical 落位：三处各管一层，互相都不抄
+
+本轮新立的节在 `rules/http-entry.md` 末，标题「文档读端一族与软删」。分工是按**层**切的，
+不是按主题切三份重复写：
+
+| 现位 | 只管这一层 | 明确不管 |
+|---|---|---|
+| `rules/http-entry.md`「文档读端一族与软删」 | 跨层口径：六条分页判据、详情与列表那条**刻意不对称**、软删与不存在的两处反差、墓碑先于冻作业的硬次序、`job_document_deleted` 为什么必须与 `JobStateError` 分码、以及「仍未收口」那一族 | **不抄字段表**（抄了就会漂，门禁只比代码与 `docs/api.md`） |
+| `docs/api.md` 三枚小节 | 对外字段表（详情十四键、列表元素五列 + `meta` 两键），键集与状态码由 `tests/test_api_docs.py` 双向对拍 | 不管服务层为什么这么选 |
+| `services/documents/{reads,removal}.py` 两份模块 docstring | 服务层的完整取舍（为什么排点提首句、为什么不 join `knowledge_base`、为什么并发只能到替身级） | 不承担「别处能找到」的义务 |
+
+同时把三处**指针本身**做实：`reads.py` 那句改指节名 + 条号（见下面第 3 条，它此前是一枚活悬空指针）、
+`http-entry.md` 进程入口那节末尾那句「canonical 随步 AF 落」改成「已落在本文件末节」，
+`CLAUDE.md` 现状段同批。
+
+### 2. 行号引用一族：AE 交下来的处方是「别只信本步」，当场兑现
+
+AE 登记的原话是「本步新写的散文里零枚 `file.py:NN`（grep 五份改动文件全空），这条判据要在 AF 里
+对整轮复扫一次，**别只信本步**」。**复扫第一次就否证了那条 grep 的射程**：它只写 `.py:NN`，
+而仓里的行号引用实际有**三种形状**，一种比一种隐蔽。
+
+| 形状 | 判据 | 抓到的量 | 本轮处置 |
+|---|---|---|---|
+| `path/file.py:NN` | `grep -nE '\.py:[0-9]+'` | AE 那条 grep 能抓的那一类 | `rules/**` + `CLAUDE.md` **仓内坐标 32 → 0**（同一条判据跑 `git grep HEAD` 取老值：43 处命中里 11 处是第三方包坐标，见下面第四条分界）；本轮台账 25 → 0（只剩 2 处上游包坐标，属下面第四条）；本轮 `src/` footprint 4 → 0 |
+| `path/file.md:NN` | **上面那条完全抓不到** | 本轮台账 21 处、`rules/vectorstore.md` 1 处（指已收口台账）、`rules/http-entry.md` 3 处（是 AD 留下的**标本**，见下） | 台账 21 处换成句面 / 小节名；`vectorstore.md` 那处换成小节名 + 句面；3 处标本保留并写明「错号本身是证据」 |
+| 裸 `:NNN` / `（:181）` / `README.md` 里的 `256` | 两种都不抓 | 本轮台账 14 处、README 5 处（`256`、`259-260`、`283`、`294-295`、`:110`） | 台账与 README 全清。**同族反向也要记**：裸号判据会把 `:9001`（RustFS 控制台端口）当行号抓出来 |
+
+新立的分界（这一条此前没有成文，本轮第一次有裁决）：
+
+- **活文档不写行号**——`.claude/rules/**`、`CLAUDE.md`、`README.md`、`docs/api.md`、
+  **当前轮**台账、`src/` 的 docstring。指针只允许三种：文件路径、小节标题、测试函数名。
+- **已收口的历史台账保留原行号**——`docs/progress/p6-round1~4.md` 与 `p6-round2-readings.md`。
+  它们是带日期锚点的证据本体，把 `:225` 换成句面等于**用今天的行号重写昨天的读数**；
+  改一个已经提交的台账，比留着错号更坏。
+- **`docs/archive/` 的冻结快照例外**（`CLAUDE.md.2026-12-12.md:1955`）：按定义不再变，行号就是它最好的坐标。
+- **第四族根本不在射程内：指向第三方包源码的坐标**（复扫时逼出来的，判据与上面三条都不同）。
+  现量 `rules/**` 9 处、`CLAUDE.md` 2 处、本轮台账 2 处，形如
+  `sqlalchemy/dialects/mysql/enumerated.py:96-104`。留着的理由**不是**「它不会漂」——它随依赖升级照样漂——
+  而是**它引的是已钉版本的上游实现，是「我们读到的事实」而不是「要回去改的地方」**：
+  换成小节名等于把「上游注释明写放过空串」这类证据降级成一句无法复核的转述。
+  **AF 对这一族做的是消歧义，不是清零**：HEAD 那 11 处 vendor 命中里有 7 处写成裸名
+  （`enumerated.py:96-104`、`table.py:426-432`、`loading.py:1135-1142`），裸名在两个意义上骗人——
+  看不出是哪个包，也看不出它不是我方文件。于是**同一条 grep 把它们数进「仓内引用」**，
+  上面那句「40 → 0」就是按过滤器口径成立而不是按事实成立（按事实是 **32 → 0**，老值 43 = 32 仓内 + 11 vendor）。
+  现在裸名全部换成带包名的全路径，**代价是本判据的 vendor 命中数从 4 涨到 12**——
+  这是「把一个错的分法改对」必然出现的数字变坏，写在这里免得下一轮把它读成回归。
+  这一族没有门禁，也不该有（`pyproject.toml` 里不存在、也不应该存在一条比对上游行号的闸）；
+  要挡的是升级依赖时这些坐标静默失效，处置是**按族点名**而不是清零。
+
+**三枚当场验伪的指针**（这是本轮最硬的一条读数，因为它把「行号会漂」从推论换成实测）：
+机器把台账里每一枚 `file:NN` 拿去认证——目标行越界、目标行是空行、文件不存在，三种判一个不落。
+结果 21 枚里 **3 枚可疑**：
+
+1. `rules/workers.md:173` 指着**一个空行**。那句「判死后重传同一文件仍是去重命中」今天在第 209 行，
+   而**写它的那一刻**（`9648a38`，步 AC）该句在 204 行——**偏 31 行，且不是漂移，是落笔时就错**。
+   「当场核过」不成立：核的是句子在不在，不是行号对不对。
+2. `docs/api.md:896` 也指着空行，同一族。
+3. 唯一「合法」的那枚是 archive（见上）。
+
+同一条处方还留着一个反向样本：`http-entry.md` 里 AD 立规矩那段**自己举的反例**就带行号
+（`docs/api.md:1150`、`README.md:143`）——那是标本不是指针，处理方式是**就地写明「引的是当时的
+错号，不要当指针跟」**，而不是抹掉（抹掉等于把那条否证的证据一起抹了）。台账里同类两处同法处理。
+
+### 3. 一枚活悬空指针：「未兑现的出处引用」的第三种形状
+
+`reads.py` 模块 docstring 写着「裁决过程在 `rules/http-entry.md` 的分页六条」，而那一节当时**还不存在**。
+这与 AD 剥掉的那两处（引用别处、别处查无实据）、步 Y 剥掉的 15 处（把真库读数挂错列）
+是三个不同形状：
+
+| 形状 | 写的时候 | 病 |
+|---|---|---|
+| 步 Y 那 15 处 | 出处存在，但**射程不符** | 把局部读数当全局背书 |
+| AD 那 2 处 | 出处**从未存在** | 编造引用 |
+| AF 这 1 处 | 出处**还没写，排在后面的闭环步** | 期货：指针先于内容落地 |
+
+第三种最容易漏，因为它不是假话，是**一句到点会成真的话**——问题只在于没人回去兑现它。
+处置不是删（删掉就是把刚写完的 canonical 又弄丢一次），而是**节落地后把指针改成节名 + 条号**，
+并在台账里留这一格，让下一位知道这类指针的判据是「闭环节有没有回去改」而不是「grep 有没有红」。
+
+### 4. 一通覆盖率读数的 12 行差额：读数不能与被测的树并发
+
+同一棵树两通 `make test-cov`：前一通报 `services/documents/removal.py` **70%（43 句缺 13）**，
+后一通报 **98%（43 句缺 1）**，差额 12 行正好是 TOTAL 的 333 与 321 之差。代码一字未动。
+差别只在**前一通还在跑的时候我改了 `removal.py` 的 docstring**：coverage 拿运行期数据对
+**当下磁盘上的行号**，源文件在测量中途变过，整张行表就错位——它把 import 段报成未执行。
+
+由此立一条操作口径（此前只是习惯，没成文）：**取基线数的那一通必须独占工作树**，
+改动做完再跑，跑完之前不落笔。同理适用于 `make test` 的 passed 数——那一通的红话可能只是编辑期。
+这不是本轮唯一的量具侧坑（AE 那节记了 `raise_server_exceptions` 与 purge 幽灵两枚），
+但它是**唯一一枚会伪造回归**的：前两枚让用例变傻，这一枚让数字变谎。
+
+### 5. 门禁与基线（现量，两通分开报）
+
+| 通 | 结果 |
+|---|---|
+| `make lint` | All checks passed |
+| `make type` | Success: no issues found in 181 source files |
+| `make test`（不带 `--cov`） | 5470 passed, 20 skipped, 63 warnings in 85.70s |
+| `make test-cov` | 5470 passed, 20 skipped, 96 warnings in 107.75s，`src/kb` 14326 句缺 321 = **98%** |
+
+**这一表取的是改动全部落定后的那一通**（上一节那条「独占工作树」的口径当场生效：`src/` 的 docstring
+换行改完才跑，于是第 4 节那个 12 行差额不再出现在收口数里）。数字与改动前那一通逐字相同
+（14326 / 321 / 98%、footprint 六个文件一个不变），只有墙钟差几秒——所以那个 98% 是稳定值，
+不是「恰好在那一刻对上」；秒数不跨机可比，台账记的是**同一通**里的两个数。
+
+本轮 footprint 逐文件：`api/documents.py` 47/100%、`api/fields.py` 8/100%、
+`services/documents/reads.py` 101/100%、`services/documents/__init__.py` 4/100%、
+`services/ingest/intake.py` 142/100%、`services/documents/removal.py` 43 句缺 1 = 98%
+（缺的那一支是 `_stamp_tombstone` 回读为空——规矩 12 要求写的防御分支，构造它得让库自己说谎）。
+`api/acl.py` 100%、`services/acl/grants.py` 100%、`workers/settle.py` 115/100%（第四枚通道落在这里）、
+`services/acl/guards.py` 37/100%（步 AC 起）。
+文档面核数（现量，不是散文主张）：`docs/api.md` 两张错误码表 18 + 22 = 40 行数据、
+`### ` 端点小节 13 枚、`tests/test_api_docs.py` 仍是 14 个 test 函数——**这三个数只在台账里出现，
+不进散文**（口径见 `rules/http-entry.md`「散文不写端点总数」那节）。
+
+### 6. `docs/api.md` 改的是三处**未来时态**，不是数字
+
+步 Z 收掉的是枚数句那一族；AF 回查发现另一族同样会腐烂，而且更安静——**把上一轮的裁决写成
+「属于下一轮」**。三处：
+
+1. 「并发上传同摘要 → **两篇文档、两条 PARSE 键、全程零报错**」：步 V 的真库读数，
+   **到步 AE 不再成立**。改成「当时是两篇」并补上今天那一篇 + 1213/1205。
+2. 「并发去重那格的三条出路……**属第五轮的裁决**」：第五轮已闭。改成「读法改了，判据没改」，
+   三条出路**仍未采纳**（C5 量到 1205，连锚点退路都不必启用），代价两条点名。
+3. 「作业的读端只到进度，不到原因，**也没有出口**」：步 W 那节那句「只有读没有出口」同族——
+   `rejected` 从步 AC 起有 HTTP 侧生产者了，**重排与取消仍然没有**。两处（`api.md` 与
+   `http-entry.md` 步 W 那节末）同批改，改法是**划开而不是删**：划掉「只有读没有出口」那半截，
+   留下「重排 / 取消属文档管理那一族」那半截。
+
+判据形状值得记一句：**「本轮 / 下一轮」这种相对时间词，在闭环节必须逐处换成绝对日期或步号**，
+它不会让门禁变红，只会让读者拿着过期支票去找一笔早已兑现的账。
+
+### 7. teardown 四张清单（全部现量，不用上一轮的表）
+
+| 面 | 现量 |
+|---|---|
+| 容器（7 件） | `kb-mysql`(healthy) / `kb-redis` / `kb-rustfs`(healthy) —— 主栈；`kbrj-etcd-1` / `kbrj-rustfs-1` / `kbrj-standalone-1` —— **别的 worktree 的栈，一个字节都不碰**；`rustfs-meta` —— `docker inspect` 判为 2026-12-08 的既有容器（不是残留，同第四轮那次判定） |
+| 卷 | `biz_km_{mysql,redis,rustfs}-data`（主栈）+ `kbrj_{etcd,milvus,rustfs}_data`（别家）+ 一批哈希卷（不属本轮命名前缀） |
+| 网络 | `biz_km_default` / `kbr`（+ `bridge` / `host` / `none` 内置） |
+| 本轮前缀 | **`kbstep*` 零残留**（`docker ps -a` 全量 + grep 现量，不是照抄第四轮那句） |
+
+**这张表与第四轮那份逐字复现**（主栈三件 + `kbrj` 三件 + `rustfs-meta` 无 project 标签、
+创建于 2026-12-08；`biz_km_*` 三枚卷、`kbrj_*` 三枚卷、`biz_km_default` / `kbr` 两枚网络）——
+本轮没有新增任何 compose project，是 teardown 的**干净档**。唯一的差集是 `docker volume ls` 里另有
+**二十余枚 64 位哈希名的匿名卷**：它们不属于任何本轮命名前缀，`docker ps -a` 也没有对应容器，
+归属查不清 ⇒ **不动**（删无名卷的风险高于留着），在此点名免得下一轮把它当本轮残留。
+顺带记一条反面：本轮草稿里我曾按会话记忆写下「上一轮记的是 `kbrj-*` 四件，今天三件」——
+**回查 `p6-round4.md` 那张表，它记的就是三件，四处的那个数来自我自己的上下文记忆而不是台账**。
+这正是 teardown 必须现量、且现量之后还要回查台账原文的理由：错号与错数最容易从记忆里流进来。
+
+scratch 库（走 `kb-mysql` 容器 env 取凭据、不回显）：`kb` / `kb_p6r4` / `kb_p6r5` 三枚都在。
+迁移位置现量：仓库 head = `0005_job_rejected_status`（共 5 枚），`kb_p6r4` 与 `kb_p6r5` **都在 head**，
+主栈 `kb` 库停在 `0001_initial` ⇒ 落后 **4 枚**——`CLAUDE.md` 那句「落后 head 四枚」这条**核实为真**，
+没改成散文里的旧数。
+
+### 8. 交用户裁的一笔（AF 不擅自 `drop database`）
+
+三枚 scratch 库住在**主栈** `kb-mysql` 容器里，不随任何一轮拆栈消失。`kb_p6r4` 是第四轮并发读数的
+证据本体、`kb_p6r5` 是第五轮的（本轮 C1~C8 八格跑在升到 head 的 `kb_p6r5` 上）。
+授权范围一直是「核残留 + 临时产物 `rm -P`」，删库不在里面。留下的代价已写在 `CLAUDE.md`：
+下一轮要复现那批并发读数，得先升库或改名（`kb` 落后 4 枚）。**要删请明说**，一句话的事。
+
+### 9. 整轮未收口（范围，不是遗漏；逐条指名归哪一轮）
+
+- **死锁整族仍未量**：本轮只写判据、不量交错（同第四轮裁决）。真库那两格只证两端各自真的持锁，
+  **别读成「死锁已排除」**。
+- **生产 50s 上限下的真实形状**未量：八格夹具把 `innodb_lock_wait_timeout` 压到 2s，
+  所以「gap 级排除」量到的是 2s 等待，生产那是 50s 等待后 500。
+- **慢对象存储 PUT 撑开的锁窗口长度**未量：AE 的锁定读排在事务首句，PUT 在提交前，
+  两件事的乘积只有真延迟能给。
+- **失败那发的 500 形状**：裸 `OperationalError` 越过 pydantic ⇒ `internal_error`，与「服务端真坏了」
+  同形。本轮裁决**不加新码、只登记暴露面**（`rules/ingest.md`）；要分码得先给 `llm/classify`
+  之外的一处驱动异常归因，属独立一轮。
+- 物理删除与回收站、索引侧清理、kb 软删的连带、per-owner 可见性、重解析（`REINDEX_ALL` 零 handler）
+  ——逐条在 `rules/http-entry.md` 新节末与 `docs/api.md`「本轮未交付」。
+- **行号引用债未清完**：**AF 的清账射程是本轮 footprint，不是全仓**。剩余量按下面 §10 那条可复现判据
+  现量：`src/kb` 72 处 / 35 个文件（含 12 处 vendor 坐标）、`tests/` 102 处 / 47 个文件、
+  已收口的 round1~4 台账 57 处（**那一族按分界保留原行号，不是债**）。
+  全仓整族换要么立一条「加一条 AST/文本门禁」的裁决，要么按轮次分摊；单次批量替换会造出
+  几百处不可审的 diff，正是步 Y「不做批量替换」那条裁决躲开的形状。
+
+### 10. 收尾自查：债数不带判据命令，就等于没有数
+
+上面那条在册债，AF 初稿写的是「69 / 96，涉及 82 个文件」。**同一个仓、同一天、两种过滤法**：
+初稿那版用 `git grep` 加一条「排除带包名前缀的 vendor」的管道，收尾复跑用
+`grep -rnE '\.(py|md):[0-9]+' <路径> --include='*.py'`（不排除任何前缀），
+于是 `src/kb` 72 / 35 文件、`tests/` 102 / 47 文件——差额全在**裸名 vendor**（`_base_client.py:1223`、
+`table.py:426-432`）算不算债这一件事上。两版都不算错，但**都不自明**，而初稿那种写法读起来像事实。
+
+由此立的第三条口径（与规矩 25 并列，属量具面）：**写计数债必须同时写判据命令**，
+否则下一位复现不出来，只能重新发明一套过滤法并得到第三个数。同一个理由也解释了本文件里
+「文档面核数（现量，不是散文主张）」那一族——40 行 / 13 小节 / 14 个 test 函数，
+它们的判据是**数什么对象**写在句子旁边。
