@@ -326,8 +326,8 @@ def world(
         tenant = f.make_tenant(session, "acme")
         #: 两个部门是那条负对照的地基：`Document.acl_level` 默认 `DEPARTMENT`，
         #: 同部门的 mate 天然看得见、别部门的 outsider 天然看不见——不需要为这一格另写开关。
-        finance = f.make_department(session, tenant, 7, "财务部")
-        legal = f.make_department(session, tenant, 9, "法务部")
+        finance = f.make_department(session, tenant, "财务部")
+        legal = f.make_department(session, tenant, "法务部")
         admin = f.make_user(
             session, tenant, "archivist", role=UserRole.KB_ADMIN, primary_dept_id=finance.id
         )

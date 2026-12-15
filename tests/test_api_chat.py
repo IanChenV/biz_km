@@ -311,8 +311,8 @@ def build_world(
     factory = build_session_factory(engine)
     with factory() as session:
         tenant = f.make_tenant(session, "acme")
-        finance = f.make_department(session, tenant, 7, "财务部")
-        legal = f.make_department(session, tenant, 9, "法务部")
+        finance = f.make_department(session, tenant, "财务部")
+        legal = f.make_department(session, tenant, "法务部")
         alice = f.make_user(session, tenant, "alice", primary_dept_id=finance.id)
         bob = f.make_user(session, tenant, "bob", primary_dept_id=legal.id)
         kb = f.make_kb(session, tenant, "hr")

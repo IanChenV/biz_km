@@ -1,7 +1,12 @@
-"""身份域：唯一约束、闭包子树、离职墓碑、外部身份映射。
+"""身份域：唯一约束、闭包子树、离职墓碑。
 
 这些是 P7 权限判定的地基，写错的表现是「越权可见」或「本人看不到自己的文档」，
 运行时都不会报错，因此全部用约束与查询断言钉住。
+
+标题里**曾经**还有「外部身份映射」一项，对应 `external_identity` 那两条用例（平台作用域
+唯一、union_id 不建全局唯一）。表已随 `migrations/versions/0006_im_layer_removed` DROP，
+两条用例一起删除——它们没有可钉的对象了，与上面那条顶替（userid 唯一键换成 username 唯一键）
+是两件事：**有替代物的才顶替，没有替代物的就删掉**。
 """
 
 from __future__ import annotations
@@ -12,11 +17,10 @@ from sqlalchemy.exc import IntegrityError
 
 from factories import build_closure, make_department, make_tenant, make_user
 from kb.core.crypto import digest_phone, phone_last4
-from kb.db.models.enums import Platform, UserStatus
+from kb.db.models.enums import UserStatus
 from kb.db.models.identity import (
     DepartmentClosure,
     DepartmentMembership,
-    ExternalIdentity,
     User,
 )
 
@@ -28,15 +32,22 @@ def test_tenant_slug_is_unique(db_session) -> None:
         make_tenant(db_session, slug="acme")
 
 
-def test_wecom_userid_is_unique_within_tenant(db_session) -> None:
+def test_username_is_unique_within_tenant(db_session) -> None:
+    """`(tenant_id, username)` 是自建登录唯一的键，因此它必须有闸。
+
+    这一发**顶替**的是 `test_wecom_userid_is_unique_within_tenant`（同一形状，只是列换成已作废的
+    外部 userid）。顶替而不是删除的理由：`uq_user_tenant_username` 此前**没有任何用例钉过**——
+    它一直是兜底，被钉的那条是外部 userid 唯一键。列撤掉后若只删不补，全仓就再没有一条用例
+    知道「同租户重名要拦、跨租户重名要放行」，而步 B' 的登录端点正建在这条上。
+    两档都要判：只判撞会放过「约束写成全局唯一」，那等于把多租户合并成一个命名空间。
+    """
     first = make_tenant(db_session, slug="a")
     second = make_tenant(db_session, slug="b")
-    make_user(db_session, first, "u1", wecom_userid="zhangsan")
+    make_user(db_session, first, "zhangsan")
 
-    # 不同租户下同名 userid 合法，同租户重复必须拦
-    make_user(db_session, second, "u1", wecom_userid="zhangsan")
+    make_user(db_session, second, "zhangsan")
     with pytest.raises(IntegrityError):
-        make_user(db_session, first, "u2", wecom_userid="zhangsan")
+        make_user(db_session, first, "zhangsan")
 
 
 def test_phone_is_stored_as_digest_only(db_session) -> None:
@@ -69,9 +80,9 @@ def test_phone_normalization_is_format_insensitive() -> None:
 
 def test_closure_answers_subtree_membership_in_one_query(db_session) -> None:
     tenant = make_tenant(db_session)
-    root = make_department(db_session, tenant, 1, "根部门")
-    tech = make_department(db_session, tenant, 2, "技术部", parent=root)
-    backend = make_department(db_session, tenant, 3, "后端组", parent=tech)
+    root = make_department(db_session, tenant, "根部门")
+    tech = make_department(db_session, tenant, "技术部", parent=root)
+    backend = make_department(db_session, tenant, "后端组", parent=tech)
     build_closure(db_session, root, [])
     build_closure(db_session, tech, [root])
     build_closure(db_session, backend, [tech, root])
@@ -95,8 +106,8 @@ def test_closure_answers_subtree_membership_in_one_query(db_session) -> None:
 def test_department_deletion_removes_closure_rows(db_session) -> None:
     """部门裁撤后残留闭包行会让「已不存在的部门」继续授权，必须级联清掉。"""
     tenant = make_tenant(db_session)
-    root = make_department(db_session, tenant, 1, "根")
-    tech = make_department(db_session, tenant, 2, "技术", parent=root)
+    root = make_department(db_session, tenant, "根")
+    tech = make_department(db_session, tenant, "技术", parent=root)
     build_closure(db_session, root, [])
     build_closure(db_session, tech, [root])
     db_session.commit()
@@ -120,7 +131,7 @@ def test_department_deletion_removes_closure_rows(db_session) -> None:
 
 def test_closure_rejects_duplicate_pairs(db_session) -> None:
     tenant = make_tenant(db_session)
-    root = make_department(db_session, tenant, 1, "根")
+    root = make_department(db_session, tenant, "根")
     build_closure(db_session, root, [])
     db_session.commit()
 
@@ -149,63 +160,3 @@ def test_departed_user_is_tombstoned_not_deleted(db_session) -> None:
     # 离职语义是 status=left + deleted_at，行必须还在（历史文档的权限要回溯）
     assert db_session.get(User, user.id) is not None
     assert user.status == "left"
-
-
-def test_external_identity_scope_is_platform_specific(db_session) -> None:
-    tenant = make_tenant(db_session)
-    user = make_user(db_session, tenant, "u1")
-
-    db_session.add(
-        ExternalIdentity(
-            tenant_id=tenant.id,
-            platform=Platform.WECOM.value,
-            corp_id="corp1",
-            external_user_id="same-id",
-            user_id=user.id,
-        )
-    )
-    db_session.flush()
-
-    # 不同平台出现相同 external_user_id 是常态，不能互相顶掉
-    db_session.add(
-        ExternalIdentity(
-            tenant_id=tenant.id,
-            platform=Platform.DINGTALK.value,
-            corp_id="corp1",
-            external_user_id="same-id",
-            user_id=user.id,
-        )
-    )
-    db_session.flush()
-
-    with pytest.raises(IntegrityError):
-        db_session.add(
-            ExternalIdentity(
-                tenant_id=tenant.id,
-                platform=Platform.WECOM.value,
-                corp_id="corp1",
-                external_user_id="same-id",
-                user_id=user.id,
-            )
-        )
-        # add() 只进 identity map，不发 INSERT；不 flush 就等于什么都没测
-        db_session.flush()
-
-
-def test_union_id_is_not_globally_unique(db_session) -> None:
-    """union_id 跨平台不可合并，因此不建全局唯一约束。"""
-    tenant = make_tenant(db_session)
-    user = make_user(db_session, tenant, "u1")
-
-    for platform in (Platform.WECOM.value, Platform.FEISHU.value):
-        db_session.add(
-            ExternalIdentity(
-                tenant_id=tenant.id,
-                platform=platform,
-                corp_id="corp1",
-                external_user_id=f"{platform}-u",
-                union_id="shared-union",
-                user_id=user.id,
-            )
-        )
-    db_session.flush()

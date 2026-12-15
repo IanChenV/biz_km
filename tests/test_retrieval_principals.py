@@ -35,9 +35,9 @@ def _org(db_session: Session) -> dict[str, object]:
     用例之间必须互不可见。
     """
     tenant = f.make_tenant(db_session, "acme")
-    root = f.make_department(db_session, tenant, 1, "总部")
-    centre = f.make_department(db_session, tenant, 2, "研发中心", parent=root)
-    payments = f.make_department(db_session, tenant, 3, "支付组", parent=centre)
+    root = f.make_department(db_session, tenant, "总部")
+    centre = f.make_department(db_session, tenant, "研发中心", parent=root)
+    payments = f.make_department(db_session, tenant, "支付组", parent=centre)
     for dept, ancestors in ((root, []), (centre, [root]), (payments, [centre, root])):
         f.build_closure(db_session, dept, ancestors)
 
@@ -104,7 +104,7 @@ def test_self_is_included_even_when_the_closure_row_is_missing(db_session: Sessi
 def test_membership_departments_add_to_the_primary_one(db_session: Session) -> None:
     """多部门是企微的正常形态，主部门不排斥其它归属。"""
     org = _org(db_session)
-    side = f.make_department(db_session, org["tenant"], 9, "合规组", parent=org["root"])
+    side = f.make_department(db_session, org["tenant"], "合规组", parent=org["root"])
     f.build_closure(db_session, side, [org["root"]])
     db_session.add(
         DepartmentMembership(
@@ -155,7 +155,7 @@ def test_a_label_on_an_ancestor_department_applies(db_session: Session) -> None:
 def test_a_label_on_a_child_department_does_not_apply(db_session: Session) -> None:
     """反向用例：只打在兄弟部门上的标签不能顺着树漫下来，那是扩权。"""
     org = _org(db_session)
-    sibling = f.make_department(db_session, org["tenant"], 8, "清算组", parent=org["centre"])
+    sibling = f.make_department(db_session, org["tenant"], "清算组", parent=org["centre"])
     f.build_closure(db_session, sibling, [org["centre"], org["root"]])
     label = f.make_label(db_session, org["tenant"], "settle", "清算专岗")
     f.assign_label(db_session, org["tenant"], label, department=sibling)
@@ -199,7 +199,7 @@ def test_another_tenant_is_not_consulted(db_session: Session) -> None:
     """
     org = _org(db_session)
     other = f.make_tenant(db_session, "other")
-    other_root = f.make_department(db_session, other, 1, "别家总部")
+    other_root = f.make_department(db_session, other, "别家总部")
     f.build_closure(db_session, other_root, [])
     outsider = f.make_user(db_session, other, "outsider", primary_dept_id=other_root.id)
     label = f.make_label(db_session, other, "x", "别家标签")

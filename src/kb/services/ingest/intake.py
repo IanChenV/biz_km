@@ -475,9 +475,9 @@ def _resolve_owner_dept(session: Session, *, uploader_id: int, tenant_id: int) -
     """上传人的主部门，落 `document.owner_dept_id`。查不到人 = 403；部门不可用 = 落空。
 
     走窄读（`select(User.id, User.primary_dept_id)`）而不是 `session.get(User, ...)`：
-    `User.status / role / source` 三列都是 `enum_column`，整实体加载会让一条脏值在**行加载期**
+    `User.status / role` 两列都是 `enum_column`，整实体加载会让一条脏值在**行加载期**
     坏事（SQLite 抛裸 `LookupError` → 500；MySQL 静默折成空串 → 零信号，规矩 11），
-    而这里要判断的事实里没有一个是那三列。
+    而这里要判断的事实里没有一个是那两列。
 
     两条判据的**不对称**是刻意的：
 

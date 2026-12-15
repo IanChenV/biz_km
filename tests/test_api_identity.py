@@ -118,7 +118,7 @@ class _Harness:
             self.user_b = f.make_user(session, self.tenant_b, "bob")
             # 一个主部门 + 一个直挂用户的标签：展开结果因此是**定数**（下面按字面值断），
             # 不是 `>= 1` 这种「怎么改都绿」的断言
-            self.dept = f.make_department(session, self.tenant_a, 900, "财务部-不应出现在响应里")
+            self.dept = f.make_department(session, self.tenant_a, "财务部-不应出现在响应里")
             self.user_a.primary_dept_id = self.dept.id
             self.label = f.make_label(
                 session, self.tenant_a, slug="travel", name="差旅标签-不应出现在响应里"

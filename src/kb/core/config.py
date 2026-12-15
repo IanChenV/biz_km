@@ -177,14 +177,13 @@ class Settings(BaseSettings):
     # 比「认不出来就当关着」好）——不做 `bool` 是有意的：将来接真登录时会多出第三种来源，
     # 那时 `True/False` 要重新解释，而枚举直接加一员。
     identity_source: Literal["disabled", "trusted_headers"] = "disabled"
-
-    # --- 企业微信 ---
-    wecom_corp_id: str = ""
-    wecom_agent_id: str = ""
-    wecom_corp_secret: str = ""
-    wecom_contact_secret: str = ""
-    wecom_callback_token: str = ""
-    wecom_callback_aes_key: str = ""
+    # 这里**曾经**有六项 `wecom_*`（corp_id / agent_id / corp_secret / contact_secret /
+    # callback_token / callback_aes_key），是企业微信登录、通讯录同步与回调三件事的凭据面。
+    # 2026-12-15 三家 IM 整族作废后它们没有任何读取方（`settings.wecom_` 全仓零命中），
+    # 连同 `0006_im_layer_removed` 撤掉的 schema 残留同批清掉。留在这里说一句而不是静默删除，
+    # 是因为 `.env.example` 由 Settings 反向生成——老部署文件里那六行不会自己消失，
+    # 而 pydantic-settings 默认忽略未知键，所以它们会**静默在场**：
+    # 读起来像「还没接」，实际是「不再接」。
 
     @field_validator("log_level")
     @classmethod

@@ -185,8 +185,8 @@ def world(
     with conns.session_factory() as scope:
         tenant = f.make_tenant(scope, _SLUGS[0])
         kb = f.make_kb(scope, tenant, slug="handbook")
-        dept = f.make_department(scope, tenant, 7101, "平台部")
-        other = f.make_department(scope, tenant, 7102, "无关部门")
+        dept = f.make_department(scope, tenant, "平台部")
+        other = f.make_department(scope, tenant, "无关部门")
         author = f.make_user(scope, tenant, "l1api-author", primary_dept_id=dept.id)
         outsider = f.make_user(scope, tenant, "l1api-outsider", primary_dept_id=other.id)
         scope.commit()

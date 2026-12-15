@@ -406,7 +406,7 @@ def _build(session: Session, client: Any, store: _StubStorage, settings: Setting
     """
     tenant = f.make_tenant(session, "mainline")
     kb = f.make_kb(session, tenant, slug="handbook")
-    dept = f.make_department(session, tenant, 100, "平台部")
+    dept = f.make_department(session, tenant, "平台部")
     author = f.make_user(session, tenant, "author")
     colleague = f.make_user(session, tenant, "colleague", primary_dept_id=dept.id)
     label_member = f.make_user(session, tenant, "label-member")
@@ -1107,7 +1107,7 @@ def test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version(
 
     tenant = f.make_tenant(db_session, "chain")
     kb = f.make_kb(db_session, tenant, slug="handbook")
-    dept = f.make_department(db_session, tenant, 100, "平台部")
+    dept = f.make_department(db_session, tenant, "平台部")
     author = f.make_user(db_session, tenant, "author", primary_dept_id=dept.id)
     db_session.commit()
     # 桶由部署侧预置（`api/documents.py` 明写端点不建桶），所以现场要自己造齐这个前提

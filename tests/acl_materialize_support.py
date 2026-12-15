@@ -39,7 +39,7 @@ def seed_document(
     tenant = f.make_tenant(db_session)
     kb = f.make_kb(db_session, tenant, slug="hr")
     author = f.make_user(db_session, tenant, "author") if with_author else None
-    dept = f.make_department(db_session, tenant, 100, "平台部") if with_dept else None
+    dept = f.make_department(db_session, tenant, "平台部") if with_dept else None
     document = f.make_document(
         db_session,
         tenant,

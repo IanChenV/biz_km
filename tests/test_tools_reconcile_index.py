@@ -108,7 +108,7 @@ def _seed(
     """
     tenant = f.make_tenant(session, slug)
     kb = f.make_kb(session, tenant, slug="hr")
-    dept = f.make_department(session, tenant, 100, "平台部")
+    dept = f.make_department(session, tenant, "平台部")
     author = f.make_user(session, tenant, "author")
     document = f.make_document(
         session,

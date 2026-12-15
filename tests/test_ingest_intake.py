@@ -96,7 +96,7 @@ class _Ctx:
         self.session = session
         self.storage = storage if storage is not None else _StubStorage()
         self.tenant = make_tenant(session, "acme")
-        self.dept = make_department(session, self.tenant, 7, "财务部")
+        self.dept = make_department(session, self.tenant, "财务部")
         self.user = make_user(
             session, self.tenant, "uploader", display_name="上传人", primary_dept_id=self.dept.id
         )
@@ -771,7 +771,7 @@ def test_the_owner_department_is_snapshotted_at_intake(db_session: Session) -> N
 
 def _dept_of_other_tenant(ctx: _Ctx) -> int:
     other = make_tenant(ctx.session, "other")
-    return make_department(ctx.session, other, 70, "别租财务部").id
+    return make_department(ctx.session, other, "别租财务部").id
 
 
 def _dept_none(ctx: _Ctx) -> None:
@@ -817,16 +817,21 @@ def test_an_unusable_department_lands_null_instead_of_failing(
 
 
 def test_a_dirty_user_status_does_not_become_a_500(db_session: Session) -> None:
-    """`User.status / role / source` 三列都是枚举，窄读绕开整实体加载。
+    """`User.status / role` 两列都是枚举，窄读绕开整实体加载。
 
-    这里把三列一起写成成员外——要判的事实里没有一个是它们，所以「读得到主部门」本身就是
+    这里把两列一起写成成员外——要判的事实里没有一个是它们，所以「读得到主部门」本身就是
     这条窄读的证明（`session.get` 的版本会在行加载期抛 `LookupError`，与
     `indexing/chunks.py:_require_readable_enums` 同一族的做法）。
+
+    曾经这里涂的是**三列**，第三列是 `user.source`。那一列随三家 IM 整族作废由
+    `migrations/versions/0006_im_layer_removed` 撤掉（`IdentitySource` 枚举类一起删），
+    所以这条从「三列」改成「两列」而不是留着 `source = :o`——留着会撞
+    `no such column: source`，是当场红而不是静默放过（2026-12-15 实跑量到）。
     """
     ctx = _Ctx(db_session)
     ctx.session.execute(
-        text('UPDATE "user" SET status = :s, role = :r, source = :o WHERE id = :i'),
-        {"s": "ghostly", "r": "ghostly", "o": "ghostly", "i": ctx.user_id},
+        text('UPDATE "user" SET status = :s, role = :r WHERE id = :i'),
+        {"s": "ghostly", "r": "ghostly", "i": ctx.user_id},
     )
     ctx.session.expire_all()
 

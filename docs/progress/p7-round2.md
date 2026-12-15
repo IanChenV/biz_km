@@ -1,4 +1,4 @@
-# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b 已交付）
+# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b / A'-2 已交付）
 
 > 上一轮：`docs/archive/p7-round1.md.2026-12-15.md`（P7 第一轮，**整轮作废并归档**，停在步 A）；
 > 再往前 `docs/progress/p6-round5.md`（P6 第五轮，2026-12-15 整轮收口）。
@@ -29,11 +29,13 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
       落地后 `test_status_enum_only_grows_at_the_end` 成冗余，已同批摘掉；
       判据已跑：故意把一个 ENUM 挪一位，这次它**红了**（`test_no_enum_column_moves_a_live_value`），
       而等价比对仍绿——盲区复现与修复在同一发实验里各拿到读数
-- [ ] **步 A'-2** schema 与配置全清：新建 `0006_im_layer_removed`（DROP 两表列 + 三枚唯一约束 +
+- [x] **步 A'-2** schema 与配置全清：新建 `0006_im_layer_removed`（DROP 一表 + 八列 + 三枚唯一约束 +
       `user.source` 整列 + `knowledge_base.is_default` + `Platform` 枚举类 + `IdentitySource` 枚举类 +
       `Settings` 六项 `wecom_*`）；模型与迁移**必须同批**（事实：双流对拍让「删代码不删 schema」结构上不存在）；
-      `DocumentSource.ROBOT` 可摘（末尾）、`SessionChannel.ROBOT` **不许摘**（在中间）；
-      同批 `make env-example` 重生成（**要用户跑**，`.env*` 对我禁写禁读）
+      `DocumentSource.ROBOT` 可摘（末尾）、`SessionChannel.ROBOT` **不许摘**（在中间）—— **已交付**（读数在下）。
+      同批另修掉第二处盲区（折叠器把被 DROP 的列在**模型侧**也一起裁掉，见第 2 节）。
+      真库六发已在 scratch 库 `kb_p7r2` 跑绿并四发变异复验；**唯一没兑现的是 `make env-example`**
+      （`.env*` 对我禁写禁读，那一发红是待用户跑，不是待修代码）
 - [ ] **步 A'-3** 文档面：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」；
       `rules/http-entry.md` 的 `identity_source` 加第三档；`rules/migrations.md` 那批被钉死的算术
       （表数 / 列数 / 外键数 / 索引出行 / 「最宽索引」那句）**全部过期且自己不红任何东西**，要重算重跑；
@@ -55,7 +57,7 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 |---|---|---|
 | A'-1 | `test_job_chain_closed` / `test_process_worker` 那几处集合与字面量；`test_migrations`（`0006` 删档后）；两条按 `set(JobKind)` 大小说话的守卫 | 台账归档、`README` / `progress` / `CLAUDE.md` 现状段 |
 | A'-1b | 新的有序比对本身——**已故意弄红复验**：红只落在新闸，等价比对那侧当场复现了盲区 | `rules/migrations.md` 那句「怎么证」的口径（同批已改口）；`0005` 与两份 worker 用例里的四处旧名指针 |
-| A'-2 | 双流对拍（模型与迁移不同批必红）、`test_env_example.py`、枚举成员清点、`whoami` 泄露闸（若列动到） | `rules/migrations.md` 那批算术（**自己不红**）、`.env.example` 要用户生成 |
+| A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError` + 模板对拍仍等用户跑 `make env-example`）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
 | A'-3 | 无（纯文档） | `docs/api.md` 与代码同步那四处误标 |
 | B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
 | C' | `test_job_chain_closed` 根集、`test_api_docs` | 闭包深度上限与环检测的边界条件 |
@@ -273,3 +275,259 @@ grep -rn test_status_enum_only_grows_at_the_end docs/ tests/ src/ migrations/ .c
   登记不顺手修。
 - 本步零 `src/`、零 API 面、零迁移：head 仍是 `0005_job_rejected_status`，
   所以 `docs/api.md`、`_COMMIT_QUOTA` / `_CALLS` 那族门禁**不牵连**（不是漏了，是没有）。
+
+## 步 A'-2 的读数（2026-12-15，schema 与配置全清）
+
+阶段 0 的最后一格，也是本轮**唯一动 `src/` 写路径以外**的一格：一次 `DROP`，不是 `ADD`。
+计划 §10 三格里拍板的第二格（`user.source` 取整列删除）在这里兑现。
+
+### 1. 落地形状：一枚迁移 + 模型同批，13 个 `src/` 文件
+
+- 新 `migrations/versions/0006_im_layer_removed.py`（**244 行**，`down_revision = 0005`）。
+  upgrade 的方向就是删：`external_identity` 整表、八列（`tenant.wecom_corp_id` /
+  `user.wecom_userid` / `user.synced_at` / `user.source` / `department.external_dept_id` /
+  `department.is_partial` / `qa_session.external_key` / `knowledge_base.is_default`）、
+  三枚复合唯一、`document.source` 摘末尾的 `robot`。
+- **模型与迁移同批**，不是风格：`tests/test_migrations.py::test_migration_ddl_is_equivalent_to_model_ddl`
+  让「删代码不删 schema」结构上不存在（模型不再声明而迁移仍建，红在「多出来」那一侧；反过来也红）。
+  改到的模型文件：`db/models/{__init__,acl,content,enums,identity,job,qa}.py`。
+- 配置面：`core/config.py` 摘掉六项 `wecom_*`（**留了一段说明它曾在那儿**——老部署的
+  `.env` 里那六行不会自己消失，而 pydantic-settings 默认忽略未知键，所以它们是**静默在场**，
+  读起来像「还没接」而实际是「不再接」）；`tools/env_example.py` 摘掉那节的标题键
+  （字典按字段名 keyed，字段没了那一行不报错，只会让模板注释指向一个不存在的分节）。
+- 死代码：`Platform` 与 `IdentitySource` 两枚枚举类整类删（唯一消费者是刚被 DROP 的那些列）、
+  `identity.py:ROOT_DEPARTMENT_EXTERNAL_ID` 删常量。判据命令（**要排除旧 worktree**，
+  否则 `.claude/worktrees/{compose-mirror,p3-2b-claim,p3-2a-dirty-read}` 三份历史副本会被算成现役命中）：
+
+  ```
+  grep -rn --exclude-dir=worktrees "ROOT_DEPARTMENT_EXTERNAL_ID\|IdentitySource\|\bPlatform\b" src/ tests/ migrations/
+  ```
+
+- 散文改口六处（`crypto.py` / `models/acl.py` / `models/enums.py` 三处 / `models/job.py` /
+  `models/qa.py` / `services/ingest/intake.py` / `services/qanswer/records.py` /
+  `services/retrieval/principals.py`）：讲的都是「权限来源」与「三列 vs 两列」，
+  列被撤掉后不改口就是**活悬空指认**——`intake.py` 那句「`User.status / role / source` 三列
+  都是 `enum_column`」在 0006 之后指的是一个不存在的列，窄读的理由当场失效一半。
+- **`SessionChannel.ROBOT` 留在原地**（与 `DocumentSource.ROBOT` 同族而答案相反，
+  它在 `web, robot, api` 的中间）。`enums.py` 里因此新写了两段：类 docstring 讲「为什么不能摘」，
+  成员行上另挂一条注释点名会拦住它的那条闸（`test_no_enum_column_moves_a_live_value`）。
+
+### 2. 第二处盲区：`_AlterFold._relocate` 两侧共用一个 `cut`
+
+第一处盲区（ENUM 取值序）由 A'-1b 修掉。这一处是**本步现形的**，形状不同、根子同族：
+
+折叠器为了让「模型侧把新列渲染进 CREATE TABLE、迁移侧是独立 ALTER」对上，会把
+**本流后来 ADD 的列**从 CREATE TABLE 里摘掉再逐列比对。旧实现两侧共用一个 `cut` 集合，
+于是它**顺手把 `dropped` 也当成了两侧的公共裁剪口径**——被 `DROP COLUMN` 摘掉的列
+**在模型侧也被一起摘掉了**。后果：「迁移 DROP 了某列而模型仍声明那一列」是**绿的**，
+正是本步最该红的那一种写法（删代码不删 schema 的反向变体：删 schema 不删代码）。
+
+0001→0005 从不 DROP 列，所以这个缺陷空转到 0006 才现形。修法只改迁移侧那一刀：
+
+```
+cut = frozenset(name for name, _ in added)
+if specs:                      # specs 非空 = 迁移侧
+    cut = cut | self.dropped.get(table, frozenset())
+```
+
+**两半变异各自拿到读数**（同一发变异：0006 撤掉 `knowledge_base.is_default`，
+`content.py` 里把那一列声明回去）：
+
+| 折叠器 | 结果 | 含义 |
+|---|---|---|
+| 修好的（模型侧只砍 `added`） | **红**，`1 failed, 32 passed`，红话点名 `is_default` | 该红的红 |
+| 旧的（两侧共享 `cut`） | **绿**，`1 passed` | 盲区复现，与 A'-1b 那一次同形 |
+
+两处变异均已还原。**注意这一发的还原方式**见第 6 条。
+
+同批让折叠器认 `DROP TABLE` 这一形，并挂两条 `AssertionError` 守卫（与既有「认不出的形状一律炸」
+同一 doctrine）：撤掉的表**必须**先在本流里被建出来（否则「DROP 一张不认识的表」会被静默吃掉），
+以及**不能紧接着又建回来**（那是重建不是删除，走 `create_table` 那一族）。
+配五发用例钉住形状，其中一发点名边界：`test_a_dropped_table_the_model_still_declares_is_not_hidden`
+——模型仍声明 `external_identity` 时，迁移侧为它建的 CREATE TABLE **不许**被 hide 掉。
+`hides(statement)` 因此**只用在迁移侧**（`_migration_statements`），模型侧不接，
+方向不对称是刻意的：模型漏建一张表要红在「模型有而迁移没有」那一侧。
+
+另两处 `create_order_respects_foreign_keys` / `test_downgrade_undoes_everything_the_upgrade_creates`
+从「只认 CREATE」改成净集合语义（`position.pop(dropped)`、加表级反向断言）。
+**这里踩到一处真坑，值得单独记**：降级那半件原先复用了变量名 `dropped_in_upgrade`
+——同一个名字被表 / 列 / 约束三种主张绑过三次，于是表级那段**静默减不掉**（不报错，
+只是断言的对象一直是列集合）。改名 `tables_dropped_in_upgrade` 才红得出来。
+这一族是规矩 10「留痕不许静默」在测试自身上的翻版：一个复用掉的绑定比一个写错的判定更难查。
+
+### 3. 真库那一半：scratch 库 `kb_p7r2` 上的六发
+
+新 `tests/test_migrations_mysql.py`（**264 行**，默认 skip，受 `RUN_INTEGRATION` + 真 MySQL 双门控）。
+首跑 **6 passed / 4.77s**。六发按「写错了谁会静默」排序，主读数第一条：
+
+- `test_no_unique_index_is_left_alone_on_tenant_id`——**MySQL 的 `DROP COLUMN` 会把列从索引里摘掉而
+  不删索引**，三枚 `(tenant_id, X)` 复合唯一因此会塌成 `UNIQUE(tenant_id)`，
+  DDL 期**一声不响**，只在写第二行时撞 1062。修法是先 `drop_constraint(type_='unique')` 再
+  `drop_column`。这条判据扫**全库**而不是那三张表——将来谁再摘一个带复合唯一键的列，同一发照样红。
+  读数：**全库无 `UNIQUE(tenant_id)`**，口径 2 那条沉默语义没有兑现。
+- `test_the_dropped_constraint_leaves_the_surviving_keys`（反向，挡「撤过头」）：`user` 除主键外
+  只剩 `uq_user_tenant_username (tenant_id, username)`，逐字还在——那是步 B' 自建登录唯一的键。
+- `test_the_schema_at_head_is_the_expected_shape`、`test_the_enum_columns_kept_and_narrowed_read_back`、
+  `test_the_migrated_database_matches_the_model_metadata`（进程内 `alembic check`，
+  **本文件唯一一条「两边都不是我方生成的文本」的对拍**）、
+  `test_downgrade_to_base_empties_the_database`（因此本档对指定库是破坏性的，
+  **必须排在文件末尾**——前五发读的是「升完 head 之后库里是什么」）。
+
+**四发变异复验**（每发命中一道不同的闸，还原后复跑 **6 passed / 3.25s**）：
+
+| 变异 | 红在哪 |
+|---|---|
+| 库里加一枚只含 `tenant_id` 的 UNIQUE | 第 1 道（那条沉默语义） |
+| 摘掉 `uq_user_tenant_username` | 第 2 道（撤过头） |
+| 把 `document.source` 放宽回三档 | 第 4 道（ENUM 值域读回） |
+| 恢复时误写成 `default 'upload'`（模型没声明 server_default） | 第 5 道（`alembic check` 报 `[('modify_default', …)]`）|
+
+**最后一发是自伤而不是设计**：我在还原第三发时用 `default 'upload'` 重建那一列，
+而模型侧的 `document.source` 只有 ORM 侧 `default=`、没有 `server_default`，
+于是 `test_the_migrated_database_matches_the_model_metadata` 当场红。
+**它恰好是这条闸该抓的那一族**（「库里写住了一个模型不认识的东西」），所以读数保留——
+修法是 `alter table document modify column source enum('upload','manual') not null;`，不带 default。
+
+### 4. head 之后的库形状现量（并否证 `rules/migrations.md` 那批算术）
+
+现量：**21 张表 / 245 列**（含 `alembic_version`；仅模型表 20 / 244）、**31 个外键**、
+`information_schema.statistics` 出行 **135** 而 `count(distinct table_name, index_name)` **106**、
+最宽索引降到**三列**（三枚并列：`acl_grant.uq_acl_grant_document_principal`、
+`document_acl.uq_document_acl_document_principal`、`document_acl.ix_document_acl_tenant_principal`）。
+
+这批数把 `rules/migrations.md` 里五条在册主张**当场证否**（不是「漂移」，是本步撤了对象）：
+「22 张 / 261 列」「22 / 262」「32 外键」「112 distinct / 147 statistics」、
+以及那句「最宽的是 `external_identity.uq_external_identity_scope` 四列」——
+那张表已整张 DROP。**重算与改口归步 A'-3**，本步只留现量数与判据：
+
+```
+uv run pytest tests/test_migrations_mysql.py -q --no-cov -rs   # 需 RUN_INTEGRATION=1 + MYSQL_* 指到 kb_p7r2
+```
+
+### 5. `test_mainline_stack_server.py` 的字面量改口——**继承来的，不是复核来的**
+
+那一档 `test_the_database_under_test_is_the_migrated_one` 钉的是四个冻结字面量
+（表数 / 列数 / `alembic_version` / `ingest_job.kind` 的 ENUM 定义串），0006 之后必须改口否则它红。
+**但本步没有在四样前置的隔离栈上复跑那一档**——新字面量的出处是第 3 节那座 scratch 库，
+不是 `make up-local-stack` 那座。这一点写在用例 docstring 里，也要写在这里：
+**别把这句读成「L1 已复核」**。它仍是替身级改口 + 另一座库的读数，等收口那一格再跑。
+
+### 6. 一处**自我制造的**还原事故（教训，不是产品事实）
+
+第 2 节那发变异要还原 `src/kb/db/models/content.py` 时，我用了 `git checkout -- <文件>`。
+它退的是 **HEAD**，不是「变异之前那一刻」——于是连同本步在该文件的 A'-2 改动一起抹掉了
+（`KnowledgeBase.is_default` 那段四行说明）。已按逐字内容改回，并用
+`git diff --stat`（该文件 4 insertions / 2 deletions）+ `make lint` +
+`tests/test_migrations.py` 33 passed 三件复验。
+
+**规矩**：撤自己刚下的变异要用**反向 Edit**，不要用 VCS 回滚——
+`git checkout --` 撤销的是「该文件本轮的全部改动」，而工作树里同时住着本轮改动与变异。
+这条与 A'-1 第 2 节那句「`git revert` 会错收回三件东西」是同一族教训的不同尺度。
+
+### 7. 一处**既有**的量具污染（本步撞到，非本步引入）
+
+`uv run pytest tests/test_migrations.py tests/test_db_content.py -q` 会红一发
+`test_current_version_pointer_is_nulled_when_version_deleted`（`assert 1 is None`），
+而两份文件各自单跑全绿（21 passed / 33 passed）。**在 HEAD（`6c2c8b4`，不含本步改动）上同样红**：
+
+```
+git worktree add -q --detach /tmp/x HEAD
+cd /tmp/x && PYTHONPATH=src <仓内 venv>/bin/python -m pytest \
+  "tests/test_migrations.py::test_no_table_is_left_out_of_the_migration" \
+  "tests/test_db_content.py::test_current_version_pointer_is_nulled_when_version_deleted" -q --no-cov
+```
+
+**已定位到机制**（不是「次序敏感」一句含糊话）：`tests/test_migrations.py` 里那几发跑
+`Base.metadata.create_all(mock_engine)`（MySQL 方言）时，SQLAlchemy 会为 `use_alter=True` 的约束
+把该 `ForeignKeyConstraint` 对象的 `_create_rule` 就地设成
+`_CreateDropBase._create_rule_disable` 并**永不还原**——`Base.metadata` 是**进程内全局**的，
+于是**此后**任何一次 `create_all`（含 `conftest.py` 里那枚内存 SQLite 夹具）都不再渲染
+`fk_document_current_version`，`ON DELETE SET NULL` 当场不存在。探针两次读 `document` 的
+`sqlite_master.sql` 逐字对照：干净进程里那条内联外键在，跑过 mock 之后它没了。
+走 `use_alter` 的**只有这一枚外键**（判据 `grep -rn "use_alter=True" src/ migrations/` ⇒ 两处，
+`db/models/content.py` 声明 + `migrations/versions/0001_initial.py` 同形重述，是同一个约束的两份写法），
+所以受害者只有这一发用例——但**同一夹具的其它用例从此失去这条外键的兜底**，只是今天没有用例依赖它。
+
+`make test` 看不见它是因为**文件名字序**：`test_db_content.py` 排在 `test_migrations.py` 之前。
+**本步不修**（它是既有缺陷，混进 A'-2 会让「schema 全清」这笔提交里分不清哪条红是本步造成的，
+与 A'-1 那句「三格不合并提交」同一理由）。**在册待修**：修法要么给 mock 那一发用完之后复原
+`_create_rule`，要么把模型侧的 DDL 生成搬进一份 `MetaData` 副本；两种都要配一条
+「跑过迁移侧渲染之后再建一次 SQLite」的用例，否则它是靠字序活着的。
+
+### 8. 基线数（独占工作树那一通已跑）
+
+`make test` 在全部文档落完之后独占跑了一通（工作树无并发改动，规矩 24）：
+**5470 passed / 1 failed / 21 skipped / 63 warnings / 94.33s**。那唯一一发红是
+`test_env_example.py::test_the_committed_template_matches_the_generator`——
+`.env.example` 由 `Settings` 反向生成而该文件对我禁写，**等用户跑 `make env-example`**，
+不是待修的代码。差额与 A'-1b 那通（5472 / 20）**逐条对得上**：
+
+```
+5472  A'-1b
+  +6  tests/test_migrations.py  27 → 33（第 2 节那批新闸与自测）
+  -2  tests/test_db_identity.py 12 → 10（ExternalIdentity 那两发的对象已不存在）
+  -1  tests/test_db_ops.py      20 → 19（test_web_sessions_may_have_null_external_key；
+      同一条 NULL 语义仍由 test_db_acl.py::test_everyone_placeholder_cannot_be_duplicated 钉着，
+      删的是用例不是事实——该文件 docstring 已写明）
+  -4  tests/test_env_example.py  _CREDENTIALS 10 → 6（摘掉四枚 wecom_* 凭据位）
+  -1  唯一那发红从 passed 挪进 failed
+= 5470 passed / 1 failed，skip 20 → 21（新文件的模块级 skip）
+```
+
+`make lint` 绿；`make type` 的射程**不含 `tests/`**（那条命令是 `mypy src`），
+所以本步新增两份测试文件**没被类型检查过**——同 A'-1b 第 4 节那句，别把「type 绿」读宽。
+
+### 9. 未验 / 在册（别读成已做）
+
+- **ENUM 摘末尾值的「序号不动」这一半没有拿历史行验过**。`kb_p7r2` 现状已现量（判据见下），
+  `document` / `user` / `tenant` / `ingest_job` **四表全 0 行**、`alembic_version` =
+  `0006_im_layer_removed`、`document.source` 的 `column_type` = `enum('upload','manual')`。
+  所以第 3 节那条 ENUM 读数是**形状侧的**（列定义回到两档），不是「先塞一行 `robot` 再摘末尾再读回来」。
+  口径 4 那句「库里已有被摘那一档的行 ⇒ strict 撞 1265 / 非 strict 折成空串」
+  同样只在有行的库上量得到。真上线前这一列要先 `count(*)` 一次——
+  **这句话今天仍只在迁移 docstring 里，没有用例兑着**。现量判据（不读 `.env`，凭据走容器自身 env）：
+
+  ```
+  docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e \
+    "select version_num from kb_p7r2.alembic_version; \
+     select \"document\", count(*) from kb_p7r2.document; \
+     select column_type from information_schema.columns \
+       where table_schema=\"kb_p7r2\" and table_name=\"document\" and column_name=\"source\";"'
+  ```
+- **`test_mainline_stack_server.py` 的四个字面量是继承来的**（第 5 节）：出处是 `kb_p7r2`，
+  不是四样前置齐备的那座隔离栈。那一档本步**没跑**。
+- **`.env.example` 未重生成**（等用户跑 `make env-example`，那一发红就是它）。
+  连带一句要留在册面：老部署的 `.env` 里那六行 `wecom_*` 不会自己消失，pydantic-settings 默认忽略未知键，
+  所以它们是**静默在场**——`config.py` 那段说明是唯一的记号，没有闸会红。
+- **第 2 节那处折叠器盲区修的是判据，不是全清**：`DROP COLUMN` 之后模型侧仍声明 → 现在红；
+  但「模型侧改了列名而迁移只 DROP 旧名」这类**改名**形状今天仍不在射程内
+  （`ALTER ... CHANGE` 那条在 A'-1b 就是「刻意报错而不是跳过」，接住它得先决定改名那一半归谁）。
+- **第 7 节那处 `_create_rule` 污染在册未修**，判据与两种修法写在 `rules/migrations.md` 新增那条里。
+- **`rules/migrations.md` 那批算术仍是旧数**（22 张 / 261 列 / 32 外键 / 112 distinct / 147 statistics /
+  「最宽的是 `external_identity.uq_external_identity_scope` 四列」）——第 4 节已现量证否，
+  **重算归 A'-3**，本步只补了两条新的判据条目（`_create_rule` 污染、裁剪集不对称）。
+  同一批要接的还有 `docs/api.md` 余下的 IM/机器人行、README 起栈一节与那张断掉的阶段表（A'-1 第 6 节登记的）。
+- **计划里那句「三枚按字面量点名 IM 的 AST 闸」被本步自己的 grep 否证**，A'-3 因此**没有这一格**：
+  `tests/test_model_access_wiring_closed.py` 这个文件不存在（`git grep ... HEAD -- tests/` 也零命中，
+  不是本步删的），那两枚闸名 `test_the_wecom_namespace_is_confined_to_two_places` /
+  `test_the_wecom_user_id_keys_are_filtered_at_one_call_site` 全仓零命中，
+  `_IDENTITY_STEMS` 住在 `src/kb/services/agent/gate.py` 并由 `tests/test_agent_gate.py` 钉着，
+  **不在** `test_agent_layering.py`。这是「计划把待查项写成已定项」的形状，与第 5 节那条同族——
+  写下的名字没有一条跑过判据。**本步的现量残留**（三条命令，别只看数）：
+  `grep -rn "wecom" src/` → 3 行，全是讲「这里曾经有六项」的历史注释（`tools/env_example.py` 一枚、
+  `core/config.py` 两枚），不是活引用；`grep -rn "wecom" tests/` → 5 行 / 4 个文件，其中
+  `tests/migrations_enum_support.py` 那两行是**冻结的 0001 锚**（`SCHEMA_0001_ENUMS` 必须保留 0001 的
+  取值与声明序，改成现在时反而是坏），其余三行是历史注释与本步第 3 节自己的读数文本；
+  `grep -rn "wecom" migrations/` → 15 行，分成 `0001_initial.py` 5 行（初始 schema 本体，不动）与
+  `0006_im_layer_removed.py` 10 行（DROP 清单 + downgrade 重述，本步产物）。
+  **所以「IM 字面量已全清」这句不成立**，成立的是「活引用已全清，字面量只留在锚点、历史文本与本步产物里」。
+- **`tests/test_migrations.py` 现在 1541 行**（A'-1b 收口时 1341，本步净 +200），
+  用户级 800 行上限的债继续加深，拆分仍未做（同 A'-1b 第 5 节那条）。
+- 覆盖率数本步**不取**：按轮取数排在收口那一格（`kb-round-closure`），且那一通要独占工作树——
+  第 8 节那一通是 `make test`，不带 `--cov` 口径的行表。
+- **scratch 库 `kb_p7r2` 留在主栈 `kb-mysql` 容器里未删**：拆栈授权只含核残留与临时产物 `rm -P`，
+  删库要用户明说。**容器现量只有两枚业务库**（`SHOW DATABASES` ⇒
+  `information_schema / kb / kb_p7r2 / mysql / performance_schema / sys`）——P6 第四/五轮那两枚 `kb_p6r4` / `kb_p6r5`
+  已于 2026-12-15 由用户处置掉，**而那次处置没提交进仓**，所以 `CLAUDE.md` 现状段那句
+  「三枚 scratch 库仍住在主栈未删」与实况不符。本轮不改它（那句话记的是第五轮收口时的状态），
+  在这里登记现量：**下一轮要复现并发读数，起点是升 `kb`（停在 `0001`，落后 head 五枚）或新建带轮次锚点的库名。**

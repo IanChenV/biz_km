@@ -150,7 +150,7 @@ def test_label_assignment_cannot_target_both(db_session) -> None:
     tenant = make_tenant(db_session)
     label = make_label(db_session, tenant, "ops", "运维")
     holder = make_user(db_session, tenant, "u1")
-    dept = make_department(db_session, tenant, 100, "平台部")
+    dept = make_department(db_session, tenant, "平台部")
 
     db_session.add(LabelAssignment(label_id=label.id, tenant_id=tenant.id, user_id=holder.id))
     db_session.flush()
@@ -180,8 +180,8 @@ def test_label_assignment_may_span_departments(db_session) -> None:
     """一个标签打在多个部门上是正常用法（同一职责条线），不能误当重复。"""
     tenant = make_tenant(db_session)
     label = make_label(db_session, tenant, "hrbp", "人力伙伴")
-    first = make_department(db_session, tenant, 101, "一部")
-    second = make_department(db_session, tenant, 102, "二部")
+    first = make_department(db_session, tenant, "一部")
+    second = make_department(db_session, tenant, "二部")
 
     db_session.add(LabelAssignment(label_id=label.id, tenant_id=tenant.id, department_id=first.id))
     db_session.add(LabelAssignment(label_id=label.id, tenant_id=tenant.id, department_id=second.id))
@@ -267,7 +267,7 @@ def test_the_real_writer_output_satisfies_the_declared_constraints(db_session) -
     tenant = make_tenant(db_session)
     kb = make_kb(db_session, tenant, "hr")
     author = make_user(db_session, tenant, "uploader")
-    dept = make_department(db_session, tenant, 42, "平台部")
+    dept = make_department(db_session, tenant, "平台部")
     document = make_document(
         db_session,
         tenant,

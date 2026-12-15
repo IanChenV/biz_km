@@ -151,11 +151,17 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-**P7 第二轮已于 2026-12-15 开册，步 A'-1 与 A'-1b 已交付**（替身级，基线 **5472 passed / 20 skipped**；
-上一格 A'-1 那通是 5470 / 20，与本通差额 +2 恰好等于 A'-1b 的 ±（摘一枚单族守卫、加三条闸），逐条对得上。
-5470 那一通与下面第五轮的两个数**逐字相同但是另一次独立测量**，别读成「回到 AE 基线」：
-它的差额是按「摘掉步 A 新增的三发」逐条对上的，台账那节写明同数不同因；
-台账 `docs/progress/p7-round2.md`）。
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 已交付**（替身级 + 一笔真库读数，
+基线 **5470 passed / 1 failed / 21 skipped**：唯一那发红是
+`test_env_example.py::test_the_committed_template_matches_the_generator`，等用户跑 `make env-example`
+（`.env.example` 只由它生成、对我禁写），**不是待修的代码**。与上一格 A'-1b 那通（5472 passed / 20 skipped）
+的差额按 `+6 −2 −1 −4 −1` 逐条对上——`tests/test_migrations.py` 27→33（新闸与量具自测）、
+`tests/test_db_identity.py` 12→10 与 `tests/test_db_ops.py` 20→19（撤掉的用例其对象已不存在）、
+`tests/test_env_example.py` 摘掉四枚 `wecom_*` 凭据位、那一发从 passed 挪进 failed；
+skip 的 +1 是新真库文件的模块级跳过。**三格都量到 5470 passed 而原因各不相同**：A'-1 那通讲的是
+「摘掉步 A 新增的三发」，A'-1b 是「摘 1 加 3」落到 5472，本通是「5472 + 6 − 7 − 1」；
+它与下面 P6 第五轮步 AE 的两个数逐字相同也**不是回归**——别读成「回到 AE 基线」，
+两次独立测量撞同一个数是巧合，对账写在台账 A'-1 第 5 节与 A'-2 第 8 节；台账 `docs/progress/p7-round2.md`）。
 这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
 「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
 通讯录同步、变更回调、机器人入口**整族作废**，不是延后、不是换一家。P7 第一轮（原「企微通讯录同步先行」）
@@ -182,12 +188,27 @@ make env-example # 由 Settings 反向生成 .env.example
 等价比对那侧当场复现盲区、摘末尾那半未被点名——新闸不过紧。口径的 canonical 在
 `rules/migrations.md`「ENUM 的取值序不在等价比对的射程内」那节；仍**不在射程**的是
 `server_default` 的字面序、以及「库里已有被摘那一档的行 ⇒ 降级撞 1265」那离线看不见的一半。
-仍未交付的是 A'-2（schema 与配置全清：`user.source` 整列、
-`knowledge_base.is_default`、`Platform` / `IdentitySource` 两枚枚举类、Settings 六项 `wecom_*`；
-**`DocumentSource.ROBOT` 可摘、`SessionChannel.ROBOT` 不许摘**——MySQL ENUM 存序数，同族两列答案相反，
-而「摘末尾这一发在新闸下走得通」已由 A'-1b 那次变异当场量到；
-模型与迁移**必须同批**，双流对拍让「删代码不删 schema」结构上不存在）、A'-3（`rules/{acl,http-entry,migrations}.md`
-改口重算，其中 migrations 那批被钉死的算术**全部过期且自己不红任何东西**）、B'（自建登录：`hashlib.scrypt`
+**步 A'-2 清的是那次裁定留下的 schema 残留**（2026-12-15，一枚 `0006_im_layer_removed`，
+**模型与迁移同批**——双流对拍让「删代码不删 schema」结构上不存在）：`external_identity` 整表、
+八列（`tenant.wecom_corp_id` / `user.{wecom_userid,synced_at,source}` /
+`department.{external_dept_id,is_partial}` / `qa_session.external_key` / `knowledge_base.is_default`）、
+三枚 `(tenant_id, X)` 复合唯一、`Platform` 与 `IdentitySource` 两枚枚举类、`Settings` 六项 `wecom_*` 一并撤掉；
+`DocumentSource.ROBOT` 摘末尾值，而 `SessionChannel.ROBOT` **留在原地不许摘**——同族两列答案相反，
+判据是声明序里的位置而不是「还有没有人用」。**真库六发已跑绿并四发变异复验**
+（`tests/test_migrations_mysql.py`，scratch 库 `kb_p7r2`，默认 skip）：主读数是否证 MySQL 那条沉默语义——
+`DROP COLUMN` 把列从索引里摘掉而**不删索引**，漏写 `drop_constraint` 的下场是库里留下 `UNIQUE(tenant_id)`、
+DDL 期一声不响、只在写第二行时撞 1062。同批**修掉第二处盲区**：折叠器旧版两侧共用一个裁剪集，
+于是「迁移 DROP 某列而模型仍声明那一列」是**绿的**（0001→0005 从不 DROP 列，所以它空转到 0006 才现形），
+修好红 / 旧版绿两半各拿到变异读数。**两件当场判掉**：计划预判「whoami 泄露闸会红」是**预判错**——
+那道闸按响应字段名 keyed，撤列动不到它；**一处既有的量具污染定位到机制而未修**（模型侧那次 mock
+`create_all` 就地改**共享**的 `ForeignKeyConstraint._create_rule` 且永不还原 ⇒ 此后任何一次 `create_all`
+都不再渲染 `fk_document_current_version`，`make test` 靠**文件名字序**把它掩盖掉；
+HEAD 上同样红，所以不是本轮回归；在册待修，canonical 在 `rules/migrations.md`）。
+head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出行 135 而 distinct 106**，
+它**当场证否** `rules/migrations.md` 里五条在册算术（含那句「最宽的是 `external_identity.uq_external_identity_scope`
+四列」——那张表已整张 DROP，最宽降到三枚并列的三列索引）。
+仍未交付的是 A'-3（`rules/{acl,http-entry,migrations}.md` 改口重算，其中 migrations 那批被钉死的算术
+**全部过期且自己不红任何东西**，要接的正是上面那批现量数）、B'（自建登录：`hashlib.scrypt`
 零新依赖，本机单次 0.074s，**同时是 DoS 放大系数**；服务端会话而**不用 JWT**——JWT 撤不回，而这个产品刚在
 「撤销立刻可见」上花过本钱；`identity_source` 加第三档而**接缝不动**）、C'（`services/roster/` + 四枚端点）、
 D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的**唯一**兑现方）、收口两档串链。

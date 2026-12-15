@@ -180,8 +180,8 @@ def seed_corpus(
     depts: dict[str, Any] = {}
     owners: dict[str, Any] = {}
     askers: dict[str, Any] = {}
-    for index, identity in enumerate(IDENTITIES, start=1):
-        dept = f.make_department(session, tenant, 100 + index, identity)
+    for identity in IDENTITIES:
+        dept = f.make_department(session, tenant, identity)
         depts[identity] = dept
         # 每个身份造**两个人**：owner 是文档上传者，asker 只靠部门基线看得见。
         # 只有 owner 的话，「看得见」可能来自 `user:<owner>` 那一支，档位基线那一条支路

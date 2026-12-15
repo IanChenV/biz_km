@@ -179,8 +179,8 @@ def world(
     with conns.session_factory() as scope:
         tenant = f.make_tenant(scope, _SLUGS[0])
         kb = f.make_kb(scope, tenant, slug="handbook")
-        owner_dept = f.make_department(scope, tenant, 7201, "财务部")
-        odd_dept = f.make_department(scope, tenant, 7202, "无关部门")
+        owner_dept = f.make_department(scope, tenant, "财务部")
+        odd_dept = f.make_department(scope, tenant, "无关部门")
         admin = f.make_user(
             scope, tenant, "l1api-admin", role=UserRole.KB_ADMIN, primary_dept_id=owner_dept.id
         )

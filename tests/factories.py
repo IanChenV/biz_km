@@ -40,13 +40,17 @@ def make_user(session: Session, tenant: Tenant, username: str, **kwargs: object)
 def make_department(
     session: Session,
     tenant: Tenant,
-    external_id: int,
     name: str,
     parent: Department | None = None,
 ) -> Department:
+    """自建部门：名字 + 父子链，没有任何「外部 ID」列（`0006_im_layer_removed` 撤掉了）。
+
+    第三个参数曾经叫 `external_id`，落 `department.external_dept_id`；那一列随三家 IM 整族作废，
+    所以这里少了一个位置参数，46 处调用点各删掉一个实参——**同一租户内重名部门今天不报错**
+    （`department` 只剩自增主键唯一），别把这读成「工厂漏传了键」。
+    """
     dept = Department(
         tenant_id=tenant.id,
-        external_dept_id=external_id,
         name=name,
         parent_id=parent.id if parent else None,
         level=1 if parent is None else parent.level + 1,

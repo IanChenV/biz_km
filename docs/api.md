@@ -723,7 +723,7 @@ curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | `mime_type` | string \| null | 探测出的 MIME（声明值只作探测证据，不入库） |
 | `size_bytes` | int \| null | 原件字节数 |
 | `file_sha256` | string \| null | 原件摘要。已由上传回执对外，这里带上不新增暴露面 |
-| `source` | string | `upload` / `manual` / `robot`（后两档今天零写者，`robot` 属 P8） |
+| `source` | string | `upload` / `manual`（后者今天零写者——手工创建文档的写端属后续轮）。曾有第三档 `robot`，2026-12-15 随三家 IM 与机器人入口整族作废，由 `0006_im_layer_removed` 同时从枚举与列定义里摘掉；它在声明序的**末尾**，所以摘它不动任何存活取值的序号，已落库的行仍读对（`SessionChannel.ROBOT` 在中间，答案相反，判据见 `db/models/enums.py`）|
 | `acl_level` | string | `private` / `department` / `public`；今天恒 `department`——改档位的写端属后续轮 |
 | `status` | string \| null | **现役版**的进展：`pending` / `parsing` / `indexing` / `ready` / `failed` / `stale`。词汇表与上传回执的 `status` **同一套**（`VersionStatus`，不是 `DocumentStatus`）；`pending` 是列默认值，受理通路直接写 `parsing` |
 | `version_no` | int \| null | 现役版版本号 |

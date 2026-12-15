@@ -207,6 +207,14 @@ _ALTER_DROP_INDEX = re.compile(r"\AALTER TABLE `?(\w+)`? DROP INDEX `?(\w+)`?\Z"
 #: 都撞不上 `CONSTRAINT` 这个词，所以不必先分辨两者）
 _CONSTRAINT_ITEM = re.compile(r"\ACONSTRAINT\s+`?(\w+)`?", re.IGNORECASE)
 
+#: 0006 的第一形：整表撤掉。它的净效果是「这张表在 head 之后不存在」，所以迁移侧为它
+#: 建的 CREATE TABLE 与建在它列上的索引一并从比对里摘掉（口径见 `_AlterFold`）。
+_DROP_TABLE_SQL = re.compile(r"\ADROP TABLE\s+`?(\w+)`?\Z", re.IGNORECASE)
+#: `CREATE INDEX ix_t_col ON t (col)`——表名在第二处，取它才知道这条索引属于谁
+_CREATE_INDEX_TARGET = re.compile(
+    r"\ACREATE\s+(?:UNIQUE\s+)?INDEX\s+`?\w+`?\s+ON\s+`?(\w+)`?", re.IGNORECASE
+)
+
 #: 列表项 / 列定义的第一个标识符，即列名（约束项的首词是 `CONSTRAINT` 或 `PRIMARY`，
 #: 与任何列名都不会撞上，所以按首词判定位置时不需要区分两者）
 _LEADING_IDENT = re.compile(r"\A`?(\w+)`?")
@@ -221,6 +229,24 @@ def _column_name(declaration: str) -> str:
     if match is None:
         raise AssertionError(f"读不出列名：{declaration[:120]!r}")
     return match.group(1)
+
+
+#: `ALTER TABLE` 的表名——四条既有列级/约束级正则各自都带这个捕获组，
+#: 但 `hides()` 要的是「任何一条 ALTER」，不能只认折叠器认识的那几种形状
+_ALTER_TABLE_HEAD = re.compile(r"\AALTER TABLE `?(\w+)`?", re.IGNORECASE)
+
+
+def _statement_table(statement: str) -> str:
+    """这条语句作用在哪张表上；不是表级语句（`SET` / `INSERT` / 裸约束项）返回空串。
+
+    给 `DROP TABLE` 的折叠用：撤一张表要连带撤掉它的 CREATE TABLE、建在它上面的索引，
+    以及任何指向它的 ALTER——留下其中任何一条，比对就红在「迁移多几条语句」而不是「漏撤一张表」。
+    """
+    for pattern in (_CREATE_TABLE_HEAD, _CREATE_INDEX_TARGET, _ALTER_TABLE_HEAD, _DROP_TABLE_SQL):
+        match = pattern.match(statement)
+        if match is not None:
+            return match.group(1)
+    return ""
 
 
 def _clean_statements(raw: Sequence[str]) -> list[str]:
@@ -312,11 +338,15 @@ class _AlterFold:
     dropped_constraints: dict[str, frozenset[str]]
     #: 表 -> 被 `MODIFY` 就地换掉定义的列，`{列名: ALTER 里的列定义文本}`（同名后写覆盖先写）
     modified: dict[str, dict[str, str]]
+    #: 被整表 `DROP TABLE` 撤掉的表名。它的净效果是「这张表在 head 之后不存在」，
+    #: 所以迁移侧为它建的 CREATE TABLE、建在它列上的索引、以及那条 DROP 本身一并从比对里摘掉
+    dropped_tables: frozenset[str]
 
     @classmethod
     def from_migration(cls, raw: Sequence[str]) -> _AlterFold:
         statements = _clean_statements(raw)
         inline = _inline_constraints(statements)
+        dropped_tables = cls._dropped_tables(statements)
         order: dict[str, dict[str, str]] = {}
         dropped: dict[str, set[str]] = {}
         added_constraints: dict[str, dict[str, str]] = {}
@@ -380,7 +410,40 @@ class _AlterFold:
             {table: tuple(entry.items()) for table, entry in added_constraints.items()},
             {table: frozenset(names) for table, names in dropped_constraints.items()},
             modified,
+            frozenset(dropped_tables),
         )
+
+    @staticmethod
+    def _dropped_tables(statements: Sequence[str]) -> set[str]:
+        """扫出被 `DROP TABLE` 撤掉的表，并守住「折叠器知道它在删什么」。
+
+        两道守卫与 `DROP INDEX` 那条同一 doctrine（静默吃掉一条不认识的语句正是假绿的入口）：
+        撤的必须是本流先前建过的表；建之后又撤、撤之后又建同名表则不折——那种「先撤再建」
+        是重建而不是删除，被重建那张表的形状必须回到比对里，谁的位置算数不该由折叠器定。
+        """
+        built: set[str] = set()
+        dropped: set[str] = set()
+        for statement in statements:
+            create = _CREATE_TABLE_HEAD.match(statement)
+            if create is not None:
+                table = create.group(1)
+                if table in dropped:
+                    raise AssertionError(
+                        f"{table} 先被 DROP TABLE 又被 CREATE TABLE：这是重建而不是删除，"
+                        "折叠器只会把两张表的语句一并摘掉，那正是「表还在而比对里没有」的假绿"
+                    )
+                built.add(table)
+                continue
+            drop = _DROP_TABLE_SQL.match(statement)
+            if drop is not None:
+                table = drop.group(1)
+                if table not in built:
+                    raise AssertionError(
+                        f"{statement[:160]!r} 撤掉的 {table} 从未在本流里建出来。"
+                        "折叠器不知道它在删什么，静默放过就等于允许「迁移删了模型仍声明的表」"
+                    )
+                dropped.add(table)
+        return dropped
 
     def folds_away(self, statement: str) -> bool:
         """该语句已被折进 CREATE TABLE，不再作为独立语句参与比对。"""
@@ -390,7 +453,18 @@ class _AlterFold:
             or _ALTER_MODIFY_COLUMN.match(statement)
             or _ALTER_ADD_UNIQUE.match(statement)
             or _ALTER_DROP_INDEX.match(statement)
+            or _DROP_TABLE_SQL.match(statement)
         )
+
+    def hides(self, statement: str) -> bool:
+        """这条语句属于一张被 `DROP TABLE` 撤掉的表，因此不参与比对（**只作用在迁移侧**）。
+
+        与列级/约束级刻意同一条不对称：模型侧不折。模型若还声明这张表，比对立刻红在
+        「模型有而迁移没有」那一侧——「删代码不删 schema」与「删 schema 不删代码」
+        两个方向都不许被折叠器洗掉，而本函数只在 `_migration_statements` 里被调用。
+        """
+        table = _statement_table(statement)
+        return bool(table) and table in self.dropped_tables
 
     def for_model(self, table: str, items: list[str]) -> list[str]:
         return self._relocate(table, items, specs=False)
@@ -451,8 +525,19 @@ class _AlterFold:
         return [*kept, *[item for name, item in added if name not in cut]]
 
     def _relocate(self, table: str, items: list[str], *, specs: bool) -> list[str]:
+        """把列级 ALTER 折进 CREATE TABLE 的列表项。
+
+        **两侧砍的不是同一批列名**：迁移侧砍「加过又撤、或本流撤掉」的（`added | dropped`，
+        即该表在 head 之后的真实列集），模型侧只砍 `added` 的（借 ALTER 的顺序挪位置）。
+        被 `DROP COLUMN` 撤掉的列因此**留在模型侧**——模型若还声明它，两侧就差一条，红。
+        2026-12-15 步 A'-2 之前这里两侧共用一个 `cut`，于是「迁移删了列而模型还声明」是绿的：
+        那正是本门禁最不该放过的一维（`rules/migrations.md` 那句「模型侧不折约束」同一条理由），
+        而 0001→0005 从不 `DROP COLUMN`，`dropped` 恒空，所以它一直空转到 0006 才现形。
+        """
         added = self.added.get(table, ())
-        cut = frozenset(name for name, _ in added) | self.dropped.get(table, frozenset())
+        cut = frozenset(name for name, _ in added)
+        if specs:
+            cut = cut | self.dropped.get(table, frozenset())
         if not cut:
             return items
         own: dict[str, str] = {}
@@ -540,10 +625,15 @@ def _migration_statements(migration_ddl: Sequence[str], fold: _AlterFold) -> lis
     """迁移流里含 alembic 自己的版本表与 INSERT/UPDATE，与被检对象无关。
 
     列级与唯一约束的 ALTER 已被折叠进 CREATE TABLE，不再作为独立语句出现
-    （否则两侧数量必然不等）。
+    （否则两侧数量必然不等）；被 `DROP TABLE` 撤掉的那张表整条通路也不出现
+    （0006 起，**只有迁移侧**——模型侧仍只拿自己声明的那批表去比）。
     """
     stripped = [chunk for chunk in migration_ddl if "alembic_version" not in chunk]
-    visible = [item for item in _clean_statements(stripped) if not fold.folds_away(item)]
+    visible = [
+        item
+        for item in _clean_statements(stripped)
+        if not fold.folds_away(item) and not fold.hides(item)
+    ]
     return _statements(visible, fold.for_migration)
 
 
@@ -644,11 +734,86 @@ def test_folding_does_not_hide_a_column_spec_drift() -> None:
 
 
 def test_folding_applies_to_dropped_columns_too() -> None:
-    """`DROP COLUMN` 之后模型里不该再有那一列（0003 那类「删列」revision 的形状）。"""
-    model_side, migration_side = _widget_alongside(_WIDGET_MODEL, _DROP_NOTE)
+    """`DROP COLUMN` 的净效果是那一列在 head 之后不存在，**且只折迁移侧**（0006 起的形状）。
+
+    正例：模型也撤掉了那一列，两侧仍然逐字符相等。没有它，「根本不折」的实现（变异试验过）
+    也能让下面那条 drift 用例通过——那条只断言「不等」。
+    """
+    model_side, migration_side = _widget_alongside(_WIDGET_CREATE, _DROP_NOTE)
     assert model_side == migration_side
     assert len(model_side) == 1
     assert "note" not in model_side[0]
+
+
+def test_folding_does_not_hide_a_dropped_column_the_model_still_declares() -> None:
+    """迁移 `DROP COLUMN` 而模型仍声明那一列，**必须红**——这是「删 schema 不删代码」。
+
+    2026-12-15 步 A'-2 之前本文件是绿的：`_relocate` 两侧共用一个 `cut`，于是被迁移撤掉的列
+    也从**模型侧**的 CREATE TABLE 里被摘走，两侧同时缺失即假绿。这与约束那一维的既有 doctrine
+    （「模型侧不折，否则『模型漏了某条约束』会让两侧同时消失」）本来就相反，而 0001→0005 从不
+    `DROP COLUMN`，`dropped` 恒空，所以它一直空转到 0006 才现形。0006 一撤八列，
+    这道闸同时管住「漏删模型里的列」与「漏删迁移里的列」两个方向。
+    """
+    model_side, migration_side = _widget_alongside(_WIDGET_MODEL, _DROP_NOTE)
+    assert model_side != migration_side
+    assert "note" in model_side[0]
+    assert "note" not in migration_side[0]
+
+
+#: `DROP TABLE` 自测用的表与索引：撤整表时它建过的每条语句都得跟着消失
+_WIDGET_TWO_COLUMNS = "CREATE TABLE widget (id INTEGER NOT NULL, note VARCHAR(64) NOT NULL)"
+_WIDGET_INDEX = "CREATE INDEX ix_widget_note ON widget (note)"
+_DROP_WIDGET = "DROP TABLE widget"
+_GADGET_CREATE = "CREATE TABLE gadget (id INTEGER NOT NULL) ENGINE=InnoDB"
+
+
+def test_dropping_a_table_takes_its_whole_chain_with_it() -> None:
+    """`DROP TABLE` 折成「这张表在 head 之后不存在」：CREATE、索引、后续 ALTER 与那条 DROP 全摘。
+
+    只折那条 DROP 而留下 CREATE，比对会红在「迁移多三条语句」；只折 CREATE 而留下
+    `CREATE INDEX` 同理。模型侧不折任何东西——它压根没有这张表的语句。
+    """
+    stream = [
+        _WIDGET_TWO_COLUMNS,
+        _WIDGET_INDEX,
+        "ALTER TABLE widget DROP COLUMN note",
+        _DROP_WIDGET,
+    ]
+    fold = _AlterFold.from_migration(stream)
+
+    assert fold.dropped_tables == frozenset({"widget"})
+    assert _migration_statements(stream, fold) == []
+    assert _model_statements([], fold) == []
+
+
+def test_dropping_a_table_hides_only_that_table() -> None:
+    """摘的是**那一张表**的语句，不是「DROP TABLE 之后的全部语句」。"""
+    stream = [_WIDGET_TWO_COLUMNS, _GADGET_CREATE, _DROP_WIDGET]
+    fold = _AlterFold.from_migration(stream)
+
+    migration_side = _migration_statements(stream, fold)
+    assert len(migration_side) == 1
+    assert migration_side[0].startswith("CREATE TABLE gadget")
+
+
+def test_a_dropped_table_the_model_still_declares_is_not_hidden() -> None:
+    """迁移撤掉整表而模型仍声明它，必须红——表级与列级同一条不对称。"""
+    stream = [_WIDGET_TWO_COLUMNS, _DROP_WIDGET]
+    fold = _AlterFold.from_migration(stream)
+
+    assert _model_statements([_WIDGET_TWO_COLUMNS], fold) != _migration_statements(stream, fold)
+
+
+def test_dropping_a_table_that_was_never_built_fails_instead_of_guessing() -> None:
+    """与 `DROP INDEX` 那条守卫同一条 doctrine：不知道在删什么就报错，不静默吃掉。"""
+    with pytest.raises(AssertionError, match="从未在本流里建出来"):
+        _AlterFold.from_migration([_DROP_WIDGET])
+
+
+def test_a_table_rebuilt_after_it_is_dropped_fails_instead_of_guessing() -> None:
+    """「先撤再建同名表」是重建而不是删除：折了就把重建那张表的形状一起洗掉了。"""
+    with pytest.raises(AssertionError, match="这是重建而不是删除"):
+        _AlterFold.from_migration([_WIDGET_TWO_COLUMNS, _DROP_WIDGET, _WIDGET_TWO_COLUMNS])
 
 
 def test_folding_a_unique_constraint_only_changes_the_statement_shape() -> None:
@@ -1149,7 +1314,13 @@ def test_ring_foreign_key_is_restored_after_create_table(migration_ddl: list[str
 
 
 def test_create_order_respects_foreign_keys(migration_ddl: list[str]) -> None:
-    """被引用表必须先建。语句集合相同但顺序错，MySQL 一样建不起来。"""
+    """被引用表必须先建。语句集合相同但顺序错，MySQL 一样建不起来。
+
+    0006 起 `position` 是**净集**：`DROP TABLE` 把那张表从字典里摘出去。否则这条会读成
+    「迁移建了 22 张表而模型只声明 21 张」——那正是本步要主张的事（建过又撤掉了），
+    而不是漂移。下面的外键环照旧按 `Base.metadata.tables` 逐表索引，
+    所以「模型声明的表没被建出来」仍然是 `KeyError` 而不是空转。
+    """
     position: dict[str, int] = {}
     for index, chunk in enumerate(migration_ddl):
         if "alembic_version" in chunk:
@@ -1157,6 +1328,10 @@ def test_create_order_respects_foreign_keys(migration_ddl: list[str]) -> None:
         match = re.search(r"CREATE TABLE\s+`?(\w+)`?", chunk)
         if match:
             position[match.group(1)] = index
+            continue
+        dropped = re.search(r"DROP TABLE\s+`?(\w+)`?", chunk)
+        if dropped:
+            position.pop(dropped.group(1), None)
 
     assert len(position) == len(Base.metadata.tables)
     for table in Base.metadata.sorted_tables:
@@ -1234,16 +1409,30 @@ def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
     列级与约束级那几组不是表级的重复：0002 只加列、0003 只换唯一键，都不建表，
     表级断言对它们完全空转。两个方向都查（加 ↔ 删、删 ↔ 加）——
     只查一边就测不出「downgrade 多删了一列」或「回退时忘了把旧索引建回来」。
+    **0006 起表级也补了反方向**（upgrade `drop_table` ↔ downgrade `create_table`）：在此之前
+    表级只有「建 → 删」一支是活的（0001→0005 没有任何 upgrade 侧 `drop_table`），
+    「撤一张表而回退建不回来」落在盲区，而那正是本步新写的形状。
     `drop_constraint` 按 `type_='unique'` 过滤，是因为 0001 的环形外键也走同一个 op；
     把外键算进这组断言会让 0001 平白多一条不匹配，而它的正确性由下面 `released` 一段单独钉。
     """
     created_all: set[str] = set()
     ring_checked = 0
     for name, (upgrade, downgrade) in _revision_pairs().items():
+        # 表级也**两个方向**查，与下面列级/约束级同形。0006 是本仓第一个 upgrade 侧
+        # `drop_table` 的 revision：只查「建 ↔ 删」会让它红在「upgrade 没建而 downgrade 建了」，
+        # 那句话读起来像 bug 而它其实是本步的意图（撤掉的表要能原样建回来）。
         created = {table for (table,) in _ops(upgrade, "create_table", _CREATE_TABLE)}
         dropped = {table for (table,) in _ops(downgrade, "drop_table", _DROP_TABLE)}
         assert created == dropped, (
             f"{name}: upgrade 建了 {sorted(created)}，downgrade 删了 {sorted(dropped)}"
+        )
+        tables_dropped_in_upgrade = {table for (table,) in _ops(upgrade, "drop_table", _DROP_TABLE)}
+        tables_re_created_in_downgrade = {
+            table for (table,) in _ops(downgrade, "create_table", _CREATE_TABLE)
+        }
+        assert tables_dropped_in_upgrade == tables_re_created_in_downgrade, (
+            f"{name}: upgrade 撤掉的表 {sorted(tables_dropped_in_upgrade)} 与 downgrade 建回的 "
+            f"{sorted(tables_re_created_in_downgrade)} 不一致"
         )
 
         added = _ops(upgrade, "add_column", _ADD_COLUMN)
@@ -1296,6 +1485,14 @@ def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
         )
 
         created_all |= created
+        # 净效果：0006 建过又撤掉的那张表**不该**留在「模型声明的表全集」里。
+        # 不减的话这条会红在「多了一张 external_identity」，而那张表在 head 之后并不存在；
+        # 反过来若模型仍声明它，`created_all` 少一个、断言当场红——两个方向都有牙。
+        # 变量名带 `tables_` 前缀不是啰嗦：本循环体里 `dropped_in_upgrade` 被复用又重绑了三次
+        # （表 / 列 / 唯一约束），写成同名会在这里减掉一批元组而**静默什么也不减**——
+        # 集合差集对不上的元素不报错，那条断言于是回到「多了一张表」那侧继续红，
+        # 而红话指向的是模型而不是这个赋值（2026-12-15 实踩过一次）。
+        created_all -= tables_dropped_in_upgrade
         if "fk_document_current_version" in downgrade:
             released = re.search(
                 rf"drop_constraint\(\s*{_QUOTE}fk_document_current_version{_QUOTE}", downgrade
@@ -1311,7 +1508,10 @@ def test_downgrade_undoes_everything_the_upgrade_creates() -> None:
             )
             ring_checked += 1
 
-    assert created_all == set(Base.metadata.tables), "有表没被任何 revision 建出来"
+    assert created_all == set(Base.metadata.tables), (
+        "建过又没被撤掉的表集合应当等于模型声明的表集合——"
+        f"实际 {sorted(created_all)}，模型 {sorted(Base.metadata.tables)}"
+    )
     assert ring_checked == 1, (
         "恰好一个 revision 的 downgrade 摘环形外键；0 个意味着回退会在 MySQL 上撞 3730"
     )

@@ -24,6 +24,13 @@ class AppEnvLike(StrEnum):
 AccessToken = NewType("AccessToken", str)
 
 #: 真凭据：模板里必须留空等人填
+#:
+#: 曾经这里是十个名字，含四枚 `wecom_*`（`corp_secret / contact_secret / callback_token /
+#: callback_aes_key`）。三家 IM 整族作废后 `Settings` 不再声明它们，这四枚**留在清单里不会静默
+#: 通过**——`test_real_credentials_stay_blank` 取 `Settings.model_fields[name]` 当场 `KeyError`
+#: （2026-12-15 实跑量到，红话是四发 parametrized 失败而不是绿）。这条性质是刻意的：
+#: 一份手工维护的凭据清单如果允许「名字已不存在也绿」，它就会慢慢攒出不存在的条目，
+#: 而读的人以为那些键还在被保护。
 _CREDENTIALS = (
     "mysql_password",
     "mysql_root_password",
@@ -31,10 +38,6 @@ _CREDENTIALS = (
     "s3_secret_key",
     "milvus_token",
     "dashscope_api_key",
-    "wecom_corp_secret",
-    "wecom_contact_secret",
-    "wecom_callback_token",
-    "wecom_callback_aes_key",
 )
 
 

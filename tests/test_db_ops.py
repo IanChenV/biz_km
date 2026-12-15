@@ -1,8 +1,15 @@
 """任务、会话、反馈、审计四张表的形状与边界。
 
-重点测三件事：队列表的索引形状（缺索引表现为「莫名变慢」）、
-唯一约束里 NULL 的语义差异（企微会话键 vs 全员可见占位）、
+重点测三件事：队列表的索引形状（缺索引表现为「莫名变慢」）、会话行的默认值形状、
 以及审计表「改不掉、删不净」。
+
+第三件曾经有四件：`test_web_sessions_may_have_null_external_key` 判的是「MySQL 的唯一约束放行
+多个 NULL」——`qa_session` 那两行留空同键合法，而机器人会话键重复要撞
+`uq_qa_session_tenant_external_key`。那一列与那条约束已随
+`migrations/versions/0006_im_layer_removed` 撤掉（机器人入口整族作废，没有外部键可找回），
+用例因此没有对象了。**同一条 NULL 语义仍有人钉**：
+`tests/test_db_acl.py::test_everyone_placeholder_cannot_be_duplicated`
+（全员主体必须用 '*' 占位，否则一人能插多条 everyone 行），所以这条删掉的是**用例**而不是**事实**。
 """
 
 from __future__ import annotations
@@ -213,24 +220,6 @@ def test_outbox_defaults_to_pending(db_session) -> None:
     assert event.status == OutboxStatus.PENDING.value
     assert event.published_at is None
     assert event.payload == {"document_id": 1}
-
-
-def test_web_sessions_may_have_null_external_key(db_session) -> None:
-    """NULL 不参与唯一比较，正好适配「网页会话没有外部键」；
-
-    这与 everyone 主体必须用 '*' 占位是相反的判断——那边需要「同一条只能有一次」。
-    """
-    tenant = make_tenant(db_session)
-    owner = make_user(db_session, tenant, "u1")
-
-    _session_row(db_session, tenant, owner, external_key=None)
-    _session_row(db_session, tenant, owner, external_key=None)
-    db_session.flush()
-
-    with pytest.raises(IntegrityError):
-        _session_row(db_session, tenant, owner, external_key="wecom:conv-1")
-        _session_row(db_session, tenant, owner, external_key="wecom:conv-1")
-        db_session.flush()
 
 
 def test_session_defaults_to_web_channel_and_open(db_session) -> None:

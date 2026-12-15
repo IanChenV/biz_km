@@ -984,7 +984,7 @@ def _seed_acl(
         tenant = f.make_tenant(session, slug)
         kb = f.make_kb(session, tenant)
         author = f.make_user(session, tenant, "author") if with_author else None
-        dept = f.make_department(session, tenant, 100, "平台部") if with_dept else None
+        dept = f.make_department(session, tenant, "平台部") if with_dept else None
         document = f.make_document(
             session,
             tenant,

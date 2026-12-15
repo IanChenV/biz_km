@@ -15,7 +15,7 @@ paths:
 
 门禁不连库：`tests/test_migrations.py` 用**两条 DDL 流离线比对**——模型侧在
 `create_mock_engine("mysql+mysqldb://", …)` 上 `create_all`，迁移侧跑
-`alembic upgrade head --sql`，归一化后逐语句必须等价。四个坑：
+`alembic upgrade head --sql`，归一化后逐语句必须等价。六个坑：
 
 - mock engine 的 executor 收到的是 **DDL 元素**，`str(element)` 会退回默认方言
   （ENUM 变 VARCHAR、丢 AUTO_INCREMENT），必须显式按 MySQL 方言 compile。
@@ -26,6 +26,30 @@ paths:
   那一个索引，MySQL 报 1553 拒绝删除。这条离线文本比对看不见（语句本身合法），只在真库
   执行时炸——2026-12-07 在 MySQL 8.4 上实测到，已补一条结构规则拦住同类写法。
 - 别拿空 SQLite 的反射当日常 `alembic check` 的替身：CHECK 与 ENUM 在 SQLite 侧不可见。
+- **模型侧那次 `create_all` 会就地污染进程内的 `Base.metadata`，且永不还原**（2026-12-15 步 A'-2 量到）。
+  `use_alter=True` 的约束在 MySQL 方言下要「内联 CREATE 时跳过、随后 ALTER 补上」，SQLAlchemy 的实现是
+  把那个**共享** `ForeignKeyConstraint` 对象的 `_create_rule` 就地设成
+  `_CreateDropBase._create_rule_disable`；`Base.metadata` 是全局的，所以此后**任何**一次
+  `create_all`（含 `tests/conftest.py` 那枚内存 SQLite 夹具）都不再渲染这条外键。
+  症状不在迁移侧而在别的用例上：`test_db_content.py::test_current_version_pointer_is_nulled_when_version_deleted`
+  与 `test_migrations.py` 配对跑就红，各自单跑全绿，`make test` 因**文件名字序**看不见它。
+  判据不是「次序敏感」四个字，而是两次读 `sqlite_master.sql` 的逐字对照：干净进程里
+  `fk_document_current_version` 内联在 CREATE TABLE 里，跑过 mock 之后它没了。
+  全仓走 `use_alter` 的**只有这一枚外键**（`db/models/content.py` 声明、
+  `migrations/versions/0001_initial.py` 同形重述；判据 `grep -rn "use_alter=True" src/ migrations/`
+  两处即这一对），所以受害者只有这一发用例，
+  但**同一夹具的其余用例从此失去这条外键的兜底**。**在册未修**，修法两种（还原 `_create_rule`，
+  或把模型侧 DDL 生成搬进一份 `MetaData` 副本），无论哪种都要配一条「渲染过迁移侧之后再建一次
+  SQLite」的用例，否则它是靠字序活着的。
+- **折叠器的裁剪口径两侧不对称，只准作用在迁移侧**（同上那一步修掉的第二处盲区）。
+  「模型把新列渲染进 CREATE TABLE、迁移侧是独立 ALTER」要折，而旧实现让两侧共用一个裁剪集，
+  于是被 `DROP COLUMN` 摘掉的列**在模型侧也一起被裁掉**——「迁移 DROP 了某列而模型仍声明那一列」
+  因此是绿的，正是「删 schema 不删代码」那一侧的假绿。0001→0005 从不 DROP 列，
+  所以它空转到 `0006` 才现形。钉它的是
+  `tests/test_migrations.py::test_folding_does_not_hide_a_dropped_column_the_model_still_declares`
+  与 `test_a_dropped_table_the_model_still_declares_is_not_hidden`（后者是 `DROP TABLE` 那一形，
+  `hides()` 只挂在迁移侧的语句流上）。同族守卫两条 `AssertionError`：撤掉的表必须**先在本流里建出来**、
+  且不能紧接着又建回来（那是重建，走 `create_table` 那一族）。
 
 这套比对**只问「两侧是否等价」，从不问「两侧是否一起动了历史」**——把同一枚枚举值同时挪进模型与迁移，
 两侧仍逐字符相等而库里既有行被静默重解释。那一族由另一类闸管，见下面

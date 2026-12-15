@@ -112,9 +112,11 @@ FLOW_COLLECTION = "l1stack_flow"
 #: 不复用 `sp.SLUGS`：那两枚属于步 L，它的 teardown 会连子表一起删。
 FLOW_SLUGS = ("l1-flow-chain", "l1-flow-freeze", "l1-flow-tombstone")
 
-#: 部门 external_id 号段。**跨用例也不复用**：`department` 的唯一键范围今天不由本档保证，
-#: 复用同名就是在赌迁移里那条索引带 tenant。号段与别的 `*_server.py`（70xx~90xx）也错开。
-_DEPT_RANGES = ((9501, 9502), (9601, 9602), (9701, 9702))
+# 这里**曾经**有一张 `_DEPT_RANGES = ((9501, 9502), (9601, 9602), (9701, 9702))`：三发用例各占一个
+# 部门 external_id 号段，与别的 `*_server.py`（70xx~90xx）错开，理由是「复用同名就是在赌迁移里那条
+# 索引带 tenant」。`department.external_dept_id` 与 `uq_department_tenant_external` 已随
+# `0006_im_layer_removed` 撤掉，部门只剩自增主键唯一 ⇒ 号段无对象，整表删除而不是留一张
+# 「与 FLOW_SLUGS 按下标对齐」的平行表（留着它会读成部门仍按号段隔离）。
 
 #: 问答档位名。**不继承 `sp.CHAIN.llm_model`**（那是生产默认值，在当前凭据上恒回 403——
 #: 步 N 的六格读数在 `.claude/rules/model-access.md`）。写死可用档位名，红话才分得清
@@ -401,9 +403,9 @@ def clean(conns: worker.Connections) -> Iterator[None]:
     sp.wipe(conns, FLOW_SLUGS)
 
 
-#: 与 `FLOW_SLUGS` / `_DEPT_RANGES` **按下标对齐**。平行表而不是字典：字典把「谁的号段」藏进
-#: 值里，而三发用例读到的都是同一个 tag 串——红在 `KeyError` 上看不出是谁漏了，
-#: 下标取用当场 IndexError 才指得回那份表。
+#: 与 `FLOW_SLUGS` **按下标对齐**。平行表而不是字典：字典把「谁用哪个 slug」藏进值里，
+#: 而三发用例读到的都是同一个 tag 串——红在 `KeyError` 上看不出是谁漏了，
+#: 下标取用当场 IndexError 才指得回那份表。（它曾也对齐一张 `_DEPT_RANGES`，见上面那段沿革。）
 _FLOW_TAGS = ("chain", "freeze", "tombstone")
 
 
@@ -423,12 +425,12 @@ def flow_world(
 
     def _open(tag: str) -> StackWorld:
         slot = _FLOW_TAGS.index(tag)
-        slug, (dept_a, dept_b) = FLOW_SLUGS[slot], _DEPT_RANGES[slot]
+        slug = FLOW_SLUGS[slot]
         with factory() as scope:
             tenant = f.make_tenant(scope, slug)
             kb = f.make_kb(scope, tenant, slug=f"flow-{tag}")
-            finance = f.make_department(scope, tenant, dept_a, "财务部")
-            legal = f.make_department(scope, tenant, dept_b, "法务部")
+            finance = f.make_department(scope, tenant, "财务部")
+            legal = f.make_department(scope, tenant, "法务部")
             admin = f.make_user(
                 scope,
                 tenant,

@@ -58,8 +58,11 @@ from kb.services.acl.principals import principal_ref
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-#: 员工「已经不在」的四种写法。通讯录侧的表达不统一（企微给 status，同步失败给人留空），
-#: 任一条命中即停权；反过来只判 `status` 会漏掉「同步把行标了 deleted_at 但 status 还是 active」。
+#: 员工「已经不在」的四种写法：`status` 的 left / disabled 两档、`left_at` 非空、`deleted_at` 非空。
+#: 任一条命中即停权；反过来只判 `status` 会漏掉「行打了墓碑但 status 还是 active」。
+#: 四种写法并存不是历史包袱而是**列各自的职责不同**（停用可逆、离职给出时刻、软删只打墓碑），
+#: 而写侧今天是零生产写者（名册端点属 P7 步 C'）——所以下面这一族的判据必须按「库里是什么」写，
+#: 不能按「谁写的」写。
 _STOP_GRANTING_STATUSES = (UserStatus.LEFT.value, UserStatus.DISABLED.value)
 
 #: 认得的 status 全集。不在这里的一律停权：`status` 是 `enum_column(UserStatus)`，
@@ -115,7 +118,7 @@ class _UserFacts:
 def _load_user(session: Session, *, tenant_id: int, user_id: int) -> _UserFacts:
     """取一个人的事实列并裁决「还能不能展开主体」。
 
-    **不** `select(User)`：`user` 表上 `role / status / source` 三列都是 `enum_column`，
+    **不** `select(User)`：`user` 表上 `role / status` 两列都是 `enum_column`，
     整体加载时行加载器会在**加载期**抛 `LookupError`（实测），一条脏行就把这个人的每次检索
     变成 500，而下面的 fail-closed 分支根本走不到；MySQL 那支换成静默空串（模块口径 3、
     规矩 11）。`status` 因此走 `cast(..., String)` 取回原始串；CAST 的输出只在 SQLite 上
@@ -156,7 +159,7 @@ def _load_user(session: Session, *, tenant_id: int, user_id: int) -> _UserFacts:
 
 
 def _seed_department_ids(session: Session, *, tenant_id: int, facts: _UserFacts) -> tuple[int, ...]:
-    """主部门与归属表的并集：`user.primary_dept_id` 由通讯录直给，归属表可能滞后。"""
+    """主部门与归属表的并集：`user.primary_dept_id` 由用户主档直给，归属表可能滞后。"""
     member_ids = set(
         session.scalars(
             select(DepartmentMembership.department_id).where(

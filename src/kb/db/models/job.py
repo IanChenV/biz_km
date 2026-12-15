@@ -14,8 +14,9 @@
 两张表的 `dedupe_key` 都是 **(tenant_id, dedupe_key) 唯一**，不是全库唯一（0003 之前是）。
 键由调用方拼，而调用方手里只有本租户的 id——全库唯一等于让 A 租户的键决定 B 租户的行：
 `services/acl/recompute.dedupe_key` 这类键看着安全（内嵌全局唯一的 document_id），
-但 P7 的部门/用户键内嵌的是 `external_dept_id`，那是**租户内**唯一的口径，撞上就是跨租户
-取回别人的行。谓词侧的同一条口径写在 `workers/queue.py`。
+但名册侧的键内嵌的是 `username` 一类的**登录标识**——`(tenant_id, username)` 才是唯一键，
+`username` 本身不全局唯一（`db/models/identity.py`），撞上就是跨租户取回别人的行。
+谓词侧的同一条口径写在 `workers/queue.py`。
 """
 
 from __future__ import annotations

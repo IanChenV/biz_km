@@ -35,8 +35,13 @@ COMMENT_MAX_LENGTH = 2000
 class QaSession(TimestampMixin, TenantMixin, Base):
     """一次连续问答。owner 用 owner_id 显式命名，不复用 created_by。
 
-    机器人会话按 external_key（企微的会话/群 + 用户维度拼出的键）找回同一线程，
-    因此它必须唯一；网页会话没有外部键，留空。
+    形状比 `user` 表更贴本轮的新增表（步 B' 的服务端会话照这一张长：`TimestampMixin +
+    TenantMixin` + 一条「按人取最近」的复合索引）。
+
+    曾有 `external_key` 加 `(tenant_id, external_key)` 唯一约束，用来让机器人会话找回
+    同一线程（那一列的 docstring 自己写明「网页会话没有外部键，留空」）。机器人入口随三家
+    IM 一起作废后它**没有任何剩余生产者**，2026-12-15 由 0006 连列带约束 DROP。
+    线程找回这件事回到它本来的位置：`id` 就是会话标识，界面带着它回来。
     """
 
     __tablename__ = "qa_session"
@@ -48,7 +53,6 @@ class QaSession(TimestampMixin, TenantMixin, Base):
     owner_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("user.id", ondelete="SET NULL"), index=True
     )
-    external_key: Mapped[str | None] = mapped_column(String(128))
     title: Mapped[str | None] = mapped_column(String(255))
     # 档位与检索范围都存快照：事后改配置不能改写历史答案的成因
     profile_id: Mapped[str | None] = mapped_column(String(64))
@@ -64,7 +68,6 @@ class QaSession(TimestampMixin, TenantMixin, Base):
     )
 
     __table_args__ = table_args(
-        UniqueConstraint("tenant_id", "external_key", name="uq_qa_session_tenant_external_key"),
         # 「我的历史会话」列表按人 + 最近活跃排序
         Index("ix_qa_session_owner_last_message", "owner_id", "last_message_at"),
     )

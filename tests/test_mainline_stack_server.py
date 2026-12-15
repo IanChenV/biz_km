@@ -150,8 +150,12 @@ def clean(conns: worker.Connections) -> Iterator[None]:
 def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     """把「L1 跑在 L3 复核过的那套 DDL 上」从假设变成断言。
 
-    22 表 / 262 列是 2026-12-13 在隔离栈的 `kb` 库上数出来的（21 张模型表的 261 列，加
-    `alembic_version` 那一列），与 `tests/test_migrations.py` 离线比对的集合同一口径。
+    表数 / 列数是「升到 head 之后库里应有多少」的字面量，随迁移改口：0001→0005 那两格是
+    22 / 262（21 张模型表的 261 列，加 `alembic_version` 那一列），**0006 清掉 IM 层之后是
+    21 / 245**（20 张模型表的 244 列 + 版本表那一列）——2026-12-15 现量于 scratch 库
+    `kb_p7r2`，与 `tests/test_migrations_mysql.py::test_the_schema_at_head_is_the_expected_shape`
+    同一口径（那处也是按 `information_schema` 数）。少的那一张表是 `external_identity` 整表。
+
     `column_type` 逐字钉六值而不是判「含 rejected」——**顺序也是契约**（0005 只在末尾追加）：
     插在中间离线侧由 `test_no_enum_column_moves_a_live_value` 挡，真库侧由这一条挡。
     """
@@ -178,9 +182,9 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     revision = str(session.execute(text("select version_num from alembic_version")).scalar_one())
 
     assert version.startswith("8."), f"真库复核只认 MySQL 8.x，读到的是 {version!r}"
-    assert tables == 22, f"表数与 0001→0005 的产出不符：{tables}"
-    assert columns == 262, f"列数与 0001→0005 的产出不符：{columns}"
-    assert revision == "0005_job_rejected_status", revision
+    assert tables == 21, f"表数与 0001→0006 的产出不符：{tables}"
+    assert columns == 245, f"列数与 0001→0006 的产出不符：{columns}"
+    assert revision == "0006_im_layer_removed", revision
     assert enum_type == ("enum('pending','running','succeeded','failed','canceled','rejected')"), (
         enum_type
     )
@@ -218,8 +222,8 @@ def test_a_real_upload_travels_the_registered_chain_to_a_citable_version(
 
     tenant = f.make_tenant(session, sp.SLUGS[0])
     kb = f.make_kb(session, tenant, slug="handbook")
-    dept = f.make_department(session, tenant, 7001, "平台部")
-    other = f.make_department(session, tenant, 7002, "无关部门")
+    dept = f.make_department(session, tenant, "平台部")
+    other = f.make_department(session, tenant, "无关部门")
     author = f.make_user(session, tenant, "l1-author", primary_dept_id=dept.id)
     outsider = f.make_user(session, tenant, "l1-outsider", primary_dept_id=other.id)
     session.commit()
@@ -404,7 +408,7 @@ def test_two_unrecoverable_uploads_land_on_rejected_and_stop_being_claimed(
     )
     tenant = f.make_tenant(session, sp.SLUGS[1])
     kb = f.make_kb(session, tenant, slug="dead")
-    dept = f.make_department(session, tenant, 8001, "内容部")
+    dept = f.make_department(session, tenant, "内容部")
     uploader = f.make_user(session, tenant, "l1-dead", primary_dept_id=dept.id)
     session.commit()
 
@@ -516,7 +520,7 @@ def test_an_out_of_range_kb_id_does_not_silently_write_on_real_mysql(
     """
     storage, bucket = store
     tenant = f.make_tenant(session, sp.SLUGS[1])
-    dept = f.make_department(session, tenant, 9001, "运维部")
+    dept = f.make_department(session, tenant, "运维部")
     uploader = f.make_user(session, tenant, "l1-oversize", primary_dept_id=dept.id)
     session.commit()
     before = sp.document_count(session)

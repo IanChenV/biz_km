@@ -130,7 +130,7 @@ def build_world(
     factory = build_session_factory(engine)
     with factory() as session:
         tenant = make_tenant(session, "acme")
-        dept = make_department(session, tenant, 7, "财务部")
+        dept = make_department(session, tenant, "财务部")
         user = make_user(session, tenant, "alice", display_name="张三", primary_dept_id=dept.id)
         kb = make_kb(session, tenant, "hr", status=kb_status)
         other = make_tenant(session, "other")

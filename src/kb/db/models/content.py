@@ -149,8 +149,10 @@ class KnowledgeBase(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Ba
     status: Mapped[str] = mapped_column(
         enum_column(KnowledgeBaseStatus), nullable=False, default=KnowledgeBaseStatus.ACTIVE.value
     )
-    # 机器人默认问答范围：不允许每个入口各自硬编码知识库 ID
-    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # 曾有 `is_default`（「机器人默认问答范围」，为的是不让每个入口各自硬编码知识库 ID）。
+    # 机器人入口随三家 IM 一起作废后它零消费者、零写者，2026-12-15 由 0006 DROP。
+    # 「不硬编码库 ID」那条诉求没有消失，只是换了兑现方：它现在是界面侧的下拉读端
+    # （`GET /v1/knowledge-bases`，P8 首格），由用户显式选，而不是由库里一个布尔位替所有人定。
 
     documents: Mapped[list[Document]] = relationship(back_populates="knowledge_base")
 

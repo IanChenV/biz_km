@@ -58,7 +58,9 @@ if TYPE_CHECKING:
 #: 而后者才是调用方能改的东西（`ActorContext.request_id` 同一口径）。
 SESSION_TITLE_MAX_CHARS = 255
 
-#: 新会话的来源。机器人会话属 P8，它有自己的通道值与 `external_key`；
+#: 新会话的来源。`SessionChannel.ROBOT` 今天零生产者（机器人入口随三家 IM 一起作废，
+#: P8 的验收面是自建 Web 界面），而它仍在枚举里且**不许摘**——理由写在 `db/models/enums.py`；
+#: 原来给它配的那列 `qa_session.external_key` 已随 0006 DROP，线程找回回到 `qa_session.id`。
 #: 在这里硬编码而不是开参数，是为了让「REST 端点写出来的会话一定标着 web」成为结构事实。
 _REST_CHANNEL = SessionChannel.WEB
 

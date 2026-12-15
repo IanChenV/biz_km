@@ -306,7 +306,7 @@ def build_world(
         other = f.make_tenant(session, "globex")
         kb = f.make_kb(session, tenant, "hr")
         other_kb = f.make_kb(session, other, "ops")
-        finance = f.make_department(session, tenant, 7, "财务部")
+        finance = f.make_department(session, tenant, "财务部")
         admin = f.make_user(session, tenant, "admin", role=UserRole.KB_ADMIN)
         root = f.make_user(session, tenant, "root", role=UserRole.SUPER_ADMIN)
         member = f.make_user(session, tenant, "member", primary_dept_id=finance.id)

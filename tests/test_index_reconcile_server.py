@@ -436,7 +436,7 @@ def _build(session: Session, client: Any, store: _StubStorage, settings: Setting
     """
     tenant = f.make_tenant(session, "p5srv")
     kb = f.make_kb(session, tenant, slug="handbook")
-    dept = f.make_department(session, tenant, 100, "平台部")
+    dept = f.make_department(session, tenant, "平台部")
     author = f.make_user(session, tenant, "author")
     colleague = f.make_user(session, tenant, "colleague", primary_dept_id=dept.id)
     label = f.make_label(session, tenant, slug="ops", name="运维专项")

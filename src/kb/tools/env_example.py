@@ -29,7 +29,9 @@ SECTION_TITLES: dict[str, str] = {
     "milvus_uri": "Milvus（派生索引，留空则使用嵌入式 Lite）",
     "s3_endpoint": "对象存储（原始文件）",
     "dashscope_api_key": "阿里云百炼（LLM / Embedding / Rerank / OCR）",
-    "wecom_corp_id": "企业微信（登录、通讯录、回调）",
+    # 「企业微信（登录、通讯录、回调）」那一节随 `Settings` 六项 `wecom_*` 一起摘掉（2026-12-15）。
+    # 这个字典按**字段名** keyed，字段没了那一行就是死键：不会报错，只会留在模板注释里
+    # 指向一个不存在的分节——所以删键而不是留个空标题。
 }
 
 
