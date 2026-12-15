@@ -163,6 +163,11 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   **真库那格照样绿**（紧跟的 UPDATE 自己在同一批行上取 X 锁，事务内不可区分），
   所以这一句只能由 AST 闸 `test_the_candidate_read_is_locked_in_the_source` 钉。
   **别拿「真库第 4 格绿」读成「那句锁有行为证据」**——它与 `removal.py` 的锁序归因同批收窄。
+  **两遍谓词的分工有量了**（2026-12-15 步 AD，`docs/progress/p6-round5.md` 的变异表）：
+  摘**候选 SELECT 侧**的 `status == PENDING` ⇒ `test_workers_discard.py` **7 failed**（五种终态
+  参数化那一发在内）；摘**UPDATE 侧**同一条件 ⇒ **只 1 failed**，且那是 SQL 形状断言不是行为用例。
+  所以 docstring 那句「第二遍是安全网」是**真的弱**——它今天只由形状作证，「候选读与 UPDATE 之间
+  被别处领走」这一支在两档都没量到（同上一段 AC-M1 那族）。别把两遍读成互为备份的等价闸门。
 - 四条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
   （见下「未收口」）。
 
@@ -262,6 +267,22 @@ MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以那一条的�
    `stopped=true`、结算仍 `succeeded`。所以残留的隐患不是「租约被提前到期」而是
    **「租约永不到期 + 不再续租」**——`heartbeat.py` 的三态分诊把 `ValueError` 族判成永久，
    于是那一拍之后没人再推 `locked_at`。改这条要动的是分诊表，别顺手把守卫摘掉。
+
+### 入口墓碑判定：Lite 结构上杀不掉它，别把「串链没红」读成用例没牙（2026-12-15 步 AD）
+
+四跳入口共用的 `require_document_alive`（`workers/handlers.py`）被 2026-12-15 的变异复验摘掉后，
+**`tests/test_documents_flow.py`（Lite 串链档）3 passed 全存活**，`test_workers_parse.py` 55 条也全绿，
+杀它的只有 `tests/test_workers_tombstone.py` 两发（AST 形状闸 + 行为各一发）。原因不是漏判而是
+**Lite 的墓碑落点在入口判定之后**：Lite 档把删除钉在 IR 落桶那一刻，等到 handler 起跑时文档已死，
+摘不摘那句判定，结果都是同一支 `rejected`。同理，串链两档各有一件**只有它证得了**的事——
+
+- Lite 档（`tests/test_documents_flow.py`，判据的建档处）证 `discard_pending` 内部谓词与排点：
+  AD-M3（断排下游）3 failed、AD-M5（换错白名单）2 failed 都在它身上红。
+- 真栈档（`tests/test_documents_flow_server.py`）证「running 行不被 HTTP 侧改写」：
+  Lite 上 `FOR UPDATE` 是 no-op，那一格分不出「谓词挡住了」与「压根没判」。
+- **两档的冻结时点 (b) 故意不同形**（真栈把墓碑改挂在 runner 委托 handler 之前，绕开步 V 那族
+  外键父锁的等待窗口），所以 `jobs_rejected` 是 2 还是 1 是**档位属性不是回归**。
+  照抄另一档的序或计数，就是把量具的差别读成产品的差别。
 
 ### PARSE 只写内容列，不推状态（`workers/hop_parse.py:build_parse_handler`）
 

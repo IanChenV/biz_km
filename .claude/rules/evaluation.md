@@ -72,10 +72,17 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   | `*_server.py` | 真 Milvus standalone（步 L 的整链那条另加 MySQL + RustFS + 真百炼 key） | `RUN_INTEGRATION=1` + 非空 `MILVUS_URI`，另可点名 `MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `DASHSCOPE_API_KEY` | 旗标缺 → skip；**旗标在而任一「已传」前置空白 → 导入期抛** |
   | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip（沿用旧形状） |
   | `test_mainline_stack_server.py` | 四样齐备：真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 key（`make up-local-stack` 的一次性隔离栈） | `RUN_INTEGRATION=1` + 上面那四个 Settings 值全非空 | 旗标缺 → skip（`skip_reason` 点名四样）；任一空白 → 导入期抛 |
+  | `test_documents_flow_server.py` | 同上四样，跑的是**端到端串链**（上传 → 六 kind 作业 → 激活 → 引用 → 软删）；同一份共用件 `tests/documents_flow_support.py` 也被 Lite 档 `tests/test_documents_flow.py` 用 | 同上，另需空栈先 `alembic upgrade head` | 同上（skip 话术点名四样） |
 
-  这张表今天有一次真跑背书（2026-12-13 步 L 的 L1：`4 passed in 10.70s`，默认门禁那边它是
-  `SKIPPED [1]` 且理由把那四样前置写全）。**表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个
-  口径的两半**：表说「哪些欠账在册」，字面量说「被删掉要看得见」，改一处必须改另一处。
+  这张表今天有两次真跑背书（2026-12-13 步 L 的 L1：`4 passed in 10.70s`；2026-12-15 步 AD：
+  真栈 `3 passed in 22.73s`、复跑 22.66s，默认门禁那边 `1 skipped` 且理由把那四样前置写全）。
+  **表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个口径的两半**：表说「哪些欠账在册」，
+  字面量说「被删掉要看得见」，改一处必须改另一处——**两处都点名、都不写条数**。
+- **反证必须停容器，不能置空变量**（2026-12-15 步 AD 第二次成立，同 2026-12-14 步 S）：
+  `module_gate` 判的是**配了没有**，置空 `MILVUS_URI` 只会安静 skip，那不是一个反证。
+  `docker stop kbstep5-rustfs` 后复跑 ⇒ **3 errors 而非 skip**，红话
+  `UpstreamError: 对象存储不可达（建桶失败）` 底下是 `Connection refused`；`docker start` 回 healthy
+  后 3 passed——**反证是可逆的一次操作，不必整栈重起**。
 
 - **评测库不引入，依据是四条 dry-run 事实而不是偏好**：`ragas` 会**降级 `jiter`**（`openai==3.65.0`
   的依赖，三条已验 LLM 通路共用）且自带 litellm 客户端 = 第二条不经 `classify/policy/breaker` 的

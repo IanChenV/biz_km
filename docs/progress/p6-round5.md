@@ -1,4 +1,4 @@
-# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AC 已交付，AD~AF 待办）
+# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AD 已交付，AE~AF 待办）
 
 > 上一轮：`p6-round4.md`（步 T~Y 六格，整轮收口）；再往前 `p6-round3.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（九条裁决已由用户定，含三条追裁）。
@@ -19,7 +19,7 @@
 | AA | `GET /v1/documents/{document_id}` 详情读端（含先建 scratch 库 `kb_p6r5`） | **已交付**（2026-12-14；替身级 30 发 + 真 MySQL 6 格；基线 5330 passed / 16 skipped） |
 | AB | `GET /v1/documents` 列表端点 + 分页五口径（新立） | **已交付**（2026-12-14；替身级 29 发 + 真 MySQL 5 格；基线 5359 passed / 17 skipped） |
 | AC | `DELETE /v1/documents/{document_id}` 软删 + 第四枚结算通道 `discard_pending` + worker 侧冻结排点 | **已交付**（代码与替身级用例 2026-12-14 落，真库读数与变异复验 2026-12-15 落；替身级 104 发 + 真 MySQL 6 格；基线 5463 passed / 18 skipped） |
-| AD | 端到端串链用例（上传 → 列表 → 详情 → 授权 → 引用 → 删除） | 待办 |
+| AD | 端到端串链用例（上传 → 列表 → 详情 → 授权 → 引用 → 删除），**Lite 档 + 真栈档各一份**，零 `src/` 改动 | **已交付**（2026-12-15；替身级 3 发 + 真依赖四样齐 3 发；反证「停容器必须真红」拿到；变异复验五发全杀；基线 5466 passed / 19 skipped） |
 | AE | 去重竞态落地（`_has_duplicate` 拆两条单表锁定读并提到事务首句；kb 锚点降为 G3 的退路） | 待办（**优化项，按用户追裁排后**） |
 | AF | 文档闭环（`kb-round-closure` 顺序）+ teardown 三张表 + `CLAUDE.md` 现状段 | 待办 |
 
@@ -555,14 +555,17 @@ server on '127.0.0.1' ([Errno 61] Connection refused)")`，输出里没有 "skip
 `docs/progress.md` 索引行 + README（首段端点清单、正文软删那段、目录树两处、skip 三句）。
 按上一节那条**「假话当场改 / 旧数留闭环」**的分界，本步的处置逐条点名：
 
-- **当场改**（无锚点、读者按当下读）：`docs/api.md` 文首与文末「本轮未交付」那两句「没有入口」；
+- **当场改**（无锚点、读者按当下读）：`docs/api.md` 文首「知识库管理、文档删除与重解析仍未挂上」
+  那枚清单，与文末「本轮未交付」首条的「（重解析、删除）」（**不是**「没有入口」——那句在
+  README，见步 AD 那一节）；
   README 首段端点清单与「管理后台的其余端点」那句；README 的 skip 枚数（**17 → 18**，
   `*_mysql.py` 九枚 → 十枚，现量自本次 `pytest -q -rs`）；
   三处指向 `rules/workers.md`「结算有三条通道」的**小节名指针**（`indexing.md:143`、
   `ingest.md:255`、`docs/api.md:90`）——标题改成四条后它们就成了悬空指针，与上一节那条
   `reads.py` 的悬空指针同族，**改标题必须连指针一起改**。
-- **留 AF**（自带轮次/日期锚点、读起来是历史）：`README.md:143`「门禁口径是 5192 条…
-  （2026-12-14 第三轮步 S…）」那三个数（passed / 13553 语句缺 110 行 / 覆盖率），
+- **留 AF**（自带轮次/日期锚点、读起来是历史）：`README.md`「门禁口径是 5192 条…
+  （2026-12-14 第三轮步 S…）」那三个数（passed / 13553 语句缺 110 行 / 覆盖率）
+  ——**行号不写**：本批 README 编辑后它已从 143 漂到 145，这正是步 AD 立那条「引用不写行号」的读数；
   以及同段 `guards.py` 97% 那一行——本批 `make test-cov` **已有真数**（见上），
   但仍按计划**三个一起换**，不在这里逐处补，避免同一句里两个时刻的数混着写。
 - **本步新写的口径**（不是回填而是立规）：`rules/http-entry.md` 的「加一枚端点走七件」+
@@ -570,3 +573,170 @@ server on '127.0.0.1' ([Errno 61] Connection refused)")`，输出里没有 "skip
   `rules/workers.md` 的「`discard_pending` 不是 worker 通道」+「它那条锁只有源码级证据」+
   「`require_document_alive` 落在共用件是 C1 判定」；`rules/ingest.md` 的「软删造五枚死行，
   撞的那一天是恢复」。三处都带日期与用例名，按 `kb-round-closure` 第 3 节的格式。
+
+---
+
+## 步 AD 的读数
+
+**证据层级：替身级 + 真依赖读数**（真 MySQL 8.4.13 + 真 RustFS 1.0.7 + 真 Milvus v2.6.8 standalone +
+真百炼 embedding 与生成，一次性隔离栈 `kbstep5`）。本步**零 `src/` 改动**——交付的是量具，
+把「上传 → 作业 → worker → 激活 → 被引用 → 被删除」这句话从各档局部绿换成**一发用例走完的读数**。
+
+### 交付了什么（四份新件 + 两处改口）
+
+| 件 | 行数 | 角色 |
+|---|---|---|
+| `tests/documents_flow_support.py` | 389 | 共用件：字面集合、两族留痕前缀、库面窄读**只有一份**（真值源不复制） |
+| `tests/test_documents_flow.py` | 746 | Lite 档，**判据的建档处**（注释写每条为什么成立） |
+| `tests/test_documents_flow_server.py` | 800 | 真栈档，只写「换成真依赖后多出来的那件事实」，**恰好压在 800 上限** |
+| `tests/mainline_stack_support.py` | 改 | `index_rows` 带 `collection` 入参（各档删自己的集合），docstring 写明留成入参而非各自拼 `client.query` 的理由 |
+| `tests/test_server_gate.py` | 改 | `EXPECTED_SERVER_MODULES` 点名登记新档（**四枚点名、不写条数**，口径见 `rules/http-entry.md` 末节） |
+
+链条不拆成多条用例（用户裁决原话）：一发从 `POST /v1/documents` 走到引用与拒答，六个 kind 全上场。
+
+### 门禁与基线（现量，不心算）
+
+- `make lint` / `ruff format --check` / `make type`（`mypy src` 181 文件）三绿。
+- `make test` = **5466 passed / 19 skipped in 82.63s**（AC 基线 5463 / 18：+3 是 Lite 串链档，+1 skip 是真栈档默认）。
+- `make test-cov` TOTAL **98%**（14322 语句 / 缺 321）；`removal.py` 98%、`settle.py` 100%。
+  **本步零代码改动，覆盖率不动是判定而不是侥幸**——它同时也是「新两档没顺手改生产」的旁证。
+
+### 两档分开报数（计划原话：两档都要跑，分开报数）
+
+| 档 | 命令 | 读数 |
+|---|---|---|
+| Lite | `uv run pytest tests/test_documents_flow.py -q` | **3 passed in 7.62s**（计入默认门禁） |
+| 真栈 | 隔离栈上 `RUN_INTEGRATION=1` + 四样前置 | 首跑 **3 passed in 22.73s**；反证后恢复复跑 **3 passed in 22.66s** |
+
+真栈档的前置与隔离：`make up-local-stack KB_STACK_PREFIX=kbstep5`（六件 healthy），栈自带卷里的 `kb`
+库空库 → `alembic upgrade head` 落 0001→0005，`alembic check` → `No new upgrade operations detected.`。
+默认门禁下它是 **1 skipped** 且话术点名四样前置——「不配就 skip」与「配了不齐就收集期红」两支各自拿到读数。
+
+### 真栈档读数（独立成文，逐条；不照抄 Lite 那张表）
+
+1. **领取序**：`['parse', 'acl_recompute', 'chunk', 'embed', 'index', 'acl_recompute']`——真库自增序 +
+   真 handler 的第一次读数，与 `_CHAIN_ORDER` 逐字对上（两条 ACL_RECOMPUTE 分别来自 intake 与激活）。
+2. **主体串与版本同批**（规矩 16）：授权前 `['department:1', 'user:1']` / `acl_version 711768365782594302`；
+   授权后 `+user:3` / `822697959167943087`。单值 → 单值，两次都是真 standalone 上 `Strong` 读回来的。
+3. **真 reranker 上场**：`POST /v1/search` 的 `source == "reranked"` 且 `degraded == []`（替身档注入的是
+   `identity_reranker`，给不出这个数）。
+4. **真答**：`answer` 事件 `content_chars 56`、`model == requested_model == "qwen3.8-flash"`、
+   `is_degraded false`、`citations_count 4`、`tokens 315/33`、`latency_ms 1701`；
+   embedding 实测模型 `qwen3.7-text-embedding`、`batch_size 2`。**档位仍是刻意的**：
+   生产默认档位在当前凭据恒 403（`rules/model-access.md`），本档不继承 `CHAIN.llm_model`。
+5. **软删后的拒答有直接证据**：`citation_drop` ×4 全部 `reason == document_deleted`，随后 `answer` 事件
+   `model is None` + `is_degraded true` + `refusal_reason all_citations_dropped` + `citations_count 0`。
+   **「没烧模型」由 `model is None` 作证**——替身档只能数 stub 的调用次数，那是另一件事。
+6. **原件仍在桶里**（`removal.py` 口径四「不碰对象」的第一次真读数）：软删后 `fetch_bytes` 拿回
+   **544 字节**，重算摘要与 `file_sha256` 逐字相同。
+7. **两族留痕并列在真列上**（规矩 10）：worker 侧 `JobDocumentDeletedError: 任务 17 指向的…`、
+   HTTP 侧 `document_deleted: 文档 4 已删除，这一条不必再跑`——同为 `rejected` 而前缀互不包含。
+8. **对照篇 B 六轮全 `succeeded`**，job id `10 / 11 / 13 / 14 / 15 / 16`——缺席的 **12 正是 A 篇被冻住
+   的那条 CHUNK**。「删一篇不动别篇」第一次有 id 级证据，而不是一句「按 document_id 过滤」。
+9. 端点耗时（**读数不是契约**）：`POST /v1/documents` 81.72ms、`DELETE` 24.16ms、重放 11.81ms、
+   软删后详情 404 `not_found`。
+
+### 冻结时点 (b) 的落点改判（本步最重要的一条口径）
+
+Lite 把墓碑钉在 **IR 落桶**那一刻；真栈档改挂在 **runner 委托 handler 之前**。理由是锁不是机关：
+`hop_parse` 落 IR 后还要 UPDATE 版本七列并 INSERT 一条 CHUNK，那条 INSERT 经外键取 `document` 父锁
+（2026-12-14 步 V 量到 **PARSE 自己就是那个反序写者**），而 HTTP 侧 `DELETE` 第一句是
+`SELECT ... FOR UPDATE`——等锁时长、1205、1213 正是本轮**裁决不量**的那一族。改挂之后交错是
+确定性的：无锁、无等待、无第三方调度次序。
+
+三条代价与一条换来（逐条写在 `test_documents_flow_server.py` 第 3 节）：冻住的行不是同一行
+（Lite 由 CHUNK 入口接住、本档 PARSE 自己落 `rejected` 且 CHUNK 一行不存在）；回执
+`jobs_rejected` 因此是 **1 而不是 2**（那一刻 pending 的只有 intake 排的 ACL 行）；换来的是
+**running 行不被 HTTP 侧改写**的实证（`attempts` 停在领取时 +1 的值，留痕是 worker 那一族）——
+Lite 上 `FOR UPDATE` 是 no-op，那一格分不出「谓词挡住了」与「压根没判」。**两句判据各有一档作证，不许互相顶替。**
+
+### 反证：停容器，不是置空变量（步 S 那条判据第二次成立）
+
+`docker stop kbstep5-rustfs` 后复跑 → **3 errors in 14.75s，不是 skip**。红话逐字
+`kb.core.errors.UpstreamError: 对象存储不可达（建桶失败）`，底层
+`HTTPConnectionPool(host='127.0.0.1', port=19040): ... [Errno 61] Connection refused`。
+`docker start` 回到 healthy 后复跑 3 passed——**反证是可逆的一次操作，不必整栈重起**。
+反过来置空 `MILVUS_URI` 只会安静 skip：`module_gate` 判的是**配了没有**、不判连通，这是刻意的分层
+（`tests/test_server_gate.py::test_the_gate_judges_configuration_and_never_connectivity`）。
+
+### 变异复验：五发，5 杀 / 0 存活——但两发的杀者不在本档
+
+每发都是**语义替换**（步 I 那条 M11 教训：造成 import/语法炸的变异不算杀），替换命中数 ≠ 1 即中止，
+跑前跑后核 `git status --short src/` 为空。
+
+| 发 | 改哪 | 杀它的用例 | 串链 Lite 档自己 |
+|---|---|---|---|
+| AD-M1 | 摘 `discard_pending` **UPDATE 侧**的 `status == PENDING` | `test_workers_discard.py` 1 failed / 28 passed | **存活**（3 passed） |
+| AD-M2 | 摘 PARSE 入口的 `require_document_alive` | `test_workers_tombstone.py` 2 failed（AST 形状闸 + 行为各一发） | **存活**；`test_workers_parse.py` 55 passed 也全存活 |
+| AD-M3 | 断掉 `_queue_chunk` 排下游那一行 | 串链 **3 failed** + `test_workers_parse.py` 6 failed | 杀掉（本档正身） |
+| AD-M4 | 摘 `discard_pending` **候选 SELECT 侧**的 `status == PENDING` | `test_workers_discard.py` **7 failed**（含五种终态参数化那发） | **存活** |
+| AD-M5 | 冻结白名单换成扫不到东西的一档（`kinds=(REINDEX_ALL,)`） | 串链 **2 failed** + `test_api_documents_delete.py` 6 failed | 杀掉（本档正身） |
+
+三条读数：
+
+1. **读侧谓词是承重的那一侧（M4 杀 7），写侧那一遍只有一条形状断言守着（M1 杀 1）。**
+   `discard_pending` 的 docstring 说「第二遍是安全网」——现在这句话有了量的根据：安全网今天在替身级
+   **只由 SQL 形状作证**，真库上「候选读与 UPDATE 之间被别处领走」仍未量（同 AC-M1 那一族，
+   `rules/workers.md` 已按此收窄）。
+2. **串链档的牙在排点与冻结（M3 / M5），不在 `discard_pending` 内部谓词（M1 / M4）**——后者归
+   `test_workers_discard.py` 那 29 发。别把「串链没杀 M1」读成漏判：判据的建档处只有一处是刻意的分工。
+3. **M2 暴露的是 Lite 的结构性盲区**：Lite 的墓碑落点在入口判定**之后**，所以摘掉入口判定它必须绿。
+   那一支由 `test_workers_tombstone.py` 的两发（其中一发是行为用例）钉住。**本步没为 M2 重起栈做真栈
+   变异复跑**，所以「真栈档会杀 M2」是推理不是读数——它记在下面未验里，不写进已实测。
+
+### 文档回填与本步剥掉的两处未兑现出处
+
+随本批回填：`rules/workers.md`（`discard_pending` 两遍谓词的分工 + 新增一节「入口墓碑判定：
+Lite 结构上杀不掉它」）、`rules/evaluation.md`（门控表第七枚 + 新增「反证必须停容器」那条）、
+`rules/model-access.md`（新增一节「串链真栈上的档位读数」）、`rules/http-entry.md`（末节那条
+「判据落在句子上」换掉假例子，并新立「引用别处的句子不写行号」）、`CLAUDE.md` 现状段 +
+`docs/progress.md` 索引行。**本轮零新端点、零新配置、零迁移**，故 `docs/api.md` 与
+`.env.example` 不动（`tests/test_api_docs.py` 十四条仍绿即是旁证）。
+
+- **剥掉两处未兑现出处**（`rules/http-entry.md`，与第四轮步 Y 那 15 处同族，但更难查——
+  引用方写对了「要带出处」的规矩，出处本身是编的）。核过的方法与结论：
+  1. 原文两处都写 `docs/api.md:1150`。**AC 前那份 api.md 只有 1146 行**
+     （`git show 9648a38~1:docs/api.md | wc -l`），`:1150` 无处可指；
+  2. 被引的那两句——「文档删除（软删与回收站）都还没有入口」与「上传 → 作业 → worker → 激活
+     只在替身级跑通」——**在 api.md 里从未存在**：AC 前版本 `grep 回收站 / 替身级` 各自零命中，
+     `git log --all -S"没有入口" -- docs/api.md` 零命中（`-S` 在 `*.md` 上命中的是 README 与规则文件自己）；
+  3. **真出处逐条换上了**：AC 当场改的是 api.md 文首那句「知识库管理、文档删除与重解析仍未挂上」
+     →「知识库管理与重解析（以及物理删除、回收站）仍未挂上」（`git show 9648a38 -- docs/api.md`
+     **这份 diff 输出**的第 87 / 91 行那一对 `-` / `+`；不是 api.md 的行号），加文末「本轮未交付」
+     首条的「（重解析、删除）」；而「仍没有入口」那句住在 `README.md` 首段（同一次提交第 379/380 行）。
+     同一段里「假话 + 有锚点旧读数」并存的例子改用文末首条自己那两句——「（重解析、删除）」当场改，
+     同一 bullet 里的「步 AA/AB 各带真 MySQL 档 6 格与 5 格」自带日期锚点、留闭环，判据一字未变。
+- **台账自己也被这两处带偏过**：上面「步 AC 的读数」的「当场改」那一行原写「`docs/api.md` 文首
+  与文末『本轮未交付』那两句『没有入口』」——文件名对、句子错，已改成逐字句面；
+  「留 AF」那一行原指 `README.md:143`——**它在写下的当时就已经是错的**：AC 之前那句在 136 行
+  （`git show 9648a38~1:README.md`），AC 把那一节推了 9 行，现量 145，而台账当时写的是 143。
+  已改成句面引用。这就是「引用别处的句子不写行号」那条的读数来源——**行号不只随后续编辑漂，
+  它在这条被写下来的那一秒就可能不对**，因为写下它的人测的是自己改动之前的文件。
+- **README 那族计数句一字未动**（按计划交步 AF 整族换，此处只记现量免得 AF 心算）：
+  门禁 passed 5466、覆盖率 98%（14322 语句 / 缺 321），skip **19 枚 = 12 枚 `*_mysql.py`/`*_rustfs.py`
+  + 7 枚 `*_server.py`**（`ls tests/*_mysql.py tests/*_rustfs.py` 与 `ls tests/*_server.py` 现量），
+  而 README 现在写的是「5192 条 / 13553 缺 110 / 18 条 skip 是十八枚 / 六枚 `*_server.py`」——
+  **四处同错，必须一起换**，逐处补会把同一句里两个时刻的数混着写。
+
+### 在册偏差（不是遗漏）
+
+- **本档读数不住在任何 scratch 库里**：它跑在 `kbstep5` 隔离栈自带卷的 `kb` 库，teardown 连卷一起删。
+  在册的 `kb_p6r4` 与 `kb_p6r5` 现量都在 head（`0005_job_rejected_status`），里面**没有** AD 的行。
+  这与前三档（detail / list / delete 走 `kb_p6r5`）**不同形**：复现 AD 读数要再起一次栈。
+  理由是硬的——本档要四样前置齐备，而 `kb_p6r5` 只有 MySQL 一侧；把真 RustFS / Milvus 指去主栈会
+  动到别的 worktree 在用的桶与集合。**裁决留给收尾向用户报**（与 `kb_p6r4` 同一处置，本轮不擅自 DROP）。
+- **拆栈三张表已跑**（计划把它从条件项改成本轮确定交付）：`kbstep5` 在 `docker ps -a` / `network ls` /
+  `volume ls` 三处**全空**；主栈 `kb-*` 三件、`biz_km_*` 三卷、`kbrj-*` 三件三卷、`kbr` 网络、
+  `rustfs-meta` 一字未动（拆前拆后各取一张表对照）。临时凭据文件走 `rm -P` 已删；全程未读 `.env`
+  （凭据只用 `docker inspect <容器> .Config.Env` 那一条既有取法，所有输出经脱敏）。
+
+### 本格未验（不是遗漏）
+
+- **交错与死锁整族**（裁决不量，同第四轮）：第 3 发用例的两端是**串行构造**出来的，不是并发量出来的；
+  别读成「死锁已排除」。
+- **撤销可见性的窗口上界**（规矩 13）：索引侧一律显式 `Strong`，只证「引用层摘掉了」，不证第几毫秒。
+- **M2 的真栈侧变异复跑**（栈已拆，见上面第 3 条读数）。
+- **答案质量、命中序、rerank 分数**：真模型不照剧本答，只断前缀/回溯/没走模型三件。
+- `absent` / `canceled` 两档、`feedback` 表、并发族整族（第四轮同一取舍）。
+- **真进程里心跳把 `locked_at` 推前**：仍要 `main(argv)` 的间隔缝，属独立裁决，本档没碰。
+- `document_acl` 投影的行数：属 `test_api_acl_server.py` 的射程，本档只断索引侧主体串与 `acl_version`。

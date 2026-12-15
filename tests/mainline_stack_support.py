@@ -3,6 +3,9 @@
 `test_api_search_server.py` 复用同一套读件（`wipe` / `drain` / `recall` / `report`），因为「怎么读」
 在两个文件里必须一模一样——各写一份就会漂，而漂的方向是「一个文件读到了 Strong、另一个没读」。
 它用自己的两个租户 slug（`wipe` 的 `slugs` 入参），不与主文件那两套数据混。
+`test_documents_flow_server.py`（步 AD 串链真栈档）复用其中的 `wipe` / `index_rows` / `report`，
+并因此给 `index_rows` 带来一个**集合级**入参（它用自己的集合，teardown 只许删自己那个）。
+默认值保持不动，主文件与另两个服务端档的调用点一字未改。
 
 拆出来只有一个原因：主文件要装四条用例加六个夹具，连这些一起就越过 800 行的上限。分界线是
 **「主张什么」留在主文件，「怎么读」搬到这里**——改判据时不必在辅助件里翻，改读法时也不必碰断言。
@@ -285,13 +288,24 @@ def document_count(session: Session) -> int:
     return int(session.execute(select(func.count()).select_from(Document)).scalar_one())
 
 
-def index_rows(client: Any, *, tenant_id: int, document_id: int) -> list[dict[str, Any]]:
+def index_rows(
+    client: Any,
+    *,
+    tenant_id: int,
+    document_id: int,
+    collection: str = COLLECTION,
+) -> list[dict[str, Any]]:
     """显式 `Strong` 的文档级窄读（规矩 13 第一次在链路上成立，此前只有两个探针文件用它）。
 
     不带 `is_active` 与主体条件：要断的是「这批行本身变成了什么」，加上可见性就只剩看得见的那些。
+
+    `collection` 可覆盖，默认仍是 `COLLECTION`——**步 AD 的串链真栈档用自己的集合**
+    （`l1stack_flow`），它的 teardown 只许删自己那个。留成入参而不是让那份自己拼 `client.query`：
+    「怎么读」若在两个文件里各写一遍，就会漂成「一个读到了 Strong、另一个没读」，而这条恰恰
+    是规矩 13 唯一的量具（口径同上面对 `wipe` 的 `slugs` 做的那件事）。
     """
     return client.query(
-        COLLECTION,
+        collection,
         filter=f"tenant_id == {tenant_id} and document_id == {document_id}",
         output_fields=list(_INDEX_FIELDS),
         consistency_level=vc.CONSISTENCY_LEVEL,

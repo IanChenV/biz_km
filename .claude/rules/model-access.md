@@ -380,6 +380,20 @@ tenant 990115 / kb 156「报销与出差」/ 语料切成 3 块，每发新会�
 `probe_chat_model` 管，本探针不判超时（断流与拒答走 `ABORTED`，不落 `REJECTED`——**我方时钟到点
 不是上游说了不行**，同上面那条构造期不变式）。
 
+### 串链真栈上的档位读数（2026-12-15 步 AD，`tests/test_documents_flow_server.py`）
+
+`POST /v1/chat/stream` 在一次性隔离栈（真 MySQL + 真 RustFS + 真 Milvus standalone + 真百炼）上
+第一次走完整条链，四样都是真上游：`model == requested_model == "qwen3.8-flash"`、
+`is_degraded false`、`citations_count 4`、`tokens 315/33`、`latency_ms 1701`；
+embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰到在册上限 20）。
+
+- **档位是刻意钉死的**：用例里写 `_MODEL = "qwen3.8-flash"`，**不继承** `CHAIN.llm_model`——
+  生产默认档 `qwen3.7-plus` 在当前凭据恒 403（上面 2026-12-13 那节），继承就把用例写成常红。
+- **软删后那一发的「没烧模型」由 `model is None` 作证**，不是由 stub 计数：`citation_drop` ×4 全
+  `reason == document_deleted`，终帧 `is_degraded true` + `refusal_reason all_citations_dropped` +
+  `citations_count 0`。替身档数的是 `ChatStub` 被调几次，那证的是另一件事（规矩 10：两族留痕不互顶）。
+- **`latency_ms` 与端点耗时是读数不是契约**（同 2026-12-14 步 X 那条取舍），别拿它设 SLO。
+
 ### 模型失败控制只有一个入口
 
 分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在

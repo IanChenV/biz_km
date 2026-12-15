@@ -132,7 +132,7 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 现状
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第四轮已于 2026-12-14 整轮收口（步 T~Y 五格真跑 + 一步文档闭环），
-第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB / AC 已交付**——Z 是一笔零行为改动的
+第五轮同日开册**（主轴 = 文档读端一族 + 去重竞态；**步 Z / AA / AB / AC / AD 已交付**——Z 是一笔零行为改动的
 文档面预备，**从此散文里不写端点总数**，口径与两条复扫处方在 `rules/http-entry.md` 末节；
 AA 落 `GET /v1/documents/{document_id}`（详情十四键，替身级 30 发 + 真 MySQL 8.4 上 6 格），
 AB 落 `GET /v1/documents`（**全仓第一枚带查询参数的端点、第一个带 `meta` 的成功体**，替身级 29 发 +
@@ -147,6 +147,13 @@ AB 落 `GET /v1/documents`（**全仓第一枚带查询参数的端点、第一�
 `removal.py` 那句「worker 领取后是 ingest_job → document」被源码否证（`activation.py` 全文零
 `IngestJob`，`runner.run_once` 领取后先提交释放锁），真反序者是 hop 排下游的那条 INSERT 经外键取父锁；
 以及**本轮只写判据、不量交错**——真库那两格只证两端各自真的持锁，**别读成「死锁已排除」**。
+**AD 落端到端串链**（2026-12-15，零 `src/` 改动，基线 5466 passed / 19 skipped）：
+`tests/test_documents_flow.py`（Lite，判据的建档处）+ `tests/test_documents_flow_server.py`
+（真依赖四样齐：上传 → 六个 kind → 激活 → 引用 → 软删，**一发走完不拆多条**）。两档的冻结时点
+**故意不同形**——真栈把墓碑改挂在 runner 委托 handler 之前，绕开步 V 那族外键父锁的等待窗口，
+于是 `jobs_rejected` 是 1 还是 2 是**档位属性不是回归**；照抄另一档的序或计数，就是把量具的差别
+读成产品的差别。同批剥掉 `rules/http-entry.md` 里**两处未兑现的出处引用**（它引 `docs/api.md`
+的那两句在该文件历史里查无实据），并新立一条：**引用别处的句子要嘛逐字抄、要嘛写句面，不写行号**。
 射程与踩坑在 `docs/progress/p6-round5.md`。下面这段按轮次倒序写到步 Y，开工前先看 `docs/progress.md` 那行索引。导入链路的受理层、上传三道闸与第一个
 业务写端点 `POST /v1/documents` 已落，第一个进程入口（`kb.processes.worker`）、身份接缝与 `/readyz`
 已真跑过；**查询侧的 `POST /v1/search`（步 O）与 `POST /v1/chat/stream`（步 P）也已落并各自在
