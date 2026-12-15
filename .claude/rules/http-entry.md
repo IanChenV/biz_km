@@ -151,13 +151,33 @@ paths:
   （**装配期不是请求期**：每请求一条会让它一分钟出现几百次，然后就等于没有）、
   以及清单 7 那条「跨租户 user_id 与查无此人文案逐字相同」。P7 换真登录时换的是**凭据来源**，
   本接缝不动。CIDR 白名单本轮不做（真网关还没定），文档要求部署在不可直接公网访问的位置。
+- **`identity_source` 的第三档 `session`：已定案，未落地**（2026-12-15 步 A'-3c 登记；兑现方是本轮步 B'）。
+  今天这份 Settings 只有两档——`disabled`（默认，**不看头**）与 `trusted_headers`（开发期接缝，
+  也是永久的网关部署契约，**不是**「等真登录来了就删的临时件」，否则连带要重做
+  `warn_trusted_identity` 那套告警与它的变异复验）。第三档按上面那句「换的是凭据来源、接缝不动」加：
+  凭据换成服务端会话（HttpOnly Cookie），**不用 JWT**——这个产品刚在「撤销立刻可见」上花过本钱
+  （步 R 量过真 standalone 的撤后窗口、步 AC 给墓碑立了唯一写者），而 JWT 撤不回；
+  `ActorContext` 装配、`_unknown_user` 那条不可枚举防线、`_CALLS` 那批端点门禁与 `whoami` 的键集闸
+  **全部原样复用**，不重写。三条落笔时要钉住，缺一就变成静默形状：
+  ①**默认值不动**——加档不等于放开，不显式配置的部署仍是一律 401（红在请求上而不是红在配置上，
+  所以 `README` 起栈一节与按档位各写一句的告警必须同批改，属步 A'-3e / 步 B'）；
+  ②**登录期与运行期的判据是故意不对称的**——定案 3 那句「绝不重复查询层已经做过的裁决」管的是
+  运行期，登录期**必须**判「这行在不在、口令对不对、走没走」，
+  不写清这个分工日后一定有人去「统一」掉它；
+  ③登录**要写会话行**，所以它只能走既有的 `get_session` 通路、服务层只 flush——
+  `tests/test_app.py::_COMMIT_QUOTA` 把 HTTP 侧提交点钉在**恰好两处**，开第三处是**重新裁决规矩 5**，
+  不是写代码的事。另外仓内零限流，而 scrypt 本机单次 0.074s（同时是 DoS 放大系数），
+  本轮裁决是**不落限流**、改为写死「界面与进程不得直接暴露公网」并把这笔债点名留在 `CLAUDE.md`。
 - **身份接缝的唯一性靠类型兑现**（定案 3）：端点拿到的只有 `ActorDep`（一个 `ActorContext`），
   拿不到裸身份头。想绕过必须显式去读 `request.headers`，那一行在 review 里看得见。三条会写歪的：
   **形状闸排在查询之前**（`principals_for_user` 对非正 id 报 403，放它过闸就把客户端写法问题
   说成权限问题，而且已经烧了一次 `SELECT user`——用例因此断的是**调用次数为 0**，不只断状态码）；
   **绝不重复查询层已做过的裁决**（在这里补一句 `session.get(User, …)` 就把「不存在 / 跨租户 /
   软删 同句文案」那道不可枚举防线拆掉）；**判据与 ACL 侧刻意各写一份**（`principal_ref` 吃的是
-  我们库里存下的 `external_id`，坏了报 409 修数据；身份头吃的是网络上来的字节串，坏了要在烧查询
+  **我们库里存下的数值 id**（它拼的是 `<类型>:<十进制正整数>`，`everyone` 走占位符 `*`；
+  2026-12-15 之前这里写的是「库里存下的 `external_id`」，而那张 `external_identity` 表已被
+  `0006_im_layer_removed` 整表 DROP，措辞当场作废、**但两侧不对称的理由不变**），
+  坏了报 409 修数据；身份头吃的是网络上来的字节串，坏了要在烧查询
   之前 422。真去 import 它，它抛裸 `ValueError`，而 `errors.py` 没有 `ValueError` 映射 ⇒
   一个 `x-user-id: abc` 会变成 500「服务内部错误」）。归一化只收 HTTP 已折掉的 OWS 与全 ASCII
   十进制；**不用 `str.isdigit()`**（全角数字返回 True 且 `int()` 照样认，于是全角的「1」与 ASCII
@@ -269,7 +289,10 @@ paths:
   `.claude/rules/ingest.md` 与 `.claude/rules/acl.md`；
   **同日步 Q 更新**：「改权限」那一侧也落了，派发点到**四处三文件**（新增
   `services/acl/grants.py` 的 `add_grant` / `revoke_grant`，`tests/test_job_chain_closed.py`
-  那张清单同步改口，它是按 AST 数调用点的，不改会红），只剩 P7 通讯录回调）、
+  那张清单同步改口，它是按 AST 数调用点的，不改会红），只剩 P7 通讯录回调。
+  **2026-12-15 步 A'-3c 作废这一句**：三家 IM 整族移出范围后那一路换了名字，兑现方是本轮步 C' 的
+  `services/roster/` 写端；派发点仍是**四处三文件**，而九档触发点里只有四档有生产发射方，
+  分档读数与判据的 canonical 在 `.claude/rules/acl.md`，这里不重复）、
   outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
   的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者。**步 P 更新**：`qa_session` / `qa_message`
   的写者已就位，`feedback` 仍零写者）、SSE 外吐
@@ -644,10 +667,14 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   `test_an_out_of_range_id_is_422_at_the_service_layer_too` 直调 `add_grant`。
 - **`everyone` 走 pydantic 放行、走服务层 422**，别把它挡在请求形状里。它是合法枚举值，
   FastAPI 按取值校验会放过；把「`everyone` 不该走 grant」再写进 pydantic 就有**两份判据**，
-  而 P7 通讯录回调那条通路根本不走 pydantic。同理 `principal_id` 的 `strict=True` 是承重的
+  而**不走 pydantic 的那条通路始终存在**（2026-12-15 之前这里点名「P7 通讯录回调」，
+  回调一族已随三家 IM 作废；今天的候选是尚未落地的步 C' 名册写端、步 D' 的
+  `processes/bootstrap.py`，以及绕过 `ActorDep` 直调服务层的运维脚本——仓内**没有** `scripts/`
+  目录，`ls -d scripts` 退 1，所以最后那一支今天只是口头在册）。同理 `principal_id` 的 `strict=True` 是承重的
   （JSON 里的 `true` 宽松模式静默变 `1`），**与上一条的枚举刻意相反**——一个是形状，一个是语义。
 - **四种 `result` 全 200，`absent` 不是 404**。幂等是这里的主要用途：一次网络重试、一个跑第二遍的
-  收权脚本、一次回调重放，都不该逼调用方接一个错误分支。404 只留给「这个坐标根本不属于你」，
+  收权脚本、一次重放的名册变更（2026-12-15 之前这里写的是「一次回调重放」，回调一族已作废，
+  而幂等要挡的形状没变），都不该逼调用方接一个错误分支。404 只留给「这个坐标根本不属于你」，
   即 `document_id` 那一级；`grant_id` 属于另一篇文档也按 `absent` 处理（谓词带 `document_id`），
   否则端点就成了跨文档的 id 探测口。`conflict`（409）从「已定义但尚未对外」那表**搬进**可达表，
   唯一产点是 GET 的脏 `principal_type`。
