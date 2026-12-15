@@ -1,4 +1,4 @@
-# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AD 已交付，AE~AF 待办）
+# P6 第五轮 · 文档读端一族 + 去重竞态（步 Z~AE 已交付，AF 待办）
 
 > 上一轮：`p6-round4.md`（步 T~Y 六格，整轮收口）；再往前 `p6-round3.md`。
 > 本轮计划全文：`~/.claude/plans/indexed-booping-sunrise.md`（九条裁决已由用户定，含三条追裁）。
@@ -20,7 +20,7 @@
 | AB | `GET /v1/documents` 列表端点 + 分页五口径（新立） | **已交付**（2026-12-14；替身级 29 发 + 真 MySQL 5 格；基线 5359 passed / 17 skipped） |
 | AC | `DELETE /v1/documents/{document_id}` 软删 + 第四枚结算通道 `discard_pending` + worker 侧冻结排点 | **已交付**（代码与替身级用例 2026-12-14 落，真库读数与变异复验 2026-12-15 落；替身级 104 发 + 真 MySQL 6 格；基线 5463 passed / 18 skipped） |
 | AD | 端到端串链用例（上传 → 列表 → 详情 → 授权 → 引用 → 删除），**Lite 档 + 真栈档各一份**，零 `src/` 改动 | **已交付**（2026-12-15；替身级 3 发 + 真依赖四样齐 3 发；反证「停容器必须真红」拿到；变异复验五发全杀；基线 5466 passed / 19 skipped） |
-| AE | 去重竞态落地（`_has_duplicate` 拆两条单表锁定读并提到事务首句；kb 锚点降为 G3 的退路） | 待办（**优化项，按用户追裁排后**） |
+| AE | 去重竞态落地（`_has_duplicate` 拆两条单表锁定读并提到事务首句；kb 锚点降为 G3 的退路） | **已交付**（2026-12-15；替身级新增 4 发（`test_ingest_intake.py` 76 → 80）+ 真库八格 + HTTP 面三格复跑；G3 量到 1205 ⇒ **锚点不启用**；基线 5470 passed / 20 skipped；代价是后到的那发裸 1205 → 500，登记为已知暴露面不加码） |
 | AF | 文档闭环（`kb-round-closure` 顺序）+ teardown 三张表 + `CLAUDE.md` 现状段 | 待办 |
 
 ---
@@ -740,3 +740,140 @@ Lite 结构上杀不掉它」）、`rules/evaluation.md`（门控表第七枚 + 
 - `absent` / `canceled` 两档、`feedback` 表、并发族整族（第四轮同一取舍）。
 - **真进程里心跳把 `locked_at` 推前**：仍要 `main(argv)` 的间隔缝，属独立裁决，本档没碰。
 - `document_acl` 投影的行数：属 `test_api_acl_server.py` 的射程，本档只断索引侧主体串与 `acl_version`。
+
+---
+
+## 步 AE 的读数
+
+**证据层级：真库级 + HTTP 面**（`tests/test_ingest_dedupe_mysql.py` 八格 +
+`tests/test_api_documents_race_rustfs.py` 三格，都在真 MySQL 8.4 的 scratch 库 `kb_p6r5` 上）。
+这是本轮**唯一动到 `src/` 写路径**的一格，改的是「受理侧去重在并发下失效」那笔在册现状——
+第四轮只拿读数、一字未改判据，本步兑现那句「属独立一轮」。
+
+### 交付了什么
+
+- **`services/ingest/intake.py`**：`_has_duplicate` 从**一条 join 普通读**换成**两条单表锁定读**，
+  调用点从闸门串末尾上提成 `accept_upload` 的**第一句读**。四条判据 + 「有版本行才算命中」
+  **一字未动**，改的是语句形状与它的时点。零新迁移、零新依赖、零新配置、**零新错误码**（用户裁决）。
+- **`tests/test_ingest_intake.py`** 新小节「判重的语句形状（2026-12-15 步 AE）」四条（76 → 80 发）：
+  两条零参数锁定读 / 查在最前短路在最后 / 软删库重传仍 404 / 「无版本候选排在前头」那个假阴性。
+- **`tests/test_ingest_dedupe_mysql.py`（新建，八格）**——全仓第一份**直接**打真库量锁形状的
+  `intake` 用例（此前 `intake` 只经整链用例间接过）。
+- **`tests/test_api_documents_race_rustfs.py`** 三格按 AE 之后的形状重写，并**当场补上一句
+  散文承诺了却从未写下的断言**（见下面第 4 条新事实）。
+- **`tests/mysql_race_support.py`** 加 `ThreadCall.alive`——「对面此刻是否还卡着」的**事前**探针。
+  只有 `elapsed` 与 `error` 的量具分不开「挡住了 2 秒」与「跑完花了 2 秒」，而那正是本族全部判据的分界。
+
+### 门禁与基线（现量，不心算）
+
+`uv run ruff check src tests` → `All checks passed!`；`ruff format --check` → 371 files already formatted；
+`uv run mypy src` → `Success: no issues found in 181 source files`；
+`make test` → **5470 passed / 20 skipped**（AE 前 5466 / 19：+4 是替身级形状用例，+1 skip 是新建的
+`*_mysql.py` 档），覆盖率 98%（14326 语句 / 缺 321）。skip 分解现量：
+`ls tests/*_mysql.py tests/*_rustfs.py` = **13 枚** + `ls tests/*_server.py` = **7 枚** = 20。
+真库两档：`8 passed in 9.67s` 与 `3 passed in 7.00s`，**两档合跑（默认随机序）`11 passed in 15.84s`**——
+随机序那一跑是必需的：同库同摘要的用例互不隔离，按位置序绿不代表换序也绿。
+
+### 八格逐格读数（`kb_p6r5`，`transaction_isolation=REPEATABLE-READ`，夹具把 `innodb_lock_wait_timeout` 压到 2s）
+
+| 格 | 量的是什么 | 读数 |
+|---|---|---|
+| C1 | 旧快照上两条锁定读仍命中 | `deduped=True`，而**同谓词的普通读在同一事务里回 0 行**——这一格就是 AE 真正关掉的段 |
+| C2 | 判重会不会把无关写者排成串行 | **0.021s** 回 False、不排队，对面随后落住一篇 |
+| C3 | 同摘要真并发（生产两步写的形状） | 卡着探针=True / a=0.850s errno=- / b=0.414s **errno=1213** / 落 **1 篇** |
+| C4 | 失败以什么形状出来 | 裸 **`OperationalError` errno=1205**、等满 2.04s，且断 `not isinstance(..., AppError)`——有人接线翻译就当场红 |
+| C5 | 空结果集的锁定读能不能挡 INSERT | 卡着探针=True、**errno=1205** ⇒ **kb 行锚点那笔退路不启用** |
+| C6 | 两发都空判重 + 都 INSERT | a=0.004s **errno=1213** / b=0.003s errno=- ⇒ 恰好一边炸，落 ≤1 行 |
+| C7 | 排除会不会溢到无关上传 | 铺 256 枚前缀后不同摘要并发 a=0.003s / b=0.002s，**两枚都落住、零 errno** |
+| C8 | 牵连面到底是摘要级还是 gap 级 | 判重 `_FIRST` 挡住同 gap 的邻居：卡着探针=True、elapsed=2.022s、**errno=1205**，邻居没落住 |
+
+C8 是本步最重要的一格，而它量到的是**代价**不是收益：排除是 **gap 级**的。判重走
+`ix_document_file_sha256`，EXPLAIN 给 `type=ref` + `key_len=259` ⇒ 单列索引，`tenant_id` / `kb_id`
+**不参与定位**；持锁是 `TABLE/IX` + 一条 `RECORD/X,GAP`，`lock_data` 只有摘要值与主键 id。
+「同 gap 的无关摘要也会被挡」意味着生产 `innodb_lock_wait_timeout=50` 下那是一发**长等待后 500**，
+于是「`file_sha256` 上唯一索引」从第四轮那句「更精确」升成**下一轮该做**。
+
+### HTTP 面复跑：三代读数并列（同夹具、同库形状，只差 `accept_upload` 里判重的读法）
+
+| 时点 | 两发往返 | 库里 | 键 | B 的下场 |
+|---|---|---|---|---|
+| 2026-12-14 步 V（`kb_p6r4`） | `a=0.253s / b=0.140s` | **两篇**（12101 / 12102）同一枚摘要 | **四条** | 200，**全程零报错** |
+| 2026-12-15 步 AE 之后（`kb_p6r5`） | `a=2.114~2.171s / b=2.061~2.078s` | **一篇** | **两条**（PARSE + 受理那条 ACL） | **500 `internal_error`**、回执里没有 `data` |
+
+另外两格：**顺序重传** 0.023~0.028s 命中 `deduped=True`、四列库内坐标全 `None`（步 R 中性化在真库上
+仍成立）——这条否证「那条 `FOR UPDATE` 把每一次重传都变成了撞锁」；**窗口随提交闭合**且第三发照样
+命中、作业键停在 2，并直接读 `information_schema.statistics` 的 `non_unique` 证
+`ix_document_file_sha256` **此刻仍非唯一** ⇒ 这条路上结构性没有 1062，兜底的不是唯一键、
+是窗口里那把锁。**B 到底卡在哪一句、拿 1205 还是 1213，本档量不到**（`kb` 用户没有 PROCESS 权限，
+现量 1227；响应体也不带 errno），逐格锁形状归 C8，两档不互相顶替也不互相推论。
+
+### 变异复验：替身级七发全杀，加一发跨三档的复现
+
+`AE-M0` 摘掉两条 `with_for_update` → 红「锁定读 0 处，应为 2」；`M1` 第一条写 `of=Document` →
+红「锁定读必须零参数」；`M2` 第一条带 `limit(1)` → **两格红**（形状闸 + 那个假阴性用例）；
+`M3` 两条读合回一条 join → 红「判重不许重新 join」；`M4` 把短路提到 kb 闸之前 → **八格红**
+（次序闸 + 去重命中那一族 + 软删库那格）；`M5` 判重退回闸门串末尾 → 红「判重必须是本事务的第一句读」；
+`M6` 第二条去掉锁定读 → 红「锁定读 1 处，应为 2」。**每发红话都点得到名，没有一发靠夹具坏。**
+
+跨三档那一发（`M0` 重跑，带真库）：替身级 1 failed、真库八格 **6 failed / 2 passed**、
+HTTP 面三格 **2 failed / 1 passed**，红话逐字是「窗口里就留下了不止一篇：AE 的排除没生效」，
+读数 `a=0.072s b=0.033s`、两篇（3373 / 3374）同一枚摘要、B 回 200——**这就是步 V 那份读数的复现**：
+同一具夹具、同一枚摘要，把写路径退回普通读就长回 2026-12-14 那个形状。八格里活下来的是 C2 与 C7，
+它们钉的本来就是「**不该挡**」，摘掉锁仍绿是预期而非漏检（这两格防的是反方向：过度串行）。
+
+### 五条量具侧新事实
+
+1. **`ServerErrorMiddleware` 送出信封之后仍 `raise exc from None`**。`@app.exception_handler(Exception)`
+   装的是它，于是 `TestClient(app)` 默认档（`raise_server_exceptions=True`）把一次生产 500 变成
+   「用例抛异常」——AE 之后首跑那发 1205 正是这样炸进用例的（`INSERT INTO document …
+   file_sha256=None`、请求 2043.38ms，红得像是产品坏了）。真依赖那档要量**生产形状**必须
+   `raise_server_exceptions=False`；`test_api_chat.py` 与 `test_app.py` 早就这么取舍，本文件是第三次撞上。
+2. **purge 幽灵是量具不确定性的唯一来源**：被 `delete` 掉而 purge 没追上的记录仍占索引位置，
+   宽界行罩不住它们。C8 第一版因此一红一绿——修法是把区间收到被读摘要末位十六进制的 ±2
+   （`_GAP_BRACKET_OFFSET = 2`）再单取一枚邻居，幽灵结构上进不来。**界行的宽度是判据的一部分。**
+3. **「锁窗口里对面停在哪」不能靠事后 `elapsed` 归因**——必须有事前探针（`ThreadCall.alive`）。
+   加了它之后 C3 / C5 / C8 三格才第一次分开「挡住了」与「碰巧慢」。
+4. **散文承诺了不存在的断言，是本步自己写出来的坏**：`test_api_documents_race_rustfs.py` 文件头与两处
+   docstring 都写「承重的断言是『B 返回时 A 还停在里面』，见那条 `proxy.parked`」，而 grep 证明
+   `parked` 只赋值、从未被 assert——缺了它，三条断言全部退化成「测了一次顺序上传」。已补真断言，
+   且取记号必须排在 `release.set()` **之前**（放在 `finally` 里就是恒假）。同批立的一条已在
+   `rules/http-entry.md`：**引用别处的句子要嘛逐字抄、要嘛写句面，不写行号**——本步新写的散文里
+   零枚 `file.py:NN`（`grep "\.py:[0-9]"` 五份改动文件全空），并把上一批留下的
+   `workers/hop_parse.py:65` 换成句面引用。
+5. **一条绿话没有工具输出就不算绿**（规矩 24 的另一面）：本批更早的会话里曾无输出地声称过
+   「`make lint` 通过了」，而当时它正红在三处 E501 上。上面每一句绿话都带现跑输出。
+
+### 在册代价与本格未验（不是遗漏）
+
+- **后到的那一发没有可分支的话术**：裸 1205 ⇒ 500 `internal_error`，与「服务端真坏了」同形。
+  本轮裁决**不加新码、只登记暴露面**；两件未做的处置（翻成 503/409 / 上唯一索引接住 1062）
+  都动 `core/errors.py` 的映射表或规矩 14 的键作用域，属下一轮，逐条写在
+  `rules/ingest.md`「受理侧的去重窗口」那节末尾。
+- **判重的锁窗口含一次 `store_raw` 的对象 PUT**（键要 `document_id`，只能排在建行之后）。
+  与 `workers/hop_parse.py` 那处「不取 `FOR UPDATE`」是同一条取舍，这里**有意接受**；
+  窗口长度只在夹具的 2s 上界里量过，**真 RustFS 慢 PUT 下的长度未量**。
+- **交错与死锁整族只写判据、不量**（第四轮同一条裁决）：C3 / C6 量到 1213 是「这一发被撞成牺牲者」，
+  **不等于「死锁已排除」**——全局锁序的反向路径由外键父锁构成，本轮没有测它。
+- **生产配置下的 1205 不可达**：`innodb_lock_wait_timeout=50` 长于任何网关超时，客户端先拿 504。
+  本族读数是**夹具压到 2s 才量得到的**，别把它当成生产上「用户会看到 500」的读数。
+- **替身级 80 条不因八格真库改口径**：SQLite 不渲染 `FOR UPDATE`（`rules/acl.md` 已记），
+  那 80 条证的是语句形状与次序，竞态语义只在真库那档。
+- **`_lock_kb_anchor` 没有写**，且**没有用例能证它必要**（C5 已把裁决点量成 1205）。
+  如果哪天翻案（例如换成 `READ COMMITTED`，gap 锁语义随之改变），要重写的是 C5 那一格而不是这里。
+- 两枚 scratch 库 `kb_p6r4` / `kb_p6r5` **都留着**，收尾交用户裁决，本轮不擅自 `drop database`。
+
+### 本步登记给 AF 的账（只登记，不动）
+
+- `README.md` 那族数字**四处同错一起换**，按本步现量填：门禁 `5470 条测试通过` /
+  覆盖率 **98%**（14326 条语句缺 321 行）/ skip 是**二十枚**（13 枚 `*_mysql.py` + `*_rustfs.py`
+  加 7 枚 `*_server.py`，与 `make test` 的 20 skipped 对得上）/「这十八枚各自都在真依赖上跑过一次」
+  那句要整族重写并**只数真跑过的文件**（新增的 `test_ingest_dedupe_mysql.py` 本步已真跑；
+  逐枚清点归 AF）。旧文本里的「十二枚 / 六枚」是 AC 那一时点的数，不要心算 +1。
+- `docs/progress/p6-round4.md` 那句「`intake.py` 全文件仍零 `FOR UPDATE`」：它带第四轮锚点，
+  **不是假话句**，按「旧数留闭环」处置——在 AF 里给它加一句指向本节的旁注，不改原句。
+  `CLAUDE.md` 同义那句无锚点，已在本步当场改口（见上面）。
+- 既有行号引用整族扫一遍换成句面：`tests/test_app.py:107`、`workers/__init__.py:66`、
+  `errors.py:87`、`CLAUDE.md` 里的 `api/chat.py:256`、`enumerated.py:96-104`（上游文件的行号
+  是**别人的**文件，可保留但要写明是上游路径）。
+- 本步新写的散文里零枚 `file.py:NN`（`grep -n "\.py:[0-9]"` 五份改动文件全空），这条判据
+  要在 AF 里对整轮复扫一次，别只信本步。

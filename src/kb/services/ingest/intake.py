@@ -24,8 +24,11 @@
   必须先自己摘掉那一行**——今天没有这种调用点，加的时候这里要一起改。
 
 闸门次序按「最便宜的检查排在最前，且在落任何东西之前」：标量形状 → 字节上限 → 空正文 →
-文件名宽度 → 知识库 → 上传人与部门 → 格式探测 → 摘要与去重 → 才动手写。前七步任何一步失败
-都**不留半个 version**（设计 §5 那句「413/415/422 全在落库前」），也不必补偿。
+文件名宽度 → 知识库 → 上传人与部门 → 格式探测 → 才动手写。任何一步失败都**不留半个 version**
+（设计 §5 那句「413/415/422 全在落库前」），也不必补偿。
+**摘要与去重自 2026-12-15 步 AE 起排在这串的最前**（它是本事务的第一句读），但它的**短路**
+仍在全部闸门之后——两件事分开是有意的：锁定读必须早于一致读视图，而「已存在」这句话必须晚于
+「这个库还收不收」。对外可见的闸门次序因此没有变。
 
 三类错误各归一处，混了就会把人支到错的修复方向上：
 
@@ -214,12 +217,16 @@ def accept_upload(
     require_within_upload_cap(size_bytes=size_bytes, max_bytes=max_bytes)
     _require_not_empty(size_bytes=size_bytes)
     display_name = _require_display_name(file_name)
+    # 判重是本事务的**第一句读**（2026-12-15 步 AE）。它短路的位置**没有**跟着上提：
+    # 查无此库仍 404、库不可写仍 409、查无此人仍 403、探测不过仍 415，对外次序一字不变，
+    # 变的只是「那两条锁定读排在事务建立一致读视图之前」。判据与代价在 `_has_duplicate`。
+    sha256 = hashlib.sha256(raw).hexdigest()
+    duplicate = _has_duplicate(session, kb_id=kb_id, tenant_id=tenant_id, file_sha256=sha256)
     _require_writable_kb(session, kb_id=kb_id, tenant_id=tenant_id)
     owner_dept_id = _resolve_owner_dept(session, uploader_id=uploader_id, tenant_id=tenant_id)
     mime_type = _canonical_mime(raw, display_name=display_name, declared_mime=declared_mime)
 
-    sha256 = hashlib.sha256(raw).hexdigest()
-    if _has_duplicate(session, kb_id=kb_id, tenant_id=tenant_id, file_sha256=sha256):
+    if duplicate:
         # 中性回执：九个键都在场（客户端仍可按键名分支），但库内那一侧一个字节都不透出
         return IntakeResult(
             document_id=None,
@@ -531,12 +538,12 @@ def _has_duplicate(session: Session, *, kb_id: int, tenant_id: int, file_sha256:
     - **谓词必须带 tenant_id**：与 `workers/queue.py` 那条「租户条件写在谓词里而不是取回来
       再比」同一条规矩。只按 kb_id 查的话，kb 已经挡了跨租，但这条查询在别的调用点（不带 kb
       的全库导入去重）复用时会把存在性做成可探测的。
-    - **join `document_version` 仍然必需，但理由换了**：以前是「`version_id` 必填 int，给不出
-      就别回」；现在是「没有版本行 = 内容链上从没跑过作业」，那种行当命中就是在承诺一件没在发生
-      的事（回执说「作业复用中」而它没有作业），而新建支当场能把 PARSE 与首版主体集排出去。
-    - **不再排序**：以前按 `Document.id desc, DocumentVersion.version_no desc` 取「最新那一版」
-      回它的坐标。现在一列都不回，`limit(1)` 只判存在，排序成了纯开销——留着它反而误导「命中
-      对应哪一版」还有意义。
+    - **版本那一问仍然要判，理由在 2026-12-13 换过一次**：以前是「`version_id` 必填 int，
+      给不出就别回」；现在是「没有版本行 = 内容链上从没跑过作业」，那种行当命中就是在承诺一件
+      没在发生的事（回执说「作业复用中」而它没有作业），而新建支当场能把 PARSE 与首版主体集排出去。
+      步 AE 之后它不再是 join 而是第二条锁定读，语义是 EXISTS，不是「命中的是哪一版」。
+    - **不排序**：以前按 `Document.id desc, DocumentVersion.version_no desc` 取「最新那一版」
+      回它的坐标。一列都不回之后它成了纯开销，留着反而误导「命中对应哪一版」还有意义。
     - **不看 `DocumentVersion.status`**：FAILED 也算命中。同样的字节重传一百次还是一百次
       失败，而「让运维重跑这一版」是后台 retry（`attempts + 1`，见 `keys.py` 为什么键里带轮次），
       不是这里再排一条作业。调用方看不出它卡在哪一档，这是中性化的已认代价。
@@ -547,19 +554,82 @@ def _has_duplicate(session: Session, *, kb_id: int, tenant_id: int, file_sha256:
       不是这里的判据。
 
     走 `ix_document_file_sha256`（`file_sha256` 是普通索引、非唯一），不需要新索引。
+
+    2026-12-15 步 AE 把这一问从**一条 join 普通读**换成**两条单表锁定读**。
+    判据四条 + 「有版本行才算命中」逐条照搬，改的是语句形状。三件会写反而且**都不报错**的事：
+
+    - **两条都必须是锁定读。** 第四轮步 V 第 2 格量过：`FOR UPDATE` 序列化写者，**但不保证
+      随后的普通 SELECT 拿到新值**——一致读视图若在拿锁之前建立，那句普通读回的是旧快照
+      （`docs/progress/p6-round4.md` 步 V 那一节；`next_ordinal` 今天安全只因为它恰为事务首句）。
+      所以「第一条等到对面提交、第二条走普通 SELECT」是一个**看着修好了其实没修**的形状，
+      而对面刚插进去的那一版恰好就是第二问要判的东西。反向那条同样已量（`_find_grant` 第 3 格，
+      `rules/acl.md`）：锁定读不受本事务视图约束。真库那格叫 G2，在
+      `tests/test_ingest_dedupe_mysql.py`——替身级结构上测不出这件事（SQLite 不渲染
+      `FOR UPDATE`，`rules/acl.md` 已记），别据此说这两条分支没测。
+    - **调用点是事务首句。** 视图在事务的第一句**普通读**时建立。本函数的两条锁定读自己
+      不受害，但「先有一句普通读、后加锁」这个次序一旦成立，下一个顺手把第二条改回普通读的
+      人就会踩空，且踩空的样子是全绿。所以次序由 `tests/test_ingest_intake.py` 那条 AST
+      用例钉住，不靠这段注释。
+    - **不写 `of=Document`。** 2026-12-14 本会话编译复现：MySQL 方言把带 `of=` 与不带 `of=` 的
+      join 锁定读渲染成**逐字相同**的 `… FOR UPDATE`——`of` 段被静默丢弃。写了它，version 行
+      照锁而 docstring 声称只锁 document，这正是本仓最忌的「不报错的错」。拆成两条单表语句
+      不只是风格：它是「锁集只有本表」这件事在 SQL 面上唯一成立的形式。顺带把锁序落进
+      成文的全局序（`document → document_version`，见 `services/ingest/activation.py`），
+      而一条 join 锁定读的锁序由优化器决定，不在我们手里。
+
+    两条语句内部：
+
+    - **第一条不带 `limit(1)`。** 命中的定义是「**存在**一个未软删的同摘要文档，且它**有**版本行」。
+      给第一条限量会同时造出两件坏事：静默少锁其余候选（锁集不完整，竞态照旧），以及一个
+      假阴性——排在前头那篇没有版本行、后头那篇有时，join 读成真而「取一条再判版本」读成假。
+      同库同摘要的行数是个位数，全取不是成本。
+    - **第二条只按 `document_id` 过滤**，不再带 tenant / kb：候选集已由第一条限定。叠第三、
+      第四个谓词会把「`document_version.tenant_id` 是脏值」读成「没有版本」，而那条脏值与
+      判据无关（原来的 join 也不带它）。它带 `limit(1)` 且不回任何一列——只判存在。
+    - **kb 的软删那一问不在这里判。** `accept_upload` 的短路排在 `_require_writable_kb` **之后**，
+      于是「软删库重传同一份文件」仍走那一句 404，判据只有一处。把 return 一起提上去会让
+      去重挡在 kb 闸前面，回一个「已存在」指向用户已经看不见的库——那是计划前提 5a 点名
+      要防的形状，也是「同一个用户可见条件分两句」的时间预言机。
+
+    **代价是量出来的，不是形容词。** 锁窗口含一次 `store_raw` 的对象 PUT（`accept_upload` 里那一发，
+    键要 `document_id` 所以只能排在建行之后）——与 `workers/hop_parse.py` 那处「不取
+    `FOR UPDATE`」同一条取舍，这里**有意接受**：竞态对手恰好只有「同摘要并发」这一对
+    （第四轮步 V 实测 0.253 / 0.140s），不同摘要之间不相撞；上界读数在
+    `tests/test_ingest_dedupe_mysql.py`。
+    锁等待超时抛的是裸 `OperationalError(1205)`，而 `core/errors.py` 只映射 `AppError`
+    ⇒ 用户侧 500（规矩 21）。本轮**不加新错误码**，登记为已知暴露面并写明为什么今天不可达：
+    生产 `innodb_lock_wait_timeout=50` 超过任何网关超时，客户端先拿到网关 504；夹具压到 2s
+    才量得到它。给它的处置是「将来翻成 503/409，属并发预算那一轮」。
+
+    最后，上面那句「**非唯一**」从「够用」变成了判据的一部分：空结果集上的
+    锁定读能否取到 gap / next-key 锁从而挡住对面的 INSERT，仓内此前只在唯一索引上量过
+    （`_find_grant` 那一次 1205）。这一格（G3）是 kb 行锚点要不要启用的裁决点，读数写在
+    `docs/progress/p6-round5.md` 的步 AE 那一节。
     """
-    hit = session.execute(
-        select(Document.id)
-        .join(DocumentVersion, DocumentVersion.document_id == Document.id)
-        .where(
-            Document.tenant_id == tenant_id,
-            Document.kb_id == kb_id,
-            Document.file_sha256 == file_sha256,
-            Document.deleted_at.is_(None),
+    candidates = (
+        session.execute(
+            select(Document.id)
+            .where(
+                Document.tenant_id == tenant_id,
+                Document.kb_id == kb_id,
+                Document.file_sha256 == file_sha256,
+                Document.deleted_at.is_(None),
+            )
+            .with_for_update()
         )
+        .scalars()
+        .all()
+    )
+    if not candidates:
+        return False
+    # 只取主键、不回任何业务列：这一问的答案是一个存在性，不是一份读数（上面那条预言机口径）
+    version = session.execute(
+        select(DocumentVersion.id)
+        .where(DocumentVersion.document_id.in_(candidates))
+        .with_for_update()
         .limit(1)
     ).first()
-    return hit is not None
+    return version is not None
 
 
 def _compensate(

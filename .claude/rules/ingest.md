@@ -79,7 +79,12 @@ paths:
   ——今天没有这种调用点，加的时候这里要一起改。
 - 闸门次序按「最便宜的排最前且在落任何东西之前」：标量形状 → 字节上限 → 空正文 → 文件名宽度 →
   知识库（404 / 库不可写那条 409）→ 上传人与部门（403）→ 格式探测（415）→ 摘要与去重，**才动手写**。
-  前面任何一步失败都不留半个 version，也不必补偿。上限只有一个标量 `max_bytes` = `upload_max_bytes`，它与 `parse_max_bytes` 的成对
+  前面任何一步失败都不留半个 version，也不必补偿。
+  **2026-12-15 步 AE 把这串的「读」与「判」拆开了**：判重那两条锁定读上提成事务的**第一句读**
+  （排在知识库那道闸之前，因为一致读视图在事务第一句**普通读**时建立，写反了不报错），而它的
+  **短路仍留在闸门串末尾**——「已存在」这句话必须晚于「这个库还收不收」，否则软删库重传会回一个
+  指向用户已看不见的库的 404/命中，做成时间预言机。**对外可见的闸门次序因此一字未变**，改的只有
+  内部时点（见上面「受理侧的去重窗口」那一节，以及 `_has_duplicate` 的 docstring）。上限只有一个标量 `max_bytes` = `upload_max_bytes`，它与 `parse_max_bytes` 的成对
   关系由 `core/config.py:_validate_upload_budget` 在构造期挡（D3），所以过了受理必过解析侧字节闸；
   本层不收 `ParseLimits`，用不上的字段收进来等于骗读代码的人。
 - `INTAKE_STATUS` 恒为 `PARSING` 而不是 `PENDING`（受理已经排了 PARSE，中间没有别的生产者），并在
@@ -91,22 +96,56 @@ paths:
   「忘了置 None」在类型上合法，只有这里拦得住——「deduped 但带 job_id」与「deduped 但带 id」
   是同一族错，前者在响应上长成「给你新建了任务」，后者长成「那一篇是几号」。
 - **去重那一问只答布尔**（`intake.py:_has_duplicate`，2026-12-13 之前叫 `_find_duplicate`）。判据没变：
-  `(tenant_id, kb_id, file_sha256)` + 未软删 + join `document_version`（没有版本行 = 内容链上从没跑过
-  作业，不该当命中），且**不看 status**。谁要是为了「让调用方看见那一版卡在哪」回去 SELECT
-  `DocumentVersion.status`，就同时退回两笔账：把库内存在性做成可探测的预言机，以及把枚举列的
-  行加载期炸点（规矩 11）重新接进受理路径。排序也一并去掉了——一列都不回，`limit(1)` 判存在就够。
-- **受理侧的去重在并发下失效（2026-12-14 步 V 第一次有真库读数）**。`_has_duplicate` 不带
-  `with_for_update()`（`intake.py:518-559` 一带，全文件零 `FOR UPDATE`），于是两发同摘要并发时
-  各自看不见对面未提交的 `document` 行、各建一篇：`a=0.253s / b=0.140s`、两篇文档同一枚摘要、
-  两条 PARSE 键（`parse:{version_id}:a1` 的两个不同 id）加两条主体集键，**全程零报错**。
-  那条唯一索引兜不住它——`document.file_sha256` 只有普通索引，而 `uq_ingest_job_tenant_dedupe_key`
-  因键里带 version id 而**结构上不可能**撞上。窗口是一次性的：竞态之后的第三发 0.018s 命中去重、
-  行数停在 2，已造成的重复不会被折叠。
-  **这条记录的是现状，不是被认可的现状**：判据一字未动（用户裁决「本轮只拿读数、不改并发判据」），
-  三条出路——`file_sha256` 上唯一索引 / 以 `(tenant_id, kb_id, file_sha256)` 做锚点行 `FOR UPDATE` /
-  对象存储侧幂等——各自都动规矩 14 的键作用域或去重语义，属独立一轮。代价也要写明白：双份内容 +
-  双份解析成本且**不报错**，这正是它难查的原因。量具与逐条数在
-  `docs/progress/p6-round4.md` 的「步 V 的读数之四」。
+  `(tenant_id, kb_id, file_sha256)` + 未软删 + 「它**有**版本行」（没有版本行 = 内容链上从没跑过
+  作业，不该当命中），且**不看 status**。2026-12-15 步 AE 之后「有版本行」是**第二条单表锁定读**
+  （EXISTS 语义、`limit(1)`、不回任何列），不再是一条 join——**判据一字未动，改的是语句形状**。
+  谁要是为了「让调用方看见那一版卡在哪」回去 SELECT `DocumentVersion.status`，就同时退回两笔账：
+  把库内存在性做成可探测的预言机，以及把规矩 11 那族枚举脏值重新接进受理路径——**它在两种方言上是
+  两种坏法**（SQLite 行加载期抛裸 `LookupError` ⇒ 用户侧 500，真 MySQL 静默折成空串 ⇒ 零报错且不
+  等于任何一档），后者更坏。排序也一并去掉了——一列都不回，判存在就够。
+- **受理侧的去重窗口 2026-12-15 步 AE 关掉了，代价是后到的那一发以 500 收场**。此前它是
+  **一条 join 普通读**，第四轮步 V 第一次拿到真库读数：两发同并发射时各自看不见对面未提交的
+  `document` 行、各建一篇，`a=0.253s / b=0.140s`、两篇文档同一枚摘要、两条 PARSE 键加两条主体集键，
+  **全程零报错**（`document.file_sha256` 上只有普通索引，而 `uq_ingest_job_tenant_dedupe_key` 因键里带
+  version id 而**结构上不可能**撞上）。那份读数留在 `docs/progress/p6-round4.md` 的「步 V 的读数之四」，
+  它是当时的真值；**同摘要并发在两代之间换了结局**（AE 后 HTTP 面复跑：两发 2.06~2.17s、一篇、
+  两条键、B 回 500 `internal_error`）。下面按「写反了不报错」排序，完整推理在
+  `services/ingest/intake.py:_has_duplicate` 的 docstring 里。
+
+  - **两条都必须是锁定读，且调用点是事务首句。** 第四轮步 V 第 2 格量过：`FOR UPDATE` 序列化写者，
+    **但不保证随后的普通 SELECT 拿到新值**——一致读视图若在拿锁之前建立，那句普通读回旧快照。
+    所以「第一条等对面提交、第二条走普通 SELECT」是「看着修好了其实没修」的形状，而对面刚插进去的
+    那一版恰好是第二问要判的东西。**短路的位置没跟着上提**：`_has_duplicate` 排在
+    `_require_writable_kb` 之前，但 `if duplicate:` 仍在全部闸门之后，于是「软删库重传同一份文件」
+    照旧 404、库不可写照旧 409——**对外可见的闸门次序一字未变**，变的只是读视图建立的时点。
+    次序由 `tests/test_ingest_intake.py` 的 AST 用例钉，不靠注释。
+  - **不写 `of=Document`。** 2026-12-14 编译复现：MySQL 方言把带 `of=` 与不带的 join 锁定读渲染成
+    **逐字相同**的 `… FOR UPDATE`——`of` 段被静默丢弃。写了它，version 行照锁而 docstring 声称只锁
+    document。拆成两条单表语句不只是风格：它是「锁集只有本表」在 SQL 面上唯一成立的形式，顺带把
+    锁序落进成文的全局序（`document → document_version`，见 `services/ingest/activation.py`），
+    而一条 join 锁定读的锁序由优化器决定，不在我们手里。
+  - **排除是 gap 级的，牵连面比「同摘要才相撞」大。** 判重走 `ix_document_file_sha256`，EXPLAIN 给
+    `type=ref` + `key_len=259` ⇒ **单列索引**，`tenant_id` / `kb_id` 不参与定位；持锁形状是
+    `TABLE/IX` + 一条 `RECORD/X,GAP`，`lock_data` 只有摘要值与主键 id，**不含租户与库**。
+    所以挡人的不是「同摘要」而是「落在同一段 gap 里」——近空索引上没有界行，gap 伸到 supremum，
+    对面挡在 `INSERT INTO document`（参数里 `file_sha256=None`，因为生产那两步写是先插空摘要再
+    UPDATE）；钉了界行之后落点换到那条 UPDATE。**同 gap 的无关摘要也会被挡**（C8 真库读数），
+    这条代价把「`file_sha256` 上唯一索引」从「更精确」升成**下一轮该做**。
+  - **已知暴露面：锁等待不是 API 面。** 抛的是裸 `OperationalError(1205)`，`core/errors.py` 只映射
+    `AppError` ⇒ 用户侧 500（规矩 21）。本轮**不加新错误码**（用户裁决），处置登记为「将来翻成
+    503/409，属并发预算那一轮」。今天量到它需要把 `innodb_lock_wait_timeout` 压到 2s——生产默认 50s
+    长于任何网关超时，客户端先拿 504。**还有一件没做也没验**：`_has_duplicate` 的锁窗口含一次
+    `store_raw` 的对象 PUT（键要 `document_id`，只能排在建行之后），与 `workers/hop_parse.py` 那处
+    「不取 `FOR UPDATE`」是同一条取舍，这里有意接受。
+  - **kb 行锚点那条退路判为不需要**（前提 4b 结案）：裁决点是「空结果集上的锁定读能否取到 gap 锁」，
+    真库量到 **1205**（C5：空集锁定读挡住对面同摘要的 INSERT）。仓内此前只在唯一索引上量过这件事
+    （`_find_grant` 那一次），非唯一索引上是第一次。**不预先写 `_lock_kb_anchor`**——写了它也没有
+    用例能证它必要。
+  - 两档真库量具：`tests/test_ingest_dedupe_mysql.py`（八格，逐格锁形状与错误号）与
+    `tests/test_api_documents_race_rustfs.py`（三格，HTTP 面看见的是 500 而不是第二篇）。
+    **它们不互相顶替**：前者拿 root 读 `performance_schema.data_locks` 但只作归因出处、不进仓库当
+    量具（`kb` 用户没有 PROCESS 权限，1227），后者拿不到 errno。两格都**只写判据与量到的读数**——
+    C3/C6 量到 1213，但那**不等于「死锁已排除」**（第四轮同一条口径）。
 - `require_within_upload_cap` 从本包**公开**，是为了 `api/deps.py` 的有界读取复用同一处判据与同一句话
   ——413 的文案写两处会漂成「上传上限」与「解析上限」两种说法，而它们是两个不同的配置项。
 
@@ -216,6 +255,10 @@ paths:
 分别落在 `tests/test_mainline_stack_server.py`、`tests/test_api_jobs_mysql.py`、
 `tests/test_ingest_hop_race_mysql.py`。**其余仍是替身级**——SQLite 文件库 + 内存对象存储，
 本包那四个写侧模块没有一条直接打真库的用例（它们经步 L / 步 U 的整链与逐跳竞态用例间接过了一遍）。
+**2026-12-15 步 AE 给 `intake` 这一个补上了直接真库档**：`tests/test_ingest_dedupe_mysql.py`
+（八格，主栈容器里的 scratch 库）打的是 `document` / `document_version` 两张表的锁形状与错误号，
+HTTP 面另有 `tests/test_api_documents_race_rustfs.py` 三格复跑。`states` / `keys` / `activation`
+三个模块**仍没有**自己的真库档——上面那句「其余仍是替身级」对它们照旧成立。
 
 2026-12-13 步 K 另加了一条**以生产注册表为被测对象**的用例
 （`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）：
@@ -312,6 +355,13 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
      存在（见上「排点已补齐」末段与 `rules/workers.md`），所以调用方看到 `rejected` 之后的下一步是
      重新上传，不是重试这一条。
   3. **owner 粒度**——授权只有「同租户 + 所属文档未软删」，没有 per-user。这是本仓**第一处**把作业坐标
-     翻成文档坐标（`document_id` / `version_id` 外发）的通路，所以下一轮接文档读端时必须一起想清楚：
-     要么这一格跟着收到 owner 上，要么两处的可见性口径分叉。
+     翻成文档坐标（`document_id` / `version_id` 外发）的通路，落地时留的问题是「下一轮文档读端要不要收到
+     owner 上」——**那一步 2026-12-14 步 AA / AB 已经答了**：两枚读端同样只到租户边界 + 主体可见性，
+     所以两处**没有分叉**。收窄成 per-user 仍属后续轮，且必须三处一起（作业进度 + 详情 + 列表）。
   列表 / 按文档查作业 / 取消作业全部不在册（`docs/api.md` 的「已定义但尚未对外」那一节记着同一件事）。
+- **去重关掉窗口之后，失败那一发还没有可分支的话术（2026-12-15 步 AE 留下的）。** 上一条说「读不到失败
+  原因」的处置是 grep 日志，而这一条更靠前：并发撞上判重锁的调用方拿到的是 500 `internal_error`，
+  与「服务端真的坏了」同形。本轮裁决是**不加新码、只登记暴露面**（判据在上一节），所以这里记的是
+  未做的两件事——(a) 把 1205 翻成 503/409（要动 `core/errors.py` 的映射表，且必须先定「等锁」是不是
+  客户端能重试的条件）；(b) 给 `file_sha256` 上唯一索引并接住 1062，那同时把 AE 的 gap 级牵连面收窄成
+  逐摘要。**两件都动规矩 14 的键作用域或错误码表，属下一轮**，别在只做 (a) 的时候顺手以为窗口收窄了。

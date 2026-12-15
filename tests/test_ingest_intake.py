@@ -21,7 +21,9 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
+import inspect
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -1019,6 +1021,148 @@ def test_a_multi_version_document_hits_without_naming_a_version(db_session: Sess
     assert ctx.counts() == (1, 2, 2)
 
 
+# --- 判重的语句形状（2026-12-15 步 AE）------------------------------------------------
+
+_INTAKE_TREE = ast.parse(inspect.getsource(intake_module))
+
+#: `accept_upload` 里会读库的三个助手。其余闸门（形状 / 字节 / 空正文 / 文件名 / 摘要计算）
+#: 全是纯标量检查，不参与「第一句读」的次序；新增一个读库助手时必须把它一起加进来，
+#: 否则次序闸会静默地把它的读排在前面。
+_READERS = frozenset({"_has_duplicate", "_require_writable_kb", "_resolve_owner_dept"})
+
+
+def _top_level(name: str) -> ast.FunctionDef:
+    """按名字取模块级函数节点（`col_offset == 0`，与 `test_job_chain_closed.py` 同一判据）。"""
+    for node in _INTAKE_TREE.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name and node.col_offset == 0:
+            return node
+    raise AssertionError(f"模块级函数 `{name}` 不在了——改名要连这条闸一起改")
+
+
+def _attr_calls(node: ast.AST, attr: str) -> list[ast.Call]:
+    """函数体内所有 `x.<attr>(...)` 形态的调用——链式调用扫不到就不叫哨兵。"""
+    return [
+        child
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call)
+        and isinstance(child.func, ast.Attribute)
+        and child.func.attr == attr
+    ]
+
+
+def test_the_dedupe_reads_are_two_bare_locking_reads() -> None:
+    """「写了也不报错」的那一族只能靠 AST 挡：`of=` 在 MySQL 方言上是静默丢弃的假收窄。
+
+    四条各挡一种写反：
+
+    1. **恰好两处 `with_for_update`**——少一处就退回「一条锁定读 + 一条普通读」那个看着修好了
+       其实没修的形状（第四轮步 V 第 2 格量的正是它，`docs/progress/p6-round4.md`）。
+    2. **每一处都是零参数调用**——`with_for_update(of=Document)` 与裸调用渲染成**逐字相同**的
+       SQL（2026-12-14 本会话编译复现）：写了它，版本行照锁而语句声称只锁文档行。任何参数都会
+       让「锁集只有本表」失去 SQL 面上的支撑，所以不许只挡 `of`。
+    3. **函数体内零 `join`**——两条单表语句就是这个形状的全部；join 回去等于把 `of=` 那个陷阱
+       一起请回来。
+    4. **只有一处 `limit`**——那条属于第二条语句（EXISTS 语义）。给第一条限量会静默少锁其余候选。
+
+    正对照在下面：同一个 walker 在这份函数体里扫得到 `where`，所以扫不到 `join` 才有意义。
+    SQLite 不渲染 `FOR UPDATE`（`rules/acl.md` 已记），本条证的是**形状**；竞态语义在
+    `tests/test_ingest_dedupe_mysql.py`。
+    """
+    body = _top_level("_has_duplicate")
+    locking = _attr_calls(body, "with_for_update")
+
+    assert len(locking) == 2, f"锁定读 {len(locking)} 处，应为 2（两条单表语句各一处）"
+    assert all(not call.args and not call.keywords for call in locking), (
+        "锁定读必须零参数：`of=` 一类的收窄在 MySQL 方言上是静默丢弃的"
+    )
+    assert not _attr_calls(body, "join"), "判重不许重新 join——两条单表锁定读是步 AE 的形状"
+    assert len(_attr_calls(body, "limit")) == 1, "`limit` 只许出现在第二条（存在性）语句上"
+    assert len(_attr_calls(body, "where")) == 2, "walker 在这个函数体里应当扫得到链式调用"
+
+
+def test_the_dedupe_read_is_first_and_its_short_circuit_last() -> None:
+    """次序的两半都要钉：**查**在最前、**短路**在最后。这是本步唯一「写反了不报错」的一处。
+
+    查排最前：一致读视图在事务的第一句**普通读**时建立。任何一个读库助手排在 `_has_duplicate`
+    之前，下一个把某条锁定读改回普通读的人就会读到旧快照而全绿。
+    短路排最后：`_require_writable_kb` 之后——于是「软删库里已有同摘要」仍回 404，而不是回一个
+    指向用户已看不见的库的「已存在」。判据因此只有一处；把 `return` 一起提上去就是第二份 kb 判据。
+    """
+    body = _top_level("accept_upload")
+    first_line: dict[str, int] = {}
+    for node in ast.walk(body):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            first_line.setdefault(node.func.id, node.lineno)
+
+    readers = {name: first_line[name] for name in _READERS if name in first_line}
+    assert readers.keys() == _READERS, f"三个会读库的助手少了一个：{sorted(readers)}"
+    assert readers["_has_duplicate"] == min(readers.values()), (
+        "判重必须是本事务的第一句读——视图排在它之前建立，锁定读的意义就没了"
+    )
+
+    # 正对照：`store_raw` 确实在 kb 闸之后（同一种 lineno 比较，换个人改次序就会红）
+    assert first_line["store_raw"] > readers["_require_writable_kb"]
+    if_tests = [
+        node.lineno
+        for node in ast.walk(body)
+        if isinstance(node, ast.If)
+        and isinstance(node.test, ast.Name)
+        and node.test.id == "duplicate"
+    ]
+    assert if_tests and min(if_tests) > readers["_require_writable_kb"], (
+        "`if duplicate:` 被提到 kb 闸之前了——去重会挡在 404/409 前面，等于第二份 kb 判据"
+    )
+    assert if_tests and min(if_tests) > first_line["_canonical_mime"]
+
+
+def test_a_duplicate_inside_a_soft_deleted_kb_still_reads_as_missing(
+    db_session: Session,
+) -> None:
+    """库软删后重传同一份字节：回 404，**不回去重回执**。
+
+    中性化之后命中支一列都不回，看上去「回 `deduped=True` 也无害」——但那句话是在告诉调用方
+    「你已经传过这份了」，而它在那个库里已经什么都看不见；同一个用户可见条件分成两句判，迟早漂成
+    一个时间预言机。它与上面那条 AST 闸是一对：那条钉次序，这条钉次序的用户可见后果。
+    """
+    ctx = _Ctx(db_session)
+    kb = make_kb(ctx.session, ctx.tenant, "gone")
+    ctx.upload(kb_id=kb.id)
+    # 正对照：库还活着时这一发就是命中，且它确实落在同一个 kb 上
+    assert ctx.upload(kb_id=kb.id).deduped is True
+
+    kb.deleted_at = utc_now()
+    ctx.session.flush()
+
+    with pytest.raises(NotFoundError) as excinfo:
+        ctx.upload(kb_id=kb.id)
+
+    assert excinfo.value.message == "知识库不存在"
+    assert ctx.counts() == (1, 1, 2)
+
+
+def test_a_candidate_without_versions_listed_before_one_with_versions_still_hits(
+    db_session: Session,
+) -> None:
+    """命中的是「**存在**一个有版本的候选」，不是「扫到的第一个候选有版本」。
+
+    先造无版本行那篇（主键更小，两种方言无 `ORDER BY` 时都按主键扫，所以它排在前头），再造有版本
+    行那篇。给第一条加 `limit(1)` 之后这里读到的是那篇空壳 → 判成未命中 → 同库同摘要落两篇，而
+    其余去重用例一条都不会红（它们库里只有一篇候选）。形状由上面那条 AST 闸钉（`limit` 只许一处），
+    本条证的是那个形状背后的假阴性。
+    """
+    ctx = _Ctx(db_session)
+    sha256 = hashlib.sha256(MD_BODY.encode()).hexdigest()
+    make_document(ctx.session, ctx.tenant, ctx.kb, file_sha256=sha256)
+    with_versions = make_document(ctx.session, ctx.tenant, ctx.kb, file_sha256=sha256)
+    make_version(ctx.session, ctx.tenant, with_versions, status=VersionStatus.READY.value)
+
+    hit = ctx.upload()
+
+    assert hit.deduped is True
+    # 工厂造的两篇不带作业行，命中支也不许排新的：(2 篇文档, 1 个版本行, 0 条作业)
+    assert ctx.counts() == (2, 1, 0)
+
+
 # --- 补偿方向与事务边界 -------------------------------------------------------------
 
 
@@ -1082,9 +1226,10 @@ def test_a_version_flush_failure_also_compensates(
     """版本行那次 flush 失败走同一条补偿，与上一例合起来才是 docstring 那句「任一步」。
 
     锚点选在「对象已落住之后的第一次 flush」，**不数 flush 次数**：Session 的 autoflush 会在
-    任何一个 `execute(select)` 前偷偷调一次 `flush(objects=None)`（本例里 `_require_writable_kb`
-    之前夹具留了脏对象，实测第一次就是它），按次数判定会把炸点挪到写对象之前，于是这条用例
-    测的是「对象没写时要不要补偿」——那是另一个问题，而答案是「不写就不必摘」，恒绿。
+    任何一个 `execute(select)` 前偷偷调一次 `flush(objects=None)`（2026-12-15 步 AE 之后
+    第一句读在 `_has_duplicate` 里，此前是 `_require_writable_kb`），按次数判定会把炸点挪到写
+    对象之前，于是这条用例测的是「对象没写时要不要补偿」——那是另一个问题，而答案是
+    「不写就不必摘」，恒绿。
     也不真造约束冲突：`uq_document_version_document_no` 在这里撞不出来（受理恒写 version_no=1
     且文档是新建的），硬造要往对象映射里塞东西，比这一层要证的事更绕。
     """

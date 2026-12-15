@@ -113,6 +113,15 @@ class ThreadCall:
         self._thread.start()
         return self
 
+    @property
+    def alive(self) -> bool:
+        """它此刻还卡着吗——**事前**读数，与 `finish()` 那条「事后不许还活着」的断言是一对。
+
+        竞态用例要判的是「对面发出了但没返回」，这只有在它卡着的当口才读得到；`finish()` 的
+        join 断言只证「它最终回来了」，两件事互不替代（2026-12-15 步 AE 第一次用到前者）。
+        """
+        return self._thread.is_alive()
+
     def start_and_wait(self) -> ThreadCall:
         """不需要在它卡着的时候插手的格子用这条。"""
         return self.start().finish()

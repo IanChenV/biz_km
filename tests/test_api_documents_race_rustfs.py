@@ -1,19 +1,23 @@
 """并发上传同一份字节，在真 MySQL 8.4 + 真 RustFS 上的读数（默认 skip）。
 
-对上 `docs/progress/p6-round2.md:203-225` 在册那条「并发上传去重竞态」，以及
+对上 `docs/progress/p6-round2.md` 在册那条「并发上传去重竞态」，以及
 `.claude/rules/http-entry.md` 步 E 末尾那条未验清单里的「并发上传同一份文件时唯一约束是否真挡住」。
 
-审的是 `services/ingest/intake.py:accept_upload` 的**语句次序**：`_has_duplicate`（`:221`）排在
-`Document(...)` 与 `store_raw` 之前，且不带 `with_for_update()`。纸面推论是一条完整链条，而
-每一步都没有读数：两发并发各建 document/version → 两个不同 `version.id` → 两个不同的 PARSE
-幂等键 → `uq_ingest_job_tenant_dedupe_key` 永不相撞 → 无 500 也无约束兜底，下场是「两篇同内容
-文档 + 两次解析」。`_has_duplicate` 的 docstring 自己写着走的是 `ix_document_file_sha256`，
-那是**普通索引、非唯一**——所以这一族连「撞死在唯一键上」这个兜底都没有。
+**本文件是那份竞态的 HTTP 面复跑，读法随 2026-12-15 步 AE 换过一次**（第一版读数在下面第 1 格
+docstring 里，带日期留着）。审的对象是 `services/ingest/intake.py:accept_upload` 的**语句次序与
+读法**：步 AE 起 `_has_duplicate` 是**两条带 `FOR UPDATE` 的单表读**，且排在闸门串之前——它是本事务
+的第一句读。于是「对面停在 PUT 里」那一扇窗口不再是「各建一篇」：两发的判重各自扫过摘要区、
+都拿不到对面那行（对面此时插的是 `file_sha256=NULL`，谓词扫不到它），但**两边都主张了同一枚 gap**，
+后到的那发插不进去。纸面推论同样是一条完整链条，而每一步都要真库读数：
+对面那发的 `INSERT INTO document` 等满 `innodb_lock_wait_timeout` → 裸
+`pymysql.err.OperationalError(1205)` → 不在 `AppError` 映射表里 ⇒ **用户侧 500**（规矩 21）。
+`ix_document_file_sha256` 仍是**普通索引、非唯一**，所以这一族到今天仍没有「撞死在唯一键上」那个
+兜底——第 3 格量的就是这件事（没有 1062）。
 
 **交错是被钉住的，不是碰运气撞上的。** 唯一可用的插入点在 `store_raw` 那一发 PUT：此时 A 的
 `document` 行已 flush 但**整笔事务未提交**，B 的一致性读必然看不见它。所以第 1 格把 A 停在
 `put_object` 里面、在 A 停着的时候把 B 跑完，读数与线程调度无关（承重的断言是
-「B 返回时 A 还停在里面」，见那条 `proxy.parked`）。
+「B 返回时 A 还停在里面」，由 `_race` 取 `proxy.parked` 断，取记号排放在行之前）。
 
 **档位偏离（本轮计划的一处改道，要报出来的）**：计划里这一格排在
 `tests/test_mainline_stack_server.py`，即 `*_server.py` 那档的四样前置。2026-12-14 清点后凑不齐——
@@ -23,7 +27,7 @@
 依赖），也不碰百炼（embedding 属 EMBED 那一跳，由 worker 跑）。塞进 `*_server.py` 的代价不是
 「多两样用不上的依赖」而是**恒 skip**——一条永远不跑的用例比没写更坏（规矩 24）。所以本文件自成
 一档：真 MySQL + 真 RustFS，模块级 skip 只挂 `RUN_INTEGRATION` 与两项凭据。先例是
-`test_storage_rustfs.py`（同为主栈真 RustFS + 模块级 skip），而 `tests/test_server_gate.py:323-331`
+`test_storage_rustfs.py`（同为主栈真 RustFS + 模块级 skip），而 `tests/test_server_gate.py`
 只要求 `_mysql.py` / `_server.py` 各自有文件，不禁止第三个后缀。
 
 **注入的缝里放的是什么**：`object_storage` 收的是**包住真 Minio 客户端的记号代理**
@@ -35,9 +39,12 @@
 跑法（MySQL 与 RustFS 都得真；凭据走 `Settings`，即生产同一条解析路径）：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r4 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r5 \\
       S3_ACCESS_KEY=xxx S3_SECRET_KEY=xxx \\
       uv run pytest tests/test_api_documents_race_rustfs.py -q --no-cov -rs
+
+库名换过一次：第四轮那份读数取于 `kb_p6r4`，2026-12-15 复跑取于 `kb_p6r5`（步 AE 的 scratch 库，
+Alembic 在 head）。两枚都刻意留着，收尾时交用户裁决，不擅自 `drop database`。
 """
 
 from __future__ import annotations
@@ -82,9 +89,19 @@ _TENANT = 990_107
 _SLUG = "p6r4-upload-race"
 
 #: 防挂死，与 `test_qanswer_records_mysql.py` / `test_api_acl_race_mysql.py` 同一取舍：InnoDB 默认
-#: 50 秒，压到 2 秒后「哪天去重真的开始排队」表现为一条干净的 1205 而不是门禁停住
+#: 50 秒，压到 2 秒后「去重开始排队」表现为一条干净的 1205 而不是门禁停住。
+#: **这句话 2026-12-14 写下时还是处方，步 AE 之后它是本文件的日常读数**——生产不压这个值，
+#: 所以生产上那一发是等满 50 秒再 500。
 _LOCK_WAIT_SECONDS = 2
 _LOCK_WAIT_STATEMENT = "set session innodb_lock_wait_timeout = {seconds}"
+
+#: `document.file_sha256` 上那枚**普通**索引的名字。第 3 格直接读 `information_schema`
+#: 证「非唯一」，而不是引用 `migrations/` 里的建形语句——被审的是这座库此刻的形状
+_SHA_INDEX = "ix_document_file_sha256"
+
+#: 「B 真的排过队」的下界：拿满锁超时的读数在 2.0s 附近，而没排队那一发是几十毫秒（第四轮量到的
+#: 是 0.140s）。留出往返余量取 1.5s，它把「挡住了」与「没挡」隔开的距离比「贴着 2.0」大得多
+_LOCK_WAIT_FLOOR_SECONDS = _LOCK_WAIT_SECONDS - 0.5
 
 #: A 停在 `put_object` 里的上限。B 那一发只要发出去了就必然在几百毫秒内落定，等满这里是**夹具坏了**
 #: （B 没跑起来 / 代理被谁改坏了），不是竞态本身
@@ -149,7 +166,7 @@ class _World(NamedTuple):
 def world(engine: Engine, factory: sessionmaker[Session], store: Any) -> Iterator[_World]:
     """种子已提交 + 一个停在第一发 PUT 里的代理 + 真应用。
 
-    **必须是生成器夹具**（`test_api_search_server.py:180-186` 那条 2026-12-13 首跑教训）：写成
+    **必须是生成器夹具**（`test_api_search_server.py` 的 `world` 那条 2026-12-13 首跑教训）：写成
     `return` + `try/finally` 的话，`finally` 在 `return` 求值时就跑完，等于建立当刻就把自己的租户
     删了，症状是每发上传 403「用户不存在或不属于当前租户」而不是夹具报错。
     """
@@ -165,7 +182,12 @@ def world(engine: Engine, factory: sessionmaker[Session], store: Any) -> Iterato
     proxy = _ParkingStore(store)
     app = create_app(CHAIN, session_factory=factory, object_storage=proxy)
     world = _World(
-        client=TestClient(app),
+        # `raise_server_exceptions=False` 是步 AE 之后**必需**的，不是风格选择：被挡的那一发以
+        # 裸 `OperationalError(1205)` 收场，而 Starlette 的 `ServerErrorMiddleware` 送出信封之后
+        # **仍然把原异常重抛**（源码末尾那句 `raise exc from None`）。默认档下同一发失败会被量到
+        # 两次——一个 500 响应体加一个抛进用例的异常，于是「我们量到 500」写成「用例炸了」。
+        # 生产形状（500 信封而不是 traceback）只在这个档上量得到，取舍与 `tests/test_app.py` 同。
+        client=TestClient(app, raise_server_exceptions=False),
         proxy=proxy,
         factory=factory,
         tenant_id=_TENANT,
@@ -257,8 +279,22 @@ def _wipe(eng: Engine) -> None:
         conn.execute(text("delete from tenant where id = :t"), {"t": _TENANT})
 
 
-def _upload(world: _World) -> tuple[float, int, dict[str, Any]]:
-    """一发真上传，回 (耗时, HTTP 状态, `data` 键)。
+class _Reply(NamedTuple):
+    """一发真上传的读数：耗时、HTTP 状态、`data` 键、`error.code`。
+
+    `code` 与 `data` 分开取，因为 5xx 的响应体里**没有** `data`（信封只在失败时带 `error`），
+    而步 AE 之后本文件最要紧的那一发恰恰是失败的那一发。失败读不到 code 就会被读成
+    「返回了空回执」，那与「命中去重」在字典上长得一样（都是空/缺键），正是这一族最怕的混淆。
+    """
+
+    elapsed: float
+    status: int
+    data: dict[str, Any]
+    code: str
+
+
+def _upload(world: _World) -> _Reply:
+    """一发真上传。
 
     请求形状照 `documents_api_support.upload`（同一具字节、同一个文件名与声明 mime）——那里是
     替身级，这里是真客户端，所以不复用那个函数（它收 `World` 且 storage 位是 `_StubStorage`）。
@@ -272,7 +308,13 @@ def _upload(world: _World) -> tuple[float, int, dict[str, Any]]:
     )
     elapsed = time.monotonic() - started
     payload = response.json() if _is_json(response) else {}
-    return elapsed, response.status_code, dict(payload.get("data") or {})
+    error = payload.get("error") or {}
+    return _Reply(
+        elapsed=elapsed,
+        status=response.status_code,
+        data=dict(payload.get("data") or {}),
+        code=str(error.get("code") or ""),
+    )
 
 
 def _is_json(response: Any) -> bool:
@@ -280,11 +322,22 @@ def _is_json(response: Any) -> bool:
     return str(response.headers.get("content-type", "")).startswith("application/json")
 
 
-def _race(world: _World) -> tuple[dict[str, Any], dict[str, Any], float]:
+class _RaceOutcome(NamedTuple):
+    a: _Reply
+    b: _Reply
+
+
+def _race(world: _World) -> _RaceOutcome:
     """把两发同摘要上传钉进同一个窗口：A 停在 PUT 里，B 在它停着的时候跑完。
 
-    回 (A 的 `data`, B 的 `data`, B 的耗时)。B 在主线程发——两发共用一个 `TestClient` 的并发线程
-    形状没有额外信息量，而「B 在 A 未提交期间完成」这件事由 `parked` 直接证，不需要两个线程赛跑。
+    B 在主线程发——两发共用一个 `TestClient` 的并发线程形状没有额外信息量，而「B 在 A 未提交期间
+    完成」这件事由 `parked` 直接证，不需要两个线程赛跑。**这一格在这里断而不是在格子里断**：
+    少了它，下面每一格都退化成「测了一次顺序上传」。取记号必须排在 `release.set()` **之前**——
+    放行之后 A 立刻走完 `finally`，`parked` 归假，那时再读就恒假。
+
+    **B 的状态码不在这里断**：它是这一族本轮被改动的那个事实（步 AE 前 200、之后 500），
+    断在夹具里就等于把结论写成前提，第 1 格会失去唯一真正的读数。A 仍是 200——
+    它是窗口里先落住的那一发，被挡的一直是后到的。
     """
     world.proxy.arm()
     first = ThreadCall(lambda: _upload(world), name="upload-parked")
@@ -293,17 +346,18 @@ def _race(world: _World) -> tuple[dict[str, Any], dict[str, Any], float]:
         "A 那一发没走进对象存储：受理层的写入次序变了，`store_raw` 不再是可用的插入点"
     )
     try:
-        b_elapsed, b_status, b_data = _upload(world)
+        b = _upload(world)
+        parked = world.proxy.parked
     finally:
         world.proxy.release.set()
     first.finish(timeout=_PARK_TIMEOUT_SECONDS)
 
+    assert parked, "B 返回时 A 已经离开对象存储：两发没有真的并起来，本格的靶子不存在"
     assert first.error is None, f"停在窗口里那一发最后失败了：{first.error!r}"
-    a_elapsed, a_status, a_data = first.value
-    assert a_status == 200, f"A 那一发回 {a_status}：{a_data}"
-    assert b_status == 200, f"B 那一发回 {b_status}：{b_data}"
-    _report(f"A 停在 PUT 里时 B 跑完：a={a_elapsed:.3f}s b={b_elapsed:.3f}s")
-    return a_data, b_data, b_elapsed
+    a = first.value
+    assert a.status == 200, f"A 那一发回 {a.status}：{a.data}"
+    _report(f"A 停在 PUT 里时 B 跑完：a={a.elapsed:.3f}s b={b.elapsed:.3f}s（b 回 {b.status}）")
+    return _RaceOutcome(a=a, b=b)
 
 
 def _report(line: str) -> None:
@@ -349,97 +403,144 @@ def _count_documents_with_that_sha(world: _World, sha256: str) -> int:
         )
 
 
-def test_two_concurrent_uploads_of_one_digest_leave_two_documents(world: _World) -> None:
-    """第 1 格（在册欠账的主读数）：同摘要两发钉进同一窗口 → **两篇文档**，且两条 PARSE 键不同。
+def _sha_index_is_non_unique(world: _World) -> bool:
+    """`document.file_sha256` 上那枚索引在这座库里是不是**普通**索引（`non_unique = 1`）。
+
+    只读 `information_schema`，不碰业务表，也不加载实体（规矩 11 在这一族同样适用）。
+    它把「没有 1062 兜底」从推断换成读数——那正是这一族最难查的地方：双份内容且不报错。
+    """
+    with world.factory() as probe:
+        row = probe.execute(
+            text(
+                "select non_unique from information_schema.statistics "
+                "where table_schema = database() and table_name = 'document' "
+                "and index_name = :name"
+            ),
+            {"name": _SHA_INDEX},
+        ).first()
+    assert row is not None, (
+        f"这座库里没有 `{_SHA_INDEX}`：索引改名或迁移变了形状，那句「非唯一」失去了指称"
+    )
+    return bool(row[0])
+
+
+def test_a_parked_upload_blocks_the_second_upload_rather_than_leaving_two_documents(
+    world: _World,
+) -> None:
+    """第 1 格（在册欠账的主读数，2026-12-15 步 AE 之后换过一次）：同摘要两发钉进同一窗口
+    → **后到的那一发排到锁超时，拿 500**，库里只剩一篇。
 
     四条断言各自钉一件事：
 
-    1. `parked` 在 B 返回时仍为真 ⇒ 两发**真的并了**，不是「A 先提交完 B 才跑」。没有这条，
+    1. `_race` 里那条 `parked` ⇒ 两发**真的并了**，不是「A 先提交完 B 才跑」。没有这条，
        下面三条全部退化成「测了一次顺序上传」。
-    2. 两个回执都是 `deduped=False` 且坐标非空 ⇒ 两发都被当成新建，`_has_duplicate` 谁也没命中。
-    3. `document` 两行、摘要相同 ⇒ 纸面推论的前半在真库上成立，**且没有唯一约束兜它**
-       （`ix_document_file_sha256` 是普通索引）。
-    4. 两条 PARSE 键不同 ⇒ 整链真的跑了两遍。这一条是那条链条的**终点**：键由
-       `hop_dedupe_key(PARSE, version_id, attempt)` 拼，两个 version id 必然给出两个键，
-       所以 `uq_ingest_job_tenant_dedupe_key` 在这一族里**一次都不会出场**（步 R 之前那份
-       「会不会撞 500」的担忧到此有读数：不撞）。
+    2. A 是 200 且 `deduped=False`、B 的回执里**没有 `data`**（500 的信封里没有它）
+       ⇒ 窗口里只落住一篇，且失败那一发没把库内坐标漏给客户端。
+    3. B 的耗时 ≥ `_LOCK_WAIT_FLOOR_SECONDS` ⇒ 它是**排过队**才失败的。这一条把「挡住了」与
+       「凑巧报个 500」隔开——缺了它，任何一次服务端故障都算本格通过（恒绿的断言，规矩 24）。
+    4. 末尾库里一行、一枚摘要、一条 PARSE 键 ⇒ 第四轮那条链（两篇 + 两条 PARSE 键 + 双份解析）
+       在这档上不再成立。
 
-    B 的耗时只 report 不断言（`_report` 里那行）：这一格没有锁参与，那个数是往返开销而不是判据。
+    **两代读数并列（同夹具、同库形状，只差 `accept_upload` 里判重的读法）**：
+    2026-12-14 步 V 在同一扇窗口量到的是 `a=0.253s / b=0.140s`、两篇文档（12101 / 12102）同一枚
+    摘要、四条作业键、**全程零报错**。2026-12-15 步 AE 之后复跑是
+    `a=2.114~2.171s / b=2.061~2.078s`（B 回 500）、一篇、两条键（PARSE + 受理那条 ACL），
+    第三发顺序重传 0.023~0.028s 命中。步 V 那份是当时的真值，留在这里作对照而不是待办——顶掉它的
+    不是本文件改了断言，是我方真的改了写路径。
+
+    B 卡在哪一句、拿的是 1205 还是 1213，本档量不到（`kb` 用户没有 PROCESS 权限，响应体里也不带
+    errno）：逐格锁形状归 `tests/test_ingest_dedupe_mysql.py` 的 C8，这里只量「HTTP 面看见的是
+    500 而不是第二篇」。两档不互相顶替，也不互相推论。
     """
-    a_data, b_data, b_elapsed = _race(world)
+    outcome = _race(world)
+    a, b = outcome.a, outcome.b
 
     assert world.proxy.written, "代理没记到任何对象键：PUT 没走过注入缝"
-    assert a_data["deduped"] is False, (
-        "停在窗口里那一发就去重命中了：`_has_duplicate` 读到了未提交行"
+    assert a.data["deduped"] is False, (
+        "停在窗口里那一发就去重命中了：`_has_duplicate` 读到了对面未提交的那行"
     )
-    assert b_data["deduped"] is False, (
-        f"对面那一发命中了去重（{b_data}）：B 的一致性读看见了 A 未提交的那行，本格的靶子不存在"
+    assert b.status == 500, (
+        f"对面那一发回 {b.status}（code {b.code!r}）：它没被挡住——判重那两条锁定读没有主张 gap，"
+        "步 AE 的排除在这一档上不成立"
     )
-    assert a_data["document_id"] != b_data["document_id"]
-    assert a_data["version_id"] != b_data["version_id"]
-    assert a_data["file_sha256"] == b_data["file_sha256"]
+    assert b.code == "internal_error", (
+        f"失败回执的码是 {b.code!r}：裸 `OperationalError` 应当落到通用兜底那一枚。"
+        "出现业务码说明有人在这一族另接了映射，而本轮裁决是**不加新码**、只登记暴露面"
+    )
+    assert not b.data, f"失败回执里还带着 data：{b.data}"
+    assert b.elapsed >= _LOCK_WAIT_FLOOR_SECONDS, (
+        f"B 只花了 {b.elapsed:.3f}s 就 500：不是锁等待，本格的靶子（排队）不存在"
+    )
 
     rows = _document_rows(world)
-    assert len(rows) == 2, f"库里是 {len(rows)} 篇而不是两篇：还有一发被别的东西挡掉了"
-    assert {one[1] for one in rows} == {a_data["file_sha256"]}, (
-        f"两行摘要不一致：{rows}，那一发写的不是同一具字节"
-    )
+    assert len(rows) == 1, f"库里是 {len(rows)} 篇：双写回来了（步 AE 那笔排除被顶掉）"
+    assert rows[0][1] == a.data["file_sha256"], f"留下的那行摘要对不上：{rows}"
 
     keys = _job_keys(world)
     parse_keys = [one for one in keys if one.startswith("parse:")]
-    assert len(parse_keys) == 2, f"PARSE 键不是两条：{keys}"
-    assert len(set(parse_keys)) == 2, f"两条 PARSE 键相同（{parse_keys}）：幂等把第二次解析吞掉了"
-    _report(f"两发同摘要 → 两篇文档 {rows} / 全部键 {keys}")
-    _report(f"B 的往返 {b_elapsed:.3f}s（锁超时上界 {_LOCK_WAIT_SECONDS}s）")
+    assert len(parse_keys) == 1, f"PARSE 键是 {len(parse_keys)} 条而不是 1 条：{keys}"
+    _report(f"同摘要并发 → 一篇 {rows} / 全部键 {keys}")
+    _report(f"B 的往返 {b.elapsed:.3f}s（锁超时上界 {_LOCK_WAIT_SECONDS}s；第四轮同格 0.140s）")
 
 
 def test_a_sequential_reupload_still_hits_dedup(world: _World) -> None:
     """第 2 格（顺序对照）：同摘要第二发 `deduped=True`，四列库内坐标全 `null`。
 
-    这条**不是**第 1 格的重复，而是它的否证对照：第 1 格量到两行时，要能排除「去重判据本身坏了」。
-    同一具字节顺序发两次就命中 ⇒ 第 1 格失效的是**窗口**（未提交的那行读不见），不是判据。
-    顺带钉住步 R 中性化的那半件在真库上仍然成立：命中支的 `document_id` / `version_id` /
-    `version_no` / `status` 四列一律 `None`，九个键仍在场。
+    这条**不是**第 1 格的重复，而是它的否证对照，且 AE 之后要排除的误读换了一种：
+    第 1 格量到「对面拿 500」，可能的坏读法是「那条 `FOR UPDATE` 把每一次重传都变成了撞锁」。
+    同一具字节顺序发两次拿到 200 + 命中 ⇒ 挡人的是**窗口里那把还没释放的锁**，
+    不是判据，也不是锁定读常驻在库上。顺带钉住步 R 中性化的那半件在真库上仍然成立：
+    命中支的 `document_id` / `version_id` / `version_no` / `status` 四列一律 `None`，九个键仍在场。
     """
-    _, _, first = _upload(world)
-    assert first["deduped"] is False
-    elapsed, status, second = _upload(world)
+    first = _upload(world)
+    assert first.data["deduped"] is False
+    second = _upload(world)
 
-    assert status == 200, f"重传回 {status}：命中去重不是错误码"
-    assert second["deduped"] is True, f"同摘要顺序重传没命中：{second}"
-    assert [second[key] for key in ("document_id", "version_id", "version_no", "status")] == (
-        [None, None, None, None]
-    ), f"命中支透出了库内坐标（步 R 那笔存在性预言机回来了）：{second}"
-    assert second["job_id"] is None, f"命中支还排了新作业 {second['job_id']}"
-    assert second["file_sha256"] == first["file_sha256"]
+    assert second.status == 200, f"重传回 {second.status}：命中去重不是错误码"
+    assert second.data["deduped"] is True, f"同摘要顺序重传没命中：{second.data}"
+    keys = ("document_id", "version_id", "version_no", "status")
+    assert [second.data[key] for key in keys] == [None, None, None, None], (
+        f"命中支透出了库内坐标（步 R 那笔存在性预言机回来了）：{second.data}"
+    )
+    assert second.data["job_id"] is None, f"命中支还排了新作业 {second.data['job_id']}"
+    assert second.data["file_sha256"] == first.data["file_sha256"]
     assert len(_document_rows(world)) == 1
-    _report(f"顺序重传命中，往返 {elapsed:.3f}s")
+    _report(f"顺序重传命中，往返 {second.elapsed:.3f}s（第一发 {first.elapsed:.3f}s）")
 
 
-def test_the_race_window_is_one_shot_and_leaves_no_unique_violation(world: _World) -> None:
-    """第 3 格：竞态之后第三发命中去重——窗口是**一次性的**，且没有 500。
+def test_the_window_closes_on_commit_and_no_unique_index_ever_shows_up(world: _World) -> None:
+    """第 3 格：并发那一发失败之后，窗口随 A 提交闭合，且这条路上结构性没有 1062。
 
     两件事各自排掉一种误读：
 
-    1. 「双写之后去重就废了」——不废。A 与 B 都提交后账面有两行同摘要，第三发的
-       `_has_duplicate` 照样命中（回 `deduped=True`），且 `document` 行数**停在 2** 不变：
-       去重不会把已造成的重复折叠掉，也不会为它补一行。
-    2. 「双写会不会撞唯一键」——不撞。两发都是 200（`_race` 里断过状态码），第三发也是 200。
-       整条链上没有任何一处兜底会红，这是它难查的原因：**双份内容 + 双份解析成本，零报错**。
+    1. 「挡住之后去重就废了」——不废。A 提交后账面只有一行同摘要，第三发的 `_has_duplicate`
+       照样命中（回 `deduped=True`），行数**停在 1**：锁定读关掉的是窗口，不是判据。
+    2. 「兜底是不是换成了唯一键」——没有。`document.file_sha256` 上是普通索引，本格直接读
+       `information_schema.statistics` 的 `non_unique` 作证。所以 AE 换掉的只是「谁先落住」，
+       失败那一发拿的是锁类错误而不是 1062，`uq_ingest_job_tenant_dedupe_key` 也仍然出场不了
+       （键由 version id 拼，而落住的只有一发）。
 
-    所以读数的准确说法是「去重只在两发重叠的那段时间里失效」，而不是「去重不工作」。
-    改判据（唯一索引 / 锚点行 `FOR UPDATE` / 对象存储侧幂等）是独立裁决——它动规矩 14 的键作用域，
-    本轮只测不修。
+    准确说法因此是「去重不再在两发重叠时失效，代价是后到的那一发以 500 收场」，
+    而不是「去重已经并发安全」。剩下那半件——让调用方拿到可分支的话术而不是 500——要么给
+    `file_sha256` 上唯一索引并接住 1062，要么给这一族补一枚业务码，两条都动规矩 14 的键作用域
+    或错误码表，属下一轮（本轮裁决：登记为已知暴露面，不加码）。
     """
-    a_data, _b_data, _elapsed = _race(world)
-    assert len(_document_rows(world)) == 2
+    outcome = _race(world)
+    assert len(_document_rows(world)) == 1, "窗口里就留下了不止一篇：AE 的排除没生效"
 
-    elapsed, code, third = _upload(world)
-    assert code == 200, f"竞态后的第三发回 {code}：{third}"
-    assert third["deduped"] is True, f"双写之后去重失效了：{third}"
-    assert len(_document_rows(world)) == 2, "第三发又建了一行：那就不止是窗口问题了"
-    assert len(_job_keys(world)) == 4, f"命中支多排了作业：{_job_keys(world)}"
+    third = _upload(world)
+    assert third.status == 200, (
+        f"竞态后的第三发回 {third.status}（code {third.code!r}）：{third.data}"
+    )
+    assert third.data["deduped"] is True, f"挡住之后去重失效了：{third.data}"
+    assert len(_document_rows(world)) == 1, "第三发又建了一行：那就不止是窗口问题了"
+    assert len(_job_keys(world)) == 2, f"命中支多排了作业：{_job_keys(world)}"
+
+    assert _sha_index_is_non_unique(world), (
+        f"`{_SHA_INDEX}` 已是唯一索引：兜底换人了，本文件那句「没有 1062」要改口，"
+        "而 `rules/ingest.md` 里那条「唯一索引升为下一轮」也要一起结掉"
+    )
     _report(
-        f"竞态后第三发命中去重（{elapsed:.3f}s），"
-        f"库里仍是 2 篇同摘要（sha {a_data['file_sha256'][:12]}…）"
+        f"竞态后第三发命中去重（{third.elapsed:.3f}s），库里仍是 1 篇同摘要"
+        f"（sha {outcome.a.data['file_sha256'][:12]}…）"
     )
