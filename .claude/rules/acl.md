@@ -14,12 +14,48 @@ paths:
 
 ### ACL 判定只有一处（口径与范围）
 
-权限判定逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台、机器人入口一律调用它，
+权限判定逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台一律调用它，
 不得各自实现过滤条件。曾出现的风险是同一套权限在多处拼装 filter 表达式，改动漏掉一处即
 造成越权可见。检索结果必须严格过滤，无「管理员调试绕过」路径进生产。
+（这一句里**原本还列着「机器人入口」**，随 2026-12-15 三家 IM 整族作废一起摘掉——
+入口没了，「一律调它」这条没有松动。`SessionChannel.ROBOT` 那枚取值因声明序在中间**不可摘**，
+判据与那句「无生产者但仍留在原地」写在 `rules/migrations.md` 的 ENUM 一族里。）
 
-权限来源是**企业微信通讯录**同步下来的组织树 + 导入时上传者打的标签，而不是第三方文档平台
-的文档级权限（企微/钉钉/飞书均不提供企业内全量文档 ACL，外部文档导入已从范围中移除）。
+权限来源是**本项目自己维护的自建组织树**（`user` / `department` / `department_closure` /
+`department_membership`）+ 导入时打的标签，而不是第三方文档平台的文档级权限。
+2026-12-15 之前这里写的是「**企业微信通讯录**同步下来的组织树」，裁定把来源换掉了一次；
+**换来源不换结论**：外部文档导入仍在范围外，但依据改成「外部平台的 ACL 没有通路映射进自建名册」，
+不再是「三家均不提供企业内全量文档 ACL」。
+
+**两半今天都没有生产者**，而这两件事都不红任何东西（`CLAUDE.md` 硬规矩 2 记了组织那半，
+这里补齐 ACL 侧的现量读数）：
+
+- 组织那半：`user` 表零生产写者（唯一构造点在 `tests/factories.py`），
+  `department` / `department_closure` / `department_membership` 三张表零 ORM 写者——
+  原计划的第一批写者长在已作废的通讯录同步里。**旧措辞「四张表零写者」不再成立**：
+  第四张 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP。
+  兑现方是本轮步 B'（登录：`user` 从此有凭据列）与步 C'（`services/roster/` 写端）。
+- 标签那半：`label` 与 `label_assignment` 同样零 ORM 写者——`Label(` 与 `LabelAssignment(`
+  在 `src/` 里只出现在类声明处，构造点只在 `tests/factories.py` 与 `tests/test_db_acl.py`。
+  所以「导入时打的标签」这一半不是「IM 撤了才悬空」，它**从来没有过写端**（在册未落，
+  与 `label` 主体那条通路同批，见下一节的「本轮仍没有的」）。
+
+判据（2026-12-15 现量；口径是「ORM 构造点」，所以先滤掉类声明、注释、`Mapped[...]` 与外键行）：
+
+```bash
+for s in "User(" "Department(" "DepartmentClosure(" "DepartmentMembership(" "Label(" "LabelAssignment("; do
+  echo "$s $(grep -rn -- "$s" src/ | grep -v 'class \|Mapped\[\|ForeignKey\|#' | wc -l | tr -d ' ')"
+done   # 六行全部输出 0
+grep -rn "insert(" src/ | grep -icE "user|depart|label"   # 也输出 0：没有绕构造器的批量写
+```
+
+于是这一层今天的形状是「**读端已就位、写端未兑现**」：`document.acl_level` 基线与 `acl_grant`
+两路真算得出、也真有写端（步 Q），而部门那一路要成立得先有 `department` /
+`department_membership` 行，认人那一路要成立得先有 `user` 行。`api/identity.py` 因此把
+「查无此人 / 跨租户 / 已软删」挡在任何文档读之前（403，与 `retrieval/principals.py` 的
+`_unknown_user` 刻意逐字同句），所以库里没名册时的下场是**进不来**，不是「进来但算出空集合」——
+这两者对调用方完全不同，别混着写。写任何「权限怎么算」的对外话术按这个形状写，
+不要按「组织树已经在了」写。
 
 ### ACL 物化的跨层规矩（P3-3 第一轮：`services/acl/{principals,materialize,index_state}.py` + `services/indexing/acl_sync.py` + `workers/{dispatch,handlers}.py` + `vectorstore/client.py`）
 
@@ -72,7 +108,9 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   （`evaluation/reconcile.py` + `tools/reconcile_index.py`，只读、三态、退 0/1/2），
   它正是「防该推理失效的量具」而不是它的证明：`acl_version` 与 `principals` 永远同批写入
   仍是写入方代码的推理，对账把两列并排读出来，让「半版已应用」在下一轮**看得见**。
-  仍未接的是**自动通路**——探针报 `DRIFT` 之后不会替你补排 ACL_RECOMPUTE（那是授权入口的事，P6/P7）。
+  仍未接的是**自动通路**——探针报 `DRIFT` 之后不会替你补排 ACL_RECOMPUTE。
+  这一句原本挂着「P6/P7」两个候选轮次；P6 已收口、P7 已换成自建轮且没排它，所以
+  **它今天不属于任何一轮**，是一支明确在册的未落项（不是「等下一轮」）。
 - **主体集以索引写入那一刻为准，不以作业开始那一刻为准（`vectorize.py` 口径 9）**：EMBED 烧 embedding
   要数秒到数分钟，期间 ACL_RECOMPUTE 可以整轮跑完；不重读就用旧集整行 upsert 覆盖回去，索引回到旧
   指纹且**自洽**，`plan_vector_sync` 只在下一次 EMBED 才比——撤销永久滞留。落点是放行前重读一次、
@@ -89,10 +127,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   或「一 role 一集合」，不许往 `effective_document_principals` 里塞 `PrincipalType.ROLE`——改一个
   角色等于 N×M 次索引重写。
 - **派发只在 `dispatch_acl_change` 判一次「要不要排队」**：不该排队的触发点返回 `None` 而不是抛错，
-  且四个组织事件（部门移动 / 调岗 / 标签改归属 / 离职）**刻意不排**——落一行 job 反而是错的，
-  排队会把收权推迟到「有 worker 领到它」那一刻，而那个窗口里文档照旧可见；正确处置是查询期展开
-  自然收窄 + 缓存失效。`batch` 必填：`ingest_job` 的终态行只改状态不删行，`(tenant_id, dedupe_key)`
-  唯一约束是**永久**的，键里若只有 (触发点, 文档)，「一周后同一文档又收一次权」会被判成重复事件丢掉。
+  且四个组织事件（`DEPARTMENT_MOVED` / `USER_MEMBERSHIP_CHANGED` / `LABEL_MEMBERSHIP_CHANGED` /
+  `USER_LEFT`）**刻意不排**——落一行 job 反而是错的，排队会把收权推迟到「有 worker 领到它」那一刻，
+  而那个窗口里文档照旧可见；那四档今天的**实效**与三条现量写在下一条。`batch` 必填：
+  `ingest_job` 的终态行只改状态不删行，`(tenant_id, dedupe_key)` 唯一约束是**永久**的，
+  键里若只有 (触发点, 文档)，「一周后同一文档又收一次权」会被判成重复事件丢掉。
   `document_id` 走**列**而不是塞进 payload（它是 `queue._require_target` 的校验对象，藏在 payload 里
   就没人校验它属不属于本租户），`version_id` 恒 `None`（ACL 作用域是文档；带 version 会把 EMBED 的
   「一版一条」坐标语义混进来，而「只刷这一版」恰是滞留的形状）。`AclTrigger` 是 `StrEnum`，实例与
@@ -100,6 +139,30 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `AttributeError`——**必须在派发点做枚举转换**。`needs_index_rewrite` 比的是 `touches_stores`
   （rewrite **或** sync），不是 `rewrite_document_acl`：`VERSION_ACTIVATED` 为真但不重算主体集，
   想区分这两件事要读 `RecomputePlan.rewrite_document_acl`。
+- **四个组织事件：定案不改，但 2026-12-15 改口时它自己那半句是假的**（步 A'-3b 现量）。
+  「刻意不排」这条**不因三家 IM 作废而翻**——排 job 把收权推迟的论证与来源无关。要一并写下的是三条：
+  - 那四档的**生产者原本长在通讯录回调里**，所以今天是「有分类、无来源」：
+    `services/acl/recompute.py` 的 `PLAN_TABLE` 读得到它们，而 `dispatch_acl_change`
+    从未以这四档被调过。第一个兑现方是本轮步 C' 的 `services/roster/` 写端——
+    别把它们当已接线的通路，也别在对外文档里写「部门移动会自动让谁看不见」。
+  - **现量的分档（步 A'-3b）**：九档触发点里只有**四档**有生产发射方——
+    `DOCUMENT_LEVEL_CHANGED`（`services/ingest/intake.py`）、`VERSION_ACTIVATED`
+    （`workers/hop_index.py`）、`GRANT_ADDED` / `GRANT_REVOKED`（`services/acl/grants.py`，
+    四处调用点三份文件，与 `tests/test_job_chain_closed.py` 的根集同源）。
+    零发射的是**五档**：上面那四档组织事件，**加上 `DOCUMENT_OWNER_DEPT_CHANGED`**。
+    最后一档值得单独点名：它属**会重写 `document_acl` 并同步索引**那一族，
+    所以「改一篇文档归属哪个部门」今天既无端点也无通路——`document.owner_dept_id`
+    的唯一写者是受理期那次快照（`intake._resolve_owner_dept`），写完不再动。
+    日后开这枚写端时派发点必须同批接上，否则就是一次**静默的扩权/收权不生效**。
+  - 「正确处置是查询期展开自然收窄 **+ 缓存失效**」这半句里**只有前半今天成立**：
+    查询侧 `retrieval/principals.py` 每次检索现算（闭包 / 归属 / 用户状态逐条现读，
+    离职与停用 fail-closed 停权），所以收权本来就是即时的。而 `CacheScope` 那四档
+    （`DEPARTMENT_SUBTREE` / `SINGLE_USER` / `LABEL_HOLDERS` / `TENANT_ALL`）**全仓零消费者**——
+    只有 `recompute.py` 自己把它们写进计划表，没有任何一处读它；
+    `TOPIC_PRINCIPALS_STALE` 同属「outbox 三个 topic 继续零生产者」那一族。
+    于是那四档 plan 的**实效**只剩 `job_kind=None`（不排）+ `rewrite/sync=False`（不动索引）。
+    缓存那一半是给「日后真加主体缓存」预留的形状，而**加缓存那一格必须同批把 `cache_scope` 接上**——
+    否则「部门移动后旧主体集被复用」会第一次变成真问题，而那正是这半句此刻替产品许下的诺。
 - **handler 是一条自愈合投影，不看 trigger**：一律 `materialize → sync`。换来的成本是
   `VERSION_ACTIVATED` 那类「只该同步索引」的触发点多做一次幂等 materialize（写 0 行）；挡掉的是
   「payload 缺键 / 值不认识 / 有人绕过 dispatch 直接写表」三类无界形状，而按 trigger 分支的 handler
@@ -117,7 +180,9 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   全部命中：查询侧 dept 串偏移、`acl_sync` 等值比较写反、emptied 分支永假、文档级读收窄成只刷最新版、
   `activate_chunks` 不翻 `is_active`。
 - **本轮仍没有的（不是遗漏，是范围）**：~~`dispatch_acl_change` 的**授权侧调用方**~~ ——
-  **2026-12-13 步 Q 已销账**，本项余下的是 P7 通讯录回调那一路。沿革留着读：步 I 第一个调用点在
+  **2026-12-13 步 Q 已销账**；本项余下那一路**换了名字**——2026-12-15 之前写的是「P7 通讯录回调」，
+  现在是自建名册的写端（本轮步 C' 的 `services/roster/`，组织与人员一变就要重算主体集）。
+  沿革留着读：步 I 第一个调用点在
   `workers/hop_index.py` 以 `AclTrigger.VERSION_ACTIVATED` 派发（当时未注册）；步 K 五个 kind 全部
   注册，且 `services/ingest/intake.py` 在受理同一事务里以 `DOCUMENT_LEVEL_CHANGED` 派发首版主体集；
   **步 Q** 补上的是最后一类——`services/acl/grants.py` 的 `add_grant` / `revoke_grant` 以
@@ -165,7 +230,10 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   不可枚举性真正靠的是**闸排在任何文档读之前**：非管理员拿一个不存在的 `document_id` 拿到 403
   而不是 404。别把这条读成「四种闸内下场与身份层同句」，`guards.py` 第一版就是这么写错的
   （2026-12-13 与代码对拍后改口）。经 HTTP 到不了 `unknown_user` 那一支——身份层先跑已保证人是本租户的，
-  那支是给不走 `ActorDep` 的调用方（P7 回调、脚本）留的。
+  那支是给不走 `ActorDep` 的调用方留的——2026-12-15 之前这里点名「P7 回调」，
+  回调那一族已随三家 IM 作废；剩下的候选是**尚未落地**的步 C' 名册写端、步 D' 的
+  `processes/bootstrap.py`，以及运维脚本——仓内**没有** `scripts/` 目录（`ls -d scripts` 退 1），
+  所以「脚本直调」这一支今天只是个口头在册的调用方。
 - **写侧不看 `principal_type`，读侧看**（定案 4 的两侧方向**刻意相反**，别顺手统一）。
   `DELETE` 的谓词只有 `(tenant_id, document_id, id)`：库里那行哪怕躺着一条读不懂的脏值也撤得掉——
   收权路径不能被脏数据挡住。反过来 `GET` 列表与 `materialize._read_grants` 遇到脏值报整列 409，
@@ -234,7 +302,8 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
     `GrantResult.ABSENT`，**断分类不断条数**（两支若都「撤成功」，两条同键会被幂等吞回一条，账面看着对
     而实际是**用幂等键遮掉了锁的失效**）。
 - **`guards.positive_id` 自带 `> BIGINT_SIGNED_MAX`，不依赖 pydantic 那一层**（2026-12-13 补，
-  端点侧那三处 `le=` 同步保留）。HTTP 那道只挡这次请求，P7 回调与运维脚本直调 `add_grant` 时没有它，
+  端点侧那三处 `le=` 同步保留）。HTTP 那道只挡这次请求，不走 pydantic 的直调方（2026-12-15 之前
+  这里点名「P7 回调」，现已换成尚未落地的步 C' 名册写端与运维脚本）直调 `add_grant` 时没有它，
   而越界整数的真实下场是驱动层裸 `OverflowError` → 我方 500（形状在 `rules/http-entry.md` 步 E
   一节量过，不是推断）。那个数仍以 `db/models/common.py` 为唯一真值，`guards.py` import 它而非重抄。
   钉它的是 `test_an_out_of_range_id_is_422_at_the_service_layer_too`（两档 `document_id` /
@@ -259,14 +328,26 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   （它自己不排 job，排点在被它调的 `grants.py` 里）——根落在端点而不是服务层，才会让「端点断开与派发
   之间那一行」变红。这条已按变异复验（断 `add_grant(...)` 那一行 → `test_no_enqueue_site_hangs_off_the_call_graph`
   点名 `services/acl/grants.py:add_grant`，复原 12 passed）。
-- **未收口 / 仍未落的**：`dept_admin` 的部门范围判定（需要「文档归哪个部门」这条新数据，
-  与闸现有的入参形状不兼容，独立一轮）；**并发族里前两项已有读数（2026-12-14 步 V，见上一条）**：
+- **未收口 / 仍未落的**：`dept_admin` 的部门范围判定。**这句的理由 2026-12-15 换了**——
+  原文写的是「需要『文档归哪个部门』这条新数据」，而那条数据**已经在了**
+  （`document.owner_dept_id`，受理期快照，唯一写者 `intake._resolve_owner_dept`）。
+  缺的不再是列而是它的**可信度**：`department` 与 `user` 零生产写者 ⇒ 真实部署下这一步
+  根本走不到（身份层先 403），只有测试夹具灌进行的那些年库才拿得到非 NULL 的归属部门。
+  所以 `dept_admin` 的范围判定要等步 C' 之后才谈得上，且届时还得先定「文档归属部门改了怎么办」
+  （见上面 `DOCUMENT_OWNER_DEPT_CHANGED` 那条零发射的读数）。闸自身的入参形状也还不兼容
+  （`guards.require_grant_admin` 的签名只吃 `session` / `tenant_id` / `user_id`，
+  没有 `document_id`，要判「这篇归哪个部门」得先扩签名），仍属独立一轮；
+  **并发族里前两项已有读数（2026-12-14 步 V，见上一条）**：
   「两个管理员同键竞态」与「`_lock_document` 在真库上的实际串行性」不再是整族未量，只剩
   **HTTP 事务与 ACL 作业抢同一把 document 锁时 `run_once` 的等待窗口**未量（步 S 那次排除仍成立，
   `tests/test_api_acl_server.py` 的模块 docstring 逐条点名）；脏 `principal_ref` 的历史行清点入口
   按用户裁决属第五轮，不是遗漏；
-  `label` 主体这条通路（`principal_ref` 认得 `label:{id}`，但那条主体要有 `label_assignment` 持有者
-  才有意义，属 P7）；~~「文档软删后清理 pending ACL_RECOMPUTE」~~ 的**前半已落**（2026-12-14 步 AC 的
+  `label` 主体这条通路（`principal_ref` 认得 `label:{id}`，授权端点也**放行** `PrincipalType.LABEL`，
+  但那条主体要有 `label_assignment` 持有者才有意义，而 `Label` / `LabelAssignment` 全仓零 ORM 写者——
+  见本节开头「两半都没有生产者」那条。它原先挂在「属 P7 通讯录」，2026-12-15 之后
+  兑现方换成自建名册那一族（步 C' 起），而标签写端**不在步 C' 拟做的四枚端点里**，
+  所以它仍是一笔在册的「通路齐全、无人使用」）；
+  ~~「文档软删后清理 pending ACL_RECOMPUTE」~~ 的**前半已落**（2026-12-14 步 AC 的
   `discard_pending`，见上面「本轮仍没有的」那节），只剩 running 那一支仍走 materialize 的 409 重放
   落 `failed`——**同一裁决，不是漏接**。
   步 Q 审查后**新增四条**，都钉现状而非主张：
@@ -274,8 +355,17 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `disabled`，而查询侧 `retrieval/principals.py:_load_user` 对同一个人是 fail-closed 403。
   这个相反**是刻意的**（写侧再判一遍就是与 `_load_user` 同源的第二份裁决，正是本节开头点名的漂移
   形状），但「人已离职、grant 仍有效且没人收」今天确实成立，用例
-  `test_a_departed_user_can_still_be_granted_today` 只钉住这个现状，等 P7 通讯录那轮判「离职是否
-  等于撤权」；
+  `test_a_departed_user_can_still_be_granted_today` 只钉住这个现状。
+  **这笔债 2026-12-15 起从「以后的事」变成本轮必须判**：它原先挂在「等 P7 通讯录那轮」，
+  而 P7 现在就是自建轮，没有下一轮替它收尾。判之前有三条现量得先摆平：
+  ①「离职」这个状态**今天连落库的通路都没有**——`user` 表零 `User(...)` 构造点（`src/` 现量），
+  `left_at` 只有列声明与读端，`UserStatus.LEFT` / `DISABLED` 只在
+  `retrieval/principals.py` 的 `_STOP_GRANTING_STATUSES` 里作为**读**出现，写端是步 C' 的事；
+  ②所以那条 grant 今天的实际危害不是越权（查询侧对同一人已 fail-closed 403），
+  而是账面残留 + 索引里多一条永不被出示的 `user:{id}` 主体；
+  ③要裁的命题是「离职是否**级联撤** `acl_grant`」以及由谁触发——候选只有步 C' 的
+  `disable_user` / 离职写端，或一支一次性清点脚本。裁决没下之前，别在对外文档写「离职即失权」，
+  也别顺手在 `add_grant` 里补一遍判据（那是第二份真值来源）；
   **脏 `principal_ref` 那一支的不对称已有用例**（2026-12-14 步 S 补，替身级）：
   `test_a_grant_written_through_the_endpoint_survives_the_materialize_round_trip` 先证写侧的行能被
   `materialize` 读回（主体串在场且 `rows_written > 0`），再把同一行涂成 `user:9` 复跑必报 409——
@@ -291,22 +381,34 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   `absent`（撤一条不存在的）在真 InnoDB 上仍没落过，
   撤销生效的时间上界与 `document_acl` 的投影行数刻意不主张（见 `rules/http-entry.md` 步 Q 一节）。
 
-### PII 只落摘要（`core/crypto.py`，P7 通讯录的前置件；2026-12-12 归口）
+### PII 只落摘要（`core/crypto.py`，自建名册录入的前置件；2026-12-12 归口、2026-12-15 改口）
 
 `user` 表不存手机号与邮箱明文：等值匹配靠 `phone_digest` / `email_digest`（带 pepper 的
 HMAC-SHA256），展示靠显式尾号列 `phone_last4`（`String(4)`）。存明文会同时撞「日志脱敏」与
 「送出前脱敏」两条既有约束——一旦有人把用户对象整体写进日志就泄漏。归在这里而不是 `core/` 的理由：
-这两列的**唯一读者是权限主体的匹配**，改了匹配口径等于改了 ACL 的输入。
+这两列**设计上的读者是权限主体的匹配**（改了匹配口径等于改了 ACL 的输入）。
+但 2026-12-15 现量它连这个读者也没有：`phone_digest` / `email_digest` 在 `src/` 里只有
+`db/models/identity.py` 的列声明，外加 `services/acl/guards.py` docstring 里一句
+「别整行加载以免顺带把摘要读进内存」的反面引用——**没有任何一条查询按这两列过滤**。
+所以「唯一读者是权限主体的匹配」是意图，不是现状；现状是零读者、零写者。
 
 - **pepper 空白即 `RuntimeError`，绝不退化成无密钥哈希**：退化会让不同部署产出**可比对**的摘要，
-  等于把整张通讯录的结构交给任何能看到库的人。2026-12-12 核对：`PII_HASH_PEPPER` 不住在
-  `core/config.py` 的 `Settings` 里，因此它**不走 `make env-example` 的模板面**——读它的是调用方，
-  P7 落通讯录同步时要一并决定这一项的形状（否则现场会自拼一处 `os.environ`，绕开构造期的跨字段校验）。
-- **今天零生产调用方**：只有 `tests/test_db_identity.py` 用它填那三列。这是 P7 的前置件而不是
-  已接线的通路，写口径时别按「同步里已经在算摘要」。（同 `dispatch_acl_change` 那条老教训：
+  等于把整张名册的结构交给任何能看到库的人。2026-12-12 核对的那条仍成立：`PII_HASH_PEPPER`
+  不住在 `core/config.py` 的 `Settings` 里，因此它**不走 `make env-example` 的模板面**。
+  但 2026-12-15 现量补一句更要紧的：`digest_pii` 的 pepper 是**显式入参**，`src/` 里没有任何一处
+  读那个环境变量（全仓只有那条 `RuntimeError` 文本里出现过这个名字）——
+  `core/crypto.py` 模块 docstring 那句「pepper 只从环境变量读取」因此与实现对不上，
+  属 `src/` docstring 残留一族（见台账步 A'-3b 的登记）。**这一项今天没有形状**，
+  步 C' 落名册写端时要一并定（进 `Settings` 还是留给调用方），否则现场会自拼一处
+  `os.environ`，绕开构造期的跨字段校验。
+- **今天零生产调用方**：`core.crypto` 在 `src/` 里零 import，只有 `tests/test_db_identity.py`
+  用 `digest_phone` / `phone_last4` 填那三列。这是名册写端的前置件而不是已接线的通路，
+  写口径时别按「录入里已经在算摘要」。（同 `dispatch_acl_change` 那条老教训：
   有实现、有测试、没有入口。）
 - **摘要前必须归一化**：`normalize_phone` 去掉非数字与 `86` / `0086` 前缀、`normalize_email` 去空白
-  转小写。同一号码带不带前缀算成两种摘要，表现是通讯录里同一个人匹配不上自己——不报错，只是召不回。
+  转小写。同一号码带不带前缀算成两种摘要，表现是名册里同一个人匹配不上自己——不报错，只是召不回。
+  自建录入下这条**比同步时代更要紧**：手机号是管理员手输的，而 `+86` / `86` / 无前缀三种写法
+  都会出现，不再有外部通讯录替我们归一化。
   `tests/test_db_identity.py::test_phone_normalization_is_format_insensitive` 按
   `+86 138-0000-1234` 与 `13800001234` 同摘要钉住；缺 pepper 那一支由同文件的
   `test_missing_pepper_fails_loudly` 钉（它断的是 `RuntimeError` 文本里的 `PII_HASH_PEPPER`，

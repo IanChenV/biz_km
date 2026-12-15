@@ -70,9 +70,16 @@ make env-example # 由 Settings 反向生成 .env.example
    变更回调、机器人入口整族作废，不是延后也不是换一家），本条前半句因此换过来源；
    **换来源不换结论**：外部文档导入仍不在范围内，但理由改成「外部平台的 ACL 没有通路映射进自建名册」，
    不再是「三家都不提供企业内全量文档 ACL」。**代价是已知的**：`services/acl` 的主体展开今天读的是
-   `department` / `department_closure` / `department_membership` / `external_identity` 四张零 ORM
-   写者的表，运行期认人只有开发期接缝 `IDENTITY_SOURCE=trusted_headers`（默认关）——
-   整个读侧权限建在「进来的 user id 已可信」这个尚未兑现的假设上，兑现它属 P7。
+   `department` / `department_closure` / `department_membership` 三张零 ORM 写者的表
+   （旧措辞那四张里的 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP，2026-12-15 步 A'-3b
+   当场否证那句「四张」），标签那一半 `label` / `label_assignment` **同样零写者**——
+   「导入时打的标签」不是「IM 撤了才悬空」，它从来没有过写端；
+   运行期认人只有开发期接缝 `IDENTITY_SOURCE=trusted_headers`（默认关）——
+   整个读侧权限建在「进来的 user id 已可信」这个尚未兑现的假设上，兑现它是本轮 B' / C' / D'。
+   这一层今天的形状是「**读端已就位、写端未兑现**」：`api/identity.py` 把查无此人 / 跨租户 / 已软删
+   挡在任何文档读之前（403，与 `services/retrieval/principals.py` 的 `_unknown_user` 刻意逐字同句），
+   所以库里没名册时的下场是**进不来**，不是「进来但算出空集合」——
+   ACL 侧四条现量与判据的 canonical 在 `rules/acl.md`。
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
 4. `chunking` / `parsing` / `evaluation` 是纯函数层：签名里不得出现 `Session` 与 ORM 模型
@@ -151,7 +158,7 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 / A'-3a 已交付**（替身级 + 一笔真库读数，
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 / A'-3a / A'-3b 已交付**（替身级 + 一笔真库读数，
 基线 **5471 passed / 0 failed / 21 skipped**：中途那一通曾量 **5470 / 1 failed**，唯一那发红是
 `test_env_example.py::test_the_committed_template_matches_the_generator`——等的是**用户跑
 `make env-example`**（`.env.example` 只由它生成、对我禁写），**不是待修的代码**，模板重生成后转绿。
@@ -163,6 +170,9 @@ make env-example # 由 Settings 反向生成 .env.example
 本通是 5471 / 21。A'-1 那个 5470 与下面 P6 第五轮步 AE 的两个数逐字相同**不是回归**——
 别读成「回到 AE 基线」，两次独立测量撞同一个数是巧合，
 对账写在台账 A'-1 第 5 节与 A'-2 第 8 节；台账 `docs/progress/p7-round2.md`）。
+**那两格文档面（A'-3a / A'-3b）未重跑 `make test`**：它们零 `src/` 零 `tests/`，且没有任何文档闸读
+`rules/**` 的内容（判据写在台账 A'-3a 第 4 节），所以 5471 那个数仍是 A'-2 收尾那一通的读数，
+**别挂到 A'-3 名下**。
 这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
 「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
 通讯录同步、变更回调、机器人入口**整族作废**，不是延后、不是换一家。P7 第一轮（原「企微通讯录同步先行」）
@@ -215,8 +225,25 @@ head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出�
 两口径差额 35 → **29**，外键 31 = 11 自动 + 20 被兜住，注释列 26 → **23**（两侧同数）。
 那批数**不随提交重跑**，本轮为它破了两次例（A'-2 的真库六发 + A'-3a 的重算），且 `make test` 全绿
 **不包含**这两次——`rules/*.md` 里没有任何文档闸读它（判据写在台账 A'-3a 第 4 节）。
-仍未交付的是 A'-3 余下四格（`rules/{acl,http-entry}.md` 改口、`docs/api.md` 的 IM 残留与四处既有误标、
-README 起栈一节与阶段表）、B'（自建登录：`hashlib.scrypt`
+**步 A'-3b 改的是 `rules/acl.md` 那一层的口径**（2026-12-15，同样零 `src/` 零 `tests/`，316 → 418 行），
+它不是换个名词，而是四条现量 + 四处否证：现量是**六条 ORM 构造点判据全 0**（`User(` 一类滤掉类声明 /
+注释 / `Mapped[...]` / 外键行后在 `src/` 命中 0，`insert(` 兜查也 0——所以**组织与标签两半都没有生产者**）、
+**九档触发点只有四档有生产发射方**（零发射那五档含 `DOCUMENT_OWNER_DEPT_CHANGED`，它属会重写
+`document_acl` 并同步索引那一族，而 `document.owner_dept_id` 的唯一写者是受理期快照
+`intake._resolve_owner_dept`——「改一篇文档归哪个部门」今天**既无端点也无通路**）、
+**`CacheScope` 四档全仓零消费者**（于是那句「正确处置是查询期展开自然收窄 + 缓存失效」只有前半成立，
+那四档 plan 的实效只剩 `job_kind=None` + `rewrite/sync=False`；日后真加主体缓存那一格**必须同批接上
+`cache_scope`**）、**`phone_digest` / `email_digest` 连设计上的读者也没有**（没有任何查询按这两列过滤）；
+否证的是「四张表零写者」（第四张已 DROP，见规矩 2）、`dept_admin` 那句「需要『文档归哪个部门』这条**新数据**」
+（数据已在，缺的是可信度：真实部署走不到这一步，且 `guards.require_grant_admin` 的签名没有 `document_id`）、
+以及 `core/crypto.py` 那句「pepper 只从环境变量读取」（`digest_pii` 的 pepper 是**显式入参**，
+`src/` 里只命中一次且命中在 `RuntimeError` 的文本里，`Settings` 也没这一项）。
+**离职那笔债因此从「以后的事」换成本轮必须判**：它原先挂在「等 P7 通讯录那轮」，而 P7 现在就是自建轮——
+裁决未下前钉住两句禁令，别写「离职即失权」、别在 `add_grant` 里补第二份判据。
+仍未交付的是 A'-3 余下三格（`rules/http-entry.md` 的 `identity_source` 第三档、
+`docs/api.md` 的 IM 残留与四处既有误标、README 起栈一节与阶段表）、
+**A'-3f**（A'-3b 新登记：`src/` docstring 的 IM 残留，按「现役口气 16 处 / 11 文件」与「沿革 20 处保留」
+两族拆，而这条拆分**没有干净正则**）、B'（自建登录：`hashlib.scrypt`
 零新依赖，本机单次 0.074s，**同时是 DoS 放大系数**；服务端会话而**不用 JWT**——JWT 撤不回，而这个产品刚在
 「撤销立刻可见」上花过本钱；`identity_source` 加第三档而**接缝不动**）、C'（`services/roster/` + 四枚端点）、
 D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的**唯一**兑现方）、收口两档串链。

@@ -1,4 +1,4 @@
-# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b / A'-2 / A'-3a 已交付）
+# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b / A'-2 / A'-3a / A'-3b 已交付）
 
 > 上一轮：`docs/archive/p7-round1.md.2026-12-15.md`（P7 第一轮，**整轮作废并归档**，停在步 A）；
 > 再往前 `docs/progress/p6-round5.md`（P6 第五轮，2026-12-15 整轮收口）。
@@ -38,9 +38,22 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
       （`.env*` 对我禁写），那一发转绿，**本步最终基线 5471 passed / 0 failed / 21 skipped**
 - [x] **步 A'-3a** 文档面第一格：`rules/migrations.md` 那批被钉死的算术改口重算
       （2026-12-11 与步 L 两段的历史读数**保留**、旁边挂过期指针，新数另起一栏「0006 之后的库形状」）—— **已交付**（读数在下）
-- [ ] **步 A'-3 余下四格** 文档面：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」；
-      `rules/http-entry.md` 的 `identity_source` 加第三档（B' 未落地，要写成「已定案、未落地」）；
+- [x] **步 A'-3b** 文档面第二格：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」
+      —— **已交付**（读数在下）。零 `src/` 零 `tests/`，316 → 418 行。
+      本格不只是换名词：新增四条现量（六条 ORM 构造点判据全 0、九档触发点分档 4/5、
+      `CacheScope` 全仓零消费者、`phone_digest` / `email_digest` 连设计读者也没有），
+      并**否证本层在册四句**（「四张表零写者」、「+ 缓存失效」那半句、
+      `dept_admin` 那条「需要新数据」、`core/crypto.py` 的「pepper 只从环境变量读取」）
+- [ ] **步 A'-3 余下三格** 文档面：`rules/http-entry.md` 的 `identity_source` 加第三档
+      （B' 未落地，要写成「已定案、未落地」）；
       `docs/api.md` 那四处把现役 agentic 通路叫「机器人」的既有误标 + 余下 IM/机器人行；README 起栈一节
+- [ ] **步 A'-3f**（A'-3b 新登记）`src/` docstring 的 IM 残留改口：**16 处 / 11 个文件**
+      是仍把 IM 当现期或未来的现役口气，另 **20 处是 A'-2 写下的沿革、保留不动**。
+      含 `core/crypto.py` 那句「pepper 只从环境变量读取」与实现对不上（`digest_pii` 是显式入参、
+      `Settings` 里没有这一项）、`api/search.py` 与 `docs/api.md` 同族的「机器人」既有误标、
+      以及 `services/agent/gate.py` 把身份字段清单归因给「企微（P7 身份源）」——
+      最后一处**不是改措辞**：规矩 19 那道闸的入参清单要不要随身份源换，得现读现判。
+      两条判据命令与「拆不干净」那条量具读数写在台账 A'-3b 第 5 节
 - [ ] **步 B'** 自建登录：`hashlib.scrypt` 自描述串 + **服务端会话表**（不用 JWT，理由是要兑现「登出后立刻召不回」）
       + `identity_source` 第三档 `session`（**接缝不动**，照 `api/identity.py` 自己写下的设计意图做）；
       四件必须一起定：账号枚举器（两支逐字同 401 且都跑一次 scrypt）、口令策略与 `DISABLED`/`left_at`、
@@ -59,7 +72,8 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 | A'-1 | `test_job_chain_closed` / `test_process_worker` 那几处集合与字面量；`test_migrations`（`0006` 删档后）；两条按 `set(JobKind)` 大小说话的守卫 | 台账归档、`README` / `progress` / `CLAUDE.md` 现状段 |
 | A'-1b | 新的有序比对本身——**已故意弄红复验**：红只落在新闸，等价比对那侧当场复现了盲区 | `rules/migrations.md` 那句「怎么证」的口径（同批已改口）；`0005` 与两份 worker 用例里的四处旧名指针 |
 | A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError`；模板对拍那一发在用户跑完 `make env-example` 后转绿，见第 8 节末）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
-| A'-3 | 无（纯文档，**A'-3a 已交付**：零 `src/` 零 `tests/` 改动，且没有任何文档闸读 `rules/**` 的内容，判据见 A'-3a 第 4 节） | `docs/api.md` 与代码同步那四处误标；`rules/migrations.md` 那批算术（A'-3a 已接） |
+| A'-3 | 无（纯文档，**A'-3a / A'-3b 已交付**：两格都是零 `src/` 零 `tests/` 改动，且没有任何文档闸读 `rules/**` 的内容，判据见 A'-3a 第 4 节；A'-3b 沿用的是同一条，本步复跑仍为 0） | `docs/api.md` 与代码同步那四处误标；`rules/migrations.md` 那批算术（A'-3a 已接）；`rules/acl.md` 全部改口与那四条现量（A'-3b 已接）；`_unknown_user` 与 `api/identity.py` 的同句**无对拍闸**（同句不同源，漂了不红，在册） |
+| A'-3f | 预期无（`src/` 只有 docstring 与注释改动；`test_api_docs.py` 的 AST 闸读的是错误码与响应键，不读散文） | 那 16 处的「现役口气 / 沿革」拆分**没有干净正则**（见 A'-3b 第 5 节那条 23 / 7 的量具读数），只能按文件逐处人判 |
 | B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
 | C' | `test_job_chain_closed` 根集、`test_api_docs` | 闭包深度上限与环检测的边界条件 |
 | D' | 无（新入口） | `make env-example`、README 起栈一节 |
@@ -631,3 +645,138 @@ A'-2 第 4 节给了现量数但没给对账链，本步把它接上，三条都
   现量 **11 个表格行 / 21 个续行**（HEAD 那通是 11 / 38，本步文本落笔后 11 / 46，
   折行收掉 25；余下 21 全在 `progress/p6-round5.md` 那一行）。
   同族在册还有 README 那张阶段表（A'-1 第 6 节登记的断行），属 A'-3e。
+
+---
+
+## 步 A'-3b 的读数（2026-12-15，`rules/acl.md` 权限来源改口 + 离职那笔债换档）
+
+零 `src/` 零 `tests/` 改动，只动 `.claude/rules/acl.md`（316 → 418 行，`git diff --numstat` 量 +127 / −25）。
+本格的目标不是「把『企业微信』三个字换掉」，而是让那一层的口径与**库里现在有什么、代码真算什么**对齐——
+所以四节里有三节是现量，两节是否证。
+
+### 1. 改口分两类：沿革留着读，现役假话当场换
+
+1. **首节「权限来源」**：从「企业微信通讯录同步下来的组织树」换成「本项目自己维护的自建组织树
+   （`user` / `department` / `department_closure` / `department_membership`）+ 导入时打的标签」，
+   并**保留旧措辞作为一句带日期的沿革**。同段那句「换来源不换结论」是刻意写的：
+   「外部文档导入仍在范围外」这条原本由三个前提支撑，死的只有 IM 那个，
+   所以结论留着、依据换成「外部平台的 ACL 没有通路映射进自建名册」——
+   计划 §4 明令「不要顺手删掉整句」，本步按那句执行。
+2. **首节里「机器人入口」那一项摘掉**，同时登记它为什么不能连带摘枚举值
+   （`SessionChannel.ROBOT` 在声明序中间，判据住在 `rules/migrations.md` 的 ENUM 一族）——
+   只留指针不复述，避免同一事实两份真值。
+3. **五处「P7 通讯录回调 / 属 P7 通讯录」的旧名**改成具体落点：`services/roster/`（步 C'）、
+   `processes/bootstrap.py`（步 D'）、运维脚本。每处保留「2026-12-15 之前这里写的是…」半句，
+   让后来人看得见那次裁定动过哪里。运维那一支顺手补一条现量：
+   仓内**没有** `scripts/` 目录（`ls -d scripts` 退 1），所以「脚本直调」今天只是口头在册的调用方。
+4. **`DRIFT` 自动通路那句**原本挂「属 P6/P7」：P6 已收口、P7 已换成自建轮且没排它，
+   所以改写成「**今天不属于任何一轮**，是一支明确在册的未落项」——它不是「等下一轮」，
+   而是没人认领。这是五处里唯一一处改完射程变**大**而不是变小的（原来读起来像已排期）。
+
+### 2. 四条只有读代码才写得出的新读数
+
+- **两半都没有生产者**：组织那半 `user` 零生产写者、另三张零 ORM 写者；
+  标签那半 `Label` / `LabelAssignment` 同样零写者——所以「导入时打的标签」这一半
+  **从来没过写端**，不是「IM 撤了才悬空」。判据口径是「ORM 构造点」，命令已写进 rules
+  （六条 `grep … | grep -v 'class \|Mapped\[\|ForeignKey\|#'` 全 0，加 `insert(` 兜查滤 `user|depart|label` 也 0），
+  2026-12-15 本步复跑六行仍是 0。
+- **九档触发点分档现量**：只有**四档**有生产发射方（`DOCUMENT_LEVEL_CHANGED` 在
+  `services/ingest/intake.py`、`VERSION_ACTIVATED` 在 `workers/hop_index.py`、
+  `GRANT_ADDED` / `GRANT_REVOKED` 在 `services/acl/grants.py`，四处调用点三份文件），
+  零发射的是**五档**——四个组织事件**加上 `DOCUMENT_OWNER_DEPT_CHANGED`**。
+  最后一档是本步新读出来的，值得单独点名：它属**会重写 `document_acl` 并同步索引**那一族，
+  而 `document.owner_dept_id` 的唯一写者是受理期那次快照（`intake._resolve_owner_dept`），写完不再动
+  ⇒「改一篇文档归哪个部门」今天**既无端点也无通路**，日后开写端时派发必须同批接上。
+- **「+ 缓存失效」那半句今天只有前半成立**：查询侧 `retrieval/principals.py` 每次现算
+  （闭包 / 归属 / 用户状态逐条现读、离职与停用 fail-closed），所以收权本来即时；
+  而 `CacheScope` 四档**全仓零消费者**（只有 `recompute.py` 自己写进计划表，没有一处读它），
+  `TOPIC_PRINCIPALS_STALE` 同属「outbox 三 topic 零生产者」那一族。
+  于是那四档 plan 的**实效**只剩 `job_kind=None` + `rewrite/sync=False`。
+  rules 里因此加了一条前向约束：**日后真加主体缓存那一格必须同批把 `cache_scope` 接上**，
+  否则那半句此刻替产品许下的诺（「部门移动后旧主体集不会复用」）第一次变成真问题。
+- **`phone_digest` / `email_digest` 连设计上的读者也没有**：`src/` 里只有 `db/models/identity.py`
+  的列声明，外加 `services/acl/guards.py` docstring 一句「别整行加载以免顺带把摘要读进内存」的
+  **反面**引用——没有任何一条查询按这两列过滤。所以「唯一读者是权限主体匹配」是意图不是现状，
+  rules 里那句按「现状是零读者、零写者」改写。
+
+### 3. 否证：本步推翻的四处在册措辞（含一处推翻后仍留在册）
+
+1. **`CLAUDE.md` 硬规矩 2 与本层旧措辞「四张表零 ORM 写者」不再成立**——第四张 `external_identity`
+   已被 `0006_im_layer_removed` 整表 DROP。成立的是「三张 + `user` 零生产写者」。
+2. **`dept_admin` 那条未收口的理由被否证**：原文写「需要『文档归哪个部门』这条新数据」，
+   而那条数据**已经在了**（`document.owner_dept_id`）。缺的不再是列而是它的**可信度**——
+   `department` / `user` 零写者 ⇒ 真实部署下根本走不到（身份层先 403），
+   只有测试夹具灌进行的那些行库才拿得到非 NULL 归属部门。
+   同批补一条入参形状现量：`guards.require_grant_admin` 只吃 `session` / `tenant_id` / `user_id`，
+   **没有 `document_id`**，要判「这篇归哪个部门」得先扩签名。
+3. **「刻意不排」那半句自带一个假话**：它写着「正确处置是查询期展开自然收窄 **+ 缓存失效**」，
+   而后半今天没有对应机制（见第 2 节第三条）。定案本身**不因三家 IM 作废而翻**——
+   「排 job 会把收权推迟到有 worker 领到它那一刻」的论证与来源无关——所以留定案、改那半句。
+4. **`core/crypto.py` 模块 docstring 那句「pepper 只从环境变量读取」与实现对不上**：
+   `digest_pii` 的 pepper 是**显式入参**，`src/` 里没有任何一处读那个环境变量
+   （`grep -rn "PII_HASH_PEPPER" src/` 只命中一次，命中在 `RuntimeError` 的**字符串文本**里），
+   且 `core/config.py` 的 `Settings` 里**也没有这一项**（`grep -in pii src/kb/core/config.py` 零命中）。
+   **本步不改它**——A'-3 只动文档面，`src/` 那批残留另起 A'-3f（见第 5 节）。
+   这一条是第 3 节里唯一「推翻但不在本格射程内修」的，所以只登记不处置。
+
+### 4. 离职那笔债：从「以后的事」换成本轮必须判
+
+原措辞是「等 P7 通讯录那轮判」，而 P7 现在就是自建轮，**没有下一轮替它收尾**。
+裁决没下之前，rules 里钉住三条现量与两句禁令：
+
+- ①「离职」这个状态**今天连落库通路都没有**：`User(` 在 `src/` 零构造点、`left_at` 零写者，
+  `UserStatus.LEFT` / `DISABLED` 只在 `retrieval/principals.py` 的 `_STOP_GRANTING_STATUSES` 里作为**读**出现。
+- ②所以那条 grant 今天的实际危害**不是越权**（查询侧对同一人已 fail-closed 403），
+  而是账面残留 + 索引里多一条永不被出示的 `user:{id}` 主体。
+- ③要裁的命题是「离职是否**级联撤** `acl_grant`」以及由谁触发——候选只有步 C' 的
+  `disable_user` / 离职写端，或一支一次性清点脚本。
+- 两句禁令：**别写「离职即失权」**（那是未裁的结论），**别在 `add_grant` 补第二份判据**
+  （那是第二份真值来源）。既有的 `test_a_departed_user_can_still_be_granted_today` 只钉现状，不钉结论。
+- 同时补上本格新写的对外口径形状：「**读端已就位、写端未兑现**」——
+  `api/identity.py` 把「查无此人 / 跨租户 / 已软删」挡在任何文档读之前（403，
+  与 `retrieval/principals.py` 的 `_unknown_user` **刻意逐字同句**，user id 因此不可枚举），
+  所以库里没名册时的下场是**进不来**，不是「进来但算出空集合」。
+  这两者对调用方完全不同，写任何「权限怎么算」的对外话术按前者写、不按「组织树已经在了」写。
+
+### 5. 新登记 A'-3f：`src/` docstring 的 IM 残留（本步不动，另起一格）
+
+`rules/acl.md` 里那句「属 `src/` docstring 残留一族（见台账步 A'-3b 的登记）」**在这里兑现**。
+
+- 全量扫描（19 个文件 / 36 行命中）：
+  `grep -rlE "通讯录|变更回调|机器人|企业微信|企微|wecom|钉钉|飞书" src/`
+- 其中**仍把 IM 当现期或未来**的现役口气是 **16 处 / 11 个文件**，A'-3f 的射程就是它：
+  `api/acl.py`（两处）、`api/search.py`（「即机器人走的工具」——与 `docs/api.md` 那四处**同一族既有误标**，
+  把现役 agentic 通路叫机器人，早在裁定之前就错了）、`core/crypto.py`（「通讯录结构」→「名册结构」）、
+  `services/acl/{__init__,guards,materialize,recompute}.py`（`__init__` 那句入口清单含「机器人」；
+  `recompute.py` 三处：「每天通讯录同步都会重写整个向量库」、两处「企微事件 id」当批次键示例）、
+  `services/agent/{context,gate}.py`（`gate.py` 把 `userid / open_userid / unionid / mobile` 归因给
+  「企微（P7 身份源）」——那是规矩 19 那道闸的入参清单，换身份源后**判据要不要跟着换**要现读，不是改措辞）、
+  `workers/{dispatch,handlers}.py`（各留一句「剩下一个入口是通讯录回调（P7）」）。
+- 其余 **20 处是沿革**，句式自带日期锚（「之前这里的注释写的是…」「曾有 `ROBOT="robot"`…」），
+  由 A'-2 写下，**保留不改**——`db/models/{identity,enums,qa,content,acl}.py`、`core/config.py`、
+  `tools/env_example.py`、`services/qanswer/records.py`。
+- **一条量具读数**：我试过把这两族用一条 grep 分开（追加
+  `| grep -vE "之前|曾有|作废|裁定|随三家|全部移出|整族"`），得 23 处、其中 7 处仍是沿革
+  （`config.py` 那两行用的是加粗的「**曾经**」、`identity.py` 那四行用的是「没有 `is_partial`：那个概念说的是…」句式）。
+  所以**这个拆分是人工判的，没有干净正则**。A'-3f 落笔时按文件逐处判，别拿那条 grep 当验收；
+  按规矩 25「写计数债必须同时写判据命令」，上面两条命令就是这笔债的判据，
+  而 16 / 20 这个拆分本身要连这条「拆不干净」一起读。
+
+### 6. 未验 / 在册（别读成已做）
+
+- **本步未跑 `make test`**：零 `src/` 零 `tests/` 改动，且没有任何文档闸读 `rules/**` 的内容
+  （判据沿用 A'-3a 第 4 节那条：`grep -rn "claude/rules" tests/ | grep -cE "read_text|open\(|Path\("` 量到 0）。
+  基线数仍是 A'-2 收尾那一通的 `5471 passed / 0 failed / 21 skipped`，**别挂到 A'-3b 名下**。
+- **`_unknown_user` 的归属核过**：它在 `services/retrieval/principals.py`，**不在** `api/identity.py`
+  （`grep "def _unknown_user" src/kb/api/identity.py` 零命中）。
+  rules 里因此写成「`api/identity.py` 的 403 与 `retrieval/principals.py` 的 `_unknown_user` 逐字同句」，
+  而不是把那道防线安在身份层——两处各是各的实现，**同句不同源**，这恰好是它容易漂的地方（未加对拍闸，在册）。
+- **规矩 25 三形状复扫已跑**：`.claude/rules/acl.md` 全文对 `\.(py|md):[0-9]+`、`\.(md):[0-9]+`、
+  `:[0-9]{3,}` **三形零命中**（新增文本与既有文本一起过，不是只过 `^\+`）。
+- **本步顺手把三条新引入的超长行折回**（166 / 177 / 168 字符 → 全部 <150）。
+  不是格式洁癖：这份文件 HEAD 上只有两行超过 150（199 与 201），其余主流宽度 <150，
+  加三行 166+ 会把这份的宽度基线带偏。折行只落在标点边界，未动措辞。
+- 四个组织事件的「定案不改」本步**只在文档里成立**：`PLAN_TABLE` 那四行今天仍是
+  `job_kind=None`，兑现方是尚未开工的步 C'。别把本步读成「部门移动会自动派发」——
+  第 2 节那条分档读数就是防这一句的。
+- A'-3 剩下的三格（`rules/http-entry.md` / `docs/api.md` / README）本步**未动**。
