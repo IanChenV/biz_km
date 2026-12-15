@@ -35,13 +35,16 @@ Create Date: 2026-12-12
    `workers/claim.py` 只领 `pending`，所以判死后它天然不可领，不需要额外的谓词。
 4. **必须重述 NOT NULL**。MySQL 的 `MODIFY` 是整列定义替换，不是补丁：不写 `NOT NULL` 就静默把
    这一列放宽成可空（`nullable=False` 只存在于 ORM 声明里，DDL 不带）。两个 kwarg 因此是**冗余的**
-   而不是各有分工：2026-12-15 在本文件与 `0006` 上各量三发（只摘 `nullable=` / 只摘
-   `existing_nullable=` / 两个都摘，另有一发把 `existing_nullable` 直接写错成 `True`），
+   而不是各有分工：2026-12-15 拿四发变异量过这一形状（只摘 `nullable=` / 只摘
+   `existing_nullable=` / 两个都摘 / 把后者直接写错成 `True`），
    **任给其一都渲染 `NOT NULL` 且双流比对全绿，只有两个都不给才渲染 `NULL` 并红在
-   `test_migration_ddl_is_equivalent_to_model_ddl`**。本文件此前那句「Alembic 靠
-   `existing_nullable` 决定渲染时是否重述，给错不会崩、会改错」**是错的**——写错它并不改错。
-   口径不变（本文件与 0006 都两个一起给），改的是它的理由：给两个是为了「摘掉任一个仍是对的」，
-   不是为了「第二个另有职责」。同一形状下
+   `test_migration_ddl_is_equivalent_to_model_ddl`**。逐条渲染结果、以及它们各跑在哪一枚
+   revision 上，留在归档台账 `docs/archive/p7-round1.md.2026-12-15.md` 的读数 A-2——
+   本文件不复述枚数，那批量具有一部分落在一枚后来撤档的 revision 上。
+   本文件此前那句「Alembic 靠 `existing_nullable` 决定渲染时是否重述，给错不会崩、会改错」
+   **是错的**——写错它并不改错。口径不变（两个一起给），改的是它的理由：给两个是为了
+   「摘掉任一个仍是对的」，不是为了「第二个另有职责」——没有任何一道闸在守这两个 kwarg，
+   所以这里的冗余是便宜的保险而不是装饰，别把它收敛成一处。同一形状下
    `COMMENT` 也属于「不重述就被抹掉」的那一维：`ingest_job.status` 今天没有列注释（模型没声明），
    所以本文件不需要重述它；**给这一列加注释的下一位必须同时把它加进这里的 type 之外**，否则
    `upgrade head` 之后注释静默消失，而模型侧仍声明着它。

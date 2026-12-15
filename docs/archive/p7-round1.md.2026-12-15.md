@@ -1,18 +1,34 @@
-# P7 第一轮 · 企微通讯录同步先行（进行中：步 A 已交付）
+# 【作废归档】P7 第一轮 · 企微通讯录同步先行（停在步 A，整轮未收口）
 
-> 上一轮：`p6-round5.md`（P6 第五轮，2026-12-15 整轮收口，基线数看那一份）；再往前 `p6-round4.md`。
-> 本轮计划全文：`~/.claude/plans/jolly-orbiting-beaver.md`（四项裁定由用户 2026-12-15 点选，两条已定由用户同日点选）。
+> **2026-12-15 整轮作废**：用户同日裁定「企业微信、钉钉、飞书都不要了」「全走自建组织」，
+> 本轮的前提（企微通讯录是权限模型的权威源）没有兑现方了。已交付的步 A
+> （commit `8696ff2`，`JobKind.CONTACT_SYNC` + 迁移 `0006_job_contact_sync_kind`）
+> 在第二轮的步 A'-1 **回滚**，`0006` 那个号段随后被全清迁移重新占用（见风险 M2）。
+> 后继台账：`docs/progress/p7-round2.md`。
+>
+> **归档而不是删除的理由**（CLAUDE.md 规矩 25 的例外条款）：下面三份读数讲的是
+> `tests/test_migrations.py` 与 `rules/migrations.md`，**与通讯录无关**，是永久发现——
+> 读数 A-1 是双流离线比对那处盲区的第一份实数，A-2 否证了 `0005` docstring 里一句在册主张，
+> 它们各自带日期与被测文件状态，删掉等于用今天的行号重写昨天的读数。
+> 因此本文件的**行号引用与计数句按冻结快照保留**，不适用活文档口径；
+> 其中「步 B~G 待办」「`rules/contacts.md` 排在步 G」「基线 5473」一类**已是历史文本，不要再照做**。
+
+> 上一轮：`docs/progress/p6-round5.md`（P6 第五轮，2026-12-15 整轮收口，基线数看那一份）；再往前 `p6-round4.md`。
+> 本轮计划全文：`~/.claude/plans/jolly-orbiting-beaver.md`（四项裁定由用户 2026-12-15 点选，两条已定由用户同日点选）——
+> **该计划整份随本轮作废**，重规划后的计划在 `~/.claude/plans/structured-wobbling-ladybug.md`。
 > 状态词与台账写法：见 `docs/progress.md`。
 
-目标一句话：让 `department` / `department_closure` / `department_membership` /
+目标一句话（**已作废的前提**）：让 `department` / `department_closure` / `department_membership` /
 `external_identity` 四张表**第一次有 ORM 写者**，`user` 表第一次有生产来源，
 `Settings` 里那六个 `wecom_*` 字段第一次有消费者——权限模型此前只存在于纸面，
 `services/acl` 的部门主体集、`retrieval/principals.py` 的部门展开、`acl_grant` 的
 `department:{id}` 主体全都在读一张永远为空的表。
+**最后那半句仍然成立**（四张表今天仍零 ORM 写者），换掉的只是「由外部通讯录填满」这条路。
 
 **本台账新建在步 A**：「一步一提交」要求台账与代码同批，而本轮的口径 canonical
 （`.claude/rules/contacts.md`）按计划排在步 G——所以这一份先只登记读数和中间态，
 判定归口的句子留到闭环那一格，别在这里提前写成口径。
+（`rules/contacts.md` 最终没有落地，随本轮一起作废。）
 
 ## 步表
 

@@ -2,8 +2,14 @@
 # biz-km
 
 
-企业级智能知识库：把散落的制度文档、台账、手册导进来，做成带权限的混合检索与 RAG 问答，
-最后从企业微信机器人问出来。身份与组织树来自企微通讯录，模型统一走阿里云百炼。
+企业级智能知识库：把散落的制度文档、台账、手册导进来，做成带权限的混合检索与 RAG 问答。
+身份与组织树**自建**（本项目自己维护用户与部门树，不接任何外部 IdP），模型统一走阿里云百炼。
+
+> 2026-12-15 换过一次前提：企业微信 / 钉钉 / 飞书三家 IM **全部移出范围**——登录、通讯录同步、
+> 变更回调、机器人入口整族作废，不是延后也不是换一家。此前这一段写的是「最后从企微机器人问出来、
+> 身份与组织树来自企微通讯录」，两句现在都是假话，故当场改而不是留着等人来修。
+> P7 因此改成「自建身份、组织与登录」，P8 改成「自建 Web 界面」，逐条见下面的阶段表与
+> `docs/progress/p7-round2.md`。
 
 > 本文件面向人。给编码代理看的项目约定（阶段划分、门禁细节、环境约束的来龙去脉）在
 > [CLAUDE.md](CLAUDE.md)，两边口径应当一致；发现不一致时以代码为准并回头修文档。
@@ -137,7 +143,7 @@ P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | 五道门禁本机真跑 |
 | P1 | 存储与数据模型（21 表 + Milvus 集合 schema） | MySQL 半边已复核 | 迁移有离线 DDL 比对 + 真库 MySQL 8.4 跑过；Milvus Standalone 侧未复核 |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 五种输入（md / txt / docx / pdf / xlsx）各有适配器与单测；真实 Excel/WPS/PDF 文件的抽取质量还没冒烟过 |
-| P3 | 分块、向量化与入库编排、权限物化 | P3-1 完成；P3-2 两轮完成；P3-3 第一轮（ACL 物化）完成（三轮各自零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，`workers/` 领取层在容器化 MySQL 8.4.13 上跑过 15 条（2026-12-11 于隔离栈 `kbp6-*` 全文件重跑，含心跳那三条并行用例；**仍不主张**「两个常驻 worker 进程并跑」——那是两条真连接，进程级交叠还含信号、心跳线程与 `run_once` 的两处提交）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）；P3-3 第一轮给 `document_acl` 补上了唯一生产者（按 `acl_grant` 现值重建生效集 + 对齐写保住 id 与 `created_at`），主体集投影进索引覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行），`ACL_RECOMPUTE` handler 与 `dispatch_acl_change` 就位，EMBED 在放行前重读主体集堵与权限作业并发的撤销残留，`principal_ref` 收紧为规范化十进制正整数（slug 型 ref 能入索引却永远召不回，正是当初要收紧的理由）。**主链路 `导入 → 分块 → 物化 → 向量 → 召回 → 收权` 有了一条端到端用例**（真 Lite + 确定性假 embedder，全程不手写任何权限行 / 分块行 / 索引行），并做了五项变异复验。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验（含 `FOR UPDATE` 串行性与「加锁重读才看得见」）、`dispatch_acl_change` 的**授权侧**调用方（2026-12-13 步 I 起有 `workers/hop_index.py`，同日步 K 起再加 `services/ingest/intake.py`、步 Q 起再加 `services/acl/grants.py` 的加与撤各一处，四处都已注册；只剩通讯录回调属 P7，**本条从这份清单里划掉**）、「索引主体集 ≠ MySQL」的对账探针（P5 第一轮已交付只读探针与三态 CLI，见下）、全库回填入口、入口脚本（P6 第一轮已落常驻 worker 入口） |
+| P3 | 分块、向量化与入库编排、权限物化 | P3-1 完成；P3-2 两轮完成；P3-3 第一轮（ACL 物化）完成（三轮各自零迁移、零新依赖） | 分块全是纯函数，本机可全证（含跨进程确定性金标准）；IR 落盘的 9 条真容器集成用例（SigV4、覆盖写、摘要校验、404/409 分类）本机全绿；`ChunkDraft → chunk` 的两遍 ORM 写入 + 前缀复用 + `chunk_count` 回填已在 SQLite 全证并在真 MySQL 8.4 上复核；`workers/` 的领取层（幂等入队、领取谓词、租约、退避、回收、单步执行）+ 租约心跳 + 常驻循环已在 SQLite 全证，`workers/` 领取层在容器化 MySQL 8.4.13 上跑过 15 条（2026-12-11 于隔离栈 `kbp6-*` 全文件重跑，含心跳那三条并行用例；**仍不主张**「两个常驻 worker 进程并跑」——那是两条真连接，进程级交叠还含信号、心跳线程与 `run_once` 的两处提交）；`chunk.text → Embedding → 索引 → 版本 READY` 的编排在 SQLite + 假索引上全证（含中断路径：半途失败时索引里没有一条本版本可见行、MySQL 一条没动），并在本机 Milvus Lite 上真跑（放行前召不回、`embedding_model`/`text_sha256`/`acl_version` 三列 round-trip、ACL 谓词过滤）；P3-3 第一轮给 `document_acl` 补上了唯一生产者（按 `acl_grant` 现值重建生效集 + 对齐写保住 id 与 `created_at`），主体集投影进索引覆盖该文档**全部版本**的行（含 `is_active=False` 的历史行），`ACL_RECOMPUTE` handler 与 `dispatch_acl_change` 就位，EMBED 在放行前重读主体集堵与权限作业并发的撤销残留，`principal_ref` 收紧为规范化十进制正整数（slug 型 ref 能入索引却永远召不回，正是当初要收紧的理由）。**主链路 `导入 → 分块 → 物化 → 向量 → 召回 → 收权` 有了一条端到端用例**（真 Lite + 确定性假 embedder，全程不手写任何权限行 / 分块行 / 索引行），并做了五项变异复验。**余下**：compatible-mode 的批量上限与 `dimensions` 接受度（探针已就位，需带真 key 跑一次）、Milvus **服务端**与真 MySQL 8.4 的复验（含 `FOR UPDATE` 串行性与「加锁重读才看得见」）、`dispatch_acl_change` 的**授权侧**调用方（2026-12-13 步 I 起有 `workers/hop_index.py`，同日步 K 起再加 `services/ingest/intake.py`、步 Q 起再加 `services/acl/grants.py` 的加与撤各一处，四处都已注册；当时说「只剩通讯录回调属 P7」，那半句随 2026-12-15 三家 IM 作废而**不再成立**——第四类派发入口改成了自建名册的变更派发，仍属 P7（第二轮步 C'），**本条从这份清单里划掉**）、「索引主体集 ≠ MySQL」的对账探针（P5 第一轮已交付只读探针与三态 CLI，见下）、全库回填入口、入口脚本（P6 第一轮已落常驻 worker 入口） |
 | P4 | 检索与 RAG 生成 | 两轮完成（检索半边 + 生成半边，各零迁移、零新依赖） | dense + BM25 → RRF → rerank → 引用与 ACL 谓词在 SQLite + 假索引上全证，并在本机 Milvus Lite 上真跑过（Lite 证的是**返回形状**：主键挂在 `chunk_id` 且无 `id` 别名、BM25 分值取负且 best-first、`Strong` 被接受；撤销 `is_active` 的可见性窗口与 BM25 的排序质量在 Lite 上**复现不出来**，要服务端复核）。查询向量已接进检索（入口吃「文本 + embedder」，不再由调用方自己算）。生成半边交付 `llm/streaming.py`（四段预算由注入时钟判，泵只让阻塞的 `next()` 不再决定返回时机）、`llm/chat.py`（全仓第一个 `ChatOpenAI` 构造点）、`llm/rerank.py`（重排的生产实现，**改判**为 `dashscope` 原生 SDK——`langchain_community.DashScopeRerank` 包的是 1.x shim 且无条件覆盖模型名）、`services/generation/`（提示装配 + 角标 + 拒答码 + 失败分派表的唯一入口），重排器接上后**档位级 `rerank_top_n` 才真的进入检索次序**。出口是跑完整条流再返回 frozen `AnswerOutcome`，逐列对齐 `qa_message` 但**本轮不落库**（属 P6）。四段流式的语义超时、SDK 参数装配（`request_timeout` / `stream_usage` / `extra_body`）在替身级全证，六项变异复验命中；**未实测**：`enable_thinking` 是否被服务端接受、DashScope 是否真发 SSE keepalive、重排服务端 `documents` 的条数与长度上限、真流断开时超时落在分类表的哪一支（本机无凭据只能 401） |
 | Agentic | Supervisor + tools：让一句里有两个事实来源的问题一次答完（P4 之上的第一轮，六笔落地） | 第一轮完成（零迁移，一个新依赖族 `langgraph` + `langchain-mcp-adapters`） | `decide → tools → evaluate → complete` 四节点图 + 三个工具（知识库检索 / 报销 / 订单）+ MCP 桥全部就位，`services/agent/**` 与 `llm/toolcall.py` 逐文件 100%；主链路第五段跑完「两个事实来源一句话答完」并做九条变异复验（每条红都落在 Agentic 段用例，不伪装成前置段的连带）。LangGraph / MCP 侧的接口形状已用真包探针核过（`recursion_limit` 只认 config 顶层且默认值是哨件、`add_node(timeout=)` 对同步节点直接拒、`handle_tool_errors` 默认 `True` 会把失败渲染成正常文本），**未实测**的是服务端：`tools` 是否被 compatible-mode 接受、非流式 + tools 在默认模型上是否可行、`parallel_tool_calls=False` 是否真串行、一轮可否带多个 tool_calls（探针 `kb.tools.probe_tool_calling` 需带真 key 跑一次）；真 MySQL 上的 `audit_log` 写入与 MCP 的握手 / 鉴权 / 两种传输同样未跑 |
 | P5 | 评测集与可观测 | 第一轮完成（八笔，零新依赖 / 零迁移 / 零 metrics 端点 / 零新 Settings 字段） | 可观测半边：`core/observability.py` 是唯一发射器（六类事件 `model_call` / `embed_batch` / `acl_sync` / `answer` / `citation_drop` / `tool_call`，只吃已摊平的标量、非标量整条拒发并落一行 `observability_rejected` warning），② 把既有 `on_report` 缝接上——`load_citations` 算出却从没出门的 `DropReason` 八类改**逐条**成行，答案账的正文列换成读数（`content_chars` / `citations_count`）并由哨兵串反证漏不出来；降级码在 `answer` 事件里是**逗号串 + 计数**而不是逐条（一条答案的属性集合不是一份分布）。评测半边：`evaluation/` 的语料是被跟踪的 Python 常量（限额从 `MOCK_LIMITS_CENTS` 渲染，不留第二份真值源）、`EvalDataset` 构造期挡空期望集、六个指标纯函数手点小盘、三把尺子（断裂看 `parent_id + ordinal` 的结构判定 / token 误差 / `fuse(rrf_k=)` 扫参且**线上常数一字未改**）、八用例 × 十五格字面值的金标闸 + `make eval`、索引对账三态（`DRIFT` 优先于 `INCONCLUSIVE`，读不全永不 OK）+ 只读 CLI 退 0/1/2、judge 判据单一源与两个带凭据探针。**评测库不引入**，依据是四条 `--dry-run` 实测（ragas 降级共用的 `jiter`、deepeval 塞三个全局 pytest 插件…），理由与退出条款写在 CLAUDE.md。**服务端两条欠账本机真跑完**：撤销可见性窗口在真 standalone 上量出 Bounded 约 114-287ms / 写入方向 218-483ms、Strong 首读 24 次全部最新值（据此把 `vectorstore/client.py` 五处 `query` 一律显式带 Strong），对账端到端在真库真索引上注入漂移→报 `DRIFT`→补排归零。**余下**：三个带凭据探针（judge / token 标定 / tool calling）已在 2026-12-11 拿到真读数，embeddings 探针同日随后也退 0——但 judge 那次读数只证「判官**有判别力**」不证「判得对」（无人工标注集），中文 token 高估已量（均值 1.31）而 **ASCII 与中英混排是低估**（0.73–0.81），所以分块那句「块只会切小不会撑爆」只对中文成立；RRF 常数**无敏感性读数**（离线量不到 `ef_search`，Lite 侧驱动未跑）；金标数字来自 Lite + 替身，**不是线上质量背书**；第四节点（图内自评）刻意不做；落库 / 看板 / REST / `qa_message` 写端属 P6 |
@@ -157,8 +163,8 @@ P6 第二轮补上了导入侧的 `POST /v1/documents`，第三轮补上检索 `
 「软删」只存在于读侧）、端到端串链两档、以及步 AE 把受理侧去重窗口关掉；
 步 Z 与 AF 是两笔零行为改动的文档面交付——**散文从此不写端点总数**，
 且**行号引用不进活文档**（规矩 25，指针只允许路径 / 小节名 / 测试函数名） | 已能证的：同步 `Session` 通路唯一（`core/db_sync.py`，`core/db.py` 的异步四件套已删，并按 AST 断 src 树零 `mysql_async_dsn` 消费者）；`api/identity.py` 是全仓唯一「HTTP 请求 → `ActorContext`」的接缝，开关默认 `disabled` ⇒ 带着完整身份头也是 401，而「跨租户的 user_id」与「查无此人」文案**逐字相同**（不可枚举）；`/v1/whoami` 只回计数、不回主体串；响应信封只有一个构造点（按 AST 数 `JSONResponse` 调用，全仓唯一），`ValueError` **不是 API 面**（只在 `local` 翻成 422，生产 500 且不回显原文）；`x-request-id` 先验形再当关联键，不合格**丢弃并自生成**而不是截断（截断会让两个请求在 `audit_log.request_id` 上并成一行）；`processes/worker.py` 是 `run_worker` / `sink_for` / 心跳工厂的第一也是唯一生产调用方（退出码三态 0/1/2、SIGTERM → Event、未领 kind 启动与退出各点名一次、心跳默认关）；`/readyz` 两项 critical 且**跑完才裁决**，索引三值 `ok/absent/error` 里 `absent` 算可用但不折进 `ok`。**对外契约在 [`docs/api.md`](docs/api.md)，由 `tests/test_api_docs.py` 按运行时路由树 + 依赖树 + 真响应键集 + AST 错误码枚举核对**（**当时**十二条断言，本轮把「`checks` 取值表 ↔ 实际键集」那条此前只写在文档里的承诺做实；第二轮起十四条，见「测试与门禁」）。八条计划变异里 **M4 是等价变异**（删 `rollback` 不红，`close()` 隐式回滚兜住了），已如实记为「用例不守它」而不是已验。**仍欠**（导入链路那一半已在第二轮步 A~K 落住，只到替身级）：`REINDEX_ALL` 的 handler（连本体都没有，是启动块点名那一行的唯一成员）、整链的并发那一半在真库上仍零读数（两个常驻 worker 并跑、租约易主 + 心跳、PARSE/CHUNK 真并发）、`RequestMeta` 的落库、outbox 三 topic（仍零生产者）、`audit_log` 的读端、`feedback` 落库、metrics 端点、认证 / 限流 / CORS。**第三轮从这份清单里划掉的**：检索端点与问答端点（含 SSE 逐块外吐、`qa_session` / `qa_message` 的写者、`degraded_codes` 列化、`ANSWER` / `CITATION_DROP` / `MODEL_CALL` 三个事件名的发射方）与授权写端及其派发点。**没划掉的**：`dept_admin` 的部门范围授权（放行它等于把部门管理员当场升成全局管理员，需要一条「这篇文档归哪个部门」的新数据，独立一轮）。**本机真跑清单已执行**（2026-12-11，一次性隔离栈，用完 down + 删自己的卷）：空库 0001→0002→0003 真跑完且 `alembic check` 报无新操作、`information_schema` 出行 22 表 / 261 列（仅模型 21 / 260）与 32 外键 / 1 CHECK；`/readyz` → 200 + `{"mysql":"ok","milvus":"absent"}`（首次 506.4ms，大头是每请求新建 Lite 客户端——同一句在真 standalone 上于 2026-12-13 重量：首访 63ms、稳态 3.4~6.0ms，`absent` 那一路在真服务端第一次有读数）；`/v1/whoami` 七条逐字 body —— 默认 `disabled` 档带完整头仍 401（话术指向部署），开 `trusted_headers` 后装配期一条 warning、缺头 401（话术指向客户端）、真库上 200 且六个计数键（`ref_count` 4 / 2 与「恒含公开主体 + user + depts + labels」的算术逐字对上）、另一租户的 user_id 与查无此人的 **403 body 逐字相同**、全角数字与零各落 422 两种话术；worker `--max-rounds 1` 退 0 且启动/退出各点名一块 `## UNCLAIMED JOB KINDS (4)`——那是注册表两格时的读数；**2026-12-13 在真栈重跑**（`--max-rounds 8`）：两块都只剩 `(1)` 点名 `reindex_all`，退 0，账目 `claimed=6 / succeeded=6 / failed=0 / stop_reason=rounds_exhausted`。真跑炸出的唯一新事实是「退 2 兜不住 MySQL 不可达」（见上面 `make worker` 那行）。**这些证的是进程能起、接缝能用、账能落地，不是「服务端已验证权限正确」**——后者仍归 `test_mainline_lite.py` 与 `*_server.py` |
-| P7 | 企微登录与通讯录同步 | 未开始 | 配置项已占位 |
-| P8 | 企微机器人问答入口 | 未开始 | — |
+| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」，前提于 2026-12-15 作废） | 第一轮（通讯录同步）2026-12-15 开册、步 A 交付后**整轮作废**，步 A 已在第二轮步 A'-1 回滚；第二轮 A'-1 **已交付**（替身级），A'-1b / A'-2 / A'-3 / B' / C' / D' 待办 | 现在**只有纸面**：`user` 表零生产写者，`department` / `department_closure` / `department_membership` / `external_identity` 四张表零 ORM 写者，运行期认人靠开发期接缝 `IDENTITY_SOURCE=trusted_headers`（默认关，且它等价于把身份交给网络边界）。**整个读侧 ACL 建在「进来的 user id 已经可信」这个假设上，而它至今没有兑现方**——P7 的任务是第一次兑现它，不是换个同步源 |
+| P8 | **自建 Web 界面**（原「企微机器人问答入口」，机器人入口已取消） | 未开始 | 缺口不是端点数而是**信任模型换了一层**：界面与 API 必须同源（仓内零 `CORSMiddleware`），SSE 只能手写 `fetch` + 分帧（`EventSource` 既不能 POST 也不能自定义头），且 `POST /v1/documents` 必填的 `kb_id` 目前**没有任何读端能给出它**——不补知识库读端，界面走不通上传 |
 
 门禁口径是 **5470 条测试通过、语句覆盖率 98%**（14326 条语句缺 321 行；`make test-cov`，
 2026-12-15 第五轮步 AF 收口那一通 107.75s / 96 warnings；不带 `--cov` 的那通 85.70s / 63 warnings，
@@ -470,10 +476,17 @@ src/kb/
 所以不做「先写向量库」的优化。
 
 **2. 权限判定只有一处。**
-逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台、机器人入口一律调它。曾经的风险是
+逻辑只允许存在于 `src/kb/services/acl`，检索、问答、后台一律调它。曾经的风险是
 同一套权限在多处拼装过滤条件，改一处漏一处就是越权可见。检索结果必须严格过滤，不允许任何
-「管理员调试绕过」路径进生产。权限来源是企微通讯录同步下来的组织树加上导入时上传者打的标签——
-企微 / 钉钉 / 飞书都不提供企业内全量文档的文档级 ACL，所以外部文档平台直接导入不在范围内。
+「管理员调试绕过」路径进生产。权限来源是**自建的组织树**（本项目自己维护的用户与部门）加上导入时
+上传者打的标签。
+
+> 这一条的依据在 2026-12-15 换过：原本写的是「企微通讯录同步下来的组织树」，而三家 IM（企微 /
+> 钉钉 / 飞书）同日整体移出范围，通讯录不再是权限来源。**换来源不等于换结论**——
+> 「外部文档平台直接导入不在范围内」这句仍然成立，但支撑它的理由不再是「那三家都不提供企业内
+> 全量文档的文档级 ACL」，而是「外部平台的 ACL 没有任何通路映射进自建名册」。
+> **代价要说白**：`services/acl` 那套主体展开今天读的是四张**永远为空**的表，
+> 也就是说这处「唯一的权限判定」目前只有一个兑现方——开发期身份头接缝。补它属 P7，见阶段表。
 
 **3. 文档解析层的产物是 IR，不是文本。**
 `services/parsing` 先输出结构化中间表示（标题层级、表格、代码块、页码、告警），分块层只看 IR，
@@ -520,7 +533,8 @@ EMBED 在烧第一颗 embedding 之前读 `document_acl` 必然 409，链子死�
 **步 Q** 补上的 `services/acl/grants.py`（`add_grant` / `revoke_grant` 各一处，`GRANT_ADDED` /
 `GRANT_REVOKED` 第一次有生产者）。「谁改授权」因此有了 HTTP 入口：`acl_grant` 在 2026-12-13 之前
 有表有形零写者，删一行 grant 本身不排出任何作业，撤销**有机制、没有入口**；今天加与撤都在**同一
-事务**里派发重算，只剩通讯录回调属 P7。清点与口径见 `.claude/rules/ingest.md`。
+事务**里派发重算。当时那句「只剩通讯录回调属 P7」已过期：外部通讯录同步整族作废（2026-12-15），
+剩下的第四类入口是自建名册的变更派发，仍属 P7 第二轮。清点与口径见 `.claude/rules/ingest.md`。
 `services/retrieval` 也已就位（引用取自 MySQL，不靠向量库；查询向量由检索入口自己算，不再由调用方
 传入，重排的档位级条数走 `profile.rerank_top_n`）。`services/generation` 是本轮补上的最后一格：
 `prompt.build_prompt` 按 `profile.chat_token_budget` 装配引用并稠密重编号（`SHRINK_CONTEXT` 的唯一

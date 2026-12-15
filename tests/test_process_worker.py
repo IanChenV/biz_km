@@ -79,14 +79,9 @@ REGISTERED_KINDS: tuple[JobKind, ...] = (
     JobKind.ACL_RECOMPUTE,
 )
 
-#: 今天仍没有 handler 的那两员。`REINDEX_ALL` 连生产者都没有（全库重索引属后续轮），
+#: 今天仍没有 handler 的那一员。`REINDEX_ALL` 连生产者都没有（全库重索引属后续轮），
 #: 所以它与另外五员不同：那五员是「有实现没接线」，它是「两半都空」。
-#: `CONTACT_SYNC` 是 P7 第一轮 2026-12-15 加进来的一员，此刻同样「两半都空」——枚举有它、
-#: 迁移有它，handler 与生产者都还没有。它是**中间态而不是终态**：装第六格那一步要把它从这份
-#: 清单里摘掉（不是加进 `REGISTERED_KINDS` 就算完，两块清单各表一件事），而摘的时候这条清单
-#: 会缩回一员、启动块的计数跟着变——那正是「有生产者没 handler」与「有 handler 没生产者」
-#: 两种形状各自点名的地方。
-EXPECTED_UNCLAIMED: tuple[JobKind, ...] = (JobKind.REINDEX_ALL, JobKind.CONTACT_SYNC)
+EXPECTED_UNCLAIMED: tuple[JobKind, ...] = (JobKind.REINDEX_ALL,)
 
 #: 装配要过得去的对象存储形状。**值全是假的**，只为过 `ObjectStoreConfig.from_settings`
 #: 那道构造期闸门——它拦的三类（endpoint 带 scheme、凭据短于 RustFS 的启动下限、桶名不合
@@ -1093,7 +1088,7 @@ def test_the_unclaimed_kinds_are_named_one_by_one_and_not_summarised() -> None:
     text = worker.render_unclaimed(EXPECTED_UNCLAIMED)
 
     assert f"{worker.UNCLAIMED_HEADER} ({len(EXPECTED_UNCLAIMED)})" in text
-    assert "(2)" in text, "标题里的计数由 `len(kinds)` 现算，这里钉住它没变成常量 0"
+    assert "(1)" in text, "标题里的计数由 `len(kinds)` 现算，这里钉住它没变成常量 0"
     for kind in EXPECTED_UNCLAIMED:
         assert f"  - {kind.value}\n" in text, f"{kind.value} 没被单独点名"
 
@@ -1104,7 +1099,7 @@ def test_a_fully_covered_registry_says_so_instead_of_printing_nothing() -> None:
 
     assert "(0)" in text
     assert "全部 kind 都有 handler" in text
-    assert len(EXPECTED_UNCLAIMED) == 2
+    assert len(EXPECTED_UNCLAIMED) == 1
 
 
 def test_the_unclaimed_registry_is_announced_on_the_way_in_and_on_the_way_out(
@@ -1123,7 +1118,7 @@ def test_the_unclaimed_registry_is_announced_on_the_way_in_and_on_the_way_out(
 
     assert len(blocks) == 2
     for block in blocks:
-        assert block.startswith(" (2)")
+        assert block.startswith(" (1)")
         for kind in EXPECTED_UNCLAIMED:
             assert f"  - {kind.value}\n" in block
     assert harness["logging"], "结构化日志的入口就是这里，缺它则账目被静默丢弃"
@@ -1138,7 +1133,7 @@ def test_the_two_announcements_have_different_sources(
     装配完那一刻（还没有 summary，读不到），以及有人在跑的过程中改了注册表。前者正是
     「进程起来了但少一个 handler」最需要被看见的一刻——那时唯一的证据就是第一段输出。
 
-    假 summary 的 `unhandled` 在注册表收到五格后**必须改成空**：剩下的那几员两边同名，两块
+    假 summary 的 `unhandled` 在注册表收到五格后**必须改成空**：剩下的那一员两边同名，两块
     输出会重新同形，这条用例就失去分辨力（收敛 UNCLAIMED 顺手带出来的新盲区，别漏）。
     """
     _patch_assembly(
@@ -1149,7 +1144,7 @@ def test_the_two_announcements_have_different_sources(
     assert worker.main([]) == worker.EXIT_GREEN
     startup, exit_block = _blocks(capsys.readouterr().out)
 
-    assert startup.startswith(" (2)")
+    assert startup.startswith(" (1)")
     for kind in EXPECTED_UNCLAIMED:
         assert f"  - {kind.value}\n" in startup
     assert exit_block.startswith(" (0)")

@@ -59,16 +59,9 @@ _ENTRY_FILES: frozenset[str] = frozenset({"services/ingest/intake.py", "api/acl.
 #: 「两半都空」的点名豁免。**只**在断言 3 上生效，且成员要过
 #: `test_the_exempted_kinds_are_fully_unwired`——否则这里变成藏身处。
 #: `REINDEX_ALL` 从 P6 起就是这一族（全库重索引属后续轮，见 `docs/progress/p6-round2.md` 的步表）。
-#: `CONTACT_SYNC` 是 P7 第一轮 2026-12-15 步 A 落的一格，**它是中间态**：枚举与迁移已就位（0006），
-#: handler 与排点要到同轮的步 E / 步 F，所以此刻确实两半都空。装第六格那次提交必须把它从
-#: 这里摘掉——那条豁免闸会在「摘晚了」时红（它反查全树不许出现 `contact_sync` 的字面量排点），
-#: 于是「先加排点、后摘豁免」这种顺序错没有藏身处。
-_WITHOUT_HANDLER: frozenset[str] = frozenset(
-    {
-        JobKind.REINDEX_ALL.value,
-        JobKind.CONTACT_SYNC.value,
-    }
-)
+#: 这张表是**放行口**，所以它自己要有闸（`test_the_exempted_kinds_are_fully_unwired`）：
+#: 想在这里挂一格，前提是它两半都真空——「先加排点、后摘豁免」那种顺序错没有藏身处。
+_WITHOUT_HANDLER: frozenset[str] = frozenset({JobKind.REINDEX_ALL.value})
 
 #: 间接排出那一员：`kind` 是变量（`plan_for(trigger).job_kind`），只能按派发调用点算。
 _INDIRECT_KIND = JobKind.ACL_RECOMPUTE.value

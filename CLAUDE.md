@@ -64,9 +64,15 @@ make env-example # 由 Settings 反向生成 .env.example
 
 1. MySQL 是唯一真相源，Milvus 是可随时重建的派生索引：任何内容变更先在 MySQL 落库再同步到索引，
    重建成本可接受，因此不做「先写向量库」的优化。
-2. 权限判定只住在 `src/kb/services/acl`，检索/问答/后台/机器人一律调它，不得各自拼过滤条件；
-   无「管理员调试绕过」路径进生产。权限来源是企微通讯录 + 导入时打的标签——三家 IM 都不提供
-   企业内全量文档 ACL，所以外部文档导入已从范围移除。
+2. 权限判定只住在 `src/kb/services/acl`，检索/问答/后台一律调它，不得各自拼过滤条件；
+   无「管理员调试绕过」路径进生产。权限来源是**自建组织树**（本项目自己维护的用户与部门）+
+   导入时打的标签——2026-12-15 用户裁定企业微信/钉钉/飞书三家 IM 全部移出范围（登录、通讯录同步、
+   变更回调、机器人入口整族作废，不是延后也不是换一家），本条前半句因此换过来源；
+   **换来源不换结论**：外部文档导入仍不在范围内，但理由改成「外部平台的 ACL 没有通路映射进自建名册」，
+   不再是「三家都不提供企业内全量文档 ACL」。**代价是已知的**：`services/acl` 的主体展开今天读的是
+   `department` / `department_closure` / `department_membership` / `external_identity` 四张零 ORM
+   写者的表，运行期认人只有开发期接缝 `IDENTITY_SOURCE=trusted_headers`（默认关）——
+   整个读侧权限建在「进来的 user id 已可信」这个尚未兑现的假设上，兑现它属 P7。
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
 4. `chunking` / `parsing` / `evaluation` 是纯函数层：签名里不得出现 `Session` 与 ORM 模型
@@ -144,6 +150,40 @@ make env-example # 由 Settings 反向生成 .env.example
     不带命令的计数读起来像事实，但下一位只能重新发明一套过滤法并得到第三个数。
 
 ## 现状
+
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 已交付**（替身级，基线 **5470 passed / 20 skipped**——
+与下面第五轮那两个数**逐字相同但是另一次独立测量**，别读成「回到 AE 基线」：
+本通的差额是按「摘掉步 A 新增的三发」逐条对上的，台账第 5 节写明同数不同因；
+台账 `docs/progress/p7-round2.md`）。
+这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
+「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
+通讯录同步、变更回调、机器人入口**整族作废**，不是延后、不是换一家。P7 第一轮（原「企微通讯录同步先行」）
+因此**整轮作废并归档**为 `docs/archive/p7-round1.md.2026-12-15.md`：归档而不是删除，因为它那三条读数讲的是
+`tests/test_migrations.py` 与 `rules/migrations.md`，**与通讯录无关**，是带日期的证据本体（规矩 25 的例外条款）。
+**步 A'-1 只做撤销**：`JobKind.CONTACT_SYNC` 摘掉（末尾值，摘它不动其余成员序数，与下面「两枚 ROBOT
+答案相反」那一族是两回事）、`0006_job_contact_sync_kind` **删档**而非补一枚撤销迁移（三条独立证明取交集：
+主栈 `alembic_version` 停在 `0001`；`ingest_job.kind` 的 ENUM 定义里连 `contact_sync` 的字符都不存在且该表零行；
+`8696ff2` 只在本地未推送——外加一条测试侧事实：建库走 `create_all`，**从不跑 alembic**）、
+四处按 `set(JobKind)` 大小说话的既有闸回到原值；同时保住 `0005` 那笔与 IM 无关的 docstring 修正，
+并当场**否证计划自己写下的两句**：那句「`0005` docstring 保持原样」被 `git show` 的 diff 推翻（它两次引用一枚
+要删的 revision ⇒ 活悬空指针，处置是**读数保留、指针改道**，且不复述枚数），那句基线数**要现量**、
+不能拿第五轮步 AE 的数顶。`0006` 这个号在本轮**换过一次内容**（新的 `0006` 是全清 IM 残留），
+旧那枚从未落库所以复用干净，但按号段推断历史会读成「0006 加过一个 kind」，所以登记在册。
+**双流比对那处盲区本步没修，只撤了探针**：第一轮读数 A-1 已证明「把枚举值同时插进模型与迁移的 ENUM 中间」时
+`test_migration_ddl_is_equivalent_to_model_ddl` 是**绿的**——被归一化掉的正是取值顺序；归步 A'-1b 修比对本身
+（对 ENUM 比有序元组，全族五列），落地后 `test_status_enum_only_grows_at_the_end` 成冗余、同批摘掉，
+**判据不可跳：故意挪一位验它这次真红**。仍未交付的是 A'-2（schema 与配置全清：`user.source` 整列、
+`knowledge_base.is_default`、`Platform` / `IdentitySource` 两枚枚举类、Settings 六项 `wecom_*`；
+**`DocumentSource.ROBOT` 可摘、`SessionChannel.ROBOT` 不许摘**——MySQL ENUM 存序数，同族两列答案相反；
+模型与迁移**必须同批**，双流对拍让「删代码不删 schema」结构上不存在）、A'-3（`rules/{acl,http-entry,migrations}.md`
+改口重算，其中 migrations 那批被钉死的算术**全部过期且自己不红任何东西**）、B'（自建登录：`hashlib.scrypt`
+零新依赖，本机单次 0.074s，**同时是 DoS 放大系数**；服务端会话而**不用 JWT**——JWT 撤不回，而这个产品刚在
+「撤销立刻可见」上花过本钱；`identity_source` 加第三档而**接缝不动**）、C'（`services/roster/` + 四枚端点）、
+D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的**唯一**兑现方）、收口两档串链。
+**代价要先看清**：`user` 表零生产写者，`department` / `department_closure` / `department_membership` /
+`external_identity` 四张表零 ORM 写者，运行期认人只有 `IDENTITY_SOURCE=trusted_headers` 那个默认关闭的开发期
+接缝——**整个读侧 ACL 建在「进来的 user id 已可信」这个至今没有兑现方的假设上**，本轮的任务是第一次兑现它，
+不是补一个功能。
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第五轮已于 2026-12-15 整轮收口（步 Z~AE 六格 + 一步文档闭环 AF）**，
 第四轮此前已于 2026-12-14 收口（步 T~Y 五格真跑 + 一步文档闭环）——**下面这段按轮次倒序写到步 Y，
@@ -289,7 +329,9 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 见上面 AE 那段；`intake.py` 现量两处 `with_for_update`。仍在后面的是
 **真进程里心跳线程把 `locked_at` 推前**（`main(argv)` 没有间隔/时钟缝，要证得先给运维面加旋钮）、
 PARSE / CHUNK **handler 体内**的并发、`rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、
-`feedback` 表（仍零写者）、P7 企微登录与通讯录、P8 机器人入口。**一件等用户裁**：并发读数的证据本体
+`feedback` 表（仍零写者）、**P7 自建组织与自建登录（第二轮已开册，见上面那段）、P8 自建 Web 界面**
+（原写作「P7 企微登录与通讯录、P8 机器人入口」，2026-12-15 三家 IM 整族作废后这两项换了形态，不是换了优先级）。
+**一件等用户裁**：并发读数的证据本体
 ——scratch 库 `kb_p6r4`（第四轮）与 `kb_p6r5`（第五轮步 AE，2026-12-15 现量两枚都在主栈 `kb-mysql` 里）——
 住在容器中，不随任何一轮拆栈消失，未删（拆栈授权只含核残留与
 临时产物 `rm -P`）。留着它们的代价是**下一轮要复现那批并发读数，得先升库或改名**（第四轮跑在升到 head 的

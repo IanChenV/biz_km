@@ -906,9 +906,6 @@ def test_ingest_job_column_order_is_pinned() -> None:
 #: `status ENUM(...)` 的取值列表。DDL 两侧的渲染都带这一串（模型侧 CREATE、迁移侧 CREATE +
 #: 0005 的 MODIFY），折叠前取的是**未折的那一份**，所以要按语句定位而不是按整串搜
 _STATUS_ENUM = re.compile(r"\bstatus ENUM\(([^)]*)\)")
-#: `kind` 的同形。0006 是它的第一次 `MODIFY`，因此两侧都带这一串；`ix_ingest_job_kind_status`
-#: 那个索引名里也有 `kind`，但它后面不跟 ` ENUM(`，锚在这里就分得开
-_KIND_ENUM = re.compile(r"\bkind ENUM\(([^)]*)\)")
 
 
 def _enum_values(
@@ -941,33 +938,15 @@ def test_status_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: 
     assert current[len(previous) :] == ("rejected",), "新值必须排在末尾，且本 revision 只加一个"
 
 
-def test_kind_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: list[str]) -> None:
-    """`ingest_job.kind` 与 `status` 撞的是**同一处盲区**，所以它单独一份，不通用化。
-
-    0006 给 kind 追加 `contact_sync`。模型侧的 CREATE 与迁移侧的 MODIFY 一起被改到中间去时，
-    双流比对照样逐字符相等、门禁全绿，而库里既有行的 `kind` 被重新解释成另一个作业类型——
-    后果比 status 那一版更靠上游：`kind` 是 `ix_ingest_job_kind_status` 的**前导列**，索引里存的
-    也是序号，所以「哪一类作业排在队头」会安静地答错，`workers/loop.py` 的未领统计跟着错，
-    而两处都没有报错。基线仍取 0001 真渲染出来的那一串。
-
-    不与上面那条合并成参数化的理由：合并等于同时给两条历史断言换判据（其中一条钉的是
-    `JobStatus`，0005 起的既有读数都挂在它名下），而这里被钉的是不同列的不同代价。
-    """
-    previous = _enum_values(migration_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
-    current = _enum_values(model_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
-
-    assert previous == ("parse", "chunk", "embed", "index", "acl_recompute", "reindex_all")
-    assert current[: len(previous)] == previous, "既有取值的相对顺序被挪动了"
-    assert current[len(previous) :] == ("contact_sync",), "新值必须排在末尾，且本 revision 只加一个"
-
-
 def _downgrade_stream(step_from: str, step_to: str) -> list[str]:
-    """**单步**降级的离线 SQL。区间两端写死，不写 `head:N`。
+    """**单步**降级的离线 SQL。区间两端写死 revision 名，不写 `head:N`。
 
-    0006 落地后 `head:0004` 会连跑两步（0006 的 kind、0005 的 status），那两条历史断言里的
-    「回退应当只动 ingest_job 一处」当场不再成立——而它成立与否正是这条用例的意义（多出一条
-    没被任何断言点名的 `ALTER TABLE ingest_job` 是漂移，不是噪音）。所以锚点必须逐步点名：
-    一步一次对拍，两侧各钉各的历史定义。
+    写 `head:` 的那一版在本仓被实测炸过一次：head 一变，一个区间就会连跑两步，而历史断言里那句
+    「回退应当只动某一张表一处」当场不再成立——多出一条没被任何断言点名的 `ALTER TABLE` 是漂移，
+    不是噪音，所以「条数恰好一」这一项本身就是用例的意义，不能被区间变宽洗掉。
+    结论：**锚点必须逐步点名，一步一次对拍，两侧各钉各的历史定义**，加一个 revision 就补一枚
+    以它为起点的夹具。这不是预备性抽象，2026-12-15 那次是实数（当时 head 从 0005 挪到 0006，
+    原来那枚 `head:0004` 夹具连跑两步必红，红话指向的是夹具而不是判据）。
     """
     config = Config()
     config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
@@ -981,12 +960,6 @@ def _downgrade_stream(step_from: str, step_to: str) -> list[str]:
 def status_downgrade_ddl() -> list[str]:
     """只含 `0005` 的 downgrade（0005 → 0004）。"""
     return _downgrade_stream("0005_job_rejected_status", "0004_qa_degraded_codes")
-
-
-@pytest.fixture(scope="module")
-def kind_downgrade_ddl() -> list[str]:
-    """只含 `0006` 的 downgrade（head → 0005）。"""
-    return _downgrade_stream("head", "0005_job_rejected_status")
 
 
 def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
@@ -1008,25 +981,6 @@ def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
     assert rolled_back == _enum_values(
         migration_ddl, table="ingest_job", column_pattern=_STATUS_ENUM
     )
-    assert "NOT NULL" in statements[0], "回退时必须重述可空性，否则列被静默放宽"
-
-
-def test_reverting_the_kind_enum_lands_back_on_the_0001_definition(
-    migration_ddl: list[str], kind_downgrade_ddl: list[str]
-) -> None:
-    """0006 的回退侧同样要对着历史 DDL，`_PREVIOUS_VALUES` 抄错在 upgrade 侧看不出来。
-
-    与 status 那一版同一条理由，但**概率不同**：`rejected` 要有人判死才出现，而 `contact_sync`
-    每次同步都产一行，所以「降级撞 1265」在这一列上是日常事件而非预案——回退定义是否逐字回到
-    0001 那一版，直接决定那次 1265 说的是「有通讯录作业」还是「列被写坏了」。
-    """
-    statements = [item for item in _clean_statements(kind_downgrade_ddl) if "ingest_job" in item]
-    assert len(statements) == 1, f"回退 0006 应当只动 ingest_job 一处，实得：{statements}"
-    revert = _KIND_ENUM.search(statements[0])
-    assert revert is not None, f"回退语句里读不出 kind 的 ENUM：{statements[0][:200]!r}"
-    rolled_back = tuple(v.strip().strip("'") for v in revert.group(1).split(","))
-
-    assert rolled_back == _enum_values(migration_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
     assert "NOT NULL" in statements[0], "回退时必须重述可空性，否则列被静默放宽"
 
 
