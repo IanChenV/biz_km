@@ -151,7 +151,7 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 已交付**（替身级 + 一笔真库读数，
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 / A'-3a 已交付**（替身级 + 一笔真库读数，
 基线 **5471 passed / 0 failed / 21 skipped**：中途那一通曾量 **5470 / 1 failed**，唯一那发红是
 `test_env_example.py::test_the_committed_template_matches_the_generator`——等的是**用户跑
 `make env-example`**（`.env.example` 只由它生成、对我禁写），**不是待修的代码**，模板重生成后转绿。
@@ -208,13 +208,21 @@ HEAD 上同样红，所以不是本轮回归；在册待修，canonical 在 `rul
 head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出行 135 而 distinct 106**，
 它**当场证否** `rules/migrations.md` 里五条在册算术（含那句「最宽的是 `external_identity.uq_external_identity_scope`
 四列」——那张表已整张 DROP，最宽降到三枚并列的三列索引）。
-仍未交付的是 A'-3（`rules/{acl,http-entry,migrations}.md` 改口重算，其中 migrations 那批被钉死的算术
-**全部过期且自己不红任何东西**，要接的正是上面那批现量数）、B'（自建登录：`hashlib.scrypt`
+**步 A'-3a 已把那批算术改口重算完**（`rules/migrations.md` 新增「0006 之后的库形状」一栏，
+历史读数保留、旁边挂过期指针）：仅模型表 **20 张 / 244 列**，声明键 **94 = 20 主键 + 58 `Index` +
+16 `UniqueConstraint`**，库里 distinct **105 = 94 + 11**——那 11 是 InnoDB 为外键自动建的单列索引，
+**点名清单与步 L 逐字相同**（删掉那张表没动到它，因为它的外键本来就有现成索引兜着）；
+两口径差额 35 → **29**，外键 31 = 11 自动 + 20 被兜住，注释列 26 → **23**（两侧同数）。
+那批数**不随提交重跑**，本轮为它破了两次例（A'-2 的真库六发 + A'-3a 的重算），且 `make test` 全绿
+**不包含**这两次——`rules/*.md` 里没有任何文档闸读它（判据写在台账 A'-3a 第 4 节）。
+仍未交付的是 A'-3 余下四格（`rules/{acl,http-entry}.md` 改口、`docs/api.md` 的 IM 残留与四处既有误标、
+README 起栈一节与阶段表）、B'（自建登录：`hashlib.scrypt`
 零新依赖，本机单次 0.074s，**同时是 DoS 放大系数**；服务端会话而**不用 JWT**——JWT 撤不回，而这个产品刚在
 「撤销立刻可见」上花过本钱；`identity_source` 加第三档而**接缝不动**）、C'（`services/roster/` + 四枚端点）、
 D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的**唯一**兑现方）、收口两档串链。
-**代价要先看清**：`user` 表零生产写者，`department` / `department_closure` / `department_membership` /
-`external_identity` 四张表零 ORM 写者，运行期认人只有 `IDENTITY_SOURCE=trusted_headers` 那个默认关闭的开发期
+**代价要先看清**：`user` 表零生产写者，`department` / `department_closure` / `department_membership`
+三张表零 ORM 写者（第四张 `external_identity` 已被 `0006` 整表 DROP，所以那句四张表的旧措辞作废），
+运行期认人只有 `IDENTITY_SOURCE=trusted_headers` 那个默认关闭的开发期
 接缝——**整个读侧 ACL 建在「进来的 user id 已可信」这个至今没有兑现方的假设上**，本轮的任务是第一次兑现它，
 不是补一个功能。
 

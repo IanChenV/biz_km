@@ -97,8 +97,11 @@ UNIQUE 索引，`sqlalchemy/dialects/mysql/base.py:2318`，不存在「约束没
 20 个 `UniqueConstraint` + 21 个主键）。**146 → 148 的 +2 是 `0003` 那两条复合唯一索引各多出的一列行**
 （`uq_ingest_job_tenant_dedupe_key` / `uq_outbox_event_tenant_dedupe_key` 都是 `(tenant_id, dedupe_key)`），
 所以 146 是 `0003` 之前的读数，别拿它跟今天的模型侧比。2026-12-11 在空库真执行 0001→0002→0003 之后
-复核，并顺手把这两个口径的差额**算平**：`148 - 113 = 35` 恰等于全库 30 个多列索引的
-`sum(seq_in_index - 1)`（最宽的是 `external_identity.uq_external_identity_scope` 四列）。
+复核，并顺手把这两个口径的差额**算平**：`148 - 113 = 35` 恰等于当时全库 30 个多列索引的
+`sum(seq_in_index - 1)`（当时最宽的是 `external_identity.uq_external_identity_scope` 四列）。
+**这组数与那句「最宽四列」到 `0006_im_layer_removed` 一起过期**——那张表是整张 DROP 的，
+对象连同索引一起没了，不是数值漂移。0006 之后的现量、对账链与判据命令在
+「0006 之后的库形状」那一节；这里留着 2026-12-11 的读数是为了让那一次的对拍仍可复查。
 其余仍是 P1 已验的事实：全库 collation `utf8mb4_0900_ai_ci`、
 中文列注释往返正常（本轮重确认 `chunk.chunking_config_sha256` 的注释从 `information_schema` 逐字回来）、
 ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_assignment` 的 CHECK 在真实 INSERT 上验证过。
@@ -114,6 +117,11 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
   `upgrade head` → `alembic check` 报 `No new upgrade operations detected`。
 
 这批**不随提交重跑**（CI 无 MySQL），改模型后需手工再跑一次。
+P7 第二轮**破了两次例**，且两次都不是把口径改了：步 A'-2 把「升到 head → `downgrade base` →
+升回 head → `alembic check`」搬进 `tests/test_migrations_mysql.py`（真 MySQL 8.4、scratch 库、
+受 `RUN_INTEGRATION` 门控、默认 skip），步 A'-3a 再对**同一个库**重算对象数（见「0006 之后的库形状」）。
+`make test` 全绿**不包含**这两次——它默认 skip，判它跑没跑要看 passed 数与 `-rs` 的 skip 原因，
+不看退出码（`CLAUDE.md` 规矩 24）。
 
 2026-12-13 步 L 的 L3 又跑了一遍（`make up-local-stack` 的一次性隔离库 `kb_mig_probe`，8.4.13，
 一次性 pymysql 脚本 + `uv run alembic`，脚本不入库）。这一轮的对象数与两个 revision 的自陈未跑项：
@@ -127,11 +135,15 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
   `fk_acl_grant_created_by_user`、`fk_chunk_parent_id_chunk`、`fk_department_parent_id_department`、
   `fk_document_created_by_user`、`fk_document_current_version`、`fk_document_version_created_by_user`、
   `fk_feedback_triaged_by_user`、`fk_knowledge_base_created_by_user`、`fk_knowledge_base_profile_id_model_profile`、
-  `fk_label_assignment_user_id_user`、`fk_user_primary_dept_id_department`——32 个外键里没有现成索引兜着的那 11 个）。
+  `fk_label_assignment_user_id_user`、`fk_user_primary_dept_id_department`——32 个外键里没有现成索引兜着的那 11 个；
+  那 32 枚当时是「11 条自动 + 21 条被现成索引兜住」）。**`0006` 之后外键降到 31 枚，这 11 条逐字不变**——
+  `external_identity` 的外键本来就有模型声明的索引兜着，从未进过这份名单，所以「删了一张表」没有动到这条清单）。
   所以「库比模型多索引」**不是漂移**，对账时必须先把这 11 条加回去；两个口径的差额仍是
   `147 - 112 = 35`（= `sum(seq_in_index - 1)`，与 2026-12-11 那个 `148 - 113` 同一批，差的 1 是版本表主键）。
 - 列注释这轮是**全量逐字对拍**而不是抽样：模型声明过注释 26 列，库里带非 ASCII 注释 26 列，
   逐字不等 **0**（样例 `department.external_dept_id` 回读原样）。
+  **那 26 与那个样例都随 `0006` 失效**——`department.external_dept_id` 已被 DROP，
+  2026-12-15 重算是 **23 / 23**（三条注释随列或表一起走了，见「0006 之后的库形状」）。
 - `sql_mode` 第一次留了值：`ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,`
   `ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`——下面那几个「会炸而不是会截断」的结论全依赖
   `STRICT_TRANS_TABLES`，换部署侧口径时它们一起失效。`NOW(6)=UTC_TIMESTAMP(6)` 为 1。
@@ -173,6 +185,97 @@ ENUM 拒非法值（strict）、环形外键 `ON DELETE SET NULL` 与 `label_ass
 所以 `docker-compose.yml` 的 mysql `command` 现在显式带 `--default-time-zone=+00:00`：
 同一台非 UTC 时区的容器里实测 `@@global.time_zone='+00:00'` 且 `NOW(6)=UTC_TIMESTAMP(6)` 成立。
 部署侧照抄这条，别指望宿主时区。
+
+### 0006 之后的库形状（2026-12-15 步 A'-2 落地、A'-3a 重算）
+
+`0006_im_layer_removed` 是**模型与迁移同批**的撤销（整表 `external_identity` + 八列 +
+三枚 `(tenant_id, X)` 复合唯一 + 两枚枚举类 + 六项 `Settings`），于是上面那两段被钉死的算术
+**当场全部过期，且没有一条门禁为它们变红**——「这批量自己不红任何东西」在这一步兑现了字面意思：
+`make test` 从 0006 落地那一秒起就是绿的，而 `rules` 里的数已经错了。
+
+读数来自 scratch 库 `kb_p7r2`（真 MySQL 8.4，head = `0006_im_layer_removed`；
+二十张模型表 `count(*)` **逐张为 0**，全库只有 `alembic_version` 有 1 行——
+所以这是**纯 DDL 形状**的读数，不含任何行）。两栏口径沿用前面那节的分法：
+
+| 对象 | 仅模型表 | 含 `alembic_version` | 0006 之前（仅模型表） |
+|---|---|---|---|
+| 表 | 20 | 21 | 21 |
+| 列 | 244 | 245 | 261 |
+| distinct 索引 | 105 | 106 | 112 |
+| `statistics` 出行 | 134 | 135 | 147 |
+| 外键约束 | 31 | 31 | 32 |
+| CHECK 约束 | 1 | 1 | 1 |
+
+**「0006 之前」那一列只有模型侧是本次复测的**：声明键 101（21 主键 + 60 个 Index 对象 +
+20 个 UniqueConstraint）、261 列、32 外键——是把 `fb56248^` 的 `src/` 解出来跑**同一个探针脚本**量到的；
+而 `112 distinct / 147 statistics` 是**步 L 那次库侧读数**（那座 `kb_mig_probe` 已不在容器里，
+`kb` 停在 `0001`、`kb_p6r4` / `kb_p6r5` 已删），本步**没有**也**无法**复测——引用它时按继承读数对待。
+
+**现量侧的每一项差额都可归因**（继承来的那两数以继承对待，见上）：
+
+- 唯一那枚 CHECK 是 `ck_label_assignment_exactly_one_target`（`(user_id is null) <> (department_id is null)`），
+  0006 没动它。归因只能靠约束名：`information_schema.check_constraints` 在 8.4 上**没有 `table_name` 列**
+  （`desc` 出来的四列是 `CONSTRAINT_CATALOG / CONSTRAINT_SCHEMA / CONSTRAINT_NAME / CHECK_CLAUSE`），
+  写 `select table_name …` 会得到 `ERROR 1054`。
+- 列 −17 = 整表 9 列（声明序：`id / platform / corp_id / external_user_id / union_id / user_id`
+  再加 mixin 的 `created_at / updated_at / tenant_id`）+ 0006 点名的 8 列。
+- 声明键 −7 = 被 DROP 那张表的 4 枚（主键 + `ix_external_identity_tenant_id` +
+  `ix_external_identity_user_id` + `uq_external_identity_scope`）+ 三条显式 `drop_constraint`
+  的复合唯一（`uq_user_tenant_wecom_userid`、`uq_department_tenant_external`、
+  `uq_qa_session_tenant_external_key`）。模型侧现量 **94 = 20 主键 + 58 `Index` + 16 `UniqueConstraint`**
+  （0006 之前是 101 = 21 + 60 + 20，与步 L 那句逐字对上）。
+- distinct −7 = 上面这 7 枚，一条不多一条不少：库里（不含版本表）**105 = 94 + 11**，
+  那 11 还是 InnoDB 为外键列自动建的单列索引，**点名清单与步 L 那份逐字相同**
+  （`external_identity` 的外键本来就有模型声明的索引兜着，从未进过那份名单，所以「删了一张表」
+  没动到它）。外键 31 枚 = 11 条自动 + 20 条被现成索引兜住（0006 之前是 11 + 21）。
+- 两口径差额从 35 降到 **29**：`135 - 106 = 29 = sum(seq_in_index - 1)`，
+  多列索引 26 个。最大宽度那档因此变了——**「最宽的是 `external_identity.uq_external_identity_scope`
+  四列」这句连对象一起没了**，0006 之后最宽是**三枚并列的三列索引**：
+  `document_acl.uq_document_acl_document_principal`、`acl_grant.uq_acl_grant_document_principal`、
+  `document_acl.ix_document_acl_tenant_principal`。
+- 注释列 26 → **23**，两侧对上（模型声明 23 / 库里 `column_comment<>''` 23，且这 23 条
+  **全部含非 ASCII**，两个口径同数）。走掉的那 3 条点名：`department.external_dept_id`、
+  `department.is_partial`、`external_identity.tenant_id`（最后一条是 `TenantMixin` 带的，
+  不是列自己声明的——数注释列时 mixin 会按表复制一遍，别只 grep 显式 `comment=`）。
+  步 L 那句「样例 `department.external_dept_id` 回读原样」的样例列**已被 DROP**，那条判据今天不可用。
+
+判据命令（这一批数**必须**带着命令读，`CLAUDE.md` 规矩 25 那条）：
+
+```bash
+# 模型侧（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
+uv run python -c '
+import sqlalchemy as sa, kb.db.models as m
+from kb.db.base import Base
+t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
+print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
+      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
+      sum(u(x,sa.ForeignKeyConstraint) for x in t),
+      sum(1 for x in t for c in x.columns if c.comment))'
+
+# 库侧（把 kb_p7r2 换成目标库）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select (select count(*) from information_schema.tables where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.columns where table_schema=\"<DB>\"),
+       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.statistics where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.referential_constraints where constraint_schema=\"<DB>\"),
+       (select count(*) from information_schema.check_constraints where constraint_schema=\"<DB>\"),
+       (select count(*) from information_schema.columns where table_schema=\"<DB>\" and column_comment<>\"\");"'
+```
+
+同一轮踩到三条**量具自身的假读数**，写下来免得下一位重踩（与上面 `CREATE_TIME` 那条同族）：
+
+- 算 `sum(seq_in_index - 1)` 不能写成 `count(*) - count(distinct table_name, index_name, column_name)`——
+  那条恒为 0（statistics 本来就按 `(table, index, column)` 唯一）。正确形状是**两个口径相减**
+  （`135 - 106`）或对分组结果求 `sum(c - 1)`。
+- MySQL 的正则里 `[[:print:][:space:]]` 这种 POSIX 字符类**配中文注释恒不匹配**，于是
+  「非 ASCII 注释列」量出 0。可用的是 `column_comment regexp '[^ -~]'`（23）与
+  `column_comment<>''`（23）互为对照。
+- 另一条与库无关但同族：`information_schema.tables.table_rows` 对 InnoDB 是**估算值**，
+  判「库里有没有行」要逐表 `count(*)`——今天这 20 张表的零行结论是逐张数出来的，不是看 `table_rows`。
+
+**这批数仍不随提交重跑**（破例两次不等于口径改了）。它的失效条件是明确的：任何一枚 `0007+`
+动到表/列/索引，或 `TenantMixin` / `OwnedMixin` 这类 mixin 改注释，上面那张表连同注释列那组数就要重算。
 
 ### ENUM 的取值序不在等价比对的射程内（2026-12-15 步 A'-1b 立）
 

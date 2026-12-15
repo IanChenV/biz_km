@@ -1,4 +1,4 @@
-# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b / A'-2 已交付）
+# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b / A'-2 / A'-3a 已交付）
 
 > 上一轮：`docs/archive/p7-round1.md.2026-12-15.md`（P7 第一轮，**整轮作废并归档**，停在步 A）；
 > 再往前 `docs/progress/p6-round5.md`（P6 第五轮，2026-12-15 整轮收口）。
@@ -36,10 +36,11 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
       同批另修掉第二处盲区（折叠器把被 DROP 的列在**模型侧**也一起裁掉，见第 2 节）。
       真库六发已在 scratch 库 `kb_p7r2` 跑绿并四发变异复验；`make env-example` **已由用户跑过**
       （`.env*` 对我禁写），那一发转绿，**本步最终基线 5471 passed / 0 failed / 21 skipped**
-- [ ] **步 A'-3** 文档面：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」；
-      `rules/http-entry.md` 的 `identity_source` 加第三档；`rules/migrations.md` 那批被钉死的算术
-      （表数 / 列数 / 外键数 / 索引出行 / 「最宽索引」那句）**全部过期且自己不红任何东西**，要重算重跑；
-      `docs/api.md` 那四处把现役 agentic 通路叫「机器人」的既有误标；README 起栈一节
+- [x] **步 A'-3a** 文档面第一格：`rules/migrations.md` 那批被钉死的算术改口重算
+      （2026-12-11 与步 L 两段的历史读数**保留**、旁边挂过期指针，新数另起一栏「0006 之后的库形状」）—— **已交付**（读数在下）
+- [ ] **步 A'-3 余下四格** 文档面：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」；
+      `rules/http-entry.md` 的 `identity_source` 加第三档（B' 未落地，要写成「已定案、未落地」）；
+      `docs/api.md` 那四处把现役 agentic 通路叫「机器人」的既有误标 + 余下 IM/机器人行；README 起栈一节
 - [ ] **步 B'** 自建登录：`hashlib.scrypt` 自描述串 + **服务端会话表**（不用 JWT，理由是要兑现「登出后立刻召不回」）
       + `identity_source` 第三档 `session`（**接缝不动**，照 `api/identity.py` 自己写下的设计意图做）；
       四件必须一起定：账号枚举器（两支逐字同 401 且都跑一次 scrypt）、口令策略与 `DISABLED`/`left_at`、
@@ -58,7 +59,7 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 | A'-1 | `test_job_chain_closed` / `test_process_worker` 那几处集合与字面量；`test_migrations`（`0006` 删档后）；两条按 `set(JobKind)` 大小说话的守卫 | 台账归档、`README` / `progress` / `CLAUDE.md` 现状段 |
 | A'-1b | 新的有序比对本身——**已故意弄红复验**：红只落在新闸，等价比对那侧当场复现了盲区 | `rules/migrations.md` 那句「怎么证」的口径（同批已改口）；`0005` 与两份 worker 用例里的四处旧名指针 |
 | A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError`；模板对拍那一发在用户跑完 `make env-example` 后转绿，见第 8 节末）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
-| A'-3 | 无（纯文档） | `docs/api.md` 与代码同步那四处误标 |
+| A'-3 | 无（纯文档，**A'-3a 已交付**：零 `src/` 零 `tests/` 改动，且没有任何文档闸读 `rules/**` 的内容，判据见 A'-3a 第 4 节） | `docs/api.md` 与代码同步那四处误标；`rules/migrations.md` 那批算术（A'-3a 已接） |
 | B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
 | C' | `test_job_chain_closed` 根集、`test_api_docs` | 闭包深度上限与环检测的边界条件 |
 | D' | 无（新入口） | `make env-example`、README 起栈一节 |
@@ -543,3 +544,90 @@ cd /tmp/x && PYTHONPATH=src <仓内 venv>/bin/python -m pytest \
   已于 2026-12-15 由用户处置掉，**而那次处置没提交进仓**，所以 `CLAUDE.md` 现状段那句
   「三枚 scratch 库仍住在主栈未删」与实况不符。本轮不改它（那句话记的是第五轮收口时的状态），
   在这里登记现量：**下一轮要复现并发读数，起点是升 `kb`（停在 `0001`，落后 head 五枚）或新建带轮次锚点的库名。**
+
+---
+
+## 步 A'-3a 的读数（2026-12-15，`rules/migrations.md` 那批算术改口重算）
+
+零 `src/` 零 `tests/` 改动，只动 `.claude/rules/migrations.md`（+101 / −3，现量 377 行）。
+它接的是步 A'-2 第 4 节留下的那句「重算与改口归步 A'-3」。
+
+### 1. 四条改口 + 一条新分栏
+
+1. 2026-12-11 段末那句「最宽的是 `external_identity.uq_external_identity_scope` 四列」前面加**当时**，
+   并在同一段挂出过期声明：那枚对象是被整张 `DROP TABLE` 撤掉的，**不是数值漂移**。原读数一字不改地留着。
+2. 「这批**不随提交重跑**（CI 无 MySQL）」那句下面补一条：本轮**破了两次例**——
+   A'-2 把「升 head → `downgrade base` → 升回 head → `alembic check`」搬进
+   `tests/test_migrations_mysql.py`（真库、scratch、默认 skip），A'-3a 对同一个库重算对象数。
+   同时钉死一句：`make test` 全绿**不包含**这两次（skip 是静默的，看 passed 数与 `-rs`，不看退出码——规矩 24）。
+3. 步 L 那两条各补一句 0006 之后的对照：11 条外键自动索引**逐字不变**并给出为什么不变，
+   26 列注释降到 23 且**那句「样例 `department.external_dept_id` 回读原样」的样例列已被 DROP**——
+   它作为判据今天不可用，这一点必须写出来，否则下一位会照着那条 SQL 去数一个不存在的列。
+4. 新增小节「0006 之后的库形状」：两栏对象数表 + 六条差额归因 + 两条可复现判据命令 + 四条量具假读数。
+
+**历史读数不覆写**这条是刻意选的：规矩 25 那句「改它等于用今天的行号重写昨天的读数」讲的是行号，
+同一 doctrine 用在数上成立——2026-12-11 的 `148 - 113 = 35` 是那次空库对拍的证据本体，
+把它改成 `135 - 106 = 29` 就抹掉了「0003 那两条复合唯一各多出一列行」那条归因。
+做法是**在原句旁边挂过期指针**，新数另起一栏。
+
+### 2. 这次是「算平」，不是「两组数摆在一起」
+
+A'-2 第 4 节给了现量数但没给对账链，本步把它接上，三条都闭合：
+
+- **库里（不含版本表）105 = 模型声明 94 + InnoDB 自动 11**。那 11 条按名复验与步 L 那份**逐字相同**，
+  判据是 `statistics` 与 `referential_constraints` 按 `index_name = constraint_name` 相连（`seq_in_index = 1`）
+  数出 11，再逐条点名比对——不是靠肉眼觉得一样。为什么删了一张表却没动这份名单：
+  `external_identity.user_id` 那条外键本来就有模型声明的 `ix_external_identity_user_id` 兜着，从未进过名单。
+- **外键 31 枚 = 11 条自动 + 20 条被现成索引兜住**（0006 之前是 11 + 21）。这把上面那句从
+  「看起来一样」升级成「按名点过」。
+- **声明键 −7 全部点名**：`external_identity` 的 4 枚（主键 + 两枚 `Index` + 那枚四列 `uq_..._scope`）
+  加三条显式 `drop_constraint` 的复合唯一。0006 之前的 101 不是凭记忆写的——
+  把 `fb56248^` 的 `src/` 用 `git archive` 解到 `/tmp` 跑同一个探针脚本，量到
+  `表 21 / 列 261 / Index 60 / UC 20 / PK 21 / FK 32 / 声明键 101`，**与步 L 那句逐字对上**。
+  这一步是「用读数接历史读数」，不是「用历史文本接历史文本」。
+- 两口径差额 35 → **29**（`135 - 106`），多列索引 26 个；注释列 **23 / 23**（模型侧与库侧同数，
+  且库里 23 条全部含非 ASCII，`column_comment<>''` 与 `regexp '[^ -~]'` 两口径同数）。
+
+### 3. 本步踩到的四条量具假读数（已回填进 rules）
+
+- 算 `sum(seq_in_index - 1)` 写成 `count(*) - count(distinct table, index, column)` **恒为 0**——
+  statistics 本来就按那个三元组唯一。我第一版就把这条错数抄进了草稿，靠「29 而不是 0」才发现。
+- MySQL 正则里 `[[:print:][:space:]]` 这类 POSIX 字符类**配中文注释恒不匹配**，
+  于是「非 ASCII 注释列」量出 0。可用形状是 `regexp '[^ -~]'`。
+- `information_schema.check_constraints` 在 8.4 上**没有 `table_name` 列**（`desc` 只有
+  `CONSTRAINT_CATALOG / CONSTRAINT_SCHEMA / CONSTRAINT_NAME / CHECK_CLAUSE`），
+  写 `select table_name …` 得 `ERROR 1054`；CHECK 归因只能靠约束名
+  `ck_label_assignment_exactly_one_target`。前一条查询里我还试过 `entity_type` 与
+  `information_schema.constraint_table_usage`——**两者在这台上都不存在**（1054 / 1109）。
+- `information_schema.tables.table_rows` 对 InnoDB 是**估算值**：判「库里有没有行」要逐张 `count(*)`。
+  本步正是这么数的，二十张模型表全 0，全库只有 `alembic_version` 1 行。
+
+### 4. 否证与未验（别读成已做）
+
+- **本步把 A'-2 第 9 节那条在册项的射程写窄了**：那句说「`document` / `user` / `tenant` /
+  `ingest_job` 四表全 0 行」，本步逐张数到**二十张全 0 行**。原句不算错但它是**下界不是全量**，
+  读起来像只数了四张——已在本步的 rules 文本里按全量写。
+- **ENUM 摘末尾值「历史行序号不动」那一半仍然没验**，且本步让它更清楚而不是更含糊：
+  `kb_p7r2` 二十张表零行，所以这座库**结构上给不出**这个读数。A'-2 第 9 节那条继续在册。
+- **主栈 `kb`（停在 `0001`）本步仍未升、仍未跑** `make migrate` / `downgrade base` / `alembic check`。
+  本步所有数都住在 `kb_p7r2`；`test_mainline_stack_server.py` 那四个字面量依旧是**继承来的**
+  （A'-2 第 5 节），A'-3a 没复核它。
+- **本步未跑 `make test`**，理由是它零 `src/` 零 `tests/` 改动，且**没有任何文档闸读 `rules/**` 的内容**——
+  判据：`grep -rn "claude/rules" tests/ | grep -cE "read_text|open\(|Path\("` 量到 **0**
+  （`grep -rn "claude/rules" tests/` 本身有 13 处命中、分布在 10 个文件，全在 docstring 与注释里，
+  没有一条打开文件）。所以本步不改基线数，
+  `5471 passed / 0 failed / 21 skipped` 仍是 A'-2 收尾那一通的读数，**别挂到 A'-3a 名下**。
+- 规矩 25 的三形状复扫本步已跑，新增文本零命中（`git diff -- .claude/rules/migrations.md` 里
+  `^\+` 行过 `(:[0-9]{2,})` 与 `\.(py|md):` 两个模式，无输出）。
+- A'-3 剩下的四格（`rules/acl.md` / `rules/http-entry.md` / `docs/api.md` / README）本步**未动**。
+- **本步顺手修掉一处 `docs/progress.md` 的表格断行，但只修了自己那一行**：GFM 的表格行**不能跨物理行**，
+  而 `progress/p7-round2.md` 那一行从 A'-2 起就被硬换行拆成多个物理行（HEAD 上是 18 行，
+  本步文本落笔后 26 行；渲染时表格在那里就断了，后面的续行变成表外段落）。
+  已把它折回**一个物理行**（现量 2413 字符）。
+  **同一张表里还剩 21 处这样的续行**，全在 `progress/p6-round5.md` 那一行（P6 第五轮收口时写下的，
+  不是本轮引入），本步**未动**——它不影响任何闸，只影响渲染，且改它要重排别人写下的文本。
+  判据（数表内不以 `|` 开头的物理行）：
+  `python3` 读 `docs/progress.md`，从 `^\| 文件 \| 内容` 那行扫到空行，`startswith("|")` 为假的即续行；
+  现量 **11 个表格行 / 21 个续行**（HEAD 那通是 11 / 38，本步文本落笔后 11 / 46，
+  折行收掉 25；余下 21 全在 `progress/p6-round5.md` 那一行）。
+  同族在册还有 README 那张阶段表（A'-1 第 6 节登记的断行），属 A'-3e。
