@@ -61,23 +61,29 @@ def test_the_hop_whitelist_is_pinned_in_chain_order() -> None:
     assert tuple(kind.value for kind in HOP_KINDS) == _EXPECTED_HOPS
 
 
-def test_the_whitelist_excludes_exactly_the_two_non_hop_kinds() -> None:
+def test_the_whitelist_excludes_exactly_the_non_hop_kinds() -> None:
     """补集按**集合**钉，不是「HOP_KINDS 有四员」。
 
     `JobKind` 加一员而没进白名单，这条会红并逼出一个判断：它是导入链的一跳，
     还是 `ACL_RECOMPUTE` 那种「键形状不同、另有产地」的作业。只数数量的话，
     「删掉 EMBED 同时留下两个非跳成员」也算通过。
+
+    `CONTACT_SYNC`（P7 第一轮 2026-12-15 落 0006）走的是第二条：它不是四跳之一，压根没有
+    version 坐标——它的键是租户级时间桶，形状与 `hop_dedupe_key` 的 `kind:{version}:a{attempt}`
+    不同族。把它放进来是**必须的**而不是可选的：`hop_dedupe_key` 的签名要求 version_id，
+    通讯录作业给不出，放行只会造出一枚没人能解释的键。
     """
     assert set(HOP_KINDS) <= set(JobKind)
     assert {kind.value for kind in set(JobKind) - set(HOP_KINDS)} == {
         "acl_recompute",
         "reindex_all",
+        "contact_sync",
     }
 
 
-@pytest.mark.parametrize("kind", [JobKind.ACL_RECOMPUTE, JobKind.REINDEX_ALL])
+@pytest.mark.parametrize("kind", [JobKind.ACL_RECOMPUTE, JobKind.REINDEX_ALL, JobKind.CONTACT_SYNC])
 def test_a_non_hop_kind_is_refused_before_it_reaches_the_queue(kind: JobKind) -> None:
-    """`ACL_RECOMPUTE` 的键含 batch 段、`REINDEX_ALL` 压根没有 version 坐标。
+    """`ACL_RECOMPUTE` 的键含 batch 段、`REINDEX_ALL` 与 `CONTACT_SYNC` 压根没有 version 坐标。
 
     放它们过白名单的后果是**两种形状混进同一个函数**，而混形的键在 `enqueue` 眼里
     与普通键无异——它照样入库，只是再没有一处能解释那一段数字是什么。

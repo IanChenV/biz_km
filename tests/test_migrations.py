@@ -906,6 +906,9 @@ def test_ingest_job_column_order_is_pinned() -> None:
 #: `status ENUM(...)` 的取值列表。DDL 两侧的渲染都带这一串（模型侧 CREATE、迁移侧 CREATE +
 #: 0005 的 MODIFY），折叠前取的是**未折的那一份**，所以要按语句定位而不是按整串搜
 _STATUS_ENUM = re.compile(r"\bstatus ENUM\(([^)]*)\)")
+#: `kind` 的同形。0006 是它的第一次 `MODIFY`，因此两侧都带这一串；`ix_ingest_job_kind_status`
+#: 那个索引名里也有 `kind`，但它后面不跟 ` ENUM(`，锚在这里就分得开
+_KIND_ENUM = re.compile(r"\bkind ENUM\(([^)]*)\)")
 
 
 def _enum_values(
@@ -938,19 +941,56 @@ def test_status_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: 
     assert current[len(previous) :] == ("rejected",), "新值必须排在末尾，且本 revision 只加一个"
 
 
-@pytest.fixture(scope="module")
-def downgrade_ddl() -> list[str]:
-    """head 回退到 0004 的离线 SQL（只含 `0005` 的 downgrade）。"""
+def test_kind_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: list[str]) -> None:
+    """`ingest_job.kind` 与 `status` 撞的是**同一处盲区**，所以它单独一份，不通用化。
+
+    0006 给 kind 追加 `contact_sync`。模型侧的 CREATE 与迁移侧的 MODIFY 一起被改到中间去时，
+    双流比对照样逐字符相等、门禁全绿，而库里既有行的 `kind` 被重新解释成另一个作业类型——
+    后果比 status 那一版更靠上游：`kind` 是 `ix_ingest_job_kind_status` 的**前导列**，索引里存的
+    也是序号，所以「哪一类作业排在队头」会安静地答错，`workers/loop.py` 的未领统计跟着错，
+    而两处都没有报错。基线仍取 0001 真渲染出来的那一串。
+
+    不与上面那条合并成参数化的理由：合并等于同时给两条历史断言换判据（其中一条钉的是
+    `JobStatus`，0005 起的既有读数都挂在它名下），而这里被钉的是不同列的不同代价。
+    """
+    previous = _enum_values(migration_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
+    current = _enum_values(model_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
+
+    assert previous == ("parse", "chunk", "embed", "index", "acl_recompute", "reindex_all")
+    assert current[: len(previous)] == previous, "既有取值的相对顺序被挪动了"
+    assert current[len(previous) :] == ("contact_sync",), "新值必须排在末尾，且本 revision 只加一个"
+
+
+def _downgrade_stream(step_from: str, step_to: str) -> list[str]:
+    """**单步**降级的离线 SQL。区间两端写死，不写 `head:N`。
+
+    0006 落地后 `head:0004` 会连跑两步（0006 的 kind、0005 的 status），那两条历史断言里的
+    「回退应当只动 ingest_job 一处」当场不再成立——而它成立与否正是这条用例的意义（多出一条
+    没被任何断言点名的 `ALTER TABLE ingest_job` 是漂移，不是噪音）。所以锚点必须逐步点名：
+    一步一次对拍，两侧各钉各的历史定义。
+    """
     config = Config()
     config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        command.downgrade(config, "head:0004_qa_degraded_codes", sql=True)
+        command.downgrade(config, f"{step_from}:{step_to}", sql=True)
     return buffer.getvalue().split(";")
 
 
+@pytest.fixture(scope="module")
+def status_downgrade_ddl() -> list[str]:
+    """只含 `0005` 的 downgrade（0005 → 0004）。"""
+    return _downgrade_stream("0005_job_rejected_status", "0004_qa_degraded_codes")
+
+
+@pytest.fixture(scope="module")
+def kind_downgrade_ddl() -> list[str]:
+    """只含 `0006` 的 downgrade（head → 0005）。"""
+    return _downgrade_stream("head", "0005_job_rejected_status")
+
+
 def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
-    migration_ddl: list[str], downgrade_ddl: list[str]
+    migration_ddl: list[str], status_downgrade_ddl: list[str]
 ) -> None:
     """downgrade 必须把定义改回 **0001 建出来的那一版**，逐字符而不是「值差不多」。
 
@@ -959,7 +999,7 @@ def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
     对着历史 DDL，这条把它接上：降级之后再 upgrade head 应当回到与模型一致的状态，否则「回退
     再前进」会静默丢掉一个取值，而那一行里的 `rejected` 作业会撞 1265 而不是被清楚地说出来。
     """
-    statements = [item for item in _clean_statements(downgrade_ddl) if "ingest_job" in item]
+    statements = [item for item in _clean_statements(status_downgrade_ddl) if "ingest_job" in item]
     assert len(statements) == 1, f"回退 0005 应当只动 ingest_job 一处，实得：{statements}"
     revert = _STATUS_ENUM.search(statements[0])
     assert revert is not None, f"回退语句里读不出 status 的 ENUM：{statements[0][:200]!r}"
@@ -968,6 +1008,25 @@ def test_reverting_the_status_enum_lands_back_on_the_0001_definition(
     assert rolled_back == _enum_values(
         migration_ddl, table="ingest_job", column_pattern=_STATUS_ENUM
     )
+    assert "NOT NULL" in statements[0], "回退时必须重述可空性，否则列被静默放宽"
+
+
+def test_reverting_the_kind_enum_lands_back_on_the_0001_definition(
+    migration_ddl: list[str], kind_downgrade_ddl: list[str]
+) -> None:
+    """0006 的回退侧同样要对着历史 DDL，`_PREVIOUS_VALUES` 抄错在 upgrade 侧看不出来。
+
+    与 status 那一版同一条理由，但**概率不同**：`rejected` 要有人判死才出现，而 `contact_sync`
+    每次同步都产一行，所以「降级撞 1265」在这一列上是日常事件而非预案——回退定义是否逐字回到
+    0001 那一版，直接决定那次 1265 说的是「有通讯录作业」还是「列被写坏了」。
+    """
+    statements = [item for item in _clean_statements(kind_downgrade_ddl) if "ingest_job" in item]
+    assert len(statements) == 1, f"回退 0006 应当只动 ingest_job 一处，实得：{statements}"
+    revert = _KIND_ENUM.search(statements[0])
+    assert revert is not None, f"回退语句里读不出 kind 的 ENUM：{statements[0][:200]!r}"
+    rolled_back = tuple(v.strip().strip("'") for v in revert.group(1).split(","))
+
+    assert rolled_back == _enum_values(migration_ddl, table="ingest_job", column_pattern=_KIND_ENUM)
     assert "NOT NULL" in statements[0], "回退时必须重述可空性，否则列被静默放宽"
 
 

@@ -1087,14 +1087,21 @@ def test_the_idempotent_branch_returns_before_touching_the_jobs() -> None:
     assert "IngestJob" not in {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
 
 
-def test_the_frozen_kinds_are_every_kind_but_the_one_with_no_handler() -> None:
-    """白名单守卫：`JobKind` 全集减去 `_FROZEN_KINDS` 必须**恰好是** `{REINDEX_ALL}`。
+def test_the_frozen_kinds_are_every_kind_but_the_exempted_ones() -> None:
+    """白名单守卫：`JobKind` 全集减去 `_FROZEN_KINDS` 必须**恰好是**豁免集那两员。
 
     这条不是装饰而是「新增 kind 时不许自动被软删扫掉」的唯一闸口：`_FROZEN_KINDS` 刻意不是全集，
     理由写在那份常量注释里（「以后新增的 kind 自动被扫掉」是一件没人审过的默认行为）。红话会精确
     指出多出来的是哪一员——那是「该来改这里」的点名，比在 review 里靠人记着强（同
     `tests/test_job_chain_closed.py` 的双向守卫一族，两条不重叠：那条数的是「有没有生产者」）。
+
+    豁免集有两员，且**理由不同**，别把它读成「没 handler 的一律豁免」：
+    `REINDEX_ALL` 是因为压根没有 handler，跑都没跑过，谈不上「被删文档掐掉」；
+    `CONTACT_SYNC`（P7 第一轮 2026-12-15 落 0006）**有 handler 的计划**，但它不挂 `document_id`
+    ——`discard_pending` 的谓词是 `(tenant_id, document_id, kind, status)`，按文档扫**扫不到它**，
+    放它进白名单等于给一条永不误伤的谓词加成员，还会让读者误以为「删一篇文档会冻结通讯录同步」。
+    所以判据是「这条 kind 的作业挂在谁身上」，不是「它有没有 handler」。
     """
-    assert set(JobKind) - set(_FROZEN_KINDS) == {JobKind.REINDEX_ALL}
+    assert set(JobKind) - set(_FROZEN_KINDS) == {JobKind.REINDEX_ALL, JobKind.CONTACT_SYNC}
     assert JobKind.ACL_RECOMPUTE in _FROZEN_KINDS
     assert len(_FROZEN_KINDS) == len(FROZEN_KINDS)

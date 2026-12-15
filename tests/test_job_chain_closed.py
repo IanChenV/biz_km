@@ -58,8 +58,17 @@ _ENTRY_FILES: frozenset[str] = frozenset({"services/ingest/intake.py", "api/acl.
 
 #: 「两半都空」的点名豁免。**只**在断言 3 上生效，且成员要过
 #: `test_the_exempted_kinds_are_fully_unwired`——否则这里变成藏身处。
-#: `REINDEX_ALL` 是六员里唯一没 handler 也没人排的（见 `docs/progress/p6-round2.md` 的步表）。
-_WITHOUT_HANDLER: frozenset[str] = frozenset({JobKind.REINDEX_ALL.value})
+#: `REINDEX_ALL` 从 P6 起就是这一族（全库重索引属后续轮，见 `docs/progress/p6-round2.md` 的步表）。
+#: `CONTACT_SYNC` 是 P7 第一轮 2026-12-15 步 A 落的一格，**它是中间态**：枚举与迁移已就位（0006），
+#: handler 与排点要到同轮的步 E / 步 F，所以此刻确实两半都空。装第六格那次提交必须把它从
+#: 这里摘掉——那条豁免闸会在「摘晚了」时红（它反查全树不许出现 `contact_sync` 的字面量排点），
+#: 于是「先加排点、后摘豁免」这种顺序错没有藏身处。
+_WITHOUT_HANDLER: frozenset[str] = frozenset(
+    {
+        JobKind.REINDEX_ALL.value,
+        JobKind.CONTACT_SYNC.value,
+    }
+)
 
 #: 间接排出那一员：`kind` 是变量（`plan_for(trigger).job_kind`），只能按派发调用点算。
 _INDIRECT_KIND = JobKind.ACL_RECOMPUTE.value
@@ -385,7 +394,10 @@ def _produced_files(facts: _Facts) -> dict[str, set[str]]:
 
 
 def test_every_job_kind_is_either_registered_or_exempt() -> None:
-    """六员 kind 分成两堆：注册表里的与 `_WITHOUT_HANDLER` 点名的，不许有第三种。
+    """每一员 kind 都要落到两堆之一：注册表里的与 `_WITHOUT_HANDLER` 点名的，不许有第三种。
+
+    这里刻意不写「几员」——数量由 `JobKind` 与两张清单现算，写进散文就多一处要跟着改的账
+    （口径同 `rules/http-entry.md` 那条「散文不写端点总数」）。
 
     挡住的是「往 `JobKind` 加一员就当它自然被照顾到了」。加枚举而不注册不排点，运行时的表现
     与步 K 之前一模一样（job 在 pending 里烂掉且没人报），而这次连启动块都不提它——那块按

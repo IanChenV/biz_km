@@ -143,6 +143,11 @@ class JobKind(StrValueEnum):
     INDEX = "index"
     ACL_RECOMPUTE = "acl_recompute"
     REINDEX_ALL = "reindex_all"
+    #: 通讯录同步：它是这一族的第一个**组织级**作业——不挂 `document_id`（软删那条定点判死按
+    #: `document_id` 扫，扫不到它也不该扫到），也不是文档四跳之一（`services/ingest/keys.py`
+    #: 的 `HOP_KINDS` 明确拒它）。追加在末尾而非按语义分组插到 `REINDEX_ALL` 之前：
+    #: MySQL 的 ENUM 落库存**序号**，插到中间会把既有行的 `kind` 静默重解释成另一个作业类型。
+    CONTACT_SYNC = "contact_sync"
 
 
 class JobStatus(StrValueEnum):
