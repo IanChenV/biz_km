@@ -151,9 +151,10 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-**P7 第二轮已于 2026-12-15 开册，步 A'-1 已交付**（替身级，基线 **5470 passed / 20 skipped**——
-与下面第五轮那两个数**逐字相同但是另一次独立测量**，别读成「回到 AE 基线」：
-本通的差额是按「摘掉步 A 新增的三发」逐条对上的，台账第 5 节写明同数不同因；
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 与 A'-1b 已交付**（替身级，基线 **5472 passed / 20 skipped**；
+上一格 A'-1 那通是 5470 / 20，与本通差额 +2 恰好等于 A'-1b 的 ±（摘一枚单族守卫、加三条闸），逐条对得上。
+5470 那一通与下面第五轮的两个数**逐字相同但是另一次独立测量**，别读成「回到 AE 基线」：
+它的差额是按「摘掉步 A 新增的三发」逐条对上的，台账那节写明同数不同因；
 台账 `docs/progress/p7-round2.md`）。
 这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
 「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
@@ -169,12 +170,22 @@ make env-example # 由 Settings 反向生成 .env.example
 要删的 revision ⇒ 活悬空指针，处置是**读数保留、指针改道**，且不复述枚数），那句基线数**要现量**、
 不能拿第五轮步 AE 的数顶。`0006` 这个号在本轮**换过一次内容**（新的 `0006` 是全清 IM 残留），
 旧那枚从未落库所以复用干净，但按号段推断历史会读成「0006 加过一个 kind」，所以登记在册。
-**双流比对那处盲区本步没修，只撤了探针**：第一轮读数 A-1 已证明「把枚举值同时插进模型与迁移的 ENUM 中间」时
-`test_migration_ddl_is_equivalent_to_model_ddl` 是**绿的**——被归一化掉的正是取值顺序；归步 A'-1b 修比对本身
-（对 ENUM 比有序元组，全族五列），落地后 `test_status_enum_only_grows_at_the_end` 成冗余、同批摘掉，
-**判据不可跳：故意挪一位验它这次真红**。仍未交付的是 A'-2（schema 与配置全清：`user.source` 整列、
+**双流比对那处盲区已由步 A'-1b 修掉**（2026-12-15，零 `src/` 改动）：第一轮读数 A-1 证明过
+「把枚举值同时插进模型与迁移的 ENUM 中间」时 `test_migration_ddl_is_equivalent_to_model_ddl` 是**绿的**
+——被归一化掉的正是取值顺序，而 MySQL 的 ENUM 落库存序号。修法在比对本身而非一族一条守卫：
+`tests/migrations_enum_support.py` 按声明序读全族（起点是冻结的 `SCHEMA_0001_ENUMS` 二十一列，
+后续 revision 新声明的列自动进射程），`tests/test_migrations.py` 新增三条闸——0001 锚的双向对拍、
+沿链判**互为前缀**（末尾追加与末尾摘值放过，挪中间红）、以及判据本身认位置不认成员集合的量具自测。
+同批摘掉 `ingest_job.status` 那条单族守卫（既被新链覆盖，又用「只能变长」把 A'-2 要做的合法末尾摘值
+一起拦掉），四处指向它的注释改道。**判据已跑**：一次变异同时改两半（`SessionChannel` 中间插值 +
+`DocumentSource` 摘末尾），红只落在新闸（`('qa_session', 'channel') 的第 1 号取值从 'robot' 变成 'bot'`），
+等价比对那侧当场复现盲区、摘末尾那半未被点名——新闸不过紧。口径的 canonical 在
+`rules/migrations.md`「ENUM 的取值序不在等价比对的射程内」那节；仍**不在射程**的是
+`server_default` 的字面序、以及「库里已有被摘那一档的行 ⇒ 降级撞 1265」那离线看不见的一半。
+仍未交付的是 A'-2（schema 与配置全清：`user.source` 整列、
 `knowledge_base.is_default`、`Platform` / `IdentitySource` 两枚枚举类、Settings 六项 `wecom_*`；
-**`DocumentSource.ROBOT` 可摘、`SessionChannel.ROBOT` 不许摘**——MySQL ENUM 存序数，同族两列答案相反；
+**`DocumentSource.ROBOT` 可摘、`SessionChannel.ROBOT` 不许摘**——MySQL ENUM 存序数，同族两列答案相反，
+而「摘末尾这一发在新闸下走得通」已由 A'-1b 那次变异当场量到；
 模型与迁移**必须同批**，双流对拍让「删代码不删 schema」结构上不存在）、A'-3（`rules/{acl,http-entry,migrations}.md`
 改口重算，其中 migrations 那批被钉死的算术**全部过期且自己不红任何东西**）、B'（自建登录：`hashlib.scrypt`
 零新依赖，本机单次 0.074s，**同时是 DoS 放大系数**；服务端会话而**不用 JWT**——JWT 撤不回，而这个产品刚在

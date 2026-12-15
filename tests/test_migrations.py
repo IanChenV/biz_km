@@ -36,6 +36,24 @@ MySQL 上报 1553（外键唯一依赖的索引不能先删）——**文本比�
 「迁移删了模型仍声明的索引」。折叠器认不出的 ALTER 形状一律 `AssertionError`，
 与 `_normalize_options` 同一 doctrine：归一化把真差异洗掉，比红得更早更糟。
 
+第四类 revision（2026-12-15 步 A'-1b）加进来的不是折叠形状，而是**第二类闸**：此前本文件只问
+「两侧是否等价」，从不问「两侧是否一起动了历史」。ENUM 的**取值顺序**在等价比对里是被洗掉的那一维
+——把一列的取值同时挪进模型与迁移的中间，两侧仍然逐字符相等、门禁全绿，而 MySQL 的 ENUM 落库存
+的是序号，库里既有行会被静默重解释（第一次量到这个盲区是 2026-12-15，读数 A-1 在
+`docs/archive/p7-round1.md.2026-12-15.md`）。所以另钉三条，解析件在 `migrations_enum_support.py`：
+
+- `initial_schema_ddl` 把 `0001` 单独离线渲染出来，
+  `test_the_0001_enum_declarations_are_the_frozen_baseline`
+  拿那份冻结常量**双向**对拍——锚不许多也不许少；
+- `test_no_enum_column_moves_a_live_value` 沿流内次序走完每列的改写史，判**互为前缀**：
+  末尾追加与末尾摘值放过，其余形状红；
+- `test_the_prefix_chain_reads_position_not_membership`
+  用最小串钉「认位置而不是认成员集合」这件事本身，与 `_WIDGET_*` 那批折叠器自测同一口径。
+
+覆盖的是**全族**而不是某一列：一族一条守卫的话，「新加的那一列没人管」就成了默认状态。
+同批摘掉 `ingest_job.status` 那条单族守卫——它既被上面三条完全覆盖，
+又用「只能变长」把合法的末尾摘值一起拦掉了。
+
 仍未覆盖的部分（不要在报告里含糊过去）：
 1. 本文件全程不连库，`upgrade`/`downgrade` 在真 MySQL 上能否执行、CHECK 与 ENUM 是否落地，
    由 2026-12-07 的一次手工复核覆盖（结论记在 0001_initial 的 docstring 与 CLAUDE.md），
@@ -61,6 +79,15 @@ from sqlalchemy.engine import Dialect
 
 import kb.db.models  # noqa: F401  # 导入即把全部模型注册进 Base.metadata
 from kb.db.base import Base
+from migrations_enum_support import (
+    SCHEMA_0001_ENUMS,
+    EnumKey,
+    EnumStep,
+    EnumValues,
+    enum_declarations,
+    enum_histories,
+    ordinal_shift,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 #: 与生产同口径的方言 URL；mysqldb 驱动不会被真正加载（mock 策略）
@@ -922,20 +949,147 @@ def _enum_values(
     return tuple(value.strip().strip("'") for value in match.group(1).split(","))
 
 
-def test_status_enum_only_grows_at_the_end(model_ddl: list[str], migration_ddl: list[str]) -> None:
-    """MySQL 的 ENUM 落库存的是**序号**，所以「新值只能追加在末尾」是物理契约。
+def _upgrade_stream(step_to: str) -> list[str]:
+    """离线渲染 `upgrade <step_to>` 的 SQL。锚点写死 revision 名，不写 `head:N`。
 
-    这一条补的是双流比对的**唯一盲区**：`JobStatus` 与 0005 里的集合一起改到中间去，两侧仍然
-    逐字符相等，门禁全绿——而库里既有行的 `status` 会被重新解释成另一个状态（原来第 3 个序号
-    是 succeeded，插一个之后就成了别的值）。这不是「重建表慢」的成本问题，是**静默改历史数据**，
-    同一条教训记在 `rules/migrations.md` 里。基线取 0001 真渲染出来的那一串，不取本文件的常量。
+    理由与 `_downgrade_stream` 同一条（那边是一次实数，不是预备性抽象）：区间随 head 漂，
+    历史断言当场不再成立，而红话指向的是夹具而不是判据。
     """
-    previous = _enum_values(migration_ddl, table="ingest_job", column_pattern=_STATUS_ENUM)
-    current = _enum_values(model_ddl, table="ingest_job", column_pattern=_STATUS_ENUM)
+    config = Config()
+    config.set_main_option("script_location", str(REPO_ROOT / "migrations"))
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        command.upgrade(config, step_to, sql=True)
+    return buffer.getvalue().split(";")
 
-    assert previous == ("pending", "running", "succeeded", "failed", "canceled")
-    assert current[: len(previous)] == previous, "既有取值的相对顺序被挪动了"
-    assert current[len(previous) :] == ("rejected",), "新值必须排在末尾，且本 revision 只加一个"
+
+@pytest.fixture(scope="module")
+def initial_schema_ddl() -> list[str]:
+    """只含 `0001_initial` 的 upgrade 流——全族 ENUM 序号契约的锚点。"""
+    return _upgrade_stream("0001_initial")
+
+
+def test_the_0001_enum_declarations_are_the_frozen_baseline(
+    initial_schema_ddl: list[str],
+) -> None:
+    """0001 建出来的每枚 ENUM 列、每个取值序，与 `SCHEMA_0001_ENUMS` **双向**逐字相等。
+
+    双向是这条的全部意义：只查「基线里的列都在」会放过「0001 里新加一列 ENUM」，
+    而 0001 正是全族序号契约的锚——锚上多出来的一列不在任何人的射程里，
+    下一轮的「不许挪动」就拿一个没人审过的东西当起点。
+    改 0001 的任何一串 ENUM 都会红在这里，这是「改初始迁移」唯一的可核对代价：
+    已经落过库的序号无法重算，只能逼人显式承认自己动了历史。
+    """
+    rendered = enum_declarations(initial_schema_ddl)
+
+    missing = sorted(key for key in SCHEMA_0001_ENUMS if key not in rendered)
+    extra = sorted(key for key in rendered if key not in SCHEMA_0001_ENUMS)
+    moved = sorted(
+        (key, SCHEMA_0001_ENUMS[key], rendered[key])
+        for key in SCHEMA_0001_ENUMS.keys() & rendered.keys()
+        if SCHEMA_0001_ENUMS[key] != rendered[key]
+    )
+    assert not (missing or extra or moved), (
+        f"0001 的 ENUM 史被改写：读不到 {missing}，多出来 {extra}，取值序变了 {moved}。"
+        "要么改的是历史（那要新库真跑一次复核），要么该改的是后续 revision 而不是 0001"
+    )
+
+
+def _walk_enum_chain(
+    key: EnumKey, steps: Sequence[EnumStep], baseline: EnumValues | None
+) -> EnumValues:
+    """按流内次序走完一列 ENUM 的改写史，返回终态；任一步挪动存活取值的序号即抛。
+
+    起点是 `baseline`（0001 那一串）。没有基线的列是新列：它的**第一步必须是声明**
+    （`declare` / `add`），否则「从一处没有锚的改写开始」会把第一次定义就写错的串读成合法。
+    """
+    if baseline is None:
+        assert steps, f"{key} 出现在集合里却没有任何迁移声明它"
+        assert steps[0].kind in ("declare", "add"), (
+            f"{key} 在迁移流里第一次出现就不是声明（{steps[0].kind}）："
+            "没有初值的改写史无法判序号，这条不猜它原本是什么"
+        )
+        values = steps[0].values
+        rest: Sequence[EnumStep] = steps[1:]
+    else:
+        values = baseline
+        rest = steps
+
+    for index, step in enumerate(rest):
+        if step.kind == "drop":
+            assert index == len(rest) - 1, f"{key} 被撤掉之后又出现 {len(rest) - 1 - index} 步改写"
+            continue
+        shift = ordinal_shift(values, step.values)
+        assert shift is None, (
+            f"{key} 的第 {shift} 号取值从 {values[shift]!r} 变成 {step.values[shift]!r}："
+            "MySQL 的 ENUM 落库存序号，这不是重建成本问题，是把库里已有的行静默改写成另一个含义。"
+            f"\n  前：{values}"
+            f"\n  后：{step.values}"
+            "\n  允许的只有两种形状——末尾追加、末尾摘值（互为前缀）"
+        )
+        values = step.values
+    return values
+
+
+def test_no_enum_column_moves_a_live_value(model_ddl: list[str], migration_ddl: list[str]) -> None:
+    """从 0001 到 head，全族 ENUM 都不许让**存活取值**的序号移动，且终态须等于模型声明。
+
+    这条补的是双流比对此前唯一看不见的维度。把一列 ENUM 的取值**同时**挪进模型与迁移，
+    两侧仍然逐字符相等、门禁全绿（2026-12-15 第一次量到这个盲区，读数在
+    `docs/archive/p7-round1.md.2026-12-15.md` 的读数 A-1）——所以「两侧等价」从来不是
+    「两侧都没动过历史」。被归一化掉的那一维正是取值顺序，而同一条 doctrine 在本文件别处
+    已经写明：归一化把真差异洗掉，比红得更早更糟。修的是比对本身，不是给每一族各补一条守卫。
+
+    判据是**互为前缀**而不是「只能变长」：末尾追加与末尾摘值都不动存活取值的序号。
+    位置才是判据，所以按声明序读成元组而不是集合——`SessionChannel = (web, robot, api)`
+    摘掉中间的 `robot` 会把 `api` 从 2 挪成 1，而同族的 `DocumentSource` 摘末尾的 `robot`
+    什么都不动，**同族两列答案相反**。
+
+    它顶掉了此前的 `test_status_enum_only_grows_at_the_end`：那条只钉 `ingest_job.status`
+    一族，`kind` / `role` / `source` / `platform` 四族没有等价守卫，且「只能变长」的写法
+    会把合法的末尾摘值一起拦掉。摘值另一半（库里已有被摘那一档的行 ⇒ 撞 1265）离线看不见，
+    仍由 `test_reverting_the_status_enum_lands_back_on_the_0001_definition` 的形状断言
+    与 `rules/migrations.md` 记的真库复核管。
+    """
+    histories = enum_histories(migration_ddl)
+    declared_by_model = enum_declarations(model_ddl)
+
+    for key in sorted(set(SCHEMA_0001_ENUMS) | set(histories) | set(declared_by_model)):
+        steps = histories.get(key, ())
+        terminal = _walk_enum_chain(key, steps, SCHEMA_0001_ENUMS.get(key))
+        model_values = declared_by_model.get(key)
+
+        if not steps:
+            raise AssertionError(
+                f"{key} 在模型侧声明了 {model_values}，整条迁移流里却读不到它的 ENUM 声明"
+            )
+        if steps[-1].kind == "drop":
+            assert model_values is None, f"{key} 的迁移史以撤掉收尾，模型侧却仍声明 {model_values}"
+        else:
+            assert model_values == terminal, (
+                f"{key} 的迁移终态是 {terminal}，模型声明的是 {model_values}："
+                "序号链走完了却没落到今天的定义上"
+            )
+
+
+def test_the_prefix_chain_reads_position_not_membership() -> None:
+    """量具自测：`ordinal_shift` 认的是**位置**，不是「值还在不在」。
+
+    用最小串而不是真实 DDL（与 `_WIDGET_*` 那批折叠器自测同一口径），要钉的是判据本身——
+    把它写成集合包含的话，下面 `insert` 与 `drop_middle` 两发都会绿，
+    而这正是读数 A-1 量到的那个失效形状。两发真实列的名字写在注释里，免得后人以为常量是编的。
+    """
+    session_channel: EnumValues = ("web", "robot", "api")
+
+    append: EnumValues = ("web", "robot", "api", "imap")
+    drop_tail: EnumValues = ("web", "robot")  # `DocumentSource` 摘末尾 robot 就是这一形
+    drop_middle: EnumValues = ("web", "api")  # `SessionChannel` 摘中间 robot ⇒ api 从 2 挪成 1
+    insert_middle: EnumValues = ("web", "bot", "robot", "api")
+
+    assert ordinal_shift(session_channel, append) is None, "末尾追加不该动任何存活序号"
+    assert ordinal_shift(session_channel, drop_tail) is None, "末尾摘值不该动任何存活序号"
+    assert ordinal_shift(session_channel, drop_middle) == 1, "摘中间值必须红，且红在第 1 号位"
+    assert ordinal_shift(session_channel, insert_middle) == 1, "插中间值必须红，且红在第 1 号位"
 
 
 def _downgrade_stream(step_from: str, step_to: str) -> list[str]:
@@ -1027,7 +1181,7 @@ _ADD_COLUMN = (
 _DROP_COLUMN = rf"op\.drop_column\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
 #: 原地改定义（0005 的 ENUM 末尾追加）。只取 (表, 列)：`type_` 是对象而不是字面量，按文本核对
 #: 会把 `sa.Enum(...)` 的换行与引号风格算进去，那是格式而不是语义——语义那一维由上面的
-#: 双流比对与 `test_status_enum_only_grows_at_the_end` 负责
+#: 双流比对与 `test_no_enum_column_moves_a_live_value` 负责
 _ALTER_COLUMN = rf"op\.alter_column\(\s*{_QUOTE}(\w+){_QUOTE}\s*,\s*{_QUOTE}(\w+){_QUOTE}"
 #: 约束级：`create_unique_constraint('name', 'table', [cols])` 与
 #: `drop_constraint('name', 'table', type_='unique')`。后者的第三个捕获组是 `type_`，

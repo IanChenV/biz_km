@@ -153,7 +153,7 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     22 表 / 262 列是 2026-12-13 在隔离栈的 `kb` 库上数出来的（21 张模型表的 261 列，加
     `alembic_version` 那一列），与 `tests/test_migrations.py` 离线比对的集合同一口径。
     `column_type` 逐字钉六值而不是判「含 rejected」——**顺序也是契约**（0005 只在末尾追加）：
-    插在中间离线侧由 `test_status_enum_only_grows_at_the_end` 挡，真库侧由这一条挡。
+    插在中间离线侧由 `test_no_enum_column_moves_a_live_value` 挡，真库侧由这一条挡。
     """
     version = str(session.execute(text("select @@version")).scalar_one())
     tables = int(

@@ -1,4 +1,4 @@
-# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 已交付）
+# P7 第二轮 · 拆掉 IM 层，自建组织与自建登录（进行中：步 A'-1 / A'-1b 已交付）
 
 > 上一轮：`docs/archive/p7-round1.md.2026-12-15.md`（P7 第一轮，**整轮作废并归档**，停在步 A）；
 > 再往前 `docs/progress/p6-round5.md`（P6 第五轮，2026-12-15 整轮收口）。
@@ -25,9 +25,10 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 ## 待办（规划于 2026-12-15，按步点名）
 
 - [x] **步 A'-1** 回滚 `8696ff2` 的全部行为改动 + `p7-round1.md` 归档 + 文档面改口 —— **已交付**（读数在下）
-- [ ] **步 A'-1b** 双流离线比对改成**对 ENUM 比有序元组**（全族，不是只 kind 那一族）；
-      落地后 `test_status_enum_only_grows_at_the_end` 成冗余，**同批摘掉**；
-      **判据不可跳**：改完故意把一个 ENUM 挪一位，确认这次它真的红（读数 A-1 已证明它此前不红）
+- [x] **步 A'-1b** 双流离线比对改成**对 ENUM 比有序元组**（全族，不是只 kind 那一族）—— **已交付**（读数在下）；
+      落地后 `test_status_enum_only_grows_at_the_end` 成冗余，已同批摘掉；
+      判据已跑：故意把一个 ENUM 挪一位，这次它**红了**（`test_no_enum_column_moves_a_live_value`），
+      而等价比对仍绿——盲区复现与修复在同一发实验里各拿到读数
 - [ ] **步 A'-2** schema 与配置全清：新建 `0006_im_layer_removed`（DROP 两表列 + 三枚唯一约束 +
       `user.source` 整列 + `knowledge_base.is_default` + `Platform` 枚举类 + `IdentitySource` 枚举类 +
       `Settings` 六项 `wecom_*`）；模型与迁移**必须同批**（事实：双流对拍让「删代码不删 schema」结构上不存在）；
@@ -53,7 +54,7 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 | 步 | 会红的闸 | 静默不红、全靠人核的 |
 |---|---|---|
 | A'-1 | `test_job_chain_closed` / `test_process_worker` 那几处集合与字面量；`test_migrations`（`0006` 删档后）；两条按 `set(JobKind)` 大小说话的守卫 | 台账归档、`README` / `progress` / `CLAUDE.md` 现状段 |
-| A'-1b | 新的有序比对本身（**要故意弄红一次复验**） | `rules/migrations.md` 那句「怎么证」的口径 |
+| A'-1b | 新的有序比对本身——**已故意弄红复验**：红只落在新闸，等价比对那侧当场复现了盲区 | `rules/migrations.md` 那句「怎么证」的口径（同批已改口）；`0005` 与两份 worker 用例里的四处旧名指针 |
 | A'-2 | 双流对拍（模型与迁移不同批必红）、`test_env_example.py`、枚举成员清点、`whoami` 泄露闸（若列动到） | `rules/migrations.md` 那批算术（**自己不红**）、`.env.example` 要用户生成 |
 | A'-3 | 无（纯文档） | `docs/api.md` 与代码同步那四处误标 |
 | B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
@@ -126,11 +127,14 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 步 A 的读数 A-1 已经量到：把一枚枚举值**同时**插进模型与迁移的 ENUM 中间，
 `test_migration_ddl_is_equivalent_to_model_ddl` 是**绿的**——折叠器只折迁移侧，两侧一起挪仍逐字符相等。
 本步把 `0006` 与那两条 kind 守卫撤掉后，**这个盲区回到未修状态**：
-仓里现在只剩 `test_status_enum_only_grows_at_the_end` 一条钉 `status` 列的增量位置，
-`kind` / `role` / `source` / `platform` 四族没有等价守卫。
+A'-1 落库那一刻，仓里只剩 `test_status_enum_only_grows_at_the_end` 一条钉 `status` 列的增量位置，
+`kind` / `role` / `source` / `platform` 四族没有等价守卫。（**这一句到下一格就不成立了**——
+步 A'-1b 已把那条单族守卫摘掉并换成全族链，见「步 A'-1b 的读数」第 3 节。留在这里不改成现在时，
+是因为它记的是 A'-1 收口时的实存状态，不是今天的清单。）
 
 **所以 A'-1 不是「修好了」而是「把探针撤了、病灶留着」**，这一句要写在读数里而不是留给下一位重新发现：
-步 A'-1b 修的是**比对本身**（对 ENUM 比有序元组，全族），修完以后 `status` 那条也成冗余、同批摘掉。
+步 A'-1b 修的是**比对本身**（对 ENUM 比有序元组，全族），修完以后 `status` 那条也成冗余、同批摘掉——
+**该步已按这句话交付**，兑现物与那次故意弄红的读数在下一节。
 根因不是偏好而是那条已在 `rules/migrations.md` 别处明写过的 doctrine 的反例——
 「归一化把真差异洗掉，比红得更早更糟」：这里被归一化掉的正是**取值顺序**。
 
@@ -155,8 +159,9 @@ AE 那一通的 5470 是「新增文档读端一族 + 去重窗口关掉」之�
 差额是按上面那三发逐条对上的，不是靠相等推出来的。这也是本节开头那句「要现量，不能拿 AE 的数顶」的兑现——
 现量确实量出了同一个数，而**如果当初直接顶上去，就永远不会知道它是不是巧合**。
 
-- 覆盖率数本步**不取**：`kb-round-closure` 要求取基线数那一通独占工作树，而 A'-1b / A'-2 还要动
-  `src/` 与 `tests/`。按轮取数排在收口那一格，登记在这里是为了别让它被读成「已验 98%」。
+- 覆盖率数本步**不取**：`kb-round-closure` 要求取基线数那一通独占工作树，而后面还有步要改被测面
+  （A'-1b 实际只动 `tests/`，A'-2 要动 `src/`）。按轮取数排在收口那一格，
+  登记在这里是为了别让它被读成「已验 98%」。
 - 受影响文件单跑（`test_migrations` / `test_ingest_keys` / `test_job_chain_closed` /
   `test_process_worker` / `test_api_documents_delete`）**157 passed**，7.80s。
 
@@ -176,3 +181,95 @@ AE 那一通的 5470 是「新增文档读端一族 + 去重窗口关掉」之�
   `|` 的行，GFM 在此处结束表格，于是紧随的 P7 / P8 两行渲染成正文而不是表格行。
   本步**没有**制造它（`git show HEAD:README.md` 里 P6 那格同形），也没有顺手修它——
   修要把 P0~P8 九格各自压回单行，属排版改动、与本步的撤销无关。登记给 A'-3 的文档面。
+
+## 步 A'-1b 的读数（2026-12-15，修的是比对本身）
+
+阶段 0 里唯一一处**改进而不只是撤销**的一格。计划 §10 三格里拍板的第一格（取 (ii) 全族修）在这里兑现。
+
+### 1. 落地形状：新增第二类闸，解析件单开一份
+
+- 解析件 `tests/migrations_enum_support.py`（**本步新建，217 行**）：读一侧 CREATE 里的 ENUM 声明序
+  （`enum_declarations`）、按流内次序读改写史（`enum_histories`）、算第一个序号变动的下标
+  （`ordinal_shift`）、逐字冻结 0001 那 21 枚（`SCHEMA_0001_ENUMS`）。
+  放 `tests/` 不放 `src/`：它是量具不是产品；`tests/` 下扁平同级 import 有先例（`from server_gate import …`
+  / `from eval_seed import …`），本文件照这条走而不是新造一个包。
+- 三条闸落在 `tests/test_migrations.py`：
+  `test_the_0001_enum_declarations_are_the_frozen_baseline`（0001 单独离线渲染 + **双向**对拍，
+  锚不许多也不许少——「不许改初始迁移」从此有可核对的代价而不只是一句劝告）、
+  `test_no_enum_column_moves_a_live_value`（沿链走完每列，**且**终态必须等于模型今天的声明）、
+  `test_the_prefix_chain_reads_position_not_membership`（量具自测：认位置不认成员集合，
+  与 `_WIDGET_*` 那批折叠器自测同一口径）。
+- 射程是**全族**：遍历 `SCHEMA_0001_ENUMS ∪ 流内出现的键 ∪ 模型声明的键`，不点名某一族。
+  这一条正是 (i) 窄修被否掉的理由——一族一条守卫会让「新加的那一列没人管」成为默认状态。
+- 两处**刻意报错而不是跳过**，与折叠器同一 doctrine（归一化把真差异洗掉，比红得更早更糟）：
+  `ALTER ... CHANGE`（同时改列名与取值序，这一份只判后者，接住它得先决定改名那一半归谁）、
+  把 ENUM 列 `MODIFY` 成非 ENUM（取值序不再是契约）。
+- `ordinal_shift` 用 `zip(..., strict=False)` 是**判据要求**不是偷懒：两串长度本来就可以不同
+  （末尾追加多一个、末尾摘值少一个），`strict=True` 会把两种合法形状当场判错。
+
+### 2. 判据：故意挪一位，这次它真的红
+
+一发实验同时拿到三件读数（临时 revision 两半同改：`SessionChannel` 中间插一枚 `bot`，
+**同时** `DocumentSource` 摘掉末尾的 `robot`——即 A'-2 打算做的那次合法摘值）：
+
+| 闸 | 结果 | 含义 |
+|---|---|---|
+| `test_migration_ddl_is_equivalent_to_model_ddl` | **绿** | 盲区复现，与归档里那条读数 A-1 同形（两侧一起挪 → 逐字符相等） |
+| `test_the_0001_enum_declarations_are_the_frozen_baseline` | 绿 | 它只管 0001，不欠这一族的行为——不是漏判 |
+| `test_no_enum_column_moves_a_live_value` | **红** | 红话逐字：`('qa_session', 'channel') 的第 1 号取值从 'robot' 变成 'bot'` |
+| 同批那发**合法末尾摘值** | 未被点名 | 新闸不过紧：A'-2 的 `DocumentSource.ROBOT` 摘得动 |
+
+首跑 `1 failed, 26 passed`；还原后 `uv run pytest tests/test_migrations.py -q` → **27 passed**
+（本步之前 25：−1 摘掉的单族守卫，+3 新增）。临时 revision 已删，
+`src/kb/db/models/enums.py` 走 `git checkout --` 还原，**本步零 `src/` 改动**——
+所以「故意挪一位」这件事只欠一枚从未入库的临时文件，没有污染过模型。
+
+### 3. 摘掉单族守卫，指针同批改道
+
+`test_status_enum_only_grows_at_the_end` 删除，两条理由叠加：它只钉 `ingest_job.status` 一族，
+而新闸走的是含同一列的同一条链（0001 五值串 → 0005 六值串）；且它写的是「只能变长」，
+会把 A'-2 要做的合法末尾摘值一起拦掉。`_STATUS_ENUM` 与 `_enum_values` **留着**——
+`test_reverting_the_status_enum_lands_back_on_the_0001_definition` 仍在用它们。
+
+四处按旧名说话的注释改道到新名字：`migrations/versions/0005_job_rejected_status.py` 两处
+（其中「插到中间是这条门禁唯一的盲区」改成「曾是」，并补一句「只追加一枚 rejected」现在由三处交集钉住）、
+`tests/test_workers_claim_mysql.py` 一处、`tests/test_mainline_stack_server.py` 一处、
+`tests/test_migrations.py` 内部注释一处。判据命令：
+
+```
+grep -rn test_status_enum_only_grows_at_the_end docs/ tests/ src/ migrations/ .claude/ CLAUDE.md README.md
+```
+
+收口后原始输出 7 行，其中一行是命令自身被 grep 到，**真命中 6 处**：本轮台账 3 处（待办那句、步 A'-1 第 4 节那句按时间点保留、本节自身）、
+`docs/progress/p6-round2-readings.md` 2 处（已收口轮次的冻结快照，规矩 25 的例外条款）、
+`tests/test_migrations.py` 的 docstring 1 处（写的就是「它顶掉了此前那条」）。
+**逐处都是「描述它已被摘掉」或历史读数，没有一处仍把它当活闸引用。**`CLAUDE.md` 那句因此改成不带具名旧闸的写法——活文档留一个不存在的测试名，
+下一位会去 grep 然后找不到。
+
+### 4. 基线数与量具边界
+
+- 全量 `uv run pytest -q` → **5472 passed / 20 skipped / 63 warnings（81.39s）**，那一通独占工作树（规矩 24）。
+  与 A'-1 那通 5470 的差额 **+2 恰好等于本步的 ±**（摘 1 加 3），逐条对得上；
+  所以这不是「同数不同因」那一族——它是能对账的差额。
+- `make lint` 绿；`make fmt` 只重排本步这两份文件（370 files unchanged 起步），无顺带改动既有代码。
+- **`make type` 绿但射程不含本步改动**：那条命令是 `uv run mypy src`，181 个文件全在 `src/` 下。
+  新落的 `tests/migrations_enum_support.py` 与改过的 `tests/test_migrations.py` **没被类型检查过**。
+  别把「type 绿」读成「新解析件已过 mypy」。
+- 覆盖率数本步**仍不取**（同 A'-1 第 5 节那句：按轮取数排在收口那一格）。
+
+### 5. 未验 / 在册（别读成已全部钉住）
+
+- **离线看不见的一半没扩**：互为前缀放过末尾摘值，而库里若已有被摘那一档的行会撞 1265——
+  那一半仍由降级那条形状断言 + 真库复核管（口径在 `rules/migrations.md`）。
+- **`server_default` 的字面序仍不判**：两侧同改同样被等价比对洗掉，与 ENUM 同族而没进这一格。
+  `SET` 类型列**目前不存在**（判据 `grep -rn "SET(" migrations/versions/` 零命中），所以计划里那句
+  「覆盖不到的族（SET、`server_default` 的字面序）」现在只剩后一件。
+- **链上「无 0001 基线的列，第一步必须是声明」那一支今天是死路径**：全部表都在 0001 建、
+  后续 revision 只 ADD 非枚举列，所以那条断言一次都没被真走过，也就没有用例钉它。
+  上面第 2 节那次变异也没经过它（挪的是已有列）。这是本步留在量具里的一处「写了但没被兑现过」。
+- **`tests/test_migrations.py` 现在 1341 行**，超出用户级 800 行上限（A'-1 收口时已 1187 行，
+  本步净 +154 把它推得更远）。解析件单开一份正是为了不再继续加厚它，但**拆分本身没做**——
+  按「等价比对 / 枚举序 / 降级形状」切三领会牵动既有夹具与 docstring 的互相指认，属独立一格，
+  登记不顺手修。
+- 本步零 `src/`、零 API 面、零迁移：head 仍是 `0005_job_rejected_status`，
+  所以 `docs/api.md`、`_COMMIT_QUOTA` / `_CALLS` 那族门禁**不牵连**（不是漏了，是没有）。

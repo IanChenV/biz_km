@@ -24,9 +24,13 @@ Create Date: 2026-12-12
    但 table_id 变了（1140 → 1141，物理上换了一张表）。**规矩一条不改**，改的只是它便宜的程度。
    枚举成员的**书写序因此是物理契约**，
    与 `db/models/enums.py:JobStatus` 的成员序必须一致——这一点由 `tests/test_migrations.py` 的
-   双流比对钉住（ENUM 定义两侧逐字符相等），不靠人眼。**「插到中间」是这条门禁唯一的盲区**：
-   模型的 CREATE 与本文件的 MODIFY 会一起改掉，两侧照样逐字符相等，而库里已有行的序号被挪了。
-   所以另钉 `test_status_enum_only_grows_at_the_end`，拿 0001 渲染出的旧串做基线比对增量位置。
+   双流比对钉住（ENUM 定义两侧逐字符相等），不靠人眼。**「插到中间」曾是这条门禁唯一的盲区**：
+   模型的 CREATE 与本文件的 MODIFY 会一起改掉，两侧照样逐字符相等，而库里已有行的序号被挪了
+   （2026-12-15 量到这个盲区，读数在 `docs/archive/p7-round1.md.2026-12-15.md` 的读数 A-1）。
+   它现在由同文件里的 `test_no_enum_column_moves_a_live_value` 按**互为前缀**挡：本文件那枚
+   MODIFY 走的就是同一条链（0001 的五值串 → 本 revision 的六值串），末尾追加放过、挪中间红。
+   「只追加一枚 `rejected`」这件事因此不再靠一族一条守卫，而是被三处交集钉住：下面那两组
+   逐字冻结的字面量、双流比对（模型终态必须与本 revision 落到同一个串）、以及上面那条前缀链。
 2. **两版取值集合冻结在本文件里**，不 import `JobStatus`（与 0001–0004 都不引 `kb.*` 一致）。
    引用活枚举等于让「今天代码里有哪些成员」改写历史：日后加一个成员，从没跑过 0005 的新库会把
    它一并加进这道从未被评审的 ALTER，于是两个不同时刻建出来的库定义不同，且没有地方说这件事。
@@ -94,7 +98,7 @@ depends_on: str | Sequence[str] | None = None
 #: 一个 `JobStatus.XXX`，一个从没跑过 0005 的新库会把它一并加进 0005 的 DDL 里——那道 ALTER 从未
 #: 被评审过，而两个不同时刻建出来的库定义不同，没有任何地方会说这件事。冻结之后同一件事变成
 #: 门禁红：模型的 CREATE 有 6 个值、迁移侧最后落到的定义只有 5 个，`test_migrations.py` 立刻不认
-#: （新值只可能追加在末尾这一维由 `test_status_enum_only_grows_at_the_end` 单独钉）。
+#: （新值只可能追加在末尾这一维由 `test_no_enum_column_moves_a_live_value` 按前缀链钉，全族同一条）。
 _PREVIOUS_VALUES = ("pending", "running", "succeeded", "failed", "canceled")
 _REJECTED_VALUES = (*_PREVIOUS_VALUES, "rejected")
 
