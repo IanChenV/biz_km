@@ -152,16 +152,17 @@ make env-example # 由 Settings 反向生成 .env.example
 ## 现状
 
 **P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 已交付**（替身级 + 一笔真库读数，
-基线 **5470 passed / 1 failed / 21 skipped**：唯一那发红是
-`test_env_example.py::test_the_committed_template_matches_the_generator`，等用户跑 `make env-example`
-（`.env.example` 只由它生成、对我禁写），**不是待修的代码**。与上一格 A'-1b 那通（5472 passed / 20 skipped）
-的差额按 `+6 −2 −1 −4 −1` 逐条对上——`tests/test_migrations.py` 27→33（新闸与量具自测）、
+基线 **5471 passed / 0 failed / 21 skipped**：中途那一通曾量 **5470 / 1 failed**，唯一那发红是
+`test_env_example.py::test_the_committed_template_matches_the_generator`——等的是**用户跑
+`make env-example`**（`.env.example` 只由它生成、对我禁写），**不是待修的代码**，模板重生成后转绿。
+与上一格 A'-1b 那通（5472 passed / 20 skipped）的差额按 `+6 −2 −1 −4` 逐条对上——
+`tests/test_migrations.py` 27→33（新闸与量具自测）、
 `tests/test_db_identity.py` 12→10 与 `tests/test_db_ops.py` 20→19（撤掉的用例其对象已不存在）、
-`tests/test_env_example.py` 摘掉四枚 `wecom_*` 凭据位、那一发从 passed 挪进 failed；
-skip 的 +1 是新真库文件的模块级跳过。**三格都量到 5470 passed 而原因各不相同**：A'-1 那通讲的是
-「摘掉步 A 新增的三发」，A'-1b 是「摘 1 加 3」落到 5472，本通是「5472 + 6 − 7 − 1」；
-它与下面 P6 第五轮步 AE 的两个数逐字相同也**不是回归**——别读成「回到 AE 基线」，
-两次独立测量撞同一个数是巧合，对账写在台账 A'-1 第 5 节与 A'-2 第 8 节；台账 `docs/progress/p7-round2.md`）。
+`tests/test_env_example.py` 摘掉四枚 `wecom_*` 凭据位；skip 的 +1 是新真库文件的模块级跳过。
+**三格三个数、成因各不相同**：A'-1 是 5470 / 20（摘掉步 A 新增的三发），A'-1b 是 5472 / 20（摘 1 加 3），
+本通是 5471 / 21。A'-1 那个 5470 与下面 P6 第五轮步 AE 的两个数逐字相同**不是回归**——
+别读成「回到 AE 基线」，两次独立测量撞同一个数是巧合，
+对账写在台账 A'-1 第 5 节与 A'-2 第 8 节；台账 `docs/progress/p7-round2.md`）。
 这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
 「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
 通讯录同步、变更回调、机器人入口**整族作废**，不是延后、不是换一家。P7 第一轮（原「企微通讯录同步先行」）

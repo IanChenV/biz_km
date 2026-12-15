@@ -34,8 +34,8 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
       `Settings` 六项 `wecom_*`）；模型与迁移**必须同批**（事实：双流对拍让「删代码不删 schema」结构上不存在）；
       `DocumentSource.ROBOT` 可摘（末尾）、`SessionChannel.ROBOT` **不许摘**（在中间）—— **已交付**（读数在下）。
       同批另修掉第二处盲区（折叠器把被 DROP 的列在**模型侧**也一起裁掉，见第 2 节）。
-      真库六发已在 scratch 库 `kb_p7r2` 跑绿并四发变异复验；**唯一没兑现的是 `make env-example`**
-      （`.env*` 对我禁写禁读，那一发红是待用户跑，不是待修代码）
+      真库六发已在 scratch 库 `kb_p7r2` 跑绿并四发变异复验；`make env-example` **已由用户跑过**
+      （`.env*` 对我禁写），那一发转绿，**本步最终基线 5471 passed / 0 failed / 21 skipped**
 - [ ] **步 A'-3** 文档面：`rules/acl.md` 权限来源改口 + 离职那笔债从「以后的事」变「本轮必须判」；
       `rules/http-entry.md` 的 `identity_source` 加第三档；`rules/migrations.md` 那批被钉死的算术
       （表数 / 列数 / 外键数 / 索引出行 / 「最宽索引」那句）**全部过期且自己不红任何东西**，要重算重跑；
@@ -57,7 +57,7 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 |---|---|---|
 | A'-1 | `test_job_chain_closed` / `test_process_worker` 那几处集合与字面量；`test_migrations`（`0006` 删档后）；两条按 `set(JobKind)` 大小说话的守卫 | 台账归档、`README` / `progress` / `CLAUDE.md` 现状段 |
 | A'-1b | 新的有序比对本身——**已故意弄红复验**：红只落在新闸，等价比对那侧当场复现了盲区 | `rules/migrations.md` 那句「怎么证」的口径（同批已改口）；`0005` 与两份 worker 用例里的四处旧名指针 |
-| A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError` + 模板对拍仍等用户跑 `make env-example`）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
+| A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError`；模板对拍那一发在用户跑完 `make env-example` 后转绿，见第 8 节末）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
 | A'-3 | 无（纯文档） | `docs/api.md` 与代码同步那四处误标 |
 | B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
 | C' | `test_job_chain_closed` 根集、`test_api_docs` | 闭包深度上限与环检测的边界条件 |
@@ -474,6 +474,18 @@ cd /tmp/x && PYTHONPATH=src <仓内 venv>/bin/python -m pytest \
 = 5470 passed / 1 failed，skip 20 → 21（新文件的模块级 skip）
 ```
 
+**用户跑完 `make env-example` 后复测（同日，工作树只多那一枚模板）**：
+`uv run pytest tests/test_env_example.py -q` → **43 passed**，全量 →
+**5471 passed / 0 failed / 21 skipped / 63 warnings / 80.06s**。
+所以本步的**最终基线是 5471 / 0 / 21**，上面那通 5470 / 1 是「模板还没重生成」中间态的数——
+两个数都留着，因为差额 `+6 −2 −1 −4` 恰好算到 5471，那枚 −1 只是同一发从 passed 挪进又挪回 failed 之外
+的一项，**别把它读成一次回归**。模板改口的内容与生成器 dry-run 一致（66 键 → 60 键，
+新文本零 `wecom`），所以这一格没有手工维护模板（`.env.example` 只由 `make env-example` 生成，那条纪律没破）。
+
+提交次序上也留一笔：`fb56248`（45 文件，**带那一发已知红**）先落，模板随后单独一枚 `chore:`。
+按「提交前始终在本地进行测试」的字面读法前者是不合格的，此处按「红的归因已写明是待用户跑、
+不是待修代码」处理——**这是判断，不是既有口径**，若判错该改成 amend 或先等模板。
+
 `make lint` 绿；`make type` 的射程**不含 `tests/`**（那条命令是 `mypy src`），
 所以本步新增两份测试文件**没被类型检查过**——同 A'-1b 第 4 节那句，别把「type 绿」读宽。
 
@@ -496,8 +508,8 @@ cd /tmp/x && PYTHONPATH=src <仓内 venv>/bin/python -m pytest \
   ```
 - **`test_mainline_stack_server.py` 的四个字面量是继承来的**（第 5 节）：出处是 `kb_p7r2`，
   不是四样前置齐备的那座隔离栈。那一档本步**没跑**。
-- **`.env.example` 未重生成**（等用户跑 `make env-example`，那一发红就是它）。
-  连带一句要留在册面：老部署的 `.env` 里那六行 `wecom_*` 不会自己消失，pydantic-settings 默认忽略未知键，
+- **`.env.example` 已由用户跑 `make env-example` 重生成**（那一发转绿，读数见第 8 节末）。
+  仍要在册面留着这句：老部署的 `.env` 里那六行 `wecom_*` 不会自己消失，pydantic-settings 默认忽略未知键，
   所以它们是**静默在场**——`config.py` 那段说明是唯一的记号，没有闸会红。
 - **第 2 节那处折叠器盲区修的是判据，不是全清**：`DROP COLUMN` 之后模型侧仍声明 → 现在红；
   但「模型侧改了列名而迁移只 DROP 旧名」这类**改名**形状今天仍不在射程内
