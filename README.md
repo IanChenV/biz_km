@@ -557,9 +557,14 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 与第五通的差额 **+4 发用例 / +12 条语句而缺行一字未动**，来自复核落的三处写侧行为修正——
 **它是新基线不是漂移**，别拿两代数互相顶。
 上一格 B' 是 5581 / 1 / 22（14647 句缺 326），C' 按第五通基线那 +256 正好等于替身级新用例枚数
-（四通那组是 +252；判据 `uv run pytest tests/test_api_roster.py tests/test_roster_departments.py tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --no-cov` → 256，而同样四份文件 `grep -c '^def test_'` 相加是 187——差额 69 来自参数化，两条判据不通用）。
+（四通那组是 +252；判据 `uv run pytest tests/test_api_roster.py tests/test_roster_departments.py
+tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --no-cov` → 256，
+而同样四份文件 `grep -c '^def test_'` 相加是 187——差额 69 来自参数化，两条判据不通用）。
 那**唯一一发红的是 `tests/test_env_example.py` 的模板对拍**，等的是用户跑 `make env-example`
-（`.env.example` 只由它生成、对我禁写），**不是待修的代码**。
+（`.env.example` 只由它生成、对我禁写），**不是待修的代码**。**（2026-12-17 追加：用户跑过之后
+那一发转绿，同树第七通是 5838 passed / 0 failed / 23 skipped / 98%，15140 句缺 331；
+`src/` 与 `tests/` 一字未动，所以 +1 passed 与 −1 failed 是同一发。上面那句「等的是用户跑」
+是 12-16 两通的读数，按追加式保留。）**
 三个数一起读，且**取数那一通必须独占工作树**——改动落在测量中途，coverage 会把整张行表错位并
 伪造出一笔回归。基线数的 canonical 在当前轮台账 `docs/progress/p7-round2.md`，
 本文这个数字只是抄一份好读，不主张自己是最新。
