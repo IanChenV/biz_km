@@ -151,23 +151,25 @@ paths:
   （**装配期不是请求期**：每请求一条会让它一分钟出现几百次，然后就等于没有）、
   以及清单 7 那条「跨租户 user_id 与查无此人文案逐字相同」。P7 换真登录时换的是**凭据来源**，
   本接缝不动。CIDR 白名单本轮不做（真网关还没定），文档要求部署在不可直接公网访问的位置。
-- **`identity_source` 的第三档 `session`：已定案，未落地**（2026-12-15 步 A'-3c 登记；兑现方是本轮步 B'）。
-  今天这份 Settings 只有两档——`disabled`（默认，**不看头**）与 `trusted_headers`（开发期接缝，
-  也是永久的网关部署契约，**不是**「等真登录来了就删的临时件」，否则连带要重做
-  `warn_trusted_identity` 那套告警与它的变异复验）。第三档按上面那句「换的是凭据来源、接缝不动」加：
-  凭据换成服务端会话（HttpOnly Cookie），**不用 JWT**——这个产品刚在「撤销立刻可见」上花过本钱
-  （步 R 量过真 standalone 的撤后窗口、步 AC 给墓碑立了唯一写者），而 JWT 撤不回；
+- **`identity_source` 的第三档 `session`：已定案（2026-12-15 步 A'-3c）→ 已落地（2026-12-16 步 B'）**。
+  登记那一天这份 Settings 只有两档——`disabled`（默认，**不看头**）与 `trusted_headers`（开发期接缝，
+  也是永久的网关部署契约，**不是**「等真登录来了就删的临时件」）。第三档按上面那句「换的是凭据来源、
+  接缝不动」加：凭据换成服务端会话（HttpOnly Cookie），**不用 JWT**——这个产品刚在「撤销立刻可见」上
+  花过本钱（步 R 量过真 standalone 的撤后窗口、步 AC 给墓碑立了唯一写者），而 JWT 撤不回；
   `ActorContext` 装配、`_unknown_user` 那条不可枚举防线、`_CALLS` 那批端点门禁与 `whoami` 的键集闸
-  **全部原样复用**，不重写。三条落笔时要钉住，缺一就变成静默形状：
-  ①**默认值不动**——加档不等于放开，不显式配置的部署仍是一律 401（红在请求上而不是红在配置上，
-  所以 `README` 起栈一节与按档位各写一句的告警必须同批改，属步 A'-3e / 步 B'）；
-  ②**登录期与运行期的判据是故意不对称的**——定案 3 那句「绝不重复查询层已经做过的裁决」管的是
-  运行期，登录期**必须**判「这行在不在、口令对不对、走没走」，
-  不写清这个分工日后一定有人去「统一」掉它；
-  ③登录**要写会话行**，所以它只能走既有的 `get_session` 通路、服务层只 flush——
-  `tests/test_app.py::_COMMIT_QUOTA` 把 HTTP 侧提交点钉在**恰好两处**，开第三处是**重新裁决规矩 5**，
-  不是写代码的事。另外仓内零限流，而 scrypt 本机单次 0.074s（同时是 DoS 放大系数），
-  本轮裁决是**不落限流**、改为写死「界面与进程不得直接暴露公网」并把这笔债点名留在 `CLAUDE.md`。
+  **全部原样复用**，一字未动（兑现读数见下面「自建登录与服务端会话」那一节）。
+  当年钉的三条落地时都成立，逐条补它的现量：
+  ①**默认值没动**——`disabled` 仍是默认，加档不等于放开，红在请求上而不是红在配置上。
+  A'-3c 那句「按档位各写一句的告警必须与 `README` 起栈一节同批改」兑现成
+  `warn_identity_source`（**函数名从 `warn_trusted_identity` 改过**：旧名说的是「我们信了客户端自报」，
+  `session` 档信的是我们自己签出去又读回来的行，两档警告内容不同，留旧名等于让读日志的人以为同一件事。
+  `trusted_headers` 那一句**逐字保留**，所以它的既有变异复验不必重做）；
+  ②**登录期与运行期故意不对称**——`resolve_actor` 在 `session` 档同样不判任何身份事实，
+  一张现役票 + 一个已离职的人走的是那句 **403 不是 401**，判据仍只有 `principals_for_user` 一处；
+  ③**零新提交点**——登录走既有 `get_session`、服务层只 flush，
+  `tests/test_app.py::_COMMIT_QUOTA` 那两处配额**未改也未红**。
+  仓内零限流这条没变：scrypt 本机单次 0.074s（同时是 DoS 放大系数），本轮裁决仍是
+  **不落限流**、改为写死「界面与进程不得直接暴露公网」并把这笔债点名留在 `CLAUDE.md`。
 - **身份接缝的唯一性靠类型兑现**（定案 3）：端点拿到的只有 `ActorDep`（一个 `ActorContext`），
   拿不到裸身份头。想绕过必须显式去读 `request.headers`，那一行在 review 里看得见。三条会写歪的：
   **形状闸排在查询之前**（`principals_for_user` 对非正 id 报 403，放它过闸就把客户端写法问题
@@ -185,7 +187,8 @@ paths:
 - **身份头出现多次一律 422，不当「取第一条」处理**（`api/identity.py:_identity_value` 用
   `getlist` 量长度，2026-12-12 补）。`Headers.get` 取**第一个**匹配（fastapi 0.165.2 + starlette
   1.10.0 实测），所以网关若是**追加**而不是覆盖，客户端抢先塞一条 `x-user-id` 就挑走了身份。
-  `warn_trusted_identity` 那句把「网关负责覆盖」当成部署前提，而接缝自己不验证它——`whoami` 时代
+  `warn_identity_source` 的 `trusted_headers` 那一句把「网关负责覆盖」当成部署前提，而接缝自己不验证
+  它（步 B' 起这一族按档位各写一句，函数换了名字）——`whoami` 时代
   这只是看错计数，`POST /v1/documents` 起它写进 `document.created_by` 与 `owner_dept_id`，
   **归属伪造事后不可追**。判据按**次数**不按「第一条能否解析」：两条就拒，哪怕第二条是垃圾
   （实测旧写法下 `x-user-id: 3` + `x-user-id: zz` 仍拿到 200，第二条连合法性都不查）。文案里
@@ -280,9 +283,7 @@ paths:
   吐 `refs` 或部门名等于交付一个「拿一次请求枚举某人部门与标签集合」的接口——那与本轮刻意挡住的
   可枚举性同形。计数够回答「他为什么看不到这篇」的**前半句**，后半句要的是后台的授权链路。
   它同时也是唯一能在真 MySQL 上把「头 → 主体集」整条链跑一遍而**不留脏数据**的形状。
-- **本轮仍零生产消费者的（不是遗漏，是范围）**：`RequestMeta`（`ip` / `user_agent` 两列已在
-  `audit_log` 上、零迁移，缺的是「写审计的那一轮」，`ledger.py` 的 commit 时点因此仍是
-  **契约而非既成事实**）、`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7。
+- **本轮仍零生产消费者的（不是遗漏，是范围）**：`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7。
   **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳当时没注册也没有生产者；
   **同日步 K 更新**：两个调用点（另一个是 `services/ingest/intake.py`）且五个 kind 全部注册，
   本项**从这份清单里划掉**——授权写端与通讯录回调仍缺，那是「改权限」那一侧，口径见
@@ -299,6 +300,18 @@ paths:
   （加 `on_delta=` 即可，返回类型不用改。**步 P 已落**，见下面问答流式端点一节）、metrics 端点、
   认证 / 限流 / CORS 中间件。`services/agent/ledger.py` 那句「commit 时点由 `core/db.py` 的 `session_scope`
   说话」本轮已改指 `core/db_sync.get_session` 与 `workers/loop.run_once`。
+  **2026-12-16 步 B' 从这份清单里划掉两项，并否证原句里的一处因果。**
+  划掉的是 `RequestMeta`（原话「`ip` / `user_agent` 两列已在 `audit_log` 上、零迁移，缺的是
+  『写审计的那一轮』」——那一轮就是步 B'：`api/auth.py` 是 `audit_columns()` 今天的**唯一**生产
+  调用方，现量 `grep -rn audit_columns src/` 只有定义与那一处）与「认证」（第三档 `session` 已落地，
+  见下面「自建登录与服务端会话」那一节）。**清单里没划掉的是限流与 CORS**——限流本轮明令不落，
+  CORS 至今零客户端会需要（还没有浏览器面）。
+  被否证的是那句的**因果**那一半：原文写「`ledger.py` 的 commit 时点**因此**仍是契约而非既成事实」，
+  而那句的成因从来是「生产里还没有任何端点走 `record_tool_traces`」（那张图没有路由，
+  步 A'-3d 量到过同一条），与 `RequestMeta` 有没有消费者无关——**两件不相干的事被一个「因此」
+  焊在了一起**，于是其中一件兑现时会把另一件一起读成兑现。步 B' 之后 `audit_log` 有了写者而
+  `record_tool_traces` 仍没有调用端点，所以「契约而非既成事实」对 `ledger.py` **依旧成立**，
+  只是它从此只由自己那条理由撑着。
 - **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈
   （`KB_STACK_PREFIX=kbp6` + `COMPOSE_PROJECT_NAME=kbp6` + 临时端口 13316/16386 + 一次性生成的
   凭据只存在于一个 umask 077 的临时 env 文件里；输出全程按口令 sed 脱敏）。用完
@@ -884,6 +897,165 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   per-owner 可见性（与 `api/jobs.py` 同一取舍，收窄属后续轮且要三处一起）；重解析（`REINDEX_ALL`
   连 handler 都没有）；**以及一条不许写的话**——真库那两格只证「两端各自真的持锁」，
   **别读成「死锁已排除」**，激活 / 软删写端与 hop INSERT 的交错仍未量（第四轮同一条裁决）。
+
+### 自建登录与服务端会话（P7 第二轮 步 B'：`core/credentials.py` + `services/auth/` + `api/auth.py` + `db/models/auth.py` + 迁移 `0007_auth_session`）
+
+这一节管的是「**进来的这个人是谁**」，与 `rules/acl.md` 那六条定案（「他能看什么」）是两层。
+分层判据是一句话：**登录只判「进不进得来」，从不判「够不够格」**——`user.role` 不在这一层读
+（读它的唯一生产通路是 `services/acl/guards.py:require_grant_admin`），把角色读进登录就是
+第二份真值来源。B' 兑现的是**凭据来源**：`api/identity.py` 接缝、`ActorContext` 装配、
+`_unknown_user` 那句不可枚举防线、既有端点门禁全部原样复用，一行语义都没换。
+
+- **登录期与运行期的判据故意不对称**，两半各自对应一种写歪：运行期**绝不**重复查询层裁决
+  （定案 3——接缝不判存在性、不判离职、不判租户归属，那些住在 `services/acl`），
+  登录期**必须**判口令与「这行还能不能用」。写歪的形状是把接缝扩成第二份 ACL：
+  一张现役票 + 一个已离职的人，走的是 `principals_for_user` 那句 **403**，不是 401。
+  403 说「身份清楚了但无权」，把这条压成 401 就是宣布「票本身无效」，而下一次登录照样成功。
+- **六支凭据拒登逐字同句**（租户查无 / 租户状态认不出 / 租户停用 / 用户查无 / 有账号无凭据 /
+  口令不对）。措辞里**不含租户字样**——把「租户」写进文案等于宣布「这一支是租户那一半错了」，
+  而六支合并的全部意义就是让客户端分不出是哪一支。**别照任何一句话数枚数**，判据是量具：
+  `grep -oE 'reason="[a-z_]+"' src/kb/services/auth/login.py | sort -u`
+  （数的是 `_deny` / `_deny_refused` 的入参，`_stop_reason` 那五档走的是另一条 `return` 分支，
+  不在这条 grep 里，也不该在）。
+- **每一次拒登恰好跑一次 scrypt**，含「用户查无」那一支（拿 `DUMMY_PASSWORD_HASH` 兜）。
+  钉法是数 `verify_password` 的调用次数而不是断状态码——**断状态码挡不住「少算一次」**，
+  而少算一次的症状不是报错，是「不存在的账号快、存在的账号慢」，响应时间本身成了账号枚举器。
+  `DUMMY_PASSWORD_HASH` 必须是**合法的现行串形**（写成垃圾串 ⇒ 那一支悄悄变快，
+  而只有 `tests/test_core_credentials.py` 拦得住）。
+  参数（`SCRYPT_N=2**15, R=8, P=1, DKLEN=32, SALT_BYTES=16, MAXMEM=128MiB`）**不许为迁就测试调小**：
+  本机单次 0.074s，**生产机未量**；默认 `maxmem` 32MB 会被 OpenSSL 当场拒绝，这是参数表里
+  唯一一个「不写就静默起不来」的项。串形自描述（`scrypt$n$r$p$salt$hash`），所以旧参数串
+  仍可验——轮换的前提是这个，不是「以后加一列」。
+- **停权那一支是全仓唯一一支故意不同句的 401**（`account_stopped`），且**排在口令校验之后**。
+  它与上一条看着矛盾，是一件事的两半：只有已经证明自己知道口令的人才听得到「账号已停用」——
+  他不属于枚举者，是本人或已沦陷的凭据，而后一种情况下运维要给出的恰好是「找管理员」而不是
+  「再试一次」。判据是**五档**：`deleted_at` / `left_at` / `status=left` / `status=disabled`
+  四条账面痕迹，加一档「`status` 的值认不出」的兜底（真 MySQL 上 `mysql.ENUM` 把成员外的值
+  静默折成空串，空串正好落进这一支）。优先级是刻意的（`deleted_at > left_at > status`），
+  成因不同：删除是墓碑、离职是时间戳、停用是档位，运维要看「这行被谁怎么停的」；
+  对客户端五者共用一句话，所以这里不需要为不可枚举做任何折让。**两侧都是「四条痕迹 + 一档兜底」**——
+  读侧 `services/retrieval/principals.py` 那句「四条痕迹」数的也是账面写法，别把「四」读成上限。
+- **裁定是「拒登 + 撤销现役会话」，后半句的实现位置被挪了，这一句必须写明否则后来人会以为它在跑**：
+  撤销落在**写停权的那一刻**（步 C' 的停用端点、步 D'），不在登录路径上。两条理由缺一条挪动都不成立：
+  *机制*——`core/db_sync.py:get_session` 在异常路径回滚（有用例钉着：
+  `tests/test_core_db_sync.py::test_a_failing_request_rolls_the_flushed_write_back`），
+  所以登录期写在 `raise` 之前 flush 过的东西**随异常一起消失**；要让它持久只有开第三处提交点
+  （翻案规矩 5，本步明令不做）或让端点对这一支不抛而 `return error_envelope`——后者今天
+  **不红任何闸**（`test_the_error_tables_covers_every_declared_code` 按全局声明集合比，不按端点追
+  可达性），而「不红任何闸」正是不能选它的理由：它把 401 劈成 raise 与 return 两种机制，
+  其中一种没有东西钉着。*语义*——**登录期撤销在时间上就是错的**：已离职的人不会再来登录，
+  「等他自己敲门」对绝大多数离职者一次都不触发。代价点名：库里会留着「停权者的一张现役票」到自然过期，
+  今天兜住它的是读侧（四档停权逐次重判回 403），所以撤销是**账面整洁 + 纵深，不是承重墙**。
+  由此 `services/auth/sessions.py` 这一格**不交付** `revoke_all_active_for_user`——
+  一个只有「未来的调用方」的库函数正是本轮点名要销的那笔债。
+- **Cookie 五格属性里两格不可关**：`HttpOnly` 与 `SameSite=Lax`（关掉任何一格都让本节的 CSRF
+  口径失去意义）；`Secure` 由 `auth_cookie_secure` **可关**，默认 True，唯一的合法关闭理由是
+  本机 http 冒烟。`Path=/`、`Max-Age=ttl`。**没加 `__Host-` 前缀**——它在 http 下被浏览器直接丢掉，
+  等于把默认的本机联调弄坏；登记为在册收紧项而不是遗漏。**清除时的属性必须与签发逐字对齐**
+  （`Path` 与 `Domain` 不对齐时浏览器视作另一枚 cookie，症状是「退出了但下一发还是 200」，
+  且不报错）。
+- **`kb_session` 出现多次一律 422，且判据只有一份**：`api/identity.py:session_cookie_of`
+  同时被登录/登出（撤哪一张）与接缝（认哪一张）调用。**不走 `request.cookies`**——它是个字典，
+  同名静默留一格，且 starlette 只从**第一个** `Cookie:` 头构造它（多条头的后一半直接看不见）；
+  两条都是客户端可控的排序，症状是「我们认了排在前面的那一张」，与 `_identity_value`
+  数身份头次数挡的是同一件事。登录那一支认第一条、运行期认第二条，是这一族最安静的坏法——
+  两半各自都有用例，全绿。切分只在一条前提下成立：签出的值是 `secrets.token_urlsafe` 的输出
+  （不含 `;` `=` `"` 与空白），**换熵源或换编码要回来改这里**，那是一次会静默改变「哪张票算数」的改动。
+- **库里只有摘要**：`token_digest` 存 SHA-256(raw) 十六进制，明文 43 字符只在签发那一发的
+  `Set-Cookie` 里出现一次。取向与 `user.phone_digest` 一致——**库里没有「看到就能用」的东西**：
+  备份、从库、运维的 `SELECT *`、以及 `audit_log` 里将来被顺手记进去的任何一个字段，
+  都不该等于交出一把现役钥匙。代价点名且必须连读：因此**不能按人列出他的现役会话**（无原文可反推），
+  而那才是「登出所有设备」的真正形状。本轮两个决定因此是同一个决定的两半——
+  不交付「按人全撤」，也不交付「取全部现役会话」的读端（`token_digest` 那条**全表唯一**索引为点查而建，
+  开列表通路等于让「谁在做撤销」多一个可读面）。与「不扩 `ClaimedJob`」同类取舍：**签名形状先于便利**。
+- **`UserSession` 不带 `SoftDeleteMixin`**：撤销走 `revoked_at` + `revoke_reason`。
+  墓碑那一族说的是「这行曾经存在、权限要能回溯」，一张用过的票说的是「它被作废了，且作废要留时间戳
+  与原因」，合成一列的下场是「撤销原因」无处安放。`revoke_reason` 是**普通 `String(32)` + 模块常量**
+  （`logout` / `departed` / `disabled`），**不新建 ENUM**——新枚举列会进 A'-1b 那三条有序链闸的射程
+  且只能末尾追加，这一格不值得为三个字符串扩比对面。
+- **用户名大小写折叠：那条唯一键在 MySQL 上不分大小写，两侧 `func.lower()` 是必需的。**
+  2026-12-16 在 `kb_p7r3`（MySQL 8.4.13.1）现量：`alice` 之后建 `ALICE` ⇒ **1062**，
+  撞 `uq_user_tenant_username`；`user.username` 的 collation 是 `utf8mb4_0900_ai_ci`。
+  **这条读数是判掉 §「加不加 `LOWER()`」的依据**：SQLite 区分大小写，把两处 `func.lower()` 删掉
+  替身级**照样全绿**——只有真库能告诉你是「两个人共用一个账号」还是「两个账号」。
+  同一族的第二条真库读数：`_read_user("alice   ")` 回 None（`utf8mb4_0900_ai_ci` 是 **NO PAD** 族，
+  尾部空格参与比较）⇒ 登录侧那句 `strip()` 是**承重**的，不是整洁。
+  **已知且接受的代价**：谓词写成 `LOWER(username) = LOWER(%s)` 之后
+  `uq_user_tenant_username` 的**第二段用不上**，索引退化成「按 `tenant_id` 前缀扫该租户的用户」。
+  登录是低 QPS 端点，而同一发请求里那 0.074s 的 scrypt 比一次租户内索引扫描贵几个量级——
+  换回索引的写法是让两引擎的等值语义不同形，那笔账更贵。
+- **零新提交点、零新行锁，且这两条各自有机器钉**：`tests/test_app.py::_COMMIT_QUOTA`
+  那两处配额**未改也未红**（新文件配额 0）；`_TRANSACTION_QUOTA`（`api/deps.py` 恰好一处
+  `with_for_update`）也未扩——会话按唯一键点查 + 状态谓词，不需要行锁。
+  撤销的布尔返回值**一个字都不读 `rowcount`**：真库现量「撤一张已撤过的票」时 MySQL 报 **0**
+  （报改变数）而 SQLite 报 **1**（报匹配数），所以 `revoke_session` 由「写前点读 + 写后回读」得出；
+  第二次撤销回 False 且**不覆盖** `revoke_reason`，靠的是 UPDATE 谓词里那句 `revoked_at IS NULL`。
+- **登出的 CSRF 次序是一处「两处独立机制」，不是一个顺序 bug**：票无效 ⇒ 200 `revoked=false`
+  （幂等成功，不查 CSRF）；票有效而令牌缺失/不符 ⇒ 401 `csrf_check_failed`。**四枚新错误码
+  全 401、`is_permanent` 一律 False**，`csrf_check_failed` 与 `session_expired` 分开是刻意的——
+  前者说「凭据的一半不对」，修复动作是「重取令牌」；后者说「没有凭据」，修复动作是「重新登录」
+  （`core/errors.py` 那条「401 里也要按修复动作分码」的口径，与 401/403 不合并同族）。
+  **变异复验 T1（2026-12-16）**：单独把 `_require_csrf` 挪到 `revoke_session` 之后，
+  `tests/test_api_auth.py` **全绿**——CSRF 那一支走 `raise`，回滚使那次撤销从未落库，
+  症状被另一条机制盖住了。要让它现形必须**同时**把 `except` 里的 `rollback()` 改成 `commit()`
+  （两点变异），红才落在 CSRF 那一族四档全部。**这条读数的用处不是「测试不够」，
+  而是写下「这一族的正确性由两件事共同撑着，单点变异测不到它」**。
+- **加一枚错误码的连带，与「加一枚端点的连带」是两条轴，别并进同一张清单。**
+  本格新增四枚 `UnauthorizedError` 子类。
+  **计划写在 §4 的那句「必红」是预判错**（与 A'-2 那个「预判会红而实际不红」的 whoami 闸同族）：
+  `tests/test_core_error_permanence.py` 的闭合集合用例 `test_the_permanent_family_is_exactly_the_declared_membership`
+  只比**永久族**（`_PERMANENT_BY_NAME` 十一枚）——它先 `pkgutil.walk_packages` 全量导入再收
+  `AppError` 的递归子类，筛 `cls.is_permanent`。一枚**非永久**的新类从这条筛子外面走过去，
+  门禁一个字都不说。`_MUST_STAY_RETRYABLE` 也不兜：它是**按名字点名**的反向清单，
+  不是「其余全部必须是它的一员」的闭合判据。
+  所以 B' 这四枚的验收**只能来自主动补的用例**：`_AUTH_FAMILY_NAMES` 四发参数化
+  （401 + 非永久 + 挂在 `UnauthorizedError` 之下，三件一起钉，少钉任何一件都会静默漂）。
+  永久名单**不加**——这四枚不产生作业，`workers/settle.py:abandon` 永远看不到它们；
+  这一句写进了那条用例的注释，因为「为什么不进名单」比「为什么不红」更容易被后人重问。
+  端点那七件的落点：docs 小节 + 成功码行 ✓、文首「已交付」改口 ✓、文末「本轮未交付」改口 ✓（那句
+  原本写着「自建登录属 P7」，兑现方换成本轮）、`_CALLS` 补两发 ✓、夹具补 seed ✓、
+  删掉那句 `RequestMeta` 零消费者的在册欠账 ✓（`api/auth.py` 是 `audit_columns()` 今天唯一生产调用方，
+  判据 `grep -rn audit_columns src/`）、错误码表**这次是只补不删** ✓——四枚是本轮新建的类，
+  此前不在「今天不可达」表里，与「码早就声明过、这轮才有端点走到它」那种搬行（`conflict` 一族）
+  是两种情形，别混读成一个模板。
+  **顺带量到那张清单自己的沿革算不通**（在册不修，修它要考古步 AA/AB 的每一件落在哪）：
+  那句「步 W 记的是五件，步 AA / AB 各加两件，步 AC 加三件」按加法给 5+4+3=**12**，
+  而它下面「现在逐件列」的清单是**七件**（判据
+  `awk '/加一枚端点的连带必改今天走的是七件/,/计数句不再是其中一件/' .claude/rules/http-entry.md | grep -c '^  [0-9]\.'`）——
+  差的五件（读端不设闸、越界 id 两方言、`_FROZEN_KINDS` 守卫、永久名单第三处、本文件那句「没做的事」）
+  在沿革句的括号里点过名，却从未落到清单上。**这正好是该清单那句「没有任何一道门禁发现它变短或变长」的实证**。
+- **`_CALLS` 那两发的夹具接函数而不是字面 raw token**（`tests/test_api_docs.py`）：
+  会话列落库的是摘要，字面 token 会让「文档对拍」变成对一个库里不存在的值的对拍，
+  且哪天熵源换了它照样绿。夹具把 raw 经 `token_digest` 之后再进表，红才落在契约上。
+- **配置面三项的形状各有理由，且**`auth_*` 那两枚**不触发**规矩 23 的构造期闸**：
+  `identity_source` 加第三档 `session` 而**接缝不动**（换的是凭据来源）；
+  `auth_session_ttl_seconds` 默认 8 小时、上界 30 天是**有意的天花板**——撤销只有三条通路
+  （登出 / 将来写停权那一刻 / 自然过期），一条挂五年的票等于把「撤销立刻可见」那笔本钱
+  靠 TTL 重新借出去；`auth_cookie_secure` 默认 True，逃生门留给显式声明而不是留给开发
+  （跑在 http 上却忘了关这一位的症状是「登录 200 而浏览器从不回传 cookie」，落在运行期不在配置期）。
+  两项都**没有**配套 `model_validator`：`ttl` 的界由 `Field` 表达，`session` 档不依赖任何
+  「非它不可」的配置项——`auth_cookie_secure=False` + `identity_source=session` 是内网 http
+  下一个**能跑**的部署，不是自相矛盾的进程，归部署口径不归构造期闸。
+  **命名这一族要现量而不是听传闻**：`tools/env_example.py:SECRET_MARKERS` 是六个字面
+  （`password` / `secret` / `token` / `api_key` / `access_key` / `aes_key`），按**子串**命中字段名，
+  但清空还要过一道类型闸——只有注解类型**不可解析**或属 `str` / `SecretStr` 时才当凭据。
+  那道类型闸本身就是那次事故的产物：`"token"` 命中过 `CHUNK_MAX_TOKENS`，渲染成空值后
+  `int` 收空串报 `int_parsing`，`cp .env.example .env` 之后应用直接起不来。
+  判据（现量 `Settings` 命中 marker 的字段名）：
+  `uv run python -c "from kb.tools.env_example import SECRET_MARKERS as M; from kb.core.config import Settings; print([n for n in Settings.model_fields if any(m in n for m in M)])"`
+  ⇒ 九项命中，`auth_session_ttl_seconds` 与 `auth_cookie_secure` **都不命中**（且即便命中，
+  一个是 `int` 一个是 `bool`，类型闸也不会清它们）。
+- **本步新引入一条量具限制**：`TestClient` 的 per-request `cookies=` 参数在 starlette 1.10.0 上是
+  `DeprecationWarning`（`tests/test_api_docs.py` 两发出现）。它现在能用，但**别把它读成产品噪声**，
+  也别顺手改成 client 实例级 cookies——那会让同一发请求里的第二发带上上一发的票，
+  正好掩盖本节「登出后同一张票立刻召不回」那条验收。改法要连用例一起判。
+- **仍未收口 / 未验（范围，不是遗漏）**：**限流**没有（约 0.074s/次 ⇒ 十几个 QPS 吃满一核，
+  生产机数字未量，这笔债写在 `CLAUDE.md`「仍在后面」）；**登录端点不校 CSRF**（它没有可信上下文可破坏，
+  但这意味着 CSRF 防线只覆盖登出那一族）；`__Host-` 前缀在册待收紧；
+  **并发「登录 × 离职撤销」的交错只写判据、未量**——**别读成「竞态已排除」**（同第四/五轮对死锁那族
+  的裁决口径，读侧那一句 403 是今天唯一的兜底）；口令策略（长度、复杂度）属建号侧，即步 C' 与 D'；
+  一人多端会话列表、refresh token、`whoami` 扩键、整链真依赖串链全部不在本格（串链属本轮收口）。
+  真库那八发的逐条读数在 `tests/test_auth_mysql.py` 与台账 `docs/progress/p7-round2.md` 的步 B' 那一格。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 

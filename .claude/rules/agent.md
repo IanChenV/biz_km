@@ -103,6 +103,15 @@ paths:
   不改写存下来的名字，而它折不回同形字（西里尔 U+0435 不是兼容字符，NFKC 原样留着）——所以更硬的一条是
   `NAME_PATTERN` 要求 ASCII 小写下划线，非 ASCII 名字注册期就拒，代价是外部 server 的驼峰参数名会让
   整个工具被拒（有意 fail-closed）。
+  **2026-12-16 步 B' 给这份名单补了六枚词根**：`session` / `cookie` / `token` / `password` /
+  `credential` / `emp`——自建登录落地后「模型填一个会话 id」与「模型填一个 user_id」才是同件事的两种写法
+  （此前只有后者有形状）。三件事一起记：①**误伤是现量过的**（`temp` / `temp_id` 走 `emp`，
+  `page_token` / `max_tokens` / `token_type` 走 `token`；三枚生产工具的参数名 `query` / `period` /
+  `order_id` 加前加后都是 False，而唯一的外部通路 MCP 桥默认全拒 ⇒ 仓内没有现役工具被这六枚拒掉）；
+  ②**两个残留洞是判定不是漏改**：`password_hash` / `cookie_value` 仍 False（`endswith` 只看词尾，
+  补 `hash` / `value` 进后缀表会连着拒掉 `content_hash` 一类），`runtime` 由 `mcp.py` 的
+  `_RESERVED_ARGUMENTS` 自己拒（成因是吞参数不是冒名，报成身份字段会把修法指错地方）；
+  ③收窄「别写成排除串」——在 `is_identity_name` 之外给某个词根加例外就是第二份判据。
   `kb_search` 的 schema 只有一个 `query`，多给一个 `kb_ids` 等于把租户与授权边界交给模型填。
   `ActorContext` 由装配点显式传入，构造期要求 `actor_user_id == principal_view.user_id`、
   `actor_user_id` 是正整数（不接受 `None`——「查所有人的报销」不该是一个能构造出来的形状）。

@@ -45,8 +45,11 @@
 - 读侧权限今天是「**读端已就位、写端未兑现**」：`api/identity.py` 会把查无此人 / 跨租户 / 已软删
   挡在任何文档读之前（403），而 `user` 表零生产写者、`department` 一族三张表零 ORM 写者。
   库里没名册时的下场是**进不来**，不是「进来但算出空集合」。
-- 运行期认人只有开发期接缝 `IDENTITY_SOURCE=trusted_headers`（默认关），它等价于把「这人是谁」
-  交给网络边界。第一次兑现它是 P7 第二轮的步 B' / C' / D'。
+- 运行期认人有三档（`IDENTITY_SOURCE`，默认仍是 `disabled`）：`session` 是 2026-12-16 步 B' 落地的
+  服务端会话（凭据来自我们自己签出去又读回来的那一行），`trusted_headers` 是开发期接缝、也是**永久的
+  网关部署契约**（它等价于把「这人是谁」交给网络边界，不删不改语义）。**两半要分开读**：
+  认人的通路已兑现，可被认的人还没有——建号通路属上面那条「写端未兑现」，
+  步 C' / D' 之前任何真登录都落在同一句 401。
 
 ## 现在能跑什么
 
@@ -67,7 +70,8 @@
 | 三枚文档授权端点 | 已真跑 | 真库 + 撤后回到原 `acl_version` | `docs/progress/p6-round3.md`（步 S） |
 | 端到端串链（上传 → 六个 kind → 引用 → 软删） | 已真跑 | Lite 与真栈两档，冻结时点刻意不同形 | `docs/progress/p6-round5.md`（步 AD） |
 | Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数 | `docs/progress/p0-p5.md` |
-| 自建登录 / 名册写端 / CLI 冷启动 | 待办（形状已定案） | 只有纸面 | `docs/progress/p7-round2.md` |
+| 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；真进程串链未跑 | `docs/progress/p7-round2.md`（步 B'） |
+| 名册写端 / CLI 冷启动 | 待办（形状已定案） | 只有纸面 | `docs/progress/p7-round2.md` |
 | 自建 Web 界面 | 待办 | 未开工 | 下面的阶段表 |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
@@ -139,7 +143,8 @@ cp .env.example .env
 make migrate       # alembic upgrade head
 ```
 
-仓内有六枚迁移，head 是 `0006_im_layer_removed`。三件事值得在看迁移文件前先知道：
+仓内有七枚迁移，head 是 `0007_auth_session`（判据：`ls migrations/versions/*.py | wc -l`）。
+四件事值得在看迁移文件前先知道：
 
 - `0003_tenant_scoped_dedupe_key` 把 `dedupe_key` 的唯一约束改成 **(tenant_id, dedupe_key)**——
   全局唯一是一条跨租户越权缺陷，不是风格问题。
@@ -147,6 +152,9 @@ make migrate       # alembic upgrade head
   「追加在末尾」与「插在中间」是两回事，判据写在 `.claude/rules/migrations.md`。
 - `0006_im_layer_removed` 清掉三家 IM 作废后的 schema 残留（一表 + 八列 + 三枚复合唯一 +
   一列的末尾取值），**模型与迁移同批**——双流对拍让「删代码不删 schema」结构上不存在。
+- `0007_auth_session`（2026-12-16 步 B'）加 `user_session` 一张表与 `user.password_hash` 一列。
+  `revoke_reason` 刻意用普通 `String(32)` 而不是新枚 ENUM：新枚举列会进 A'-1b 那三条按声明序比对的
+  链闸射程，而取值只能末尾追加——这一格不值得扩那条面。
 
 改模型后用 `make revision m=xxx` 生成，并必须重跑 `make test`：
 `tests/test_migrations.py` 离线比对「模型侧 DDL」与「迁移侧 SQL」是否逐语句等价，并遍历全部
@@ -181,7 +189,8 @@ flowchart LR
   client["调用方 / 自建 Web 界面（P8）"]
   subgraph web["Web 进程：make run"]
     api["api/ 路由层<br/>校验与序列化"]
-    ident["api/identity.py<br/>唯一一处 请求 → ActorContext"]
+    ident["api/identity.py<br/>唯一一处 请求 → ActorContext<br/>三档：disabled / trusted_headers / session"]
+    auth["api/auth.py + services/auth<br/>登录、签票（只落摘要）、撤销"]
     svc["services/<br/>parsing chunking indexing<br/>retrieval generation acl ingest"]
     llm["llm/<br/>失败控制唯一入口"]
     vs["vectorstore/<br/>query 一律显式 Strong"]
@@ -196,6 +205,9 @@ flowchart LR
   rustfs[("RustFS<br/>原件与 IR 字节")]
   bailian["阿里云百炼<br/>compatible-mode + 原生 rerank"]
   client --> api --> ident
+  client -->|"POST /v1/auth/login"| auth
+  auth --> mysql
+  auth -.->|签出的票由它回读| ident
   api --> svc
   svc --> llm --> bailian
   svc --> vs --> milvus
@@ -236,7 +248,7 @@ sequenceDiagram
   participant R as services/retrieval
   participant ACL as services/acl
   participant M as 百炼
-  C->>A: POST /v1/chat/stream + 身份头
+  C->>A: POST /v1/chat/stream + 身份（自报头或会话 cookie）
   A->>A: identity 接缝解析 ActorContext（默认 disabled 一律 401）
   A->>G: answer(question, …)
   G->>R: dense + BM25 → RRF → rerank
@@ -256,7 +268,8 @@ sequenceDiagram
 
 **先看清一件事**：下面每一发都需要 `IDENTITY_SOURCE=trusted_headers`，默认 `disabled` 时带着
 完整身份头也一律 401——**那不是坏了，是那个开关的含义**。开了它等于把「这人是谁」交给网络边界，
-只能部署在不可直接公网访问的位置。
+只能部署在不可直接公网访问的位置。2026-12-16 步 B' 起还有第二档 `session`（服务端会话 + Cookie），
+示例仍走 `trusted_headers` 是因为 `session` 需要先有一个**带口令的 `user` 行**，而写它的通路属步 C' / D'。
 
 **还需要库里有 `tenant` / `user` / `knowledge_base` 三行。** 今天没有任何通路写得出来：
 `user` 表零生产写者，`KnowledgeBase(...)` 只在测试夹具里构造过，CLI 冷启动是 P7 第二轮步 D'。
@@ -298,6 +311,36 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
   -d '{"question":"国内差旅报销标准","kb_ids":[1]}'
 ```
 
+同一件事也可以走 `session` 档（步 B' 落地的服务端会话）。形状上的差异只有两处：
+身份不再由头自报，而由登录签出去的那张票带上；写侧的登出还要额外带一发 CSRF。
+
+```bash
+export IDENTITY_SOURCE=session
+make run
+
+# 0. 登录：三格 JSON；成功只回 expires_at 与 csrf_token 两键（不回 user_id / 角色）
+login=$(curl -s -c /tmp/kb-jar.txt -X POST localhost:8000/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"tenant":"acme","username":"alice","password":"<你的口令>"}')
+printf '%s\n' "$login" | jq
+csrf=$(printf '%s' "$login" | jq -r .data.csrf_token)
+
+# 3'. 身份接缝：不需要 x-tenant-id / x-user-id，带票即可；`session` 档**不接受**那两个头
+curl -s -b /tmp/kb-jar.txt localhost:8000/v1/whoami | jq
+
+# 登出：CSRF 缺或不符是 401 csrf_check_failed（「凭据的一半不对」），与会话无效的 401 分开
+curl -s -b /tmp/kb-jar.txt -X POST localhost:8000/v1/auth/logout \
+  -H "X-CSRF-Token: $csrf" | jq
+# 兑现证明：同一张票再打 whoami ⇒ 401 session_expired
+curl -s -b /tmp/kb-jar.txt localhost:8000/v1/whoami | jq
+```
+
+两格别猜：`AUTH_COOKIE_SECURE` 默认 `True`，而**本机 http 冒烟不必关它**——2026-12-16 现量
+`curl 8.7.1` 会把带 `Secure` 的票照发（jar 里那一行记 `TRUE`，下一发 http 请求仍带着），
+`Secure` 只约束浏览器。反过来，若真去关它，要记得那是给浏览器的逃生门而不是 curl 的。
+库里那张票只存 `sha256(raw)`，明文 43 字符**只在签发那一发的 `Set-Cookie` 里出现一次**，
+所以 `docker logs` 与审计表里召不回口令，也召不回票本身。
+
 请求与响应的**逐字段**契约在 `docs/api.md`（每个端点一小节，含请求头、字段表、错误码分档），
 本文不重抄——重抄的那一份不会被任何门禁钉着，只会先烂掉。
 
@@ -311,6 +354,7 @@ src/kb/
 │   ├── health.py       /healthz 与 /readyz（两项 critical，跑完才裁决）
 │   ├── identity.py     全仓唯一一处「HTTP 请求 → ActorContext」
 │   ├── whoami.py       身份接缝的第一个消费者，只回计数
+│   ├── auth.py         POST /v1/auth/login 与 logout：cookie 与 CSRF 属性只在这里定，判定在 services/auth
 │   ├── documents.py    上传受理 + 两枚文档读端 + 一枚软删（读写两侧的闸刻意不对称）
 │   ├── deps.py         两道 413 大小闸与有界读（声明头那档可绕，有界读才是权威）
 │   ├── storage.py      请求期的对象存储客户端（开在请求期、finally 必关）
@@ -323,8 +367,10 @@ src/kb/
 │   └── fields.py       跨端点复用的字段注解（整数严格性那一族）
 ├── core/               config / db_sync（同步 engine 与 Session 工厂，Web 与 worker 同源）
 │                       / errors（信封唯一构造点）/ logging / crypto
+│                       / credentials（scrypt 自描述串形，纯函数零 Session）
 │                       / observability（账目 → 结构化日志事件的唯一发射器）
-├── db/models/          SQLAlchemy 模型：20 张表（identity / content / acl / job / qa / audit）
+├── db/models/          SQLAlchemy 模型：21 张表（identity / auth / content / acl / job / qa / audit；
+│                       判据见 `.claude/rules/migrations.md` 的「0007 之后的库形状」）
 ├── domain/             领域值对象（model_profile：档位只绑生成与 Rerank，不含 Embedding）
 ├── evaluation/         评测内核（只向下依赖，不 import Settings / api / tools）：
 │                       corpus / dataset / metrics / spans / tokens / sweep
@@ -336,6 +382,7 @@ src/kb/
 │   │                   / tool + gate 注册表与身份闸 / context / outcome / ledger / mcp / tools）
 │   ├── acl/            权限判定唯一一处（principals / index_state / materialize
 │   │                   / recompute / guards 角色闸 / grants acl_grant 的唯一写者）
+│   ├── auth/           自建登录（login 的次序与话术 / sessions 摘要与撤销 / audit 只留成功）
 │   ├── chunking/       IR → 分块草案（纯函数：config / tokens / split / engine）
 │   ├── generation/     引用与业务事实 → 提示装配 + 角标 → 流式生成（失败分派表唯一入口）
 │   ├── indexing/       分块草案 → chunk 表 / vectorize 向量半边 / acl_sync 主体集 / inventory
@@ -445,14 +492,14 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | 阶段 | 内容 | 状态 | 逐轮台账 |
 |---|---|---|---|
 | P0 | 工程基座（uv / ruff / mypy / pytest / 结构） | 基本完成 | `docs/progress/p0-p5.md` |
-| P1 | 存储与数据模型（20 表 + Milvus 集合 schema） | 已交付，MySQL 半边已复核 | `docs/progress/p0-p5.md`；复核口径在 `.claude/rules/migrations.md` |
+| P1 | 存储与数据模型（现量 21 表 + Milvus 集合 schema；P1 交付时 21 → `0006` 后 20 → `0007` 又回到 21，同数不同物） | 已交付，MySQL 半边按迁移逐枚复核 | `docs/progress/p0-p5.md`；复核口径在 `.claude/rules/migrations.md` |
 | P2 | 文档解析层（字节 → 结构化 IR） | 代码完成，收口待做 | 同上；静默坑在 `.claude/rules/parsing.md` |
 | P3 | 分块、向量化与入库编排、权限物化 | 三轮完成（各零迁移、零新依赖） | 同上；口径在 `.claude/rules/{chunking,indexing,acl}.md` |
 | P4 | 检索与 RAG 生成 | 两轮完成 | 同上；口径在 `.claude/rules/generation.md` 与 `.claude/rules/model-access.md` |
 | Agentic | Supervisor + tools：一句里两个事实来源一次答完 | 第一轮完成（零迁移，一个新依赖族） | 同上；口径在 `.claude/rules/agent.md` |
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
-| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g 已交付，B' / C' / D' 待办 | `docs/progress/p7-round2.md` |
+| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g 与步 B'（自建登录）已交付，C' / D' 待办 | `docs/progress/p7-round2.md` |
 | P8 | **自建 Web 界面**（机器人入口已取消） | 未开工 | 缺口不是端点数，见下面那三条 |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
@@ -491,13 +538,22 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 端点真返回的键集核对 `docs/api.md`，错误码那半边只能走 AST（`AppError.__subclasses__()`
 只对已 import 的类可见）。少写一个端点、字段表漂移、错误码抄错 HTTP，都会红。
 
-**基线数**（`make test-cov`，2026-12-15 本轮步 A'-3f 那一通，独占工作树）：
-**5471 passed / 0 failed / 21 skipped / 语句覆盖率 98%**（14293 条语句缺 321）。
+**基线数**（`make test-cov`，2026-12-16 本轮步 B' 那一通，独占工作树）：
+**5581 passed / 1 failed / 22 skipped / 语句覆盖率 98%**（14647 条语句缺 326）。
+那**唯一一发红的是 `tests/test_env_example.py` 的模板对拍**，等的是用户跑 `make env-example`
+（`.env.example` 只由它生成、对我禁写），**不是待修的代码**。
 三个数一起读，且**取数那一通必须独占工作树**——改动落在测量中途，coverage 会把整张行表错位并
 伪造出一笔回归。基线数的 canonical 在当前轮台账 `docs/progress/p7-round2.md`，
 本文这个数字只是抄一份好读，不主张自己是最新。
-**2026-12-16 步 A'-3g 复跑 `make test` 仍是 5471 / 0 / 21**（零 `src/` 改动，所以是复现）；
-覆盖率那两项**没有重跑**，仍然只属 A'-3f 那一通。
+上一格 A'-3f 那通是 5471 / 0 / 21（14293 句缺 321），**B' 有行为改动所以数必然变**：
+采集口径 5471 → 5582（+111），`passed + failed` 正好等于 collected；skip 那 +1 是新增
+`tests/test_auth_mysql.py` 那一发**模块级** skip，而模块级 skip 不进 collected，
+所以别拿 `collected − passed` 去推 skip 枚数。
+**秒数不进任何结论**：同一棵交付树连跑三通 `make test-cov`，计数与覆盖率逐字相同而秒数是
+117.03 / 191.54 / 138.39——差 74 秒。别把秒数当常数引用，也别把「秒数变了」读成回归。
+**引用 warnings 数必须带命令**：同一份代码，不带 `--cov` 是 65 枚、带 `--cov=src/kb` 是 97 枚
+（差额是 coverage 改变对象回收时机而多出的 `ResourceWarning`；两文件对照实验现量 23 与 47，
+`passed` 逐字相同）。这两个数**不可跨命令比**。
 **skip 是静默的**：要数 passed 与 `-rs` 明细，别只看退出码；而「跑过一次」不等于「已验完」，
 每一枚门控文件各自没量到的边界写在对应 `.claude/rules/*.md` 的未收口条目里。
 
@@ -526,9 +582,14 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 - **别拿探针的覆盖率读成「探针没测」。** `probe_first_token.py` 只有 20%（265 句缺 211），
   因为它的通路层要真起 uvicorn + `curl -N`，而按规矩带凭据的量具不进 `make test`；
   判定层拆在 `probe_first_token_read.py`，那一半有离线覆盖。
-- **加 `Settings` 字段要避开创库名。** `tools/env_example.py` 的 `is_secret` 会按名字里的
-  `key` / `token` / `secret` 把字段渲染成空行，于是 `cp .env.example .env` 后 `Literal` 收到
-  空串直接拒。`identity_source` 这个名字就是为此刻意不含那三个词的。
+- **加 `Settings` 字段要避开这些字根。** `tools/env_example.py` 的 `is_secret` 会按名字里含
+  `password` / `secret` / `token` / `api_key` / `access_key` / `aes_key` 任一把模板那一行清空
+  （判据：`grep -n SECRET_MARKERS src/kb/tools/env_example.py`），于是 `cp .env.example .env` 后
+  `Literal` 收到空串直接拒。`identity_source` 这个名字就是为此刻意不含那六个词的；
+  步 B' 新增的两项（`auth_session_ttl_seconds` / `auth_cookie_secure`）逐条对过六个字根、都不命中。
+  **光看名字不够**：命中还要再过一道类型闸——只有注解是 `str` / `SecretStr`（或注解不可解析）才清空，
+  `chunk_max_tokens: int` 那种「名字撞上 `token` 却不是凭据」的因此不再中招，而 `SecretStr`
+  **与名字无关恒判凭据**。写反任一条都不报错：漏清空是把密钥印进模板，多清空是应用起不来。
 - **依赖下载。** 直连 `files.pythonhosted.org` 下十 MB 级 wheel 实测约 18 KB/s，会把 `.venv`
   的锁占住让所有门禁排队，所以默认源走国内镜像；代价是 `uv.lock` 里的下载地址全是镜像域名。
 
@@ -539,11 +600,20 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 - 校验失败只回传字段路径与原因，不回显提交值；未知异常统一 `internal_error`，不泄漏内部结构。
   `ValueError` **不是 API 面**：越过 pydantic 逃出来的 `ValueError` 是我方 bug（生产 500 + 日志）。
 - 身份绝不来自客户端自报的字段内容：`IDENTITY_SOURCE` 默认 `disabled`（fail-closed），
-  非 `disabled` 时启动打一条 warning 点名「你把身份交给了网络边界」。401（身份没建立）与
-  403（建立了但无权）两个码**不合并**；跨租户的 `user_id` 与「查无此人」回**逐字相同**的 403 文案，
-  接缝里不再多查一次「这个用户在不在」，避免造出第二个可枚举 oracle。
+  非 `disabled` 时启动按**档位各写一条** warning（`session` 那句讲的是「票要经得住」，
+  `trusted_headers` 那句讲的是「你把身份交给了网络边界」——两件事不同，共用一句会误导读日志的人）。
+  401（身份没建立）与 403（建立了但无权）两个码**不合并**；跨租户的 `user_id` 与「查无此人」回
+  **逐字相同**的 403 文案，接缝里不再多查一次「这个用户在不在」，避免造出第二个可枚举 oracle。
 - 两个身份头**必须恰好出现一次**：重复即 422，不按「取第一条」放行——网关若追加而不覆盖，
-  客户端就能挑走身份，而写端点会把它落进 `created_by` 与 `owner_dept_id`。
+  客户端就能挑走身份，而写端点会把它落进 `created_by` 与 `owner_dept_id`。会话 cookie 同一条判据
+  （`session_cookie_of` 数的是出现次数，且**不走 `request.cookies`**——它是字典，同名会静默留一格）。
+- 口令与会话（2026-12-16 步 B'）：口令是 `hashlib.scrypt` 自描述串（零新依赖），库里**只存
+  `sha256(token)`**，明文票只在签发那一发的 `Set-Cookie` 出现一次，所以库里没有「看到就能用」的东西。
+  每一次拒登**恰好跑一次 scrypt**——响应时间差本身就是账号枚举器，这条由用例数调用次数钉住而不是只断状态码。
+  Cookie 是 `HttpOnly` + `SameSite=Lax` + `Secure`（可关，本机 http 冒烟不必关）+ `Path=/`，
+  写操作另带一发同步 CSRF 令牌。**不用 JWT**：这个项目刚在「撤销立刻可见」上花过本钱，而 JWT 撤不回。
+  两笔债要说白而不是遮：登录端点**没有速率限制**（一次 scrypt 本机 0.074s，所以它同时是 CPU 放大面，
+  本轮裁决是不落限流、改为写死「界面与进程不得直接暴露公网」），cookie 也**没有** `__Host-` 前缀。
 - 解析层面对的是用户上传的任意字节：格式判定要三条证据（扩展名、magic bytes、声明的 mime）
   一致才认，冲突直接拒收；XML 一律走关 DTD、关实体展开、关网络的解析器。
 - 编排层面**模型永远拿不到身份**：工具 schema 里出现 `user_id` / `tenant_id` / `role` 一类字段在
@@ -562,6 +632,7 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 | 事实类型 | canonical | 有门禁吗 | 本文件只留 |
 |---|---|---|---|
 | 对外 HTTP 契约（字段 / 状态码 / 错误码） | `docs/api.md` | **有**：`tests/test_api_docs.py` 按运行时路由树 + 真响应键集 + AST 错误码枚举对拍 | 一句指针，不重抄字段表 |
+| 身份档与服务端口径（cookie / CSRF / 摘要 / 停权五档） | `.claude/rules/http-entry.md`「自建登录与服务端会话」 | **部分**：行为有用例、真库形状有 `tests/test_auth_mysql.py`；那一节的散文**没有闸** | 三档名字与安全段那两条在册债 |
 | 跨模块硬规矩与代理约定 | `CLAUDE.md` | 部分（AST 配额表、纯函数层门禁） | 四条设计约束的一句话版 |
 | 分模块口径与踩坑 | `.claude/rules/*.md`（按 `paths:` 命中文件自动加载） | **无**——没有任何测试读 `rules/**` 的内容 | 一句「改哪块先读哪份」 |
 | 逐格读数、基线数、未验清单 | `docs/progress.md`（索引）+ `docs/progress/<轮>.md` | **无** | 基线数一份抄本 + 日期锚 |

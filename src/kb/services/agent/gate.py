@@ -52,13 +52,15 @@ _IDENTITY_STEMS = (
     # `unionid`」，那一族随三家 IM 整族作废，而这几档词根因归一化（去分隔符与 casefold）本就
     # 覆盖它们，所以换的是主语不是名单。让「按别人的 id 查」在结构上不成立是这一组存在的理由。
     #
-    # 同一次现量量到**未命中**的一族，登记不在此修：`session_id` / `session` / `cookie` /
-    # `token` / `access_token` / `password` / `principal_view` / `display_name` / `emp_id`
-    # 全为 False。前六格是步 B' 要引入的凭据与会话坐标——「模型填一个会话 id 冒充另一个人的
-    # 上下文」与「模型填一个 user_id」是同一件事的两种写法，而今天只有后者有形状。
-    # `emp_id` 是另一回事，它**今天就能**进 schema：表里有 `empl` 没有 `emp`，于是
-    # `empl_id` / `employee_id` / `staff_id` 命中而 `emp_id` / `empId` 不命中（2026-12-15
-    # 拿 `is_identity_name` 逐个现量）。补词根是行为改动，判它得连着定案 7 与 B' 一起看。
+    # 同一次现量（2026-12-15 步 A'-3f）量到**未命中**的一族，其中六格已于 2026-12-16 步 B'
+    # 补进下面的「凭据与会话坐标」那组；还剩两档在册不修，因为它们缺的不是词根而是别的通路：
+    # `principal_view` / `display_name` 属尚未落地的名册读端（步 C'），而 `runtime`——
+    # 适配包的注入参数槽——归 `mcp.py:_RESERVED_ARGUMENTS` 自己拒（那条形状是「吞参数」不是
+    # 「冒名」，报成身份字段会把修法指错地方）。
+    # **词尾判据有一个结构性残留**，别把它读成名单已闭：`password_hash` / `cookie_value`
+    # 这类「凭据 + 限定词」的写法仍然 False，因为 `endswith` 只看词尾而 `hash` / `value` 不在
+    # 后缀表里。把限定词补进后缀表是**扩表**而不是改名——`content_hash` 一类会连着被拒，
+    # 而那是完全正常的内容坐标。补哪几个要连着下一段那个误伤面一起现量，不在这一格顺手做。
     "user",
     "actor",
     "employee",
@@ -77,6 +79,31 @@ _IDENTITY_STEMS = (
     "email",
     "phone",
     "mobile",
+    # 凭据与会话坐标（2026-12-16 步 B' 补）：自建登录落地之前这些名字没有攻击面，落地之后
+    # 「模型填一个会话 id 冒充另一个人的上下文」与「模型填一个 user_id」是同一件事的两种写法。
+    # `emp` 补的是**今天就能过闸**的写法：表里有 `employee` / `empl` 没有 `emp`，于是
+    # `empl_id` / `employee_id` / `staff_id` 命中而 `emp_id` / `empId` 不命中。
+    #
+    # 这六枚的误伤面是**现量**的，不是推测（判据：`uv run python -c` 逐个喂 `is_identity_name`，
+    # 三枚生产工具的参数名是 `query` / `period` / `order_id`，加之前加之后都是 False）：
+    # * `emp` 卷进 `temp` / `temp_id`（2026-12-15 步 A'-3f 那次模拟的唯一现实误伤，
+    #   当时结论是「三字母不算宽」；`attempt` / `ramp` 都**不**被卷进来）。
+    # * `token` 卷进分页与预算那一族：`page_token` / `next_page_token` / `max_tokens` /
+    #   `token_type`（后缀表里有 `type`）全部变 True。这一族不是假阳性，是**真误伤**——
+    #   一个外部 server 的翻页参数与「谁在问」无关。
+    #
+    # 为什么仍然补：今天这些名字只有一个通路能进 schema，就是 `mcp.py` 的桥，而它默认全拒
+    # （`AGENT_MCP_ALLOWED_TOOLS=""`）⇒ **仓内没有任何现役工具会被这六枚拒掉**。将来真接第一个
+    # MCP server 时撞上了，代价是整枚工具注册不上并**当场炸**（`_convert` 的 `ValueError` 不吞），
+    # 而不是静默放过——与「误伤的代价是换个参数名，漏掉的代价是一次越权查询」那条不对称同向。
+    # 但**别把出路写成排除串**：`token` 词根加一枚「除了 `*_page_token`」的例外，就是在
+    # `is_identity_name` 之外长出第二份判据（口径 1 那条「一份真值」的纪律同样管这份名单）。
+    "session",
+    "cookie",
+    "token",
+    "password",
+    "credential",
+    "emp",
     # 租户与组织：跨租户越权与「查错部门」都在这里。
     "tenant",
     "org",

@@ -69,8 +69,9 @@ class UnauthorizedError(AppError):
 class InvalidCredentialsError(UnauthorizedError):
     """口令不对，或**根本没有凭据**，或租户不可用。
 
-    它是三支同句 401 汇成的那一枚码（`services/auth/login.py`）：用户名不存在 / 口令错 /
-    无凭据三者的 `message` 逐字相同，且**都跑一次 scrypt**——少跑任何一半，
+    它是六支同句 401 汇成的那一枚码（`services/auth/login.py`）：租户查无 / 租户状态认不出 /
+    租户停用 / 用户名不存在 / 无凭据 / 口令错六者的 `message` 逐字相同，且**每支都恰好跑一次
+    scrypt**——少跑任何一半，
     响应就成为一个账号枚举器（时间差 74ms 比错误消息好测得多）。
 
     挂在 `UnauthorizedError` 之下而不是平级：`except UnauthorizedError` 那一路的既有语义
@@ -83,9 +84,11 @@ class InvalidCredentialsError(UnauthorizedError):
 
 
 class AccountStoppedError(UnauthorizedError):
-    """口令是对的，但这一行已经不再能进来（`left` / `disabled` / `left_at` / `deleted_at` 四档）。
+    """口令是对的，但这一行已经不再能进来（`left` / `disabled` / `left_at` / `deleted_at`
+    四条痕迹，再加一档「`status` 的值认不出」的兜底——真 MySQL 上成员外的值被 `mysql.ENUM`
+    静默折成空串，正落这一支，见规矩 11）。
 
-    它是**四支同句 401 之外唯一故意不同句的那一枚**。分开不是为了指认，是因为修复动作在
+    它是**六支同句 401 之外唯一故意不同句的那一枚**。分开不是为了指认，是因为修复动作在
     另一头：`invalid_credentials` 的出路是「再试一次」，这一枚的出路是「找管理员」——
     留同一句话会让离职的人无限重试自己的旧口令，而那正是最不该消耗 scrypt 预算的形状
     （`core/credentials.py` 模块头第 4 条）。

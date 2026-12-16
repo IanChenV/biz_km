@@ -11,8 +11,9 @@ r"""登录判定：`(租户, 用户名, 口令)` → 一张现役会话。
 `tests/test_api_auth.py` 数 `verify_password` 的调用次数钉住，不只断状态码——
 断状态码挡不住「少算一次」这种写法。
 
-**二、四支凭据拒登逐字同句。** 用户名不存在 / 有账号无凭据 / 口令错 / 租户不可用
-共用 `_DENIED_MESSAGE`，且**不回显**用户名的任何片段（`error.message` 原样出到客户端）。
+**二、六支凭据拒登逐字同句。** 租户查无 / 租户状态认不出 / 租户停用 / 用户名不存在 /
+有账号无凭据 / 口令错六支共用 `_DENIED_MESSAGE`（判据是 `_deny` 与 `_deny_refused` 的
+`reason=` 取值数，别照这句话数），且**不回显**用户名的任何片段（`error.message` 原样出到客户端）。
 理由与 `services/retrieval/principals.py:_unknown_user` 同一条：能区分「这个人在不在」，
 就已经是把名册交出去。
 
@@ -77,11 +78,14 @@ if TYPE_CHECKING:
 
 logger = get_logger(__name__)
 
-#: 四支凭据拒登共用的一句话。措辞刻意不指认「哪一半不对」，也不含用户名的任何片段。
+#: 六支凭据拒登共用的一句话。措辞刻意不指认「哪一半不对」，也不含用户名的任何片段，
+#: 也**不含租户字样**——把「租户」写进文案等于宣布「这一支是租户那一半错了」，
+#: 而六支合并的全部意义就是让客户端分不出是哪一支。
 _DENIED_MESSAGE = "用户名或口令不正确"
 
-#: 停权四档共用的一句话（`left` / `disabled` / `left_at` 非空 / `deleted_at` 非空）。
-#: 与上面那句分开是**承重**的，理由见模块头第三条；四档之间不分开是因为
+#: 停权那一族共用的一句话（四条痕迹 `left` / `disabled` / `left_at` 非空 / `deleted_at` 非空，
+#: 再加一档「`status` 的值认不出」的兜底，见 `_stop_reason`）。
+#: 与上面那句分开是**承重**的，理由见模块头第三条；这几档之间不分开是因为
 #: 「停用」与「离职」对当事人是同一个动作（找管理员），差异只在我们看得见——
 #: 差异进结构化日志，不进响应。
 _STOPPED_MESSAGE = "账号已停用，请联系管理员"
@@ -156,7 +160,8 @@ def _read_user(session: Session, *, tenant_id: int, username: str) -> _UserRow |
     `uq_user_tenant_username` 的第二段，索引退化成「按 `tenant_id` 前缀扫该租户的用户」——
     这是**已知且接受**的代价：登录是低 QPS 端点，而同一发请求里那 74ms 的 scrypt 比一次
     租户内索引扫描贵几个量级。换回索引的写法是让两引擎的等值语义不同形，那笔账更贵。
-    口径的 canonical 在 `rules/http-entry.md` 的登录一节，真库读数在 `tests/test_auth_mysql.py`。
+    口径的 canonical 在 `rules/http-entry.md` 的「自建登录与服务端会话」那一节，
+    真库读数在 `tests/test_auth_mysql.py`。
 
     命中多行在结构上不可能（那条唯一键就是它），所以 `one_or_none()` 是诚实的：
     真出现多行说明键被绕过，那该炸成 `MultipleResultsFound`（→ 500 + 日志），
@@ -200,7 +205,8 @@ def authenticate(
 
     1. 窄读租户：不存在 / 状态认不出 / 非 `active` → 同句 401（跑 dummy scrypt）。
     2. 窄读用户：不存在 / 有账号无凭据 → 同句 401（跑 dummy）；口令错 → 同句 401（跑真哈希）。
-    3. 停权四档 → **另一句话**的 401（`account_stopped`）。排在口令之后，理由见模块头第三条。
+    3. 停权（四条痕迹 + 值认不出那一档兜底）→ **另一句话**的 401（`account_stopped`）。
+       排在口令之后，理由见模块头第三条。
     4. 签发票据（`sessions.issue_session`）。
     5. 写审计。**只有到这一步才落 `audit_log`**——失败的不对称是刻意的，见 `audit.py` 模块头。
 
@@ -238,7 +244,7 @@ def authenticate(
     if user.password_hash is None:
         # 「有账号无凭据」是合法中间态：建行与写口令属步 C' / 步 D'（`db/models/identity.py`
         # 那一列的可空判定）。这句话不能读成「该账号不存在」，也不能读成「口令不对」，
-        # 所以它只进日志；对客户端它与其余三支逐字同句。
+        # 所以它只进日志；对客户端它与其余五支逐字同句。
         _deny(
             password,
             reason="no_credential",
@@ -255,7 +261,7 @@ def authenticate(
 
     user_id = int(user.id)
 
-    # ---- 3. 停权四档 ----
+    # ---- 3. 停权（四条痕迹 + 值认不出那一档兜底）----
     reason = _stop_reason(user)
     if reason is not None:
         logger.warning(
@@ -287,11 +293,15 @@ def authenticate(
 
 
 def _stop_reason(user: _UserRow) -> str | None:
-    """把四档停权折成**一个原因码**（给日志），不返回就是「还能进来」。
+    """把停权折成**五个原因码之一**（给日志），不返回就是「还能进来」。
 
+    前四个是账面写法（`deleted_at` / `left_at` / `status=left` / `status=disabled`），第五个是
+    **值认不出**那一档的兜底。读侧同有一档：`services/retrieval/principals.py` 模块头那句
+    「四条痕迹」数的也是账面写法，而它自己的第 3 条另有「认不出的 `status` 停权」——
+    两侧因此都是「四条痕迹 + 一档兜底」，别把「四」读成上限。
     优先级是刻意的：`deleted_at` 先于 `left_at` 先于 `status`。理由是三种写法的**成因**不同
     （删除是墓碑、离职是时间戳、停用是档位），运维要看的是「这行被谁怎么停的」；
-    对客户端四者共用一句话，所以这里不需要为「不可枚举」做任何折让。
+    对客户端五者共用一句话，所以这里不需要为「不可枚举」做任何折让。
     """
     if user.deleted_at is not None:
         return "deleted"
@@ -326,9 +336,7 @@ def _deny(
     而人写的「这里到不了」正是日后改错次序时最安静的一种失效。
     """
     verify_password(password, DUMMY_PASSWORD_HASH)
-    _deny_refused(
-        reason=reason, tenant_slug=tenant_slug, tenant_id=tenant_id, user_id=user_id
-    )
+    _deny_refused(reason=reason, tenant_slug=tenant_slug, tenant_id=tenant_id, user_id=user_id)
 
 
 def _deny_refused(

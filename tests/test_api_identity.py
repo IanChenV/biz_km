@@ -269,9 +269,7 @@ class _WarningSpy:
 
 
 @pytest.mark.parametrize("opened", ["trusted_headers", "session"])
-def test_the_switch_warns_only_when_opened(
-    monkeypatch: pytest.MonkeyPatch, opened: str
-) -> None:
+def test_the_switch_warns_only_when_opened(monkeypatch: pytest.MonkeyPatch, opened: str) -> None:
     """两档各留一句、且各指向各的部署前提；`disabled` 一句都不留。
 
     逐档测而不是只测 `trusted_headers`：步 B' 之后「开了某一档」不再只有一种意思。

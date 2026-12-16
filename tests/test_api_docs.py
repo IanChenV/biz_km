@@ -47,6 +47,7 @@ import factories as f
 import kb.db.models  # noqa: F401  # 登记全部模型，否则建不出表
 from kb.api.identity import ID_MAX_CHARS, get_actor
 from kb.core.config import Settings
+from kb.core.credentials import hash_password
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
@@ -55,6 +56,7 @@ from kb.llm.policy import model_chain
 from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS
+from kb.services.auth import CSRF_HEADER_NAME, SESSION_COOKIE_NAME, issue_session
 from kb.workers import enqueue
 from storage_fakes import _StubStorage
 from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker
@@ -109,6 +111,19 @@ def _prose(text: str, heading: str) -> str:
     return "\n".join(lines[start + 1 :])
 
 
+#: 夹具的租户名与用户名。**登录那一发要按字面打上这两个名字**，所以它们从「夹具里的一个参数」
+#: 升成模块常量——两侧必须同源，写两遍的那一份会在改夹具时悄悄落后（与 `path_args` 同一取向）。
+_TENANT_SLUG = "acme"
+_USERNAME = "alice"
+#: 夹具口令。它不是凭据，是一次 `hash_password` 的输入：只在进程内存里存在过，库里落的是散列，
+#: 而三条拒登路径的报错逐字同句、不回显任何入参（`services/auth/login.py`）。
+#: 本步的门禁只需要「登录能成功」这一条通路，口令策略属建号侧（步 C' / 步 D'）。
+_FIXTURE_PASSWORD = "kb-apidocs-gate"
+#: seed 那张票的存活秒数。取一小时而不是 `Settings` 的默认 8 小时：这一格要的是「现役」这个状态，
+#: 与 TTL 的取值无关；写小一点是为了让「将来有人把 `resolve_session` 的时钟判据写反」更快现形。
+_SEEDED_TTL_SECONDS = 3600
+
+
 @dataclass(frozen=True, slots=True)
 class _Live:
     """一个真跑起来的应用：文件库 SQLite（不是 `sqlite://` 内存库）+ 一个可写的知识库。
@@ -126,6 +141,13 @@ class _Live:
     `DELETE` 会把目标打上墓碑，而同一份 `live` 夹具被字段表与成功码两条断言**逐端点共用**——
     借用 `document_id` 会让排在它后面的每一发（详情、列表、三枚授权）读到一个已软删的靶子，
     红话是「某端点的响应字段表与实际不符」，真相是夹具自相残杀。多 seed 一篇的代价只有一行。
+
+    `raw_token` / `csrf_token`（步 B' 起）是**夹具自己签的一张现役会话票**，不是登录端点的回执。
+    为什么不「先打一发 login、拿它的 Set-Cookie 去打 logout」：那会让 `_CALLS` 里的一个条目依赖
+    另一个条目的**执行结果**，而这张表的前提是「每发各自独立可打」——两条断言按同一序各跑一遍，
+    中间还夹着别的端点，一旦引入顺序依赖，红话就说不清是形状不对还是次序不对。seed 的代价是一行
+    `issue_session`，换回来的是 logout 的形状与 login 的形状**互不牵连**。
+    库里只存 `sha256(raw)`，所以这里的明文只在测试进程的内存里存在过。
     """
 
     app: FastAPI
@@ -136,6 +158,8 @@ class _Live:
     document_id: int
     job_id: int
     victim_document_id: int
+    raw_token: str
+    csrf_token: str
 
 
 @pytest.fixture
@@ -144,12 +168,22 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
     Base.metadata.create_all(engine)
     factory = build_session_factory(engine)
     with factory() as session:
-        tenant = f.make_tenant(session, "acme")
+        tenant = f.make_tenant(session, _TENANT_SLUG)
         # `role` 在此之前**全仓零消费者**（`db/models/identity.py` 那一列只有迁移有形），所以
         # 升成 kb_admin 对授权那一族以外的端点一个字节都不变；它只为那三枚的角色闸存在。
         # 不复用同一个夹具跑「非管理员拿 403」那一族——那是 `test_api_acl.py` 的判据，本文件只
         # 关心「文档写的形状与真响应是否同源」，拿 200 那条路径才有字段表可比。
-        user = f.make_user(session, tenant, "alice", role=UserRole.KB_ADMIN)
+        #
+        # `password_hash` 是步 B' 加上的，理由与上面那句同族：`user.password_hash` **可空**
+        # （库里已有 user 行而 D' 之前没有建号通路），而不填就是「有账号无凭据」那一支恒 401——
+        # 登录那一发的字段表会红在夹具上而不是红在文档上。
+        user = f.make_user(
+            session,
+            tenant,
+            _USERNAME,
+            role=UserRole.KB_ADMIN,
+            password_hash=hash_password(_FIXTURE_PASSWORD),
+        )
         kb = f.make_kb(session, tenant, "hr")
         document = f.make_document(session, tenant, kb)
         # 删除那一发的靶子（见 `_Live.victim_document_id`）：必须是**另一篇**，不能拿上面那篇凑数。
@@ -163,6 +197,14 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             kind=JobKind.ACL_RECOMPUTE,
             dedupe_key="acl_recompute:apidocs",
             document_id=int(document.id),
+        )
+        # 登出那一发要一张**现役**票才有撤销可言。`issue_session` 只 flush（规矩 5：服务层不提交），
+        # 所以坐标在同一事务里取得到，与上面那枚 `job.id` 同一写法。
+        issued = issue_session(
+            session,
+            tenant_id=int(tenant.id),
+            user_id=int(user.id),
+            ttl_seconds=_SEEDED_TTL_SECONDS,
         )
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
@@ -214,6 +256,8 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             document_id=document_id,
             job_id=job_id,
             victim_document_id=victim_document_id,
+            raw_token=issued.raw_token,
+            csrf_token=issued.csrf_token,
         )
     finally:
         engine.dispose()
@@ -650,6 +694,20 @@ class _Call:
     #: 键名与 FastAPI 的占位符逐字相等已由前提核实（同一份 `path` 字符串既是文档标题又是模板），
     #: 拼错键名会在 `KeyError` 上红，不会退化成「带着 `{document_id}` 字面量去打然后 404」。
     path_args: Callable[[_Live], Mapping[str, object]] | None = None
+    #: 随请求发出的 cookie（2026-12-16 步 B' 起）。与 `body` / `path_args` 同一取向：
+    #: **接 `_Live` 的函数而不是字面值**——raw token 是夹具现签的随机串，
+    #: 写死等于把一次运行钉进门禁表。
+    #:
+    #: 与 `extra_headers` 分成两格是因为 `_send` 里它们是两个不同的关键字
+    #: （`cookies=` / `headers=`）：
+    #: 合成一格就得在 `_send` 里判「这一格算哪族」，那是把请求形状塞进解析器，也正是本文件一路在
+    #: 躲的那种「门禁看着在跑、实际比的是猜出来的形状」。
+    cookies: Callable[[_Live], Mapping[str, str]] | None = None
+    #: 身份头**之外**的附加头。现在只有一个使用者：登出那一发的 `x-csrf-token`。
+    #: 不复用 `identity` 那两格是有名字的——`identity=True` 会把 `x-tenant-id` / `x-user-id` 塞进去，
+    #: 而两枚 auth 端点恰恰是「不挂 `ActorDep`」的读数（`_needs_identity` 按函数对象对拍），
+    #: 借道那里会让身份标注与实际依赖树分叉。
+    extra_headers: Callable[[_Live], Mapping[str, str]] | None = None
 
 
 #: 每个端点一发真请求的形状。**两条**断言共用这张表（响应字段表、成功状态码），所以它是一处
@@ -742,6 +800,30 @@ _CALLS: dict[str, _Call] = {
         identity=True,
         path_args=lambda live: {"document_id": live.victim_document_id},
     ),
+    # 两枚 auth 端点排在**最末**，且 login 在 logout 之前。三条理由合在这一处，写全免得下一次
+    # 「顺手按字母序挪一下」：
+    # ① logout 会 destroy 夹具 seed 的那张票（与上面 `DELETE` 同一条先例）；
+    # ② login 成功会下发 `Set-Cookie`，而 `TestClient` 是一个带 cookie jar 的 httpx 客户端——
+    #    排在末尾就不会有任何既有请求意外带上这张票。它不会改变判定（那几发读的是身份头，
+    #    `session` 分支今天也没开），但会改变「这一发红在谁的判据上」；
+    # ③ 两条断言按同一序各跑一遍，于是 login 落两行会话 + 两行审计，logout 第一次真撤、
+    #    第二次拿 `revoked=false`。**键集与状态码在两趟之间逐字相同**——这正是登出做成幂等 200
+    #    而不是 401 换来的：门禁可以反复打同一发而不用重置夹具。
+    "POST /v1/auth/login": _Call(
+        method="POST",
+        path="/v1/auth/login",
+        body=lambda _live: {
+            "tenant": _TENANT_SLUG,
+            "username": _USERNAME,
+            "password": _FIXTURE_PASSWORD,
+        },
+    ),
+    "POST /v1/auth/logout": _Call(
+        method="POST",
+        path="/v1/auth/logout",
+        cookies=lambda live: {SESSION_COOKIE_NAME: live.raw_token},
+        extra_headers=lambda live: {CSRF_HEADER_NAME: live.csrf_token},
+    ),
 }
 
 
@@ -757,15 +839,19 @@ def _resolved_path(live: _Live, call: _Call) -> str:
 
 
 def _send(live: _Live, call: _Call) -> httpx.Response:
-    headers = (
+    headers: dict[str, str] = (
         {"x-tenant-id": str(live.tenant_id), "x-user-id": str(live.user_id)}
         if call.identity
         else {}
     )
+    if call.extra_headers is not None:
+        # 附加头**后写**：它与身份头同名时以请求形状表为准，而不是让夹具的种子顶掉声明。
+        headers.update(call.extra_headers(live))
     return live.client.request(
         call.method,
         _resolved_path(live, call),
         headers=headers,
+        cookies=call.cookies(live) if call.cookies is not None else None,
         files=call.files(live) if call.files is not None else None,
         data=call.data(live) if call.data is not None else None,
         json=call.body(live) if call.body is not None else None,

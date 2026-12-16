@@ -12,8 +12,11 @@
 + 文档读端两枚 `GET /v1/documents/{document_id}`（回执坐标 `data.document_id` 的第一个读者，
 十四键平铺）与 `GET /v1/documents`（全仓第一枚带查询参数的端点，也是第一个带 `meta` 的成功体）
 + 写端点 `DELETE /v1/documents/{document_id}`（`document.deleted_at` 那个软删列在全仓的**第一个写者**——
-此前它只有读者）。
-知识库管理与重解析（以及物理删除、回收站）仍未挂上，见文末「本轮未交付」。
+此前它只有读者）+ **P7 第二轮步 B' 的自建登录两枚** `POST /v1/auth/login` 与
+`POST /v1/auth/logout`（迁移 `0007_auth_session` 后 `user_session` 的第一个写者，也是
+`IDENTITY_SOURCE` 第三个取值 `session` 的唯一凭据来源）。
+知识库管理与重解析（以及物理删除、回收站）仍未挂上，自建组织名册的写端属同轮步 C'，
+见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -70,6 +73,12 @@
 下面 `retrieval_unavailable` / `index_shape_error` / `retrieval_config_error` 三行由检索一跳产出
 （2026-12-13 步 O 从下一节搬上来），其余各行的**产点逐行写在「触发条件」那一列里**（三个只读探针、
 `POST /v1/documents`、`POST /v1/chat/stream` 之外，授权写端那一族与作业进度读端各自也贡献了行）。
+**2026-12-16 步 B' 补进四行 401**（`invalid_credentials` / `account_stopped` /
+`session_expired` / `csrf_check_failed`）——那四枚是**本轮新建的类**，此前从未在下一节出现过，
+所以这里是**只补不删**，不是搬行。搬行的口径（删一行 + 补一行）仍适用于「码早就声明过、
+这轮才有端点走到它」那种情形（`conflict`、`retrieval_unavailable` 一族），两种情形别混读。
+`unauthorized` 那一行同时被**按档位收窄**：`session` 档不产它，那一档的 401 换成了
+`session_expired`——不收窄的话这一行就成了「今天仍然唯一的那枚 401」的假话。
 **三行是例外，各自要说一句**：
 `embedding_response_invalid` 也在 步 O 就该搬（检索一跳刻意不降级形状错的 embedding 响应，
 2026-12-13 步 P 补上这一步的漏）；`model_call_failed` 与 `generation_unavailable` 今天不在信封里，
@@ -91,14 +100,18 @@
 
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
-| `unauthorized` | 401 | `UnauthorizedError` | `IDENTITY_SOURCE=disabled`（默认），或缺 `x-tenant-id` / `x-user-id` |
+| `unauthorized` | 401 | `UnauthorizedError` | 按 `IDENTITY_SOURCE` 的档位分：**`disabled`（默认）一律它**，不看头也不看 cookie；**`trusted_headers`** 时缺 `x-tenant-id` / `x-user-id` 之一。`session` 档**不产它**（那一档的 401 是 `session_expired`）。与 `permission_denied` 的分工仍是 P6 第一轮定案：401 说「去取身份」，403 说「身份清楚了但无权」 |
+| `invalid_credentials` | 401 | `InvalidCredentialsError` | 仅 `POST /v1/auth/login`。**六支逐字同句**：租户查无 / 租户状态认不出 / 租户停用 / 用户查无 / 无凭据（`password_hash` 为空）/ 口令不对。分开报就成了一台「哪些账号存在」的探针，所以 `message` 恒为「用户名或口令不正确」（不指认哪一半不对，也不含租户字样），六种 `reason` 只进日志。**每一支都恰好跑一次 scrypt**（含「用户查无」那支，拿 `DUMMY_PASSWORD_HASH` 兜），否则响应时间本身把「有没有这个人」回给了客户端 |
+| `account_stopped` | 401 | `AccountStoppedError` | 仅 `POST /v1/auth/login`，且**排在口令校验之后**。全仓唯一一支**故意不同句**的 401：它说的是「你有账号但被停了」，而这句话在口令过之后才允许说。四档 `deleted_at` / `left_at` / `status=left` / `status=disabled` 加一档「`status` 的值不认识」（真 MySQL 上脏值被 `mysql.ENUM` 折成空串，正落这一支）逐字同句 |
+| `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
+| `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
 | `permission_denied` | 403 | `PermissionDeniedError` | **两族，各族内部逐字同句**：`principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权）恒为「用户不存在或不属于当前租户」；三枚授权端点的角色闸三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）恒为「该用户无权修改文档授权」。两族分开是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员，那句话对他不含新信息；六种 `reason` 的区分只进 `detail` |
 | `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种），否则 kb id、会话 id、文档 id 与作业 id 都可枚举 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，两处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
-| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
+| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
 | `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | 索引侧失败（集合未 load、RPC 超时、服务端拒绝）。**不是「没查到」**：召回为空是 200 加空 `chunks` |
@@ -176,6 +189,9 @@
 `POST /v1/search`（2026-12-13 步 O）搬上去。搬是**删一行再补一行**，不是两处各留一份：
 门禁现在按两张表拼起来查「有没有漏」，也查「有没有重复出现」——
 一个码同时在两张表里出现时，「这一张里的码今天不可达」这句话就撒了谎，而它正是这张表存在的理由。
+**本表没有因步 B' 减行**：那四枚 401 是那次交付同时新建的类，从声明那天起就是可达的，
+因此它们从没在本表待过（上面那句「只补不删」说的是同一件事）。新写一个错误类时这两种形状要分开——
+「先声明、日后接通」才会在本表留一行，「与端点同批新建」不会。
 
 `active_version_conflict` 与 `state_conflict` / `job_state` 同为 409 而**不合并**，且它是这一族 409
 里唯一带**永久失败**标记的一条：那两条等的是「前驱跑完 / 租约过期」，退避重跑正是解法；这一条说的是
@@ -242,12 +258,14 @@ docstring。只由 worker 抛出，与上一码同样不进任何端点的响应
 
 ## 身份来源：`IDENTITY_SOURCE`
 
-需要身份的端点，身份**只**从两个请求头来，且默认整体关闭：
+需要身份的端点，凭据来自下面三档之一，且默认整体关闭。**只有当前那一档的凭据形态会被读**——
+不是「先试这个、没有再退到那个」，那会让一个未配真登录的部署悄悄接受自报身份：
 
 | 取值 | 行为 |
 | --- | --- |
-| `disabled`（默认） | 一律 401，**完全不看请求头**。进程不接受任何自报身份 |
-| `trusted_headers` | 接受 `x-tenant-id` 与 `x-user-id` |
+| `disabled`（默认） | 一律 401，**既不看请求头也不看 cookie**。进程不接受任何自报身份 |
+| `trusted_headers` | 只接受 `x-tenant-id` 与 `x-user-id` 两个请求头，**不看 cookie** |
+| `session`（2026-12-16 步 B' 落地） | 只接受 `kb_session` 会话 cookie（由 `POST /v1/auth/login` 下发），**不接受那两个身份头** |
 
 ```text
 x-tenant-id: 1
@@ -261,12 +279,37 @@ x-user-id: 7
 「出现一次」不是洁癖：重复头按 HTTP 的写法等价于一条逗号分隔的值，而取第一条还是最后一条
 是解析器的版本行为。若我方默认取第一条，客户端就能在网关**追加**而不是覆盖时挑走身份，
 于是 `document.created_by` / `owner_dept_id` 归属伪造。判据按**次数**，哪怕第二条是垃圾也拒。
+**同一条判据也管 cookie**：`kb_session` 出现多次（多条 `Cookie` 头或同一条里两个同名项）⇒
+422，与身份头共用 `src/kb/api/identity.py` 的同一个读法。仓内不允许「同一判据有两份实现」——
+登录那一支认第一条、运行期接缝认第二条，是这一族最安静的坏法。
 
-`trusted_headers` 的安全含义是**把身份交给网络边界**：谁能往进程上打这两个头，谁就是那个人，
+`session` 档的凭据形状只有三条：**没带票、票已过期、票已撤销三者逐字同句** 401
+`session_expired`（分开报就成了一台「哪些会话曾经存在」的探针），而 `(tenant_id, user_id)`
+**来自库里那一行而不是客户端**——这一档没有任何一处可以让调用方自报身份。
+带身份头过来会被**忽略并打一条 warning**（不是 401：加档不等于把旧档的客户端踢掉，
+而那一发确实没有可用凭据，401 已经由「没有票」给出了）。
+
+**带身份的端点小节里那十行 401 `unauthorized`，触发条件只写了 `disabled` 与 `trusted_headers`
+两档**（判据：`grep -c '^| \`401\` | \`unauthorized\` | \`IDENTITY_SOURCE=disabled' docs/api.md`）。
+那些行早于 `session` 档存在，逐处重抄同一句话是十份副本而不是一个事实，所以本文不重抄；
+`POST /v1/chat/stream` 不在其中——它的失败走 `error` **帧**而不进那张表，是它自己那一节「失败分界」的口径。
+`session` 档部署下的替代由本节统一给出：**那一档的 401 是 `session_expired`，不是 `unauthorized`**，
+触发条件是「没带票 / 票已过期 / 票已撤销」三者之一。读本文件任何一个端点的 401 行时，
+本节是它的前置——只照抄那张表会得出「这个端点在真登录部署下只会回『去取身份』」，那是错的。
+
+`trusted_headers` 的安全含义仍然是**把身份交给网络边界**：谁能往进程上打这两个头，谁就是那个人，
 而越权部分会被 `principals_for_user` 正确地展开出来——也就是说配错的一侧**没有任何报错**。
 因此这个开关只在「必然位于网关之后、且网关负责覆盖这两个头」的部署里打开；进程启动时
-会为此打一条 warning。真正的登录属 P7 第二轮（自建，步 B'）：2026-12-15 之前这里写的是「企微」，
-三家 IM 整族作废后换的是**来源**不是**结论**。届时代换的是凭据来源，接缝不动。
+会为此打一条 warning，**它是永久的网关部署契约，不是「等真登录来了就删的临时件」**。
+
+自建登录已于 2026-12-16 步 B' 落地（`### POST /v1/auth/login` / `### POST /v1/auth/logout`）。
+兑现的是**凭据来源**，接缝与它下游的一切原样不动：`ActorContext` 的装配、
+「不存在 / 跨租户 / 已软删 / 停权」四档逐字同句那道不可枚举防线、既有端点的门禁全部复用。
+**加档不等于放开**——`IDENTITY_SOURCE` 的默认值仍是 `disabled`，不显式配置的部署今天
+与落地前一天逐字相同（一律 401，红在请求上而不是红在配置上）。
+限流**不在这一格**：登录端点约 13 QPS 就能吃满一核（`src/kb/core/credentials.py` 模块头第 4 条），
+因此换用 `session` 档的部署有一条硬前置——**进程与界面都不得直接暴露公网**。这句话今天
+在代码里只有一处载体（装配期那条 warning），是一笔在册债而不是已缓解的事实。
 
 ## 端点
 
@@ -334,6 +377,121 @@ Redis 与 RustFS 目前**不在** `checks` 里，理由不同，且 RustFS 那�
 
 ```bash
 curl -si localhost:8010/readyz
+```
+
+### POST /v1/auth/login
+
+`(租户, 用户名, 口令)` → 一张**服务端会话**。库里只存 `sha256(raw)` 的十六进制（`user_session.token_digest`），
+明文令牌只出现在这一发的 `Set-Cookie` 里一次。不用 JWT：JWT 撤不回，而本产品刚在「撤销立刻可见」上
+花过本钱（步 R 量过真 standalone 的撤后窗口、步 AC 给墓碑立了唯一写者）。兑现证明是
+「登出后同一张票立刻召不回」，由 `tests/test_api_auth.py` 钉住。
+
+- 身份：不需要
+- 成功状态码：`200`
+
+JSON 请求体，三个字段都必填，且都不接受空串：
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `tenant` | 是 | 租户 slug，长度 ≤ 64（= 列宽）。两端空白先剥掉 |
+| `username` | 是 | 用户名，长度 ≤ 64（= 列宽）。同上先剥两端空白 |
+| `password` | 是 | 口令原文，长度 ≤ 512。**不落库、不进日志、不进响应**，只用于一次 scrypt 校验 |
+
+`tenant` 与 `username` 的比较**不分大小写**（两侧 `LOWER()`，让 SQLite 与 MySQL 的
+`utf8mb4_0900_ai_ci` 折叠行为同形）。上界超出不报错而是走到「匹配不到任何行」那一支，
+所以它们改的是「多长的串会被送去散列」，不是判定——422 因此与账号存在与否无关，不携带那一条信息。
+
+成功响应额外下发一枚 cookie：
+
+```text
+set-cookie: kb_session=<raw>; HttpOnly; Max-Age=28800; Path=/; SameSite=lax
+```
+
+`Secure` 由 `AUTH_COOKIE_SECURE` 决定（默认开，关掉只为本机 http）。`HttpOnly` 与 `SameSite=Lax`
+没有开关；**不加 `__Host-` 前缀**是判定不是遗漏（本机 http 下浏览器会直接拒绝写入）。逐条属性与
+`Max-Age` 与库里 `expires_at` 的关系写在 `src/kb/api/auth.py` 的模块头第二条。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `expires_at` | string | 会话到期的时刻。**naive UTC** 的 ISO 串，不带 `Z` 也不带 `+00:00`——与 `GET /v1/jobs/{job_id}` 那两个时间列同一口径，库里存的就是裸值 |
+| `csrf_token` | string | 本次会话的同步令牌。此后每一个**改状态**的请求都要逐字带在 `x-csrf-token` 头里（含登出本身） |
+
+**只有这两格**：不回 `user_id` / `display_name` / `role`。界面上要身份去调 `GET /v1/whoami`——
+多带一格就多一处「按响应字段名做差分」的面。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `invalid_credentials` | **六支同句**：租户不存在 / 租户状态认不出 / 租户已停用 / 此人不存在 / 有账号无凭据 / 口令不对。`message` 逐字相同（「用户名或口令不正确」），且**每支恰好跑一次 scrypt**——少跑任何一半，响应时间就做成了一台账号枚举器（74ms 的差比错误文案好测得多） |
+| `401` | `account_stopped` | 口令**对**而这一行已停：`deleted_at` 非空 / `left_at` 非空 / `status` 为 `left` 或 `disabled` / `status` 落在枚举成员外。这是全仓唯一一支**故意不同句**的 401——修复动作在另一头（找管理员，而不是再试一次）。五种区分只进日志 |
+| `422` | `validation_failed` | 任一格缺失、空串或超长（`meta.problems` 给字段路径，**不回显提交值**，口令尤其不回显） |
+| `500` | `internal_error` | 未知异常 |
+
+`account_stopped` 排在口令校验**之后**，这个次序是承重的：把判据提到口令之前等于交付一份
+不需要口令的名册。它不构成枚举器的原因就写在次序里。
+
+**成功那一发落两行**（`user_session` + `audit_log`，同一事务、由 `get_session` 收尾提交）；
+**失败一发不落库**，只进结构化日志 `auth_login_denied`（带 `reason`）。这条不对称的理由是
+未认证请求可以无限打，写库等于把 CPU 放大面换成磁盘放大面。
+
+今天**停权那一支只拒登、不撤销他手上已有的票**（2026-12-16 步 B' 的落点选择，
+判据写在 `src/kb/services/auth/login.py` 模块头第四条）。兜住「停权者的现役票」的是读侧：
+`services/acl` 的主体展开对那四档报 403「用户不存在或不属于当前租户」，所以拿旧票也读不到东西。
+「写停权的那一刻顺手撤销全部现役会话」属名册写端那一步（步 C'），不在登录这一侧。
+
+```bash
+# 成功那一发把票写进 jar，并打印 csrf 令牌
+curl -si -X POST localhost:8010/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"tenant":"acme","username":"alice","password":"…"}'
+```
+
+### POST /v1/auth/logout
+
+退掉手上这一张票。**未登录也要能幂等地退**，所以它不挂身份依赖，自读 cookie——
+`## 身份来源` 那条接缝判的是「你是谁」，而登出发生在身份已经不再需要成立的时候。
+
+- 身份：不需要
+- 成功状态码：`200`（真撤掉、本来就没有、票已失效同为 200）
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `revoked` | bool | `true` 只在「本次真改掉了一行」时为真。库里那行本来就已撤 / 已过期 / 查无此票 ⇒ `false`，且**仍是 200** |
+
+三档语义：
+
+| 手上有什么 | 结局 |
+| --- | --- |
+| 没有 `kb_session` cookie | 200 + `revoked: false`，不判 CSRF，也不清 cookie（没东西可清） |
+| 有票但已过期 / 已撤销 / 库里查不到 | 200 + `revoked: false`，**不判 CSRF**（那一发没有任何可损害的状态），并下发 `Max-Age=0` 清掉那张垃圾票 |
+| 有现役票 | 先比对 `x-csrf-token`：不对或缺失 ⇒ 401 `csrf_check_failed`；逐字相等 ⇒ 置 `revoked_at` + `revoke_reason="logout"`，200 + `revoked: true`，并清 cookie |
+
+**CSRF 那一档排在撤销之前**，且这不是次序偏好：登出是改状态，而第三方站点被诱导发出的 POST
+正是 CSRF 的经典危害。今天兜住这件事的有两处独立机制（异常路径的回滚 + 这个次序），
+其中回滚那一处在「把 401 从 raise 改成 return」那天会消失——判据与变异读数写在
+`src/kb/api/auth.py` 模块头第四条。
+
+清 cookie 时属性要与签发那一发**逐字对齐**（同名、同 `Path=/`、同 `Secure` 取值、同 `SameSite`），
+否则某些浏览器留着原票不删，症状是「登出了但下一发仍然 200」，而库里那行确实已撤。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `csrf_check_failed` | 票是现役的，而 `x-csrf-token` 缺失或与本次会话那枚不符。**两种下场同一句话**，且不回显提交的令牌值 |
+| `422` | `validation_failed` | `kb_session` cookie 或 `x-csrf-token` 头出现多次——与身份头那条顶号判据同族（取第一条还是最后一条是解析器的版本行为） |
+| `500` | `internal_error` | 未知异常 |
+
+本端点**不产** `unauthorized` / `session_expired`：没有票不是错误，是幂等成功。
+
+```bash
+curl -si -X POST localhost:8010/v1/auth/logout \
+  -b 'kb_session=<raw>' -H 'x-csrf-token: <token>'
 ```
 
 ### POST /v1/chat/stream
@@ -531,7 +689,8 @@ curl -si 'localhost:8010/v1/documents?kb_id=1&page_size=20' \
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
 | `422` | `validation_failed` | 三个查询参数任一越界或非整数（`page_size=0` / `page_size=101` / `before_id=0` / 非十进制串 / 超 BIGINT）。带 `meta.problems`，不回显提交值 |
 | `500` | `internal_error` | 未知异常 |
@@ -607,7 +766,8 @@ curl -si -X POST localhost:8010/v1/documents \
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
 | `400` | `http_error` | multipart 形状超限（两个 `file` 部件）。由 starlette 抛出，故不带 `meta.problems` |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份展开失败（四种下场逐字同句，见 `GET /v1/whoami`） |
 | `404` | `not_found` | `kb_id` 查无此库，或那库属于别的租户（**两者同句**，不可枚举） |
 | `409` | `state_conflict` | 知识库已归档；或库里 `status` 落在枚举成员外（message 带那个值） |
@@ -693,7 +853,8 @@ curl -si -X DELETE localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 两族话术**不合并**：身份层四种下场一句（`用户不存在或不属于当前租户`），角色闸一句（`该用户无权删除文档`——查无此人 / 角色不够 / 库里 `user.role` 读不懂，三者在闸内同句） |
 | `404` | `not_found` | 文档不存在 / 属别的租户（**两者同句**）。**已软删不在这一档**——它回 200 + `already_applied=true`，与详情把三者并成一句刻意相反 |
 | `409` | `conflict` | 落墓碑的 UPDATE 之后回读不到值。结构上不可达（外键 RESTRICT + 本事务持文档行锁），到场即「这一篇没删成」——要的是证据，不让端点回 200 说「已删」 |
@@ -762,7 +923,8 @@ curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
 | `404` | `not_found` | 文档不存在 / 跨租户 / 已软删，**三者同句** |
 | `409` | `conflict` | 两种：库里枚举列（`source` / `acl_level` / `document_version.status`）落在成员外，`message` 点名**哪一列**（跨表的列给表限定全名）且不带脏值；或 `current_version_id` 指向的版本行读不到（外键保证结构上不可达，到场即数据坏，不翻成 404） |
@@ -818,7 +980,8 @@ curl -si localhost:8010/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 角色不够（或库里 `user.role` 的值读不懂）。闸内三种 reason 逐字同句「该用户无权修改文档授权」，角色分布因此不可枚举；**与身份层那句不同**（那是「用户不存在或不属于当前租户」），且身份层排在前面 |
 | `404` | `not_found` | `document_id` 不存在 / 属别的租户 / 已软删，三者同句 |
 | `409` | `conflict` | 库里某一行的 `principal_type` 落在枚举成员外。**整列 409，不是跳过那一条**；`message` 点名是哪一条的 `grant_id`（脏值只进 `detail`），拿到它就照那句调 `DELETE` 撤掉 |
@@ -876,7 +1039,8 @@ curl -si -X POST localhost:8010/v1/documents/7/acl \
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 角色不是 `kb_admin` / `super_admin`，或库里 `user.role` 的值读不懂。两档同句，判据与「为什么不与身份层那句合并」见「统一响应信封」的 `permission_denied` 行 |
 | `404` | `not_found` | `document_id` 不存在 / 跨租户 / 已软删，三者同句 |
 | `422` | `validation_failed` | 三个字段任一形状不合（含 `everyone`、`principal_id` 为布尔或字符串、`reason` 空/超 255、`document_id` 越界） |
@@ -924,7 +1088,8 @@ curl -si -X DELETE localhost:8010/v1/documents/7/acl/3 \
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 角色不够，或库里 `user.role` 的值读不懂（同 `POST`，两档同句） |
 | `404` | `not_found` | `document_id` 不存在 / 跨租户 / 已软删 |
 | `422` | `validation_failed` | `document_id` 或 `grant_id` 非正 / 非十进制 / 超 BIGINT |
@@ -990,7 +1155,8 @@ curl -si localhost:8010/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
 | `404` | `not_found` | 作业不存在 / 跨租户 / 所属文档已软删 / 坐标越界或非整数，**四者同句** |
 | `409` | `conflict` | 库里 `ingest_job.kind` 或 `status` 落在枚举成员外。`message` 点名是**哪一列**并带 `job_id`，不带脏值（脏值只进日志）——原样回显那个串更坏：调用方分支不进任何一支而端点仍回 200，假装契约没变 |
@@ -1086,7 +1252,8 @@ curl -si -X POST localhost:8010/v1/search \
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或缺两个身份头之一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份展开失败（四种下场逐字同句）；或主体集为空/不合法（检索自己挡的） |
 | `422` | `validation_failed` | `query` 缺失或超 512 字符；`top_k` 越界；id 数组元素非严格正整数；体不是合法 JSON |
 | `500` | `retrieval_config_error` | 档位与集合维度对不上、候选宽度窄于最终条数等配置矛盾。**烧 embedding 之前**就能判出来 |
@@ -1125,7 +1292,8 @@ curl -si -X POST localhost:8010/v1/search \
 
 | 状态码 | code | 触发条件 |
 | --- | --- | --- |
-| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或两个头里缺任一 |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档两个头里缺任一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `422` | `validation_failed` | 头值不是纯 ASCII 十进制正整数、超 64 位、超 BIGINT |
 | `403` | `permission_denied` | 此人不存在 / 属于另一租户 / 已软删 / 状态认不出 |
 
@@ -1202,10 +1370,23 @@ IDENTITY_SOURCE=trusted_headers curl -si \
   （第四枚结算通道 `settle.discard_pending`， caller 在 HTTP 侧、不带 `worker_id`），
   所以「判死」不再只能由 worker 失败路径产生；而**重排与取消仍然没有**，判死之后的重排入口
   属文档管理那一族（见上面第一条的「重解析」）
-- 自建登录（P7 第二轮步 B'：`hashlib.scrypt` 散列 + **服务端会话**，`identity_source` 加第三档而
-  **接缝不动**，所以本段那句「把身份交给网络边界」的下场是**配错时**才有，不是今天没有）。
+- **自建登录已交付**（2026-12-16 P7 第二轮步 B'：`hashlib.scrypt` 散列 + **服务端会话** +
+  一枚 `0007_auth_session` 迁移，`identity_source` 加第三档 `session` 而**接缝不动**）。
   2026-12-15 之前这一行写的是「企微登录（P7）与机器人入口（P8）」——三家 IM 整族作废，
-  P8 的验收面换成自建 Web 界面，机器人入口不再在任何一轮里
+  P8 的验收面换成自建 Web 界面，机器人入口不再在任何一轮里。**上面「身份来源」那一节那句
+  「把身份交给网络边界」的下场因此是「配错时」才有，不是「今天没有真登录」**：
+  `trusted_headers` 仍然是那一档，而它是永久的网关部署契约、没被这一枚端点替掉。
+  **这一格没做的**（逐项，别读成已缓解）：
+  **限流**没有——`POST /v1/auth/login` 每次约 74ms CPU（本机读数，生产机未量），
+  约 13 QPS 就能吃满一核，所以换用 `session` 档的部署有一条硬前置：进程与界面都不得直接暴露公网，
+  而这句话今天在代码里只有一处载体（装配期那条 warning）；**口令的建立与修改**没有——
+  `user.password_hash` 是可空列，而**建号通路要等步 D' 的 `processes/bootstrap.py`**，
+  所以 `README.md`「端到端冒烟」那一节照抄仍不通（库里没有 `tenant` / `user` / `knowledge_base` 三行）；
+  **写停权那一刻撤销全部现役会话**没有（步 C' 的名册写端）；会话刷新、一人多端会话列表、
+  `__Host-` cookie 前缀、`Secure` 与 `session` 档的跨字段约束都**判定为不做**，理由各自写在
+  `src/kb/services/auth/` 与 `src/kb/core/config.py` 的注释里。
+  **真依赖读数也没有**：步 B' 的验收只到替身级，`session` 档在真 MySQL + 真 HTTP 上的整条串链
+  （建租户 → CLI 建管理员 → 登录 → 授权 → 召回 → **登出后立刻召不回**）属本轮收口那一格
 - 反馈、审计查询、metrics 端点
 
 ## 门禁

@@ -156,6 +156,82 @@ def test_a_derived_spelling_of_an_identity_field_is_also_refused(name: str) -> N
     assert is_identity_name(name) is True
 
 
+#: 步 B'（2026-12-16）补进来的六枚：凭据与会话坐标 + 名册里指到人的第三种写法。
+#: 它们**在名单里**这件事本身要用例钉——上面那条按 `_IDENTITY_STEMS` 遍历的用例摘掉一枚词根
+#: 也不会红（它遍历的就是那张表），所以「在册」必须按字面量断。
+_CREDENTIAL_STEMS = ("session", "cookie", "token", "password", "credential", "emp")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "session_id",
+        "sessionId",
+        "SESSION_ID",
+        "session",
+        "session_key",
+        "cookie",
+        "csrf_token",
+        "access_token",
+        "refresh_token",
+        "password",
+        "password_no",
+        "credentials",
+        "emp_id",
+        "empId",
+    ],
+)
+def test_a_credential_or_session_coordinate_is_refused(name: str) -> None:
+    """B' 之后这些名字第一次有真实攻击面：会话 id 与 user_id 是同件事的两种写法。"""
+    assert is_identity_name(name) is True
+
+
+@pytest.mark.parametrize("stem", _CREDENTIAL_STEMS)
+def test_the_credential_stems_are_in_the_table_not_just_in_the_prose(stem: str) -> None:
+    """这一族必须是**词根**而非字面量清单：`{stem}_ids` 与驼峰写法一起被拒。
+
+    `gate.py` 的注释里那六枚名字与这条断言是两处真值——所以这一条按模块常量比：把词根从表里
+    摘掉，这里红，而不是只剩注释在说它存在。
+    """
+    assert stem in gate_module._IDENTITY_STEMS
+    assert is_identity_name(stem) is True
+    assert is_identity_name(f"{stem}_id") is True
+    assert is_identity_name(f"{stem}Id") is True
+    assert is_identity_name(f"{stem}_ids") is True
+
+
+def test_the_credential_stems_carry_measured_collateral_and_it_is_written_down() -> None:
+    """`emp` 与 `token` 的误伤是**现量**，不是「大概会伤到」。
+
+    `temp` / `temp_id` 走 `emp` + 空后缀与 `id` 后缀；`page_token` / `next_page_token` /
+    `max_tokens` / `token_type` 走 `token` + 空后缀、`s` 与 `type` 后缀。这些名字与「谁在问」
+    无关，属于有意 fail-closed 那一族（`gate.py` 那条不对称：误伤的代价是换个参数名，漏掉的
+    代价是一次越权查询）——而今天唯一的通路是 MCP 桥，它默认全拒。
+    **这条用例的作用是让「将来要收窄」这件事必须连着改这里**，别让它变成一个没人知道的副作用。
+    """
+    for name in ("temp", "temp_id", "page_token", "next_page_token", "max_tokens", "token_type"):
+        assert is_identity_name(name) is True, name
+    # 反向边界：三字母词根并不宽。
+    for name in ("attempt", "ramp", "invoice", "coupon", "sample", "example_id"):
+        assert is_identity_name(name) is False, name
+    # 正对照：三枚生产工具的参数名（`kb_search` / `expense` / `order`），
+    # 加这六枚之前之后都是 False。
+    for name in ("query", "period", "order_id"):
+        assert is_identity_name(name) is False, name
+
+
+def test_the_word_tail_judgement_leaves_two_known_holes() -> None:
+    """词尾判据的结构残留要能被机器看见，否则注释里那句「宁滥勿缺」读起来像已闭。
+
+    `password_hash` 与 `cookie_value` 仍然是 False：`endswith` 只看词尾，而 `hash` / `value`
+    不在后缀表里。补后缀是**扩表**（`content_hash` 一类会连着被拒），不在这一格顺手做。
+    `runtime` 同样不在这里拒——它的成因是「值被注入槽吞掉」不是「冒名」，由 `mcp.py` 的
+    `_RESERVED_ARGUMENTS` 自己拒，报错才指得对地方。
+    """
+    for name in ("password_hash", "cookie_value", "runtime"):
+        assert is_identity_name(name) is False, name
+
+
 def test_the_rule_closes_the_whole_family_instead_of_the_named_spellings() -> None:
     """结构判据的**产物**：每个词根的复数、单 id、多 id 三种写法一起被拒。
 

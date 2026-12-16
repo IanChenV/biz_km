@@ -113,7 +113,7 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     因此「B' 已交付」不等于「今天能登进来」：一个空的 `user` 表上所有登录都落在同句 401。
     运行期认人从此有三档（`disabled` / `trusted_headers` / `session`），前两者的口径没变。
     写口径时不要把本文件读成「谁真的进得来」——那由 `docs/api.md` 的身份章节与
-    `rules/http-entry.md` 的登录一节说话。
+    `rules/http-entry.md` 的「自建登录与服务端会话」那一节说话。
     """
 
     __tablename__ = "user"
@@ -126,8 +126,9 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     #: 重音（`'Alice' = 'alice'` 为真），SQLite 默认区分。所以 `Alice` 与 `alice` 在真库上是
     #: 同一个账号、在替身级用例里可以是两行——不显式处理的下场是「测试绿、上线撞 1062」。
     #: 裁决是**按不区分大小写说话**（与生产库一致，也让改名不能靠换大小写绕过唯一键）：
-    #: 登录查询两侧套 `func.lower()`，写侧的拒绝留给那条唯一键本身。口径与判据见
-    #: `rules/http-entry.md` 的登录一节，真库读数在 `tests/test_auth_mysql.py`。
+    #: 登录查询两侧套 `func.lower()`，写侧的拒绝留给那条唯一键本身。
+    #: 口径与判据见 `rules/http-entry.md` 的「自建登录与服务端会话」那一节，
+    #: 真库读数在 `tests/test_auth_mysql.py`。
     username: Mapped[str] = mapped_column(String(USERNAME_MAX_LENGTH), nullable=False)
     #: 口令的自描述 scrypt 串（`core/credentials.py` 定义串形，列宽同源在 `db/models/auth.py`）。
     #:

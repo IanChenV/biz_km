@@ -78,10 +78,14 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
       但顺带量到**两族在册缺口**：凭据/会话那六档（属步 B'）与 `emp_id` 这一处表内不对称
       （表里有 `empl` 没 `emp`，**今天就过得了闸**）——两处都只写进注释，不加词根。
       两条判据命令与「拆不干净」那条量具读数写在台账 A'-3b 第 5 节
-- [ ] **步 B'** 自建登录：`hashlib.scrypt` 自描述串 + **服务端会话表**（不用 JWT，理由是要兑现「登出后立刻召不回」）
+- [x] **步 B'** 自建登录：`hashlib.scrypt` 自描述串 + **服务端会话表**（不用 JWT，理由是要兑现「登出后立刻召不回」）
       + `identity_source` 第三档 `session`（**接缝不动**，照 `api/identity.py` 自己写下的设计意图做）；
       四件必须一起定：账号枚举器（两支逐字同 401 且都跑一次 scrypt）、口令策略与 `DISABLED`/`left_at`、
       CSRF 与 Cookie 属性、限流（本轮**不落**，改为写死「不得直接暴露公网」并登记在册债）
+      —— **已交付 + 真库已跑**（2026-12-16，读数在下）。上面那句「两支逐字同 401」是登记时的口径，
+      实现落的是**六支**（租户查无 / 租户状态认不出 / 租户停用 / 用户查无 / 有账号无凭据 / 口令错），
+      判据改住在 `login.py` 的 `reason=` 取值数；「四件必须一起定」里第三件多出一枚**计划外**的
+      第四码 `account_stopped`，第四件（限流）按裁决**未落**且写成未验项
 - [ ] **步 C'** `src/kb/services/roster/` + 四枚端点（部门树读 / 用户列表读 / 用户建改 / 成员关系改）；
       名册变更要派发 ACL 重算 ⇒ `test_job_chain_closed.py` 的根集新增一类「名册端点型根」
 - [ ] **步 D'** `src/kb/processes/bootstrap.py` CLI：一次做完建 `tenant` + 建根 `department` + 建首个
@@ -98,7 +102,7 @@ P8 界面验收取 **(α)**：后端侧真依赖用例 + 人工过一遍，浏�
 | A'-2 | 双流对拍（**已故意弄红复验**，见第 2 节那两半变异）、`test_env_example.py`（四发参数化当场 `KeyError`；模板对拍那一发在用户跑完 `make env-example` 后转绿，见第 8 节末）、`test_db_identity.py` / `test_db_ops.py` 共 −3 发（对象已不存在，不是被改宽）。**计划预判会红而实际红不了的有一道**：`test_api_docs.py::test_whoami_records_only_the_counts` 按**响应字段名**keyed（`_LEAKY_FIELDS` 与 `_ids/_refs/_names` 三个后缀），撤 `user.wecom_userid` 这类**列**动不到它——34 passed 与 HEAD 逐字相同，所以「whoami 泄露闸」这一格是**预判错**而非漏验 | `rules/migrations.md` 那批算术（**自己不红**，现量数在第 4 节，重算归 A'-3）、`.env.example` 要用户生成、`docs/api.md` 的 `source` 行（已由 `test_api_docs` 的字段表对拍钉住） |
 | A'-3 | 无（纯文档，**A'-3a / A'-3b / A'-3c / A'-3d / A'-3e 已交付**：五格都是零 `src/` 零 `tests/` 改动，且没有任何文档闸读 `rules/**` 的内容，判据见 A'-3a 第 4 节；A'-3b 与 A'-3c 沿用的是同一条，四步复跑仍为 0）。**有闸覆盖的两格**：A'-3d 面对 `tests/test_api_docs.py` 十四条断言（本步跑过 → 14 passed，**是预期不是验收**，因为没动小节/字段表/错误码表）；A'-3e 改了 `CLAUDE.md` 现状段，而 `tests/test_parsing_markdown.py` 是**全仓唯一解析 `CLAUDE.md` 正文的闸**（它读仓库根那一份；`test_api_docs.py` 读的是 `docs/api.md`，两份不重叠）→ 本步跑过 52 passed。**README 那一面零覆盖**（`grep -rln README tests/` 零命中），所以里面那些计数句只能人核 | `docs/api.md` 与代码同步那四处误标；`rules/migrations.md` 那批算术（A'-3a 已接）；`rules/acl.md` 全部改口与那四条现量（A'-3b 已接）；`identity_source` 加档**不红任何闸**——18 个测试文件全是传值、四条 `model_validator` 无一读它，所以 B' 的验收只能靠自己新写的用例（A'-3c 第 2 节）；`_unknown_user` 与 `api/identity.py` 的同句**无对拍闸**（同句不同源，漂了不红，在册） |
 | A'-3f | 预期无（`src/` 只有 docstring 与注释改动；`test_api_docs.py` 的 AST 闸读的是错误码与响应键，不读散文） | 那 17 处的「现役口气 / 沿革」拆分**没有干净正则**（见 A'-3b 第 5 节那条 23 / 7 的量具读数，以及 A'-3c 第 4 节那条「按旧名字扫不到只提旧对象的句子」），只能按文件逐处人判 |
-| B' | `_COMMIT_QUOTA`（若误开第三提交点）、`_CALLS` 漏补、`test_api_docs` 三件、永久码闭集、信封唯一构造点（若手拼响应） | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动 |
+| B' | 实际红过并同批改口的：`test_api_docs`（新小节 + 字段表 + `_CALLS` 两发请求形状，漏补炸成 `KeyError: 'data'`）、`test_env_example`（新两行，等用户跑 `make env-example`）、`test_mainline_stack_server` 那四枚冻结字面量（真库现量改口，默认 skip 档）。**预判会红而当场不红的有一道**：登记时写的「永久码闭集」——`test_core_error_permanence.py` 没有 `_EXPECTED_CLASSES` 那张贴计划，`_all_error_classes()` 走 `pkgutil` 全量导入，而闭合集合那一发只比**永久族**，四枚非永久 401 因此结构上红不了（与 A'-2 那道 whoami 闸同族：预判的是闸的语义，不是它的键）。`_COMMIT_QUOTA` / `_TRANSACTION_QUOTA` 未改未红（验收项，不是待办）；信封唯一构造点没碰 | 七件连带必改里的 head 句 / 尾句 / 夹具种子 / 错误码表两处移动；`rules/http-entry.md` 新那一节的散文（无闸）；`SECRET_MARKERS` 逐字对过（现量九项命中、B' 两项不命中）；gate 词根那六枚是**行为改动**，配了四发用例 + 一次变异复验，误伤现量钉成断言 |
 | C' | `test_job_chain_closed` 根集、`test_api_docs` | 闭包深度上限与环检测的边界条件 |
 | D' | 无（新入口） | `make env-example`、README 起栈一节 |
 | 收口 | 真库双流 + 真依赖串链（默认 skip，**看 passed 数不看退出码**） | scratch 库要新建或升库（主栈 `kb` 停在 `0001`） |
@@ -1311,6 +1315,9 @@ grep -rnE -e "$A|$B|$C" src/ --include='*.py'
   判据是「改哪个文件就把那一段整句读完」，它不是全仓扫描。**没有**任何量具给出
   「`src/` 还剩几处过期计数」，本步也不主张这个数存在。
 - `services/agent/gate.py` 的未命中族（第 5 节）在册给步 B'，本步只写进注释、不加词根。
+  **（2026-12-16 步 B' 兑现：六枚词根已落，`emp` 的误伤按本步量到的样子钉成断言——
+  读数在「步 B' 的读数」那一格第 2 节第 8 条。
+  这句按 A'-3c 立的追加式改口，覆掉原句就抹掉了「A'-3f 当时选择不改」这个决定本身。）**
   其中 `emp_id` / `temp_id` 那一处**不是 B' 才有的**——它今天就能过注册期闸门，只是本步是文档面所以不动表；
   第 5 节那条模拟给出的判据（加 `emp` 的现实误伤只有 `temp_id`）是替 B' 省的，不是替本步做的决定。
 - 本步**没有**改 `tests/` 里同类措辞：射程按在册口径只含 `src/`。
@@ -1477,3 +1484,270 @@ A'-3e 修完没退步）。全文件 `awk 'length($0)>300'` → **0**。
   差额来自三处刻意保留：`已知坑` 全文（A'-3e 判它是 README 的精华）、`代码结构` 的逐行注释（5,229 B）、
   `快速开始` 里那两条会静默的 Docker 前置。**没有为了凑行数再砍内容**——目标区间是估的，
   而删到 450 行要把已知坑或结构注释二次压缩，那会开始丢证据。
+
+## 步 B' 的读数（2026-12-16，自建登录 + 服务端会话 + `identity_source` 第三档 `session`）
+
+**证据层级先说白**：替身级（随 `make test` 跑）+ **真 MySQL 8.4 库表读数**（`tests/test_auth_mysql.py`
+八发 + `tests/test_migrations_mysql.py` 六发，scratch 库 `kb_p7r3`，默认 skip）。
+**整链真依赖串链没有**——「起真进程 → 登录拿 cookie → 召回一篇文档 → 登出后立刻召不回」属本轮
+收口那一格，本格不含。口径的 canonical 在 `.claude/rules/http-entry.md` 的
+「自建登录与服务端会话」那一节（本步在该文件 `+192 / −20`），下面只写读数与偏离，不复述那一份散文。
+
+### 1. 已交付 / 已真跑 两栏
+
+**已交付**（代码在场且被 `make test` 跑过）：
+
+- `core/credentials.py`：`hashlib.scrypt` 自描述串形（`scrypt$n$r$p$salt$hash`）、`DUMMY_PASSWORD_HASH`、
+  `MAXMEM=128MiB`（默认 32MB 会被 OpenSSL 当场拒绝——这是参数表里唯一一个「不写就静默起不来」的项）。
+- `db/models/auth.py` 的 `UserSession` + 一枚 `0007_auth_session`（**模型与迁移同批**）；
+  `User.password_hash String(255)` 可空，可空是判定不是缺口。
+- `services/auth/{sessions,login,audit}.py`：发票 / 点查认票 / 撤票 / 登录五步 / 审计。
+- `api/auth.py` 两枚端点；`api/identity.py` 加 `session` 分支与 `session_cookie_of`（判据全仓只有一份）。
+- `core/errors.py` 四枚 401；`core/config.py` 三项；`services/agent/gate.py` 六枚词根（**行为改动**）。
+- 替身级用例枚数（判据 `grep -c '^def test_' <文件>`）：`tests/test_core_credentials.py` **14**、
+  `tests/test_api_auth.py` **30**、`tests/test_agent_gate.py` **20**（原 16，本格 +4）。
+
+**已真跑**（`RUN_INTEGRATION=1`，MySQL 8.4.13.1，scratch 库 `kb_p7r3`）：
+
+- `tests/test_auth_mysql.py` → **8 passed / 2.20s**（同批另有一通报 **2.32s**；秒数现量，别引用）。逐发点名：
+  `test_the_session_table_lands_with_the_documented_keys`（`uq_user_session_token_digest` 真建出来且是 UNIQUE）、
+  `test_the_unique_key_on_token_digest_actually_bites`（第二条同摘要 ⇒ **1062**）、
+  `test_a_real_scrypt_string_round_trips_and_an_over_long_one_is_not_truncated`（真串落真列宽，
+  超长不是被静默截断）、`test_the_username_key_folds_case_on_the_real_collation`
+  （`alice` 之后建 `ALICE` ⇒ **1062**；这条是「要不要两侧 `func.lower()`」的判据——SQLite 侧删掉那两处
+  替身级**照样全绿**，只有真库分得出「两个人共用一个账号」与「两个账号」。
+  **同发末段还有第二条读数**：`utf8mb4_0900_*` 属 **NO PAD** 一族，尾部空格参与比较，
+  所以登录侧那两句 `strip()` 是承重的而不是整洁。**代价一并登记**：两侧套 `func.lower()` 后
+  `uq_user_tenant_username` 的第二段用不上，索引退化成「按 `tenant_id` 前缀扫该租户的用户」——
+  已知且接受（低 QPS，且同一条通路上 0.074s 的 scrypt 比它贵几个量级）。canonical 在
+  `rules/http-entry.md` 那一节）、
+  `test_the_status_column_reads_back_its_name_not_ordinal`（`cast(..., String())` 回 value 串）、
+  `test_expires_at_is_a_microsecond_datetime_without_offset`（`DATETIME(6)` + naive UTC）、
+  `test_revoking_twice_reports_false_and_the_real_engine_rowcount_is_zero`
+  （**同一条 UPDATE 第二次：MySQL 报 0（改变数）而 SQLite 报 1（匹配数）**——规矩 12 在撤销这一族的
+  第一次直接读数，所以 `revoke_session` 的布尔值由「写前点读 + 写后回读」得出，不读 `rowcount`）、
+  `test_a_real_login_round_trip_issues_and_recalls_a_ticket`（签发 → 认票 → 撤销 → 召不回，全在真引擎上）。
+- `tests/test_migrations_mysql.py` → **6 passed / 3.33s** 复跑，**A'-2 那六发在 0007 之后仍绿**。
+  这一发顺带把计划 §5 那句「双流离线」兑现成**真库档**而不是纸面：本文件对指定库是破坏性的
+  （`test_downgrade_to_base_empties_the_database` 撤到 base 再升回 head），而
+  `test_the_migrated_database_matches_the_model_metadata` 是在真库上跑 `alembic check`。
+  **它证的是「0007 落库后库面等于模型」，不是「有历史数据的库上升级安全」**——后者要有数据才量得到，
+  scratch 库是空的。
+
+**未真跑**（别读成已做）：真进程串链（属收口）；生产机 scrypt 成本；带历史行的库上 `upgrade 0007`。
+
+### 2. 与计划逐条偏离（全量，不是摘录）
+
+1. **凭据拒登是六支，登记时写的是两支**（租户查无 / 租户状态认不出 / 租户停用 / 用户查无 /
+   有账号无凭据 / 口令错），六支共用 `_DENIED_MESSAGE`，措辞里**不含租户字样**。判据换成量具而不是
+   照散文数：`grep -oE 'reason="[a-z_]+"' src/kb/services/auth/login.py | sort -u`
+   （`_stop_reason` 那五档走另一条 `return` 分支，不在这条 grep 里，也不该在）。
+2. **多出一枚计划外的错误码 `account_stopped`**（计划只登记三枚）。停权那一支必须与凭据那一族
+   **故意不同句**且排在口令校验之后，所以「复用一枚现成的 401」不是可选项。四枚全 401、
+   `is_permanent` 一律 False、永久名单**不加**（这四枚不产生作业，`workers/settle.py:abandon`
+   永远看不到它们——这句写进了用例注释，因为「为什么不进名单」比「为什么不红」更容易被后人重问）。
+3. **裁定后半句「撤销现役会话」的实现位置被挪了**——本格最大的一处偏离，也是唯一一处
+   「裁定的落点被改」，所以它在三处各留了字（`login.py` 模块头第四条、`sessions.py` 模块头、
+   `rules/http-entry.md` 那一节第五个 bullet），免得后来人以为它在跑。
+   批量撤销 `revoke_all_active_for_user` **不交付**，且**不留占位符号**（判据
+   `grep -rn revoke_all_active_for_user src/` → 只命中两句「不交付」的说明，零定义零调用）。
+   两条理由缺一条这个挪动都不成立：*机制*——`core/db_sync.py:get_session` 在异常路径回滚
+   （有用例钉着 `tests/test_core_db_sync.py::test_a_failing_request_rolls_the_flushed_write_back`），
+   登录期写在 `raise` 之前 flush 过的东西随异常消失；要持久只有开第三处提交点（翻案规矩 5，本步明令不做）
+   或让端点对这一支 `return error_envelope` 而不 `raise`——后者今天**不红任何闸**
+   （`test_the_error_tables_covers_every_declared_code` 按全局声明集合比，不按端点追可达性），
+   而「不红任何闸」正是不能选它的理由。*语义*——**登录期撤销在时间上就是错的**：已离职的人不会再来
+   登录，「等他自己敲门」对绝大多数离职者一次都不触发；真正该撤的那一刻是一发会正常提交的 200，
+   属步 C' 的停用端点与步 D'。代价点名：库里留着「停权者的一张现役票」到自然过期，兜它的是读侧那句
+   **403**（`principals_for_user` 四档停权逐次重判），所以撤销是账面整洁 + 纵深，不是承重墙。
+4. **「三支」措辞当场改口为六支**：`core/errors.py:InvalidCredentialsError` 的 docstring 与本步
+   未提交那批 `src/` 改动里的 `login.py` / `services/auth/__init__.py` / `db/models/identity.py`
+   同批（本格 `src/` 共 5 文件 `+66 / −28`，零行为改动，只有 docstring 与注释）。
+5. **计划 §4 预判「永久码闭集那一发必红」是预判错**（本轮第二次；第一次是 A'-2 那道 whoami 泄露闸）：
+   `tests/test_core_error_permanence.py` **没有** `_EXPECTED_CLASSES` 那张贴计划里写的东西，
+   `_all_error_classes()` 走 `pkgutil.walk_packages` 全量导入 + 递归 `__subclasses__()`，
+   而闭合集合那一发（`test_the_permanent_family_is_exactly_the_declared_membership`）只筛
+   `cls.is_permanent` ⇒ 一枚**非永久**的新类从筛子外面走过去，门禁一个字都不说。
+   `_MUST_STAY_RETRYABLE` 也不兜（按名字点名的反向清单，不是闭合判据）。
+   处置是**主动补** `_AUTH_FAMILY_NAMES` 四发参数化（`test_the_auth_family_is_unauthorized_and_never_permanent`：
+   401 + 非永久 + 挂在 `UnauthorizedError` 之下，三件一起钉，少钉任何一件都会静默漂）。
+6. **`docs/api.md` 的 `localhost:8010` 从 14 处涨到 16 处**——本步新写的两发 auth 示例沿用了那个
+   错误端口（`make run` 绑 8000）。判据 `grep -c 'localhost:8010' docs/api.md` → **16**。
+   在册未清（属收口），且 A'-3g 已证**没有闸读到它**（`grep -c curl tests/test_api_docs.py` → **0**）——
+   **所以「本步又加了两处」恰恰是那条在册债会长大的方式**，不是笔误。
+7. **改掉了两句现役假话**（不是 IM 残留，是与本步撞车的在册句）：`rules/http-entry.md` 那句
+   「本轮仍零生产消费者的：认证 / 限流 / CORS 中间件」里认证那一半当场过期（按步 AC 立的分界
+   「假话句当场改」），以及 `api/identity.py` 那句 `RequestMeta` 零消费者的欠账——`api/auth.py` 是
+   `audit_columns()` 今天的唯一生产调用方（判据 `grep -rn audit_columns src/`）。
+8. **gate 六枚词根落地时量到两处结构性残留 + 一处现实误伤**，三件全钉成断言而不是注释：
+   `password_hash` 与 `cookie_value` **仍判 False**（`endswith` 只看词尾，`hash` / `value` 不在后缀表），
+   `runtime` 也不拒（它的成因是「值被注入槽吞掉」不是「冒名」，兜它的是 `mcp.py` 的默认全拒）——
+   `test_the_word_tail_judgement_leaves_two_known_holes`；`emp` 那枚词根卷进 `temp` / `temp_id`——
+   `test_the_credential_stems_carry_measured_collateral_and_it_is_written_down`（同发还钉住
+   `page_token` / `next_page_token` / `max_tokens` / `token_type` 这几枚**该被卷进来的**工具分页字段名）。
+   现量：词根表 **38 → 44**，判据 `uv run python -c "from kb.services.agent import gate; print(len(gate._IDENTITY_STEMS))"`。
+9. **`.env.example` 那一发要等用户跑 `make env-example`**：新两枚字段 `AUTH_SESSION_TTL_SECONDS` /
+   `AUTH_COOKIE_SECURE` 不在模板里，`test_the_committed_template_matches_the_generator` 因此**是唯一那发红**。
+   形状与 A'-1 那格逐字同——**等的是一条用户命令，不是待修的代码**（`.env*` 对代理禁读禁写）。
+   顺带现量：`tools/env_example.py:SECRET_MARKERS` 是**六个**字面（`password` / `secret` / `token` /
+   `api_key` / `access_key` / `aes_key`），命中字段名后还要过一道**类型闸**（注解不可解析或属
+   `str` / `SecretStr` 才当凭据）；`Settings` 现量九项命中，而 `auth_*` 两项**都不命中**（判据写在
+   `rules/http-entry.md` 那一节的配置 bullet）。**`int` 那种名字撞 `token` 的因此不会中招**——
+   这条曾以「`CHUNK_MAX_TOKENS` 被清空导致 `cp .env.example .env` 起不来」的形态存在过。
+10. **新量到一条环境事实，它改写的是冒烟处方而不是产品**：本机 curl **8.7.1**（libcurl/8.7.1,
+    SecureTransport）会把带 `Secure` 的 cookie 在**明文 http** 上照发，所以 README 那发 `session` 档
+    冒烟**不必**关 `AUTH_COOKIE_SECURE`。`Secure` 只约束浏览器。**这句之前是我凭直觉写反的**
+    （初稿写的是「本机 http 冒烟要关掉这一位」），量了才改过来。
+11. **`_CALLS` 那两发的夹具接函数而不是字面 raw token**：库里落的是摘要，写字面 token 会把
+    「文档对拍」变成对一个库里不存在的值的对拍，且哪天换熵源它照样绿。夹具把 raw 经 `token_digest`
+    之后再进表。
+
+### 3. 计数对账
+
+- **采集口径**（判据 `uv run pytest --collect-only -q --no-cov | tail -1`，两头各跑一次；
+  pre-B' 那份来自 temp worktree `0ed855c`，交付后已 `git worktree remove`）：
+  **5471 → 5582 = +111**。
+- **运行口径**：**5581 passed / 1 failed / 22 skipped**。`passed + failed = 5582` **正好等于 collected**
+  ——差额一条不多一条不少，不需要「大概是新用例里有一发没跑」这种解释。
+- 与常驻基线 **5471 / 0 failed / 21 skipped** 的账：passed **+110 = +111 新用例 − 1**
+  （那枚 −1 是 `test_env_example` 从绿转红，不是用例被删）；skip **21 → 22** = 新增
+  `tests/test_auth_mysql.py` 那一发**模块级** skip。**模块级 skip 不进 collected**，
+  所以别拿「collected − passed」去推 skip 枚数（这一条在本格被现量：5471 collected 与 5471 passed
+  在 pre-B' 那棵树上逐字相同，而它同时有 21 枚 skip）。
+  **本轮「复现同一个 5471」的性质到这一步结束**，B' 之后的数与它不同**不是回归**。
+- 覆盖率：`src/kb` **98%**，`TOTAL 14647 句缺 326`（上一格 14293 句缺 321）。
+  **句数 +354 而缺数 +5** 才是「98%」那一个词掩盖掉的读法。
+- warnings：**`make test` 65 枚**（pre-B' 同命令 63，差额正是 `tests/test_api_docs.py` 那两发
+  starlette per-request `cookies=` `DeprecationWarning`）；**`make test-cov` 97 枚**。
+  **这两个数不可跨命令比**：同一份代码、只挑 `tests/test_health.py` + `tests/test_acl_role_gates.py`
+  两个文件，`--no-cov` 报 **23** 枚而 `--cov=src/kb` 报 **47** 枚（`passed` 数逐字相同 38），
+  多出来的是 `ResourceWarning`——coverage 的追踪改了对象回收时机。
+  **以后引用 warnings 数必须带命令**（判据：同两个文件各跑一次 `-rw | tail -1`）。
+  这是「一个数如果不带判据命令就没有可复现性」在**同一台机器同一份代码**上的一次更尖的形态。
+- skip 明细：`-rs` 输出 **21 行 / 22 枚**（`tests/server_gate.py` 那一行带 `[2]` 占两枚）。
+  与 A'-3e 量到的「枚数与行数不等」同族，别把行数当枚数。
+
+### 4. 变异复验读数（十发，锚点逐字抄在这里，因为脚本住在 `/tmp` 不随提交活下来）
+
+判据是「一次只改一处、`try/finally` 还原、锚点命中数≠1 就报『变异未施加、读数无效』而不是当成通过」。
+
+| 变异（改的通路） | 读数 | 红名单 |
+|---|---|---|
+| M1 `_deny` 不付 dummy scrypt（`login.py`） | 3 failed / 36 passed | `test_each_denial_pays_exactly_one_scrypt[user_absent / no_credential / whitespace_username]` |
+| M2 会话 cookie 不再 `HttpOnly`（`api/auth.py:login`） | 2 failed / 37 passed | `test_the_set_cookie_string_carries_every_attribute_we_claim[secure / insecure]` |
+| M3 CSRF 判据挪到撤销之后（**单点**，`api/auth.py:logout`） | **39 passed 全绿** | 空 |
+| M4 `session` 档也认身份头（`api/identity.py:resolve_actor`） | 2 failed / 72 passed | `test_an_identity_header_does_not_pick_the_identity_under_the_session_source` + `test_the_session_source_refuses_a_header_only_request` |
+| M5 重复 cookie 变成「两条才拒」（`api/identity.py:session_cookie_of`） | 2 failed / 37 passed | `test_a_repeated_session_cookie_is_refused_rather_than_first_wins[two_cookie_headers / two_pairs_in_one_header]` |
+| M6 认票不再看 `revoked_at`（`sessions.py:read_session`） | 3 failed / 36 passed | `test_logging_out_recalls_the_ticket_immediately` + `test_a_tampered_cookie_says_the_same_thing_as_a_revoked_one` + `test_a_second_logout_reports_false_and_writes_no_second_audit_row` |
+| M7 在 `logout` 里塞一处 `session.commit()` | 1 failed / 22 passed | 只有 `test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`，红话逐字 `AssertionError: api/auth.py 提交了 1 次，配额是 0` |
+| M8 默认档位从 `disabled` 翻成 `session`（`core/config.py`） | 2 failed / 136 passed | `test_the_identity_seam_is_closed_by_default` + `test_an_unconfigured_deploy_is_closed_by_default`（两档：接缝默认关、未配置的部署默认关） |
+| T1 **两点**变异：撤销排在前 **且** `except` 里 `rollback()` 改 `commit()` | 5 failed / 34 passed | `test_a_bad_csrf_leaves_the_ticket_active[header_absent / header_empty / header_blank / header_wrong_value]` + `test_two_csrf_headers_are_refused_rather_than_first_wins` |
+| G1 摘掉 gate 的 `"session",` 词根（`agent/gate.py`） | 6 failed / 113 passed | `test_a_credential_or_session_coordinate_is_refused[session_id / sessionId / SESSION_ID / session / session_key]` 五发 + `test_the_credential_stems_are_in_the_table_not_just_in_the_prose[session]` |
+
+**M3 与 T1 是同一件事的两半，也是本格最有用的一条读数**：单独把 `_require_csrf` 挪到
+`revoke_session` 之后**全绿**——CSRF 那一支走 `raise`，回滚使那次撤销从未落库，症状被另一条机制盖住。
+要让它现形必须同时把 `except` 里的 `rollback()` 改成 `commit()`。**这条读数的用处不是「测试不够」，
+而是写下「这一族的正确性由两件事共同撑着，单点变异测不到它」**。
+
+**量具自己的一条读数（本格新增，值得进规矩 25 那一族的账）**：第一版脚本按**裸函数名**比对红名单，
+而 pytest 报的是**带参数化后缀的 id**，于是 M1 / M2 / M5 三发被误判成「期望那发未红（空转）」——
+**红名单里明明有它**。第二版改前缀匹配后三发全部**点名命中**，读数一字未变。
+**症状不是漏验而是「把通过报成失败」**，这类误判比假阴更难发现，因为它让人去补本已存在的闸。
+判据口径因此要写成「比对 `FAILED <file>::<test>` 里的 `<test>` 时**必须含参数化后缀**」。
+（同族此前四次：A'-3e 的按标题文本对拍小节名假阴、A'-3f 的中文子串级假阳性、A'-3c 的 `awk length`
+按字节计、AF 的裸号判据把 `:9001` 当行号。）
+
+**M7 复现了两次，而且第一次是失败的**：收尾另往 `login` 通路注入 `session.commit()` 时，锚点串
+`    issued = authenticate(` 在 `api/auth.py` 里命中 **0** 次而当场 `AssertionError`；
+紧随其后那句 `1 passed` **不是变异读数**（变异未写入，工作树当时对 HEAD 本就干净，
+`git status --short` 为空）。换成 `    ttl = int(settings.auth_session_ttl_seconds)` 这个
+**先 `count(...) == 1` 断言过**的锚点才拿到上面那一行。**这是「锚点命中数必须先断言」在本格的第二次兑现。**
+
+### 5. 已实测
+
+- `make lint` → All checks passed!；`uv run ruff format --check src tests` → **383 files already formatted**；
+  `make type` → **Success: no issues found in 188 source files**（pre-B' 是 181，差额是本步新增模块）。
+- 独占工作树三通（不在同一时刻，秒数互不相同、计数逐字相同）：`make test-cov` →
+  **5581 passed / 1 failed / 22 skipped / 97 warnings**，`TOTAL 14647 句缺 326 / 98%`；
+  `uv run pytest -q -rw`（不带 cov）→ 同计数 / **65 warnings**；再一通 `--cov` → 同计数 / 97。
+  **取数三通期间零编辑**（规矩 24）。
+- **文档面全部落地后又复跑两通 `make test-cov`**（回填 README / `CLAUDE.md` / `docs/progress.md` /
+  本台账之后，为的是让写进文档的三数对应交付那一刻的树）：计数与覆盖率**逐字复现**
+  （5581 / 1 / 22 / 97，`TOTAL 14647 缺 326 / 98%`），而秒数是 **117.03s → 191.54s → 138.39s**
+  ——**同一棵树三通差到 74 秒（1.6 倍）**。这是「别把秒数当常数引用」目前最尖的一发读数：
+  早前各格看到的差是 3.49s 量级，这一格是七十四。
+  另跑一发**闸相关的窄通**（`--no-cov`，九个文件）→ **411 passed / 2 warnings / 15.02s**，
+  那两枚 warning 是 `tests/test_api_docs.py` 的 starlette per-request `cookies=`
+  `DeprecationWarning`（在册，别顺手改成 client 级 cookies——那会掩盖「登出后立刻召不回」那发验收）。
+  这一发是**刻意复跑**给 `CLAUDE.md` 与 `docs/api.md` 的：`test_repo_claude_md_parses_without_warnings`
+  真读 `CLAUDE.md` 正文（钉标题层级序列与零 warning，不锁节点数），所以本步改 `CLAUDE.md` 不是零闸动作。
+  **要说白一处顺序**：这两通之后本台账还被改过（改的就是这段与前面几节），而**没有任何闸读台账**
+  （判据同台账 A'-3a 第 4 节），所以三数不受影响——这恰好是那条判据的又一次兑现，不是免责。
+- 真库两档：**8 passed / 2.20s**（`test_auth_mysql.py`）+ **6 passed / 3.33s**（`test_migrations_mysql.py`），
+  凭据取自 `docker inspect kb-mysql` 的容器 config（**不读 `.env`**，同第四轮步 S 那条口径），
+  口令不进输出也不进日志。
+- 十发变异复验全部还原后 `git status --short src/` 只剩本步在册的 5 文件，`make lint` 复跑仍绿。
+- **本步跨两通提交落地**（代码 `019aaeb` 已推送 + 文档闭环这一通），不是「一步一提交」被破：
+  中间那次是用户在步中要求「先提交推送本次会话已修改的内容」。**代价要说白**：`019aaeb`
+  那一通**单独看是红的**——这是**推理不是读数**（它已带 `core/config.py` 的两枚新字段而模板未重生成，
+  `test_the_committed_template_matches_the_generator` 因此必红；没有为它单独跑过全量）。
+  **同一结论有第二条独立证据**，来自 `git show --stat` 的文件表而非模型：那一通改了 `api/router.py`
+  （挂上两枚新路由）却**没碰** `docs/api.md` 与 `tests/test_api_docs.py`，而后者按运行时路由树对拍
+  小节集合——所以它至少红两发，且红的是「文档没跟上」而不是「代码有 bug」。
+  这条口径值得单独记：**文件表级推理可以升级为两条独立证据交叉**，比只押一条强；
+  但它仍然是推理——没有 checkout 回去跑，就不能写成读数。
+  本通补齐的是文档面七件（`rules/**` 三份 + `CLAUDE.md` + `README.md` + `docs/api.md` + 本台账）
+  加第四枚错误码 `account_stopped`、`gate.py` 六枚词根、`identity.py` 的列注释口径。
+  所以「B' 交付」的锚点是**第二通**，引用 B' 的数不能拿 `019aaeb` 说事。
+- **规矩 25 三形状复扫本步新增行**（判据：
+  `sed -n "/^## 步 B'/,\$p" docs/progress/p7-round2.md` 导出本格，再分别过
+  `grep -E '\.py:[0-9]+'` / `'\.md:[0-9]+'` / `':[0-9]{2,}'` 三把。
+  按小节名切而不是按行号切，是因为行号本身会随后续格子漂）：
+  `.py:NN` → **0**；`.md:NN` → **0**；裸 `:[0-9]{2,}` → **4 行 / 4 次**
+  （`grep -oE ':[0-9]{2,}' | sort | uniq -c` 现量：8010 端口三行 + 9001 端口一行），
+  逐条人判**全是端口**——要么是**在册债本身被点名**（那句 `localhost` 加 8010），
+  要么是**复述既有的假阳性举例**（AF 那条「裸号判据会把 RustFS 控制台端口当行号抓」）。
+  **真实行号指针 0 处。**本条刻意**不写出那两个端口名**：为说明「命中全是端口」而把端口写成
+  `host:port` 形状，会让这条 note 举的例子正是它要排除的形状——**本段初稿就为此自造过一条假命中**。
+  本格另有两处同类噪声被当场删掉：**第四族 vendor 坐标**（为解释「它不在射程内」而复举了一遍，
+  于是 `.py:NN` 那把抓到 1 处它自己要说明的东西；处置是删例子而非加豁免——那个坐标
+  `CLAUDE.md` 与本文件早前的格子已各举过，新散文再抄一遍只是给「仓内坐标命中数」添假命中）。
+  **而且这个 4 是改完这段之后重量的**：改之前它是 6，第一版写的是「五处」。**同一份散文里
+  「引用计数要现量」这条在本格兑现了两次，第二次是被自己的复扫逼出来的。**
+  复扫在本轮第五次抓到量具自身的噪声（前四次：A'-3e 的小节名对拍假阴、A'-3f 的中文子串假阳、
+  A'-3c 的 `awk length` 按字节计、AF 的裸号把端口当行号）。
+
+### 6. 未验 / 在册（别读成已做）
+
+- **限流没有落**（裁决就是本轮不落）。`0.074s/次` 是**本机** scrypt 读数，**生产机未量**，
+  所以「约十几个 QPS 吃满一核」是**按本机外推**而不是量到的——写成未验项，**不写成「已缓解」**。
+- **登录端点不校 CSRF**：它没有可信上下文可破坏，但这意味着 CSRF 防线**只覆盖登出那一族**。
+- **`__Host-` 前缀**在册待收紧（http 下浏览器直接丢掉它，等于弄坏默认的本机联调）。
+- **并发「登录 × 离职撤销」的交错只写判据、未量**——**别读成「竞态已排除」**
+  （同第四/五轮对死锁那族的裁决口径）。今天唯一兜底是读侧那句 403。
+- **`token_digest` 全表唯一 ⇒ 结构上没有「按人列出现役会话」的通路**：这是取舍不是遗漏，
+  但它让「登出所有设备」今天无法实现，批量撤销因此排在 C' / D'（第 2 节第 3 条）。
+- **带历史行的库上 `upgrade 0007` 没量**：真库六发跑在空 scratch 库上，「`password_hash` 可空
+  所以历史行不炸」是**推理**（写在 `db/models/identity.py` 那条注释里）而不是读数。
+- **`identity_source` 的 `Literal` 成员集合仍没有闸**（A'-3c 现量：18 个测试文件全是传值）——
+  所以「加档 ≠ 放开」这条的正确性只由自写用例撑着，M4 / M8 两发变异就是给它补的量具。
+- **`docs/api.md` 那 16 处 `localhost:8010`** 与 **`rules/http-entry.md` 那份「加一枚端点的连带」
+  清单自己的沿革算不通**（那句加法给 5+4+3=**12** 而「现在逐件列」的清单是 **7**；判据
+  `awk '/必改今天走的是七件/{f=1} f&&/^  [0-9]+\./{c++} /计数句不再是其中一件/{if(f){print c; exit}}' .claude/rules/http-entry.md`）
+  ——两笔都在册，都留给收口那格。后者正好是该清单自己那句「没有任何一道门禁发现它变短或变长」的实证。
+  **顺带量到该判据自身的一处坏法**：用区间式 `awk '/起点/,/终点/'` 写它会**静默重启**——
+  起点那句在文件里出现**两次**（一次是小节标题、一次是那份 判据 把自己整条引文写进了正文），
+  于是区间从头再来并把不相关的尾部算进来。本格现量两种写法都是 **7** 所以读数没错，
+  **但一致是巧合不是性质**：重启后那段尾巴里没有「两空格 + 数字 + 点」开头的行
+  （判据 `grep -c '必改今天走的是七件' .claude/rules/http-entry.md` → **2**、
+  `grep -c '计数句不再是其中一件' …` → **2**，两个模式各出现两次，重启条件是成立的）。
+  口径因此定为「**数清单用带 `exit` 的旗标式，不用区间式**」。这是本轮第六次抓到量具自造的噪声。
+- **README 与 `rules/**` 零闸覆盖**：没有任何文档闸读 `rules/**` 的内容（判据在台账 A'-3a 第 4 节），
+  也没有任何测试**读 README 文件**——`grep -rn README tests/` 现量 **1 处命中**，
+  而那一处是 `tests/test_config.py` 里一句**指向** README 的散文（docstring 说「三处都按这三档说话」），
+  不是断言。**A'-3g 当年写的是「零命中」，本步把它改成 1 处**——加它的是 B' 自己那通提交，
+  所以结论没变、判据变了。要区分「提到 README」与「读 README」得再看
+  `grep -rn 'read_text' tests/ | grep -c README` → **0**（判据）。
+  本步写进那两处的句子因此只到**人工对账**。本格**有**闸覆盖的面：`tests/test_api_docs.py`
+  （小节 / 字段表 / `_CALLS` / 错误码 AST 对拍）、`tests/test_app.py` 两张配额表、
+  `tests/test_core_error_permanence.py`、`tests/test_parsing_markdown.py`（这一发真读 `CLAUDE.md` 正文）。
