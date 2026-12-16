@@ -1036,11 +1036,14 @@ def test_a_second_logout_reports_false_and_writes_no_second_audit_row(
 ) -> None:
     """重放：第二次 `revoked=false`，审计仍两行。
 
-    这一发同时是**规矩 12 在两个引擎上答案不同**的那一格：MySQL 的 UPDATE 报**改变**的行数、
-    SQLite 报**匹配**的行数，而「撤一张已撤的票」恰好落在两者不同的那一批上。拿 `rowcount`
-    当返回值的实现会在其中一个引擎上报 `revoked=true`（它匹配到了一行，虽然没改任何字节），
-    于是审计多出一行「某人登出了」——两次事实记成三次。SQLite 侧的这一发因此**证不了**
-    MySQL 侧的读数是 `true`，真库那一发在 `tests/test_auth_mysql.py`。
+    本发曾被写成「规矩 12 在两个引擎上答案不同」的那一格，**那个归因已撤**（P7 第二轮步 C'）：
+    撤一张已撤的票时那条 UPDATE 的谓词带 `revoked_at IS NULL`，于是它**匹配 0 行**——
+    匹配数与改变数在这里是同一个 0，落在两种口径**相同**的那一批上，测不出任何差别。
+    而「MySQL 报改变数、SQLite 报匹配数」这整句在本仓通路上也不成立：MySQL dialect 在连接期把
+    `CLIENT.FOUND_ROWS` 硬 OR 进 `client_flag`，经它报的是**匹配数**。真正的对照是
+    「同一台库、两根客户端管子」，读数在 `tests/test_roster_mysql.py` 的归属那一发。
+    本发留在原位是因为它证的三件事与 `rowcount` 无关：重放回 `false`、审计不多出一行、
+    第一次留下的撤销原因不被覆盖。服务层那个布尔仍来自写前点读 + 写后回读（规矩 12 的处置不变）。
     """
     harness = _Harness(tmp_path, monkeypatch)
     try:

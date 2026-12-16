@@ -72,7 +72,10 @@ def build_parse_handler(
       正确性另有两道：租约（非持有者 `succeed` 抛 `LeaseLostError`，整个事务回滚）与写入时的
       `status IN (入口集)` 谓词。挡的是「CHUNK 已把这一行推走，PARSE 又把档位倒回去」——那不打
       报错，只让文档看起来退回上一跳。
-    - **写完回读判定，不信 rowcount**（CLAUDE.md 规矩 12：MySQL 报改变数、SQLite 报匹配数）。
+    - **写完回读判定，不信 rowcount**（CLAUDE.md 规矩 12。它原先给的理由是
+      「MySQL 报改变数、SQLite 报匹配数」，2026-12-16 步 C' 现量否证——本仓走 SQLAlchemy，
+      那条 dialect 在连接期硬 OR 进 `CLIENT.FOUND_ROWS`，两侧报的都是匹配数；
+      留着的理由是回读本身可归因，而裸 `pymysql` 与命令行是另一根管子、报改变数）。
       两支分开：状态已离开口集 → `status_advanced`（并发，重放会自己走对）；状态还在而指纹不是
       我们的 → `ir_not_ours`（这一行被别处改写，或 UPDATE 一条都没匹配上）。同一个 409 码、两个
       reason，因为动作不同：前者等一等，后者要查是谁绕过状态机写表。

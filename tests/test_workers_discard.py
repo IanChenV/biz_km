@@ -10,9 +10,10 @@
 
 三件最容易写错、也最贵的，本文件逐条点名：
 
-1. **返回值来自第三遍回读，不来自 UPDATE 的匹配集。** 规矩 12：`rowcount` 在 MySQL 上是
-   改变数、在 SQLite 上是匹配数——拿它当「判死了几条」，`jobs_rejected` 就建在一个自己会
-   撒谎的数上（软删回执把它直接发给了客户端）。
+1. **返回值来自第三遍回读，不来自 UPDATE 的匹配集。** 规矩 12：`rowcount` 的口径**随客户端变**
+   （MySQL 侧裸 `pymysql` 报改变数，而经本仓通路 SQLAlchemy 报匹配数——那个「两侧方言差」的
+   旧归因已于 2026-12-16 步 C' 撤掉，判据在 `tests/test_roster_mysql.py`）——拿它当「判死了几条」，
+   `jobs_rejected` 就建在一个自己会撒谎的数上（软删回执把它直接发给了客户端）。
 2. **候选读为空时不发 UPDATE。** 「本篇确实没有 pending 行」与「压根没去查」在返回值上
    逐字相同（都是 `()`），所以这一条只能按语句序列证。
 3. **键是 `document_id` 而不是 `version_id`。** `ACL_RECOMPUTE` 行的 `version_id` 恒 NULL
@@ -287,8 +288,11 @@ def test_a_row_taken_over_between_the_write_and_the_read_is_not_reported(
     ——库级写锁让后者在 SQLite 上跑不起来）。两行都先被 UPDATE 命中，注入把其中一行改回 running：
 
     - 若实现 `return candidates`，红话是「被抢走那行也在返回值里」；
-    - 若实现 `return result.rowcount`，SQLite 报匹配数（2）而 MySQL 报改变数（1）——**同一份代码
-      在两种引擎上给出两个不同的 `jobs_rejected`**，而那正是软删回执发给客户端的那个数。
+    - 若实现 `return result.rowcount`：那一发确实改了两行（`stolen` 那行是**之后**被注入翻回去的，
+      不在这条语句的账上），所以匹配数与改变数在这里都是 **2**——**本发对两种口径不分辨**。
+      原 docstring 写的「MySQL 报 1」是双重错：既把口径差安在方言上（规矩 12 已于 2026-12-16
+      步 C' 改口成「随客户端变」），又误读了注入时刻。它钉住的仍是那句更弱的、也是唯一承重的话：
+      返回值不许来自这个数。
 
     未冻那一行同时作正对照，否则「返回值只有 1 条」可以由「回读压根没发」得到。
     """

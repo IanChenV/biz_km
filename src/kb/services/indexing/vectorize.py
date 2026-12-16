@@ -28,10 +28,14 @@ unit of work），本模块一次 `commit` 都不开。
    拿它当重嵌依据等于每次中断都重烧整版。
 7. **先删 stale、再重写主体、最后翻可见性**：可见性放行必须是最后一次索引写。反序的话，
    一次失败的删除会留下一批可见的孤儿行，而它们看起来完全正常。
-8. **结算不信任 rowcount，靠回读**。MySQL(pymysql) 的 UPDATE rowcount 是**改变行数**，
-   SQLite 的是**匹配行数**——照 rowcount 裁决的实现在本机全绿、上线第一次重放（值本来就
-   都对，改变 0 行）就报「结算没落上」。所以 `synchronize_session=False` 的 bulk UPDATE
-   之后必须重新读一次判定。
+8. **结算不信任 rowcount，靠回读**。本条原先把理由写成「MySQL(pymysql) 报**改变**行数、
+   SQLite 报**匹配**行数，所以上线第一次重放会报结算没落上」——**那个重放场景于
+   2026-12-16 步 C' 被现量否证**：生产通路经 SQLAlchemy，它的 MySQL dialect 连接期硬 OR 进
+   `CLIENT.FOUND_ROWS`，两侧报的都是匹配数，那一次重放在本仓通路上报 1（机制与完整理由的
+   canonical 在 `CLAUDE.md` 规矩 12 与 `rules/indexing.md`「结算不信任 rowcount」那一格）。
+   处置不变、理由收拢成一句：**计数不回答「本轮做了多少事」**，而且同一台库换一根管子
+   （裸 `pymysql` / mysql 命令行）就换一个数，运维在排障现场对不上账。所以
+   `synchronize_session=False` 的 bulk UPDATE 之后必须重新读一次判定。
 9. **主体集以索引写入那一刻为准，不以作业开始那一刻为准。** 烧 embedding 要数秒到数分钟，
    这期间 ACL_RECOMPUTE 可以整篇跑完（MySQL 与索引都写成 B），而 EMBED 手里还是 A：不重读的
    收尾会把整行按 A 覆盖回去，且**指纹自洽**（A 的集合配 A 的版本），于是没有任何东西会再

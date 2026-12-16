@@ -70,20 +70,33 @@ make env-example # 由 Settings 反向生成 .env.example
    变更回调、机器人入口整族作废，不是延后也不是换一家），本条前半句因此换过来源；
    **换来源不换结论**：外部文档导入仍不在范围内，但理由改成「外部平台的 ACL 没有通路映射进自建名册」，
    不再是「三家都不提供企业内全量文档 ACL」。**代价是已知的**：`services/acl` 的主体展开今天读的是
-   `department` / `department_closure` / `department_membership` 三张零 ORM 写者的表
-   （旧措辞那四张里的 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP，2026-12-15 步 A'-3b
-   当场否证那句「四张」），标签那一半 `label` / `label_assignment` **同样零写者**——
+   `department` / `department_closure` / `department_membership` 三张表
+   （**「零 ORM 写者」这个定语到 2026-12-15 为止为真，2026-12-16 步 C' 起作废**——写者是
+   `services/roster/` 三份模块，其中 `department_membership` 走 Core 侧 `insert()`，
+   **按 ORM 构造点 grep 看不见它**，那是本仓第二条「量具按形状漏内容」的读数，
+   canonical 在 `rules/acl.md`「名册写端不派发」一节；
+   旧措辞那四张里的 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP，2026-12-15 步 A'-3b
+   当场否证那句「四张」），标签那一半 `label` / `label_assignment` **到今天仍零写者**
+   （这一句不再靠「同样」——它原来的锚正是上面那张作废的定语），而步 C' 的端点里也没有标签通路——
    「导入时打的标签」不是「IM 撤了才悬空」，它从来没有过写端；
    运行期认人有**三档**（`IDENTITY_SOURCE`）：`disabled`（默认关）、开发期接缝 `trusted_headers`、
    以及 2026-12-16 步 B' 落的**自建会话** `session`（`POST /v1/auth/login` + `user_session` +
    `kb_session` cookie；库里只存令牌摘要，`(tenant_id, user_id)` 来自签出去又读回来的那一行）——
    那句「整个读侧权限建在『进来的 user id 已可信』这个尚未兑现的假设上」**因此拆成两半**：
    认人的通路已兑现（B'，且默认值没动，未配置的部署仍一律 401），
-   **可被认的人还没有**（`user` 表到今天零生产写者，建号与写口令属步 C' / 步 D'），
-   所以在 D' 之前任何一次真登录都落在同句 401——不是「登录能用」而是「登录的形状与判据能用」。
-   这一层今天的形状是「**读端已就位、写端未兑现**」：`api/identity.py` 把查无此人 / 跨租户 / 已软删
+   **「可被认的人」这一半于 2026-12-16 步 C' 换了形状**：`user` 表不再零写者
+   （`services/roster/users.py` 是它的第一个生产写者，建号即带口令），但**建号端点自己要求一个
+   roster admin**，而第一个 admin 没有任何来源——没有引导账号、没有环境变量后门、没有一次性 CLI
+   （判据两条：`ls src/kb/processes/` 只有 `__init__.py` 与 `worker.py`；
+   `grep -rn bootstrap src/` 六处命中全是注释与 docstring、零可执行语句，其中三处明写「步 D'」）。
+   所以「冷启动是死锁的」而不是「通路缺半」：在 D' 之前任何一次真登录仍落在同句 401，
+   但理由从「没人能写这张表」换成了「写得动人的人进不来」——不是「登录能用」而是「登录与名册的
+   形状和判据能用」。这一层今天的形状是「**读端已就位、写端已就位但两者互为前置**」：
+   `api/identity.py` 把查无此人 / 跨租户 / 已软删
    挡在任何文档读之前（403，与 `services/retrieval/principals.py` 的 `_unknown_user` 刻意逐字同句），
-   所以库里没名册时的下场是**进不来**，不是「进来但算出空集合」——
+   所以库里没人在册时的下场是**进不来**，不是「进来但算出空集合」；步 C' 之后这句要加一维：
+   库里有名册的前提是有人把第一行写进去，而那条通路自己要求一个已在册的高权限者，
+   所以「进不来」今天在真实部署里仍是默认形状（冷启动那道锁的口径在 `rules/acl.md`）。
    ACL 侧四条现量与判据的 canonical 在 `rules/acl.md`。
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
@@ -119,8 +132,17 @@ make env-example # 由 Settings 反向生成 .env.example
     「谁都不匹配」那条分支且零报错。要么逐列取数、要么 `cast(..., String())`、要么别读
     （deferred 后 setattr 会搬炸点）；窄读之后**必须自己判**（把 `Enum(...)` 的 `ValueError`
     翻成 409），否则 MySQL 侧只是把 500 换成了沉默。
-12. 批量写与结算**不信 rowcount**（MySQL 报改变数、SQLite 报匹配数），回读再判定；分页读满
-    `DEFAULT_QUERY_PAGE_LIMIT` 即抛——静默截断会被编排当成「索引里没有的行」而删掉活数据。
+12. 批量写与结算**不信 rowcount**，回读再判定。**理由不是「MySQL 报改变数、SQLite 报匹配数」**——
+    那句在本仓通路上不成立：SQLAlchemy 的 MySQL dialect 在连接期把 `CLIENT.FOUND_ROWS` 硬 OR 进
+    `client_flag`（`connect_args` 摘不掉），所以经它报的是**匹配数**，与 SQLite 同侧。真正的坑是
+    **同一台库、两根客户端管子两个数**：裸 `pymysql` 与 `mysql` 命令行报改变数，代码里的数是匹配数，
+    「写回同一个值」那一格上两边会互相指对方错（2026-12-16 步 C' 现量，读数在
+    `tests/test_roster_mysql.py`）。**那句旧归因此前散在 23 个文件里（交付前复核重跑同一条判据是 **25 个**——`tests/` 那半从 7 涨到 9，
+因为复核自己又在两份里写了否证句；判据不变而集合随改写增长，所以这个数必须带命令），步 C' 逐处改口**，
+    射程与三代扫法在 `docs/progress/p7-round2.md` 步 C' 第 7 节；改口途中另发现两条谓词
+    （撤一张已撤的票、软删已软删的文档）匹配的是 0 行，**落在两种口径同数的那一批上**，
+    本来就一直证不了方言差。
+    分页读满 `DEFAULT_QUERY_PAGE_LIMIT` 即抛——静默截断会被编排当成「索引里没有的行」而删掉活数据。
 13. 索引侧读要显式 `Strong`：撤销可见性窗口在真服务端约 0.2s，**Lite 上复现不出来**，所以
     「本机全绿」不等于撤销语义正确。
 14. 幂等键一律 `(tenant_id, dedupe_key)` 作用域，谓词里必须带 tenant；键只能由整数 id / 枚举 value
@@ -137,8 +159,10 @@ make env-example # 由 Settings 反向生成 .env.example
     `api/identity.py` 一个接缝。**2026-12-16 步 B' 让这半句第一次不只是口径**：`session` 档不读任何
     自报坐标，`(tenant_id, user_id)` 只来自我们签出去又读回来的那一行（客户端能影响的是一枚
     256 位随机值的像），而 `trusted_headers` 档按定义仍是自报——它留着是因为它是**永久的网关契约**，
-    不是「等真登录来了就删的临时件」。**注册期那道闸仍未兑现**：B' 不建号，`user` 表零生产写者，
-    唯一兑现方是步 D' 的 CLI。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
+    不是「等真登录来了就删的临时件」。**注册期那道闸仍未兑现，但理由到步 C' 换过一格**：
+    早期那句「B' 不建号，`user` 表零生产写者」已被 C' 部分推翻（建号端点确实写这张表了），
+    可它要求一个已在册的 roster admin，于是「第一个 admin 从哪来」仍然没有答案——
+    唯一兑现方仍是步 D' 的 CLI。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
     `password` / `credential` / `emp` 这些名字就有了真实攻击面（「模型填一张会话 id 冒充别人」
     与「填一个 `user_id`」是同件事的两种写法），所以 `gate.py` 的词根表补了这六枚——
     **这是行为改动而不是名单扩充**，误伤已现量并钉成断言（`temp_id` / `page_token` / `token_type`
@@ -155,10 +179,13 @@ make env-example # 由 Settings 反向生成 .env.example
 24. 验证结论要分层写：`make test` 全绿只到替身级；skip 是静默的，看 passed 数而不是看退出码。
     **基线数那一通要独占工作树**——改动落在测量中途，coverage 会把整张行表错位并伪造出一笔回归
     （2026-12-15 步 AF 实测两通报 70% 与 98%，代码一字未动）。见 `kb-verification`。
-    **两个数只能现量、不进结论**（2026-12-16 步 B' 各拿到一发读数）：**warnings 数要带命令**——
+    **两个数只能现量、不进结论**（2026-12-16 步 B' 各拿到一发读数，步 C' 把 warnings 那半收窄两次）：
+    **warnings 数要带三件事**——命令、是否带 `--cov`、以及**跑的范围**（单文件还是全库）。
     同一份代码不带 `--cov` 与带 `--cov=src/kb` 量出 65 与 97，差额是 coverage 改变对象回收时机
-    多出的 `ResourceWarning`（两文件对照实验 23 与 47 而 `passed` 逐字相同），跨命令比它就是比一套
-    没定义的口径；**秒数永远不是常数**——同一棵交付树三通 `make test-cov` 计数与覆盖率逐字相同而
+    多出的 `ResourceWarning`（两文件对照实验 23 与 47 而 `passed` 逐字相同）；同命令换范围再换一个数
+    （单文件三发相加 151、四发合跑 171、全库 192，且**同一棵树连跑四通是 192 / 192 / 203 / 203**）——
+    跨命令比它就是比一套没定义的口径，任何「warnings 从 N 涨到 M」在本仓都不构成回归证据；
+    **秒数永远不是常数**——同一棵交付树三通 `make test-cov` 计数与覆盖率逐字相同而
     117.03 / 191.54 / 138.39 秒，差 74 秒，把「秒数变了」读成回归是本轮最便宜的一种错。
     **模块级 skip 不进 collected**，所以 `collected − passed` 推不出 skip 枚数（B' 现量：
     collected 5582、passed+failed 5582、skip 22）。
@@ -171,8 +198,15 @@ make env-example # 由 Settings 反向生成 .env.example
     **另有第四族不在射程内**：指向第三方包源码的坐标（`sqlalchemy/dialects/mysql/enumerated.py:96-104`
     一类）。它引的是 `.venv` 里**已钉版本**的上游实现，是「我们读到的事实」而不是「要回去改的地方」，
     换成小节名反而丢掉可核对性——它随依赖升级会漂，所以按族登记、不做全仓清零。
-    **现量（2026-12-16 步 B' 重跑，判据 `grep -rhoE '\.(py|md):[0-9]+' .claude/rules/*.md | wc -l`
-    与同一条对 `CLAUDE.md` 跑）：`rules/**` 11 处 + `CLAUDE.md` 4 处**，本条自己那句举例不计。
+    **现量（2026-12-16 步 B' 首量、同日步 C' 交付前复跑，判据
+    `grep -rhoE '\.(py|md):[0-9]+' .claude/rules/*.md | wc -l` 与同一条对 `CLAUDE.md` 跑）：
+    `rules/**` 11 处 + `CLAUDE.md` 4 处，两格 C' 复跑逐字未变**，本条自己那句举例不计。
+    **C' 在 `rules/acl.md` 与 `rules/http-entry.md` 各添了两节（前者「名册写端不派发」与
+    「两个方向：读端有闸、写端无闸」，后者「名册写端一族」与「名册写端那三处复核修正」）而数没涨**，
+    机制与步 A'-3f 那条相同：新写的指针一律是路径 / 小节名 / 测试函数名三种形状，
+    判据命令本身（`grep -c '@router\.' …`）里的 `@router\.` 不是坐标，
+    而指向模块常量的那两处写的是**符号名**（`services/roster/memberships.py:MEMBERSHIP_MAX`）——
+    冒号后跟标识符不是数字，因此同一条 grep 结构上抓不到它，这是「三种形状之外还有第四种合法写法」的一发。
     **这一格此前长期写着「9 处 + 2 处」——那是一个不带判据命令的数，所以它漂了两格没人发现**：
     回看上一格提交（`0ed855c`）现量同样是 11 + 4，说明它早在步 AF 之后就过期了，
     而 B' 整步（`git diff -U0 <上格>..` 的新增行）**没有添过一处**第四族坐标。
@@ -189,11 +223,36 @@ make env-example # 由 Settings 反向生成 .env.example
 
 ## 现状
 
-**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 / A'-3a / A'-3b / A'-3c / A'-3d / A'-3e / A'-3f / A'-3g / B' 已交付**（替身级 + 一笔真库读数。
-**当前基线属步 B' 那一通：`make test-cov` 5581 passed / 1 failed / 22 skipped / 98%**（14647 句缺 326）；
-下面那批 **5471 / 0 / 21** 是 A'-2 落代码之后、A'-3a ~ A'-3g 那五格纯文档面一路**复现**的常驻读数，
-**到 B' 断掉**——B' 重新动了 `src/` 与 `tests/`，所以数必然变（**别把它读成回归**）。
-两套数之间的账写在台账「步 B' 的读数」第 3 节，别拿 A' 的数当今天的基线引用。
+**P7 第二轮已于 2026-12-15 开册，步 A'-1 / A'-1b / A'-2 / A'-3a / A'-3b / A'-3c / A'-3d / A'-3e / A'-3f / A'-3g / B' / C' 已交付**（替身级 + 真库读数。
+**当前基线属步 C' 的交付前复核那一通：`make test-cov` 5837 passed / 1 failed / 23 skipped / 98%**
+（15140 句缺 331），`--collect-only` 是 5838；同棵树在它之前连跑四通
+（127.92 / 152.52 / 138.13 / 151.81s，后两通跑在文档面改动中间，
+第四通还在四处 `src/` docstring 改口与 `make lint` / `make type` 之后）**计数与覆盖率逐字相同**
+（那一组是 5833 / 1 / 23 / 98%，15128 句缺 331），只有 warnings 不复现（见下面那条口径）。
+**第五通与那四通的差额有可归因的 `src/` 改动**（步 C' 复核落的三处写侧行为修正 + 4 发新用例 ⇒
+passed +4、语句 +12 而缺行一字未动），**别拿它去对四通读成回归**；
+warnings 按三件事引用：`make test-cov` / 带 `--cov` / 全库 ⇒ **272 枚**，
+同判据那句 `ResourceWarning: unclosed database` **208 枚**（四通那组是 257 / 257 / 268 / 268
+与 192 / 192 / 203 / 203）——它继续随通次漂、不随改动漂。
+**第五通跑在主工作树而非另开的独占树**，满足的是规矩 24 那条的机制（测量窗口内零编辑）而不是形式，
+登记为口径偏离；下一轮若要把「独占」当硬门，判据应写成「窗口内 `git status --short` 不变」。
+**交付树上又跑了一通（第六通，`make lint` 的行长整改之后）**：计数、覆盖率、warnings、collected
+与第五通**逐字相同**，只有秒数 172.21 → 169.23——这是「docstring 换行不动基线」那条机制
+第一发**直接**证据（此前只有「改了四处 docstring 而数没换」那种间接读数），
+也顺手否证本格自己刚写下的行数：同一轮里 `wc -l` 因换行 +4，见台账第 7 节。
+上一格 B' 那通是 5581 / 1 / 22（14647 句缺 326）：passed **+256**（按第五通基线；四通那组那格写的是 +252，
+差额 4 是复核落的三处写侧行为修正补的用例。它等于本步替身级新用例枚数——
+判据两条且**故意不同形**：
+`uv run pytest tests/test_api_roster.py tests/test_roster_departments.py tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --no-cov` → **256**，
+同四份文件 `grep -c '^def test_'` 相加 → **187**，差额 69 全来自参数化
+（glob 版 `tests/test_api_roster.py tests/test_roster_*.py` 现量**同为 256**，
+尽管它多圈进 `test_roster_mysql.py`——那份的模块级 skip 让整文件**不进 collected**，
+是规矩 24「模块级 skip 不进 collected」的一次正面读数，别拿 glob 与点名文件互为顶替），
+所以「存量文件一条没多」是被减出来的）、skip **+1**（`tests/test_roster_mysql.py` 的模块级 skip）、
+句数 +493 而缺行 +5（四通时是 +481）。再上面那批 **5471 / 0 / 21** 是 A'-2 落代码之后、A'-3a ~ A'-3g 那五格纯文档面
+一路**复现**的常驻读数，**到 B' 断掉**——B' 重新动了 `src/` 与 `tests/`，所以数必然变
+（**别把它读成回归**）。三套数之间的账分别写在台账「步 B' 的读数」与「步 C' 的读数」第 3 节，
+别拿 A' 的数当今天的基线引用。
 A' 那几通里中途曾量 **5470 / 1 failed**，唯一那发红是
 `test_env_example.py::test_the_committed_template_matches_the_generator`——等的是**用户跑
 `make env-example`**（`.env.example` 只由它生成、对我禁写），**不是待修的代码**，模板重生成后转绿。
@@ -226,6 +285,21 @@ B' 那一通同棵树上连跑三通，**计数与覆盖率逐字相同而秒数
 这是「秒数只能现量、别把秒数变了读成回归」目前最尖的一发；而 warnings 那两族数**不可跨命令比**
 （不带 `--cov` 65 枚 / 带 `--cov` 97 枚，差额是 coverage 改变对象回收时机多出的 `ResourceWarning`，
 两文件对照实验现量 23 与 47 而 `passed` 逐字相同）。
+**步 C' 把这条口径做实了，而且做得比预想的更狠**：同命令复跑，不带 `--cov` 仍是 **65**
+（与 B' 逐字相同），带 `--cov` 却是 **257**（B' 97）——差额 **192 枚全是同一句
+`ResourceWarning: unclosed database in <sqlite3.Connection>`**，逐文件现量 79 / 38 / 34 / 0，
+机制是 `tests/roster_support.py:make_factory` 造出文件库引擎而从不 `dispose`。
+**单文件三发相加 151、四发合跑 171、全库 192 这三个互不相等的数**
+一度被读成「它随 GC 时机走、不随测试逻辑走」的读数；**交付前又跑到四通，形状更尖**：
+同一棵树、同一命令，warnings **257 / 257 / 268 / 268**、同句 `ResourceWarning`
+**192 / 192 / 203 / 203**，而四通的 passed / failed / skipped / 覆盖率**逐字相同**——
+**它不只「不相加」，它在同一棵树上分对复现、整体不复现**（全库那一通按文件分是 84 / 39 / 35，
+别拿 84 去对单文件那通量出的 79 读成回归：同一次改动、两种范围、两个数）。
+第四通之前动了四处 `src/` docstring 而数没换，所以那四个数是**随通次漂、不随改动漂**；
+`--cov` 的语句集合按 AST 起始行记，docstring 内部加减行不改它，这也是「改了 `src/` 而基线不变」的机制。
+所以从今往后引用 warnings 要带**三件事**：命令、是否 `--cov`、以及跑的范围（单文件还是全库），
+它是量级而不是台账数，任何「从 N 涨到 M」的句子在本仓都不构成回归证据（在册待修，
+判据与逐格读数在台账 C' 第 3 节）。
 B' 落的是**凭据来源**而不是权限语义：一枚 `0007_auth_session`（模型与迁移同批）、
 `core/credentials.py`（`hashlib.scrypt` 自描述串形）、`services/auth/{sessions,login,audit}.py`、
 `api/auth.py` 两枚端点、`identity_source` 第三档 `session`，**接缝与下游一律没改**。
@@ -316,6 +390,21 @@ head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出�
 `src/` 里只命中一次且命中在 `RuntimeError` 的文本里，`Settings` 也没这一项）。
 **离职那笔债因此从「以后的事」换成本轮必须判**：它原先挂在「等 P7 通讯录那轮」，而 P7 现在就是自建轮——
 裁决未下前钉住两句禁令，别写「离职即失权」、别在 `add_grant` 里补第二份判据。
+**那两句禁令到 2026-12-16 一人一半地退了**：「离职即失权」由步 B' 兑现（登录期把同一判定前移：
+停权档一律同句 401 且同批撤销现役会话），并由步 C' 补上写的那一半（`update_user` 把状态落到停权档时
+调 `revoke_all_active_for_user`）；「别在 `add_grant` 里补第二份判据」**仍是禁令**，判据只住在
+`services/acl`。而**「离职是否级联撤 `acl_grant`」这笔债 C' 明确没裁**——users 侧那枚 AST 闸把
+`add_grant` / `revoke_grant` 列进禁用集，等于把级联这条路在名册侧结构封死，裁决仍在册。
+**同批复跑上面那六条构造点判据，读数变成 1 / 1 / 2 / 0 / 0 / 0，而两个「仍然为 0」答案相反**：
+组织那一半的三个非零命中在 `services/roster/`（`User(` 一处、`Department(` 一处、`DepartmentClosure(` 两处）；
+`DepartmentMembership(` 仍是 0，**但那张表今天有写者**——写它的是 Core 侧
+`insert(DepartmentMembership).values(...)` 加一条 `delete(...)`，构造点判据按形状看不见它。
+那是本仓第二条「量具按形状漏内容」（第一条是 A'-1b 的 ENUM 取值序），所以六行必须与兜查**一起读**。
+兜查那条本身也是计数债：A'-3b 当时写「`insert(` 兜查也 0」**没带过滤器**，而不带过滤的那条按字面
+从来不是 0（`workers/queue.py` 自 2026-12-09 就有一个局部助手 `_insert(`，光名字就撞子串）——
+它的判定「那六张表当时没有 Core 侧写语句」在当天为真、到 C' 不再为真。
+标签那一半（`Label(` / `LabelAssignment(`）两个 0 是真 0；**canonical 连同可复现的完整命令**在
+`rules/acl.md`「ACL 判定只有一处」开头那条 2026-12-16 复跑读数里。
 **步 A'-3c 改的是 `rules/http-entry.md` 的身份接缝口径**（2026-12-15，同样零 `src/` 零 `tests/`，900 → 927 行）：
 `identity_source` 的第三档写成**「已定案、未落地」**而不是顺手落代码——落代码是步 B'，而 B' 撞的那堵墙
 （HTTP 侧提交点被 AST 钉在恰好两处，登录要写会话行所以只能走既有 `get_session` + 服务层只 flush）
@@ -385,7 +474,13 @@ head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出�
 其中「交回调用方」（`evaluation/sweep.py`）是「回 / 调用方」的子串撞车，**本仓第一条中文子串级假阳性**。
 两件事当场判掉：`core/crypto.py` 那句「pepper 只从环境变量读取」**否证**（`digest_pii` 吃的是显式位置参数、
 `PII_HASH_PEPPER` 不在 `Settings` 里、那环境变量名在 `src/` 唯一命中是 `RuntimeError` 文本本身，
-且**整个模块在 `src/` 里零 import**——「从哪取 pepper」因此写成尚未定案、属步 C' 一并判），
+且**整个模块在 `src/` 里零 import**——「从哪取 pepper」因此写成尚未定案、属步 C' 一并判。
+**那半句「属步 C' 一并判」被 2026-12-16 步 C' 自己否证**：C' 不判它，理由是名册不收 PII 列
+（`phone_digest` / `phone_last4` / `email_digest` / `avatar_url` 四列在 `services/roster/` 里
+零读零写），而 pepper 的来源只有「真要写那四列的人」才有资格定；
+同批复跑上面那条 import 判据**仍为空**（`digest_pii` 的命中全在 `core/crypto.py` 自己那份文件里，
+含它 docstring 的那句自述）。所以「尚未定案」这个判定不变，**变的是兑现方**：
+它不再挂在任何已排期的格次上），
 `api/identity.py` docstring 那句「库里存下的 `external_id`」兑现成**数值 id**
 （`external_identity` 已被 `0006` 整表 DROP）。
 **`agent/gate.py` 的现量在册不修**（加词根是行为改动，本步是文档面）：闸按结构挡得住 17 个命中名，
@@ -415,7 +510,12 @@ head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出�
 （`grep -c '^def test_'`；新 README 干脆不写这个数，因为没闸读它）、`docs/api.md` **14 处**
 `localhost:8010` 而全仓 `8010` 零主人（`make run` 绑 8000）且 `tests/test_api_docs.py` 里
 `grep -c curl` = **0** ⇒ 示例端口**结构性不在那道闸的射程内**，会一路假下去直到有人照抄
-（在册、本步射程外不改），以及本文件那句「五个 skill」实为**六枚目录**（缺的正是 `kb-documentation`，
+（在册、本步射程外不改）。**那一格端口债已于 2026-12-16 步 C' 顺带兑现**：
+`grep -c 'localhost:8010' docs/api.md` 现量 **0**（判据另一条：
+`git show HEAD:docs/api.md | grep -c 'localhost:8010'` → **16**，比当年登记那个 14 多两枚，
+**差额没逐格查是谁加的**），`localhost:8000` 则有 **23** 枚，与 `make run` 绑的那个端口一致；
+**而「示例端口不在闸的射程内」这半句一字未变**，只是假的那个数换成了对的数，
+照抄仍不会被任何用例抓到。以及本文件那句「五个 skill」实为**六枚目录**（缺的正是 `kb-documentation`，
 **在册不改**，与规矩 25 那批计数债同族）。另补一句 README 原来没有的诚实话：
 **「覆盖率下限 80% / 关键路径 90%」这条口径没有闸**——`make test-cov` 不带 `--cov-fail-under`，
 `pyproject.toml` 里也没有，它是人审口径而不是一个开关。**README 一个闸都没有**
@@ -427,15 +527,44 @@ head 之后的库形状现量 **21 张表 / 245 列 / 31 个外键 / 索引出�
 库里只存令牌摘要、`Cookie` 只允许一份判据、六支拒登逐字同句且每支恰好跑一次 scrypt——
 口径的 canonical 在 `rules/http-entry.md` 的「自建登录与服务端会话」那一节，
 真库八发在 `tests/test_auth_mysql.py`。
-仍未交付的是 C'（`services/roster/` + 四枚端点；**级联撤 `acl_grant` 与「写停权那一刻撤销现役会话」
-都压在这一格**）、D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的
-**唯一**兑现方，也是「今天能不能真登进来」的唯一兑现方）、收口两档串链。
-**代价要先看清，且 B' 只削掉了一半**：`user` 表零生产写者，`department` / `department_closure` /
-`department_membership` 三张表零 ORM 写者（第四张 `external_identity` 已被 `0006` 整表 DROP，
-所以那句四张表的旧措辞作废）——**认人的通路今天是真的了（`session` 档），可被认的人仍然没有**，
-所以那句「整个读侧 ACL 建在『进来的 user id 已可信』这个假设上」现在要读成
-「假设有兑现方、没有兑现内容」：空库上每一次登录都落在同句 401，症状与「开关没开」不同形
-（401 的句子分得开），但离「能用」差的还是步 C' / D' 那两格写端。
+**步 C'（自建名册）已于 2026-12-16 交付**：`services/roster/{departments,users,memberships}.py`
+加 `api/roster.py` 七枚端点，**零迁移、零新配置、零新依赖**（head 仍是 `0007_auth_session`）。
+上面压在 C' 的那两件事**答案是一兑现一没兑现**：「写停权那一刻撤销现役会话」落地在
+`PUT /v1/users/{user_id}` → `update_user`，状态落到停权档时同批调 `revoke_all_active_for_user`
+（**既没有叫「停用端点」的也没有叫 `disable_user` 的东西**，判据 `grep -rn "disable_user" src/` 现量 0）；
+而**级联撤 `acl_grant` 这一格 C' 明确没裁**——users 侧那枚 AST 闸把 `add_grant` / `revoke_grant`
+列进禁用集，等于把「级联」这条路在名册侧结构封死，裁决仍在册。
+canonical 在 `rules/acl.md`「名册写端不派发」与 `rules/http-entry.md`「名册写端一族」两节，
+真库九发在 `tests/test_roster_mysql.py`。
+**C' 交付前复核改了三处代码行为，不是文档面**（逐条带变异复验）：①归属替换原先在「回读说边没落库」时
+只记 warning 然后回 200 `replaced`——那是规矩 12 的反面（回读都读了却不判），现改成 409
+`membership_edges_not_applied`，`reason` 与 `closure_self_row_missing` 不合并（规矩 10）；
+②`_apply_edges` 原先把**任何** `IntegrityError` 都当成「撞了唯一键、幂等跳过」并 `pass`——
+而两种方言都把外键 / 非空违规折进同一个异常类，症状是「边一条没写而端点回 200」，
+现按 `_edge_row_present` 回读判别，认不出预期约束就原样上抛换 500；
+③归属读的 `_rows` 原先不过滤 `Department.tenant_id`，一条外租户脏边会进 `before` 集合，
+于是回执声称「删掉了」一条本租户 DELETE 从未碰过的边（**收据造假而不是少删一行**）。
+另把 `MEMBERSHIP_MAX` 从 `api/roster.py` 搬进服务层（D' 的 CLI 不走 pydantic），
+并给 `revoke_all_active_for_user` 的两份手抄谓词收成一份。
+**复核同时否证本层五句**（结论对而判据或措辞坏，逐条落在 canonical 处）：
+名册侧「三枚 reason 码」实为四枚；`dispatch_acl_change` 那条「零命中」判据用的是裸名扫，
+它在 `services/roster/` 里命中两处 docstring——判据换成调用式才对上结论；
+`docs/api.md` 通篇那句「403 的身份层四种下场逐字同句」从始就是错的，`principals.py`
+一直是**两句**（`_unknown_user` 三档 + `_STOP_GRANTING_MESSAGE` 两档），连带那张 whoami 失败表
+漏报了「已离职或停用」一整档；`acl.md` 那句「三档停用（含软删）」与
+`credentials.py` 那句「调用方两处（含尚不存在的 bootstrap）」各为期货与误并。
+**两格新债登记在册、不在 C' 修**：`kb_admin` 可以把唯一 `super_admin` 停用（角色闸只看操作者
+不看目标档位，形状是「改完之后谁也升不回来」，恢复要手工写库）；部门树深度没有上界
+（`create_department` 的 `level` 跟着父节点走，调用方可一路嵌套而只付常数成本）——两格都属 D'。
+仍未交付的是 D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的
+**唯一**兑现方）、收口两档串链。
+**代价要先看清，且 B' + C' 削掉的是通路那一半**：`user` 表今天有写者（`services/roster/users.py`），
+`department` / `department_closure` 同批，`department_membership` 走 Core 侧 `insert()`
+（构造点判据看不见它——见上面 A'-3b 那格的复跑读数；`external_identity` 已被 `0006` 整表 DROP，
+所以那句「四张表零写者」的旧措辞更早作废）；但**名册写端自己要求一个已在册的 roster admin**，
+而第一个 admin 没有任何来源——没有引导账号、没有环境变量后门、没有一次性 CLI。
+所以冷启动是**死锁**而不是「还缺半格」：空库上每一次登录仍落在同句 401，症状与「开关没开」不同形
+（401 的句子分得开），差的最后一格是步 D'，而「名册已交付」对外**不等于**「能自助建号」。
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第五轮已于 2026-12-15 整轮收口（步 Z~AE 六格 + 一步文档闭环 AF）**，
 第四轮此前已于 2026-12-14 收口（步 T~Y 五格真跑 + 一步文档闭环）——**下面这段按轮次倒序写到步 Y，
@@ -581,13 +710,26 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 见上面 AE 那段；`intake.py` 现量两处 `with_for_update`。仍在后面的是
 **真进程里心跳线程把 `locked_at` 推前**（`main(argv)` 没有间隔/时钟缝，要证得先给运维面加旋钮）、
 PARSE / CHUNK **handler 体内**的并发、`rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、
-`feedback` 表（仍零写者）、**P7 自建组织（第二轮已开册，登录那半已于 2026-12-16 步 B' 落地，
-名册写端属步 C' / D'）、P8 自建 Web 界面**
-（原写作「P7 企微登录与通讯录、P8 机器人入口」，2026-12-15 三家 IM 整族作废后这两项换了形态，不是换了优先级）。
+`feedback` 表（仍零写者）、**P7 自建组织（第二轮已开册，登录那半 2026-12-16 步 B' 落地、
+名册写端那半同日步 C' 落地；剩下的是「第一个管理员从哪来」= 步 D' 的 CLI，
+以及名册的**改写与删除通路**（用户能建能改、部门**只能建**——`services/roster/departments.py`
+今天只有 `create_department` / `list_departments` 两支业务函数，`api/roster.py` 七枚端点里没有
+`PUT /v1/departments/{department_id}`，所以改名、挪父、调排序一律没有通路；两族都不能删）
+、P8 自建 Web 界面**
+（原写作「P7 企微登录与通讯录、P8 机器人入口」，2026-12-15 三家 IM 整族作废后这两项换了形态，不是换了优先级。
+**本格那句「部门与用户今天都只能建与改」于 2026-12-16 交付前复核被自己的路由表否证**——
+部门那一半连「改」都没有；那句写在 C' 计划口径里时按的是「与用户对称」的直觉，
+而两侧真正对称的只有一格：**都没有单条读**（无 `GET /v1/departments/{id}` 也无 `GET /v1/users/{id}`），
+写端一侧比另一侧少整整一枚 PUT，读端一侧比另一侧多一枚「按人读归属」。
 **步 B' 新添三件在册债，都在「有形状、没兜底」这一族**：**限流**（登录端点每次付 0.074s scrypt，
 本机十几个 QPS 就能吃满一核，生产机数字未量；本轮只写死「界面与进程不得直接暴露公网」这句话，
 **没有落任何机制**，所以它是未验项而不是「已缓解」）、**`__Host-` cookie 前缀**（加了会当场弄坏
-默认的本机 http 冒烟，登记为收紧项）、**口令策略**（长度与复杂度属建号侧，步 C' / D'——
+默认的本机 http 冒烟，登记为收紧项）、**口令策略**（**长度那一半已由步 C' 兑现**：判据住在 `core/credentials.password_length_issue`
+且全仓只有那一处，建号侧调它。**2026-12-16 交付前复核把这句改准**：`api/roster.py` 的 `Body`
+确实写了 `min_length=1`，但那不是口令策略而是「别交一个空串进服务层」的结构帽——
+长度策略（下限 12）全仓仍只有那一处，判据是数调用式 `grep -rn "password_length_issue(" src/` = 一枚 def + 一枚调用。
+原句「刻意不再写第二份 `min_length=`」按字面复跑会被自己的 grep 否证，属于拿结论的措辞描述了一个不成立的形状；
+复杂度与口令库/复用检查仍零机制，属 D' 与界面那格。
 登录侧那个 512 字符的帽挡的是请求体大小，**不是** scrypt 成本，别把两件事读成一件事）。
 **一件等用户裁**：并发读数的证据本体
 ——scratch 库 `kb_p6r4`（第四轮）与 `kb_p6r5`（第五轮步 AE，2026-12-15 现量两枚都在主栈 `kb-mysql` 里）——

@@ -79,8 +79,13 @@ class Materialization:
     `rows_written` 含插入与 UPDATE 两类，`rows_deleted` 含「摘掉无主行」与「同一主体的两种写法
     合并」两类。**两者都为 0 才是真正的一轮空转**——幂等性靠这两个数断言，不靠 `updated_at`
     （那会被 ORM 的 onupdate 悄悄抬）。计数取自**我们自己算出的 id 清单**，不取
-    `CursorResult.rowcount`：MySQL 的 UPDATE rowcount 是**改变**行数、SQLite 是**匹配**行数，
-    照它记账的实现在本机全绿、上线第一次「值本来就都对」的重放就报 0（`vectorize.py` 同一条）。
+    `CursorResult.rowcount`（此处原先写的归因「MySQL 报**改变**行数、SQLite 报**匹配**行数」
+    已于 2026-12-16 步 C' 撤掉：经本仓通路 SQLAlchemy 的 MySQL dialect 连接期硬 OR 进
+    `CLIENT.FOUND_ROWS`，两侧报的都是匹配数，所以那句「上线第一次『值本来就都对』的重放会报 0」
+    在本通路上不会发生）。处置不变、理由换成三条：`rowcount` 答的是「匹配了几行」而不是
+    「本轮做了多少事」，这两件在「值本来就都对」那一批上就不是同一件事；它是**逐语句**的，
+    把 INSERT 与 UPDATE 两类加起来还得自己分清归属；而同一台库上裸 `pymysql` 与命令行报的是
+    **改变**数 ⇒ 记进日志的那个数在排障现场复现不出来（`vectorize.py` 同一条）。
     """
 
     tenant_id: int

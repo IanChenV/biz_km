@@ -60,6 +60,30 @@ def traced(session: Session) -> Iterator[list[tuple[str, Any]]]:
         event.remove(bound, "before_cursor_execute", _before)
 
 
+def writes(captured: list[tuple[str, Any]]) -> list[str]:
+    """语句清单里的**写**语句（INSERT / UPDATE / DELETE），按发射序。
+
+    按语句清单钉而不是按「行数没变」钉：后者放过「顺手 UPDATE 一遍 `updated_at`」——
+    那是「他真改了」与「他重发了一次」唯一会被折成同形的动作。名册两侧
+    （`tests/test_roster_users.py` / `tests/test_roster_memberships.py`）与部门侧共用这一份。
+    """
+    return [
+        statement
+        for statement, _params in captured
+        if statement.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+    ]
+
+
+def statement_heads(captured: list[tuple[str, Any]], prefix: str) -> list[str]:
+    """以 `prefix` 开头的语句（空白折成单空格）。
+
+    存在的理由是 `SAVEPOINT sa_savepoint_1` 一类**短语句**：它们没有 WHERE，按 `writes` 的
+    口径不算写，但「一条边套一个 savepoint」这件事只有数它们才量得出来。
+    """
+    folded = [" ".join(statement.split()) for statement, _params in captured]
+    return [item for item in folded if item.upper().startswith(prefix.upper())]
+
+
 def update_setting(statement: str) -> set[str]:
     """SET 子句里被赋值的列名集合。"""
     head = statement.split(" WHERE ", 1)[0]

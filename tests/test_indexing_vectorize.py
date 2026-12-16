@@ -874,10 +874,15 @@ def test_the_settlement_does_not_rewrite_the_model_column_of_chunks(db_session: 
 def test_a_settlement_that_changed_no_rows_still_counts_as_ready(
     db_session: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """pymysql 的 rowcount 是**改变行数**，SQLite 的是**匹配行数**。
+    """判定只能来自回读，不能来自 rowcount。
 
-    照 rowcount 裁决的实现在本机全绿、上线第一次重放就报「结算没落上」。这里把两条
-    bulk UPDATE 的 rowcount 一律压成 0，模拟「值本来就都对」的重放：判定只能来自回读。
+    本 docstring 原先写的归因是「pymysql 的 rowcount 是**改变行数**，SQLite 的是**匹配行数**，
+    照 rowcount 裁决的实现在本机全绿、上线第一次重放就报结算没落上」——**2026-12-16 步 C'
+    改口**：裸 `pymysql` 报改变数是对的，但生产通路经 SQLAlchemy，而它的 MySQL dialect
+    连接期硬 OR 进 `CLIENT.FOUND_ROWS`，两侧报的都是匹配数，所以那一次重放在本仓通路上
+    报 1 而不是 0。用例本身不受影响、也不改判据：它把 rowcount 一律压成 0，
+    证的是**代码压根不读那个数**——无论它报的是哪一种口径，判定都得来自回读。
+    这里压的是两条 bulk UPDATE。
     """
     world = plant_vectorizable(db_session)
     real_execute = db_session.execute

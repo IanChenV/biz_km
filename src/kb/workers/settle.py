@@ -336,9 +336,11 @@ def discard_pending(
        `status / last_error / finished_at`。带 `status == PENDING` 的**第二遍**是安全网：万一候选
        在读与写之间被别处领走（真库上锁挡住了，SQLite 上 `FOR UPDATE` 是 no-op），那行不该被覆盖——
        覆盖掉一次已经发生的真实结果比留一条没判死的行更坏。
-    3. 回读只筛 `id IN 候选 AND status == REJECTED`，翻成功的才算数。**rowcount 在这里两种方言
-       给的是两种不同的错数**（MySQL 报改变数、SQLite 报匹配数），拿它当「判死了几条」就是把
-       `jobs_rejected` 建在一个自己会撒谎的数上。
+    3. 回读只筛 `id IN 候选 AND status == REJECTED`，翻成功的才算数。**rowcount 在这里答不出
+       「判死了几条」**：本仓两侧（SQLAlchemy 的 MySQL dialect 连接期硬 OR 进 `CLIENT.FOUND_ROWS`，
+       故与 SQLite 同为**匹配数**，2026-12-16 步 C' 现量，规矩 12 那句旧归因已撤）报的都是
+       「谓词匹配到几行」，而匹配数把「本来就是 pending 但 UPDATE 写回同一个值」那一类算进去，
+       拿它当 `jobs_rejected` 就是把计数建在一个不含「真的变了」这个信息的数上。
 
     **键是 `document_id`，不是 `version_id`。** 四条 hop 行两列都带，而 `ACL_RECOMPUTE` 行的
     `version_id` **恒 NULL**（`workers/dispatch.py`，理由是「带 version 就是只刷这一版那个滞留

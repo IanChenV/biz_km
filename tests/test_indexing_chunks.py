@@ -813,13 +813,16 @@ def _chunk_count(session: Session, version_id: int) -> int | None:
 def test_a_replay_that_changed_no_value_is_still_a_success(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """重放同一个计划时 `chunk_count` 没变，pymysql 因此报**改变 0 行**。
+    """重放同一个计划时 `chunk_count` 的值没变，判定不许落在计数上。
 
-    照 rowcount 裁决就把这一次合法重放判成失败，而它在 SQLite 上永远复现不出来。
+    本 docstring 原先写的归因是「pymysql 因此报**改变 0 行**，而它在 SQLite 上永远复现不出来」——
+    **2026-12-16 步 C' 撤掉**：生产通路经 SQLAlchemy，其 MySQL dialect 连接期硬 OR 进
+    `CLIENT.FOUND_ROWS`，两侧都报匹配数，所以那一次重放**两个引擎同报 1**，只有裸 `pymysql`
+    报 0（canonical 在 `rules/indexing.md`「结算不信任 rowcount」那一格）。
 
-    这是 `settle.py` 与 `vectorize.py` 那条老口径在本层的最后一个消费者：SQLite 报匹配数，MySQL
-    报改变数，本机全绿恰好挡住不了上线第一次重放报错。`attempts/max_attempts` 意味着重跑是常态
-    路径（见本文件开头），所以这一条不是边角：分块重放会把一个已经写对结果的版本判成失败。
+    用例本身不改判据也不改名：它把 rowcount 压成 0，证的是**代码压根不读那个数**——无论手上这根
+    管子报的是匹配还是改变，合法重放都必须成功。`attempts/max_attempts` 意味着重跑是常态路径
+    （见本文件开头），所以这一条不是边角：分块重放若按计数裁决，会把一个已经写对结果的版本判成失败。
     """
     tenant, _kb, document, version = _fixture(db_session)
     plan = _plan(_draft("第一段", 0), _draft("第二段", 1))

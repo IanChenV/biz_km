@@ -14,7 +14,9 @@
    `retrieval/citations.py` 明写 `status` 不参与判定，分裂不打报错）。`indexed_at` 两支都不许重述，
    除这两张表以外一张都不许动（本步零索引 RPC、零排队）。
 2. **重放**：租约超时后第二个 worker 重领同一条 job，终态逐列相同、不多写一行；`replayed` 取自
-   **写前读**而不是 rowcount（SQLite 的匹配语义在重放时同样是 1，拿它当判据本机永不红）。
+   **写前读**而不是 rowcount（重放时那个数**两个引擎都报 1**——SQLite 报匹配数，而经本仓通路的
+   MySQL 由 `CLIENT.FOUND_ROWS` 也报匹配数；只有裸 `pymysql` 报 0。拿它当判据本机永不红，
+   换到排障现场的那根管子上又换一个数，canonical 在 `rules/indexing.md`「结算不信任 rowcount」）。
 3. **判死**：同文档另有 active 版本 → `ActiveVersionConflictError`（409 **且** `is_permanent`），
    且抛出去那一刻**一条写语句都没发**。这是本轮的范围裁决（只做首版），不是待修缺陷：索引侧的
    `is_active` 只有「置真」一条路（`vectorstore/client.py:activate_chunks`），MySQL 降档投影不到
@@ -404,8 +406,11 @@ def test_replaying_an_activation_is_a_quiet_no_op(db_session: Session) -> None:
 def test_a_partly_landed_activation_is_repaired_not_replayed(db_session: Session) -> None:
     """`replayed` 取自**写前读**，不能取自 rowcount。
 
-    形状：`is_active` 已 True 而指针还是 NULL（`values(is_active=True)` 在 MySQL 上报改变 0 行，
-    在 SQLite 上报匹配 1——拿计数判重放在两种方言上是两个答案，本机还全绿）。指针这一轮才落住，
+    形状：`is_active` 已 True 而指针还是 NULL。括号里原先举的是「`values(is_active=True)`
+    在 MySQL 上报改变 0 行、在 SQLite 上报匹配 1，所以拿计数判重放在两种方言上是两个答案」——
+    **那句方言归因已于 2026-12-16 步 C' 撤掉**：经本仓通路两侧都报匹配数（`CLIENT.FOUND_ROWS`，
+    canonical 在 `rules/indexing.md`「结算不信任 rowcount」那一格）。判据不变：`replayed`
+    取自写前读，因为无论计数报什么，它都不回答「这一轮有没有真做事」。指针这一轮才落住，
     所以本次不是重放。
     """
     world = seed(db_session)

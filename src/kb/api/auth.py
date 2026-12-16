@@ -63,6 +63,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Request, Response
 
+from ..core.credentials import PASSWORD_MAX_CHARS
 from ..core.db_sync import SessionDep
 from ..core.errors import CsrfCheckFailedError, ValidationError
 from ..db.models.auth import REVOKE_LOGOUT
@@ -81,11 +82,22 @@ from .identity import request_id_of, request_meta, session_cookie_of
 
 router = APIRouter(tags=["auth"])
 
-#: 口令的上界。**它不是列宽**（口令不落库，`user.password_hash` 落的是散列），
-#: 它挡的是「一个 10MB 的体进 `str`」：scrypt 的成本与口令长度基本无关，所以长度不是防御维度，
-#: 但请求体大小是。**口令策略（下限、复杂度）属建号侧**——步 C' 的端点与步 D' 的 CLI，
-#: 不在登录这一侧，因为登录端点没有资格定义「什么算一个好口令」。
-PASSWORD_MAX_CHARS = 512
+# 口令的上界从 `core/credentials.py` import 并在 `__all__` 里 re-export。
+#
+# **它原本定义在本文件，2026-12-16 步 C' 挪了家。** 原因不是整理，是那句「口令策略属建号侧」
+# 被兑现之后出现的一条硬依赖：建号侧必须拒**同一个上界**，否则名册端点建出一个 600 字符口令的
+# 账号，登录端点会在 `Body(max_length=…)` 处把它挡掉——**我们自己建出一个永远登不进来的账号，
+# 而两端各自回 200 与 422、零报错**。分层闸禁止 `services/**` import `api/**`，所以上界只能住在
+# 两侧共同下游的那一层。re-export 留在原地是因为 `tests/test_api_auth.py` 那发反射断言
+# （`assert PASSWORD_MAX_CHARS == 512`）从本模块取它——改常量的人被迫回到那一发重判，
+# 理由写在那一发的 docstring 里。
+#
+# 下面那个 `Body(max_length=PASSWORD_MAX_CHARS)` 仍然是「挡请求体大小」而不是「定口令策略」：
+# 它不是列宽（口令不落库，`user.password_hash` 落的是散列），scrypt 的成本与口令长度基本无关，
+# 所以长度不是防御维度，但请求体大小是。**下限（`PASSWORD_MIN_CHARS`）不在登录这一侧用**——
+# 库里可能留着下限落地之前的短口令，登录期加下限会把一个 `verify_password` 验得过的账号
+# 变成登不进来。「登录端点没有资格定义什么算一个好口令」这句仍然成立，
+# 成立的方式是它只借上界、不借下界。
 
 #: 两个标识的上界 import 自模型（列宽只有一个定义处，同 `api/identity.py` 取
 #: `IP_MAX_LENGTH` 的方式）。超长一定匹配不到任何行，所以这一格**不改变任何判定**——
@@ -161,8 +173,10 @@ def logout(request: Request, response: Response, session: SessionDep) -> dict[st
     一发真撤销会读摘要**三次**（一次取坐标、一次是 `revoke_session` 的写前判、
     一次是它的写后回读），这是刻意的重复而不是疏忽：坐标的两次读换来的是
     「返回值不来自 `rowcount`」（规矩 12，`services/auth/sessions.py` 模块头第 4 条），
-    而 MySQL 报改变数、SQLite 报匹配数**恰好只在「撤一张已撤的票」上不同**——
-    那正是本端点最常见的重放。压成一条语句省事，省掉的正是唯一需要证的那一格。
+    而「撤一张已撤的票」那一档**不来自任何 rowcount**——本仓两侧给的都是匹配数
+    （2026-12-16 步 C' 现量：那条 UPDATE 的谓词带 `revoked_at IS NULL`，重放时匹配的就是 0 行，
+    两种口径同数，所以那发 0 什么也证不了；规矩 12 原先那句「MySQL 报改变数」的归因已撤）。
+    那个「撤没撤到」是写前点读与写后回读各自判出来的，压成一条语句省事，省掉的正是唯一需要证的那一格。
 
     审计只在**真撤掉一张**时写：并发下别人已经撤过的话，这一发一个字节都没改，
     留一行「某人登出了」会把两次事实记成三次。

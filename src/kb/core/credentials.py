@@ -5,7 +5,7 @@
 而 passlib / argon2-cffi 都是新的二进制依赖（本仓对平台二进制依赖的态度写在
 `docs/progress.md` 那条 pdfplumber 选型沿革里——不是「绝不带」，是「带了要能验」）。
 
-五处会被人顺手写歪的地方：
+六处会被人顺手写歪的地方：
 
 1. **不提供参数旋钮。** `hash_password` 没有 `n=` / `iterations=` 这类默认参数。
    「别调小 n 迁就测试」如果靠 review 守，就一定守不住：签名上只要有旋钮，
@@ -30,6 +30,12 @@
 5. **校验失败一律返回 `False`，不抛。** `verify_password` 吃的是库里的一列，那一列可能是
    历史遗留、手工写入或被截断的串。让它抛 `ValueError` 的下场是一次登录变成 500
    （`core/errors.py` 没有 `ValueError` 映射，规矩 21），而正确的下场是「与口令错逐字同句的 401」。
+6. **口令长度的边界住在这里，判定不住在散列里。** 2026-12-16 步 C' 起本模块多了
+   `PASSWORD_MIN_CHARS` / `PASSWORD_MAX_CHARS` 与 `password_length_issue`，与第 1 条同一个理由的
+   另一面：第 1 条挡的是「给散列加旋钮」，这条挡的是「给长度加第二份判据」。
+   数字放在两侧共同下游的 `core/`（`api/auth.py` 与 `services/roster` 都 import 它）是因为
+   分层闸禁止 `services/**` import `api/**`；而**判定本身不放进 `hash_password`**——第 1 条那条注释
+   说的正是「在散列里加一条 if 就会有两份判据」。见下面那两枚常量的注释。
 """
 
 from __future__ import annotations
@@ -53,6 +59,60 @@ SCRYPT_P: Final = 1
 SCRYPT_DKLEN: Final = 32
 #: 每串随机盐的字节数。16 字节足以让「同口令不同串」成立，且不撑破列宽。
 SALT_BYTES: Final = 16
+
+#: 口令长度的两枚边界。**数字住在这里，判定不住**——理由分两半，缺一半就会写歪。
+#:
+#: `PASSWORD_MAX_CHARS` 原本定义在 `api/auth.py`，2026-12-16 步 C' 迁入本文件，起因是一条
+#: 依赖方向而不是审美：建号侧（`services/roster`）必须拒同一个上界，否则管理员经名册端点
+#: 建一个 600 字符的口令，登录端点会把它挡在 `Body(max_length=…)` 之前 ⇒
+#: **我们自己建出一个永远登不进来的账号，且两处都不报错**。而 `services/**` 不得 import
+#: `api/**`（分层闸），所以上界只能住在两侧共同下游的这一层。
+#: `api/auth.py` 保留同名 re-export，`tests/test_api_auth.py` 那发反射断言
+#: （`assert PASSWORD_MAX_CHARS == 512`）因此仍从原路径命中。
+#:
+#: 下界是步 C' 新立的（兑现 `api/auth.py` 在册那句「口令策略（下限、复杂度）属建号侧」）。
+#: 取 12 而不是 8 的理由要说白，因为它看起来像随手挑的：scrypt 的成本由参数决定、与口令长度
+#: 几乎无关（`hash_password` 的 0.074s 读数在 8 字符与 512 字符上同量级），所以长度这一维
+#: **不花运行成本**，只花「管理员替同事设一个能记住的串」的心智成本。本产品没有自助注册——
+#: 口令由名册管理员或 `processes/bootstrap.py` 设定，这个形状下 12 的误伤面比面向公众注册小一档。
+#:
+#: **复杂度（字符类、字典、常见口令表）本步不落**，是判定不是没做完：字符类检查的实际收益
+#: 在学界与业界都有争议，而它的误伤是确定的（中文口令、带空格的短词、密码管理器给的
+#: 16 字符但只有一类）。落它得先回答「谁的口令算弱」，那是一条需要产品口径的裁决，
+#: 已登记在 `docs/progress/p7-round2.md` 的步 C' 未验项。**只判长度**这件事要说清楚，
+#: 免得后来人把 `PASSWORD_MIN_CHARS` 读成「口令强度已校」。
+PASSWORD_MIN_CHARS: Final = 12
+PASSWORD_MAX_CHARS: Final = 512
+
+
+def password_length_issue(password: str) -> str | None:
+    """建号侧的长度判定：不合格返回一句话术，合格返回 `None`。
+
+    **今天调用方只有一处**：`services/roster/users.py`（建号，步 C'）。判据按调用式扫
+    `grep -rn "password_length_issue(" src/` 现量两枚命中 = 一枚 def + 一枚调用。
+    第二处是步 D' 的 `processes/bootstrap.py`，而**该文件今天不存在**
+    （判据 `ls src/kb/processes/` 只有 `__init__.py` 与 `worker.py`）——
+    原句把未落地的那处并列写成「调用方两处」是期货式引用，2026-12-16 交付前复核改掉。
+    「只有一处判据」是这条函数存在的唯一理由——写在建号端点里，CLI 就会自写一份，
+    而两份的分叉形状是「界面上建不出的口令，CLI 建得出」，症状要等到那个人登录那天才出现。
+
+    **登录侧不调它**（`services/auth/login.py` 只用 `PASSWORD_MAX_CHARS` 做请求体上界）：
+    库里可能留着下限落地之前写下的短口令，登录期加下限会把一个 `verify_password` 验得过的
+    账号变成登不进来——那是把「策略升级」实现成「拒绝服务」。日后真要强制升级，
+    形状是登录成功后回一个「该改口令了」的信号，属另一格。
+
+    不 `strip()`：口令两侧的空白是内容而不是排版。登录侧对 `username` / `tenant` 做
+    `strip()` 而对口令不做（`services/auth/login.py`），建号侧必须与它逐字一致——
+    在这里剥一次，「设了一个尾部带空格的口令的人」拿那个原样就登不进来，而两端都只回 200 与 401，
+    没有任何一处报错指向我们改过他的口令。
+    """
+    length = len(password)
+    if length < PASSWORD_MIN_CHARS:
+        return f"口令至少需要 {PASSWORD_MIN_CHARS} 个字符（收到 {length}）"
+    if length > PASSWORD_MAX_CHARS:
+        return f"口令至多允许 {PASSWORD_MAX_CHARS} 个字符（收到 {length}）"
+    return None
+
 
 #: 我们自己产出与校验时的内存上限（字节）。见模块头第 2 条。
 SCRYPT_MAXMEM: Final = 128 * 1024 * 1024
@@ -213,6 +273,8 @@ DUMMY_PASSWORD_HASH: Final[str] = (
 __all__ = [
     "ALGORITHM_PREFIX",
     "DUMMY_PASSWORD_HASH",
+    "PASSWORD_MAX_CHARS",
+    "PASSWORD_MIN_CHARS",
     "SALT_BYTES",
     "SCRYPT_DKLEN",
     "SCRYPT_MAXMEM",
@@ -221,5 +283,6 @@ __all__ = [
     "SCRYPT_R",
     "hash_password",
     "parse_password_hash",
+    "password_length_issue",
     "verify_password",
 ]

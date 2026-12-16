@@ -13,9 +13,14 @@ r"""`0007_auth_session` 与整条登录链在真 MySQL 8.4 上落成什么（默
    所以替身级那一族永远证不了规矩 11 的后半句（A5）。
 3. **`DATETIME(6)` 与 naive UTC。** 变体类型（`UTCDateTime`）在 SQLite 上就是 `DATETIME`，
    微秒精度与时区漂移两件事都不出现（A6）。
-4. **`rowcount` 的方言差。** MySQL 的 UPDATE 报**改变**的行数、SQLite 报**匹配**的行数，
-   而「撤一张已撤的票」恰好落在两者不同的那一批上。规矩 12 说「不信 rowcount」，
-   A7 量的是真库那一发报几，以及我们的返回值为何与它无关。
+4. **`rowcount` 的口径在管子而不在方言。** 本条原先写的是「MySQL 的 UPDATE 报**改变**的行数、
+   SQLite 报**匹配**的行数」，并把「撤一张已撤的票」当成落在两者不同的那一批——
+   **两句都在 2026-12-16 步 C' 被现量否证**：经本仓通路（SQLAlchemy 的 MySQL dialect
+   在连接期把 `CLIENT.FOUND_ROWS` 硬 OR 进 `client_flag`）两侧报的都是**匹配数**；
+   而那条 UPDATE 的谓词带 `revoked_at IS NULL`，重放时匹配的就是 0 行，两种口径同数，
+   **恰好落在两者相同的那一批上**。所以 A7 证的不是方言差，
+   是「我们的返回值为何与 `rowcount` 无关」（规矩 12 的处置不变）；
+   真正的口径对照住在 `tests/test_roster_mysql.py` 的归属那一发（裸 `pymysql` vs mysql CLI）。
 5. **唯一索引是否真建出来。** 双流比对读的是生成的文本，A1/A2 读的是 `information_schema`
    里那枚索引的**列集**，并真撞一次 1062。
 
@@ -454,15 +459,23 @@ def test_expires_at_is_a_microsecond_datetime_without_offset(book: SessionBook) 
 def test_revoking_twice_reports_false_and_the_real_engine_rowcount_is_zero(
     book: SessionBook,
 ) -> None:
-    """规矩 12 在 `revoke_session` 上的那一格：真库 `rowcount` 报**改变数**，我们不看它。
+    """规矩 12 在 `revoke_session` 上的那一格：重放不报错、不覆盖。
+
+    **而这一发测不出「两种 `rowcount`」那一格**——它原本的归因是错的，见下面第 2 条。
 
     `tests/test_api_auth.py::test_a_second_logout_reports_false_and_writes_no_second_audit_row`
     的 docstring 把「MySQL 侧的读数」挂在本文件身上——就是这一发。三件事：
 
     1. 第一次撤销：`revoke_session` 回 `True`。
-    2. 同一张票再发一次那条 UPDATE：`rowcount` 是 **0**（MySQL 报改变数）。
-       SQLite 在同一处报的是 1（匹配数）——两引擎不同的正是这一格，
-       所以服务层的布尔值必须由写前点读 + 写后回读得出，而不是 `rowcount > 0`。
+    2. 同一张票再发一次那条 UPDATE：`rowcount` 是 **0**。
+       **本发初稿把那个 0 归因成「MySQL 报改变数」，那是错的，已在 P7 第二轮步 C' 撤掉**：
+       那条语句的谓词带着 `revoked_at is null`，而第一次撤销已把该列写上值，于是它**匹配 0 行**——
+       匹配数与改变数在这一发上是同一个 0，拿它当「两种坏法」的证据是空集上的断言。
+       真正落在两者不同的那一批（匹配 1 而改变 0，即**写回同一个值**）的读数量在
+       `tests/test_roster_mysql.py` 的归属那一发，它顺带否证了「MySQL 报改变数」这一整句：
+       经本仓通路（SQLAlchemy 的 MySQL dialect 连接期硬 OR 上 `CLIENT.FOUND_ROWS`）
+       报的是**匹配数**，裸 `pymysql` 才报改变数——**差别在客户端不在方言**。
+       本发因此只证两件它自己承重的东西：重放不报错、服务层的布尔不来自 `rowcount`。
     3. 第二次经服务层的撤销回 `False`，且**没有覆盖** `revoke_reason`：
        谓词里的 `revoked_at IS NULL` 挡住了它（「因离职被撤」与「自己登出」是两件事）。
     """
@@ -484,8 +497,10 @@ def test_revoking_twice_reports_false_and_the_real_engine_rowcount_is_zero(
     # `Session.execute` 声明返回 `Result`，而 `rowcount` 只在 DML 的 `CursorResult` 上——
     # 当场判住而不是让类型放宽：那一发真不是 DML 时，本发的读数就没有意义
     assert isinstance(again, CursorResult)
-    # 读数本体：MySQL 在这一发上报的是**改变**的行数
-    assert again.rowcount == 0, f"真库的 rowcount 不是改变数：{again.rowcount}"
+    # 读数本体：那一发**匹配 0 行**，所以这里是 0。它对「匹配数 vs 改变数」是瞎的
+    # （判据见 docstring 第 2 条）。留着是因为它另外证一件事：重放那条 UPDATE 不报错也不抛，
+    # 1213 / 1062 一类的动静没有出现在幂等路径上。
+    assert again.rowcount == 0, f"重放那条 UPDATE 不再匹配 0 行了：{again.rowcount}"
     probe.rollback()
 
     second = revoke_session(probe, raw_token=issued.raw_token, reason="disabled")

@@ -16,8 +16,17 @@ ACL 这一层将来会被后台 REST 直接调（改档位、加授权），「i
 住处（CLAUDE.md 规矩 2），三个写端点各调一次 `require_grant_admin` 就漏不了，而放端点侧则是
 「新增第四个授权端点时忘写那一行」——忘写的形状是 **200 而不是 403**，零报错。
 
-**2026-12-14 步 AC 起这里有两枚闸，但角色读只有一份。** `require_document_admin` 是软删那枚端点的
-闸：放行集与授权端点相同，**话术不同**——删文档的人听到「无权修改文档授权」是把两件事顶成一件
+**2026-12-16 步 C' 起这里是四枚闸，角色读仍然只有一份。** 新增的两枚是 `require_roster_admin`
+（名册写端）与 `require_role_admin`（设定角色那一族，放行集**比另外三枚窄**——只有 `super_admin`）。
+「四枚闸、一份角色读」在这一步比在步 AC 时更承重：名册写端是**第一次有人有资格写 `user.role`**，
+若那里再长出一份自己的判定，就成了「改角色的那处不看脏值、看角色的那处看」这种两引擎分叉的形状
+（规矩 11 的脏值两种坏法在两份判据上会各自坏一次）。下面 `_NOT_*_MESSAGE` 那几枚常量各自说清
+「为什么这一枚的话术不能顶替另一枚」。
+
+**2026-12-14 步 AC 起这里有两枚闸，但角色读只有一份。**（当时是两枚，2026-12-16 起是四枚；
+这段保留是因为它讲的是**加第二枚时的那次分叉**，与枚数无关。）
+`require_document_admin` 是软删那枚端点的闸：放行集与授权端点相同，**话术不同**——
+删文档的人听到「无权修改文档授权」是把两件事顶成一件
 （规矩 10 在话术这一面的形状）。抽出来的内部件叫 `_require_role`，窄列 + 自己 `UserRole(...)`
 那段判定**全仓只有这一处**：复制成两份就是两个真值来源，而这两份不会同时变红——改了 A 忘了 B，
 表现是「同一句脏值在授权侧 403、在删除侧 500」，要两枚端点各撞一次才看得见。
@@ -64,20 +73,26 @@ def positive_id(value: object, *, name: str) -> None:
         raise ValidationError(f"{name} 超出 id 的取值范围")
 
 
-#: 两枚闸共用的放行角色。**`dept_admin` 刻意不在这里**：它的语义是「只管本部门那份」，需要一条
-#: 「这篇文档归哪个部门」的范围判定，而闸手里只有「调用者是谁」。放行它等于把部门管理员
+#: 三枚闸共用的放行角色（授权、删除、名册；第四枚 `require_role_admin` 读的是更窄的
+#: `_SUPER_ONLY_ROLES`，不与这里共用）。**`dept_admin` 刻意不在这里**：
+#: 它的语义是「只管本部门那份」，需要一条「这篇文档归哪个部门」的范围判定，
+#: 而闸手里只有「调用者是谁」。放行它等于把部门管理员
 #: 直接升成全局管理员——那是**扩权**，且是放行时看不出、只有越权事后才看得见的那一种。
 #: 范围判定属下一轮，已写进 `.claude/rules/acl.md` 的未收口项。
 #:
 #: `auditor` 同理不在：它的既有语义是「读审计」，从没承诺过能改授权或删文档。
 #:
-#: **名字不带闸名是有意的**：它今天被两枚闸共读，命名成 `_GRANT_ADMIN_ROLES` 会让「删除侧也读它」
+#: **名字不带闸名是有意的**：它今天被三枚闸共读，命名成 `_GRANT_ADMIN_ROLES` 会让「删除侧也读它」
 #: 看着像串用，于是下一个人更可能复制一份自己的集合出来——那正是本文件要挡的那两个真值来源。
-#: 两枚闸真要分叉时，改这枚常量是一次显式的扩权动作（会同时改到两枚端点，过一次 review），
-#: 而不是「顺手把另一枚的集合改一改」。
+#: 共用的那几枚真要分叉时，改这枚常量是一次显式的扩权动作（会同时改到三枚端点，过一次 review），
+#: 而不是「顺手把另一枚的集合改一改」。**2026-12-16 步 C' 把这一枚的读者从两枚抬到三枚时，
+#: 名册侧是被并进 `_ADMIN_ROLES` 而不是新立一枚**——那正是一次该被看见的扩权决定：
+#: 能改授权的人=能改名册的人，本产品的答案是没有差异，所以共用；有差异那天改这里。
 _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER_ADMIN})
 
-#: 闸内三种失败共用一句话。「查无此人」与「角色不够」与「角色列里躺着读不懂的值」若是三种话术，
+#: 闸内三种失败共用一句话（本文件今天有**四枚话术**：授权、删除、名册、角色，
+#: 而三种 `reason` 词汇四枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
+#: 「查无此人」与「角色不够」与「角色列里躺着读不懂的值」若是三种话术，
 #: 调用方就能拿响应文案**枚举租户内的角色分布**——那与本轮刻意挡住的
 #: 可枚举性同形（`api/identity.py` 定案 5 把「跨租户」与「不存在」并成同句是同一条理由）。
 #: 真正的区分只进 `detail`，走 `register_error_handlers` 那句 `logger.warning`
@@ -94,11 +109,12 @@ _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER
 #: `test_the_gate_answers_before_the_document_exists` 与 `test_missing_identity_is_401_...`。
 _NOT_GRANT_ADMIN_MESSAGE = "该用户无权修改文档授权"
 
-#: 删除侧的话术。**它与上面那句不是一句**，而两枚闸共用同一套 `detail.reason` 词汇——
+#: 删除侧的话术。**它与上面那句不是一句**，而各枚闸共用同一套 `detail.reason` 词汇——
 #: 分开的是「对客户端说了什么」，不是「我们自己知道什么」。把「无权修改文档授权」回给一个想删
 #: 文档的人，运维会去翻 `acl_grant` 表并在那里找不到原因（规矩 10：话术互相顶替与静默同族）。
 #: 反过来若不新造 reason 名，是因为 `unknown_user` / `insufficient_role` / `unrecognized_role`
-#: 三种成因在两枚闸上确实是同一件事；两套词汇只会让不可枚举性多维护一份对照表。
+#: 三种成因在各枚闸上确实是同一件事；两套词汇只会让不可枚举性多维护一份对照表。
+#: （本句写于只有两枚闸的 2026-12-14，判据到 2026-12-16 的四枚仍然成立，所以改的是枚数不是论证。）
 _NOT_DOCUMENT_ADMIN_MESSAGE = "该用户无权删除文档"
 
 
@@ -124,7 +140,7 @@ def require_document_admin(session: Session, *, tenant_id: int, user_id: int) ->
 
     **它是 `require_grant_admin` 的姊妹，不是它的别名**：放行集相同、内部角色读相同（同一枚
     `_ADMIN_ROLES`、同一个 `_require_role`），只有话术不同。为什么不复用那枚闸、以及为什么
-    两枚闸背后只有一份角色读，理由在模块 docstring。
+    各枚闸背后只有一份角色读，理由在模块 docstring。
 
     为什么删除设闸而详情/列表不设——**这条不对称是判定，不是漏了**：用户裁的是读端可见性 =
     租户边界；删除的动作面比「读到一篇文档的元数据」大得多，它冻结导入链路、把本篇仍 pending 的
@@ -149,6 +165,82 @@ def require_document_admin(session: Session, *, tenant_id: int, user_id: int) ->
     )
 
 
+#: 名册侧的话术。**它是第三枚闸，不是前两枚的别名**：放行集与授权、删除完全相同
+#: （同一枚 `_ADMIN_ROLES`、同一个 `_require_role`），只有话术不同。理由是规矩 10 在话术这一面
+#: 的形状——把「该用户无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant`
+#: 并在那里找不到原因（名册写端不写 `acl_grant`，见 `rules/acl.md`）。
+#:
+#: **2026-12-16 步 C' 起本文件有四枚闸**（`grant_admin` / `document_admin` / `roster_admin` /
+#: `role_admin`）。加第三枚而不是让名册端点复用 `require_grant_admin`，与步 AC 加第二枚时
+#: 是同一条理由：闸的名字是给日志的（`_refused` 的 `gate` 进 `detail`，而那句 `logger.warning`
+#: **不打 message**），顶用别的名就是让排查的人认错门。
+_NOT_ROSTER_ADMIN_MESSAGE = "该用户无权修改名册"
+
+#: 设定角色那一族的放行集**比另外三枚窄一档**：只有 `super_admin`。
+#: 判据不是「`kb_admin` 级别不够」这种排序直觉，是一条具体的越权通路——
+#: `kb_admin` 若能改 `user.role`，他就能把自己升成 `super_admin`（没有更高层拦他），
+#: 也能把同事升成 `kb_admin` 从而间接扩宽 `_ADMIN_ROLES` 的实际覆盖人群。
+#: **「管理员能改管理员」在这套角色表上没有天花板**，所以那一格必须另设一枚闸，
+#: 而不是复用 `require_roster_admin`：复用即放行。
+#:
+#: `dept_admin` 同样不在放行集里，且理由与 `_ADMIN_ROLES` 那条注释同向——它的语义是
+#: 「只管本部门那份」，而 `user.role` 不是部门范围内的东西。
+_SUPER_ONLY_ROLES: frozenset[UserRole] = frozenset({UserRole.SUPER_ADMIN})
+
+#: 角色侧的话术。它与名册那句**不是一句**：同一个 `kb_admin` 能改部门树、能建号，
+#: 但改不了任何人的角色。合成一句就看不出「这一发是被哪一层挡的」。
+_NOT_ROLE_ADMIN_MESSAGE = "该用户无权设定角色"
+
+
+def require_roster_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
+    """这个人有没有资格改名册（部门树、用户行、成员关系）。没有则 403。
+
+    判定本体住在 `_require_role`，与另外三枚同源：窄列怎么读、为什么先过 `positive_id`、
+    闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
+
+    **调用点必须排在任何名册读之前**，与 `require_document_admin` 那条「闸排在文档读之前」
+    同形：非管理员拿一个不存在的 `department_id` 要得到 403 而不是 404——否则
+    「这个 id 在不在」就成了一条不需要权限的探针。
+    """
+    _require_role(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        allowed=_ADMIN_ROLES,
+        message=_NOT_ROSTER_ADMIN_MESSAGE,
+        gate="roster_admin",
+    )
+
+
+def require_role_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
+    """这个人有没有资格**设定别人的角色**。没有则 403。
+
+    放行集是 `_SUPER_ONLY_ROLES`，比另外三枚窄一档，理由逐字写在上面那枚常量的注释里
+    （一句话：`kb_admin` 能改角色就能自我升格，这套角色表上没有天花板）。
+
+    **只有这次写真的动了角色时才调它。** 这条次序是承重的：一份只改 `display_name` 的请求
+    若也过这道闸，`kb_admin` 就连改名都做不了，而那是把「不设角色」与「把角色设成当前值」
+    **两种不同的动作**折成一种。判据在 `services/roster/users.py`，不在这里。
+
+    这一枚的调用条件在 2026-12-16 步 C' 落代码时**换过一次形状**，原文写的是「按客户端有没有
+    提交 `role` 那一格说话」，并因此点名 `"role": null` 与不传该键是同一条通路。那个形状的前题
+    是端点做 `PATCH`，而名册端点最后落的是 **PUT 全量替换**（理由见 `users.py` 模块头条口径二：
+    本仓端点不建 pydantic 请求模型，「键在不在」这个信息根本拿不到）。于是判据从「键的出现」
+    换成「**提交值与库里前态不相等**」，它比原口径强在两处：重放同一发 PUT 不再每发都过闸，
+    而库里那一行是脏角色时它仍然过闸（fail-closed，方向写在 `users.py` 的 `update_user`）。
+    另外补一格原文没有覆盖的通路：**建号也算设定角色**，非默认档同样过这道闸
+    （`users.py:_gate_role_change`）——否则 `kb_admin` 可以经「建一个 super_admin」绕开这里。
+    """
+    _require_role(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        allowed=_SUPER_ONLY_ROLES,
+        message=_NOT_ROLE_ADMIN_MESSAGE,
+        gate="role_admin",
+    )
+
+
 def _require_role(
     session: Session,
     *,
@@ -158,7 +250,12 @@ def _require_role(
     message: str,
     gate: str,
 ) -> None:
-    """两枚角色闸共用的那一次角色读。全仓读 `user.role` 的唯一通路。
+    """四枚角色闸共用的那一次角色读。全仓读 `user.role` 的唯一通路。
+
+    「四枚」而不是「两枚」是 2026-12-16 步 C' 的改动（名册侧、角色侧各加一枚）。
+    **加闸的正确方式至今仍然是「传一个新的 allowed + message + gate」而不是复制这个函数**——
+    模块 docstring 那条「两份判据不会同时变红」在这一步有了第三个与第四个实例，
+    而名册侧是第一次有人有资格**写** `user.role`，读侧只有一份判据因此比之前更承重。
 
     **形状照 `materialize._read_document_facts`**：`select(cast(User.role, String()))` 取窄列，
     不 `session.get(User, …)`。理由是规矩 11——枚举列的读下场**分方言两种**：SQLite 在
@@ -202,11 +299,11 @@ def _require_role(
 
 
 def _refused(message: str, gate: str, reason: str, *, user_id: int) -> PermissionDeniedError:
-    """造那条 403。`reason` 两枚闸共用一套词汇，`gate` 说清是谁拒的。
+    """造那条 403。`reason` 四枚闸共用一套词汇，`gate` 说清是谁拒的。
 
     `gate` 那一键不是装饰：HTTP 侧那句日志是
     `logger.warning("app_error", code=exc.code, detail=exc.detail)`（`core/errors.py:134`），
-    **不带 message**。所以两枚闸在同 reason 上的日志若少了 `gate`，就是逐字节相同的一串——
+    **不带 message**。所以同 reason 在不同闸上的日志若少了 `gate`，就是逐字节相同的一串——
     「谁拒的」只能靠猜。worker 侧同样靠它：`last_error` 折的也是 detail
     （`workers/runner.py:_failure_text`）。区分只进日志、不进响应体，这是「对运维可见」
     与「对客户端可见」两件事的既有分层。
@@ -217,4 +314,10 @@ def _refused(message: str, gate: str, reason: str, *, user_id: int) -> Permissio
     )
 
 
-__all__ = ["positive_id", "require_document_admin", "require_grant_admin"]
+__all__ = [
+    "positive_id",
+    "require_document_admin",
+    "require_grant_admin",
+    "require_role_admin",
+    "require_roster_admin",
+]

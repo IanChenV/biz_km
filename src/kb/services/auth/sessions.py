@@ -18,6 +18,10 @@ r"""服务端会话的写侧与点读：发一张票、认一张票、撤一张�
    理由与 `login.py` 模块头第四条是同一条的两半：登录期那条拒绝路径写完就随异常回滚，
    所以批量撤销今天**没有会真正落库的调用方**，而一个只服务「未来的调用方」的库函数
    正是本轮点名要销的那笔债（台账 §8 R2）。它属步 C'——写停权的那一刻是一发会提交的 200。
+   **（2026-12-16 步 C' 追加：那一枚已交付，见本文件末尾的 `revoke_all_active_for_user`。）**
+   上面那句「不交付」保留在原地是刻意的：它说的是**B' 那一刻为什么不需要它**，那段推理
+   （没有会提交的调用方）到今天仍然是对的，错的只是把它读成永久结论。按追加式改口而不覆掉，
+   是本轮步 A'-3c 立下的口径（`dispatch_acl_change` 那条串是同一族先例）。
    同样不交付的还有「取某人全部现役会话」的读端：`token_digest` 那条**全表唯一**索引为点查而建，
    开一条列表通路等于让「谁在做撤销」多一个可读面。
    这条与「不扩 `ClaimedJob`」是同类取舍：签名形状先于便利。
@@ -26,11 +30,21 @@ r"""服务端会话的写侧与点读：发一张票、认一张票、撤一张�
    而一张用过的票说的是「它被作废了，且作废这件事本身要留时间戳与原因」。
    合成一列的下场是「撤销原因」无处安放，以及将来查「这张票什么时候失效」与
    「这行什么时候删」撞成同一个谓词。
-4. **撤销的返回值不读 `rowcount`（规矩 12）。** MySQL 的 UPDATE 报的是**改变**的行数，
-   SQLite 报的是**匹配**的行数，而「撤一张已经撤过的票」恰好落在两者不同的那一批上——
-   拿它当「有没有真撤掉」会在其中一个引擎上报错话。所以 `revoke_session` 的布尔值由
+4. **撤销的返回值不读 `rowcount`（规矩 12）。** 本条原先写的是「MySQL 报**改变**行数、
+   SQLite 报**匹配**行数，而『撤一张已经撤过的票』恰好落在两者不同的那一批」——
+   **两句都于 2026-12-16 步 C' 被现量否证**：经本仓通路两侧报的都是匹配数
+   （机制与归因的 canonical 在 `CLAUDE.md` 规矩 12 与 `rules/indexing.md`
+   「结算不信任 rowcount」那一格），而那条 UPDATE 的谓词带 `revoked_at IS NULL`，
+   重放时匹配的就是 0 行，两种口径同数，**落在两者相同的那一批上**。
+   处置不变：拿计数当「有没有真撤掉」仍然不成立——0 把「没这张票」「早已撤销」并成一句，
+   而一张**已过期却没被撤过**的票偏过来那条 UPDATE 会匹配到（谓词只看 `revoked_at`，
+   `read_session` 还多看了 `expires_at`），报 1 而语义上是「什么都没做」。
+   所以 `revoke_session` 的布尔值由
    **写前一次点读 + 写后一次回读**得出，`rowcount` 在本模块一个字都不读。
-   （批量那一族的「两次窄读相减」写法同族，但它属步 C'，见第 2 条。）
+   （批量那一族的「两次窄读相减」写法同族，但它属步 C'，见第 2 条。
+   **2026-12-16 步 C' 兑现时否证了这半句**：落到代码上的不是相减而是「回读数还剩几张现役」，
+   因为相减在并发登录下会少报甚至报负——判据与理由逐条写在 `revoke_all_active_for_user` 的
+   docstring，不在这里重述。）
 5. **认票失败的话术只有一句。** 「没带 cookie」「票已过期」「票已撤销」「库里查无此 digest」
    四者**必须同句同码**（`SessionExpiredError`）。分开报等于交付一个探针：
    拿到「已撤销」与「不存在」的差异，就能判断「某个人曾经登进来过」——
@@ -53,7 +67,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from kb.core.errors import SessionExpiredError
 from kb.db.models import UserSession
@@ -82,7 +96,13 @@ CSRF_TOKEN_BYTES = 32
 #: 撤销原因的取值逐字冻结在 `db/models/auth.py`（那里同时钉列宽）。本包**不建第二份映射表**，
 #: 也不在这里重列三元组：调用点直接 `reason=REVOKE_LOGOUT`，写错一个字的下场是 `import` 失败，
 #: 而不是一个静默落进 `revoke_reason` 的野值（规矩 10——那一列将来要能回答「这批人是自己走的
-#: 还是被查出来的」，野值把这个问题变成不可答）。今天只有 `logout` 一档有写者。
+#: 还是被查出来的」，野值把这个问题变成不可答）。**每档有没有写者是量出来的**（判据
+#: `grep -rn 'REVOKE_' src/ | grep -v 'db/models/auth.py'`）：`logout` 自 2026-12-16 步 B' 起
+#: 有写者（登出端点）；`disabled` / `departed` 自同轮步 C' 起有写者
+#: （`services/roster/users.py` 的停权那一支，按它写入的那一档 status 选原因）。
+#: B' 那一格登记的是「今天只有 `logout` 一档有写者」——那是当时的现量而不是推断，所以留在
+#: 这段沿革里：这两档从「有常量、零写者」变成「有写者」的那一天，
+#: 正是「撤销现役会话」真正会落库的那一天。
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +263,61 @@ def revoke_session(session: Session, *, raw_token: str, reason: str) -> bool:
     return still_open is None
 
 
+def revoke_all_active_for_user(
+    session: Session, *, tenant_id: int, user_id: int, reason: str
+) -> int:
+    """撤掉这个人全部现役票。返回**清完之后仍然现役的张数**，正常是 0（只 flush，不 commit）。
+
+    2026-12-16 步 C' 交付。B' 当时明写「不交付、不留占位符号」，理由是登录期那条拒绝路径写在
+    `raise` 之前 flush 过的东西会随异常回滚（`core/db_sync.py:get_session`），批量撤销因此
+    **没有会真正落库的调用方**。这个前提在 C' 变了：写停权是一发**会提交的 200**，
+    所以它是这一枚的第一个生产调用方（`services/roster/users.py`）。B' 那段推理没有被推翻，
+    被推翻的是「所以今天不需要它」——同一句话在两个格子上的真值不同，这是**追加而不是覆掉**。
+
+    **谓词是 `revoked_at IS NULL AND expires_at > now`，不是只判 `revoked_at`。** 只判前者会把
+    已经自然过期（本来就无效）的票也写上 `revoke_reason`，于是那一列再也答不出
+    「这张票是自己登出的、被停权撤的、还是放着的过期的」——合规回看时三种成因合成一种，
+    而合成后的形状与规矩 10 说的那条同族（码之间不许互相顶替）。代价是说白的一句：
+    「过期未撤」的票停在 `revoked_at IS NULL`，靠 `expires_at` 那一列说明它为什么无效。
+
+    **返回值是「还剩几张」而不是「撤掉几张」。** 后者要拿到就得数 `rowcount`（规矩 12 禁——
+    本仓两侧给的都是匹配数，它把「谓词命中但值没变」也算进去，因此不含「真的撤了几张」这个信息），
+    或者先取一份 id 清单（无界读，且 `token_digest` 全表唯一
+    ⇒ 没有「按人列出现役会话」的通路，B' 第 1 条），或者「两次 COUNT 相减」——第三种在本仓
+    看着最顺手，但它在并发下会**少报**：两次 COUNT 之间那个人自己又登录了一发，
+    `after` 可能大于 `before`，差值就是负数，而调用方会把它记成「撤掉了 -1 条」。
+    现在这个形状的语义是「**这一步之后账面还干不干净**」，它恒有意义、不依赖任何前读数：
+    非零就说明有人在撤销窗口里登进来过（`docs/progress/p7-round2.md` 步 B' 的风险 R3 那一格，
+    只写判据未量交错——本函数把那个窗口的**结果**变成可读的，不等于量了交错）。
+
+    `tenant_id` 进谓词（规矩 14 的同一条理由：键与谓词必须带 tenant）；`user_id` 上有外键，
+    但**不校验正整数**：这一层的坐标全部来自已经判过的服务层（`services/roster` 调
+    `guards.positive_id`），在这里再判一次会让「谁是那道闸」变模糊，而同包的
+    `services/auth/audit.py` 也是同一取向（不自查 id）。判歪的形状是「匹配不到行、返回 0」，
+    与「这个人本来就没有现役票」同形——所以它靠上游那道闸，不靠这里。
+    """
+    now = utc_now()
+    # 两份读法共用**同一个条件列表对象**，而不是各写一遍再靠注释说「逐字相同」。
+    # 从前这里是手抄的两份，而 docstring 自己承认「抄歪一个条件不会红在任何既有用例上」——
+    # 既然现成的用例挡不住，就不该把它留给下一位的细心。合成一份之后漂法在结构上不存在：
+    # 改这一列同时改了 UPDATE 与回读，而回读数的是「还剩几张现役的」，不是「刚才写了几张」。
+    live = [
+        UserSession.tenant_id == tenant_id,
+        UserSession.user_id == user_id,
+        UserSession.revoked_at.is_(None),
+        UserSession.expires_at > now,
+    ]
+    session.execute(
+        update(UserSession).where(*live).values(revoked_at=now, revoke_reason=reason)
+    )
+    session.flush()
+
+    remaining = session.execute(
+        select(func.count()).select_from(UserSession).where(*live)
+    ).scalar_one()
+    return int(remaining)
+
+
 __all__ = [
     "CSRF_HEADER_NAME",
     "SESSION_COOKIE_NAME",
@@ -252,6 +327,7 @@ __all__ = [
     "issue_session",
     "read_session",
     "resolve_session",
+    "revoke_all_active_for_user",
     "revoke_session",
     "token_digest",
 ]

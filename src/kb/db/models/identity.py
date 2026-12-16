@@ -39,6 +39,16 @@ from .enums import TenantStatus, UserRole, UserStatus, enum_column
 TENANT_SLUG_MAX_LENGTH = 64
 USERNAME_MAX_LENGTH = 64
 
+#: 名册侧的两枚列宽，2026-12-16 步 C' 从行内字面值提成常量，消费者是
+#: `services/roster/departments.py` / `services/roster/users.py` 的形状判据与
+#: `api/roster.py` 的 `Body(max_length=…)`。上面那两句在这里同样成立，且多一条：
+#: 这两列**没有唯一键兜着**，超长在真 MySQL 上是 1406（`Strict` 模式下报错）而在
+#: SQLite 上静默存下——替身级绿、上线红的那一族。提成常量是让它只有一处可改。
+#: 提常量**没有改变 DDL**（`String(128)` 与 `String(DEPARTMENT_NAME_MAX_LENGTH)` 渲染逐字
+#: 相同），所以 `tests/test_migrations.py` 的双流对拍不受影响。
+DEPARTMENT_NAME_MAX_LENGTH = 128
+DISPLAY_NAME_MAX_LENGTH = 128
+
 
 class Tenant(TimestampMixin, Base):
     """单企业阶段只有一行，但所有业务表都带 tenant_id，避免日后全量改写。"""
@@ -62,6 +72,11 @@ class Department(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     必须显式标记而不能静默当空权限。自建组织树**必然完整**——它就是真相本身，
     不存在「只同步到一半」这种状态。留一列永远 False 反而读起来像「还能残缺」，
     所以按「改文档不改数据」的相反方向处理：**列删掉，判定消失**。
+
+    2026-12-16 步 C' 起本表有第一个 ORM 写者（`services/roster/departments.py`），
+    配套的 `department_closure` 同批写。**没有改名与删除的通路**：本步只交付「建」与「列」，
+    所以 `parent_id` 一经写下不再变——移动一个部门要重写 O(子树 x 深度) 行闭包，
+    而那一族改动今天没有用例兜着（口径写在 `rules/acl.md` 的名册一节）。
     """
 
     __tablename__ = "department"
@@ -70,7 +85,7 @@ class Department(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     parent_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("department.id", ondelete="CASCADE")
     )
-    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(DEPARTMENT_NAME_MAX_LENGTH), nullable=False)
     level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
@@ -114,6 +129,14 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     运行期认人从此有三档（`disabled` / `trusted_headers` / `session`），前两者的口径没变。
     写口径时不要把本文件读成「谁真的进得来」——那由 `docs/api.md` 的身份章节与
     `rules/http-entry.md` 的「自建登录与服务端会话」那一节说话。
+
+    **2026-12-16 步 C'：上面那句「零生产写者」是 B' 那一刻的现量，到这一步换了口径。**
+    第一个写者是 `services/roster/users.py`（建号写 `username` / `password_hash` / `display_name`
+    与 `role` 默认档；改档写 `role` / `status` / `left_at` / `primary_dept_id`），
+    成员关系那一半住在同包的 `memberships.py`。**建行有写者了，`password_hash` 仍然可能为空**——
+    上面那段「有账号无凭据是合法中间态」没有作废：`services/roster` 建的每一个号都带口令，
+    而库里 B' 之前就在的那些行不带。所以「今天能登进来」仍然不等于「能登进来的是谁」，
+    判据在 `rules/http-entry.md`，不在这段注释。
     """
 
     __tablename__ = "user"
@@ -142,7 +165,7 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     #: 明文口令、可逆密文、以及任何「先加密着备用」的形态在本列都不存在——
     #: 与 `phone_digest` 同取向：库里没有「看到就能用」的东西。
     password_hash: Mapped[str | None] = mapped_column(String(PASSWORD_HASH_MAX_LENGTH))
-    display_name: Mapped[str | None] = mapped_column(String(128))
+    display_name: Mapped[str | None] = mapped_column(String(DISPLAY_NAME_MAX_LENGTH))
     primary_dept_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("department.id", ondelete="SET NULL")
     )

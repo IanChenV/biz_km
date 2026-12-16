@@ -128,8 +128,16 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
   排点在 `workers/hop_embed.py:_queue_index`）：`vectorize_version` 有三个调用方（EMBED handler、
   主链用例、`tests/eval_seed.py`），排点进 `_settle` 会让评测种子一次灌进几百条 pending INDEX，
   并把作业链口径塞进一个全绿的索引写入层——本包至今零 `workers/*` import。
-- **结算不信任 rowcount**：MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、SQLite 的是**匹配**
-  行数，照它裁决的实现在本机全绿、上线第一次「值本来就都对」的重放（改变 0 行）就报「结算没落上」。
+- **结算不信任 rowcount**：本格原先那句「MySQL(pymysql) 的 UPDATE rowcount 是**改变**行数、
+  SQLite 的是**匹配**行数，上线第一次『值本来就都对』的重放（改变 0 行）就报结算没落上」
+  **半对半错，2026-12-16 步 C' 改口**：括号里那个 `pymysql` 报改变数是对的，
+  但**生产通路不经过裸 `pymysql`**——SQLAlchemy 的 MySQL dialect 在连接期硬 OR 进
+  `CLIENT.FOUND_ROWS`（`sqlalchemy/dialects/mysql/base.py` 的「rowcount Support」一节自陈
+  「standardizes … number of rows matched」「This setting is currently hardcoded」，
+  `connect_args` 摘不掉），两侧报的都是**匹配数**，所以那一次重放在本仓通路上报 1 而不是 0。
+  **处置不变、理由换成三条**：`rowcount` 答的是「匹配了几行」而不是「本轮做了多少事」；
+  它是逐语句的，bulk UPDATE 之后还要自己拼归属；而同一台库上裸 `pymysql` 与 mysql 命令行
+  报的是**改变**数——照它记账的实现在排障现场复现不出那个数。
   所以 `synchronize_session=False` 的 bulk UPDATE 之后必须回读一次再判定。`plan_vector_sync` 是
   纯函数且**不看 `is_active`**（可见性归翻列结算，拿它当重嵌依据等于每次中断都重烧整版）。
 - **`read_indexed_rows` 的 `DEFAULT_QUERY_PAGE_LIMIT = 16_384` 是数据丢失哨件**：返回条数等于上限

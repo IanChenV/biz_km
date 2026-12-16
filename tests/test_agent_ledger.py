@@ -120,8 +120,10 @@ def test_an_empty_batch_costs_no_database_round_trip() -> None:
 def test_the_count_is_what_was_written_not_what_the_database_changed() -> None:
     """返回的是**条数**，让调用方能对账「执行了几条 / 落了几条」。
 
-    用 spy 断而不是真库断，是因为真库的 `rowcount` 正是本仓已经认过的坑（MySQL 报改变行数、
-    SQLite 报匹配行数，CLAUDE.md「结算不信任 rowcount」）——这个返回值不能是它。
+    用 spy 断而不是真库断，是因为真库的 `rowcount` 正是本仓已经认过的坑（CLAUDE.md 规矩 12、
+    `rules/indexing.md`「结算不信任 rowcount」那一格）——这个返回值不能是它。
+    括号里原先举的理由是「MySQL 报改变行数、SQLite 报匹配行数」，**那句方言归因已于
+    2026-12-16 步 C' 撤掉**；本发不受影响：spy 断的是「返回的是条数」，与库报什么数无关。
     """
     spy = _SpySession()
 

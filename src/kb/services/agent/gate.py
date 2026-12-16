@@ -54,7 +54,14 @@ _IDENTITY_STEMS = (
     #
     # 同一次现量（2026-12-15 步 A'-3f）量到**未命中**的一族，其中六格已于 2026-12-16 步 B'
     # 补进下面的「凭据与会话坐标」那组；还剩两档在册不修，因为它们缺的不是词根而是别的通路：
-    # `principal_view` / `display_name` 属尚未落地的名册读端（步 C'），而 `runtime`——
+    # 原句把这两档写作「属尚未落地的名册读端（步 C'）」，**2026-12-16 交付前复核否证**——
+    # `display_name` 那一半随 C' 落地了（`services/roster/users.py` 写、`api/roster.py` 读），
+    # 而 `principal_view` 从来不是名册读端的形状，它是 `ActorContext` 的现役字段
+    # （`api/chat.py` / `api/identity.py`）。两档仍不扩表的理由换了一条且不比原来弱：
+    # `display_name` 不唯一指人（重名合法），模型填它构不成冒名；`principal_view` 反过来
+    # **比 `user_id` 更该拒**，但今天没有任何工具签名把它暴露成模型可填的参数，
+    # 所以它是「有形状、无通路」——真暴露的那天要连用例一起判，不是今天偷偷扩容。
+    # `runtime`——
     # 适配包的注入参数槽——归 `mcp.py:_RESERVED_ARGUMENTS` 自己拒（那条形状是「吞参数」不是
     # 「冒名」，报成身份字段会把修法指错地方）。
     # **词尾判据有一个结构性残留**，别把它读成名单已闭：`password_hash` / `cookie_value`

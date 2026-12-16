@@ -293,7 +293,10 @@ paths:
   那张清单同步改口，它是按 AST 数调用点的，不改会红），只剩 P7 通讯录回调。
   **2026-12-15 步 A'-3c 作废这一句**：三家 IM 整族移出范围后那一路换了名字，兑现方是本轮步 C' 的
   `services/roster/` 写端；派发点仍是**四处三文件**，而九档触发点里只有四档有生产发射方，
-  分档读数与判据的 canonical 在 `.claude/rules/acl.md`，这里不重复）、
+  分档读数与判据的 canonical 在 `.claude/rules/acl.md`，这里不重复。
+  **2026-12-16 步 C' 落地，而它一个作业都不派**——上面那半句「兑现方是步 C' 的名册写端」被步 C'
+  自己否证：组织变更走查询期现算，四档**依然零发射方**（那是判定不是漏接，三枚 AST 闸钉住）。
+  本条的沿革链因此到步 C' 为止是三次改口，**别停在 A'-3c 那句就读成「步 C' 会派发」**）、
   outbox 三 topic（仍零生产者）、`qa_message` / `qa_session` / `feedback` 落库（`degraded_codes`
   的**列**已由迁移 `0004` 就位，缺的就是这张表的 ORM 写者。**步 P 更新**：`qa_session` / `qa_message`
   的写者已就位，`feedback` 仍零写者）、SSE 外吐
@@ -683,11 +686,17 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   而**不走 pydantic 的那条通路始终存在**（2026-12-15 之前这里点名「P7 通讯录回调」，
   回调一族已随三家 IM 作废；今天的候选是尚未落地的步 C' 名册写端、步 D' 的
   `processes/bootstrap.py`，以及绕过 `ActorDep` 直调服务层的运维脚本——仓内**没有** `scripts/`
-  目录，`ls -d scripts` 退 1，所以最后那一支今天只是口头在册）。同理 `principal_id` 的 `strict=True` 是承重的
+  目录，`ls -d scripts` 退 1，所以最后那一支今天只是口头在册。
+  **2026-12-16 步 C' 落地后从候选里划掉名册那一枚**：名册七枚端点自己带全套 `Body` / `Query` 标注，
+  它是「过 pydantic 的一方」而不是绕过它的一方，剩下的候选是步 D' 的 CLI 与运维脚本）。同理 `principal_id` 的 `strict=True` 是承重的
   （JSON 里的 `true` 宽松模式静默变 `1`），**与上一条的枚举刻意相反**——一个是形状，一个是语义。
 - **四种 `result` 全 200，`absent` 不是 404**。幂等是这里的主要用途：一次网络重试、一个跑第二遍的
-  收权脚本、一次重放的名册变更（2026-12-15 之前这里写的是「一次回调重放」，回调一族已作废，
-  而幂等要挡的形状没变），都不该逼调用方接一个错误分支。404 只留给「这个坐标根本不属于你」，
+  收权脚本、~~一次重放的名册变更~~（2026-12-15 之前这里写的是「一次回调重放」，回调一族已作废，
+  而幂等要挡的形状没变。**但换进去的那半句是错的，2026-12-16 步 C' 落地后当场否证**：
+  名册变更根本不产 grant——`services/roster/users.py` 被一枚 AST 闸禁止 import
+  `add_grant` / `revoke_grant`（判据与三枚禁用集的差别见 `.claude/rules/acl.md`「名册写端不派发」）。
+  第三个例子换回它本来该说的形状：**同一发授权请求被重放**，那是本端点幂等真正服务的对象），
+  都不该逼调用方接一个错误分支。404 只留给「这个坐标根本不属于你」，
   即 `document_id` 那一级；`grant_id` 属于另一篇文档也按 `absent` 处理（谓词带 `document_id`），
   否则端点就成了跨文档的 id 探测口。`conflict`（409）从「已定义但尚未对外」那表**搬进**可达表，
   唯一产点是 GET 的脏 `principal_type`。
@@ -948,6 +957,14 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   今天兜住它的是读侧（四档停权逐次重判回 403），所以撤销是**账面整洁 + 纵深，不是承重墙**。
   由此 `services/auth/sessions.py` 这一格**不交付** `revoke_all_active_for_user`——
   一个只有「未来的调用方」的库函数正是本轮点名要销的那笔债。
+  **2026-12-16 步 C' 兑现了上面两处「步 C' 的…」，但两处名字都不对**，追加而不覆掉：
+  ①写停权的那一刻落地为 `PUT /v1/users/{user_id}` → `services/roster/users.py:update_user`，
+  **没有叫「停用端点」也没有叫 `disable_user` 的东西**（判据
+  `grep -rn "disable_user" src/` 现量 0），停权是那一发 PUT 的一档状态而不是独立端点；
+  ②`revoke_all_active_for_user` **已交付**（`services/auth/sessions.py` 里真有那枚 def），
+  唯一生产调用方就是上面那一支，按档位映射 `revoke_reason`。
+  上面那两句在 B' 当天是史实，读成今天是假话——**「不交付」的理由（没有调用方）恰好是被 B'
+  自己点名的那笔债被 C' 销掉的过程**，别把它读成 B' 判断错。
 - **Cookie 五格属性里两格不可关**：`HttpOnly` 与 `SameSite=Lax`（关掉任何一格都让本节的 CSRF
   口径失去意义）；`Secure` 由 `auth_cookie_secure` **可关**，默认 True，唯一的合法关闭理由是
   本机 http 冒烟。`Path=/`、`Max-Age=ttl`。**没加 `__Host-` 前缀**——它在 http 下被浏览器直接丢掉，
@@ -987,8 +1004,11 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **零新提交点、零新行锁，且这两条各自有机器钉**：`tests/test_app.py::_COMMIT_QUOTA`
   那两处配额**未改也未红**（新文件配额 0）；`_TRANSACTION_QUOTA`（`api/deps.py` 恰好一处
   `with_for_update`）也未扩——会话按唯一键点查 + 状态谓词，不需要行锁。
-  撤销的布尔返回值**一个字都不读 `rowcount`**：真库现量「撤一张已撤过的票」时 MySQL 报 **0**
-  （报改变数）而 SQLite 报 **1**（报匹配数），所以 `revoke_session` 由「写前点读 + 写后回读」得出；
+  撤销的布尔返回值**一个字都不读 `rowcount`**。真库现量「撤一张已撤过的票」那一发两侧都报 **0**——
+  那条 UPDATE 的谓词带 `revoked_at IS NULL`，匹配的就是 0 行，**它落在两种口径相同的那一批上，
+  证不了差别**（本仓初稿把那个 0 归因成「MySQL 报改变数、SQLite 报匹配数」，2026-12-16 步 C' 撤掉；
+  真实的差别是「同一台库、两根客户端管子」，canonical 在 `CLAUDE.md` 规矩 12，读数在
+  `tests/test_roster_mysql.py`）；`revoke_session` 仍由「写前点读 + 写后回读」得出，处置一字未动；
   第二次撤销回 False 且**不覆盖** `revoke_reason`，靠的是 UPDATE 谓词里那句 `revoked_at IS NULL`。
 - **登出的 CSRF 次序是一处「两处独立机制」，不是一个顺序 bug**：票无效 ⇒ 200 `revoked=false`
   （幂等成功，不查 CSRF）；票有效而令牌缺失/不符 ⇒ 401 `csrf_check_failed`。**四枚新错误码
@@ -1053,9 +1073,96 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   生产机数字未量，这笔债写在 `CLAUDE.md`「仍在后面」）；**登录端点不校 CSRF**（它没有可信上下文可破坏，
   但这意味着 CSRF 防线只覆盖登出那一族）；`__Host-` 前缀在册待收紧；
   **并发「登录 × 离职撤销」的交错只写判据、未量**——**别读成「竞态已排除」**（同第四/五轮对死锁那族
-  的裁决口径，读侧那一句 403 是今天唯一的兜底）；口令策略（长度、复杂度）属建号侧，即步 C' 与 D'；
+  的裁决口径，读侧那一句 403 是今天唯一的兜底）；口令策略（长度、复杂度）属建号侧，即步 C' 与 D'——**2026-12-16 步 C' 只兑现长度那半**：
+  `core/credentials.password_length_issue` 是全仓唯一一处长度判据，生产调用方只有
+  `services/roster/users.py`（判据按**调用式**扫：`grep -rn "password_length_issue(" src/`
+  现量两枚命中 = 一枚 def + 一枚调用。裸名扫是七枚，其中三枚是散文引用——**计数句的判据必须与
+  结论同形**，否则下一位复跑会拿到七并把这条读成假话），
+  CLI 那一半属步 D'；**复杂度到今天仍未裁**，别把「长度已落」读成「策略已定」；
   一人多端会话列表、refresh token、`whoami` 扩键、整链真依赖串链全部不在本格（串链属本轮收口）。
   真库那八发的逐条读数在 `tests/test_auth_mysql.py` 与台账 `docs/progress/p7-round2.md` 的步 B' 那一格。
+
+### 名册写端一族（P7 第二轮 步 C'：`api/roster.py` + `services/roster/`）
+
+零迁移、零新配置、零新依赖。七枚端点：`POST|GET /v1/departments`、`GET|POST /v1/users`、
+`PUT /v1/users/{user_id}`、`GET|PUT /v1/users/{user_id}/departments`。
+**业务判据的 canonical 在 `services/roster/` 三份模块头，对外字段表在 `docs/api.md`，
+本节只写跨层的那一面**（三处各管一层，别互相抄——步 AA/AB/AC 立的分界）。
+
+- **成功码恒 200，本模块不出现 201**。现量：`grep -rn "status_code" src/kb/api/` 只有 `health.py` 一处。
+  （2026-12-16 交付前复核：本模块 docstring 原先那句「只有 `health.py` 写过 `status_code`」
+  让这条 grep **抓到它自己要排除的东西**——判据自污染，同规矩 25 那族。改成「写过响应状态码」。）
+  理由不是「保持一致」而是幂等语义：`created` 与 `already`、`replaced` 与 `unchanged`
+  对客户端的下一步动作是同一件事，分到 201/200 会让重放的客户端必须写两个分支。
+- **`PUT /v1/users/{user_id}` 的 `role` 与 `status` 是必填体字段，没有默认值**——
+  给它们任何默认，PUT 就在语法上仍是 PUT、在语义上退成 PATCH，而下场是一发只带
+  `{"display_name": …}` 的请求把这个人**静默降成 member 并静默激活**。
+  「不改」在这一形状里不存在；两枚可选格省略与显式 `null` 同义。
+- **操作人只来自 `ActorDep`，请求体里不开 `operator_id` 这一格**。本包是 `user.role` 的第一个写者，
+  而「谁设的角色」是角色闸将来唯一能追溯到的东西；更要紧的是**今天没有审计表承接它**
+  （`audit_log.target_type` 冻结为 `"session"`，`user` 表没有 `created_by`，补它要一枚迁移）。
+- **本族给全仓添了第一枚名册侧行锁，而它不在任何配额表的射程里**：
+  `services/roster/users.py:resolve_user` 的那一读取 `with_for_update`，三个写入口共用它
+  （`grep -rn with_for_update src/kb/services/roster/` 现量一处，
+  `services/roster/__init__.py` 模块头条点名它是本包唯一一处）。锁的理由在服务层：
+  三个写入口全是「读前态 → 判差集 → 写」，没有锚点时两个管理员并发改同一个人会写出
+  「后写的静默盖掉前写的角色格」。
+  它与步 B' 那句「零新行锁」**不冲突**——那句说的是会话通路（`services/auth/`），
+  但引用它的人要看清射程：**两张配额表钉的都是提交点与事务边界（`session.commit` / `session.begin`），
+  不钉 `SELECT … FOR UPDATE`**。所以「加锁没红任何闸」是配额表的形状而不是「加锁被批过」。
+  锁的必要性住在服务层（读现状与写差集必须同持一行，否则两个管理员的 PUT 会互相看不见对方刚写的边），
+  HTTP 面唯一要知道的后果是：`get_session` 在响应**之后**才提交，那一把 `user` 行锁按住到 teardown 为止，
+  所以同一人的并发写端点请求是串行的（低 QPS 面，接受；它同时挡住了「归属替换与改档位交叉写」）。
+- **三枚读端刻意不设角色闸**（两枚列表 + 一枚归属读），判据 = 租户边界。
+  代价按分量排：`GET /v1/users` 交出的不是「组织长什么样」而是「公司里有谁、叫什么、担任什么角色」
+  ——PII 与角色分布两份情报；`GET /v1/users/{user_id}/departments` 交出的是一张**个人画像**。
+  这一句**必须写进 `docs/api.md` 而不是只留代码注释**：它是可以被收紧的一格，
+  而现在被读成产品意图；日后收紧时改端点那一句 + 契约，别在端点里加一行静默的闸。
+- **分页与文档列表是两套常量**：`page_size` 默认 100 / 上界 500（文档族另有 `DOCUMENTS_PAGE_SIZE_*`），
+  量级不同（部门与人是几十到几千，文档是几万）。游标是 **id 升序的 `after_id`**，
+  不是文档族的 `before_id` / DESC——名册要整树浏览，翻页方向跟着树的稳定序。
+  上界挡的是「`page_size` 会进 `limit()`，无上界时它是唯一一个由调用方决定的成本项」。
+  `Query` 里**不能**放默认值（FastAPI 0.165 装饰期抛 `AssertionError`），
+  所以「形状与缺省分居两处」是语法不是选择。
+- **`PUT .../departments` 的体是裸数组且有上界**（`MEMBERSHIP_MAX = 100`）：
+  它是全仓第一枚「体不是对象」的端点，`tests/test_api_docs.py` 的 `_CALLS` 请求形状类型因此放宽
+  （见 `docs/api.md` 门禁一节）。上界不是防客户端不守规矩，是因为归属边是**逐条 savepoint 插**的——
+  列表长度直接等于语句条数。
+  **定义处 2026-12-16 复核时从 `api/roster.py` 搬进 `services/roster/memberships.py`**（原为模块私有
+  `_MEMBERSHIP_MAX`）：步 D' 的 CLI 绕过 pydantic 直接调服务层，判据留在 HTTP 半边上界就等于没有；
+  `Body(max_length=…)` import 的是同一个对象，判据
+  `tests/test_api_roster.py::test_the_frozen_literals_still_match_the_source` 按 `is` 钉（100 在
+  小整数缓存外，`==` 顶不掉一次「两处各自写死 100」的漂移）。
+  计数口径也一并改口：上界数的是**提交进来的原始条数**而不是去重后的集合大小——
+  去重让 `[1,1,…]` 一百次变成一条，而付成本的是语句条数。
+- **四枚 reason 码是这一族的全部 409 语义**：`closure_self_row_missing` /
+  `self_change_refused` / `username_reserved_by_deleted_user` / `membership_edges_not_applied`。
+  第三枚从 HTTP 面**不可达**（本步没有删除通路 ⇒ `user.deleted_at` 仍零写者），
+  它是为历史行与手工写库留的形状。判据
+  `grep -rn '"reason": "' src/kb/services/roster/*.py` 现量四行。
+  **第四枚是交付前复核补的，不是原设计**：归属替换原先在「回读说边没了」时只记一条 warning
+  并回 200——那是规矩 12 的反面（回读都读了却不判定），症状是「端点说 replaced 而库里那条边不存在」，
+  且 receipt 的 `removed` 集合会被外租户脏行污染（`_rows` 原先不过滤 `Department.tenant_id`）。
+  两支分开是有意的：回读回答「炸的是不是我们预期的那条约束」，集合差回答「最终形状对不对」，
+  前者挡 `IntegrityError` 把外键/非空冒充成唯一键（`_edge_row_present` 认不出就原样上抛换 500），
+  后者挡「约束没撞但边就是没了」。canonical 在 `services/roster/memberships.py` 口径六。
+- **「零新提交点」在这里是被钉住的，不是自觉**：`tests/test_app.py::_COMMIT_QUOTA` 走的是
+  「逐文件取配额、缺表项按 0」的算法（`_COMMIT_QUOTA.get(relative, 0)`），所以 `api/roster.py`
+  **不必登记**就已经是配额 0 —— 写一句 `session.commit()` 当场红在
+  `test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`，红话点名文件与次数。
+- **名册不在 `test_job_chain_closed.py` 的根集里**（`_ENTRY_FILES` 只有 `intake.py` 与 `api/acl.py`），
+  所以「后来人给名册接上派发」不会红在可达性那几条，只会红在断言 6 那条
+  「派发调用点恰好四处（三个文件）」的**计数**上。这条差别要记着：根集是可达性的入口，
+  计数是接线性的闸，**少一枚根不等于少一道闸**，但红话会从「哪个文件多排了」退化成「数目不对」。
+  真正逐模块钉死的是三枚 AST 闸，见 `.claude/rules/acl.md`「名册写端不派发」。
+- **CSRF 不覆盖这一族**：`session` 档的 CSRF 判据只住在登出那一发（`api/auth.py`，
+  判据 `grep -rln csrf src/kb/` 命中里 HTTP 面只有 `api/auth.py`）。于是名册的四枚写端点在
+  浏览器侧靠的是 `HttpOnly` + `SameSite=Lax` 两格，**没有同步令牌这一道**。
+  这不是 B' 的口径变了，是 B' 那句「CSRF 防线只覆盖登出那一族」在 C' 之后**覆盖面变宽了**：
+  新增写端点每多一枚，那一族的暴露面就同步大一格。要收口得先裁「哪些端点算改状态」，属独立一格。
+- **冷启动在这里是死锁的**：写名册要 `kb_admin` / `super_admin`，而库里第一行 `user`
+  只能由名册端点写 ⇒ 全新部署建不出第一个管理员，README 那串冒烟 curl 全不通。
+  兑现方是步 D' 的 `processes/bootstrap.py`；「名册已交付」对外不等于「能自助建号」。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 

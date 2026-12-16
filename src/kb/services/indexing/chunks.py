@@ -350,9 +350,12 @@ def write_chunks(
         .values(chunk_count=expected)
     )
     session.flush()
-    # **回读比数，不信 rowcount**（CLAUDE.md 规矩 12）：pymysql 报的是改变行数，而重放同一个计划时
-    # 这一列的值本来就已经对——照 `affected != 1` 裁决会让第一次重放报「回填没落上」，且这个 409
-    # 在 SQLite 上永远复现不出来（那边报匹配数）。`attempts/max_attempts` 意味着重跑是常态路径。
+    # **回读比数，不信 rowcount**（CLAUDE.md 规矩 12）。此处原先写的是「pymysql 报改变行数、
+    # SQLite 报匹配行数，所以第一次重放会报回填没落上」——那个归因 2026-12-16 步 C' 撤掉：
+    # 经本仓通路两侧都报匹配数（`CLIENT.FOUND_ROWS`，canonical 在 `rules/indexing.md`
+    # 「结算不信任 rowcount」那一格），那一次重放在两根管子上是两个数而不是两个方言。
+    # 判据仍只能是回读：`attempts/max_attempts` 意味着重跑是常态路径，而计数说不清
+    # 「这列本来就是我打算写的值」与「这一行压根没匹配到」是不是同一件事。
     # 不关 `synchronize_session`：本层的用例（以及 `eval_seed`）随后要 `session.get` 这一行读块数，
     # 不同步就会读到陈旧值——要换的是判据，不是 ORM 的同步语义。
     recorded = session.execute(

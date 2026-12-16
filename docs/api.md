@@ -14,9 +14,12 @@
 + 写端点 `DELETE /v1/documents/{document_id}`（`document.deleted_at` 那个软删列在全仓的**第一个写者**——
 此前它只有读者）+ **P7 第二轮步 B' 的自建登录两枚** `POST /v1/auth/login` 与
 `POST /v1/auth/logout`（迁移 `0007_auth_session` 后 `user_session` 的第一个写者，也是
-`IDENTITY_SOURCE` 第三个取值 `session` 的唯一凭据来源）。
-知识库管理与重解析（以及物理删除、回收站）仍未挂上，自建组织名册的写端属同轮步 C'，
-见文末「本轮未交付」。
+`IDENTITY_SOURCE` 第三个取值 `session` 的唯一凭据来源）+ **P7 第二轮步 C' 的自建名册七枚**
+`GET|POST /v1/departments`、`GET|POST /v1/users`、`PUT /v1/users/{user_id}`
+与 `GET|PUT /v1/users/{user_id}/departments`——它们是 `department` / `department_closure` /
+`department_membership` 三张**此前零写者**的表的第一批生产者，也是 `user` 行与 `user.password_hash`
+的第一个写者（第三张表的写语句走 Core 侧 `insert()`，按 ORM 构造点扫不到，口径在 `rules/acl.md`）。
+知识库管理与重解析（以及物理删除、回收站）仍未挂上，见文末「本轮未交付」。
 
 **写端点交付的是「受理」，不是「导入完成」**：`POST /v1/documents` 返回 200 时，文件已落对象存储，
 `document` + `document_version` + **两条** `ingest_job`（PARSE 与首版主体集的 ACL_RECOMPUTE）
@@ -88,7 +91,7 @@
 分界判据（两行落住没有）写在 `### POST /v1/chat/stream` 的「失败分界」里。
 
 `conflict` 一行由授权写端那一族产出（2026-12-13 步 Q 从下一节搬上来）：`GET /v1/documents/{document_id}/acl`
-读到一行 `principal_type` 落在枚举成员外时抛它。**今天它有两个产点**（2026-12-14 步 W 起）：
+读到一行 `principal_type` 落在枚举成员外时抛它。**2026-12-14 步 W 起又多一处**：
 `GET /v1/jobs/{job_id}` 读到 `ingest_job.kind` 或 `status` 落在成员外时抛同一个码。搬的理由与
 `state_conflict` 那行**逐字同一族**——「库里某列落在枚举成员外」是一件事的多个列，处置都是修数据
 （规矩 10：不合并计数，但同因同码）；而它此前躺在第二张表里，那句「今天没有可达路径」
@@ -98,6 +101,20 @@
 撞到它仍是退避重跑而不是判死——这一族 409 的处置是「等下一轮 materialize 修数据」，见
 `.claude/rules/workers.md` 的「结算有四条通道」。
 
+**2026-12-16 步 C' 起 `conflict` 有了第二族，且它不是「枚举脏值」的延伸**：名册写端抛的四枚
+`reason`（`closure_self_row_missing` / `username_reserved_by_deleted_user` / `self_change_refused` /
+`membership_edges_not_applied`；判据 `grep -rn '"reason": "' src/kb/services/roster/*.py` 现量四行）
+里没有一个与枚举列有关，它们说的是**库里现在躺着一个什么形状**：部门行缺闭包自反行、
+用户名被一个墓碑占着、这一发会让唯一的 super_admin 把自己锁死、或那批归属边里有条没落库。
+（**第四枚是同日交付前复核补的，原句写的是三枚**——它不在初版设计里，因为初版让「回读到边没了」
+只记 warning 然后回 200。）分界仍是 `grants.py` 那句
+「409 留给库里现在是什么，422 留给这次填错了」——同一个 `primary_dept_id` 格子，
+指向不存在的部门是 **422**（客户端改一个 id 就能过），指向一个缺自反行的部门是 **409**
+（改 id 治不了，得有人补数据）。三枚的 `reason` 各归各的，不合并计数（规矩 10），
+`detail` 只进日志。这一族的另一处形状是**它同时给成功也发 409 的对立面**：
+同父同名、同名重建都不报错而回 200 + `already`，因为那是幂等而不是冲突——
+判据与两条理由写在 `### POST /v1/departments` 与 `### POST /v1/users`。
+
 | code | HTTP | 抛出方 | 触发条件 |
 | --- | --- | --- | --- |
 | `unauthorized` | 401 | `UnauthorizedError` | 按 `IDENTITY_SOURCE` 的档位分：**`disabled`（默认）一律它**，不看头也不看 cookie；**`trusted_headers`** 时缺 `x-tenant-id` / `x-user-id` 之一。`session` 档**不产它**（那一档的 401 是 `session_expired`）。与 `permission_denied` 的分工仍是 P6 第一轮定案：401 说「去取身份」，403 说「身份清楚了但无权」 |
@@ -105,13 +122,13 @@
 | `account_stopped` | 401 | `AccountStoppedError` | 仅 `POST /v1/auth/login`，且**排在口令校验之后**。全仓唯一一支**故意不同句**的 401：它说的是「你有账号但被停了」，而这句话在口令过之后才允许说。四档 `deleted_at` / `left_at` / `status=left` / `status=disabled` 加一档「`status` 的值不认识」（真 MySQL 上脏值被 `mysql.ENUM` 折成空串，正落这一支）逐字同句 |
 | `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
-| `permission_denied` | 403 | `PermissionDeniedError` | **两族，各族内部逐字同句**：`principals_for_user` 的四种下场（不存在 / 跨租户 / 软删 / 停权）恒为「用户不存在或不属于当前租户」；三枚授权端点的角色闸三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）恒为「该用户无权修改文档授权」。两族分开是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员，那句话对他不含新信息；六种 `reason` 的区分只进 `detail` |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种），否则 kb id、会话 id、文档 id 与作业 id 都可枚举 |
+| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 四句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量四枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）。分成四句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message） |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，两处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
-| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；同码还有 pydantic 的 `RequestValidationError`（带 `meta.problems`，不回显提交值） |
+| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；pydantic 的 `RequestValidationError`；以及服务层自拼的那批形状闸（名册的登录名字符集、口令下界、引用坐标不可用…）。**同一枚 422 有两种形状，且这是判定不是疏漏**：pydantic 侧出 `message`=「请求参数校验失败」+ `meta.problems`（给字段路径与 `reason`，**不回显提交值**）；服务层侧出**具体那一句话**而**不带 `meta`**——`problems` 是 pydantic 的 loc/msg 清单，服务层没有那份结构，硬凑等于把一条策略拆成两处措辞。两侧都**绝不回显口令**；引用类坐标（部门 id / 用户 id）会出现在句子里，因为那正是调用方要改的东西。逐端点谁走哪一侧写在各自的小节 |
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
 | `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | 索引侧失败（集合未 load、RPC 超时、服务端拒绝）。**不是「没查到」**：召回为空是 200 加空 `chunks` |
@@ -125,8 +142,11 @@
 
 `401` 与 `403` 刻意不合并（P6 第一轮定案）：401 说「去取身份」，403 说「身份清楚了但无权」。
 并成一个码，看板上的「网关没转发身份头」与「这人被停权」就并成一个格子，而前者要改部署、
-后者要改授权。同理，403 的**文案在「不存在 / 跨租户 / 软删 / 停权」四种下场下逐字相同**——
-`user_id` 因此不可枚举，读这份文档时不要指望靠措辞分辨它们。404 那一行的同句是同一件事的另一半：
+后者要改授权。同理，403 的身份层**把五档压成两句而不是五句**：「不存在 / 跨租户 / 已软删」
+共用一句（这三档之间不可分辨，`user_id` 的存在性因此探不出来），「停权 / 脏 `status`」共用另一句
+（这两档之间同样不可分辨，但**与前一句分得开**——见上面 `permission_denied` 行）。
+所以「靠措辞分辨身份层的每一档」不成立，而「一句身份话术只覆盖三档」也不成立。
+404 那一行的同句是同一件事的另一半：
 `kb_id` 也不该能被枚举出来。
 
 **413 只有一个码，但有两种 `message`**，因为过界这件事有两个判据（`src/kb/api/deps.py`）：
@@ -289,13 +309,35 @@ x-user-id: 7
 带身份头过来会被**忽略并打一条 warning**（不是 401：加档不等于把旧档的客户端踢掉，
 而那一发确实没有可用凭据，401 已经由「没有票」给出了）。
 
-**带身份的端点小节里那十行 401 `unauthorized`，触发条件只写了 `disabled` 与 `trusted_headers`
-两档**（判据：`grep -c '^| \`401\` | \`unauthorized\` | \`IDENTITY_SOURCE=disabled' docs/api.md`）。
-那些行早于 `session` 档存在，逐处重抄同一句话是十份副本而不是一个事实，所以本文不重抄；
-`POST /v1/chat/stream` 不在其中——它的失败走 `error` **帧**而不进那张表，是它自己那一节「失败分界」的口径。
-`session` 档部署下的替代由本节统一给出：**那一档的 401 是 `session_expired`，不是 `unauthorized`**，
-触发条件是「没带票 / 票已过期 / 票已撤销」三者之一。读本文件任何一个端点的 401 行时，
-本节是它的前置——只照抄那张表会得出「这个端点在真登录部署下只会回『去取身份』」，那是错的。
+**下面每个端点小节那一行「身份：需要（`x-tenant-id` + `x-user-id`）」写的是 `trusted_headers` 档的凭据形状**
+（判据 `grep -c '^- 身份：需要' docs/api.md` 现量 18，`grep -c '^- 身份：不需要'` 现量 4）。
+换到 `session` 档后，同一道闸读的是 `kb_session` cookie 而**不看那两个头**；`disabled` 档两个都不读、
+一律 401。这 18 行在步 B' 没有逐处改口，理由与下面那两张 401 表相反：表按码说话、读者要在小节内自足，
+而这一行讲的是「身份从哪来」——那是**档位属性**，真值住在上面那张三行表里。
+两处不一致时以那张表为准，**改判据而不是改十八行**。同一条取舍也管 CSRF：
+`x-csrf-token` 今天只在登出那一发被校验，本文不在每个写端点小节重抄「这道防线覆盖谁」。
+
+**带身份的端点小节里，401 现在是成对的两行**：一行 `unauthorized`（`disabled` 与
+`trusted_headers` 两档）、一行 `session_expired`（`session` 档），各十七行
+（判据：`grep -c '^| \`401\` | \`unauthorized\` | \`IDENTITY_SOURCE=disabled' docs/api.md` 与
+`grep -c '^| \`401\` | \`session_expired\` | \`IDENTITY_SOURCE=session\` 而未带' docs/api.md`，
+现量都是 17）。`POST /v1/chat/stream` 不在其中——它的失败走 `error` **帧**而不进那张表，
+是它自己那一节「失败分界」的口径。
+
+那句「十七行 × 两份副本」是被走过的路，不是设计：本节在 2026-12-16 步 B' 写下的是
+「逐处重抄同一句话是副本而不是事实，所以本文不重抄」，而**同一格在同一个文件里给每个带身份的小节
+各加了一行 `session_expired`**（判据：
+`git show f6a364c -- docs/api.md | grep -c '^+| \`401\` | \`session_expired\`'` 现量 10）——说明与被说明的形状在同一笔提交里就打脸了，
+它连续对着一份当天已经不成立的形状说话，直到步 C' 写新小节时按样式照抄才被看见。
+登记的教训是**「口径改完之后，描述旧口径的那段话本身也在射程内」**，与规矩 10「留痕不许静默」同族：
+那一格改的是表格的列，本节改的是散文，两边各自都「对」，合起来才是错的。
+成对写仍然有代价（改一句要动十七处），但它换来的是**逐节自足**：读一个端点就能判它在三种档下
+各回什么，不必先跳到本节。真值来源仍是本节那三行的档位表，端点小节只写「这一档下回什么码」这一半。
+
+读本文件任何一个端点的 401 行时，本节仍是它的前置——只照抄那张表会漏掉两件事：
+`session` 档下 `unauthorized` 不会出现（那一档的 401 是 `session_expired`），
+而 `session_expired` 的三种触发（没带票 / 票已过期 / 票已撤销）**逐字同句**，分开报就成了
+一台「哪些会话曾经存在」的探针。
 
 `trusted_headers` 的安全含义仍然是**把身份交给网络边界**：谁能往进程上打这两个头，谁就是那个人，
 而越权部分会被 `principals_for_user` 正确地展开出来——也就是说配错的一侧**没有任何报错**。
@@ -328,7 +370,7 @@ x-user-id: 7
 | `env` | string | `APP_ENV` 的当前值（`local` / `staging` / `production`） |
 
 ```bash
-curl -si localhost:8010/healthz
+curl -si localhost:8000/healthz
 ```
 
 ### GET /readyz
@@ -376,7 +418,7 @@ Redis 与 RustFS 目前**不在** `checks` 里，理由不同，且 RustFS 那�
 **读路径哪天用上 IR 回读，这条要重判**，那是判据变了，不是「顺手加一项」。
 
 ```bash
-curl -si localhost:8010/readyz
+curl -si localhost:8000/readyz
 ```
 
 ### POST /v1/auth/login
@@ -416,7 +458,7 @@ set-cookie: kb_session=<raw>; HttpOnly; Max-Age=28800; Path=/; SameSite=lax
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `expires_at` | string | 会话到期的时刻。**naive UTC** 的 ISO 串，不带 `Z` 也不带 `+00:00`——与 `GET /v1/jobs/{job_id}` 那两个时间列同一口径，库里存的就是裸值 |
-| `csrf_token` | string | 本次会话的同步令牌。此后每一个**改状态**的请求都要逐字带在 `x-csrf-token` 头里（含登出本身） |
+| `csrf_token` | string | 本次会话的同步令牌。**今天只有 `POST /v1/auth/logout` 校验它**（判据：`grep -rn "_require_csrf" src/` 三处命中 = def 一处、调用一处、docstring 自述一处），其余写端点带了也不看。界面仍应逐发带上：那是「防线扩到写端点那天不必改客户端」的预留，而不是当前需求 |
 
 **只有这两格**：不回 `user_id` / `display_name` / `role`。界面上要身份去调 `GET /v1/whoami`——
 多带一格就多一处「按响应字段名做差分」的面。
@@ -437,14 +479,20 @@ set-cookie: kb_session=<raw>; HttpOnly; Max-Age=28800; Path=/; SameSite=lax
 **失败一发不落库**，只进结构化日志 `auth_login_denied`（带 `reason`）。这条不对称的理由是
 未认证请求可以无限打，写库等于把 CPU 放大面换成磁盘放大面。
 
-今天**停权那一支只拒登、不撤销他手上已有的票**（2026-12-16 步 B' 的落点选择，
-判据写在 `src/kb/services/auth/login.py` 模块头第四条）。兜住「停权者的现役票」的是读侧：
-`services/acl` 的主体展开对那四档报 403「用户不存在或不属于当前租户」，所以拿旧票也读不到东西。
-「写停权的那一刻顺手撤销全部现役会话」属名册写端那一步（步 C'），不在登录这一侧。
+本端点**只拒登、不撤销他手上已有的票**——这是 2026-12-16 步 B' 对当天用户裁定的一处实现位置调整
+（裁定是「拒登 + 撤销现役会话」，后半句挪到**写停权的那一刻**），两条理由（一条机制、一条语义）
+逐字写在 `src/kb/services/auth/login.py` 模块头第四条。挪过去的那一半**已于同日步 C' 兑现**：
+`### PUT /v1/users/{user_id}` 把 `status` 写成 `left` 或 `disabled` 的那一刻批量撤销该人全部现役会话，
+回执 `data.sessions_still_active` 给结果读数。所以今天「停权者的现役票」有两层：
+兜住它的是读侧（`services/acl` 的主体展开对停权那两档报 403，话术是「该用户已离职或停用，主体集合为空」
+而非「用户不存在或不属于当前租户」——两句的归属见上面 `permission_denied` 行，
+拿旧票也读不到东西），撤销那一半是**账面整洁 + 纵深**而不是承重墙；
+但**在步 C' 之前就已经发出去、而此后没有人再 PUT 过的那张票**仍会活到自然过期——
+`status` 直接写库（没有走名册端点）不会触发撤销。
 
 ```bash
 # 成功那一发把票写进 jar，并打印 csrf 令牌
-curl -si -X POST localhost:8010/v1/auth/login \
+curl -si -X POST localhost:8000/v1/auth/login \
   -H 'content-type: application/json' \
   -d '{"tenant":"acme","username":"alice","password":"…"}'
 ```
@@ -490,7 +538,7 @@ curl -si -X POST localhost:8010/v1/auth/login \
 本端点**不产** `unauthorized` / `session_expired`：没有票不是错误，是幂等成功。
 
 ```bash
-curl -si -X POST localhost:8010/v1/auth/logout \
+curl -si -X POST localhost:8000/v1/auth/logout \
   -b 'kb_session=<raw>' -H 'x-csrf-token: <token>'
 ```
 
@@ -518,7 +566,7 @@ JSON 请求体，三个入参，分界线与 `POST /v1/search` 逐字相同—�
 「续聊会话 1」而不是被拒。
 
 ```bash
-curl -sN -X POST localhost:8010/v1/chat/stream \
+curl -sN -X POST localhost:8000/v1/chat/stream \
   -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
   -d '{"question":"国内差旅报销标准","kb_ids":[1]}'
 ```
@@ -623,6 +671,154 @@ event: done
 data: {"content":"国内出差需提前一周申请，报销走 OA。[1]","model":"qwen3.8-flash","requested_model":"qwen3.8-flash","is_degraded":false,"refusal_reason":null,"degraded_codes":[],"citations":[{"number":1,"chunk_id":7,"document_id":3,"version_id":4,"ordinal":0,"title":"差旅制度","kind":"text","heading":"申请","section_path":"差旅制度/申请","page_start":null,"page_end":null}],"tokens_input":1203,"tokens_output":41,"latency_ms":2210,"role":"assistant","ordinal":3}
 ```
 
+### GET /v1/departments
+
+按租户平铺列出**现役**部门（`deleted_at IS NULL`）。2026-12-16 步 C' 落地，是组织树的第一枚读端。
+它交坐标与深度，不交祖先链的名字串——界面拿到 `parent_id` 自己就能拼树。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空页仍是 200 + `departments: []`——「这一页没有」不是「这一棵读不到」）
+
+```bash
+curl -si 'localhost:8000/v1/departments?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+查询参数（两个都可省，越界一律 422 不夹取）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `100` | `1..500`（`api/roster.py` 的 `_PAGE_SIZE_DEFAULT` / `_PAGE_SIZE_MAX`，比文档列表那一对宽——部门树是整张账面，不是「最新几条」）。下界承重同 `GET /v1/documents`：`page_size=0` 若放行，「多取一行」会给出**空数组配 `has_more=true`**，游标停住且零报错 |
+| `after_id` | int \| 省略 | 省略（第一页） | `1..BIGINT` 的**排他**游标：只回 `id > after_id` 的行。**方向与文档列表逐字相反**（那边 `id DESC` 配 `before_id`），理由见下面第二条口径 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `departments` | array | 本页部门元素，按 `id` **升序**。空页是 `[]`，不是缺键 |
+
+每行固定五列，全部是 `department` 表自己的列（**元素内部没有机器闸**——字段表对拍只比 `data`
+顶层键集，与文档列表同一处结构性盲区，逐列清单以本表为准）：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `department_id` | int | 部门行 id，也是游标坐标 |
+| `parent_id` | int \| null | 父节点；顶级为 `null` |
+| `name` | string | 部门名，存的是 strip 之后的串 |
+| `level` | int | 深度，**顶级是 1 而不是 0**。它与闭包表的 `depth` 同生同灭但**不互相顶替**（规矩 10 的「各有归属」）：给人看的是这一列，算权限差值的是那一列 |
+| `sort_order` | int | 同级排序位，默认 0；不参与任何谓词，也不参与游标 |
+
+`meta` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`），不做第二遍聚合 |
+| `next_after_id` | int \| null | 下一页游标。**空页 ⇒ `null`；末页也给数**——照游标再发一发拿到的是空页而不是错误 |
+
+三条只在读侧成立的口径：
+
+- **不设角色闸**，与文档详情 / 文档列表 / 作业进度同一裁决：读端可见性 = 租户边界。代价点名——
+  **任何登录用户都能列出全组织的形状**。这是自建名册的产品意图（界面上的部门选择器本来就要读它），
+  不是漏设闸；日后收紧时改的是 `services/roster/departments.py` 里那句裁决加本节，
+  **不许在端点里静默加一行**。
+- **ASC 而不是抄文档列表那族的 DESC**：名册是要整体浏览的账面。`id DESC` 在文档那一侧成立是因为
+  「新上传的排前面」是产品语义，部门树没有这个语义——选 DESC 只会让「第 2 页」依赖第 1 页读完之后
+  又建了几个部门。排序键与游标键仍是同一列（全序自洽，链才不重不漏）。
+- **不交 `total`、不交 `path`**。前者要一条今天没人核对过的聚合语句且随并发写变动；后者要为每行
+  再走一次闭包 join，而五列里没有一列需要它。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
+| `422` | `validation_failed` | 两个查询参数任一越界或非整数（`page_size=0` / `page_size=501` / `after_id=0` / 非十进制串 / 超 BIGINT）。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 404**（列表不吃坐标），也**没有 409**（`department` 没有枚举列，规矩 11 那一族不可达）。
+服务层那一侧另有自己的判据，且形状不同：`page_size < 1` 与非整数的 `after_id` 抛裸 `ValueError`
+（⇒ 500 而不是 422，那是给 CLI 与运维脚本的下游闸），越界的整数则是**夹取**——下溢照发
+（`after_id <= 0` 匹配全部，等价于首页），上溢夹到 `id` 的取值上界，让下场是「翻到头」而不是
+绑定参数期溢出。HTTP 侧 pydantic 排在它前面，所以这条分支从本端点今天不可达；钉住这点的是
+`tests/test_api_roster.py::test_a_cursor_coordinate_out_of_range_is_422_not_500`。
+
+### POST /v1/departments
+
+建一个部门并**同批补齐它的闭包行**。2026-12-16 步 C' 落地，是 `department` 与
+`department_closure` 两张表在全仓的**第一个写者**——此前两张表零 ORM 写者（步 B' 之前的口径）。
+本句初稿写的是「`.claude/rules/acl.md` 那句『主体集今天没有生产者』说的就是它们」，
+**而被引的那份文件里查无这句**（判据 `grep -rn "主体集今天没有生产者" .claude/rules/` 命中 0），
+它按步 AD 那条「引用别处的句子要么逐字抄、要么写句面」换成句面写法。
+`rules/acl.md` 那条读数本身已在 2026-12-16 步 C' 复跑并改口（组织那一半不再为 0，标签那一半仍是 0）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`。同父同名已存在也是 200，由 `result` 说话；**本模块不出现 201**——
+  建号与重放共用一个码，「这次有没有落下新行」在 `data` 里而不在状态码里
+
+```bash
+curl -si -X POST localhost:8000/v1/departments \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
+  -d '{"name":"研发","parent_id":null,"sort_order":0}'
+```
+
+请求体字段：
+
+| 字段 | 类型 | 默认 | 语义 |
+| --- | --- | --- | --- |
+| `name` | string | 必填 | 1..128 字（`DEPARTMENT_NAME_MAX_LENGTH`，按码点计——MySQL 的 `VARCHAR(128)` 在 utf8mb4 下数的也是字符）。入库的是 **strip 之后**的串：两侧空白在界面上看不出来，却会让「研发部」与「研发部␣」成为两个部门，而下面那条重放判定挡不住它 |
+| `parent_id` | int \| null | `null` | **`null` 有语义**：建顶级部门，不是「父 id 没填」。非 null 时必须是本租户的现役部门 |
+| `sort_order` | int | `0` | 可写区间 `[-2147483648, 2147483647]`。列是 `Integer`，两侧**两种坏法**：真库越界报 1264，SQLite 静默存下并在某一天渲染成回绕后的数——所以判在服务层而不是只靠 pydantic。收窄到 32 位而非 64 位的理由：这一列不是 id、不参与任何谓词，收窄没有代价 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `created`（真建了一行）/ `already`（同父同名已在，零写入） |
+| `department_id` | int | 新建或已存在那一行的 id。**两支都回真坐标**——`already` 回的是库里那个 id，不是请求里能算出来的东西 |
+| `parent_id` | int \| null | 回显父坐标 |
+| `name` | string | 部门名。`already` 那一支回的是**库里那一行**的名字而非提交值：折叠比对之下 `R&D` 与 `r&d` 算同一次提交，而账面上只有一个真名，回显请求会让调用方以为自己那次生效了 |
+| `level` | int | 深度，顶级为 1；`already` 那一支同样回库里的值 |
+| `closure_rows` | int | **这一次写了几行闭包**：顶级 1 行（只有自反行 `(d,d,0)`）；挂进 `level=L` 的父下 ⇒ `L+1` 行。`already` 恒为 `0`——它是「没写」而不是「写失败」 |
+
+四条口径：
+
+- **守卫次序是硬的**：角色闸 → 形状 → 父节点 → 重放判定 → 才碰写。角色闸排第一不是为了省一次
+  查询，是为了**不可枚举**：非管理员拿一个不存在的 `parent_id` 必须得到 403 而不是 404/422，
+  否则「这个部门 id 存在吗」成了一条不需要权限的探针。
+- **父坐标不可用是 422，不是 404**。分界与授权写端同形：路径里的坐标读不到 ⇒ 404，
+  请求体里「这次填错的引用」⇒ 422。但同一格还有**第二种下场**：父部门行在场、
+  `department_closure` 里却没有它的自反行 `(d,d,0)` ⇒ **409**（`closure_self_row_missing`）。
+  分开是判据逼出来的——422 会让客户端重试同一发并永远撞同一处，而那一格需要的是有人去补数据。
+  报的是最小的那个坏 id，不是整批。
+- **并发同名挡不住，且这是带读数的在册未收口**：`department` 上既没有 name 索引也没有唯一键，
+  这一发的重放判定走的是**普通读**（不取 `FOR UPDATE`——那一发按租户索引取行再逐行比，
+  锁定读锁住的就是它扫到的每一行，单租户部署里等于整张部门表）。真库读数
+  （`tests/test_roster_mysql.py` 的重名那一发）：两笔未提交的同名创建**并存且零报错**，
+  第三笔提交才判成 `already`。
+- **改名册零 ACL 作业派发**，与 `services/acl/grants.py` 同事务排 `ACL_RECOMPUTE` 逐字相反，
+  且两边都对：授权改的是「哪篇文档对谁可见」，必须重算主体集；建一个空部门没有改变任何一篇文档
+  的可见性。把人挂进部门那一发同样不派（见 `### PUT /v1/users/{user_id}/departments`）。
+  **本句初稿在这里写反了**——它写的是「已索引文档的主体集不会因名册变化而变，那是剩下的另一半代价」，
+  把「不派发」读成了「不上效」。实际机制是主体集在**查询期现算**，所以名册变更当场对上一次的检索生效；
+  真正的在册代价是「今天没有主体缓存可失效 ⇒ 日后加那一格必须同批接 `cache_scope`」，
+  写在 `.claude/rules/acl.md`「名册写端不派发」那一节，与文末「本轮未交付」那条同一份账。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（五档，见错误码表 `permission_denied` 行）；或角色闸的三种下场（操作者查无 / 角色不够 / 库里 `role` 的值不认识），**三者在闸内逐字同句**——放行集是 `kb_admin` / `super_admin` |
+| `409` | `conflict` | 父部门在 `department_closure` 里缺自反行（`reason=closure_self_row_missing`）。`message` 点名是**哪个部门 id**——那是调用方要换掉的坐标，不是隐私；`reason` 与字段名进 `detail`，而 `detail` 只进日志（见「统一响应信封」末段） |
+| `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节的 `validation_failed` 行）。pydantic 侧带 `meta.problems`：`name` 非串 / 空 / 超 128 字；`parent_id` 非整数；`sort_order` 非整数。服务层侧不带 `meta`：`parent_id` ≤ 0 或超 BIGINT（`guards.positive_id`）；父部门在本租户不存在或已软删（那句点名**最小的坏 id**，因为它就是调用方要换掉的那个）；`sort_order` 越出 32 位区间。空白名（`"   "`）在 pydantic 是合法的（`min_length=1` 数的是字符数），由服务层的 strip 判出来 ⇒ 走的是后者那一形状 |
+| `500` | `internal_error` | 未知异常 |
+
+`tenant_id` 坏形状在这一支由角色闸翻成 422，在 `GET /v1/departments` 由 `require_positive_id`
+翻成裸 `ValueError`。**这是既有分层的结果而不是本模块分叉**：写端要求「闸先于任何谓词说话」，
+读端没有闸所以只钉装配坐标的形状。
+
 ### GET /v1/documents
 
 读本租户的一页文档主档。2026-12-14 步 AB 落地，是仓内**第一枚带查询参数与分页判据的端点**
@@ -632,7 +828,7 @@ data: {"content":"国内出差需提前一周申请，报销走 OA。[1]","model
 - 成功状态码：`200`（空页仍是 200 + `documents: []`——「这一页没有」不是「这篇读不到」，后者才归 404 那族）
 
 ```bash
-curl -si 'localhost:8010/v1/documents?kb_id=1&page_size=20' \
+curl -si 'localhost:8000/v1/documents?kb_id=1&page_size=20' \
   -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
@@ -691,7 +887,7 @@ curl -si 'localhost:8010/v1/documents?kb_id=1&page_size=20' \
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
 | `422` | `validation_failed` | 三个查询参数任一越界或非整数（`page_size=0` / `page_size=101` / `before_id=0` / 非十进制串 / 超 BIGINT）。带 `meta.problems`，不回显提交值 |
 | `500` | `internal_error` | 未知异常 |
 
@@ -727,7 +923,7 @@ curl -si 'localhost:8010/v1/documents?kb_id=1&page_size=20' \
 | `kb_id` | 是 | 目标知识库 id，正整数且不超过 BIGINT。**不给默认值**：带默认值的 Form 字段遇到空串会读成「未提供」而静默用默认值，那是把一个客户端笔误变成一次错误写入 |
 
 ```bash
-curl -si -X POST localhost:8010/v1/documents \
+curl -si -X POST localhost:8000/v1/documents \
   -H 'x-tenant-id: 1' -H 'x-user-id: 7' \
   -F 'kb_id=1' -F 'file=@差旅制度.md;type=text/markdown'
 ```
@@ -768,7 +964,7 @@ curl -si -X POST localhost:8010/v1/documents \
 | `400` | `http_error` | multipart 形状超限（两个 `file` 部件）。由 starlette 抛出，故不带 `meta.problems` |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 身份展开失败（四种下场逐字同句，见 `GET /v1/whoami`） |
+| `403` | `permission_denied` | 身份展开失败（五档两句，见 `GET /v1/whoami`） |
 | `404` | `not_found` | `kb_id` 查无此库，或那库属于别的租户（**两者同句**，不可枚举） |
 | `409` | `state_conflict` | 知识库已归档；或库里 `status` 落在枚举成员外（message 带那个值） |
 | `413` | `payload_too_large` | 见「413 只有一个码」那节：声明值预检或有界读取，两种文案 |
@@ -796,7 +992,7 @@ curl -si -X POST localhost:8010/v1/documents \
 - 成功状态码：`200`（本次删成与早就删过同为 200）
 
 ```bash
-curl -si -X DELETE localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+curl -si -X DELETE localhost:8000/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
 `data` 字段：
@@ -855,7 +1051,7 @@ curl -si -X DELETE localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 两族话术**不合并**：身份层四种下场一句（`用户不存在或不属于当前租户`），角色闸一句（`该用户无权删除文档`——查无此人 / 角色不够 / 库里 `user.role` 读不懂，三者在闸内同句） |
+| `403` | `permission_denied` | 两族话术**不合并**：身份层两句（三档一句 `用户不存在或不属于当前租户`，停权与脏 `status` 另有一句），角色闸一句（`该用户无权删除文档`——查无此人 / 角色不够 / 库里 `user.role` 读不懂，三者在闸内同句） |
 | `404` | `not_found` | 文档不存在 / 属别的租户（**两者同句**）。**已软删不在这一档**——它回 200 + `already_applied=true`，与详情把三者并成一句刻意相反 |
 | `409` | `conflict` | 落墓碑的 UPDATE 之后回读不到值。结构上不可达（外键 RESTRICT + 本事务持文档行锁），到场即「这一篇没删成」——要的是证据，不让端点回 200 说「已删」 |
 | `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
@@ -874,7 +1070,7 @@ curl -si -X DELETE localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user
 - 成功状态码：`200`
 
 ```bash
-curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+curl -si localhost:8000/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
 `data` 字段：
@@ -925,7 +1121,7 @@ curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
 | `404` | `not_found` | 文档不存在 / 跨租户 / 已软删，**三者同句** |
 | `409` | `conflict` | 两种：库里枚举列（`source` / `acl_level` / `document_version.status`）落在成员外，`message` 点名**哪一列**（跨表的列给表限定全名）且不带脏值；或 `current_version_id` 指向的版本行读不到（外键保证结构上不可达，到场即数据坏，不翻成 404） |
 | `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
@@ -943,7 +1139,7 @@ curl -si localhost:8010/v1/documents/12 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 为什么路径上不能复用请求体那个整数形状）。
 
 ```bash
-curl -si localhost:8010/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+curl -si localhost:8000/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
 `data` 字段：
@@ -982,7 +1178,7 @@ curl -si localhost:8010/v1/documents/7/acl -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 角色不够（或库里 `user.role` 的值读不懂）。闸内三种 reason 逐字同句「该用户无权修改文档授权」，角色分布因此不可枚举；**与身份层那句不同**（那是「用户不存在或不属于当前租户」），且身份层排在前面 |
+| `403` | `permission_denied` | 角色不够（或库里 `user.role` 的值读不懂）。闸内三种 reason 逐字同句「该用户无权修改文档授权」，角色分布因此不可枚举；**与身份层两句都不同**（那是「用户不存在或不属于当前租户」与「该用户已离职或停用，主体集合为空」），且身份层排在前面 |
 | `404` | `not_found` | `document_id` 不存在 / 属别的租户 / 已软删，三者同句 |
 | `409` | `conflict` | 库里某一行的 `principal_type` 落在枚举成员外。**整列 409，不是跳过那一条**；`message` 点名是哪一条的 `grant_id`（脏值只进 `detail`），拿到它就照那句调 `DELETE` 撤掉 |
 | `422` | `validation_failed` | `document_id` 非正 / 非十进制 / 超 BIGINT |
@@ -1008,7 +1204,7 @@ JSON 请求体，三个字段都必填：
 归属字段等于伪造审计主体，且事后不可追。
 
 ```bash
-curl -si -X POST localhost:8010/v1/documents/7/acl \
+curl -si -X POST localhost:8000/v1/documents/7/acl \
   -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
   -d '{"principal_type":"user","principal_id":42,"reason":"项目协作，2026Q1"}'
 ```
@@ -1041,7 +1237,7 @@ curl -si -X POST localhost:8010/v1/documents/7/acl \
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 角色不是 `kb_admin` / `super_admin`，或库里 `user.role` 的值读不懂。两档同句，判据与「为什么不与身份层那句合并」见「统一响应信封」的 `permission_denied` 行 |
+| `403` | `permission_denied` | 角色不是 `kb_admin` / `super_admin`，或库里 `user.role` 的值读不懂。两档同句，判据与「为什么不与身份层那两句合并」见「统一响应信封」的 `permission_denied` 行 |
 | `404` | `not_found` | `document_id` 不存在 / 跨租户 / 已软删，三者同句 |
 | `422` | `validation_failed` | 三个字段任一形状不合（含 `everyone`、`principal_id` 为布尔或字符串、`reason` 空/超 255、`document_id` 越界） |
 | `422` | `validation_failed` | **主体行不存在**：`principal_id` 指的是本租户里没有的用户/部门/标签。与上一条同码同句族但**成因不同**——那是「这次填的坐标不对」，客户端改参数即可，所以不是 409 |
@@ -1058,7 +1254,7 @@ curl -si -X POST localhost:8010/v1/documents/7/acl \
 - 成功状态码：`200`（撤掉与本来就没有同为 200）
 
 ```bash
-curl -si -X DELETE localhost:8010/v1/documents/7/acl/3 \
+curl -si -X DELETE localhost:8000/v1/documents/7/acl/3 \
   -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
@@ -1104,7 +1300,7 @@ curl -si -X DELETE localhost:8010/v1/documents/7/acl/3 \
 - 成功状态码：`200`
 
 ```bash
-curl -si localhost:8010/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+curl -si localhost:8000/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
 `data` 字段：
@@ -1142,9 +1338,10 @@ curl -si localhost:8010/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
   步 AA / 步 AB 落详情与列表时同一取舍已裁过（见上面两枚小节），收窄属后续轮。
 - **读不到一律 404 且四种下场逐字同句**：作业不存在 / 属别的租户 / 所属文档已软删 / 坐标越界或非
   整数。分开报就把这一枚做成了一台 id 枚举机——它外发 `document_id`，而全仓此前没有任何通路能把
-  一个整数翻成本租户的文档坐标。**所属文档已软删**这一支单说一句：外键是 `SET NULL`，删文档不删
-  作业，所以那一行还在库里；回 200 等于让调用方继续等一个永不落地的终态。身份层那句（403
-  「用户不存在或不属于当前租户」）与这句**不合并**：那是身份，这是坐标，运维据此分得清该查装配
+  一个整数翻成本租户的文档坐标。**所属文档已软删**这一支单独交代：外键是 `SET NULL`，删文档不删
+  作业，所以那一行还在库里；回 200 等于让调用方继续等一个永不落地的终态——它仍走同一句 404，
+  隐身而不是另起话术（判据 `services/ingest/progress.py` 模块口径四）。身份层那两句（403，
+  见错误码表 `permission_denied` 行）与这句**不合并**：那是身份，这是坐标，运维据此分得清该查装配
   还是该查数据。
 - **这一发不给 `ingest_job` 那一行加行锁。** `get_session` 在响应之后才提交，读端点若持住那一行，
   锁的持有期等于整个响应期；而结算侧对同一行走的是**阻塞**的 `FOR UPDATE`（领取侧才是
@@ -1157,7 +1354,7 @@ curl -si localhost:8010/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 身份层四种下场（不存在 / 跨租户 / 软删 / 停权），逐字同句 |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
 | `404` | `not_found` | 作业不存在 / 跨租户 / 所属文档已软删 / 坐标越界或非整数，**四者同句** |
 | `409` | `conflict` | 库里 `ingest_job.kind` 或 `status` 落在枚举成员外。`message` 点名是**哪一列**并带 `job_id`，不带脏值（脏值只进日志）——原样回显那个串更坏：调用方分支不进任何一支而端点仍回 200，假装契约没变 |
 | `422` | `validation_failed` | `job_id` 非正 / 非十进制 / 超 BIGINT |
@@ -1189,7 +1386,7 @@ JSON 请求体。**没有任何主体、部门、标签字段**——`kb_ids` �
 上界 `2**63-1` 同 `POST /v1/documents` 的 `kb_id`。
 
 ```bash
-curl -si -X POST localhost:8010/v1/search \
+curl -si -X POST localhost:8000/v1/search \
   -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
   -d '{"query":"国内差旅报销标准","kb_ids":[1],"top_k":3}'
 ```
@@ -1254,7 +1451,7 @@ curl -si -X POST localhost:8010/v1/search \
 | --- | --- | --- |
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
-| `403` | `permission_denied` | 身份展开失败（四种下场逐字同句）；或主体集为空/不合法（检索自己挡的） |
+| `403` | `permission_denied` | 身份展开失败（五档两句）；或主体集为空/不合法（检索自己挡的） |
 | `422` | `validation_failed` | `query` 缺失或超 512 字符；`top_k` 越界；id 数组元素非严格正整数；体不是合法 JSON |
 | `500` | `retrieval_config_error` | 档位与集合维度对不上、候选宽度窄于最终条数等配置矛盾。**烧 embedding 之前**就能判出来 |
 | `500` | `index_shape_error` | 索引返回值形状漂移。不重试、不降级 |
@@ -1265,6 +1462,370 @@ curl -si -X POST localhost:8010/v1/search \
 生成层会读成「知识库里没有这个内容」并触发拒答——基础设施故障被伪装成内容缺失，
 而拒答话术让用户去改提问。同理，Embedding 上游打不通**不是** 502：那一路退 BM25 并记
 `degraded: ["dense_unavailable"]`，用户仍拿到一份可用的结果。
+
+### GET /v1/users
+
+按租户列出现役账号（`deleted_at IS NULL`），`id` 升序 + 整数游标。2026-12-16 步 C' 落地，
+是 `user.password_hash` 之外那几列的第一个 HTTP 读者。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空页仍是 200 + `users: []`）
+
+```bash
+curl -si 'localhost:8000/v1/users?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+查询参数与 `GET /v1/departments` **逐字同形**（同两个参数、同默认值、同上下界、同 ASC +
+`after_id` 的方向），差别只在游标键是 `user.id`。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `users` | array | 本页用户元素，按 `id` **升序**。空页是 `[]`，不是缺键 |
+
+每行固定六列。**`user` 表上另有四列画像与 PII 一律不外发**：`phone_digest`、`phone_last4`、
+`email_digest`、`avatar_url`——它们在 `src/` 里**既无写者也无读者**（判据：
+`grep -rn "phone_last4\|avatar_url\|phone_digest\|email_digest" src/kb --include="*.py"` 只命中
+`core/crypto.py` 的一个同名纯函数与三处 docstring 提及，没有一条 SQL 摸过这些列）。
+名册写端也**不收**它们，所以「建一个人」今天建立的是标识与档位，不是画像。
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `user_id` | int | 用户行 id，也是游标坐标，同时是 `PUT /v1/users/{user_id}` 的坐标 |
+| `username` | string | 登录标识（入库时已 strip + lower，见下面写端那一节） |
+| `display_name` | string \| null | 展示名 |
+| `role` | string | `member` / `dept_admin` / `kb_admin` / `auditor` / `super_admin` |
+| `status` | string | `active` / `disabled` / `left` |
+| `primary_dept_id` | int \| null | 主部门坐标。**它不参与权限判定**——读侧是无条件并入的（见 `### PUT /v1/users/{user_id}/departments` 第二条口径） |
+
+`meta` 字段同 `GET /v1/departments`（`has_more` / `next_after_id`，同一条空页与末页规则）。
+
+三条只在读侧成立的口径：
+
+- **不设角色闸**，且这一枚比部门树更需要把代价说白：它交出的不是「组织长什么样」而是
+  「公司里有谁、叫什么、什么角色」——**PII 与角色分布两份情报**。今天的口径把它算作登录用户可见
+  （界面上的选人框本来就要列人），代价点名写在 `.claude/rules/acl.md`。收紧时改的是
+  `services/roster/users.py` 里那句裁决加本节。
+- **`role` / `status` 两列走 `cast(..., String())` 窄读，脏值原样回显**。这一条与
+  `GET /v1/documents/{document_id}/acl` 的「整列 409」**刻意相反**，且相反是判定：脏授权的处理是
+  「撤掉那条」，而 `DELETE` 不读 `principal_type`，所以 409 只是拦住一次读；脏账号的处理是
+  「PUT 覆盖掉它」，而 PUT 的坐标**只能从这份列表拿**——列表在这里炸掉，管理员就再也够不着那一行。
+  报错挡住修数据的路，是这一族最贵的静默。
+- **不给 `total`、不 join 部门**。列表交坐标，归属那一格在
+  `GET /v1/users/{user_id}/departments`（`user_id` 一个人一发，N+1 的形状在这里是**特性**：
+  要归属的人永远是已经点进去的那一个）。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
+| `422` | `validation_failed` | `page_size` / `after_id` 任一越界或非整数，形状判据同 `GET /v1/departments` |
+| `500` | `internal_error` | 未知异常 |
+
+没有 404（不吃坐标），也没有 409——两枚枚举列是**窄读 + 原样回显**，脏值挡不住这一发。
+
+### POST /v1/users
+
+建一个**带口令**的账号。2026-12-16 步 C' 落地，是 `user.password_hash` 那列在全仓的第一个写者
+（此前它只有读者：`services/auth/login.py` 拿它验口令，而没有人能填它）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（`created` 与 `already` 都是 200，同 `POST /v1/departments` 那条理由）
+
+```bash
+curl -si -X POST localhost:8000/v1/users \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
+  -d '{"username":"chen","password":"qian-ji-1234-above","display_name":"陈","role":"member","primary_dept_id":3}'
+```
+
+请求体字段：
+
+| 字段 | 类型 | 默认 | 语义 |
+| --- | --- | --- | --- |
+| `username` | string | 必填 | 1..64 字符。服务层再做 strip → **lower** → 字符集 → 列宽，**入库的是处理后的串**：判据顺序是先 strip 再比长度（否则 64 字符加一个尾随空格会被判成「超长」，而真实原因是那个看不见的空格）。字符集见 `_USERNAME_PATTERN`：**首字符只允许 `[a-z0-9]`**，其后允许 `[a-z0-9._@-]`。首字符排除 `._@-` 是判定——那四个起手会让一个登录长跑成相对路径或一个 flag，而这两类东西在日志与 shell 里有自己的含义 |
+| `password` | string | 必填 | pydantic 只管 1..512（`PASSWORD_MAX_CHARS`）；**下界 12 住在服务层**（`PASSWORD_MIN_CHARS`）。不在 `Body` 上再写一遍 `min_length=`：那会把一条口令策略变成两份真值来源，而改口令策略的人只会去看一处。口令**不落库、不进日志、不进响应**，落库的是 `hashlib.scrypt` 的自描述串 |
+| `display_name` | string \| null | `null` | ≤128 字（`DISPLAY_NAME_MAX_LENGTH`） |
+| `role` | string | `member` | 五档之一。**非法值在 HTTP 侧由 pydantic 拒**（422 + `meta.problems=[{"field": "body.role", …}]`，`reason` 列出允许值而**不回显提交值**）；服务层那句「`role` 只能是 … 之一」是给 CLI 与运维脚本的下游闸，从本端点今天不可达 |
+| `primary_dept_id` | int \| null | `null` | 建号时就收，让「建一个人」在名册里是一发而不是三发。它**不建成员关系行**——主部门是「这个人主要算哪一份」，归属是「他还在哪些部门」，两件事各有写入口 |
+
+八键。`PUT /v1/users/{user_id}` 回的是**逐字同一张表**，门禁按「锚点后紧挨的那张表的第一列」
+对拍实际响应键集，所以那张表在下面一节又写了一遍——**重复是被门禁逼出来的，不是抄漏**。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `created` / `already` |
+| `user_id` | int | 新建或已存在那一行的 id |
+| `username` | string | 库里那一行的登录标识 |
+| `display_name` | string \| null | 同上 |
+| `role` | string | 同上 |
+| `status` | string | 同上。新建恒为 `active`（本端点不收 `status`，停权属 PUT） |
+| `primary_dept_id` | int \| null | 同上 |
+| `sessions_still_active` | int \| null | **本端点恒为 `null`**：新账号没有票可言，撞唯一键那一支也没有。三档语义见 PUT 那一节 |
+
+四条口径：
+
+- **`already` 那一支不比口令**。比了它就是一枚「用户名 + 口令对不对」的探针，绕开
+  `services/auth/login.py` 的全部设计（三支同句、每支恰好一次 scrypt、停权排在口令之后）。
+  这一支照样付 **0 次** scrypt 也是安全的：它不出「对不对」，只出「这个用户名在不在」，
+  而这句对已经过完角色闸的人本来就可答（`GET /v1/users`）。
+- **两枚角色闸，按 `role` 取值说话**：`require_roster_admin`（放行 `kb_admin` / `super_admin`）
+  先跑；当 `role` 不是默认的 `member` 时再过 `require_role_admin`，那一枚**只认 `super_admin`**。
+  「建号建到非默认角色也算设定角色」是同一条闸的两次兑现，不是两条规则。
+- **重放判定与那条唯一键逐字同宽**：`_find_username` **不过滤** `deleted_at`，因为
+  `uq_user_tenant_username` 是 `(tenant_id, username)` 且不含软删列——一个墓碑仍然占着这个名字。
+  加了过滤就是「预检说没有、插入撞 1062」那一族（步 AE 的去重窗口是同一条教训：判据与索引不一致时，
+  **红的方式取决于引擎而不是取决于语义**）。命中墓碑时报的是 409
+  （`username_reserved_by_deleted_user`）而不是 `already`，也不是 422：`already` 会让调用方以为
+  拿到了一个人，而紧接着的 `resolve_user` 会对同一个 id 报 404——同一个名字在一发请求里既「已存在」
+  又「不存在」是账面自相矛盾；422 则把责任推给客户端，而他没有填错任何东西。
+- **这一发每次付一次 scrypt**（本机读数约 74ms，生产机未量）。它与 `POST /v1/auth/login` 是同一枚
+  成本，所以那条部署硬前置在这里同样成立：**进程与界面都不得直接暴露公网**（见「身份来源」那一节）。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（五档）；或角色闸的三种下场（操作者查无 / 角色不够 / 库里 `role` 的值不认识）——**两族各自同句而不互相合并**，与三枚授权端点同形。`role` 非 `member` 时是第二枚闸（只认 `super_admin`）拒的，话术相同 |
+| `409` | `conflict` | 两种：`username_reserved_by_deleted_user`（这个名字属于一个已软删的账号）；`closure_self_row_missing`（`primary_dept_id` 指向的部门缺闭包自反行） |
+| `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节）。pydantic 侧带 `meta.problems`，且**绝不回显口令**：`username` 非串 / 空 / 超 64；`password` 空或超 512；`display_name` 非串或超 128；`role` 不在五档内；`primary_dept_id` 非整数。服务层侧不带 `meta`：strip 后为空（`"   "` 在 pydantic 是合法的，`min_length=1` 数的是字符数）；字符集外或首字符不是字母数字；`password` 短于 12（**这一支排在任何一次 scrypt 之前**——不是省 CPU，是不让一个注定被拒的请求付 74ms）；`primary_dept_id ≤ 0` 或超 BIGINT；`primary_dept_id` 指向本租户外 / 已软删的部门（那句点名最小的坏 id） |
+| `500` | `internal_error` | 未知异常 |
+
+**第一个账号建不出来**：本端点自己就要 `kb_admin`，而 `user` 表在全仓零写者的那段时间里，
+`super_admin` 只能由 `src/kb/processes/bootstrap.py`（同轮步 D' 的 CLI）落。所以「一个空库能不能
+靠 HTTP 面自举」的答案是否——这也是 `README.md`「端到端冒烟」那一节照抄仍不通的同一个原因。
+
+### PUT /v1/users/{user_id}
+
+全量替换一个人的档位四格（`display_name` / `role` / `status` / `primary_dept_id`）。
+2026-12-16 步 C' 落地，是**写停权那一刻撤销全部现役会话**这件事在全仓的第一个兑现点
+（此前它挂在「等 P7 通讯录那轮」，而那轮已于 2026-12-15 换成自建名册这一轮）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（`unchanged` 也是 200——「一字未改」不是错误）
+
+```bash
+curl -si -X PUT localhost:8000/v1/users/12 \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
+  -d '{"display_name":"陈","role":"member","status":"left","primary_dept_id":3}'
+```
+
+请求体字段：**四格全部必填**。省略任何一格都是 422，这是判定而不是不便——
+一发只带 `{"display_name": "张三"}` 的请求会把那个人**静默降成 `member` 并静默激活**。
+`null` 是合法值，缺键不是（钉住这一条的是
+`tests/test_api_roster.py::test_the_put_body_needs_every_one_of_its_four_fields`）：
+
+| 字段 | 类型 | 语义 |
+| --- | --- | --- |
+| `display_name` | string \| null | ≤128 字；`null` 清空 |
+| `role` | string | 五档之一；**变了才算改角色**（见下面第三条口径） |
+| `status` | string | `active` / `disabled` / `left` |
+| `primary_dept_id` | int \| null | `null` 清空主部门 |
+
+八个键与 `POST /v1/users` 同名同序，差别只在 `result` 取 `updated` / `unchanged`，
+以及 `sessions_still_active` 真的会给出数（三档语义见下面第二条口径）。
+回显的是**回读**出来的库内值，不是提交值。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `updated`（写掉了至少一格）/ `unchanged`（四格加推导出的 `left_at` 一字未改）——**两者都是 200** |
+| `user_id` | int | 回显坐标 |
+| `username` | string | **原样回显，因为这一发碰不到它** |
+| `display_name` | string \| null | 写完的现值 |
+| `role` | string | 写完的现值 |
+| `status` | string | 写完的现值 |
+| `primary_dept_id` | int \| null | 写完的现值 |
+| `sessions_still_active` | int \| null | 与 POST 那一发不同，这里**会有数**：`null` 表示这一发没做撤销，见下面第二条口径 |
+
+七条口径：
+
+- **碰不到 `username`，也碰不到 `password_hash`**。改名会让历史审计指向错的人；口令的建立与修改
+  是独立一格（`POST /v1/users` 建的时候写一次，此后没有任何通路再写它——想改只能直接写库）。
+  所以响应字段表里也不出现这两列。
+- **`sessions_still_active` 的三档**：`null` = 这一发**没做撤销**（写完仍是 `active`）；
+  `0` = 撤销跑过且清干净；**非 0** = 撤销那一刻之后又有现役会话在场。最后一档是**结果读数而不是
+  「竞态已排除」**——它说的是「窗口里又有人登进来了」，要判的是「那发登录该不该被拒」，
+  而不是「撤销是不是漏了」。`unchanged` 那一支也可能回 `0`，读起来像「什么都没做但撤了票」，
+  这是刻意的（下面第四条）。
+- **不许改自己的 `role`，也不许把自己切到停权档** ⇒ 409（`self_change_refused`）。判据不是
+  「防误操作」这种软理由，而是一条会锁死通路的硬事实：`require_role_admin` 的放行集只有
+  `super_admin`，所以唯一的 super_admin 一旦降级或停用，**整个租户再没有人能满足那道闸**，
+  而恢复它需要直接写 MySQL；停用还叠加第二层——他自己立刻登不进来（`services/auth/login.py`
+  停权那一支），连「让他自己改回来」都没有。两个条件不对称是有意的：`role` 只看**变了没有**
+  （super_admin 把自己写成 super_admin 是无操作，不该因为「这一格里有 role」就挡住），
+  `status` 只看**写完是不是停权档**（撤销自己不把管理员锁死：票已无效，而闸读的是 `user.role`
+  那一列，不看票）。
+- **撤销排在写之后，且不看 `changed`**。一个人已经是 `left` 时再 PUT 一次 `left` 会走到撤销那一支，
+  于是 `result=unchanged` 而 `sessions_still_active=0`——这是判定：判据是「写完他在不在停权档」，
+  不是「这一发改没改字节」。「改状态才撤销」会漏掉那类账面未动而票还活着的形状。
+- **`left_at` 由 `status` 推导，客户端不能直接写它**：那一列单独可写就会造出
+  「`status=active` + `left_at` 非空」这一行——读侧按四条痕迹停权，于是那个人**永远登不进来而界面
+  显示在职**。让它只能被推导，这一格在 API 面上就不存在。三档推导是：`left` ⇒ 库里为空时写现在，
+  非空则**保留原时刻**（离职日期是事实，重放一次不该把它推到今天）；`disabled` ⇒ **不碰**它
+  （停用是可逆档，而 `left_at` 的语义是离开组织的时刻）；`active` ⇒ **清成 `null`**
+  （写回在职就是把「离职时刻」这个事实撤掉，留着它读侧仍按四档停权，就成了
+  「界面在职、四档已停」那种最坏的形状）。`left_at` 的变化本身也算进 `changed`，
+  所以「status 一字未改而 left_at 从空变成有值」那一发回的是 `updated`。
+- **撤销写入的 `revoke_reason` 由 `status` 推导，客户端不能指定**：`left` ⇒ `departed`、
+  `disabled` ⇒ `disabled`（第三个取值 `logout` 只有登出端点写）。这一格是那一列的**唯一选档地点**，
+  写歪一档的症状是合规回看时「因离职被撤」与「被停用」长成同一种——规矩 10 说的「码之间不许互相
+  顶替」。`user_session.revoke_reason` 今天**没有 HTTP 读端**（不做「一人多端会话列表」），
+  所以它只对直接查库的运维可读。
+- **回读而不是回显**（规矩 12 的「不信 rowcount」在这一层的形状是「连改了几格都不从内存推」）。
+  `resolve_user` 取的是 `FOR UPDATE`：锁挡得住「别人同时改」，挡不住「别人已经改完」，
+  所以末尾仍要回读。**真库那侧的锁与串行化本步未量**（替身级上 `FOR UPDATE` 是 no-op）。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（五档）；或角色闸的三种下场。**改角色时是 `require_role_admin`（只认 `super_admin`）拒的**，话术与前者逐字相同 |
+| `404` | `not_found` | `user_id` 不存在 / 属别的租户 / 已软删，**三者同句**。软删按「不存在」处理是判定（本步没有写 `deleted_at` 的通路，而对着一个墓碑做 PUT 会写出一个「账面存在、四处读不到」的人） |
+| `409` | `conflict` | 两种：`self_change_refused`（改自己的 `role`，或把自己切到停权档）；`closure_self_row_missing`（`primary_dept_id` 那一行缺闭包自反行） |
+| `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节）。pydantic 侧带 `meta.problems`：四格任一**缺键**（PUT 没有默认值，见上面入参段）；`role` / `status` 不在成员内；`display_name` 非串或超 128；`user_id` 读不出整数；`primary_dept_id` 非整数。服务层侧不带 `meta`：`user_id ≤ 0` 或超 BIGINT（`UserIdPath` 的 `gt=0/le=BIGINT` 其实已在 pydantic 挡掉，服务层那一支是给 CLI 的下游闸）；`primary_dept_id ≤ 0` 或超 BIGINT；`primary_dept_id` 指向本租户外或已软删的部门（**引用不可用是 422，路径坐标读不到才是 404**） |
+| `500` | `internal_error` | 未知异常 |
+
+库里 `role` 或 `status` 落在枚举成员外时，`resolve_user` 回的是**那个脏串本身**（窄读 + 原样回显，
+同 `GET /v1/users`）。它因此不会被这一发当成「没改」：脏值与任何合法值都**不等**，
+所以必须走角色闸——**fail-closed 而不是顺手认不出就算通过**，后者等于让一行脏数据把设角色的闸绕开。
+
+### GET /v1/users/{user_id}/departments
+
+读一个人归属于哪些部门，外加他的主部门。2026-12-16 步 C' 落地，是
+`department_membership` 的第一枚读者（那张表此前只有 `build_closure` 一类的测试写法碰过）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（没有任何归属也是 200 + `departments: []`）
+
+```bash
+curl -si localhost:8000/v1/users/12/departments -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+三键，且**没有 `meta`**——这一发不分页，上界由写端那侧的 100 保证。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `user_id` | int | 回显坐标 |
+| `primary_dept_id` | int \| null | 来自 `user.primary_dept_id`，**不来自边表** |
+| `departments` | array | 归属元素，按 `department_id` **升序** |
+
+每个元素四键：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `department_id` | int | 部门坐标 |
+| `name` | string | 部门名 |
+| `level` | int | 深度，顶级为 1 |
+| `is_primary` | bool | **渲染期从 `user.primary_dept_id` 现推**（`entry.department_id == primary_dept_id`），与 `department_membership.is_primary` 那一列**无关**——那一列今天没有任何写者，它的形状与去处写在 `.claude/rules/acl.md`。在这里把它算出来而不是存过去，是为了让「主部门」在全仓**只有一个真值来源** |
+
+三条口径：
+
+- **不设角色闸**，与两枚列表读端同一裁决，但这一枚交出的不是「有谁」而是
+  「这个人属于哪些部门」——**一张个人画像**。今天接受它的理由是界面上的「编辑归属」弹窗本来就要
+  先读后写（没有读端就无法提交一份合法的替换集合）；把读关掉会让 PUT 变成只有管理员能安全调用的
+  端点，而那与角色闸已经给它的定位重复。收紧时改 `services/roster/memberships.py` 那句加本节。
+- **这一发取的是 `resolve_user` 的 `FOR UPDATE`，不是普通读**。判定而不是顺手：锁住锚点行以后，
+  返回的「集合」与「主部门」来自同一瞬时，而这正是 PUT 要比对的两样东西——读端给出两份不同瞬时的
+  快照，等于把一处不对称做成一次竞态而不是一个事实。代价点名：一枚 GET 会挡住在飞的那次 PUT
+  （同一个人），名册是低 QPS 面所以接受。**另一半代价替身级看不见**：`FOR UPDATE` 在 SQLite 上是
+  no-op，所以这层串行化只有真库读数能证（规矩 13），**本步未量**。
+- **不判部门活**。边指向软删部门今天是不可达形状（本步没有删除部门或人的通路），
+  真做删除时这一行要一并判「墓碑边是过滤掉还是标出来」——登记在同轮台账。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（五档，见错误码表 `permission_denied` 行） |
+| `404` | `not_found` | `user_id` 不存在 / 跨租户 / 已软删，三者同句（与 `PUT /v1/users/{user_id}` 同一个 `resolve_user`，同一句话） |
+| `422` | `validation_failed` | `user_id` 非正整数或超 BIGINT |
+| `500` | `internal_error` | 未知异常 |
+
+### PUT /v1/users/{user_id}/departments
+
+整批替换一个人的部门归属。2026-12-16 步 C' 落地，是 `department_membership` 的**第一个写者**。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（集合本就等于提交值时回 `unchanged`，仍是 200）
+
+```bash
+curl -si -X PUT localhost:8000/v1/users/12/departments \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 9' -H 'content-type: application/json' \
+  -d '[3, 7]'
+```
+
+**请求体是一个裸 JSON 数组，不是对象**（`{"department_ids": [3, 7]}` 会 422——那一格在
+`tests/test_api_roster.py::test_the_membership_body_is_a_bare_list_not_an_object`）。
+数组元素是 `api/fields.py:RequestId`（`strict=True` + `gt=0` + `le=BIGINT`），所以 JSON 布尔
+`true` 与字符串 `"3"` 都在 pydantic 就被拒（`strict=True` 挡的是这一族最安静的形状：
+Python 里 `True == 1`，非严格模式会把「把这个人挂进部门 1」写成 `true`）。
+顶层 `max_length=MEMBERSHIP_MAX`（=100）：超限整批拒，不夹取。**这枚常量 2026-12-16 交付前复核
+搬进了 `services/roster/memberships.py`**（原为 `api/roster.py` 的模块私有 `_MEMBERSHIP_MAX`）——
+步 D' 的 CLI 绕过 pydantic 直接调服务层，判据只住在 HTTP 半边就等于没有；服务层自己也在
+`replace_user_departments` 开头再判一次，两次判的是**提交进来的原始条数**而不是去重后的集合大小
+（`[1,1,…]` 一百次去重成一条，而付成本的是语句条数）。`tests/test_api_roster.py` 用 `is` 钉两侧同源。
+
+六个键；下面那张表之后再说「三个集合全部来自写后的回读」这件事。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `result` | string | `replaced` / `unchanged` |
+| `user_id` | int | 回显坐标 |
+| `department_ids` | array | 替换**之后**库里真有的那一组，升序 |
+| `added` | array | 本次新增的坐标，升序 |
+| `removed` | array | 本次删掉的坐标，升序 |
+| `primary_dept_id` | int \| null | 主部门原样回显——**这一发不碰它** |
+
+`department_ids` / `added` / `removed` 三个集合全部来自**写之后的回读**，不是提交值的集合运算
+（规矩 12「不信 rowcount」在这一层的形状）。所以 `unchanged` 那一支回的是同一组数而 `added` /
+`removed` 为 `[]`。
+
+四条口径：
+
+- **守卫次序：角色闸 → 条数上界 → 部门集合判活 → 人坐标 → 才碰写。** 先判部门集合再解析人是刻意的：
+  那一步只摸 `department` 表，不透露「这个 `user_id` 在不在」，所以非管理员拿一个不存在的用户
+  加一个不存在的部门，得到的仍是 403 而不是 404。上界排在角色闸**之后**、判活**之前**：
+  非管理员必须先拿到 403（否则这一发变成一台「猜对角色就免检」的机器），
+  而上界不需要读库，把它放在判活后面就是「先付十次点查再告对方提交太长」。
+- **空数组 = 清空全部边**，是合法提交而不是 422。整批替换没有「部分成功」这一档：删与插在
+  同一次 flush 里，提交点归 HTTP 层的 `get_session`。
+- **清空归属 ≠ 收权。** 读侧（`services/acl/principals.py`）把 `user.primary_dept_id`
+  **无条件并入**主体集，不看边表。所以把一个人的边清空而留着主部门那一格，他仍然按主部门拿到
+  那一批文档的可见性。这一处不对称在界面上必须说出来，否则「移出所有部门」在管理员眼里就是
+  「他再也看不到东西」——而那是错的。
+- **改名册零 ACL 作业派发**，与 `services/acl/grants.py` 同事务排 `ACL_RECOMPUTE` 逐字相反。
+  理由与建部门那一发同一条，也共用那里那条**改口**：不派发不等于不上效——
+  主体集查询期现算，边的集合一变，下一次检索就是新形状。在册的那一半是「没有缓存可失效」，
+  账写在 `.claude/rules/acl.md`「名册写端不派发」那一节，本步只兑现写端。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（五档）；或 `require_roster_admin` 的三种下场，各自同句而两族不合并 |
+| `404` | `not_found` | `user_id` 不存在 / 跨租户 / 已软删，三者同句 |
+| `409` | `conflict` | ①提交集合里某个部门在 `department_closure` 中缺自反行（`closure_self_row_missing`）——坐标是对的，库里那一行是坏的；②**回读发现边没有整批落库**（`membership_edges_not_applied`，`detail.department_ids` 给出缺的那几个）。第二支是 2026-12-16 交付前复核新加的：原先这种情形只记一条 warning 并回 200 `replaced`，而规矩 12 说的是「回读再判定」——读了不判等于没读，症状是端点说改成了、库里没有那条边。两支不合并是规矩 10：`reason` 分开，运维才知道该去修闭包行还是该去查这次 flush 为什么没落 |
+| `422` | `validation_failed` | 体不是数组；元素非严格正整数（布尔 / 字符串 / 0 / 负数 / 超 BIGINT）；数组超过 100 项；集合里任一部门在本租户不存在或已软删（**报的是最小的那个坏 id**，一次提交挂十个部门、其中两个坏，调用方要的是「改哪一个」） |
+| `500` | `internal_error` | 未知异常 |
 
 ### GET /v1/whoami
 
@@ -1295,18 +1856,21 @@ curl -si -X POST localhost:8010/v1/search \
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档两个头里缺任一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `422` | `validation_failed` | 头值不是纯 ASCII 十进制正整数、超 64 位、超 BIGINT |
-| `403` | `permission_denied` | 此人不存在 / 属于另一租户 / 已软删 / 状态认不出 |
+| `403` | `permission_denied` | 此人不存在 / 属于另一租户 / 已软删 → 句一；已离职或停用 / 库里 `status` 的值认不出 → 句二 |
 
 401 的两种下场话术**不同**（「请求未携带身份标识」指向客户端，「身份来源未启用」指向部署），
-而 403 的四种下场话术**逐字相同**（不可枚举）。这条不对称是刻意的。
+而 403 的身份层只有**两句**：同一句内部逐字相同（那几档因此不可分辨），句与句之间分得开
+（理由与两句的原文在错误码表 `permission_denied` 行）。
+**2026-12-16 交付前复核改口**：本行原先写「四种下场话术逐字相同」，且上面那格漏了「已离职或停用」——
+`whoami` 是这一族最常被拿去冒烟的端点，那张表因此少报了一整档。这条不对称仍是刻意的。
 
 ```bash
 # 默认配置下这一发必定 401
-curl -si -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8010/v1/whoami
+curl -si -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8000/v1/whoami
 
 # 开开关之后（只在网关之后这样做）
 IDENTITY_SOURCE=trusted_headers curl -si \
-  -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8010/v1/whoami
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' localhost:8000/v1/whoami
 ```
 
 ## 自动生成的文档
@@ -1379,14 +1943,48 @@ IDENTITY_SOURCE=trusted_headers curl -si \
   **这一格没做的**（逐项，别读成已缓解）：
   **限流**没有——`POST /v1/auth/login` 每次约 74ms CPU（本机读数，生产机未量），
   约 13 QPS 就能吃满一核，所以换用 `session` 档的部署有一条硬前置：进程与界面都不得直接暴露公网，
-  而这句话今天在代码里只有一处载体（装配期那条 warning）；**口令的建立与修改**没有——
-  `user.password_hash` 是可空列，而**建号通路要等步 D' 的 `processes/bootstrap.py`**，
+  而这句话今天在代码里只有一处载体（装配期那条 warning）；**改口令**没有通路——
+  `POST /v1/users` 建号时写一次 `user.password_hash`（同日步 C' 是该列的第一个写者），此后
+  没有任何端点再写它，忘了口令只能由运维直接写库；**建第一个账号**也没有通路——
+  那枚端点自己要求 `kb_admin`，而 `super_admin` 只能由**还没交付的步 D' CLI** 落，
   所以 `README.md`「端到端冒烟」那一节照抄仍不通（库里没有 `tenant` / `user` / `knowledge_base` 三行）；
-  **写停权那一刻撤销全部现役会话**没有（步 C' 的名册写端）；会话刷新、一人多端会话列表、
+  **写停权那一刻撤销全部现役会话已于同日步 C' 兑现**（`### PUT /v1/users/{user_id}`，
+  挪位置的两条理由写在上面登录那一节）；会话刷新、一人多端会话列表、
   `__Host-` cookie 前缀、`Secure` 与 `session` 档的跨字段约束都**判定为不做**，理由各自写在
   `src/kb/services/auth/` 与 `src/kb/core/config.py` 的注释里。
   **真依赖读数也没有**：步 B' 的验收只到替身级，`session` 档在真 MySQL + 真 HTTP 上的整条串链
   （建租户 → CLI 建管理员 → 登录 → 授权 → 召回 → **登出后立刻召不回**）属本轮收口那一格
+- **自建组织名册已交付**（2026-12-16 P7 第二轮步 C'：`services/roster/` 三包 + 上面那七枚端点，
+  是 `department` / `department_closure` / `department_membership` 三张**此前零写者**的表的第一批生产者）。
+  **这一格没做的**（逐项，别读成已缓解）：
+  **改名册不派发任何 ACL 作业**——判据必须按**调用式**扫：
+  `grep -rn "dispatch_acl_change(" src/kb/services/roster/` 现量 **0**。
+  **2026-12-16 交付前复核改掉的是判据而不是结论**：本句原先给的命令是不带括号的裸名扫，
+  而它在 `services/roster/` 里命中两处——两处都在 `departments.py` 与 `memberships.py` 的
+  docstring 里讲「为什么不派」，于是那条命令**量出的永远不是它声称在量的东西**（结论一直是对的，
+  判据是坏的）。这是规矩 25 那族「计数句的判据必须与结论同形」在本轮的第三发，
+  也是 A'-3f 那条「按名字扫扫不到只提旧对象的句子」的反向形状：**散文会给自己造出假阳性**。
+  这一条**本句初稿还写反过一件事**：它当时写成
+  「挂进某部门不会让已索引文档的主体集变化，要等下一次重算才追上」，而那是把「不派发」读成「不上效」。
+  实际机制是**主体集在查询期现算**（`retrieval/principals.py:principals_for_user` 每次现算闭包），
+  名册改的正是它的输入，所以挂进去与移出来**都当场对上一次的检索生效**，
+  没有「追了一半」的窗口。真正的在册代价是另一件：**今天没有主体缓存可失效**
+  （`CacheScope` 四档全仓零消费者），日后加那一格时必须同批回来接 `cache_scope`——
+  口径的 canonical 在 `.claude/rules/acl.md`「名册写端不派发」那一节；
+  **没有删除通路**——`department.deleted_at` 与 `user.deleted_at` 到本步结束时仍**零生产写者**
+  （上面七枚端点只读这两列），所以「移出名册」今天只能写成 `status=left`，
+  而 `username_reserved_by_deleted_user` 那一支 409 从 HTTP 面**不可达**（只有历史行或手工写库
+  能造出墓碑），这是可达性说明不是缺陷；
+  **部门树只交平铺列表**——没有祖先路径、没有子树、没有 `total`，`parent_id` 是唯一的形状信息，
+  界面要画树得自己按 `parent_id` 拼（分页 + 树两件事同时做好属下一格）；
+  **归属的入参是裸 id 数组**，`department_membership.is_primary` 那一列仍无写者（主部门只住在
+  `user.primary_dept_id`，全仓单点），列与口径的去处登记在 `.claude/rules/acl.md`；
+  **`pepper` 从哪取本步不判**——计划把「判 `phone_digest` / `email_digest` 的 pepper 来源」排进 C'，
+  而名册的写端**不收这两列**（见上面 `GET /v1/users` 那条），所以那条裁决的兑现方换成
+  「真要写 PII 的那一格」（P8 界面或独立的画像端点），今天 `core/crypto.py` 在 `src/` 里仍零 import；
+  **真库档只到语句形状**——`tests/test_roster_mysql.py` 证的是唯一键、锁与枚举窄读落在真 MySQL 上，
+  而名册 × 授权的竞态、`FOR UPDATE` 在真库上对「同一个人」的串行化、整条 CLI → 登录 → 名册 →
+  授权 → 召回的串链全部属本轮收口那一格
 - 反馈、审计查询、metrics 端点
 
 ## 门禁
@@ -1414,6 +2012,13 @@ AST 侧 37 个码，只跑 `tests/test_api_docs.py` 时可见 29 个（盲区 8 
    仍来自真响应，不是在测试里抄清单），
    且那张「请求形状表」（`_CALLS`）的键集与运行时路由树**同集**——少了后一句，
    加端点却不补 `_CALLS` 会让第 4、5 两条安静地跳过它，门禁比的是缺一个端点的集合。
+   取键集的那句锚点走**逐字比对**（去空白后整行等于「`data` 字段：」），带括号补语的红话是
+   「该节没有 \`data\` 字段： 清单」——它说缺清单，不说「你的锚点写错了」，得回去读门禁；
+   表里第一列必须包反引号，否则当场「字段名没有按门禁用反引号包起来」。
+   于是同一张八键表在 `PUT /v1/users/{user_id}` 被**完整重写了一遍**——那是门禁逼出来的重复，
+   不是抄漏，改成「与 POST 逐字同一张表」会让第 4 条直接取不到表。
+   `_CALLS` 的体因此允许裸数组（`PUT /v1/users/{user_id}/departments` 的契约就是数组）：
+   把它包成 `{"department_ids": [...]}` 会让门禁拿到 422，而那正是第 5 条该抓的形状。
 5. 每节的 `- 成功状态码：`NNN`` 就是那一发真请求拿到的码。字段表比的是「有哪些键」，
    比不到码；而给写端点加 `status_code=201`（FastAPI 教程的默认写法）在字段表上完全看不出来。
 6. 三种信封形状各在「统一响应信封」一节展示过一次，且不多不少——`allowed` 取自

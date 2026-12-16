@@ -142,6 +142,24 @@ class _Live:
     借用 `document_id` 会让排在它后面的每一发（详情、列表、三枚授权）读到一个已软删的靶子，
     红话是「某端点的响应字段表与实际不符」，真相是夹具自相残杀。多 seed 一篇的代价只有一行。
 
+    `department_id` / `roster_user_id`（步 C' 起）是名册写端那五发的两个真坐标，形状与
+    `document_id` / `job_id` 完全同族：路径与体里的 id **必须真存在**，否则字段表那条会停在
+    404/422 上，红话说的是「响应字段表与实际不符」而真相是夹具没 seed 到。两格各有额外条件：
+
+    - `department_id` 额外要一行 `department_closure` 的**自反行**。`_live_levels` 分两支
+      （部门行不在 ⇒ 422，在但缺 `(d,d,0)` ⇒ 409 `closure_self_row_missing`），所以只建部门
+      不补闭包，`primary_dept_id` 那一格会稳定撞 409。测试替服务层写闭包不是偷懒——服务层的
+      补齐通路属 `create_department`，而本夹具**不走那枚端点拿坐标**（`_CALLS` 的前提是每发
+      独立可打，靠前一发的回执喂后一发正是上面 `raw_token` 那段在躲的次序依赖）。
+    - `roster_user_id` 是**被改的那个人**，不复用操作者自己：与 `victim_document_id` 同一条
+      先例——同一份夹具被两条断言逐端点共用，改自己的档位行会把后面对 `user.role` 说话的
+      每一发（三枚授权端点的角色闸）都换成另一个前态。多 seed 一行的代价同样是一行，
+      而 `_refuse_self_change`（409）那一支因此根本不需要在门禁里绕。
+      操作者给的是 `kb_admin`：名册写端读的 `require_roster_admin` 放行 `kb_admin` /
+      `super_admin` 两档，所以过得了这道闸，又不会顺手满足「设别人角色」那枚只认
+      `super_admin` 的闸——后者由 `_CALLS` 里的 `role` 取值绕开（回显目标当前角色即不算改
+      角色），判据写在 `users.py:update_user`，行为用例属 `test_api_roster.py`，不在门禁里测。
+
     `raw_token` / `csrf_token`（步 B' 起）是**夹具自己签的一张现役会话票**，不是登录端点的回执。
     为什么不「先打一发 login、拿它的 Set-Cookie 去打 logout」：那会让 `_CALLS` 里的一个条目依赖
     另一个条目的**执行结果**，而这张表的前提是「每发各自独立可打」——两条断言按同一序各跑一遍，
@@ -158,6 +176,8 @@ class _Live:
     document_id: int
     job_id: int
     victim_document_id: int
+    department_id: int
+    roster_user_id: int
     raw_token: str
     csrf_token: str
 
@@ -198,6 +218,13 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             dedupe_key="acl_recompute:apidocs",
             document_id=int(document.id),
         )
+        # 名册那一族的两个真坐标。部门必须**连闭包自反行一起 seed**：`_live_levels` 把
+        # 「部门行不在」翻成 422、把「在但缺 `(d,d,0)`」翻成 409 `closure_self_row_missing`，
+        # 只建部门不补闭包，`primary_dept_id` 那一格会稳定撞后者。目标人给 `member` 档——
+        # 门禁那发 PUT 回显同一个 `role`，于是走不上只认 `super_admin` 的角色闸。
+        dept = f.make_department(session, tenant, "研发")
+        f.build_closure(session, dept, [])
+        target = f.make_user(session, tenant, "roster-target", role=UserRole.MEMBER)
         # 登出那一发要一张**现役**票才有撤销可言。`issue_session` 只 flush（规矩 5：服务层不提交），
         # 所以坐标在同一事务里取得到，与上面那枚 `job.id` 同一写法。
         issued = issue_session(
@@ -214,6 +241,8 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         document_id = int(document.id)
         job_id = int(job.id)
         victim_document_id = int(victim.id)
+        department_id = int(dept.id)
+        roster_user_id = int(target.id)
 
     # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
@@ -256,6 +285,8 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             document_id=document_id,
             job_id=job_id,
             victim_document_id=victim_document_id,
+            department_id=department_id,
+            roster_user_id=roster_user_id,
             raw_token=issued.raw_token,
             csrf_token=issued.csrf_token,
         )
@@ -645,6 +676,13 @@ _DOC_BODY = "# 差旅制度\n\n国内出差需提前一周申请。\n".encode()
 #: 用这个 id 也**证不到**「撤销真删了行」，那条判据在 `tests/test_api_acl.py`。
 _ABSENT_GRANT_ID = 4_000_000_001
 
+#: `POST /v1/users` 那一发的用户名与口令。**它们不是凭据，是请求形状的两个入参**：
+#: 库里落的是 scrypt 散列（`core/credentials.py`），而本文件的断言只读回执的键集与状态码。
+#: 长度要过 `password_length_issue`（下界 12 是服务层判据，不是 pydantic 的），过短会停在
+#: 422 而字段表那条就红在夹具上。名字避开夹具 seed 的 `alice` 与 `roster-target`。
+_ROSTER_NEW_USERNAME = "roster-newcomer"
+_ROSTER_PASSWORD = "kb-apidocs-roster-pw"
+
 
 @dataclass(frozen=True, slots=True)
 class _Call:
@@ -668,7 +706,13 @@ class _Call:
     #: JSON 请求体。与 `data`（表单）分开而不是合成一个「体」字段：`httpx` 对两者走不同的
     #: 编码与 `Content-Type`，混用会让「这个端点收的是 multipart 还是 JSON」在门禁里看不出。
     #: 不叫 `json` 是为了不与文件顶部那个 `import json` 争读者。
-    body: Callable[[_Live], Mapping[str, object]] | None = None
+    #:
+    #: 返回值允许是**裸数组**（2026-12-16 步 C' 起）：`PUT /v1/users/{user_id}/departments`
+    #: 的契约就是「整批替换」，请求体是一个部门 id 的数组而不是一个对象，包一层
+    #: `{"department_ids": [...]}` 会把门禁打成 422 而文档写的是 200——那正是第 5 条断言
+    #: 存在的形状。类型写成联合而不是 `object`：读者要能看出「只有两种体」，
+    #: 第三种（标量）在本仓不存在，出现就该由 pydantic 拒。
+    body: Callable[[_Live], Mapping[str, object] | list[object]] | None = None
     #: 流式端点：这一发的契约字段住在帧里，不能按「响应体顶层 `data` 的键」取。
     #:
     #: 它存在的理由不是「SSE 很特别」，而是**键集的来源不同**——普通端点的键集是响应体顶层
@@ -789,6 +833,64 @@ _CALLS: dict[str, _Call] = {
         # 与上面那枚 `grant_id` 相反，这一格用的是**真存在**的 id：读端点没有「幂等缺席」那一档，
         # 编一个不存在的坐标只会拿到 404，字段表那条就红在夹具上而不是红在文档上。
         path_args=lambda live: {"job_id": live.job_id},
+    ),
+    # 名册那七发放在这里（不在表末）是为了让下面那条「DELETE 排最后」的判据继续成立：
+    # 它们全是新增或改一行名册档位，不 destroy 任何已有坐标的可见性。`PUT` 那两发改的是
+    # `roster_user_id` 那一行，与操作者 `user_id` 无关，所以不会把排在后面的三枚授权端点
+    # 的角色前态换掉（夹具注释里那条同族理由）。
+    "GET /v1/departments": _Call(method="GET", path="/v1/departments", identity=True),
+    "POST /v1/departments": _Call(
+        method="POST",
+        path="/v1/departments",
+        identity=True,
+        # 不传 `parent_id` = 建顶级部门（那一格的缺省**有语义**，见端点小节），于是这一发
+        # 不需要第二个真坐标，也不会因上面 seed 的部门被并发改名而抖。
+        body=lambda _live: {"name": "门禁建的部门"},
+    ),
+    "GET /v1/users": _Call(method="GET", path="/v1/users", identity=True),
+    "POST /v1/users": _Call(
+        method="POST",
+        path="/v1/users",
+        identity=True,
+        # 不填 `role`：默认值是 `member`，而**填了不等于默认值**就会走 `require_role_admin`
+        # （只认 super_admin）⇒ 403，字段表又会红在夹具上。`primary_dept_id` 同理留空。
+        body=lambda _live: {
+            "username": _ROSTER_NEW_USERNAME,
+            "password": _ROSTER_PASSWORD,
+            "display_name": "门禁建的人",
+        },
+    ),
+    "PUT /v1/users/{user_id}": _Call(
+        method="PUT",
+        path="/v1/users/{user_id}",
+        identity=True,
+        path_args=lambda live: {"user_id": live.roster_user_id},
+        # 四格全必填（PUT 不是 PATCH，省略即 422）。`role` 回显目标当前角色 ⇒ 不算改角色；
+        # `status` 给 `active` ⇒ 走不上停权撤销那一支，`sessions_still_active` 因此是 null，
+        # 而字段表比的是**键集**、null 不减键。
+        body=lambda live: {
+            "display_name": "门禁改过的人",
+            "role": "member",
+            "status": "active",
+            "primary_dept_id": live.department_id,
+        },
+    ),
+    "GET /v1/users/{user_id}/departments": _Call(
+        method="GET",
+        path="/v1/users/{user_id}/departments",
+        identity=True,
+        path_args=lambda live: {"user_id": live.roster_user_id},
+    ),
+    "PUT /v1/users/{user_id}/departments": _Call(
+        method="PUT",
+        path="/v1/users/{user_id}/departments",
+        identity=True,
+        path_args=lambda live: {"user_id": live.roster_user_id},
+        # 请求体是**裸数组**（整批替换没有别的形状可表达，见端点小节的入参段）。
+        # 元素必须是 JSON 整数：`RequestId` 带 `strict=True`，`"3"` 与 `true` 都在 pydantic
+        # 期就 422（那正是它存在的理由，见 `api/fields.py` 末段）。写成
+        # `{"department_ids": [...]}` 会被那一枚端点当场 422，而这一发要的仍是 200。
+        body=lambda live: [live.department_id],
     ),
     # 删除那一发刻意排在**最后**：这张表里其余各发要么只读、要么只新增，只有它会 destroy 一个坐标
     # 的可见性。放最后 + 用专用靶子（`victim_document_id`）是同一件事的两道保险——万一将来有人

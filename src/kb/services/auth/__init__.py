@@ -28,6 +28,11 @@ AST 闸，本包那一发住在 `tests/test_api_auth.py`。
 它的调用方是一发会提交的 200，属步 C'）与「按人列出全部现役会话」的读端。
 前者不写是因为写了也不落库（`login.py` 模块头第四条），后者不写是因为**读端一旦有了就会有人
 拿它当产品面**——同一族取舍见 `sessions.py` 模块头第 2 条与「不扩 `ClaimedJob`」。
+
+**2026-12-16 步 C'：上面那句只对「写这一段的那一刻」成立。** 批量撤销已随名册写端交付
+（调用方是 `services/roster/users.py` 的停权那一支），「按人列出现役会话」的读端仍未交付、
+理由没变。原句保留，因为「为什么当时不写」与「现在写了没有」是两件事——
+覆掉前者会让后来人以为那是一段没根据的谨慎。
 """
 
 from .audit import LOGIN_ACTION, LOGOUT_ACTION, record_auth_event
@@ -41,6 +46,7 @@ from .sessions import (
     issue_session,
     read_session,
     resolve_session,
+    revoke_all_active_for_user,
     revoke_session,
     token_digest,
 )
@@ -59,6 +65,7 @@ __all__ = [
     "read_session",
     "record_auth_event",
     "resolve_session",
+    "revoke_all_active_for_user",
     "revoke_session",
     "token_digest",
 ]

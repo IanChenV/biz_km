@@ -184,8 +184,13 @@ paths:
   钉住（参数表里没有 `client` / `bucket`）。「激活」这个名字很容易让人以为它顺手要翻索引。
 - **`replayed` 需要两个事实同时成立，且取自写前读。** `slot.is_active and pointer_before == version`
   ——只看 `is_active` 会把「上一轮只写了一半」说成重放，那一轮的指针就永远没人补了。判据一律是回读
-  而不是 rowcount（规矩 12）：`values(is_active=True)` 对一行本就 active 的记录，MySQL 报改变 0 行、
-  SQLite 报匹配 1，照计数判「重放」在两种方言上是两个答案而本机全绿。全局锁序是
+  而不是 rowcount（规矩 12）。此处原先写的是「`values(is_active=True)` 对一行本就 active 的记录，
+  MySQL 报改变 0 行、SQLite 报匹配 1，所以照计数判重放在两种方言上是两个答案」——
+  **那个方言归因 2026-12-16 步 C' 撤掉**：经本仓通路（SQLAlchemy 的 MySQL dialect 连接期硬 OR 进
+  `CLIENT.FOUND_ROWS`）两侧报的都是匹配数，那一次重放在本仓通路上同报 1，
+  **裸 `pymysql` 才报 0**，所以差别在管子而不在方言（机制与完整理由的 canonical 在
+  `rules/indexing.md`「结算不信任 rowcount」那一格）。**判据不变**：`replayed` 取自写前读，
+  因为计数无论报哪个数都不回答「这一轮有没有真做事」。全局锁序是
   `document → document_version`，与 `materialize_document_acl` 内部同序（两处都对该 document 行取
   `FOR UPDATE`，同事务重入安全）；反过来排会与并发跑动的 ACL 作业形成环形等待。
 - **那句「全局锁序」只有两元，未成文的另一半 2026-12-14 有了读数。** 外键全集（七条）与
