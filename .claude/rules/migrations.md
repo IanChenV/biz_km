@@ -277,6 +277,110 @@ select (select count(*) from information_schema.tables where table_schema=\"<DB>
 **这批数仍不随提交重跑**（破例两次不等于口径改了）。它的失效条件是明确的：任何一枚 `0007+`
 动到表/列/索引，或 `TenantMixin` / `OwnedMixin` 这类 mixin 改注释，上面那张表连同注释列那组数就要重算。
 
+**那句失效条件已于 2026-12-16 兑现**：`0007_auth_session` 加了一张表一列两索引一枚唯一，
+本节全部对象数因此过期，重算在下一节「0007 之后的库形状」。上面这张表与它的归因链**原样保留**——
+那是 2026-12-15 那次对拍的证据本体，改它等于用今天的库形状重写昨天的读数（`CLAUDE.md` 规矩 25 的分界）。
+同理，本节里「今天这 20 张表」「最宽是三枚并列的三列索引」两句**只在 0006 之后为真**，读的时候按日期锚点认。
+
+### 0007 之后的库形状（2026-12-16 步 B' 落地并现量）
+
+`0007_auth_session` 是本轮第一枚**加**对象的迁移（`0006` 是减），所以上一节那张表不是「少了一列」而是
+**整张口径过期**，且和上次一样**没有一条门禁为它变红**：0007 落地那一秒起 `make test` 就是绿的，
+`rules/*.md` 里没有任何闸读这批数。全仓唯一读它的是
+`tests/test_mainline_stack_server.py::test_the_database_under_test_is_the_migrated_one` 那四枚冻结字面量，
+而那个文件**默认 skip**（受四样真依赖门控）——于是「字面量已改口」不等于「真库复核过」，本次两样都做了。
+
+读数出处：scratch 库 `kb_p7r3`（真 MySQL 8.4，**从零 `alembic upgrade head`**——本仓第一次由测试驱动
+这件事，跑法与「指到主栈 `kb` 就 skip」那道护栏见 `tests/test_auth_mysql.py` 模块头），
+head = `0007_auth_session`。**21 张模型表逐张 `count(*)` 全为 0**、全库只有 `alembic_version` 有 1 行，
+所以这与上一节同一条件：纯 DDL 形状的读数，不含任何行。两栏口径沿用上一节的分法。
+
+**这批数在一次完整的 `downgrade base` → `upgrade head` 之后逐字复现**（22 / 256 / 110 / 141 / 32 / 24 /
+`0007_auth_session`，跑的是 `tests/test_migrations_mysql.py::test_downgrade_to_base_empties_the_database`
+那一发，前后各量一次）。所以它们不是「增量升上来才长这样」的形状——链中间那步留下的差异在这一族上不存在，
+这与步 L 那次「只有升、没有降」的读数是个区别。
+
+| 对象 | 仅模型表 | 含 `alembic_version` | 0006 之后（仅模型表） |
+|---|---|---|---|
+| 表 | 21 | 22 | 20 |
+| 列 | 255 | 256 | 244 |
+| distinct 索引 | 109 | 110 | 105 |
+| `statistics` 出行 | 140 | 141 | 134 |
+| 外键约束 | 32 | 32 | 31 |
+| CHECK 约束 | 1 | 1 | 1 |
+
+**每项差额都可点数**：
+
+- 表 +1 = `user_session`；列 +11 = 该表十列（库里回读的声明序与类型逐枚是
+  `id bigint` / `user_id bigint` / `token_digest varchar(64)` / `csrf_token varchar(64)` /
+  `expires_at datetime(6)` / `revoked_at datetime(6)` / `revoke_reason varchar(32)` /
+  `created_at datetime(6)` / `updated_at datetime(6)` / `tenant_id bigint`）+ `user.password_hash`
+  （`varchar(255)`、可空、零注释、零索引）。
+- 声明键 94 → **98 = 21 主键 + 60 `Index` + 17 `UniqueConstraint`**（0006 之后是 94 = 20 + 58 + 16），
+  增量是那四枚：主键、`ix_user_session_tenant_id`、`ix_user_session_user_id_tenant_id`、
+  `uq_user_session_token_digest`。**第一枚 `Index` 不是显式声明的**——它来自 `TenantMixin` 的
+  `index=True`（且那一列按 mixin 口径不建外键），把它读成「InnoDB 自动建的」会把 mixin 的声明算到 InnoDB 头上。
+- distinct 105 → **109 = 98 + 11**，那 11 枚自动索引的**点名清单与步 L / 0006 逐字相同**
+  （`select … where index_name like 'fk_%'` 仍返回 11 行）。库里**没有** `fk_user_session_user_id_user`
+  这枚索引：新外键被以 `user_id` 打头的那枚复合索引兜住了，这正是
+  `tests/test_auth_mysql.py::test_the_session_table_lands_with_the_documented_keys` 那条读数。
+  **反过来也成立**：复合索引写成 `tenant_id` 打头功能一样，代价是库里多出一枚自动索引、
+  distinct 的增量从 +4 变 +5，而「外键 = 自动 + 被兜住」这条归因链会多一枚没人说得清来源的东西。
+- 外键 31 → 32 = **11 条自动 + 21 条被现成索引兜住**（0006 之后是 11 + 20）。
+- 两口径差额 29 → **31**：`140 - 109 = 31 = sum(seq_in_index - 1)`，多列索引 26 → 27。
+- **最宽档改口**：上一节那句「最宽是三枚并列的三列索引」连对象一起过期，0007 之后是**四枚并列**：
+  `user_session.ix_user_session_user_id_tenant_id`、`document_acl.uq_document_acl_document_principal`、
+  `acl_grant.uq_acl_grant_document_principal`、`document_acl.ix_document_acl_tenant_principal`。
+  三列仍是最大值——四列那档自 `external_identity.uq_external_identity_scope` 随 0006 走掉后再无成员。
+- 注释列 23 → **24**，两侧同数（模型声明 24 / 库里 `column_comment<>''` 24），而这 **+1 不来自任何显式
+  `comment=`**：`user_session` 十列里只有 `tenant_id` 带注释，来源是 `TenantMixin` 按表复制。
+  上一节那条「数注释列时 mixin 会按表复制一遍」在这一步成了**唯一的**增量来源。
+
+判据命令（沿用上一节的口径，把库名换成 `kb_p7r3`；root 口令只从容器环境取，命令里只出现变量名）：
+
+```bash
+# 库侧：表 / 列 / distinct(表,索引) / statistics / 外键 / CHECK / 注释列（仅模型表那一栏）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select (select count(*) from information_schema.tables where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.referential_constraints where constraint_schema=\"kb_p7r3\"),
+       (select count(*) from information_schema.check_constraints where constraint_schema=\"kb_p7r3\"),
+       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" and column_comment<>\"\");"'
+
+# 库侧：多列索引数、最宽档、自动建的那些索引（三条独立读数）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select sum(c-1) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name) x;
+select count(*) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name having c>1) y;
+select table_name,index_name from information_schema.statistics where table_schema=\"kb_p7r3\" and index_name like \"fk_%\" group by table_name,index_name order by table_name;"'
+
+# 模型侧：与上一节同一个探针脚本，输出七项（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
+uv run python -c '
+import sqlalchemy as sa, kb.db.models as m
+from kb.db.base import Base
+t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
+print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
+      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
+      sum(u(x,sa.ForeignKeyConstraint) for x in t),
+      sum(1 for x in t for c in x.columns if c.comment))'
+```
+
+本轮新增三条**量具自身的假读数**（与上一节那三条同族，写下来免得下一位重踩）：
+
+- `count(distinct index_name)` 在本库量到 **89**，而 `count(distinct table_name, index_name)` 是 **110**：
+  按名去重把 21 枚同名 `PRIMARY` 压成 1 枚（InnoDB 的索引名按表唯一，不按库唯一）。上一节那批算术的口径
+  是**按 (表, 索引名) 去重**，拿 89 去对 105 会读成「索引少了 16 枚」。
+- 生成「逐表 `count(*)`」那串 SQL 时 `group_concat` 的默认上限 1024 会**静默截断**（语句返回码 0、
+  结果串看着像完整 SQL），要先 `set session group_concat_max_len`；本次截断点正落在半截表名上，
+  拿去跑才会变成语法错或 1146，而**不跑就看不出来**。
+- alembic 那一列叫 `version_num`：`select version from alembic_version` 得到的是 `ERROR 1054 Unknown column`，
+  不是答案（`select * from` 反而直接回 `0007_auth_session`）。
+
+**这批数仍不随提交重跑**，本轮累计**四次**破例（步 A'-2 的真库六发、步 A'-3a 的重算、
+步 B' 的真库八发与本节这批对象数），且四次都不是把口径改了。失效条件与上一节同一句，
+而 0008+ 会把它推得更远：步 C' 若动 `department*` / `user` 的键或列，distinct 与注释列那两格就要一起重算。
+
 ### ENUM 的取值序不在等价比对的射程内（2026-12-15 步 A'-1b 立）
 
 MySQL 的 ENUM 落库存的是**序号**，所以「既有取值的序号不许变」是物理契约，而双流等价比对**看不见**它：

@@ -167,16 +167,19 @@ class Settings(BaseSettings):
     # --- 身份来源：谁是「这个人是谁」的唯一决定者 ---
     # 默认 `disabled` 是**安全默认**而不是占位：开成 `trusted_headers` 等价于把身份交给网络边界
     # ——谁能往进程上打 `x-user-id` 谁就是那个人，而越权由 `principals_for_user` **正确地**展开出来，
-    # 响应完全正常，所以配错的那一侧不会有任何报错（`api/identity.py` 的头注释）。P7 接真登录时
-    # 换的是凭据来源，接缝不动。
+    # 响应完全正常，所以配错的那一侧不会有任何报错（`api/identity.py` 的头注释）。
+    # 那句「接真登录时换的是凭据来源、接缝不动」已在 2026-12-16 步 B' 兑现：`session` 档加在
+    # 同一个 `resolve_actor` 里，前两档的语义与告警一字未改，装配点与 `_unknown_user` 那条
+    # 不可枚举防线也没动——**加档不等于放开**，默认仍是 `disabled`。
     #
-    # 它是本轮唯一新增的字段，且名字刻意不含 `key/token/secret/access`：`tools/env_example.py`
+    # 它是 P6 第一轮新增的字段，且名字刻意不含 `key/token/secret/access`：`tools/env_example.py`
     # 的 `is_secret` 按名字 marker 判凭据，命中就把模板那一行清空，而这个字段必须带着默认值出现在
     # 模板里，否则 `cp .env.example .env` 之后行为与代码默认不一致（那条事故已记在 CLAUDE.md）。
     # 可选值由 `Literal` 本身挡（填错的值是 pydantic 的 `ValidationError`，进程起不来，
     # 比「认不出来就当关着」好）——不做 `bool` 是有意的：将来接真登录时会多出第三种来源，
-    # 那时 `True/False` 要重新解释，而枚举直接加一员。
-    identity_source: Literal["disabled", "trusted_headers"] = "disabled"
+    # 那时 `True/False` 要重新解释，而枚举直接加一员。**那一天就是 2026-12-16 的步 B'**：
+    # 第三档 `session` 落地，兑现的正是上面那句预留。
+    identity_source: Literal["disabled", "trusted_headers", "session"] = "disabled"
     # 这里**曾经**有六项 `wecom_*`（corp_id / agent_id / corp_secret / contact_secret /
     # callback_token / callback_aes_key），是企业微信登录、通讯录同步与回调三件事的凭据面。
     # 2026-12-15 三家 IM 整族作废后它们没有任何读取方（`settings.wecom_` 全仓零命中），
@@ -184,6 +187,28 @@ class Settings(BaseSettings):
     # 是因为 `.env.example` 由 Settings 反向生成——老部署文件里那六行不会自己消失，
     # 而 pydantic-settings 默认忽略未知键，所以它们会**静默在场**：
     # 读起来像「还没接」，实际是「不再接」。
+
+    # --- 自建登录：会话的形状 ---
+    # 会话寿命（秒）。上界 30 天不是「够用就行」而是**有意的天花板**：这一列写进
+    # `user_session.expires_at`，而撤销只有三条通路（登出 / 登录期判停权 / 将来的离职重算），
+    # 一条挂 5 年的票等于把「撤销立刻可见」那笔本钱（步 R 量的真 standalone 窗口、步 AC 的墓碑）
+    # 靠 TTL 重新借出去。下界 `gt=0` 挡的是「配成 0 或负数 ⇒ 每发请求都过期」——
+    # 那种配错的症状是「登录成功但下一发就 401」，与「接缝没开」同形，最难归因。
+    # 命名规避 `key/token/secret/access`：见上面 `identity_source` 那条同族理由
+    # （`tools/env_example.py:SECRET_MARKERS` 按**子串**命中，`_TTL_TOKEN_SECONDS` 一类会中招）。
+    auth_session_ttl_seconds: int = Field(default=8 * 3600, gt=0, le=30 * 86400)
+    # Cookie 的 `Secure` 位。**默认开**：关掉它的唯一正当场景是本机 http 冒烟，
+    # 而那个场景下关掉它不会让任何测试变绿——它是给部署留的逃生门，不是给开发的默认值。
+    # 反向的坏配置（跑在 http 上却忘了关这一位）会表现成「登录接口 200 但浏览器从不回传
+    # cookie」——浏览器直接拒收带 `Secure` 的票，症状落在运行期而不是配置期，
+    # 所以默认值只能取安全那一侧，把逃生门留给显式声明。
+    auth_cookie_secure: bool = True
+    # 这两个字段**没有配套的跨字段校验**（规矩 23 说「跨字段矛盾在 Settings 构造期拒」，
+    # 这里没有矛盾可拒）：`ttl` 的界由 `Field` 表达，`session` 档不依赖任何「非它不可」的配置项——
+    # `auth_cookie_secure=False` 与 `identity_source=session` 同时出现是一个能跑的部署
+    # （内网 http），不是一个自相矛盾的进程，所以它归「部署口径」而不归构造期闸。
+    # 反过来，若将来给会话加「刷新窗口必须小于 TTL」这类配套项，那条**必须**是
+    # `model_validator` 而不是服务层 if——worker 侧的失败没有「这是运维配错」的形状。
 
     @field_validator("log_level")
     @classmethod

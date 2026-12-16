@@ -1,11 +1,14 @@
 """请求身份的唯一接缝：HTTP 请求 → `PrincipalView` → `ActorContext`。
 
-全仓只允许这一处把「一次 HTTP 请求」翻成「谁在问」。端点自己读 `x-user-id` 的后果不是重复代码，
+全仓只允许这一处把「一次 HTTP 请求」翻成「谁在问」。**唯一的例外是登录与登出**
+（`api/auth.py`）：登录发生在「谁在问」还没有答案的时候，挂上 `ActorDep` 会写出一个永远 401
+的登录端点。例外不是破例——它读 Cookie 走的还是本模块的 `session_cookie_of`，
+所以「一条凭据出现两次怎么办」这份判据仍然只有一份。端点自己读 `x-user-id` 的后果不是重复代码，
 而是**两处判据各自演进**：今天这里是「纯 ASCII 十进制」，明天某个端点写成「`int()` 转得了就行」。
 而 Python 的 `int()` 认全角数字——一个全角写法的「1」在它手里也是正常的 1，
 于是它进了主体集。两边都不报错，差别只在谁能召回什么。
 
-四条会在日后被写歪的口径：
+五条会在日后被写歪的口径：
 
 1. **`identity_source=disabled`（默认）一律 401，不看头。** 这个开关的安全含义是「谁能往进程上
    打 `x-user-id`，谁就是那个人」——越权由 `principals_for_user` **正确地**展开出来，响应完全正常，
@@ -13,7 +16,8 @@
    的防线。注意承重点是**那个默认值本身**而不是「传 disabled 的行为」——`config.py` 那一行被改动
    时，只有 `test_an_unconfigured_deploy_is_closed_by_default` 会红（变异复验 M1：把默认改成
    `trusted_headers`，带全头的请求直接拿到 200 和别人的主体集）。
-   P7 换真登录时换的是凭据来源，本接缝不动。
+   2026-12-15 步 A'-3c 把「接真登录时换的是凭据来源、本接缝不动」写成预留，那一天是
+   2026-12-16 的步 B'：第三档加在**同一个** `resolve_actor` 里，本条的语义一字未改。见第 5 条。
 2. **形状闸排在查询之前**，而不是之后。`principals_for_user` 对非正 id 报
    `PermissionDeniedError`（403，「主体标识不合法，拒绝展开权限」）。放它过闸的下场是把一个客户端
    写法问题说成权限问题，排查的人会去查授权而不是查网关——而且这一步已经烧了一次
@@ -27,6 +31,22 @@
 4. **401 与 403 不合并**（`core/errors.py:UnauthorizedError`）。同理，「缺头」与「开关关着」虽然
    同为 401，话术要分开：一个是运维改部署，一个是客户端没带凭据。反过来「跨租户」与「不存在」
    **必须**同句——区别只在我们看得见，而看见的人就能枚举。
+   `session` 档另加的那一句「会话凭据无效或已失效」与上面三句都不同形，因为它的修复动作
+   是第四种：**去登录**（既不是改部署、也不是补头、更不是找管理员）。
+
+5. **`session` 档不接受身份头，也仍然不判停权。** 两半各自对应一种写歪：
+
+   *前半*——加档不等于放开。这一档只读 Cookie，`x-user-id` / `x-tenant-id` 带上也不作数
+   （留一条 warning 而不静默忽略：那多半意味着有人以为部署还跑在 `trusted_headers` 上，
+   而它的症状恰好是「头带对了却 401」）。判据按**出现次数**那条（`_identity_value` 的顶号
+   面）在这里换成了 Cookie 名，见 `session_cookie_of`——**同一判据只有一份**，
+   登录端点与接缝共用它，两各写一份的下场是「登录认第一条、运行期认第二条」。
+
+   *后半*——**票现役不等于人还在**。一张在停权之前签发、既没过期也没被撤的票打到业务端点时，
+   本函数照旧只展开主体集，下场是 `principals_for_user` 的 403 而不是 401。所以 B' 之后
+   仍然没有「票一停权就当场失效」这回事，有的是「票还在也看不到东西」；那句
+   「撤销现役会话」落在**写停权的那一刻**（`services/auth/login.py` 模块头第四条、步 C'），
+   不在这条接缝里。把停权判据搬进接缝等于给第 3 条开特例，并开出第二份真值来源。
 
 归一化与拒收的分界照 ACL 主体标识那条（`services/acl/principals.py` 的定案 2）：语义无歧义的写法
 （两端空白、前导零）归一，有歧义或越界的（字母、全角数字、负号、零、超 BIGINT）当场 422。
@@ -53,11 +73,16 @@ from sqlalchemy.orm import Session
 
 from kb.core.config import Settings
 from kb.core.db_sync import SessionDep
-from kb.core.errors import UnauthorizedError, ValidationError
+from kb.core.errors import SessionExpiredError, UnauthorizedError, ValidationError
 from kb.core.logging import get_logger
 from kb.db.models.audit import IP_MAX_LENGTH, USER_AGENT_MAX_LENGTH
 from kb.db.models.common import BIGINT_SIGNED_MAX
 from kb.services.agent.context import ActorContext
+from kb.services.auth import (
+    SESSION_COOKIE_NAME,
+    SESSION_EXPIRED_MESSAGE,
+    resolve_session,
+)
 from kb.services.retrieval.principals import principals_for_user
 
 logger = get_logger(__name__)
@@ -88,12 +113,19 @@ _DISABLED_IDENTITY_MESSAGE = "身份来源未启用（IDENTITY_SOURCE=disabled�
 
 @dataclass(frozen=True, slots=True)
 class RequestMeta:
-    """一次请求的传输侧事实，为将来的写操作审计准备。
+    """一次请求的传输侧事实，供写操作审计取用。
 
-    **本轮已定义但零生产消费者**：唯一的端点 `whoami` 是读操作，不进 `audit_log`。留着它而不
-    「等用到再写」，是因为 `ip` / `user_agent` 两列已经在 `audit_log` 上（零迁移），真正缺的是
-    「从哪个对象取、超宽了怎么办」这份判据——接线那一天不必重新发现一次真库 1406。
-    这条欠账点名在 CLAUDE.md，不留白。
+    **第一个 HTTP 面的消费者是 2026-12-16 步 B' 的登录与登出**（`api/auth.py` →
+    `services/auth/audit.py:record_auth_event`）。此前这里是「已定义但零消费者」，那句欠账点名在
+    `CLAUDE.md` 与本文件的用例；本步划掉的是**这一半**——`ip` / `user_agent` 从此真的被写进库里。
+    另一半的措辞要留着写准：`audit_log` 在 B' 之前并非整表零构造点，
+    `services/agent/ledger.py:record_tool_traces` 早就在写它，但那张图**没有路由**
+    （台账 A'-3d 现量：`api/` 目录零 agent 路由 ⇒「图是活的、HTTP 面碰不到它」同时成立）。
+    所以「审计的第一个 HTTP 写者是登录」与「`audit_log` 有过非 HTTP 的写者」两句都真，
+    写成任一句单独的样子都会骗人。
+    当年「留着而不等用到再写」的理由仍然值得复述一遍：`ip` / `user_agent` 两列早就在
+    `audit_log` 上（零迁移），真正缺的是「从哪个对象取、超宽了怎么办」这份判据——
+    接线那一天不必重新发现一次真库 1406。
 
     `ip` 可为 `None`（ASGI scope 没给 client，如 Unix socket / 测试直接构造）：列本身可空，
     而空串在「按 IP 查是谁」的合规查询里会长得像一个真实的空值来源。
@@ -103,7 +135,14 @@ class RequestMeta:
     user_agent: str
 
     def audit_columns(self) -> dict[str, str | None]:
-        """摊平成 `audit_log` 的列名。写审计的那一轮直接 `**` 展开，不必再记一次列宽。"""
+        """摊平成 `audit_log` 的列名。写审计的那一轮直接 `**` 展开，不必再记一次列宽。
+
+        它的第一个也是今天唯一的消费者是登出那一发（`api/auth.py:logout`）。登录那一发**不走**
+        这里：它把两个值经 `authenticate(..., ip=…, user_agent=…)` 的具名形参交给服务层，
+        因为 `services/**` 的签名里出现一个 API 层的 dataclass 就是把分层方向倒过来。
+        键名由 `tests/test_api_identity.py` 反射 `AuditLog` 钉成**真列名**——
+        这条 `**` 展开的价值全在这个钉上：改名不红的写法是手拼两个 kwarg。
+        """
         return {"ip": self.ip, "user_agent": self.user_agent}
 
 
@@ -133,22 +172,89 @@ def request_meta(request: Request) -> RequestMeta:
     )
 
 
-def warn_trusted_identity(settings: Settings) -> None:
-    """开 `trusted_headers` 时在装配点留一句话。
+def warn_identity_source(settings: Settings) -> None:
+    """装配期为「开了哪一档身份来源」留一句话。
 
     它不挡误用（默认值已经挡了），它挡的是「知情之后仍然不留痕」：一次部署事件如果只在某个人的
     终端里出现过，半年后没人能回答「这个身份头是谁给的」。
+
+    **函数名从 `warn_trusted_identity` 改过**（2026-12-16 步 B'）：旧名字说的是
+    「我们信了客户端自报」，而 `session` 档信的是**我们自己签出去又读回来的行**，
+    那句警告的内容因此完全不同（不是「谁都能扮成别人」而是「这要求 https 与不可公网直连」）。
+    留着旧名会让读日志的人以为两档讲的是同一件事——这正是本函数存在的理由的反面。
+
+    `disabled` 那一句**故意不说**：默认值是绝大多数部署的终态，为它留一条 warning 的话，
+    这句话在每台机器上每天出现一次，然后就等于没有（同上面那句判断）。
     """
-    if settings.identity_source != "trusted_headers":
-        return
-    logger.warning(
-        "identity_source_trusted_headers",
-        identity_source=settings.identity_source,
-        tenant_header=TENANT_HEADER,
-        user_header=USER_HEADER,
-        detail="进程接受客户端自报身份：这等价于把身份交给网络边界，"
-        "必须部署在不可直接公网访问的位置，且入口网关负责覆盖这两个头",
-    )
+    if settings.identity_source == "trusted_headers":
+        logger.warning(
+            "identity_source_trusted_headers",
+            identity_source=settings.identity_source,
+            tenant_header=TENANT_HEADER,
+            user_header=USER_HEADER,
+            detail="进程接受客户端自报身份：这等价于把身份交给网络边界，"
+            "必须部署在不可直接公网访问的位置，且入口网关负责覆盖这两个头",
+        )
+    elif settings.identity_source == "session":
+        # 两枚**部署前提**而不是凭据值：`Secure` cookie 在没有 TLS 的入口上等于把会话票放进
+        # 明文 HTTP（`auth_cookie_secure` 的默认值挡的是忘了开，不是忘了部署），
+        # 而登录端点约 13 QPS 就能吃满一核（`core/credentials.py` 模块头第 4 条），
+        # 限流本轮不落——所以「不得直接暴露公网」今天只有这一行日志和一个默认值在守。
+        logger.warning(
+            "identity_source_session",
+            identity_source=settings.identity_source,
+            cookie_name=SESSION_COOKIE_NAME,
+            cookie_secure=settings.auth_cookie_secure,
+            ttl_seconds=settings.auth_session_ttl_seconds,
+            detail="运行期身份来自服务端会话：这要求入口走 https（否则 Secure cookie 不生效，"
+            "会话票会随明文 HTTP 出去），且进程不得直接暴露公网——登录是 scrypt 的 CPU 放大面，"
+            "本轮未落限流",
+        )
+
+
+def request_id_of(request: Request) -> str:
+    """中间件在装配点定下来那个串（`main.py` 写进 `request.state`）。
+
+    收成一处之前，它只在 `resolve_actor` 里以 `getattr(request.state, "request_id", "")`
+    的形式内联出现。步 B' 起 auth 的两枚端点也要写审计行，而**审计行的 `request_id`
+    必须与同一发请求的日志、响应头是同一个串**（`main.py` 为这件事写了一整段注释）——
+    两处各 `getattr` 一份，日后一处加了 `or uuid4()` 之类的兜底，就会出现
+    「同一个请求两条不相关的审计行」，而那是 `audit_log.request_id` 建索引的唯一理由失效的形状。
+    """
+    return str(getattr(request.state, "request_id", "") or "")
+
+
+def session_cookie_of(request: Request) -> str | None:
+    """取那一条会话 cookie；出现两次即 422；没有则 `None`。
+
+    **判据只有一份**：登录端点（撤哪一张）与本接缝（认哪一张）都调它。两处各写一份的下场
+    是「登录认第一条、运行期认第二条」——那比任何注入都安静，因为两半各自都是绿的。
+
+    不走 `request.cookies`：它是**一个字典**，同名会静默留一格，而且 starlette 只从
+    **第一个** `Cookie:` 头构造它（多个 `Cookie:` 头的后一半直接看不见）。两条都是
+    客户端可控的排序，症状是「我们认了排在前面的那一张」，与 `_identity_value`
+    数身份头次数挡的是同一件事。
+
+    这里**不判**票的真伪，只判「带了几条」：拿到的串交给 `resolve_session` 按摘要比对。
+    值本身也不做形状校验——一张被改过的票走到摘要就查无此行，回同一句话；
+    在这一层加正则会把「格式不对」与「库里没有」劈成两句，而那是本轮明确不要的差异
+    （`services/auth/sessions.py` 模块头第 5 条）。
+
+    切分只在一条前提下成立：我们签出的值是 `secrets.token_urlsafe` 的输出
+    （字母、数字、`-`、`_`），不含 `;` `=` `"` 与空白，所以不需要 `http.cookies.SimpleCookie`
+    那一套引号与转义。**换熵源或换编码要回来改这里**——那是一次会静默改变「哪一张票算数」的改动。
+    """
+    values: list[str] = []
+    for header in request.headers.getlist("cookie"):
+        for chunk in header.split(";"):
+            name, _, value = chunk.partition("=")
+            if name.strip() == SESSION_COOKIE_NAME:
+                values.append(value.strip())
+
+    if len(values) > 1:
+        # 不报次数也不报值：两者都是「我们读到了哪一条」的旁证，而 message 原样出到客户端
+        raise ValidationError("会话凭据出现多次，无法判定身份")
+    return values[0] if values else None
 
 
 def _identity_value(request: Request, header: str, missing_message: str) -> int:
@@ -156,7 +262,7 @@ def _identity_value(request: Request, header: str, missing_message: str) -> int:
 
     「出现多次」这条不是洁癖而是顶号面：`Headers.get` 取**第一个**匹配（2026-12-12 实测，
     fastapi 0.165.2 + starlette 1.10.0），所以客户端抢先塞一条 `x-user-id` 就能在网关**追加**
-    而不是覆盖时挑走身份。开关那句话（`warn_trusted_identity`）把「网关负责覆盖」当成部署前提，
+    而不是覆盖时挑走身份。开关那句话（`warn_identity_source`）把「网关负责覆盖」当成部署前提，
     而接缝自己不验证它——`whoami` 时代这只是看错计数，`POST /v1/documents` 起它会写进
     `document.created_by` 与 `owner_dept_id`，归属伪造事后不可追。判据按**次数**不按「第一条
     是否可解析」：出现两次就拒，哪怕第二条是垃圾。
@@ -185,31 +291,73 @@ def _identity_value(request: Request, header: str, missing_message: str) -> int:
     return value
 
 
+def _session_ids(request: Request, session: Session) -> tuple[int, int]:
+    """`session` 档的两个 id：来自**我们签出去又读回来的那一行**，不来自请求。
+
+    这两行是两个档位的**唯一实质差别**。`trusted_headers` 交出的 `(tenant_id, user_id)`
+    是客户端自报的，安全完全押在「网关覆盖那两个头」这句部署契约上；这里交出的是
+    `user_session` 表里某一行的两列，客户端能影响的只有一枚 256 位随机值的像。
+    下游（`principals_for_user`）看不出区别——这是刻意的：接缝的下游不该关心身份怎么来的，
+    否则「换一档来源」会变成一次跨层改动。
+
+    **身份头带上也不作数**，但要留一条 warning：`session` 档还在发 `x-user-id` 的请求，
+    多半是把「加档」读成了「放开」（`trusted_headers` 是永久网关契约，两档并存于配置里但不并存
+    于一次请求）。不静默忽略的理由同 `main.py` 那句「知情之后仍然不留痕」。
+    不回显头值：它是身份声明，而这条 warning 出到的是集中日志。
+    """
+    for header in (TENANT_HEADER, USER_HEADER):
+        if request.headers.getlist(header):
+            logger.warning(
+                "identity_header_ignored",
+                header=header,
+                identity_source="session",
+                detail="该档只认会话 Cookie：带身份头不会让人变成那个人。"
+                "若确实需要网关自报身份，那是 IDENTITY_SOURCE=trusted_headers，另一档",
+            )
+
+    raw = session_cookie_of(request)
+    if raw is None:
+        # 与「票查无此行 / 已撤销 / 已过期」同一句话（`services/auth/sessions.py` 模块头第 5 条）：
+        # 这一档**不用** _MISSING_IDENTITY_MESSAGE——那句指向网关，这一句指向登录页。
+        raise SessionExpiredError(SESSION_EXPIRED_MESSAGE)
+
+    found = resolve_session(session, raw_token=raw)
+    return found.tenant_id, found.user_id
+
+
 def resolve_actor(request: Request, *, session: Session, settings: Settings) -> ActorContext:
     """本次请求的身份。签名里没有 `ActorContext` 可绕过的入口：主体集只由库裁决。
 
     `request_id` 取的是**中间件已经定下来**的那个（`main.py` 写进 `request.state`），不在这里
     再造一个 uuid——否则一条请求的日志、响应头与审计行会各挂一个 id，而 `audit_log.request_id`
     是索引列，正是用来把它们串起来的。
-    """
-    if settings.identity_source != "trusted_headers":
-        # 不看头：`disabled` 的含义是「这个进程不接受任何自报身份」，而不是「优先用别的来源、
-        # 没有再退回头」。后一种写法会让一个未配真登录的部署悄悄接受头。
-        raise UnauthorizedError(_DISABLED_IDENTITY_MESSAGE)
 
-    tenant_id = _identity_value(request, TENANT_HEADER, _MISSING_IDENTITY_MESSAGE)
-    user_id = _identity_value(request, USER_HEADER, _MISSING_IDENTITY_MESSAGE)
+    三档的形状是 `if / elif / else` 而**不是「先试 cookie 再退回头」**：任何一种「退而求其次」
+    都会让一个没配真登录的部署悄悄接受自报身份（第 1 条与第 5 条各自的一半）。
+    `else` 那一句吃的是 `disabled`，也吃任何将来才出现的未知档位——**默认关**这个语义
+    由 fallthrough 而不是由「等于 disabled」实现，所以加第四档不会悄悄把它变成开。
+    """
+    source = settings.identity_source
+    if source == "trusted_headers":
+        tenant_id = _identity_value(request, TENANT_HEADER, _MISSING_IDENTITY_MESSAGE)
+        user_id = _identity_value(request, USER_HEADER, _MISSING_IDENTITY_MESSAGE)
+    elif source == "session":
+        tenant_id, user_id = _session_ids(request, session)
+    else:
+        # 不看头也不看 cookie：`disabled` 的含义是「这个进程不接受任何身份」，
+        # 而不是「优先用别的来源、没有再退回头」。
+        raise UnauthorizedError(_DISABLED_IDENTITY_MESSAGE)
 
     # 从这里开始不再判任何「身份事实」：存在性、租户归属、在职状态、闭包与标签，全部由这一次
     # 展开裁决（`_load_user` 的 403 与离职的同句文案是唯一的判据来源）。
+    # `session` 档同样不例外——一张现役票 + 一个已离职的人，走的是这一句的 403，不是 401。
     view = principals_for_user(session, tenant_id=tenant_id, user_id=user_id)
 
-    request_id = str(getattr(request.state, "request_id", "") or "")
     return ActorContext(
         tenant_id=tenant_id,
         actor_user_id=user_id,
         principal_view=view,
-        request_id=request_id,
+        request_id=request_id_of(request),
         session=session,
     )
 
@@ -219,6 +367,7 @@ def get_actor(request: Request, session: SessionDep) -> ActorContext:
 
     端点因此**拿不到**裸的身份头——它能拿到的只有 `ActorContext`。这是第 1 条「只有一处接缝」
     在类型层面的兑现：想绕过接缝，得先显式地去读 `request.headers`，那一行在 review 里看得见。
+    看得见的还有第 3 条：挂了这个依赖的端点**不会**再自己判「这个人在不在 / 离职了没」。
     """
     return resolve_actor(request, session=session, settings=request.app.state.settings)
 
@@ -232,7 +381,9 @@ __all__ = [
     "ActorDep",
     "RequestMeta",
     "get_actor",
+    "request_id_of",
     "request_meta",
     "resolve_actor",
-    "warn_trusted_identity",
+    "session_cookie_of",
+    "warn_identity_source",
 ]

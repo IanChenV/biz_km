@@ -14,8 +14,10 @@
 - **「跨租户」与「不存在」必须逐字同句**。这条断的是接缝**没有**加东西：一旦这里补一句
   `session.get(User, …)` 存在性检查，两种下场就有了可区分的响应，用户 id 就又能被枚举了。
 
-`RequestMeta` 在本轮是**已定义但零生产消费者**的（`whoami` 是读操作，不进 `audit_log`）。
-下面钉的是它的列宽钳制，为的是接线那一天不必重新发现一次「真库 1406」。
+`RequestMeta` 从步 B' 起**有生产消费者了**：`whoami` 仍是读操作不进 `audit_log`，但两枚 auth
+端点写审计（`api/auth.py`），所以列宽钳制从此是承重路径而不是预备件。
+下面钉的仍是它的列宽钳制与 `audit_columns()` 的键名——后者真撞 `AuditLog` 的列，
+在真库上的坏法是 1406 而不是报错。
 """
 
 from __future__ import annotations
@@ -266,20 +268,47 @@ class _WarningSpy:
         self.events.append((event, kwargs))
 
 
-def test_the_switch_warns_only_when_opened(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("opened", ["trusted_headers", "session"])
+def test_the_switch_warns_only_when_opened(
+    monkeypatch: pytest.MonkeyPatch, opened: str
+) -> None:
+    """两档各留一句、且各指向各的部署前提；`disabled` 一句都不留。
+
+    逐档测而不是只测 `trusted_headers`：步 B' 之后「开了某一档」不再只有一种意思。
+    两档的话术**不许收敛成一句通用话**——`trusted_headers` 要人去看网关是否覆盖头，
+    `session` 要人去看 TLS 与公网暴露面（以及由此引出的那笔未落地的限流债）。
+    参数化里不放 `disabled` 是有意的：它单独测「一句都不叫」，混进这一族会把
+    「没有 warning」读成「这一档的参数化没跑」。
+    """
     spy = _WarningSpy()
     monkeypatch.setattr(identity, "logger", spy)
 
-    identity.warn_trusted_identity(Settings(_env_file=None, identity_source="disabled"))
+    identity.warn_identity_source(Settings(_env_file=None, identity_source="disabled"))
     assert spy.events == [], "默认配置也叫的话，这句话半年后没人再读"
 
-    identity.warn_trusted_identity(Settings(_env_file=None, identity_source="trusted_headers"))
+    spy.events.clear()
+    identity.warn_identity_source(Settings(_env_file=None, identity_source=opened))
     assert len(spy.events) == 1
     event, kwargs = spy.events[0]
-    assert event == "identity_source_trusted_headers"
-    # 话术要指向该修的那个东西：网络边界。只写「identity_source=trusted_headers」的日志
-    # 事后看不出这是一次授权还是一次误配
-    assert "网络边界" in str(kwargs)
+    assert event == f"identity_source_{opened}"
+    if opened == "trusted_headers":
+        # 话术要指向该修的那个东西：网络边界。只写「identity_source=trusted_headers」的日志
+        # 事后看不出这是一次授权还是一次误配
+        assert "网络边界" in str(kwargs)
+    else:
+        # 这一档最贵的两个静默形状：明文 HTTP 下 Secure 不生效、登录是未落限流的 CPU 放大面。
+        # 断字样而不是断结构——这句话的受众是读部署日志的人，不是读代码的人。
+        assert "https" in str(kwargs)
+        assert "公网" in str(kwargs)
+        # 带出去的是**部署事实**（Secure 位、TTL、cookie 名），不是任何凭据值。
+        # 键集合钉死是这里唯一有意义的写法：`detail` 写得多长无所谓，多一枚凭据字段才是事故。
+        assert set(kwargs) == {
+            "identity_source",
+            "cookie_name",
+            "cookie_secure",
+            "ttl_seconds",
+            "detail",
+        }
 
 
 def test_the_assembly_point_calls_it_once_per_app(
@@ -290,7 +319,7 @@ def test_the_assembly_point_calls_it_once_per_app(
     def _record(settings: Settings) -> None:
         called.append(settings.identity_source)
 
-    monkeypatch.setattr(identity, "warn_trusted_identity", _record)
+    monkeypatch.setattr(identity, "warn_identity_source", _record)
 
     harness = _Harness(tmp_path, monkeypatch, identity_source="trusted_headers")
     try:

@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 import kb
-from kb.core.errors import AppError, PermanentFailureError
+from kb.core.errors import AppError, PermanentFailureError, UnauthorizedError
 
 #: 永久族的完整名单。**逐条都是有名字的**：新增成员要同时改这里，等于逼作者在门禁上留一句
 #: 「为什么重跑不会改变结果」。刻意写类名而不是模块.类的路径——路径会随重构漂移，类名不会。
@@ -139,6 +139,37 @@ def test_no_permanent_error_carries_a_server_side_status() -> None:
     for name, cls in _all_error_classes().items():
         if cls.is_permanent and cls is not PermanentFailureError:
             assert cls.http_status < 500, name
+
+
+#: 步 B' 自建登录落的四枚 401。它们与 `_MUST_STAY_RETRYABLE` 的**判据不同**：那一族说的是
+#: 「重跑有可能改变结果」，这一族说的是「判死这一维根本没有读者」——登录与登出都不产生作业，
+#: `workers/settle.py:abandon` 永远看不到它们。所以这里钉的不是重试有没有用，
+#: 而是「不许有人日后顺手给它们挂上永久标记」。真挂上的话上面那条闭合集合用例也会红，
+#: 但红话说的是「名单变了」——这里这句说的是「你往 worker 的判死名单里塞了一个没人消费的码」。
+#: 第四枚 `AccountStoppedError` 在这一维与其余三枚完全同侧（它比 `invalid_credentials`
+#: 多出来的只有「换一句话」），所以它进同一族而不单列。
+_AUTH_FAMILY_NAMES = (
+    "CsrfCheckFailedError",
+    "InvalidCredentialsError",
+    "SessionExpiredError",
+    "AccountStoppedError",
+)
+
+
+@pytest.mark.parametrize("name", _AUTH_FAMILY_NAMES)
+def test_the_auth_family_is_unauthorized_and_never_permanent(name: str) -> None:
+    """四枚登录码：401、非永久、且都挂在 `UnauthorizedError` 之下。
+
+    第三件事是接缝那一半的契约：`api/identity.py` 与端点 catch 的是**基类**
+    `UnauthorizedError`。若哪一枚改成平级继承 `AppError`，它的状态码仍然对、message 仍然出得来、
+    信封仍然合法，只有 `except UnauthorizedError` 的分支（含将来的审计归组与告警聚合）
+    会**静默漏掉它**。红要落在这里，而不是等某天日志少一类。
+    """
+    cls = _all_error_classes()[name]
+
+    assert issubclass(cls, UnauthorizedError), name
+    assert cls.http_status == 401, name
+    assert not cls.is_permanent, name
 
 
 def test_permanent_subclasses_are_still_mapped_by_the_http_layer() -> None:

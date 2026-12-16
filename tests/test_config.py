@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import typing
+
 import pytest
 from pydantic import ValidationError
 
@@ -256,6 +258,104 @@ def test_agent_knob_violations_name_the_field_they_came_from(field: str, value: 
         build(**{field: value})
 
     assert field in str(excinfo.value)
+
+
+# ---------------------------------------------------------------------------
+# 自建登录：身份档位与会话形状（2026-12-16 步 B'）
+# ---------------------------------------------------------------------------
+
+
+def test_the_identity_seam_is_closed_by_default() -> None:
+    """默认值必须是 `disabled` + `Secure` 开 + 8 小时，三样一起钉。
+
+    这一发守的是步 A'-3c 那句「加档不等于放开」。A'-3c 的现量是：`session` 档落地当天
+    **没有任何既有闸会红**（身份那 18 个测试文件全是传值、无一按 `Literal` 成员集合说话，
+    四条 `model_validator` 没有一条读这一项），于是「不显式配置的部署仍一律 401」这一条
+    只剩配置层钉得住。端点侧的用例会随夹具走（夹具自己传值），只有这一发读的是默认值本身。
+    """
+    settings = build()
+
+    assert settings.identity_source == "disabled"
+    assert settings.auth_cookie_secure is True
+    assert settings.auth_session_ttl_seconds == 8 * 3600
+
+
+def test_the_identity_source_members_are_exactly_the_three_adjudicated_ones() -> None:
+    """按成员集合说话的那道闸——A'-3c 量到它全仓不存在，这里补第一枚。
+
+    判据是 `Literal` 的参数元组，不是任何文案，因此它同时是「`identity_source` 仍是
+    `Literal` 而不是被改成 `str`」的读数（改成 `str` 之后 `get_args` 回空元组，这一发就红）。
+    它挡的是代码侧：新增或摘掉一档必须在这里改字面值，逼一次 review——`docs/api.md` 的身份章节、
+    `api/identity.py:warn_identity_source`、`README.md` 起栈一节**三处**都按这三档说话，
+    而没有任何一处对拍它们（`tests/test_api_docs.py` 对拍的是路由树、字段名与错误码）。
+    """
+    members = typing.get_args(Settings.model_fields["identity_source"].annotation)
+
+    assert members == ("disabled", "trusted_headers", "session")
+
+
+@pytest.mark.parametrize("value", ["disabled", "trusted_headers", "session"])
+def test_every_adjudicated_identity_mode_constructs(value: str) -> None:
+    assert build(identity_source=value).identity_source == value
+
+
+@pytest.mark.parametrize("value", ["", "sesion", "SESSION", "true", "none"])
+def test_an_unknown_identity_mode_fails_at_construction(value: str) -> None:
+    """`IDENTITY_SOURCE=sesion` 必须让进程起不来，而不是静默当成关着。
+
+    这一条正是 `core/config.py` 里「不做 `bool` 是有意的」那段预留的兑现：配错的名字
+    认不出来时，「就当关着」在生产里的形状是「配了登录而所有人都拿到 401」，且配置面读不出
+    任何异常。大小写敏感是同一族（`SESSION` 也拒）——写法由 `.env.example` 那一侧统一，
+    不由 `Settings` 兜。
+    """
+    with pytest.raises(ValidationError):
+        build(identity_source=value)
+
+
+#: 「刚好在闸口上」的取值。与 `_AGENT_EDGES` 同一形状：只测中间值测不出 `gt` 写成了 `ge`。
+_AUTH_TTL_EDGES: tuple[tuple[str, object], ...] = (
+    ("auth_session_ttl_seconds", 1),
+    ("auth_session_ttl_seconds", 30 * 86400),
+)
+
+#: 越界值。`0` 那一族的失效形状写在用例里，因为它是这一族最难归因的配错。
+_AUTH_TTL_VIOLATIONS: tuple[tuple[str, object], ...] = (
+    ("auth_session_ttl_seconds", 0),
+    ("auth_session_ttl_seconds", -1),
+    ("auth_session_ttl_seconds", 30 * 86400 + 1),
+)
+
+
+@pytest.mark.parametrize(("field", "value"), _AUTH_TTL_EDGES)
+def test_session_ttl_at_its_edges_is_accepted(field: str, value: object) -> None:
+    assert getattr(build(**{field: value}), field) == value
+
+
+@pytest.mark.parametrize(("field", "value"), _AUTH_TTL_VIOLATIONS)
+def test_session_ttl_violations_name_the_field_they_came_from(field: str, value: object) -> None:
+    """下界与上界各有名字，且都不是「够用就行」那一档。
+
+    `AUTH_SESSION_TTL_SECONDS=0` 收下以后不是启动失败，是「签发一张已经过期的票」——
+    症状是「登录 200，下一发 401」，与「接缝没开」「口令错」同形，是这一族最难归因的配错。
+    上界 30 天是**有意的天花板**而不是余量：会话撤销只有三条通路（登出、登录期判停权、
+    将来的离职重算），一条挂很久的票等于把「撤销立刻可见」那笔本钱靠 TTL 重新借出去。
+    """
+    with pytest.raises(ValidationError) as excinfo:
+        build(**{field: value})
+
+    assert field in str(excinfo.value)
+
+
+def test_the_session_knobs_have_no_cross_field_constraint_to_reject() -> None:
+    """登记一条**判定**而不是加一条闸：`Secure=False` 与 `session` 档同时出现是合法的。
+
+    规矩 23 要求跨字段矛盾在构造期拒，而这一对不是矛盾——内网 http 部署就是这么跑的
+    （理由与两处后果逐字写在 `core/config.py` 那两个字段之间）。本文件因此**故意**没有
+    属于 `session` 档的 `_CONSTRAINED_PAIRS` 条目。这一发的价值是让「没有配套项」这件事
+    有个可指认的地方：将来若引入「刷新窗口必须小于 TTL」一类配套项，要动的是 `Settings`
+    的 `model_validator` **和这一发**（那时它应改成断 `ValidationError`，而不是继续不抛）。
+    """
+    build(identity_source="session", auth_cookie_secure=False, auth_session_ttl_seconds=30)
 
 
 def test_the_agent_defaults_leave_room_for_the_llm_budget() -> None:

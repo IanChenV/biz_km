@@ -2,6 +2,11 @@ r"""`0006_im_layer_removed` 在真 MySQL 8.4 上落成了什么形状（默认 s
 
 `docs/progress/p7-round2.md` 步 A'-2 的读数本体。六发，按「写错了谁会静默」排序。
 
+**六发的判据仍属 0006，head 已经不姓 0006**：`0007_auth_session` 之后本文件会一路升到 0007，
+其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的（改了就是 22 / 256），
+其余五发（唯一索引塌缩、1553、模型合流、`downgrade base`、两枚 ENUM 值域）与 `user_session` 无关。
+「改了字面量」与「真库复核过」在这里仍是两件事——本文件默认 skip，`make test` 全绿不包含它。
+
 **为什么这一档必须真库出读数**——离线双流比对（`tests/test_migrations.py`）证的是
 「两条 DDL 流生成的**文本**等价」，而本文件量的三件事都不在文本里：
 
@@ -32,7 +37,7 @@ r"""`0006_im_layer_removed` 在真 MySQL 8.4 上落成了什么形状（默认 s
 跑法（库必须是新建的 scratch，本文件会 downgrade 到 base 再升回来）：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p7r2 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p7r3 \\
       uv run pytest tests/test_migrations_mysql.py -q --no-cov -rs
 
 前置：`kb` 用户对 `MYSQL_DATABASE` 那个库有 DDL 权限（scratch 库由 root `grant all`）。
@@ -80,12 +85,21 @@ def _alembic_config() -> Config:
 _LOCK_WAIT_SECONDS = 10
 _LOCK_WAIT_STATEMENT = "set session lock_wait_timeout = {seconds}"
 
-#: head 之后库里的表数与列数，2026-12-15 现量。两个数的构成要分开读：
-#: **21 = 20 张模型表 + `alembic_version`**，**245 = 244 列 + `alembic_version.version_num`**。
-#: 少掉的那一列是 0006 DROP 掉的 `external_identity` 整表列集之后的结果——
-#: 升 head 之前它们是 22 / 262（`rules/migrations.md` 记的旧数，A'-3 那一步重算）。
-_TABLES_AT_HEAD = 21
-_COLUMNS_AT_HEAD = 245
+#: head 之后库里的表数与列数，**跟着 head 走，不跟着 0006 走**。
+#: 现量 2026-12-16 于 scratch 库 `kb_p7r3`（head = `0007_auth_session`）：
+#: **22 = 21 张模型表 + `alembic_version`**，**256 = 255 列 + `alembic_version.version_num`**。
+#: 沿革两格留着，免得下一次改口时把上一次的读数当成「本来就该是」：
+#: 0001→0005 是 22 / 262，0006 撤掉 `external_identity` 整表之后是 21 / 245，
+#: 0007 加回 `user_session`（十列）与 `user.password_hash`（一列）后回到 22 / 256。
+#: 完整对账（索引 / 外键 / 注释列三栏）写在 `.claude/rules/migrations.md`「0007 之后的库形状」。
+_TABLES_AT_HEAD = 22
+_COLUMNS_AT_HEAD = 256
+
+#: head 的 revision 名，与上面那两枚同一批现量。**不从迁移目录反查**（`script.get_current_head()`
+#: 与库里的戳同源，那样这一发就恒绿，只剩「alembic 自己认账」这一点信息）；写死之后它同时是
+#: 「本档复核的是哪一枚 revision」的登记处——日后读这条读数的人不需要再去猜当时 head 是谁。
+#: 每加一枚迁移这三枚都得改，不改就红，这是有意的耦合。
+_REVISION_AT_HEAD = "0007_auth_session"
 
 #: 0006 撤掉约束的那三张表，撤干净之后**各自剩下的唯一索引**。
 #: `department` 与 `qa_session` 是空集：这两张表的唯一约束全在撤掉的那几列上，
@@ -246,9 +260,11 @@ def test_downgrade_to_base_empties_the_database(engine: Engine) -> None:
     """`downgrade base` 撤干净，随后**升回 head**（本档因此对指定库是破坏性的）。
 
     留一张只剩 `alembic_version` 的库没有意义——后面还要拿它复跑，所以 finally 里升回去。
-    升回来这一步同时是「0006 的 downgrade 半件（重建 `external_identity` 与八列）之后再重跑
-    upgrade 仍走得通」的读数：**这一发只在真库上有意义**，离线模式下降级链的文本已由
-    `tests/test_migrations.py` 那条反向对拍钉住。
+    升回来这一步同时是「降级链那半件走完之后再重跑 upgrade 仍成立」的读数，且从 2026-12-16 起
+    它多穿了一枚 `0007_auth_session` 的 downgrade（`drop_table user_session` + `drop_column
+    user.password_hash`，次序与 upgrade 相反）——**这一发只在真库上有意义**，离线模式下降级链的
+    文本已由 `tests/test_migrations.py` 那条反向对拍钉住。库里有被摘那一档的行时降级撞 1265
+    那一族今天仍然**不在射程内**（scratch 库零行，同 `rules/migrations.md` 那句「不在射程」）。
 
     **它必须排在文件末尾**：前面五发读的是「升完 head 之后库里是什么」，而这一发中途把库降到
     base。pytest 按声明序跑，所以顺序由文件位置决定——把任何一发挪到它后面，那一只红在
@@ -261,4 +277,4 @@ def test_downgrade_to_base_empties_the_database(engine: Engine) -> None:
     finally:
         command.upgrade(_alembic_config(), "head")
 
-    assert _scalars(engine, "select version_num from alembic_version") == ["0006_im_layer_removed"]
+    assert _scalars(engine, "select version_num from alembic_version") == [_REVISION_AT_HEAD]

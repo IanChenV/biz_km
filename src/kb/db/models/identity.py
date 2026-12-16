@@ -27,8 +27,17 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..base import Base
+from .auth import PASSWORD_HASH_MAX_LENGTH
 from .common import BigIntPK, SoftDeleteMixin, TenantMixin, TimestampMixin, UTCDateTime, table_args
 from .enums import TenantStatus, UserRole, UserStatus, enum_column
+
+#: 两个登录标识的列宽。**提成命名常量而不是留在行内**的理由与
+#: `db/models/auth.py:PASSWORD_HASH_MAX_LENGTH` 同一条：它们各有第二个消费者
+#: （`api/auth.py` 的请求体上界），行内字面值会让「改了列宽」与「改了这个端点拒多长」
+#: 分在两次提交里。漏改的方向是不对称的：改宽了不改闸 ⇒ 一个本可 422 的形状走到
+#: `func.lower()` 比对、永不命中；改窄了不改闸 ⇒ 真库里已有的账号登不进来。
+TENANT_SLUG_MAX_LENGTH = 64
+USERNAME_MAX_LENGTH = 64
 
 
 class Tenant(TimestampMixin, Base):
@@ -38,7 +47,7 @@ class Tenant(TimestampMixin, Base):
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    slug: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    slug: Mapped[str] = mapped_column(String(TENANT_SLUG_MAX_LENGTH), nullable=False, unique=True)
     status: Mapped[str] = mapped_column(
         enum_column(TenantStatus), nullable=False, default=TenantStatus.ACTIVE.value
     )
@@ -98,10 +107,13 @@ class DepartmentClosure(TenantMixin, Base):
 class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     """用户主档。手机号与邮箱只存摘要与尾号，明文不落库。
 
-    **今天这张表零生产写者**（唯一的构造点在测试工厂与 `eval_seed` 里），运行期认人只有
-    `IDENTITY_SOURCE=trusted_headers` 那个默认关闭的开发期接缝。本文件描述的是「库里能存
-    什么人」，不是「谁真的进得来」——后者由 P7 后续的自建登录（步 B'）与名册写端（步 C'）
-    兑现，写口径时不要把这里的列读成已接线的通路。
+    **这张表到今天仍零生产写者**（唯一的构造点在测试工厂与 `eval_seed` 里）——步 B' 落地后
+    这句话要读准：B' 给的是**读端与验端**（登录期按 `(tenant_id, username)` 窄读本行、
+    验 `password_hash`），**建行与写口令的通路仍是步 C' 的建号端点与步 D' 的 CLI**。
+    因此「B' 已交付」不等于「今天能登进来」：一个空的 `user` 表上所有登录都落在同句 401。
+    运行期认人从此有三档（`disabled` / `trusted_headers` / `session`），前两者的口径没变。
+    写口径时不要把本文件读成「谁真的进得来」——那由 `docs/api.md` 的身份章节与
+    `rules/http-entry.md` 的登录一节说话。
     """
 
     __tablename__ = "user"
@@ -109,7 +121,26 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     #: 登录标识。`(tenant_id, username)` 就是登录唯一键（`uq_user_tenant_username`），
     #: 自建后不再有「外部 userid 才是权威业务键」那一层——那条唯一键已随 0006 撤掉。
-    username: Mapped[str] = mapped_column(String(64), nullable=False)
+    #:
+    #: **这一列在两个引擎上不是同一个等值语义**：MySQL 侧 `utf8mb4_0900_ai_ci` 折叠大小写与
+    #: 重音（`'Alice' = 'alice'` 为真），SQLite 默认区分。所以 `Alice` 与 `alice` 在真库上是
+    #: 同一个账号、在替身级用例里可以是两行——不显式处理的下场是「测试绿、上线撞 1062」。
+    #: 裁决是**按不区分大小写说话**（与生产库一致，也让改名不能靠换大小写绕过唯一键）：
+    #: 登录查询两侧套 `func.lower()`，写侧的拒绝留给那条唯一键本身。口径与判据见
+    #: `rules/http-entry.md` 的登录一节，真库读数在 `tests/test_auth_mysql.py`。
+    username: Mapped[str] = mapped_column(String(USERNAME_MAX_LENGTH), nullable=False)
+    #: 口令的自描述 scrypt 串（`core/credentials.py` 定义串形，列宽同源在 `db/models/auth.py`）。
+    #:
+    #: **可空是判定不是缺口**：库里已经有的 user 行没有口令，而写下口令的通路是步 D' 的 CLI
+    #: （`processes/bootstrap.py`）与步 C' 的建号端点——B' 落的是「怎么验」，不是「谁写」。
+    #: 因此「有账号无凭据」是合法中间态，判据是**登录期同句 401**（与「用户名不存在」「口令错」
+    #: 逐字同形），而不是给这一列加 `NOT NULL` 把已有的行挡在建表期。
+    #: 反过来的写法要付两笔代价：一枚 `NOT NULL` 列让 0007 在**有历史行的库**上直接失败，
+    #: 而「没有凭据所以拒绝这个人存在」会把一个运维中间态说成一条账号事实。
+    #:
+    #: 明文口令、可逆密文、以及任何「先加密着备用」的形态在本列都不存在——
+    #: 与 `phone_digest` 同取向：库里没有「看到就能用」的东西。
+    password_hash: Mapped[str | None] = mapped_column(String(PASSWORD_HASH_MAX_LENGTH))
     display_name: Mapped[str | None] = mapped_column(String(128))
     primary_dept_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("department.id", ondelete="SET NULL")

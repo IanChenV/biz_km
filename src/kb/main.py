@@ -183,7 +183,7 @@ def create_app(
     # 装配期而不是请求期：这句话的受众是「读部署日志的人」，不是「读某次请求的人」。
     # 每请求一条会让它在一分钟内出现几百次，然后就等于没有。走 `identity.` 前缀而不直接
     # import 函数名，是为了让测试能替换这一个名字（`tests/test_api_identity.py`）。
-    identity.warn_trusted_identity(resolved)
+    identity.warn_identity_source(resolved)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):

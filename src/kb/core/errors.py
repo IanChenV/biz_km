@@ -66,6 +66,71 @@ class UnauthorizedError(AppError):
     code = "unauthorized"
 
 
+class InvalidCredentialsError(UnauthorizedError):
+    """口令不对，或**根本没有凭据**，或租户不可用。
+
+    它是三支同句 401 汇成的那一枚码（`services/auth/login.py`）：用户名不存在 / 口令错 /
+    无凭据三者的 `message` 逐字相同，且**都跑一次 scrypt**——少跑任何一半，
+    响应就成为一个账号枚举器（时间差 74ms 比错误消息好测得多）。
+
+    挂在 `UnauthorizedError` 之下而不是平级：`except UnauthorizedError` 那一路的既有语义
+    （「身份没有建立」）对它成立，而独立 `code` 让看板能把「口令不对」与「没带凭据」分开。
+    **非永久**（`is_permanent` 继承 `False`）：判据是「重跑同一行、同一份输入必然同一个结果」，
+    而换一个口令就换一个结果。它也不该进 `PERMANENT_JOB_CODES`——登录失败不产生作业。
+    """
+
+    code = "invalid_credentials"
+
+
+class AccountStoppedError(UnauthorizedError):
+    """口令是对的，但这一行已经不再能进来（`left` / `disabled` / `left_at` / `deleted_at` 四档）。
+
+    它是**四支同句 401 之外唯一故意不同句的那一枚**。分开不是为了指认，是因为修复动作在
+    另一头：`invalid_credentials` 的出路是「再试一次」，这一枚的出路是「找管理员」——
+    留同一句话会让离职的人无限重试自己的旧口令，而那正是最不该消耗 scrypt 预算的形状
+    （`core/credentials.py` 模块头第 4 条）。
+
+    它不构成账号枚举器，判据是**次序**：这一支排在口令校验之后（`services/auth/login.py`
+    模块头第三条），所以只有已经证明自己知道口令的人才听得到。把判据提到口令之前，
+    就等于给出一份不需要口令的名册。
+
+    非永久：换一次口令、或管理员把人改回 `active`，重跑就换一个结果；且登录不产生作业。
+    """
+
+    code = "account_stopped"
+
+
+class SessionExpiredError(UnauthorizedError):
+    """没带会话凭据，或带了但已过期 / 已撤销 / 库里查不到。
+
+    与 `InvalidCredentialsError` 分开的理由是**修复动作不同**：前者是「你输入的东西不对」，
+    后者是「你手里那张票失效了，去重新登录」。合并的下场是界面无法区分「留在登录页报错」
+    与「跳回登录页」，而这两个是两种交互。
+
+    反过来，「没带 cookie」「过期」「已撤销」三者**必须同句**——它们对客户端没有可区分的
+    动作，而区分开等于给「哪些会话曾经存在」一个探针。
+
+    非永久：同一张票重跑还是失效，但「重跑」的正确形状是拿一张新票，那是客户端的一次新请求。
+    """
+
+    code = "session_expired"
+
+
+class CsrfCheckFailedError(UnauthorizedError):
+    """会话票是对的，但与之配对的那枚 CSRF 令牌缺失或不对。
+
+    它是**故意与 `SessionExpiredError` 分开**的：两条判据是 AND，但失败的下场不同——
+    票失效要重新登录，令牌不对要界面上取一次（同一个会话仍然有效）。合并的后果是把一个
+    前端 bug 报成「请重新登录」，用户被踢出而排查的人看不到为什么。
+
+    `message` 不含提交的令牌值（`error.message` 原样出到客户端，而同样的值此刻正躺在
+    对方的存储里）。仍是 401 而不是 403：这里没有「身份清楚了但无权」——身份那一半清楚了，
+    请求的**来源**不清楚，属凭据问题。
+    """
+
+    code = "csrf_check_failed"
+
+
 class PermissionDeniedError(AppError):
     http_status = 403
     code = "permission_denied"

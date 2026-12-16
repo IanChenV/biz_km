@@ -152,12 +152,17 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
 
     表数 / 列数是「升到 head 之后库里应有多少」的字面量，随迁移改口：0001→0005 那两格是
     22 / 262（21 张模型表的 261 列，加 `alembic_version` 那一列），**0006 清掉 IM 层之后是
-    21 / 245**（20 张模型表的 244 列 + 版本表那一列）——2026-12-15 现量于 scratch 库
-    `kb_p7r2`，与 `tests/test_migrations_mysql.py::test_the_schema_at_head_is_the_expected_shape`
-    同一口径（那处也是按 `information_schema` 数）。少的那一张表是 `external_identity` 整表。
+    21 / 245**（20 张模型表的 244 列 + 版本表那一列，2026-12-15 现量于 scratch 库 `kb_p7r2`），
+    **0007 加回服务端会话后是 22 / 256**（21 张模型表的 255 列 + 版本表那一列）——多出的那张表是
+    `user_session`（十列），多出的那一列是 `user.password_hash`；2026-12-16 现量于 scratch 库
+    `kb_p7r3`，与 `tests/test_auth_mysql.py` 同一座库，完整对账（含索引与外键两栏）写在
+    `.claude/rules/migrations.md`「0007 之后的库形状」。**这一格是全仓唯一读那批对象数的闸**，
+    而它默认 skip，所以「字面量改了」与「真库复核过」是两件事，别只在前者上打勾。
 
     `column_type` 逐字钉六值而不是判「含 rejected」——**顺序也是契约**（0005 只在末尾追加）：
     插在中间离线侧由 `test_no_enum_column_moves_a_live_value` 挡，真库侧由这一条挡。
+    0007 不新增 ENUM（`revoke_reason` 走普通 `String(32)` + 模块常量），所以那一串六值**原样不动**，
+    这里不改它不是因为看过，而是因为 `0007_auth_session` 的 DDL 里没有 `ingest_job`。
     """
     version = str(session.execute(text("select @@version")).scalar_one())
     tables = int(
@@ -182,9 +187,9 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     revision = str(session.execute(text("select version_num from alembic_version")).scalar_one())
 
     assert version.startswith("8."), f"真库复核只认 MySQL 8.x，读到的是 {version!r}"
-    assert tables == 21, f"表数与 0001→0006 的产出不符：{tables}"
-    assert columns == 245, f"列数与 0001→0006 的产出不符：{columns}"
-    assert revision == "0006_im_layer_removed", revision
+    assert tables == 22, f"表数与 0001→0007 的产出不符：{tables}"
+    assert columns == 256, f"列数与 0001→0007 的产出不符：{columns}"
+    assert revision == "0007_auth_session", revision
     assert enum_type == ("enum('pending','running','succeeded','failed','canceled','rejected')"), (
         enum_type
     )
