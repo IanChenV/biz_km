@@ -87,7 +87,7 @@ Z企业级智能知识库：把散落的制度文档、台账、手册导进来�
 | Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数 | `docs/progress/p0-p5.md` |
 | 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；真进程串链未跑 | `docs/progress/p7-round2.md`（步 B'） |
 | 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
-| CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级新增 55 发（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
+| CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
 | 自建 Web 界面 | 待办 | 未开工 | 下面的阶段表 |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由

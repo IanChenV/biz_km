@@ -117,7 +117,12 @@ make env-example # 由 Settings 反向生成 .env.example
    「没跑过 `make bootstrap` 的」**：锁还在那里（引导不自动发生、不藏在启动期、也不给环境变量后门），
    但钥匙第一次存在，且它开的是**一把锁而不是一串**——同一发引导还顺带写下了 `tenant`
    那唯一一行（否则连登录都无处对租户）。已交付的是替身级 + 待量的真库那一格
-   （「引导完能不能真登进来」属 `tests/test_bootstrap_mysql.py`，默认 skip，**未跑之前不许引用为已验**）。
+   （「引导完能不能真登进来」属 `tests/test_bootstrap_mysql.py`，默认 skip，**未跑之前不许引用为已验**。
+   **那句等待到同日结束**：六发在 `kb_p7r4` 上跑绿，其中「引导完真登进来」那一发的形状是
+   CLI 落下的那枚 `super_admin` 走 `services/auth/login.py` 真登录拿票 → 过 `require_role_admin`
+   → `create_user` 建出一枚 `kb_admin` 并回读；**对照格同批在**——绕开引导、直接写进库的那枚 `kb_admin`
+   被同一支闸拒（`reason=insufficient_role`），所以钉住的是「有了 super」而不是「有了一行 user」。
+   读数与判据在台账 B4 那一格）
    ACL 侧四条现量与判据的 canonical 在 `rules/acl.md`。
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
@@ -380,6 +385,13 @@ B' 落的是**凭据来源**而不是权限语义：一枚 `0007_auth_session`�
 `kb_p7r3`（`0007_auth_session` = head）——判据
 `docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "SHOW DATABASES;"'`
 与各库 `select version_num from <db>.alembic_version`。三枚都未删（删库要用户明说）。
+**2026-12-17 步 D' 复跑同一条判据，第四枚 `kb_p7r4`（`0007_auth_session` = head）进册**——
+它是 `tests/test_bootstrap_mysql.py` 六发的 scratch 库（夹具跑 `alembic upgrade head`，本文件
+**不建库也不删库**）。那一族的 sub-head 反例格**不吃新库**：它读 `KB_BOOTSTRAP_SUBHEAD_DB`，
+未配置或与主库同名即 skip，配置了也只在**已存在**的那台上跑（本轮传的是停在 0006 的 `kb_p7r2`）——
+判据是它自己那句 `pytest.skip`，以及「CLI 不跑 alembic」因此只能靠这一发而非夹具证明；
+**同样未删**，代价与 `kb_p7r2` / `kb_p7r3` 相同：下一轮要复现那批并发与引导读数，得先升库或改名。
+**上面那句「三枚」按追加式保留作 12-16 的读数**，今天引用请用四枚。
 这一轮不是「换个同步源」而是**权威源被腾空**：用户同日裁定「企业微信、钉钉、飞书都不要了」
 「全走自建组织」「P8 的验收走自建 web 界面，不要机器人了」「也要考虑自建登录」——三家 IM 的登录、
 通讯录同步、变更回调、机器人入口**整族作废**，不是延后、不是换一家。P7 第一轮（原「企微通讯录同步先行」）
@@ -630,7 +642,10 @@ D' 给的是「不让它发生」而不是「事后一键修回来」，没有�
 **步 D'（冷启动引导 CLI）已于 2026-12-17 交付替身级**：`processes/bootstrap.py` +
 `services/roster/seed.py`，零迁移、零新配置、零新依赖（head 仍是 `0007_auth_session`），
 `make bootstrap` 一枚；它是规矩 19「注册期那道闸」的**唯一**兑现方。
-仍未交付的是收口两档串链、以及 D' 自己的真库那一格（`tests/test_bootstrap_mysql.py` 默认 skip）。
+**（那句「真库那一格未交付」写于跑真库之前，同日已否证）**：`tests/test_bootstrap_mysql.py`
+**六发在 scratch 库 `kb_p7r4` 上跑绿**（判据 `RUN_INTEGRATION=1 … MYSQL_DATABASE=kb_p7r4
+KB_BOOTSTRAP_SUBHEAD_DB=kb_p7r2`），逐发变异复验，读数 B1~B6 在台账「步 D' 的读数」第 5 节；
+它默认仍 skip，所以**看 passed 数不看退出码**（规矩 24）。仍未交付的是收口两档串链。
 **代价要先看清，且 B' + C' 削掉的是通路那一半**：`user` 表今天有写者（`services/roster/users.py`），
 `department` / `department_closure` 同批，`department_membership` 走 Core 侧 `insert()`
 （构造点判据看不见它——见上面 A'-3b 那格的复跑读数；`external_identity` 已被 `0006` 整表 DROP，
@@ -644,6 +659,8 @@ D' 给的是「不让它发生」而不是「事后一键修回来」，没有�
 「死锁」这个词到这里的准确射程是「**空库且没跑引导**」——而不是「通路缺半」，
 也不是「已解决」：引导不自动发生，跑它的人要能直连 MySQL，而那正是这一格存在的理由。
 替身级已量，**真库那一格未跑**（`tests/test_bootstrap_mysql.py` 默认 skip）。
+**（这句同上一条，写于跑真库之前；同日六发在 `kb_p7r4` 跑绿并逐发变异复验，默认 skip 没变——
+「跑过」与「进 `make test`」是两件事，别拿后者否证前者。）**
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第五轮已于 2026-12-15 整轮收口（步 Z~AE 六格 + 一步文档闭环 AF）**，
 第四轮此前已于 2026-12-14 收口（步 T~Y 五格真跑 + 一步文档闭环）——**下面这段按轮次倒序写到步 Y，
@@ -791,7 +808,8 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 PARSE / CHUNK **handler 体内**的并发、`rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、
 `feedback` 表（仍零写者）、**P7 自建组织（第二轮已开册，登录那半 2026-12-16 步 B' 落地、
 名册写端那半同日步 C' 落地；「第一个管理员从哪来」= 步 D' 的 CLI，**已于 2026-12-17 交付替身级**
-（真库那一格与收口两档串链仍未跑，见上面 D' 那格与台账），
+（真库那一格与收口两档串链仍未跑，见上面 D' 那格与台账。**这句是同日早先的措辞，后半仍成立而前半已否证**：
+    引导那六发已在 scratch 库跑绿，没收口的是**两档串链**那一格），
 于是这一族剩下的**不再是「能不能进人」而是「进来之后能改多少」**：
 口令重置与降档/复权通路（**D' 之后仍没有**，所以「最后一个超管」被误停的下场仍是手工写库恢复）、
 以及名册的**改写与删除通路**（用户能建能改、部门**只能建**——`services/roster/departments.py`
