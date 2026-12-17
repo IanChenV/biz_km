@@ -103,11 +103,19 @@
 
 **2026-12-16 步 C' 起 `conflict` 有了第二族，且它不是「枚举脏值」的延伸**：名册写端抛的四枚
 `reason`（`closure_self_row_missing` / `username_reserved_by_deleted_user` / `self_change_refused` /
-`membership_edges_not_applied`；判据 `grep -rn '"reason": "' src/kb/services/roster/*.py` 现量四行）
+`membership_edges_not_applied`；判据 `grep -rn '"reason": "' src/kb/services/roster/*.py`
+步 C' 交付态现量四行）
 里没有一个与枚举列有关，它们说的是**库里现在躺着一个什么形状**：部门行缺闭包自反行、
 用户名被一个墓碑占着、这一发会让唯一的 super_admin 把自己锁死、或那批归属边里有条没落库。
 （**第四枚是同日交付前复核补的，原句写的是三枚**——它不在初版设计里，因为初版让「回读到边没了」
-只记 warning 然后回 200。）分界仍是 `grants.py` 那句
+只记 warning 然后回 200。）
+**2026-12-17 步 D' 添第五枚 `last_super_admin_refused`（同一发 `PUT /v1/users/{user_id}` 的 409）**，
+它与 `self_change_refused` **必须分码**：一个是「你不能动自己」，一个是「动了就没人能动别人」，
+界面按 reason 分别显示（规矩 10）。同一条判据现在量到 **7 行而对外只有 5 枚**——差额是
+`services/roster/seed.py` 那两枚（`tenant_not_active` / `username_holds_another_role`），
+它们只活在那一次性 CLI 的 stderr 里、**从不进信封**（`docs/api.md` 因此不为它们开字段表；
+判据 `grep -rn "error_envelope" src/kb/processes/bootstrap.py` 现量 0）。
+于是这条 grep 从 D' 起**不再等价于「对外 reason 清单」**，按它数对外枚数会多数两枚。分界仍是 `grants.py` 那句
 「409 留给库里现在是什么，422 留给这次填错了」——同一个 `primary_dept_id` 格子，
 指向不存在的部门是 **422**（客户端改一个 id 就能过），指向一个缺自反行的部门是 **409**
 （改 id 治不了，得有人补数据）。三枚的 `reason` 各归各的，不合并计数（规矩 10），
@@ -1646,7 +1654,8 @@ curl -si -X PUT localhost:8000/v1/users/12 \
 | `primary_dept_id` | int \| null | 写完的现值 |
 | `sessions_still_active` | int \| null | 与 POST 那一发不同，这里**会有数**：`null` 表示这一发没做撤销，见下面第二条口径 |
 
-七条口径：
+八条口径（第八条是 2026-12-17 步 D' 添的；它排在末尾**不是**因为它最不重要，
+而是这份清单里有别处按序号互指，插在中间会把那些指针全部弄歪）：
 
 - **碰不到 `username`，也碰不到 `password_hash`**。改名会让历史审计指向错的人；口令的建立与修改
   是独立一格（`POST /v1/users` 建的时候写一次，此后没有任何通路再写它——想改只能直接写库）。
@@ -1683,6 +1692,25 @@ curl -si -X PUT localhost:8000/v1/users/12 \
 - **回读而不是回显**（规矩 12 的「不信 rowcount」在这一层的形状是「连改了几格都不从内存推」）。
   `resolve_user` 取的是 `FOR UPDATE`：锁挡得住「别人同时改」，挡不住「别人已经改完」，
   所以末尾仍要回读。**真库那侧的锁与串行化本步未量**（替身级上 `FOR UPDATE` 是 no-op）。
+  步 D' 又添了第二处锁定读（见下面第八条），那一处的真库锁形状同样**未量**，登记在
+  `docs/progress/p7-round2.md` 的「留给后面」。
+- **本租户最后一个**能登进来的 **super_admin 不可被停权** ⇒ 409（`last_super_admin_refused`）。
+  它是上一条 `self_change_refused` **覆盖不到**的那一半：那道闸只看「操作人 == 目标」，
+  所以另一个 `kb_admin` 发一发 `role` 原样写回 `super_admin`、只把 `status` 落成 `disabled`
+  的 PUT，**连角色闸都不会碰**（服务层只在 `role` 真变时才补 `require_role_admin`）。
+  下场与自锁死同形：零枚能满足 `require_role_admin` 的账号，恢复要直接写 MySQL。
+  四条与读者相关的形状：
+  - **判的是「现役」而不是「在册」**：`role=super_admin` **且** `status=active` **且** 未软删。
+    已 `disabled` 的那一枚不算「别人」——纯按 `role` 数会留下「超管 X 现役 + 超管 Y 已停用」
+    这种把 X 也停掉就归零的形状。库里 `status` 落在枚举成员外时**不算现役**（fail-closed 同侧，
+    与上面那条「脏值不等于任何合法值」一致）。
+  - **只在停权档数人**：`status=active` 那一发不多读一次，也不因此多取一把锁。
+    判据是语句计数差额而不是绝对值（`tests/test_roster_users.py::test_the_super_count_read_only_runs_on_a_stopping_put`）。
+  - **两枚 reason 不互相顶用**（规矩 10），且自改闸**先判**：一发既是自改又是最后一个超管的
+    PUT 回 `self_change_refused`，因为「你不能动自己」是更前置的事实；界面按 reason 分别显示。
+  - 判据不读 `count(*)` 而读** id 集合**且要求它**恰好等于目标自己**——「数不出别人」那种
+    排除式写法在枚数上等价、在脏值行上分岔。对外只有 `user_id` 与 `wanted_status` 进 `detail`
+    （只进日志），`message` 那句是人话而不是坐标。
 
 可能的失败：
 
@@ -1692,7 +1720,7 @@ curl -si -X PUT localhost:8000/v1/users/12 \
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层两句（五档）；或角色闸的三种下场。**改角色时是 `require_role_admin`（只认 `super_admin`）拒的**，话术与前者逐字相同 |
 | `404` | `not_found` | `user_id` 不存在 / 属别的租户 / 已软删，**三者同句**。软删按「不存在」处理是判定（本步没有写 `deleted_at` 的通路，而对着一个墓碑做 PUT 会写出一个「账面存在、四处读不到」的人） |
-| `409` | `conflict` | 两种：`self_change_refused`（改自己的 `role`，或把自己切到停权档）；`closure_self_row_missing`（`primary_dept_id` 那一行缺闭包自反行） |
+| `409` | `conflict` | 三种：`self_change_refused`（改自己的 `role`，或把自己切到停权档）；`last_super_admin_refused`（目标是本租户最后一个现役 `super_admin`，步 D' 起）；`closure_self_row_missing`（`primary_dept_id` 那一行缺闭包自反行）。前两枚的判据不对称（一枚看操作人、一枚数库里的现役行），而**同一发撞两枚时报前者**，见上面第八条口径 |
 | `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节）。pydantic 侧带 `meta.problems`：四格任一**缺键**（PUT 没有默认值，见上面入参段）；`role` / `status` 不在成员内；`display_name` 非串或超 128；`user_id` 读不出整数；`primary_dept_id` 非整数。服务层侧不带 `meta`：`user_id ≤ 0` 或超 BIGINT（`UserIdPath` 的 `gt=0/le=BIGINT` 其实已在 pydantic 挡掉，服务层那一支是给 CLI 的下游闸）；`primary_dept_id ≤ 0` 或超 BIGINT；`primary_dept_id` 指向本租户外或已软删的部门（**引用不可用是 422，路径坐标读不到才是 404**） |
 | `500` | `internal_error` | 未知异常 |
 

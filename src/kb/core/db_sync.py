@@ -30,8 +30,13 @@ B 端点走没有的那条，且两边都能跑绿。所以本轮把它收敛成
    `api/chat.py` 的答案线程：问答的响应体在依赖 teardown **之后**才产生（Starlette 0.106+ 的语义），
    让线程复用 `get_session` 那份 Session 等于读写一个已经 close 的 unit of work，而 SQLAlchemy 的
    `Session` 既非线程安全也非可重入。所以那条旧口径「HTTP 侧唯一提交点」在 2026-12-13 改成两处，
-   并由 `tests/test_app.py::test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`
-   按**数量**钉死（配额表 `{core/db_sync.py: 1, api/chat.py: 1}`，`workers/` 另有一张）。
+   并由 `tests/test_app.py::test_the_commit_sites_are_exactly_the_three_adjudicated_ones`
+   按**数量**钉死（HTTP 侧那两格是 `{core/db_sync.py: 1, api/chat.py: 1}`，`workers/` 另有一张）。
+   2026-12-17 步 D' 起那张表多了第三键 `processes/bootstrap.py: 1`，**它不在 HTTP 侧也不在
+   `workers/` 里**：一次性 CLI 没有请求，走不到 `get_session` 那条通路，引导的四行必须是
+   **一个**原子单位（半途而废的引导比拒绝启动更难排查）。所以「本决定只管 HTTP 侧」这一读法
+   到那一步为止，闸的名字也跟着改了（旧名里的 `http` 成了假话）；裁决本身没动——
+   **本模块仍是普通请求那一路的唯一提交点**。
    推论：**新写端点不要照抄 `api/chat.py`**——它是流式响应逼出来的例外，不是给「我也想在流里写库」
    开的口子；理由与三条线程口径见 `.claude/rules/http-entry.md`。
 

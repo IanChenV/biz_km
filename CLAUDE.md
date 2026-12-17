@@ -72,7 +72,10 @@ make env-example # 由 Settings 反向生成 .env.example
    不再是「三家都不提供企业内全量文档 ACL」。**代价是已知的**：`services/acl` 的主体展开今天读的是
    `department` / `department_closure` / `department_membership` 三张表
    （**「零 ORM 写者」这个定语到 2026-12-15 为止为真，2026-12-16 步 C' 起作废**——写者是
-   `services/roster/` 三份模块，其中 `department_membership` 走 Core 侧 `insert()`，
+   `services/roster/` 三份模块（**2026-12-17 步 D' 起是四份**：多出 `seed.py`，
+   它写 `tenant` / `department` / `department_closure` / `user` 四张，且是 **`tenant` 表全仓唯一的生产写者**
+   ——那张表在此前**零写者**，判据 `grep -rn "Tenant(" src/kb/` 现量 2 处而其中一处是类声明；
+   四份模块判据 `ls src/kb/services/roster/*.py` → 五枚，含 `__init__.py`），其中 `department_membership` 走 Core 侧 `insert()`，
    **按 ORM 构造点 grep 看不见它**，那是本仓第二条「量具按形状漏内容」的读数，
    canonical 在 `rules/acl.md`「名册写端不派发」一节；
    旧措辞那四张里的 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP，2026-12-15 步 A'-3b
@@ -86,27 +89,51 @@ make env-example # 由 Settings 反向生成 .env.example
    认人的通路已兑现（B'，且默认值没动，未配置的部署仍一律 401），
    **「可被认的人」这一半于 2026-12-16 步 C' 换了形状**：`user` 表不再零写者
    （`services/roster/users.py` 是它的第一个生产写者，建号即带口令），但**建号端点自己要求一个
-   roster admin**，而第一个 admin 没有任何来源——没有引导账号、没有环境变量后门、没有一次性 CLI
-   （判据两条：`ls src/kb/processes/` 只有 `__init__.py` 与 `worker.py`；
+   roster admin**，而步 C' 交付态那个 admin 没有任何来源——没有引导账号、没有环境变量后门、
+   没有一次性 CLI（当时判据两条：`ls src/kb/processes/` 只有 `__init__.py` 与 `worker.py`；
    `grep -rn bootstrap src/` 六处命中全是注释与 docstring、零可执行语句，其中三处明写「步 D'」）。
-   所以「冷启动是死锁的」而不是「通路缺半」：在 D' 之前任何一次真登录仍落在同句 401，
+   **2026-12-17 步 D' 兑现那第三样，于是两条判据当场过期，按追加式重抄**：
+   `ls src/kb/processes/*.py` → **三枚**（多出 `bootstrap.py`；顺带说明旧那句为何不可复现——
+   裸 `ls src/kb/processes/` 还带出 `__pycache__`，限定 `*.py` 才是可复现的形状）；
+   `grep -rn bootstrap src/` → **22 处 / 12 文件**（判据两条
+   `grep -rn bootstrap src/ | wc -l` 与 `grep -rln bootstrap src/ | wc -l`；其中 6 处在该文件自身，
+   判据 `grep -c bootstrap src/kb/processes/bootstrap.py`），且它第一次不只是散文——命中的是那枚
+   模块自己。**没有环境变量后门这一条仍未变**：`bootstrap` 不在 `Settings` 里、口令不进 argv
+   （判据 `grep -rn "bootstrap" src/kb/core/config.py` 现量 0）。
+   所以「冷启动是死锁的」到 D' 之后**只对没跑过引导的库成立**，而跑引导是一个显式动作
+   （`make bootstrap`），不是启动期自动发生的——默认形状因此没变，变的是**钥匙存在了**。
+   旧句子「在 D' 之前任何一次真登录仍落在同句 401」保留作 C' 读数；
    但理由从「没人能写这张表」换成了「写得动人的人进不来」——不是「登录能用」而是「登录与名册的
-   形状和判据能用」。这一层今天的形状是「**读端已就位、写端已就位但两者互为前置**」：
+   形状和判据能用」。这一层步 C' 的形状是「**读端已就位、写端已就位但两者互为前置**」
+   ——**D' 拆掉了这个环**：`services/roster/seed.py` 是本包唯一不走角色闸的写通路，
+   代价与它自己的四条口径写在 seed 模块头（判据是**调用式**
+   `grep -rn "require_roster_admin(" src/kb/services/roster/*.py` → seed 零命中、另三份共 4 处；
+   **裸名判据会抓到 seed 模块头那句散文从而得 1**，同 C' 复核给 `dispatch_acl_change` 改口那一族）：
    `api/identity.py` 把查无此人 / 跨租户 / 已软删
    挡在任何文档读之前（403，与 `services/retrieval/principals.py` 的 `_unknown_user` 刻意逐字同句），
    所以库里没人在册时的下场是**进不来**，不是「进来但算出空集合」；步 C' 之后这句要加一维：
    库里有名册的前提是有人把第一行写进去，而那条通路自己要求一个已在册的高权限者，
-   所以「进不来」今天在真实部署里仍是默认形状（冷启动那道锁的口径在 `rules/acl.md`）。
+   所以「进不来」在步 C' 交付态是真实部署的默认形状。**2026-12-17 步 D' 之后这句要加一个前缀
+   「没跑过 `make bootstrap` 的」**：锁还在那里（引导不自动发生、不藏在启动期、也不给环境变量后门），
+   但钥匙第一次存在，且它开的是**一把锁而不是一串**——同一发引导还顺带写下了 `tenant`
+   那唯一一行（否则连登录都无处对租户）。已交付的是替身级 + 待量的真库那一格
+   （「引导完能不能真登进来」属 `tests/test_bootstrap_mysql.py`，默认 skip，**未跑之前不许引用为已验**）。
    ACL 侧四条现量与判据的 canonical 在 `rules/acl.md`。
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
 4. `chunking` / `parsing` / `evaluation` 是纯函数层：签名里不得出现 `Session` 与 ORM 模型
    （`evaluation` 有 AST 门禁，另两处靠 review）；`services/**` 允许。
 5. 数据库通路只有一条且是同步的（`core/db_sync.py`）。翻案要「装 aiosqlite」**且**「服务层签名改
-   异步」两处一起动。Session 绝不挂 `app.state`；提交点由**两张 AST 配额表按数量钉**：HTTP 侧
+   异步」两处一起动。Session 绝不挂 `app.state`；提交点由**三张 AST 配额表按数量钉**（原为两张，
+   2026-12-17 步 D' 添了入口层那第三张）：HTTP 侧
    恰好两处（普通请求的 `get_session`；问答流式端点 `api/chat.py` 的答案线程——带 yield 的依赖在
    响应体开始消费**之前**就退出，流里那份 Session 只能自持自提，理由与三条口径在
-   `.claude/rules/http-entry.md`），worker 侧全部在 `workers/` 里（`tests/test_workers_claim.py`）。
+   `.claude/rules/http-entry.md`），worker 侧全部在 `workers/` 里（`tests/test_workers_claim.py`），
+   入口侧按文件点名（`tests/test_process_worker.py::_ENTRY_TX_QUOTA`，现量
+   `{worker.py: (0, 0), bootstrap.py: (1, 0)}`；判据两条
+   `grep -c "session.commit()" src/kb/processes/bootstrap.py` → 1 与同形 rollback → 0）。
+   **那唯一一处入口层提交是显式裁决而不是配额表漏网**：一次性 CLI 没有请求、走不到 `get_session`，
+   而引导写下的四行必须是一个原子单位（半途而废的比拒绝启动更难查）。
    其余层只 flush；改任一张表就是重新裁决事务边界。
 
 **上游与失败**
@@ -162,7 +189,13 @@ make env-example # 由 Settings 反向生成 .env.example
     不是「等真登录来了就删的临时件」。**注册期那道闸仍未兑现，但理由到步 C' 换过一格**：
     早期那句「B' 不建号，`user` 表零生产写者」已被 C' 部分推翻（建号端点确实写这张表了），
     可它要求一个已在册的 roster admin，于是「第一个 admin 从哪来」仍然没有答案——
-    唯一兑现方仍是步 D' 的 CLI。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
+    唯一兑现方是步 D' 的 CLI。**2026-12-17 步 D' 交的就是那枚 CLI**
+    （`processes/bootstrap.py` + `services/roster/seed.py`），于是这一格从「未兑现」换成
+    「**兑现了，但只到替身级**」：注册期那道闸的判据今天真的跑在一条通路上
+    （口令长度只住 `core/credentials.password_length_issue`、用户名形状只住
+    `services/roster/users.checked_username`，CLI 复用而不重写），
+    可「引导完能真登进来」那一发属 `tests/test_bootstrap_mysql.py`，**未跑之前不许引用为已验**，
+    而那条通路今天只在开发机上量过一次。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
     `password` / `credential` / `emp` 这些名字就有了真实攻击面（「模型填一张会话 id 冒充别人」
     与「填一个 `user_id`」是同件事的两种写法），所以 `gate.py` 的词根表补了这六枚——
     **这是行为改动而不是名单扩充**，误伤已现量并钉成断言（`temp_id` / `page_token` / `token_type`
@@ -245,7 +278,25 @@ warnings 按三件事引用：`make test-cov` / 带 `--cov` / 全库 ⇒ **272 �
 98%（15140 句缺 331）/ 272 warnings / 145.86s**，`--collect-only` 仍 5838——**passed +1 与 failed −1
 是同一发模板对拍从红转绿**（判据 `git diff HEAD --stat -- src/ tests/` 为空），于是本段上面那句
 「当前基线 5837 / 1 / 23」按追加式留作 12-16 的读数而不是改掉，而「等用户跑 `make env-example`」
-那句等待到此结束。**今天引用基线请用 5838 / 0 / 23。**
+那句等待到此结束。**（2026-12-17 步 D' 之后这句过期，见下一格；引用今天基线请用 5907 / 0 / 24。）**
+**2026-12-17 第八通（步 D' 交付态）：`make test-cov` → 5907 passed / 0 failed / 24 skipped /
+98%（15392 句缺 351）/ 321 warnings / 172.21s**，`--collect-only` 同 5907（判据
+`uv run pytest --collect-only -q --no-cov | tail -1`）。
+账全部对得上且**每一条都有独立量具**：passed **+69** 等于 collected 的 +69（台账「步 D' 的读数」第 3 节那张表：
+30 + 25 在新文件、+7 / +7 加在存量两份上）；skip **+1** 是 `tests/test_bootstrap_mysql.py` 的模块级 skip
+（又撞那条「模块级 skip 不进 collected」：collected − passed 推不出它，
+5907 − 5907 = 0 而 skip 有 24 枚）；语句 **+252** 而缺行 **+20**，覆盖率仍 98%——
+**「零新代码的文档步之后基线不变」那一族读数到这里反向成立**：D' 两份新 `src/` 文件 783 行、
+三份新测试 1957 行（判据 `wc -l src/kb/processes/bootstrap.py src/kb/services/roster/seed.py tests/test_process_bootstrap.py tests/test_roster_seed.py tests/test_bootstrap_mysql.py`），
+基线的百分比却没动，所以**别用 98% 这个字面值当「改动没写好」的判据**，
+它按整数百分点取整，2.19% → 2.28% 的劣化读起来是「没变」。
+**独占性按新判据量**（第六通那条把「独占」写成「窗口内 `git status --short` 不变」）：
+本通前后各取一次快照再 `diff`，**输出为空**（28 行逐字相同）；
+warnings 按三件事引用（`make test-cov` / 带 `--cov` / 全库）⇒ **321 枚**，
+C' 那一组是 257 / 257 / 268 / 268——它继续随通次漂、这一格涨了 53 枚而 passed 与覆盖率不受影响。
+**秒数 172.21 与第六通那个数逐字相同而两棵树不同**（第五、六通当时是同一棵树换行前后），
+这是「秒数不是常数、也不是身份」的一发正面对照：**同一个秒数可以出现在两棵差异巨大的树上**，
+正如不同的秒数可以出现在同一棵树上。
 上一格 B' 那通是 5581 / 1 / 22（14647 句缺 326）：passed **+256**（按第五通基线；四通那组那格写的是 +252，
 差额 4 是复核落的三处写侧行为修正补的用例。它等于本步替身级新用例枚数——
 判据两条且**故意不同形**：
@@ -559,18 +610,40 @@ canonical 在 `rules/acl.md`「名册写端不派发」与 `rules/http-entry.md`
 一直是**两句**（`_unknown_user` 三档 + `_STOP_GRANTING_MESSAGE` 两档），连带那张 whoami 失败表
 漏报了「已离职或停用」一整档；`acl.md` 那句「三档停用（含软删）」与
 `credentials.py` 那句「调用方两处（含尚不存在的 bootstrap）」各为期货与误并。
+**两句到 2026-12-17 步 D' 各有下文**：期货那一半兑现了（第二处调用住在 `services/roster/seed.py`
+而不是 CLI 里，判据是「同一条 grep 加 `--exclude=credentials.py` 现量 2」）；
+而**那次复核自己留下的那句「现量两枚命中 = 一枚 def + 一枚调用」在同棵树上从来是 3**——
+它写的判据逐字出现在同一份 docstring 里，于是抓到它自己要排除的东西
+（本仓「判据自污染」第四发，前三发是 A'-1b 的 ENUM 取值序、C' 的 Core 侧 `insert()`、
+C' 复核给 `dispatch_acl_change` 换调用式那一族）。改口后的四条分解写在 `credentials.py` 函数头。
 **两格新债登记在册、不在 C' 修**：`kb_admin` 可以把唯一 `super_admin` 停用（角色闸只看操作者
 不看目标档位，形状是「改完之后谁也升不回来」，恢复要手工写库）；部门树深度没有上界
 （`create_department` 的 `level` 跟着父节点走，调用方可一路嵌套而只付常数成本）——两格都属 D'。
-仍未交付的是 D'（`processes/bootstrap.py` CLI 冷启动，从此是规矩 19「注册期那道闸」的
-**唯一**兑现方）、收口两档串链。
+**2026-12-17 步 D' 把这两格与引导一起落了**：深度上界 `DEPARTMENT_MAX_DEPTH = 32`
+（判据 `grep -rn DEPARTMENT_MAX_DEPTH src/kb/` 现量定义在 `services/roster/departments.py`
+而 **`api/roster.py` 不 import 它**——深度是推出来的、请求里没有这一格，与 `MEMBERSHIP_MAX`
+在 HTTP 面 `Body(max_length=…)` 那一支**不同形**，差别写在 `departments.py` 口径五）；
+最后一个现役超管不可停权落在 `services/roster/users.py` 口径八 + 新 reason
+`last_super_admin_refused`（判据 `grep -rn '"reason": "' src/kb/services/roster/*.py --exclude=seed.py`
+→ 5，步 C' 交付态是 4）。**上面那句「恢复要手工写库」到 D' 之后仍为真**——
+D' 给的是「不让它发生」而不是「事后一键修回来」，没有降档/复权 CLI 也没有改口令通路（属独立一格）。
+**步 D'（冷启动引导 CLI）已于 2026-12-17 交付替身级**：`processes/bootstrap.py` +
+`services/roster/seed.py`，零迁移、零新配置、零新依赖（head 仍是 `0007_auth_session`），
+`make bootstrap` 一枚；它是规矩 19「注册期那道闸」的**唯一**兑现方。
+仍未交付的是收口两档串链、以及 D' 自己的真库那一格（`tests/test_bootstrap_mysql.py` 默认 skip）。
 **代价要先看清，且 B' + C' 削掉的是通路那一半**：`user` 表今天有写者（`services/roster/users.py`），
 `department` / `department_closure` 同批，`department_membership` 走 Core 侧 `insert()`
 （构造点判据看不见它——见上面 A'-3b 那格的复跑读数；`external_identity` 已被 `0006` 整表 DROP，
 所以那句「四张表零写者」的旧措辞更早作废）；但**名册写端自己要求一个已在册的 roster admin**，
-而第一个 admin 没有任何来源——没有引导账号、没有环境变量后门、没有一次性 CLI。
+而第一个 admin 在步 C' 交付态没有任何来源——没有引导账号、没有环境变量后门、没有一次性 CLI。
 所以冷启动是**死锁**而不是「还缺半格」：空库上每一次登录仍落在同句 401，症状与「开关没开」不同形
 （401 的句子分得开），差的最后一格是步 D'，而「名册已交付」对外**不等于**「能自助建号」。
+**步 D' 兑现的是那第三样（一次性 CLI），前两样仍然没有**：没有引导账号躺在库里、
+没有环境变量后门（判据 `grep -rn "bootstrap" src/kb/core/config.py` 现量 0），
+所以「能自助建号」这件事的形状是**先由人跑一次 `make bootstrap`**，此后 HTTP 面才转起来。
+「死锁」这个词到这里的准确射程是「**空库且没跑引导**」——而不是「通路缺半」，
+也不是「已解决」：引导不自动发生，跑它的人要能直连 MySQL，而那正是这一格存在的理由。
+替身级已量，**真库那一格未跑**（`tests/test_bootstrap_mysql.py` 默认 skip）。
 
 阶段 P1→P5 已交付，**P6（后台与 REST API）第五轮已于 2026-12-15 整轮收口（步 Z~AE 六格 + 一步文档闭环 AF）**，
 第四轮此前已于 2026-12-14 收口（步 T~Y 五格真跑 + 一步文档闭环）——**下面这段按轮次倒序写到步 Y，
@@ -717,7 +790,10 @@ worktree 的 `kbrj-*` 一字未动。**步 S 到此整条交付。**
 **真进程里心跳线程把 `locked_at` 推前**（`main(argv)` 没有间隔/时钟缝，要证得先给运维面加旋钮）、
 PARSE / CHUNK **handler 体内**的并发、`rejected` 与 `failed` 在真库上**并发结算**、HTTP 事务与 ACL 作业抢同一把 document 锁的等待窗口、
 `feedback` 表（仍零写者）、**P7 自建组织（第二轮已开册，登录那半 2026-12-16 步 B' 落地、
-名册写端那半同日步 C' 落地；剩下的是「第一个管理员从哪来」= 步 D' 的 CLI，
+名册写端那半同日步 C' 落地；「第一个管理员从哪来」= 步 D' 的 CLI，**已于 2026-12-17 交付替身级**
+（真库那一格与收口两档串链仍未跑，见上面 D' 那格与台账），
+于是这一族剩下的**不再是「能不能进人」而是「进来之后能改多少」**：
+口令重置与降档/复权通路（**D' 之后仍没有**，所以「最后一个超管」被误停的下场仍是手工写库恢复）、
 以及名册的**改写与删除通路**（用户能建能改、部门**只能建**——`services/roster/departments.py`
 今天只有 `create_department` / `list_departments` 两支业务函数，`api/roster.py` 七枚端点里没有
 `PUT /v1/departments/{department_id}`，所以改名、挪父、调排序一律没有通路；两族都不能删）

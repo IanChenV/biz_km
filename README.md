@@ -1,6 +1,6 @@
 # biz-km
 
-企业级智能知识库：把散落的制度文档、台账、手册导进来，做成**带权限**的混合检索与 RAG 问答。
+Z企业级智能知识库：把散落的制度文档、台账、手册导进来，做成**带权限**的混合检索与 RAG 问答。
 身份与组织树**自建**（本项目自己维护用户与部门树，不接任何外部 IdP），模型统一走阿里云百炼。
 
 > 2026-12-15 换过一次前提：企业微信 / 钉钉 / 飞书三家 IM **全部移出范围**——登录、通讯录同步、
@@ -48,11 +48,23 @@
   没有引导账号、没有环境变量后门、没有一次性 CLI，所以全新部署的冷启动是**死锁**的，兑现方是步 D'——
   而且锁有两道：把别人升成管理员只有 `super_admin` 能做，所以那一格必须直接落 `super_admin`。
   库里没名册时的下场是**进不来**，不是「进来但算出空集合」。
+  **（2026-12-17 步 D' 落了那枚一次性 CLI，上面这一整段按当时的形状保留，三条要说白：**
+  其一，解开的是**第一行**而不是**自助开通**——`make bootstrap` 是一次运维动作，不是界面通路，
+  跑完之后名册仍只能由那位超管往下建人，所以「全新部署开箱即用」这句话仍然不成立；
+  其二，**死锁只对没跑过引导的库成立**，而跑引导是显式动作，本文件不替任何部署假定它跑过；
+  其三，那句「必须直接落 `super_admin`」今天由 `services/roster/seed.py` 的显式常量兑现，
+  **不是吃列默认值**（`user.role` 的默认是 `member`，吃默认的实现能让建号那一发照样绿，
+  而全租户的角色闸仍然没人能过）。对照格在真库读数里：手工 INSERT 一枚 `kb_admin` 仍过不了
+  `require_role_admin`，所以解药是「那一行的角色值」而不是「库里有了一行 user」。）
 - 运行期认人有三档（`IDENTITY_SOURCE`，默认仍是 `disabled`）：`session` 是 2026-12-16 步 B' 落地的
   服务端会话（凭据来自我们自己签出去又读回来的那一行），`trusted_headers` 是开发期接缝、也是**永久的
   网关部署契约**（它等价于把「这人是谁」交给网络边界，不删不改语义）。**两半要分开读**：
   认人的通路已兑现（B'），写人的通路也兑现了（C'），但**库里第一个能登录的人今天仍然造不出来**——
   冷启动那道锁没开之前，任何真登录还是落在同一句 401。
+  **（2026-12-17 步 D' 之后这一句只剩前半成立**：第一个能登录的人现在造得出来，靠的是 `make bootstrap`
+  而不是任何端点；「仍然造不出来」是 C' 交付态的读数，保留它才看得见那一格有多窄。
+  两件事不因它作废：默认档仍是 `disabled`（加一枚 CLI 不改开关，未显式配置的部署一律 401），
+  而引导落下的那一行**只在跑过引导的库里**。）
 
 ## 现在能跑什么
 
@@ -74,8 +86,8 @@
 | 端到端串链（上传 → 六个 kind → 引用 → 软删） | 已真跑 | Lite 与真栈两档，冻结时点刻意不同形 | `docs/progress/p6-round5.md`（步 AD） |
 | Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数 | `docs/progress/p0-p5.md` |
 | 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；真进程串链未跑 | `docs/progress/p7-round2.md`（步 B'） |
-| 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；冷启动与删除通路未验 | `docs/progress/p7-round2.md`（步 C'） |
-| CLI 冷启动（库里第一个 `super_admin` 从哪来） | 待办（形状已定案） | 只有纸面，且它是名册能用起来的前置 | `docs/progress/p7-round2.md` |
+| 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
+| CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级新增 55 发（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
 | 自建 Web 界面 | 待办 | 未开工 | 下面的阶段表 |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
@@ -278,11 +290,25 @@ sequenceDiagram
 步 C' 落了，但那一发本身要求一个已在册的管理员，所以全新库上照抄 login 仍拿 401——把示例换成
 `session` 属步 D'，等第一行 `super_admin` 有来源之后。
 
+**（2026-12-17 步 D' 改的是「那一发在新库上拿不拿得到票」，不是示例的形状。**
+`session` 那一族示例下面本来就有（步 B' 落的，带 cookie jar 的 curl），本步一个字没动它。
+动的是它的前提：`tenant":"acme","username":"alice"` 这一对在 C' + B' 的交付态**在空库里造不出来**——
+写 `user` 的端点要求一个已在册的管理员，所以照抄那一发拿到的是 401，
+而 401 的话术分不清是「开关没开」还是「库里没人」。现在 `make bootstrap --tenant-slug acme
+--username alice` 就是把那一对写进去的那一发，跑完再照抄登录才真的能拿到票。
+上面那句「全新库上照抄 login 仍拿 401」因此**只对没跑过引导的库成立**，保留它是为了留住 C' 的读数。）
+
 **还需要库里有 `tenant` / `user` / `knowledge_base` 三行。** 今天没有任何通路一次性写得出来：
 `user` 有写端了（步 C'）却要先有管理员，`Tenant(...)` 与 `KnowledgeBase(...)` 在 `src/` 里
 **零构造点**（判据 `grep -rn "\b\(Tenant\|KnowledgeBase\)(" src/ --include='*.py' | grep -v "class "`
 命中 0——不过滤时那两条命中就是它们自己的类声明），
 CLI 冷启动是 P7 第二轮步 D'。
+**（同一段判据在 2026-12-17 步 D' 之后返回 1 而不是 0，而且两件事同时发生，原句按当时的形状保留：**
+`Tenant` 有了第一枚构造点（`services/roster/seed.py`），`KnowledgeBase` **仍然零枚**，
+所以「三行一个通路都写不出」换成了「两行有通路、第三行没有」。
+判据本身也换过写法：裸 `Tenant|KnowledgeBase` 后跟开括号那种形式**会抓到引用它的那句话自己**
+（本机 `grep` 是 ugrep 7.8.4，反斜杠转义那版当场报语法错而不是返回 0），
+括号写成字符类才是自洽的。**这条改口只换形状不换结论**：`kb_id` 仍然没有任何读端能给出）。
 所以照抄之前，先用 SQL 直插三行（或复用 `tests/factories.py` 的形状），并把 `kb_id` 记住——
 `POST /v1/documents` 必填 `kb_id`，而**没有任何读端能给出它**（这也是 P8 界面的第一个硬缺口）。
 
@@ -327,6 +353,10 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 ```bash
 export IDENTITY_SOURCE=session
 make run
+
+# -1. 空库的前置：先落下第一行 super_admin（步 D'；口令只在 tty 上问两次，
+#     所以这一发不能从管道里跑，也不接受 --password）。它写的正是下面登录用的那一对坐标。
+make bootstrap ARGS="--tenant-slug acme --username alice"
 
 # 0. 登录：三格 JSON；成功只回 expires_at 与 csrf_token 两键（不回 user_id / 角色）
 login=$(curl -s -c /tmp/kb-jar.txt -X POST localhost:8000/v1/auth/login \
@@ -481,6 +511,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | `make eval` | 单跑金标闸；它同时随 `make test` 跑，这个目标只是给人重抄基线用的 |
 | `make run` | uvicorn 热重载（8000） |
 | `make worker` | 前台跑常驻 worker，退出码见下面那条 |
+| `make bootstrap` | 冷启动引导：第一个 `tenant` + 根部门 + 第一个 `super_admin`（2026-12-17 步 D'）。**口令只能从 tty 读**，所以管道与非交互 CI 里跑必然退 2 且库里零字节；退出码三态与 `make worker` 那三个**数字相同而语义无关**，别共用一张对照表 |
 | `make migrate` / `make revision m=xxx` | 应用迁移 / 生成迁移 |
 | `make env-example` | 由 Settings 反向生成 `.env.example`（加配置项的那一笔必须连带跑它） |
 | `make clean` | 清缓存产物 |
@@ -511,7 +542,7 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | Agentic | Supervisor + tools：一句里两个事实来源一次答完 | 第一轮完成（零迁移，一个新依赖族） | 同上；口径在 `.claude/rules/agent.md` |
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
-| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）与步 C'（自建名册）已交付，D' 待办 | `docs/progress/p7-round2.md` |
+| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）与步 D'（冷启动引导 CLI）已交付，剩收口两档串链 | `docs/progress/p7-round2.md` |
 | P8 | **自建 Web 界面**（机器人入口已取消） | 未开工 | 缺口不是端点数，见下面那三条 |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
@@ -565,6 +596,13 @@ tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --
 那一发转绿，同树第七通是 5838 passed / 0 failed / 23 skipped / 98%，15140 句缺 331；
 `src/` 与 `tests/` 一字未动，所以 +1 passed 与 −1 failed 是同一发。上面那句「等的是用户跑」
 是 12-16 两通的读数，按追加式保留。）**
+**（2026-12-17 步 D' 交付态第八通：5907 passed / 0 failed / 24 skipped / 98%，15392 句缺 351，
+321 warnings / 172.21s**，`--collect-only` 同 5907。对账四条：passed +69 == collected +69
+（55 发在两份新测试文件、14 发加在存量两份上）；skip +1 == `tests/test_bootstrap_mysql.py`
+那枚模块级 skip；语句 +252 而缺行 +20；warnings 比 C' 那组（257 / 257 / 268 / 268）多 53 枚
+而覆盖率不受影响。**独占性这次按「窗口内 `git status --short` 前后快照 `diff` 为空」量**，
+不再是按形式（另开的树）主张。秒数 172.21 与上面第六通那个数逐字相同而两棵树差 783 行 `src/`
+新代码——**同一个秒数可以出现在两棵差异巨大的树上**，别把秒数当身份。）**
 三个数一起读，且**取数那一通必须独占工作树**——改动落在测量中途，coverage 会把整张行表错位并
 伪造出一笔回归。基线数的 canonical 在当前轮台账 `docs/progress/p7-round2.md`，
 本文这个数字只是抄一份好读，不主张自己是最新。

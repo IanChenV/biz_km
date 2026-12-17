@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run worker migrate revision env-example clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run worker bootstrap migrate revision env-example clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -132,6 +132,15 @@ run: ## 启动 API（热重载）
 # 不传就是原来的常驻行为。旗标名与 `python -m kb.processes.worker --help` 一致，别在这再包一层。
 worker: ## 启动常驻 worker（传 ARGS="--max-rounds 1" 跑一次性批次）
 	$(UV) run python -m kb.processes.worker $(ARGS)
+
+# 与 `worker` 同族的两点：前台跑、退出码是给运维读的三态（0 引导完成 / 1 判据拒 / 2 跑不起来）；
+# 不同族的一点是**它是一次性命令而不是常驻进程**，所以这里不做后台化也不给重试口子。
+# ARGS 传的是旗标（`make bootstrap ARGS="--tenant-slug acme --username alice"`），
+# 旗标名与 `python -m kb.processes.bootstrap --help` 一致，别在这再包一层。
+# **口令不进这里**： argv 里出现 `--password` 会被 argparse 直接拒（未注册该旗标），
+# 引导在 tty 上 `getpass` 读两次。因此这一发**不能从管道与非交互 CI 里跑**（退 2 且库里零字节）。
+bootstrap: ## 冷启动引导：建第一个租户 + 根部门 + 第一个 super_admin（口令走 tty）
+	$(UV) run python -m kb.processes.bootstrap $(ARGS)
 
 revision: ## 依据模型变更生成 Alembic 迁移
 	$(UV) run alembic revision --autogenerate -m "$(m)"

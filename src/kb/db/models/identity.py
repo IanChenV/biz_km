@@ -39,6 +39,12 @@ from .enums import TenantStatus, UserRole, UserStatus, enum_column
 TENANT_SLUG_MAX_LENGTH = 64
 USERNAME_MAX_LENGTH = 64
 
+#: `tenant.name` 的列宽，2026-12-17 步 D' 从行内字面值提成常量。消费者是
+#: `services/roster/seed.py:_checked_tenant_name`——引导 CLI 不走 pydantic，
+#: 唯一能挡住「超长在真 MySQL 上是 1406 而 SQLite 静默存下」的地方就是服务层那一判。
+#: 与下面那两枚同一条：渲染逐字相同，双流对拍不受影响。
+TENANT_NAME_MAX_LENGTH = 128
+
 #: 名册侧的两枚列宽，2026-12-16 步 C' 从行内字面值提成常量，消费者是
 #: `services/roster/departments.py` / `services/roster/users.py` 的形状判据与
 #: `api/roster.py` 的 `Body(max_length=…)`。上面那两句在这里同样成立，且多一条：
@@ -56,7 +62,7 @@ class Tenant(TimestampMixin, Base):
     __tablename__ = "tenant"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    name: Mapped[str] = mapped_column(String(TENANT_NAME_MAX_LENGTH), nullable=False)
     slug: Mapped[str] = mapped_column(String(TENANT_SLUG_MAX_LENGTH), nullable=False, unique=True)
     status: Mapped[str] = mapped_column(
         enum_column(TenantStatus), nullable=False, default=TenantStatus.ACTIVE.value
@@ -137,6 +143,19 @@ class User(TimestampMixin, TenantMixin, SoftDeleteMixin, Base):
     上面那段「有账号无凭据是合法中间态」没有作废：`services/roster` 建的每一个号都带口令，
     而库里 B' 之前就在的那些行不带。所以「今天能登进来」仍然不等于「能登进来的是谁」，
     判据在 `rules/http-entry.md`，不在这段注释。
+
+    **2026-12-17 步 D' 让上面那句「步 D' 的 CLI」从期货变成现量，并给写者名单添第二枚**：
+    `services/roster/seed.py` 是**库里第一行 `user`** 的写者，也是第一行 `tenant` 的唯一写者
+    （判据 `grep -rn "Tenant[(]" src/kb/` 现量 2 处而其中一处是类声明）。
+    **括号写成字符类是有原因的**：写成裸 `Tenant` 再加一个开括号，那条 grep 会抓到本句自己，
+    于是这句报「2 处」的话在写下的当场返回 3——规矩 25 那族「散文举出自己排除的形状」在这里
+    多一种形状：**引用的模式串本身就是它要数的那个串**。也别改成反斜杠转义，
+    本机 grep 是 ugrep 7.8.4，用反斜杠逃括号那种写法当场报 `mismatched ( )` 而不是返回 0。
+
+    `password_hash` 那一列的口径不变：引导建的号仍带口令，与 C' 那句「建的每一个号都带口令」
+    一致；差别只在通路——`seed.py` 不走任何角色闸。
+    所以「有账号无凭据」这一合法中间态今天**只能由历史行或手工写库造出**，
+    两条生产通路（建号端点、引导 CLI）都写不出它。
     """
 
     __tablename__ = "user"

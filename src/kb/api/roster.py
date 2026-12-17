@@ -23,10 +23,21 @@ PUT 就在语法上还是 PUT、在语义上退成 PATCH。而下场不是「少
 
 **三、`role` / `status` 用枚举类型收，服务层再收窄一次。** 与 `acl.py` 的 `principal_type` 同形：
 pydantic 那一句 422 给 OpenAPI 与「不进服务层就早退」，服务层那一句（`users.py:_checked_role`）
-护住不走 pydantic 的通路（步 D' 的 CLI、运维脚本）。两句**不同形**且都该存在：
+护住不走 pydantic 的通路（当时举的两例是「步 D' 的 CLI、运维脚本」）。两句**不同形**且都该存在：
 pydantic 认精确值，所以 `" Super_Admin "` 在 HTTP 侧 422，而服务层会 strip + lower 收下——
 **这不是矛盾**，写侧归一化只对绕开请求体的调用方生效，走界面的拼错就该让拼错的人看见。
 把服务层那层摘掉是可行的（pydantic 已挡），但不做：`api/` 挡住的那一发只是三个入口之一。
+**2026-12-17 步 D' 兑现之后，那句里的 CLI 一例不成立，要按读到的形状改**：
+`services/roster/seed.py` 落第一行时 `role` 取的是模块常量（`_SEED_ROLE`），
+**根本不经过那一支收窄**（判据 `grep -rn "checked_role" src/kb/services/roster/seed.py
+src/kb/processes/bootstrap.py` → 0 命中）。所以引导不是「服务层那句的第二读者」，
+它是「绕过了这两句的那一个」——这恰好是它必须存在的原因（第一行没有闸内侧的可写路径）。
+「三个入口」这个数字仍然对，但第三个的名字是**运维脚本**而不是 CLI；
+今天真正读服务层那一句的只有 `create_user` / `update_user` 两支，
+判据 `grep -rn "checked_role" src/kb/services/roster/ | cut -d: -f1 | sort -u` 只回 `users.py`。
+**两条判据都刻意把范围收到本文件之外**：不带范围的那一条会抓到写下它的本句自己，
+于是「只命中一个文件」这句话在写完的当场返回两个——本步为同一族形状第三次改口
+（前两处是 `db/models/identity.py` 与 `README.md` 的构造点判据）。
 
 **四、成功码恒 200，所有 `result` 都是 200，且本模块不出现 201。**
 现量：全仓 `src/kb/api/` 只有 `health.py` 写过响应状态码（readiness 的 503），

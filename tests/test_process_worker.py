@@ -1477,7 +1477,10 @@ def test_the_worker_gates_do_not_reach_the_entry_layer() -> None:
     assert _settings_import_offenders(_WORKERS_ROOT) == []
     entry_offenders = _settings_import_offenders(_PROCESSES_ROOT)
     assert entry_offenders, "入口若不再 import Settings，本节就白写了"
-    assert any(name.startswith("worker.py:") for name in entry_offenders)
+    # 2026-12-17 步 D' 把这条从 `any(startswith("worker.py:"))` 收成点名集合：原来那条
+    # 在新增第三枚 offender（`bootstrap.py`）时**仍然绿**，等于「入口层谁能摸 Settings」
+    # 这条裁决只被 worker 一格守着。成员集合就是裁决本身。
+    assert {name.split(":", 1)[0] for name in entry_offenders} == {"worker.py", "bootstrap.py"}
 
     quota = _transaction_quota_from_source(_CLAIM_GATE_SOURCE)
     workers_files = {path.name for path in _WORKERS_ROOT.glob("*.py")}
@@ -1487,13 +1490,42 @@ def test_the_worker_gates_do_not_reach_the_entry_layer() -> None:
     assert "worker.py" in processes_files
 
 
-def test_the_entry_layer_opens_no_transaction() -> None:
-    """入口只 `close`，不 commit 也不 rollback——提交点仍归 `runner.py` 那两处。
+#: 入口层每个文件允许的 `(commit, rollback)`。默认值是 `(0, 0)`，所以**新增第三个入口
+#: 当场红**，而不是继承一份「入口层已经裁过」的豁免。
+#:
+#: `worker.py` 是 `(0, 0)`：常驻进程的提交点归 `workers/runner.py` 那两处，
+#: 「main 里顺手 commit 一下，好让启动日志之前的写入落库」看起来无害，实际是把一条 job 的
+#: 原子单位劈成两半，而 `run_once` 的结算自己也在等那个边界。
+#: `bootstrap.py` 是 `(1, 0)`（2026-12-17 步 D'）：一次性 CLI 的会话不跨命令，
+#: 引导那四行必须是一个原子单位，而它没有 `get_session` 可用（那是 FastAPI 依赖树里的东西）。
+#: **rollback 一律 0**——`Session.close()` 自己丢弃未提交的事务，两处清理路径会互相指对方漏了。
+_ENTRY_TX_QUOTA: dict[str, tuple[int, int]] = {
+    "worker.py": (0, 0),
+    "bootstrap.py": (1, 0),
+}
 
-    旧配额表扫不到这个目录（上一条刚证），所以这条得自己站。它挡的形状很具体：
-    「main 里顺手 commit 一下，好让启动日志之前的写入落库」看起来无害，实际是把
-    一条 job 的原子单位劈成两半，而 `run_once` 的结算自己也在等那个边界。
+
+def test_the_entry_layer_opens_at_most_one_transaction_and_never_rolls_back() -> None:
+    """入口层每个文件的 `(commit, rollback)` 逐格点名，且**新文件默认 (0, 0)**。
+
+    旧配额表扫不到这个目录（上一条刚证），所以这条得自己站。原形态是「一律 (0,0)」，
+    步 D' 之后改成按文件点名表——因为「bootstrap 有豁免」与「不许再多一处」是两件事，
+    一张带默认值的表可以同时说这两件；写成 `calls != (0,0)` 的例外清单则会把第二件丢掉。
     """
+    files = {path.name for path in _PROCESSES_ROOT.glob("*.py")}
+    # 键指向的文件改名或删掉时，`(0, 0)` 默认值会把它顶上去，豁免与限制同时静默失效——
+    # 与 `test_the_worker_gates_do_not_reach_the_entry_layer` 那条 stale 断言同一教训。
+    stale = {name for name in _ENTRY_TX_QUOTA if name not in files}
+    assert not stale, f"入口层事务配额表里有不存在的文件：{sorted(stale)}"
+
     for path in sorted(_PROCESSES_ROOT.glob("*.py")):
         calls = _transaction_calls(path.read_text(encoding="utf-8"))
-        assert calls == (0, 0), f"{path.name} 出现了 {calls[0]} 处 commit / {calls[1]} 处 rollback"
+        quota = _ENTRY_TX_QUOTA.get(path.name, (0, 0))
+        assert calls == quota, (
+            f"{path.name} 出现了 {calls[0]} 处 commit / {calls[1]} 处 rollback，配额是 {quota}"
+        )
+
+    # 「入口层的提交点只有一格」如果不写出来，默认 (0,0) 加上有人**删掉** worker 那一行
+    # 也能全绿——那时表里只剩 bootstrap，读起来像「worker 早就有一处提交」。点名集合兜住它。
+    committing = {name for name, quota in _ENTRY_TX_QUOTA.items() if quota[0]}
+    assert committing == {"bootstrap.py"}

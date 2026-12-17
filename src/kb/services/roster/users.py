@@ -4,7 +4,8 @@ r"""用户主档的写侧与读侧：建号、改档、按租户列人。
 第一个生产写者。写者一出现，三件原本只是假设的事变成责任：**谁能写**（角色闸）、
 **写完还能不能进来**（停权与撤销）、**读侧看到的是不是真账**（脏枚举值的回显方向）。
 
-七条只在本模块成立的口径。前三条讲形状，四、五讲那对必须同批写的列，六、七讲今天没做的。
+八条只在本模块成立的口径。前三条讲形状，四、五讲那对必须同批写的列，六、七讲今天没做的,
+**八讲这条通路上最后一格不能交出去的权力**（2026-12-17 步 D' 接住交付前复核移交的那一格）。
 
 **一、`role` 是唯一一处需要第二枚闸的字段。** `require_roster_admin` 管「能不能改名册」，
 `require_role_admin` 管「能不能设别人的角色」，放行集窄一档（只有 `super_admin`，
@@ -67,6 +68,33 @@ CLAUDE.md 的「仍在后面」。
 实况只有 `updated_at` 一列，且 `changed=False` 那一支连它都不动（不发写语句）。
 所以「谁改了这名册」今天在库里与日志里**都查不到**，比原句描述的还薄一层；
 补它的通路是放开 `audit_log.target_type` 再加一枚迁移，属步 D' 之后另裁。
+
+**八、最后一枚现役 `super_admin` 不可被停权。** 停完之后**整个租户再没人能过
+`require_role_admin`**——`update_user` 里那句「改别人的角色要 super」与
+`create_user` 里那句「建高于默认档的角色要 super」同时失去可满足的申请者，
+而恢复手段是直接写 MySQL（2026-12-16 交付前复核把这一格从「`kb_admin` 的越权」重定性为
+「不可逆的自锁」，台账 8.3）。可达的那一发**不碰角色闸**：PUT 把 `role` 原样交回
+`super_admin`、只把 `status` 落到停权档，`checked_role.value != current.role` 为假，
+第二枚闸根本不出场。所以修法不是扩角色闸（`kb_admin` 交 `role=member` 就把扩法绕过去了），
+而是**数现役**：判据是「写完之后还剩几个能登进来的 super」，读的是库而不是请求。
+
+三条与相邻格子的区别要点名：
+
+- **数的是现役而不是在册**。第二枚 super 若已停权、状态是脏值、或带墓碑，都**不算数**——
+  取向与 `services/auth/login.py:_stop_reason`、`retrieval/principals.py:_load_user`
+  同侧（认不出的 status 停权，越权比查不到贵）。写成「在册且未软删」的数法在这一格通不过。
+- **与自改那一支是两枚 reason，不许互相顶替**（规矩 10）。`self_change_refused` 说的是
+  「你不能动自己」，`last_super_admin_refused` 说的是「动了就没人能动」——前者换个操作者就成，
+  后者换谁都不成，界面要按 reason 分别显示。次序排在 `_refuse_self_change` **之后**，
+  否则唯一一枚 super 停自己会拿到后面那句，而那句对他不准确。
+- **它是本包第二处锁定读，且理由与第一处同源**（规矩 15）。不取锁的那一发读的是
+  「我这一秒看见还有两个」，而两个并发 PUT 各自看见两个于是都放行，写完就剩零个。
+  锁序钉成「范围 → 主键」（计数读排在 `resolve_user` 之前）：反过来两发并发 PUT 各持
+  一枚 PK 再抢同一个范围会成环。代价点名：计数读沿 `uq_user_tenant_username` 前缀扫该租户
+  全部用户行并取 next-key 锁，于是**并发停权在名册里串行**——低 QPS 面，接受。
+  **这一族的形状只在真 MySQL 上可测**：SQLite 把 `FOR UPDATE` 整段丢掉，
+  替身级只能按源码守（`tests/test_roster_users.py` 的点名闸），锁行为与撞不撞 1213
+  属 `tests/test_bootstrap_mysql.py` 的读数。
 
 时钟、提交与窄读沿用本仓纪律：只 flush 不 commit（规矩 5，提交点是 `get_session` teardown）；
 枚举列一律 `cast(..., String())` 逐列取（规矩 11）；写完回读再判定，不读 `rowcount`（规矩 12）。
@@ -236,12 +264,12 @@ def create_user(
     （口径写在 `memberships.py` 模块头），合成一发会让「只改主部门」变成「重放整个集合」。
     """
     require_roster_admin(session, tenant_id=tenant_id, user_id=operator_id)
-    login_name = _checked_username(username)
+    login_name = checked_username(username)
     issue = password_length_issue(password)
     if issue is not None:
         raise ValidationError(issue)
     checked_role = _checked_role(role)
-    checked_display = _checked_display_name(display_name)
+    checked_display = checked_display_name(display_name)
     _gate_role_change(session, tenant_id=tenant_id, operator_id=operator_id, wanted=checked_role)
 
     if primary_dept_id is not None:
@@ -291,12 +319,25 @@ def update_user(
 
     **不许改自己的 `role` / `status`**（409，见 `_refuse_self_change`）。
     改别人的 `primary_dept_id` 与 `display_name` 不受这一条限制。
+
+    **也不许停掉最后一枚现役 `super_admin`**（409 `last_super_admin_refused`，口径八）。
+    两条拒各挡一种自锁：前者是「自己动手把自己关在门外」，后者是「把你手上唯一一把钥匙折断」,
+    所以两枚 reason 分开，且自改那一支先判（对唯一一枚 super 来说「停自己」这句话更准确）。
     """
     require_roster_admin(session, tenant_id=tenant_id, user_id=operator_id)
-    current = resolve_user(session, tenant_id=tenant_id, user_id=user_id)
     checked_role = _checked_role(role)
     checked_status = _checked_status(status)
-    checked_display = _checked_display_name(display_name)
+    checked_display = checked_display_name(display_name)
+
+    # 只有停权那一族才数人（口径八）：改名与回 `active` 都不减「谁能进得来」，
+    # 让每一发 PUT 都付一条范围锁等于把判据的成本摊到最常被调的那一侧。
+    # 排在 `resolve_user` **之前**是锁序（范围 → 主键），不是偏好——反过来两发并发 PUT
+    # 各持一枚 PK 再抢同一个范围会成环（代价与实测归属点名在口径八末条）。
+    live_supers: frozenset[int] = frozenset()
+    if checked_status in _STOPPING_STATUSES:
+        live_supers = _live_super_admin_ids(session, tenant_id=tenant_id)
+
+    current = resolve_user(session, tenant_id=tenant_id, user_id=user_id)
 
     _refuse_self_change(
         operator_id=operator_id,
@@ -305,6 +346,23 @@ def update_user(
         status_stops=checked_status in _STOPPING_STATUSES,
         current_status=current.status,
     )
+    if checked_status in _STOPPING_STATUSES and live_supers == {current.user_id}:
+        # 前半句**今天是冗余的**（`live_supers` 在非停权的那一发就是空集，摘掉前半句全绿——
+        # 变异 M-8 现量），留着它是因为冗余的一侧写着「没数所以不拒」这种跨语句的隐含关系:
+        # 一旦有人为了省一条范围锁把计数改成无条件跑（看起来只是「多读一次」），
+        # 一枚 `status=active` 的自我 PUT 就会撞上这一支，把「重放一次不改任何东西的 PUT」
+        # 判成 409——那是变异 M-5 第一版量到的形状（红在
+        # `test_a_self_put_that_changes_nothing_is_not_a_lockout`，不是红在计数那一发）。
+        # 判据是「集合恰好等于目标自己」而不是「目标在册且数不出别人」：前者一次读完就落定，
+        # 后者要再问一遍「别人算不算」。两枚 reason 不互相顶用的理由在口径八第二条。
+        raise ConflictError(
+            "这是本租户最后一个能登进来的超级管理员，停用后没有人能再改名册或提权",
+            detail={
+                "reason": "last_super_admin_refused",
+                "user_id": current.user_id,
+                "wanted_status": checked_status.value,
+            },
+        )
     if checked_role.value != current.role:
         # 脏 `role` 在这一支是 fail-closed 的：库里读出的串认不出时，它与任何合法值都「不等」，
         # 于是必须走角色闸。反过来按「认不出就算没改」处理，等于让一行脏数据把设角色的闸绕开。
@@ -484,13 +542,54 @@ def resolve_user(session: Session, *, tenant_id: int, user_id: int) -> UserRow:
     )
 
 
-def _checked_username(username: str) -> str:
+def _live_super_admin_ids(session: Session, *, tenant_id: int) -> frozenset[int]:
+    """本租户**现役**的 `super_admin` id 集合，取范围锁（口径八）。
+
+    三条与 `resolve_user` 那处锁定读不同的判定，逐条都是这发语句可能被顺手写歪的地方：
+
+    一、**两列都套 `cast(..., String())` 且都走正向相等**（规矩 11）。脏值在两方言上是两种坏法
+        （SQLite 抛裸 `LookupError`、真 MySQL 静默折成空串），不 `cast` 的那一侧在 SQLite 上
+        连数都数不完。正向相等而不是 `NOT IN _STOPPING_STATUSES`：后者会把一行脏 `status`
+        算成「还有一个能登的超管」，而那恰恰是这发要拒绝的前提——判错的代价不是报错而是放行,
+        且放行的正是不可逆的那一发。取向与 `login.py:_stop_reason` 同侧。
+    二、**带 `FOR UPDATE`**。不锁的读法在两个并发 PUT 上各自数到 2 于是都放行，写完剩 0。
+        锁序是「范围 → 主键」，所以调用点排在 `resolve_user` **之前**（次序由
+        `tests/test_roster_users.py` 按源码钉）。沿 `uq_user_tenant_username` 的 `tenant_id`
+        前缀扫该租户全部用户行：`role` 上没有索引，这不是可调优的疏忽而是这一格的真实代价,
+        点名在口径八。
+    三、**带 `deleted_at IS NULL`**。这一格与谓词里那条同名过滤在 `resolve_user` 的说法一致：
+        一个墓碑不该算「还有人能登」。**诚实标注射程**：`user.deleted_at` 今天零写者
+        （本包没有删除通路），所以生产通路构造不出那一行——用例只能裸 SQL 种
+        （`tests/test_roster_users.py` 的 `test_a_tombstoned_super_does_not_count_as_a_live_one`）,
+        它钉的是「判据的形状」，不是「今天可达的状态」。
+
+    返回集合而不是计数：调用方要判的是「是不是恰好只剩目标自己」，那需要知道**是谁**;
+    只回一个 `int` 的话，`live_supers == 1` 与 `live_supers == {operator_id}` 两种写法
+    在计数上同形，而其中一种在操作者就是那枚超管时判错。
+    """
+    rows = session.execute(
+        select(User.id)
+        .where(
+            User.tenant_id == tenant_id,
+            cast(User.role, String()) == UserRole.SUPER_ADMIN.value,
+            cast(User.status, String()) == UserStatus.ACTIVE.value,
+            User.deleted_at.is_(None),
+        )
+        .with_for_update()
+    ).all()
+    return frozenset(int(row.id) for row in rows)
+
+
+def checked_username(username: str) -> str:
     """登录标识的形状闸：strip → 小写 → 字符集 → 列宽。不合格一律 422。
 
     **strip 与 lower 都在这里做**，且入库的就是处理后的串（口径三）。判据顺序：先 strip
     再比长度——否则 64 字符加一个尾随空格会被判成「超长」，而真实原因是那个看不见的空格。
     不在 `api/roster.py` 用 pydantic 的 pattern 顶掉这一层：服务层还有 CLI 与运维脚本
-    两个绕过 pydantic 的调用方（`processes/bootstrap.py`，步 D'），闸必须在它们共同的下游。
+    两个绕过 pydantic 的调用方（`processes/bootstrap.py`，2026-12-17 步 D' 已落），
+    闸必须在它们共同的下游。
+    名字没有下划线是 2026-12-17 步 D' 起的：`services/roster/seed.py` 是它的第二个模块级消费者，
+    而跨模块 import 下划线名在本仓无先例（`memberships.py` 取的全是公有名）。
     """
     if not isinstance(username, str):
         raise ValidationError(f"username 应为字符串，收到 {type(username).__name__}")
@@ -508,7 +607,7 @@ def _checked_username(username: str) -> str:
     return token
 
 
-def _checked_display_name(display_name: str | None) -> str | None:
+def checked_display_name(display_name: str | None) -> str | None:
     """显示名：strip 后空串归一成 `None`。
 
     口径二说过 PUT 之下没有「不改」这一档，所以这里也没有第三种意图要表达：
@@ -774,6 +873,8 @@ __all__ = [
     "UserPage",
     "UserResult",
     "UserRow",
+    "checked_display_name",
+    "checked_username",
     "create_user",
     "list_users",
     "resolve_user",

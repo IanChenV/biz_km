@@ -5,19 +5,27 @@ r"""自建名册的写侧：部门树、用户主档、归属边。
 整个权限账面建在「进来的 user id 已可信」这个没有兑现方的假设上。本包是第一次兑现。
 分界与「为什么不放进 `services/acl`」逐字写在 `departments.py` 模块头，不在这里重述。
 
-三模块各管一层，别互相抄：
+四模块各管一层，别互相抄：
 
-- `departments.py`：树的**形状**（建一个节点、闭包当场补齐、同父同名按重放收）。
+- `departments.py`：树的**形状**（建一个节点、闭包当场补齐、同父同名按重放收、深度有上界）。
 - `users.py`：一个人的**档位**（建号带口令、PUT 全量替换 `role` / `status`、停权同批撤现役会话）。
-  它是 `user` 表第一个写者，也是本包唯一一处 `with_for_update`。
+  它是 `user` 表第一个写者，也是本包**唯一持有锁定读**的模块——两处、同一个理由：
+  `resolve_user` 锚住「读前态 → 判差集 → 写」的那一行，`_live_super_admin_ids` 锚住
+  「停权之前先知道还有没有别人」（步 D' 落，判据与锁序写在 `users.py` 口径八）。
+  计数 `grep -rn with_for_update src/kb/services/roster/` 现量 **2**（步 C' 交付态是 1）。
 - `memberships.py`：人与部门的**边**（整批替换、`is_primary` 那一列既不读也不写）。
+- `seed.py`：**第一个人**（2026-12-17 步 D' 落，冷启动那把锁的唯一钥匙）。前三模块的每一枚
+  业务函数第一句都是 `require_roster_admin` / `require_grant_admin`，所以「谁建出第一个 admin」
+  在它们的射程**之外**——`seed.py` 不走任何角色闸，代价与它的四条口径写在它的模块头。
 
-三处共有的两条纪律，写在这里而不是抄三份：
+四处共有的两条纪律，写在这里而不是抄四份：
 
-1. **只 flush，不 commit**（规矩 5）。提交点仍是 HTTP 层的 `get_session` teardown，
-   数量由 `tests/test_app.py` 的 `_COMMIT_QUOTA` 按 AST 钉（新文件默认配额 0）。
-   本包任何一处写 `session.commit()` 当场红，不需要有人记得去查。
-2. **一个 ACL 作业都不派**，且三处是**同一个理由的三种后果**：主体集在查询期现算
+1. **只 flush，不 commit**（规矩 5）。提交点是 HTTP 层的 `get_session` teardown
+   与入口层 `processes/bootstrap.py` 那一发（它一次性跑完就退出，会话不跨命令），
+   数量由 `tests/test_app.py` 的 `_COMMIT_QUOTA` 按 AST 钉（新文件默认配额 0，所以
+   `seed.py` 的配额是 0 而不需要出现在表里）。本包任何一处写 `session.commit()` 当场红，
+   不需要有人记得去查。
+2. **一个 ACL 作业都不派**，且四处是**同一个理由的四种后果**：主体集在查询期现算
    （`retrieval/principals.py:principals_for_user`），本包写的都是它的**输入**。
    这与 `services/acl/grants.py` 的口径**相反**而两边都对，抄错方向的两种下场写在
    `departments.py` 口径一；canonical 在 `.claude/rules/acl.md`「名册写端不派发」一节。
@@ -35,6 +43,7 @@ r"""自建名册的写侧：部门树、用户主档、归属边。
 """
 
 from .departments import (
+    DEPARTMENT_MAX_DEPTH,
     DepartmentChange,
     DepartmentEntry,
     DepartmentPage,
@@ -52,12 +61,21 @@ from .memberships import (
     read_user_departments,
     replace_user_departments,
 )
+from .seed import (
+    DEFAULT_DEPARTMENT_NAME,
+    SeedResult,
+    SeedTarget,
+    checked_tenant_slug,
+    seed_root_bundle,
+)
 from .users import (
     UserChange,
     UserEntry,
     UserPage,
     UserResult,
     UserRow,
+    checked_display_name,
+    checked_username,
     create_user,
     list_users,
     resolve_user,
@@ -65,6 +83,8 @@ from .users import (
 )
 
 __all__ = [
+    "DEFAULT_DEPARTMENT_NAME",
+    "DEPARTMENT_MAX_DEPTH",
     "MEMBERSHIP_MAX",
     "DepartmentChange",
     "DepartmentEntry",
@@ -73,12 +93,17 @@ __all__ = [
     "MembershipChange",
     "MembershipResult",
     "MembershipView",
+    "SeedResult",
+    "SeedTarget",
     "UserChange",
     "UserDepartmentEntry",
     "UserEntry",
     "UserPage",
     "UserResult",
     "UserRow",
+    "checked_display_name",
+    "checked_tenant_slug",
+    "checked_username",
     "create_department",
     "create_user",
     "list_departments",
@@ -87,5 +112,6 @@ __all__ = [
     "replace_user_departments",
     "require_live_departments",
     "resolve_user",
+    "seed_root_bundle",
     "update_user",
 ]

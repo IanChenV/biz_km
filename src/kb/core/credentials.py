@@ -88,11 +88,16 @@ PASSWORD_MAX_CHARS: Final = 512
 def password_length_issue(password: str) -> str | None:
     """建号侧的长度判定：不合格返回一句话术，合格返回 `None`。
 
-    **今天调用方只有一处**：`services/roster/users.py`（建号，步 C'）。判据按调用式扫
-    `grep -rn "password_length_issue(" src/` 现量两枚命中 = 一枚 def + 一枚调用。
-    第二处是步 D' 的 `processes/bootstrap.py`，而**该文件今天不存在**
-    （判据 `ls src/kb/processes/` 只有 `__init__.py` 与 `worker.py`）——
-    原句把未落地的那处并列写成「调用方两处」是期货式引用，2026-12-16 交付前复核改掉。
+    **步 C' 交付态调用方只有一处**：`services/roster/users.py`（建号）。2026-12-17 步 D' 添了
+    第二处，且**不在 CLI 里而在服务层**——是 `services/roster/seed.py`：入口只读旗标与口令，
+    长度判定跟建号侧共用同一条（写进 CLI 就等于两份策略互相漂）。
+    判据按调用式扫 `grep -rn "password_length_issue(" src/`：现量 **4 枚 = 一枚 def + 两枚调用
+    + 一枚本句**（本 docstring 把判据逐字写出来，于是它抓到自己；步 C' 那句「现量两枚」
+    因此从来是错的——同一棵树上真实是 3 枚，差额正是那一句，与本仓那族「判据自污染」同源：
+    `dispatch_acl_change` 的裸名扫、`grep -rn "\\.commit()" src/kb/tools/` 量到的三处散文）。
+    要量**调用**枚数得再减本文件：同一条命令加 `--exclude=credentials.py` 现量 **2**。
+    （这条判据**只许在本 docstring 里逐字出现一次**——写第二遍，上面那个数就自己涨一格，
+    那是 A'-3c 登记的「复扫用的散文自己举了被排除的形状」同一族。）
     「只有一处判据」是这条函数存在的唯一理由——写在建号端点里，CLI 就会自写一份，
     而两份的分叉形状是「界面上建不出的口令，CLI 建得出」，症状要等到那个人登录那天才出现。
 

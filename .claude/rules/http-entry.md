@@ -212,8 +212,13 @@ paths:
   `build_embed_handler` 收三个标量而不是配置对象，正是为了让那道门禁成立。`tests/test_process_worker.py`
   因此有两条自己站的新门禁：`test_the_worker_gates_do_not_reach_the_entry_layer`（三个事实一起断，
   缺一个就退化成装饰：`workers/` 按那套判据干净、`processes/` 按同一套**不干净**且本入口正是
-  offender、旧配额表的键全在 `workers/` 里）与 `test_the_entry_layer_opens_no_transaction`
-  （入口只 close，不 commit 也不 rollback——提交点仍归 `runner.py` 那两处）。
+  offender、旧配额表的键全在 `workers/` 里）与那条按 AST 断入口事务边界的闸
+  （2026-12-17 步 D' 起名为 `test_the_entry_layer_opens_at_most_one_transaction_and_never_rolls_back`，
+  判据从「一律 `(0, 0)`」换成按文件点名的 `_ENTRY_TX_QUOTA`，`worker.py` 那一格仍是 `(0, 0)`
+  而 `bootstrap.py` 登记 `(1, 0)`；缺表项按 `(0, 0)`，所以新增第三个入口默认红。
+  **原句「入口不 commit 也不 rollback，提交点仍归 `runner.py` 那两处」对 `worker.py` 一字未改地为真，
+  对整个目录不再为真**——那条 `(1, 0)` 是显式裁决，不是配额表漏了它，
+  口径与「为什么不落 `tools/`」写在 `src/kb/processes/__init__.py` 模块头）。
 - **worker 退出码三态 0/1/2，且 1 与 2 不合并**（定案 8，沿用 `tools/reconcile_index.py` 那族）。
   **1 的含义必须只有一个**：让编排器重启它（连续故障到上限）。与 2（装配失败：配置无效 /
   索引客户端开不出来 / handlers 装不出来 / `--worker-id` 打错）合成一个非零码，就分不清
@@ -571,8 +576,13 @@ paths:
 - **HTTP 侧的提交点今天是两处，且只有两处**（用户 2026-12-13 裁决，规矩 5 与 `core/db_sync.py` 决定 4
   同步改口）。第二处不是放宽而是被语义逼出来的：前提 1（带 yield 的依赖在响应体开始消费**之前**就退出，
   Starlette 0.106+）意味着沿用 `get_session` 那份 Session 会让答案线程读写一个已 close 的 unit of work。
-  钉它的是 `tests/test_app.py::_COMMIT_QUOTA`（字面量 `{core/db_sync.py: 1, api/chat.py: 1}` +
-  `_WORKER_COMMIT_TOTAL = 4`），**按 AST 数 `.commit()` 调用而不数文本**——本仓 docstring 里成段在讲
+  钉它的是 `tests/test_app.py::_COMMIT_QUOTA`（步 P 那格的字面量是 `{core/db_sync.py: 1, api/chat.py: 1}` +
+  `_WORKER_COMMIT_TOTAL = 4`；**2026-12-17 步 D' 表里多了第三键
+  `processes/bootstrap.py: 1`——它不在 HTTP 侧**，那句「HTTP 侧两处」因此仍然为真，
+  变的是「这张表只装 HTTP 侧」这个隐含读法，也正因为如此那条闸改了名
+  （`test_the_commit_sites_are_exactly_the_three_adjudicated_ones`）。
+  `bootstrap.py` 不在 `src/kb/workers/**` 下，所以 `_WORKER_COMMIT_TOTAL` 不含它），
+  **按 AST 数 `.commit()` 调用而不数文本**——本仓 docstring 里成段在讲
   提交点（`services/qanswer/__init__.py` 有原文带 `session.commit()` 的句子），按子串计数会把解释
   本身数成违规。改文件不改表即红；往 `api/chat.py` 里再加一处 commit（例如「落完问题先提交一次」）
   同样红，配额给的是**数量**而不只位置。
@@ -1103,7 +1113,7 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   （`audit_log.target_type` 冻结为 `"session"`，`user` 表没有 `created_by`，补它要一枚迁移）。
 - **本族给全仓添了第一枚名册侧行锁，而它不在任何配额表的射程里**：
   `services/roster/users.py:resolve_user` 的那一读取 `with_for_update`，三个写入口共用它
-  （`grep -rn with_for_update src/kb/services/roster/` 现量一处，
+  （步 C' 交付态：`grep -rn with_for_update src/kb/services/roster/` 现量一处，
   `services/roster/__init__.py` 模块头条点名它是本包唯一一处）。锁的理由在服务层：
   三个写入口全是「读前态 → 判差集 → 写」，没有锚点时两个管理员并发改同一个人会写出
   「后写的静默盖掉前写的角色格」。
@@ -1113,6 +1123,27 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   锁的必要性住在服务层（读现状与写差集必须同持一行，否则两个管理员的 PUT 会互相看不见对方刚写的边），
   HTTP 面唯一要知道的后果是：`get_session` 在响应**之后**才提交，那一把 `user` 行锁按住到 teardown 为止，
   所以同一人的并发写端点请求是串行的（低 QPS 面，接受；它同时挡住了「归属替换与改档位交叉写」）。
+  - **追加（2026-12-17 步 D'）：那一处变成两处，判据同为
+    `grep -rn with_for_update src/kb/services/roster/` → 现量 2。**
+    第二处是 `services/roster/users.py:_live_super_admin_ids`——「最后一个现役超管不可被停权」
+    那一档的计数读，口径与服务层判据的 canonical 在 `users.py` 模块头第八条。
+    **它不是「读端加锁」**（那正是老那句谓词担心的方向），它是「写之前必须知道还有没有别人」，
+    与上面规矩 15 那半句同源：不取锁的那一发读的是别人可能正在改的基数，两个管理员各停一枚
+    超管时两边都看见「还有另一个」，双双放行，落库后零枚可用超管。
+  - **那半句「两张配额表不钉 `SELECT … FOR UPDATE`」在两处上同样成立**：加第二处没红
+    `_COMMIT_QUOTA` / `_ENTRY_TX_QUOTA` 任何一张。当场红的是 `tests/test_roster_users.py`
+    那道**按计数**说话的老闸（`assert len(lock_sites) == 1`）。裁决是把闸从计数改成**点名**
+    （`test_the_module_writes_no_commit_and_locks_only_the_two_named_reads`，成员恰好等于
+    `{resolve_user, _live_super_admin_ids}`）——留计数式就等于下一格合法锁位要再改一次谓词，
+    而「点名 + 默认红」正是两张提交点配额表一直在用的形状（`tests/test_app.py::_COMMIT_QUOTA`、
+    `tests/test_process_worker.py::_ENTRY_TX_QUOTA`，缺表项按 0）。
+  - **锁序钉成「范围 → 主键」**（计数读排在 `resolve_user` **之前**），代价是停权那一发多一条
+    next-key 范围锁、**只在停权档数人**（`status=active` 那一发不数；判据是语句计数差额而不是
+    绝对值，避免与撤销内部的读次数耦合）。两发并发 PUT 各停一枚不同超管时的形状（等待 / 死锁 /
+    双通过）**未量**，真库那一发在 `tests/test_bootstrap_mysql.py`；写完判据不等于写完结论。
+    SQLite 上 `FOR UPDATE` 在编译期被丢弃，所以「锁序」与「只数一次」两件事**只能按源码守**
+    （同仓 AST 次序闸 `test_the_super_floor_speaks_after_the_self_gate_and_before_the_write`），
+    把变异挪到 `resolve_user` 之后，替身级行为一字不差——那是本仓第三条「量具看不见但判据钉得住」的读数。
 - **三枚读端刻意不设角色闸**（两枚列表 + 一枚归属读），判据 = 租户边界。
   代价按分量排：`GET /v1/users` 交出的不是「组织长什么样」而是「公司里有谁、叫什么、担任什么角色」
   ——PII 与角色分布两份情报；`GET /v1/users/{user_id}/departments` 交出的是一张**个人画像**。
@@ -1135,11 +1166,17 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   小整数缓存外，`==` 顶不掉一次「两处各自写死 100」的漂移）。
   计数口径也一并改口：上界数的是**提交进来的原始条数**而不是去重后的集合大小——
   去重让 `[1,1,…]` 一百次变成一条，而付成本的是语句条数。
-- **四枚 reason 码是这一族的全部 409 语义**：`closure_self_row_missing` /
+- **步 C' 交付态那四枚 reason 码是这一族的全部 409 语义**：`closure_self_row_missing` /
   `self_change_refused` / `username_reserved_by_deleted_user` / `membership_edges_not_applied`。
   第三枚从 HTTP 面**不可达**（本步没有删除通路 ⇒ `user.deleted_at` 仍零写者），
   它是为历史行与手工写库留的形状。判据
-  `grep -rn '"reason": "' src/kb/services/roster/*.py` 现量四行。
+  `grep -rn '"reason": "' src/kb/services/roster/*.py` 步 C' 现量四行。
+  **追加（2026-12-17 步 D'）：同一条判据现量 7 行而对外是 5 枚**，两处变动——
+  新增 `last_super_admin_refused`（最后一个现役超管不可停权，`services/roster/users.py` 口径八），
+  以及 `seed.py` 那两枚（`tenant_not_active` / `username_holds_another_role`）**从不进信封**
+  （它们活在那枚一次性 CLI 的 stderr 里）。于是这条 grep 从 D' 起**不再等价于「对外 reason 清单」**，
+  按它数对外枚数会多数两枚；要量对外那一族得再减 `seed.py`
+  （判据 `grep -rn '"reason": "' src/kb/services/roster/*.py --exclude=seed.py` 现量 5）。
   **第四枚是交付前复核补的，不是原设计**：归属替换原先在「回读说边没了」时只记一条 warning
   并回 200——那是规矩 12 的反面（回读都读了却不判定），症状是「端点说 replaced 而库里那条边不存在」，
   且 receipt 的 `removed` 集合会被外租户脏行污染（`_rows` 原先不过滤 `Department.tenant_id`）。
@@ -1149,7 +1186,8 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **「零新提交点」在这里是被钉住的，不是自觉**：`tests/test_app.py::_COMMIT_QUOTA` 走的是
   「逐文件取配额、缺表项按 0」的算法（`_COMMIT_QUOTA.get(relative, 0)`），所以 `api/roster.py`
   **不必登记**就已经是配额 0 —— 写一句 `session.commit()` 当场红在
-  `test_the_http_commit_sites_are_exactly_the_two_adjudicated_ones`，红话点名文件与次数。
+  `test_the_commit_sites_are_exactly_the_three_adjudicated_ones`（2026-12-17 步 D' 改了名：
+  表里第一次有了非 HTTP 侧那一格，旧名里的 `http` 就成了新的一句话假话），红话点名文件与次数。
 - **名册不在 `test_job_chain_closed.py` 的根集里**（`_ENTRY_FILES` 只有 `intake.py` 与 `api/acl.py`），
   所以「后来人给名册接上派发」不会红在可达性那几条，只会红在断言 6 那条
   「派发调用点恰好四处（三个文件）」的**计数**上。这条差别要记着：根集是可达性的入口，

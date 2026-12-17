@@ -3,7 +3,7 @@
 **证明范围**：SQLite 文件库 + 直调服务层，不起 `TestClient`。请求体形状（必填、边界、
 渲染）在 `tests/test_api_roster.py`；本文件证的是「账面上落成了什么」。
 
-五族断言各挡一种具体的假绿：
+七族断言各挡一种具体的假绿：
 
 1. **回执是库里那一行，不是请求回显**。`username` 入库前被归一化（口径三）、`left_at`
    由 `status` 推导（口径四）——回显请求值时调用方以为账上躺着 `Alice`，而下次重放
@@ -16,9 +16,14 @@
    都能被「顺手改成另一个方向」而全绿。
 4. **守卫次序按不可枚举性钉**。被拒的那一发必须**零写入**，且非管理员拿到的是 403
    而不是「这一格填错了」的 422——后者等于让越权者免费探测字段规则。
-5. **三件事只能按源码守**：零 commit（规矩 5）、`with_for_update` 恰好一处（SQLite 上
-   `FOR UPDATE` 是编译期 no-op，行为用例证不出「有没有取锁」）、`update` 语句不碰
-   `username` / `password_hash`（口径六：那是射程边界，不是漏写）。
+6. **数的是现役而不是在册**（2026-12-17 步 D' 接住交付前复核移交的那一格）。停掉最后一枚
+   能登的超管之后谁也升不回来，所以「还有没有别人」必须成对钉：唯一时拒、第二枚在场时放行,
+   而**第二枚若已停权 / 状态脏 / 带墓碑都不算数**——只断拒的那一侧会放过「把闸写成
+   `role == super` 一律不许停」那种砍掉交接通路的写法。
+7. **三件事只能按源码守**：零 commit（规矩 5）、`with_for_update` 只许出现在**点名的两处**
+   （SQLite 上 `FOR UPDATE` 是编译期 no-op，行为用例证不出「有没有取锁」；原先那句
+   「恰好一处」在 2026-12-17 步 D' 之后按名字钉，改判据的理由写在那一发用例的 docstring 里）、
+   `update` 语句不碰 `username` / `password_hash`（口径六：那是射程边界，不是漏写）。
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import inspect
+import re
 from pathlib import Path
 from typing import Any
 
@@ -427,7 +433,7 @@ def test_an_unusable_login_name_is_refused_by_shape(
 
     首字符那一族单列：`_USERNAME_PATTERN` 故意排除 `._@-`，因为登录名不该长成一条相对路径
     或一个 flag（两类东西在日志与 shell 里有自己的含义）。话术在这一族是合并的
-    （`_checked_username` 一句「只能用字母、数字与 . _ @ -」），分开发言属过度设计。
+    （`checked_username` 一句「只能用字母、数字与 . _ @ -」），分开发言属过度设计。
 
     `expected` 不是 id 的别名而是断言的右值：只断「抛了 `ValidationError`」会放过
     「空白那一支被顺手删掉而 `""` 走进字符集话术」——对客户端是两句不同的指导，
@@ -448,7 +454,7 @@ def test_a_non_string_login_name_is_422_not_attributeerror(tmp_path: Path) -> No
 
     规矩 21：逃出 pydantic 的 `ValueError` 是我方 bug（生产侧 500）。`AttributeError` 更糟——
     它连 `errors.py` 的映射表都不在。服务层还有 CLI 与运维脚本两个不走 pydantic 的调用方
-    （`_checked_username` 的 docstring 点名步 D'），所以形状闸必须自己兜住类型。
+    （`checked_username` 的 docstring 点名步 D'），所以形状闸必须自己兜住类型。
     """
     world = rs.make_world(tmp_path)
 
@@ -567,7 +573,7 @@ def test_the_password_never_reaches_the_receipt_or_the_error_detail(tmp_path: Pa
 def test_an_empty_display_name_becomes_none_and_long_names_are_refused(tmp_path: Path) -> None:
     """显示名：`""` 与空白归一成 `None`，中文照收，超列宽拒。
 
-    归一而不报错（`_checked_display_name` 的口径：界面清空输入框交回来的恰好是 `""`）；
+    归一而不报错（`checked_display_name` 的口径：界面清空输入框交回来的恰好是 `""`）；
     不收字符集与 `username` 相反——**这一格存在的意义就是写中文姓名**。
     """
     world = rs.make_world(tmp_path)
@@ -1390,6 +1396,273 @@ def test_stopping_another_admin_is_allowed(tmp_path: Path) -> None:
     assert change.sessions_still_active == 0
 
 
+# ---------------------------------------------------------------------- 改档：最后一个超管
+
+
+#: `FROM user` 的词边界。**必须带边界**：`user_session` 以 `user` 开头，
+#: 前缀匹配会把两张表混成一谈（与 `sql_trace_support.update_head` 那句词边界同一条纪律）。
+_FROM_USER = re.compile(r"\bFROM\s+user\b", re.IGNORECASE)
+
+
+def _user_reads(captured: list[tuple[str, Any]]) -> list[str]:
+    """录下的语句里那些**读 `user` 表**的 SELECT，按发射序。
+
+    只数 `user` 而不数全部 SELECT：撤销那两发打在 `user_session` 上，把它们的读法算进来，
+    「计数读只在停权那一族跑」这条判据就会随撤销内部改动而假红——量具不能与被测邻居耦合。
+    """
+    return [
+        statement
+        for statement in sql_trace_support.statement_heads(captured, "SELECT")
+        if _FROM_USER.search(statement)
+    ]
+
+
+def test_the_last_live_super_admin_cannot_be_stopped_by_another_admin(
+    tmp_path: Path,
+) -> None:
+    """`kb_admin` 停本租户唯一一枚现役 `super_admin` ⇒ 409，且一张票都没撤。
+
+    2026-12-16 交付前复核移交的那一格（台账 8.3）：角色闸只看操作者不看目标档位，于是
+    `kb_admin` 一发 PUT 就能把最后一个过得了 `require_role_admin` 的人写下停权，
+    此后**谁也升不回来**——恢复手段是直接写 MySQL。
+
+    可达的那一发是「`role` 交回库里那一档」：`update_user` 只在
+    `checked_role.value != current.role` 时才补第二枚闸，所以这一发**根本不碰角色闸**。
+    修法因此不是扩角色闸（`kb_admin` 交 `role=member` 就把扩法绕过去了），而是数人。
+
+    三族断言各挡一种写歪：
+    - `reason` 逐字 `last_super_admin_refused`，**不许顶用 `self_change_refused`**——
+      「你不能动自己」与「动了就没人能动」在界面上是两个动作，两套文案（规矩 10）；
+    - 两档（`disabled` / `left`）逐档当场判，循环外一起断会放过「只判了其中一档」；
+    - 库里那一行逐字未动 + 现役票逐张仍在。
+    """
+    world = rs.make_world(tmp_path)
+    before = world.user_row(world.super_id)
+    _issue_tickets(world, world.super_id, count=2)
+
+    for status in ("disabled", "left"):
+        with pytest.raises(ConflictError) as raised:
+            _update(
+                world,
+                operator_id=world.admin_id,
+                user_id=world.super_id,
+                display_name=before[1],
+                role="super_admin",
+                status=status,
+                primary_dept_id=None,
+            )
+
+        assert raised.value.detail["reason"] == "last_super_admin_refused"
+        assert raised.value.detail["user_id"] == world.super_id
+
+    assert world.user_row(world.super_id) == before
+    assert all(row[0] is None for row in world.sessions_of(world.super_id))
+
+
+def test_a_second_live_super_lifts_the_floor(tmp_path: Path) -> None:
+    """第二枚现役超管在场，`kb_admin` 就能停掉原来那枚（放行侧对照）。
+
+    缺这一发，上一条就只是「`kb_admin` 停不了任何人」——把闸写成「非 super 不许停 super」
+    同样全绿，而那一刀砍掉的是**交接**（先升接班人再停老人）这条正常通路。
+    升档走 `update_user` 自己（operator 是 super，过角色闸），所以这一发顺带钉住
+    「判据数的是库里的现役态，不是 PUT 提交前读到的那份快照」。
+    """
+    world = rs.make_world(tmp_path)
+    _update(
+        world,
+        operator_id=world.super_id,
+        user_id=world.member_id,
+        display_name=None,
+        role="super_admin",
+        status="active",
+        primary_dept_id=None,
+    )
+
+    change = _update(
+        world,
+        operator_id=world.admin_id,
+        user_id=world.super_id,
+        display_name=None,
+        role="super_admin",
+        status="disabled",
+        primary_dept_id=None,
+    )
+
+    assert change.result is UserResult.UPDATED
+    assert change.sessions_still_active == 0
+
+
+def test_a_stopped_super_does_not_lift_the_floor(tmp_path: Path) -> None:
+    """第二枚超管**已在停权档** ⇒ 仍然拒。判据数的是现役而不是在册。
+
+    这一格才是那条不变式的实际内容：「还剩一个能登进来的人」，不是「还剩一行
+    `role=super_admin`」。数在册的写法（只带 `deleted_at IS NULL` 而不管状态）在这里通不过。
+    """
+    world = rs.make_world(tmp_path)
+    _seed_user(world, "paused-boss", role=UserRole.SUPER_ADMIN, status=UserStatus.DISABLED)
+
+    with pytest.raises(ConflictError) as raised:
+        _update(
+            world,
+            operator_id=world.admin_id,
+            user_id=world.super_id,
+            display_name=None,
+            role="super_admin",
+            status="disabled",
+            primary_dept_id=None,
+        )
+
+    assert raised.value.detail["reason"] == "last_super_admin_refused"
+
+
+def test_an_unrecognized_status_does_not_count_as_a_live_super(tmp_path: Path) -> None:
+    """脏 `status` 的那枚 super 不算现役 ⇒ 仍然拒（fail-closed，与读侧同向）。
+
+    两种写法在这里分岔，且**只有这一发能分开它们**：
+    `status == 'active'`（正向相等）把脏值算成「不现役」；
+    `status NOT IN _STOPPING_STATUSES` 把脏值算成「现役」，于是「库里还剩一个超管」
+    成立，`kb_admin` 就能把真正还能登的那枚停掉——停完之后两枚 super 一个进得来都没有。
+    取向与 `services/auth/login.py:_stop_reason` 和 `retrieval/principals.py:_load_user`
+    同侧（认不出的 status **停权**，越权比查不到贵）。
+    """
+    world = rs.make_world(tmp_path)
+    dirty = _seed_user(world, "vanishing-boss", role=UserRole.SUPER_ADMIN)
+    _raw_update(world, dirty, status=rs.DIRTY_STATUS)
+
+    with pytest.raises(ConflictError) as raised:
+        _update(
+            world,
+            operator_id=world.admin_id,
+            user_id=world.super_id,
+            display_name=None,
+            role="super_admin",
+            status="left",
+            primary_dept_id=None,
+        )
+
+    assert raised.value.detail["reason"] == "last_super_admin_refused"
+
+
+def test_a_tombstoned_super_does_not_count_as_a_live_one(tmp_path: Path) -> None:
+    """带墓碑的第二枚 super 不算现役 ⇒ 仍然拒。
+
+    **诚实标注**：`user.deleted_at` 今天零写者（`users.py` 口径六之后仍无删除通路），
+    所以这一格与谓词里那条 `deleted_at IS NULL` 都在「不可被生产用例区分」那一族里
+    ——留着它是判定，不是为了绿：真做软删那天，一个墓碑不该算「还有人能登」。
+    形状只能裸 SQL 种（`_raw_update`），与被测路径造不出这一行是同一件事的两面。
+    """
+    world = rs.make_world(tmp_path)
+    ghost = _seed_user(world, "ghost-boss", role=UserRole.SUPER_ADMIN)
+    _raw_update(world, ghost, deleted_at=_TOMBSTONE_MOMENT)
+
+    with pytest.raises(ConflictError) as raised:
+        _update(
+            world,
+            operator_id=world.admin_id,
+            user_id=world.super_id,
+            display_name=None,
+            role="super_admin",
+            status="disabled",
+            primary_dept_id=None,
+        )
+
+    assert raised.value.detail["reason"] == "last_super_admin_refused"
+
+
+def test_the_super_count_read_only_runs_on_a_stopping_put(tmp_path: Path) -> None:
+    """数人那一发只在**停权档**的 PUT 上跑：改名那一发一次都不读 `user` 的现役集合。
+
+    判据是**差额**而不是绝对值——一个 PUT 通路本来就发若干条 `user` 读（操作者档、目标行、
+    写完回读），把绝对条数写死会让「撤销内部加一发读」这类无关改动假红。
+    两发都打同一个人、只差 `status` 那一格，于是差额恰好是这一发计数读。
+
+    这一格挡的写歪方向是「每次 PUT 都数人」：那是给一次纯改名付一条范围锁，
+    而名册的读端与写端同库，锁的代价不该由改显示名的人付。
+    """
+    world = rs.make_world(tmp_path)
+    target = _seed_user(world, "rename-me")
+
+    with world.session() as session, sql_trace_support.traced(session) as renamed:
+        update_user(
+            session,
+            tenant_id=world.tenant_id,
+            operator_id=world.admin_id,
+            user_id=target,
+            display_name="只改名",
+            role="member",
+            status="active",
+            primary_dept_id=None,
+        )
+        session.commit()
+    with world.session() as session, sql_trace_support.traced(session) as stopped:
+        update_user(
+            session,
+            tenant_id=world.tenant_id,
+            operator_id=world.admin_id,
+            user_id=target,
+            display_name="只改名",
+            role="member",
+            status="disabled",
+            primary_dept_id=None,
+        )
+        session.commit()
+
+    before, after = len(_user_reads(renamed)), len(_user_reads(stopped))
+    assert after == before + 1
+
+
+def test_the_super_floor_speaks_after_the_self_gate_and_before_the_write() -> None:
+    """闸门次序按源码钉：计数读排在锁定读之前，拒的语句排在自改闸之后、任何写之前。
+
+    行为用例证不出这三条，各有各的原因：
+
+    1. **计数读在 `resolve_user` 之前**——SQLite 把 `FOR UPDATE` 整段丢掉，锁序无从观察；
+       而在真 MySQL 上「先 PK 后范围」与「先范围后 PK」两种并发 PUT 的差别是撞不撞 1213,
+       这一格把范围 → 主键钉成一条，改次序要过 review。
+    2. **拒在 `_refuse_self_change` 之后**——否则 `super_admin` 停自己会拿到
+       `last_super_admin_refused` 而不是 `self_change_refused`，那条既有断言就被顶掉了
+       （两枚 reason 各有界面文案，顶掉等于丢一句人话）。
+    3. **拒在 `update` 与 `revoke_all_active_for_user` 之前**——异常路径整体回滚让
+       「先写后拒」在替身级不可见（`test_core_db_sync.py` 那条钉着），
+       所以撤销有没有跑过只能按源码次序读。
+    """
+    tree = ast.parse(_USERS_SOURCE.read_text(encoding="utf-8"))
+    body = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "update_user"
+    )
+
+    def _call_line(name: str) -> int:
+        return min(
+            node.lineno
+            for node in ast.walk(body)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == name
+        )
+
+    def _attr_line(attr: str) -> int:
+        return min(
+            node.lineno
+            for node in ast.walk(body)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == attr
+        )
+
+    refused = min(
+        node.lineno
+        for node in ast.walk(body)
+        if isinstance(node, ast.Constant) and node.value == "last_super_admin_refused"
+    )
+
+    assert _call_line("_live_super_admin_ids") < _call_line("resolve_user")
+    assert _call_line("_refuse_self_change") < refused
+    assert refused < _attr_line("values")
+    assert refused < _call_line("revoke_all_active_for_user")
+
+
 # ---------------------------------------------------------------------- 改档：目标定位
 
 
@@ -1488,9 +1761,13 @@ def test_the_gate_answers_before_the_target_is_looked_up(tmp_path: Path) -> None
 
 
 def test_resolve_reports_the_stored_value_without_reformatting_it(tmp_path: Path) -> None:
-    """`resolve_user` 是本包唯一一处 `FOR UPDATE`，且**窄读到脏值不炸**。
+    """`resolve_user` 的锁定读**窄读到脏值不炸**，且同会话可重复。
 
-    两件事各挡一种：整实体加载在 SQLite 上会于行加载期抛裸 `LookupError`（⇒ 500），
+    （原句这里还带一句「本包唯一一处 `FOR UPDATE`」——那句自 2026-12-17 步 D' 起不成立，
+    数量与名字的账移交上面的 `test_the_module_writes_no_commit_and_locks_only_the_two_named_reads`，
+    行为用例不重复钉源码形状。）
+
+    挡的是整实体加载：它在 SQLite 上会于行加载期抛裸 `LookupError`（⇒ 500），
     在真 MySQL 上静默折成空串——而「修一行脏角色」的通路恰恰是本模块的 PUT，
     读不动就读不到坐标，窄读在这里不是风格而是**可达性**。
     """
@@ -1793,11 +2070,20 @@ def _call_attributes() -> set[str]:
     }
 
 
-def test_the_module_writes_no_commit_and_locks_exactly_one_read() -> None:
-    """零 commit / 零 rollback（规矩 5），`with_for_update` **恰好一处**。
+def test_the_module_writes_no_commit_and_locks_only_the_two_named_reads() -> None:
+    """零 commit / 零 rollback（规矩 5），`with_for_update` **只出现在点名的两处**。
 
-    两个方向都要钉：多于一个是「锁面扩到读端」（列表翻页会串行化），零个是「PUT 的
-    读前态失去锚点」（两个管理员并发改同一个人会写出后写盖掉前写的角色格）。
+    这一格原先按**数量**钉（恰好一处），2026-12-17 步 D' 改成按**名字**钉，理由是
+    「唯一」在第二个合法写者出现之后就成了一句假话，而数量闸会把「加第二处锁定读」
+    与「锁面扩到读端」两件事折成同一种红。改成点名之后两个方向仍然都在：
+    集合里多出一个名字是扩面（列表翻页会串行化），少一个是「PUT 的读前态失去锚点」
+    （两个管理员并发改同一个人，后写盖掉前写的角色格）。
+
+    第二处为什么合法（不是「读端加锁」）：`_live_super_admin_ids` 答的是「写下去以后
+    还有没有人能登」，而这个问题的答案在两个并发 PUT 上会同时是「还有别人」——
+    不取锁就是规矩 15 那句「锁挡得住别人同时改」的反面。它与 `resolve_user` 同属
+    **写之前必须先知道库里是什么**这一族。
+
     按源码守而不是按行为守的理由与本仓既有那条一致：SQLite 把 `FOR UPDATE` 整段丢掉。
     """
     tree = ast.parse(_USERS_SOURCE.read_text(encoding="utf-8"))
@@ -1805,14 +2091,19 @@ def test_the_module_writes_no_commit_and_locks_exactly_one_read() -> None:
 
     for forbidden in ("commit", "rollback"):
         assert forbidden not in attributes
-    lock_sites = [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr == "with_for_update"
-    ]
-    assert len(lock_sites) == 1
+
+    holders = {
+        function.name
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef)
+        and any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "with_for_update"
+            for node in ast.walk(function)
+        )
+    }
+    assert holders == {"resolve_user", "_live_super_admin_ids"}
 
 
 def test_the_update_statement_touches_exactly_five_columns() -> None:

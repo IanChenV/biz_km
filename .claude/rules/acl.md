@@ -38,8 +38,12 @@ paths:
   原计划的第一批写者长在已作废的通讯录同步里；那句「四张表零写者」当时还有一处独立错——
   第四张 `external_identity` 已被 `0006_im_layer_removed` 整表 DROP，它从来不在那四张里。
   **但「有了写者」不等于「有了可信身份」**：登录只兑现「进来的 id 是谁」，
-  而第一个能登录的账号仍要有人先建——`super_admin` 建不出来（见下「冷启动」那条在册），
-  所以规矩 19 注册期那道闸的唯一兑现方仍是步 D'。
+  而 C' 那一刻第一个能登录的账号仍要有人先建——`super_admin` 建不出来（见下「冷启动」那条在册），
+  所以规矩 19 注册期那道闸的唯一兑现方当时仍是步 D'。
+  **（2026-12-17 D' 兑现了那枚兑现方：`make bootstrap` 建的就是 `super_admin`，
+  于是「可信身份」这一半从「建不出来」换成「**要人手工跑一次才建得出**」——
+  差别不是自动化程度而是**谁有资格建**：引导要的是 MySQL 直连权而不是 HTTP 身份，
+  所以下面那条「有写端但有数据是两件事」在这里多了一格：连「有数据」也要人现场制造一次。）**
 - 标签那半：`label` 与 `label_assignment` **仍然**零 ORM 写者——`Label(` 与 `LabelAssignment(`
   在 `src/` 里只出现在类声明处，构造点只在 `tests/factories.py` 与 `tests/test_db_acl.py`。
   所以「导入时打的标签」这一半不是「IM 撤了才悬空」，它**从来没有过写端**；
@@ -65,6 +69,20 @@ grep -rn "insert(" src/ | grep -icE "user|depart|label"   # 绕开构造器的�
   （第一条是台账 A'-3f 那三把正则）。
 - 复跑时逐条点名命中在哪个函数，别只报数——`DepartmentClosure(` 那个 2 是同一函数里的
   自重行与祖先行，读成「两处写者」就是错的。
+- **2026-12-17 步 D' 复跑（同一条判据，一字未改）**：`User( 2`、`Department( 2`、
+  `DepartmentClosure( 3`、`DepartmentMembership( 0`、`Label( 0`、`LabelAssignment( 0`，
+  `insert(` 兜查**仍是 1**。三处增量全部来自 `services/roster/seed.py`
+  （逐条点名：`users.py:_insert_user` + `seed.py` 建号那一发；`departments.py:create_department`
+  + `seed.py` 根节点；`departments.py:_write_closure` 两处 + `seed.py` 的自反行——
+  **别把那个 3 读成「三处写者」**，它是两处一函数 + 一处新模块）。
+  **一条否定读数值得记**：计划本来预期「Core 侧写语句在构造点判据上复现」发生在 `seed.py` 上，
+  **没有发生**——`seed.py` 四行全走 ORM 构造器，所以那条量具对它完全看得见；
+  仍只对 `department_membership` 瞎。也就是「量具漏内容」那一族**没有因为新模块自动加重**，
+  它是那一张表的属性而不是本包的属性（判据 `grep -rn "insert(Department" src/` 现量 1）。
+  另有一张表在 C' 那六行的射程**之外**：`tenant` 今天第一次有写者
+  （判据 `grep -rn "Tenant(" src/kb/` 现量 2 处，其中一处是 `db/models/identity.py` 的类声明），
+  所以这条六行判据本身需要扩容才能覆盖引导，本轮**没扩**——它现在量的是「主体展开读的那四张 + 标签两张」，
+  不含 `tenant`。
 
 于是这一层 2026-12-16 的形状是「**读写两侧都就位，但账面还是空的**」：
 `document.acl_level` 基线与 `acl_grant` 两路真算得出、也真有写端（步 Q），
@@ -309,6 +327,38 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
     而它坏得比前三种更快，因为被指的那句自己一改就漂。）
     兑现方是步 D' 的 `processes/bootstrap.py`，在那之前 README 那串冒烟 curl 全不通——
     **这是有意的射程边界，不是 bug**，但它意味着「名册已交付」对外不等于「能自助建号」。
+  - **追加（2026-12-17 步 D'）：上一格那两道锁里，第一道解开了，第二道原封不动。**
+    解开的是「没人能写下第一行」：`services/roster/seed.py` 是本包唯一不走角色闸的写通路
+    （判据是**调用式** `grep -rn "require_roster_admin(" src/kb/services/roster/*.py` →
+    seed 零命中、另三份共 4 处；**裸名扫会给 seed 记 1，因为它的模块头就在说这件事**，
+    同 C' 复核给 `dispatch_acl_change` 改口那一族），一次引导写四行
+    （`tenant` / `department` / `department_closure` / `user`），
+    且「第一行必须是 `super_admin`」那条验收项是**显式写下的字面量而不是吃列默认 `member`**
+    （判据 `grep -c "UserRole.SUPER_ADMIN" src/kb/services/roster/seed.py` → 1，写在一枚
+    命名常量 `_SEED_ROLE` 上，由 AST 用例钉「只许一处」——两处或零处都说明有人改成吃默认）。
+    **没解的是第二道**：上面那句「手工 INSERT 一枚 `kb_admin` 死锁原封不动」**到 D' 之后仍为真**
+    ——`require_role_admin` 的放行集仍只有 `super_admin`，D' 没有也不该给它加档。
+    它今天只是一发**对照格用例**而不是唯一进人方式（真库那一格点名要证的就是这个对照：
+    「不是『有了一行 user』而是『有了 super』」）。
+    C' 那三句「三样兜底都没有」到 D' 是**两没一有**：有了一枚一次性 CLI；
+    仍然没有引导账号躺在库里、没有环境变量后门（判据
+    `grep -rn "bootstrap" src/kb/core/config.py` 现量 0），也仍然**没有「不需要人」的进人方式**——
+    跑引导的人要能直连 MySQL，这恰恰是这一格存在的理由而不是它的缺口。
+    于是 README 那串冒烟 curl 的口径从「全不通」换成「**跑过一次 `make bootstrap` 之后才通**」，
+    而「名册已交付不等于能自助建号」这句仍然为真，只是**不等于**的那一格现在有人力可以补齐。
+    **D' 没碰的仍是标签那一半**：`label` / `label_assignment` 到现在还零写者
+    （判据见本节开头那条 2026-12-16 复跑读数），「导入时打的标签」从来没有过写端这一句不变。
+  - **追加（同日）：名册侧多了一档 409 语义，它属于权限面而不只属于 CRUD。**
+    `PUT /v1/users/{user_id}` 在目标是本租户**最后一个现役 `super_admin`** 时拒（409，
+    `reason=last_super_admin_refused`，判据
+    `grep -rn '"reason": "' src/kb/services/roster/*.py --exclude=seed.py` 现量 5 而 C' 是 4）。
+    它守的正是本节反复说的那件事：**一旦零枚 super，`require_role_admin` 从此拒一切请求，
+    整个名册与授权面再也进不去而库里没有任何一键能修**（恢复要手工写库，
+    D' 没有给降档/复权通路）。它与 `self_change_refused` 分码（规矩 10），
+    且自改闸先判；判的是**现役**（`role=super_admin` 且 `status=active` 且未软删）而不是在册——
+    按 `role` 单列数会留下「另一枚已停用」那种数得出人但没人的形状。
+    实现与本包第二处锁定读的锁序代价 canonical 在 `services/roster/users.py` 模块头第八条
+    与 `rules/http-entry.md` 的「名册写端一族」那节。
   - **「离职是否级联撤 `acl_grant`」这笔债步 C' 没裁，而且候选少了一枚**：本节上一段（步 B' 那次
     追加改口）写的落点是「步 C' 的 `disable_user` 写端」，**两个名字都不对**——落地的写端叫
     `update_user`（停权是 `PUT /v1/users/{user_id}` 的一档状态，没有独立的 `disable_user` 函数），
@@ -387,6 +437,15 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   （判据 `grep -c "actor: ActorDep" src/kb/api/roster.py` 现量 7），它不是「绕过身份层的调用方」，
   它是身份层的另一个消费者。所以那一支的兑现方只剩步 D' 的 CLI 与运维脚本
   ——**「写名册的人」与「绕过接缝的人」不是一件事**，当时把前者当成后者是命名直觉不是判定。
+  **2026-12-17 步 D' 兑现了那枚 CLI，而它不进这份名单**：`processes/bootstrap.py` 与
+  `services/roster/seed.py` 都不调 `services/acl` 的任何一支，也不构造 `ActorContext`
+  （判据 `grep -rnE "ActorContext|from kb[.]services[.]acl" src/kb/processes/bootstrap.py src/kb/services/roster/seed.py`
+  → 0 命中，**必须带 `-E`**：不带时 `|` 在 ugrep 与 GNU grep 上都是字面量，那条会「因为没在找而返回空」
+  而不是「因为没找到而返回空」——同一条命令两种空法读数一样，是规矩 12 那句「回读之外还要判谓词」的
+  命令行版本。**对照格已跑**：同一条模式打在确实含 `ActorContext` 的 `src/kb/api/chat.py` 上，
+  带 `-E` 得 2、不带得 0。另有 AST 用例断引导零派发作业）。
+  于是这一支今天的候选名单**与 C' 那句相同地只剩运维脚本**，而仓内仍无 `scripts/` 目录——
+  **这是「候选名单里预记的那一枚到货了却不补位置」的形状：兑现不等于接上，接上要看它调不调这一支**。
 - **写侧不看 `principal_type`，读侧看**（定案 4 的两侧方向**刻意相反**，别顺手统一）。
   `DELETE` 的谓词只有 `(tenant_id, document_id, id)`：库里那行哪怕躺着一条读不懂的脏值也撤得掉——
   收权路径不能被脏数据挡住。反过来 `GET` 列表与 `materialize._read_grants` 遇到脏值报整列 409，
@@ -462,6 +521,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   **2026-12-16 步 C' 落地时从「直调方」候选里划掉名册那一枚**：名册的七枚端点自己走 pydantic
   （`Body` / `Query` 标注齐全，判据 `grep -c "actor: ActorDep" src/kb/api/roster.py` 现量 7），
   它是「过那道闸的一方」而不是绕过它的一方，剩下的真候选只有步 D' 的 CLI 与运维脚本。
+  **2026-12-17 步 D' 把那枚 CLI 划掉**：引导不碰授权通路（`add_grant` / `revoke_grant` 在
+  `services/roster/` 里零命中，而引导 AST 用例断的是「零派发作业、零信封」），
+  所以那一支今天**只剩运维脚本**，与上面「绕过身份层」那一节是同一个下场、同一个理由——
+  **两节都在预记一枚还没到的调用方，到了以后发现它不调这一支**。这类句子最坏的地方不是数字过期，
+  是它把「以后会有人走这条路」写成读者以为的既定射程。
   钉它的是 `test_an_out_of_range_id_is_422_at_the_service_layer_too`（两档 `document_id` /
   `principal_id` 各一发，绕开端点直调，断 `ValidationError` 而不是 `OverflowError`，并断零写入
   零派发）。同一条上界在 pydantic 侧**保留**，两侧不互相顶替：一边证「HTTP 形状」，一边证「服务层自守」。

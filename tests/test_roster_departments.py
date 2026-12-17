@@ -36,7 +36,12 @@ import sql_trace_support
 from kb.core.errors import ConflictError, PermissionDeniedError, ValidationError
 from kb.db.models import Department, DepartmentClosure
 from kb.services.acl.guards import _NOT_ROSTER_ADMIN_MESSAGE
-from kb.services.roster import create_department, list_departments, require_live_departments
+from kb.services.roster import (
+    DEPARTMENT_MAX_DEPTH,
+    create_department,
+    list_departments,
+    require_live_departments,
+)
 
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "kb"
 _DEPT_SOURCE = _SRC_ROOT / "services" / "roster" / "departments.py"
@@ -388,6 +393,161 @@ def test_a_foreign_or_soft_deleted_parent_is_not_visible(tmp_path: Path) -> None
         with pytest.raises(ValidationError) as raised:
             _create(world, operator_id=world.admin_id, name="子", parent_id=parent_id)
         assert "在本租户内不存在或已删除" in str(raised.value)
+
+
+# ---------------------------------------------------------------------- 建：深度上界
+
+
+def test_a_chain_stops_at_the_depth_cap(tmp_path: Path) -> None:
+    """链建到第 `DEPARTMENT_MAX_DEPTH` 层成立，再往下一层拒 ⇒ **上界含端点**。
+
+    「建成」与「拒绝」写在同一发里是判定而不是节省：两支共用同一个边界比较，
+    分成两发时把 `parent_level + 1 >` 写成 `>=`，两发照样全绿——那发拒只是撞在低一层上，
+    红话不指向端点而指向「第 31 层建不出来」。合在一发，端点塌了才红。
+
+    上界挡的是可核对的账而不是整洁：闭包行数随链长线性增长
+    （`test_deepening_a_chain_costs_one_row_per_ancestor` 那条读数），而本包**没有改名、
+    移动与删除**（口径四），一条无界的链建出来后只能靠 SQL 收拾——那正是台账 8.3 移交的这一格。
+    """
+    world = rs.make_world(tmp_path)
+    deepest = _chain_to_level(world, level=DEPARTMENT_MAX_DEPTH)
+    before = _department_count(world)
+
+    with pytest.raises(ValidationError) as raised:
+        _create(world, operator_id=world.admin_id, name="够不着的一层", parent_id=deepest)
+
+    message = str(raised.value)
+    assert str(DEPARTMENT_MAX_DEPTH) in message
+    assert _department_count(world) == before
+
+
+def test_the_depth_refusal_carries_no_reason_code(tmp_path: Path) -> None:
+    """深度那一拒**不带 `detail.reason`**，话术带两个数——与归属上界同侧而不是同形。
+
+    形状抄 `memberships.py` 的 `MEMBERSHIP_MAX` 那一支：同为「这条请求的形状不合法」的 422，
+    同不带 reason。这不是偷懒，是有意的不对称——`closure_self_row_missing` 带 reason 因为它的
+    坏处在**库里**（运维要按 reason 知道去哪张表补行），而深度超限的出路只有一条：换父节点。
+    代价点名：`docs/api.md` 的 reason 清单因此不因本格变化，界面上只能按 HTTP 文本提示。
+    """
+    world = rs.make_world(tmp_path)
+    deepest = _chain_to_level(world, level=DEPARTMENT_MAX_DEPTH)
+
+    with pytest.raises(ValidationError) as raised:
+        _create(world, operator_id=world.admin_id, name="够不着的一层", parent_id=deepest)
+
+    assert raised.value.detail is None
+
+
+def test_the_cap_reads_the_stored_level_not_the_closure_depth(tmp_path: Path) -> None:
+    """判据读 `department.level` 那一列，不读闭包深度——**这条不对称是选出来的**。
+
+    父的 `level` 已经在 `_live_levels` 那次读里拿到，取闭包深度要再发一条 join；
+    两列今天由同一次写维护（`_write_closure` 的 docstring：同生同灭但**不互相顶替**）。
+    这一发把父的 `level` 手工涂成上界而闭包链仍只有一层：若实现改成数闭包，它就绿而这里红。
+
+    形状今天不可达（写侧建不出两列不一致的行，`make_department_row` 是唯一能种的），
+    留着的理由是它是**判定**而不是待复现的缺陷——同 `users.py` 里 `deleted_at IS NULL` 那一条。
+    """
+    world = rs.make_world(tmp_path)
+    shallow_but_labeled_deep = rs.make_department_row(
+        world, "涂歪了深度的部门", parent_id=world.root_dept_id, level=DEPARTMENT_MAX_DEPTH
+    )
+    assert _closure_of(world, shallow_but_labeled_deep) == ((shallow_but_labeled_deep, 0),)
+
+    with pytest.raises(ValidationError):
+        _create(
+            world,
+            operator_id=world.admin_id,
+            name="按闭包算只第二层",
+            parent_id=shallow_but_labeled_deep,
+        )
+
+
+def test_a_broken_parent_still_409s_before_the_depth_cap(tmp_path: Path) -> None:
+    """父既缺自反行又处在最深一层 ⇒ 先 **409 点名闭包**，不是先 422 说深度。
+
+    台账 8.2 那句「深度上界排在判活之前因为它不必读库」在这里为假，本发是它的偿还：
+    深度**要**读父节点，所以次序仍是「判活/取 level → 深度」。翻过来的下场是把一行库里坏了
+    的数据报成「你请求的形状不对」——客户端会重发同一发并永远撞在同一处（口径二的同一条判据）。
+    """
+    world = rs.make_world(tmp_path)
+    broken = rs.make_department_row(
+        world, "缺自反行的深部门", level=DEPARTMENT_MAX_DEPTH, with_closure=False
+    )
+
+    with pytest.raises(ConflictError) as raised:
+        _create(world, operator_id=world.admin_id, name="子", parent_id=broken)
+
+    assert raised.value.detail["reason"] == "closure_self_row_missing"
+
+
+def test_the_role_gate_still_speaks_before_the_depth_cap(tmp_path: Path) -> None:
+    """非管理员拿一个够深的父仍得 **403**，不是 422。
+
+    这条钉的是「闸串的第一句没被深度插队」：放行集之外的人连「这条链有多深」都不该知道
+    （与 `test_a_non_admin_cannot_create_a_department` 同族，但那里用的是可达的父，
+    用的是深度父才有牙——把深度判定挪到角色闸之前，只有这一发红）。
+    """
+    world = rs.make_world(tmp_path)
+    deepest = _chain_to_level(world, level=DEPARTMENT_MAX_DEPTH)
+
+    with pytest.raises(PermissionDeniedError):
+        _create(world, operator_id=world.member_id, name="子", parent_id=deepest)
+
+
+def test_a_top_level_department_never_hits_the_cap(tmp_path: Path) -> None:
+    """顶级部门不吃上界：`parent_id is None` 时深度判据根本不参与。
+
+    这一发同时是 bootstrap 的对照——`seed.py` 自己写根而不走 `create_department`，
+    所以「M-2 挡住引导」只在**判定面**成立（两条通路的形状一样），在**动作面**不成立。
+    """
+    world = rs.make_world(tmp_path)
+    deepest = _chain_to_level(world, level=DEPARTMENT_MAX_DEPTH)
+
+    change = _create(world, operator_id=world.admin_id, name="另一棵树")
+
+    assert change.result.value == "created"
+    assert change.level == 1
+    assert change.parent_id is None
+    assert deepest != change.department_id
+
+
+def test_the_depth_cap_is_a_service_constant_and_not_a_request_field() -> None:
+    """常量住在服务层并被包 re-export，而 `api/roster.py` **一处都不提它**。
+
+    与 `MEMBERSHIP_MAX` 在 HTTP 面 `Body(max_length=…)` 那一支**不同形**，而差别必须钉住：
+    归属条数是客户端交上来的数，所以两侧都要夹；深度是**推出来的**（父的 `level + 1`），
+    请求里没有那一格，在 `Body` 上写一份等于凭空造一个可交字段。
+    正对照与反对照同批跑：只断「没有 `DEPARTMENT_MAX_DEPTH`」的 AST 扫，
+    在扫描器根本不认识任何标识符时同样绿——所以先断 `MEMBERSHIP_MAX` 确实在场。
+    """
+    api_source = (_SRC_ROOT / "api" / "roster.py").read_text(encoding="utf-8")
+    tree = ast.parse(api_source)
+    names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+    attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    touched = names | imported | attributes
+
+    assert "MEMBERSHIP_MAX" in touched
+    assert "DEPARTMENT_MAX_DEPTH" not in touched
+    # 常量不只**定义**在服务层，它被 `create_department` 的函数体读到——否则上面那两半
+    # 只证了「入口层没用它」，没证「写侧真在判它」（一个定义了却没人用的常量同样过前两断）。
+    dept_tree = ast.parse(_DEPT_SOURCE.read_text(encoding="utf-8"))
+    body_names = {
+        node.id
+        for fn in ast.walk(dept_tree)
+        if isinstance(fn, ast.FunctionDef) and fn.name == "create_department"
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Name)
+    }
+    assert "DEPARTMENT_MAX_DEPTH" in body_names
+    # 字面值钉一次：台账与 `rules/acl.md` 都按 32 写，改了数要连文档一起改。
+    assert DEPARTMENT_MAX_DEPTH == 32
 
 
 # ---------------------------------------------------------------------- 建：谁能建
@@ -836,6 +996,25 @@ def test_the_module_never_touches_the_job_layer() -> None:
 
 
 # ---------------------------------------------------------------------- 量具
+
+
+def _chain_to_level(world: rs.World, *, level: int) -> int:
+    """沿被测路径把链从 `world.root_dept_id`（第 1 层）建到指定层，回最深那一格的 id。
+
+    走的是 `create_department` 而不是夹具：深度上界判的是写侧维护的 `level`，
+    用夹具种一棵「生产建不出来的深树」会让上界那条用例证明一件没发生的事
+    （同 `_write_closure` docstring 那句「两处一起改才不会漂」的反面）。
+    逐层断 `change.level == depth` 是要把「层数」钉在**建的那一发**上，
+    而不是等最后一步去数库——那数已经不在被测通路上。
+    """
+    parent_id = world.root_dept_id
+    for depth in range(2, level + 1):
+        change = _create(
+            world, operator_id=world.admin_id, name=f"第{depth}层", parent_id=parent_id
+        )
+        assert change.level == depth
+        parent_id = change.department_id
+    return parent_id
 
 
 def _shape_by_name(

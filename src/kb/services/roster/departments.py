@@ -6,7 +6,7 @@ r"""部门树的写侧与读侧：建一个部门、按租户平铺列出现役�
 `department_closure` 两张表**零 ORM 写者**（现量判据在 `.claude/rules/acl.md`），
 读侧每次查询都从那里展开主体，而没有任何入口写得进去。
 
-四条只在名册写侧成立的口径。
+五条只在名册写侧成立的口径。
 
 **一、本包一个 ACL 作业都不派，而且「不派」是判定不是漏了。** `document_acl` 是投影，
 它的输入只有 `acl_grant` 与文档自身的档位/所有者；而**部门与角色的变更走的是另一条通路**——
@@ -56,6 +56,26 @@ r"""部门树的写侧与读侧：建一个部门、按租户平铺列出现役�
 判掉，那是独立一格（登记在 `docs/progress/p7-round2.md` 的步 C' 未验项与 `.claude/rules/acl.md`）。
 本包因此一个 `deleted_at` 都不写：`department.deleted_at` 在步 C' 结束时**仍然零生产写者**，
 读侧那几条谓词是为将来的写端就位的，不是为今天。
+
+**五、树的深度有上界（`DEPARTMENT_MAX_DEPTH` = 32，2026-12-17 步 D' 落）。** 它接的是步 C'
+交付前复核移交的那一格（台账 8.3）：`create_department` 的 `level` 跟着父节点走，而本包既不删
+也不挪（口径四），所以在这一格落地前，调用方可以一路嵌套下去，每发只交一个 `{name, parent_id}`
+的体，代价全落在账面那一侧——第 n 层多写 n 行闭包，读整棵树的人为此付。
+（台账原句「只付常数成本」按字面不准，写侧成本随链长线性增长；这里按实情改口。）
+三条与相邻格子的区别要写清：
+
+- **判据读 `department.level`，不数闭包行**。前者已在取父 level 的那次读里到手（零新增查询），
+  后者要再发一条 join。两列由同一次写维护，不一致今天只能来自手工写库。
+- **上界不住在 HTTP 面**。`api/roster.py` 不 import 它（请求体里没有深度这一格，
+  与 `MEMBERSHIP_MAX` 在 `Body(max_length=…)` 那一支不同形，差别写在常量注释上），
+  由 `tests/test_roster_departments.py` 的 AST 发钉住「入口层一处都不提它」。
+- **拒的时候不带 `reason`**。422 的出路只有一条（换父节点），不像 `closure_self_row_missing`
+  那样需要按 reason 指到某张表；代价是 `docs/api.md` 的 reason 清单不因本格变化，
+  界面只能按 HTTP 文本提示。
+
+**bootstrap 不受这条影响**：`services/roster/seed.py` 自己写根（`level=1`、`parent_id=None`），
+不走 `create_department`。台账 8.3 那句「M-2 挡住引导」因此在判定面成立（两条通路的形状一致）
+而动作面不成立（引导那一发根本不经过这道闸）——这是「旧句为真但射程比读起来窄」的一发。
 """
 
 from __future__ import annotations
@@ -145,6 +165,21 @@ class DepartmentPage:
 _SORT_ORDER_MIN = -(2**31)
 _SORT_ORDER_MAX = 2**31 - 1
 
+#: 部门树的最深层数（口径五）。**判据读 `department.level` 那一列**，它在
+#: `_live_levels` 那次读里已经拿到，所以这一格上界的成本是零条额外查询——
+#: 数闭包深度要再发一条 join，而那两列今天由同一次写维护（`_write_closure` 的口径：
+#: 同生同灭但**不互相顶替**）。
+#:
+#: 为什么不是 `MEMBERSHIP_MAX` 那种「两侧都夹」的形状：归属条数是客户端交上来的数，
+#: 深度是**推出来的**（父的 `level + 1`），请求体里没有那一格。把上界抄进 `Body`
+#: 等于凭空造一个可交字段，还会让「交一个小的 `level`」变成绕过判据的路。
+#: 所以 `api/roster.py` 不 import 它，由 `tests/test_roster_departments.py` 的 AST 发钉住。
+#:
+#: 32 的来历：组织树的现实深度在个位数，32 是「宽松到不误伤、紧到能挡住一条无界的链」。
+#: 无界的代价是可核对的：闭包行随链长线性增长，而本包**没有删除与移动通路**（口径四），
+#: 建出来的深链只能靠 SQL 收拾。
+DEPARTMENT_MAX_DEPTH = 32
+
 
 def create_department(
     session: Session,
@@ -157,10 +192,15 @@ def create_department(
 ) -> DepartmentChange:
     """建一个部门并补齐它的闭包行。同父同名已存在则回 `already`，零写入。
 
-    守卫次序是硬的：**角色闸 → 形状 → 父节点 → 重放判定 → 才碰写**。
+    守卫次序是硬的：**角色闸 → 形状 → 父节点判活与取 level → 深度上界 → 重放判定 → 才碰写**。
     角色闸排第一不是为了省一次查询，是为了不可枚举：非管理员拿一个不存在的 `parent_id`
     必须得到 403 而不是 404/422，否则「这个部门 id 存在吗」成了一条不需要权限的探针
     （`require_document_admin` 那条「闸排在文档读之前」同形）。
+
+    深度上界排在**父节点判活之后**（口径五）。2026-12-17 落地时这里点名否证了台账 8.2 那句
+    「上界排在判活之前因为它不必读库」——那句话在归属上界上成立，在深度上不成立：
+    父的 `level` 不读到就判不了。翻过来的下场是把一行坏数据报成「你请求的形状不对」，
+    客户端重发同一发永远撞在同一处（同口径二那条判据）。
 
     `tenant_id` 的坏形状在这一支由角色闸翻成 422，在下面 `list_departments` 由
     `require_positive_id` 翻成裸 `ValueError`。**这是既有分层的结果，不是本模块分叉**：
@@ -175,6 +215,13 @@ def create_department(
         positive_id(parent_id, name="parent_id")
     parent_level = _parent_level(session, tenant_id=tenant_id, parent_id=parent_id)
     order = _checked_sort_order(sort_order)
+    if parent_level is not None and parent_level + 1 > DEPARTMENT_MAX_DEPTH:
+        # 话术带两个数（上界与父当前所在层）：只说「太深」逼人自己数，而运维手上只有库。
+        # 不带 `reason`：出路只有一条（换一个父），与 `closure_self_row_missing` 那类
+        # 「坏处在库里、要按 reason 指到表」的判定相反（口径五）。
+        raise ValidationError(
+            f"部门树最深 {DEPARTMENT_MAX_DEPTH} 层，父节点已在第 {parent_level} 层"
+        )
 
     replayed = _find_sibling(
         session, tenant_id=tenant_id, parent_id=parent_id, name=checked_name
@@ -512,6 +559,7 @@ def _write_closure(
 
 
 __all__ = [
+    "DEPARTMENT_MAX_DEPTH",
     "DepartmentChange",
     "DepartmentEntry",
     "DepartmentPage",
