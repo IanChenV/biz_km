@@ -247,11 +247,65 @@ class World:
         return tuple((row.revoked_at, row.revoke_reason) for row in rows)
 
 
+#: 本模块开出、**尚未交还**的引擎。唯一读者是下面那两枚函数。
+#:
+#: 为什么登记在模块级而不是改 `make_factory` 的返回值：它被**用体内**的直接调用消费而不是被
+#: 夹具消费，所以计划里那句「给夹具加 finalizer」在那四份消费者文件上无处可加——要么改
+#: 一百多处体内调用点（枚数与判据只钉在 `tests/conftest.py` 那枚 autouse 夹具的 docstring，
+#: 一个数一份锚，抄第二份就会漂——本段此前那份抄本正是这么漂掉的），要么在这里记一笔。
+#: 登记 + 逐用例清空 = 只动夹具不动用例，清空那一头挂在 conftest 上（一份钩子覆盖全部
+#: 消费者与以后新增的）。
+#:
+#: `make_factory` 的调用点现量（2026-12-17 步 E' 收尾复跑，判据带 `--exclude=roster_support.py`）：
+#: `grep -rn "rs.make_factory(" tests/*.py --exclude=roster_support.py` → **10 行 / 3 份文件**，
+#: 分解是 `test_roster_support` 8 行量具自测、`test_process_bootstrap` 与 `test_roster_seed`
+#: 各 1 行仓外调用；把 `-n` 换成 `-l` 得那三份。**计划预判的「现量 4 处命中」因此只对裸名
+#: 在那一刻成立过**：同一条摘掉 `rs.` 前缀今天量到 13 行，本模块自己占 3 行
+#: （定义、`make_world` 内部那一处、本段），余下 10 行即上面那个数——两代并列而不是覆盖，
+#: D' 与 E' 各添了消费者。**那枚 `--exclude` 不是可选的**：摘掉它，本判据从 10 变 11，
+#: 多的正是本段为说明判据而写出的那个字符串——这是本仓第五条「判据自污染」
+#: （前四条：步 A'-1b 的 ENUM 取值序、步 C' 的 Core 侧 `insert()`、步 C' 复核的
+#: `dispatch_acl_change` 裸名、步 D' 的 `bootstrap` 六处），且它是**第一条由「登记判据的命令」
+#: 自己制造的**，与前四条的「量具形状看不见」不同因。
+#: 规矩 25 那句「复扫用的散文自己不许举一个被排除的形状」在这里换了一种坏法：
+#: 被排除的不是坐标形状而是一个模块名前缀，所以那三形状的复扫抓不到它。
+#:
+#: 这不是「把对象藏起来让 ResourceWarning 不出现」：登记表在每发用例结束时**真的 `dispose()`**，
+#: 清空后 `len(_OPEN_ENGINES)` 为 0 是可断的（`tests/test_roster_support.py` 钉这条）。
+#: 留着不 dispose 才只是把警告推迟到解释器退出。
+_OPEN_ENGINES: list[Engine] = []
+
+
 def make_factory(tmp_path: Path, name: str = "roster") -> sessionmaker[Session]:
-    """建表并交出一枚会话工厂。`name` 分开是为了同一发用例里能开第二台库（跨库那族不需要）。"""
+    """建表并交出一枚会话工厂。`name` 分开是为了同一发用例里能开第二台库（跨库那族不需要）。
+
+    **步 E' 之前这里从不交还引擎**，那是台账在册那笔 warnings 的产地（`ResourceWarning:
+    unclosed database in <sqlite3.Connection>`）：文件库的连接留在池里，等引擎被回收时才由
+    `sqlite3.Connection.__del__` 抱怨一句。旧那句「`make_factory` 把引擎吞在工厂里」因此
+    只对返回值成立——引擎现在在 `_OPEN_ENGINES` 里，由 `tests/conftest.py` 的 autouse 夹具收。
+    """
     engine: Engine = create_engine(f"sqlite:///{tmp_path / f'{name}.db'}")
     Base.metadata.create_all(engine)
+    _OPEN_ENGINES.append(engine)
     return build_session_factory(engine)
+
+
+def dispose_open_engines() -> int:
+    """交还本模块登记的全部引擎，回**交还了几台**。空表时回 0，所以重复调用无害。
+
+    `pop()` 而不是遍历后 `clear()`：`dispose()` 自己抛时（已释放的池二次 dispose 不会，
+    但真文件被平台锁住会）登记表的形状要能指出「坏在第几台」，而不是整张表连带消失。
+
+    **调用点两处**：`tests/conftest.py` 的 autouse 夹具（每发用例一次）与
+    `tests/test_roster_support.py` 的量具自测（判据
+    `grep -rn "dispose_open_engines()" tests/*.py | grep -v '^tests/roster_support.py'`）。
+    用例自己**不该**调它——那是夹具的职责，用例里出现它等于把「交还」重新变成逐点手写。
+    """
+    disposed = 0
+    while _OPEN_ENGINES:
+        _OPEN_ENGINES.pop().dispose()
+        disposed += 1
+    return disposed
 
 
 def make_world(tmp_path: Path, *, name: str = "roster") -> World:
@@ -271,6 +325,10 @@ def seed_world(factory: sessionmaker[Session]) -> World:
     拆成两枚函数是 HTTP 族用例逼出来的：`tests/test_api_roster.py` 要先拿到 `Engine`
     （测试结束要 `dispose`，否则文件库的连接在 Windows/macOS 上留活句柄），而 `make_world`
     把引擎吞在工厂里。合并成一枚时调用方只能去猜 `factory.kw["bind"]`——那是私有形状。
+
+    **2026-12-17 步 E' 起这枚拆分的理由换了一半**：`make_factory` 现在把引擎登记在
+    `_OPEN_ENGINES` 上，「拿到 `Engine` 才能 dispose」因此不再成立（`dispose_open_engines`
+    就够），而「空库种子 vs 最小集种子」那半仍是两枚函数的分界。上面那句按追加式留作 C' 读数。
     """
     with factory() as session:
         tenant = f.make_tenant(session, "acme")
@@ -377,6 +435,7 @@ __all__ = [
     "DIRTY_STATUS",
     "TOMBSTONE_MOMENT",
     "World",
+    "dispose_open_engines",
     "make_department_row",
     "make_factory",
     "make_world",

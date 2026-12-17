@@ -673,9 +673,13 @@ def test_an_unexpected_constraint_violation_is_not_dressed_as_idempotency(
     """撞唯一键以外的那一发**原样上抛**，不粉成 `already`。
 
     本夹具的引擎没开 `foreign_keys` pragma（`tests/roster_support.py:make_factory`；
-    **全仓不是这样**——`tests/conftest.py` 的 `session` 夹具在 connect 事件里开了它
-    （判据 `grep -rln "PRAGMA foreign_keys" tests/`），原句写「本仓的 SQLite 连接」
-    把夹具的形状说成了仓的形状，2026-12-16 交付前复核改口），所以外键那一族「撞非预期约束」
+    **全仓不是这样**——`tests/conftest.py` 的 `db_session` 夹具在 connect 事件里开了它。
+    两个前提今天都由 `tests/test_roster_support.py` **读库里的实际值**钉住，不再靠 grep：
+    上一版这里写的是「判据 `grep -rln "PRAGMA foreign_keys" tests/`」，那条数的是**提到**而不是
+    **执行**（11 份命中里只有 7 份真开），而且**把判据抄进散文这一步本身就把数改了**——
+    本仓又一发**判据自污染**（名单住在 `CLAUDE.md` 现状段与台账 A'-3c 那格，本句不复数——
+    要复数就得带判据，而那条 grep 第一件事就是抓到本句）。夹具名同理：原句写 `session`，
+    conftest 里那枚叫 `db_session`，2026-12-17 步 E' 改口）。所以外键那一族「撞非预期约束」
     在这个档位上**没有自然的现场**：这里证的是分支而不是场景——预检被谎称「没有」，
     INSERT 真的撞了那条用户名唯一键（唯一键与 pragma 无关，SQLite 恒约束），
     而回读又被谎称「没有」。三件事合起来正是「撞的不是我们预期的那条」的代码形状，

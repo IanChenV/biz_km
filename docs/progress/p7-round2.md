@@ -3236,3 +3236,367 @@ warnings 那三枚按三件事引用：这条命令 / 不带 `--cov` / 八份文
 - **未做且登记为偏离的**：四处同改的口径统一（`identity_source` 三档那句在
   `README` / `CLAUDE` / `rules/http-entry` 各有一份，收口时一次对齐），
   以及 `docs/progress.md` 首表 P7 那一格的续行债（A'-3f 登记的 56 行，仍留给收口）。
+
+## 步 E' 的读数（2026-12-17，两档端到端串链 + 两笔量具债 + 三批复跑）
+
+**证据层级：替身级 + 四样齐真依赖（真 MySQL 8.4 / 真 RustFS 1.0.7 / 真 Milvus v2.6.8 standalone /
+真百炼 embedding）跑在一枚一次性隔离栈上的读数**。**零 `src/` 改动**、零迁移（head 仍是
+`0007_auth_session`）、零新配置项（因此**本步不需要用户重跑 `make env-example`**）、零新依赖。
+
+本步兑现的是两格各自在册的那句等待：B' 的「起真进程 → 登录拿 cookie → 召回一篇文档 →
+登出后立刻召不回」，与 C' 的「CLI 建第一个管理员 → 登录拿 cookie → 建部门树 → 授权 →
+召回得到那篇文档」。**这条链第一次在同一次运行里同时可见**——A'-1 ~ D' 那十三格各有替身级与
+真库读数，但没有一格把引导、会话、名册、四跳、授权、召回、停权撤销串在**同一份判据**上。
+判据只有一份（住两档共用的支持件），读数分两栏报（规矩 24）。
+
+### 1. 已交付 / 已真跑 两栏
+
+| 格子 | 交付 | 验到哪一层 |
+|---|---|---|
+| 链的共用判据 | `tests/roster_flow_support.py`（729 行）：链的字面身份、七支对外动作形状、`run_chain` 驱动器（**只走位、一条结论都不下**）、三处刻意不 import 生产常量的客户端字面量 | 两档同 import |
+| 库面窄读 | `tests/roster_flow_reads.py`（235 行）：十二枚「只取列 + 枚举走 CAST」的读端（规矩 11） | 两档同 import |
+| Lite 那台世界 | `tests/roster_flow_world.py`（273 行）：夹具 + 本档四枚量具；`tmp_path` 下每发一份自己的库文件，teardown 是 `engine.dispose()` | 替身级 |
+| **Lite 档** | `tests/test_roster_flow.py`（781 行，**8 发**）——**判据的建档处**，注释厚 | 交付前跑绿，**台账落笔后又复跑一通**：`uv run pytest tests/test_roster_flow.py -q --no-cov -W "always::ResourceWarning"` ⇒ **8 passed / 13.31s**；把同一通的输出交给 `grep -c` 数 `unclosed database` ⇒ **0 枚**（**显式开旗标**才量得到，默认配置下这类警告本就不显示）。**本文件早前几通的秒数没有落盘，因此不按数组引用**——规矩 24 那条「秒数只能现量」在这里的自照形状 |
+| **真栈档** | `tests/test_roster_flow_server.py`（673 行，**4 发**，前三发与 Lite 一一对位、第四发本档独有） | **四样齐隔离栈三通**：首通 `1 failed, 3 passed / 32.90s`（撞出一条字面量读数，见第 2 节第 5 点），改字面量后 **4 passed / 28.41s** 与 **4 passed / 27.06s** |
+| 量具债一（dispose） | `roster_support._OPEN_ENGINES` 登记表 + `dispose_open_engines()` + `tests/conftest.py` 一枚 autouse | 机制自测 **11 passed**（`tests/test_roster_support.py`，237 行）+ warnings 现量（第 3 节） |
+| 量具债二（双重身份） | `tests/test_bootstrap_mysql.py` 的 `KB_BOOTSTRAP_SUBHEAD_DB` 话术点名「跑在 `kb_p7r2` 上，它会随双流复跑而变」 | 该文件复跑 **6 passed / 5.67s**（`kb_p7r4` 主库 + `kb_p7r2` 停在 0006 那发） |
+| 复跑项·双流 | `tests/test_migrations_mysql.py` 六发 | 主栈 `kb-mysql` 的 `kb_p7r3` 上 **6 passed / 4.26s** |
+| 复跑项·L1 字面量 | `tests/test_mainline_stack_server.py` 四发**在四样齐的隔离栈上复跑**（在册那句「别读成 L1 已复核」在此兑现） | **4 passed / 11.40s**，字面量逐条现量（第 5 节） |
+
+`wc -l tests/roster_flow_*.py tests/test_roster_flow*.py tests/test_roster_support.py` 是本表行数的判据；
+六份新文件**最大 781 行**，全部落在本仓「单文件最大 800 行」以内（没有一份靠删注释压下去）。
+
+### 2. 与计划逐条偏离（全量，不是摘录）
+
+计划写在 2026-12-17 凌晨，落代码与起栈时每一条都撞到了字面。逐条列，因为下一位读者需要知道
+**计划的哪一半没被兑现、哪一半被现量推翻**。
+
+1. **计划事实 3（cookie jar）被实现否证**。计划写「两档都用 `TestClient(app, base_url="https://…")`
+   + 真 cookie jar」。落地是 **https 仍在场，但票一律从原始 `Set-Cookie` 头取、不走 jar**——
+   登出与撤销都会把 cookie 置成 `Max-Age=0`，jar 里那张票在这些点上**已经没了**，而服务端对
+   「没带票 / 票查无 / 票已撤 / 票过期」**逐字同句**（B' 那条六支同句的口径），于是
+   「jar 帮我们带回票」与「我们拿着一枚死票再打一次」在 jar 上同形——**计划要证的那件事恰好是
+   jar 会替我们抹掉的那件事**。`base_url` 因此只负责「链不跑在 http 上」这个形状。
+   这条与本仓「预判与现量相反」那一族同形（A'-2 的 whoami 闸、B' 的「必红」闸）。
+2. **支撑面从一份切成三份文件**。计划只写 `roster_flow_support.py` 一份；落地是
+   support / reads / world 三份，切法按**坏法是不是同族**而不是按行数平均（窄读全是规矩 11 那一族，
+   Lite 世界只在 Lite 有意义）。动因有两件：一份写到八发用例后越过 800 行上限；
+   以及「两档共用说什么、不共用怎么量」那条 AD 纪律需要一处放档位无关的动作、一处放档位专属的量具。
+3. **拆分当场炸出一发跨文件才存在的坑**，且它最初被写成了推理：夹具搬进 `roster_flow_world.py` 后
+   只 import 那两枚夹具名，八发用例**一起红在 `fixture 'settings' not found`**（全部 error 在
+   setup 期——**是 error 不是 failure**，红话里没有产品断言可看）。
+   **同一种坏法两个范围两个数**（台账落笔后现量，判据都是「摘掉 import 表里那一行 `settings,`」
+   再跑，跑完按 sha256 校验还原）：整份文件不加 `-x` ⇒ **`8 errors in 9.41s`**；
+   单发 nodeid 加 `-x`（M10 那发）⇒ **`1 error in 2.45s`**。
+   **两个数都对，差别只在范围**，与第 3 节第 5 条那三个 warnings 数是同一条纪律的另一次发作：
+   跨范围比它就是比一套没定义的口径。
+   机制：pytest 解析夹具依赖按**消费方模块**的注册表说话，不按定义方模块。第二发用例
+   （`test_the_imported_fixtures_are_live_in_this_module`）因此不测产品，测本文件的 import 表。
+   `empty_index` 另有**第二种坏法而且不红**：漏掉它，autouse 的生效范围失效，每发从上一发残留的
+   索引行起步，最先炸到的恰好是「撤权后召得回」那一发，红话指向权限层。
+4. **计划那句「`sp.wipe` 圈不住名册世界，清理件必须自带那八张的谓词」被源码否证**。
+   `mainline_stack_support.wipe` 的表集合**不是写死的**——它取 `Base.metadata` 里带 `tenant_id` 列的
+   全部表按依赖序倒着删，再把 `tenant` 单独删掉；本链那八张全带该列（2026-12-17 现量，脚本逐表问
+   `'tenant_id' in cols`）。所以第四发从「自带谓词」改成**钉住这个射程**：它挡的是未来某张名册表
+   **漏加 `tenant_id`** 那一种坏法。**但那个射程在真库上比字面窄，窄的那一半是 FK 级联给的**：
+   跳过 `user_session` 一发**照旧绿**（`models/auth.py` 那张表声明 `ondelete="CASCADE"`，
+   删 `user` 时 InnoDB 把会话行带走），跳过 `knowledge_base` 一发当场红
+   （`assert {0, 1} == {0}`，`wipe` 漏了这些表）——两枚同形变异的相反读数见第 4 节 S4 / S5。
+   **Lite 档没有这一发的对照**：它不走 `wipe`，所以这条不对称只在真栈档成立，
+   不许顺着「SQLite 不开外键」推出一句 Lite 读数来。
+5. **真栈首通红在一枚我写死的会话行数上**：清理件那发断 `before["user_session"] == 1`，
+   现量是 **2**（链上 root 与 alice 各持一枚现役票是阶段 5 的设计，不是泄漏）。
+   这是**测量而不是修 bug**：字面值按现量改成 2，并把「谁在这台世界里登过录」写清是清理件射程的
+   **前置**，不是清理件自己的属性。**Lite 档同发同数**，所以它不是档位差，是我第一版把「一发登录」
+   当成了链的起点。
+6. **阶段 2 那两个数（部门 5 / 闭包 11）按计划要「现量后钉」**。两档现量**同为 11**，
+   推理与既有闭包写入口径没有出入，所以**字面值一字未动**——那条「若现量不同就上报而不是改成
+   实际值」的纪律没被触发，但它今天有了对象。支持件里那句「尚未现量」在跑绿之后成了假话，
+   本步收尾时改口（见第 5 节最后一条）。
+7. **归属替换的请求体是裸数组**，不是 `{"department_ids": [...]}`——那是本仓七枚名册写端里唯一一枚
+   「顶层就是一个列表」的体（`api/roster.py` 那枚 `Body(max_length=…)` 单参数）。包一层键恒
+   422 `validation_failed`，而红话是 `Input should be a valid list`，**读起来像 id 类型不对而不是
+   体外面多包了一层**。链上第一次真发这个体时撞到的就是它；判据与用例已在 `tests/test_api_roster.py`。
+8. **手种 `knowledge_base` 那一行交出的 id 走重新按 slug 回读**，不用 `kb.id`：`flush()` 之后那个值是
+   SQLAlchemy 的 autoincrement 回填，属「自己刚写的内存值」（规矩 12 在入口层那条的同一族）。
+   本仓已有两处按这个口径写，这里不另立形状。
+9. **计划那句「阶段 9 的 PUT 与在飞的四跳可能撞 `document ↔ document_version` 外键父锁」没发生**，
+   因为链在发那一支写之前 `drain` 已把作业跑完。**冻结时点因此没挪**，也就不需要步 AD 那次
+   「挪到委托之前」的处置。**这句不许读成「死锁已排除」**——本轮只写判据、不量交错（AD / AE 同一裁决）。
+10. **计划说 `make type` 只跑 `src/` ⇒ 新测试文件不在射程**：兑现。读数
+    `mypy` ⇒ `Success: no issues found in 195 source files`（195 是 `src/` 的文件数，
+    六份新 `tests/` 文件一份都不在里面）。登记而不补开关。
+11. **四条预判会红的闸全部给读数，无一红**（第 5 节第 6 项）：`test_api_docs.py` 14 passed、
+    `test_job_chain_closed.py` 12 passed、`test_app.py` 23 passed、`test_process_worker.py` 50 passed。
+    链不注册路由、不新增 kind、不新增提交点，所以「不红」是**判定**而不是运气。
+12. **`ruff format --check src/ tests/` 现量 9 份文件未格式化，全部是存量**（`git stash` 到 HEAD 上同样红）。
+    `make lint` 与 `make type` 都在自己那条命令内是绿的，所以这 9 份不进本步验收，登记为在册债。
+13. **计划预告的 dispose 新暴露面没出现**（「若某发用例红，那是它一直在偷偷用已释放的引擎」）：
+    登记表加上 autouse 之后三通全绿，没有一发用例依赖已 dispose 的引擎。
+    **但残留警告的归因换了主人**（第 3 节第 4 条），那是同一条纪律的另一半。
+14. **计划里那份「一次性凭据不落盘」的做法比字面更硬**：`/tmp/kbp7e1_creds.sh`（umask 077 + `chmod 600`）
+    存随机生成的 root/app 口令与 S3 AK/SK，脚本只印 `${#VAR}` 长度；**百炼 key 不在里面**——
+    它只在仓的 `.env` 里由宿主进程的 `Settings` 读（`.env` 对代理禁读禁写，本步一次都没读它）。
+    跑完 `rm -P` 并验不在场。**第一次直接 `make up-local-stack` 红在 compose 插值**：仓内 `.env` 把
+    `MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `S3_SECRET_KEY` 留成空值、且没有 `MYSQL_ROOT_PASSWORD`，
+    而 `${VAR:?…}` 对**空串同样触发**——「模板里有这一行」不等于「有值」。
+
+### 3. 计数对账
+
+**交付基线两通（第九、第十通，2026-12-17）**：`make test-cov` ⇒
+**5926 passed / 0 failed / 25 skipped / 98%（TOTAL 15392 句缺 351）/ 99 warnings / 183.77s**，
+同棵树上第二通**逐字相同**只有秒数 **186.21s**；`--collect-only` 复量 **5926 tests collected**（判据
+`uv run pytest --collect-only -q --no-cov | tail -1`）。
+**基线引用起点是 D' 那通的 5907 / 0 / 24 / 98%（15392 / 351）**。账四条：
+
+1. **passed +19 == collected +19**。+19 的来源表：
+
+| 来源 | 发数 | 判据 |
+|---|---|---|
+| `tests/test_roster_flow.py` | 8 | `grep -c '^def test_'`；与 collected 同数（无参数化） |
+| `tests/test_roster_support.py` | 11 | 同上 |
+| `tests/test_roster_flow_server.py` | **0**（collected） | 模块级 skip ⇒ 又撞规矩 24「模块级 skip 不进 collected」；`grep -c '^def test_'` 那份文件是 4 |
+| 合计 | +19 | 而 `grep -c '^def test_'` 三份相加是 **23**，**差额 4 恰是真栈档那四发** |
+
+   skip **24 → 25** 的 +1 就是那四发的整文件跳过；`5926 − 5926 = 0` 推不出 skip 枚数（同 B' / C' / D' 那条）。
+2. **TOTAL 15392 句缺 351 与 D' 逐字相同**，因为 `--cov=src/kb` 的语句集合只含 `src/`，
+   而**本步零 `src/` 改动**。这是「改了 `tests/` 一千多行而覆盖率分母一字不动」的第一发正面读数——
+   它**不是**「测试不算覆盖率」，而是那条 `--cov` 的范围本来就不含测试。
+3. **独占性按 D' 立的新判据量**：两通各在窗口前后取一次 `git status --short` 快照再 `diff`，
+   **两次输出都为空、各 11 行**（5 份 tracked 改动 + 6 份新增）。`/tmp` 不随提交活下来，
+   所以判据是「重跑同样的前后对照」而不是「去看那两个文件」。
+4. **warnings 按三件事引用**（`make test-cov` / 带 `--cov` / 全库）⇒ 本两通 **99 枚**；
+   D' 那通 321、C' 那组 257 / 257 / 268 / 268。它继续随通次漂，**跌到 99 不是归零成就**
+   （本步确实把一笔产地关掉了，但同一族在别的夹具还有货，见下条）。
+   **其中 `ResourceWarning: unclosed database` 剩 34 枚 / 7 份文件**，判据：
+   取 `make test-cov` 输出里 warnings 摘要块，按每条警告上方的 `tests/<文件>` 头归组
+   （`grep -B3 "unclosed database" <log> | grep -oE '^tests/[a-z_]+\.py' | sort | uniq -c`）
+   ⇒ acl_role_gates 12 / agent_facts 10 / health 6 / indexing_chunks 2 / workers_claim 2 /
+   roster_users 1 / api_acl 1。**无一份是 E' 新建文件**；那枚 `roster_users` 属 C' 存量文件
+   （E' 只改过它两处 docstring）。
+5. **dispose 那笔债的账要按范围分开读，三个数互不相等**（规矩 24 的 warnings 口径第一次被
+   「修好了的东西」自己触发）：C' 在册那份逐文件读数是 **79 / 38 / 34 / 0**（四份名册替身级档），
+   本步复跑同一判据 ⇒ **0 / 0 / 0 / 0**；四份**合跑**在册是 171，本步复跑三通 ⇒ **1 / 1 / 1**
+   （**改完第一次跑时读到的是 0**）；全库合跑那两通 34 枚。
+   **那 1 枚不能归因**：它的落点是 `collections/__init__.py` 里一次 tuple 构造，
+   traceback **不带任何测试文件名**——按创建点归因在这里失效，这正是本仓已立那句
+   「ResourceWarning 归因按 GC 时机不按创建点」的正面读数。
+   **所以三条子结论**：①「`roster_support` 造引擎从不交还」这一族**已关掉**（单文件四通各归零）；
+   ②合跑那一枚是**范围属性**（单文件相加 0、合跑 1、全库 34），拿 0 去对 1 读成回归是本轮最便宜的错；
+   ③**不主张归零**，剩下的 34 枚产地在别的夹具，属独立一格（第 6 节）。
+6. **tracked footprint**（判据 `git diff HEAD --numstat -- tests/`；本段文字自己那份不进表——规矩 25 的
+   自指计数条款 + memory 那条「自指计数要停手不追」）：`conftest.py +32 / −0`、
+   `roster_support.py +60 / −1`、`test_bootstrap_mysql.py +20 / −4`、`test_roster_users.py +7 / −3`、
+   `test_roster_memberships.py +4 / −2`，合计 **+123 / −10**（五份 tracked 文件 + 六份新增 =
+   `git status --short` 的 **11 行**，与第 3 节第 3 条那两个空 diff 快照同行数；
+   **本段文字落笔后同一判据是 12 行**，多出的那一行是台账自己——正是「自指计数不进表」要防的那个形状）。
+   **这一格初稿写错过一次，写在这里而不是悄悄改掉**：初稿逐份写着「+61 / −1」「+24 / −3」「+10 / −2」
+   一类，而那些数是 `git diff HEAD --stat` 的**改动总行数**（插入与删除相加后只剩一个数），
+   我却把它摆成了「插入 / 删除」两列的样子——**`--stat` 根本不给这个分解**。
+   核对方式是把同五份文件的 `--stat` 数与 `--numstat` 两列并排列出来：61 = 60+1、24 = 20+4、
+   10 = 7+3、6 = 4+2、32 = 32+0，**五份全中**，所以坏在单位而不坏在数本身。
+   **命令写了而单位抄错**，与 A'-3f 那条「`awk length` 在本机按字节计却写作『字符』」是同一发形状
+   （判据成立、单位名坏）。合计那个 +123 / −10 两代读法都对——相加看不出差别，
+   这正是它当时没被发现的机制。
+   **`src/` 与 `docs/` 之外零 tracked 改动**（判据 `git diff HEAD --name-only -- src/` 为空）。
+7. **规矩 25 三形状复扫**（本步新增的 11 份测试文件一起跑）：
+   `.py:NN` / `.md:NN` 两族在全部 11 份文件里 **0 命中**；裸冒号那一族命中 2 枚而两处都是
+   **端口号**（环回地址后跟隔离栈映射出来的端口，以及 Milvus 的原生端口），不是坐标。
+   本段刻意不复举那两个字面串——规矩 25 那条「复扫用的散文自己不许举一个被排除的形状」
+   在 B' 拿到过读数（为说明「命中全是端口」而写出 host 加冒号加端口的形状，
+   会让那条 grep 抓到它自己要排除的东西），这里不复犯。`rules/**` 仍 **11** / `CLAUDE.md` 仍 **4**
+   （本步没碰这两处）。**第四种合法写法又长了几处**：判据
+   `grep -rhoE '[a-z_/]+\.py:[A-Za-z_]+' tests/test_roster_flow*.py tests/roster_flow_*.py tests/test_roster_support.py`
+   现量 **7 处**（`services/auth/sessions.py:CSRF_HEADER_NAME`、`src/kb/db/models/auth.py:UserSession` 一类）
+   ——冒号后跟标识符，同一条 `.py:[0-9]` 判据结构上抓不到它，与 C' 登记那一族同形。
+
+### 4. 变异复验读数（Lite 十发 + 真栈五发，锚点逐字抄在这里，因为脚本住在 `/tmp` 不随提交活下来）
+
+**先写清量具的范围**，否则这张表会被读成比它实际证的更多：
+`/tmp/mut_e.py` 那十发是**按 nodeid 单发跑**（`pytest <file>::<case> -x --tb=line`），
+所以每发的读数是「**该红的那一发真的红**」，**不是**「没有别的行为它一起红」——
+汇总行的 `N failed / M passed` 被脚本的抓行规则滤掉了（只留含 `Error` / `assert` / 绝对路径的行），
+这是「量具按形状漏内容」在本步自己脚本里的一发复现。特异性因此另跑了一遍（下面 F1~F4）。
+
+**Lite 档 M1~M10（退码逐发为 1，全部当场还原并校验 sha256）**：
+
+| 代号 | 改的通路 | 红话逐字 |
+|---|---|---|
+| M1 摘掉授权那一支的并入（`services/acl/principals.py` 里那句两集合取并，改成只取主体集那一支） | `services/acl/principals.py` | `显式授权没落库`；`assert ('department', '2') in (('department', '3'), ('user', '2'))` |
+| M2 全员档兜底混进每一篇 | `services/acl/principals.py` | `市场召得回：祖先链或授权范围放宽了，而那正是事实一（acl_level 恒为 department）要避开的形状`；`assert frozenset({1}) == frozenset()` |
+| M3 查询侧不再沿祖先链展开 | `services/retrieval/principals.py` | `bob 召不回：祖先链或显式授权没起作用，而 HTTP 面回的是 200`；`assert 1 in frozenset()` |
+| M4 停权那一刻不撤现役票 | `services/roster/users.py` | `停权那一发没撤销现役票（B' 那句在册改口没落地）`；`assert None is not None` |
+| M5 登出变成空操作 | `api/auth.py` | `登出那一发没真撤掉票`；`assert False is True` |
+| M6 摘掉最后一枚超管那一支 | `services/roster/users.py` | `最后一枚超管被停了：200 {"…","status":"disabled","sessions_still_active":0}`；`assert 200 == 409` |
+| M7 撤权不派 ACL 作业 | `services/acl/grants.py` | `撤权那一轮跑的不是预期序列：[]`；`assert [] == ['acl_recompute']` |
+| M8 角色进了主体计算 | `services/retrieval/principals.py` | `给一个看不见的人升角色让他看见了：管理员档位开了旁路（硬规矩 2：无「管理员调试绕过」路径进生产）`；`assert {1} == set()` |
+| M9 import 表漏掉 autouse 夹具 | `tests/test_roster_flow.py` 的 import 表 | `夹具链没 import 全，缺：['empty_index']`（红在 `test_the_imported_fixtures_are_live_in_this_module`） |
+| M10 import 表漏掉夹具的依赖 | 同上（摘 `settings,` 一行） | **`1 error in 2.45s`**：`fixture 'settings' not found`，错误行指向 `roster_flow_world.py` 的夹具形参——**是 error 不是 failure** |
+
+**特异性那一半（F1~F4，整份 Lite 文件跑，判据 `python3 /tmp/mut_e2.py`）**：
+
+| 代号 | 变异（同 M） | 读数 | 红名单 |
+|---|---|---|---|
+| F1 摘授权并集 | 同 M1 | 退码 1 / **5 failed, 3 passed** | 主链、兄弟子树、停权、撤权版本号、角色不变 —— 五发 |
+| F2 停权不撤票 | 同 M4 | 退码 1 / **2 failed, 6 passed** | 停权那发，**加**「最后一枚超管」那发，逐字 `撤销原因不对：((None, None),)` |
+| F3 撤权不派作业 | 同 M7 | 退码 1 / **1 failed, 7 passed** | 只有版本号那一发 |
+| F4 登出空操作 | 同 M5 | 退码 1 / **1 failed, 7 passed** | 只有登出那一发 |
+
+**F2 的第二发红不是误伤**：那发的对照格（先建第二枚超管、此时停第一枚必须放行）本来就在读会话行，
+所以「撤票真的发生」这件事被**两发共用**。它的红话逐字（单发跑、`--tb=line` 现量）：
+`AssertionError: 撤销原因不对：((None, None),)` 与下一行 `assert [None] == ['disabled']`
+——两枚 `None` 是「撤销人与撤销时间都没写」，正是撤票那一句被短路后的形状。
+F1 一次红五发是同一件事的反面——链的判据主体压在授权并集上，摘掉它没有一发能独活。
+**这两行是本档最有用的读数：它们说的是重叠面积，不是「测试够不够」**。
+
+**F1~F4 在台账落笔后整批复跑一遍，四行退码、四行汇总、四份红名单逐字复现**
+（判据同一条 `python3 /tmp/mut_e2.py`，跑完 `git diff HEAD --stat -- src/` 为空 ⇒ 四份 `src/` 文件
+都按 sha256 还原成功）。**这一遍不是重复劳动，是把「变异复验」与「复现」分开记账**：
+第一轮证的是「改坏会红」，第二轮证的是「红名单不是撞运气撞出来的」；秒数那一列
+（14.53 / 13.31 / 12.73 / 12.70s）**按规矩 24 只作现量记录，不与第一轮那几个数相比**。
+
+**真栈档 S1~S5（四样齐的隔离栈上跑）**：
+
+| 代号（改的通路） | 退码 | 汇总行 | 红话逐字 |
+|---|---|---|---|
+| S1 摘授权并集（`services/acl/principals.py`） | 退码 1 | `1 failed in 12.98s` | `授权没同步进索引`；`assert 'department:2' in frozenset({'department:3', 'user:2'})`（红在 `test_the_bootstrap_admin_walks_the_chain_on_real_dependencies`） |
+| S2 停权不撤票（`services/roster/users.py`） | 退码 1 | `1 failed in 12.93s` | `停权那一发没撤销现役票（B' 那句在册改口没落地）`；`assert None is not None`（红在 `test_stopping_a_user_on_real_mysql_revokes_the_live_ticket_and_the_boundary_is_401`） |
+| S3 撤权不派作业（`services/acl/grants.py`） | 退码 1 | `1 failed in 34.56s` | `撤权那轮跑的不是预期序列：[]`；`assert [] == ['acl_recompute']`（红在 `test_the_grant_revocation_restores_the_acl_version_on_a_real_standalone`） |
+| S4 清理件跳过 `user_session` | **0** | **1 passed in 9.34s** | **无红，等价变异**（红名单空）：真 InnoDB 的 `ondelete="CASCADE"` 把会话行随 `user` 一起带走——**数据库替我方兜的那一半**；那一发是 `test_the_shared_wipe_reaches_every_roster_table_the_chain_writes`，与 S5 同一发 |
+| S5 清理件跳过 `knowledge_base`（无父行兜底） | 退码 1 | `1 failed in 9.04s` | `wipe 漏了这些表：{'knowledge_base': 1}`；`assert {0, 1} == {0}`（红在 `test_the_shared_wipe_reaches_every_roster_table_the_chain_writes`） |
+
+**两档变异的可重跑成本不同，判据因此不能同写一条**：Lite 那十四发只需
+`python3 /tmp/mut_e2.py`（不带 `-x` 的整份文件跑，秒级）；S 系列五发**必须先起四样齐的隔离栈**
+（`make up-local-stack` + 凭据注入，见第 5 节第 1 项），且第四、五发落在清理件那一发上，
+它的红与绿取决于「这台库里 `user_session` 的父行有没有级联」——**栈拆了就复现不出来**，
+所以 S 系列那五发的读数属「一次性隔离栈上的量具」，引用时要带这一句范围。
+
+**S4 是本步最贵的一发读数**：同一种坏法（清理件漏一张表）在真库上**绿**，因为级联兜住了；
+另一种（没有父行的 `knowledge_base`）**红**。所以第四发的准确射程是
+「漏加 `tenant_id` **且没有级联父行**」，不是「全部漏表」。
+**S4 与 Lite 档那条 FK 前提（`test_roster_support.py` 钉的 `PRAGMA foreign_keys` 回 0）是同一件事的两侧**：
+替身级造不出级联，真库造得出——**两档不能互为见证**，这条口径进 `rules/acl.md` / `http-entry.md` 的落点见第 7 节。
+
+### 5. 已实测
+
+1. **起栈前后各一份现量**（前份落 `/tmp/kbp7e1_pre.txt`，`/tmp` 不随提交活下来，判据是重跑）：
+   六件容器全 `healthy` —— `kbp7e1-{mysql,redis,rustfs}` 与 `kbp7e1-srv-{standalone,etcd,rustfs}`，
+   镜像 `mysql:8.4` / `redis:7-alpine` / `rustfs/rustfs:1.0.7` / `milvusdb/milvus:v2.6.8` / `coreos/etcd:v3.5.18`
+   （前缀 `docker.m.daocloud.io/`，见 memory 那条 Docker Hub 不可达）；网络两件
+   （`kbp7e1_default`、`kbp7e1-srv-net`）、卷六件。**同一次快照里主栈 `kb-*` 三件与另一 worktree 的
+   `kbrj-*` 三件在场且一字未动**。隔离栈的 MySQL 里只有 `kb`（`0007_auth_session` = head），
+   **没有碰主栈那四枚业务库，也不建也不删任何库**。
+2. **真依赖三批全绿**：串链四发（第 1 节）、`test_mainline_stack_server.py` 四发 11.40s、
+   双流六发 4.26s、bootstrap 六发 5.67s。mainline 那一跑把冻结字面量逐条现量：
+   领取序 `['parse', 'acl_recompute', 'chunk', 'embed', 'index', 'acl_recompute']`、
+   整链墙钟 1.902s、分块 11 行 / 批大小 2 / 上游 RPC 约 6 次 / 估算 token 368、
+   声明维度 1024 / 模型 `qwen3.7-text-embedding`、IR 三值同为 2053 字节
+   （库里记 / 真对象 / 重算）、multipart 框架开销 274 字节（请求体 1457 − 正文 1183）、
+   集合 `l1stack_mainline` / 桶 `kb-documents`、`rejected` 两行的真库读回
+   （`BadZipFile` 与 `ChunkNothingToIndexError`）、空队后 pending 0、越界 `kb_id` 直调受理层回
+   `NotFoundError / 知识库不存在`。**在册那句「别读成 L1 已复核」在此兑现。**
+3. **链上三处关键现量**：
+   ①`acl_version` 三个数一起印——加前 `218466489697344960`、授权后 `681422028536625345`、
+   撤后 `218466489697344960`（**逐字回到加前那个数**，步 S 的判据第一次跑在真 standalone 的
+   `Strong` 读下；「版本号是内容指纹而不是自增计数器」因此不是从「回到」那一格推出来的——
+   只印那一格看不出中间动过）。
+   ②清理件的删前/删后 dict：删前 `{user: 2, department: 2, department_closure: 3,
+   department_membership: 2, user_session: 2, knowledge_base: 1, acl_grant: 0, document_acl: 0}`、
+   删后八张**全 0**。
+   ③真 embedding 的召回：四发里 `POST /v1/search` 各发耗时 461.65 / 473.15 / 643.89 / 679.30 / 765.13 /
+   1223.31ms（**秒数只现量，不当常数**），命中判定不判 top-1（真向量与 `StubEmbedder` 的次序不可比，
+   那是档位差不是回归）。
+4. **拆栈表（照 P6 那两张的字段）**：容器 / 网络 / 卷 三项拆后**各 0 行**；
+   **例外一件**：`kbp7e1-srv-net` 在 `make down-local-stack` 之后**存活**，因为 up 时我显式传了
+   `KB_MILVUS_NETWORK=kbp7e1-srv-net` 而 down 那条命令不带该变量，compose 按
+   `${KB_MILVUS_NETWORK:-kb}` 解析成 `kb`，于是打印 `Network kb  No resource found to remove`
+   并把真名那张留在场 ⇒ 手工 `docker network rm` 收掉。**登记两条**：
+   其一，**若 `KB_MILVUS_NETWORK` 根本不传，那张网络的真名就是不带前缀的 `kb`**，
+   「按前缀 grep 查残留」这一族判据会**结构性看不见**它（本轮靠显式命名才没漏）；
+   其二，`down-local-stack` 的两条 compose 命令都带 `-` 前缀，**插值失败被吞掉**——
+   与「取凭据不需要读 `.env` 那一族」同形，落点写进 `rules/environment.md`（第 7 节）。
+   主栈 `kb-*` 与 `kbrj-*` 全程未动；scratch 库 `kb_p7r2` / `kb_p7r3` / `kb_p7r4` **一字未删**（删库要用户明说）。
+5. **临时凭据文件 `rm -P` 并验不在场**（`ls /tmp/kbp7e1_creds.sh` 报不存在）；
+   脚本与日志里从未出现口令值，只有 `${#VAR}` 长度（`ROOT=24 APP=20 AK=10 SK=40`）。
+   **本格落笔后同批 `rm -P` 掉本步全部 `/tmp` 产物**（起栈脚本与日志、flow server 三通日志、
+   mainline / 双流 / bootstrap 复跑日志、两份 `git status` 快照、变异脚本 `mut_e.py` 与
+   `mut_e1_server.py` 与 `mut_e2.py` 及其读数文件、本格的抽取副本）——
+   **口径已逐字抄进本格，脚本本身按本仓惯例不随提交活下来**（A'-3f 立的：`/tmp` 里的脚本不随提交活下来，
+   而规矩 25 要求计数自带判据，所以判据写在散文里而不是写在脚本里）。
+   `D'` 那批 `/tmp` 产物（`mutate.py`，10:43 一枚）**不在本步射程**，留给它自己所属的格次处置。
+6. **四条预判闸的读数**（同批复跑，判据
+   `uv run pytest tests/test_api_docs.py tests/test_job_chain_closed.py tests/test_app.py tests/test_process_worker.py tests/test_env_example.py -q --no-cov`
+   ⇒ **142 passed**）：api_docs 14 / job_chain_closed 12 / app 23 / process_worker 50 / env_example 43。
+   逐文件单跑也各绿（api_docs 那一发 5.12s 带 2 枚 warning）。
+7. **门禁三件**：`make lint` 形状（`ruff check tests/ src/`）⇒ `All checks passed!`；
+   `mypy` ⇒ `Success: no issues found in 195 source files`；`ruff format --check src/ tests/` ⇒
+   9 份**存量**文件未格式化（HEAD 上同数，非本步引入，登记为在册）。
+8. **本步自抓的两处散文假话，都在提交前改掉而不是留给下一位**：
+   ①`tests/test_roster_support.py` 模块头那句「台账 M7 / M8 两发变异读数的成立前提是……」
+   **是引错的**——M7 是一发等价变异（0 failed / 113 passed，钉的是分支不是函数体），
+   M8 反方向才四发红，两发都不是那条 FK 前提的锚；真正的锚是台账「步 C' 的读数」8.1 那一行（甲-1）。
+   同一条误引在 `conftest.py` 那份 docstring 里也钉了改口，两处指针指同一行。
+   ②`tests/roster_flow_support.py` 那句「这两个数是推的，**尚未现量**」在两档跑绿后成假话，
+   已改成「已现量，两档同为 11，字面值一字未动」。
+   **回扫判据**（D' 立的次序要求）：`grep -c "尚未\|待量\|未跑\|未现量\|未复跑" <文件>` 对上面 11 份
+   逐个跑，现量只剩 **1 处**且为真（`roster_support.py` 那句「本模块开出、**尚未交还**的引擎」——
+   它说的是登记表自身的语义，不是待办；其余十份各 **0**，判据是逐文件计数而非相加，相加会把
+   命中位置读丢）。
+   **但那条判据写进本格之后，本格自己被同一串抓到 4 次**（判据同一条换目标文件为本台账）——
+   引一句被排除的形状就会抓到它自己要排除的东西，这是「判据自污染」在本仓的**第五发**，
+   形状与 A'-1b 的 ENUM 取值序、C' 的 Core 侧 `insert()`、C' 复核的 `dispatch_acl_change` 裸名、
+   D' 的 `bootstrap` 计数各不同：**前四发坏在量具的谓词上，这一发坏在判据被抄进散文这个动作本身**。
+   处置不是删掉那 4 处（它们是改口的证据本体，删了就没人知道改过什么），而是**规定这条回扫的
+   目标集合只含 `tests/`，不含台账**，并把它写进 F' 的措辞回扫项（第 7 节）。
+9. **本窗口另抓到一份活文档被写坏一次**：`docs/progress/p7-round2.md` 第 6 行一度带上
+   `、/` 前缀（非本步计划动作，落点在基线快照之后），`git checkout --` 还原；
+   它与 15:48 那份快照里 `docs/progress/p6-round5.md` 的多空行同族——**都是本轮自己弄的，不是环境**。
+   登记而不静默丢弃：这两发的意义是「文档面在测量窗口内也会漂」，而最终那两通的快照已不含它们。
+10. **合跑对账（+19 那笔账的第二枚独立量具）**：变异批次与回扫全部跑完之后，
+    `uv run pytest tests/test_roster_flow.py tests/test_roster_support.py -q --no-cov`
+    ⇒ **19 passed / 14.93s**，与基线那一通 `5907 → 5926` 的 +19 独立对上（一个是全库计数、
+    一个是两文件合跑，两套量具同数）。同批 `uv run ruff check src/ tests/` ⇒ `All checks passed!`，
+    且 `git diff HEAD --stat -- src/` 为空——**四份 `src/` 文件在十发 Lite + 五发真栈变异之后
+    回到交付态**，这是变异脚本的还原校验之外再一次按 git 说话。
+
+### 6. 未验 / 在册（本步射程外，逐条点名归属）
+
+- **链只走到 `POST /v1/search`，不走到 `POST /v1/chat/stream`**。是范围不是遗漏：问答那一跳依赖
+  档位名，而生产默认档位在当前凭据上恒回 403（`rules/model-access.md`），挂进收口链会把
+  「名册与会话串通了」和「账号有没有该模型权限」混成一团。若 P8 要「登录后问一题」，那格自己承担档位名。
+- **真栈不做并发交错**：只写判据、不量交错（AD / AE 同一裁决）。**别读成「死锁已排除」**。
+- `knowledge_base` 的写端仍未交付（本链手种那一行），`label` / `label_assignment` 仍零写者——
+  两格一起进 P8 首格（`identity_source` 之外名册与库面的第一条真通路）。
+- 全库那 34 枚 `unclosed database` 的产地（`test_health` / `test_agent_facts` /
+  `test_acl_role_gates` 等七份文件）本步不碰；**合跑残留的那 1 枚连主人都不明**（第 3 节第 5 条），
+  归「warnings 一族整体收口」而不是某一格。
+- `make bootstrap` 的非 tty 结构性限制不变：链上是**注入 `password_reader=` 跑真 `main()`**，
+  不是真 tty；tty 本身只在 D' 的人工冒烟里量过。
+- **autoincrement id 跨轮增长**：CLI 报「租户 12 部门 50 用户 50」一类是**当前那台库的累计值**，
+  不是链的属性，所以两档一律回读 id 再往下传，不钉号段。
+- `docker/milvus.yml` 的 `name: ${KB_MILVUS_NETWORK:-kb}` 与 `make down-local-stack` 的 `-` 前缀
+  两条组合缺陷在册（第 5 节第 4 项），修法是给 down 传同一个变量或让默认名带前缀——**属独立一格**。
+- `rules/environment.md` 那句只列 `S3_ACCESS_KEY` / `S3_SECRET_KEY` 的 `${VAR:?…}` 名单不完整：
+  判据 `grep -rn ':?' docker-compose.yml docker/*.yml` 现量 **8 处 / 5 枚名字**
+  （另三枚是 `MYSQL_ROOT_PASSWORD` / `MYSQL_PASSWORD` / `MILVUS_IMAGE`），落点在第 7 节。
+- `ruff format --check` 那 9 份存量债；`test_migrations.py` 行数超限；README 零闸；
+  DRIFT 那族；级联撤 `acl_grant` 的裁决；pepper 来源；名册审计；部门改名/挪父/删除通路；
+  `acl_level` 改档通路；改口令与复权；限流；`__Host-`；CSRF——**全部属独立一格或要用户明说**，
+  本步未动。
+
+### 7. 文档闭环落点（全部属步 F'，本步不预先改口径）
+
+- 四处轮次状态词一次改齐（台账标题与步表、`docs/progress.md` 索引格、`CLAUDE.md` 现状段、
+  `README.md` 阶段表 P7 行）——**本格的读数落地让「第二轮已交付到 E'」成为事实，那四句因此要重写**。
+- `rules/http-entry.md` 的「加一枚端点的连带」清单 12 与 7 算不通，按**旗标式**判据裁；
+  `identity_source` 三档的 canonical 对齐（README 内两份抄本）。
+- 被后续步骤否证的在册计数回扫：至少「`grep -rln roster_support tests/` → 恰好四份」今天是 **6 份**，
+  以及本步新否证的两句（`sp.wipe` 的射程、计划事实 3 的 cookie jar）。
+- 本步新增的两条会静默的口径进 rules：**级联掩盖**（S4 绿 / S5 红 ⇒ 清理件的射程在真库上比字面窄，
+  两档不能互为见证）与**夹具依赖链要连同形参一起 import**（M9 / M10 两种坏法，后者不红）。
+- 网络名与 `:?` 名单那两条进 `rules/environment.md`。
+- `docs/progress.md` 历史轮索引表新增 P7 第二轮那一行 + 那张表 56 行续行债 +
+  台账里我自己那句「首表 P7 那一格」的**主语错**（按追加式改口）。
+- 规矩 25 三形状复扫（本步已跑一次，收口时复跑）；「未跑 / 待量 / 默认 skip」族措辞的回扫
+  **目标集合要写明只含 `tests/` 与 `src/`，不含台账自己**（本格第 5 节第 8 项那第五发读数）；
+  开 P8 首格册 `docs/progress/p8-round1.md`，在册项至少点名第 6 节那一串。

@@ -488,8 +488,10 @@ def test_an_unexpected_edge_violation_is_not_dressed_as_a_collision(
     修法与 `users.py:_insert_user` 同形：撞了先回读**那条唯一键的列**，回读说真在才认碰撞。
 
     与用户侧那一发同一条诚实话：`tests/roster_support.py` 的引擎没开 `foreign_keys` pragma，
-    所以「非唯一键违例」在替身级**没有自然现场**（本仓另有十份测试文件开了它，含
-    `conftest.py:db_session`——精确范围写在 `tests/test_roster_users.py` 那一发的 docstring 里）。
+    所以「非唯一键违例」在替身级**没有自然现场**（开它的那些文件的名额今天由
+    `tests/test_roster_support.py` **逐份读实际值**给出，不再靠 grep 数「提到」——
+    上一版这里写的是「本仓另有十份测试文件开了它」，那个数**既没有判据命令也不区分提到与执行**，
+    2026-12-17 步 E' 按台账同一批口径摘掉）。
     这里证的是分支：真的撞了键，而回读被谎称「没有」。真库上的外键那一档属
     `tests/test_roster_mysql.py`，本步未量。
     """

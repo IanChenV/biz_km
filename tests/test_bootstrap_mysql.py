@@ -41,8 +41,19 @@ r"""冷启动引导 CLI 在真 MySQL 8.4 上的读数（默认 skip）。
   把 `MYSQL_DATABASE` 整个摘掉，于是 `Settings()` 退回 `.env` 里那台 `kb`，第 3~6 发全红在
   「拒绝跑」而不是写错库。B2 因此换成 `monkeypatch.setenv`（还原由框架负责，不留手写 restore）。
 - **不建库也不删库**：`KB_BOOTSTRAP_SUBHEAD_DB` 未配置就 skip 那一发，配置了也只在它**确实停在
-  head 之前**时跑（判据 `grep -rni "create database" tests/` 与同一条换 `drop database` 均为空——
-  本仓没有测试自建库的先例，`tests/test_api_documents_race_rustfs.py` 明写不擅自删库）。
+  head 之前**时跑。**那条裸词判据只能数文件，不能拿来主张「命中为空」**：
+  `grep -rni "drop database" tests/` 今天命中**两份**文件，本文件那一处**就是本句**，
+  另一处是 `tests/test_api_documents_race_rustfs.py` 末尾那句「不擅自删库」——
+  命令抓到写下它时要排除的东西，属本仓「判据自污染」那一族（名单与计数在
+  `docs/progress/p7-round2.md`）。判定本身不变，是**零可执行语句**：真库文件里的 DDL 只有
+  `command.upgrade` / `command.downgrade`（判据 `grep -rn "command\.\(upgrade\|downgrade\)" tests/`
+  现量 9 处 / 5 份文件，其中一处是本句自己，剥掉即 8 处），动的是 schema 不是库，
+  仓里没有测试自建库的先例。
+- **sub-head 那台库有双重身份**（2026-12-17 起在档，不在本轮修）：反例跑在 `kb_p7r2` 上，
+  而那台同时是步 A'-2 双流读数的库。今天它仍停在 `0006_im_layer_removed`，判据是把 CLAUDE.md
+  「容器在册」那条 `SHOW DATABASES` 换成 `-D kb_p7r2 -e "select version_num from alembic_version"`
+  ——**所以这一发今天是真跑的，不是 skip**。谁把双流复跑指到同一台，它就悄悄退回 skip；
+  处置是把这句话写在这里而不是另建一台（新建库要用户明说，同上一条）。
 
 跑法（口令取法见 `.claude/rules/environment.md`；两枚库都由 root 建好并 grant 全权）：
 
@@ -386,7 +397,10 @@ def test_a_sub_head_database_refuses_the_cli_before_writing_anything(
     """
     subhead = os.environ.get("KB_BOOTSTRAP_SUBHEAD_DB", "").strip()
     if not subhead:
-        pytest.skip("未配置 KB_BOOTSTRAP_SUBHEAD_DB：这一发需要一台停在 head 之前的库")
+        pytest.skip(
+            "未配置 KB_BOOTSTRAP_SUBHEAD_DB：这一发需要一台停在 head 之前的库"
+            "（本轮跑法传的是 kb_p7r2，它同时是步 A'-2 双流读数的库，位置会随那边复跑而变）"
+        )
     if subhead == _MAIN_DB:
         pytest.skip(f"KB_BOOTSTRAP_SUBHEAD_DB 与主库同名（{subhead!r}）：这一发要的是另一台")
 
@@ -400,7 +414,9 @@ def test_a_sub_head_database_refuses_the_cli_before_writing_anything(
             version = probe.execute(text("select version_num from alembic_version")).scalar()
         if version == _HEAD_REVISION:
             pytest.skip(
-                f"{subhead} 已在 head：让 CLI 跑成功会把一个租户写进那台库，反例要的是失败形状"
+                f"{subhead} 已在 head：反例要的是失败形状，而跑成功会把一个租户写进它。"
+                "这台库往往同时是双流读数的库，被那边复跑一次就悄悄退回 skip"
+                "——双重身份写在模块头「sub-head 那台库有双重身份」那条 bullet"
             )
 
         # 用 monkeypatch 而不是手写 `os.environ[...] = …` + `finally: pop(...)`。

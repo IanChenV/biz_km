@@ -77,6 +77,38 @@ def index_probe() -> Callable[[Any], str]:
     return _index_probe_ready
 
 
+@pytest.fixture(autouse=True)
+def _return_roster_support_engines() -> Iterator[None]:
+    """每发用例结束时交还 `roster_support` 登记但未释放的 SQLite 引擎。
+
+    **为什么是一枚 autouse 而不是各文件的 `finally`**：调用点写在**用体内**而不是挂在夹具上
+    （判据 `grep -rn "rs.make_world(" tests/*.py` 现量 148 行，其中一行是本 docstring
+    自己要排除的那个字符串——命令抓到写下它的散文，剥掉即 **147 处真调用 / 4 份文件**：
+    `test_roster_users` 70、`test_roster_departments` 40、`test_roster_memberships` 36、
+    `test_roster_support` 1）。逐点补 `finally` 等于在那三份主消费者的 166 发用例
+    （`grep -c '^def test_'`：43 + 43 + 80）周围铺一层与行为无关的 diff。
+    登记表（`roster_support._OPEN_ENGINES`）因此把「谁开的」与「谁收的」拆开，
+    收的这一头只有一份。
+
+    **import 在函数体内**是刻意的：conftest 在收集期就要加载，而 roster_support 拉的是
+    `kb.db.models` 与 `sqlalchemy`——本文件其余重依赖（`kb.main`、`kb.core.db_sync`）
+    同样只在夹具体内 import，这里保持一致。**不做 `try/except ImportError` 兜底**：
+    兜住就是把「登记表坏了」从一声红换成每发用例静默不回收，正是这笔债要治的那个形状。
+
+    红线：**这里只 dispose，绝不开 `PRAGMA foreign_keys`**。上面 `db_session` 那枚夹具开 FK
+    是它自己的世界；`roster_support.make_factory` 的引擎**故意不开**——台账「步 C' 的读数」
+    8.1 那一行（甲-1）写明替身级造不出非唯一键违例现场的原因就是「引擎没开 `foreign_keys`
+    pragma，所以真炸的只有唯一键那一支」，开了 FK 是把那一批已交付读数换成另一种行为。
+    **旧措辞那句「M7/M8 两发变异读数成立的前提」是引错的**：M7 是一发**等价变异**
+    （0 failed / 113 passed，钉的是分支不是函数体），M8 反方向才四发红，两发都不是 FK 前提的锚。
+    """
+    yield
+
+    import roster_support as rs
+
+    rs.dispose_open_engines()
+
+
 @pytest.fixture
 def db_session():  # type: ignore[no-untyped-def]
     """SQLite 内存库上建全量表：本机没有可达镜像源时也能验证 schema、约束与关系。
