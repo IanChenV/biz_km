@@ -401,6 +401,16 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
     `tests/` 恰 1 处）——见下一节末那条在册。
     **本条初稿只给了一列的判据却主张四列的结论**，那是「计数不带判据」的另一种犯法：
     一条按 `phone_digest` 扫的 grep 永远扫不到 `avatar_url`。
+  - **追加（2026-12-17 步 F'）：上面那条「级联在名册侧被结构封死」今天有了一条库层面的对照读法**。
+    `acl_grant` 的唯一级联边住在 `.document_id`（指 `document` CASCADE），**没有任何外键指向
+    `user` / `department`**（判据 `grep -rn 'ForeignKey("user.id"\|ForeignKey("department.id"' src/kb/db/models/acl.py`
+    只命中 `label_assignment` 那两行）——所以「硬删一枚 user 会不会顺手撤掉他的显式授权」的答案是
+    **不会，行留在账上而 `principal_ref` 变成悬空 id**，这与本节反复说的「离职者的 `acl_grant` 仍在账上」
+    是同一件事的两个来源：一条靠 AST 闸（名册侧写不了），一条靠 schema（本来就没有边）。
+    **反过来那条要当心**：硬删一篇 `document` 会把它名下的 `acl_grant` 一并带走，而步 AC 的软删
+    只写 `deleted_at` 不删行 ⇒ **软删不触发级联**，两条通路不同形，别拿其中一发的读数答另一发。
+    「两档不能互为见证」那条口径（同一份夹具在同一种坏法上绿一次红一次）canonical 在
+    `rules/evaluation.md`「级联掩盖」那一节，本处不复述读数。
 
 ### 文档授权的写侧（P6 第三轮 步 Q：`services/acl/{grants,guards}.py` + `api/acl.py`）
 

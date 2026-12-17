@@ -39,13 +39,21 @@ EXIT_INTERRUPTED_BY_COLLECTION_ERROR = 2
 #: 服务端欠账逐个点名，**不写条数**（口径见 `.claude/rules/http-entry.md` 末节：加一枚就红在
 #: 计数句上，而那份红没有信息量——名单本身才是真值）。写成字面量而不是「glob 到了几个」，是为了
 #: 让「文件被删掉」也看得见——删一个服务端用例与写一个不受门控的服务端用例，对门禁是同一件事。
-#: 前置数不等：`test_mainline_stack_server.py`（2026-12-13 步 L）与 `test_documents_flow_server.py`
-#: （2026-12-15 步 AD）要四样齐，另两处只看 `MILVUS_URI`。
+#: 前置数不等：`test_mainline_stack_server.py`（2026-12-13 步 L）、`test_documents_flow_server.py`
+#: （2026-12-15 步 AD）与 `test_roster_flow_server.py`（2026-12-17 步 E'）要四样齐，
+#: 另两处只看 `MILVUS_URI`。
+#: **最后一枚是步 F' 补的，不是 E' 落的**：E' 建文件时上面那条结构断言**已经**覆盖了它
+#: （`present` 按 glob 取，新文件必然被要求走 `module_gate`），所以门禁当场全绿——
+#: 缺的是**反方向**那一半，而它是静默的：这份字面量管「删掉要看得见」，没点名就等于删掉看不见。
+#: E' 两处登记都没做（本字面量与 rules 那张对照表），F' 一并补。canonical 在
+#: `.claude/rules/evaluation.md`「测试后缀 ↔ 前置环境 ↔ 门控的对照表」那一节，
+#: 口径句是那里那句「两处都点名、都不写条数」。
 EXPECTED_SERVER_MODULES = (
     "test_consistency_window_server.py",
     "test_index_reconcile_server.py",
     "test_mainline_stack_server.py",
     "test_documents_flow_server.py",
+    "test_roster_flow_server.py",
 )
 
 

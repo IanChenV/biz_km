@@ -1,3 +1,4 @@
+
 ---
 paths:
   - "src/kb/evaluation/**"
@@ -73,11 +74,58 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   | `test_storage_rustfs.py` | 真 RustFS | `RUN_INTEGRATION=1` + 四个 `s3_*` | module-level skip（沿用旧形状） |
   | `test_mainline_stack_server.py` | 四样齐备：真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 key（`make up-local-stack` 的一次性隔离栈） | `RUN_INTEGRATION=1` + 上面那四个 Settings 值全非空 | 旗标缺 → skip（`skip_reason` 点名四样）；任一空白 → 导入期抛 |
   | `test_documents_flow_server.py` | 同上四样，跑的是**端到端串链**（上传 → 六 kind 作业 → 激活 → 引用 → 软删）；同一份共用件 `tests/documents_flow_support.py` 也被 Lite 档 `tests/test_documents_flow.py` 用 | 同上，另需空栈先 `alembic upgrade head` | 同上（skip 话术点名四样） |
+  | `test_roster_flow_server.py` | 同上四样，跑的是**名册与会话那条串链**（引导 CLI → 登录 → 建树建人 → 手种一行 `knowledge_base` → 上传 → 授权 → 召回 → 停权撤票 → 登出与撤权）；共用件三份（`roster_flow_support` / `roster_flow_reads` / `roster_flow_world`）各自的用户现量 **3 / 3 / 1**，判据 `for m in roster_flow_support roster_flow_reads roster_flow_world; do printf "%s:%s\n" "$m" "$(grep -rl "^import $m\b\|^from $m import" tests/*.py \| wc -l \| tr -d ' ')"; done`，另有一份 `tests/roster_support.py` 名册夹具用户 **7** 份（同一条换 `$m`）——**夹具跨档复用 ⇒ 改共用件一次要两档加拆件全量**，见下面那条 import 口径 | 同上，另需空栈先 `alembic upgrade head`，且**不建也不删库**（夹具只升库，`test_bootstrap_mysql.py` 那条口径同一族） | 同上（skip 话术点名四样） |
 
   这张表今天有两次真跑背书（2026-12-13 步 L 的 L1：`4 passed in 10.70s`；2026-12-15 步 AD：
   真栈 `3 passed in 22.73s`、复跑 22.66s，默认门禁那边 `1 skipped` 且理由把那四样前置写全）。
   **表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个口径的两半**：表说「哪些欠账在册」，
   字面量说「被删掉要看得见」，改一处必须改另一处——**两处都点名、都不写条数**。
+- **夹具搬进共用件之后，测试文件必须 import 整条依赖链而不是只 import 自己用到的名字**
+  （2026-12-17 步 E' 立；M9 / M10 两发变异各拿到一种坏法）：autouse 夹具与「夹具的夹具」
+  （形参链）在 pytest 里按**模块命名空间**解析，跨文件搬走后漏 import 那一枚，症状分两支——
+  漏 autouse 那枚是**静默污染**（不红，只是每个用例都跑在没有那层清理的状态下，
+  红的话要在别的用例身上才找得到）；漏被当形参依赖的那枚是 **`fixture 'settings' not found`
+  的 error 而不是 failure**，且错误行指向**共用件**而不是漏 import 的那份文件。
+  所以这一族的锚不能建在「跑起来不报错」上：`tests/test_roster_flow.py` 里那发
+  `test_the_imported_fixtures_are_live_in_this_module` 按 AST 钉「文件里出现的夹具名
+  全部在本文件的 import 表里」，判据 `grep -c 'from roster_flow_world import' tests/test_roster_flow.py`
+  现量 **1**（一处聚合 import，不是逐枚散写）。**别把这一发读成「多余的自我检查」**——
+  它是本仓唯一一条挡「夹具链悄悄断」的用例，删它等于把 M9 那一支退回成静默。
+- **级联掩盖：清理件漏一张表，在真库上只有一半会红；两档不能互为见证**
+  （2026-12-17 步 E' 首次拿到相反读数对，S4 / S5 两发变异改的是**同一份夹具的同一段循环**：
+  S4 跳过 `user_session` ⇒ **绿**（真 InnoDB 的 `ondelete="CASCADE"` 随 `user` 那一条把它带走，
+  残留回读自然为 0，`tests/test_roster_flow_server.py` 的
+  `test_the_shared_wipe_reaches_every_roster_table_the_chain_writes` 抓不到）；
+  S5 跳过 `knowledge_base` ⇒ **红**，红话 `wipe 漏了这些表：{'knowledge_base': 1}`
+  （`assert {0, 1} == {0}`）——没有任何父行会顺手删掉它。**同一发用例、同一种坏法、两个相反读数。**
+  于是那条断言在真库档的射程是「漏加 `tenant_id` 谓词**且那张表没有被级联父行**」，
+  **不是**「凡漏表皆红」；写「清理件覆盖八张」之前要先问的是这张表挂在谁的级联边下面。
+- **级联图本身必须现量，不能按表名猜**（2026-12-17 步 F' 收尾复核，把上面那条从「有一枚兜底」改成
+  「有枚名单」）：`src/kb/db/models/` 现量 `ondelete=` **29 处**，分解 CASCADE **16** / SET NULL **12** /
+  RESTRICT **1**（判据四条，总数那条独立给、别只靠三枚分解相加——相加是推理，现量是读数：
+  `grep -rn 'ondelete=' src/kb/db/models/ | wc -l` 与同形分别换
+  `"CASCADE"` / `"SET NULL"` / `"RESTRICT"`）。
+  **`tenant` 那条隔离键根本不建外键**（`src/kb/db/models/common.py` 模块头第 3 条明写），
+  判据 `grep -rn 'ForeignKey("tenant.id"' src/kb/db/models/` 现量 **0** ⇒ 删租户行既不级联任何表、
+  也不会被任何子表挡；`sp.wipe` 里那句「`tenant` 必须最后单独删」守的是 **`uq_tenant_slug` 重跑撞号**
+  （读数在 `tests/mainline_stack_support.py` 的 `wipe` docstring），**不是外键**。
+  方向要说清：级联边住在**子表那一侧的列**上，所以「父行被删 ⇒ 本行被带走」。
+  串链那八张里**会被吞**的：`user_session`（`.user_id` CASCADE，实测绿）、
+  `department_membership`（`.user_id` 与 `.department_id` 两条都是 CASCADE）、
+  `department_closure`（两条指 `department` 的都是 CASCADE）、`department` 的**子孙行**
+  （`.parent_id` 自引用 CASCADE）、`acl_grant`（`.document_id` CASCADE，而文档行也在清理射程里）；
+  **结构上吞不掉**的：`tenant`、`user`（它的 `.primary_dept_id` 是 SET NULL，删部门只把该列抹平）、
+  `knowledge_base`（只有 `document.kb_id` 那条 RESTRICT 指着它，方向相反；最后一张实测红）。
+  **只有 `user_session` 绿与 `knowledge_base` 红是量过的**，其余三张是读 CASCADE 声明推的——
+  缺证据就写成未验项（规矩 10），别拿它们当「已经证明漏了也不红」。
+- **两档的 FK 语义不是同一套，别把「替身级也拦住了」写进结论**（同上一条同批量到）：
+  `tests/roster_support.py` 那族替身级引擎**没开** `foreign_keys` pragma，钉住这件事的用例是
+  `tests/test_roster_support.py::test_roster_support_engines_do_not_enforce_sqlite_foreign_keys`
+  （现量 `PRAGMA foreign_keys` 回 **0**），而对照格
+  `test_the_conftest_db_session_engine_does_enforce_sqlite_foreign_keys` 证明那是**夹具的选择**
+  而不是 SQLite 的默认。**后果分两侧**：替身级造不出「非唯一键违例」的现场（C' 复核甲-1 的成立前提就是它），
+  真库造得出也不靠应用层判据——同一句「漏删一行」在两档是两个命题。
+  任何「外键语义正确」的结论**必须点名档位**，`make test` 全绿对这一族一个字都不证。
 - **反证必须停容器，不能置空变量**（2026-12-15 步 AD 第二次成立，同 2026-12-14 步 S）：
   `module_gate` 判的是**配了没有**，置空 `MILVUS_URI` 只会安静 skip，那不是一个反证。
   `docker stop kbstep5-rustfs` 后复跑 ⇒ **3 errors 而非 skip**，红话

@@ -3,6 +3,8 @@
 Z企业级智能知识库：把散落的制度文档、台账、手册导进来，做成**带权限**的混合检索与 RAG 问答。
 身份与组织树**自建**（本项目自己维护用户与部门树，不接任何外部 IdP），模型统一走阿里云百炼。
 
+
+
 > 2026-12-15 换过一次前提：企业微信 / 钉钉 / 飞书三家 IM **全部移出范围**——登录、通讯录同步、
 > 变更回调、机器人入口整族作废，不是延后也不是换一家。P7 因此改成「自建身份、组织与登录」，
 > P8 改成「自建 Web 界面」，逐条见下面的阶段表与 `docs/progress/p7-round2.md`。
@@ -65,6 +67,10 @@ Z企业级智能知识库：把散落的制度文档、台账、手册导进来�
   而不是任何端点；「仍然造不出来」是 C' 交付态的读数，保留它才看得见那一格有多窄。
   两件事不因它作废：默认档仍是 `disabled`（加一枚 CLI 不改开关，未显式配置的部署一律 401），
   而引导落下的那一行**只在跑过引导的库里**。）
+  **三档的口径以 `.claude/rules/http-entry.md`「`identity_source` 不是功能开关，是信任边界」为
+  canonical**（`resolve_actor` 是 `if / elif / else` 的 fallthrough 而不是「先试 cookie 再退回头」，
+  所以加第四档不会悄悄把它变成开；`session` 档带身份头不作数只留 warning）——本文只讲部署形态，
+  语义与用例名不在这里重抄（2026-12-17 步 F' 对齐两处抄本时登记）。
 
 ## 现在能跑什么
 
@@ -85,7 +91,8 @@ Z企业级智能知识库：把散落的制度文档、台账、手册导进来�
 | 三枚文档授权端点 | 已真跑 | 真库 + 撤后回到原 `acl_version` | `docs/progress/p6-round3.md`（步 S） |
 | 端到端串链（上传 → 六个 kind → 引用 → 软删） | 已真跑 | Lite 与真栈两档，冻结时点刻意不同形 | `docs/progress/p6-round5.md`（步 AD） |
 | Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数 | `docs/progress/p0-p5.md` |
-| 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；真进程串链未跑 | `docs/progress/p7-round2.md`（步 B'） |
+| 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；**「真进程串链未跑」那半句由步 E' 兑现了一半**——链在同进程 ASGI 上跑绿（四样齐真依赖），独立 uvicorn 进程里的 cookie 往返仍无（属 P8） | `docs/progress/p7-round2.md`（步 B'、步 E'） |
+| 两档端到端串链（引导 → 登录 → 名册 → 四跳 → 授权 → 召回 → 停权 / 登出 / 撤权） | 已真跑 | Lite 八发 + 四样齐真栈四发（真 MySQL 8.4 / RustFS / Milvus standalone / 百炼 embedding），**两档共用一份判据却不互为见证**：真库上 `ondelete="CASCADE"` 会掩盖清理件漏掉的那张表（跳过 `user_session` 照旧绿），而 Lite 档不走那个清理件、没有对照 | `docs/progress/p7-round2.md`（步 E'） |
 | 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
 | CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
 | 自建 Web 界面 | 待办 | 未开工 | 下面的阶段表 |
@@ -365,7 +372,10 @@ login=$(curl -s -c /tmp/kb-jar.txt -X POST localhost:8000/v1/auth/login \
 printf '%s\n' "$login" | jq
 csrf=$(printf '%s' "$login" | jq -r .data.csrf_token)
 
-# 3'. 身份接缝：不需要 x-tenant-id / x-user-id，带票即可；`session` 档**不接受**那两个头
+# 3'. 身份接缝：不需要 x-tenant-id / x-user-id，带票即可。
+#     那两个头带上也不作数（不是 401，是一条 identity_header_ignored warning）——
+#     口径的 canonical 在 `.claude/rules/http-entry.md`「`identity_source` 不是功能开关，
+#     是信任边界」那一节，逐字段契约在 `docs/api.md` 的 whoami 小节，本文不重抄
 curl -s -b /tmp/kb-jar.txt localhost:8000/v1/whoami | jq
 
 # 登出：CSRF 缺或不符是 401 csrf_check_failed（「凭据的一半不对」），与会话无效的 401 分开
@@ -542,12 +552,16 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | Agentic | Supervisor + tools：一句里两个事实来源一次答完 | 第一轮完成（零迁移，一个新依赖族） | 同上；口径在 `.claude/rules/agent.md` |
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
-| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）与步 D'（冷启动引导 CLI）已交付，剩收口两档串链 | `docs/progress/p7-round2.md` |
+| P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
 | P8 | **自建 Web 界面**（机器人入口已取消） | 未开工 | 缺口不是端点数，见下面那三条 |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
 不是遗漏）；SSE 只能手写 `fetch` + 分帧，因为 `EventSource` 既不能 POST 也不能带自定义头；
 而 `POST /v1/documents` 必填的 `kb_id` **今天没有任何读端能给出**。三条都在 P8 开工前就要有答案。
+**已裁的一件事**：2026-12-17 用户定 P8 的 Web 界面用 **Vue** 框架——它今天只是框架选型，
+仓内**零前端产物**（`package.json`、锁文件、`web` 目录三样都不在场；完整命令与逐枚读数在
+`docs/progress/p8-round1.md` 的「界面本体」一节），所以引入它必然连带第二套依赖管理与
+「构建产物怎么进镜像」两件事，登记在 `docs/progress/p8-round1.md` 的「界面本体」一节。
 
 ## 测试与门禁
 
@@ -671,7 +685,8 @@ tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --
   `trusted_headers` 那句讲的是「你把身份交给了网络边界」——两件事不同，共用一句会误导读日志的人）。
   401（身份没建立）与 403（建立了但无权）两个码**不合并**；跨租户的 `user_id` 与「查无此人」回
   **逐字相同**的 403 文案，接缝里不再多查一次「这个用户在不在」，避免造出第二个可枚举 oracle。
-- 两个身份头**必须恰好出现一次**：重复即 422，不按「取第一条」放行——网关若追加而不覆盖，
+- 两个身份头**必须恰好出现一次**（这一条只管 `trusted_headers` 档：`session` 档根本不读它们，
+  带上不作数、只留一条 warning）：重复即 422，不按「取第一条」放行——网关若追加而不覆盖，
   客户端就能挑走身份，而写端点会把它落进 `created_by` 与 `owner_dept_id`。会话 cookie 同一条判据
   （`session_cookie_of` 数的是出现次数，且**不走 `request.cookies`**——它是字典，同名会静默留一格）。
 - 口令与会话（2026-12-16 步 B'）：口令是 `hashlib.scrypt` 自描述串（零新依赖），库里**只存

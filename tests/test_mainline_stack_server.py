@@ -158,6 +158,11 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     `kb_p7r3`，与 `tests/test_auth_mysql.py` 同一座库，完整对账（含索引与外键两栏）写在
     `.claude/rules/migrations.md`「0007 之后的库形状」。**这一格是全仓唯一读那批对象数的闸**，
     而它默认 skip，所以「字面量改了」与「真库复核过」是两件事，别只在前者上打勾。
+    **2026-12-17 步 E' 兑现了后半句**：那四枚字面量在**四样齐的一次性隔离栈**上复跑
+    （真 MySQL + 真 RustFS + 真 Milvus standalone + 真百炼 embedding，四发读数与秒数在
+    `docs/progress/p7-round2.md`「步 E' 的读数」第 1 节）——此前那份读数是**从 `kb_p7r2` 继承来的**，
+    台账在册那句「别读成 L1 已复核」因此到此收账。**默认 skip 不变**：
+    这一档跑过不等于进 `make test`。
 
     `column_type` 逐字钉六值而不是判「含 rejected」——**顺序也是契约**（0005 只在末尾追加）：
     插在中间离线侧由 `test_no_enum_column_moves_a_live_value` 挡，真库侧由这一条挡。

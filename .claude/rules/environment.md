@@ -161,6 +161,32 @@ paths:
   残留只有一枚网络。**处置没改 Makefile**（那是 B 族之外的另一笔收口，且默认值路径已证过）：
   记的是「起隔离栈时用了什么环境变量，拆的时候就得带同一套；拆完看 `docker network ls`，别只看
   `docker ps` 与 `docker volume ls`」。
+  - **追加（2026-12-17 步 E' 第三次撞上，同形）：残留判据按 `<前缀>` grep 时，结构性看不见默认那张。**
+    `docker/milvus.yml` 的 `networks.kb.name: ${KB_MILVUS_NETWORK:-kb}`，**不传这个变量时网络的真名
+    就是不带前缀的 `kb`**——它既不含 `<前缀>` 也不含 `-srv`，于是 teardown 那张「容器 / 网络 / 卷
+    三项 grep 前缀各 0 行」的表**在它身上必然为真**，无论它活没活着。本轮 up 显式传了
+    `KB_MILVUS_NETWORK=kbp7e1-srv-net`、down 没传，compose 按默认插值出 `kb` 并打
+    `Network kb  No resource found to remove`，真名那张留在场，靠手工 `docker network rm` 收掉
+    ——**如果当时没显式命名，这张就悄悄留在场上且任何前缀判据都报干净**。
+    所以拆栈后的清点判据是**全量** `docker network ls`（不带 grep），前缀 grep 只用来确认
+    「属于本次的那些没了」，不能用来主张「没有残留」。
+    **在册的修法仍是两条、都属独立一格**：让 down 透传同一套 `KB_MILVUS_*`，或让默认名带前缀
+    （后者动的是已证过默认值的字面量，会红在
+    `tests/test_compose_env.py::test_milvus_stack_knobs_default_to_the_original_ports_and_network`，
+    那是那条默认值在册的用例，不是顺手改得了的）。
+  - **追加（同日）：那份「必填插值」名单此前只列了两枚，现量是 5 枚 / 9 处，且旧判据量不出任何东西。**
+    名单（`grep -rn '\${[A-Za-z0-9_]\+:?' docker-compose.yml docker/*.yml` 现量 **9 处命中 / 5 枚名字**）：
+    `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`S3_ACCESS_KEY`（两份文件各一枚）、`S3_SECRET_KEY`（同）、
+    `MILVUS_IMAGE`。判据要点是**必须带上变量名与冒号那段字符类**：
+    裸扫 `grep -rn ':?'` 现量 **12 行**：九处真插值之外还多抓三行注释，其中两行正是在讲
+    「要用 `:?` 而不是给默认值」这件事本身（判据把自己要排除的东西算进来，又一发），
+    而写成 `\$\{[A-Z0-9_]+:\?\}` （**结尾带右花括号**）现量 **0**——
+    那些插值全都在 `?` 后面跟了一句提示文本（`set in .env` / `pin an explicit milvusdb/milvus tag`），
+    所以那条正则匹配的形态本仓从来不存在。
+    **`MILVUS_IMAGE` 混在凭据名单里是有意的**：`:?` 管的是「缺失就拒绝起」，与「是不是秘密」无关，
+    把两件事读成一件事会让人只列那四枚。
+    **台账 E' 第 6 节那句「现量 8 处 / 5 枚」按它自己写的判据不可复现**（裸扫给 12 行，锚定给 9 处），
+    名字那一半对得上（5 枚）——按追加式保留旧读数，改的是判据而不是数。
   **`compose healthy` 不等于「三样依赖真能用」**，起栈后要各打一发真探针（本轮读数）：MySQL 容器内与
   宿主侧（`pymysql` 走 13326，即应用真正用的驱动）都连上，`8.4.13` / 全局与会话 `+00:00` /
   `utf8mb4_0900_ai_ci` / 新卷 `kb` 库 **0 张表**（所以它是 L3 迁移复核要的干净库），且应用账号读

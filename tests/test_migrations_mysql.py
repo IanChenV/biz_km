@@ -6,6 +6,11 @@ r"""`0006_im_layer_removed` 在真 MySQL 8.4 上落成了什么形状（默认 s
 其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的（改了就是 22 / 256），
 其余五发（唯一索引塌缩、1553、模型合流、`downgrade base`、两枚 ENUM 值域）与 `user_session` 无关。
 「改了字面量」与「真库复核过」在这里仍是两件事——本文件默认 skip，`make test` 全绿不包含它。
+**2026-12-17 步 E' 复跑过这一档**（六发在 scratch 库 `kb_p7r3` 上 6 passed，读数在
+`docs/progress/p7-round2.md`「步 E' 的读数」第 1 节那张两栏表）：
+那句「仍是两件事」**不因跑过而作废**——
+它说的是门禁形状（默认 skip ⇒ 绿不来自这里），不是「从没人跑过」。跑过的效果是把
+「那一格是空的」换成「那一格有数，但不随 `make test` 复现」。
 
 **为什么这一档必须真库出读数**——离线双流比对（`tests/test_migrations.py`）证的是
 「两条 DDL 流生成的**文本**等价」，而本文件量的三件事都不在文本里：

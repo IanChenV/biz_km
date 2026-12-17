@@ -65,6 +65,12 @@ r"""冷启动引导入口：`python -m kb.processes.bootstrap`。
 验的是**接口形状**（旗标集合、退出码归属、口令三面不外泄、提交与回读的次序）。
 「真 MySQL 上引导完能不能真登进来」属 `tests/test_bootstrap_mysql.py`（默认 skip），
 而「引导 → 建第二个部门 → 挂归属」的两档串链属整轮收口，不在本入口的验收里。
+**那两句在 2026-12-17 各有下文，保留作 D' 交付态的读数**：前者同日跑绿（六发在 scratch 库
+`kb_p7r4`，逐发变异复验，读数在台账「步 D' 的读数」第 5 节），后者由步 E' 兑现
+（`tests/test_roster_flow.py` Lite 档 + `tests/test_roster_flow_server.py` 真依赖档，
+同判据不同读数）。
+**两档默认 skip 这件事不因跑绿而失效**：跑过一次与进 `make test` 是两件事，
+本入口的验收今天仍不包含任何真库读数——改的只是「那一格是空的」变成「那一格有数，但不在这里」。
 """
 
 from __future__ import annotations
