@@ -6,6 +6,7 @@
 .env.example.tmp
 *.pem
 *.key
+面试.md
 
 # Python
 .venv/
