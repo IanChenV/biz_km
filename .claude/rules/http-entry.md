@@ -283,11 +283,28 @@ paths:
   查询完全正常的实例拿到 503 被摘出流量池，恰好制造它本想防的那种不可用；上传侧的失败另有归宿
   （502 `upstream_error` + 整条回滚）。**读路径哪天用上 IR 回读，这条要重判。**
   Redis 仍无客户端，接入队列/缓存那天**必须在这里补探测**，否则 Redis 挂掉实例仍显示 ready。
-- **`whoami` 只回计数**（定案里唯一的新端点，也是接缝的第一个真消费者，销 R2 的一半）。
-  六个键 `tenant_id / user_id / request_id / dept_count / label_count / ref_count`；
-  吐 `refs` 或部门名等于交付一个「拿一次请求枚举某人部门与标签集合」的接口——那与本轮刻意挡住的
+- **`whoami` 不回主体串**（定案里唯一的新端点，也是接缝的第一个真消费者，销 R2 的一半）。
+  主体集那一半只有计数：`dept_count / label_count / ref_count` 而不是 `refs` / `dept_ids`；
+  吐拼好的串或部门名等于交付一个「拿一次请求枚举某人部门与标签集合」的接口——那与本轮刻意挡住的
   可枚举性同形。计数够回答「他为什么看不到这篇」的**前半句**，后半句要的是后台的授权链路。
   它同时也是唯一能在真 MySQL 上把「头 → 主体集」整条链跑一遍而**不留脏数据**的形状。
+  **2026-12-17 步 A-4 把这一条的措辞从「只回计数」收窄**：那是当时端点确实的全部形状（六键），
+  而它今天八键，多出的是调用者自己那两格展示事实 `role` / `display_name`。
+  上面那句论证**一字未改**，变的是它的射程——两格不是集合也不是坐标，不来自主体展开，
+  所以不重开差分枚举；把它写成「只回计数」反而会让下一位以为加字段=破坏防线。
+  连带两件会静默：①本端点**从此读 MySQL**（`services/roster/users.py:read_actor_facts`，
+  无锁回显读，取向与 `guards._require_role` 的判定读相反，三条差别写在 `users.py` 口径九——
+  **别「顺手统一」成锁定读**，那是把全站最热的只读端点排在管理员 PUT 的行锁后面）；
+  ②这一族有**三道闸、两种答案**，别当成一道（2026-12-17 步 A-4 当场量到，各用一发变异复验）：
+  `tests/test_api_identity.py::_WHOAMI_KEYS` 是键集字面量、加字段必红；
+  `tests/test_api_docs.py::test_the_documented_response_fields_are_the_real_ones` 是**双向**字段表对拍，
+  代码多回一格而 `docs/api.md` 没写**也红**（当场拿一枚 `zzz_extra` 量到，所以本步同步文档不是自觉，
+  是被闸推着走的）；只有 `test_whoami_records_only_the_counts` 那族按字段名的**负断言**抓不到它们
+  （`role` 与 `display_name` 都不落在 `refs` / `*_ids` / `*_refs` / `*_names` 上——注意是 `_names`
+  而非 `_name`，复数后缀是那条量具的形状，别把它当成宽匹配）。
+  **连带一条名字债**：那枚闸叫 `..._records_only_the_counts`，从 A-4 起只描述闸不描述端点，
+  没改名是因为 `docs/progress/p7-round2.md` 按这个名字引了一条 dated 读数——按函数名引证据的
+  代价第一次落在**改名**这一侧，判据与措辞写在那发用例的 docstring 里。
 - **本轮仍零生产消费者的（不是遗漏，是范围）**：`dispatch_acl_change`（授权 REST 属 P6 后续轮、通讯录回调属 P7。
   **2026-12-13 步 I 更新**：第一个生产调用点在 `workers/hop_index.py`，那一跳当时没注册也没有生产者；
   **同日步 K 更新**：两个调用点（另一个是 `services/ingest/intake.py`）且五个 kind 全部注册，
@@ -675,7 +692,7 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   同一形状，规矩 20 那句「构造点全仓唯一」指的是**失败体**。这条不是复述而是防一个具体改法：
   有人为了「统一」会把成功路径也塞进 envelope 构造函数，那会让 `data` 外面多一层且
   `tests/test_app.py` 那条按 AST 数 `JSONResponse(...)` 的闸看不见（它数的是响应构造，不是 dict 返回）。
-- **GET 也在角色闸后面**，且这是全仓唯一一处正面回答「谁能看这篇文档」。`whoami` 只回计数、
+- **GET 也在角色闸后面**，且这是全仓唯一一处正面回答「谁能看这篇文档」。`whoami` 不回主体串、
   `/v1/search` 不外发 `principals`（上面步 O 那条口径），如果这枚列表端点谁都能调，那两处的克制
   **一起作废**——拿到 `grants` 数组就等于拿到主体串清单。所以 `data.grants` 是管理员视图，
   不是成员自查视图。
@@ -1175,6 +1192,19 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
     SQLite 上 `FOR UPDATE` 在编译期被丢弃，所以「锁序」与「只数一次」两件事**只能按源码守**
     （同仓 AST 次序闸 `test_the_super_floor_speaks_after_the_self_gate_and_before_the_write`），
     把变异挪到 `resolve_user` 之后，替身级行为一字不差——那是本仓第三条「量具看不见但判据钉得住」的读数。
+  - **追加（2026-12-17 步 A-4）：第三条角色读落地，而它刻意不取锁，上面那条判据因此换了形状**。
+    `services/roster/users.py:read_actor_facts` 是全仓第一枚**回显读**（`GET /v1/whoami` 用它取
+    `role` / `display_name` 两格），不锁的理由与三条代价在 `users.py` 口径九。
+    **裸名那条判据一直不可复现**：`services/roster/__init__.py` 模块头条那句话里带这个词，
+    而它从步 C' 起就在，于是它复现出来的数总比记下的数大一枚（C' 记 1 而量 2，D' 记 2 而量 3）——
+    **坏的是命令，两处结论都对**，因为锁位真的只有点名的那两枚（本仓「判据自污染」第五发，
+    同 `core/credentials.py` 那一族）。**换调用式**：
+    `grep -rn "[.]with_for_update(" src/kb/services/roster/` → **2**，成员仍是点名的那两枚。
+    `read_actor_facts` 不在里面**正是这一格的验收项**：把回显读改成锁定读，等于把全站最热的只读
+    端点排在管理员 PUT 的行锁后面。锚是
+    `tests/test_roster_users.py::test_the_module_writes_no_commit_and_locks_only_the_two_named_reads`
+    ——它按**名字集合**说话，所以新增一处锁会红、新增一处无锁读不会；
+    「不取锁」在替身级只能这样守（上一 bullet 已量到 SQLite 上 `FOR UPDATE` 编译期即被丢弃）。
 - **三枚读端刻意不设角色闸**（两枚列表 + 一枚归属读），判据 = 租户边界。
   代价按分量排：`GET /v1/users` 交出的不是「组织长什么样」而是「公司里有谁、叫什么、担任什么角色」
   ——PII 与角色分布两份情报；`GET /v1/users/{user_id}/departments` 交出的是一张**个人画像**。

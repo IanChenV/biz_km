@@ -425,7 +425,11 @@ docstring 里，这里只留跨层的那一面。**六条定案已拍板且不�
   当场升成全局管理员，那是**扩权**，且是放行时看不出、只有越权事后才看得见的那一种（未收口项见下）。
   `auditor` 同理：它的既有语义从没承诺过能改授权。
 - **全仓第一次读 `user.role`，因此必须走窄列**：`select(cast(User.role, String()))`，
-  不 `session.get(User, …)`。规矩 11 在这一列的形状是**分方言的**（canonical 在 CLAUDE.md 那条）：
+  不 `session.get(User, …)`。**「第一次」不是「唯一一处」**：名册侧读同一列的语句今天有**五处**
+  （2026-12-17 步 A-4 从四处添到五处，新增那枚是 `read_actor_facts`，为 whoami 的回显读），
+  分解逐条点名在 `services/roster/users.py` 口径九，而**判定读仍然只有本条这一处**——
+  `tests/test_acl_role_gates.py` 那道按名字说话的闸只解析 `guards.py`，跨文件加读它看不见。
+  规矩 11 在这一列的形状是**分方言的**（canonical 在 CLAUDE.md 那条）：
   DBA 手工塞一个新值，SQLite 在行加载期抛裸 `LookupError` → 用户侧 500，真 MySQL 则由
   `mysql.ENUM` 静默折成空串且零报错。**空串那一支在 `user.role` 上没单独量过**——它是
   `ingest_job.status` 那格真库读数（2026-12-14 步 W）的同一机制，别当本列的实测引用。

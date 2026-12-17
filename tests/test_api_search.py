@@ -503,7 +503,7 @@ def test_a_broken_reranker_still_answers_and_says_so(tmp_path: Path) -> None:
 
 def test_the_response_never_carries_visibility_or_principals(tmp_path: Path) -> None:
     """`visibility` 与 `principals` 不外发：后者是「谁能看这篇」的答案，检索端点没有资格回答它。
-    与 `GET /v1/whoami` 只回计数是同一条判据，这里更硬——按**递归键集**判，不按「顶层没有」判，
+    与 `GET /v1/whoami` 不回主体串是同一条判据，这里更硬——按**递归键集**判，不按「顶层没有」判，
     因为把主体集塞进每条命中里才是最省事的漂移方向。"""
     with build_world(tmp_path) as world:
         world.arm(0, 1)

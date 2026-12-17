@@ -237,6 +237,10 @@
 首轮不引 vitest 而把它登记成在册债）——本节保留原句是因为它讲的是一条口径而不是一个选项清单，
 但今天读它要连着上面那段裁定读，否则会以为工具链还开着。
 
+**同日步 A-4 交的是本节的一块前置而不是本节任何一格**：管理端入口按角色条件渲染的数据源
+（`GET /v1/whoami` 的 `role` / `display_name`）已落地，所以「界面只能靠调一次受保护端点看 403 凑」
+那一档不再成立；**界面本体那一格仍然零格**（`frontend/` 不在场）。读数在「步 A-4 的读数」。
+
 选型落定立刻带来三笔新债，登记方是这句裁定本身，读数一栏全标**待跑**：
 
 - **仓库今天是纯 Python 后端**（判据 `ls package.json pnpm-lock.yaml yarn.lock web frontend` →
@@ -316,6 +320,9 @@
 - 归档档有写者：`grep -rn "KnowledgeBaseStatus.ARCHIVED" src/kb --include='*.py' | wc -l` → **4**。
 - 角色读与 whoami（A-4 未交的两条锚）：`grep -c "cast(User.role" src/kb/services/roster/users.py`
   → **4**；`grep -c "role" src/kb/api/whoami.py` → **0**。
+  **两条同日过期**（步 A-4 交完，判据与分解在下一节第 2 小节）。这里只补一条口径：兑现后第二条
+  裸词判据量到 **5**，其中四枚是 docstring 散文、只有 1 枚是可执行的键
+  （`grep -c '"role":' src/kb/api/whoami.py` → **1**）——**「0 → 非 0」是可用锚，词频不是**。
 
 ### 3. 基线读数（规矩 24）
 
@@ -350,6 +357,8 @@
   `tests/test_acl_role_gates.py` 同一族枚举里也带过它，一并剥。
   复扫判据 `grep -rn "read_actor_facts" src/kb tests` → 现量 **1**，且那一处明写未交付
   （这条 grep 抓的是散文而非 def，所以「1」是残留引用数而不是实现数，别读成已落）。
+  **那枚函数同日就在步 A-4 落了**，所以上面两句（含这条改口）保留作 12-17 早间的读数，
+  不再是今天的形状。
 - 连带一发工具侧读数：改口后那一行 101 字符，`make lint` 当场红在 E501——
   中文行撞线是本仓的常客，压法是删掉举例而保留判据命令（那条命令指向别的文件，结构上抓不到自己）。
 
@@ -360,7 +369,7 @@
 只解析 `guards.py`，而 `services/roster/users.py` 那四条 `cast(User.role, …)` 是**不同语义的读**
 （回显 / 快照 / 预检 / 计数），抽进 `guards` 会让「恰好一条 select」这条判据要么红、要么被放宽。
 裁决是**不抽**：判定读留在 `guards._require_role`，回显读另立 `services/roster/users.py:read_actor_facts`
-（属 A-4）。两种坏法因此不同——判定读遇到脏值必须 fail-closed 换 403，回显读该把脏值原样交出去，
+（属 A-4，**同日已交**，落点与它自己的三条取向差异见下一节）。两种坏法因此不同——判定读遇到脏值必须 fail-closed 换 403，回显读该把脏值原样交出去，
 否则运维看不见自己塞进去的是什么。
 
 ### 6. 未验 / 在册（别读成已做）
@@ -380,6 +389,8 @@
   「本步自测跑过」的登记，不能当验收证据；E-1 要把它们补成用例。
 - **A-4 未交**：`GET /v1/whoami` 没有 `role` 也没有 `display_name`（判据见第 2 节末条），
   所以管理端入口的条件渲染还没有数据源——步 D 之前它只能按「调一次受保护的端点看 403」凑。
+  **同日兑现**：下一节是它的读数，「凑 403」那一档因此不再是唯一形状；但**替身级不等于真跑**——
+  whoami 的两格仍未在真 MySQL 上量过（见下一节第 8 小节，并带一条界面口径）。
 - **派发：本包一派不派**，且它与 `services/roster/` 是**相反的理由**（名册不派是因为主体集查询期现算；
   知识库不是主体集的来源）。若将来加「归档级联收回文档可见性」那一格，**必须同批接上派发**，
   口径写在 `services/knowledge_bases/__init__.py`。
@@ -388,6 +399,250 @@
 - **端点总数不写**（步 Z 口径），本册因此没有「全仓现在几枚」这句话。
 - 继承在册未动：限流、`__Host-` 前缀、口令复杂度、pepper 来源、`label` 族写端、部门 PUT、
   用户删除通路、改口令 / 复权 / 降档。
+
+## 步 A-4 的读数（2026-12-17，`GET /v1/whoami` 补 `role` 与 `display_name`）
+
+状态是**已交付**（lint + type + 全量测试绿 + 七发变异各拿到红），**不是已真跑**：
+这一格没有新文件级的真库用例，脏值那一支在真 MySQL 上只有机制推理（见第 8 小节）。
+
+计划里这一格的措辞是「把角色读抽成 `guards.read_user_role`，全仓仍只有一份」，
+**它被本步否证并换了形状**：判定读与回显读必须分家，理由不是整洁而是**两种坏法相反**
+（脏值一边 fail-closed 换 403、一边原样交出），且抽进 `guards` 会撞步 A 自己那条
+`test_the_role_read_lives_in_exactly_one_function`（那条闸的射程只有 `guards.py`，
+见步 A 第 5 节）。落点因此是 `services/roster/users.py:read_actor_facts`。
+
+### 1. 交付清单
+
+- `src/kb/services/roster/users.py`：`ActorFacts`（frozen + slots，**只有两格，不含 `status`**）
+  与 `read_actor_facts`，模块头添**口径九**（不取锁 / 脏值原样交出 / 行不在回 `None`，
+  并明写谓词里没有 `deleted_at.is_(None)` 是判定不是漏写）。
+- `src/kb/api/whoami.py`：两枚键 + 第二枚依赖 `SessionDep`——本端点从此**第一次读 `user` 表**。
+  键**永远在场**，查不到时两格给 `null` 而不新造可达码（省略键会让界面与契约各多一条分支）。
+- `src/kb/services/roster/__init__.py`：re-export 两枚新符号（`ActorFacts` / `read_actor_facts`），
+  并把「锁定读计数」那条判据从裸名换成调用式（第 2 小节）。
+- `src/kb/services/acl/guards.py`：把步 A 留下的期货口气（「等的是还没写出来的那枚函数」）改口，
+  角色读枚数 4 → 5 并点名新增那处。
+- `.claude/rules/http-entry.md`「名册写端一族」加一条锁位追加、whoami 那一节重写「三道闸两种答案」；
+  `.claude/rules/acl.md` 给「全仓第一次读 `user.role`」补「不是唯一一处」；
+  `docs/api.md` 字段表两行 + 粗体句（**主体集只回计数，不回拼好的串**）。
+- 测试：`tests/test_roster_users.py` +7、`tests/test_api_identity.py` +2（另**改名** 1 发不加数）、
+  `tests/test_api_docs.py` 与 `tests/test_acl_role_gates.py` 各改 docstring / 枚数句。
+
+零迁移、零新配置、零新依赖、零新提交点：`tests/test_app.py::_COMMIT_QUOTA` 与
+`tests/test_process_worker.py::_ENTRY_TX_QUOTA` **一字未动**——whoami 是只读端点，
+服务层那一枚新函数按包纪律只 flush 且今天根本不写。
+
+**为什么不复用 `resolve_user`**（本步唯一的架构取舍，值得单写）：它是 `with_for_update`
+的写前快照读，服务的是「读前态 → 判差集 → 写」。回显读没有写，复用它的代价是把
+**全站最热的只读端点排在管理员 PUT 的行锁后面**（`get_session` 在响应之后才提交，
+锁按住到 teardown——同一条机制写在步 C' 的 rules 追加里）。
+三种取向（判定 / 写前快照 / 回显）因此**刻意不统一**，各自的主语写在各自的函数头。
+
+### 2. 判据与现量（每条都跑过）
+
+- 角色读枚数：`grep -c "cast(User[.]role" src/kb/services/roster/users.py` → **5**（步 A 那格 4）。
+  **字符类写法是必需的**：裸 `cast(User.role` 今日同为 5，但 `users.py` 模块头那句话里带这个串，
+  下一位改措辞时就会被自己的判据抓到——与步 A 第 4 节那条 E501 是同一族的预防。
+- 新函数分解：`grep -rn "def read_actor_[f]acts" src/kb` → **1**（定义恰一枚）。
+  裸名 `grep -rn "read_actor_facts" src/kb tests` → **25 处 / 6 文件**，可执行只有 **6**
+  （def 1、`users.py` 与 `__init__.py` 各一枚 `__all__` 串、`__init__.py` 的 import-from、
+  whoami 的 import 与调用），其余 19 处是散文。**这条判据在兑现前测「还剩几处没落」、
+  兑现后测「一共有几处提到」——同一句话换义而不换形**，所以步 A 那个「1」不能与今天的「25」对拍。
+- 端点侧：`grep -c '"role":' src/kb/api/whoami.py` → **1**、`grep -c '"display_name":' …` → **1**、
+  `grep -c "@router\." src/kb/api/whoami.py` → **1**（没加端点）。
+  步 A 登记的 `grep -c "role" src/kb/api/whoami.py` 现量 **5**，其中 4 处是 docstring——
+  **「0 → 非 0」是可用锚，词频不是**。
+- 键集：`tests/test_api_identity.py::_WHOAMI_KEYS` 现量 **8** 枚（原 6 枚 + 本步 2 枚）。
+- 锁位没被本步改动：`grep -rn "[.]with_for_update(" src/kb/services/roster/` → **2**，
+  成员仍是点名的 `resolve_user` 与 `_live_super_admin_ids`。
+  **而旧的那条裸名判据 `grep -rn with_for_update …` 现量 3**——多出的那枚是
+  `services/roster/__init__.py` 模块头条那句「计数 …」本身，**它从步 C' 起就在**，
+  所以 C' 记 1 而量 2、D' 记 2 而量 3：**记的数对（锁位真的只有那些），写下的命令坏**。
+  本仓「判据自污染」第五发（前四发点名在 `CLAUDE.md` 规矩 19 那一族与 `core/credentials.py` 函数头）。
+- 用例枚数：`grep -c '^def test_' tests/test_roster_users.py` 80 → **87**；
+  `tests/test_api_identity.py` 19 → **21**（改名那一发不增数）。
+  collect 分别是 **113 / 37**（判据 `uv run pytest <两文件> --collect-only -q --no-cov` → 150），
+  **字面枚数与 collect 差额来自参数化，别互为顶替**（同规矩 24 那族）。
+  **上面那条裸名命令在本册被逐字写了一次**——它不在 `[.]with_for_update(` 那条判据的射程里
+  （那条只看 `src/kb/services/roster/`），但**任何全仓扫这个词的管道今后会抓到本册这一行**，
+  属规矩 25 那条「复扫散文举出被排除的形状」的同族，登记而不是回避。
+- **规矩 25 三形状复扫（本步 touched 的活文档 + `src/` 的 docstring）**。三条管道，
+  前两条是同一条判据换字符类：`grep -oE '\.(py|md):[0-9]+' <文件> | wc -l`、同形换
+  `grep -oE '[^0-9A-Za-z.]:[0-9]{2,}'`；第三条是拿同一管道跑 `git show HEAD:<文件>`，
+  它答的是「**本步添了几枚**」而不是「此刻有几枚」——只有前一条数会读成债。逐格：
+  **`docs/api.md` 0、`.claude/rules/acl.md` 0、`CLAUDE.md` 4（HEAD 同为 4）、
+  `.claude/rules/` 全族 11（HEAD 同为 11）**——所以本步在 rules 与 `CLAUDE.md` 两面**添了零枚**，
+  机制与 C' 那一格相同：新写的指针一律是路径 / 小节名 / 测试函数名 / 符号名，
+  而 `services/roster/users.py:read_actor_facts` 冒号后跟的是标识符，同一条 grep 结构上抓不到它。
+  **`http-entry.md` 那 5 枚第一次给分解**：3 枚第四族（`.venv` 里已钉版本的上游坐标）
+  + 2 枚第五族（「关于行号的行号」，AD / AF 那两条口径里被引证的坏例子），**活指针 0 枚**。
+  本 bullet 上一版在这里写的是「两处命中」——**被本条否证**（判据同一条，HEAD 也是 5），
+  它数的是第五族而漏了第四族；结论「不在射程内、不清零」不变。
+  **本册自己 2 枚**（判据同一条管道），两枚都是下面那笔漂移沿革**引证**的同一个旧值——
+  一枚在散文里、一枚在那条 grep 判据命令本身（性质同 `http-entry.md` 里的第五族）——
+  于是**本 bullet 上一版那句「本册零命中」被本条复扫当场否证**。它属第 5 小节那一族
+  （那里记到五发，本小节另有三发同族，追加写在第 5 小节那句计数之后）——**两族都不发序数**，
+  因为序数每加一条就要重数一遍而没有任何东西钉着它（同规矩 25 那条计数债）。
+  `src/` 抓到**一枚活指针并当场改掉**：`guards.py` 的 `_refused` docstring 引那个旧值
+  （`core/errors.py:134`），而那句 `logger.warning("app_error", …)` 今天量在 **202 行**——
+  **写下时大概是对的，此后没有任何东西让它保持对**（判据 `grep -n 'logger.warning("app_error"' src/kb/core/errors.py`）。
+  改道成符号名 `core/errors.py:register_error_handlers`。
+  **同一个旧值另有两枚活在 `tests/`**（`test_acl_role_gates.py` 两处注释），本步未清——
+  `tests/` 不在规矩 25 那六面活文档的射程里，它属 AF 登记的「`tests/` 102 处」那一桶。
+  判据 `grep -rn "core/errors.py:134" src tests | wc -l` → **2**（`src/` 那半已被本步摘掉）。
+  **它不是漏网**：P6 步 AF 那格写的是两件事——「本轮 `src/` footprint 4→0」与
+  「**在册未清**：`src/kb` 72 处 / 35 个文件」，判据 `git show 229b638:src/kb/services/acl/guards.py`
+  对同一条 grep 现量**该指针在 AF 交付树上就在**，即它是那 72 处里的一枚。
+  **本步顺手清掉其中一枚，并第一次把「行号会漂」量成一个可核对的差而不是修辞**：
+  那句 `logger.warning("app_error", …)` 在 `core/errors.py` 里的位置是
+  **134（写下当天，判据 `git show 9648a38:src/kb/core/errors.py`）→ 199（步 B' 那发 +65 行）
+  → 202（今天）**，**累计漂 68 行**；而**这两个施加方一次都没有触碰 `guards.py`**——
+  指针坏掉不需要有人去改引用它的那份文件，这正是规矩 25 把「复扫」列成固定动作而不是可选的理由。
+  改道后的形状（`core/errors.py:register_error_handlers`）随文件重排不动，且仍指得到那一条语句。
+  裸冒号那一族**逐文件给数而不是给合计**（判据同上一条管道，逐个文件跑，除本册之外**HEAD 与今天逐格相同**）：
+  `docs/api.md` **7**（分布在**三**行，示例 JSON 里的整数与字节数，逐条读完零枚行号；
+  本条第一版写的是「两行」，重跑同一条管道量到三行，HEAD 亦为三行——那句话不是漂移而是写错）、
+  `.claude/rules/http-entry.md` **1**（「引用别处的句子要嘛逐字抄、要嘛写句面」那一节里，
+  复述那个被剥掉的坏出处时留下的裸号，第五族）、
+  `CLAUDE.md` **2**（同一枚 RustFS 控制台端口两处，规矩 25 那格自己点过这一族噪声）、
+  `.claude/rules/acl.md` **0**、**本册改写后 0**。
+  **本 bullet 上一版在这族写的是「`docs/api.md` 八处」与「本册与两份 rules 零命中」——两句都被本条否证**：
+  实为 7 处，而两份 rules 里 `http-entry.md` 有 1 处。与上面那处同类：**只错在数，不错在结论**
+  （那批命中确实都不该行号清零，规矩 25 的判定不变）。
+  **本册那个「0」是改写之后才成立的**：本条第一版为了说明「命中是端口与被剥的坏出处」，
+  把两种被排除的形状**逐字举了出来**，于是那条管道当场抓到本册自己（0 → 2 → 改写后回到 0）——
+  这是规矩 25 那条「复扫用的散文不许举一个被排除的形状」在本步**当场兑现**的一发，
+  处方不是「记得别写」而是**指称用描述而不是复举**（上面那些逐文件读数因此写成「同一枚 RustFS 控制台端口」「那个被剥掉的坏出处」）。
+
+### 3. 基线读数（规矩 24）
+
+- **交付树那一通**（独占窗口：跑前跑后各取一次 `git status --short` 再 diff → **输出为空**，14 行逐字相同）：
+  `make test-cov` → **5958 passed / 0 failed / 25 skipped / 97%**，TOTAL **15671 句缺 415**；
+  warnings 按三件事引用（`make test-cov` / 带 `--cov` / 全库）⇒ **141 枚**；秒数 **173.96s**（只作现量）。
+  `uv run pytest --collect-only -q --no-cov` → **5958**，`collected − passed = 0` 而 skip 仍是 25
+  （又撞「模块级 skip 不进 collected」）。
+- `make lint` → All checks passed!；`make type` → Success: no issues found in **199** source files
+  （**文件数与步 A 相同**：本步零新 `src/` 文件，判据 `git diff HEAD --name-status | grep "^A.*src/"` → **空**）。
+- 账三条：**passed +9**（5949 → 5958）= `tests/test_roster_users.py` 的 +7 + `tests/test_api_identity.py`
+  的 +2（改名那一发不增数，判据见第 2 小节）；**collected 同步 +9 ⇒ 本步没有新增文件级 skip**；
+  **句数 +12**（15659 → 15671）而**缺行 415 → 415 一字未动**——新落的 12 句（`ActorFacts` 的
+  dataclass 声明、`read_actor_facts` 函数体、whoami 的两枚键与第二枚依赖）**全部有断言覆盖**，
+  所以百分比不动不是因为「改动太小」，是因为它没带未测分支进来。
+  逐文件：`src/kb/api/whoami.py` 12 句**缺 0**、`src/kb/services/roster/__init__.py` 5 句**缺 0**、
+  `src/kb/services/acl/guards.py` 47 句**缺 0**（判据 `uv run coverage report -m --include=…`）；
+  `users.py` 218 句缺 4，四处全在 `read_actor_facts` **之外**（`_checked_role` / `_checked_status`
+  的脏输入支，存量债，非本步引入）。
+- **本册第一次拿到「docstring 上方加行会伪造出一笔回归」的读数**：交付前我又给
+  `services/roster/__init__.py` 的模块头补了那段判据改口（**上方**加 6 行），拿**同一份**
+  `.coverage`（测量时刻在编辑之前）重跑 `coverage report` → 报 **缺 416**，phantom 恰好落在那份文件
+  的 `__all__` 赋值那一行（行号 87 → 93）。**归因是现量的而不是推的**：等树再稳定、重跑一整通
+  `make test-cov`，同一文件回到 **5 句缺 0**、TOTAL 回到 **缺 415**。
+  **与步 C' 那条正好互补**：「docstring **内部**加减行不改语句集合」（所以改四处 docstring 而基线逐字不变），
+  但 docstring **上方**加行会把它下面所有语句的起始行整体推走。
+  **口径因此是：`coverage report` 只在它与被测树同一时刻成立，跨编辑不可重放**——
+  要引用缺行数只能抄当时那一通的输出，事后 `report` 会造出一笔不存在的回归。
+- **两通之间的十一步秒差本身也是一发**：前一通 **184.98s**、交付这一通 **173.96s**，
+  两通的 passed / skipped / warnings / 覆盖率 / 句数 / 缺行**逐字相同**，差额只有
+  `guards.py` 那处 docstring 换行（判据 `git diff HEAD -- src/kb/services/acl/guards.py`）——
+  两件事一次拿到：**改了 `src/` 而基线不变**（机制是 `--cov` 的语句集合按 AST 起始行记，
+  docstring 内部换行不改它）与**同一个数可以配任意秒数**（别把「秒数变了」读成回归，
+  也别把「秒数没变」读成同一棵树——步 D' 那格已量到同一个 172.21s 出现在两棵差异巨大的树上）。
+- 五文件定点（同批更早一次，改 `docs/api.md` 之前）：
+  `uv run pytest tests/test_roster_users.py tests/test_api_identity.py tests/test_app.py tests/test_api_docs.py tests/test_acl_role_gates.py -q --no-cov`
+  → **235 passed / 46 warnings / 14.85s**（warnings 三件事：pytest 直跑 / 不带 `--cov` / 五个文件）。
+  选这五份的理由是它们是本步改动的**全部读者**：两份新用例、提交点配额表、字段表对拍、角色闸电池。
+- 定点回归（交付前）：`uv run pytest tests/test_api_docs.py tests/test_api_identity.py -q --no-cov`
+  → **51 passed / 2 warnings / 6.26s**（warnings 三件事：pytest 直跑 / **不带** `--cov` / 两个文件）。
+  这一发是 `docs/api.md` 那行 `role` 描述改口之后补跑的——字段表对拍按**字段名**说话，
+  描述文字换了它不该红，量到它确实不红（而不是假定）。
+
+### 4. 三道闸两种答案（本步最值钱的一发）
+
+「给既有端点加字段会不会红」今天有确定答案，而且是**不对称**的：
+
+| 闸 | 位置 | 加字段时 | 本步实测 |
+|---|---|---|---|
+| ① 键集字面量 | `tests/test_api_identity.py::_WHOAMI_KEYS` | **红** | 摘掉 `role` 键 → `assert {...} == {...}` Extra items in the right set |
+| ② 字段表对拍 | `tests/test_api_docs.py::test_the_documented_response_fields_are_the_real_ones` | **双向红** | 代码多回一格而 `docs/api.md` 未写也红（量法：塞一格 `zzz_extra` → 1 failed / 13 passed） |
+| ③ 泄漏负断言 | `tests/test_api_docs.py::test_whoami_records_only_the_counts` | **不红** | `_LEAKY_FIELDS` 五枚名单不含 `role`，`_LEAKY_SUFFIXES` 是 `_ids` / `_refs` / `_names`（**复数**）而 `display_name` 是单数 |
+
+三条口径由此立住：**同步 `docs/api.md` 不是自觉而是被 ② 推着走**（它是双向的，
+所以「代码改了文档没改」与「文档写了代码没回」同样当场红——这一点本册此前无人写清）；
+③ 那一族按名字说话，**结构上挡不住一个新字段名**，它守的是「主体串不外发」而不是「键不变」；
+①② 两道闸**独立钉同一格**，删掉其中一道不会让另一道变宽。
+
+### 5. 本步写下、又被现量否证的句子（本节三句，另有三句登记在第 2 小节）
+
+- 我往 `.claude/rules/http-entry.md` 写了「加字段必红，而 `tests/test_api_docs.py` 那族按字段名
+  集合的负断言抓不到它」——句子本身对，但**读起来像「那个文件对 whoami 的字段什么都不抓」**。
+  塞 `zzz_extra` 现量当场否证那个误读（`1 failed, 13 passed`），于是那一条重写成上面那张表。
+  **本册「本步写下又被现量否证」那一族到本格累计五发**（步 A 第 4 节两发 + 本节三发），
+  五发全是自己写的口径或自己写的数，**没有一发是 inherited 的假话**。
+  **追加：第 2 小节那条规矩 25 复扫又抓到三发**（本册「零命中」实为 1、`http-entry.md`「两处」实为 5、
+  `docs/api.md`「八处」实为 7），三发同样是自己写的数，且**全部只错在数而不错在结论**——
+  读数归到第 2 小节而不并进本句，「五」是本句写下那一刻为真的数。
+- 锁位那条判据（裸名 `grep -rn with_for_update …`）**在我改口时才发现它一直抓到自己**：
+  第 2 小节那组「C' 记 1 量 2 / D' 记 2 量 3」不是本步弄坏的，是它从写下那天就这样。
+  处置是**换调用式而不是改数字**——两处结论本来就对。
+- `docs/api.md` 新写的那行 `role` 我列了四枚角色值，**漏了 `auditor`**（现量
+  `src/kb/db/models/enums.py:UserRole` 是五枚，判据 `grep -c " = \"" src/kb/db/models/enums.py`
+  不按枚举切会混进别的类，所以这条只在源码里点名数成员）。
+  **同一份 `docs/api.md` 的 `GET /v1/users` 字段表里那枚 `role` 本来就列全五枚**——
+  也就是说这不是「不知道」而是**没有去抄已有的那一处，凭记忆重列了一遍**。
+  这就是「不许有第二份真值源」那条口径的具体下场：它坏的时候不报错，只在一行里少一个成员，
+  而字段表对拍那道闸按**字段名**说话（`test_the_documented_response_fields_are_the_real_ones`），
+  **对描述文字是瞎的**。处置：新那行改成「原值 + 成员集合见 `UserRole`」并补上五枚，
+  另把脏值语义（枚举外原值照抄、MySQL 上读成空串、不折成 `null`）写进同一行——
+  那半句本来只在 `users.py` 口径九里，界面那一格（步 D）是唯一会踩它的读者，
+  不落到对外契约上就会被读成「`role` 只会是五枚之一」而写出按值分派的分支。
+
+### 6. 名字债的判定（不改名，改 docstring）
+
+- `tests/test_api_identity.py::test_whoami_returns_counts_only` → 改名
+  `test_whoami_returns_principal_counts_and_two_self_cells`：它现在断的就不止计数，
+  且**没有别处按旧名引它**。
+- `tests/test_api_docs.py::test_whoami_records_only_the_counts` → **不改名**，只改 docstring 首句
+  （「**没有主体集合形状的字段**」）并写明「名字里的 only the counts 从 A-4 起只描述闸、
+  不描述端点」。理由是 `docs/progress/p7-round2.md` 步 A'-2 按这个名字引了一条 **dated 读数**——
+  **测试函数名是规矩 25 三种合法指针之一，被已收口台账引用时改它等于改写昨天的读数**。
+  同一族判据：`grep -rn "test_whoami_records_only_the_counts" docs/` → 现量非 0 时才成立。
+
+### 7. 变异复验（七发，各拿到红，归属互不相同）
+
+| 编号 | 改坏什么 | 红的用例 | 红话要点 |
+|---|---|---|---|
+| M1 | `read_actor_facts` 摘掉 `cast` | `test_a_dirty_role_is_handed_over_verbatim_rather_than_raised` | 裸 `LookupError: 'overlord' is not among the defined enum values` 从行加载期冒出来（正是规矩 11 那一支） |
+| M2 | 摘掉 `tenant_id` 谓词 | `test_the_echo_read_stays_inside_the_tenant` | `assert ActorFacts(role='kb_admin', …) is None` |
+| M3 | 显示名不做 `None` 判 | `test_a_blank_display_name_echoes_as_none_not_as_the_word_none` | `assert 'None' is None`——`str(None)` 那种「空值长成字面量」的经典坏法 |
+| M4 | 补上软删过滤（不该补） | `test_the_echo_read_still_answers_for_a_tombstoned_row` | `assert None is not None` |
+| M5 | 给回显读加锁（不该加） | `test_the_module_writes_no_commit_and_locks_only_the_two_named_reads` | 名字集合多出 `read_actor_facts`；**红的不是行为用例**——SQLite 上 `FOR UPDATE` 编译期即丢，替身级跑不出等待 |
+| M6 | whoami 摘掉 `role` 键 | `test_whoami_returns_principal_counts_and_two_self_cells` | 键集对拍 Extra items |
+| M6b | 同一发改动 | `test_the_documented_response_fields_are_the_real_ones` | `GET /v1/whoami 的响应字段表与实际不符`——一发变异同时撞两道闸，即第 4 小节 ①② 的独立性 |
+
+**M5 与 M4 是「反向变异」**（加不该加的、删不该删的各一发）：这一格的承重内容恰恰是两条
+「不做」的决定，只测「做了什么」的变异集挡不住它们。
+
+### 8. 未验 / 在册（别读成已做）
+
+- **真 MySQL 一档未跑**：脏角色值在 `user.role` 上今天只有替身级（SQLite 抛 `LookupError`，
+  `cast` 后原样交出）。真库那一支按规矩 11 的机制会**静默折成空串**，于是 `ActorFacts.role == ""`
+  而**不是 `None`**——这是机制推理，不是本步读数（`ingest_job.status` 那格 2026-12-14 步 W 才是实测）。
+  **连带一条界面口径**：步 D 管理端入口的条件渲染必须写成「`role` 不是 `kb_admin` / `super_admin`
+  即隐藏」，**不能写成「`role` 为 `null` 才隐藏」**，否则 MySQL 上的空串那一档会让入口照显示、
+  点进去被服务端 403——那正好是「界面 hide ≠ 安全」那一条要防的形状。
+- **缝级锚而不是端点级证据**：「库里查不到这一行」这一档 HTTP 面够不着
+  （`api/identity.py` 在任何文档读之前就把查无此人挡成 403），所以
+  `test_whoami_keeps_both_keys_when_the_user_row_is_gone` 是 monkeypatch
+  `kb.api.whoami.read_actor_facts` 回 `None` 打的**缝**，钉的是「两键永远在场 + 值为 null」
+  这个响应形状，不主张端到端可达。
+- **`ActorFacts` 不含 `status`** 是判定：管理端入口不需要「他是否停权」（能登进来就没停权），
+  多带一格就多一条「界面替服务端猜人还能不能用」的通路。若将来要显示在职状态，那是另一格判据。
+- 显示名宽度：列是 `String(128)` 且写侧 `checked_display_name` 同帽，所以回显不需要截断；
+  **这一句按列宽推理，未按真库超长行量过**（DBA 手工写入超长值在 MySQL 上是截断还是报错，
+  取决于 `sql_mode`，本轮未量）。
+- `tests/test_acl_role_gates.py` 那道「只解析 `guards.py`」的闸**看不见跨文件加读**——
+  本步加 `read_actor_facts` 时它不红（当场量到，不是推的）。它的措辞已从「全仓」收窄成「本文件」
+  （步 A 立），本步只把里面那句「另有四条」改成「另有五条」并点明这一点。
 
 ## 开册时明确不写的东西
 

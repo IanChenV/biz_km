@@ -55,6 +55,10 @@ _ARABIC_INDIC_ONE = "\N{ARABIC-INDIC DIGIT ONE}"
 _ABOVE_BIGINT = "9223372036854775808"
 
 _WHOAMI = "/v1/whoami"
+#: `data` 的键集字面量。它是本端点**唯一**会因加字段而红的闸：
+#: `tests/test_api_docs.py` 那族按字段名集合说话，认的是 `refs` / `*_ids` / `*_refs` / `*_names`
+#: （复数 `_names`），所以 `role` 与 `display_name` 两枚都不落在它的射程里——
+#: 后者的后缀是 `_name`，看着像、抓不到。2026-12-17 步 A-4 因此**主动改这一格**而不是等它红。
 _WHOAMI_KEYS = {
     "tenant_id",
     "user_id",
@@ -62,6 +66,8 @@ _WHOAMI_KEYS = {
     "dept_count",
     "label_count",
     "ref_count",
+    "role",
+    "display_name",
 }
 
 
@@ -566,7 +572,15 @@ def test_the_request_id_echoes_the_middleware_value(
 # ---------------------------------------------------------- whoami 的对外形状（清单 10）
 
 
-def test_whoami_returns_counts_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_whoami_returns_principal_counts_and_two_self_cells(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """主体集那一半只有计数；两格自述走的是另一条通路（`read_actor_facts`）。
+
+    用例原先叫 `..._returns_counts_only`，2026-12-17 步 A-4 加了 `role` / `display_name`
+    之后那句「only」就成了假话——名字与断言一起收窄到「主体集」这一层，
+    挡的形状没变：`ref_count` 而不是 `refs`。
+    """
     harness = _Harness(tmp_path, monkeypatch)
     try:
         response = harness.get()
@@ -581,6 +595,76 @@ def test_whoami_returns_counts_only(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         # refs = 全员占位 + 本人 + 每个部门 + 每个标签。断这个**加式关系**而不是单点：
         # 只写 4 的话，「漏了全员占位又多算一个部门」这种内部错误照样绿
         assert data["ref_count"] == 2 + data["dept_count"] + data["label_count"]
+        # 夹具建的号没传 role / display_name，所以这两格读的是模型的库默认值：
+        # `member` 与 NULL。断字面值而不是 `in {...}`——「默认档漂了」在本仓是要看得见的事
+        # （`role` 决定管理端入口画不画，`tests/test_roster_users.py` 另有那条默认档锚）
+        assert data["role"] == "member"
+        assert data["display_name"] is None
+    finally:
+        harness.close()
+
+
+def test_whoami_echoes_the_callers_own_role_and_display_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """这两格来自**调用者自己那一行**，不是从主体集里推出来的。
+
+    种第二个人（`kb_admin` + 一个显示名）再以他的身份发问：`role` 跟着换档、
+    `display_name` 回他自己填的那串，而主体计数仍是「没有部门、没有标签」那一集。
+    后半句是这发用例真正的分量所在——如果实现是「从 `principal_view` 里凑这两格」，
+    前半句会绿在这一行恰好也叫 admin 上，而后半句当场红。
+    """
+    harness = _Harness(tmp_path, monkeypatch)
+    try:
+        with harness.factory() as session:
+            admin = f.make_user(
+                session,
+                harness.tenant_a,
+                "boss",
+                role="kb_admin",
+                display_name="知识库管理员-甲",
+            )
+            admin_id = int(admin.id)
+            session.commit()
+
+        response = harness.get({"x-user-id": str(admin_id)})
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["user_id"] == admin_id
+        assert data["role"] == "kb_admin"
+        assert data["display_name"] == "知识库管理员-甲"
+        # 主体集与这两格互不相干：他没有部门也没有标签，计数因此是 0
+        assert data["dept_count"] == 0
+        assert data["label_count"] == 0
+        # 借这一发同批钉住：显示名回的是**库里那一格**，不是部门名或标签名冒充
+        assert "财务部-不应出现在响应里" not in response.text
+    finally:
+        harness.close()
+
+
+def test_whoami_keeps_both_keys_when_the_user_row_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """查不到那一行 ⇒ 两格 `null`、键仍在场、状态码仍是 200，**不新造可达码**。
+
+    HTTP 面今天够不着这一档：接缝先把「查无此人 / 跨租户 / 已软删」判成 403，
+    剩下的唯一成因是「读完主体集之后、读这两格之前被并发停权或软删」。所以锚打在
+    服务层函数那一道缝上（替掉 `read_actor_facts` 的返回值），而不是假装构造得出一个现场。
+    键省略与键为 `null` 是两种形状：前者会让界面多一条「键在不在」的分支，
+    而 `docs/api.md` 的字段表按后者写。
+    """
+    harness = _Harness(tmp_path, monkeypatch)
+    try:
+        monkeypatch.setattr("kb.api.whoami.read_actor_facts", lambda *_a, **_kw: None)
+
+        response = harness.get()
+
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert set(data) == _WHOAMI_KEYS
+        assert data["role"] is None
+        assert data["display_name"] is None
     finally:
         harness.close()
 
@@ -588,6 +672,14 @@ def test_whoami_returns_counts_only(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_whoami_does_not_leak_principal_strings_or_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """步 A-4 之后这发用例的射程要按「主体串」读，不是按「响应里没有别的字段」读。
+
+    它挡的是 `user:7` / `dept:900` / `label:3` 一类可差分枚举的坐标，与部门名、标签名。
+    新加的 `role` / `display_name` **不在**这条射程里：前者是四档之一的自有属性，
+    后者是本租户内的显示名（名册读端 `GET /v1/users` 对在册身份本来就开着）。
+    夹具没给 user_a 填显示名，所以这一发里 `display_name` 是 `null`——哨兵那两串是
+    **部门名与标签名**，结构上不会与显示名撞车；撞车那一族由上一发用例反着钉一次。
+    """
     harness = _Harness(tmp_path, monkeypatch)
     try:
         response = harness.get()

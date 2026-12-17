@@ -300,16 +300,21 @@ def _require_role(
 
     **承重的不是枚数，是「本文件只有一条 `select`」**——`tests/test_acl_role_gates.py`
     按 AST 钉的就是这一条，而它的名字说的是「判定读」不是「所有读」。
-    `services/roster/users.py` 另有四条读同一列的语句（判据
-    `grep -c "cast(User.role" src/kb/services/roster/users.py`，2026-12-17 步 A 现量 4
+    `services/roster/users.py` 另有五条读同一列的语句（判据
+    `grep -c "cast(User.role" src/kb/services/roster/users.py`；2026-12-17 步 A 现量 4
     ——`list_users` 的回显、`resolve_user` 的写前快照、`_find_username` 的撞名预检、
-    `_live_super_admin_ids` 那条谓词各一处），
+    `_live_super_admin_ids` 那条谓词各一处；同日步 A-4 加到 **5**，第五处是新增的
+    `read_actor_facts`，分解逐条点名在 `users.py` 口径九，那条判据在 users.py 里写的是
+    **字符类形式** `cast(User[.]role`，为的是让判据不数到自己那条 docstring——本仓「判据自污染」
+    又一发），
     语义都不是「站在这道闸前他够不够格」，两种坏法因此不同：判定读遇到脏值必须 fail-closed 换 403，
     回显读遇到脏值该把它照原样交出去（不然运维看不见自己塞进去的是什么）。
     把回显并进这里会让闸长出「替界面回答他是谁」这个它没有的职责——所以
-    `api/whoami.py` 那两格展示字段**不走这里**，它们等的是 `services/roster/users.py` 里一枚
-    还没写出来的 `read_actor_facts`（属步 A-4；今天那两格展示字段都不在场，判据
-    `grep -c "role" src/kb/api/whoami.py` 现量 0）。
+    `api/whoami.py` 那两格展示字段**不走这里**。上面那句「它们等的是 `users.py` 里一枚还没写出来的
+    `read_actor_facts`」到 2026-12-17 步 A-4 兑现：那枚函数已在，whoami 从此有 `SessionDep`
+    并回显 `role` / `display_name`（判据 `grep -c '"role":' src/kb/api/whoami.py` 现量 1，
+    旧那句「`grep -c "role" src/kb/api/whoami.py` 现量 0」是步 A 的读数、已过期——那两格今天在场，
+    而它走的仍然是 `users.py` 而不是本函数）。
     **加闸的正确方式至今仍然是「传一个新的 allowed + message + gate」而不是复制这个函数**——
     模块 docstring 那条「两份判据不会同时变红」在这一步有了第三个与第四个实例，
     而名册侧是第一次有人有资格**写** `user.role`，读侧只有一份判据因此比之前更承重。
@@ -359,7 +364,8 @@ def _refused(message: str, gate: str, reason: str, *, user_id: int) -> Permissio
     """造那条 403。`reason` 五枚闸共用一套词汇，`gate` 说清是谁拒的。
 
     `gate` 那一键不是装饰：HTTP 侧那句日志是
-    `logger.warning("app_error", code=exc.code, detail=exc.detail)`（`core/errors.py:134`），
+    `logger.warning("app_error", code=exc.code, detail=exc.detail)`
+    （`core/errors.py:register_error_handlers` 内那条兜底 handler），
     **不带 message**。所以同 reason 在不同闸上的日志若少了 `gate`，就是逐字节相同的一串——
     「谁拒的」只能靠猜。worker 侧同样靠它：`last_error` 折的也是 detail
     （`workers/runner.py:_failure_text`）。区分只进日志、不进响应体，这是「对运维可见」

@@ -13,7 +13,8 @@
    现役票种上再重放 PUT，断票当场没了。
 3. **两枚脏枚举的读者方向相反**（口径一）。脏 `role` 走比较那一侧是 fail-**closed**
    （认不出就算「要过闸」），脏值走回显那一侧是原样吐出。两条各钉一次，因为它们各自
-   都能被「顺手改成另一个方向」而全绿。
+   都能被「顺手改成另一个方向」而全绿。回显那一侧今天有**两枚读者**（列表 `list_users`
+   与步 A-4 的 `read_actor_facts`），两枚各钉一次——它们住在不同函数里，改一处不会让另一处红。
 4. **守卫次序按不可枚举性钉**。被拒的那一发必须**零写入**，且非管理员拿到的是 403
    而不是「这一格填错了」的 422——后者等于让越权者免费探测字段规则。
 6. **数的是现役而不是在册**（2026-12-17 步 D' 接住交付前复核移交的那一格）。停掉最后一枚
@@ -24,6 +25,9 @@
    （SQLite 上 `FOR UPDATE` 是编译期 no-op，行为用例证不出「有没有取锁」；原先那句
    「恰好一处」在 2026-12-17 步 D' 之后按名字钉，改判据的理由写在那一发用例的 docstring 里）、
    `update` 语句不碰 `username` / `password_hash`（口径六：那是射程边界，不是漏写）。
+   **同一条闸因此兼任 `read_actor_facts` 的「不取锁」锚**：那枚集合按名字相等说话，
+   2026-12-17 步 A-4 加的第三处角色读（回显读，`whoami` 用）不在里面，把它「顺手统一」成锁定读
+   当场红——取向相反的理由在 `users.py` 口径九，不在这里重述。
 """
 
 from __future__ import annotations
@@ -59,11 +63,13 @@ from kb.db.models.identity import DISPLAY_NAME_MAX_LENGTH, USERNAME_MAX_LENGTH
 from kb.services.acl.guards import _NOT_ROLE_ADMIN_MESSAGE, _NOT_ROSTER_ADMIN_MESSAGE
 from kb.services.auth.sessions import issue_session
 from kb.services.roster import (
+    ActorFacts,
     UserChange,
     UserEntry,
     UserResult,
     create_user,
     list_users,
+    read_actor_facts,
     resolve_user,
     update_user,
 )
@@ -2062,6 +2068,126 @@ def test_the_receipt_carries_exactly_the_read_back_fields() -> None:
     }
 
 
+# ------------------------------------------------- 回显读（2026-12-17 步 A-4，口径九）
+
+
+def test_the_echo_carries_exactly_two_cells() -> None:
+    """`ActorFacts` 的字段表：两格，且**不含 `status`**。
+
+    多带一格在这里不是「信息更全」而是**换命题**：`status` 一进来，
+    「库里查不到那一行 ⇒ 两格 `null`」与「查到了但这人已停权」就在响应里长得一样，
+    而这两件事的修法相反（前者是接缝没放行、后者是管理员要改档）。
+    「谁可被认」只住 `api/identity.py`，本模块不带它。
+    """
+    assert {field.name for field in dataclasses.fields(ActorFacts)} == {
+        "role",
+        "display_name",
+    }
+
+
+def test_the_echo_hands_back_the_callers_own_two_cells(tmp_path: Path) -> None:
+    world = rs.make_world(tmp_path)
+    target = _seed_user(world, "echo", role="kb_admin", display_name="回声管理员")
+
+    with world.session() as session:
+        facts = read_actor_facts(session, tenant_id=world.tenant_id, user_id=target)
+
+    assert facts is not None
+    assert (facts.role, facts.display_name) == ("kb_admin", "回声管理员")
+
+
+def test_a_blank_display_name_echoes_as_none_not_as_the_word_none(tmp_path: Path) -> None:
+    """没填显示名的人必须回 `None`。
+
+    那枚 `None if … else str(…)` 看着像多余的防御——去掉它，`str(None)` 出的是四字符串
+    `"None"`，界面上就是一个叫「None」的同事。SQLite 与 MySQL 都存 NULL，替身级当场能红，
+    所以这一发不需要真库背书。
+    """
+    world = rs.make_world(tmp_path)
+    target = _seed_user(world, "nameless")
+
+    with world.session() as session:
+        facts = read_actor_facts(session, tenant_id=world.tenant_id, user_id=target)
+
+    assert facts is not None
+    assert facts.display_name is None
+    assert facts.role == "member"
+
+
+def test_the_echo_read_stays_inside_the_tenant(tmp_path: Path) -> None:
+    """两个方向各钉一次：拿外租户的 id 读本租户、拿本租户的 id 读外租户，一律 `None`。
+
+    谓词里少了 `tenant_id` 时第一个方向照样返回值（`id` 全局唯一），而那正是规矩 14
+    要挡的形状——键作用域写在读端，而不是指望接缝先把住关。
+    """
+    world = rs.make_world(tmp_path)
+
+    with world.session() as session:
+        alien_here = read_actor_facts(
+            session, tenant_id=world.tenant_id, user_id=world.foreign_admin_id
+        )
+        local_there = read_actor_facts(
+            session, tenant_id=world.other_tenant_id, user_id=world.member_id
+        )
+
+    assert alien_here is None
+    assert local_there is None
+
+
+def test_the_echo_read_returns_none_for_a_row_that_is_not_there(tmp_path: Path) -> None:
+    """行不在回 `None` 而**不抛**：本模块没有 `NotFoundError` 这条路（`resolve_user` 才有）。
+
+    把「查不到」翻成异常是把判定权交回调用方，而端点那一侧的处置是 `null` + 界面隐藏入口
+    （`whoami` 不新造可达码，理由写在 `api/whoami.py` 头注释第 3 条）。
+    """
+    world = rs.make_world(tmp_path)
+    with world.session() as session:
+        assert read_actor_facts(session, tenant_id=world.tenant_id, user_id=999_999) is None
+
+
+def test_the_echo_read_still_answers_for_a_tombstoned_row(tmp_path: Path) -> None:
+    """谓词里**没有** `deleted_at.is_(None)`——这是判定不是漏写。
+
+    与 `list_users`（滤墓碑）和 `resolve_user`（墓碑判成「不存在」）三处不同形，方向也相反：
+    本读端只答「这一行上写的两格是什么」，不管这一行还算不算人。漏一层过滤在这里之所以不坏，
+    是因为能走到这一步的调用者已经过 `api/identity.py` 那道闸（墓碑 → 403），
+    剩下的唯一成因是「读主体集之后、读这两格之前被并发软删」。
+    钉死它的理由：将来有人「顺手补上软删过滤」，那一格的下场是响应里两格变 `null`
+    而状态码仍 200——界面会把一个合法登录者画成没有角色。
+    """
+    world = rs.make_world(tmp_path)
+    target = _seed_user(world, "gone", display_name="已故者")
+    _raw_update(world, target, deleted_at=_TOMBSTONE_MOMENT)
+
+    with world.session() as session:
+        facts = read_actor_facts(session, tenant_id=world.tenant_id, user_id=target)
+
+    assert facts is not None
+    assert facts.display_name == "已故者"
+
+
+def test_a_dirty_role_is_handed_over_verbatim_rather_than_raised(tmp_path: Path) -> None:
+    """脏 `role` 原样交出，且**窄读 + `cast` 是它不炸的全部原因**。
+
+    `roster_support.World.user_row` 已经量过：`enum_column` 是真 `Enum`，
+    列级 select 同样走结果处理器，所以 `select(User.role)` 在 SQLite 上对脏值行抛裸
+    `LookupError`（规矩 11 的第一种坏法），`cast(..., String())` 才回 `'overlord'`。
+    两条判据一起跑：裸 SQL 证「库里确实躺着那串」（`_raw_column`），窄读证「本读端把它交出
+    来了」。只跑后者会把「处理器放过了它」与「库里就是这串」读成同一件事。
+
+    翻成 409/500 是第三种坏法：回显不参与判定，而 `whoami` 是唯一消费者——把它炸掉等于
+    让一个已经登录的管理员连自己的角色都看不到，正是「报错挡住修数据的路」。
+    """
+    world = rs.make_world(tmp_path)
+
+    with world.session() as session:
+        facts = read_actor_facts(session, tenant_id=world.tenant_id, user_id=world.poisoned_user_id)
+
+    assert facts is not None
+    assert facts.role == rs.DIRTY_ROLE
+    assert _raw_column(world, world.poisoned_user_id, "role") == rs.DIRTY_ROLE
+
+
 # ---------------------------------------------------------------------- 写法闸（源码）
 
 
@@ -2087,6 +2213,12 @@ def test_the_module_writes_no_commit_and_locks_only_the_two_named_reads() -> Non
     还有没有人能登」，而这个问题的答案在两个并发 PUT 上会同时是「还有别人」——
     不取锁就是规矩 15 那句「锁挡得住别人同时改」的反面。它与 `resolve_user` 同属
     **写之前必须先知道库里是什么**这一族。
+
+    2026-12-17 步 A-4 在本模块加了**第三处角色读** `read_actor_facts`，它不在上面那个集合里，
+    而且是**判定**：那是 `GET /v1/whoami` 的回显读，给它加锁等于把全站最热的只读端点排在
+    管理员 PUT 的行锁后面（三条取向的差别与代价写在 `users.py` 口径九）。所以这句
+    「只出现在点名的两处」数的是**锁定读**，不是「本模块所有的角色读」——别把它读成后者，
+    也别把它读成将来所有角色读都得锁。
 
     按源码守而不是按行为守的理由与本仓既有那条一致：SQLite 把 `FOR UPDATE` 整段丢掉。
     """

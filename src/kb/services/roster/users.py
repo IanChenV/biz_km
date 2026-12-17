@@ -4,8 +4,15 @@ r"""用户主档的写侧与读侧：建号、改档、按租户列人。
 第一个生产写者。写者一出现，三件原本只是假设的事变成责任：**谁能写**（角色闸）、
 **写完还能不能进来**（停权与撤销）、**读侧看到的是不是真账**（脏枚举值的回显方向）。
 
-八条只在本模块成立的口径。前三条讲形状，四、五讲那对必须同批写的列，六、七讲今天没做的,
-**八讲这条通路上最后一格不能交出去的权力**（2026-12-17 步 D' 接住交付前复核移交的那一格）。
+**九条**只在本模块成立的口径。前三条讲形状，四、五讲那对必须同批写的列，六、七讲今天没做的,
+**八讲这条通路上最后一格不能交出去的权力**（2026-12-17 步 D' 接住交付前复核移交的那一格），
+**九讲同一张表上第三种读的取向**（2026-12-17 步 A-4 为管理端入口的条件渲染加的）。
+
+「八条」那个枚数写于 C' 交付态，D' 兑现第八格时只把八那半补进句子、没改前面的总数，
+所以本句是**修那笔漏改**而不是用今天的数覆掉昨天的读数；第九格另有落点，判据两条（**字符类写法**
+是为了让判据不数到自己——把模式逐字写进本文件就会被同一条 grep 抓到，本仓那一族已量过四发）：
+`grep -c 'cast(User[.]role' src/kb/services/roster/users.py` 现量 **5**（A-4 之前 4），
+`grep -rn 'def read_actor_[f]acts' src/kb/ | wc -l` 现量 **1**。
 
 **一、`role` 是唯一一处需要第二枚闸的字段。** `require_roster_admin` 管「能不能改名册」，
 `require_role_admin` 管「能不能设别人的角色」，放行集窄一档（只有 `super_admin`，
@@ -95,6 +102,18 @@ CLAUDE.md 的「仍在后面」。
   **这一族的形状只在真 MySQL 上可测**：SQLite 把 `FOR UPDATE` 整段丢掉，
   替身级只能按源码守（`tests/test_roster_users.py` 的点名闸），锁行为与撞不撞 1213
   属 `tests/test_bootstrap_mysql.py` 的读数。
+
+**九、同一张表上有三处角色读，取向互相相反。** `read_actor_facts` 是第三处，为 P8 管理端入口的
+条件渲染而落（`GET /v1/whoami` 此前只回计数，界面拿不到「我是什么角色」，只能盲画入口）。
+三处的区别不是「读哪几列」而是**读错的时候怎么办**：
+
+- `guards._require_role` 是**判定**读：认不出的角色值走 403 `unrecognized_role`——宁可不给进。
+- `resolve_user` 是**改别人账面**的读：取 `FOR UPDATE`，行不在走 404，脏值原样带回给 diff 判据。
+- 本模块新落的这一处是**回显**读：不取锁、脏值原样交出、行不在回 `None`。逐条理由与三条代价
+  写在函数头，共同点是它**不参与任何权限判定**。
+
+承重的句子是那句反面：**界面按 `role` 隐藏入口不是安全**。条件渲染省掉的是「点了才发现被拒」，
+真闸始终在服务端；把隐藏当成防线，等于让一个只读端点的形状决定权限。
 
 时钟、提交与窄读沿用本仓纪律：只 flush 不 commit（规矩 5，提交点是 `get_session` teardown）；
 枚举列一律 `cast(..., String())` 逐列取（规矩 11）；写完回读再判定，不读 `rowcount`（规矩 12）。
@@ -237,6 +256,20 @@ class UserPage:
     items: tuple[UserEntry, ...]
     has_more: bool
     next_after_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class ActorFacts:
+    """调用者自己的两格展示事实（`role` / `display_name`），口径九的载体。
+
+    只有两格，且**不含 `status`**：`api/identity.py` 在接缝处就把停权档判掉了（403），
+    能拿到这枚对象的调用者必然处于「能进得来」的状态集合里，再吐一格 `status` 是给界面
+    一个与接缝重复的判据来源。日后若接缝改档（允许停权者进来看自己的账面），这一格要一起加，
+    而不是让界面去猜。
+    """
+
+    role: str
+    display_name: str | None
 
 
 def create_user(
@@ -539,6 +572,48 @@ def resolve_user(session: Session, *, tenant_id: int, user_id: int) -> UserRow:
         status=str(row.status),
         left_at=row.left_at,
         primary_dept_id=None if row.primary_dept_id is None else int(row.primary_dept_id),
+    )
+
+
+def read_actor_facts(
+    session: Session, *, tenant_id: int, user_id: int
+) -> ActorFacts | None:
+    """读**调用者自己**的两格展示事实；行不在回 `None`，不抛。
+
+    口径九：这一发与上面两处角色读各管一件事，别互相顶替。
+    `guards._require_role` 是**判定**读（脏值 fail-closed 换 403，越权读要拦住人）；
+    `resolve_user` 是**管理员改别人账面**的读（取 `FOR UPDATE`，行不在换 404）；
+    这一发是**回显**读，三条分别与前两者相反：
+
+    一、**不取锁**。读者是 `GET /v1/whoami`，一个界面每次进页、每次轮询都会打它。
+        锁住调用者自己那一行会把界面轮询排在管理员 PUT 之后，而这里没有任何
+        「读前态 → 判 diff → 写」需要保护——回显错了下一次刷新就对，
+        让全站最热的只读端点去排队是不成比例的代价。
+    二、**脏值原样交出**，不翻 403 也不翻 500。规矩 11 说的是「不许整实体读」，
+        这一发已经只取两列并 `cast(..., String())`；取到的脏值是什么就回什么，
+        因为它不参与任何权限判定，把它翻译成错误反而制造第三种坏法
+        （`rules/acl.md` 那条「判定读与回显读分码」的同一族）。
+        界面按 `role` 做条件渲染**不是安全**——真正的闸在 `guards`，在服务端。
+    三、**行不在回 `None`** 而不是抛。`api/identity.py` 已经在接缝处把「查无此人 /
+        跨租户 / 已软删」判成 403，走到这里的调用者在册与否只有「刚被并发停权或软删」
+        一种成因；whoami 的既有形状是「无主体串也照样回话」，为这一格把它变成 500
+        或 404 会让一个只读回显端点长出新的错误码，而那要动 `docs/api.md` 的可达码表。
+        谓词里因此**没有** `deleted_at.is_(None)`——那不是漏写：「谁可被认」只住在
+        `api/identity.py` 一处（规矩 2 的分界），在这儿再抄一遍就是第二个真值源，
+        于是接缝改档那天会有两处要同时想起，而漏掉的那处不报错。
+    """
+    row = session.execute(
+        select(
+            User.display_name,
+            cast(User.role, String()).label("role"),
+        )
+        .where(User.tenant_id == tenant_id, User.id == user_id)
+    ).one_or_none()
+    if row is None:
+        return None
+    return ActorFacts(
+        role=str(row.role),
+        display_name=None if row.display_name is None else str(row.display_name),
     )
 
 
@@ -868,6 +943,7 @@ def _change(
 
 
 __all__ = [
+    "ActorFacts",
     "UserChange",
     "UserEntry",
     "UserPage",
@@ -877,6 +953,7 @@ __all__ = [
     "checked_username",
     "create_user",
     "list_users",
+    "read_actor_facts",
     "resolve_user",
     "update_user",
 ]

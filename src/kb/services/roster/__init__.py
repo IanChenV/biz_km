@@ -12,7 +12,13 @@ r"""自建名册的写侧：部门树、用户主档、归属边。
   它是 `user` 表第一个写者，也是本包**唯一持有锁定读**的模块——两处、同一个理由：
   `resolve_user` 锚住「读前态 → 判差集 → 写」的那一行，`_live_super_admin_ids` 锚住
   「停权之前先知道还有没有别人」（步 D' 落，判据与锁序写在 `users.py` 口径八）。
-  计数 `grep -rn with_for_update src/kb/services/roster/` 现量 **2**（步 C' 交付态是 1）。
+  计数 `grep -rn "[.]with_for_update(" src/kb/services/roster/` 现量 **2**（步 C' 交付态是 1）。
+  **2026-12-17 步 A-4 把它换成调用式**：旧那条按裸名扫的判据抓到本头条自己那句话（那句从步 C'
+  起就在），于是一直比记下的数多一枚——**记的数对，写下的命令坏**，canonical 在
+  `.claude/rules/http-entry.md`「名册写端一族」那一节的步 A-4 追加条。
+  **2026-12-17 步 A-4 在本模块加了第三处角色读 `read_actor_facts`，那个 2 因此不是「以后所有角色读
+  都锁」**——它数的是锁定读，而回显读**刻意不锁**（谁把这一格读成「补上锁更一致」，谁就把全站最热的
+  只读端点排在了管理员 PUT 后面）。取向差别与三条代价在 `users.py` 口径九。
 - `memberships.py`：人与部门的**边**（整批替换、`is_primary` 那一列既不读也不写）。
 - `seed.py`：**第一个人**（2026-12-17 步 D' 落，冷启动那把锁的唯一钥匙）。前三模块的每一枚
   业务函数第一句都是 `require_roster_admin` / `require_grant_admin`，所以「谁建出第一个 admin」
@@ -69,6 +75,7 @@ from .seed import (
     seed_root_bundle,
 )
 from .users import (
+    ActorFacts,
     UserChange,
     UserEntry,
     UserPage,
@@ -78,6 +85,7 @@ from .users import (
     checked_username,
     create_user,
     list_users,
+    read_actor_facts,
     resolve_user,
     update_user,
 )
@@ -86,6 +94,7 @@ __all__ = [
     "DEFAULT_DEPARTMENT_NAME",
     "DEPARTMENT_MAX_DEPTH",
     "MEMBERSHIP_MAX",
+    "ActorFacts",
     "DepartmentChange",
     "DepartmentEntry",
     "DepartmentPage",
@@ -108,6 +117,7 @@ __all__ = [
     "create_user",
     "list_departments",
     "list_users",
+    "read_actor_facts",
     "read_user_departments",
     "replace_user_departments",
     "require_live_departments",

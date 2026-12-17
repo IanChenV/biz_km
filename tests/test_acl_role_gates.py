@@ -480,10 +480,13 @@ def test_the_role_read_lives_in_exactly_one_function() -> None:
     """**本文件内**读 `user.role` 的判定只有一条，且登记的公开闸只是转发。
 
     措辞在 2026-12-17 步 A 从「全仓」收窄成「本文件」——旧那句**从来就不是它断的东西**：
-    `_tree()` 只解析 `guards.py`，而 `services/roster/users.py` 另有四条 `cast(User.role, …)`
+    `_tree()` 只解析 `guards.py`，而 `services/roster/users.py` 另有五条 `cast(User.role, …)`
     （`list_users` 的回显、`resolve_user` 的写前快照、`_find_username` 的撞名预检、
     `_live_super_admin_ids` 的谓词，判据
-    `grep -c "cast(User.role" src/kb/services/roster/users.py`）。那些读的是「库里躺着什么」，
+    `grep -c "cast(User[.]role" src/kb/services/roster/users.py` → **5**；枚数从 4 变 5 是
+    2026-12-17 步 A-4 添的 `read_actor_facts`，**它不红本闸**——本闸按单文件解析，
+    跨文件加读结构上看不见，那条角色读的锚在
+    `tests/test_roster_users.py` 而非这里）。那些读的是「库里躺着什么」，
     语义不是「站在这道闸前够不够格」，分界写在 `guards.py:_require_role` 函数头。
     留着「全仓」两个字会让下一个加展示读的人以为自己在违反一条闸，于是去绕开它——
     **一条名字比射程宽的守卫，比没有守卫更容易被绕**。
