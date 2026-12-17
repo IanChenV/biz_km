@@ -1,8 +1,13 @@
-"""两枚角色闸**并列**钉：同一份角色读、两句不同的话术、同一个失败划分。
+"""角色闸**并列**钉：同一份角色读、各自的话术、同一个失败划分。
+
+**2026-12-17 步 A 起本文件收五枚闸，与 `guards.py` 的公开闸齐平**（此前只收两枚，
+`roster_admin` / `role_admin` 自步 C' 起一直在电池外面——不红，是静默族）。
+「谁没登记」这一格从此由 `test_every_public_gate_is_registered_here` 按 AST 钉，
+不再靠人记得：那枚闸是新闸漏登记的**唯一**形状，漏掉的那一发不会在任何别的用例上红。
 
 **证明范围**：SQLite 文件库 + 直调服务层，不起 `TestClient`。这一步证的不是「删文档要 403」
-（那格在删除端点的用例里，随 `tests/test_api_documents_delete.py` 落），而是**两枚闸并存之后
-不许分叉的三件事**：放行集、闸内失败划分、以及「读 `user.role` 的语句只有一条」。
+（那格在删除端点的用例里，随 `tests/test_api_documents_delete.py` 落），而是**多枚闸并存之后
+不许分叉的三件事**：放行集、闸内失败划分、以及「判定读只有一条」。
 
 为什么值得单独一份，而不是往 `test_api_acl.py` 那 46 条里塞两条：那批按端点组织，删除端点
 进来以后它就成了「授权用例里混着一枚删除闸」，而这里要断的是**两枚闸之间的关系**——那种断言
@@ -55,8 +60,14 @@ from kb.services.acl.guards import (
     _ADMIN_ROLES,
     _NOT_DOCUMENT_ADMIN_MESSAGE,
     _NOT_GRANT_ADMIN_MESSAGE,
+    _NOT_KB_ADMIN_MESSAGE,
+    _NOT_ROLE_ADMIN_MESSAGE,
+    _NOT_ROSTER_ADMIN_MESSAGE,
     require_document_admin,
     require_grant_admin,
+    require_knowledge_base_admin,
+    require_role_admin,
+    require_roster_admin,
 )
 
 CLOCK = datetime(2026, 12, 14, 15, 46, 27, 348921)
@@ -65,11 +76,37 @@ CLOCK = datetime(2026, 12, 14, 15, 46, 27, 348921)
 #: `enum_column` 的绑定处理会先把枚举外的值拒掉（`LookupError`），写得进去的那两条路都不经过 ORM。
 DIRTY_ROLE = "overlord"
 
-#: 两枚闸与被测的那枚内部件。**按名字取而不是直接 import 那枚私有函数**：AST 那一族断言的
+#: 登记在册的闸与被测的那枚内部件。**按名字取而不是直接 import 那枚私有函数**：AST 那一族断言的
 #: 对象是源码文本，取模块对象才拿得到。
+#:
+#: **2026-12-17 步 A 起这里是五枚，与 `guards.py` 的公开闸齐平。**
+#: 此前只登记两枚——步 C' 加 `roster_admin` / `role_admin` 时没回来加这里，那两枚因此
+#: 吃不到下面那套「三种失败同句 + `gate` 点名 + 不回显脏值」的电池，**不红，是静默族**
+#: （判据两条：`grep -c "^def require_" src/kb/services/acl/guards.py` 与本 dict 的枚数）。
+#: 本步补登记时逐条核过那三发的谓词对 `role_admin` 仍然成立：
+#: `insufficient_role` 那格用的是 `auditor`，它在 `_SUPER_ONLY_ROLES` 之外，照拒；
+#: `unknown_user` 与 `unrecognized_role` 两格与放行集无关。**唯一不能并进来的是放行集本身**——
+#: 那一族断言住在下面的 `_SHARED_SET_GATES`，只收读 `_ADMIN_ROLES` 的四枚。
+#: 枚数守恒由 `test_every_public_gate_is_registered_here` 钉，不再靠人记得。
 GATES: dict[str, Callable[..., None]] = {
     "grant_admin": require_grant_admin,
     "document_admin": require_document_admin,
+    "roster_admin": require_roster_admin,
+    "role_admin": require_role_admin,
+    "knowledge_base_admin": require_knowledge_base_admin,
+}
+
+#: 每枚闸自己的话术。**从三元表达式换成表是有原因的**：两枚闸时 `gate_name == "grant_admin"`
+#: 的三元还读得懂，五枚就变成四层嵌套，而嵌套的末支一旦写歪（漏 else），
+#: 「删除侧借用了知识库那句」这种恰好是本族唯一要抓的坏法会以「断言通过」的形式隐身。
+#: 少登记一枚的下场同形——`GATE_MESSAGES[gate_name]` 会 `KeyError` 而不是安静通过，
+#: 这是刻意选的：宁可红在收集期，不要绿着少测一枚。
+GATE_MESSAGES: dict[str, str] = {
+    "grant_admin": _NOT_GRANT_ADMIN_MESSAGE,
+    "document_admin": _NOT_DOCUMENT_ADMIN_MESSAGE,
+    "roster_admin": _NOT_ROSTER_ADMIN_MESSAGE,
+    "role_admin": _NOT_ROLE_ADMIN_MESSAGE,
+    "knowledge_base_admin": _NOT_KB_ADMIN_MESSAGE,
 }
 
 #: `positive_id` 认得的四种坏形状。两枚闸各自都要过同一道自查，越界的下场必须是 422
@@ -216,21 +253,41 @@ def test_the_allow_set_is_exactly_the_two_global_roles() -> None:
     assert frozenset({UserRole.KB_ADMIN, UserRole.SUPER_ADMIN}) == _ADMIN_ROLES
 
 
+#: 共用 `_ADMIN_ROLES` 那一枚放行集的闸。**`require_role_admin` 不在这张表里**：
+#: 它读 `_SUPER_ONLY_ROLES`，开合划分与其余几枚**本来就不该相同**，把它并进来会让下面那发
+#: 变成错断言（而且错的方向是「红了没人知道为什么」——`kb_admin` 在角色闸上就该被拒）。
+#: 枚数判据 `grep -c "allowed=_ADMIN_ROLES" src/kb/services/acl/guards.py`：
+#: 2026-12-17 步 A 起为 4。
+_SHARED_SET_GATES: dict[str, Callable[..., None]] = {
+    "grant_admin": require_grant_admin,
+    "document_admin": require_document_admin,
+    "roster_admin": require_roster_admin,
+    "knowledge_base_admin": require_knowledge_base_admin,
+}
+
+
 @pytest.mark.parametrize("role", list(UserRole))
-def test_the_two_gates_open_and_shut_for_the_same_people(world: World, role: UserRole) -> None:
-    """同一批人：两枚闸的开合划分逐字相同，且等于 `role in _ADMIN_ROLES`。
+def test_the_shared_set_gates_open_and_shut_for_the_same_people(
+    world: World, role: UserRole
+) -> None:
+    """同一批人：共用放行集的那几枚闸开合划分逐字相同，且等于 `role in _ADMIN_ROLES`。
 
     这是「复用放行集」的**行为**证明。它挡的是分叉（给删除侧多放一档 = 扩权，少放一档 =
-    同一句脏值在两枚端点上给出不同下场），挡不了「两份集合都写错」——那一半由上面那钉字面值负责。
+    同一句脏值在几枚端点上给出不同下场），挡不了「两份集合都写错」——那一半由上面那钉字面值负责。
+
+    **2026-12-17 步 A 从两枚扩到四枚**，顺带补上 `GATES` 那个在册缺口的一小块：
+    `roster_admin` 与 `knowledge_base_admin` 都是读同一枚 `_ADMIN_ROLES` 的闸，
+    所以这一发的射程对它们成立（而 `role_admin` 刻意排除，理由在 `_SHARED_SET_GATES` 的注释里）。
     """
     user_id = world.user_of[role]
 
-    grant_refusal = world.refuse(require_grant_admin, user_id=user_id)
-    document_refusal = world.refuse(require_document_admin, user_id=user_id)
-
-    assert (grant_refusal is None) is (role in _ADMIN_ROLES), f"{role} 在授权闸上的下场不对"
-    assert (document_refusal is None) is (role in _ADMIN_ROLES), f"{role} 在删除闸上的下场不对"
-    assert (grant_refusal is None) is (document_refusal is None)
+    refusals = {
+        gate_name: world.refuse(gate, user_id=user_id)
+        for gate_name, gate in _SHARED_SET_GATES.items()
+    }
+    for gate_name, refusal in refusals.items():
+        assert (refusal is None) is (role in _ADMIN_ROLES), f"{role} 在 {gate_name} 闸上的下场不对"
+    assert len({refusal is None for refusal in refusals.values()}) == 1, "几枚闸的开合划分分叉了"
 
 
 def test_a_denial_from_the_delete_gate_does_not_borrow_the_grant_sentence(
@@ -272,9 +329,7 @@ def test_the_three_refusals_inside_a_gate_share_one_sentence_but_not_one_reason(
     同 reason 上的日志就是逐字节相同的一串，「谁拒的」只能靠猜。
     """
     gate = GATES[gate_name]
-    expected_message = (
-        _NOT_GRANT_ADMIN_MESSAGE if gate_name == "grant_admin" else _NOT_DOCUMENT_ADMIN_MESSAGE
-    )
+    expected_message = GATE_MESSAGES[gate_name]
 
     world.poison_role(world.poisoned_user_id)
     cases = {
@@ -422,28 +477,84 @@ def _dunder_all(tree: ast.Module) -> set[str]:
 
 
 def test_the_role_read_lives_in_exactly_one_function() -> None:
-    """全仓读 `user.role` 的通路只有一条，且两枚公开闸只是转发。
+    """**本文件内**读 `user.role` 的判定只有一条，且登记的公开闸只是转发。
+
+    措辞在 2026-12-17 步 A 从「全仓」收窄成「本文件」——旧那句**从来就不是它断的东西**：
+    `_tree()` 只解析 `guards.py`，而 `services/roster/users.py` 另有四条 `cast(User.role, …)`
+    （`list_users` 的回显、`resolve_user` 的写前快照、`_find_username` 的撞名预检、
+    `_live_super_admin_ids` 的谓词，判据
+    `grep -c "cast(User.role" src/kb/services/roster/users.py`）。那些读的是「库里躺着什么」，
+    语义不是「站在这道闸前够不够格」，分界写在 `guards.py:_require_role` 函数头。
+    留着「全仓」两个字会让下一个加展示读的人以为自己在违反一条闸，于是去绕开它——
+    **一条名字比射程宽的守卫，比没有守卫更容易被绕**。
 
     这一族**测行为测不到**（见模块 docstring 第 4 条：差异只在真 MySQL 的静默折空串上），
     所以按写法守。三格各自挡一种漂移：
     - `select` 恰一条且在 `_require_role` 里 → 挡「新闸自带一份窄读」（两个真值来源，
       改了 A 忘了 B 的表现是「同一句脏值在两枚端点上给不同下场」）；
-    - 两枚公开闸体内只调 `_require_role` → 挡「在闸里内联 `session.get(User, …)`」，
+    - 登记的公开闸体内只调 `_require_role` → 挡「在闸里内联 `session.get(User, …)`」，
       那是规矩 11 整实体读的形状；
-    - `__all__` 含两枚闸 → 挡「新闸写了但没登记」，`from ... import *` 的通路会静默少一枚。
+    - `__all__` 含各枚闸 → 挡「新闸写了但没登记」，`from ... import *` 的通路会静默少一枚。
     """
     tree = _tree()
     functions = _functions(tree)
 
-    assert len(_select_calls(tree)) == 1, "全仓读 user.role 的那条窄读不止一处"
+    assert len(_select_calls(tree)) == 1, "guards.py 内读 user.role 的那条窄读不止一处"
     owners = [name for name, body in functions.items() if _select_calls(body)]
     assert owners == ["_require_role"], f"发 SELECT 的不是那唯一一处：{owners}"
 
-    for gate_name in ("require_grant_admin", "require_document_admin"):
-        calls = _call_names(functions[gate_name])
-        assert calls == ["_require_role"], f"{gate_name} 不再只是转发：{sorted(set(calls))}"
+    # 名单从 `GATES` 推而不是再抄一份字面量：抄第二份就是给「新闸进了 GATES 没进这里」
+    # 留一个缝，而上面那发 `test_every_public_gate_is_registered_here` 管的是 GATES 对 guards，
+    # 管不到这一格。
+    for gate_name in GATES:
+        calls = _call_names(functions[f"require_{gate_name}"])
+        assert calls == ["_require_role"], f"require_{gate_name} 不再只是转发：{sorted(set(calls))}"
 
-    assert {"positive_id", "require_grant_admin", "require_document_admin"} <= _dunder_all(tree)
+    # `__all__` 那一格不再在这里抄名单——`test_every_public_gate_is_registered_here`
+    # 按同一份 AST 覆盖它，且覆盖的是「全部」而不是一个手写的子集（手写的子集正是漏登记
+    # 会长出来的地方）。这里只留 `positive_id`：它不是闸，那一族的名单不认它。
+    assert "positive_id" in _dunder_all(tree)
+
+
+def test_every_public_gate_is_registered_here() -> None:
+    """`guards.py` 里每一枚公开闸都必须出现在 `GATES` 与 `GATE_MESSAGES` 里。
+
+    **这是本文件唯一挡「新闸漏登记」的用例**，而漏登记恰好是长出来最安静的一种坏法：
+    `GATES` 只喂参数化，少一枚就是少几发用例，`make test` 的 passed 数变少而**没有任何一发红**
+    ——步 C' 加的两枚就是这么在电池外待了一整步（`git log` 里那格的台账也没登记这笔）。
+    行为用例挡不住它：没登记的闸照样按 `_require_role` 正确拒登，缺的只是「三种失败同句」
+    那一族的覆盖，而那族的存在理由正是「写歪了不报错」。
+
+    按 AST 数而不是按 `dir(guards_module)`：后者会把 `positive_id` 一类的公开件也带进来，
+    于是名单要维护一份「哪些算闸」的第二真值。**判据只有一条形状**：模块级、公开、
+    名字以 `require_` 开头。加一枚不符这个命名法的闸，先在这里红，而不是静默逃出射程。
+    """
+    declared = {
+        node.name
+        for node in _tree().body
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_")
+    }
+    gates = {name for name in declared if name.startswith("require_")}
+
+    # `GATES` 的键是**闸名**（进 `detail.gate` 那一串，不带 `require_` 前缀），
+    # AST 数出来的是**函数名**。两边不在同一层，所以下面那两发各自换形再比——
+    # 直接 `gates == set(GATES)` 会在写完的当场红（本文件第一红就是这么来的）。
+    assert gates == {f"require_{name}" for name in GATES}, (
+        f"闸的名单与本文件的登记表分叉：{gates ^ {f'require_{name}' for name in GATES}}"
+    )
+    assert set(GATE_MESSAGES) == set(GATES), "话术表与登记表分叉"
+    assert gates <= _dunder_all(_tree()), "有闸没进 `__all__`"
+
+
+def test_the_registered_messages_are_pairwise_distinct() -> None:
+    """五枚话术两两不同。**规矩 10 在话术这一面的直接判据**。
+
+    单独一发而不是并进上面那发：上一发红时说的是「少一枚」，这一发红说的是「两枚顶了一句」，
+    两种坏法的修法方向相反（补登记 vs 改文案）。合成一发的话，红话只有一条能读出来，
+    而读的人不知道自己是缺名字还是缺差异。
+    """
+    messages = list(GATE_MESSAGES.values())
+    assert len(set(messages)) == len(messages), "两枚闸共用了同一句话术"
 
 
 @pytest.fixture

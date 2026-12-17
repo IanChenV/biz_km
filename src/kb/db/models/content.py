@@ -77,6 +77,14 @@ SHA256_HEX_MAX_LENGTH = 64
 # 那三个常量的做法，只是那张表住在这里）。
 FILE_NAME_MAX_LENGTH = 512
 TITLE_MAX_LENGTH = 512
+# `knowledge_base` 三列的列宽，也就是下面那三处 `String(n)` 的**唯一**声明处。
+# 与上面那两枚同一条理由：列宽是我们自己声明的，服务层要按它判长度而不是截断——
+# 越过去在真库上是 1406，而那条报错落在 INSERT 上，看不出是「客户端给了超长的名字」
+# 还是「代码写坏了」。`slug` 那一枚额外被派生算法消费（`services/knowledge_bases/writes.py`
+# 的截断上界），所以它是「界面能填多长」与「派生能留多长」的同一个真值。
+KB_NAME_MAX_LENGTH = 200
+KB_SLUG_MAX_LENGTH = 128
+KB_DESCRIPTION_MAX_LENGTH = 1000
 
 
 class ModelProfileRecord(TimestampMixin, Base):
@@ -136,9 +144,9 @@ class KnowledgeBase(TimestampMixin, TenantMixin, SoftDeleteMixin, OwnedMixin, Ba
     __tablename__ = "knowledge_base"
 
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
-    name: Mapped[str] = mapped_column(String(200), nullable=False)
-    slug: Mapped[str] = mapped_column(String(128), nullable=False)
-    description: Mapped[str | None] = mapped_column(String(1000))
+    name: Mapped[str] = mapped_column(String(KB_NAME_MAX_LENGTH), nullable=False)
+    slug: Mapped[str] = mapped_column(String(KB_SLUG_MAX_LENGTH), nullable=False)
+    description: Mapped[str | None] = mapped_column(String(KB_DESCRIPTION_MAX_LENGTH))
     owner_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("user.id", ondelete="SET NULL"), index=True
     )

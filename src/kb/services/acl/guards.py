@@ -16,6 +16,13 @@ ACL 这一层将来会被后台 REST 直接调（改档位、加授权），「i
 住处（CLAUDE.md 规矩 2），三个写端点各调一次 `require_grant_admin` 就漏不了，而放端点侧则是
 「新增第四个授权端点时忘写那一行」——忘写的形状是 **200 而不是 403**，零报错。
 
+**2026-12-17 步 A 起这里是五枚闸**（多出 `require_knowledge_base_admin`，随知识库写端落）。
+「四枚」是 2026-12-16 步 C' 的读数，那一段论证原样留在下面，因为它讲的是**加闸时的分叉形状**，
+与枚数无关；改枚数不改论证。加第五枚仍然是「传一套 allowed + message + gate」而不是复制判定，
+而这一枚带来一条此前没被写过的事实：`_require_role` 里那条 `select` 是**判定读**的唯一住处，
+`services/roster/users.py` 另有若干条读同一列的**展示/比较读**——两者语义不同，不合并，
+分界写在 `_require_role` 函数头。
+
 **2026-12-16 步 C' 起这里是四枚闸，角色读仍然只有一份。** 新增的两枚是 `require_roster_admin`
 （名册写端）与 `require_role_admin`（设定角色那一族，放行集**比另外三枚窄**——只有 `super_admin`）。
 「四枚闸、一份角色读」在这一步比在步 AC 时更承重：名册写端是**第一次有人有资格写 `user.role`**，
@@ -73,7 +80,7 @@ def positive_id(value: object, *, name: str) -> None:
         raise ValidationError(f"{name} 超出 id 的取值范围")
 
 
-#: 三枚闸共用的放行角色（授权、删除、名册；第四枚 `require_role_admin` 读的是更窄的
+#: 四枚闸共用的放行角色（授权、删除、名册、知识库；`require_role_admin` 读的是更窄的
 #: `_SUPER_ONLY_ROLES`，不与这里共用）。**`dept_admin` 刻意不在这里**：
 #: 它的语义是「只管本部门那份」，需要一条「这篇文档归哪个部门」的范围判定，
 #: 而闸手里只有「调用者是谁」。放行它等于把部门管理员
@@ -82,7 +89,7 @@ def positive_id(value: object, *, name: str) -> None:
 #:
 #: `auditor` 同理不在：它的既有语义是「读审计」，从没承诺过能改授权或删文档。
 #:
-#: **名字不带闸名是有意的**：它今天被三枚闸共读，命名成 `_GRANT_ADMIN_ROLES` 会让「删除侧也读它」
+#: **名字不带闸名是有意的**：它今天被四枚闸共读，命名成 `_GRANT_ADMIN_ROLES` 会让「删除侧也读它」
 #: 看着像串用，于是下一个人更可能复制一份自己的集合出来——那正是本文件要挡的那两个真值来源。
 #: 共用的那几枚真要分叉时，改这枚常量是一次显式的扩权动作（会同时改到三枚端点，过一次 review），
 #: 而不是「顺手把另一枚的集合改一改」。**2026-12-16 步 C' 把这一枚的读者从两枚抬到三枚时，
@@ -90,8 +97,8 @@ def positive_id(value: object, *, name: str) -> None:
 #: 能改授权的人=能改名册的人，本产品的答案是没有差异，所以共用；有差异那天改这里。
 _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER_ADMIN})
 
-#: 闸内三种失败共用一句话（本文件今天有**四枚话术**：授权、删除、名册、角色，
-#: 而三种 `reason` 词汇四枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
+#: 闸内三种失败共用一句话（本文件今天有**五枚话术**：授权、删除、名册、角色、知识库，
+#: 而三种 `reason` 词汇五枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
 #: 「查无此人」与「角色不够」与「角色列里躺着读不懂的值」若是三种话术，
 #: 调用方就能拿响应文案**枚举租户内的角色分布**——那与本轮刻意挡住的
 #: 可枚举性同形（`api/identity.py` 定案 5 把「跨租户」与「不存在」并成同句是同一条理由）。
@@ -171,12 +178,13 @@ def require_document_admin(session: Session, *, tenant_id: int, user_id: int) ->
 #: 并在那里找不到原因（名册写端不写 `acl_grant`，见 `rules/acl.md`）。
 #:
 #: **2026-12-16 步 C' 起本文件有四枚闸**（`grant_admin` / `document_admin` / `roster_admin` /
-#: `role_admin`）。加第三枚而不是让名册端点复用 `require_grant_admin`，与步 AC 加第二枚时
+#: `role_admin`），2026-12-17 步 A 起是**五枚**（多出 `knowledge_base_admin`）。
+#: 加第三枚而不是让名册端点复用 `require_grant_admin`，与步 AC 加第二枚时
 #: 是同一条理由：闸的名字是给日志的（`_refused` 的 `gate` 进 `detail`，而那句 `logger.warning`
 #: **不打 message**），顶用别的名就是让排查的人认错门。
 _NOT_ROSTER_ADMIN_MESSAGE = "该用户无权修改名册"
 
-#: 设定角色那一族的放行集**比另外三枚窄一档**：只有 `super_admin`。
+#: 设定角色那一族的放行集**比另外四枚窄一档**：只有 `super_admin`。
 #: 判据不是「`kb_admin` 级别不够」这种排序直觉，是一条具体的越权通路——
 #: `kb_admin` 若能改 `user.role`，他就能把自己升成 `super_admin`（没有更高层拦他），
 #: 也能把同事升成 `kb_admin` 从而间接扩宽 `_ADMIN_ROLES` 的实际覆盖人群。
@@ -195,7 +203,7 @@ _NOT_ROLE_ADMIN_MESSAGE = "该用户无权设定角色"
 def require_roster_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格改名册（部门树、用户行、成员关系）。没有则 403。
 
-    判定本体住在 `_require_role`，与另外三枚同源：窄列怎么读、为什么先过 `positive_id`、
+    判定本体住在 `_require_role`，与另外四枚同源：窄列怎么读、为什么先过 `positive_id`、
     闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
 
     **调用点必须排在任何名册读之前**，与 `require_document_admin` 那条「闸排在文档读之前」
@@ -215,7 +223,7 @@ def require_roster_admin(session: Session, *, tenant_id: int, user_id: int) -> N
 def require_role_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格**设定别人的角色**。没有则 403。
 
-    放行集是 `_SUPER_ONLY_ROLES`，比另外三枚窄一档，理由逐字写在上面那枚常量的注释里
+    放行集是 `_SUPER_ONLY_ROLES`，比另外四枚窄一档，理由逐字写在上面那枚常量的注释里
     （一句话：`kb_admin` 能改角色就能自我升格，这套角色表上没有天花板）。
 
     **只有这次写真的动了角色时才调它。** 这条次序是承重的：一份只改 `display_name` 的请求
@@ -241,6 +249,41 @@ def require_role_admin(session: Session, *, tenant_id: int, user_id: int) -> Non
     )
 
 
+#: 知识库侧的话术。**它是第五枚闸**：放行集与授权、删除、名册相同（同一枚 `_ADMIN_ROLES`、
+#: 同一个 `_require_role`），只有话术与 `gate` 名不同。2026-12-17 步 A 随 `api/knowledge_bases.py`
+#: 落——那四枚端点是本包第一次有人问「谁能建库、谁能归档」。
+#:
+#: 为什么不复用 `require_roster_admin`：闸名进 `detail.gate`，而那句 `logger.warning`
+#: **不打 message**（`core/errors.py`）。把建库的被拒记成「无权修改名册」，排查的人就去翻
+#: `department` 与 `user` 表，而那一发从未碰过它们（规矩 10 在话术这一面的形状）。
+_NOT_KB_ADMIN_MESSAGE = "该用户无权修改知识库"
+
+
+def require_knowledge_base_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
+    """这个人有没有资格建知识库、改名或归档。没有则 403。
+
+    判定本体住在 `_require_role`，与另外四枚同源：窄列怎么读、为什么先过 `positive_id`、
+    闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
+
+    **读端不设闸**，与三枚名册读端同形：`knowledge_base` 行的存在性不构成越权通路，
+    而「这个人能看到哪些库」的答案在 `services/acl` 的主体集里，不在角色上。
+    写端设闸的理由与 `require_document_admin` 同向——归档一篇库会让库里所有文档
+    停止接受新上传（`services/ingest/intake.py:_require_writable_kb` 那一支 409），
+    动作面比读到一行元数据大得多。
+
+    **调用点必须排在任何库读之前**：非管理员拿一个不存在的 `kb_id` 要得到 403 而不是 404，
+    否则「这个 id 在不在」成了一条不需要权限的探针（同 `require_roster_admin` 那条）。
+    """
+    _require_role(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        allowed=_ADMIN_ROLES,
+        message=_NOT_KB_ADMIN_MESSAGE,
+        gate="knowledge_base_admin",
+    )
+
+
 def _require_role(
     session: Session,
     *,
@@ -250,9 +293,23 @@ def _require_role(
     message: str,
     gate: str,
 ) -> None:
-    """四枚角色闸共用的那一次角色读。全仓读 `user.role` 的唯一通路。
+    """五枚角色闸共用的那一次角色读。
 
-    「四枚」而不是「两枚」是 2026-12-16 步 C' 的改动（名册侧、角色侧各加一枚）。
+    枚数沿革：两枚（步 AC 加删除侧）→ 四枚（2026-12-16 步 C' 加名册侧与角色侧）
+    → 五枚（2026-12-17 步 A 加知识库侧）。
+
+    **承重的不是枚数，是「本文件只有一条 `select`」**——`tests/test_acl_role_gates.py`
+    按 AST 钉的就是这一条，而它的名字说的是「判定读」不是「所有读」。
+    `services/roster/users.py` 另有四条读同一列的语句（判据
+    `grep -c "cast(User.role" src/kb/services/roster/users.py`，2026-12-17 步 A 现量 4
+    ——`list_users` 的回显、`resolve_user` 的写前快照、`_find_username` 的撞名预检、
+    `_live_super_admin_ids` 那条谓词各一处），
+    语义都不是「站在这道闸前他够不够格」，两种坏法因此不同：判定读遇到脏值必须 fail-closed 换 403，
+    回显读遇到脏值该把它照原样交出去（不然运维看不见自己塞进去的是什么）。
+    把回显并进这里会让闸长出「替界面回答他是谁」这个它没有的职责——所以
+    `api/whoami.py` 那两格展示字段**不走这里**，它们等的是 `services/roster/users.py` 里一枚
+    还没写出来的 `read_actor_facts`（属步 A-4；今天那两格展示字段都不在场，判据
+    `grep -c "role" src/kb/api/whoami.py` 现量 0）。
     **加闸的正确方式至今仍然是「传一个新的 allowed + message + gate」而不是复制这个函数**——
     模块 docstring 那条「两份判据不会同时变红」在这一步有了第三个与第四个实例，
     而名册侧是第一次有人有资格**写** `user.role`，读侧只有一份判据因此比之前更承重。
@@ -299,7 +356,7 @@ def _require_role(
 
 
 def _refused(message: str, gate: str, reason: str, *, user_id: int) -> PermissionDeniedError:
-    """造那条 403。`reason` 四枚闸共用一套词汇，`gate` 说清是谁拒的。
+    """造那条 403。`reason` 五枚闸共用一套词汇，`gate` 说清是谁拒的。
 
     `gate` 那一键不是装饰：HTTP 侧那句日志是
     `logger.warning("app_error", code=exc.code, detail=exc.detail)`（`core/errors.py:134`），
@@ -318,6 +375,7 @@ __all__ = [
     "positive_id",
     "require_document_admin",
     "require_grant_admin",
+    "require_knowledge_base_admin",
     "require_role_admin",
     "require_roster_admin",
 ]

@@ -892,6 +892,38 @@ _CALLS: dict[str, _Call] = {
         # `{"department_ids": [...]}` 会被那一枚端点当场 422，而这一发要的仍是 200。
         body=lambda live: [live.department_id],
     ),
+    # 知识库那四发与名册那七发同族：全是「新增一行」或「改已有行的三格」，不 destroy 任何坐标，
+    # 因此仍排在 `DELETE` 之前。两条取值条件是硬的：
+    # ① `PUT` 交的是 `status="active"`——夹具 seed 的那枚库是 `POST /v1/documents` 的靶子，
+    #    把它归档会让「已归档 ⇒ 409 `state_conflict`」那一支在这张表里被踩到，而本文件测的是
+    #    形状不是闸门（归档语义属 `test_api_knowledge_bases.py`）。
+    # ② `POST` 用的是**新的中文库名**而不是 `hr`：`hr` 是夹具自己 seed 的那枚，撞上去会得到
+    #    `result="already"`——键集相同所以字段表那条不会红，但这一发要打的通路是「真建了一行」。
+    #    中文名必然走 `derive_kb_slug` 的摘要支（`kb-<12 位十六进制>`），所以也不会与 `hr` 撞键。
+    "POST /v1/knowledge-bases": _Call(
+        method="POST",
+        path="/v1/knowledge-bases",
+        identity=True,
+        # `slug` 与 `description` 都不填：前者由 `name` 派生（这一格的缺省**有语义**），
+        # 后者留空让回执里那一格回 `null`——文档字段表写的是 `string|null`，不填才对着。
+        body=lambda _live: {"name": "门禁建的知识库"},
+    ),
+    "GET /v1/knowledge-bases": _Call(method="GET", path="/v1/knowledge-bases", identity=True),
+    "GET /v1/knowledge-bases/{kb_id}": _Call(
+        method="GET",
+        path="/v1/knowledge-bases/{kb_id}",
+        identity=True,
+        path_args=lambda live: {"kb_id": live.kb_id},
+    ),
+    "PUT /v1/knowledge-bases/{kb_id}": _Call(
+        method="PUT",
+        path="/v1/knowledge-bases/{kb_id}",
+        identity=True,
+        path_args=lambda live: {"kb_id": live.kb_id},
+        # 三格全必填（PUT 不是 PATCH，省略 `description` 就是 422 而不是「保持原值」）。
+        # `description` 交 null 是**显式清空**，与省略是两件事——见 `api/knowledge_bases.py` 口径四。
+        body=lambda _live: {"name": "门禁改过的知识库", "description": None, "status": "active"},
+    ),
     # 删除那一发刻意排在**最后**：这张表里其余各发要么只读、要么只新增，只有它会 destroy 一个坐标
     # 的可见性。放最后 + 用专用靶子（`victim_document_id`）是同一件事的两道保险——万一将来有人
     # 图省事把靶子换成 `live.document_id`，前面那些端点的字段表也已经比过了，红话不会串成
