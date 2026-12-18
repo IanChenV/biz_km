@@ -158,10 +158,14 @@
 第一枚说的是「`(tenant_id, slug)` 这条唯一键被一个**异名**的库占着」——同名那一发不报错而回
 200 + `already`，所以它是上面那句「给成功也发 409 的对立面」的第三个例子，且它与前两族都不同：
 那一键**不看 `deleted_at`**，所以墓碑也占着键（`### POST /v1/knowledge-bases` 的失败表）。
-第二枚是规矩 12 的形状（写入后回读为空 ⇒ 不让端点回 200 说「已建好」），
-**今天从 HTTP 面不可达**——先例是步 AC 在 `### DELETE /v1/documents/{document_id}` 失败表里给
-「落墓碑后回读不到值」那一支的写法（收录一个今天走不到的分支，为的是「到场即数据坏」那条判据），
-而不是步 C' 的 `membership_edges_not_applied`（那一支是可达的）。
+第二枚是规矩 12 的形状（写入后回读为空 ⇒ 不让端点回 200 说「已建好」）：**真数据仍走不到，
+而形状从 HTTP 面走得到**——2026-12-18 起由
+`tests/test_api_knowledge_bases.py::test_a_vanished_create_is_reported_not_applied` 把
+`writes.read_kb_row` 替身成永空、再发一发 `POST /v1/knowledge-bases` 兑现出 409，
+所以本族不再是「只有源码能看见的分支」。先例是步 AC 在
+`### DELETE /v1/documents/{document_id}` 失败表里给「落墓碑后回读不到值」那一支的写法
+（收录一个今天走不到的分支，为的是「到场即数据坏」那条判据），
+而不是步 C' 的 `membership_edges_not_applied`（那一支本来就可达）。
 两枚不合并（规矩 10），逐条见 `### POST /v1/knowledge-bases` 与
 `### PUT /v1/knowledge-bases/{kb_id}` 的失败表。上面那句「这份名单没有闸」对本族同样成立。
 
@@ -1553,7 +1557,11 @@ curl -si -X POST localhost:8000/v1/knowledge-bases \
   复核读到的那行同名 ⇒ 并发跑赢，按 `already` 收；异名 ⇒ 409；**一条都没读到 ⇒ 原样上抛换 500**——
   那是没预料到的约束（外键、schema 漂了），粉成幂等成功是规矩 12 的反面。复核那一读**不看
   `deleted_at`**（唯一键本身不看它，闭眼就会「撞了键却说不出撞了谁」），与前面两读故意不同形。
-  savepoint 只回滚这一段，提交点仍是 `core/db_sync.py:get_session`。
+  **回读判定包在同一枚 savepoint 之内**，不是排在它后面：pysqlite 在驱动尚未为写语句真 BEGIN 时
+  把 `SAVEPOINT` 当作 `BEGIN`，于是正常退出时那句 `RELEASE` 就是提交，写在后面的 409 会指着一条
+  已落库的行说「本次改动未生效」。提交点仍只有 `core/db_sync.py:get_session` 一处，
+  机制的 canonical 在 `.claude/rules/acl.md`「文档授权的写侧」，逐档读数在当前轮台账
+  「知识库替身级 HTTP 面与 savepoint 边界的读数」一节。
 
 可能的失败：
 
@@ -1563,7 +1571,7 @@ curl -si -X POST localhost:8000/v1/knowledge-bases \
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层两句（五档，见错误码表 `permission_denied` 行）；或角色闸 `require_knowledge_base_admin` 的三种下场（操作者查无 / 角色不够 / 库里 `role` 的值不认识），**三者在闸内逐字同句**——放行集是 `kb_admin` / `super_admin`。`reason` 的区分只进 `detail` |
 | `409` | `conflict` | `(tenant_id, slug)` 已被一个**异名**的库占着（`reason=slug_taken`）。`message` 给出被占用的那个标识本身而**不给占用者的 id**：出路只有一条（换标识），不需要知道那一行是谁——与 `closure_self_row_missing` 那类「坏处在库里、要点名到哪一行」的判定相反 |
-| `409` | `conflict` | 另一种 `reason=kb_write_not_applied`：INSERT 之后回读为空。**今天从 HTTP 面不可达**（到场即「这一发没落成」，数据坏或被绕过 ORM 物删），要的是证据而不是端点回 200 说「已建好」。与 `slug_taken` **不合并**（规矩 10：一个是「键是别人的」，一个是「我方写入没生效」，运维据此分该改请求还是该查 MySQL） |
+| `409` | `conflict` | 另一种 `reason=kb_write_not_applied`：INSERT 之后回读为空。**真数据走不到**（到场即「这一发没落成」，数据坏或被绕过 ORM 物删），要的是证据而不是端点回 200 说「已建好」；形状经注入从 HTTP 面兑现，兑现方是 `tests/test_api_knowledge_bases.py::test_a_vanished_create_is_reported_not_applied`。与 `slug_taken` **不合并**（规矩 10：一个是「键是别人的」，一个是「我方写入没生效」，运维据此分该改请求还是该查 MySQL） |
 | `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节的 `validation_failed` 行）。pydantic 侧带 `meta.problems`：`name` 非串 / 缺 / 超 200 字；`slug` 非串 / 超 128 字；`description` 非串 / 超 1000 字。服务层侧不带 `meta`：`name` 全空白（`知识库名不能为空白`）；`slug` 空白 / 含大写 / 首尾或连续 `-` / 含非 `[a-z0-9-]` 字符 / 不含字母数字。空白名与空串 `slug` 走的都是后者那一形状——`min_length=1` 数的是字符数，`"   "` 在 pydantic 是合法的 |
 
 `tenant_id` 坏形状在这一支由角色闸的 `positive_id` 翻成 422，在 `GET /v1/knowledge-bases` 由
@@ -1691,7 +1699,7 @@ curl -si -X PUT localhost:8000/v1/knowledge-bases/1 \
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层两句（五档，见错误码表 `permission_denied` 行）；或角色闸的三种下场，**三者在闸内逐字同句**——非管理员拿一个不存在的 `kb_id` 得到的是 403 而不是 404，否则「这个库 id 存在吗」成了一条不需要权限的探针 |
 | `404` | `not_found` | 那一行读不到 / 跨租户 / 已软删，三者同句。**排在三格形状之后**：「坏 body + 不存在的 id」该报 422，而不是用一次 404 替库回答「有没有那一行」 |
-| `409` | `conflict` | `reason=kb_write_not_applied`：UPDATE 之后回读为空。**今天不可达**（到场即数据坏），`detail.stage` 说明是哪一支写。**这一发没有 `slug_taken`**——`slug` 改不动，所以那条唯一键在这一发上不出场 |
+| `409` | `conflict` | `reason=kb_write_not_applied`：UPDATE 之后回读为空。**真数据不可达**（到场即数据坏），形状经注入兑现（`tests/test_api_knowledge_bases.py::test_a_vanished_update_rolls_the_flushed_write_back`，它同时钉「那次 flush 不落库」），`detail.stage` 说明是哪一支写。**这一发没有 `slug_taken`**——`slug` 改不动，所以那条唯一键在这一发上不出场 |
 | `422` | `validation_failed` | **两侧都有**。pydantic 侧带 `meta.problems`：三格任一缺失（`Field required`）、`name` 非串 / 超 200 字、`description` 非串 / 超 1000 字、`status` 非串或是对象。服务层侧不带 `meta`：`kb_id` ≤ 0 或超 BIGINT（`guards.positive_id`，路径里的坐标已由 pydantic 挡过一次，这一发是给直调方的下游闸）；`name` 全空白；`status` 落在枚举成员外（那句点名允许值与收到的值） |
 | `500` | `internal_error` | 未知异常 |
 

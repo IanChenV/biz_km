@@ -60,8 +60,38 @@ r"""知识库的写侧：建档、改名/改档/归档。
 同一发提交被并发跑赢了，按 `already` 收；name 不同 ⇒ 409；**一条都没读到 ⇒ 原样上抛换 500**——
 那是我们没预料到的约束（外键、schema 漂了），粉成幂等成功就是规矩 12 的反面
 （`_apply_edges` 那处「任何 IntegrityError 都当幂等跳过」是同一条错误的先例）。
-savepoint 只回滚这一段：提交点仍是 `core/db_sync.py:get_session`，
-`tests/test_app.py::_COMMIT_QUOTA` 不添格子（新文件默认配额 0）。
+提交点仍只有 `core/db_sync.py:get_session` 一处，`tests/test_app.py::_COMMIT_QUOTA`
+不添格子（新文件默认配额 0）。
+
+**但「savepoint 只回滚这一段」在 SQLite 上是假的，除非判定写在 savepoint 之内。**
+方言机制的 canonical 在 `.claude/rules/acl.md`「文档授权的写侧」（裸 `sqlite3` 那一族量具），
+本模块不复述它，只登记**经 SQLAlchemy 这一侧**的两处新读数：
+
+- 判据挪进 `with` 之内是必须的。最初的写法（出 savepoint → 回读 → 判 409）留下一条**已落库**
+  的行配一句「本次改动未生效」——`tests/test_api_knowledge_bases.py` 里
+  `test_a_vanished_create_is_reported_not_applied` 那句「409 之后列表应当为空」当场红，
+  红的是实现不是用例。异常穿过 `__exit__` 走 `ROLLBACK TO SAVEPOINT`，那一发才真的什么都没写下。
+- **触发条件不是「会话有没有事务」而是「驱动在 savepoint 之前有没有为写语句真 BEGIN 过」**：
+  先发一句 `SELECT` 再进 savepoint，`session.in_transaction()` 回 `True` 而
+  `session.connection().connection.in_transaction` 回 `False`，那一行照样穿过外层 `rollback()`
+  活下来；先做一次 `flush()`（真 INSERT）再进 savepoint，驱动 `in_transaction` 两侧都 `True`
+  且 rollback 撤得掉。**本端点恰好是前者**（`_find_slug` 那一族读之后才写），所以这不是边角料。
+  逐档读数与判据在 `docs/progress/p8-round1.md`「知识库替身级 HTTP 面与 savepoint 边界的读数」。
+
+MySQL 那一侧是另一种形状（pymysql 的 autocommit 关闭 ⇒ `SAVEPOINT` 落在真事务里，`RELEASE`
+只是出栈，外层回滚兜得住），兑现方是 `tests/test_knowledge_bases_mysql.py`
+的 `test_releasing_a_savepoint_does_not_commit_on_the_real_engine`。
+
+连带点名，同一枚形状还住在 `services/roster/users.py:_insert_user`、
+`services/roster/memberships.py:_apply_edges` 与 `services/acl/grants.py:_write_grant_row`：
+那三处**savepoint 之后自己不再判失败**（所以不会写出「说未生效而库里改了」那种假回执），
+但「同一发请求里的后续失败挡不住已经 RELEASE 出去的那一行」在 SQLite 上同样成立，
+且 2026-12-18 在本仓现量过（两枚 savepoint 各插一行归属边 → `session.rollback()` →
+同会话与新建会话都读到 2 行，同一节台账里）。
+归属替换那一族因此最尖：它是「先 DELETE 再逐条 INSERT」的循环，每条 INSERT 一枚 savepoint，
+第五条插失败时前四条**已经在库里**，而 `get_session` 的回滚碰不到它们。
+**在册未修**，属独立一格，不在本轮射程（改它要连名册那批用例一起复跑，
+且要一起判「SQLite 与 MySQL 的原子边界是否该由应用层统一」）。
 
 复核那一读**不看 `deleted_at`**，与前面两读不同形，理由是那条唯一键本身不看它：
 软删行仍然占着键位，若复核对它闭眼，就会「撞了键却说不出撞了谁」而抛成 500。
@@ -214,9 +244,7 @@ def checked_kb_name(name: str) -> str:
     if not token:
         raise ValidationError("知识库名不能为空白")
     if len(token) > KB_NAME_MAX_LENGTH:
-        raise ValidationError(
-            f"知识库名不得超过 {KB_NAME_MAX_LENGTH} 字，收到 {len(token)} 字"
-        )
+        raise ValidationError(f"知识库名不得超过 {KB_NAME_MAX_LENGTH} 字，收到 {len(token)} 字")
     return token
 
 
@@ -231,9 +259,7 @@ def checked_kb_description(description: str | None) -> str | None:
     if description is None:
         return None
     if not isinstance(description, str):
-        raise ValidationError(
-            f"description 应为字符串或 null，收到 {type(description).__name__}"
-        )
+        raise ValidationError(f"description 应为字符串或 null，收到 {type(description).__name__}")
     token = description.strip()
     if len(token) > KB_DESCRIPTION_MAX_LENGTH:
         raise ValidationError(
@@ -259,9 +285,7 @@ def checked_kb_slug(slug: str) -> str:
     if not token:
         raise ValidationError("slug 不能为空白；留空即由知识库名派生")
     if len(token) > KB_SLUG_MAX_LENGTH:
-        raise ValidationError(
-            f"slug 不得超过 {KB_SLUG_MAX_LENGTH} 字，收到 {len(token)} 字"
-        )
+        raise ValidationError(f"slug 不得超过 {KB_SLUG_MAX_LENGTH} 字，收到 {len(token)} 字")
     if token != token.lower():
         raise ValidationError("slug 必须是小写（大写在库内大小写不敏感的排序规则下是同一个键）")
     if token.startswith("-") or token.endswith("-") or "--" in token:
@@ -288,9 +312,7 @@ def checked_kb_status(status: str) -> str:
         return KnowledgeBaseStatus(status).value
     except ValueError:
         allowed = ", ".join(member.value for member in KnowledgeBaseStatus)
-        raise ValidationError(
-            f"status 只能是 {allowed} 之一，收到 {status!r}"
-        ) from None
+        raise ValidationError(f"status 只能是 {allowed} 之一，收到 {status!r}") from None
 
 
 def _change(result: KbResult, row: KbRow) -> KbChange:
@@ -326,9 +348,7 @@ def create_knowledge_base(
     require_knowledge_base_admin(session, tenant_id=tenant_id, user_id=actor_id)
     checked_name = checked_kb_name(name)
     checked_description = checked_kb_description(description)
-    target_slug = (
-        derive_kb_slug(checked_name) if slug is None else checked_kb_slug(slug)
-    )
+    target_slug = derive_kb_slug(checked_name) if slug is None else checked_kb_slug(slug)
 
     existing = find_kb_by_slug(session, tenant_id=tenant_id, slug=target_slug)
     if existing is not None:
@@ -336,13 +356,42 @@ def create_knowledge_base(
             return _change(KbResult.ALREADY, existing)
         raise _slug_taken(target_slug)
 
+    return _insert_kb_row(
+        session,
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        name=checked_name,
+        slug=target_slug,
+        description=checked_description,
+    )
+
+
+def _insert_kb_row(
+    session: Session,
+    *,
+    tenant_id: int,
+    actor_id: int,
+    name: str,
+    slug: str,
+    description: str | None,
+) -> KbChange:
+    """落那一行，连同它的回读判定，包在同一枚 savepoint 里。
+
+    拆成独立函数与 `users._insert_user` / `grants._write_grant_row` 同判：这一段的三条不变式
+    （savepoint 不是提交、撞约束要复核、回读落空要判）**各有一句理由**，混在编排里就变成
+    「注释比代码长的一段」。
+
+    **回读排在 `with` 之内而不是之后**，这是本模块一处实测出来的形状（口径四）：写在后面的 409
+    会指着一条已经落库的行说「本次改动未生效」，那是假回执，而规矩 12 的回读判定的全部价值
+    在于它可执行。方言机制不在这里重述，canonical 在 `.claude/rules/acl.md`「文档授权的写侧」。
+    """
     try:
         with session.begin_nested():
             row = KnowledgeBase(
                 tenant_id=tenant_id,
-                name=checked_name,
-                slug=target_slug,
-                description=checked_description,
+                name=name,
+                slug=slug,
+                description=description,
                 # 口径六：只写 created_by（审计主体来自 ActorContext，不吃请求体）
                 created_by=actor_id,
                 status=KnowledgeBaseStatus.ACTIVE,
@@ -350,23 +399,24 @@ def create_knowledge_base(
             session.add(row)
             session.flush()
             new_id = int(row.id)
+            after = read_kb_row(session, tenant_id=tenant_id, kb_id=new_id)
+            if after is None:
+                # 抛出 savepoint 之外 → `ROLLBACK TO SAVEPOINT`，那一发什么都没写下。
+                raise _write_not_applied(new_id, stage="create")
     except IntegrityError:
         # 并发下有人先提交了同一发（或另一个管理员给异名库占了同一个键）。
         # 复核读不带 `deleted_at`，理由见口径四最后一段。
-        occupant = _read_slug_occupant(session, tenant_id=tenant_id, slug=target_slug)
+        occupant = _read_slug_occupant(session, tenant_id=tenant_id, slug=slug)
         if occupant is None:
             # 撞的不是那条唯一键：没预料到的约束或 schema 漂了，原样上抛换 500 + 日志。
             raise
         occupant_id, occupant_name = occupant
-        if occupant_name == checked_name:
+        if occupant_name == name:
             raced = read_kb_row(session, tenant_id=tenant_id, kb_id=occupant_id)
             if raced is not None:
                 return _change(KbResult.ALREADY, raced)
-        raise _slug_taken(target_slug) from None
+        raise _slug_taken(slug) from None
 
-    after = read_kb_row(session, tenant_id=tenant_id, kb_id=new_id)
-    if after is None:
-        raise _write_not_applied(new_id, stage="create")
     return _change(KbResult.CREATED, after)
 
 
@@ -456,9 +506,7 @@ def _slug_taken(slug: str) -> ConflictError:
     )
 
 
-def _read_slug_occupant(
-    session: Session, *, tenant_id: int, slug: str
-) -> tuple[int, str] | None:
+def _read_slug_occupant(session: Session, *, tenant_id: int, slug: str) -> tuple[int, str] | None:
     """撞键复核：按 `(tenant_id, slug)` 取 `(id, name)`，**不过滤 `deleted_at`**。
 
     只取两列，因为这一支唯一要判的是「name 是否相同」。与 `find_kb_by_slug` 的谓词

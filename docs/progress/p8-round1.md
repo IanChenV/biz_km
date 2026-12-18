@@ -765,7 +765,8 @@
   `独占工作树`、`路径 / 小节名 / 测试函数名` 等）**逐条命中新文**，判据用去空白比对避开换行假阴。
 - 指针目标：14 份 rules、6 份 docs 路径、30 余个源码/测试路径**全部存在**（第 6 小节那两处假阴已辨明）。
 - **`make test` → 6034 passed / 0 failed / 26 skipped / 86 warnings / 131.09s**。
-  与台账基线的差额（+76 passed、skip +1）**归因给工作树里未提交的 P8 步 A-5 两份测试文件**
+  与台账基线的差额（+76 passed、skip +1）**归因给工作树里未提交的两份测试文件**（读数在本册
+  「知识库替身级 HTTP 面与 savepoint 边界的读数」一节）
   （`tests/test_api_knowledge_bases.py`、`tests/test_knowledge_bases_mysql.py` 在册未提交），
   **不归因给本步**——本步零 `src/` 零 `tests/`。**且这一通不登记为新基线**：它跑在非独占工作树上
   （规矩 24 的「基线数那一通要独占」），此处只作「没弄坏」的反证，不作质量读数。
@@ -777,6 +778,139 @@
   没做到句子级逐条比对。若要句级证明，需另起一格做双向 diff。
 - `rules/http-entry.md` 单文件 **76,106 字符**（判据 `wc -m`），比重构前的 CLAUDE.md 还大，
   同一种病（dated 叙事长在口径里）。**用户已裁定本步不治**，登记为在册下一格。
+
+## 知识库替身级 HTTP 面与 savepoint 边界的读数（2026-12-18）
+
+收的是**开工前留在工作树里的三样**：一处 `src/` 真 bug 修正、两枚未入库的测试文件。
+它们原先把读数许诺给一个**台账里不存在、且编号自相矛盾**的章节（代码写「步 A-6」，
+`docs/api.md` 一侧的引用写「步 A-5」）。本节按「两族都不发序数」的既有口径用**无序数小节名**落地。
+
+### 1. 交付清单
+
+- `src/kb/services/knowledge_bases/writes.py`（548 行）：建档那一路的**落库 + 回读判定**抽成
+  `_insert_kb_row`，并把回读判定**挪进 `session.begin_nested()` 之内**。修的是假回执，
+  机制见第 2 小节第 2 条。连带把口径四里那段方言机制的重述压成
+  「指向 `.claude/rules/acl.md`「文档授权的写侧」+ 本包新读数」，不在 `src/` 留第二份真值。
+- `tests/test_api_knowledge_bases.py`（新，1378 行 / 62 个 `def test_` / **collect 76 发**）：
+  知识库五枚端点的替身级 HTTP 面，无后缀 ⇒ 进 `make test`。
+- `tests/test_knowledge_bases_mysql.py`（新，969 行 / 10 个 `def test_`，R1–R9 九族）：
+  真 MySQL 一档，模块级 `skip(allow_module_level=True)` ⇒ **默认档只贡献 1 个 skip**。本机未跑。
+- 文档面：`docs/api.md` 三句假话当场改口（见第 4 小节），本册「一步文档面重构的读数」第 8 小节
+  那句 +76 差额的归因句补上指向本节。
+- **两份测试的行数不记作超线**：判据 `wc -l tests/*.py | sort -rn | head -6` 现量同族既有
+  2428 / 2143 / 1835 / 1595 / 1541 五份在前，800 行那条上限在本仓住在 `src/`。
+
+### 2. 判据与现量（每条都跑过）
+
+- **序数引用在 `src/` 与 `tests/` 归零**：判据
+  `grep -rn "步 A-5\|步 A-6" src tests; echo "exit=$?"` → **0 命中且 `exit=1`**（不是「命中后为空」）。
+  **本册不在判据射程内**，这是有意的：第 4 小节登记那两句假话时必须原样引出坏字符串，
+  否则「否证」就变成「悄悄删掉」——于是这条 grep 在这份文件里永远命中，而命中的全是引文。
+  同族的先例见 `CLAUDE.md`「口令复杂度」那条「按词族扫会抓到自己的否认句，要按结构扫」。
+  本册保留几处按族点名而不写枚数：那是一枚会随本节改写而漂移的自指计数（见 memory
+  「自指计数要停手不追」）。
+- **本节最承重的新读数：触发条件不是「会话有没有事务」，而是「驱动在 savepoint 之前有没有为写语句真 BEGIN 过」。**
+  同一棵交付树、`tests/roster_support.py:make_world` 的文件级 SQLite、`department_membership`
+  上两枚 savepoint 各插一行 → `session.rollback()` → **新建会话**回读，三档暖身各跑一次：
+
+  | 进 savepoint 之前的动作 | `session.in_transaction()` | 驱动 `connection().connection.in_transaction` | 外层回滚后新会话读到 |
+  |---|---|---|---|
+  | 无 | False | False | **2 行**（逃逸） |
+  | 一句 `SELECT` | **True** | **False** | **2 行**（逃逸） |
+  | 一次 `flush()`（真 INSERT） | True | True | **0 行**（撤得掉） |
+
+  第二行就是 `create_knowledge_base` 的实况：它先跑 `_find_slug` 那一族**读**再进 savepoint，
+  于是 **SQLAlchemy 以为自己在事务里而驱动没有在事务里**，`RELEASE SAVEPOINT` 就是提交。
+  **`session.in_transaction()` 回 `True` 不是护身符**——这句要单独留下，它是本族下一次「顺手省掉
+  savepoint」的最短路径。`.claude/rules/acl.md` 那条 canonical 用的是裸 `sqlite3` 量具，
+  本表补的是**经 SQLAlchemy 连接池这一侧同样成立**：同一条口径的两个量具，不是两个结论。
+- **变异复验（本步现场跑，非继承读数）**：把回读判定挪回 savepoint **之外**（最小差异：
+  `new_id` 之后不判、改到 `except` 块之后判），
+  `tests/test_api_knowledge_bases.py::test_a_vanished_create_is_reported_not_applied` **当场红**，
+  红在最后一句而不是状态码——`assert [{'knowledge_base_id': 1, 'name': '差旅制度', …}] == []`，
+  而 409 / `conflict` / 「未生效」三句全绿。**症状正是那条假回执本身**：端点说「本次改动未生效」
+  而库里多了一行。复原后 1 passed。
+- **`docs/api.md` 的 +76 差额从此是算术而不是归因推测**：判据
+  `uv run pytest tests/test_api_knowledge_bases.py --collect-only -q | tail -1` → **76 collected**，
+  与「6034 − 5958」逐字相等；skip 的 +1 由 `test_knowledge_bases_mysql.py` 的模块级 skip 单独解释。
+  这两条合起来才是那句「差额归因给未提交的两份测试」的证明，缺一半就只是时间巧合。
+
+### 3. 基线读数（规矩 24）
+
+- **交付树那一通**（独占窗口：跑前跑后各取一次 `git status --short` 再 diff → **输出为空**，
+  6 行逐字相同）：`make test-cov` → **6034 passed / 0 failed / 26 skipped / 98%**，
+  TOTAL **15673 句缺 355**；warnings 按三件事引用（`make test-cov` / 带 `--cov` / 全库）⇒ **139 枚**；
+  秒数 **167.68s**（只作现量，不是常数也不是身份）。
+- **独占性的强度要说清**：判据 diff 的是 `git status --short`，而 `frontend/` 整目录未跟踪，
+  所以它在 `git status` 里恒为一行 `?? frontend/`——**目录内部怎么改都不动那个 diff**。
+  本通跑测期间 `frontend/` 内确实还在写（主题 token 改名、`package.json` 删两枚依赖、一次 build），
+  但它不在测量射程（`--cov=src/kb`）且 `src/` 与 `tests/` 自快照后一字未动。
+  **故这一通的独占性只对「被测源码」成立，不是「整棵树」成立**——步 A-4 那句「14 行逐字相同」
+  与本句「6 行逐字相同」也不同因：那通 `frontend/` 不在场。
+- `make lint` → All checks passed!；`make type` → Success: no issues found in **199** source files
+  （文件数与步 A-4 相同：本步零新 `src/` 文件，两枚新测试在 `tests/` 且 mypy 不扫）。
+- `uv run pytest --collect-only -q --no-cov` → **6034 tests collected**，
+  `collected − passed = 0` 而 skip 有 26（又撞「模块级 skip 不进 collected」）。
+- **账四条，全部是算术而不是巧合**：
+  - **passed +76**（5958 → 6034）= `tests/test_api_knowledge_bases.py` 的 collect **76**（判据
+    `uv run pytest tests/test_api_knowledge_bases.py --collect-only -q | tail -1`），逐字对上；
+  - **skipped +1**（25 → 26）= `tests/test_knowledge_bases_mysql.py` 的模块级 skip；
+  - **句数 +2**（15671 → 15673）= `writes.py` 的 149 → 151（抽 `_insert_kb_row` 带来的两句），
+    本族小计 259 → 261，别处一字未动；
+  - **缺行 −60**（415 → 355）= **全部落在知识库这一族**：判据
+    `uv run coverage report -m --include='src/kb/api/knowledge_bases.py,src/kb/services/knowledge_bases/*'`
+    → `api/knowledge_bases.py` 39 句缺 0、`__init__.py` 3 句缺 0、`reads.py` **68 句缺 0**（前次缺 7）、
+    `writes.py` 151 句**缺 4**（前次 149 句缺 57），小计 **261 句缺 4 / 98%**（前次 259 句缺 64 / 75%）。
+    缺 64 → 缺 4 正是 **−60**，与 TOTAL 的 −60 逐字相等，所以 **97% → 98% 完全归因给
+    「知识库 HTTP 面替身级用例入场」，本步没有任何一笔回归**。
+- **剩下的 4 处缺行要分两族登记，它们不是同一种债**（按结构点名，不按行号——规矩 25）：
+  - `checked_kb_name` 的「非串」支、`checked_kb_slug` 的「非串」支：pydantic 在入口就把非串挡成
+    422，这两支只有**直调服务层**才走得到。与 `docs/api.md` 里那两句「到场即数据坏」同族，属在册形状。
+  - `checked_kb_slug` 的「至少含一个字母或数字」支：**结构上任何输入都到不了**，不是「还没测」。
+    推导：`token` 非空（前一条已判）∧ 全字符 ∈ `[a-z0-9-]`（再前一条已判）∧ 不含字母数字
+    ⇒ 全为 `-` ⇒ 首字符是 `-` ⇒ 被「首尾 `-`」那条先挡。**这条是本节最该被读走的一句**：
+    它是死分支而不是欠账，补用例要先改判据顺序而不是加测试。
+  - `_read_slug_occupant` 的 `return None` 支：撞键后复核一条都没读到 ⇒ 原样上抛换 500。
+    可达（要同时注入 `IntegrityError` 与一次空复核），本步未做，属**在册未测**。
+- **两通 `make test-cov` 的 warnings 数不等**（141 → 139），命令、`--cov`、范围三件事完全相同。
+  这正是本册不拿 warnings 数作回归证据的现量依据，写在这里是为了让下一次比数的人不必重新发现。
+
+### 4. 本步写下、又被现量否证的句子
+
+- **「台账步 A-6 现量」/「步 A-5 那一格」——两处引用指向不存在的章节。** 比写错数字更坏：
+  读起来像有出处。修法不是补一个编号而是取消编号（第 1 条口径），因为补编号会让下一次引用
+  再漂一格。
+- **`docs/api.md` 那句「savepoint 只回滚这一段」**——在 SQLite 上是假的，除非判定写在 savepoint
+  之内（第 2 小节那张表）。已删。
+- **`docs/api.md` 两句「今天从 HTTP 面不可达」**（`kb_write_not_applied` 的 create / update 两档）——
+  注入用例入场后**形状从 HTTP 面走得到了**，只是真数据仍走不到。两句改成「真数据仍走不到，
+  形状由 `test_a_vanished_create_is_reported_not_applied` 与
+  `test_a_vanished_update_rolls_the_flushed_write_back` 经注入兑现」。**「不可达」与「走不到」
+  不是一回事**，前者是文档判据、后者是运行时事实，混写过一次就留一句假话。
+- 一条未落地的预判按第四槽登记而非静默删除：我曾在 P8 界面计划里判「挂 `StaticFiles` 的 `Mount`
+  必撑破 `test_unknown_route_uses_envelope`、需把判据拆成两发」。**在「默认不挂（opt-in）」的形状下
+  不撑破**，该断言一字不改仍然绿。那一格的处方因此是**加判据而不是改判据**。
+
+### 5. 三处 sibling 站点（在册未修，指名归属）
+
+`services/roster/users.py:_insert_user`、`services/roster/memberships.py:_apply_edges`、
+`services/acl/grants.py:_write_grant_row` 都带同一枚形状。三处**savepoint 之后自己不再判失败**，
+所以不会产出本端点那种假回执；但「同一发请求里后续失败挡不住已 RELEASE 出去的那一行」在 SQLite
+上同样成立，且本步的三档表说明它们**恰好落在危险那一档**（角色闸与预检都是 `SELECT` 在先）。
+归属：与「归档是否级联软删文档」「部门改写与删除」同批，**属后端优化那一族，用户已裁定本轮后排**。
+**别把本节的修正读成「savepoint 边界已收口」**——收的是知识库建档那一路。
+
+### 6. 未验 / 在册（别读成已做）
+
+- **真 MySQL 那十发未跑**。前置：Docker Desktop 在跑 + 一台升到 head 的库，而**新建库要用户明说**
+  （主库 `kb` 停在 `0001_initial`，落后 head 四枚迁移）。
+- **R5 那一发同时兜着一句仍未证的推论**：`test_releasing_a_savepoint_does_not_commit_on_the_real_engine`
+  证的是「MySQL 侧 `RELEASE` 不提交」。它**没跑过**，所以那句至今仍是按 pymysql autocommit
+  语义**推的**，不是量过的。本节那张表只替 SQLite 一侧拿到了读数。
+- 本步只跑绿了知识库那两档测试文件与既有门禁，**未做**真栈串链、未做并发交错量测（死锁那一族整族
+  仍只写判据）。
+- `reason` 字面量**仍无闸**：`tests/test_api_docs.py` 比对端点小节、状态码、字段表、错误码，
+  不比对 `detail.reason` 的取值集合。P8 界面是它的第一个真实消费者，闸的形状随界面那一格一起判。
 
 ## 开册时明确不写的东西
 
