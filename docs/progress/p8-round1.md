@@ -1446,6 +1446,65 @@
 - **`label` 档授权今天不会命中任何人**（`label_assignment` 零写者），界面上是一段警告而不是缺陷；
   这一格在页面上重写了一遍 `rules/acl.md` 的口径，**指针已挂但文案仍是第二处**，整轮闭环时并掉。
 
+## 登录按钮不发请求：一枚可选 prop 的静默形状（2026-12-18，真浏览器 A/B）
+
+这一格不是新功能，是**替前一格补上它欠的证据**。`LoginPage.vue` 在树里改了许久却没有台账，
+而改它的那句理由当时只写在代码注释里——注释引用了本节名，本节却不存在，那是一条悬空指针。
+
+### 1. 交付清单
+
+- `frontend/src/features/auth/LoginPage.vue`：`<a-form>` 补 `:model="form"`（一处属性、一段说明注释，
+  现 7 增 1 删）。**这是通路修复而不是样式修复**：少了它，点提交与在口令框按回车都是零请求。
+- `tests/test_frontend_form_gate.py`（新建 127 行 / **3 发**）：凡绑 `@finish` 的 `<a-form>`
+  必须同标签绑非空 `:model`（普遍那发）+ 点名登录页仍成对且解析器读到恰 1 枚开标签（防空转）
+  + 开标签正则不许把 `<a-form-item` 读成表单（判据自身的读数干净）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 闸：`uv run pytest tests/test_frontend_form_gate.py -q --no-cov` → **3 passed**。
+  **4 发变异 N1…N4 存活 0**（N1 摘 `:model` → 2 failed；N2 登录页改走 `@click` → 2 failed；
+  N3 让 `KbForm.vue` 长出一枚没绑 `model` 的 `@finish` → 1 failed；
+  N4 删掉正则的 `(?![\w-])` 负向断言 → 2 failed）。逐发内存还原，替换命中 ≠1 即作废。
+- **真浏览器 A/B（唯一差异是一枚 prop，真栈 `kbp8w` + 真 Chrome）**：
+  - 带 `:model`：`POST /v1/auth/login` → **RESP 200** → 两发 `GET /v1/whoami` →
+    `GET /v1/knowledge-bases?page_size=100`；URL 落到 `/chat`；
+    字段错误集 `[]`、banner `null`；cookie `kb_session`、localStorage `kb.csrf_token`；
+    控制台错 1 条 = `/favicon.ico` 404（在册）。
+  - 摘掉 `:model` 后**重新构建**：`afterClick.requests []`、URL **停在 `/login`**、
+    `.ant-form-item-explain-error` **也是空**（连「请填写」都没有）、banner `null`、
+    口令框回车同样零请求，cookie 与 localStorage **全空**。
+  - 还原后再跑一遍：请求恢复、URL `/chat`（三通之间只换了那一枚属性与一次 `npm run build`）。
+
+### 3. 基线读数
+
+本格不取全库基线（工作树仍另有 worker 那一格未提交，规矩 24 要求独占）。
+`make lint` / `make type` 只跑 Python，对 `.vue` 零射程；`npm run build`
+（= `vue-tsc --noEmit -p tsconfig.app.json && vite build`）在**摘掉 `:model` 的那一通照样绿**
+（3.06s 通过）——这是本格最值得记的一句：**类型门抓不到它**，
+因为 `model` 在 antd 的声明里本就是可选 prop，而自动引入的 `components.d.ts` 自带 `@ts-nocheck`。
+
+### 4. 本步写下又被现量否证的句子
+
+1. **「`vue-tsc` 会替我们盯住模板里的 prop 拼写」**——否证。摘掉一枚**必需的可选 prop**
+   两通都绿。同族先例已在 `rules/web.md` 记过（`AntDesignVueResolver` 对野标签既不登记也不报错），
+   本发是同一件事的 prop 侧。
+2. **「界面上什么都没发生 = 前端报错了」**——否证。`pageErrors` 只有 favicon 那一枚，
+   antd 在 `props.model` 为假时是**静默 return**（`validateFields` 那条 reject 走的是它内部的
+    Promise 链，不冒泡成未处理拒绝），所以「点了没反应」既不在控制台也不在页面上留痕。
+
+### 5. 未验 / 在册
+
+- **只有登录页一处 `@finish`**：`KbForm.vue` 走 `a-modal` 的 `@ok` + 手工 `validate()`，
+  不在这条判据的射程内。它是否也该换成一通路，属界面下一轮的一致性整理，不是缺陷。
+- 普遍那发在「全仓再无 `@finish`」时**主动红**（`examined == 0` 那一路，N2 实测拿到 2 failed）。
+  这是刻意的：静默空转比红更坏。
+- **顺带现量一处口径待核**：登录成功后前端发的是 `GET /v1/knowledge-bases?page_size=100`，
+  `page_size` 上界 500、默认 100（`docs/api.md` 知识库列表那一节）——**这条是合规的**，
+  `rules/web.md` 判据 3 禁的是**响应 `meta` 里回显** `page_size` / `total`，不是请求侧。
+  两处口径此前读起来像互相打脸，在此钉清。
+- 这一格没有 E2E 常驻测试兜底：A/B 是带日期的量具（`/tmp/p8web/pw-login-ab.js`），
+  与「净化行为正确至今没有闸」同一格已登记盲区（要一档真跑浏览器的常驻测试才能一起收）。
+
 ## 答案正文的 markdown 渲染与两道量具的读数（2026-12-18，问答面的一格）
 
 起因是用户四条不满的第一条（「答案的 markdown 没有格式化」）。交付面是两个文件加两道量具，

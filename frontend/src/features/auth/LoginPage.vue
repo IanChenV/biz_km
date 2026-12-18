@@ -160,7 +160,13 @@ async function onSubmit(): Promise<void> {
         show-icon
       />
 
-      <a-form layout="vertical" :colon="false" @finish="onSubmit">
+      <!--
+        `:model` 不是装饰，它是 `finish` 能不能发出去的前提：antd-vue 的 `handleSubmit` 把
+        `emit('finish', values)` 整段包在 `if (props.model)` 里，而 `validateFields` 在没有
+        `model` 时直接 `Promise.reject`。少了这一格，点提交与按回车都**零请求零报错**——
+        2026-12-18 真浏览器读数量到的正是这个形状（台账「登录按钮不发请求」那一节）。
+      -->
+      <a-form :model="form" layout="vertical" :colon="false" @finish="onSubmit">
         <a-form-item label="租户标识" :validate-status="fieldError('tenant') ? 'error' : ''" :help="fieldError('tenant')">
           <a-input
             v-model:value="form.tenant"

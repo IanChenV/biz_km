@@ -74,7 +74,7 @@ paths:
    脏值静默折成空串，`role` 既不是合法值也不是 null。这一条在 `shared/guards.ts` 与 `AppShell.vue`
    两处都要成立。同类：认不出的枚举值**原样显示**，不许折进最近的一档（折档就是把一次真写入说成没写）。
 
-## 控件层的三个边界
+## 控件层的边界（枚数不进小节名，加一条不必改标题）
 
 - **antd 控件的值域不含 null，而本仓「没填」的内部表示恒为 null**。所以换算只住在
   `shared/fieldValue.ts` 一处，页面里不重写判定。两枚控件形状不同：`a-select` 要 `number | undefined`，
@@ -84,6 +84,16 @@ paths:
 - **`ButtonProps` 声明里没有 `style` 格**（样式走 attrs 合并，props 字面量却按声明逐个校验），
   往 `ok-button-props` / `cancel-button-props` 里塞 `style` 是 TS2353。要控制底部按钮的**有无**
   就走 `#footer` 插槽自己摆——「在不在」与「能不能看见」本来就该是两个表达。
+- **「可选 prop」不等于「可以省略」**。`<a-form>` 的 `model` 在 antd 4.2.2 的声明里是可选的，
+  而实现把 `emit('finish', values)` 整段包在 `if (props.model)` 里、`validateFields` 在没有
+  `model` 时直接 reject——**少绑它，点提交与按回车都是零请求且零报错**（页面不跳、字段不标红、
+  控制台只剩 favicon 那枚既有 404）。实测（2026-12-18，真 Chrome + 真栈 A/B，唯一差异是一枚属性）：
+  带 `:model="form"` 出 `POST /v1/auth/login` 200 并落 `/chat`，摘掉后 `requests []` 且停在 `/login`。
+  **`vue-tsc` 抓不到它**（`npm run build` 两通都绿，且 `components.d.ts` 自带 `@ts-nocheck`），
+  所以判据只能按源码结构建：`tests/test_frontend_form_gate.py`——凡绑 `@finish` 的 `<a-form>`
+  必须同标签绑非空 `:model`，并在「全仓再无 `@finish`」时**主动红**而不是静默空转。
+  同族读法：`AntDesignVueResolver` 对野标签既不登记也不报错（见本文件第一节），
+  组件层的「绿」从来不是通路存在的证据。
 - **上限一类数字不许抄第二份**（上传体积 `UPLOAD_MAX_BYTES`、`reason` 列宽 255、下拉分页
   `ROSTER_DROPDOWN_PAGE_SIZE`）。界面写死一个数，就随 `.env` 与迁移漂，漂了以后是「本地放行、服务端 422」。
 
