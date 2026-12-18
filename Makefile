@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run worker bootstrap migrate revision env-example clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -153,6 +153,35 @@ env-example: ## 依据 Settings 生成 .env.example
 		&& mv .env.example.new .env.example \
 		&& echo "written .env.example" \
 		|| (rm -f .env.example.new; echo "FAILED: 未改动 .env.example" >&2; exit 1)
+
+# 前端一族（P8 第一轮）。为什么必须存在：`frontend/` 的源文件不在 `make lint` / `make type` /
+# `make test` 三套 Python 工具配置的射程内（那是刻意的，见 docs/progress/p8-round1.md
+# 「同源静态挂载与第一份前端产物的读数」第 5 槽），所以没有目标就等于
+# 「前端类型正确」这句话只在有人记得手敲 npm run build 时才成立。
+FRONTEND_DIR ?= frontend
+NPM ?= npm
+# `run-web` 不并进 `run` 的理由是那条装配期抛错：`KB_WEB_DIST` 设了而目录不在场即
+# RuntimeError（`src/kb/api/static.py` 的 `mount_web`，判据与理由在其 docstring），
+# 并进去会让「只想跑后端」的那一发红在一个与它无关的目录上。所以另起一发，且它先建产物。
+WEB_DIST ?= $(FRONTEND_DIR)/dist
+# 两个本地默认值走 `?=`（与 LOCAL_MILVUS_IMAGE 同一族）：命令行与环境变量都能盖掉，
+# 不做成硬编码——`IDENTITY_SOURCE` 是三档旋钮，`AUTH_COOKIE_SECURE` 在无 TLS 的本机必须是 false，
+# 两者写死在配方里都会盖掉运维 `.env` 里的选择。生产侧仍由 `.env` 决定。
+IDENTITY_SOURCE ?= session
+AUTH_COOKIE_SECURE ?= false
+
+frontend-install: ## 装前端依赖（走 package-lock.json，对照 sync 之于 uv.lock）
+	cd $(FRONTEND_DIR) && $(NPM) ci
+
+frontend-build: ## 构建前端产物（内含 vue-tsc 类型门，红即不出 dist）
+	cd $(FRONTEND_DIR) && $(NPM) run build
+
+web-dev: ## 起 Vite 开发服务器（5173 经 proxy 打到 8000；不构成同源验收）
+	cd $(FRONTEND_DIR) && $(NPM) run dev
+
+run-web: frontend-build ## 同源单进程起界面（后端 8000 直挂 dist，非反代）
+	KB_WEB_DIST=$(WEB_DIST) IDENTITY_SOURCE=$(IDENTITY_SOURCE) AUTH_COOKIE_SECURE=$(AUTH_COOKIE_SECURE) \
+		$(UV) run uvicorn kb.main:app --host 0.0.0.0 --port 8000
 
 clean: ## 清理缓存产物
 	rm -rf .pytest_cache .mypy_cache .ruff_cache htmlcov coverage.xml

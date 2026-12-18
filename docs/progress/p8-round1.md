@@ -975,6 +975,15 @@
   `dist/` 与 `node_modules/` 走 gitignore）。本步动到三处：`router.ts`（兜底路由 + 一句注释）、
   `layout/AppShell.vue`（`NavItem` 加 `delivered`，未交付入口**禁用而不是删掉也不是留死链**）、
   `layout/PlaceholderPage.vue`（**新建**，兜底页）。
+- `tests/test_frontend_contract.py`（**新建**）：跨语言枚举对拍闸。18 族 value 集合逐族对拍
+  （17 族按枚举 + 1 族按 `AppError.code` 的 AST 扫描），外加两张名单完整性断言与一发格式自锁。
+  它是 `make test` 里**唯一读 `frontend/` 的闸**（按文本读 `.ts`，不需要 node 在场），
+  所以它**不 skip**：`enums.ts` 缺席即红——已入库的东西按缺席处理正是规矩 24 要挡的静默。
+- `Makefile` 四目标：`frontend-install`（`npm ci`）/ `frontend-build`（内含 vue-tsc 类型门）/
+  `web-dev`（5173）/ `run-web`（先建产物再同源起 8000）。`run-web` **不并进 `run`** 的理由写在该目标
+  注释里：`KB_WEB_DIST` 设了而目录不在场会装配期抛错，并进去会让「只想跑后端」那一发红在无关目录上。
+  两个本地默认值走 `?=`（`IDENTITY_SOURCE=session` / `AUTH_COOKIE_SECURE=false`），命令行与环境
+  都能盖，不做硬编码——写死在配方里会盖掉运维 `.env` 的选择。
 - 文档面四处同批：`docs/api.md` 新增 `## 同源静态面`（**章节内零 `###`**——`_HEADING` 门禁会把
   任何 `###` 当端点标题去路由树里找）；`.claude/rules/http-entry.md` 新增
   「静态挂载与 SPA fallback（P8 第一轮）」一节；`.gitignore` 补 `frontend/.vite/`；
@@ -1001,6 +1010,14 @@
   `/healthz` → **200** 探针不被抢；`/nope` → 200 壳（未登记的深链走兜底页，见下）；
   `/../pyproject.toml` → **404** 且响应体 `grep -c 'name = "kb"'` 回 **0**（穿越判据在体不在码）；
   `POST /kb` → **405**（登记为已知形状，不特修）。
+- `uv run pytest tests/test_frontend_contract.py -q` → **27 passed in 1.91s**（三件事：pytest 直跑 /
+  **不带** `--cov` / 单文件）。**反向变异跑过**：把 `RankSource.RERANKED` 的 value 改成
+  `reranked_x`（`src/kb/services/retrieval/query.py`）⇒ **`test_each_family_matches_the_backend_value_set[RANK_SOURCES]`
+  当场 1 failed / 26 passed**，`cp` 回备份后复跑回到 27 passed 且 `git status` 该文件干净——
+  这一发是本闸「有牙齿」的唯一直接证据，光看 27 全绿证不了它（两侧恰好相等时，松弛的比较写法也绿）。
+- `make run-web` 真跑一遍（`make -n` 之外的一次执行）：build 绿 → uvicorn 起在 8000 →
+  `/` `/login` 回 **200 text/html**、`/v1/nope` 回 **404 application/json**、`/healthz` **200**。
+  跑完 pkill。`make help` 渲染正常，最长目标名 `frontend-install` **恰好 16 字符**（`%-16s` 列宽的上界）。
 - `grep -rn "web_dist_from_env(" src/` → **2**（定义 + `main.py` 那一发调用；**按调用式扫**，
   裸名扫会把 `static.py` 的 `__all__` 字符串算进去，同 `password_length_issue` 那一课）。
 - `uv run alembic heads` → **`0007_auth_session (head)`**；`ls migrations/versions/` → 7 枚脚本。
@@ -1024,9 +1041,19 @@
   余下 **4** 句归 `main.py` 的第八格（**未逐句核对**，只到「该文件现量缺 0」这一层）。
 - 秒数 **154.78s**（上通 157.64s / 再上通 173.96s）——**只作现量，不作证据**。
 
+对拍闸与 Makefile 那两发落地后再取一通（同样独占工作树，`src/` 一字未动）：
+
+- **6099 passed / 26 skipped / 0 failed / 141 warnings in 174.99s**；
+  TOTAL **15757 句缺 355 / 98%**（**逐字不变**——新增的是测试文件，不进 `--cov=src/kb` 射程）。
+  passed **+27** = `tests/test_frontend_contract.py` 现量 collect **27**；skip 不变。
+- **warnings 139 → 141**，命令 / `--cov` / 范围三件事**完全相同**。这一格不作回归证据，
+  理由本册已登记过（同一份代码在两通之间量出 141 与 139 各一次）；写在这里是为了让下一次
+  比数的人不必重新发现：这一族在本仓**双向都会漂**。
+- 秒数 174.99s vs 154.78s，差额 20 秒里没有任何一句 `src/` 变化，同上不作证据。
+
 ### 4. 本步写下又被否证的句子
 
-四句，全部按「当时怎么判、现量怎么打脸、今天改成什么」登记：
+静态面那四句，全部按「当时怎么判、现量怎么打脸、今天改成什么」登记；对拍闸另有三发，排在它们之后：
 
 - **「`reserved_first_segments` 直读 `app.routes` 就够了」**——**实现照这句写完，行为面那几发锚
   全绿**，补上「保留集覆盖 `/v1`」那一发才红：fastapi 0.165.2 的 `include_router` **不扁平化**，
@@ -1045,9 +1072,38 @@
   根本没有 `Mount`。所以本步对既有闸的改动是**加判据而不是改判据**（追加注入假 dist 的第二世界），
   原计划里那句「必撞」作废。
 
+对拍闸（`tests/test_frontend_contract.py`）另登记三发**第一版红**，形状各不相同，最后一发最贵：
+
+- **「`vars(db_enums)` 里凡是 `Enum` 子类都是一族」**——红话报 `StrEnum` 未登记。根因是
+  `enums.py` 头部 `from enum import StrEnum`，于是**导入进来的**类也出现在模块命名空间里。
+  补 `cls.__module__ == db_enums.__name__`。
+- **「补了 `__module__` 就干净了」**——同发接着红，这次报 `StrValueEnum`。它是本模块**自己定义的
+  基类**，`__module__` 对得上而 `__members__` 为空。处置写成「零成员即不是族」而**不点名基类名**：
+  点名就是第二个真值源，下次有人再抽一个基类时还得回来改这里。
+- **「`AppError.code` 就是类体里的 `code = "..."`」**——报「镜像独有 `app_error`」，读起来像前端
+  多抄了一枚，实际是后端漏收：基类那一行写的是 `code: str = "app_error"`（`ast.AnnAssign`），
+  而第一版只收 `ast.Assign`。这一枚**真能下发**（任何未覆写 `code` 的子族都带着它进响应体），
+  所以漏掉它不是少对一族而是让最常被下发的那一枚永远不在射程内。改法与理由钉在
+  `tests/test_frontend_contract.py::_class_level_code` 的 docstring 里。
+
+三发共同的形状：**都绿在「数据恰好相等」之外的一侧**——前两场是集合里多了不相关的元素，
+第三场是少收了真值。若只做「正反各一次」的对拍而不做完整性断言，第三发会一路静默。
+
 另登记一处**自纠**：`.claude/rules/http-entry.md` 那一节的草稿里写过「5958 通测试」与「37 发」两处
 计数。CLAUDE.md 明写基线数不进**无闸读的活文档**（它曾自称 5926 / 98% 而同日台账已是 5958 / 97%），
 三处全部改成不计数措辞。本册第 2 槽那些带命令的数**留在这里**，因为台账就是它们的归属地。
+
+再登记一处**同族的自纠，且这一处更坏**：本步第一次提交时，四段信息里写了 `frontend/src/layout/AppShell.vue`、
+`frontend/src/api/enums.ts`、`.claude/rules/http-entry.md`、`docs/progress.md` 四个**本批根本没改**的路径，
+并附了一发 `npx vitest run → 8 passed` 的读数——**本仓今天没有 vitest**（判据
+`git ls-files | grep -c 'test\.ts$'` 现量 **0**，且 `frontend/vitest.config.ts` 不在场）。
+`git show --stat` 对拍实际内容只有三枚文件，于是整条信息 `--amend` 重写。
+形状值得记：**它不是笔误而是「把打算做的事写成了做过的事」**——四个路径恰好都是本步*计划里*要顺带改的，
+而「已实测」那一段里那发 vitest 读数带具体的毫秒数，读起来比真读数还像真读数。
+提交信息的承重面从来不是描述意图而是描述**已落盘的东西**，一旦掺进意图，下一位按它去找那一格代码
+就会得出「台账说交付了而文件里没有」——那正是本册反复要挡的静默。
+处方：提交前 `git show --stat --oneline HEAD` 与四段信息逐条对名，**已实测那一段每一条都要能指向
+本批在场文件或一条真命令的输出**，指不中就删掉那一句。
 
 ### 5. 未验 / 在册（别读成已验）
 
@@ -1055,11 +1111,18 @@
   四条**只有浏览器能答**的仍零读数：SSE 流式的分帧与 TTFB、`kb_session` cookie 的真实语义
   （HttpOnly / SameSite / 端口档位）、`?redirect=` 回跳、兜底页在 `/kb` 上是否真渲染出那句话
   而不是又一次空白。**其中第一条是问答面的本体，不是边角**。
-- **`frontend/**` 的 31 份文件今天是零闸状态**：`make lint` / `make type` / `make test`
-  三套配置都不扫它（刻意，见「纯 Python 后端」那条更正），唯一读它的是 `npm run build` 里的
-  `vue-tsc`，而**那条命令今天还没有 Makefile 目标**（属第 2 格收尾：`frontend-install` /
-  `frontend-build` / `web-dev` 三目标 + `tests/test_frontend_contract.py` 跨语言枚举对拍闸）。
-  在那之前，「前端类型正确」这句话只在有人手动跑 build 时成立。
+- **`frontend/**` 的闸今天是「有一份、覆盖面极窄」**，别把这条读成「前端有闸了」：
+  `tests/test_frontend_contract.py` 只读 `frontend/src/api/enums.ts` **一份**文件，其余 30 份
+  在 Python 侧无人读。判据两条：`grep -c '_REPO_ROOT / "frontend"' tests/test_frontend_contract.py`
+  现量 **1**（全文件只拼出一枚前端路径）；`grep -rln 'frontend' tests/*.py` 现量 **2** 份文件，
+  另一份 `tests/test_static.py` 的三处命中**不碰磁盘**（一处注释 + 两处喂给 `resolve_web_dist`
+  的字符串字面量，而它只 `Path(env_value)` 不 stat），且它在 `tmp_path` 造假 dist，不读 `frontend/`。
+  （写判据时踩到一次：先写的是 `grep -c "^from kb"`，它数的是**本文件 import 了几个 kb 模块**，
+  与「读了几份前端文件」无关。两回事，别拿它当那条的证据。）`make lint` / `make type` / `make test`
+  三套配置都不扫 `frontend/`（刻意，见「纯 Python 后端」那条更正）。
+  业务代码的唯一类型门是 `npm run build` 内含的 `vue-tsc`，而 `make frontend-build` 今天已把
+  它变成可点名入口——**但它不在 `make test` 里**，所以「前端类型正确」仍然只在有人跑过
+  `make frontend-build` 时成立，CI 侧没有这一格。
 - **兜底页是本步新加的形状，不在原计划的锚清单里**。它挡的是「`/kb` 深链一片空白」——
   而那是**静态面与路由表交界**上的形状，两边各自的锚都不覆盖：`tests/test_static.py` 只管
   「服务端回壳」，`frontend/` 没有测试。**登记为盲区**，销法要么给 vue-router 的记录集补一发
@@ -1081,6 +1144,10 @@
   **代价**：跑测试的进程若显式 export 了它，模块级 `app` 会跟着挂——那是「显式声明就照办」的另一半。
 - **`.claude/rules/web.md` 未建**（第 8 格），所以 `frontend/**` 的口径今天只散在各文件头注释里，
   **没有任何一条 `paths:` 规则会在别人改前端时加载**。这是本节最实在的一条文档债。
+  **且它已经是一处死引用而不只是「将来要建」**：`frontend/vite.config.ts` 头部注释写着
+  「口径在 `.claude/rules/web.md`」，判据 `grep -rn 'rules/web.md' frontend/ | wc -l` 现量 **1**、
+  `ls .claude/rules/web.md` 报不存在。第 8 格建它时要连**dev proxy 的同源假象**与
+  **`X-Accel-Buffering` 不被它认**这两条一起写进去，否则那条指针兑现了但内容不接住引用它的地方。
 
 ## 开册时明确不写的东西
 
