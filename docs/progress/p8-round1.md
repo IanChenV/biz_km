@@ -1446,6 +1446,101 @@
 - **`label` 档授权今天不会命中任何人**（`label_assignment` 零写者），界面上是一段警告而不是缺陷；
   这一格在页面上重写了一遍 `rules/acl.md` 的口径，**指针已挂但文案仍是第二处**，整轮闭环时并掉。
 
+## 答案正文的 markdown 渲染与两道量具的读数（2026-12-18，问答面的一格）
+
+起因是用户四条不满的第一条（「答案的 markdown 没有格式化」）。交付面是两个文件加两道量具，
+但**这一格值钱的是读数**：第 4 槽那三条否证全部出在「渲染器与净化器怎么接」上，
+而它们没有一条能在 `make test` 或 `make frontend-build` 的绿灯里露出来。
+
+### 1. 交付清单
+
+- `frontend/src/shared/markdown.ts`（新建 200 行）：全仓**唯一**的 HTML 产地。
+  次序是硬的——marked 解析 → DOMPurify 白名单 → 属性钩子加固。
+  头注释写三条取舍（不用 `USE_PROFILES` / `img` 与 `input` 不在表里 / `href` 只收绝对 http(s)）
+  与「为什么渲染只在落定之后」。
+- `frontend/src/features/chat/AnswerDoneBlock.vue`（改，现 292 行）：正文两支渲染——流式期插值 +
+  `pre-wrap`，落定后 `v-html` 且**不带** `pre-wrap`（`breaks: true` 已经发 `<br>`）；
+  新增 `.answer__markdown` 一族 `:deep()` 规则；另修一条与本格相邻的假话——
+  `stream_error` 的下半句原来是无条件那句「正文保留在上面」，而该错误完全可以赶在任何 `delta` 之前，
+  现在按「这一轮到底吐过字没有」分两支（`streamErrorHint`）。
+- 依赖 +2：`marked@15.0.12`、`dompurify@3.5.1`（`frontend/package.json` 与 `package-lock.json` 同批）。
+- `tests/test_frontend_markdown_gate.py`（新建 442 行 / **14 发**）：源码结构闸五族
+  （`v-html` 一处 / 两套依赖各一个 import 处 / 原生 DOM 写入 API 零在场 / 配置的承重格没被顺手改 /
+  两支渲染的边界）。
+- 两份量具**不落库**（沿用 `pw-read` 那一族的形状）：esbuild 把 `shared/markdown.ts` 原样打成浏览器包
+  （不改一行源码），真 Chrome 里逐载荷调用；另两份归因用的入口（只 DOMPurify / 只 marked）同性质。
+
+### 2. 判据与现量（每条都跑过）
+
+- 闸本身：`uv run pytest tests/test_frontend_markdown_gate.py -q --no-cov` → **14 passed**。
+  **13 发变异 M1…M13 存活 0**（逐发内存还原，替换式命中 ≠1 即中止）。M3 逼出了 `_statement()`
+  的按语句切法（上一格同族教训的延续），M11 / M12 / M13 钉的就是第 4 槽那三句。
+- 真浏览器载荷面（18 发）：`pwned_sum 0`、`threw []`、危险属性集**空**、
+  **跨全部载荷存活的属性名并集只有 `align` 一枚**、`page_errors 0`。载荷点名：
+  `img_onerror` / `script_tag` / `svg_onload` / `iframe` / `js_href` / `md_js_link` / `data_href` /
+  `relative_href` / `style_attr` / `class_attr` / `form_input` / `event_button` /
+  `code_fence_payload` / `inline_html_in_paragraph` / `align_pure_dompurify` / `mxss_listing` /
+  `template_math` / `empty`。
+- 同一通的富结构面：`h1 1 / strong 1 / table 1 / td 6 / ul 1 / li 2 / blockquote 1 / pre 1 / code 1`、
+  `th_align ["left","right",null]`（第三列声明是 `|---|` 无对齐，**这个 null 是对的**）、
+  `img_tags 0 / input_tags 0`、`image_placeholder_text true`、
+  外链 `{target:_blank, rel:noopener noreferrer}`、`node_count 27`。
+- **真页面 + 真服务端 + 真模型**那一通（`KB_WEB_DIST=frontend/dist` 直连档，租户 `p8web`，
+  模型 `qwen3.8-flash`，问句显式要求「二级标题 + `|:---|---:|` 表格 + 无序列表 + 一行图片语法」）：
+  `rich_nodes 1 / plain_nodes 0`——落定的回合确实换成了富文本而不是纯文本；
+  结构 `h2 1 / table 1 / th_align ["left","right"] / ul 1 / li 2`、`image_placeholder true`、
+  `child_tags [h2,table,ul,p]`；**`:deep()` 真生效**（`first_child_margin_top 0px`、
+  `list_padding_left 22px`）——这一条必须量：scoped 漏 `:deep()` 的形状是「规则静默不生效、
+  不红不响」，而样式表读不出来。时序：`ttfb 104.9ms`、31 帧、`stream_end 3223.1ms`、
+  发出到落定 `4829ms`；元信息格「令牌 入/出：864 / 103」「耗时：3104 ms」「第 1 轮 · assistant」，
+  标签「正常回答 / qwen3.8-flash」，异常账空，引用 5 条。控制台错 1 条 = `/favicon.ico` 404（在册）。
+- 接线（`rules/web.md` 判据 1）：`--sourcemap` 后磁盘自有模块 **54** / 产物 **48** /
+  差集恰为已登记六枚（`api/search.ts` + `dev/` 四枚 + `env.d.ts`），反向差集**空**
+  ⇒ `shared/markdown.ts` 真进图。`.map` 删掉后重跑，哈希回到 `index-Ca1-z0u3.js`。
+- 体积代价（`make frontend-build`，同树前后两通）：js `977.42 → 1,050.91 kB`
+  （gzip `311.96 → 338.51`）、css `8.45 → 10.37 kB`（gzip `1.88 → 2.21`）、
+  `3260 → 3263 modules`。带 `--sourcemap` 那一通是 `index-C5E3Yu_r.js` / 1,050.95 kB / gzip 338.55，
+  差额是 sourceMappingURL 注释，不构成内容漂移。
+
+### 3. 基线读数
+
+本格**不取全库基线**：工作树此刻另有两格未提交（登录页修正、worker 空转交事务），
+规矩 24 要求那一通独占。上面所有计数都是本格自己的两道量具 + 一次真页面串链。
+
+### 4. 本步写下又被现量否证的句子
+
+1. **「`new Marked({ renderer })` 就能换渲染器」——否证。** 构造后 `parser.options.renderer`
+   不是我们给的那个实例：装配点是 Parser 里的 `this.options.renderer = this.options.renderer || new _Renderer()`，
+   构造不吃这个键。界面上**不红**——marked 出默认 `<img>`，DOMPurify 按白名单把它抹掉，
+   于是图片从「一行占位文字」退化成「整行消失」，正是规矩 10 那一族。
+2. **「改成 `parser.use({ renderer: new AnswerRenderer() })` 就生效」——否证，而它本身就是上一条的修法。**
+   `use` 装载覆盖靠 `for (const prop in pack.renderer)` 遍历要覆写的键名（`lib/marked.cjs` 的 `use`），
+   而 **class 方法不可枚举**：循环体一次都不执行，`defaults.renderer` 被换成一份**默认** `_Renderer`。
+   两种错法的读数逐字相同。生效的是第三种——`use({ renderer: <对象字面量> })`，
+   marked 交出的类型名 `RendererObject` 本身就在说「这是方法表，不是 Renderer 子类」。
+   本格直到真浏览器读出 `image_placeholder_text` 由 `false` 翻成 `true` 才算收口。
+3. **「`ALLOWED_ATTR` 收了 `align`，表格对齐就保住了」——否证。**
+   `ALLOWED_URI_REGEXP` 不是 href 专用格：DOMPurify 的 `_isValidAttribute` 在「名字过白名单」之后，
+   对**不在 `URI_SAFE_ATTRIBUTES` 里的属性一律拿这枚正则去匹配属性的值**。
+   于是收紧成 `^https://` 会把 `align="left"` / `colspan` / `rowspan` / `start` 一起判死
+   （`title` 幸存，因为它本来就在 URI-safe 默认表里）。逐轴 bisect（真 Chrome，DOMPurify 3.5.1，
+   同一份 `<th align="left">`）：不带该正则 **活** → 带上 **死** → 带上且 `ADD_URI_SAFE_ATTR` 四枚 **活**，
+   而同一份配置下 `href="/rel"` 与 `href="javascript:…"` 仍被摘干净。
+   **修法是声明哪些属性不带协议，不是放松那枚正则**（放松等于把第 3 条裁决一起丢掉）。
+   症状值得记：表格对齐整族丢失，而「后端没回对齐」与「我们把对齐判死了」在界面上逐字同形。
+
+### 5. 未验 / 在册
+
+- **「净化器真挡得住某个载荷」至今没有闸**，只有带日期的真浏览器读数；`make test` 里那 14 发读的是
+  源文本结构。与「帧形对拍首轮不引 vitest」是同一格已登记的盲区，收口要一档真跑浏览器的常驻测试。
+- **marked 与 dompurify 全在首屏 chunk**（+73 kB 原始 / +26 kB gzip）。唯一消费者是答案块，
+  理论可按需切；本轮不做——要先有「首屏只登录不问答」的读数支撑，否则是给没测过的轴上旋钮。
+- 引用角标在真页面上仍是**纯文本** `[3]`（模型原样发的，markdown 不认它是上标）。
+  要做成角标得加一条 marked 扩展，而其语义归生成侧裁（`rules/generation.md` 引用角标那一节），
+  不在本格顺手定。
+- `/favicon.ico` 404 是那唯一一条控制台错误（在册，属静态面那一格）。
+- 富文本的**长文**性能未量：落定后一次性解析，500 字符与 5,000 字符的差异没有读数。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。
