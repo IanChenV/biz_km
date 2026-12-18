@@ -38,6 +38,14 @@ export const JOB_STATUSES = ['pending', 'running', 'succeeded', 'failed', 'cance
 /** `src/kb/db/models/enums.py:PrincipalType`。`label` 一档的写端至今零生产者（`label_assignment` 无写者）。 */
 export const PRINCIPAL_TYPES = ['user', 'department', 'label', 'everyone'] as const;
 
+/**
+ * `src/kb/services/acl/grants.py:GrantResult`，即授权写端回执的 `result`。
+ *
+ * 它不在 `enums.py`（不是库列，是一次写操作的**前态**分类），但界面按它分派话术，
+ * 所以照同样纪律进对拍表。四值全是 200——`absent` 不是失败，别按错误渲染。
+ */
+export const GRANT_RESULTS = ['created', 'already', 'revoked', 'absent'] as const;
+
 /** `src/kb/db/models/enums.py:KnowledgeBaseStatus`。归档库仍在列表里。 */
 export const KB_STATUSES = ['active', 'archived'] as const;
 
@@ -89,6 +97,7 @@ export type VersionStatus = (typeof VERSION_STATUSES)[number];
 export type JobKind = (typeof JOB_KINDS)[number];
 export type JobStatus = (typeof JOB_STATUSES)[number];
 export type PrincipalType = (typeof PRINCIPAL_TYPES)[number];
+export type GrantResult = (typeof GRANT_RESULTS)[number];
 export type KbStatus = (typeof KB_STATUSES)[number];
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 export type RankSource = (typeof RANK_SOURCES)[number];

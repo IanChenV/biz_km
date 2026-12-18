@@ -1256,6 +1256,196 @@
 - **`make frontend-build` 不在 `make test` 里**（同上通登记的形状）：本步的 vue-tsc 绿只在有人跑过
   那条命令时成立，CI 侧没有这一格。
 
+## 管理端三面、接线与替身值域对拍的读数（2026-12-18，界面本体第 4、5、6 格）
+
+### 1. 交付清单
+
+**状态词按本册口径**：三面全部只到**替身级**——没有一次真服务端读数，也没有一次真浏览器读数。
+
+- **知识库面**（`frontend/src/features/kb/`，新建三枚）：`KbListPage.vue` 332 行 / `KbForm.vue` 297 /
+  `useKbList.ts` 111。升序游标（`after_id`）与文档面的降序族**刻意不共用实现**。
+- **文档面**（`frontend/src/features/documents/`，新建八枚）：`DocListPage.vue` 296 /
+  `DocDetailPage.vue` 392 / `UploadDialog.vue` 376 / `AclPage.vue` 104 / `AclPanel.vue` 542 /
+  `useDocList.ts` 132 / `useAclSubjects.ts` 106 / `useSoftDelete.ts` 92。
+- **授权面**（`AclPanel.vue`）：账面整表升序无「读更多」；四种 `result` 各有分支；认不出的值原样显示；
+  409 那一支留「按编号撤销」的窄入口（读不出来时它是唯一坐标来源，而处置恰恰是撤销那一条）。
+- **作业族**（`frontend/src/features/jobs/`，新建三枚）：`useJobProgress.ts` 127 / `jobTone.ts` 76 /
+  `JobStatusTag.vue` 66。详情面按 `job_id` 轮询，列表面**不轮询**（列表行没有状态可渲染）。
+  `jobTone.ts` 在本步内改过一版：删掉五枚后端从不发射的状态名（第 4 槽首条），四枚集合重排为
+  `pending`+`running` / `succeeded`+`ready` / `failed`+`rejected`+`canceled` / `parsing`+`indexing`，
+  头注释改成「状态串的真值只允许来自 `JobStatus` 与 `VersionStatus` 两族，判据在
+  `tests/test_frontend_values_contract.py`」——**要加一档得先去后端加成员**。
+- `frontend/src/shared/format.ts`（新建 71 行）：字节 / 时刻 / 比率的展示投影，纯函数。
+- `frontend/src/dev/projections.ts`（新建 319 行）+ `dev/fixtures.ts`（重写）+ `dev/world.ts`（改）：
+  替身应答表按后端源码现量修正（见第 4 槽前两发），回执投影集中到 `grantWriteBody` 一处。
+- **接线**：`router.ts` 补 `kb` / `documents` / `documents/:documentId` / `documents/:documentId/acl`
+  四条子路由（登记在兜底之前），`AppShell.vue` 两枚入口 `delivered: true`，
+  `PlaceholderPage.vue` 的口径由「本轮还没交付」改成「不在已交付的六面里」并列齐六面。
+- **类型通路收敛**：`shared/selectValue.ts` 更名为 `shared/fieldValue.ts`，拆出
+  `nullableSelectValue` 与 `nullableInputNumberValue`（两枚控件值域不同形），判定共用一支 `positiveId`。
+  三名消费者（`UploadDialog.vue` / `AclPanel.vue` / `DocListPage.vue`）同批改道。
+- `frontend/src/api/acl.ts`：`result` 改用 `enums.ts:GrantResult`、`grant_id` 改可空、
+  `GRANT_WRITABLE_TYPES` 由 `PRINCIPAL_TYPES` **减**出来（不另写名单）；`api/enums.ts` 新增
+  `GRANT_RESULTS`；`api/envelope.ts` 的 `Meta` 键集按现量四键收窄。
+- **三道新闸**（都是「读源码文本」型，不执行替身、不起浏览器）：
+  `tests/test_frontend_stub_contract.py` 724 行 / **39 发**（替身 ↔ `docs/api.md` ↔ 后端 AST 的**键集**对拍）；
+  `tests/test_frontend_stub_values.py` 322 行 / **11 发**（授权回执的**枚举值 ↔ 后端真值源**，
+  补的是「键对、值错」那一族——键集闸结构上读不出 `created` 与 `revoked` 的区别）；
+  `tests/test_frontend_values_contract.py` 526 行 / **38 发**（**调用点字面量** ↔ 后端真值：
+  14 张译名池**全等**、8 枚字面量集合**子集**、六处分派点**逐文件登记**、五帧覆盖**恰等**）。
+  它立的是一个 TS 结构上看不见的家族：`shared/labels.ts` 的池声明成
+  `Readonly<Record<string, string>>`（不是 `Record<JobStatus, string>`），于是**没有穷尽性检查**，
+  少一档 / 多一档 / 键名打错一个字母在 `vue-tsc` 与 `vite build` 上双双绿，而 `render()` 的宽进兜底
+  会把它们演成「原样显示」。强制力只来自**双向登记表**：新写一张表而没登记，闸当场红。
+  六发变异全部**内存态**（每个判定函数直接吃源码文本），另有一发把六枚判定在未变异的源码上重跑一遍
+  并要求全绿——否则「判定自己坏了」会让变异闸变成空转。
+- `tests/test_frontend_contract.py`：注册 `GRANT_RESULTS`（真值源是
+  `src/kb/services/acl/grants.py:GrantResult`，**不是** `db/models/enums.py`——跨语言枚举闸第一次
+  吃到服务层枚举，`_truth_classes()` 与 `PYTHON_TRUTH` 两处同批）。
+- 文档面：`.claude/rules/http-entry.md` 里 `meta` 那句假话当场改口（旧句称有 `total` / `page_size`，
+  现量全仓零发射点）；新建 `.claude/rules/web.md`（四节：为什么界面只认判据不认绿灯 / 契约九格 /
+  控件层三个边界 / 静态挂载与部署形状的两个假象 + 替身层），末节随第四道闸改写；
+  `CLAUDE.md` 索引表加一行指向它、「常用命令」补 `make frontend-install` / `frontend-build` / `web-dev`、
+  「现状」段删掉「登录页形状未裁」那句（已裁且已落地）并新增一条**「界面只到替身级」**。
+
+### 2. 判据与现量（每条都跑过）
+
+- `make frontend-build` → **绿**（内含 `vue-tsc --noEmit -p tsconfig.app.json`）。**本步末态**（即
+  `jobTone.ts` 删五枚之后重跑那一通）产物 `dist/index.html` **0.59 kB / gzip 0.44**、
+  css **8.45 kB / gzip 1.88**、js `index-BUuekipG.js` **977.42 kB / gzip 311.96**、
+  `3260 modules transformed`、`built in 3.27s`。
+  删五枚之前那一通是 **977.47 / 311.99**（模块数不变——死分支不额外进图）；
+  上一格未接线时是 651.82 / 215.37、3224 modules——**增量就是四面真正进图**。
+- **「页面已接线」的判据是产物的模块清单，不是 build 退出码**：
+  `npx vite build --sourcemap` 后读 `dist/assets/*.js.map` 的 `sources`，自有模块 **27 → 47**，
+  `KbListPage` / `DocListPage` / `DocDetailPage` / `AclPage` / `AclPanel` 逐枚在场；
+  再取「磁盘自有模块 − 产物自有模块」的差集，**本步末态复跑现量 磁盘 53 / 产物 47 / 差 6 枚**：
+  `api/search.ts`（**零消费方**，见第 5 槽）+ `dev/` **四枚**（`bypass` / `fixtures` / `projections` /
+  `world`，`main.ts` 的 `import.meta.env.DEV` 动态 import 被摇掉——这正是上一格「替身不进生产包」
+  那句的**产物级复核**）+ `env.d.ts`（环境声明文件，**结构上不可能进图**，不许读成「未接线」）。
+  反向差集（产物 − 磁盘）**空**。探针已清场：`.map` 删掉后连跑两通 `make frontend-build`
+  哈希逐字回到 `index-BUuekipG.js` / `index-BxHxbJC6.css`（`--sourcemap` 那一通本身是
+  `index-DEJLMqFI.js`，差一枚 sourceMappingURL 注释，不构成内容漂移）。
+- **双字标签这一族没有门守着，且它的必要性是反向证出来的**：临时在 `JobStatusTag.vue` 插一枚野标签
+  `<a-bogu-spline />` ⇒ **`make frontend-build` 仍然全绿**、`components.d.ts` **不登记它**
+  （`AntDesignVueResolver` 只解析认识的名单），而「用过的 `a-*` 标签 ↔ 已登记组件」的集合差
+  **当场抓到 `ABoguSpline`**。撤掉探针后现量 **registered 23 / used 23 / 两个方向差集皆空**。
+  判据（可直接复跑）：
+  `python3 -c` 抽 `components.d.ts` 的 `^    A\w+:` 与 `frontend/src/**/*.vue` 的 `<a-[a-z-]+`，
+  按 PascalCase 归一后取双向差。
+- 四道对拍闸 + 装载纪律闸单跑（三件事：pytest 直跑 / **不带** `--cov` / 单文件）。
+  **本步末态那一通**（`jobTone.ts` 改动之后）：`tests/test_frontend_contract.py` **28 passed in 2.19s**、
+  `tests/test_frontend_stub_contract.py` **39 passed in 0.33s**、
+  `tests/test_frontend_stub_values.py` **11 passed in 0.26s**、
+  `tests/test_frontend_values_contract.py` **38 passed in 2.72s**、
+  `tests/test_frontend_dev_seam.py` **9 passed in 0.20s**；五份合跑 **125 passed in 3.96s**。
+  本步更早那一通同三份的 passed 数逐字不变（11 / 39 / 28），秒数差 0.02–0.10s——
+  **计数守恒、秒数漂移**，按规矩 24 后者不作证据。
+- 值域闸的**变异复现**用的就是本步真修的两发现场：把 `revokeGrant` 成功支写回 `created` → 红；
+  把 `absent` 支写成回显 `grant_id` → 红。另三发挡现量本身坏掉（读不到分支 / 归属错 / 计算式 result）。
+- `make lint` → **All checks passed!**；`make type` → **Success: no issues found in 200 source files**
+  （与上通同数——本步零 `src/` 改动，只有 `tests/` 与 `frontend/`）。
+- **规矩 25 的三形状复扫**（`.py:NN` / `.md:NN` / 裸 `:NNN`，同时跑）对本步新建与改动的
+  `rules/web.md`、本节、`frontend/src/**` 全部 **0 命中**。全库扫下来剩两类：本册更早那节里
+  `core/errors.py:134` 两枚（**是上一格判据命令的一部分，按「旧读数留到整轮闭环再改」不动**），
+  以及 `tests/test_frontend_*.py` 里的 `[:40]` 一类 Python 切片（裸冒号判据的已知假阳性，
+  且 `tests/` 不在规矩 25 的射程清单里）。
+
+### 3. 基线读数（规矩 24）
+
+`make test-cov` 两通（带 `--cov` / 全库）——**「独占」指测量期间不落改动，不是指树干净**：
+两通各跑在 19 / 23 项 `git status --short` 之上，且末态那通**跑前跑后 `git status --short` 逐字节相同**
+（判据：两份输出各落临时文件后 `diff`，空 = 测量期间零改动落树），Δ 归因靠逐文件 collect 数：
+
+- **本步内第一通 6159 passed / 26 skipped / 141 warnings in 156.62s**；TOTAL **15757 句缺 355 / 98%**
+  （覆盖率行从**同一次** `.coverage` 用 `uv run coverage report` 读出，不是第二通测量）。
+- **末态通 6197 passed / 26 skipped / 141 warnings in 172.78s**；TOTAL **15757 句缺 355 / 98%**
+  逐字不变——本步零 `src/` 改动，新增的三份文件全在 `tests/`，覆盖率一个字也不该动，它确实没动。
+- 链条：上一格 **6108** → 6159（Δ **+51** = `test_frontend_stub_values.py` 11 +
+  `test_frontend_stub_contract.py` 39 + `test_frontend_contract.py` 参数表新增 `GRANT_RESULTS` 一格 1）
+  → **6197**（Δ **+38** 全部归 `tests/test_frontend_values_contract.py`，现量 collect **38**）。
+  skip **26 不变**（三道新闸都不碰服务端门控）。
+- 上一通（开发期旁路那格）带 `--cov` 是 **141 warnings**，本步两通也是 **141**；同批的不带 `--cov` 那通
+  本步**未取**（上一格取到 86），所以跨格比 warnings 依旧不构成证据——按既有口径，两个数只在
+  「同命令 + 同 `--cov` + 同范围」内可比。
+- 秒数 156.62s / 172.78s / 2.90s / 3.15s 只作现量，不作证据（同一棵末态树连跑五份闸
+  3.96s 与 3.85s 两通，计数都是 125）。
+
+### 4. 本步写下又被否证的句子
+
+- **`features/jobs/jobTone.ts` 的头注释自称「覆盖 `JobStatus` 六员加版本侧那一档」，四枚集合里躺着
+  五枚后端从不发射的名字**：`queued` / `waiting` / `chunking` / `embedding` / `discarded`。
+  现量（2026-12-18，带引号字面量扫 `src/kb` 与 `docs/api.md`）**零命中**。它们的坏形状不是崩溃而是
+  **永不命中**——`Set.has()` 对空集与对死成员同样安静，所以行为一字未变（本步重跑 build 的模块数
+  3260 不变即此），坏的是**读代码的人**：他会把「界面上没出现这一档」读成后端的说法。
+  这条直接立项了第四道闸，也否证了我自己在闸立项前写的那句「枚举镜像闸已钉住值域」——
+  `tests/test_frontend_contract.py` 只吃 `api/enums.ts` **一枚文件**，`shared/labels.ts` 的十四张池
+  与 `jobTone.ts` 的四枚集合**全在它的射程之外**。
+- **「差集 6 枚 = `api/search.ts` + `dev/` 五枚」这句是本步早先写下的，复跑否证**：`dev/` 只有
+  **四枚**（`bypass` / `fixtures` / `projections` / `world`），第六枚是 `env.d.ts`——
+  它是环境声明，**结构上不可能进构建图**，把它记成「未接线」就是把判据写成会自己长假阳性的形状。
+  同一次复跑还暴露了 sourcemap 探针自身的写法坑：`sources` 的路径相对 `dist/assets/`（`../../src/...`），
+  按 `../src/` 前缀抽会得到**产物自有模块 0**（我第一次就量到这个 0）。
+- **`api/acl.ts` 初稿把 `result` 抄成 `'created' | 'already' | 'absent' | 'conflict'`，且
+  `grant_id: number` 不可空**——两句都错：真值源 `services/acl/grants.py:GrantResult` 四档含
+  `revoked` 不含 `conflict`（`conflict` 是 GET 整列 409 的**错误码**，从不出现在 `result` 里），
+  而 `absent` 回 `None`（「没有行可给」）。错法的后果不是编译失败而是**语义**：撤销成功落进
+  「认不出的分支」，而回显请求 id 会让人以为库里真有一条。
+- **替身 `revokeGrant` 成功支回了 `created`、不存在支回显了入参 `grant_id`**——两处都是
+  「键集完全合法、值域是假的」。`tests/test_frontend_stub_contract.py` **通读这两发仍然全绿**，
+  因为它比的是键名。这一发直接立项了 `test_frontend_stub_values.py`。
+- **「菜单已解禁 + `make frontend-build` 全绿」不等于页面进了构建图**：`router.ts` 磁盘上原本只有
+  `/login`、`/chat`、兜底三条，四面从未登记，而 `AppShell.vue` 已把两个入口标 `delivered: true`。
+  症状恰好是最坏的一种——入口亮着、点进去由兜底页如实说「这一格不在已交付的界面里」，
+  **不红，只误导**。根因是 `vue-tsc` 按项目文件类型检查、**不看导入图**，未接线的页面在类型门里恒绿。
+  判据换成产物 `sources` 差集（第 2 槽）。
+- **「产物里 0 处 `resolveComponent` ⇒ 运行期组件解析正常」这条推理不成立**：压缩会重命名该绑定，
+  且 esbuild 默认 `charset: 'ascii'` 把非 ASCII 转义，于是**在 dist 里 grep 中文哨兵串恒 0**——
+  两个 0 都是工具的产物而不是事实。要用 sourcemap 的 `sources` 或哈希比对。
+- **野双字标签在两道门上是绿的**（上一格与本格的「antd 按需引入」叙述都默认了它会红）：
+  `components.d.ts` 带 `@ts-nocheck`，`AntDesignVueResolver` 对认不出的名字**不解析也不报错**，
+  构建照过。所以自动引入这一族**没有类型门保护**，只有集合差判据。
+- **`a-input-number` 的 `v-model:value` 绑不上 `number | null`**（TS2322），而**把 null 摆进计算属性
+  的类型也绑不上**（同一枚 TS2322）：它的 `value` prop 声明是 `ValueType | undefined`（不含 null），
+  但运行时清空真会回 null。第一版为此返回 `string | number | null | undefined` 再红一次。
+  最终形状 = 读侧按声明、写侧按行为，`positiveId` 收 `unknown`。
+- **`cancel-button-props` 塞 `style` → TS2353**：`ButtonProps` 声明里没有 `style` 格（样式走 attrs 合并，
+  props 字面量却按声明逐个校验）。改 `#footer` 插槽自摆两枚按钮。
+  ——本条初稿给的理由是「`display:none` 的按钮仍占可聚焦位」，**那是没核的断言，已删**，
+  换成真正触发它的那发编译错。
+- **`grantRowOf` 第一版形参写 `Record<string, unknown>`** → TS2352（四枚必填属性缺失 ⇒ 重叠不足），
+  必须走 `unknown` 再收。顺带把「不把 `any` 引回源码」这条落成了具体的报错码。
+- 计划里「`shared/selectValue.ts` 一处换算够两枚控件」不成立：两枚控件值域不同形，
+  一个函数两种语义会逼调用方猜，故拆两名并更名模块。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **真 MySQL / 真栈一档仍未跑**，前置四条一字未变（Docker Desktop 未起、`.env` 两键须用户写、
+  升 `kb` 主库到 head 或新建隔离库**要用户明说**、`make bootstrap` 要 tty + getpass）。
+  **界面到今天为止没有一次真浏览器读数**：`make web-dev` 与 dist 直连两档都没走过，
+  dev proxy 下的同源假象与 SSE TTFB 档位差（`rules/web.md`）仍只是口径。
+- **`frontend/src/api/search.ts`（57 行）零消费方**——本步产物差集现量。它是 `POST /v1/search`
+  的手写客户端，而六面里没有检索面（用户裁的射程）。**未裁**：留给后续轮还是删掉；
+  现在它只被 `vue-tsc` 检查、不被任何通路消费，也就不被任何运行期事实证过。
+- **四道闸全是「读源码文本」型**：不执行替身、不起浏览器、不比运行期响应。
+  键序、大小写、嵌套层级这类「形状合法但内容漂」的漂移读不出来；
+  `components.d.ts` 与页面标签的集合差**今天是台账判据，不是 Python 闸**（它依赖 gitignored 的
+  `frontend/dist` 与 node 在场，同 `tests/test_static.py` 不读 dist 的那条口径）。
+- **第四道闸自己的三道天花板**（写下来免得下一格把它读成值域总闸）：
+  它只比**键与成员**，不比**译名内容**——`JOB_STATUS_LABELS` 把 `pending` 翻成「排队中」还是「进行中」
+  后端没有真值源可比，那是文案评审的事；它证的是「字面量 ∈ 后端枚举」，**不证「该分支运行期会走到」**
+  （本步那五枚死成员恰好两头都满足：成员合法地不存在，分支存在但永不命中）；
+  集合的**归属**逐文件点名，一张新池放错目录就等于没登记——红话会说是没登记，不会说是放错了。
+- **`make frontend-build` 不在 `make test` 里，也没有 CI**：本步的 vue-tsc 绿只在有人跑过那条命令时成立。
+- **`AclPanel.vue` 542 行**超出 200–400 的建议带（未超 800 硬线）。拆分候选是它自带的三节：
+  加票表单 / 账面表 / 409 的按编号撤销。本步不拆，登记为下一格。
+- **语雀同款样式仍是用户推迟的一笔**：四面继续沿用 `rgba(0, 0, 0, 0.45/0.55/0.65)` 硬编码色，
+  与 `shared/theme.ts` 的 token 化是同一在册债的两个面。
+- **名册管理界面不在本轮射程**（授权面只吃名册只读下拉，且下拉封顶第一页），属「范围不是遗漏」；
+  后端侧部门**只能建**（无改写、无删除通路）这件事本步一个字未动。
+- **`label` 档授权今天不会命中任何人**（`label_assignment` 零写者），界面上是一段警告而不是缺陷；
+  这一格在页面上重写了一遍 `rules/acl.md` 的口径，**指针已挂但文案仍是第二处**，整轮闭环时并掉。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。

@@ -1,21 +1,47 @@
 // 替身世界的**应答表**：把 `client.ts` 的缝翻译成一条条假信封。
 //
-// 只有一条硬要求：每枚应答的键集与 `docs/api.md` 的字段表逐字对齐。这条不是洁癖——
-// 界面读的是这些键，若替身多给一格（比如给列表行塞上 `status`），页面就会写出一段
-// 「真服务端拿不到」的代码，而它在 DEV 下全绿、上线后恒空。**替身比后端宽松，
-// 是比没有替身更坏的事**。所以下面每一处 `data` 都是按文档表手抄的窄对象，
-// 世界实体（`world.ts`）里多出来的格子一律不外发。
+// 键集不住在这里，住在 `projections.ts`。本文件只做三件事：判定（哪个路径哪个方法走哪一支）、
+// 状态推进（写端改 `world`）、以及把投影塞进信封。分开是有闸读的形状——
+// `tests/test_frontend_stub_contract.py` 逐枚构造器对拍 `docs/api.md` 的字段表，
+// 并钉「本文件里每一处 `ok(...)` 的第一参必须是一枚已登记的投影构造器」。
+// 于是「替身多给一格」这件事在文本层就不可能：这里压根没有能给出键的地方。
 //
 // 未命中的路径回 `null`（放行到真 fetch）并登记进 `devModeState.gaps`：
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
-// 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、`POST /v1/auth/login`、
-// `POST /v1/auth/logout`、知识库四枚、文档四枚、授权三枚、`GET /v1/jobs/{job_id}`、
-// 名册读端两枚。小节名见 `docs/api.md` 的同名章节。
+// 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、鉴权两枚、知识库四枚、文档四枚、
+// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚。小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
 import type { Meta } from '../api/envelope';
 import { declareDevGap } from '../shared/devMode';
+import {
+  aclListBody,
+  aclGrantRow,
+  ascPageMeta,
+  deleteBody,
+  departmentListBody,
+  departmentRow,
+  descPageMeta,
+  docDetailBody,
+  docListBody,
+  docListRow,
+  grantWriteBody,
+  jobBody,
+  kbDetailBody,
+  kbListBody,
+  kbListRow,
+  kbWriteBody,
+  loginBody,
+  logoutBody,
+  problemEntry,
+  problemsMeta,
+  uploadBody,
+  userListBody,
+  userRow,
+  whoamiBody,
+  type UploadReads,
+} from './projections';
 import {
   DEV_WHOAMI,
   SEED_TIME_NEW,
@@ -24,6 +50,7 @@ import {
   world,
   type WorldDocument,
   type WorldJob,
+  type WorldKb,
 } from './world';
 
 /** 与后端同源的两个数：`UPLOAD_MAX_BYTES` 默认 20MiB、文档列表 `page_size` 上界 100。 */
@@ -32,13 +59,25 @@ const DOCUMENTS_PAGE_SIZE_MAX = 100;
 const KB_SLUG_MAX = 128;
 /** 受理层写下的常量，不是从库里读回来的状态（`docs/api.md`「POST /v1/documents」字段表）。 */
 const ACCEPTED_VERSION_STATUS = 'parsing';
+/** 替身令牌。与 `bypass.ts` 装进去的那一枚必须是同一个串，否则界面会演「本机与服务端不匹配」。 */
+const DEV_CSRF_TOKEN = 'dev-csrf-token-not-a-secret';
+/** 去重那一支的摘要串：形状与真 sha256 同（64 位十六进制），值本身不承重。 */
+const DEV_DEDUP_SHA256 = 'dev00000000000000000000000000000000000000000000000000000000000dedup';
 
 function ok(data: unknown, meta?: Meta): DevResponse {
-  return { status: 200, envelope: meta === undefined ? { success: true, data } : { success: true, data, meta } };
+  return {
+    status: 200,
+    envelope: meta === undefined ? { success: true, data } : { success: true, data, meta },
+  };
 }
 
 function fail(status: number, code: string, message: string, meta?: Meta): DevResponse {
   return { status, envelope: { success: false, error: { code, message }, meta } };
+}
+
+/** 422 的统一出口：话术恒「提交的内容未通过校验」，逐字段原因只在 `meta.problems` 里。 */
+function invalid(problems: ReturnType<typeof problemEntry>[]): DevResponse {
+  return fail(422, 'validation_failed', '提交的内容未通过校验', problemsMeta(problems));
 }
 
 function num(value: unknown, fallback: number): number {
@@ -52,6 +91,12 @@ function intOrNull(value: unknown): number | null {
   }
   const parsed = Number(value);
   return Number.isInteger(parsed) ? parsed : null;
+}
+
+/** 取末元素的游标坐标：空页 ⇒ null（后端同口径，`has_more` 由多取一行判出）。 */
+function lastId<Row>(rows: readonly Row[], idOf: (row: Row) => number): number | null {
+  const last = rows[rows.length - 1];
+  return last === undefined ? null : idOf(last);
 }
 
 function bodyOf(request: DevRequest): Record<string, unknown> {
@@ -79,50 +124,6 @@ function deriveSlug(name: string): string {
     return ascii.slice(0, KB_SLUG_MAX);
   }
   return `kb-${digestSuffix(name)}`;
-}
-
-// 各端点的字段表窄投影。多一格就是替身在替后端撒谎。
-
-function kbListRow(row: { knowledge_base_id: number; name: string; slug: string; status: string }) {
-  return {
-    knowledge_base_id: row.knowledge_base_id,
-    name: row.name,
-    slug: row.slug,
-    status: row.status,
-  };
-}
-
-function kbDetail(row: (typeof world.kbs)[number]) {
-  return {
-    ...kbListRow(row),
-    description: row.description,
-    profile_id: null,
-    document_count: world.documents.filter((doc) => doc.kb_id === row.knowledge_base_id).length,
-  };
-}
-
-function docListRow(row: WorldDocument) {
-  return {
-    document_id: row.document_id,
-    kb_id: row.kb_id,
-    title: row.title,
-    created_at: row.created_at,
-    updated_at: row.updated_at,
-  };
-}
-
-function jobBody(row: WorldJob) {
-  return {
-    job_id: row.job_id,
-    kind: row.kind,
-    status: row.status,
-    attempts: row.attempts,
-    max_attempts: row.max_attempts,
-    run_after: row.run_after,
-    finished_at: row.finished_at,
-    document_id: row.document_id,
-    version_id: row.version_id,
-  };
 }
 
 /** 替身的作业推进：同一枚 id 每读一次走一格，到终态就停（与「轮询到终态即停」互为见证）。 */
@@ -169,7 +170,10 @@ function respondKnowledgeBases(method: string, path: string, request: DevRequest
       return fail(404, 'not_found', '知识库不存在');
     }
     if (method === 'GET') {
-      return ok(kbDetail(row));
+      const documentCount = world.documents.filter(
+        (doc) => doc.kb_id === kbId && !world.deletedDocumentIds.has(doc.document_id),
+      ).length;
+      return ok(kbDetailBody(row, documentCount));
     }
     if (method === 'PUT') {
       return updateKb(row.knowledge_base_id, request);
@@ -189,12 +193,8 @@ function listKbs(request: DevRequest): DevResponse {
   const page = sorted.slice(0, pageSize);
   const hasMore = sorted.length > pageSize;
   return ok(
-    { knowledge_bases: page.map(kbListRow) },
-    {
-      page_size: pageSize,
-      has_more: hasMore,
-      next_after_id: hasMore ? page[page.length - 1]?.knowledge_base_id ?? null : null,
-    },
+    kbListBody(page.map(kbListRow)),
+    ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.knowledge_base_id) : null),
   );
 }
 
@@ -202,33 +202,22 @@ function createKb(request: DevRequest): DevResponse {
   const body = bodyOf(request);
   const name = String(body.name ?? '').trim();
   if (name === '' || name.length > 200) {
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'name', reason: name === '' ? 'missing' : 'too_long' }],
-    });
+    return invalid([problemEntry('name', name === '' ? 'missing' : 'too_long')]);
   }
   const givenSlug = body.slug === undefined || body.slug === null ? '' : String(body.slug).trim();
   if (givenSlug !== '' && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(givenSlug)) {
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'slug', reason: 'pattern' }],
-    });
+    return invalid([problemEntry('slug', 'pattern')]);
   }
   const slug = givenSlug === '' ? deriveSlug(name) : givenSlug;
   const hit = world.kbs.find((row) => row.slug === slug);
   if (hit !== undefined) {
     // 同名 ⇒ 重放，走 `already`；异名 ⇒ 409 `conflict`，且 message 里给的是**被占用的那个标识**。
     if (hit.name === name) {
-      return ok({
-        result: 'already',
-        knowledge_base_id: hit.knowledge_base_id,
-        name: hit.name,
-        slug: hit.slug,
-        description: hit.description,
-        status: hit.status,
-      });
+      return ok(kbWriteBody('already', hit));
     }
     return fail(409, 'conflict', `标识「${slug}」已被占用`);
   }
-  const created = {
+  const created: WorldKb = {
     knowledge_base_id: Math.max(0, ...world.kbs.map((row) => row.knowledge_base_id)) + 1,
     name,
     slug,
@@ -236,23 +225,14 @@ function createKb(request: DevRequest): DevResponse {
     description: body.description === undefined || body.description === null ? null : String(body.description),
   };
   world.kbs = [...world.kbs, created];
-  return ok({
-    result: 'created',
-    knowledge_base_id: created.knowledge_base_id,
-    name: created.name,
-    slug: created.slug,
-    description: created.description,
-    status: created.status,
-  });
+  return ok(kbWriteBody('created', created));
 }
 
 function updateKb(kbId: number, request: DevRequest): DevResponse {
   const body = bodyOf(request);
   // 三格全必填：少一格真后端是 422，替身跟着报 422，才挡得住「界面忘了带 description」这种写法。
   if (typeof body.name !== 'string' || !('description' in body) || typeof body.status !== 'string') {
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'body', reason: 'missing_required' }],
-    });
+    return invalid([problemEntry('body', 'missing_required')]);
   }
   const row = world.kbs.find((item) => item.knowledge_base_id === kbId);
   if (row === undefined) {
@@ -262,11 +242,11 @@ function updateKb(kbId: number, request: DevRequest): DevResponse {
   const description = body.description === null ? null : String(body.description);
   const status = body.status;
   if (row.name === name && row.description === description && row.status === status) {
-    return ok({ result: 'unchanged', ...kbListRow(row), description: row.description });
+    return ok(kbWriteBody('unchanged', row));
   }
-  const updated = { ...row, name, description, status };
+  const updated: WorldKb = { ...row, name, description, status };
   world.kbs = world.kbs.map((item) => (item.knowledge_base_id === kbId ? updated : item));
-  return ok({ result: 'updated', ...kbListRow(updated), description: updated.description });
+  return ok(kbWriteBody('updated', updated));
 }
 
 function respondDocuments(method: string, path: string, request: DevRequest): DevResponse | null {
@@ -282,7 +262,7 @@ function respondDocuments(method: string, path: string, request: DevRequest): De
       return fail(404, 'not_found', '文档不存在');
     }
     if (method === 'GET') {
-      return ok({ ...row });
+      return ok(docDetailBody(row));
     }
     if (method === 'DELETE') {
       return deleteDoc(docId);
@@ -308,13 +288,9 @@ function listDocs(request: DevRequest): DevResponse {
   const page = pool.slice(0, pageSize);
   const hasMore = pool.length > pageSize;
   return ok(
-    { documents: page.map(docListRow) },
-    {
-      page_size: pageSize,
-      has_more: hasMore,
-      // 末页也给游标（照它再发一发拿到的是空页），只有空页才 null。
-      next_before_id: page.length === 0 ? null : page[page.length - 1]?.document_id ?? null,
-    },
+    docListBody(page.map(docListRow)),
+    // 末页也给游标（照它再发一发拿到的是空页），只有空页才 null。
+    descPageMeta(hasMore, lastId(page, (doc) => doc.document_id)),
   );
 }
 
@@ -326,14 +302,10 @@ function uploadDoc(request: DevRequest): DevResponse {
   const kbId = intOrNull(form.get('kb_id'));
   const file = form.get('file');
   if (kbId === null || kbId <= 0) {
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'kb_id', reason: 'not_a_positive_integer' }],
-    });
+    return invalid([problemEntry('kb_id', 'not_a_positive_integer')]);
   }
   if (!(file instanceof File)) {
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'file', reason: 'missing' }],
-    });
+    return invalid([problemEntry('file', 'missing')]);
   }
   const kb = world.kbs.find((row) => row.knowledge_base_id === kbId);
   if (kb === undefined) {
@@ -354,19 +326,24 @@ function uploadDoc(request: DevRequest): DevResponse {
   if (!['md', 'txt', 'docx', 'pdf', 'markdown'].includes(ext)) {
     return fail(415, 'unsupported_format', '三条证据给不出可解析的格式');
   }
+  const mimeType = file.type === '' ? 'text/plain' : file.type;
   // 文件名含 dedup 视为「同库同字节」，用来演去重那一支（真判据是 sha256，替身没有摘要可用）。
   if (file.name.toLowerCase().includes('dedup')) {
-    return ok({
-      document_id: null,
-      version_id: null,
-      version_no: null,
-      status: null,
-      file_sha256: 'dev00000000000000000000000000000000000000000000000000000000000dedup',
-      size_bytes: file.size,
-      mime_type: file.type === '' ? 'text/plain' : file.type,
-      deduped: true,
-      job_id: null,
-    });
+    return ok(
+      uploadBody(
+        {
+          document_id: null,
+          version_id: null,
+          version_no: null,
+          status: null,
+          file_sha256: DEV_DEDUP_SHA256,
+          size_bytes: file.size,
+          mime_type: mimeType,
+          job_id: null,
+        },
+        true,
+      ),
+    );
   }
   const documentId = Math.max(50, ...world.documents.map((doc) => doc.document_id)) + 1;
   const jobId = Math.max(700, ...world.jobs.map((job) => job.job_id)) + 1;
@@ -375,7 +352,7 @@ function uploadDoc(request: DevRequest): DevResponse {
     kb_id: kbId,
     title: file.name,
     file_name: file.name,
-    mime_type: file.type === '' ? 'text/plain' : file.type,
+    mime_type: mimeType,
     size_bytes: file.size,
     file_sha256: `dev${String(file.size).padStart(61, '0')}`,
     source: 'upload',
@@ -385,6 +362,17 @@ function uploadDoc(request: DevRequest): DevResponse {
     current_version_id: 9000 + documentId,
     created_at: SEED_TIME_NEW,
     updated_at: SEED_TIME_NEW,
+  };
+  const reads: UploadReads = {
+    document_id: documentId,
+    version_id: created.current_version_id,
+    version_no: created.version_no,
+    // 受理写下的常量，不是回读：页面若拿它当「已经解析完」就是在读一个不存在的事实。
+    status: ACCEPTED_VERSION_STATUS,
+    file_sha256: created.file_sha256 ?? '',
+    size_bytes: file.size,
+    mime_type: created.mime_type ?? 'application/octet-stream',
+    job_id: jobId,
   };
   world.documents = [created, ...world.documents];
   world.jobs = [
@@ -401,37 +389,16 @@ function uploadDoc(request: DevRequest): DevResponse {
       version_id: created.current_version_id,
     },
   ];
-  return ok({
-    document_id: documentId,
-    version_id: created.current_version_id,
-    version_no: 1,
-    // 受理写下的常量，不是回读：页面若拿它当「已经解析完」就是在读一个不存在的事实。
-    status: ACCEPTED_VERSION_STATUS,
-    file_sha256: created.file_sha256 ?? '',
-    size_bytes: file.size,
-    mime_type: created.mime_type ?? 'application/octet-stream',
-    deduped: false,
-    job_id: jobId,
-  });
+  return ok(uploadBody(reads, false));
 }
 
 function deleteDoc(docId: number): DevResponse {
   if (world.deletedDocumentIds.has(docId)) {
     // 再删一次仍是 200，靠 `already_applied` 分支，不是靠状态码。
-    return ok({
-      document_id: docId,
-      deleted_at: SEED_TIME_NEW,
-      already_applied: true,
-      jobs_rejected: 0,
-    });
+    return ok(deleteBody(docId, SEED_TIME_NEW, true, 0));
   }
   world.deletedDocumentIds = new Set([...world.deletedDocumentIds, docId]);
-  return ok({
-    document_id: docId,
-    deleted_at: SEED_TIME_NEW,
-    already_applied: false,
-    jobs_rejected: 1,
-  });
+  return ok(deleteBody(docId, SEED_TIME_NEW, false, 1));
 }
 
 function respondAcl(method: string, path: string, request: DevRequest): DevResponse | null {
@@ -443,16 +410,13 @@ function respondAcl(method: string, path: string, request: DevRequest): DevRespo
       return fail(404, 'not_found', '文档不存在');
     }
     if (method === 'GET') {
-      return ok({
-        grants: world.grants
-          .filter((row) => row.document_id === docId)
-          .map((row) => ({
-            grant_id: row.grant_id,
-            principal_type: row.principal_type,
-            principal_ref: row.principal_ref,
-            reason: row.reason,
-          })),
-      });
+      return ok(
+        aclListBody(
+          world.grants
+            .filter((row) => row.document_id === docId)
+            .map(aclGrantRow),
+        ),
+      );
     }
     if (method === 'POST') {
       return addGrant(docId, request);
@@ -471,33 +435,33 @@ function addGrant(docId: number, request: DevRequest): DevResponse {
   const ref = String(body.principal_id ?? '');
   if (type === '' || ref === '' || body.reason === undefined) {
     // 三格全必填，且**请求体里没有操作人字段**——那一格只从身份来。
-    return fail(422, 'validation_failed', '提交的内容未通过校验', {
-      problems: [{ field: 'body', reason: 'missing_required' }],
-    });
+    return invalid([problemEntry('body', 'missing_required')]);
   }
   const exists = world.grants.find((row) => row.document_id === docId && row.principal_type === type);
   if (exists !== undefined) {
-    return ok({ result: 'already', grant_id: exists.grant_id, job_id: null });
+    return ok(grantWriteBody('already', exists.grant_id, null));
   }
   const grant = {
     grant_id: Math.max(900, ...world.grants.map((row) => row.grant_id)) + 1,
     document_id: docId,
     principal_type: type,
+    // `everyone` 的 ref 是占位符 `*`，不是 id——它是这一族唯一的非数字 principal_ref。
     principal_ref: type === 'everyone' ? '*' : ref,
     reason: body.reason === null ? null : String(body.reason),
   };
   world.grants = [...world.grants, grant];
-  return ok({ result: 'created', grant_id: grant.grant_id, job_id: 4200 + grant.grant_id });
+  return ok(grantWriteBody('created', grant.grant_id, 4200 + grant.grant_id));
 }
 
 function revokeGrant(grantId: number): DevResponse {
   const hit = world.grants.find((row) => row.grant_id === grantId);
   if (hit === undefined) {
-    // 不存在（含跨文档同 id）也是 200 + `absent`，不是 404。
-    return ok({ result: 'absent', grant_id: grantId, job_id: null });
+    // 不存在（含跨文档同 id）也是 200 + `absent`，不是 404；`grant_id` 回 null 而不是回显入参。
+    return ok(grantWriteBody('absent', null, null));
   }
   world.grants = world.grants.filter((row) => row.grant_id !== grantId);
-  return ok({ result: 'created', grant_id: grantId, job_id: 5200 + grantId });
+  // 撤成功是 `revoked`，不是 `created`——这两枚都在合法值域里，所以只有分支判据挡得住写串。
+  return ok(grantWriteBody('revoked', grantId, 5200 + grantId));
 }
 
 function respondRoster(method: string, path: string, request: DevRequest): DevResponse | null {
@@ -515,12 +479,8 @@ function respondRoster(method: string, path: string, request: DevRequest): DevRe
     const page = sorted.slice(0, pageSize);
     const hasMore = sorted.length > pageSize;
     return ok(
-      { users: page },
-      {
-        page_size: pageSize,
-        has_more: hasMore,
-        next_after_id: hasMore ? page[page.length - 1]?.user_id ?? null : null,
-      },
+      userListBody(page.map(userRow)),
+      ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.user_id) : null),
     );
   }
   if (path === '/v1/departments') {
@@ -530,31 +490,27 @@ function respondRoster(method: string, path: string, request: DevRequest): DevRe
     const page = sorted.slice(0, pageSize);
     const hasMore = sorted.length > pageSize;
     return ok(
-      { departments: page },
-      {
-        page_size: pageSize,
-        has_more: hasMore,
-        next_after_id: hasMore ? page[page.length - 1]?.department_id ?? null : null,
-      },
+      departmentListBody(page.map(departmentRow)),
+      ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.department_id) : null),
     );
   }
   return null;
 }
 
-function respondMisc(method: string, path: string, request: DevRequest): DevResponse | null {
+function respondMisc(method: string, path: string, _request: DevRequest): DevResponse | null {
   if (path === '/v1/whoami' && method === 'GET') {
-    return ok({ ...DEV_WHOAMI });
+    return ok(whoamiBody(DEV_WHOAMI));
   }
   if (path === '/v1/auth/login' && method === 'POST') {
-    const body = bodyOf(request);
+    const body = bodyOf(_request);
     if (String(body.username ?? '').trim() === '' || String(body.password ?? '').trim() === '') {
       // 留在原页报错、不跳登录页——这条分派是按**码**做的，替身要能把它演出来。
       return fail(401, 'invalid_credentials', '用户名或口令不正确');
     }
-    return ok({ expires_at: '2026-12-18T09:00:00', csrf_token: 'dev-csrf-token-not-a-secret' });
+    return ok(loginBody('2026-12-18T09:00:00', DEV_CSRF_TOKEN));
   }
   if (path === '/v1/auth/logout' && method === 'POST') {
-    return ok({ revoked: true });
+    return ok(logoutBody(true));
   }
   const job = /^\/v1\/jobs\/(\d+)$/.exec(path);
   if (job !== null && method === 'GET') {
@@ -563,8 +519,7 @@ function respondMisc(method: string, path: string, request: DevRequest): DevResp
       // 四种读不到的下场同句，替身也不区分。
       return fail(404, 'not_found', '作业不存在');
     }
-    const advanced = advanceJob(base);
-    return ok(jobBody(advanced));
+    return ok(jobBody(advanceJob(base)));
   }
   return null;
 }

@@ -8,7 +8,7 @@
 //    写成失败会让人重放第二次。四种 `result` 全 200。
 
 import { requestJson } from './client';
-import type { PrincipalType } from './enums';
+import { PRINCIPAL_TYPES, type GrantResult } from './enums';
 
 export interface GrantRow {
   grant_id: number;
@@ -20,9 +20,19 @@ export interface GrantRow {
 }
 
 export interface GrantChangeReceipt {
-  result: 'created' | 'already' | 'absent' | 'conflict';
-  grant_id: number;
-  /** 同批排下的一次权限重算作业坐标；幂等命中时可能为 null。 */
+  /**
+   * 一次写操作的**前态**，四档全 200（`GRANT_RESULTS`，真值源
+   * `src/kb/services/acl/grants.py:GrantResult`）。
+   *
+   * 本初稿抄的是 `'created' | 'already' | 'absent' | 'conflict'`——**两句都是错的**：
+   * 漏了撤销成功那一档 `revoked`，又多抄了一枚 `conflict`。`conflict` 是**错误码**
+   * （GET 整列 409 那一族），从不在 `result` 里出现；把它当 result 会让界面把
+   * 「撤销成功」读成不认识的分支。所以四个 result 都要有分支，认不出的值仍旧**不许折档**。
+   */
+  result: GrantResult;
+  /** `absent` 时为 null（没有行可给，回显请求里的 id 会让人以为库里有一条）。 */
+  grant_id: number | null;
+  /** 同批排下的一次权限重算作业坐标；`already` / `absent` 恒 null（零写入就不排作业）。 */
   job_id: number | null;
 }
 
@@ -34,9 +44,21 @@ export async function listGrants(documentId: number): Promise<GrantRow[]> {
   return data.grants;
 }
 
+/**
+ * 本端点**可写**的主体档。`everyone` 从 POST 面不可达：它是合法枚举值但写端拒绝
+ * （422，「归可见性档位管」），所以它不在这里，而**在** `GrantRow.principal_type` 的射程里
+ * （那张表存进过 `everyone`，列表要能把它渲染出来）。
+ *
+ * 由 `PRINCIPAL_TYPES` 减出来而不是另写一份名单：写端将来放开哪一档，这里跟着动，
+ * 不留下第二份需要有人记得同步的真相。
+ */
+export const GRANT_WRITABLE_TYPES = PRINCIPAL_TYPES.filter((type) => type !== 'everyone');
+
+export type GrantWritableType = (typeof GRANT_WRITABLE_TYPES)[number];
+
 export async function addGrant(
   documentId: number,
-  payload: { principalType: PrincipalType; principalId: number; reason: string },
+  payload: { principalType: GrantWritableType; principalId: number; reason: string },
 ): Promise<GrantChangeReceipt> {
   return requestJson<GrantChangeReceipt>('POST', `/v1/documents/${documentId}/acl`, {
     body: {

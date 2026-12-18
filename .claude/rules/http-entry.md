@@ -904,9 +904,20 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **列表是全仓第一枚带查询参数的端点，分页的六条口径是它立下来的，别在下一枚上重写一遍**：
   1. **游标而不是页码**：`before_id` + `document.id`（BigIntPK 自增，单调即时间序）。页码在并发写下
      会重漏，且它需要一个全仓没人核对过的 `count(*)`。
-  2. **不交 `total`**：同一条理由。`meta` 只有 `page_size` 与 `has_more` / `next_before_id`——这是
+  2. **不交 `total`**：同一条理由。`meta` 在这一族只有 `has_more` 与 `next_before_id` 两键——这是
      **全仓第一个带 `meta` 的成功体**，而信封那层的闸（`error_envelope()` 构造点全仓唯一）因此没有
      第二处真值：`meta` 是成功体的一部分，不进 `core/errors.py`。
+     全仓 `meta` 的键全集是四枚：`has_more` / `next_after_id`（知识库与名册那一族的升序方向）/
+     `next_before_id` / `problems`（422 那一族，逐条两键 `field` 与 `reason`）。
+     **本条曾写作「`meta` 只有 `page_size` 与 …」，那句从写下那天起就没被代码兑现过**：
+     `page_size` 是**入参**（三枚列表端点都收），后端**从不回显**它，也从不调 `total`——判据
+     `grep -rnE '"page_size":' src/` 与 `grep -rnE '"total"' src/` 现量各 0，
+     `git log --oneline -S '"page_size":'` 全仓零命中（不是「删掉了」而是「没写过」）。
+     那句假话顺着「活文档 → 替身应答 → TS 类型」长成了三层一致，只有对着运行时读才看得出来，
+     故现已由 `tests/test_frontend_stub_contract.py` 的
+     `test_the_backend_emits_neither_page_size_nor_total` 与
+     `test_the_meta_interface_matches_the_backend_meta_universe` 钉成断言。
+     **界面因此不许显示「共 N 条」，也不许回显「每页 N 条」。**
   3. **`has_more` 由多取一行判**（`limit(page_size + 1)`，截断交在 Python 侧），不数第二遍库。
      这与规矩 12「不信 rowcount」同族：第二遍读会与第一遍看到不同的库。
   4. **三向越界各走各的**：等值坐标（`kb_id`）越界 ⇒ 空页且**不触库**；游标上溢 ⇒ **夹取**到

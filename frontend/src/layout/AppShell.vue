@@ -41,8 +41,11 @@ interface NavItem {
 
 const NAV_ITEMS: readonly NavItem[] = [
   { path: '/chat', label: '问答', adminOnly: false, delivered: true },
-  { path: '/kb', label: '知识库', adminOnly: true, delivered: false },
-  { path: '/documents', label: '文档', adminOnly: true, delivered: false },
+  // 三面已交付，所以 `delivered` 全为 true。这一格**留着不删**：兜底页仍然服务
+  // 「射程内但未落地」那一族地址（名册管理、作业运维），删掉它就没有机制防止
+  // 有人新登记一条路由却忘了把入口解禁。
+  { path: '/kb', label: '知识库', adminOnly: true, delivered: true },
+  { path: '/documents', label: '文档', adminOnly: true, delivered: true },
 ];
 
 const router = useRouter();

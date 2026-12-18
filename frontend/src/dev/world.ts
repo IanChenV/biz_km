@@ -258,14 +258,26 @@ export const WORLD_JOBS: readonly WorldJob[] = [
   },
 ];
 
-export const WORLD_USERS: readonly {
+/** 名册里一个人的世界形状。与 `GET /v1/users` 的元素表同集（投影在 `projections.ts`）。 */
+export interface WorldUser {
   user_id: number;
   username: string;
   display_name: string | null;
   role: string;
   status: string;
   primary_dept_id: number | null;
-}[] = [
+}
+
+/** 部门树里一个节点的世界形状。注意 `level` 顶级是 1 而不是 0。 */
+export interface WorldDepartment {
+  department_id: number;
+  parent_id: number | null;
+  name: string;
+  level: number;
+  sort_order: number;
+}
+
+export const WORLD_USERS: readonly WorldUser[] = [
   {
     user_id: 1,
     username: 'dev_super',
@@ -300,13 +312,7 @@ export const WORLD_USERS: readonly {
   },
 ];
 
-export const WORLD_DEPARTMENTS: readonly {
-  department_id: number;
-  parent_id: number | null;
-  name: string;
-  level: number;
-  sort_order: number;
-}[] = [
+export const WORLD_DEPARTMENTS: readonly WorldDepartment[] = [
   { department_id: 1, parent_id: null, name: '替身根部门', level: 1, sort_order: 0 },
   { department_id: 2, parent_id: 1, name: '替身财务部', level: 2, sort_order: 0 },
   { department_id: 3, parent_id: 1, name: '替身研发部', level: 2, sort_order: 1 },

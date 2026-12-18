@@ -1,6 +1,7 @@
 // 路由表与进入闸。
 //
-// 消费的端点：`GET /v1/whoami`（`docs/api.md`「当前身份」）。
+// 消费的端点：`GET /v1/whoami`（`docs/api.md`「当前身份」）——进入闸吃它。
+// 四面包各自消费的读端与写端在页面文件头点名，这里不重述（一处真值）。
 //
 // 三件事决定了这里的形状：
 // 1. **失效退回并带 `?redirect=`**：深链 `/documents/42` 上会话过期，重新登录后要回到那一格，
@@ -18,6 +19,10 @@ import AppShell from './layout/AppShell.vue';
 import PlaceholderPage from './layout/PlaceholderPage.vue';
 import LoginPage from './features/auth/LoginPage.vue';
 import ChatPage from './features/chat/ChatPage.vue';
+import KbListPage from './features/kb/KbListPage.vue';
+import AclPage from './features/documents/AclPage.vue';
+import DocDetailPage from './features/documents/DocDetailPage.vue';
+import DocListPage from './features/documents/DocListPage.vue';
 
 export const LOGIN_PATH = '/login';
 /** 登录后的落点。先问答面是本轮裁定的界面次序。 */
@@ -45,6 +50,24 @@ const routes: readonly RouteRecordRaw[] = [
       // 空路径落到问答面，而不是先做一枚中转页：中转页只会多一次「菜单里哪个是当前的」的歧义。
       { path: '', redirect: DEFAULT_PATH },
       { path: 'chat', name: 'chat', component: ChatPage, meta: { title: '问答' } },
+      // 三面登记在兜底**之前**——vue-router 按登记序匹配，而 `:pathMatch(.*)*` 吃剩下的一切，
+      // 所以这一族唯一的序要求就是「排在最后那条之前」。菜单的 `delivered: true` 与这里成对：
+      // 只改菜单不改路由，症状恰好是「入口亮着、点进去说这一格未交付」，
+      // 而那句话由兜底页如实写出——它不会红，只会误导。故同批改。
+      { path: 'kb', name: 'kb', component: KbListPage, meta: { title: '知识库' } },
+      { path: 'documents', name: 'documents', component: DocListPage, meta: { title: '文档' } },
+      {
+        path: 'documents/:documentId',
+        name: 'document-detail',
+        component: DocDetailPage,
+        meta: { title: '文档详情' },
+      },
+      {
+        path: 'documents/:documentId/acl',
+        name: 'document-acl',
+        component: AclPage,
+        meta: { title: '文档授权' },
+      },
       // 兜底必须挂在 `AppShell` **之内**而不是顶层：挂外面会把外壳一起丢掉（侧栏与顶栏都没），
       // 而那正是「空白页」这一症状的另一种写法——兜底页的意义就是说清「差的是这一格功能」，
       // 不是让人以为整个界面坏了。排在最后因此只吃前面谁都不认的路径。

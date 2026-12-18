@@ -1,0 +1,120 @@
+---
+paths:
+  - "frontend/**"
+  - "src/kb/api/static.py"
+  - "tests/test_static.py"
+  - "tests/test_frontend_*.py"
+---
+
+# 界面侧：写错会静默出错的那一族
+
+> 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放前端与静态挂载的口径与实测出处。
+> 端点契约的真值在 `docs/api.md`，模块口径在 `rules/http-entry.md`（静态挂载与 SPA fallback 那一节）、
+> `rules/acl.md`（文档授权的写侧那一节）、`rules/ingest.md`（作业进度那一节）——本文件不重述它们，
+> 只记「在界面这一侧写错会怎样」。逐格交付与读数在 `docs/progress/p8-round1.md`。
+
+## 为什么界面比后端更需要判据而不是绿灯
+
+`make test` 全绿对前端**零证据力**：Python 侧那六千通里没有一行读到 `.vue`。界面自己的门只有两道，
+而它们各自漏掉的形状都不一样：
+
+- **`vue-tsc` 按项目文件类型检查，不看导入图**。一个页面只要存在就被检查，**不需要有人路由到它**。
+  于是「菜单入口已解禁 + `make frontend-build` 全绿」可以与「产物里根本没有那个页面」同时成立
+  （2026-12-18 实测：四面未登记进 `router.ts`，类型门与构建双双绿，产物 `sources` 里少 20 枚模块）。
+  症状不是红，是点进去由兜底页说「这一格不在已交付的界面里」——**误导，不是失败**。
+- **`components.d.ts` 是自动引入的产物且自带 `@ts-nocheck`**，所以它不校验登记名是不是真导出；
+  `AntDesignVueResolver` 对认不出的 `a-xxx` 标签**既不登记也不报错**，构建照过（同一批实测：
+  野标签 `<a-bogu-spline />` 插进在用组件里，`make frontend-build` 仍绿）。
+
+四条判据，跑起来都不贵：
+
+1. **接线**：`npx vite build --sourcemap` 后读 `dist/assets/*.js.map` 的 `sources`（相对 `dist/assets/`，
+   即 `../../src/...`，按 `startswith("../src/")` 抽会得到恒 0 的假读数），
+   取「磁盘自有 `.ts`/`.vue` 模块」与「产物自有模块」的**双向差集**。不在产物里又不是刻意的，就是没接线。
+   差集里应当**只剩** `api/search.ts`（零消费方，在册）、`dev/` 四枚（刻意被摇掉，见下）、
+   以及 `env.d.ts`（环境声明文件，结构上不可能进图，**不是**未接线）。
+2. **组件登记**：抽 `components.d.ts` 的 `^    A\w+:` 与 `frontend/src/**/*.vue` 里的 `<a-[a-z-]+`，
+   归一是「`A` 前缀 + 各段首字母大写」（`a-typography-text` → `ATypographyText`）后取双向差。
+   齐平时的现量是 23 / 23。**少了那枚 `A` 前缀会得到两个不相交的 23 元素集合**——
+   那是判据自己写歪，不是世界坏了，所以这一族第一次跑要拿「已知在场的一枚」正对照。
+3. **中文哨兵不许用 grep 产物判定**：esbuild 默认 `charset: 'ascii'` 把非 ASCII 转义，
+   中文串在 dist 里恒 0 命中——那是转义不是缺席。要判「某段文案/某个模块进没进产物」走判据 1。
+4. **改动面同批**：`router.ts` 的子路由、`AppShell.vue` 的 `delivered`、`docs/progress/p8-round1.md`
+   的六面清单是**一件事的三处**，改一处就欠两处。
+
+`make frontend-build` 不在 `make test` 里，也没有 CI：这些绿灯只在有人跑过那条命令时成立。
+
+## 契约里挑出来的、界面最容易写歪的九格
+
+每一格都对应一条后端事实，指针给到 `docs/api.md` 小节名或测试函数名。
+
+1. **时间只走一根管子**。后端回的是 naive UTC ISO（无 `Z`），而 `new Date("2026-12-18T03:04:05")`
+   按**本地时间**解析，antd 内部的 dayjs 默认同样。`api/time.ts` 是全仓唯一时间通路，
+   `api/client.ts` 不做隐式转换。漏掉的症状是差 8 小时且没有任何闸会响。
+2. **两族游标方向不可统一封装**。知识库 / 名册是 `after_id` ASC，文档是 `before_id` DESC 且数据键叫
+   `documents` 而不是 `items`。`useKbList` 与 `useDocList` 刻意不共用实现——顺手合并会把方向搞丢。
+3. **信封 `meta` 只有四枚键**（`has_more` / `next_after_id` / `next_before_id` / `problems`），
+   全仓**零 `total`、零 `page_size` 发射点**。所以界面不许显示「共 N 条」，也不许回显「每页 N 条」。
+   判据与改口记录在 `rules/http-entry.md`。
+4. **成功恒 200，没有 201**。上传看去重要看 `deduped`，不看状态码；去重命中时四个坐标加 `job_id`
+   **全 null 但键永远在场**——分支判**值**不判**键**，且命中支不许跳详情（会跳向 `/documents/null`）。
+5. **`GET /v1/documents` 的行里没有 `status`**。列表页因此没有状态可渲染，
+   **不许逐行拉详情补状态**（列表侧没有 N+1 闸，一次建库能打出几百发详情请求）。状态只出现在详情与轮询。
+6. **授权回执四档全 200**，`absent` 不是 404 也不是失败，且**它的 `grant_id` 为 null**（没有行可给；
+   回显请求里的 id 会让人以为库里有一条）。`revoked` 与 `created` 都在值域里，
+   所以只有分支判据挡得住把它们写串——`tests/test_frontend_stub_values.py` 就是为这一族立的。
+   真值源是 `src/kb/services/acl/grants.py`（服务层枚举，不在 `db/models/enums.py`）。
+7. **GET 遇到读不懂的 `principal_type` 是整列 409，写侧方向刻意相反**（加/撤都不读那一列）。
+   后果是一个界面形状：整页读不出来时**没有行可以点撤销**，而处置恰恰是撤销那一条，
+   所以 409 那一支必须留「按编号撤销」的窄入口。口径在 `rules/acl.md`「文档授权的写侧」一节。
+8. **`principal_ref` 是裸数字串**（`"7"`，不是 `"user:7"`），展示串只在 `api/acl.ts:grantDisplayRef`
+   拼一处。既有行不做姓名富化：名册下拉只有第一页，富化会把「不在这一页里」画成空白，
+   而空白比 `user:42` 更像「这条授权有问题」。
+9. **角色分派一律判「∉ 放行集」，绝不写「`=== null` 才隐藏」**。规矩 11 那一档：真 MySQL 把 ENUM
+   脏值静默折成空串，`role` 既不是合法值也不是 null。这一条在 `shared/guards.ts` 与 `AppShell.vue`
+   两处都要成立。同类：认不出的枚举值**原样显示**，不许折进最近的一档（折档就是把一次真写入说成没写）。
+
+## 控件层的三个边界
+
+- **antd 控件的值域不含 null，而本仓「没填」的内部表示恒为 null**。所以换算只住在
+  `shared/fieldValue.ts` 一处，页面里不重写判定。两枚控件形状不同：`a-select` 要 `number | undefined`，
+  `a-input-number` 的 `value` 声明是 `ValueType | undefined`（`string | number`，**不含 null**）
+  但运行时清空真会回 `null`——**读侧按声明、写侧按行为**。把 null 写进计算属性的类型里当场 TS2322。
+  0 与负数在服务端是 422 而不是「不过滤」，所以写入侧折成 null，不带着非法坐标去问。
+- **`ButtonProps` 声明里没有 `style` 格**（样式走 attrs 合并，props 字面量却按声明逐个校验），
+  往 `ok-button-props` / `cancel-button-props` 里塞 `style` 是 TS2353。要控制底部按钮的**有无**
+  就走 `#footer` 插槽自己摆——「在不在」与「能不能看见」本来就该是两个表达。
+- **上限一类数字不许抄第二份**（上传体积 `UPLOAD_MAX_BYTES`、`reason` 列宽 255、下拉分页
+  `ROSTER_DROPDOWN_PAGE_SIZE`）。界面写死一个数，就随 `.env` 与迁移漂，漂了以后是「本地放行、服务端 422」。
+
+## 静态挂载与部署形状的两个假象
+
+- **dev proxy 下的「同源」是假的**。浏览器眼里的 origin 是 5173，cookie 语义与 dist 直连档不同，
+  `__Host-` 结构性用不了；后端那发 `X-Accel-Buffering: no` 也不被 vite proxy 认，
+  所以 **SSE 的 TTFB 在 dev 档不作数**。时序与同源两类读数只能落
+  `KB_WEB_DIST=frontend/dist … make run` 那一档。挂载侧的口径（opt-in、保留命名空间现算、
+  缓存头这对：`/assets/` immutable / `index.html` no-cache）在 `rules/http-entry.md`
+  「静态挂载与 SPA fallback」一节，锚是 `tests/test_static.py`。
+- **每个 asset 一条 `request` 结构化日志是已登记的观测噪音**，别在这一层加路径特判去过滤它——
+  那会变成中间件之外的第二个真值源。收口属于观测面那一轮。
+
+## 替身层（`frontend/src/dev/`）
+
+- 装载条件只有一个：`import.meta.env.DEV` 为真时的**动态 import**（`main.ts`）。
+  生产构建里 `dev/` 整族被摇掉，判据 1 的差集里它应当**在场于磁盘、缺席于产物**——
+  这条是复核项，不是每次都跑。`tests/test_frontend_dev_seam.py` 钉的是源码级装载纪律。
+- 替身只演**已登记的路径**，未命中放行进真 fetch 并 `declareDevGap`，横幅不可关闭。
+- **CSRF 令牌走 `localStorage` 是「绕开」不是「修好」**：根因是「登录响应是唯一的令牌下发点」，
+  属 B 组在册债。代价是新暴露面——一枚长期躺在 XSS 可读区的凭据。拿不到令牌时登出**降级**为
+  「清本机态 + 跳 `/login`」，文案必须写「服务端会话未撤销，将随 TTL 失效」，**不许显示「已登出」**。
+- 四道对拍闸（`tests/test_frontend_contract.py` 枚举镜像 / `tests/test_frontend_stub_contract.py` 键集 /
+  `tests/test_frontend_stub_values.py` 回执值域 / `tests/test_frontend_values_contract.py` **调用点字面量**）
+  **全部是「读源码文本」型**：不执行替身、不起浏览器。键序、大小写、嵌套层级这类合法但漂的形状
+  读不出来——这是它们的共同天花板。
+- 第四道补的是一个**TS 结构上看不见**的家族：`shared/labels.ts` 的译名表声明成
+  `Readonly<Record<string, string>>` 而不是 `Record<JobStatus, string>`，于是**没有穷尽性检查**——
+  少一档、多一档、键名打错一个字母，`vue-tsc` 与 `vite build` 双双绿，而 `render()` 的宽进兜底
+  会把它们全演成「原样显示」。立项那通现量到 `features/jobs/jobTone.ts` 的四枚状态集合里躺着
+  五枚后端从不发射的名字（`queued` / `waiting` / `chunking` / `embedding` / `discarded`），
+  已删；判据是「集合内每一档都必须在后端枚举里」+「每张表都必须登记在闸的名单上」（双向）。
+  **写新表而不登记，闸当场红**——那才是这一族唯一的强制力来源。

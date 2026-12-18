@@ -29,6 +29,7 @@
 | `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
+| `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、控件值域边界 |
 | `docker*`、`Makefile`、`pyproject.toml` | `rules/environment.md` | 本机环境约束与编排 |
 
 skill 按名点名（**不写枚数**——工作树与 HEAD 会分叉，那是一笔会自己变旧的债）：
@@ -61,6 +62,9 @@ make bootstrap   # 冷启动引导 CLI（规矩 19 的注册期闸的唯一兑�
 make revision m=xxx  # 依据模型变更生成 Alembic 迁移
 make migrate     # 迁移到 head
 make env-example # 由 Settings 反向生成 .env.example
+make frontend-install  # 装前端依赖（package-lock.json）
+make frontend-build    # vue-tsc 类型门 + vite build，产物只落 frontend/dist（不入库）
+make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同源验收，见 rules/web.md
 ```
 
 单个测试：`uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies -q`
@@ -212,12 +216,17 @@ make env-example # 由 Settings 反向生成 .env.example
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
 **别在本文件找基线数**：它没有闸读，会静默变旧，现量请按 `kb-verification`。
 
-已定的框架裁定：P8 的 web 用 **Vue**，部署是**同源 + 同进程挂 `StaticFiles`**（不是反代），
-工具链标准 Vite + npm。**仍开着**：登录页形状未裁（故界面本体那一节还不排顺序）。
+已定的框架裁定：P8 的 web 用 **Vue + Ant Design Vue**，部署是**同源 + 同进程挂 `StaticFiles`**
+（不是反代，且挂载是 `KB_WEB_DIST` 的 opt-in，默认后端-only），工具链标准 Vite + npm。
+登录页已裁为**独立整屏 `/login`**（无注册入口）。六面（登录 / 外壳 / 问答 / 知识库 / 文档 / 授权）
+已交付到**替身级**——真浏览器与真服务端的读数仍欠，见下。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
 - **真 MySQL 一档未跑**：知识库那两格（步 A）要先有一台升到 head 的库，而**新建库要用户明说**。
+- **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
+  既不在 `make test` 里也没有 CI。判据住在 `rules/web.md`（产物 `sources` 差集那一族），
+  真栈那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）。
 - **限流零机制**：登录端点每次付 0.074s scrypt（本机数，生产机未量）。本轮只写死「界面与进程不得
   直接暴露公网」这句话，**它是未验项而不是「已缓解」**。
 - **口令复杂度/字典/复用检查零机制**：长度那一半有（`core/credentials.password_length_issue` 全仓

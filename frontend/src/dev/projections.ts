@@ -1,0 +1,319 @@
+// 替身信封的**投影层**（只在 DEV 下随 `fixtures.ts` 装载，装载条件见 `main.ts`）。
+//
+// 本文件是替身世界唯一允许「决定键集」的地方。`fixtures.ts` 管判定与状态推进，这里管把世界
+// 实体压成 `docs/api.md` 的字段表形状。理由不是分层好看：**替身比后端宽松，是比没有替身更坏的
+// 事**——一处内联的 `{ ...row }` 或多给的一格 `page_size`，都会让页面写出一段真服务端永远满足
+// 不了的代码，而它在 DEV 下全绿、上线后恒空（`page_size` 那一格正是这么长出来的，见下）。
+// 所以键集必须**不跑 node 也能读出来**，闸因此住在 Python 侧：
+// `tests/test_frontend_stub_contract.py` 拿这里的键集逐字对拍 `docs/api.md` 的字段表，
+// 并对拍由 `src/kb/api/**` 现量出的 `meta` 键全集。
+//
+// **形状本身也是契约**（同一条闸读它）：本文件的每个 `function` 都必须
+// 1. 只有一条语句，且是 `return { ... };` 返回一个对象字面量；
+// 2. 字面量里只允许两种条目——`键: 表达式` 与 `...本文件另一枚构造器(...)`。
+//    三元、条件键、计算键、变量展开（`...row`）、简写条目（`result,`）一律让闸**抛错**而不是跳过：
+//    它们都写得出来，但写出来之后键集就不再能从文本读出，而那正是本文件存在的全部理由。
+// 3. 每一枚构造器都要登记进 `tests/test_frontend_stub_contract.py` 的构造器表，登记双向对拍
+//    （漏登记与多登记一样红）——`tests/test_api_docs.py` 的 `_CALLS` 同一族纪律。
+//
+// 消费的端点：无（它是端点的假应答正文，不是端点）。
+
+import type { Problem } from '../api/envelope';
+import { type Whoami } from '../shared/session';
+import {
+  type WorldDepartment,
+  type WorldDocument,
+  type WorldGrant,
+  type WorldJob,
+  type WorldKb,
+  type WorldUser,
+} from './world';
+
+/** 上传受理的一行读数。`deduped` 不在这里（它由调用侧决定，见 `uploadBody`）。 */
+export interface UploadReads {
+  document_id: number | null;
+  version_id: number | null;
+  version_no: number | null;
+  status: string | null;
+  file_sha256: string;
+  size_bytes: number;
+  mime_type: string;
+  job_id: number | null;
+}
+
+// --- 身份与鉴权 ---
+
+/**
+ * `GET /v1/whoami` 的 `data`（八格）。
+ *
+ * 逐格点名而不是展开：`Whoami` 是界面读的那份类型，它一旦多出一格，替身不该顺手跟着多发
+ * ——多发一格就是一次「后端没这一格」的放行。展开与点名的区别在这里是承重的。
+ */
+export function whoamiBody(row: Whoami) {
+  return {
+    tenant_id: row.tenant_id,
+    user_id: row.user_id,
+    request_id: row.request_id,
+    dept_count: row.dept_count,
+    label_count: row.label_count,
+    ref_count: row.ref_count,
+    role: row.role,
+    display_name: row.display_name,
+  };
+}
+
+/** `POST /v1/auth/login` 的 `data`：到期时刻 + 那枚只在这里下发、界面必须自己留存的令牌。 */
+export function loginBody(expiresAt: string, csrfToken: string) {
+  return {
+    expires_at: expiresAt,
+    csrf_token: csrfToken,
+  };
+}
+
+/** `POST /v1/auth/logout` 的 `data`。恒真，因为替身不做「拿不到票」那一档（那是 200 的另一支）。 */
+export function logoutBody(revoked: boolean) {
+  return {
+    revoked: revoked,
+  };
+}
+
+// --- 知识库四枚 ---
+
+/** `GET /v1/knowledge-bases` 的元素。**四格**，`description` 只进详情。 */
+export function kbListRow(row: WorldKb) {
+  return {
+    knowledge_base_id: row.knowledge_base_id,
+    name: row.name,
+    slug: row.slug,
+    status: row.status,
+  };
+}
+
+export function kbListBody(rows: readonly ReturnType<typeof kbListRow>[]) {
+  return {
+    knowledge_bases: rows,
+  };
+}
+
+/** `GET /v1/knowledge-bases/{kb_id}` 的 `data`：列表四格加三格，`profile_id` 恒 null。 */
+export function kbDetailBody(row: WorldKb, documentCount: number) {
+  return {
+    ...kbListRow(row),
+    description: row.description,
+    profile_id: null,
+    document_count: documentCount,
+  };
+}
+
+/** 建档与改档共用一张表（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`）。 */
+export function kbWriteBody(result: string, row: WorldKb) {
+  return {
+    result: result,
+    knowledge_base_id: row.knowledge_base_id,
+    name: row.name,
+    slug: row.slug,
+    description: row.description,
+    status: row.status,
+  };
+}
+
+// --- 文档四枚 ---
+
+/** `GET /v1/documents` 的元素。**没有 `status`**——列表根本不 SELECT 那三枚枚举列。 */
+export function docListRow(row: WorldDocument) {
+  return {
+    document_id: row.document_id,
+    kb_id: row.kb_id,
+    title: row.title,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+export function docListBody(rows: readonly ReturnType<typeof docListRow>[]) {
+  return {
+    documents: rows,
+  };
+}
+
+/** `GET /v1/documents/{document_id}` 的 `data`：十四格，逐格点名而不是展开整行。 */
+export function docDetailBody(row: WorldDocument) {
+  return {
+    document_id: row.document_id,
+    kb_id: row.kb_id,
+    title: row.title,
+    file_name: row.file_name,
+    mime_type: row.mime_type,
+    size_bytes: row.size_bytes,
+    file_sha256: row.file_sha256,
+    source: row.source,
+    acl_level: row.acl_level,
+    status: row.status,
+    version_no: row.version_no,
+    current_version_id: row.current_version_id,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+/**
+ * `POST /v1/documents` 的 `data`。
+ *
+ * `deduped` 单列成一个入参而不是从行里读：去重那一支的五格 null 是「受理层没写新行」的读数，
+ * 与正常支共用同一张键表——**键永远在场，值可以是 null**，页面因此必须判值不判键。
+ */
+export function uploadBody(row: UploadReads, deduped: boolean) {
+  return {
+    document_id: row.document_id,
+    version_id: row.version_id,
+    version_no: row.version_no,
+    status: row.status,
+    file_sha256: row.file_sha256,
+    size_bytes: row.size_bytes,
+    mime_type: row.mime_type,
+    deduped: deduped,
+    job_id: row.job_id,
+  };
+}
+
+/** `DELETE /v1/documents/{document_id}` 的 `data`。再删一次仍走 200，靠 `already_applied` 分支。 */
+export function deleteBody(
+  documentId: number,
+  deletedAt: string,
+  alreadyApplied: boolean,
+  jobsRejected: number,
+) {
+  return {
+    document_id: documentId,
+    deleted_at: deletedAt,
+    already_applied: alreadyApplied,
+    jobs_rejected: jobsRejected,
+  };
+}
+
+// --- 作业 ---
+
+/** `GET /v1/jobs/{job_id}` 的 `data` 九格。没有 `last_error`——那一格今天不对外。 */
+export function jobBody(row: WorldJob) {
+  return {
+    job_id: row.job_id,
+    kind: row.kind,
+    status: row.status,
+    attempts: row.attempts,
+    max_attempts: row.max_attempts,
+    run_after: row.run_after,
+    finished_at: row.finished_at,
+    document_id: row.document_id,
+    version_id: row.version_id,
+  };
+}
+
+// --- 授权三枚 ---
+
+/** `GET /v1/documents/{document_id}/acl` 的元素四格（`document_id` 不外发，它已在路径里）。 */
+export function aclGrantRow(row: WorldGrant) {
+  return {
+    grant_id: row.grant_id,
+    principal_type: row.principal_type,
+    principal_ref: row.principal_ref,
+    reason: row.reason,
+  };
+}
+
+export function aclListBody(rows: readonly ReturnType<typeof aclGrantRow>[]) {
+  return {
+    grants: rows,
+  };
+}
+
+/**
+ * 加票与撤票共用一张表：`result` / `grant_id` / `job_id`，三格且撤销的 `absent` 也是 200。
+ *
+ * `grantId` 的可空性是契约自带的一格，不是这里的宽松：真值源
+ * `src/kb/services/acl/grants.py` 的 `GrantChange` 只在 `created` / `already` / `revoked`
+ * 回那一行的 id，`absent` 回 `None`——「没有行可给」。替身此前在 `absent` 分支回显请求里那个
+ * 不存在的 id，界面就会把它读成「库里刚有一条被撤掉」，那是替身替后端造出来的假事实。
+ */
+export function grantWriteBody(result: string, grantId: number | null, jobId: number | null) {
+  return {
+    result: result,
+    grant_id: grantId,
+    job_id: jobId,
+  };
+}
+
+// --- 名册读端（本轮只有读，界面侧的只读下拉） ---
+
+/** `GET /v1/users` 的元素六格。没有 email / 手机号那一族画像字段——名册写端也不收它们。 */
+export function userRow(row: WorldUser) {
+  return {
+    user_id: row.user_id,
+    username: row.username,
+    display_name: row.display_name,
+    role: row.role,
+    status: row.status,
+    primary_dept_id: row.primary_dept_id,
+  };
+}
+
+export function userListBody(rows: readonly ReturnType<typeof userRow>[]) {
+  return {
+    users: rows,
+  };
+}
+
+/** `GET /v1/departments` 的元素五格，全部是 `department` 表自己的列（没有 `path`）。 */
+export function departmentRow(row: WorldDepartment) {
+  return {
+    department_id: row.department_id,
+    parent_id: row.parent_id,
+    name: row.name,
+    level: row.level,
+    sort_order: row.sort_order,
+  };
+}
+
+export function departmentListBody(rows: readonly ReturnType<typeof departmentRow>[]) {
+  return {
+    departments: rows,
+  };
+}
+
+// --- meta 与失败体 ---
+
+/**
+ * 升序游标那一族的 `meta`（知识库列表、名册两族读端）。
+ *
+ * **没有 `page_size`**：后端全仓的 `meta` 只有 `has_more` / `next_after_id` / `next_before_id`
+ * / `problems` 四格，没有任何一处回显客户端提交的页大小。替身回显它 ⇒ 页面可以理直气壮地
+ * 渲染「每页 100 条」而真服务端那里那一格恒 undefined。
+ */
+export function ascPageMeta(hasMore: boolean, nextAfterId: number | null) {
+  return {
+    has_more: hasMore,
+    next_after_id: nextAfterId,
+  };
+}
+
+/** 降序游标那一族（文档列表）的 `meta`。与上一枚**刻意不合并**：方向是契约的一部分。 */
+export function descPageMeta(hasMore: boolean, nextBeforeId: number | null) {
+  return {
+    has_more: hasMore,
+    next_before_id: nextBeforeId,
+  };
+}
+
+/** 422 的 `meta`：只有 `problems`，且逐条不回显提交值。 */
+export function problemsMeta(problems: Problem[]) {
+  return {
+    problems: problems,
+  };
+}
+
+/** 一条逐字段原因。`field` 是字段路径，`reason` 是短码（英文，给人看的那半是 message）。 */
+export function problemEntry(field: string, reason: string) {
+  return {
+    field: field,
+    reason: reason,
+  };
+}

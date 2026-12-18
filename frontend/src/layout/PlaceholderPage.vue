@@ -30,12 +30,15 @@ function backToChat(): void {
 <template>
   <div class="placeholder">
     <PageHeader
-      title="这一格本轮还没交付"
-      hint="界面已起、后端已连上，缺的是这一段功能本身。管理端三面（知识库 / 文档 / 授权）在 P8 第一轮的射程内，尚未逐一落地。"
+      title="这一格不在已交付的界面里"
+      hint="界面已起、后端已连上，缺的是这一段功能本身。已交付的六面是登录 / 外壳 / 问答 / 知识库 / 文档（含详情）/ 授权；名册管理、问答会话审计、作业运维、注册入口都还没做。"
     />
     <a-alert type="info" show-icon :message="`你想到达的地址：${attempted}`">
       <template #description>
-        侧栏里带「（本轮未开放）」的入口就是这些地址；它们已禁用，不会把人送进空白页。
+        这一页存在的原因是**服务端对任何深链都回 200 的一屏 shell**（静态挂载侧的 SPA fallback），
+        所以地址敲错时后端是绿的、页面是起来的，只有路由表匹配不到记录。它不是「404 页面」：
+        API 面的未命中仍走统一信封。地址里如果本该有一枚编号，检查它是不是被填成了
+        <code>0</code> 或 <code>null</code>——那是本仓踩过的形状（去重命中的回执不交坐标）。
       </template>
     </a-alert>
     <div class="placeholder__actions">

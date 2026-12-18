@@ -19,13 +19,21 @@ export interface Problem {
   reason: string;
 }
 
+/**
+ * 信封的 `meta`。**四格是全集，不是可选清单的前缀**——由 `src/kb/api/**` 现量得出，
+ * 且有一发闸（`tests/test_frontend_stub_contract.py`）逐字对拍，多一格少一格都红。
+ *
+ * 这里曾经有过 `page_size` 与 `total` 两格，两格都没有后端来源：`page_size` 来自
+ * `.claude/rules/http-entry.md` 里一句从写下那天起就没被代码兑现过的话，`total` 来自
+ * 「分页响应一般都有总数」的惯性。后果不是崩而是放行——界面可以理直气壮地渲染
+ * 「共 N 条」或「每页 100 条」，而真服务端那两格恒 undefined。
+ * 分页信号只有 `has_more` 加一枚方向明确的游标，总数一律不交（口径见 `docs/api.md` 各列表小节）。
+ */
 export interface Meta {
-  page_size?: number;
   has_more?: boolean;
   next_before_id?: number | null;
   next_after_id?: number | null;
   problems?: Problem[];
-  total?: number;
 }
 
 export interface Envelope<T> {

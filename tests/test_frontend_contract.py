@@ -26,6 +26,7 @@ import pytest
 
 from kb.api import stream
 from kb.db.models import enums as db_enums
+from kb.services.acl import grants
 from kb.services.generation import outcome
 from kb.services.retrieval import citations, query
 
@@ -106,6 +107,7 @@ PYTHON_TRUTH: Final[dict[str, frozenset[str]]] = {
     "JOB_KINDS": _values(db_enums.JobKind),
     "JOB_STATUSES": _values(db_enums.JobStatus),
     "PRINCIPAL_TYPES": _values(db_enums.PrincipalType),
+    "GRANT_RESULTS": _values(grants.GrantResult),
     "ACL_LEVELS": _values(db_enums.AclLevel),
     "DOCUMENT_SOURCES": _values(db_enums.DocumentSource),
     "CHUNK_KINDS": _values(db_enums.ChunkKind),
@@ -148,6 +150,7 @@ def _truth_classes() -> set[type[Enum]]:
         db_enums.JobKind,
         db_enums.JobStatus,
         db_enums.PrincipalType,
+        grants.GrantResult,
         db_enums.AclLevel,
         db_enums.DocumentSource,
         db_enums.ChunkKind,
