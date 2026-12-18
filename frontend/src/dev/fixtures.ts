@@ -10,7 +10,7 @@
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
 // 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、鉴权两枚、知识库四枚、文档四枚、
-// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚。小节名见 `docs/api.md` 的同名章节。
+// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚。小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
 import type { Meta } from '../api/envelope';
@@ -34,8 +34,13 @@ import {
   kbWriteBody,
   loginBody,
   logoutBody,
+  ordinalPageMeta,
   problemEntry,
   problemsMeta,
+  qaMessageListBody,
+  qaMessageRow,
+  qaSessionListBody,
+  qaSessionRow,
   uploadBody,
   userListBody,
   userRow,
@@ -46,6 +51,8 @@ import {
   DEV_WHOAMI,
   SEED_TIME_NEW,
   WORLD_DEPARTMENTS,
+  WORLD_QA_MESSAGES,
+  WORLD_QA_SESSIONS,
   WORLD_USERS,
   world,
   type WorldDocument,
@@ -93,7 +100,16 @@ function intOrNull(value: unknown): number | null {
   return Number.isInteger(parsed) ? parsed : null;
 }
 
-/** 取末元素的游标坐标：空页 ⇒ null（后端同口径，`has_more` 由多取一行判出）。 */
+/**
+ * 取末元素的游标坐标：空页 ⇒ null，**非空页 ⇒ 本页末项（末页也给数）**。
+ *
+ * 后半句是 2026-12-18 现量补的：本文件三处升序调用点原先写的是 `hasMore ? lastId(...) : null`，
+ * 把末页的游标抹成 null——那与后端（`documents/reads.py`、`knowledge_bases/reads.py`、
+ * `qanswer/reads.py` 逐字同形）和 `docs/api.md` 的三张 `meta` 表**逐字相反**。后果不是崩而是演不出：
+ * 契约说「照游标再发一发拿到的是空页」，替身却说「没有游标」，于是界面里那段「按 `has_more` 停、
+ * 按游标续」的写法在 DEV 下永远只走得到「游标恰好也是 null」那一支，而真服务端那一支是
+ * 「游标有数但 `has_more` 为假」——恰好整页的末页。现在四处调用一律不带条件。
+ */
 function lastId<Row>(rows: readonly Row[], idOf: (row: Row) => number): number | null {
   const last = rows[rows.length - 1];
   return last === undefined ? null : idOf(last);
@@ -194,7 +210,7 @@ function listKbs(request: DevRequest): DevResponse {
   const hasMore = sorted.length > pageSize;
   return ok(
     kbListBody(page.map(kbListRow)),
-    ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.knowledge_base_id) : null),
+    ascPageMeta(hasMore, lastId(page, (row) => row.knowledge_base_id)),
   );
 }
 
@@ -480,7 +496,7 @@ function respondRoster(method: string, path: string, request: DevRequest): DevRe
     const hasMore = sorted.length > pageSize;
     return ok(
       userListBody(page.map(userRow)),
-      ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.user_id) : null),
+      ascPageMeta(hasMore, lastId(page, (row) => row.user_id)),
     );
   }
   if (path === '/v1/departments') {
@@ -491,7 +507,53 @@ function respondRoster(method: string, path: string, request: DevRequest): DevRe
     const hasMore = sorted.length > pageSize;
     return ok(
       departmentListBody(page.map(departmentRow)),
-      ascPageMeta(hasMore, hasMore ? lastId(page, (row) => row.department_id) : null),
+      ascPageMeta(hasMore, lastId(page, (row) => row.department_id)),
+    );
+  }
+  return null;
+}
+
+/**
+ * 问答历史两枚读端。**只读**：没有写分支，因为后端本轮交付的就是两枚 GET。
+ *
+ * 游标方向两处不同形，所以分成两支而不是抽一个通用分页器（`rules/web.md` 游标那一格）：
+ * 会话按 `session_id` 降序吃 `before_id`，消息按 `ordinal` 升序吃 `after_ordinal`。
+ */
+function respondQaHistory(method: string, path: string, request: DevRequest): DevResponse | null {
+  if (method !== 'GET') {
+    return null;
+  }
+  const pageSize = Math.max(1, Math.min(num(request.query?.page_size, 100), 500));
+  if (path === '/v1/qa-sessions') {
+    const beforeId = intOrNull(request.query?.before_id);
+    const pool = WORLD_QA_SESSIONS.filter(
+      (row) => beforeId === null || row.session_id < beforeId,
+    ).sort((a, b) => b.session_id - a.session_id);
+    const page = pool.slice(0, pageSize);
+    return ok(
+      qaSessionListBody(page.map(qaSessionRow)),
+      descPageMeta(pool.length > pageSize, lastId(page, (row) => row.session_id)),
+    );
+  }
+  const messages = /^\/v1\/qa-sessions\/(\d+)\/messages$/.exec(path);
+  if (messages !== null) {
+    const sessionId = Number(messages[1]);
+    // 不存在 / 跨租户 / 别人的 / 无主 四种事实同句 404，替身也不区分（区分就是在演一台存在性预言机）。
+    if (!WORLD_QA_SESSIONS.some((row) => row.session_id === sessionId)) {
+      return fail(404, 'not_found', '会话不存在');
+    }
+    // 下界是 0 而不是 1：`ordinal` 从 0 起，`after_ordinal=0` 是一个合法游标位。
+    // 这里若写成 `intOrNull(...) ?? null` 再 `> 0`，就演不出「第二页从序号 0 之后续」那一支。
+    const afterOrdinal = request.query?.after_ordinal === undefined
+      ? null
+      : intOrNull(request.query?.after_ordinal);
+    const pool = WORLD_QA_MESSAGES.filter((row) => row.session_id === sessionId)
+      .filter((row) => afterOrdinal === null || row.ordinal > afterOrdinal)
+      .sort((a, b) => a.ordinal - b.ordinal);
+    const page = pool.slice(0, pageSize);
+    return ok(
+      qaMessageListBody(page.map(qaMessageRow)),
+      ordinalPageMeta(pool.length > pageSize, lastId(page, (row) => row.ordinal)),
     );
   }
   return null;
@@ -526,7 +588,7 @@ function respondMisc(method: string, path: string, _request: DevRequest): DevRes
 
 export const devSeam: DevSeam = {
   respond(method: string, path: string, request: DevRequest): DevResponse | null {
-    for (const handler of [respondMisc, respondKnowledgeBases, respondDocuments, respondAcl, respondRoster]) {
+    for (const handler of [respondMisc, respondKnowledgeBases, respondDocuments, respondAcl, respondRoster, respondQaHistory]) {
       const answer = handler(method, path, request);
       if (answer !== null) {
         return answer;

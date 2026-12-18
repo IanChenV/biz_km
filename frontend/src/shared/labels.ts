@@ -142,6 +142,30 @@ const USER_STATUS_LABELS: Readonly<Record<string, string>> = {
   left: '已离职',
 };
 
+// 三档里有 `robot`，而它**零生产者**（机器人入口随三家 IM 一起作废）。留着不是给它写话术，
+// 是因为 `SessionChannel.ROBOT` 落在 `web, robot, api` 的中间、摘掉会把 `api` 的 ENUM 序号挪位
+// （已入库的会话读出来就成了 `robot`）。所以这一档必须照样有一句，否则后端发来时无话可说。
+const CHANNEL_LABELS: Readonly<Record<string, string>> = {
+  web: '网页',
+  robot: '机器人（已无入口）',
+  api: '接口直连',
+};
+
+// 只有两档：拒答不是第三档 `role`，它落的仍是 `assistant` 行（见 `api/enums.ts:MESSAGE_ROLES`）。
+// 少写一档看着没事，实际是「后端加一档时界面不表态」——那张对拍表会当场红，正是想要的。
+const MESSAGE_ROLE_LABELS: Readonly<Record<string, string>> = {
+  user: '我问',
+  assistant: '答',
+};
+
+export function channelLabel(value: string | null | undefined): string {
+  return render(CHANNEL_LABELS, value);
+}
+
+export function messageRoleLabel(value: string | null | undefined): string {
+  return render(MESSAGE_ROLE_LABELS, value);
+}
+
 export function versionStatusLabel(value: string | null | undefined): string {
   return render(VERSION_STATUS_LABELS, value);
 }

@@ -45,6 +45,7 @@ _ANSWER_BLOCK: Final[str] = "features/chat/AnswerDoneBlock.vue"
 
 _BLOCK_COMMENT: Final[re.Pattern[str]] = re.compile(r"/\*.*?\*/", re.DOTALL)
 _LINE_COMMENT: Final[re.Pattern[str]] = re.compile(r"(?<!:)//[^\n]*")
+_HTML_COMMENT: Final[re.Pattern[str]] = re.compile(r"<!--.*?-->", re.DOTALL)
 
 #: 绕过净化器的 DOM 写入 API。`v-html` 之外只有这几条路能把字符串变成节点。
 _RAW_SINKS: Final[tuple[str, ...]] = (
@@ -75,16 +76,26 @@ def _frontend_files(suffixes: set[str]) -> list[Path]:
 
 
 def _code_text(path: Path) -> str:
-    """剥掉块注释与行注释后的源文本。
+    """剥掉注释后的源文本：块注释、行注释，`.vue` 另剥 HTML 注释。
 
     与 `tests/test_frontend_dev_seam.py` 同一条启发式，两条边界也一并继承：注释里成段写着
     被点名的名字（本仓的 `markdown.ts` 就在讨论 `innerHTML` 与 `USE_PROFILES`），
     按原文扫会红在注释上。`//` 只在**前一字符不是冒号**时才算注释，以免切掉 `'https://'`。
 
-    `.vue` 的 HTML 注释（`<!-- -->`）不在剥除之列——本闸对模板只看标签与属性，
-    模板注释里没有承重的字面量。真出现了，形状同样是「少扫」，按族补判据。
+    **`.vue` 的 HTML 注释本不发剥除，这条在 2026-12-18 被本仓自己的写法否证**：
+    原句是「模板注释里没有承重的字面量」，而 `features/qa/QaSessionPage.vue` 的头注要说明
+    「为什么这一页不复用富文本管线」，那就只能点名那枚属性——判据 1 数的是**数量**，
+    于是一句解释自己为什么没开洞的话，被数成了第二个洞（实测 `sites` 多出那一枚文件而当场红）。
+    方向要说清：那是**过扫**（把散文读成使用点），不是漏扫，所以剥它不减损任何检出能力——
+    Vue 3 编译模板时丢弃注释（`comments` 默认 false），`<!-- v-html="x" -->` 结构上不可能成为
+    渲染点。反过来的代价也一并登记：**注释里写一段被禁的 API 名不再会被这一族抓到**，
+    那是死代码而不是漏洞，若将来要钉「不许留注释掉的写入 API」得另起一发，别回退这里的剥除。
+    剥除只作用于 `.vue`：`<!--` 在 `.ts` 里不是注释而是字符串的一部分，
+    现量 `grep -rln '<!--' frontend/src/` 命中的全部是 `.vue`。
     """
     text = _BLOCK_COMMENT.sub(" ", path.read_text(encoding="utf-8"))
+    if path.suffix == ".vue":
+        text = _HTML_COMMENT.sub(" ", text)
     return _LINE_COMMENT.sub("", text)
 
 
@@ -113,6 +124,29 @@ def test_v_html_has_exactly_one_site() -> None:
     assert sites == {_rel(_FRONTEND_SRC / _ANSWER_BLOCK)}, (
         f"v-html 出现在 {sorted(sites)}，期望只有 {_ANSWER_BLOCK}"
     )
+
+
+def test_the_html_comment_strip_keeps_real_sites_and_drops_prose(tmp_path: Path) -> None:
+    """上一发变绿有两个可能原因，这一发负责把它们分开。
+
+    判据 1 的期望集合是「恰好产地一处」，所以把剥除式写歪成跨块（连真属性一起吞）会让它当场红——
+    那一发自己有对照。但判据 3 的期望是「**零**在场」，过剥会让它静默空转，
+    而那正是本文件最恨的绿灯形状。所以两档各给一次最小现场：
+    注释里的名字不许留（否则本步会被自己的散文红），模板里的真属性与真写入必须留（否则闸在空转）。
+    """
+    sample = tmp_path / "Sample.vue"
+    sample.write_text(
+        "<!-- 头注里讨论 v-html 与 innerHTML 这两个名字，它们是散文不是使用点。 -->\n"
+        "<template>\n  <div v-html=\"richHtml\" />\n</template>\n"
+        "<script setup lang=\"ts\">\nconst el = $refs; el.innerHTML = text;\n</script>\n",
+        encoding="utf-8",
+    )
+
+    stripped = _code_text(sample)
+
+    assert "它们是散文不是使用点" not in stripped, "HTML 注释没剥掉：判据 1 会红在解释自己的话上"
+    assert 'v-html="richHtml"' in stripped, "真属性被连坐剥掉：判据 1 会退化成空集"
+    assert "el.innerHTML = text" in stripped, "脚本里的真写入被剥掉：判据 3 会静默空转"
 
 
 def test_the_v_html_site_binds_only_the_sanitizers_output() -> None:

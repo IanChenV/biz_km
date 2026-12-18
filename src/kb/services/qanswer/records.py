@@ -225,7 +225,13 @@ def record_answer(
 
 
 def touch_qa_session(session: Session, *, tenant_id: int, session_id: int) -> None:
-    """刷新 `last_message_at`（历史会话列表的排序键）。
+    """刷新 `last_message_at`。
+
+    原话写的是「历史会话列表的排序键」，2026-12-18 读端落地时**收窄**：
+    `GET /v1/qa-sessions` 排的是创建序（`id DESC`）而不是这一列——活跃序要「时间 + id」的
+    复合游标才能打破并列，本仓没有时间游标先例。列仍在刷新，因为它是**将来那一格的输入**，
+    而一旦停止刷新，补做活跃序时历史读数就再也回不来。判据在
+    `services/qanswer/reads.py` 模块头口径五。
 
     走批量 UPDATE 而不是加载实体再改属性：后者会读 `channel` 那一列（口径 2）。
     谓词带 `tenant_id`，不给「凭一个整数改别人的会话」留缝。

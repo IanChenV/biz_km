@@ -41,6 +41,9 @@ interface NavItem {
 
 const NAV_ITEMS: readonly NavItem[] = [
   { path: '/chat', label: '问答', adminOnly: false, delivered: true },
+  // 历史是**只读**的一格，且只看自己名下的会话，所以 `adminOnly: false`。
+  // `selectedKeys` 按前缀匹配，`/qa-history/4` 仍点亮这一枚入口。
+  { path: '/qa-history', label: '历史会话', adminOnly: false, delivered: true },
   // 三面已交付，所以 `delivered` 全为 true。这一格**留着不删**：兜底页仍然服务
   // 「射程内但未落地」那一族地址（名册管理、作业运维），删掉它就没有机制防止
   // 有人新登记一条路由却忘了把入口解禁。

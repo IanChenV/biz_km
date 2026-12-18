@@ -1,6 +1,6 @@
 # biz-km
 
-Z企业级智能知识库：把散落的制度文档、台账、手册导进来，做成**带权限**的混合检索与 RAG 问答。
+企业级智能知识库：把散落的制度文档、台账、手册导进来，做成**带权限**的混合检索与 RAG 问答。
 身份与组织树**自建**（本项目自己维护用户与部门树，不接任何外部 IdP），模型统一走阿里云百炼。
 
 
@@ -440,7 +440,7 @@ src/kb/
 │   │                   / states 迁移表 / progress 作业窄读 / errors 永久失败码）
 │   ├── documents/      文档读端与软删（reads 窄读 + 枚举脏值自判 / removal 墓碑唯一写者）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
-│   ├── qanswer/        qa_session / qa_message 的唯一写者（全程只 flush）
+│   ├── qanswer/        qa_session / qa_message 的唯一写者（全程只 flush）+ reads 历史两枚窄读
 │   ├── retrieval/      查询 → dense + BM25 → RRF → rerank → 引用（不读 Settings）
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
 ├── vectorstore/        Milvus 连接、集合 schema、过滤表达式、按主键翻可见性

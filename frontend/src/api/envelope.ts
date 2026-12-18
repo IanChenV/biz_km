@@ -20,7 +20,7 @@ export interface Problem {
 }
 
 /**
- * 信封的 `meta`。**四格是全集，不是可选清单的前缀**——由 `src/kb/api/**` 现量得出，
+ * 信封的 `meta`。**五格是全集，不是可选清单的前缀**——由 `src/kb/api/**` 现量得出，
  * 且有一发闸（`tests/test_frontend_stub_contract.py`）逐字对拍，多一格少一格都红。
  *
  * 这里曾经有过 `page_size` 与 `total` 两格，两格都没有后端来源：`page_size` 来自
@@ -28,11 +28,18 @@ export interface Problem {
  * 「分页响应一般都有总数」的惯性。后果不是崩而是放行——界面可以理直气壮地渲染
  * 「共 N 条」或「每页 100 条」，而真服务端那两格恒 undefined。
  * 分页信号只有 `has_more` 加一枚方向明确的游标，总数一律不交（口径见 `docs/api.md` 各列表小节）。
+ *
+ * 三枚游标是**三个方向不同的键，不是一套命名的重复**：`next_before_id` 降序（文档），
+ * `next_after_id` 升序按 id（知识库与名册），`next_after_ordinal` 升序但**序标键不是 id**
+ * （问答消息按会话内 `ordinal` 排，`GET /v1/qa-sessions/{session_id}/messages`）。
+ * 最后一枚 2026-12-18 随两枚历史读端进来；它把「全仓 `meta` 的键全集是四枚」那句否证了，
+ * 那句话与它的连带见 `rules/http-entry.md` 与 `rules/web.md`。
  */
 export interface Meta {
   has_more?: boolean;
   next_before_id?: number | null;
   next_after_id?: number | null;
+  next_after_ordinal?: number | null;
   problems?: Problem[];
 }
 

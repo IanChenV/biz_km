@@ -40,7 +40,9 @@ paths:
 3. **中文哨兵不许用 grep 产物判定**：esbuild 默认 `charset: 'ascii'` 把非 ASCII 转义，
    中文串在 dist 里恒 0 命中——那是转义不是缺席。要判「某段文案/某个模块进没进产物」走判据 1。
 4. **改动面同批**：`router.ts` 的子路由、`AppShell.vue` 的 `delivered`、`docs/progress/p8-round1.md`
-   的六面清单是**一件事的三处**，改一处就欠两处。
+   的逐面清单是**一件事的三处**，改一处就欠两处。（那句话原写「六面清单」，2026-12-18 问答历史
+   那一面进来后就不覆盖全表了——多出来的一面有独立路由与独立端点，不是问答面的一格。
+   同批改口的还有 `CLAUDE.md` 与 `README.md`，三处都改比只改这里便宜。）
 
 `make frontend-build` 不在 `make test` 里，也没有 CI：这些绿灯只在有人跑过那条命令时成立。
 
@@ -51,11 +53,24 @@ paths:
 1. **时间只走一根管子**。后端回的是 naive UTC ISO（无 `Z`），而 `new Date("2026-12-18T03:04:05")`
    按**本地时间**解析，antd 内部的 dayjs 默认同样。`api/time.ts` 是全仓唯一时间通路，
    `api/client.ts` 不做隐式转换。漏掉的症状是差 8 小时且没有任何闸会响。
-2. **两族游标方向不可统一封装**。知识库 / 名册是 `after_id` ASC，文档是 `before_id` DESC 且数据键叫
-   `documents` 而不是 `items`。`useKbList` 与 `useDocList` 刻意不共用实现——顺手合并会把方向搞丢。
-3. **信封 `meta` 只有四枚键**（`has_more` / `next_after_id` / `next_before_id` / `problems`），
-   全仓**零 `total`、零 `page_size` 发射点**。所以界面不许显示「共 N 条」，也不许回显「每页 N 条」。
-   判据与改口记录在 `rules/http-entry.md`。
+2. **三族游标方向不可统一封装**。知识库 / 名册是 `after_id` ASC，文档是 `before_id` DESC 且数据键叫
+   `documents` 而不是 `items`，问答会话是 `before_id` DESC 而它的数据键叫 `sessions`，
+   问答消息是 **`after_ordinal` ASC 且序标键不是 id**。`useKbList` 与 `useDocList` 刻意不共用实现，
+   历史那一族另写两份——顺手合并会把方向搞丢。**另外两格会静默**：
+   `after_ordinal` 的下界是 `ge=0`（`ordinal` 从 0 起），照抄 `before_id` 那族的 `gt=0` 会把第二页
+   永远 422 掉，而它看起来完全像一个正常的边界校验。
+   **停不停只判 `has_more`，绝不判游标是否为 null**：后端契约是「空页 ⇒ 游标 null，非空页 ⇒ 本页末项，
+   **末页也给数**」（`services/qanswer/reads.py` 的 `QaMessagePage` / `QaSessionPage`，与文档列表逐字相同）。
+   所以「`next_* === null`」说的是「这一页一条都没有」，**不是**「后面没有更多」——拿它当停止条件，
+   恰好整页的末页会多发一发空请求才收住（不崩，但白跑一趟，而症状是一个看不出来的性能形状）。
+   另一头同理：`data.messages` 为空数组 + `has_more: false` 是「这场对话没有消息」，
+   与 404「这场对话读不到」是两件事，界面要分开渲染。
+3. **信封 `meta` 只有五枚键**（`has_more` / `next_after_id` / `next_before_id` /
+   `next_after_ordinal` / `problems`），全仓**零 `total`、零 `page_size` 发射点**。
+   所以界面不许显示「共 N 条」，也不许回显「每页 N 条」，也不许显示「共 N 场会话」（会话列表同样不交
+   总数，且行里没有 `message_count`——那一格是聚合，后端刻意不算）。
+   **那句「只有四枚」从写下到 2026-12-18 为真**，第五枚随历史读端进来时把 `envelope.ts` 的 `Meta`
+   与 `rules/http-entry.md` 的同款句子一起顶了；判据与改口记录在 `rules/http-entry.md`。
 4. **成功恒 200，没有 201**。上传看去重要看 `deduped`，不看状态码；去重命中时四个坐标加 `job_id`
    **全 null 但键永远在场**——分支判**值**不判**键**，且命中支不许跳详情（会跳向 `/documents/null`）。
 5. **`GET /v1/documents` 的行里没有 `status`**。列表页因此没有状态可渲染，
@@ -128,3 +143,11 @@ paths:
   五枚后端从不发射的名字（`queued` / `waiting` / `chunking` / `embedding` / `discarded`），
   已删；判据是「集合内每一档都必须在后端枚举里」+「每张表都必须登记在闸的名单上」（双向）。
   **写新表而不登记，闸当场红**——那才是这一族唯一的强制力来源。
+- **同一族「读源码文本」的闸会把注释里的名字数成使用点**，而 `.vue` 的头注正是解释「为什么这里
+  没开那个洞」该待的地方。实测（2026-12-18，问答历史明细页）：`features/qa/QaSessionPage.vue`
+  头注写了那枚富文本属性的名字，`tests/test_frontend_markdown_gate.py` 的「数量恰好为一」
+  就把一句解释数成了第二个 XSS 点。修法是让 `_code_text` 对 `.vue` 连 HTML 注释一起剥
+  （Vue 3 编译期丢模板注释，`<!-- v-html -->` 结构上渲染不出来），**不是把注释改掉绕开闸**；
+  配套 `test_the_html_comment_strip_keeps_real_sites_and_drops_prose` 给剥除式自己一次正负对照——
+  否则「判据 3 期望零在场」这一发会因过剥而静默空转。代价一并登记：注释里留一段被禁 API 名
+  不再被这一族抓到，那是死代码而不是漏洞。

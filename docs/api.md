@@ -23,7 +23,12 @@
 `GET|PUT /v1/knowledge-bases/{kb_id}`——它们是 `knowledge_base` 表的**第一个生产写者**
 （判据 `git grep -n "KnowledgeBase(" HEAD -- src/kb` 在交付前只命中 `content.py` 的类声明一处），
 也是 `KnowledgeBaseStatus.ARCHIVED` 的第一个写者，于是「上传时知识库已归档 ⇒ 409
-`state_conflict`」那一支从 HTTP 面不可达变成可达（口径见下面 `### PUT /v1/knowledge-bases/{kb_id}`）。
+`state_conflict`」那一支从 HTTP 面不可达变成可达（口径见下面 `### PUT /v1/knowledge-bases/{kb_id}`）
++ **2026-12-18 的历史读端两枚** `GET /v1/qa-sessions` 与
+`GET /v1/qa-sessions/{session_id}/messages`——它们是 `qa_session` / `qa_message` 两表的**第一批读者**
+（写者是步 P 的 `POST /v1/chat/stream`；那张表从落形到 2026-12-18 之前只有写没有读，
+所以界面里的历史会话只能做成刷新即失忆）。第二枚交出的元素键集与流式 `done` 帧**逐字同集**，
+于是「从帧里看到的」与「从库里读回的」是同一份契约而不是两份。
 
 重解析（以及物理删除、回收站、知识库软删）仍未挂上，见文末「本轮未交付」。
 
@@ -177,7 +182,7 @@
 | `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
 | `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 四句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量五枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）。分成五句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
@@ -1717,6 +1722,182 @@ curl -si -X PUT localhost:8000/v1/knowledge-bases/1 \
 也不读 `KnowledgeBase.status`，见上面「归档只挡新上传」那条），与名册写端那一族同判。
 **归档是否该级联撤权因此与「归档是否该级联软删」是同一格**，两笔债一起登记在
 `docs/progress/p8-round1.md`，不在本文预测。
+
+### GET /v1/qa-sessions
+
+列**我自己**的历史问答会话，创建序倒排。2026-12-18 落地，是 `qa_session` 表在全仓 HTTP 面的
+**第一枚读端**——此前那张表从步 P 起就有写者（`POST /v1/chat/stream` 每一轮落两行），而全仓没有
+一条读回来的路，于是「保存历史会话」在界面上只能做成刷新即失忆。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空页仍是 200 + `sessions: []`——「这个人还没问过」不是「这一页读不到」）
+
+```bash
+curl -si 'localhost:8000/v1/qa-sessions?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+查询参数（两个都可省，越界一律 422 不夹取）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `100` | `1..500`（`api/qa_sessions.py` 的 `_PAGE_SIZE_DEFAULT` / `_PAGE_SIZE_MAX`，与知识库、名册同一对）。上界挡的是「一发请求把整场对话读进内存」——`page_size` 会进 `limit()`，无上界时它是唯一一个由调用方决定的成本项。下界承重同 `GET /v1/documents`：`page_size=0` 若放行，「多取一行」会给出**空数组配 `has_more=true`**，游标停住且零报错 |
+| `before_id` | int \| 省略 | 省略（第一页） | `1..BIGINT` 的**排他**游标：只回 `id < before_id` 的行。方向与文档列表同为 **DESC**，**与知识库、名册那族 `after_id`/ASC 逐字相反** |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `sessions` | array | 本页会话元素，按 `id` **降序**（最新建的在前）。空页是 `[]`，不是缺键 |
+
+每行固定八列，全部是 `qa_session` 表自己的列（**元素内部没有机器闸**——字段表对拍只比 `data`
+顶层键集，与知识库列表、部门列表同一处结构性盲区，逐列清单以本表为准）：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `session_id` | int | 会话行 id，也是游标坐标，同时是下一节消息读端的 `session_id` |
+| `title` | string \| null | 会话标题，取自**当轮第一条命中引用的 `document.title`**，不是用户问的那句话；没有命中就是 null，界面要能渲染空标题 |
+| `channel` | string | `web` / `api` / `robot`。今天恒 `"web"`（`SessionChannel.ROBOT` 随三家 IM 入口作废、零生产者），**仍然交出去**：它是账面事实，界面按值分派而不是按「反正恒真」硬编码 |
+| `profile_id` | string \| null | 这一场用的模型档位标识，可空 |
+| `kb_ids` | array \| null | 这一场限定检索的知识库 id 集。JSON 列里装的不是 list 时交 **`null` 而不是 `[]`**（`[]` 说「确实一个都没有」，`null` 说「这一格记录读不出」，两件事不许顶替） |
+| `is_closed` | bool | 会话是否已关闭。今天恒 `false`（唯一写点是 `open_qa_session` 那句 `is_closed=False`），且**读端不筛它**——写端筛（`load_qa_session` 带 `is_closed.is_(False)`），读端跟着筛就把「关闭」做成了删除 |
+| `created_at` | string | naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（库里存的就是裸值）。它**不是**排序键——`ORDER BY` 走的是 `qa_session.id` 降序，两者只是同向相关（自增 id 与写入时刻一起走），本表原先写「所以它是本节的排序键」被 `reads.py` 那句 `order_by(QaSession.id.desc())` 否证，已改口 |
+| `last_message_at` | string \| null | 最后一次落消息的时刻，可空（会话从没有过消息时不刷）。**它不是排序键**，见下面口径三 |
+
+**行里没有 `message_count`**：计数是聚合，逐行现算会把一次浏览变成 N 条 `COUNT`，而本模块
+**不另开详情端点**（列表 + 消息分页已经够界面用）。界面上「这一场有多少条」因此不显示，不是漏做。
+
+`meta` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`），不做第二遍聚合 |
+| `next_before_id` | int \| null | 下一页游标 = 本页末项的 `session_id`。**空页 ⇒ `null`；末页也给数**——照游标再发一发拿到的是空页而不是错误 |
+
+三条只在读侧成立的口径：
+
+- **可见范围只到「本人 + 本租户」，且不给管理员开缝。** 谓词是 `tenant_id + owner_id` 两列，
+  `owner_id` **只来自身份接缝**，查询串里不开这一格——开了就等于交付一个「按人读别人问答正文」的
+  端点。这与知识库、文档、名册三族读端「只到租户边界」是**相反**的选择，不是「照抄形状」而是两处
+  独立裁决：问答正文是个人的，库与文档是租户的资产。代价点名——将来任何「管理员看全部问答」的需求
+  都要新授权 + 新审计列，**不能靠收窄本模块的谓词实现**（改的是 `services/qanswer/reads.py` 口径一
+  那句裁决加本节，不许在端点里静默加一行）。`super_admin` 与 `member` 在本端点上拿到逐字相同的响应。
+- **`owner_id` 可空那一半是「只读自己」的下半场**：用户行被删时该列被 `ondelete="SET NULL"` 抹平，
+  于是那些会话从此**任何人都读不到**。那是裁决，不是漏设的缝。
+- **排序键是 `qa_session.id` 的降序，不是 `last_message_at`。** 活跃序要「时间 + id」的复合游标
+  才能打破并列，而本仓今天没有任何时间游标先例，naive UTC 串在两个方言上的截断与并列未验。
+  后果如实写在这里：**一个很久以前开、今天还在用的会话会排在列表后面**，翻过第一页才看得见。
+  `records.py:touch_qa_session` 那句「历史会话列表的排序键」因此已收窄（列在刷新，本轮的列表不读它）。
+- **`channel` 走窄列 + `cast(..., String())`（规矩 11），读到脏值时原样交出去**，不换 409。
+  与 `records.py:recent_turns` 的判定读**刻意相反**：那一枚要把「这一句是谁说的」喂给模型，
+  认不出来就必须停；本枚是回显读，一行脏值让整页 409 的下场是「一整页历史因为一行读不懂而全部看不见」，
+  比把脏值交出去更坏。分派交给界面按「∉ 放行集」处理。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句），各族内部逐字相同，见错误码表 `permission_denied` 行 |
+| `422` | `validation_failed` | 两个查询参数任一越界或非整数（`page_size=0` / `page_size=501` / `before_id=0` / 非十进制串 / 超 BIGINT）。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 404**（列表不吃坐标），也**没有 409**：脏 `channel` 原样交出（口径三），与
+`GET /v1/jobs/{job_id}` 那一发的整列 409 刻意相反。服务层那一侧另有自己的判据且形状不同：
+`page_size < 1` 与非整数的 `before_id` 抛裸 `ValueError`（⇒ 500 而不是 422，那是给 CLI 与运维脚本的
+下游闸），越界的整数则是**夹取**——下溢照发（`id < 0` 匹配空集，如实回空页比改回首页诚实），
+上溢夹到 `BIGINT_SIGNED_MAX`，让下场是「翻到头」而不是绑定参数期 `OverflowError`。
+HTTP 侧 pydantic 排在它前面，所以这条分支从本端点今天不可达。
+
+### GET /v1/qa-sessions/{session_id}/messages
+
+读某一会话的一页消息，会话内序号 `ordinal` **升序**（旧 → 新）。与上一节同批落地，
+是 `qa_message` 表的第一枚读端。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（这一场一条消息都没有仍是 200 + `messages: []`）
+
+```bash
+curl -si 'localhost:8000/v1/qa-sessions/7/messages?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+路径参数：
+
+| 参数 | 类型 | 边界与语义 |
+| --- | --- | --- |
+| `session_id` | int | `1..BIGINT`。**不带 `strict=True`**（路径值永远是字符串，带 strict 会让 `/7` 恒 422），与 `api/fields.py` 那族同一条理由。越界是 422 不是 500 |
+
+查询参数（两个都可省，越界一律 422 不夹取）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `100` | `1..500`，与上一节同一对常量 |
+| `after_ordinal` | int \| 省略 | 省略（第一页） | **`0..BIGINT` 的排他游标**：只回 `ordinal > after_ordinal` 的行。下界是 `ge=0` 而**不是** `gt=0`——`ordinal` 从 0 起，「从序号 0 之后续翻」是一个合法游标位；照抄 `before_id` 那族的 `gt=0` 会把这一下标 422 掉，于是**第二页永远读不出来**（客户端只能反复拿第一页），而它看起来完全像一个正常的边界校验 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `messages` | array | 本页消息元素，按 `ordinal` **升序**。空页是 `[]`，不是缺键 |
+
+每行固定十四列，全部是 `qa_message` 表自己的列（**元素内部没有机器闸**，同上一节）：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `message_id` | int | 消息行 id。**它不是游标**——游标键是 `ordinal`（被 `uq_qa_message_session_ordinal` 保证会话内唯一，排序键 = 游标键 = 全序，且它是 `meta` / `done` 帧已经在对外承诺的那个坐标；用主键会让「第几轮」出现两套数） |
+| `ordinal` | int | 会话内序号，从 **0** 起。用户行与答案行各占一格，所以一轮问答是两条消息 |
+| `role` | string | `user` / `assistant` / `system` / `tool` / `refusal` 五档之一。**脏值原样交出**，不抛 409（与上一节 `channel` 同一条口径）；界面按「∉ 放行集」分派，别写「`=== null` 才隐藏」——真 MySQL 把 ENUM 脏值静默折成空串，它既不是合法值也不是 `null` |
+| `content` | string | 正文。用户行是问句，答案行是**含引用角标 `[1]`** 的那段 Markdown |
+| `model` | string \| null | 实际作答的模型名。用户行为 `null`（取列默认） |
+| `requested_model` | string \| null | 请求时点名的模型名。降级发生时与 `model` **不同**，两格并排是「降级不静默」的兑现 |
+| `is_degraded` | bool | 这一条是否走了降级链 |
+| `refusal_reason` | string \| null | 拒答原因，六档之一（含 `stream_aborted`）。非空时 `content` 可能是半截真正文，界面要**同时**渲染「已中断」标记与那半截正文 |
+| `degraded_codes` | array \| null | 降级码集合。JSON 列里装的不是 list 时交 `null` 而不是 `[]`（两件事不许顶替） |
+| `citations` | array \| null | 引用清单，元素十一键（与 SSE `done` 帧同集）。同上，读不出是 `null` |
+| `tokens_input` | int \| null | 输入 token 数。**`null` 要显示成「未记账」而不是 0**——上游不回 usage 时那一格就是 `null` |
+| `tokens_output` | int \| null | 输出 token 数，同上 |
+| `latency_ms` | int \| null | 这一条的墙钟毫秒数 |
+| `created_at` | string | naive UTC 的 ISO 串，不带 `Z` |
+
+**这十四格与 SSE `done` 帧的十二键同集，另加两枚坐标（`message_id` / `created_at`）。** 这不是巧合
+而是裁决：同一轮问答在「流里看到的」与「从库里读回来的」必须是同一套键，否则界面要为历史另写一套
+渲染分支，而两套分支在下一次加列时静默分叉。对拍住在
+`tests/test_api_qa_sessions.py::test_a_read_back_message_carries_exactly_the_done_frame_keys`。
+**用户行也带全十四格**，答案独有的那几格取列默认（`null` / `false` / `[]`），界面因此只有一种
+渲染输入而不必先判 `role` 再挑字段表。
+
+`meta` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`） |
+| `next_after_ordinal` | int \| null | 下一页游标 = 本页末项的 `ordinal`。**空页 ⇒ `null`；末页也给数** |
+
+两条只在读侧成立的口径：
+
+- **第一页是这场对话的开头，不是最近几条。** 升序 = 阅读次序，而「跳到最新」要一枚反向游标
+  （`before_ordinal` / DESC），本轮**未做**（在册，`docs/progress/p8-round1.md`）。
+  界面若照搬「拉第一页就是最新」，长对话会显示成开头几句——那是契约读错，不是后端 bug。
+- **归属判定排在任何消息读之前**（`_require_own_session` 早于游标判形），因此这枚端点做不成
+  「用坏游标探测会话归属」的预言机：无论游标合不合法，不属于你的坐标一律停在 404 上。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（`x-user-id` 不存在 / 跨租户），与上一节同族 |
+| `404` | `not_found` | **服务层四种事实同句「会话不存在」**：坐标不存在 / 跨租户 / 是别人的 / `owner_id` 已被级联抹平（`qa_session.owner_id` 是 `ondelete="SET NULL"`，那一格与「会话不存在」在对外是同一句话，见 `services/qanswer/reads.py:_require_own_session`）。与 `records.py:load_qa_session` 逐字同句同码——同一枚坐标在写侧与读侧必须长成同一个形状，否则「这个 id 存在但不属于你」在两个端点上给出不同的话，就又是一台存在性预言机。**已关闭的会话不走这一支**（读端不筛 `is_closed`，`reads.py` 口径二）。四种里**「跨租户」那一支经 HTTP 不可达**：跨租户的 `x-user-id` 在身份接缝就被 403 挡下，所以从本端点打得到的只有三种；那一支是给直调服务方的下游闸，别把它读成「本端点会替你说出跨租户的会话存在」 |
+| `422` | `validation_failed` | `session_id` 非正 / 非十进制 / 超 BIGINT；`page_size=0` 或 `>500`；`after_ordinal=-1` / 非十进制 / 超 BIGINT。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 409**：`role` 脏值原样交出（口径与上一节 `channel` 同一条），与
+`GET /v1/jobs/{job_id}` 那一发的整列 409 刻意相反，也与 `records.py:recent_turns` 的判定读相反
+（那一枚是 409，理由是脏 `role` 会被回灌进模型的上下文）。服务层夹取的是**比较值**而不是谓词上界
+（`ordinal` 是 `Integer`，`> 2**63` 在 SQLite 撞绑定期 `OverflowError` ⇒ 500，在真 MySQL 的 `INT` 列上
+匹配空集，两种下场都不是「翻到头」）；`page_size < 1` 与非整数的 `after_ordinal` 抛裸 `ValueError`
+⇒ 500，同上一节，HTTP 侧不可达。
 
 ### POST /v1/search
 

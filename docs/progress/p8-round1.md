@@ -1863,6 +1863,218 @@
   按「不可归因」登记并已改成本次读数 + 判据。**这是一族自指计数**（登记它的文件与它数的文件不同，
   但同一次提交里两样都在动），处方只有一条：写下现量数字的同时写下判据命令，本列已照此改。
 
+## 问答历史的两枚读端与两枚视图（2026-12-18，#13；用户四条问答页不满里的第 3 条）
+
+立项句是用户报的「需要保存历史会话」。两条裁定定了形状：**可见范围 = 只读自己**（一律
+`tenant_id + owner_id` 行级谓词，管理员也不给跨人读数）、**交付深度 = 后端读端 + 界面接上**。
+跨层口径的 canonical 在 `.claude/rules/http-entry.md`「问答历史读端一族」与
+`.claude/rules/web.md`（游标那一格、译名表那一格），本节只留读数与债。
+状态句：**替身级已交付，真 MySQL 未真跑，真浏览器未看**。
+
+### 1. 交付清单
+
+后端（`qa_session` / `qa_message` 两表此前在 HTTP 面上零读端）：
+
+- `services/qanswer/reads.py`（新建 362 行）：两枚窄读投影。归属谓词与写侧
+  `records.py:load_qa_session` **逐字相等**；窄列 + `cast(..., String())`（规矩 11 那一档）；
+  JSON 三列认不出交 `null` 而不是 `[]`；两枚游标各自自校验。
+- `api/qa_sessions.py`（新建 176 行）：四条只在端点成立的口径（`owner_id` 不进查询串 / 不设角色闸 /
+  四种读不到的事实并成同一句 404 而其中一支经 HTTP 不可达 / 成功码恒 200）。
+- `services/qanswer/__init__.py` 出口 + 读端值对象；`records.py:touch_qa_session` 的 docstring
+  **收窄**（排序键那句被否证，见第 4 槽第 1 条；列仍刷新）。
+- `tests/test_api_qa_sessions.py`（新建 1224 行，**36 个 `def test_` / collect 50**——参数化把
+  游标与归属那两族各演成多档，所以「发数」必须点名是哪一个，判据
+  `uv run pytest tests/test_api_qa_sessions.py --collect-only -q --no-cov | grep -c '::'`）；
+  `tests/factories.py` 补 seed 通路；
+  `tests/test_api_docs.py::_CALLS` 两发 + `live` 夹具的 seed。
+- `docs/api.md` 两个 `###` 小节 + 文首那句改口（26 → **28** 枚端点）。
+
+界面（第五面之外的第七面，`features/qa/` 全新建）：
+
+- `api/qaSessions.ts`（127 行）：两枚只读投影通路。`page_size` 常量吃后端默认同数，
+  游标键名与后端逐字对应（`before_id` / `after_ordinal`），`next_after_ordinal` 的下界是 `ge=0`。
+- `features/qa/useQaHistory.ts`（99 行，降序 `before_id`）与 `useQaMessages.ts`（132 行，
+  升序 `after_ordinal` 且**序标键不是 id**）。两份刻意不共用，也不与 `useKbList` / `useDocList`
+  共用——三族游标是三种坐标，合并的下场是方向静默反掉。
+  `useQaMessages` 另有一枚**独立标记** `badRouteId`（地址栏那一段不是合法整数，压根没发请求），
+  它不并进 `notFound`、也不自造一枚错误码填进 `error.code`：前者会把「地址不成立」说成
+  「服务端回 404」，后者会让界面显示一枚后端永远不会发的码。
+- `QaHistoryPage.vue`（171 行，七列）与 `QaSessionPage.vue`（278 行）。后者**不复用**
+  `AnswerDoneBlock.vue`，正文按纯文本渲染——理由写在页面头注第 1 条（`DoneFrame` 的
+  `citations` / `degraded_codes` / `model` 非空，而读侧这三格可以是 null；为了富文本抹掉可空性，
+  等于用一条真事实换一次好看；开第二个 `v-html` 消费点是对那道安全闸的重新裁决）。
+- `api/enums.ts` + `SESSION_CHANNELS`（**次序是声明序**，`robot` 插在中间不可摘，MySQL ENUM 存的是
+  声明序）；`shared/labels.ts` + `CHANNEL_LABELS` / `MESSAGE_ROLE_LABELS` 两张译名表
+  （脏值原样显示，`robot` 译成「机器人（已无入口）」）。
+- `router.ts` 两条子路由（`qa-history` / `qa-session`）+ `AppShell.vue` 侧栏一枚
+  （`delivered: true`）+ `MessageList.vue` 头注那句改口（第 4 槽第 8 条）。
+- `dev/world.ts` 三处假值按现量改口（第 4 槽第 6 条）。
+
+闸（三道升格 + 一道改判据形状）：
+
+- `tests/test_frontend_contract.py`：`SessionChannel` 从 `NOT_CONSUMED_BY_UI` **升格进**
+  `PYTHON_TRUTH`，原处留 dated 否证注。
+- `tests/test_frontend_values_contract.py`：两张译名表登记进 `POOL_TRUTH`；
+  `useQaMessages.ts` 进 `DISPATCH_TRUTH`（分派字面量按文件粒度）。
+- `tests/test_frontend_markdown_gate.py`：`_code_text` 对 `.vue` 连 HTML 注释一起剥
+  （14 → **15 发**，新增那发是剥除式自己的正负对照）。
+- 同发把自指枚数常数 `== 14` 改成结构判定（见第 4 槽第 7 条）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 后端 + 文档闸：`uv run pytest tests/test_api_qa_sessions.py tests/test_api_docs.py
+  tests/test_qanswer_records.py -q` → **100 passed, 2 warnings**（warnings 三件事按规矩 24 记全：
+  这条命令、不带 `--cov`、范围是三个文件）。
+- 前端七族闸逐档（`--no-cov`）：contract **29** / dev_seam **9** / form_gate **3** /
+  markdown_gate **15** / stub_contract **44** / stub_values **11** / values_contract **40**；
+  合跑 `uv run pytest tests -q -k frontend` → **151 passed, 27 skipped, 6164 deselected**。
+- `make frontend-build` **绿**（`vue-tsc --noEmit` 无错 + vite 出包，`✓ built in 3.60s`）。
+  这一格在本步红了两次才绿：一次是 `.ts` 里用 `#` 当注释（两发同形，第一发修完仍红，
+  靠 `grep -rn "^[[:space:]]*# " frontend/src/` 才定位到第二发），一次是模板里写
+  `messages.loading` 不解包（`:loading` 收到 `Ref<boolean>` 而报 TS2322，**不是渲染出一个空框**）
+  ——修法在页面里留下注释，`QaHistoryPage.vue` 同判。
+- 接线（`rules/web.md` 判据 1）：`npx vite build --sourcemap` 后磁盘自有模块 **59** /
+  产物自有 **53** / 缺席**恰好**六枚在册（`api/search.ts`、`dev/` 四枚、`env.d.ts`），
+  qa 一族五枚（`api/qaSessions.ts` + `features/qa/` 四枚）**全部在图**。
+  反向差集只余 `node_modules` 一族。抽 `sources` 时要按 `../src/` 前缀剥——
+  第一版按 `startswith("../src/")` 剥得到恒 0 的假读数，现量 59/53 是第二版。
+- 端点现量 **28** 枚 leaf `APIRoute`（判据 `tests/test_api_docs.py::_leaf_api_routes(create_app())`）。
+  **平铺 `app.routes` 数出来是 0**——这一族要递归收，见第 4 槽第 9 条。
+- `make lint` → All checks passed；`make type` → Success: no issues found in **202** source files。
+  ruff 本步抓到 28 处（26 发 E501 全在中文散文行、1 发 SIM102、1 发 RUF022 `__all__` 未排序），
+  逐条手改而不是 `--fix`（那一条只修得动 `__all__`）。
+
+### 3. 基线读数（独占工作树）
+
+`make test-cov` → **6315 passed / 0 failed / 27 skipped / 139 warnings / 98%
+（TOTAL 15964 359）in 258.12s**。
+独占性按**被测量的那一侧**证，不是按 `git status` 的逐字相同（原判据为什么不成立见第 4 槽第 13 条）：
+本通跑前取了一次 `git status --short`（26 枚已改 + 5 枚未跟踪，逐条在场），跑后代码侧
+`git diff --name-only HEAD | grep -E '\.(py|ts|vue)$'` 得 **19 枚**，与跑前那一列里的代码格**逐字相同**；
+中途落盘的四次写入全是 markdown（`CLAUDE.md` 两次、`.claude/rules/web.md`、本节的第 4、5 槽），
+既不在 `--cov=src/kb` 的行表上，也不在 collect 的用例集合上。**这是「中途没动代码」的清单级核对，
+不是两次快照的机器差集**——下一通若要严格按新判据取，就在起测量前后各跑一次那条 grep 并存盘。
+上一格（记忆 L0）基线是 **6256 / 0 / 27 / 139 / 98%
+（TOTAL 15855 358）**，逐栏对上：**passed +59、statements +109、missing +1、skipped 与 warnings
+一字不动**（本步没加模块级 skip——`test_api_qa_sessions.py` 只跑 SQLite；warnings 按规矩 24
+只作登记不作证据，这一通与上一通同数纯属巧合）。
+
++59 全部点名归因（判据：`git worktree add /tmp/p8head HEAD` 后在**那一棵树**里
+`pytest <file> --collect-only -q --no-cov | grep '::' | sed 's/.*:://' | sort`，
+与本树同形输出做 `comm -13` 取新增 id；用完 `git worktree remove --force`，
+主工作树全程未被触碰）：
+
+| 新增用例 | 枚数 | 来源 |
+|---|---|---|
+| `tests/test_api_qa_sessions.py` | **+50** | 新文件，36 个 `def test_` 经参数化展开成 50 |
+| `[SESSION_CHANNELS]` | +1 | 该枚从 `NOT_CONSUMED_BY_UI` 升进 `PYTHON_TRUTH` |
+| `[CHANNEL_LABELS]`、`[MESSAGE_ROLE_LABELS]` | +2 | 两张新译名表登记进 `POOL_TRUTH` |
+| `[qaSessionRow]` `[qaSessionListBody]` `[qaMessageRow]` `[qaMessageListBody]` `[ordinalPageMeta]` | +5 | 五枚替身构造器进键集对拍 |
+| `test_the_html_comment_strip_keeps_real_sites_and_drops_prose` | +1 | markdown 闸的剥除式对照 |
+
+50 + 1 + 2 + 5 + 1 = **59**，与 passed 差额逐字相等，无未归因余量。
+missing 只 +1（109 句新 `src/` 语句里一句没断言打到）——本步的覆盖代价集中在 tests 侧而不是
+未覆盖的产线上，98% 因此未动。**秒数不作回归证据**（规矩 24）。
+
+### 4. 本步写下又被现量否证的句子
+
+后端半（都已在原句就地改口，这里按族登记，免得只留下代码里的痕迹）：
+
+1. **`records.py:touch_qa_session` 把 `last_message_at` 称作「历史会话列表的排序键」——否证。**
+   它从写下到 2026-12-18 **没有读者**，所以没有反例；本步是第一次有人拿它当排序键，而读端现量
+   `order_by(QaSession.id.desc())`。已收窄成「它是将来『活跃序』那一格的输入」，列仍刷新——
+   停止刷新会让补做时的历史读数回不来。现存的后果如实写：一个很久以前开、今天还在用的会话
+   会排在列表后面。
+2. **「信封 `meta` 键全集是四枚」——否证。** 第五枚 `next_after_ordinal` 随这一族进来，
+   `frontend/src/api/envelope.ts` 的 `Meta` 与 `rules/http-entry.md` 的同款句子同批顶掉。
+3. **`docs/api.md` 那张表原先写「`created_at` 是本节的排序键」——否证。** 同第 1 条同源，
+   改口后明写「两者只是同向相关（自增 id 与写入时刻一起走）」。
+4. **404 那一族原先把「已关闭的会话」算成一种读不到的理由——否证。** `is_closed` 今天
+   **零写者**把它改成 true，且读端谓词压根不判它，所以它不是一条 404 的来源；已删，
+   并在 `api/qa_sessions.py` 口径三明写「已关闭的会话不走这一支」。同条另量到：四种事实里
+   「跨租户」那一支**经 HTTP 不可达**（身份接缝先给 403），从端点打得到的只有三种。
+5. **`rules/web.md` 那句「`next_*` 为 null 就是后面没有更多」——否证。** 契约是
+   「空页 ⇒ null，非空页 ⇒ 本页末项，**末页也给数**」，所以 null 说的是「这一页一条都没有」。
+   停不停只判 `has_more`；拿游标当停止条件的下场是恰好整页的末页白跑一发空请求。
+6. **`NOT_CONSUMED_BY_UI` 里 `SessionChannel` 那行的理由句「界面不读 whoami 之外的会话明细」
+   ——否证。** 已升格进 `PYTHON_TRUTH`（双向对拍），原处保留 dated 否证注而不是删掉：
+   那张表的价值有一半在「为什么这一族不登记」。
+
+界面半（本段现量）：
+
+7. **替身演了三枚后端今天发不出的值——否证。** `dev/world.ts` 里 `role: 'refusal'`
+   （`MessageRole` 只有 `user` / `assistant` 两值，拒答**不是**第三档 role，它落 assistant 行 +
+   `refusal_reason`；界面按 `role === 'refusal'` 找中断永远找不到）、citation 的 `kind: 'section'`
+   （`ChunkKind` 真成员是 `text/table/code/list/image_caption`）、以及 `section_path` 写成数组
+   （`services/retrieval/citations.py` 里它是 **join 好的一根串** `str | None`）。
+   三处同批改掉。纪律是「替身不许比后端宽松」；**而脏枚举的空串反过来要演**——
+   那是真 MySQL 能给的（规矩 11），且演的是「原样显示」。
+8. **`MessageList.vue` 头注那句「路由树上不存在读会话消息的端点，所以刷新即空是服务端现状」
+   ——否证。** 本步正是把那一枚端点交出来，已改口并留 dated 否证；
+   「刷新即空」的真实原因收窄成「这一列只装本轮，状态在内存里」。
+9. **「平铺 `app.routes` 就能数出端点数」——否证（本段现量）。**
+   `len([r for r in create_app().routes if isinstance(r, APIRoute)])` 量到 **0**，
+   而 `tests/test_api_docs.py::_leaf_api_routes` 递归收出 **28**。写「端点总数」这类数之前
+   要先确认判据是哪一个函数，否则 0 会被读成「路由没装上」。
+10. **markdown 闸 `_code_text` 的 docstring 那句「模板注释里没有承重的字面量」——否证。**
+    `QaSessionPage.vue` 的头注要说明「为什么这一页不复用富文本管线」，那就只能点名那枚属性，
+    于是「数量恰好为一」那一发把一句解释数成了第二个 XSS 点（实测 `sites` 多出该文件而当场红）。
+    方向要说清：那是**过扫**不是漏扫。修法是让 `_code_text` 对 `.vue` 剥 HTML 注释
+    （Vue 3 编译期丢模板注释，注释里的属性结构上渲染不出来），**不是把注释改掉绕开闸**；
+    代价一并登记（注释里留一段被禁 API 名不再被这一族抓到，那是死代码不是漏洞），
+    并配一发正负对照——否则「原生写入 API 零在场」那一发会因过剥而**静默空转**。
+11. **`test_the_probe_reads_what_it_claims_to_read` 里的 `== 14` 是自指枚数常数——本步改掉。**
+    新登记两张译名表后它报 `16 == 14`，而它想钉的是「解析器真读到了内容」，不是「恰好十四张」。
+    改成 `len(pools) == len(POOL_TRUTH) > 0` + 「每张表非空」的结构判定，并把
+    「枚数写在这里就是一笔会自己变旧的债」写进那张表自己的注释。
+13. **「跑前跑后 `git status --short` 逐字相同」——本步按这条取基线，结果它自己会假。**
+    基线跑在中途，我改了 `docs/progress.md`（那份文件此前是 clean 的），于是路径集合多出一格，
+    「逐字相同」当场不成立。但它与覆盖率读数的完整性**无关**：`--cov=src/kb` 只映射 `src/kb/**/*.py`
+    的行表，collect 的用例集合只取决于 `tests/**.py`，而那一格是索引 markdown。
+    所以判据要换形：**跑前后各取一次「改动面里的代码文件」并做差集**
+    （`git diff --name-only HEAD | grep -E '\.(py|ts|vue)$'`），差集为空才算独占。
+    规矩 24 那句「独占工作树」守的是「改动落在测量中途会把行表错位并伪造出一笔回归」，
+    错位只可能来自被测量的文件本身——把「status 逐字相同」当成判据，会把一条无关的文档写入
+    误读成测量被污染，而反过来「status 相同」也**不保证**行表没错位（同一份 `.py` 内容相同而
+    mtime 变化时 coverage 不重读，那种情形这里挡不住）。已按新判据重述第 3 槽。
+12. **`CLAUDE.md` 那句「知识库那两格要先有一台升到 head 的库」——本步复核时现量否证。**
+    2026-12-17 写下，2026-12-18 复核：一次性隔离栈 `kbp8w-mysql`（映射 `13348`）的
+    `kb.alembic_version` 回 `0007_auth_session`，与 `migrations/versions/` 里最大那一枚同名，
+    也就是**前置早就齐了**，缺的是「没人跑那一通」而不是「没有库」。已就地改口成
+    「真卡点是那一通没人跑，而主库 `kb` 仍停 `0001_initial`——新建库要用户明说」。
+    判据 `docker exec kbp8w-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
+    "select version_num from kb.alembic_version"'`（只回版本行、不打印口令；
+    本仓口令住在 `.env` 且对代理禁读，所以这条是**不需要抄凭据就能复核真库形状**的通路）。
+    同一条否证顶掉了本册两处旧写法（步 A 那节的「前置：Docker Desktop 在跑 + 一台升到 head 的库」
+    与「会话历史回灌」那节的「前置：一台升到 head 的库（主栈 `kb` 仍停 `0001_initial`）」）——
+    那两句写下时成立（`kbp8w` 还没起），今天不成立，按追加式在本格登记而不回改原句。
+    `README.md` 不受牵连：它只登记「仓内七枚迁移，head 是 `0007_auth_session`」，那是事实不是前置。
+
+### 5. 未验 / 在册
+
+- **真 MySQL 一档未跑**：两枚读端只在 SQLite 上跑过。规矩 11 那一族的两种坏法
+  （SQLite 裸 `LookupError` / 真 MySQL 把 ENUM 脏值静默折成空串）在替身级**只证了一半**，
+  而窄读 + `cast` + 界面「脏值原样显示」正是为另一半写的。**前置不齐那句已经不成立**
+  （见第 4 槽第 12 条）：`kbp8w-mysql` 的 `kb` 库现量在 head。真正欠的是两件事——
+  其一，本族**没有 `*_mysql.py` 那一档文件**（知识库有，问答历史没有），跑之前要先照
+  `tests/test_knowledge_bases_mysql.py` 的形状写出来，含 `module_gate` 的 MySQL 前置与逐表清理；
+  其二，主库 `kb`（`kb-mysql`）仍停 `0001_initial`，动它要用户点头，新建库更要用户明说。
+- **真浏览器读数未取**：两枚页面在浏览器里**一眼都没看过**。侧栏入口、深链刷新
+  （`/qa-history/12` 直接进）、`badRouteId` 那一支的话术、`loadMore` 的按钮态，全部只有
+  替身级断言与源码结构证据。按 `rules/web.md` 的口径，`make frontend-build` 绿不构成通路存在的证据。
+- **本步未跑变异族**：只有 markdown 闸那发正负对照是自带对照的。三族游标方向
+  （`before_id` / `after_id` / `after_ordinal`）与「停不停只判 `has_more`」目前**没有变异锚**，
+  写歪成反方向在替身级不红（替身按后端契约演，两边一起歪就互相印证）。
+- **`has_more` 的翻页在真数据上未量**：替身世界的会话条数不足以逼出第二页，
+  所以「恰好整页的末页会不会白跑一发」这一格只是契约推理。
+- **历史并进问答页「接着这场问」未做**：后端 `POST /v1/chat/stream` 收 `session_id`，
+  界面侧要问答页接受一个外部 `session_id` 才能兑现；`MessageList.vue` 的头注已把它写成在册未做项。
+- **`qa_session.title` 的生成规则不在本步射程**：今天它是写路径落的第一问截断，
+  列表页因此可能显示很长的标题（界面上按 `orDash` 原样出，不截断——截断是产品裁决定不是界面决定）。
+- **`channel` 与 `is_closed` 两格在界面上恒定**：列仍然留着，因为它们是账面事实；
+  但「机器人（已无入口）」这个译名会被读成「还有一个入口没接上」，属 B/C 组在册债的可见后果。
+- 前端产物 JS gzip 仍超 app 页 300 kB 预算（上一格已登记，本格未拆也未量新增量）。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。

@@ -1,8 +1,13 @@
 <!--
   本轮对话的列表。数据来自 `useChatRun`，端点是 `POST /v1/chat/stream`。
 
-  **这里没有历史可言**：路由树上不存在「读会话消息」的端点，所以刷新即空是服务端现状，
-  不是界面漏做（`docs/api.md` 的问答面只有流式那一枚）。列表标题因此写「本轮」而不是「历史」。
+  **这一列只装本轮**：`useChatRun` 的状态在内存里，刷新即空。这**不是**服务端没有历史——
+  历史住在 `GET /v1/qa-sessions/{session_id}/messages`，界面侧的通路是
+  `api/qaSessions.ts` 加 `features/qa/QaSessionPage.vue`（入口在侧栏「历史会话」）。
+  原先这里写「路由树上不存在读会话消息的端点，所以刷新即空是服务端现状」，
+  2026-12-18 随那一枚读端交付被现量否证，已改口。
+  把历史并进本页继续问要问答页接受一个外部 `session_id`（后端 `POST /v1/chat/stream` 收这一格），
+  那是在册未做项，不是本列漏渲染。
 -->
 <script setup lang="ts">
 import AnswerDoneBlock from './AnswerDoneBlock.vue';

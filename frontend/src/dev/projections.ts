@@ -26,6 +26,8 @@ import {
   type WorldGrant,
   type WorldJob,
   type WorldKb,
+  type WorldQaMessage,
+  type WorldQaSession,
   type WorldUser,
 } from './world';
 
@@ -279,14 +281,73 @@ export function departmentListBody(rows: readonly ReturnType<typeof departmentRo
   };
 }
 
+// --- 问答历史两枚读端（本轮只读，与名册那族同判：替身演常量而不是可变世界） ---
+
+/**
+ * `GET /v1/qa-sessions` 的元素八格。
+ *
+ * **没有 `message_count`**：后端刻意不做聚合，替身顺手加一格就等于放行「这一场有多少条」这种
+ * 真服务端给不出的读数。
+ */
+export function qaSessionRow(row: WorldQaSession) {
+  return {
+    session_id: row.session_id,
+    title: row.title,
+    channel: row.channel,
+    profile_id: row.profile_id,
+    kb_ids: row.kb_ids,
+    is_closed: row.is_closed,
+    created_at: row.created_at,
+    last_message_at: row.last_message_at,
+  };
+}
+
+export function qaSessionListBody(rows: readonly ReturnType<typeof qaSessionRow>[]) {
+  return {
+    sessions: rows,
+  };
+}
+
+/**
+ * `GET /v1/qa-sessions/{session_id}/messages` 的元素十四格。
+ *
+ * 键集与 SSE `done` 帧同集另加 `message_id` / `created_at`——所以这里是**逐格点名**而不是
+ * `...doneFrame(row)`：替身里没有 done 帧那张表，展开会把「两处同集」这件事藏起来。
+ */
+export function qaMessageRow(row: WorldQaMessage) {
+  return {
+    message_id: row.message_id,
+    ordinal: row.ordinal,
+    role: row.role,
+    content: row.content,
+    model: row.model,
+    requested_model: row.requested_model,
+    is_degraded: row.is_degraded,
+    refusal_reason: row.refusal_reason,
+    degraded_codes: row.degraded_codes,
+    citations: row.citations,
+    tokens_input: row.tokens_input,
+    tokens_output: row.tokens_output,
+    latency_ms: row.latency_ms,
+    created_at: row.created_at,
+  };
+}
+
+export function qaMessageListBody(rows: readonly ReturnType<typeof qaMessageRow>[]) {
+  return {
+    messages: rows,
+  };
+}
+
 // --- meta 与失败体 ---
 
 /**
  * 升序游标那一族的 `meta`（知识库列表、名册两族读端）。
  *
- * **没有 `page_size`**：后端全仓的 `meta` 只有 `has_more` / `next_after_id` / `next_before_id`
- * / `problems` 四格，没有任何一处回显客户端提交的页大小。替身回显它 ⇒ 页面可以理直气壮地
- * 渲染「每页 100 条」而真服务端那里那一格恒 undefined。
+ * **没有 `page_size`**：后端全仓的 `meta` 只有 `has_more` / `next_after_id` / `next_before_id` /
+ * `next_after_ordinal` / `problems` 五格，没有任何一处回显客户端提交的页大小。替身回显它 ⇒
+ * 页面可以理直气壮地渲染「每页 100 条」而真服务端那里那一格恒 undefined。
+ * （那句曾写「四格」，2026-12-18 随历史读端被否证，改口记录在 `rules/http-entry.md`。）
  */
 export function ascPageMeta(hasMore: boolean, nextAfterId: number | null) {
   return {
@@ -295,11 +356,30 @@ export function ascPageMeta(hasMore: boolean, nextAfterId: number | null) {
   };
 }
 
-/** 降序游标那一族（文档列表）的 `meta`。与上一枚**刻意不合并**：方向是契约的一部分。 */
+/**
+ * 降序游标那一族（文档列表、问答会话列表）的 `meta`。与上一枚**刻意不合并**：方向是契约的一部分。
+ *
+ * 两枚降序端点的游标键同名同型（都是本页末项的主键），所以共用；**会话与消息不共用**，见下一枚。
+ */
 export function descPageMeta(hasMore: boolean, nextBeforeId: number | null) {
   return {
     has_more: hasMore,
     next_before_id: nextBeforeId,
+  };
+}
+
+/**
+ * 会话内序号那一族的 `meta`（`GET /v1/qa-sessions/{session_id}/messages`）。
+ *
+ * 第三族，且**序标键不是 id**：升序、排他、下界 0。它与上面两枚不可合并不是因为名字，
+ * 而是因为「用主键翻页」与「用会话内序号翻页」是两套坐标——把消息分页并进 `ascPageMeta`
+ * 会让替身允许界面传 `after_id`，而真服务端只认 `after_ordinal`（多传的参数被忽略，于是
+ * 第二页永远读回第一页，且零报错）。
+ */
+export function ordinalPageMeta(hasMore: boolean, nextAfterOrdinal: number | null) {
+  return {
+    has_more: hasMore,
+    next_after_ordinal: nextAfterOrdinal,
   };
 }
 

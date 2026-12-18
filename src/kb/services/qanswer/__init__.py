@@ -1,8 +1,15 @@
-"""问答落库层：把一次问答的两行写进 `qa_session` / `qa_message`。
+"""问答落库层：把一次问答的两行写进 `qa_session` / `qa_message`，并把它们读回来。
 
 `generation` 交付的是**值对象**（`AnswerOutcome` 与它到列的 1:1 映射），这一层交付的是**写者**。
 分两个包而不是塞进 `generation/`，是因为 `generation` 的边界条款明写「落库不在这里」——
 会话归属、`role` / `ordinal` / `session_id`、事务边界都属 P6，把它塞回去等于把那条边界删掉。
+
+2026-12-18 起本包多了第二半：`reads.py` 是这两张表的第一批**读者**（历史会话列表 + 会话内消息
+分页）。写侧与读侧同包而不是拆成 `qanswer/` + `qa_history/`，判据是**归属谓词只有一份**——
+`tenant_id + owner_id` 这对条件在 `records.py:load_qa_session` 与 `reads.py:_require_own_session`
+里必须逐字相等，拆开两个包它就会分叉，而分叉的形状是「写端拦得住、读端漏出去」。
+两侧对同一列的判定**相反**（`recent_turns` 遇脏 `role` 抛 409，`reads.py` 原样交出）——
+理由与两条硬分界都写在 `reads.py` 模块头口径三。
 
 三条边界：
 
@@ -18,6 +25,14 @@
   「这个人能不能读这篇文档」只住在 `services/acl`（规矩 2），本层既不查也不猜。
 """
 
+from .reads import (
+    QaMessagePage,
+    QaMessageRow,
+    QaSessionEntry,
+    QaSessionPage,
+    list_qa_sessions,
+    read_qa_messages,
+)
 from .records import (
     QaSinks,
     build_sink_callbacks,
@@ -30,11 +45,17 @@ from .records import (
 )
 
 __all__ = [
+    "QaMessagePage",
+    "QaMessageRow",
+    "QaSessionEntry",
+    "QaSessionPage",
     "QaSinks",
     "build_sink_callbacks",
+    "list_qa_sessions",
     "load_qa_session",
     "next_ordinal",
     "open_qa_session",
+    "read_qa_messages",
     "recent_turns",
     "record_answer",
     "record_question",

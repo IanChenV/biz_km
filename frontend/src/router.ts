@@ -23,6 +23,8 @@ import KbListPage from './features/kb/KbListPage.vue';
 import AclPage from './features/documents/AclPage.vue';
 import DocDetailPage from './features/documents/DocDetailPage.vue';
 import DocListPage from './features/documents/DocListPage.vue';
+import QaHistoryPage from './features/qa/QaHistoryPage.vue';
+import QaSessionPage from './features/qa/QaSessionPage.vue';
 
 export const LOGIN_PATH = '/login';
 /** 登录后的落点。先问答面是本轮裁定的界面次序。 */
@@ -67,6 +69,21 @@ const routes: readonly RouteRecordRaw[] = [
         name: 'document-acl',
         component: AclPage,
         meta: { title: '文档授权' },
+      },
+      // 问答历史两枚。`adminOnly: false`——这一族读端按行级归属谓词只回自己的会话，
+      // 非管理员同样有权看自己的历史（放行集只管写端与全租户读端）。
+      // 明细那一枚的段名是 `sessionId`，与页面里的 `parseRouteId` 成对：改一处就断一处。
+      {
+        path: 'qa-history',
+        name: 'qa-history',
+        component: QaHistoryPage,
+        meta: { title: '历史会话' },
+      },
+      {
+        path: 'qa-history/:sessionId',
+        name: 'qa-session',
+        component: QaSessionPage,
+        meta: { title: '会话明细' },
       },
       // 兜底必须挂在 `AppShell` **之内**而不是顶层：挂外面会把外壳一起丢掉（侧栏与顶栏都没），
       // 而那正是「空白页」这一症状的另一种写法——兜底页的意义就是说清「差的是这一格功能」，

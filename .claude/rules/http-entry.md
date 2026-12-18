@@ -112,9 +112,14 @@ paths:
 **同日步 AA / AB 再失效一次**——`GET /v1/documents/{document_id}` 与 `GET /v1/documents`，
 「上传之后没有任何端点读得回它」那一半补完；**同日步 AC 再失效一次**——
 `DELETE /v1/documents/{document_id}`，它是 `document.deleted_at` 的第一个写者（此前该列零写者、
-四处读，「软删」只存在于读侧）。
-所以那句「剩下的业务端点」今天剩下的是**文档重解析 / 知识库读写**那一族（`docs/api.md`
-文末「本轮未交付」点名），加 `REINDEX_ALL` 那一员——它连 handler 都没有，而它恰是重解析的载体，
+四处读，「软删」只存在于读侧）；**2026-12-17 P8 第一轮步 A 再失效一次**——知识库读写四枚挂上，
+那句「知识库读写」从此不是欠账；**同日步 A-4 再失效一次**（`GET /v1/whoami` 从六键长成八键，
+不是新端点而是既有端点扩格）；**2026-12-18 的历史读端两枚再失效一次**——
+`GET /v1/qa-sessions` 与 `GET /v1/qa-sessions/{session_id}/messages`，它们是 `qa_session` /
+`qa_message` 两表的**第一批读者**（写者是步 P 的 `POST /v1/chat/stream`；那张表从落形到这天为止
+只有写没有读）。
+所以那句「剩下的业务端点」今天剩下的是**文档重解析**那一族，加知识库软删与 `slug` 改道
+（`docs/api.md` 文末「本轮未交付」点名），加 `REINDEX_ALL` 那一员——它连 handler 都没有，而它恰是重解析的载体，
 **所以那枚端点今天落不成**：受理侧没有「重新解析一个已存在的版本」这件事的形状（`rules/ingest.md`）。
 **文档读端与软删的口径 canonical 已随 2026-12-15 步 AF 落在本文件末节「文档读端一族与软删」**
 （在那之前的两处是 `docs/api.md` 三枚小节的对外字段表与 `services/documents/{reads,removal}.py`
@@ -925,10 +930,20 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   2. **不交 `total`**：同一条理由。`meta` 在这一族只有 `has_more` 与 `next_before_id` 两键——这是
      **全仓第一个带 `meta` 的成功体**，而信封那层的闸（`error_envelope()` 构造点全仓唯一）因此没有
      第二处真值：`meta` 是成功体的一部分，不进 `core/errors.py`。
-     全仓 `meta` 的键全集是四枚：`has_more` / `next_after_id`（知识库与名册那一族的升序方向）/
-     `next_before_id` / `problems`（422 那一族，逐条两键 `field` 与 `reason`）。
+     全仓 `meta` 的键全集到 2026-12-18 为止是五枚：`has_more` /
+     `next_before_id`（本族与问答会话列表的降序方向）/
+     `next_after_id`（知识库与名册那一族的升序方向）/
+     `next_after_ordinal`（问答消息那一族——升序，但**序标键不是 id** 而是会话内 `ordinal`）/
+     `problems`（422 那一族，逐条两键 `field` 与 `reason`）。
+     **那句「键全集是四枚」被历史读端两枚当场否证**（2026-12-18）：它不是写错，而是在只有四枚的那段
+     时间里为真——因此**这一句现在是「当场改口」的样本而不是旧读数**。它的连带是三层一致的：
+     `frontend/src/api/envelope.ts` 的 `Meta` 与 `rules/web.md` 那句「`meta` 只有四枚键」同步改，
+     而钉住它的只有 `test_the_meta_interface_matches_the_backend_meta_universe` 那一发（按 AST 现量
+     后端发射点，不按常量），所以新加一枚游标键时**类型侧不补就红，补了不改文档不红**——
+     那正是这句要写在这里的原因。**三枚游标键不许合并成一个通用封装**，方向与序标键名都不同。
      **本条曾写作「`meta` 只有 `page_size` 与 …」，那句从写下那天起就没被代码兑现过**：
-     `page_size` 是**入参**（三枚列表端点都收），后端**从不回显**它，也从不调 `total`——判据
+     `page_size` 是**入参**（收它的列表端点在 `src/kb/api/` 下按 `page_size: Annotated` 现量，
+     不写枚数——它是唯一一个随每枚新列表端点自增的计数），后端**从不回显**它，也从不调 `total`——判据
      `grep -rnE '"page_size":' src/` 与 `grep -rnE '"total"' src/` 现量各 0，
      `git log --oneline -S '"page_size":'` 全仓零命中（不是「删掉了」而是「没写过」）。
      那句假话顺着「活文档 → 替身应答 → TS 类型」长成了三层一致，只有对着运行时读才看得出来，
@@ -1367,6 +1382,66 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   **真浏览器未跑**（SSE 流式与 cookie 语义要它）；**镜像内构建未跑**（`node:22-alpine` 那层的
   mirror 可达性本仓从未量过）；`KB_WEB_DIST` 因此**不进** `.env.example`——它是部署期旋钮，
   不是应用配置，做成 Settings 字段那条理由同上。
+
+### 问答历史读端一族（P8 第一轮 2026-12-18：`api/qa_sessions.py` + `services/qanswer/reads.py`）
+
+两枚只读端点：`GET /v1/qa-sessions`（按人列会话，降序）与
+`GET /v1/qa-sessions/{session_id}/messages`（按会话读消息，会话内序号升序）。
+`qa_session` / `qa_message` 两表此前在 HTTP 面上**没有任何读端**——`src/kb/api/` 里唯一的消费方是
+`chat.py`，而它读会话是为了往里面追加消息（`load_qa_session` 是写路径的前置闸，不是对外投影）。
+判据 `grep -rn "services\.qanswer" src/kb/api/` 现量两个文件（`chat.py` 与 `qa_sessions.py`），
+所以「第一批读者」这句要限定成**第一批只读读者**才成立——不加限定就是把 `chat.py` 那发读算成没有。
+
+- **归属谓词只有一份，且 `owner_id` 不开查询串**。2026-12-18 用户裁定「只读自己」（管理员也不给
+  跨人读数），落实方式是 `tenant_id + owner_id` 这对条件在 `records.py:load_qa_session`（写侧）与
+  `reads.py:_require_own_session`（读侧）**逐字相等**，两侧都只吃 `ActorDep` 进来的 `actor_user_id`。
+  开一个 `?owner_id=` 就等于交付「按人读别人问答正文」的端点，而它将来一定被当成「管理员视图的开关」
+  顺手用起来。这一族因此**连角色闸都不设**：谓词已经把可见集收到本人，`super_admin` 与 `member`
+  拿到逐字相同的响应（配了一发对拍用例：同一坐标、两种角色、同一个 404）。
+- **读不到的四种事实并成同一句 404「会话不存在」，但其中一支经 HTTP 不可达**。四种是
+  不存在 / 跨租户 / 别人的 / `owner_id` 已被级联抹平（`user` 行删掉后那枚 `SET NULL` 把会话变成无主）。
+  「跨租户」那一支从端点**打不到**——跨租户的 `x-user-id` 在 `api/identity.py` 就是 403，所以它是给
+  直调服务方的下游闸。**已关闭的会话不在这一族**（下面第 6 条）。话术与写侧逐字同句同码是刻意的：
+  同一枚坐标在两个端点上给不同的话，就又是一台存在性预言机。
+- **判定读与回显读是两种读，本族是后者，因此零 409**。`records.py:recent_turns` 要把历史喂进
+  提示词，遇到读不懂的 `role` 必须抛 409（宁可拒答也不把脏值当合法角色拼进上下文）；`reads.py` 把库里
+  有什么原样交出，所以走**窄列 + `cast(..., String())`**（规矩 11 那一档：真 MySQL 把 ENUM 脏值静默
+  折成空串，整实体读则在 SQLite 侧行加载期抛裸 `LookupError` 长成 500）。**两族不可互相顶替**：把回显读
+  改成 409，等于让「历史上有一条脏行」变成整场对话永远读不出来，而处置本来是「照显示、另开一轮修」。
+- **服务层那四枚 `ValueError` 走不到 HTTP**（`reads.py` 的 `page_size` 与两枚游标的自校验）。它们是给
+  直调方的，端点侧 pydantic 先挡成 422。所以本族的 422 只来自 `Query` 约束；真有 `ValueError` 逃出
+  就是规矩 21 的那一格（500 + 日志，不是信封）。
+- **两枚游标不共用封装，且停不停只判 `has_more`**。会话是 `next_before_id`（DESC），消息是
+  `next_after_ordinal`（ASC 但**序标键不是 id**，全序由 `uq_qa_message_session_ordinal` 保证）。
+  契约与前一条「文档读端」那一节逐字相同：空页 ⇒ null，非空页 ⇒ 本页末项，**末页也给数**，
+  所以 null 说的是「这一页一条都没有」而不是「后面没有更多」。`after_ordinal` 的下界是 `ge=0`
+  而不是 `gt=0`（`ordinal` 从 0 起），照抄 `before_id` 那族会把第二页永远 422 掉且看着像正常边界校验。
+  界面侧的后果在 `rules/web.md`「契约里挑出来的、界面最容易写歪的九格」里游标那一格。
+- **排序键是 `qa_session.id` DESC，不是 `last_message_at`**。这一条否证了 `records.py:touch_qa_session`
+  原句里那句「历史会话列表的排序键」（它从写下到 2026-12-18 没有读者，因此没有反例，本步是第一次有人
+  拿它当排序键）——已就地收窄，列仍刷新，因为它是将来「活跃序」那一格的输入，停止刷新会让补做时的
+  历史读数回不来。现存的后果如实写：一个很久以前开、今天还在用的会话会排在列表后面。
+- **今天恒定的两格照样交，因为它们是账面事实而不是派生判断**。`is_closed` 恒 `false`（现量
+  `grep -rn "is_closed" src/kb/`：唯一写点是 `records.py` 里 `open_qa_session` 的 `is_closed=False`，
+  另有两处是读侧的列选择与写侧的 `is_(False)` 谓词，**零写者把它改成 true**）；`channel` 恒 `"web"`
+  （`SessionChannel.ROBOT` 随三家 IM 入口作废，无生产者）。行里**没有 `message_count`**：那是聚合，
+  逐行现算会把一次浏览变成 N 条 `COUNT`。所以界面不许显示「这一场有多少条」也不许显示「共 N 场会话」
+  （两枚端点都不交 `total`）。
+- **加一枚端点的连带必改那七件，本格的落点里有两件是「没有目标」**。已落四件：`docs/api.md` 两个
+  `###` 小节、文首那句话改口、`tests/test_api_docs.py::_CALLS` 两发、`live` 夹具的 seed。
+  **第 3 与第 6 件经现量没有对象**——`docs/api.md` 文末「本轮未交付」清单里从来没有「问答历史无读端」
+  那一行（那句从未写过，因此不是「改口」而是无处落），别为了让清单好看而先写一行再划掉它。
+  第 7 件（两张错误码表不互顶）本格**零新码**：复用 `not_found` / `validation_error`，其中
+  `not_found` 那一行同步过，且同步时第一次改口只核了 HTTP 可达性、没读 `_require_own_session` 的
+  docstring，第二次才定稿为「枚数是四、成员不是原来写的那四个」。
+- **零新提交点，且新文件不在配额表里正是想要的行为**。`tests/test_app.py::_COMMIT_QUOTA` 按
+  `.get(relative, 0)` 取值，`api/qa_sessions.py` 与 `services/qanswer/reads.py` 都不在表内因此配额恒 0；
+  谁把 `.commit()` 加进这两份文件，那发闸当场红。**别给它们补表项**（补表项=批准，读端不需要批准）。
+- **状态：替身级已交付，真 MySQL 未真跑**。`tests/test_api_qa_sessions.py` 现量 **50 passed**
+  （36 发函数经参数化展开）；`docs/progress/p8-round1.md` 记的是同一读数。未收口且已在注释点名：
+  活跃序 + 「时间 + id」复合游标、「跳到最新」的反向消息游标、`message_count` 聚合、`feedback` 零写者、
+  JSON 列脏值不修不报警。真 MySQL 一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、
+  `make bootstrap`），见 `CLAUDE.md`「现状」。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 

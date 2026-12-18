@@ -112,6 +112,7 @@ PYTHON_TRUTH: Final[dict[str, frozenset[str]]] = {
     "DOCUMENT_SOURCES": _values(db_enums.DocumentSource),
     "CHUNK_KINDS": _values(db_enums.ChunkKind),
     "MESSAGE_ROLES": _values(db_enums.MessageRole),
+    "SESSION_CHANNELS": _values(db_enums.SessionChannel),
     "REFUSAL_REASONS": _values(outcome.RefusalReason),
     "DEGRADED_CODES": _values(outcome.GenerationCode),
     "DROP_REASONS": _values(citations.DropReason),
@@ -127,7 +128,9 @@ NOT_CONSUMED_BY_UI: Final[frozenset[str]] = frozenset(
     {
         "TenantStatus",  # 运维面，本轮无界面
         "AclSource",  # 审计详情里出现，但界面按 value 原样显示，不分支
-        "SessionChannel",  # 登录通道，界面不读 whoami 之外的会话明细
+        # `SessionChannel` 曾登记在此，理由是「界面不读 whoami 之外的会话明细」——
+        # 2026-12-18 随问答历史读端（`GET /v1/qa-sessions` 回 `channel`）**被现量否证**，
+        # 已升格进 `PYTHON_TRUTH`。这句留在这里是为了让「当初为什么不消费」有据可查。
         "OutboxStatus",  # 派发内部态，无消费方
         "FeedbackVote",  # `feedback` 表零写者（CLAUDE.md 在册）
         "FeedbackTriage",  # 同上
@@ -155,6 +158,7 @@ def _truth_classes() -> set[type[Enum]]:
         db_enums.DocumentSource,
         db_enums.ChunkKind,
         db_enums.MessageRole,
+        db_enums.SessionChannel,
         outcome.RefusalReason,
         outcome.GenerationCode,
         citations.DropReason,

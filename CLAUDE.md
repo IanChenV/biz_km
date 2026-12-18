@@ -211,19 +211,29 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 ## 现状
 
 **当前轮：P8 第一轮（进行中）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
-后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实。**逐格交付清单、基线数、判据读数、
+后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
+（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排）。**逐格交付清单、基线数、判据读数、
 本步自己写下又被现量否证的假话，全部在 `docs/progress/p8-round1.md`**；已完成轮次索引在
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
 **别在本文件找基线数**：它没有闸读，会静默变旧，现量请按 `kb-verification`。
 
 已定的框架裁定：P8 的 web 用 **Vue + Ant Design Vue**，部署是**同源 + 同进程挂 `StaticFiles`**
 （不是反代，且挂载是 `KB_WEB_DIST` 的 opt-in，默认后端-only），工具链标准 Vite + npm。
-登录页已裁为**独立整屏 `/login`**（无注册入口）。六面（登录 / 外壳 / 问答 / 知识库 / 文档 / 授权）
-已交付到**替身级**——真浏览器与真服务端的读数仍欠，见下。
+登录页已裁为**独立整屏 `/login`**（无注册入口）。七面（登录 / 外壳 / 问答 / **问答历史** / 知识库 /
+文档 / 授权）已交付到**替身级**——真浏览器与真服务端的读数仍欠，见下。
+「六面」那个词从 2026-12-18 起不再覆盖全表（多出来的一面有独立路由与独立端点，不是问答面的一格）：
+前六面的集合定义在 `docs/progress/p8-round1.md`「界面本体」一节（那里明写「六面齐」今天是**射程定义**
+而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
-- **真 MySQL 一档未跑**：知识库那两格（步 A）要先有一台升到 head 的库，而**新建库要用户明说**。
+- **真 MySQL 一档未跑**：知识库那两格（步 A 的 `tests/test_knowledge_bases_mysql.py` 十发）与问答历史
+  两枚读端都只有替身级读数。**卡点不再是「没有一台升到 head 的库」**（这句是 2026-12-17 写下的，
+  2026-12-18 被现量否证）：一次性隔离栈 `kbp8w-mysql`（映射 `13348`）的 `kb.alembic_version`
+  现量 `0007_auth_session`，与 `migrations/versions/` 里最大那一枚同名即 head；判据
+  `docker exec kbp8w-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
+  "select version_num from kb.alembic_version"'`（只回版本行，不打印口令）。
+  真卡点是**那一通没人跑**，而主库 `kb`（`kb-mysql`）仍停在 `0001_initial`——**新建库要用户明说**。
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   既不在 `make test` 里也没有 CI。判据住在 `rules/web.md`（产物 `sources` 差集那一族），
   真栈那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）。

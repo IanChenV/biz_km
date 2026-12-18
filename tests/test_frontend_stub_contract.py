@@ -449,17 +449,29 @@ _STUB_TABLES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "userListBody": (("GET /v1/users", "data"),),
     "departmentRow": (("GET /v1/departments", "element"),),
     "departmentListBody": (("GET /v1/departments", "data"),),
+    "qaSessionRow": (("GET /v1/qa-sessions", "element"),),
+    "qaSessionListBody": (("GET /v1/qa-sessions", "data"),),
+    "qaMessageRow": (("GET /v1/qa-sessions/{session_id}/messages", "element"),),
+    "qaMessageListBody": (("GET /v1/qa-sessions/{session_id}/messages", "data"),),
     "ascPageMeta": (
         ("GET /v1/knowledge-bases", "meta"),
         ("GET /v1/departments", "meta"),
     ),
-    "descPageMeta": (("GET /v1/documents", "meta"),),
+    # 会话列表与文档列表同为降序主键游标，`meta` 逐字同集，所以共用一枚构造器；
+    # 消息那一枚**不并进这里**——它的游标键不是 id（`ordinalPageMeta`）。
+    "descPageMeta": (
+        ("GET /v1/documents", "meta"),
+        ("GET /v1/qa-sessions", "meta"),
+    ),
+    "ordinalPageMeta": (("GET /v1/qa-sessions/{session_id}/messages", "meta"),),
     "problemsMeta": ((_BACKEND, "problems"),),
     "problemEntry": ((_BACKEND, "problem_entry"),),
 }
 
 #: `ok(...)` 第二参允许出现的构造器（成功体的 `meta` 那一族）。
-_META_BUILDERS: Final[frozenset[str]] = frozenset({"ascPageMeta", "descPageMeta"})
+_META_BUILDERS: Final[frozenset[str]] = frozenset(
+    {"ascPageMeta", "descPageMeta", "ordinalPageMeta"}
+)
 
 
 def _expected_keys(section: str, table: str, doc_sections: dict[str, list[str]]) -> set[str]:

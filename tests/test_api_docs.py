@@ -51,7 +51,7 @@ from kb.core.credentials import hash_password
 from kb.core.db_sync import build_session_factory
 from kb.core.errors import error_envelope
 from kb.db.base import Base
-from kb.db.models.enums import JobKind, UserRole
+from kb.db.models.enums import JobKind, MessageRole, UserRole
 from kb.llm.policy import model_chain
 from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
@@ -160,6 +160,17 @@ class _Live:
       `super_admin` 的闸——后者由 `_CALLS` 里的 `role` 取值绕开（回显目标当前角色即不算改
       角色），判据写在 `users.py:update_user`，行为用例属 `test_api_roster.py`，不在门禁里测。
 
+    `qa_session_id`（2026-12-18 问答历史读端起）是给 `GET /v1/qa-sessions/{session_id}/messages`
+    的第三个真坐标，与 `document_id` / `job_id` 完全同族：路径里的会话坐标必须**真存在且属于
+    `user_id` 本人**，否则那一发停在 404 `会话不存在` 上，红话是「没跑成功：404」
+    而真相是夹具没 seed。
+    它**不取 `POST /v1/chat/stream` 的回执**——那枚端点确实会产一个属于同一人的会话，但那会让
+    `_CALLS` 里的一条依赖另一条的执行结果，正是上面 `raw_token` 那段在躲的次序依赖（两条断言按同一序
+    各跑一遍，中间还夹着别的端点，红话就分不清是形状不对还是次序不对）。
+    另 seed 一行 `ordinal=0` 的用户消息：字段表那条只比 `data` 顶层键集（`{messages}`），空页也过，
+    所以这一格**不是门禁的必需品**，它让本节 curl 示例与文档里那张十四列元素表不是凭空写的——
+    元素内部的列本来就没有机器闸（与知识库列表同一处结构性盲区）。
+
     `raw_token` / `csrf_token`（步 B' 起）是**夹具自己签的一张现役会话票**，不是登录端点的回执。
     为什么不「先打一发 login、拿它的 Set-Cookie 去打 logout」：那会让 `_CALLS` 里的一个条目依赖
     另一个条目的**执行结果**，而这张表的前提是「每发各自独立可打」——两条断言按同一序各跑一遍，
@@ -178,6 +189,7 @@ class _Live:
     victim_document_id: int
     department_id: int
     roster_user_id: int
+    qa_session_id: int
     raw_token: str
     csrf_token: str
 
@@ -233,6 +245,11 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             user_id=int(user.id),
             ttl_seconds=_SEEDED_TTL_SECONDS,
         )
+        # 问答历史两枚读端的靶子：会话必须属于 `user` 本人（`owner_id` 填她的 id），否则
+        # `GET /v1/qa-sessions/{session_id}/messages` 停在 404 上。消息那一行是为文档供形状而非
+        # 为门禁供形状（字段表只比 `data` 顶层键集，空页也过），理由见 `_Live` 的 docstring。
+        qa = f.make_qa_session(session, tenant, int(user.id), title="差旅报销咨询")
+        f.make_qa_message(session, tenant, qa, ordinal=0, role=MessageRole.USER.value)
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
         tenant_id = int(tenant.id)
@@ -243,6 +260,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         victim_document_id = int(victim.id)
         department_id = int(dept.id)
         roster_user_id = int(target.id)
+        qa_session_id = int(qa.id)
 
     # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
@@ -287,6 +305,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             victim_document_id=victim_document_id,
             department_id=department_id,
             roster_user_id=roster_user_id,
+            qa_session_id=qa_session_id,
             raw_token=issued.raw_token,
             csrf_token=issued.csrf_token,
         )
@@ -923,6 +942,15 @@ _CALLS: dict[str, _Call] = {
         # 三格全必填（PUT 不是 PATCH，省略 `description` 就是 422 而不是「保持原值」）。
         # `description` 交 null 是**显式清空**，与省略是两件事——见 `api/knowledge_bases.py` 口径四。
         body=lambda _live: {"name": "门禁改过的知识库", "description": None, "status": "active"},
+    ),
+    # 问答历史两枚读端排在知识库之后、`DELETE` 之前：它们只读、不 destroy，也不给后续发供坐标
+    # （`qa_session_id` 由夹具 seed，与 `raw_token` 同一先例——不靠前一发的回执喂后一发）。
+    "GET /v1/qa-sessions": _Call(method="GET", path="/v1/qa-sessions", identity=True),
+    "GET /v1/qa-sessions/{session_id}/messages": _Call(
+        method="GET",
+        path="/v1/qa-sessions/{session_id}/messages",
+        identity=True,
+        path_args=lambda live: {"session_id": live.qa_session_id},
     ),
     # 删除那一发刻意排在**最后**：这张表里其余各发要么只读、要么只新增，只有它会 destroy 一个坐标
     # 的可见性。放最后 + 用专用靶子（`victim_document_id`）是同一件事的两道保险——万一将来有人

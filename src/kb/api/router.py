@@ -11,6 +11,7 @@ from .documents import router as documents_router
 from .health import router as health_router
 from .jobs import router as jobs_router
 from .knowledge_bases import router as knowledge_bases_router
+from .qa_sessions import router as qa_sessions_router
 from .roster import router as roster_router
 from .search import router as search_router
 from .whoami import router as whoami_router
@@ -31,6 +32,10 @@ api_router.include_router(knowledge_bases_router)
 api_router.include_router(documents_router)
 api_router.include_router(search_router)
 api_router.include_router(chat_router)
+# 历史会话读端紧跟在写它的端点之后：次序讲的是**写与读的对偶**——`POST /v1/chat/stream`
+# 落两行，`GET /v1/qa-sessions*` 把那些行读回来，中间插进 acl 会把这一对拆散。
+# 与上面两处同判：路径互不相交，顺序在这里是文档而不是匹配。
+api_router.include_router(qa_sessions_router)
 api_router.include_router(acl_router)
 api_router.include_router(jobs_router)
 

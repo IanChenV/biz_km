@@ -13,6 +13,7 @@
 // 消费的端点：无（它是端点的假应答，不是端点）。
 
 import type { Whoami } from '../shared/session';
+import type { Citation } from '../sse/frameParser';
 
 /** 后端的 naive UTC 时刻替身。全仓不解析它，只按字符串交出。 */
 export const SEED_TIME_OLD = '2026-12-11T02:11:04';
@@ -316,6 +317,213 @@ export const WORLD_DEPARTMENTS: readonly WorldDepartment[] = [
   { department_id: 1, parent_id: null, name: '替身根部门', level: 1, sort_order: 0 },
   { department_id: 2, parent_id: 1, name: '替身财务部', level: 2, sort_order: 0 },
   { department_id: 3, parent_id: 1, name: '替身研发部', level: 2, sort_order: 1 },
+];
+
+/**
+ * 一场历史会话的世界形状，与 `GET /v1/qa-sessions` 的元素表同集（投影在 `projections.ts`）。
+ *
+ * 历史那一族**只有读端**，所以它是常量而不是可变世界（与名册那两张同判）：可变的那一份会暗示
+ * 「这里能改能删」，而后端本轮没有通路，替身替它造一个可写状态就是给界面写出一条真服务端会 404/405
+ * 的通路。
+ */
+export interface WorldQaSession {
+  session_id: number;
+  title: string | null;
+  channel: string;
+  profile_id: string | null;
+  kb_ids: number[] | null;
+  is_closed: boolean;
+  created_at: string;
+  last_message_at: string | null;
+}
+
+/** 一条历史消息的世界形状，与 SSE `done` 帧同集另加两枚坐标。 */
+export interface WorldQaMessage {
+  message_id: number;
+  session_id: number;
+  ordinal: number;
+  role: string;
+  content: string;
+  model: string | null;
+  requested_model: string | null;
+  is_degraded: boolean;
+  refusal_reason: string | null;
+  degraded_codes: string[] | null;
+  citations: Citation[] | null;
+  tokens_input: number | null;
+  tokens_output: number | null;
+  latency_ms: number | null;
+  created_at: string;
+}
+
+/**
+ * 四场会话，逐场各挡一个界面分支：正文齐备、空标题（取自「当轮第一条命中引用的文档标题」，
+ * 没命中就是 null）、`kb_ids` 读不出（`null` 而非 `[]`）、从未落过消息（`last_message_at` 为 null）。
+ *
+ * **`is_closed` 全为 `false`、`channel` 只出现 `"web"`**——这不是省事，是「替身不许比后端宽松」那条：
+ * 今天零写者把 `is_closed` 改成 true，`SessionChannel.ROBOT` 零生产者，替身给出来就等于放行一段
+ * 真服务端永远走不到的分支。第 3 场那条脏 `channel`（空串）则是**后端真能给**的形状（规矩 11：
+ * 真 MySQL 把 ENUM 成员外的值静默折成空串），所以要演，且演的是「按值分派 + 认不出就原样显示」。
+ */
+export const WORLD_QA_SESSIONS: readonly WorldQaSession[] = [
+  {
+    session_id: 4,
+    title: '替身报销额度是多少',
+    channel: 'web',
+    profile_id: 'qwen3.8-flash',
+    kb_ids: [1, 2],
+    is_closed: false,
+    created_at: SEED_TIME_NEW,
+    last_message_at: SEED_TIME_NEW,
+  },
+  {
+    session_id: 3,
+    title: null,
+    channel: 'web',
+    profile_id: null,
+    kb_ids: [],
+    is_closed: false,
+    created_at: SEED_TIME_MID,
+    last_message_at: SEED_TIME_MID,
+  },
+  {
+    session_id: 2,
+    title: '替身脏通道的那一场',
+    // 脏枚举值：既不是合法成员也不是 null，界面必须原样显示而不是折进 `web`。
+    channel: '',
+    profile_id: null,
+    kb_ids: null,
+    is_closed: false,
+    created_at: SEED_TIME_OLD,
+    last_message_at: SEED_TIME_OLD,
+  },
+  {
+    session_id: 1,
+    title: '替身开了个头就没问',
+    channel: 'web',
+    profile_id: null,
+    kb_ids: null,
+    is_closed: false,
+    created_at: SEED_TIME_OLD,
+    // 会话从没有过消息 ⇒ 这一列不刷，界面要能渲染「没有时间」而不是 1970。
+    last_message_at: null,
+  },
+];
+
+/**
+ * 会话内的消息，覆盖四格难凑的形状：带引用的答案行、`stream_aborted` 的半截正文、
+ * 未记账（token 三格全 null）、脏 `role`（空串，规矩 11 的形状——合法值只有 `user` / `assistant`
+ * 两枚，所以这里没有第三档可演）。
+ *
+ * 用户行的答案专列取**列默认**（`null` / `false` / `[]`）而不是省略——后端交全十四格，
+ * 界面因此不必先判 `role` 再挑字段表。
+ */
+export const WORLD_QA_MESSAGES: readonly WorldQaMessage[] = [
+  {
+    message_id: 101,
+    session_id: 4,
+    ordinal: 0,
+    role: 'user',
+    content: '替身报销额度是多少',
+    model: null,
+    requested_model: null,
+    is_degraded: false,
+    refusal_reason: null,
+    degraded_codes: [],
+    citations: [],
+    tokens_input: null,
+    tokens_output: null,
+    latency_ms: null,
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    message_id: 102,
+    session_id: 4,
+    ordinal: 1,
+    role: 'assistant',
+    content: '按替身制度，单笔上限 5000 元[1]，跨月报销需要主管签字。',
+    model: 'qwen3.8-flash',
+    requested_model: 'qwen3.8-flash',
+    is_degraded: false,
+    refusal_reason: null,
+    degraded_codes: [],
+    citations: [
+      {
+        number: 1,
+        chunk_id: 9001,
+        document_id: 51,
+        version_id: 9051,
+        ordinal: 0,
+        title: '替身财务制度',
+        // `kind` 取 `ChunkKind` 的真成员；`section_path` 是后端 join 好的一根串，不是数组
+        // （真值源 `services/retrieval/citations.py` 的 `Citation.section_path`）。
+        kind: 'text',
+        heading: '报销',
+        section_path: '替身财务制度 > 报销',
+        page_start: null,
+        page_end: null,
+      },
+    ],
+    tokens_input: 812,
+    tokens_output: 64,
+    latency_ms: 1430,
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    message_id: 103,
+    session_id: 3,
+    ordinal: 0,
+    role: 'user',
+    content: '替身差旅标准',
+    model: null,
+    requested_model: null,
+    is_degraded: false,
+    refusal_reason: null,
+    degraded_codes: [],
+    citations: [],
+    tokens_input: null,
+    tokens_output: null,
+    latency_ms: null,
+    created_at: SEED_TIME_MID,
+  },
+  {
+    message_id: 104,
+    session_id: 3,
+    ordinal: 1,
+    // 拒答**不是**一档 `role`：`MessageRole` 只有 `user` / `assistant` 两值
+    // （真值源 `services/qanswer/records.py` 的 `known` 集合），中断那一支落的仍是 assistant 行，
+    // 靠 `refusal_reason` 分派。界面按 `role === 'refusal'` 找中断永远找不到。
+    role: 'assistant',
+    // 中断时正文里就是那半截真话术：界面要**同时**渲染「已中断」标记与这段，而不是二选一。
+    content: '按查到的资料，差旅住宿标准分两档，第一档是',
+    model: 'qwen3.8-flash',
+    requested_model: 'qwen3.8-flash',
+    is_degraded: true,
+    refusal_reason: 'stream_aborted',
+    degraded_codes: ['model_fallback'],
+    citations: null,
+    tokens_input: null,
+    tokens_output: null,
+    latency_ms: 903,
+    created_at: SEED_TIME_MID,
+  },
+  {
+    message_id: 105,
+    session_id: 2,
+    ordinal: 0,
+    role: '',
+    content: '替身脏角色的那一行',
+    model: null,
+    requested_model: null,
+    is_degraded: false,
+    refusal_reason: null,
+    degraded_codes: [],
+    citations: [],
+    tokens_input: null,
+    tokens_output: null,
+    latency_ms: null,
+    created_at: SEED_TIME_OLD,
+  },
 ];
 
 /**

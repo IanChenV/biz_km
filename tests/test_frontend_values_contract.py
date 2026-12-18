@@ -97,8 +97,9 @@ def _frontend_sources() -> dict[str, str]:
 
 # --- 译名表 -------------------------------------------------------------------
 
-#: 表名 → 后端真值。**十四张全列**，由 `test_the_registration_table_covers_every_pool_in_labels`
-#: 双向钉住（源里多一张未登记的表即红）。
+#: 表名 → 后端真值。**全列**（枚数写在这里就是一笔会自己变旧的债）。
+#: 由 `test_the_registration_table_covers_every_pool_in_labels` 双向钉住
+#: （源里多一张未登记的表即红）。
 POOL_TRUTH: Final[dict[str, frozenset[str]]] = {
     "VERSION_STATUS_LABELS": _values(db_enums.VersionStatus),
     "JOB_STATUS_LABELS": _values(db_enums.JobStatus),
@@ -110,6 +111,8 @@ POOL_TRUTH: Final[dict[str, frozenset[str]]] = {
     "ROLE_LABELS": _values(db_enums.UserRole),
     "USER_STATUS_LABELS": _values(db_enums.UserStatus),
     "CHUNK_KIND_LABELS": _values(db_enums.ChunkKind),
+    "CHANNEL_LABELS": _values(db_enums.SessionChannel),
+    "MESSAGE_ROLE_LABELS": _values(db_enums.MessageRole),
     "REFUSAL_LABELS": _values(outcome.RefusalReason),
     "DEGRADED_CODE_LABELS": _values(outcome.GenerationCode),
     "DROP_REASON_LABELS": _values(citations.DropReason),
@@ -313,6 +316,11 @@ DISPATCH_TRUTH: Final[dict[str, dict[str, frozenset[str]]]] = {
     "features/documents/AclPanel.vue": {
         "code": _backend_error_codes() | _HANDLER_CODES
     },
+    # 历史消息那一族只比一枚码：404「这场对话读不到」与 200 空页「这场对话没有消息」必须分开渲染。
+    # 其余码不在这里分派（编排把 `code` 原样交给页面显示排障话术，不分支）。
+    "features/qa/useQaMessages.ts": {
+        "code": _backend_error_codes() | _HANDLER_CODES
+    },
 }
 
 
@@ -422,7 +430,11 @@ def test_the_probe_reads_what_it_claims_to_read() -> None:
     于是整道闸从对拍退化成什么都不断言，而摘要照旧全绿。
     """
     pools = _pools(_read(_LABELS))
-    assert len(pools) == len(POOL_TRUTH) == 14
+    # 这里**不钉枚数**：写死一个「14」会让下一次正常加表变成修一个不相关的常数，
+    # 而那一格的原始目的只是「解析器不是瞎的」。结构判定给得出同一件事：
+    # 张数与登记表相等、每张表至少解析出一个成员。
+    assert len(pools) == len(POOL_TRUTH) > 0
+    assert all(len(members) > 0 for members in pools.values()), "有空表：解析器没读到内容"
 
     sets = _literal_sets(_frontend_sources())
     assert len(sets) == len(SET_TRUTH) + len(DERIVED_SETS)

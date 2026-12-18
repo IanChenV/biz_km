@@ -18,9 +18,12 @@ from kb.db.models import (
     Label,
     LabelAssignment,
     ModelProfileRecord,
+    QaMessage,
+    QaSession,
     Tenant,
     User,
 )
+from kb.db.models.enums import MessageRole
 
 
 def make_tenant(session: Session, slug: str = "acme") -> Tenant:
@@ -190,3 +193,58 @@ def make_chunk(
     session.add(chunk)
     session.flush()
     return chunk
+
+
+def make_qa_session(
+    session: Session, tenant: Tenant, owner_id: int | None, **kwargs: object
+) -> QaSession:
+    """一行会话。第三个参数是**裸 id 而不是 `User` 对象**，这是承重的签名选择而不是省事：
+
+    `qa_session.owner_id` 的外键是 `ondelete="SET NULL"`，而「归属行被抹平」恰是要造的前态
+    （`services/qanswer/reads.py` 口径一：那一格与「会话不存在」在对外是同一句 404）。
+    收 `User` 就逼调用点传一个真存在的人，那一格反而造不出来。传 `None` 同样合法。
+
+    `channel` 不给 `ROBOT`：`SessionChannel.ROBOT` 随三家 IM 入口作废、今天零生产者，而它在
+    枚举里的**位置**不许动（`db/models/enums.py` 那段口径——摘掉会把 `api` 的序号从 2 挪成 1，
+    已入库的行读出来变成另一档）。所以「工厂默认落 web」是账面事实，不是漏做一个参数。
+    `last_message_at` 留 `None`：写它的是 `records.py:touch_qa_session`，工厂替它写等于把
+    「这条会话从没聊过」那一格变成造不出来的状态。
+    """
+    qa = QaSession(  # type: ignore[arg-type]
+        tenant_id=tenant.id, owner_id=owner_id, **kwargs
+    )
+    session.add(qa)
+    session.flush()
+    return qa
+
+
+def make_qa_message(
+    session: Session,
+    tenant: Tenant,
+    qa: QaSession,
+    ordinal: int = 0,
+    role: str = MessageRole.USER.value,
+    content: str = "差旅报销标准是什么？",
+    **kwargs: object,
+) -> QaMessage:
+    """一行消息，默认形状是**用户问**（答案独有的列全留列默认）。
+
+    这与 `api/qa_sessions.py` 那句「用户行也带全十四格，答案独有的那些取列默认」逐字同形——
+    工厂默认与对外承诺一致，用例里就不需要为了「造一行用户消息」再抄一遍 null 清单。
+    要造答案行就显式传 `role=MessageRole.ASSISTANT.value` 加那几个键。
+
+    `role` 收 **value 串而不是枚举成员**：`test_db_ops.py` 里直构模型的那两处就是这么写的，
+    不依赖 SQLAlchemy 对枚举成员的 `_valid_lookup` 兜第二种输入。`ordinal` 由调用点给，
+    工厂**不自动递增**——`uq_qa_message_session_ordinal` 撞不撞正是要测的事。
+    """
+    message = QaMessage(  # type: ignore[arg-type]
+        tenant_id=tenant.id,
+        session_id=qa.id,
+        ordinal=ordinal,
+        role=role,
+        content=content,
+        **kwargs,
+    )
+    session.add(message)
+    session.flush()
+    return message

@@ -58,8 +58,23 @@ export const DOCUMENT_SOURCES = ['upload', 'manual'] as const;
 /** `src/kb/db/models/enums.py:ChunkKind`。 */
 export const CHUNK_KINDS = ['text', 'table', 'code', 'list', 'image_caption'] as const;
 
-/** `src/kb/db/models/enums.py:MessageRole`。`done` 帧的 `role` 取这里的值。 */
+/**
+ * `src/kb/db/models/enums.py:MessageRole`。`done` 帧的 `role` 与历史消息行都取这里的值。
+ *
+ * **只有两枚**：拒答不是第三档 `role`，它落的仍是 `assistant` 行 + `refusal_reason`
+ * （真值源 `services/qanswer/records.py` 的 `known` 集合）。界面上「这一条是答案但被中断」
+ * 因此只能由 `refusal_reason` 判出，判 `role` 判不出来。
+ */
 export const MESSAGE_ROLES = ['user', 'assistant'] as const;
+
+/**
+ * `src/kb/db/models/enums.py:SessionChannel`。历史会话列表的 `channel` 取这里的值。
+ *
+ * 次序不是字典序而是**声明序**：MySQL 的 ENUM 落库存序号，`robot` 插在中间所以不能摘
+ * （摘掉会把 `api` 从 2 挪成 1，已入库的会话读出来就成了 `robot`）。这条「看着能清其实不能清」
+ * 与同文件的 `DocumentSource`（`robot` 在末尾，已摘）答案相反，两列放一起才是完整规矩。
+ */
+export const SESSION_CHANNELS = ['web', 'robot', 'api'] as const;
 
 /** `src/kb/services/generation/outcome.py:RefusalReason`。不在 `enums.py`，故不受 DDL 约束。 */
 export const REFUSAL_REASONS = ['no_relevant_sources', 'all_citations_dropped', 'context_overflow', 'model_exhausted', 'stream_aborted', 'tool_queries_unresolved'] as const;
