@@ -37,3 +37,5 @@ data/
 # 前端
 frontend/node_modules/
 frontend/dist/
+# Vite 的依赖预打包缓存：换台机器就没意义，且体积只随本机 node_modules 变
+frontend/.vite/

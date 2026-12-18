@@ -218,6 +218,11 @@
 
 ## 界面本体（本册今天没有它的格）
 
+**「本册今天没有它的格」这句到 2026-12-18 过期**：静态挂载那一格已交（见「同源静态挂载与
+第一份前端产物的读数」一节），`frontend/` 已在场。标题按追加式口径原样留着，但今天读它要连着
+这一句读——本节从「零格」换成「挂载面 + 骨架已落，管理端三面未落」。**逐格状态只在新节里，
+本节其余句子是开册到裁定之间的读数，不改**（改它等于用今天的现量重写昨天的判断）。
+
 **2026-12-17 开册同日用户裁一句：P8 的 Web 界面用 Vue。** 开册时那三条前提至此是
 **两条已裁两条未裁**：选型已裁（Vue，本句）、同源已裁（README 阶段表那句，早于本册）、
 **部署形态未裁**（同进程挂载还是独立进程 + 反代）、**登录页形状未裁**，所以仍不排顺序。
@@ -230,16 +235,38 @@
 首格射程已裁 = **六面齐**。**只剩「登录页形状」一格未裁**，因此本节仍不排 A~F 的顺序，
 但它不排的原因从「三条前提缺三」换成「一条」。上面那段按追加式保留作开册到裁定之间的读数。
 
+**2026-12-18 补两件，都是上面那段欠下的**：
+
+- **「六面齐」的「六面」全册未定义**——写下这四个字的人（我）脑中有集合而纸上没有，于是它读起来
+  像射程实际是待补。**当时的原话只给了字数没给集合**，此处按今天的落点补一份带日期的定义：
+  登录页 / 应用外壳 / 问答面 / 知识库面 / 文档面 / 授权面。
+  落点与判据逐面对到文件：`frontend/src/features/auth/LoginPage.vue`、`frontend/src/layout/AppShell.vue`、
+  `frontend/src/features/chat/`、`frontend/src/features/kb/`（**未落**）、`frontend/src/features/documents/`
+  （**未落**）、`frontend/src/features/documents/AclPanel.vue`（**未落**）。
+  现量判据（列已存在的 feature 目录，**不数文件**——数文件是自指计数，见本册那条口径）：
+  `ls frontend/src/features`。**三面齐、三面未落**，所以「六面齐」今天是**射程定义**而不是完成度。
+- **「只剩登录页形状一格未裁」也过期**：2026-12-18 裁 = **独立 `/login` 整屏居中卡片页，
+  无侧栏无顶栏无注册入口**，会话失效退回并保留 `?redirect=`。至此本节开头那几条前提**全裁**，
+  「因此本节仍不排顺序」那句的理由从「一条未裁」换成——**顺序改由用户新裁的一句顶替**：
+  本轮界面次序 = **先问答面再管理端三面**。所以不排 A~F 后端债顺序那条**仍成立**，成立原因换了。
+
 裁定只定框架，
 不带实现细节：Vue 的大版本、构建器、是否引组件库与状态管理，本册**不预设**，属那一格开工时自己判
 （预设等于替那一格做一次没跑过读数的裁决）。
 **那句「不预设」到同日的计划里就把这三件预设完了**（Vue 3、Vite + vue-tsc、不引组件库也不引 pinia、
 首轮不引 vitest 而把它登记成在册债）——本节保留原句是因为它讲的是一条口径而不是一个选项清单，
 但今天读它要连着上面那段裁定读，否则会以为工具链还开着。
+**而括号里那条「不引组件库」次日就被用户否证**：2026-12-18 裁 **Ant Design Vue**，所以「不引
+组件库」是**计划阶段的自设前提而不是裁定**，它一落地就假。剩下两条（不引 pinia、首轮不引 vitest）
+经 2026-12-18 的开工复核仍然成立，但**它们现在是被兑现的**（`frontend/package.json` 里确实没有
+这两样），不再是「登记的债」。这一发也是本节那条口径的正面例证：**自设前提与裁定的区别，
+就在于前者会在下一天变成假话**。
 
 **同日步 A-4 交的是本节的一块前置而不是本节任何一格**：管理端入口按角色条件渲染的数据源
 （`GET /v1/whoami` 的 `role` / `display_name`）已落地，所以「界面只能靠调一次受保护端点看 403 凑」
 那一档不再成立；**界面本体那一格仍然零格**（`frontend/` 不在场）。读数在「步 A-4 的读数」。
+（**「`frontend/` 不在场」到 2026-12-18 假**，新判据与读数见下面「仓库今天是纯 Python 后端」那条
+的更正，以及「同源静态挂载与第一份前端产物的读数」一节。）
 
 选型落定立刻带来三笔新债，登记方是这句裁定本身，读数一栏全标**待跑**：
 
@@ -248,6 +275,16 @@
   所以引入 Vue 必然带来**第二套依赖管理**与**构建产物怎么进镜像**两件事，
   与 `rules/environment.md` 的 compose 口径、`pyproject.toml` 的依赖清单、`docker*` 的构建上下文**同批动**
   ——这是本册今天唯一一条「已裁但零落点」的在册项。
+  **2026-12-18 现量：这条口径那句话起假，且是两半里的一半假。** 同一条判据重跑：
+  `ls frontend/package.json frontend/vite.config.ts` → **2 枚在场**（`frontend/` 从此存在，
+  `src/` 下 **31** 个 `.ts` / `.vue`）；`grep -c 'vue\|npm\|node' pyproject.toml` 与同形换
+  `docker-compose.yml` **仍是 0 / 0**——**假的是「仓内无前端产物」那半，没假的是「Python 侧配置
+  零前端牵连」那半**，后者仍成立且是本轮刻意的（`pyproject.toml` 三套工具配置都不扫 `frontend/`，
+  所以 `make lint` / `make type` / `make test` 的语义一字未变）。
+  于是「第二套依赖管理」从在册项变成**已落地的事实**：`frontend/package.json` +
+  `frontend/package-lock.json` 与 `uv.lock` 并存，两把锁互不认识，
+  **没有任何一条既有闸读 `frontend/`**（这是本节那条「锚只能是新写的」的同一族，见下面那条更正）。
+  「构建产物怎么进镜像」那一半**仍未落**——本仓今天还是没有 Dockerfile，属第 7 格。
 - **同源早已是裁决，未裁的是「同进程还是反代」**：`README.md` 阶段表 P8 那一格写明「界面与 API 必须
   **同源部署**（仓内零 `CORSMiddleware`，这是裁决不是遗漏）」，`docs/api.md` 末节也把 CORS 与鉴权、
   限流一起挂在后续轮——**同一个口径的真值在那两处，本册只挂指针**。还开着的是达成同源的两条路：
@@ -258,6 +295,12 @@
   代价点名：同进程挂载让**静态面与 API 面共用同一个进程与同一份错误处理**，
   而 `tests/test_api_docs.py` 的按类型过滤（只收 `APIRoute`）**看不见 `Mount`**，
   所以静态面没有任何既有闸看守，锚只能是新写的 `tests/test_static.py`。
+  **2026-12-18：那句预言兑现了，但兑现形状里有一格比预言更硬**——`tests/test_static.py` 已写下，
+  而它自己第一版就有**两发恒绿的空转**（`_leaf_paths` 直读 `app.routes` 顶层，两边都是空列表）。
+  根因是登记这条时也没量到的一件现量：**fastapi 0.165.2 的 `include_router` 不扁平化**，业务端点在
+  顶层是一枚没有 `path` 属性的 `_IncludedRouter`。所以「静态面没有任何既有闸看守」要补一句：
+  **连新写的闸也会空转，除非它先证明自己能数到 `/v1/*`**（正对照那一发是承重件，不是装饰）。
+  通用纪律与逐条锚见 `.claude/rules/http-entry.md`「静态挂载与 SPA fallback（P8 第一轮）」一节。
 - **`__Host-` 前缀那一格（B 组）与选型相关**：`__Host-` 要求 HTTPS、路径 `/`、**不带端口**，
   而前端 dev server 与后端不同源也不同端口，**开发阶段结构性用不了它**。
   所以 B 组那条「收紧项」在裁同进程托管之前无法验收，判据要连着部署形状一起写。
@@ -911,6 +954,133 @@
   仍只写判据）。
 - `reason` 字面量**仍无闸**：`tests/test_api_docs.py` 比对端点小节、状态码、字段表、错误码，
   不比对 `detail.reason` 的取值集合。P8 界面是它的第一个真实消费者，闸的形状随界面那一格一起判。
+
+## 同源静态挂载与第一份前端产物的读数（2026-12-18，界面本体第 1、2 格的可交付部分）
+
+### 1. 交付清单
+
+**状态词按本册口径分栏**：下面写「已交付」的是**替身级 + 真进程 curl**，不写「已真跑」——
+真跑要真浏览器、真登录、真 SSE 流，那些全在第 5 槽。
+
+- `src/kb/api/static.py`（**新建，全仓第一处按路由树递归取路径的 src 代码**）：
+  `WEB_MOUNT_PATH` / `WEB_DIST_ENV` / `ASSET_DIR` / `INDEX_FILENAME` 四枚常量、
+  `_route_paths`（递归）、`reserved_first_segments`（现算保留首段，不手抄清单）、
+  `SpaStaticFiles`（404 三分 + 缓存头两档 + shell 每请求现读字节）、
+  `mount_web`（目录不在场即**装配期抛错**）、`resolve_web_dist` / `web_dist_from_env`。
+- `src/kb/main.py`：`create_app` 的**第八个注入缝** `web_dist: Path | None = None`，挂载点在
+  `app.include_router(api_router)` **之后**；模块级 `app = create_app(web_dist=web_dist_from_env())`。
+- `tests/test_static.py`：**新建，静态面今天唯一的锚**。14 个测试函数 + 两族 parametrize =
+  覆盖「挂载形状 5 发 / 正路 9 发 / 404 三分 11 发 / 探针文档 4 发 / 读法与 AST 5 发」。
+- `frontend/`：**全仓第一份前端产物在场**（`src/` 下 31 个 `.ts` / `.vue`，锁文件入库，
+  `dist/` 与 `node_modules/` 走 gitignore）。本步动到三处：`router.ts`（兜底路由 + 一句注释）、
+  `layout/AppShell.vue`（`NavItem` 加 `delivered`，未交付入口**禁用而不是删掉也不是留死链**）、
+  `layout/PlaceholderPage.vue`（**新建**，兜底页）。
+- 文档面四处同批：`docs/api.md` 新增 `## 同源静态面`（**章节内零 `###`**——`_HEADING` 门禁会把
+  任何 `###` 当端点标题去路由树里找）；`.claude/rules/http-entry.md` 新增
+  「静态挂载与 SPA fallback（P8 第一轮）」一节；`.gitignore` 补 `frontend/.vite/`；
+  本节 + 上面「界面本体」节的六处 dated 否证注。
+- **零迁移、零新依赖（Python 侧）、零新配置字段、零新提交点**：`_COMMIT_QUOTA` 一字未动，
+  `api/static.py` 不在表里因此配额就是 0，而 `make test` 全绿证明它确实没多出提交点。
+
+### 2. 判据与现量（每条都跑过）
+
+- `uv run pytest tests/test_static.py -q` → **38 passed in 2.85s**（三件事：pytest 直跑 /
+  **不带** `--cov` / 单文件）。
+- `make lint` → **All checks passed!**；`make type` → **Success: no issues found in 200 source files**
+  （前次 199，**+1 = `api/static.py`**，本步唯一的 Python 源文件增量）。
+- `cd frontend && npm run build` → 绿，**它内含 `vue-tsc --noEmit -p tsconfig.app.json`**，
+  所以这一条同时是类型门。产物三件（内容哈希名随内容变，**哈希本身不是常数**）：
+  `dist/index.html` **0.59 kB / gzip 0.44**、`dist/assets/index-BHDygDgP.css` **4.48 kB / gzip 1.22**、
+  `dist/assets/index-Dn-9GAS0.js` **651.19 kB / gzip 215.14**；built in 2.57s；
+  另有一发 `>500 kB` 的 chunk 体积警告**在册未修**（第 5 槽）。
+- **真进程冒烟**（`uvicorn kb.main:app --host 127.0.0.1 --port 8011`，前缀
+  `KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false`，跑完已 pkill）：
+  `/`、`/login`、`/kb` 三格 → **200 `text/html; charset=utf-8` + `cache-control: no-cache`**（深链回壳）；
+  `/assets/<哈希>.js` → **200 + `public, max-age=31536000, immutable`**；
+  `/v1/nope` → **404 `application/json`** 且体是信封（`error.code = "http_error"`）；
+  `/healthz` → **200** 探针不被抢；`/nope` → 200 壳（未登记的深链走兜底页，见下）；
+  `/../pyproject.toml` → **404** 且响应体 `grep -c 'name = "kb"'` 回 **0**（穿越判据在体不在码）；
+  `POST /kb` → **405**（登记为已知形状，不特修）。
+- `grep -rn "web_dist_from_env(" src/` → **2**（定义 + `main.py` 那一发调用；**按调用式扫**，
+  裸名扫会把 `static.py` 的 `__all__` 字符串算进去，同 `password_length_issue` 那一课）。
+- `uv run alembic heads` → **`0007_auth_session (head)`**；`ls migrations/versions/` → 7 枚脚本。
+- `ls frontend/package.json frontend/vite.config.ts` → **2 枚在场**；
+  `find frontend/src \( -name '*.ts' -o -name '*.vue' \) | wc -l` → **31**。
+- `node -v` → **v22.23.2**；`npm -v` → **10.9.8**（本机；镜像里那层是第 7 格，未量）。
+
+### 3. 基线读数（规矩 24）
+
+`make test-cov`（带 `--cov` / 全库 / 独占工作树——跑测期间 `src/` 与 `tests/` 一字未动，
+唯一在写的是 `frontend/` 与 `docs/`，二者都不在 `--cov=src/kb` 射程内，这 half-例外按先例如实登记）：
+
+- **6072 passed / 26 skipped / 0 failed / 139 warnings in 154.78s**。
+- TOTAL **15757 句缺 355 / 98%**；`src/kb/api/static.py` **80 句缺 0 / 100%**、
+  `src/kb/main.py` **85 句缺 0 / 100%**。
+- **与上通（6034 / 26 skipped / 139 warnings / TOTAL 15673 缺 355 / 98%）的差额全部可归因**：
+  passed **+38** = `tests/test_static.py` 现量 collect **38**；skip **不变**（静态面不碰服务端门控）；
+  warnings **139 → 139**（命令、`--cov`、范围三件事全同，所以这一次相等**是读数不是结论**，
+  见本册「两通 warnings 数不等」那条——它只说明这一族不能拿来当回归证据）；
+  TOTAL **+84 句而缺行不变**：其中 **80** 句是 `api/static.py`（逐文件现量），
+  余下 **4** 句归 `main.py` 的第八格（**未逐句核对**，只到「该文件现量缺 0」这一层）。
+- 秒数 **154.78s**（上通 157.64s / 再上通 173.96s）——**只作现量，不作证据**。
+
+### 4. 本步写下又被否证的句子
+
+四句，全部按「当时怎么判、现量怎么打脸、今天改成什么」登记：
+
+- **「`reserved_first_segments` 直读 `app.routes` 就够了」**——**实现照这句写完，行为面那几发锚
+  全绿**，补上「保留集覆盖 `/v1`」那一发才红：fastapi 0.165.2 的 `include_router` **不扁平化**，
+  顶层只有四枚自带 `Route` 加一枚**没有 `path` 属性**的 `_IncludedRouter`，直读结果退化成
+  `{docs, openapi.json, redoc}`，症状是「`/v1/...` 未命中回一屏 HTML」。**这一发是全步最贵的**：
+  它证明「行为锚全绿」对**集合类**判据完全无证据力。
+- **「静态面零新端点，所以数一下 `APIRoute` 就钉住了」**——第一版 `test_the_static_side_adds_no_routes`
+  按顶层数，**两边都是空列表**，是一发**恒绿的假绿**（与上一条同根）。改名为 `…_adds_no_routes`、
+  改走递归 `_leaf_paths`、并追加 `assert any(path.startswith("/v1/"))` 作**正对照**——
+  没有正对照的负断言会红在「整面坏掉」而不是「越界」。
+- **「`assert mounts[0].path == WEB_MOUNT_PATH` 是常量回显」**——它**红**了：starlette 的
+  `BaseRoute.__init__` 对挂载路径做 `rstrip("/")`，登记下来的是**空串**。改成断
+  `WEB_MOUNT_PATH.rstrip("/")`，并把「挂在根」这件事交给行为那一发负责。
+- **「`test_unknown_route_uses_envelope` 必撞，需要把判据拆成两发」**（计划阶段的判断，
+  第一次以台账形式登记）——在「默认不挂」的形状下**一字不改仍然绿**：opt-in 之后默认世界的 app
+  根本没有 `Mount`。所以本步对既有闸的改动是**加判据而不是改判据**（追加注入假 dist 的第二世界），
+  原计划里那句「必撞」作废。
+
+另登记一处**自纠**：`.claude/rules/http-entry.md` 那一节的草稿里写过「5958 通测试」与「37 发」两处
+计数。CLAUDE.md 明写基线数不进**无闸读的活文档**（它曾自称 5926 / 98% 而同日台账已是 5958 / 97%），
+三处全部改成不计数措辞。本册第 2 槽那些带命令的数**留在这里**，因为台账就是它们的归属地。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **真浏览器一次都没打开过**。本节全部读数到「替身级 `TestClient` + `curl` 直连」为止。
+  四条**只有浏览器能答**的仍零读数：SSE 流式的分帧与 TTFB、`kb_session` cookie 的真实语义
+  （HttpOnly / SameSite / 端口档位）、`?redirect=` 回跳、兜底页在 `/kb` 上是否真渲染出那句话
+  而不是又一次空白。**其中第一条是问答面的本体，不是边角**。
+- **`frontend/**` 的 31 份文件今天是零闸状态**：`make lint` / `make type` / `make test`
+  三套配置都不扫它（刻意，见「纯 Python 后端」那条更正），唯一读它的是 `npm run build` 里的
+  `vue-tsc`，而**那条命令今天还没有 Makefile 目标**（属第 2 格收尾：`frontend-install` /
+  `frontend-build` / `web-dev` 三目标 + `tests/test_frontend_contract.py` 跨语言枚举对拍闸）。
+  在那之前，「前端类型正确」这句话只在有人手动跑 build 时成立。
+- **兜底页是本步新加的形状，不在原计划的锚清单里**。它挡的是「`/kb` 深链一片空白」——
+  而那是**静态面与路由表交界**上的形状，两边各自的锚都不覆盖：`tests/test_static.py` 只管
+  「服务端回壳」，`frontend/` 没有测试。**登记为盲区**，销法要么给 vue-router 的记录集补一发
+  Python 侧对拍（读 `router.ts` 的字面路径集，与 `docs/api.md` 的页面表对拍），要么等 vitest
+  那一格一起做（首轮不引 vitest 是**明登记的债**，这条就是它正在欠的利息）。
+- **bundle 651 kB 单 chunk**：build 警告在册，本轮不修（先交付）。`gzip 215.14 kB` 是**首屏**的价，
+  antd-vue 按需引入后仍占大头，code-split 属优化轮。
+- **镜像内构建零通路**：本仓今天没有 Dockerfile / `.dockerignore`，`node:22-alpine` 与
+  `python:3.13-slim` 两个 tag 的 mirror 可达性**从未量过**（既有先例只证过 mysql/redis/milvus/
+  rustfs/etcd 那一族）。属第 7 格，且**没真 build 过就不写「镜像可构建」**。
+- **同源真跑仍阻塞在两件用户动作上**（代理不代做）：① 把 `kb` 主库升到 head 或新建隔离库——
+  head 现量 `0007_auth_session`（脚本侧），而**库侧那一读是 2026-12-18 早先量的、本步未复量**
+  （`kb` = `0001_initial`，落后 **6** 枚；复量要 `.env` 里的凭据，而 `.env*` 对代理禁读）；
+  ② `make bootstrap` 要 tty + getpass。两者齐了才谈得上「登录进来看到界面」。
+- **CSRF 登出死路今天是「绕开」不是「修好」**：令牌存 `localStorage` 把根因（登录响应是唯一
+  下发点）留在 B 组在册；换来的新暴露面（一枚长期躺在 XSS 可读区的凭据）是这一轮的价钱。
+- **`KB_WEB_DIST` 不进 `.env.example`**：它是部署期旋钮不是应用配置，做成 `Settings` 字段那条理由同上
+  （`tests/conftest.py` 的 `client` 夹具裸调 `create_app()` 吃进程级 `.env`）。
+  **代价**：跑测试的进程若显式 export 了它，模块级 `app` 会跟着挂——那是「显式声明就照办」的另一半。
+- **`.claude/rules/web.md` 未建**（第 8 格），所以 `frontend/**` 的口径今天只散在各文件头注释里，
+  **没有任何一条 `paths:` 规则会在别人改前端时加载**。这是本节最实在的一条文档债。
 
 ## 开册时明确不写的东西
 

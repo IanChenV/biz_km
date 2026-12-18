@@ -1,0 +1,171 @@
+// 枚举 value → 界面话术。与 `api/enums.ts` 分开是有意的：后者要和 Python 侧对拍，
+// 混进中文文案会让闸的正则去解析人的措辞。
+//
+// 未知值一律回原样串而不是「未知」——空串在真 MySQL 侧是「成员外的脏值被静默折进来」的
+// 现量形状（规矩 11），把它显示成「未知」就抹掉了这条线索；显示成 `（空）` 才看得见。
+
+function render(pool: Readonly<Record<string, string>>, value: string | null | undefined): string {
+  if (value === null || value === undefined) {
+    return '—';
+  }
+  if (value === '') {
+    return '（空值）';
+  }
+  return pool[value] ?? value;
+}
+
+const VERSION_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: '待处理',
+  parsing: '解析中',
+  indexing: '入库中',
+  ready: '可检索',
+  failed: '失败',
+  stale: '已过期',
+};
+
+const JOB_STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: '排队中',
+  running: '执行中',
+  succeeded: '已完成',
+  failed: '失败',
+  canceled: '已取消',
+  rejected: '被拒绝',
+};
+
+const JOB_KIND_LABELS: Readonly<Record<string, string>> = {
+  parse: '解析',
+  chunk: '切分',
+  embed: '向量化',
+  index: '写索引',
+  acl_recompute: '权限重算',
+  reindex_all: '全量重建',
+};
+
+const KB_STATUS_LABELS: Readonly<Record<string, string>> = {
+  active: '启用',
+  archived: '已归档',
+};
+
+const PRINCIPAL_TYPE_LABELS: Readonly<Record<string, string>> = {
+  user: '用户',
+  department: '部门',
+  label: '标签',
+  everyone: '全员',
+};
+
+const REFUSAL_LABELS: Readonly<Record<string, string>> = {
+  no_relevant_sources: '没有可引用的内容',
+  all_citations_dropped: '候选全部被丢弃',
+  context_overflow: '上下文超出上限',
+  model_exhausted: '模型调用未成功',
+  stream_aborted: '答案中途中断',
+  tool_queries_unresolved: '工具检索未能定位内容',
+};
+
+const DEGRADED_CODE_LABELS: Readonly<Record<string, string>> = {
+  model_fallback: '换了备用模型',
+  context_shrunk: '压缩了上下文',
+  citation_marker_dangling: '有角标落空',
+  tool_unavailable: '工具不可用',
+  tool_arguments_rejected: '工具入参被拒',
+  tool_output_truncated: '工具输出被截断',
+  duplicate_tool_call: '重复调用已合并',
+  steps_exhausted: '步数用尽',
+  business_data_simulated: '示例数据',
+  facts_truncated: '事实被截断',
+  facts_dropped: '事实被丢弃',
+  kb_no_hits: '知识库无命中',
+  kb_citations_dropped: '知识库引用被丢弃',
+};
+
+const SEARCH_DEGRADED_LABELS: Readonly<Record<string, string>> = {
+  dense_unavailable: '向量路不可用',
+  sparse_unavailable: '关键词路不可用',
+  acl_dropped: '权限过滤有丢弃',
+  rerank_unavailable: '重排未启用',
+  rerank_failed: '重排调用失败',
+  rerank_trimmed: '重排收窄了候选',
+  rerank_untrusted: '重排结果未被采信',
+};
+
+const DROP_REASON_LABELS: Readonly<Record<string, string>> = {
+  missing: '索引缺行',
+  tenant_mismatch: '租户不符',
+  chunk_inactive: '分块未激活',
+  version_inactive: '版本未激活',
+  document_deleted: '文档已删除',
+  acl_revoked: '权限已收回',
+  text_drift: '正文与索引不一致',
+  row_unreadable: '行不可读',
+};
+
+/** 分块类型。引用列表标这一格，管理员据此判断「这段是从表格里来的还是正文里来的」。 */
+const CHUNK_KIND_LABELS: Readonly<Record<string, string>> = {
+  text: '正文',
+  table: '表格',
+  code: '代码',
+  list: '列表',
+  image_caption: '图注',
+};
+
+const ROLE_LABELS: Readonly<Record<string, string>> = {
+  member: '成员',
+  dept_admin: '部门管理员',
+  kb_admin: '知识库管理员',
+  auditor: '审计员',
+  super_admin: '超级管理员',
+};
+
+const USER_STATUS_LABELS: Readonly<Record<string, string>> = {
+  active: '正常',
+  disabled: '已停用',
+  left: '已离职',
+};
+
+export function versionStatusLabel(value: string | null | undefined): string {
+  return render(VERSION_STATUS_LABELS, value);
+}
+
+export function jobStatusLabel(value: string | null | undefined): string {
+  return render(JOB_STATUS_LABELS, value);
+}
+
+export function jobKindLabel(value: string | null | undefined): string {
+  return render(JOB_KIND_LABELS, value);
+}
+
+export function kbStatusLabel(value: string | null | undefined): string {
+  return render(KB_STATUS_LABELS, value);
+}
+
+export function principalTypeLabel(value: string | null | undefined): string {
+  return render(PRINCIPAL_TYPE_LABELS, value);
+}
+
+export function refusalLabel(value: string | null | undefined): string {
+  return render(REFUSAL_LABELS, value);
+}
+
+export function degradedCodeLabel(value: string): string {
+  return render(DEGRADED_CODE_LABELS, value);
+}
+
+export function searchDegradedLabel(value: string): string {
+  return render(SEARCH_DEGRADED_LABELS, value);
+}
+
+export function dropReasonLabel(value: string): string {
+  return render(DROP_REASON_LABELS, value);
+}
+
+export function chunkKindLabel(value: string | null | undefined): string {
+  return render(CHUNK_KIND_LABELS, value);
+}
+
+export function roleLabel(value: string | null | undefined): string {
+  return render(ROLE_LABELS, value);
+}
+
+export function userStatusLabel(value: string | null | undefined): string {
+  return render(USER_STATUS_LABELS, value);
+}

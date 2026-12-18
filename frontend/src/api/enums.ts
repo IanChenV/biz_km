@@ -1,0 +1,120 @@
+// 后端枚举 value 的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
+//
+// 为什么手抄而不接 openapi codegen：本轮最承重的契约恰好不在 openapi 里（五帧、`done` 的 12 键、
+// `citations` 的 11 键、拒答六档、降级码十三档，schema 侧全是空白），codegen 只覆盖半张，
+// 剩半张仍要手抄，于是变成「一份契约两种新鲜度」。漂移的风险改由一发跨语言闸来挡。
+//
+// 模板纪律（闸按此抽取，改格式等于让闸失明）：
+// 1. 每族一行 `export const <大写下划线名> = [...] as const;`；
+// 2. 成员一律单引号、不带转义；
+// 3. 值写后端下发的**原样串**，不做大小写或命名风格转换。
+// 界面文案不住这里（见 `shared/labels.ts`），本文件只放能和对拍的事实。
+
+/* ENUM_CONTRACT_BEGIN */
+
+/** `src/kb/db/models/enums.py:UserRole`。分派一律判「∉ 放行集」，见 `shared/guards.ts`。 */
+export const USER_ROLES = ['member', 'dept_admin', 'kb_admin', 'auditor', 'super_admin'] as const;
+
+/** `src/kb/db/models/enums.py:UserStatus`。 */
+export const USER_STATUSES = ['active', 'disabled', 'left'] as const;
+
+/** `src/kb/db/models/enums.py:DocumentStatus`。注意它**不在**文档列表行里，详情也不回它。 */
+export const DOCUMENT_STATUSES = ['draft', 'active', 'archived'] as const;
+
+/**
+ * `src/kb/db/models/enums.py:VersionStatus`。
+ *
+ * 文档详情的 `status` 走的是这一族的值域（当前版本的状态），不是 `DOCUMENT_STATUSES`——
+ * 两族名字像但值域不重叠，读错不会报错只会显示成「不认识」。
+ */
+export const VERSION_STATUSES = ['pending', 'parsing', 'indexing', 'ready', 'failed', 'stale'] as const;
+
+/** `src/kb/db/models/enums.py:JobKind`。`reindex_all` 在册但既无 handler 也无生产者。 */
+export const JOB_KINDS = ['parse', 'chunk', 'embed', 'index', 'acl_recompute', 'reindex_all'] as const;
+
+/** `src/kb/db/models/enums.py:JobStatus`。 */
+export const JOB_STATUSES = ['pending', 'running', 'succeeded', 'failed', 'canceled', 'rejected'] as const;
+
+/** `src/kb/db/models/enums.py:PrincipalType`。`label` 一档的写端至今零生产者（`label_assignment` 无写者）。 */
+export const PRINCIPAL_TYPES = ['user', 'department', 'label', 'everyone'] as const;
+
+/** `src/kb/db/models/enums.py:KnowledgeBaseStatus`。归档库仍在列表里。 */
+export const KB_STATUSES = ['active', 'archived'] as const;
+
+/** `src/kb/db/models/enums.py:AclLevel`。 */
+export const ACL_LEVELS = ['private', 'department', 'public'] as const;
+
+/** `src/kb/db/models/enums.py:DocumentSource`。 */
+export const DOCUMENT_SOURCES = ['upload', 'manual'] as const;
+
+/** `src/kb/db/models/enums.py:ChunkKind`。 */
+export const CHUNK_KINDS = ['text', 'table', 'code', 'list', 'image_caption'] as const;
+
+/** `src/kb/db/models/enums.py:MessageRole`。`done` 帧的 `role` 取这里的值。 */
+export const MESSAGE_ROLES = ['user', 'assistant'] as const;
+
+/** `src/kb/services/generation/outcome.py:RefusalReason`。不在 `enums.py`，故不受 DDL 约束。 */
+export const REFUSAL_REASONS = ['no_relevant_sources', 'all_citations_dropped', 'context_overflow', 'model_exhausted', 'stream_aborted', 'tool_queries_unresolved'] as const;
+
+/** `src/kb/services/generation/outcome.py:GenerationCode`，喂 `done` 帧的 `degraded_codes`。 */
+export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped'] as const;
+
+/** `src/kb/services/retrieval/citations.py:DropReason`，喂 `POST /v1/search` 的 `data.dropped` 键。 */
+export const DROP_REASONS = ['missing', 'tenant_mismatch', 'chunk_inactive', 'version_inactive', 'document_deleted', 'acl_revoked', 'text_drift', 'row_unreadable'] as const;
+
+/** `src/kb/services/retrieval/query.py:DegradedReason`，喂 `POST /v1/search` 的 `data.degraded`。 */
+export const SEARCH_DEGRADED_REASONS = ['dense_unavailable', 'sparse_unavailable', 'acl_dropped', 'rerank_unavailable', 'rerank_failed', 'rerank_trimmed', 'rerank_untrusted'] as const;
+
+/** `src/kb/services/retrieval/query.py:RankSource`，即 `chunks[].source`。注意没有 `ChunkSource` 这个类型名。 */
+export const RANK_SOURCES = ['fused', 'reranked'] as const;
+
+/** `src/kb/api/stream.py:FRAME_NAMES`。帧名改名是双侧静默，所以预先登记 + 未知帧必须有声音。 */
+export const SSE_FRAME_NAMES = ['meta', 'delta', 'done', 'error', 'ping'] as const;
+
+/**
+ * 全仓 `AppError.code`（按 `code = "..."` 抽取，闸扫 `src/kb` 下的全部 .py）。
+ * 前端按它分派修复动作。
+ *
+ * 这行注释本来写的是 glob 形式 `src/kb/**` 加 `.py`，但那两个星号紧跟一个斜杠，
+ * 在块注释里就是注释结束符，会把注释从中间关掉、剩下的半句被当成代码解析（当场 8 个语法错）。
+ * 块注释里不要写 glob。
+ */
+export const BACKEND_ERROR_CODES = ['account_stopped', 'active_version_conflict', 'app_error', 'chunk_not_indexable', 'chunk_nothing_to_index', 'chunk_unstorable', 'chunk_write_state', 'conflict', 'csrf_check_failed', 'decode_failed', 'embedding_response_invalid', 'empty_parse_result', 'generation_unavailable', 'index_shape_error', 'invalid_credentials', 'ir_integrity_error', 'ir_unreadable', 'job_document_deleted', 'job_lease_lost', 'job_state', 'model_call_failed', 'not_found', 'object_not_found', 'parse_failed', 'payload_too_large', 'permission_denied', 'rate_limited', 'raw_integrity_error', 'rerank_response_invalid', 'retrieval_config_error', 'retrieval_error', 'retrieval_unavailable', 'session_expired', 'state_conflict', 'tool_failed', 'tool_response_invalid', 'unauthorized', 'unsupported_format', 'upstream_error', 'validation_failed', 'vector_write_state', 'vectorstore_schema_drift'] as const;
+
+/* ENUM_CONTRACT_END */
+
+export type UserRole = (typeof USER_ROLES)[number];
+export type UserStatus = (typeof USER_STATUSES)[number];
+export type VersionStatus = (typeof VERSION_STATUSES)[number];
+export type JobKind = (typeof JOB_KINDS)[number];
+export type JobStatus = (typeof JOB_STATUSES)[number];
+export type PrincipalType = (typeof PRINCIPAL_TYPES)[number];
+export type KbStatus = (typeof KB_STATUSES)[number];
+export type RefusalReason = (typeof REFUSAL_REASONS)[number];
+export type RankSource = (typeof RANK_SOURCES)[number];
+export type SseFrameName = (typeof SSE_FRAME_NAMES)[number];
+export type BackendErrorCode = (typeof BACKEND_ERROR_CODES)[number];
+
+/**
+ * `http_error` 与 `internal_error` 不在上面那串里：它们由异常处理器直接传给
+ * `error_envelope()`，不走 `AppError.code` 类属性，因此抽不到。列在这里是为了「认识的码」
+ * 这个集合完整，闸不覆盖这两枚（对拍只证 42 枚类属性族）。
+ */
+export const HANDLER_ERROR_CODES = ['http_error', 'internal_error'] as const;
+
+/** 认识的码集合 = 类属性族 + 处理器字面量。未知码一律走兜底话术而不是崩。 */
+export const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<string>([
+  ...BACKEND_ERROR_CODES,
+  ...HANDLER_ERROR_CODES,
+]);
+
+/**
+ * 后端可能下发枚举外值的字段，一律按「宽进严出」处理。
+ *
+ * 规矩 11 那一档：真 MySQL 把 ENUM 成员外的值静默折成**空串**，SQLite 则在行加载期抛
+ * `LookupError`。所以前端拿到 `''` 或一个没登记的串都是现实可能，判「是否在放行集里」
+ * 而不是判「是不是 null」。
+ */
+export function isKnown<T extends string>(pool: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && (pool as readonly string[]).includes(value);
+}

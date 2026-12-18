@@ -1,0 +1,163 @@
+<!--
+  问答面。消费的端点：`POST /v1/chat/stream`、`GET /v1/knowledge-bases`
+  （契约见 `docs/api.md`「流式问答」「知识库列表」两节）。
+
+  三条界面侧的判定，都写在页面上而不是只写在代码注释里，因为它们是用户会问的：
+  1. **没有跨刷新历史**——服务端没有读会话消息的端点，这是现状不是缺陷；
+  2. **不选库 = 在你可见的全部内容里找**，与后端 `tuple(kb_ids or ())` 同义，
+     所以「清空选择」是一个有语义的动作，不是「还没选」；
+  3. **空白提问不发**：后端刻意不挡 `question=" "`（它要让两个入口对同一服务层给同一句话），
+     这里只是不给一个没有意义的按钮，不改写任何话术。
+-->
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import MessageList from './MessageList.vue';
+import KbPicker from './KbPicker.vue';
+import { useChatRun } from './useChatRun';
+import PageHeader from '../../layout/PageHeader.vue';
+
+const question = ref('');
+const selectedKbIds = ref<number[]>([]);
+
+// 解构而不是留一个 `run` 对象：模板只对**顶层** ref 自动取值，
+// 包在普通对象的属性里的 ref 要写 `run.turns.value` 才动，那种写法迟早有一处漏掉 `.value`。
+const { turns, draft, running, sessionId, lastQuestion, ask, stop, reset } = useChatRun({
+  selectedKbIds: () => [...selectedKbIds.value],
+});
+
+const canSend = computed(() => question.value.trim() !== '' && !running.value);
+
+function send(): void {
+  const text = question.value;
+  if (text.trim() === '' || running.value) {
+    return;
+  }
+  question.value = '';
+  ask(text);
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  // 回车发、Shift+回车换行。IME 组字期间 keydown 也带 Enter，所以判 isComposing——
+  // 不判的后果是中文输入「确认候选词」那一下就把半截问题发出去。
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    send();
+  }
+}
+
+function refill(): void {
+  question.value = lastQuestion.value;
+}
+</script>
+
+<template>
+  <div class="chat">
+    <PageHeader
+      title="问答"
+      hint="答案带来源角标；生成失败或降级时会在这条回答上直接标出来，不静默。"
+    >
+      <template #actions>
+        <a-button v-if="turns.length > 0" size="small" @click="reset()">
+          开始新一轮
+        </a-button>
+      </template>
+    </PageHeader>
+
+    <div class="chat__panel">
+      <div class="chat__scope">
+        <div class="chat__scope-label">限定知识库</div>
+        <KbPicker v-model="selectedKbIds" />
+        <div class="chat__scope-hint">
+          不选即在全部可见内容中检索；留空与「选满」不是同一件事——留空由服务端按你的权限决定范围。
+          <template v-if="sessionId !== null">
+            当前会话 {{ sessionId }}（刷新后服务端不再续，本界面没有历史读端）。
+          </template>
+        </div>
+      </div>
+
+      <MessageList :turns="turns" :draft="draft" />
+
+      <div v-if="turns.length === 0 && draft === null" class="chat__empty">
+        还没有提问。输入一个问题开始。
+      </div>
+    </div>
+
+    <div class="chat__composer">
+      <a-textarea
+        v-model:value="question"
+        :auto-size="{ minRows: 2, maxRows: 8 }"
+        placeholder="要问什么？回车发送，Shift + 回车换行"
+        @keydown="onKeydown"
+      />
+      <div class="chat__composer-actions">
+        <a-button
+          v-if="!canSend && question.trim() === '' && turns.length > 0"
+          size="small"
+          type="link"
+          @click="refill"
+        >
+          重复上一问
+        </a-button>
+        <a-button v-if="running" size="small" danger @click="stop()">停止</a-button>
+        <a-button type="primary" :disabled="!canSend" :loading="running" @click="send">
+          发送
+        </a-button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.chat {
+  max-width: 900px;
+}
+
+.chat__panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.chat__scope {
+  background: #ffffff;
+  border: 1px solid #ededed;
+  border-radius: 6px;
+  padding: 12px 16px;
+}
+
+.chat__scope-label {
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.chat__scope-hint {
+  margin-top: 8px;
+  color: rgba(0, 0, 0, 0.5);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.chat__empty {
+  color: rgba(0, 0, 0, 0.45);
+  font-size: 13px;
+  padding: 24px 0;
+  text-align: center;
+}
+
+.chat__composer {
+  position: sticky;
+  bottom: 0;
+  margin-top: 16px;
+  background: #ffffff;
+  border: 1px solid #ededed;
+  border-radius: 6px;
+  padding: 12px;
+}
+
+.chat__composer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+</style>

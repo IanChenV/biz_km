@@ -1,0 +1,186 @@
+<!--
+  应用外壳：侧栏 + 顶栏 + 内容区。消费的端点：`GET /v1/whoami`、`POST /v1/auth/logout`
+  （契约见 `docs/api.md` 的「当前身份」「登出」两节）。
+
+  四条口径住在这个文件里，各页面不再重复判：
+
+  1. **管理入口按「`role ∉ 放行集` 即隐藏」判，绝不判「`role === null` 才隐藏」**
+     （与 `shared/guards.ts` 同一句，两处都要成立）。真 MySQL 的 `mysql.ENUM` 会把成员外的值
+     静默折成空串（规矩 11），于是 `role` 既不是合法值也不是 `null`；按后者写，脏值那一档
+     显示成什么全凭运气。**隐藏是 UX，不是安全**——服务端 403 才是裁决，深链仍然可达。
+  2. **退出按钮的话术由服务端回执决定**。`signOut()` 三档（`revoked` / `already_gone` /
+     `local_only`）各自写进 `shared/session.ts` 再由登录页渲染，这里不写「已退出」。
+  3. **到期时刻走 `api/time.ts`**。后端回 naive UTC，直接 `new Date()` 会按本地时间解析，
+     在东八区读出一个差 8 小时的钟。
+  4. 会话到期只在本轮登录后可见（`whoami` 不回它），刷新后就空着——显示「未知」而不是 0 或旧值。
+-->
+<script setup lang="ts">
+import { computed } from 'vue';
+import { useRouter } from 'vue-router';
+import { signOut } from '../api/auth';
+import { formatDateTime } from '../api/time';
+import { DEFAULT_PATH, LOGIN_PATH } from '../router';
+import { canManage, displayIdentity, knownRole } from '../shared/guards';
+import { sessionState } from '../shared/session';
+import { roleLabel } from '../shared/labels';
+
+interface NavItem {
+  path: string;
+  label: string;
+  /** true 表示这一格通向写端点聚集的管理面，非管理员看不见。 */
+  adminOnly: boolean;
+  /**
+   * 页面是否已交付。**未交付的入口要禁用而不是删掉、也不能留成可点的死链**：
+   * 删掉会让「管理端三面在本轮射程内」这件事对使用方不可见，留成死链则点下去是一片空白
+   * （路由表里没有这一格，`RouterView` 就不渲染任何东西）。禁用 + 名字后缀是把状态如实
+   * 交到眼睛那里的最小形状。交付一页就把它翻成 true，与 `router.ts` 的路由登记同一批改。
+   */
+  delivered: boolean;
+}
+
+const NAV_ITEMS: readonly NavItem[] = [
+  { path: '/chat', label: '问答', adminOnly: false, delivered: true },
+  { path: '/kb', label: '知识库', adminOnly: true, delivered: false },
+  { path: '/documents', label: '文档', adminOnly: true, delivered: false },
+];
+
+const router = useRouter();
+const whoami = computed(() => sessionState.whoami);
+const role = computed(() => whoami.value?.role ?? null);
+const isAdmin = computed(() => canManage(role.value));
+const identity = computed(() =>
+  displayIdentity({
+    displayName: whoami.value?.display_name ?? null,
+    userId: whoami.value?.user_id ?? null,
+  }),
+);
+const expiresAtText = computed(() => formatDateTime(sessionState.expiresAt, '未知'));
+/** 脏值那一档要能被看见：`role` 非空但不认识，比「没有角色」更值得问一句。 */
+const roleKnown = computed(() => knownRole(role.value) !== null);
+
+const selectedKeys = computed<string[]>(() => {
+  const path = router.currentRoute.value.path;
+  const hit = NAV_ITEMS.find((item) => path === item.path || path.startsWith(`${item.path}/`));
+  return [hit?.path ?? DEFAULT_PATH];
+});
+
+/** 未交付入口在名字上留下的后缀。写成常量而不是散在模板里，好让下一位删干净。 */
+const PENDING_SUFFIX = '（本轮未开放）';
+
+/** antd-vue 的 `items` 入参形状（只声明我们用到的三格，`Key` 在本仓恒为 path 字符串）。 */
+interface MenuEntry {
+  key: string;
+  label: string;
+  disabled: boolean;
+}
+
+/** 菜单项。算在这里而不是模板里 inline map：后者每次渲染都新建数组，菜单会跟着重建。 */
+const menuItems = computed<MenuEntry[]>(() =>
+  NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin.value).map((item) => ({
+    key: item.path,
+    label: item.delivered ? item.label : `${item.label}${PENDING_SUFFIX}`,
+    disabled: !item.delivered,
+  })),
+);
+
+/** 菜单回调的 key 类型在 antd-vue 上是 `Key`（string | number），这里只可能拿到我们塞进去的 path。 */
+function onMenuClick(info: { key: string | number }): void {
+  void router.push(String(info.key));
+}
+
+async function onSignOut(): Promise<void> {
+  // 三档结局都跳登录页：本机态在 `signOut()` 里已经清了，留在外壳只会显示一个空身份。
+  await signOut();
+  void router.replace({ path: LOGIN_PATH });
+}
+</script>
+
+<template>
+  <a-layout class="shell">
+    <a-layout-sider :width="208" :theme="'light'" class="shell__sider">
+      <div class="shell__brand">企业知识库</div>
+      <a-menu
+        mode="inline"
+        :selected-keys="selectedKeys"
+        :items="menuItems"
+        @click="onMenuClick"
+      />
+    </a-layout-sider>
+    <a-layout>
+      <a-layout-header class="shell__header">
+        <div class="shell__identity">
+          <span class="shell__name">{{ identity }}</span>
+          <a-tag v-if="role !== null && roleKnown" :color="isAdmin ? 'blue' : 'default'">
+            {{ roleLabel(role) }}
+          </a-tag>
+          <a-tooltip v-else-if="role !== null" title="库里这一列的值不在角色枚举内，按无权限处理">
+            <a-tag color="orange">角色值异常</a-tag>
+          </a-tooltip>
+          <a-tag v-else>未取到角色</a-tag>
+        </div>
+        <div class="shell__meta">
+          <span class="shell__expiry">会话到期：{{ expiresAtText }}</span>
+          <a-button size="small" @click="onSignOut">退出</a-button>
+        </div>
+      </a-layout-header>
+      <a-layout-content class="shell__content">
+        <RouterView />
+      </a-layout-content>
+    </a-layout>
+  </a-layout>
+</template>
+
+<style scoped>
+.shell {
+  min-height: 100vh;
+}
+
+.shell__sider {
+  border-right: 1px solid #e8e8e8;
+}
+
+.shell__brand {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.shell__header {
+  height: 56px;
+  line-height: 1.4;
+  padding: 0 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #e8e8e8;
+}
+
+.shell__identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shell__name {
+  font-weight: 600;
+}
+
+.shell__meta {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.shell__expiry {
+  color: rgba(0, 0, 0, 0.55);
+  font-size: 13px;
+}
+
+.shell__content {
+  padding: 24px;
+  overflow: auto;
+}
+</style>

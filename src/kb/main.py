@@ -7,10 +7,12 @@ index_client=None, embedder=None, reranker=None, chat=None)`
 `index_probe` 才能让 `/readyz` 的用例不去开真的 Milvus 句柄；注入 `object_storage` 才能让上传
 端点的用例不碰 RustFS；后四个是让 `POST /v1/search` 与 `POST /v1/chat/stream` 的用例不碰
 Milvus / 百炼（凭据为空时
-`BailianEmbedder` 在构造期就抛，装配一个应用不该要先配好上游）。七个缝的 `None` 都读作
+`BailianEmbedder` 在构造期就抛，装配一个应用不该要先配好上游）。那七个缝的 `None` 都读作
 「用模块里的真默认实现」，不是「关掉那一项」——见 `create_app` 自己的 docstring，
 上游那几处的默认实现都是**请求期**才取（装配期取等于把 `make test` 耦到上游连接上）。
-`uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose。
+第八格 `web_dist` 是唯一的反例（`None` 就读作「不挂前端」），理由写在那份 docstring 里；
+`uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose，
+外加按 `KB_WEB_DIST` 决定挂不挂同源静态面（未设即不挂）。
 
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
 
@@ -36,6 +38,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -45,6 +48,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from .api import identity
 from .api.health import IndexProbe
 from .api.router import api_router
+from .api.static import mount_web, web_dist_from_env
 from .core.config import Settings, get_settings
 from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
@@ -117,8 +121,16 @@ def create_app(
     embedder: Embedder | None = None,
     reranker: Reranker | None = None,
     chat: ChatClient | None = None,
+    web_dist: Path | None = None,
 ) -> FastAPI:
-    """装配一个应用。七个注入缝都是**默认走真实现、注入即替换**。
+    """装配一个应用。前七个注入缝都是**默认走真实现、注入即替换**。
+
+    `web_dist` 是第八格，且**读法刻意相反**：这里的 `None` 就是「关掉这一项」，不是「用模块里的
+    真默认实现」。这处偏离要点名给理由——静态面根本没有「真默认实现」可言（它要的是磁盘上一份构建
+    产物，不是一个可以被默认构造的客户端），而「测试世界恒无静态面」是那一面全部确定性的地基：
+    `tests/conftest.py` 的 `client` 夹具裸调 `create_app()` 并吃进程级 `Settings`，若这一项跟着
+    配置走，谁本地 build 过前端、5958 通测试看到的路由树就变了。口径与三条判据在
+    `.claude/rules/http-entry.md`「静态挂载与 SPA fallback」一节。
 
     `index_probe=None` 的含义是「用 `api/health.py:probe_index` 那个真探针」，**不是**
     「不探索引」。这一字之差要紧：若 `None` 读成「跳过」，一个忘记接线的部署会把
@@ -214,6 +226,11 @@ def create_app(
     register_error_handlers(app)
     app.include_router(api_router)
 
+    # 顺序是承重的：Starlette 按注册序匹配，把挂载排在 `include_router` **之前**会让静态面
+    # 抢下 `/v1/...`，而没有任何机制能事后修正。`tests/test_static.py` 钉的就是这一条序。
+    if web_dist is not None:
+        mount_web(app, web_dist)
+
     if resolved.app_env == "local":
         # **只有 local**：这是给直连进程调试的人少绕一步的糖，不是对外契约。`staging` 与
         # `production` 一律走 `register_error_handlers` 的 `Exception` 分支（500 `internal_error`
@@ -228,4 +245,8 @@ def create_app(
     return app
 
 
-app = create_app()
+#: 环境变量 → 缝值的那一读只有这一处，且**只在模块级**：用例调 `create_app()` 就是裸的，
+#: 「测试世界恒无静态面」因此不依赖测试进程的环境，只有真进程入口（`uvicorn kb.main:app`）
+#: 才吃这一位。判据 `grep -rn "web_dist_from_env(" src/` 现量 2 = 定义与这一发的调用
+#: （按调用式扫，裸名扫会把 `__all__` 里那枚字符串也算进去，同 `password_length_issue` 那一课）。
+app = create_app(web_dist=web_dist_from_env())

@@ -2257,6 +2257,50 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 收敛 OpenAPI（让 `/openapi.json` 与本文同源）与鉴权、限流、CORS 一起属后续轮。
 在那之前，**以本文为准**。
 
+## 同源静态面
+
+前端产物由**同一个进程**托管（不是反向代理），实现住 `src/kb/api/static.py`，
+口径与三条判据在 `.claude/rules/http-entry.md`「静态挂载与 SPA fallback」一节，
+锚是 `tests/test_static.py`。本节只写对外可见的那几件。
+
+**它不是端点**：路由树里不出现任何一条新路由，所以下面没有 `###` 小节，
+门禁的端点对拍因此一个字都不改。挂载点是根（`/`），且**排在所有 API 路由之后**
+——Starlette 按注册序匹配，这是「静态面不抢 `/v1/...`」的唯一原因。
+
+**默认不挂**（opt-in）。旋钮是环境变量 `KB_WEB_DIST`，只在装配点（`kb.main` 的模块级 `app`）读一次，
+刻意**不做成 `Settings` 字段**：
+
+- 未设 / 设为空白 → 后端-only 部署，路由树与今天逐字相同；
+- 设了而目录不在场 → **装配期抛 `RuntimeError`**（显式声明的旋钮静默失效，比不开这一项危险）；
+- 设了且目录在场 → 挂上，`GET /` 回 `index.html`。
+
+**404 三分**（这一族最容易写歪，写歪的下场各不相同）：
+
+| 落空的形状 | 下场 | 为什么不能一律回 shell |
+|---|---|---|
+| 首段属于**已注册的路由树**（`v1`、`healthz`、`readyz`、`docs`、`redoc`、`openapi.json`） | 原样重抛 → app 级 handler → **统一信封** `http_error` | 把 HTML 当 404 交出去，等于让一次 API 未命中伪装成一个页面；调用方按 `error.code` 分支会拿到一段 `<html>` |
+| `assets/` 下的文件，或末段带 `.`（`.js` / `.css` / `.png` / `favicon.ico`） | 404，体不是 shell | 浏览器会按 JS/CSS 解析一段 HTML，报错停在「MIME 类型不匹配」，真正的成因（文件没了 / 发版换了哈希）被盖住 |
+| 其余（真前端深链，如 `/login`、`/documents/42`） | 200 回 shell | 这是 history 模式刷新的正确形状，且与「该路由是否已注册」无关 |
+
+保留首段是**从路由树现算**的，不手抄第二份清单：新加一枚根级端点，它的命名空间自动被保留，
+「忘了进清单」这件事在结构上不存在。
+
+**缓存头**：`assets/` 前缀（Vite 的内容哈希名）回 `public, max-age=31536000, immutable`；
+`index.html` 与所有 fallback 回 `no-cache`。后者被启发式缓存的下场是「发版了但用户还是旧页面」，
+这是这一族最经典的静默事故，所以首轮就钉。
+
+**仍然走同一份中间件与错误处理**：静态响应也带 `x-request-id`，深链上发 `POST` 回 405
+（`Mount` 吃全部方法，而静态目录只认 GET/HEAD——登记为已知形状，不特修）。
+
+```bash
+# 关掉（默认）：路由树与静态面无关
+uv run uvicorn kb.main:app --port 8000
+
+# 打开：dist 直挂，浏览器访问 http://127.0.0.1:8000/
+KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
+  uv run uvicorn kb.main:app --port 8000
+```
+
 ## 本轮未交付
 
 以下不是「忘了写」，是还没做，接口形状待定（因此本文不预测）：
