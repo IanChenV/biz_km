@@ -95,14 +95,17 @@
 | 两档端到端串链（引导 → 登录 → 名册 → 四跳 → 授权 → 召回 → 停权 / 登出 / 撤权） | 已真跑 | Lite 八发 + 四样齐真栈四发（真 MySQL 8.4 / RustFS / Milvus standalone / 百炼 embedding），**两档共用一份判据却不互为见证**：真库上 `ondelete="CASCADE"` 会掩盖清理件漏掉的那张表（跳过 `user_session` 照旧绿），而 Lite 档不走那个清理件、没有对照 | `docs/progress/p7-round2.md`（步 E'） |
 | 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
 | CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
-| 自建 Web 界面 | 待办 | 未开工 | 下面的阶段表 |
+| 知识库读写四枚（`POST\|GET /v1/knowledge-bases` 等） | 已交付 | 替身级 + 真 MySQL（`docs/progress/p8-round1.md` 步 A 的替身级档；**那一档真库未跑**，前置与问答历史同批） | `docs/progress/p8-round1.md`（步 A、步 A-4） |
+| 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
+| 自建 Web 界面（七面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸；真浏览器与真进程栈未跑 | `docs/progress/p8-round1.md`（「界面本体」一节） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
   `tests/test_api_docs.py` 按运行时路由树双向对拍。本文不写端点总数——写了它就是一句没有闸、
   只在加端点那天悄悄变假的数。
 - 六条 `JobKind` 里只剩 `reindex_all` 既无 handler 也无生产者，`make worker` 启动与退出各点名一次，
   那一行是**长期在场**的，不是「等哪轮接线」的提示。
-- 管理后台的知识库读写、文档重解析、物理删除与回收站仍未挂上入口。
+- 管理后台的文档重解析、物理删除与回收站仍未挂上入口。**知识库读写那一半由 2026-12-17 步 A 接走**
+  （四枚端点 + `features/kb/` 界面），软删与 `slug` 改道仍不在册——`docs/api.md` 文末「本轮未交付」点名。
 
 ## 快速开始
 
@@ -114,8 +117,12 @@
 ### 1. 装依赖
 
 ```bash
-make sync          # 等价于 uv sync --all-groups
+make sync             # 等价于 uv sync --all-groups
+make frontend-install # 只有要看/改界面时才需要：npm ci 走已入库的 package-lock.json
 ```
+
+后端通路**不依赖 node**：`make lint` / `make type` / `make test` 在不装 node 的树上照样绿
+（P8 第一轮那一格的验收项之一）。
 
 ### 2. 起本机依赖
 
@@ -186,11 +193,22 @@ revision。那条比对**不覆盖 ENUM 的取值顺序**，所以才有单独�
 ### 5. 跑起来
 
 ```bash
-make run           # uvicorn kb.main:app --reload，绑 0.0.0.0:8000
+make run           # uvicorn kb.main:app --reload，绑 0.0.0.0:8000（后端-only，静态缝默认关）
 open http://127.0.0.1:8000/docs
 curl -s localhost:8000/readyz | jq     # data.checks 今天是两项：mysql 与 milvus
 make worker ARGS="--max-rounds 1"      # 跑一轮，领干队列后退出
 ```
+
+要看界面就再给那枚部署期旋钮（它**不是** Settings 字段，因此不进 `.env.example`）：
+
+```bash
+make frontend-build                                   # vue-tsc 类型门 + vite build → frontend/dist
+KB_WEB_DIST=frontend/dist make run                    # 同源单进程托管；深链 /login 回 shell
+make web-dev                                          # 或走 5173 + proxy，但它不构成同源验收
+```
+
+`make run` 之后仍要 `IDENTITY_SOURCE=session` 才谈得上登录（默认 `disabled` 不看任何身份），
+且库里第一行 `super_admin` 只能由 `make bootstrap` 写下——它要 tty，代理跑不了。
 
 **跑 `make worker` 之前先清点 `ingest_job`**：导入链五个 kind 全部注册，历史上排下的 PARSE /
 CHUNK / INDEX 行（评测种子灌的、隔离栈残留的）从此**可领**，而 PARSE 与 CHUNK 会真去对象存储
@@ -315,9 +333,14 @@ CLI 冷启动是 P7 第二轮步 D'。
 所以「三行一个通路都写不出」换成了「两行有通路、第三行没有」。
 判据本身也换过写法：裸 `Tenant|KnowledgeBase` 后跟开括号那种形式**会抓到引用它的那句话自己**
 （本机 `grep` 是 ugrep 7.8.4，反斜杠转义那版当场报语法错而不是返回 0），
-括号写成字符类才是自洽的。**这条改口只换形状不换结论**：`kb_id` 仍然没有任何读端能给出）。
-所以照抄之前，先用 SQL 直插三行（或复用 `tests/factories.py` 的形状），并把 `kb_id` 记住——
-`POST /v1/documents` 必填 `kb_id`，而**没有任何读端能给出它**（这也是 P8 界面的第一个硬缺口）。
+括号写成字符类才是自洽的。）
+
+**（2026-12-18 更新：上面那两句「只换形状不换结论」的结论已经换了。**
+`KnowledgeBase(...)` 在 `src/` 里不再零构造点（`services/knowledge_bases/writes.py`，P8 第一轮步 A），
+`kb_id` 也**有读端了**：`POST /v1/knowledge-bases` 建、`GET /v1/knowledge-bases` 列，
+界面侧 `features/kb/` 与问答面的选库下拉都在消费它。所以照抄之前不必再手工 SQL 插三行——
+次序是 `make bootstrap`（第一个 `tenant` + 根部门 + 第一个 `super_admin`）→ 建库 → 拿 `kb_id` 上传。
+上面那段保留原样是为了留住 C'/D'/步 A 三个时点的读数形状，**不是对当下的断言**。）
 
 ```bash
 export IDENTITY_SOURCE=trusted_headers
@@ -403,7 +426,7 @@ src/kb/
 │   ├── router.py       /v1 的挂载点（新端点只在这里挂一次）
 │   ├── health.py       /healthz 与 /readyz（两项 critical，跑完才裁决）
 │   ├── identity.py     全仓唯一一处「HTTP 请求 → ActorContext」
-│   ├── whoami.py       身份接缝的第一个消费者，只回计数
+│   ├── whoami.py       身份接缝的第一个消费者：主体集只回计数，另带调用者自己的两格展示事实
 │   ├── auth.py         POST /v1/auth/login 与 logout：cookie 与 CSRF 属性只在这里定，判定在 services/auth
 │   ├── documents.py    上传受理 + 两枚文档读端 + 一枚软删（读写两侧的闸刻意不对称）
 │   ├── deps.py         两道 413 大小闸与有界读（声明头那档可绕，有界读才是权威）
@@ -413,8 +436,13 @@ src/kb/
 │   ├── stream.py       SSE 五帧契约的唯一拼装点（端点不许自拼 data:）
 │   ├── acl.py          三枚文档授权端点：正面回答「谁能看这篇」的地方
 │   ├── jobs.py         GET /v1/jobs/{job_id}：九个键里没有失败原因
+│   ├── knowledge_bases.py
+│   │                   知识库读写四枚：`kb_id` 从此有读端（P8 第一轮步 A）
+│   ├── qa_sessions.py  问答历史两枚只读端点：只读自己，`owner_id` 不开查询串
+│   ├── roster.py       名册七枚（部门 / 用户 / 归属边）：三枚读端不设角色闸
 │   ├── wiring.py       请求期客户端的四个开点 + resolve_profile
-│   └── fields.py       跨端点复用的字段注解（整数严格性那一族）
+│   ├── fields.py       跨端点复用的字段注解（整数严格性那一族）
+│   └── static.py       同源静态挂载与 SPA fallback（`KB_WEB_DIST` opt-in，默认不挂）
 ├── core/               config / db_sync（同步 engine 与 Session 工厂，Web 与 worker 同源）
 │                       / errors（信封唯一构造点）/ logging / crypto
 │                       / credentials（scrypt 自描述串形，纯函数零 Session）
@@ -439,9 +467,13 @@ src/kb/
 │   ├── ingest/         导入受理（intake / activation 可见性的唯一写者 / keys 幂等键
 │   │                   / states 迁移表 / progress 作业窄读 / errors 永久失败码）
 │   ├── documents/      文档读端与软删（reads 窄读 + 枚举脏值自判 / removal 墓碑唯一写者）
+│   ├── knowledge_bases/
+│   │                   知识库写端（writes `KnowledgeBase` 的第一枚构造点 / reads 升序游标）
 │   ├── parsing/        字节 → IR：registry 探测分派 + 各格式适配器 + serialize
 │   ├── qanswer/        qa_session / qa_message 的唯一写者（全程只 flush）+ reads 历史两枚窄读
 │   ├── retrieval/      查询 → dense + BM25 → RRF → rerank → 引用（不读 Settings）
+│   ├── roster/         自建组织（departments 只建不删 / users 停权与最后一个超管地板
+│   │                   / memberships 归属边替换 / seed 冷启动，唯一不走角色闸的写通路）
 │   └── storage/        对象存储网关（RustFS/S3）与 IR 的落库、回读、校验
 ├── vectorstore/        Milvus 连接、集合 schema、过滤表达式、按主键翻可见性
 ├── processes/          常驻进程入口（run_worker 的第一个调用方）：Settings → 标量、
@@ -452,6 +484,30 @@ src/kb/
                         / runner 唯一提交点 / heartbeat / loop / checks / errors / handlers
                         / hop_parse hop_chunk hop_embed hop_index hop_acl / dispatch）
 ```
+
+前端是**第二套依赖管理**，自成一棵树，不进 `src/`，也不被 `make test` 读到：
+
+```
+frontend/
+├── package.json  package-lock.json    锁文件入库，对照 uv.lock 的世界观
+├── vite.config.ts  tsconfig*.json  index.html  components.d.ts（自动引入产物，入库且无校验）
+└── src/
+    ├── main.ts  App.vue  router.ts    路由表是「页面存不存在」的唯一真值（`vue-tsc` 不看导入图）
+    ├── api/                          契约消费层：client / envelope / time（全仓唯一时间通路）
+    │                                 / enums，另按端点族各一份（acl / auth / documents / jobs
+    │                                 / knowledgeBases / qaSessions / roster / search）
+    ├── sse/                          分帧器（纯函数，不含 IO）+ 问答流
+    ├── shared/                       session / guards / labels / markdown / fieldValue
+    │                                 / format / theme / devMode
+    ├── layout/                       AppShell（管理入口按角色隐藏，是 UX 不是安全）+ PageHeader
+    ├── features/                     auth / chat / qa / kb / documents / jobs 六族页面
+    └── dev/                          本机替身，只在 import.meta.env.DEV 下装载，生产构建被整族摇掉
+```
+
+`frontend/dist` 与 `node_modules` 不入库（`.gitignore` 里含 `frontend/.vite/`）。
+**前端自己的门只有 `make frontend-build`，而它不在 `make test` 里也没有 CI**，所以「绿」不等于通路上线：
+`vue-tsc` 按项目文件类型检查、不看导入图，`AntDesignVueResolver` 对认不出的 `a-xxx` 标签既不登记也不报错
+（两条都是 2026-12-18 实测）。四道对拍闸与「产物 `sources` 差集」那族判据在 `.claude/rules/web.md`。
 
 `chunking` / `parsing` / `evaluation` 是**纯函数层**：签名里不得出现 `Session` 与 ORM 模型
 （`evaluation` 有 AST 门禁，另两处靠 review）。数据库通路只有一条且是**同步**的
@@ -493,6 +549,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认源指向国内镜像，代价写在 `pyproject.toml` 注释与下面「已知坑」 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}`；`python-multipart` 是直接依赖 |
+| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`，且没有 CI。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
 | 关系库 | MySQL 8.4 + SQLAlchemy 2 + Alembic | 唯一真相源；排序规则全库 `utf8mb4_0900_ai_ci`（折叠大小写与重音）；容器显式钉 `--default-time-zone=+00:00` |
 | 向量库 | Milvus 服务端 / 本机 Milvus Lite | 派生索引；服务端 tag 需 ≥2.6；写后立读有约 0.2s 窗口（实测区间在 `.claude/rules/vectorstore.md`），所以每次 `query` 显式 `Strong`；Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
@@ -519,7 +576,10 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | `make test` | pytest -q |
 | `make test-cov` | 覆盖率报告（只 `--cov=src/kb`，别按模块名传——原因在 `.claude/rules/environment.md`） |
 | `make eval` | 单跑金标闸；它同时随 `make test` 跑，这个目标只是给人重抄基线用的 |
-| `make run` | uvicorn 热重载（8000） |
+| `make run` | uvicorn 热重载（8000）；同源托管界面要另给 `KB_WEB_DIST=frontend/dist`，不设则该缝为关 |
+| `make frontend-install` | 装前端依赖（走 `package-lock.json`，与 `make sync` 是两套互不相干的锁） |
+| `make frontend-build` | `vue-tsc --noEmit` + `vite build`，产物只落 `frontend/dist`（不入库）。**它是前端唯一的类型门，且不在 `make test` 里** |
+| `make web-dev` | Vite 开发服务器（5173）经 proxy 打后端；**不构成同源验收**，SSE 时序读数在这一档不作数，见 `.claude/rules/web.md` |
 | `make worker` | 前台跑常驻 worker，退出码见下面那条 |
 | `make bootstrap` | 冷启动引导：第一个 `tenant` + 根部门 + 第一个 `super_admin`（2026-12-17 步 D'）。**口令只能从 tty 读**，所以管道与非交互 CI 里跑必然退 2 且库里零字节；退出码三态与 `make worker` 那三个**数字相同而语义无关**，别共用一张对照表 |
 | `make migrate` / `make revision m=xxx` | 应用迁移 / 生成迁移 |
@@ -553,15 +613,18 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
 | P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
-| P8 | **自建 Web 界面**（机器人入口已取消） | 未开工 | 缺口不是端点数，见下面那三条 |
+| P8 | **自建 Web 界面**（机器人入口已取消） | **第一轮进行中**：同源静态挂载 + Vue 七面已交付到替身级，真浏览器与真进程栈读数仍欠 | `docs/progress/p8-round1.md` |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
 不是遗漏）；SSE 只能手写 `fetch` + 分帧，因为 `EventSource` 既不能 POST 也不能带自定义头；
-而 `POST /v1/documents` 必填的 `kb_id` **今天没有任何读端能给出**。三条都在 P8 开工前就要有答案。
-**已裁的一件事**：2026-12-17 用户定 P8 的 Web 界面用 **Vue** 框架——它今天只是框架选型，
-仓内**零前端产物**（`package.json`、锁文件、`web` 目录三样都不在场；完整命令与逐枚读数在
-`docs/progress/p8-round1.md` 的「界面本体」一节），所以引入它必然连带第二套依赖管理与
-「构建产物怎么进镜像」两件事，登记在 `docs/progress/p8-round1.md` 的「界面本体」一节。
+而 `POST /v1/documents` 必填的 `kb_id` 在 P8 开工前**没有任何读端能给出**（这一条由 2026-12-17
+步 A 的知识库读端销掉，见上面「现在能跑什么」那节的 dated 更新）。三条都在 P8 开工前就要有答案。
+**已裁的三件事**：2026-12-17 用户定 P8 的 Web 界面用 **Vue + Ant Design Vue**，部署是**同源 +
+同进程挂 `StaticFiles`**（`KB_WEB_DIST` opt-in，默认后端-only），工具链 Vite + npm，
+`frontend/dist` 不入库。所以它今天不再是框架选型：`frontend/` 在场（`package.json` 与
+`package-lock.json` 都已入库，判据 `ls frontend/package.json frontend/package-lock.json`），
+第二套依赖管理已落地，**未落的只有「构建产物怎么进镜像」**（镜像内多阶段构建未跑，在册）。
+逐格命令与现量读数在 `docs/progress/p8-round1.md` 的「界面本体」一节。
 
 ## 测试与门禁
 

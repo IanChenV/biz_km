@@ -12,10 +12,14 @@
      条数要点进详情才知道。
   3. **排序键是 `session_id` 降序**，不是 `last_message_at`。所以「最新写过的那场」不一定在
      第一行——新建一场就会占住最前，哪怕它只有一问。这一格与 `records.py` 里那句
-     「按最后一条消息排」的原描述相反，现量口径在 `rules/http-entry.md`。
+     「按最后一条消息排」的原描述相反，现量口径在 `rules/http-entry.md`，
+     库侧锚是 `tests/test_api_qa_sessions_mysql.py::test_the_session_list_orders_by_id_not_by_last_message_at`。
   4. **`channel` 今天恒 `web`、`is_closed` 今天恒 `false`**（零写者）。列仍然留着，
-     但脏值要能看见：真 MySQL 会把成员外的值静默折成空串（规矩 11），
-     所以认不出的值原样显示，不折进 `web`。
+     但脏值要能看见：真 MySQL 在非严格模式下把成员外的值静默折成空串（规矩 11，
+     2026-12-18 在本表现量 `("", 0)`），所以认不出的值原样显示，不折进 `web`。
+     「恒 `web`」的理由有**两半**：写端零生产者，而且库自己也不拦——省略一枚 NOT NULL 的 ENUM 列
+     会静默落成成员表第一个（`test_an_omitted_not_null_enum_column_lands_on_its_first_member`）。
+     所以那一格读作「库里写着 web」，读不出「有人选了 web」。
 -->
 <script setup lang="ts">
 import { onMounted } from 'vue';

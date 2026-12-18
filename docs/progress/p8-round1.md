@@ -2052,7 +2052,10 @@ missing 只 +1（109 句新 `src/` 语句里一句没断言打到）——本步
 
 ### 5. 未验 / 在册
 
-- **真 MySQL 一档未跑**：两枚读端只在 SQLite 上跑过。规矩 11 那一族的两种坏法
+- **真 MySQL 一档未跑**：两枚读端只在 SQLite 上跑过。**（2026-12-18 同日本条整格作废，见下一节
+  「问答历史读端的真 MySQL 读数」：文件已写出并在 `kb_p7r3` 真跑通过 16 passed；下面「其一，本族
+  没有 `*_mysql.py` 那一档文件」那句同批否证。保留原文是因为它下面那条「前置不齐已经不成立」的
+  自我否证仍然只对当时的我成立。）** 规矩 11 那一族的两种坏法
   （SQLite 裸 `LookupError` / 真 MySQL 把 ENUM 脏值静默折成空串）在替身级**只证了一半**，
   而窄读 + `cast` + 界面「脏值原样显示」正是为另一半写的。**前置不齐那句已经不成立**
   （见第 4 槽第 12 条）：`kbp8w-mysql` 的 `kb` 库现量在 head。真正欠的是两件事——
@@ -2074,6 +2077,219 @@ missing 只 +1（109 句新 `src/` 语句里一句没断言打到）——本步
 - **`channel` 与 `is_closed` 两格在界面上恒定**：列仍然留着，因为它们是账面事实；
   但「机器人（已无入口）」这个译名会被读成「还有一个入口没接上」，属 B/C 组在册债的可见后果。
 - 前端产物 JS gzip 仍超 app 页 300 kB 预算（上一格已登记，本格未拆也未量新增量）。
+
+## 问答历史读端的真 MySQL 读数（2026-12-18，#13 的第二档）
+
+承上一格第 5 槽欠的那一档：`GET /v1/qa-sessions` 两枚读端在替身级只有 SQLite 读数，而本族最要紧的
+四条事实（ENUM 脏值的两种坏法、`cast` 在真 ENUM 上到底做了什么、外键级联是否真点火、读端是否取锁）
+**SQLite 结构性给不出**。本步不新增一行产线代码，交付的是那一档读数 + 它否证的四处原话。
+
+### 1. 交付清单
+
+- **`tests/test_api_qa_sessions_mysql.py`（新）**：16 个 `def test_`，按七组读数排（R1 库形状 /
+  R2 窄读认档 / R3 脏枚举两种坏法 / R4 JSON 列的居民 / R5 归属与级联 / R6 排序键 / R7 时间精度）。
+  跑在主栈那台真 MySQL 8.4 的既有 scratch 库 `kb_p7r3`（现量 `alembic_version` = head
+  `0007_auth_session`）。**不建库也不删库**：夹具只做 `alembic upgrade head`（已在 head 即空转），
+  删除范围只有自己的两枚租户号。
+- **`tests/test_api_qa_sessions.py`（替身级）三处**：两处 docstring 里那句「真 MySQL 上未验」换成
+  指向库侧函数名的锚；`test_the_service_layer_rejects_a_nonsense_page_size_and_cursor` 补上消息侧
+  那发 `page_size`（`reads.py` 的四句裸 `ValueError` 从此各有断言，见第 4 槽第 4 条）；
+  顺带清掉 HEAD 遗留的四处 `ruff format` 偏离——判据 `git stash -- tests/test_api_qa_sessions.py`
+  后复跑 `ruff format --check` 仍报同四处，故那是既有债不是本步引入。
+- **`CLAUDE.md`**：「现状」里「真 MySQL 一档未跑」那格改成「**问答历史已跑，知识库未跑**」并给出
+  现量判据；规矩 11 补一条同族事实（`column_default IS NULL` 不等于「这列没有默认值」）。
+- **`.claude/rules/http-entry.md`**「问答历史读端一族」：状态句由「替身级已交付，真 MySQL 未真跑」
+  升成「替身级 + 真 MySQL 两档已跑」，判定读那一格补库侧锚，并**新增一条跨模块事实**（ENUM 隐式默认）。
+- **`.claude/rules/web.md` 第 9 格**：从「真 MySQL 静默折空串」一种坏法改成**两种部署两种脏值**
+  （严格模式退 1265 写不进 / 非严格折成空串），并补隐式默认对界面语义的后果。
+- **`frontend/src/features/qa/QaHistoryPage.vue` 头注**：第 3 条补库侧锚；第 4 条把「`channel` 恒
+  `web`」的理由补成**两半**（写端零生产者 + 库自己也不拦省略列）。
+- **`README.md` 四处当下即为假的活文档句子就地改口**（按步 AC 那条分界，假话句不等整轮闭环）：
+  「P8 未开工」、「仓内**零前端产物**（三样都不在场）」及其判据命令、
+  「`POST /v1/documents` 必填 `kb_id` 而**没有任何读端能给出**」、
+  「先用 SQL 直插三行才跑得通」那一段。前三句由本轮步 A / 静态挂载 / 界面本体直接否证，
+  第四句是上面那两句的操作性后果。旧句**保留原样并挂 dated 更新段**（那是 C'/D'/步 A 三个时点的
+  读数形状），改口的落点另补在场判据。同批补齐三处缺失：能力表末行换成知识库读写 / 问答历史 /
+  界面七面三行（状态词与「验到哪一层」分层写），代码结构树补 `frontend/` 一整块与四个 `api/` 模块、
+  `services/` 两族，快速开始与常用命令表补 `make frontend-install` / `frontend-build` / `web-dev`
+  三枚目标，技术栈表补前端一行。**新写的每条断言都先现量**：`vue` / `ant-design-vue` / `vite`
+  四个版本号取 `frontend/package.json`，Makefile 三目标取 `grep`，`dist` 不入库取 `.gitignore`。
+  两处口述在写的时候被自己的判据挡掉：`shared/` 那族我凭记忆列了一枚不存在的 `errorCodes`
+  （`ls` 现量八枚里没有它），以及「`src/api/` 覆盖九族端点」这类计数句——按步 Z 的口径
+  **散文不写端点总数**，最终换成名字清单而不是改成另一个数。
+
+### 2. 判据与现量（每条都跑过）
+
+跑法（口令走临时凭据文件，跑完 `rm -P` 抹掉；本文件不进 `make test`，缺前置时是 skip 不是 fail）：
+
+    RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \
+      MYSQL_PASSWORD=… MYSQL_DATABASE=kb_p7r3 \
+      uv run pytest tests/test_api_qa_sessions_mysql.py -q --no-cov -rs
+
+读数：**16 passed**（本机四通 7.78s / 5.97s / 5.67s / 5.96s——同一棵树同一条命令的秒数差近两秒，
+按规矩 24 只作登记不作证据）。替身级同批复跑 **50 passed**（补的那发在既有函数体内，枚数不动）。
+
+库侧现量（判据在 `CLAUDE.md`「现状」那一格，只回版本行、不打印口令）：服务端 **8.4.13**，
+`kb_p7r3.alembic_version` = **`0007_auth_session`**（与 `migrations/versions/` 里最大那一枚同名即 head）。
+那枚判据第一次跑写成了 `select table_name, version_num`，退 **1054 Unknown column** ——
+`alembic_version` 只有 `version_num` 一列，这个错值得留在台账里因为它是**读表名前猜列名**的一发。
+
+- **R1 索引集是穷举而不是抽样**：`qa_session` 四枚（`PRIMARY` / `ix_qa_session_tenant_id` /
+  `ix_qa_session_owner_id` / `ix_qa_session_owner_last_message`，末枚列序 `(owner_id, last_message_at)`）、
+  `qa_message` 四枚（`PRIMARY` / `ix_qa_message_tenant_id` / `ix_qa_message_session_id` /
+  `uq_qa_message_session_ordinal`）；两表**没有** `fk_` 前缀的自动补索引（各被现成索引兜住）。
+  `uq_qa_message_session_ordinal` 的列序是 `(session_id, ordinal)` 且**不含 `tenant_id`**——
+  与 `uq_knowledge_base_tenant_slug = (tenant_id, slug)` 那一族相反。这条现量的用处是**反向的**：
+  下次加列时别顺手把隔离键塞进去，那会让同一会话的序号在不同租户下各算一遍，而 `meta` / `done`
+  帧承诺的「第几轮」只该有一套数。
+- **R1 ENUM 成员与次序逐字落地**：`qa_session.channel` = `enum('web','robot','api')`、
+  `qa_message.role` = `enum('user','assistant')`。这是 `rules/migrations.md`
+  「ENUM 的取值序不在离线双流比对的射程内」那一族的**库侧第一枚**——离线比对只能证「模型与迁移等价」，
+  证不了「库里此刻真是这三档三名三序」。`robot` 零生产者仍不能摘：摘掉会把 `api` 的序号从 2 挪成 1，
+  已入库的行读出来就成了另一档。
+- **R1 隐式默认（本步最硬的一条，否证两处文档）**：省掉 `channel` 后 `_attempt` 回 `None`（不报错）、
+  行数 **+1**（规矩 12：不信「没报错」，回读判定），回读
+  `select cast(channel as char), channel + 0` = **`('web', 1)`**；省 `role` 同形 = **`('user', 1)`**。
+  而同两列的 `information_schema.columns.column_default` 现量是 **NULL**。对照组打在真靶上：
+  同一张表省掉**非 ENUM** 的 NOT NULL 列才真撞 1364（`qa_session.tenant_id`、`qa_message.ordinal` 各一发，
+  且省 `channel` 那两发是 +1 而不是「不变」）。
+- **R2 `cast(..., String())` 在真 ENUM 上回成员名**，且同一行 `channel + 0` 回序号——两枚读数一起才把
+  「认得出 `'web'`」归给 cast 而不是归给「列里本来就存着串」。SQLite 的 ENUM 就是 TEXT，`cast` 是恒等
+  变换，替身级**结构性无从证伪**这一条。
+- **R3 两种部署两种脏值**：严格模式下往 `role` 塞成员外的值退 **1265**（写不进）；
+  摘掉 `STRICT_TRANS_TABLES` 后静默折成**空串**，现量 `("", 0)`——空串既不是 `user` 也不是 `assistant`，
+  而 `MessageRole("")` 当场 `ValueError`。前提做成断言（`select @@session.sql_mode` 必须含
+  `STRICT_TRANS_TABLES`），否则非严格部署上 1265 那一发会安静变绿，那才是真危险。
+- **R4 JSON 列在生产上只有四种居民**：非 JSON 文本被库直接拒（**3140**）——所以替身级「往 JSON 列塞
+  一句人话」那发演法**比生产宽**，生产上那一支压根进不去。落得下的四种（对象 / 标量 / JSON 字符串 /
+  JSON `null`）读端一律交 `null`，而 `[]` 仍交空列表：口径四那条「`[]` 说的是确实一个都没有」的分界
+  在真库上成立。
+- **R5 归属四支在 InnoDB 上全是同一句 `NotFoundError`**；其中「`owner_id` 被抹平」那一支把
+  `qa_session.owner_id` 的 **SET NULL 边第一次量实**（`rules/evaluation.md` 那张级联图点名的是
+  `user_session` / `department_membership` 一族，本列不在其中），并顺手量出「行还在、只是任何人都
+  读不到」——那是「只读自己」裁定的下半场。外键方向同步量：`owner_id` SET NULL / `qa_message.session_id` CASCADE。
+- **R5 末发：读端不取锁，且带对照**。同一把行锁持有期间，两枚只读投影照读到数；
+  对照那一发 `FOR UPDATE` 等满 **1205**。**没有对照的绿灯不等于不阻塞**——它可能只是锁压根没持有。
+  规矩 15 在这里说明的是它**不够**（读端不需要）而不是它必要。
+- **R6 排序键钉成断言**：库里刻意让**旧**会话的 `last_message_at` 更晚，读端仍按 `id DESC`。
+  为什么可以只按 id——见下一格的两条精度读数。同时记下库里有 `ix_qa_session_owner_last_message`
+  这枚为「活跃序」建的索引而读端**没用它**。
+- **R7 同一张表两条通路两种时间精度**：绕过 ORM 的裸 INSERT，`created_at` / `updated_at` 的
+  `microsecond()` 现量 **`(0, 0)`**（`server_default` 的默认表达式无 fsp 参数，这条事实此前只在
+  `user_session` 上量过，本表第一次）；对照格**不靠 `utc_now` 恰好非零**——显式带微秒的值经 ORM 写入
+  逐位回读，证的是「列有 6 位」。两格合起来给出「活跃序必须用『时间 + id』复合游标」的物理理由：
+  同一秒落两行时时间列相等而 `id` 单调。
+- **R7 附带一格是测试自身被量坏**：`precise == []` + 连带 `StopIteration`。根因是
+  **REPEATABLE READ**——`NullPool` 下一枚 Session 一根物理连接，`read` 那根连接在取 `stamped` 时就建了
+  一致读快照，而对照行是**另一根连接**提交的。本步把它从「修掉」改成**读数**：新增
+  `assert stale == []` 钉住「同一连接上的后发一致读看不见后提交的行」，真正要证的那发换新会话。
+  SQLite 没有跨语句一致读视图，**这一族替身级结构性出不来**。
+- **R7 `after_ordinal` 上界那一支**：`reads.py` 那句「真 MySQL 的 `INT` 列上它匹配空集」此前无读数，
+  本步量到（夹取的是游标比较值而不是谓词上界，越界不溢出、不报错、不回全量）。
+- **工具链两格现量**（记在这里免得下一位重新踩）：
+  ① `uv run pytest <单文件> --cov=kb.services.qanswer.reads` 会**中止收集**（numpy
+  `ImportError: cannot load module more than once per process`，`1 error in 1.33s` 且退出码非 0）——
+  按模块量覆盖只能走全库 `make test-cov`；
+  ② 别把 SQLite 的 `is_null(x)` 抄进 `*_mysql.py`，MySQL 没这枚函数（退 **1305**），写 `col is null`；
+  ③ `make type` 只跑 `mypy src`，本文件那 16 发**不在类型闸射程内**（全仓 tests 同此，不是本格新增）。
+- **租户占用判据要排除本文件**，否则数到自己那两枚：
+  `grep -rhn "^_\(OTHER_\)\?TENANT = " tests/*.py --exclude=test_api_qa_sessions_mysql.py`
+  `| sed 's/.*= //' | sort -u` 现量回 `1`、990_001、990_101~990_105、990_107~990_115、991_001
+  与一枚派生 `_TENANT + 1`。990_116 / 990_117 因此未占。
+
+### 3. 基线读数（独占工作树，终树）
+
+`make test-cov` → **6315 passed / 28 skipped / 139 warnings / 98%（TOTAL 15964 358）in 198.77s**
+（退出码 0；`make lint` All checks passed、`make type` Success: no issues found in 202 source files、
+`make frontend-build` 绿）。
+
+独占性按**被测量的那一侧**证：跑前跑后各取一次
+`git diff --name-only HEAD | grep -E '\.(py|ts|vue)$'`（2 枚：`QaHistoryPage.vue`、
+`tests/test_api_qa_sessions.py`）与未跟踪清单（1 枚：`tests/test_api_qa_sessions_mysql.py`），
+**两次逐字相同**（差集为空）。中途落盘的写入全是 markdown（`CLAUDE.md`、两份 `rules/`、本文件），
+既不在 `--cov=src/kb` 的行表上也不在 collect 的用例集合上。
+
+与上一格基线逐栏对上：**passed 一字不动（6315）、statements 一字不动（15964）、
+missing 359 → 358、skipped 27 → 28**：
+
+| 差额 | 归因 |
+|---|---|
+| skipped **+1** | `tests/test_api_qa_sessions_mysql.py` 的模块级 skip（默认档不跑真库），`-rs` 摘要里话术把前置写全：`集成测试需显式开启：RUN_INTEGRATION=1（且 MYSQL_* 指得到一个真 MySQL）` |
+| missing **−1** | `test_the_service_layer_rejects_a_nonsense_page_size_and_cursor` 补的那发打在 `reads.py` 消息侧那句 `page_size` 守卫上（四句裸 `ValueError` 里此前唯一没断言的那一句） |
+| passed **+0** | 新增的是**既有函数体内的第三个 `pytest.raises` 块**，不是新用例 |
+
+补那一发之后 `src/kb/services/qanswer/reads.py` 现量 **82 句 / 缺 0 / 100%**——上一格第 4 槽第 13 条
+换掉的那条判据形状（「按模块名数缺行」在这里恰好可用，因为它走的是全库 `make test-cov` 的行表而不是
+单文件 `--cov`，后者会中止收集，见第 2 槽末格）。
+warnings 按规矩 24 只作登记不作证据，且**带三件事**：本通是 `make test-cov`（带 `--cov`）、全库范围；
+与上一格同数（139）纯属同命令同范围下的巧合。**秒数不作回归证据**（上一格同规模 258.12s、本格 198.77s，
+代码侧差集为空而秒数差 59s）。
+
+### 4. 本步写下又被现量否证的句子
+
+按「原句 → 现量 → 改口落点」写，五句全部**在原文就地改**，不留修订痕迹以外的空白。
+
+1. **「`channel` / `role` 都是 NOT NULL 且库侧无默认——省列撞 1364，兜住它们的是 ORM 显式给值」**
+   （写在 `tests/test_api_qa_sessions_mysql.py` 模块头，是动真跑之前对 `migrations/*.py` 的读法推论）。
+   **否证**：省略两列都**不报错**，行数 +1，回读拿到 `('web', 1)` / `('user', 1)`；而
+   `column_default` 确实是 NULL。所以那句推理错在把「元数据里没写 DEFAULT」当成「库不补值」——
+   ENUM 是个例外，它有隐式默认（成员表第一个），严格模式也不拦。
+   改口：模块头那一段重写；R1c 那发**整发换靶并改名**（`…_reject_a_bare_insert` →
+   `test_an_omitted_not_null_enum_column_lands_on_its_first_member`），并把 1364 的对照组挪到
+   **非 ENUM** 的 `tenant_id` / `ordinal` 上。连带改口落在 `CLAUDE.md` 规矩 11、
+   `rules/http-entry.md`、`rules/web.md` 第 9 格、`QaHistoryPage.vue` 头注第 4 条。
+2. **「真 MySQL 那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）」**
+   （上一格第 5 槽与 `CLAUDE.md` 现状段的写法）。**否证**：本档跑通全程没有 `make bootstrap`、
+   没有新建库、没有起进程，只需要一台已在 head 的库 + 一枚口令。改口写进 `rules/http-entry.md`
+   状态句与 `CLAUDE.md`——**仍欠的是真浏览器与真进程栈，不是这一档**。
+3. **「`tests/test_api_qa_sessions.py` 里三枚 `poison_*` helper 定义后零调用」**（本步诊断时的口述判断）。
+   **否证**：三枚经 `getattr(api, f"poison_{poison}")` 在参数化用例
+   `test_a_json_column_holding_an_object_reads_back_as_null` 里真被调用。
+   现量判据：`grep -n "poison_" tests/test_api_qa_sessions.py`。错因是「按名字 grep 找调用点」看不见
+   拼出来的名字——同一族形状与 `rules/evaluation.md` 那条「`department_membership` 走 Core 侧
+   `insert()`，按 ORM 构造点 grep 看不见它」是同一件事的两种写法。
+4. **「`reads.py` 两处 `page_size` 裸 `ValueError` 是全仓唯一未覆盖的产线守卫」**（本步口述）。
+   **半真半假**：列表侧那处早有锚（`test_the_service_layer_rejects_a_nonsense_page_size_and_cursor`），
+   消息侧那处**确实零断言**——本步补上。两枚是同形状的两份拷贝而不是共用 helper，所以
+   「按名字数句子」数到两处、「按通路数断言」只有一处；那句「唯一未覆盖」既高估了缺口也低估了形状。
+   同一发里另量到一条**顺序不对称**：消息侧的 `page_size` 判形排在 `_require_own_session` **之前**
+   （`page_size=0` 配别人的会话 id 先到 `ValueError` 而不是 404），而游标那一发是「归属先于形状」。
+   两者不是同一族，别互为锚。**那句「未覆盖」当时想拿单文件 coverage 证，被工具链现量挡住**
+   （`--cov=<模块>` 中止收集），于是改按源码读；补完之后按行表反证成立——
+   **statements 一字不动而 missing 359 → 358**（第 3 槽），所以「消息侧那一句此前没有断言」不是错觉而是
+   一笔量得出的缺口。教训的形状是：**先跑通量具再断言缺口**，否则同一句话要说两遍、还先说错一遍。
+5. **「占用判据现量回 990_001~990_115 与 991_001」**（写在本步自己的模块头，跑通之前）。
+   **不准三处**：`990_106` 没有任何文件按字面占；`990_104` 只出现在 `_OTHER_TENANT` 那一侧而原句把两族
+   混成一族；那条 grep 没排除本文件，数出 116/117 之后「故未占」是自指。改成带 `--exclude` 的
+   精确形状（见第 2 槽末格）。
+
+另有两句**不是本步写的**但被本步补上锚，登记在此免得读成「又新发现的假话」：
+`records.py:touch_qa_session` 那句「历史会话列表的排序键」（上一格第 4 槽第 1 条，本步钉成
+`test_the_session_list_orders_by_id_not_by_last_message_at`）；以及 `.claude/rules/web.md` 第 9 格
+原先只有「折成空串」一种坏法（本步改成两种部署两枚读数）。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **知识库那十发仍未跑**（`tests/test_knowledge_bases_mysql.py`，步 A 交的那格）。**前置与本档逐字相同**
+  ——同一台库、同一枚口令、同一套 `RUN_INTEGRATION` 门控——所以欠的只是「没人跑」，不是「跑不了」。
+  主库 `kb`（`kb-mysql`）仍停 `0001_initial`；**新建库要用户明说**，动主库也要。
+- **`*_mysql.py` 这一档不进任何名单**：`tests/test_server_gate.py` 只按后缀 glob 钉
+  「登记过的后缀真有文件」，不钉逐文件登记（那是 `*_server.py` 那一族才有 `EXPECTED_SERVER_MODULES`）。
+  后果是本文件被人删光而文档留着「真 MySQL 已跑」时**没有任何闸会红**。属观测/门禁面在册债，本轮不补。
+- **生产部署的 `sql_mode` 未验**：本档量的是**主栈那台**的 `@@session.sql_mode`（含
+  `STRICT_TRANS_TABLES`）。目标机上 MySQL 怎么配是运维事实，不是本仓能自证的；换部署侧口径时
+  R3 / R5 三处结论一起失效（`rules/migrations.md` 的既有口径）。
+- **REPEATABLE READ 只证了测试自身那一格**：`reads.py` 一次请求内确实只发一发 SELECT，
+  但「同一请求里两次读会不会读到不同快照」本档**没量**——它现在是候选形状而不是已排除项。
+  真进程栈（#11）那档起之后，这一族要在同一根连接上复量。
+- **真浏览器 / 真进程栈两档仍欠**（#11）：两枚页面在浏览器里一眼没看过；`make frontend-build` 绿
+  不构成通路存在的证据（`rules/web.md` 第一节）。
+- **`docs/QA.md` 那 12 条问答用例（用户 2026-12-18 自行提交，commit `c7d3063`）零落点**：
+  既没进 `src/kb/evaluation/corpus.py`，也没有对应的金标行或 `expected_docs` 字段——
+  `evaluation` 的语料今天仍是 31 行那一份窄语料。它是评测页面那一格的输入，**不是本格的产出**，
+  登记在此免得活文档里出现一张没有消费方的表。
+- 前端产物 JS gzip **341.38 kB**（本步现量，`make frontend-build`），仍超 app 页 300 kB 预算；
+  本格未拆也未量新增量（只改注释，构建产物字节数与上一格同一形状）。
 
 ## 开册时明确不写的东西
 

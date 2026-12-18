@@ -223,9 +223,7 @@ class _Api:
         `records.py:touch_qa_session` 的收窄说明）。
         """
         with self.factory() as session:
-            touch_qa_session(
-                session, tenant_id=self.world.tenant_id, session_id=session_id
-            )
+            touch_qa_session(session, tenant_id=self.world.tenant_id, session_id=session_id)
             session.commit()
 
     def null_owner(self, session_id: int) -> None:
@@ -455,9 +453,7 @@ def test_the_read_path_opens_no_commit_anywhere_it_touches(api: _Api) -> None:
     """
     root = Path(qa_module.__file__).parent.parent / "services" / "qanswer"
     targets = [Path(qa_module.__file__), *sorted(root.glob("*.py"))]
-    assert any(item.name == "__init__.py" for item in targets), (
-        "量具漏掉了那份带解释的 docstring"
-    )
+    assert any(item.name == "__init__.py" for item in targets), "量具漏掉了那份带解释的 docstring"
 
     offenders: list[str] = []
     for path in targets:
@@ -850,9 +846,7 @@ def test_a_read_back_message_carries_exactly_the_done_frame_keys(api: _Api) -> N
         session_id, ordinal=1, role=MessageRole.ASSISTANT.value, content="按额度报销。"
     )
 
-    frame = done_frame(
-        outcome=AnswerOutcome(content="按额度报销。"), role="assistant", ordinal=1
-    )
+    frame = done_frame(outcome=AnswerOutcome(content="按额度报销。"), role="assistant", ordinal=1)
     done_keys = set(_frame_payload(frame))
     row_keys = set(_messages(_send(api, "get", f"/v1/qa-sessions/{session_id}/messages"))[1])
 
@@ -1033,15 +1027,19 @@ def test_a_json_column_holding_an_object_reads_back_as_null(
     而把它翻成 409 会让整场历史读不出来（回显读的取向，`reads.py` 口径三）。
 
     涂层必须是**合法 JSON**：写一坨非 JSON 文本会炸在 SQLAlchemy 的 JSON 解码器上而不是炸在
-    我方判定上，那是另一种坏法且不在本轮射程（真 MySQL 上它是另一档，未验）。
+    我方判定上，那是另一种坏法且不在本轮射程。真库那一档已结：MySQL 压根不让它落下
+    （`tests/test_api_qa_sessions_mysql.py::test_a_json_column_refuses_non_json_text` 现量 3140），
+    所以替身级这条「塞一句人话」的演法**比生产宽**。
     """
     session_id = api.seed_session(owner_id=api.world.admin_id)
     message_id = api.seed_message(session_id, ordinal=0)
     raw = json.dumps({"not": "a list"})
     getattr(api, f"poison_{poison}")(message_id if poison != "kb_ids" else session_id, raw)
 
-    source = _sessions(_send(api, "get", "/v1/qa-sessions")) if key == "kb_ids" else _messages(
-        _send(api, "get", f"/v1/qa-sessions/{session_id}/messages")
+    source = (
+        _sessions(_send(api, "get", "/v1/qa-sessions"))
+        if key == "kb_ids"
+        else _messages(_send(api, "get", f"/v1/qa-sessions/{session_id}/messages"))
     )
 
     assert source[0][key] is None
@@ -1060,8 +1058,9 @@ def test_a_dirty_role_is_echoed_rather_than_refused(api: _Api) -> None:
 
     后半句是这一发的另一半：界面上的分派交给「∉ 放行集」而不是 `=== null`
     （`.claude/rules/web.md`），
-    因为真 MySQL 会把这一格折成**空串**——既不是合法档也不是 null。替身级交出 `"robot"`、
-    真库交出 `""`，同一句判定两侧都得成立。
+    因为真 MySQL（非严格模式）会把这一格折成**空串**——既不是合法档也不是 null，现量在
+    `tests/test_api_qa_sessions_mysql.py::test_a_dirty_role_becomes_an_empty_string_when_strict_mode_is_off`。
+    替身级交出 `"robot"`、真库交出 `""`，同一句判定两侧都得成立。
     """
     session_id = api.seed_session(owner_id=api.world.admin_id)
     message_id = api.seed_message(session_id, ordinal=0)
@@ -1121,11 +1120,19 @@ def test_a_closed_session_is_still_listed_and_still_readable(api: _Api) -> None:
 
 
 def test_the_service_layer_rejects_a_nonsense_page_size_and_cursor(api: _Api) -> None:
-    """绕开 pydantic 的下游仍挡得住：三句裸 `ValueError` 各一发（规矩 21 的反面）。
+    """绕开 pydantic 的下游仍挡得住：`reads.py` 那四句裸 `ValueError` 各一发（规矩 21 的反面）。
 
     这条通路今天**没有 HTTP 入口**（两枚端点都带 `ge` / `gt` 标注），正是它需要服务层那道闸的理由——
     候选是运维脚本与将来的 CLI，而 `make test` 全绿对它们一个字都不证。
     断的是**异常类型**不是状态码。
+
+    消息侧那发 `page_size` **必须单独打**：它与列表侧那句是同形状的两份拷贝（两个函数各自判形，
+    不是共用一枚 helper），于是「page_size 那一族有锚」是个错觉——按名字数句子会数到两处，
+    按通路数断言只有一处（2026-12-18 现量：首版就是这么漏的，判据见
+    `grep -c 'page_size=0' tests/test_api_qa_sessions.py`）。
+    另一格顺带量到：消息侧的判形排在 `_require_own_session` **之前**，所以
+    `page_size=0` 配别人的会话 id 先到的是那句 `ValueError` 而不是 404——它不泄露存在性
+    （两种下场都不回内容），但「归属永远先于形状」在这一句上**不成立**，别把它当同一族的锚。
 
     消息那一发**必须先 seed 一枚真会话**，这不是铺垫而是读数：`read_qa_messages` 里
     `_require_own_session` 排在游标判形**之前**，所以拿一个不存在的 `session_id` 直调，
@@ -1155,6 +1162,14 @@ def test_the_service_layer_rejects_a_nonsense_page_size_and_cursor(api: _Api) ->
                 session_id=session_id,
                 page_size=10,
                 after_ordinal="3",  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError, match="page_size 必须是正整数"):
+            reads.read_qa_messages(
+                session,
+                tenant_id=api.world.tenant_id,
+                owner_id=api.world.admin_id,
+                session_id=session_id,
+                page_size=0,
             )
 
 

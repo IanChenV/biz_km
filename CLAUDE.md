@@ -134,6 +134,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     分支且零报错。要么逐列取数、要么 `cast(..., String())`、要么别读（deferred 后 setattr 会搬
     炸点）；窄读之后**必须自己判**（把 `Enum(...)` 的 `ValueError` 翻成 409），否则 MySQL 侧只是
     把 500 换成了沉默。上游实现坐标与真库读数在 `rules/migrations.md` 与 `tests/test_roster_mysql.py`。
+    同族另量一条：**`information_schema` 的 `column_default IS NULL` 不等于「这列没有默认值」**——
+    NOT NULL 的 ENUM 列即使 DDL 无 DEFAULT 也有隐式默认（成员表第一个），严格模式不拦省略，于是
+    「写方没填」与「写方填了首档」在库里同形（现量 `tests/test_api_qa_sessions_mysql.py`）。
 
 12. 批量写与结算**不信 rowcount**，回读再判定。理由不是「MySQL 报改变数、SQLite 报匹配数」——
     那句在本仓通路上不成立：SQLAlchemy 的 MySQL dialect 在连接期把 `CLIENT.FOUND_ROWS` 硬 OR 进
@@ -212,7 +215,8 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 **当前轮：P8 第一轮（进行中）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
-（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排）。**逐格交付清单、基线数、判据读数、
+（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通。
+**逐格交付清单、基线数、判据读数、
 本步自己写下又被现量否证的假话，全部在 `docs/progress/p8-round1.md`**；已完成轮次索引在
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
 **别在本文件找基线数**：它没有闸读，会静默变旧，现量请按 `kb-verification`。
@@ -220,20 +224,25 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 已定的框架裁定：P8 的 web 用 **Vue + Ant Design Vue**，部署是**同源 + 同进程挂 `StaticFiles`**
 （不是反代，且挂载是 `KB_WEB_DIST` 的 opt-in，默认后端-only），工具链标准 Vite + npm。
 登录页已裁为**独立整屏 `/login`**（无注册入口）。七面（登录 / 外壳 / 问答 / **问答历史** / 知识库 /
-文档 / 授权）已交付到**替身级**——真浏览器与真服务端的读数仍欠，见下。
+文档 / 授权）已交付到**替身级**——真浏览器与真进程栈的读数仍欠，见下。
+（**界面之外的两枚问答历史读端今天有真 MySQL 读数**：那是服务层直调，不经 HTTP，
+所以它不改变「界面只到替身级」这句话。）
 「六面」那个词从 2026-12-18 起不再覆盖全表（多出来的一面有独立路由与独立端点，不是问答面的一格）：
 前六面的集合定义在 `docs/progress/p8-round1.md`「界面本体」一节（那里明写「六面齐」今天是**射程定义**
 而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
-- **真 MySQL 一档未跑**：知识库那两格（步 A 的 `tests/test_knowledge_bases_mysql.py` 十发）与问答历史
-  两枚读端都只有替身级读数。**卡点不再是「没有一台升到 head 的库」**（这句是 2026-12-17 写下的，
-  2026-12-18 被现量否证）：一次性隔离栈 `kbp8w-mysql`（映射 `13348`）的 `kb.alembic_version`
-  现量 `0007_auth_session`，与 `migrations/versions/` 里最大那一枚同名即 head；判据
-  `docker exec kbp8w-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
-  "select version_num from kb.alembic_version"'`（只回版本行，不打印口令）。
-  真卡点是**那一通没人跑**，而主库 `kb`（`kb-mysql`）仍停在 `0001_initial`——**新建库要用户明说**。
+- **真 MySQL 一档：问答历史已跑，知识库未跑**。`tests/test_api_qa_sessions_mysql.py` 十六发已在
+  主栈 scratch 库 `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）真跑通过，
+  逐格读数与被它否证的五条原话在 `docs/progress/p8-round1.md`「问答历史读端的真 MySQL 读数」一节。
+  仍欠的是步 A 那格（`tests/test_knowledge_bases_mysql.py` 十发只有替身级读数）。
+  **卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证两次）：
+  同一套前置（主栈 `kb-mysql` + 既有 scratch 库）足够跑知识库那一通；真卡点是**那一通没人跑**。
+  主库 `kb`（`kb-mysql`）仍停在 `0001_initial`——**新建库要用户明说**，动主库也要。
+  升库形状复核判据（换库名即复用；`alembic_version` 只有 `version_num` 一列，别顺手 `select table_name`）：
+  `docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
+  "select version_num from kb_p7r3.alembic_version"'`（只回版本行，不打印口令）。
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   既不在 `make test` 里也没有 CI。判据住在 `rules/web.md`（产物 `sources` 差集那一族），
   真栈那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）。

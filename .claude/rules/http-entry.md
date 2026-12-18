@@ -1406,7 +1406,9 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **判定读与回显读是两种读，本族是后者，因此零 409**。`records.py:recent_turns` 要把历史喂进
   提示词，遇到读不懂的 `role` 必须抛 409（宁可拒答也不把脏值当合法角色拼进上下文）；`reads.py` 把库里
   有什么原样交出，所以走**窄列 + `cast(..., String())`**（规矩 11 那一档：真 MySQL 把 ENUM 脏值静默
-  折成空串，整实体读则在 SQLite 侧行加载期抛裸 `LookupError` 长成 500）。**两族不可互相顶替**：把回显读
+  折成空串——`tests/test_api_qa_sessions_mysql.py::test_a_dirty_role_becomes_an_empty_string_when_strict_mode_is_off`
+  第一次在 `qa_message.role` 上量到 `("", 0)`；整实体读则在 SQLite 侧行加载期抛裸 `LookupError` 长成 500）。
+  **两族不可互相顶替**：把回显读
   改成 409，等于让「历史上有一条脏行」变成整场对话永远读不出来，而处置本来是「照显示、另开一轮修」。
 - **服务层那四枚 `ValueError` 走不到 HTTP**（`reads.py` 的 `page_size` 与两枚游标的自校验）。它们是给
   直调方的，端点侧 pydantic 先挡成 422。所以本族的 422 只来自 `Query` 约束；真有 `ValueError` 逃出
@@ -1437,11 +1439,19 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **零新提交点，且新文件不在配额表里正是想要的行为**。`tests/test_app.py::_COMMIT_QUOTA` 按
   `.get(relative, 0)` 取值，`api/qa_sessions.py` 与 `services/qanswer/reads.py` 都不在表内因此配额恒 0；
   谁把 `.commit()` 加进这两份文件，那发闸当场红。**别给它们补表项**（补表项=批准，读端不需要批准）。
-- **状态：替身级已交付，真 MySQL 未真跑**。`tests/test_api_qa_sessions.py` 现量 **50 passed**
-  （36 发函数经参数化展开）；`docs/progress/p8-round1.md` 记的是同一读数。未收口且已在注释点名：
+- **状态：替身级 + 真 MySQL 两档已跑**。`tests/test_api_qa_sessions.py` 现量 **50 passed**
+  （36 发函数经参数化展开）；`tests/test_api_qa_sessions_mysql.py` 现量 **16 passed**（2026-12-18，
+  主栈 `kb_p7r3`，`alembic_version` = head）。逐格读数与被它否证的两句原话在
+  `docs/progress/p8-round1.md`「问答历史读端的真 MySQL 读数」一节。未收口且已在注释点名：
   活跃序 + 「时间 + id」复合游标、「跳到最新」的反向消息游标、`message_count` 聚合、`feedback` 零写者、
-  JSON 列脏值不修不报警。真 MySQL 一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、
-  `make bootstrap`），见 `CLAUDE.md`「现状」。
+  JSON 列脏值不修不报警。**「同一组用户动作」那句已失效**——这一档不需要 `make bootstrap` 也不需要
+  新建库，它跑在既有 scratch 库上；仍欠的是**真浏览器**与**真进程栈**那两档，不是这一档。
+- **真库那一档新增一条跨模块的库侧事实**：`information_schema.columns.column_default` 回 NULL
+  **不等于**「这列没有默认值」。NOT NULL 的 ENUM 列即使 DDL 里没有 DEFAULT 子句，也有**隐式默认 =
+  成员表第一个**，且 `STRICT_TRANS_TABLES` 下省略它**不退 1364、零 warning**（`role` → `'user'`、
+  `channel` → `'web'`，序号都是 1）。撞 1364 的是同表里非 ENUM 的那些列（`tenant_id` / `ordinal` /
+  0004 那枚 `degraded_codes`）。后果按通路分：写方没填与写方填了首档在库里**同形**，
+  所以「ORM 显式给值」是唯一的**意图**来源而不是防线——库不拦这一格。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 
