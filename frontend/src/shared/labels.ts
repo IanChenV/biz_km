@@ -92,6 +92,10 @@ const DEGRADED_CODE_LABELS: Readonly<Record<string, string>> = {
   facts_dropped: '事实被丢弃',
   kb_no_hits: '知识库无命中',
   kb_citations_dropped: '知识库引用被丢弃',
+  // 两档不合并的理由在 `services/generation/outcome.py`：前者说「一个字都没带进提示」，
+  // 后者说「带了一半」，前者该加轮数/预算，后者该改截半额度——处置动作相反。
+  history_dropped: '上文一轮都没带入',
+  history_truncated: '上文被截了一半',
 };
 
 const SEARCH_DEGRADED_LABELS: Readonly<Record<string, string>> = {

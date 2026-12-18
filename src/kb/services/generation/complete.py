@@ -32,8 +32,9 @@
    在入口处 `list(prefilled_codes)` 拷一份，之后只往自己那份里追加；`settle` 交出的是
    `tuple` 快照，调用方随后改自己的 list 改不到已经结算的答案。
 
-`facts` 与来源争预算的先后次序不在这里判（见 `prompt.py` 口径 5）；这里只把它算出的两个数
-翻成两个码：`dropped_count` → `context_shrunk`，`dropped_facts` → `facts_dropped`。
+`facts` 与来源争预算的先后次序不在这里判（见 `prompt.py` 口径 5）；这里只把它算出的四个数
+翻成四个码：`dropped_count` → `context_shrunk`，`dropped_facts` → `facts_dropped`，
+`dropped_history` → `history_dropped`，`clipped_history` → `history_truncated`。
 两个闸两个旋钮，混成一个码就等于告诉运维「有个地方被截了，你自己猜哪个」。
 
 零来源在这里有**两副面孔**，而 `answer()` 那一侧永远看不到第二副：装配完既没有来源也没有
@@ -64,6 +65,8 @@ if TYPE_CHECKING:
     from kb.llm.chat import ChatClient, ChatMessage
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.services.retrieval.citations import Citation
+
+    from .prompt import PriorTurn
 
 
 class GenerationUnavailableError(UpstreamError):
@@ -140,6 +143,7 @@ def complete(
     timeout: TimeoutPolicy,
     started_at: float,
     facts: Sequence[str] = (),
+    history: Sequence[PriorTurn] = (),
     prefilled_codes: Sequence[str] = (),
     breaker: CircuitBreaker | None = None,
     clock: Callable[[], float] = time.monotonic,
@@ -191,7 +195,7 @@ def complete(
             on_answer(outcome)
         return outcome
 
-    plan = build_prompt(question, citations, budget=budget, facts=facts)
+    plan = build_prompt(question, citations, budget=budget, facts=facts, history=history)
     if plan.overflow or not (plan.has_sources or plan.has_facts):
         # 两个读法都要看，理由在模块 docstring 末段与 `PromptPlan` 的 docstring：
         # 只看 overflow 会拼出一个零来源零事实的提示交给模型
@@ -209,6 +213,13 @@ def complete(
         codes.append(GenerationCode.CONTEXT_SHRUNK.value)
     if plan.dropped_facts:
         codes.append(GenerationCode.FACTS_DROPPED.value)
+    # 两条历史码各管一个旋钮，且**不顶替**上面两条（`prompt.py` 口径 6 其三、其四）：
+    # dropped 说「一轮都没给」，此时本轮的上下文形状与没传历史逐字相同；truncated 说
+    # 「兜底那一轮被我们截过尾」。合码的后果是「关联性为 0」与「关联性只到前半段」同曲线。
+    if plan.dropped_history:
+        codes.append(GenerationCode.HISTORY_DROPPED.value)
+    if plan.clipped_history:
+        codes.append(GenerationCode.HISTORY_TRUNCATED.value)
 
     try:
         generated = _generate(

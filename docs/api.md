@@ -179,7 +179,7 @@
 | `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 四句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量五枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）。分成五句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
 | `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」。**各自几种下场逐字同句**（会话那一格是跨租户 / 别人的 / 已关闭 / 不存在四种，文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
-| `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，两处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
+| `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
 | `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；pydantic 的 `RequestValidationError`；以及服务层自拼的那批形状闸（名册的登录名字符集、口令下界、引用坐标不可用…）。**同一枚 422 有两种形状，且这是判定不是疏漏**：pydantic 侧出 `message`=「请求参数校验失败」+ `meta.problems`（给字段路径与 `reason`，**不回显提交值**）；服务层侧出**具体那一句话**而**不带 `meta`**——`problems` 是 pydantic 的 loc/msg 清单，服务层没有那份结构，硬凑等于把一条策略拆成两处措辞。两侧都**绝不回显口令**；引用类坐标（部门 id / 用户 id）会出现在句子里，因为那正是调用方要改的东西。逐端点谁走哪一侧写在各自的小节 |
@@ -678,23 +678,33 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 **第六档 `stream_aborted` 不在「话术」那一组**：它的 `content` 是**真半截正文**。前端要**同时**
 渲染「已中断」标记与那半截文字——只渲染标记就是把一段可能正是答案的内容丢掉。
 
-`degraded_codes` 今天可能含十档，且**值集与 `/v1/search` 的 `degraded` 有交集而不是子集**：
-检索层那七档原值透传（两套名字描述同一件事时，看板上就会有两套口径的曲线），加生成层三档——
+`degraded_codes` 今天可能含十二档，且**值集与 `/v1/search` 的 `degraded` 有交集而不是子集**：
+检索层那七档原值透传（两套名字描述同一件事时，看板上就会有两套口径的曲线），加生成层五档——
 `model_fallback`（实际跑通的不是链首）、`context_shrunk`（至少一条来源被预算挤掉，与
 `context_overflow` 的区别是「还有来源」）、`citation_marker_dangling`（正文里出现了来源数之外的
-角标）。生成层另有十档属于 Agentic 路径（工具与业务事实的证据），本端点今天产不出来，故不列。
+角标）、`history_dropped`（同会话的上文**一轮都没进提示**，上下文形状与「没带记忆」逐字相同）、
+`history_truncated`（上文进了但被截半，模型看到的是被我们剪过的旧答案）。后两档**不合并**是因为
+修复动作相反：前者该动读侧轮数或历史预算上限，后者该动截半额度——合成一档，「完全没关联」与
+「关联只到上一轮前半段」在看板上就是同一条曲线。生成层另有十档属于 Agentic 路径
+（工具与业务事实的证据），本端点今天产不出来，故不列。
 
 失败分界只有一条判据——**问答两行落住了没有**：
 
 | 位置 | 形状 | 触发条件 |
 | --- | --- | --- |
 | 响应体之前 | HTTP 状态码 + 统一信封 | 身份（`401` / `403`）、体形状（`422`）、会话不存在或不属于此人（`404`）、生成客户端开不出来（缺凭据 → `500`）、两行之前的数据库错误 |
-| 响应体之后 | `200` + `error` 帧 | 首帧之后失败：`model_call_failed`、`generation_unavailable`、`retrieval_unavailable`、`index_shape_error`、`retrieval_config_error`、兜底的 `internal_error` |
+| 响应体之后 | `200` + `error` 帧 | 首帧之后失败：`model_call_failed`、`generation_unavailable`、`retrieval_unavailable`、`index_shape_error`、`retrieval_config_error`、`conflict`（2026-12-18 会话历史回灌那一读，全仓第一个只能落进帧的 409）、兜底的 `internal_error` |
 
 `error` 帧里的 `code` / `message` 与信封**同一套词汇**（同一个投影函数
 `core/errors.py:failure_reads`），客户端不必为两种出口各写一份码表。反过来，「首字之前的失败
 不进帧」是承重的：那时还没有响应体，把一次 404 折进 `error` 帧等于交付一个状态码恒为 200 的
 端点，而按状态码判失败的网关会把每一次会话越权记成成功。
+
+那一发 `conflict` 落不进信封不是巧合而是次序的必然：**历史读刻意排在首帧之后**（多一条 `SELECT`
+不该进首字节延迟，更要排在取号之后——见 `rules/generation.md`「会话历史回灌」那一节），而答案线程
+投进队列的事件是先进先出，端点 `_await_head` 因此永远先看到 `RelayHead` 并放行响应体。于是脏
+`role` 的那一行只能让流以 `error` 帧收场，HTTP 状态码恒为 200。**按状态码判失败的网关在这里
+数不到它**，要盯这一族得读帧的 `code` 或 `qa_message` 的缺席。
 
 四条必须知道的口径：
 

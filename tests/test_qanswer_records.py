@@ -45,7 +45,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 import factories as f
-from kb.core.errors import NotFoundError
+from kb.core.errors import ConflictError, NotFoundError
 from kb.db.models import QaMessage, QaSession, Tenant, User
 from kb.db.models.enums import MessageRole, SessionChannel
 from kb.llm.call import CallReport
@@ -56,12 +56,15 @@ from kb.services.generation.outcome import (
     AnswerOutcome,
     RefusalReason,
 )
+from kb.services.generation.prompt import PriorTurn
 from kb.services.qanswer.records import (
+    HISTORY_MAX_TURNS,
     SESSION_TITLE_MAX_CHARS,
     build_sink_callbacks,
     load_qa_session,
     next_ordinal,
     open_qa_session,
+    recent_turns,
     record_answer,
     record_question,
     touch_qa_session,
@@ -74,6 +77,7 @@ from sql_trace_support import (
     transaction_verdicts,
     update_setting,
     where_clause,
+    writes,
 )
 
 #: `INSERT INTO qa_message (a, b, ...) VALUES (?, ...)` 的列清单。取第一个括号组而不是
@@ -602,3 +606,283 @@ def test_the_service_layer_never_commits(db_session: Session) -> None:
         )
 
     assert transaction_verdicts(captured) == []
+
+
+# -------------------------------------------------------------- 历史回灌（记忆甲）
+
+
+def _rounds(
+    db_session: Session,
+    tenant: Tenant,
+    session_id: int,
+    count: int,
+    *,
+    start: int = 0,
+) -> int:
+    """落 `count` 轮一问一答，回**下一个可用序号**（即本轮问题的 ordinal）。
+
+    走的是本模块自己的写端而不是手搓 ORM：写端与读端必须互为证据——`record_answer` 改了
+    `role` 的写法而 `recent_turns` 还按旧值配对，只有经写端种出来的世界才看得见。
+    """
+    ordinal = start
+    for index in range(count):
+        record_question(
+            db_session,
+            tenant_id=int(tenant.id),
+            session_id=session_id,
+            ordinal=ordinal,
+            content=f"第 {index} 问",
+        )
+        record_answer(
+            db_session,
+            tenant_id=int(tenant.id),
+            session_id=session_id,
+            ordinal=ordinal + 1,
+            outcome=_outcome(content=f"第 {index} 答。"),
+        )
+        ordinal += 2
+    return ordinal
+
+
+def _turns(
+    db_session: Session, tenant: Tenant, session_id: int, before: int
+) -> tuple[PriorTurn, ...]:
+    """八发用例调的是同一句，四个实参逐字重复，故收进一处（DRY）。
+
+    助手**不替调用点算** `before`：算成「库里当前最大序号 + 1」就等于把边界谓词从调用方手里
+    搬进夹具，而 `test_the_boundary_is_strict_so_the_turn_being_written_never_reads_itself`
+    要钉的恰恰是「调用方给一个已落库的答案序号，历史里不得出现它」。所以 `before` 是必填形参。
+    """
+    return recent_turns(
+        db_session,
+        tenant_id=int(tenant.id),
+        session_id=session_id,
+        before_ordinal=before,
+    )
+
+
+def test_recent_turns_hands_back_the_pairs_before_this_question_oldest_first(
+    db_session: Session,
+) -> None:
+    """回的是**轮**（一问配一答），旧 → 新，且不含本轮那一问。
+
+    「不含本轮」是承重的：`api/chat.py` 在 `record_question` 之后才读历史，那一行此刻已在库里。
+    按 `ordinal < before_ordinal` 过滤而不是「取最后 2N 行再配对」，后者会把本轮问题当成上一轮
+    的答案读回来——模型看到的是一个它还没说过的回答，本轮就变成对那句伪造前言的续写。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 2)
+    record_question(
+        db_session,
+        tenant_id=int(tenant.id),
+        session_id=session_id,
+        ordinal=before,
+        content="这一问不该出现在历史里",
+    )
+
+    turns = _turns(db_session, tenant, session_id, before)
+
+    assert [(turn.question, turn.answer) for turn in turns] == [
+        ("第 0 问", "第 0 答。"),
+        ("第 1 问", "第 1 答。"),
+    ]
+
+
+def test_recent_turns_is_capped_and_keeps_the_newest_when_it_cuts(
+    db_session: Session,
+) -> None:
+    """截断留新不留旧，且上限是模块常量而不是调用方随手给的数。
+
+    方向与 `build_prompt` 一致（那边从最旧那头丢）。反过来——按 ordinal 升序 `limit N`——
+    会在长会话上永远只回灌会话**开头**几轮，用户越问越没有上下文，而这在替身级不报错。
+
+    **但这一发杀不掉截断方向本身**（变异复验 R2：`turns[-CAP:]` 改 `turns[:CAP]`，全库绿，
+    2026-12-18）。理由是那条 limit 取的是 `HISTORY_MAX_TURNS * 2` **行**，而一轮恰好吃两行，
+    所以 `len(turns) <= HISTORY_MAX_TURNS` 恒成立，两个方向的切片都是恒等——真正在截的是
+    SQL 窗口，不是那枚切片。留它的理由与 `records.py` 口径 3 同一条：不把自己的正确性寄托在
+    「另一条规则的副作用恰好也管住这件事」上。**哪天把 limit 加宽（为孤儿行留余量是最可能的
+    改法），这一族的承重点就从 SQL 挪回切片，那时尚需补一发能区分方向的用例。**
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, HISTORY_MAX_TURNS + 3)
+
+    turns = _turns(db_session, tenant, session_id, before)
+
+    assert len(turns) == HISTORY_MAX_TURNS
+    assert turns[-1].question == f"第 {HISTORY_MAX_TURNS + 2} 问"
+    assert turns[0].question == "第 3 问"
+
+
+def test_the_history_read_is_one_select_on_three_columns_and_writes_nothing(
+    db_session: Session,
+) -> None:
+    """窄读的形状：一条 SELECT、三列（`ordinal` / `role` / `content`）、零写、零提交。
+
+    三列是口径 2 的下半场——**回读也要窄**：`select(QaMessage)` 会加载实体，`role` 是枚举列，
+    外部取值在 SQLite 上抛裸 `LookupError`（⇒ 用户侧 500），在真 MySQL 上被静默折成空串
+    （⇒ 零报错地配对失败）。取 `cast(role, String())` 是为了让脏值**可见**，配合下面那条
+    「自己判」的用例。加载实体还顺手把 `degraded_codes` / `citations` 两块 JSON 读回来，
+    而提示装配一个字都不读它们。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 1)
+
+    with traced(db_session) as captured:
+        _turns(db_session, tenant, session_id, before)
+
+    assert writes(captured) == []
+    assert transaction_verdicts(captured) == []
+    selects = [item[0] for item in captured if item[0].lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1, selects
+    statement = selects[0]
+    assert "qa_message" in statement.lower()
+    assert "role" in statement and "content" in statement and "ordinal" in statement
+    assert "degraded_codes" not in statement and "citations" not in statement
+    # 隔离键在谓词里（规矩 14）：只带 session_id 的历史读是一个跨租户预言机
+    assert "tenant_id" in where_clause(" ".join(statement.split()))
+
+
+def test_a_dirty_role_on_a_history_row_is_refused_rather_than_guessed(
+    db_session: Session,
+) -> None:
+    """库里那一行的 `role` 不是已知档时抛 409，而不是跳过、也不是当成用户说的。
+
+    三种坏法里只有这一种可诊断：真 MySQL 把成员外的值**静默折成空串**（规矩 11），于是
+    「等于任何一档」都不成立——若按 `role == user` 配对，那一行会被无声吞掉，用户的记忆少了
+    一轮而账上没有任何痕迹；若按「不是 assistant 就算 user」，那行会变成**用户说过的话**，
+    而它是模型写的。跳过同样静默。窄读之后必须自己判，判了就得说。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 1)
+    db_session.execute(
+        update(QaMessage)
+        .where(QaMessage.session_id == session_id, QaMessage.ordinal == 0)
+        .values(role="robot")
+    )
+    db_session.flush()
+
+    with pytest.raises(ConflictError) as refused:
+        _turns(db_session, tenant, session_id, before)
+
+    # 话术的形状与另三处同族（`documents/reads.py` / `ingest/progress.py` / `acl/grants.py`）：
+    # **列名与坐标进 message，脏值不进**。这里的理由不是「统一」而是这一位点没有 detail 的读者——
+    # SSE 通路只带 `(code, message)` 出帧，答案线程那条日志刻意只记类型名，
+    # 所以把脏值「挪进 detail」等于把它丢掉，而让它留在 message 等于第一次往外发库内容。
+    message = refused.value.message
+    assert "role" in message and "序号 0" in message  # 正对照：修哪一列、改哪一行
+    assert "robot" not in message
+
+
+def test_an_orphan_half_turn_is_not_rendered_as_a_turn(db_session: Session) -> None:
+    """只有问没有答的那半轮不进历史，且**不报错**——它与脏值是两种下场。
+
+    口径 5 说两行同事务，所以正常路径上不会出现孤儿；会出现的是「将来有了删除通路」或手改。
+    脏值必须抛（那是数据坏了，我们不知道那行是谁说的），孤儿只需跳过（那一轮显然没答完，
+    不把没发生过的结论喂给模型）。把两者混成一条断言，等于用一次 500 处理一件无害的事。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 1)
+    db_session.execute(
+        delete(QaMessage).where(QaMessage.session_id == session_id, QaMessage.ordinal == 1)
+    )
+    db_session.flush()
+
+    turns = _turns(db_session, tenant, session_id, before)
+
+    assert turns == ()
+
+
+def test_an_answer_without_a_question_is_dropped_too(db_session: Session) -> None:
+    """另一半孤儿：把**问**那一行抹掉，只答不问的那一行也不成轮。
+
+    上面那条测的是有问无答，这一条测方向相反的那一支——两者由不同的分支挡住，而「跳过孤儿」
+    这句话只覆盖其中一半。缺了这一发，「没有可归属的问」会被配成一个**空问题 + 真答案**的轮次，
+    模型读到的是「用户上次一个字没说，而我给过这段结论」——那是我们自己编的一轮对话。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 1)
+    db_session.execute(
+        delete(QaMessage).where(QaMessage.session_id == session_id, QaMessage.ordinal == 0)
+    )
+    db_session.flush()
+
+    assert _turns(db_session, tenant, session_id, before) == ()
+
+
+def test_two_consecutive_answers_do_not_pair_with_each_other(db_session: Session) -> None:
+    """上一发挡的是「孤儿恰好是最后一行」，那一格里「跳过时留没留状态」根本不可观测。
+
+    把**两问都**抹掉，库里留下相邻的两个答案行：第二个答案走进孤儿那一支时，若那一支留下了
+    任何东西（空串、或上一个答案本身），就会配出一轮**假对话**。上面那条用例里这个形状是**等价
+    变异**——孤儿是最后一行，`pending` 之后不再被任何人读，两种写法逐字同结果（2026-12-18 变异
+    复验量到，M3 那发因此存活）。所以承重的是「相邻的第二发」，正对照是后面那一整轮仍照常成轮。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    before = _rounds(db_session, tenant, session_id, 3)
+    db_session.execute(
+        delete(QaMessage).where(QaMessage.session_id == session_id, QaMessage.ordinal.in_((0, 2)))
+    )
+    db_session.flush()
+
+    turns = _turns(db_session, tenant, session_id, before)
+
+    assert [(turn.question, turn.answer) for turn in turns] == [("第 2 问", "第 2 答。")]
+
+
+def test_the_boundary_is_strict_so_the_turn_being_written_never_reads_itself(
+    db_session: Session,
+) -> None:
+    """`before_ordinal` 取的是**严格早于**，为的是第二个调用点而不是今天这一个。
+
+    今天的调用点排在 `record_question` 之后、`record_answer` 之前，本轮那一问恰好因为「有问无答」
+    成不了轮——那是上一发用例挡的形状，不是本条。这里把边界钉在**本轮答案行已经落库**的位置上
+    （L1 会话摘要在册，那种触发点在结算之后）：漏掉这个谓词就返回两轮，摘要器于是把模型刚说的
+    那句当成上一轮历史读回去，而答案越答越像复读在替身级只表现为「多了一轮上下文」。
+    """
+    tenant, owner = _seed(db_session)
+    session_id = _open(db_session, tenant, owner)
+    _rounds(db_session, tenant, session_id, 2)
+    answer_ordinal_of_current_turn = 3  # 第 1 轮的答案行：q0=0, a0=1, q1=2, a1=3
+
+    turns = _turns(db_session, tenant, session_id, answer_ordinal_of_current_turn)
+
+    assert [(turn.question, turn.answer) for turn in turns] == [("第 0 问", "第 0 答。")]
+
+
+def test_recent_turns_scopes_to_one_session_and_one_tenant(db_session: Session) -> None:
+    """别人的会话、别的租户都读不到东西（而不是读到别人的对话）。
+
+    两发合成一条：`session_id` 全局唯一，所以「跨租户」这一支今天靠 id 撞不上，但谓词不许
+    因此省掉——规矩 14 说的是**隔离键必须在谓词里**，不是「今天有没有用」。省掉之后如果将来
+    有人把会话挪租户（名册改写通路在册未做），历史就会串到别人的对话里。
+    """
+    tenant, owner = _seed(db_session)
+    other_tenant, other_user = _seed(db_session, "other")
+    mine = _open(db_session, tenant, owner)
+    theirs = _open(db_session, other_tenant, other_user)
+    before = _rounds(db_session, tenant, mine, 1)
+    _rounds(db_session, other_tenant, theirs, 1)
+
+    assert [
+        turn.question
+        for turn in recent_turns(
+            db_session, tenant_id=int(tenant.id), session_id=mine, before_ordinal=before
+        )
+    ] == ["第 0 问"]
+    assert (
+        recent_turns(
+            db_session, tenant_id=int(other_tenant.id), session_id=mine, before_ordinal=before
+        )
+        == ()
+    )
+    assert (
+        recent_turns(db_session, tenant_id=int(tenant.id), session_id=theirs, before_ordinal=before)
+        == ()
+    )

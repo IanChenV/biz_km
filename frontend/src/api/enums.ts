@@ -1,7 +1,7 @@
 // 后端枚举 value 的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
 //
 // 为什么手抄而不接 openapi codegen：本轮最承重的契约恰好不在 openapi 里（五帧、`done` 的 12 键、
-// `citations` 的 11 键、拒答六档、降级码十三档，schema 侧全是空白），codegen 只覆盖半张，
+// `citations` 的 11 键、拒答六档、降级码十五档，schema 侧全是空白），codegen 只覆盖半张，
 // 剩半张仍要手抄，于是变成「一份契约两种新鲜度」。漂移的风险改由一发跨语言闸来挡。
 //
 // 模板纪律（闸按此抽取，改格式等于让闸失明）：
@@ -65,7 +65,7 @@ export const MESSAGE_ROLES = ['user', 'assistant'] as const;
 export const REFUSAL_REASONS = ['no_relevant_sources', 'all_citations_dropped', 'context_overflow', 'model_exhausted', 'stream_aborted', 'tool_queries_unresolved'] as const;
 
 /** `src/kb/services/generation/outcome.py:GenerationCode`，喂 `done` 帧的 `degraded_codes`。 */
-export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped'] as const;
+export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped', 'history_dropped', 'history_truncated'] as const;
 
 /** `src/kb/services/retrieval/citations.py:DropReason`，喂 `POST /v1/search` 的 `data.dropped` 键。 */
 export const DROP_REASONS = ['missing', 'tenant_mismatch', 'chunk_inactive', 'version_inactive', 'document_deleted', 'acl_revoked', 'text_drift', 'row_unreadable'] as const;

@@ -75,6 +75,7 @@ from ..services.qanswer import (
     load_qa_session,
     next_ordinal,
     open_qa_session,
+    recent_turns,
     record_answer,
     record_question,
 )
@@ -307,6 +308,8 @@ def _run_turn(turn: _Turn) -> None:
     - `RelayHead` 排在 `answer()` **之前**：`meta` 帧必须早于任何正文，否则断流的客户端
       拿到一串没主的 delta。
     - `commit()` 排在 `RelayDone` **之前**：反过来就是「客户端查一条还没提交的会话」。
+    - 历史读排在 `next_ordinal` **之后**：反过来是在真 InnoDB 上给自己挖一条唯一约束撞号的路
+      （一致读视图会在拿锁之前建立，`FOR UPDATE` 挡不住它读到旧快照）。
 
     索引客户端在本线程里开（`borrowed_index_client`）——HTTP 依赖那一份早就关掉了。
     """
@@ -328,7 +331,7 @@ def _run_turn(turn: _Turn) -> None:
 
 
 def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
-    """会话行 → 问题行 → 首帧 → 生成 → 答案行 → 提交 → 终帧。"""
+    """会话行 → 取号 → 问题行 → 首帧 → 历史 → 生成 → 答案行 → 提交 → 终帧。"""
     session_id = (
         turn.session_id
         if turn.session_id is not None
@@ -351,6 +354,18 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
     )
     turn.relay.offer(RelayHead(session_id=session_id, message_id=question_id))
 
+    # 历史读**必须排在 `next_ordinal` 之后**（`rules/generation.md` 步 V 那句「锁是正确性来源」的
+    # 未写出前提：本事务在拿锁之前不得已经建立一致读视图）。把这一发挪到取号之前不会在替身级变红，
+    # 只会在真 MySQL 上让同一会话的并发问答撞 `uq_qa_message_session_ordinal`。
+    # 也排在 `RelayHead` 之后：多一条 SELECT 不该进首字节延迟。
+    # `before_ordinal=ordinal` 是「不含本轮那一问」的谓词——`record_question` 已经把它落进事务了。
+    history = recent_turns(
+        session,
+        tenant_id=turn.tenant_id,
+        session_id=session_id,
+        before_ordinal=ordinal,
+    )
+
     outcome = run_answer(
         turn.question,
         session=session,
@@ -358,6 +373,7 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
         embedder=turn.embedder,
         chat=turn.chat,
         profile=turn.profile,
+        history=history,
         principal_view=turn.principal_view,
         tenant_id=turn.tenant_id,
         config=RetrievalConfig.from_settings(turn.settings),

@@ -40,7 +40,7 @@ import httpx
 import openai
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.testclient import TestClient
@@ -551,6 +551,116 @@ def test_a_follow_up_reuses_the_session_and_walks_the_ordinals(tmp_path: Path) -
 
         assert world.counts() == (1, 4)
         assert [row[2] for row in world.rows()] == [0, 1, 2, 3]
+
+
+def test_a_follow_up_prompt_carries_the_earlier_turn_as_a_message_pair(tmp_path: Path) -> None:
+    """接线贯通性的最后一格：端点真把读回的历史交给了模型。
+
+    `recent_turns` 有七发用例、`build_prompt` 那一族有十几发，**都不碰这一格**——`chat.py` 里
+    漏写 `history=history` 是完全合法的 Python，症状是「界面永远记不住上一句」而全库测试一字
+    不红。这条正是用户报的那件缺陷（「两个问题的关联性没有」）在替身级的唯一锚。
+
+    断在开流那一刻的 messages 上：从端点到上游之间还隔着 `answer()` 与 `complete()` 两处默认值
+    `()`，任一处漏传都到不了模型，而 `done` 帧一个字都不会变。
+    """
+    with build_world(tmp_path) as world:
+        world.arm(0, 1)
+        assert world.chat is not None
+        first = frame_of(frames_of(world.post(question="上限是多少")), "meta")
+        session_id = int(first["session_id"])
+        world.post(question="那超了怎么办", session_id=session_id)
+
+        # 首轮没有历史可回灌：多出来的那两条只能属于「第二轮看得见第一轮」这件事
+        assert [message.role.value for message in world.chat.calls[0][1]] == ["system", "user"]
+
+        follow_up = world.chat.calls[1][1]
+        assert [message.role.value for message in follow_up] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        # 历史那一对取自库里那两行，不是本轮现攒：问句逐字相等，答句带着上一轮的正文
+        assert follow_up[1].content == "上限是多少"
+        assert "发票原件" in follow_up[2].content
+        # 上一轮的角标在归一化时被剥掉（`prompt.py` 口径 3）——那些编号在本轮没有指代对象，
+        # 留着就是让模型照着不存在的来源抄
+        assert "[1]" not in follow_up[2].content
+        assert "那超了怎么办" in follow_up[3].content
+
+
+def test_a_dirty_role_ends_the_stream_with_a_conflict_frame_and_a_200(
+    tmp_path: Path,
+) -> None:
+    """库里那一行 `role` 认不出时：409 只能以 `error` 帧收场，HTTP 恒 200。
+
+    这是全仓第一发**到不了信封**的 409，成因是次序而不是判定：历史读排在取号与首帧之后
+    （`chat.py` 的那段注释给的排序理由），队列先进先出 ⇒ 端点 `_await_head` 永远先放行
+    `RelayHead`，响应体已经开始，那时改不了状态码。所以「409 ⇒ 状态码是 409」这条直觉
+    在本端点不成立，客户端只能读帧里的 `code`；按状态码判失败的网关也数不到这一族。
+
+    两格附带的事实各挡一种写歪：
+    - **不产出 `done` 帧**（把 409 静默降级成「答完了但没历史」是这一族最坏的坏法）；
+    - **账不变**（问题行随那次 rollback 一起消失，会话仍是一问一答）——否则每一发失败都在
+      库里留一条有问无答的行，而孤儿恰好是历史读**跳过**的形状，脏值于是会被自己冲刷掉。
+    """
+    with build_world(tmp_path) as world:
+        world.arm(0)
+        session_id = int(frame_of(frames_of(world.post()), "meta")["session_id"])
+
+        # 手改库里那一行，绕开 ORM 直接写成员外的值（规矩 11 的现实形状：`mysql.ENUM` 静默折空串、
+        # SQLite 行加载期抛裸 LookupError，两种引擎上「脏」都不是我们能靠写入端避免的）
+        with world.factory() as dirty:
+            dirty.execute(
+                update(QaMessage)
+                .where(QaMessage.session_id == session_id, QaMessage.ordinal == 1)
+                .values(role="robot")
+            )
+            dirty.commit()
+
+        response = world.post(session_id=session_id)
+        # 这一行是本发存在的理由：409 在这里**不是**状态码
+        assert response.status_code == 200
+        frames = frames_of(response)
+        assert [name for name, _data in frames] == ["meta", "error"]
+        assert frame_of(frames, "error")["code"] == "conflict"
+        # 脏值不外发（同族口径：列名与坐标进 message，值两处都不带——这一位点没有 detail 的读者）
+        assert "robot" not in str(frames)
+        assert world.counts() == (1, 2)
+
+
+def test_the_boundary_still_excludes_this_turn_when_the_row_window_is_full(
+    tmp_path: Path,
+) -> None:
+    """第七问带回的是**前六轮**，最旧那一问仍在里面。
+
+    `recent_turns` 的 `before_ordinal` 若写成 `ordinal + 1`（把本轮那一问读进窗口），前六轮上
+    **看不出来**：那一行有问无答，配对那一步本来就会跳过它（变异复验 W2 就是这么存活的，
+    2026-12-18）。差别只在行数溢出 `HISTORY_MAX_TURNS * 2` 那道 limit 时才现形——第七问时库里
+    13 行，多读进来的那一行把最旧的问句挤出窗口，于是它配对成的那一轮整个不见了，症状是
+    「问到第七句忽然不记得第一句」且零报错。这正是 `records.py` 口径 3 那句「不能靠孤儿跳过
+    兜住」的可观测形状。
+
+    断的是**内容身份**而不是条数：条数在任何少一轮的截法下都会差一，而「少的是哪一轮」才指得动
+    旋钮。`counts()` 那一格是正对照，挡「压根没落够六轮」使上面那条变成恒真。
+    """
+    questions = tuple(f"第 {n} 问：报销要什么材料" for n in range(1, 8))
+    with build_world(tmp_path) as world:
+        assert world.chat is not None
+        world.arm(0, 1)
+        session_id = int(
+            frame_of(frames_of(world.post(question=questions[0])), "meta")["session_id"]
+        )
+        for question in questions[1:]:
+            frames_of(world.post(question=question, session_id=session_id))
+
+        assert world.counts() == (1, 14)
+        carried = [
+            message.content
+            for message in world.chat.calls[-1][1][:-1]
+            if message.role.value == "user"
+        ]
+        assert carried == list(questions[:6])
 
 
 def test_the_two_rows_are_committed_before_the_terminal_frame(tmp_path: Path) -> None:

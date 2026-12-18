@@ -35,6 +35,7 @@ from kb.services.generation import (
     answer,
 )
 from kb.services.generation.outcome import PRODUCED_COLUMNS
+from kb.services.generation.prompt import PriorTurn
 from kb.services.retrieval.citations import text_digest
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.errors import RetrievalUnavailableError
@@ -259,6 +260,112 @@ def test_the_prompt_hands_the_model_the_rows_the_citations_point_at(db_session: 
 
 
 # ------------------------------------------------------------------ 拒答分支表
+
+
+def test_a_prior_turn_reaches_the_model_as_its_own_pair_of_messages(
+    db_session: Session,
+) -> None:
+    """记忆甲的贯通性：读回来的那一轮以**两条真消息**进模型，并落在本轮问题之前。
+
+    断在开流那一刻的 messages 上（与上面那条同法）：`answer()` 到 `build_prompt()` 之间隔着
+    `complete()`，中间任何一处漏传参都是默认值 `()`，测试若只断 `build_prompt` 自己会全绿
+    而线上一个字的历史都没给——那正是本轮立项要修的形状。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("八百元 [1]。")]]})
+    history = (PriorTurn(question="报销上限多少", answer="上限是八百元。"),)
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker(), history=history)
+    _, messages = chat.calls[0]
+
+    assert [message.role.value for message in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert messages[1].content == "报销上限多少"
+    assert messages[2].content == "上限是八百元。"
+    assert messages[3].content == QUESTION
+    # 给到了历史就不该有留痕：`history_dropped` 只在真丢了那一轮时发
+    assert outcome.degraded_codes == ()
+
+
+def test_the_prompt_without_history_is_byte_identical_to_the_lane_before_it(
+    db_session: Session,
+) -> None:
+    """不传历史时提示形状必须与加这一族之前**逐字节相同**（默认形状守恒）。
+
+    这一发的价值不在「历史为空也能跑」，而在挡住「装配处顺手往 system 里加一句历史说明」——
+    那会让每一发问答的提示都变，而 `make test` 里没有别的用例会注意到。断的是消息条数与
+    逐条正文，不是估算 token：后者会随指令文案变，而这条要挡的恰恰是文案之外的形状改动。
+    """
+    world = _plant(db_session)
+    bare = ChatStub({PRIMARY: [[ChatChunk("按制度走 [1]。")]]})
+    empty = ChatStub({PRIMARY: [[ChatChunk("按制度走 [1]。")]]})
+
+    _answer(db_session, world, chat=bare, reranker=identity_reranker())
+    _answer(db_session, world, chat=empty, reranker=identity_reranker(), history=())
+
+    assert [(message.role.value, message.content) for message in empty.calls[0][1]] == [
+        (message.role.value, message.content) for message in bare.calls[0][1]
+    ]
+    assert [message.role.value for message in bare.calls[0][1]] == ["system", "user"]
+
+
+def test_a_history_turn_that_could_not_fit_is_said_on_the_answer(
+    db_session: Session,
+) -> None:
+    """历史被挤掉必须在 `degraded_codes` 里留痕，且**不顶替** `context_shrunk`。
+
+    「关联性为 0」是用户报的症状，而它在库里的唯一去处就是这一格。没有码，替身级全绿与线上
+    从未回灌历史是同一个读数。预算取 `TIGHT_BUDGET`（装得下第一条来源、装不下别的），
+    历史给一条超长答案——截半兜底在余量不足 `_HISTORY_CLIP_TOKENS` 时按丢弃处理，
+    于是这一发的读数应当只有 `history_dropped`。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("按制度走 [1]。")]]})
+    history = (PriorTurn(question="上一问", answer="很长的旧答案。" * 900),)
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        profile=_profile(budget=TIGHT_BUDGET),
+        reranker=identity_reranker(),
+        history=history,
+    )
+
+    assert "history_dropped" in outcome.degraded_codes
+    assert "history_truncated" not in outcome.degraded_codes
+
+
+def test_a_clipped_history_turn_reports_the_clip_and_not_the_drop(
+    db_session: Session,
+) -> None:
+    """截半进场那一支必须发 `history_truncated` 而**不发** `history_dropped`。
+
+    上一发只断丢弃码，于是「截半码有没有人发」在全仓零证据（变异复验 C1：把两枚并成一枚
+    `history_dropped`，两发现有的用例逐字绿，2026-12-18）。合并的代价是丢旋钮——丢弃指向
+    `HISTORY_MAX_TURNS` 与 `_HISTORY_TOKEN_CAP`，截半指向 `_HISTORY_CLIP_TOKENS`，而规矩 10
+    要的是「码能指出该动哪个旋钮」。
+
+    断的不只是码：还要模型**真收到了半截正文**——若「截半」实为「截成空」，两枚码的读数
+    与上一发完全相同，而那恰恰是这一支该被分开的原因。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("按制度走 [1]。")]]})
+    long_answer = "很长的旧答案。" * 900
+    history = (PriorTurn(question="上一问", answer=long_answer),)
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker(), history=history)
+    _, messages = chat.calls[0]
+
+    assert "history_truncated" in outcome.degraded_codes
+    assert "history_dropped" not in outcome.degraded_codes
+    assistant = next(message for message in messages if message.role.value == "assistant")
+    assert assistant.content.startswith("很长的旧答案。")
+    assert len(assistant.content) < len(long_answer)
 
 
 def test_an_empty_recall_refuses_without_burning_a_model_call(db_session: Session) -> None:

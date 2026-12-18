@@ -58,7 +58,7 @@ from .outcome import RefusalReason
 from .prompt import refusal_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Sequence
 
     from sqlalchemy.orm import Session
 
@@ -73,6 +73,8 @@ if TYPE_CHECKING:
     from kb.services.retrieval.config import RetrievalConfig
     from kb.services.retrieval.principals import PrincipalView
     from kb.services.retrieval.rerank import Reranker
+
+    from .prompt import PriorTurn
 
 
 def answer(
@@ -93,6 +95,7 @@ def answer(
     breaker: CircuitBreaker | None = None,
     kb_ids: Iterable[int] = (),
     exclude_document_ids: Iterable[int] = (),
+    history: Sequence[PriorTurn] = (),
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
@@ -201,6 +204,7 @@ def answer(
         retry=retry,
         timeout=timeout,
         started_at=started,
+        history=history,
         prefilled_codes=codes,
         breaker=breaker,
         clock=clock,

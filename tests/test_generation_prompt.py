@@ -25,6 +25,9 @@ from kb.services.generation.outcome import RefusalReason
 from kb.services.generation.prompt import (
     _FACTS_HEADING,
     _FRAMING_TOKENS,
+    _HISTORY_CLIP_TOKENS,
+    _HISTORY_TOKEN_CAP,
+    PriorTurn,
     build_prompt,
     dangling_markers,
     fact_line,
@@ -531,3 +534,355 @@ def test_a_blank_fact_is_refused_rather_than_rendered_as_an_empty_bullet(blank: 
     """
     with pytest.raises(ValueError, match="空白串"):
         build_prompt("报销时限", [_source()], budget=_WIDE_ENOUGH, facts=("限额 1000 元", blank))
+
+
+# --------------------------------------------------------------------------- 历史（记忆甲）
+#
+# 这一族问的不是「历史渲染得好不好看」，而是四件写歪了**不报错**的事：
+# 历史被塞进 system 文本（模型会把上一轮的来源当本轮来源引）、旧答案的角标原样进提示
+# （`citation_marker_dangling` 从此报假警）、历史挤掉第一条来源（`context_overflow` 把成因
+# 说成「你的问题太长」）、历史被丢掉而零留痕。每条各钉一发。
+
+
+def _turn(index: int, *, pad: str = "") -> PriorTurn:
+    return PriorTurn(question=f"第 {index} 问{pad}", answer=f"第 {index} 答{pad}。")
+
+
+def _turn_cost(turn: PriorTurn) -> int:
+    """一轮历史的计费：**只有两段正文**，角色标记与边界不另计。
+
+    与 `_cost` 对来源的做法同源（按最终进消息的那段文本估），不 import 实现里的私有函数——
+    否则「漏算一段」时辅助函数跟着一起漏，用例照绿。
+    """
+    return estimate_token_count(turn.question) + estimate_token_count(turn.answer)
+
+
+def test_history_turns_become_real_messages_between_the_system_and_the_question() -> None:
+    """历史是**多轮消息**，不是 system 文本里的一段转述。
+
+    塞进 system 的后果不报错：`_INSTRUCTION` 说的是「只能依据下面给出的编号来源作答」，
+    把上一轮答案放进同一段，模型会把上一轮的 `[1]` 当本轮来源引，而本轮的来源集里那条是
+    另一份正文。角色序（SYSTEM → 旧问 → 旧答 → … → 本轮 USER）因此是结构断言。
+    """
+    history = (_turn(1), _turn(2))
+
+    plan = build_prompt("那报销要几天", [_source()], budget=_WIDE_ENOUGH, history=history)
+
+    assert [message.role.value for message in plan.messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+    ]
+    assert [message.content for message in plan.messages][1:] == [
+        history[0].question,
+        history[0].answer,
+        history[1].question,
+        history[1].answer,
+        "那报销要几天",
+    ]
+
+
+def test_an_empty_history_leaves_the_prompt_byte_identical() -> None:
+    """不带历史时**逐字节等于现状**：新参不许扰动既有装配（`facts` 当年同判据）。
+
+    这一条是「先加通道再谈口径」的护栏：如果实现把历史段标题无条件拼进 system 文本，
+    或者给 `messages` 多加一条空消息，全库既有用例不会红（它们不数消息条数的内容），
+    而每一次问答的 `tokens_input` 会静默变大。
+    """
+    without = build_prompt("报销时限", [_source()], budget=_WIDE_ENOUGH)
+    with_empty = build_prompt("报销时限", [_source()], budget=_WIDE_ENOUGH, history=())
+
+    assert with_empty.messages == without.messages
+    assert with_empty.estimated_tokens == without.estimated_tokens
+    assert with_empty.dropped_history == 0
+    assert with_empty.history == ()
+
+
+def test_the_oldest_history_turn_gives_way_first() -> None:
+    """让位次序是**从最旧开始丢**，与来源的「丢尾段」同取向而方向相反。
+
+    方向相反是因为两族的价值序不同：来源按相关性降序进来（第 1 条最相关），历史按时间
+    升序进来（最后一条最新）。丢掉最近那一轮，用户立刻看见「我刚说的话它不认」，
+    而丢掉最早一轮通常无损。实现若复用来源那一段循环的写法（从尾部丢），这条当场红。
+    """
+    history = tuple(_turn(index) for index in range(1, 5))
+    fixed = _fixed("那报销要几天")
+    budget = fixed + _turn_cost(history[-1]) + 1
+
+    plan = build_prompt("那报销要几天", (), budget=budget, facts=(), history=history)
+
+    assert plan.dropped_history == 3
+    assert [message.content for message in plan.messages][1:-1] == [
+        history[-1].question,
+        history[-1].answer,
+    ]
+
+
+def test_history_is_charged_into_the_same_estimate_as_everything_else() -> None:
+    """`estimated_tokens` 等于**全部消息逐条估相加**，历史不得在账外。
+
+    那个值是 `complete.py` 交给 `qa_message.tokens_input` 的唯一估算读数。漏计历史的实现
+    在生产上是「每轮白烧一段上游而账面说没烧」，在诊断上是「预算明明没超却被拒成
+    `context_overflow`」——后者会让人去调 `chat_token_budget`，而真因是没进账。
+    """
+    history = tuple(_turn(index) for index in range(1, 4))
+
+    plan = build_prompt("那报销要几天", [_source()], budget=_WIDE_ENOUGH, history=history)
+
+    assert plan.estimated_tokens == sum(
+        estimate_token_count(message.content) for message in plan.messages
+    )
+    assert (
+        plan.estimated_tokens
+        > build_prompt("那报销要几天", [_source()], budget=_WIDE_ENOUGH).estimated_tokens
+    )
+
+
+def test_history_never_makes_the_question_look_too_long() -> None:
+    """`overflow` 只看「指令 + 问题」，与历史无关（口径 5 那条同族判据）。
+
+    把历史计进 `fixed` 的形状是永远说得通、永远错的拒答：「这个问题太长，请精简后重问」
+    ——用户精简不了我们的历史段，而真正超限的那段文本是我们自己拼进去的。
+    """
+    question = "报销时限"
+    heavy = tuple(_turn(index, pad="很长" * 120) for index in range(1, 9))
+    budget = _fixed(question) + 8
+
+    assert build_prompt(question, [_source()], budget=budget, history=heavy).overflow is False
+    assert build_prompt(question, [_source()], budget=budget).overflow is False
+
+
+def test_history_cannot_steal_the_first_source_slot() -> None:
+    """历史是最后一条 lane，且**首条来源永不让位**（口径 5 的反面那一段照抄给历史）。
+
+    反过来的形状是真事故：历史吃掉头条来源的位置 → `has_sources` 为假 → 拒成
+    `context_overflow`，用户被要求精简问题，而超预算的是我们自己读回来的旧消息。
+
+    **预算必须落在边际上。** 本条第一版给的是等式预算（`fixed + 首条来源 + 一整轮历史`），
+    那一版对「`history_room` 里漏减 `reserve`」是**盲的**（变异复验 H2 存活，2026-12-18）：
+    一轮历史本来就装得下，两种实现读数逐字相同。改成「装得下两轮、装不下三轮」才有牙——
+    摘掉预留后第三轮会挤进来，首条来源被挤光且 `dropped_history` 归零，两侧同时红。
+    """
+    sources = (_source(), _source(chunk_id=102, text="第二条来源的正文，比第一条长一些。"))
+    turns = tuple(_turn(index) for index in range(1, 4))
+    cost = _turn_cost(turns[0])
+    assert {_turn_cost(turn) for turn in turns} == {cost}
+    budget = _fixed("那报销要几天") + _cost(sources[0], 1) + 2 * cost
+
+    plan = build_prompt("那报销要几天", sources, budget=budget, history=turns)
+
+    assert [source.number for source in plan.sources] == [1]
+    assert plan.dropped_count == 1
+    assert plan.dropped_history == 1
+
+
+def test_history_is_capped_by_its_own_lane_even_when_the_budget_is_slack() -> None:
+    """历史上限是**自己的 lane**，不靠剩余预算兜：预算再宽也不把整段会话灌进提示。
+
+    两条理由，都不报错：(1) 与来源争位的不是预算而是**注意力**——几十轮旧消息会把本轮
+    来源挤成背景；(2) `chat_token_budget` 是 `max_context_tokens - max_output_tokens`，
+    一个宽档位的 slack 可能到几千 token，全给历史就把检索段压成一句「装不下」。
+    因此判据是「超出上限的那些条数**被点名**（`dropped_history`）而不是静默丢」，
+    且丢历史不许顶替丢来源：同一发里 `dropped_count` 必须仍为 0。
+
+    **前三句挡不住「摘掉 lane 上限」这一发**：它们在数**条数**，而条数恒等式
+    `kept // 2 + dropped_history == 12` 对任何截法都成立（变异复验 H4 存活，2026-12-18：
+    把 `min(_HISTORY_TOKEN_CAP, …)` 摘掉后它只从「保留 2 轮」变成「保留 5 轮」，
+    两条断言依旧绿）。上限是 token 而不是轮数，判据就得按 token 记。
+    """
+    roomy = tuple(_turn(index, pad="补充说明" * 90) for index in range(1, 13))
+
+    plan = build_prompt("那报销要几天", [_source()], budget=_WIDE_ENOUGH, history=roomy)
+
+    assert plan.dropped_history > 0
+    assert plan.dropped_count == 0
+    kept = len(plan.messages) - 2
+    assert kept // 2 + plan.dropped_history == 12
+    assert sum(_turn_cost(turn) for turn in plan.history) <= _HISTORY_TOKEN_CAP
+
+
+def test_a_previous_answers_markers_are_stripped_before_the_prompt_sees_them() -> None:
+    """旧答案里的 `[1]` 指向的是**上一轮**的来源集，原样进提示就是让模型抄一个必然越界的编号。
+
+    不剥的后果是 `citation_marker_dangling` 报假警（规矩 10 那一族：一个码指向两个成因，
+    运维既可能去查引用闸也可能去改模型，而真因是历史渲染）。判据取结构而不是文本观感：
+    剥完之后整段历史消息里不再出现「方括号加一至三位数字」那种角标形状。
+    """
+    turn = PriorTurn(question="报销要什么", answer="要发票原件 [1]，审批单两份 [2]。")
+
+    plan = build_prompt("那几天到账", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    rendered = plan.messages[2].content
+    assert dangling_markers(rendered, 0) == ()
+    assert "发票原件" in rendered and "审批单两份" in rendered
+
+
+def test_a_previous_question_keeps_its_own_brackets() -> None:
+    r"""剥的是**模型写的答案**，不是用户的问题。
+
+    用户真会问「[3] 号文件说什么」。裁问题正文是口径 1 那句「把问题截半再问」的近亲——
+    历史那一段是上一轮的问题原文，改掉它就是让模型看到的上下文与用户当年说的不是同一句。
+    """
+    turn = PriorTurn(question="制度 [3] 是什么", answer="指第三条。")
+
+    plan = build_prompt("那它修订过吗", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    assert plan.messages[1].content == "制度 [3] 是什么"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["第一轮", b"turn", {"question": "问", "answer": "答"}, ("问", "答"), (None,)],
+)
+def test_history_that_is_not_a_sequence_of_turns_is_refused(bad: object) -> None:
+    """形状闸与 `_normalize_facts` 同族：`history="第一轮"` 的读法是「每字符一轮」。
+
+    放过去会得到若干条内容为单字符的 user/assistant 消息，白烧预算而 `dropped_history`
+    可能一格都不发。元组里塞裸 `(问, 答)` 也在射程内——那正是「实现改了返回类型而调用方
+    没跟上」时最省事的一种写法，它读起来完全正常，只在渲染成 `-` 时露馅。
+    """
+    with pytest.raises(ValueError, match="历史"):
+        build_prompt("报销时限", [_source()], budget=_WIDE_ENOUGH, history=bad)
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\n", "　"])
+def test_a_blank_half_turn_is_refused_rather_than_rendered(blank: str) -> None:
+    """空的一问与空的一答都拒：渲染出来是一条**没有内容的消息**。
+
+    上游对「一条空的 assistant 消息」的读法是「上一轮没答出来」，于是模型会自己补一句
+    看起来像答案的话——那正是无来源编造的入口。`qa_message.content` 是 NOT NULL，
+    所以到场只有两种成因（绕过写端的手改、读端漏判），两种都该点名而不是发出去。
+    """
+    with pytest.raises(ValueError, match="空白"):
+        build_prompt(
+            "报销时限",
+            [_source()],
+            budget=_WIDE_ENOUGH,
+            history=(PriorTurn(question="正常一问", answer=blank),),
+        )
+
+
+def test_an_overlong_previous_turn_is_clipped_instead_of_vanishing() -> None:
+    """一条**比整条 lane 还长**的旧答案必须截半进场，而不是让历史段整体归零。
+
+    这是 2026-12-18 现量否证出来的形状：原实现只有「整轮装得下才收」一条分支，扫参读数是
+    「上一轮答案 ≥ 900 估算 token ⇒ 保留 0 轮、`dropped_history` 报满」。带引用的答案正文
+    常态就在那条线以上，于是「加了记忆」与「没有记忆」在 API 面上逐字相同——只在
+    `degraded_codes` 里留一行，而用户投诉的恰好是「两个问题的关联性为 0」。
+    判据取结构：历史段非空、正文变短、**留下「被截过」的形状**、问题一字未动。
+    最后一条不抄标记的字面值——`endswith(_HISTORY_CLIP_MARK)` 在标记被改成空串时恒真
+    （变异复验 H7 就是这么存活的，2026-12-18），而「静默截尾」恰恰是那一发的坏法。
+    改判「渲染结果不是原文的一段前缀」：去掉标记它就与原文前缀逐字相同，模型看不出少了半截。
+    """
+    long_answer = "报销标准的第一段。" * 600
+    turn = PriorTurn(question="差旅报销标准是什么", answer=long_answer)
+
+    plan = build_prompt("那上限呢", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    assert len(plan.history) == 1
+    assert plan.clipped_history == 1
+    assert plan.dropped_history == 0
+    rendered = plan.messages[2].content
+    assert len(rendered) < len(long_answer)
+    assert rendered != long_answer[: len(rendered)]
+    assert plan.messages[1].content == turn.question
+
+
+def test_the_clip_keeps_the_head_of_the_answer_and_the_question_whole() -> None:
+    """截的是**尾部**：旧答案的开头是结论所在，且必须是原文前缀而不是改写。
+
+    截半与「换成一句转述」的区别就在这一发：转述需要一个摘要器，而摘要器是第二个真值源
+    （它在模型之外再模型一次）。这里只许丢字节。
+    """
+    head = "第一条结论：八百元。"
+    answer = head + "补充说明。" * 900
+    turn = PriorTurn(question="报销上限多少", answer=answer)
+
+    plan = build_prompt("那外币呢", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    rendered = plan.history[0].answer
+    assert rendered.startswith(head)
+    assert plan.history[0].question == turn.question
+
+
+def test_a_turn_that_fits_whole_is_never_clipped() -> None:
+    """截半是**兜底**而不是默认：装得下就原样进，`clipped_history` 恒 0。
+
+    否则「留痕」会变成噪声，而 `history_truncated` 与 `context_shrunk` 一样必须是真事件。
+    """
+    answer = "八百元，需要发票。"
+    turn = PriorTurn(question="报销上限多少", answer=answer)
+
+    plan = build_prompt("那外币呢", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    assert plan.clipped_history == 0
+    assert plan.history[0].answer == answer
+    assert plan.dropped_history == 0
+
+
+def test_the_clipped_turn_stays_inside_its_own_ceiling_and_the_budget() -> None:
+    """兜底那一轮有自己的天花板（`_HISTORY_CLIP_TOKENS`），且不越总预算。
+
+    「保底一轮」若无上界，就等于把口径 6 那句「预算宽裕时也不把整段会话灌进提示」从后门放回去：
+    一条两万字的旧答案会占满整块 lane，把来源挤到只剩头条那条预留。
+    """
+    turn = PriorTurn(question="报销标准", answer="标准如下。" * 20000)
+
+    plan = build_prompt("那上限呢", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    assert len(plan.history) == 1
+    clip_cost = estimate_token_count(plan.history[0].question) + estimate_token_count(
+        plan.history[0].answer
+    )
+    assert clip_cost <= min(_HISTORY_CLIP_TOKENS, _WIDE_ENOUGH)
+    assert plan.estimated_tokens <= _WIDE_ENOUGH
+
+
+def test_the_clip_still_loses_every_marker_of_the_dropped_tail() -> None:
+    r"""先剥角标再截尾，次序反过来会把省略号前的半个编号留在正文里。
+
+    截尾点落在 `[12]` 中间时，留下的 `[1` 不匹配 `\[(\d{1,3})\]`，于是 `dangling_markers`
+    看不见它，而模型会把残缺的方括号照抄进本轮答案。判据取「整段渲染后无角标形状」。
+    """
+    answer = "".join(f"第 {index} 条依据 [1]。" for index in range(2000))
+    turn = PriorTurn(question="报销依据是什么", answer=answer)
+
+    plan = build_prompt("那外币呢", [_source()], budget=_WIDE_ENOUGH, history=(turn,))
+
+    assert plan.clipped_history == 1
+    assert dangling_markers(plan.messages[2].content, 0) == ()
+
+
+def test_the_clip_never_steals_the_first_source_slot() -> None:
+    """截半进场仍然排在首条来源的预留之后——lane 次序不因加了兜底分支而改。
+
+    这一发与 `test_history_cannot_steal_the_first_source_slot` 同族，但预算卡得更死：
+    整轮装不下、截半也只装得下很少，此时不许出现「头条来源没了而半截旧答案在场」。
+    """
+    turn = PriorTurn(question="报销标准", answer="标准如下。" * 900)
+    sources = (_source(), _source(chunk_id=102, text="第二条来源的正文。"))
+    budget = _fixed("那上限呢") + _cost(sources[0], 1)
+
+    plan = build_prompt("那上限呢", sources, budget=budget, history=(turn,))
+
+    assert [source.number for source in plan.sources] == [1]
+    assert plan.dropped_count == 1
+
+
+def test_a_history_that_cannot_meet_the_floor_is_dropped_rather_than_clipped_to_stumps() -> None:
+    """预算紧到连兜底尺寸都装不下时，丢整轮而不是留几十字——后者既不通顺也不省预算。
+
+    截到只剩「报销」两字的旧答案对模型是噪声，而 `history_truncated` 会被读成「我们给了上下文」。
+    这一发同时钉住 `dropped_history` 仍被点名（规矩 10：丢了要说，别说成截了）。
+    """
+    turn = PriorTurn(question="报销标准", answer="标准如下。" * 900)
+    budget = _fixed("那上限呢") + _HISTORY_CLIP_TOKENS - 1
+
+    plan = build_prompt("那上限呢", (), budget=budget, history=(turn,))
+
+    assert plan.history == ()
+    assert plan.clipped_history == 0
+    assert plan.dropped_history == 1

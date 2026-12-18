@@ -207,3 +207,82 @@ key**，见 `.claude/rules/model-access.md`——换端点后**只重认了其�
   （`api/chat.py` 的 `load_qa_session` 在起答案线程之前就把越权判掉），按本轮「只测不修」的裁决
   只记账；它是一条**未爆的代价**——将来有别的路径（后台重放、P8 机器人入口）把会话 id 直接喂进结算，
   「一个外人 id 就能让真主那一发卡住」就从纸面担忧变成可用形状。谓词该往哪儿挪是独立裁决。
+
+### 会话历史回灌与两枚历史降级码（P8 第一轮，2026-12-18）
+
+补的是用户报的那条缺陷（「两个问题的关联性没有」）。三份文件各占一层，**别把它们的判据混用**：
+`services/qanswer/records.py:recent_turns` 只管「库里那一串配对成不成轮」，
+`services/generation/prompt.py` 口径 6 只管「这串在预算里占哪一块」，
+`api/chat.py` 只管「读到的那一串有没有真的交给生成链」。全链的常量现量：
+`HISTORY_MAX_TURNS = 6`、`_HISTORY_TOKEN_CAP = 1600`、`_HISTORY_CLIP_TOKENS = 1200`。
+
+下面只写跨层那一面，各模块 docstring 里的五条/六条连带不重述。
+
+- **接线那一格只有 HTTP 档能证**（本轮最承重的一条）。`recent_turns` 有七发用例、`build_prompt`
+  那一族有十几发，**没有一发碰到 `chat.py`**：那里漏写 `history=history` 是完全合法的 Python，
+  两处下游默认值都是 `()`，症状是「界面永远记不住上一句」而全库一字不红。
+  锚是 `tests/test_api_chat.py::test_a_follow_up_prompt_carries_the_earlier_turn_as_a_message_pair`
+  ——断在开流那一刻的 messages 序列上（`["system","user","assistant","user"]`），不是断 `done` 帧：
+  帧形在漏传时逐字不变。变异锚 W1（删掉那个关键字参）当场红。
+- **两枚降级码不合并**：`dropped_history` → `history_dropped`、`clipped_history` → `history_truncated`
+  （`complete.py`）。理由是**旋钮相反**——前者动轮数/lane 上限，后者动截半额度；合成一枚就失去了
+  「该动哪个旋钮」（规矩 10）。码序互换那一发变异（C2）红。互不顶替还有一层：
+  截半发生时的答案质量损失是「少了后半段」，丢弃是「整轮没有」，看板把两者数成一列会低估
+  加宽 `_HISTORY_TOKEN_CAP` 的收益。
+- **剥旧答案的角标必须排在截尾之前**（`prompt.py` 口径 6 的「其一」排在「其四」之前；剥这个动作本身是
+  口径 3「编号与 `[n]` 同源」的兑现）。反了以后截出来那半截
+  尾巴上正带着 `[1]`，而那个编号在本轮没有指代对象——留着就是让模型照着不存在的来源抄。
+  两发各钉一侧：`test_a_previous_answers_markers_are_stripped_before_the_prompt_sees_them`（替身级
+  正向）与 `test_the_clip_still_loses_every_marker_of_the_dropped_tail`（截掉的那一段不留残角标）。
+- **`reserve` 为什么算在 `history_room` 里**：`history_room = min(_HISTORY_TOKEN_CAP, budget - fixed -
+  reserve - facts_cost)`。头条来源那一格（`source_block(citations[0], 1)`）是先算成本后**预留**的，
+  把它排进历史那一步的减法里，`spent + reserve ≤ budget` 就**结构上**成立，于是「历史挤掉首条来源」
+  不需要额外分支去挡——`test_history_cannot_steal_the_first_source_slot` 与
+  `test_the_clip_never_steals_the_first_source_slot` 各证一侧（丢弃档与截半档）。把 `reserve`
+  从减法里摘掉仍然全绿，那是这一族最贵的静默。
+- **等式预算杀不掉变异，只有顺序能**：`history_room` 是一个减法式，任意交换被减数的位置读数不变，
+  所以「事实先算还是历史先算」这类写歪**不能靠断言数值**抓，只能靠断**结果**（谁在场谁不在场、
+  头条槽位保不保）。`test_the_oldest_history_turn_gives_way_first` 与
+  `test_history_is_capped_by_its_own_lane_even_when_the_budget_is_slack` 都是结果断言而不是等式断言，
+  这是刻意的，别「顺手」改成算式的对拍。
+- **`recent_turns` 的 R2 变异今天是等价的，别把「绿」读成「有锚」**：把保最新
+  （`turns[-HISTORY_MAX_TURNS:]`）改成保最旧（`turns[:HISTORY_MAX_TURNS]`）**不红**——因为 SQL 已经
+  `limit HISTORY_MAX_TURNS * 2` 且降序取行，配对后最多正好 6 轮，两个切片在可达输入上同值。
+  **失效条件点名清楚**：哪天把那个 `limit` 加宽、或让摘要通路（L1 在册）自己攒轮次，承重点就从
+  SQL 挪回了切片，而那一格今天无人看守。同理 R6（改升序）红、R1（`<` 写成 `<=`）红、
+  R3（去 tenant 谓词）红、R5（去 `cast`）红。整族复跑读数（2026-12-18，量具在 `/tmp` 不入库）：
+  20 发变异、存活 **1** 发（就是 R2）。
+- **`before_ordinal` 的 off-by-one 只有一发用例看得见，而那发守的是别的形状**（本节此前写「W2 存活」，
+  2026-12-18 复跑否证，按现量改口）：把端点传的 `before_ordinal=ordinal` 改成 `ordinal + 1`
+  （含进本轮那一问）会被
+  `tests/test_api_chat.py::test_the_boundary_still_excludes_this_turn_when_the_row_window_is_full`
+  抓到——**只有**在行窗口装满时它才露出来：`limit HISTORY_MAX_TURNS * 2` 是降序取行，多含一行就把最旧
+  那一行挤出去，于是 `carried` 少一轮。常规长度的会话上本轮那一问「有问无答」，配对那一步本来就跳过它，
+  两种写法逐字同值。所以口径 3 那句「严格早于，不靠孤儿跳过兜住」**有用例但用例很窄**，
+  它挂在「窗口满」这一格上而不是挂在边界语义上。L1（落库之后才触发摘要）那一格会让它变成真 bug：
+  模型会把自己刚说过的那一句当成上一轮历史，表现是越答越像复读——那时补一发直接断边界的用例。
+- **孤儿那一支的第 5 点必须用「连续两个答案」造现场**：单发孤儿答案时两种写法等价（`pending`
+  之后不再被任何人读），只有 R7 那一发（连续两个答案配成空问）才见红。别把用例简化成一发孤儿。
+- **这一族的真上游量具只证「差额」不证「额度」**：`tests/test_api_chat_server.py` 的
+  `test_the_same_question_costs_more_once_a_previous_turn_is_included` 断的是带回灌后
+  `usage.input_tokens` 变大，`test_an_overlong_previous_turn_reports_a_code_and_still_answers`
+  断的是截半码在场且**仍然答出来**。两个数都不是容量结论（本机 standalone 与本机模型通路），
+  `_HISTORY_TOKEN_CAP = 1600` 也不是——它初值取 900，被 1728 格扫参否证后抬到现值，
+  按规矩 24 那批读数只住当轮台账。
+- **脏 `role` 那一发 409 是全仓第一个「只能落进 `error` 帧」的 409**，而且这是次序的**必然**而不是
+  巧合：答案线程投事件的次序是 会话行 → 取号 → 问题行 → **首帧** → 历史 → 生成 → 答案行 → 提交 →
+  终帧，队列 FIFO，端点 `_await_head` 永远先看到 `RelayHead` 并放行响应体——**历史读排在首帧之后**
+  的理由是「多一条 `SELECT` 不该进首字节延迟」，于是那一句抛出来时状态码已经发不出去，恒为 200。
+  两条对外后果：按状态码判失败的网关数不到这一族；`conflict` 成了全仓唯一「两个出口都产」的码
+  （另两处走信封），客户端不能凭码推出口，也不能拿「409 ⇒ 一定是信封」做分支。
+  锚：`tests/test_qanswer_records.py::test_a_dirty_role_on_a_history_row_is_refused_rather_than_guessed`
+  （服务层，断列名与序号在场、脏值缺席）与
+  `tests/test_api_chat.py::test_a_dirty_role_ends_the_stream_with_a_conflict_frame_and_a_200`
+  （HTTP 档，断 `["meta","error"]` 无 `done`、状态码 200、账不变）。
+  后一条的「账不变」是承重的：问题行随 rollback 一起消失，否则每次失败都在库里留一条有问无答的行，
+  而孤儿恰好是历史读**跳过**的形状——脏值会被自己的失败冲刷掉，那一会话看起来就「自愈」了。
+- **同一发脏值在这条通路上没有 `detail` 的读者**：`api/stream.py:error_frame` 只带 `(code, message)`，
+  答案线程那条日志刻意「只记类型名」。信封侧 `core/errors.py:_app_error` 确实 log `detail`，
+  所以同族那三处（`documents/reads.py` / `ingest/progress.py` / `acl/grants.py`）的处方是
+  「列名进 message、脏值截断进 detail」——**照抄到这里是把事实丢掉**。本层口径：两者都不带，
+  只带列名与会话内序号。对外语义写在 `rules/http-entry.md`，canonical 在本节。

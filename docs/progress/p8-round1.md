@@ -1723,6 +1723,146 @@
 - **用户侧等了多久没有读数**：访问日志只记服务端码，那 3 回 500 之前浏览器是转圈到超时还是
   提前中断，本机未量（与上面「生产 50 秒未量」是同一格的两面）。
 
+## 会话历史回灌与两枚历史降级码（2026-12-18，记忆 L0；用户四条问答页不满里的第 2 条）
+
+立项句是用户报的「两个问题的关联性没有」。今天交的是**甲档**：把同会话的上文读回来、按轮次配对、
+进 `messages` 而不是拼进 system 文本。L1（会话摘要）/ L2（用户长期事实）/ L3（事实的语义召回与撤销）
+仍在册（任务 #16/#17/#18），**未推迟但也未开工**。跨层口径的 canonical 已挪到
+`.claude/rules/generation.md`「会话历史回灌与两枚历史降级码」那一节，本节只留读数与债。
+
+### 1. 交付清单
+
+`src/` 六份：
+
+- `services/qanswer/records.py` — 新 `recent_turns`（窄读三列、`cast(role, String())`、降序取行
+  升序交回、`limit HISTORY_MAX_TURNS * 2`、跳过孤儿半轮、脏 `role` 抛 409）＋ `PriorTurn` 的宿主
+  关系与五条口径的 docstring。
+- `services/generation/prompt.py` — 口径 6 六条（历史进 `messages` / 剥旧角标 / lane 次序
+  首条来源→事实→历史→其余 / `history_room` 含 `reserve` / `overflow` 不含历史 / 装不下截半）；
+  新常量 `_HISTORY_TOKEN_CAP = 1600`、`_HISTORY_CLIP_TOKENS = 1200`、`_HISTORY_CLIP_MARK`。
+- `services/generation/complete.py` — `dropped_history` → `history_dropped`、
+  `clipped_history` → `history_truncated` 的分派。
+- `services/generation/outcome.py` — `GenerationCode` 两枚新档（降级码十三档 → **十五档**）。
+- `services/generation/answer.py` — `history` 参贯通（默认 `()`，守恒旧调用形状）。
+- `services/qanswer/__init__.py` — 出口加 `recent_turns`；**分层那句口径就地重裁**（见第 4 槽第 4 条）。
+- `api/chat.py` — `_settle_turn` 的次序注释补一行、`_settle_turn` docstring 从七步改九步
+  （加「取号」「历史」）、`recent_turns` 的调用点与 `history=history` 接线。
+
+`tests/` 六份，**新增 36 发用例**（判据：
+`for f in tests/test_api_chat.py tests/test_api_chat_server.py tests/test_generation_answer.py tests/test_generation_outcome.py tests/test_generation_prompt.py tests/test_qanswer_records.py; do git diff -U0 -- $f | grep -c "^+def test_"; done`
+→ 3 / 2 / 4 / 0 / 18 / 9；`test_generation_outcome.py` 那 0 是改既有码集对拍而不是加发）。
+
+`frontend/` 两份：`api/enums.ts` 的 `DEGRADED_CODES` 加两枚、`shared/labels.ts` 两条话术
+（「上文一轮都没带入」/「上文被截了一半」）。
+
+文档三份：`docs/api.md`（`conflict` 行两处→三处并补两个别处没有的形状、`degraded_codes` 十档→十二档、
+失败分界表「响应体之后」补 `conflict`、新增一段说清那发为什么必然落在帧里）；
+`.claude/rules/http-entry.md`（帧里码「六枚」改口「七枚」＋两个子弹）；
+`.claude/rules/generation.md`（新节）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 常量现量：`grep -n "^HISTORY_MAX_TURNS\|^_HISTORY_TOKEN_CAP\|^_HISTORY_CLIP_TOKENS" src/kb/services/**`
+  → 6 / 1600 / 1200。
+- **替身级变异族：20 发，存活 1 发**。量具 `/tmp/p8web/historygate_mutate.py`（不入库），
+  判据 `uv run python /tmp/p8web/historygate_mutate.py`；`preflight` 先扫锚点命中数，
+  命中数不为 1 的那发当场作废。逐发 verdict 尾行（2026-12-18 复跑）：H2 1 failed、H3 3 failed、
+  H4 1 failed、H5 5 failed、H6 2 failed、H7 1 failed、H9 10 failed、H10 2 failed、
+  C1 1 failed、C2 1 failed、W1 2 failed、**W2 1 failed（被杀）**、R1 2 failed、
+  **R2 64 passed（存活）**、R3 2 failed、R4 2 failed、R5 2 failed、R6 7 failed、R7 2 failed。
+  （H1 那一发的尾行在本次 tail 之外，verdict 是被杀；总数与存活数是本通读数的承重点。）
+- **R2 存活是等价而不是漏锚**，等价证明在 `rules/generation.md`：SQL 已 `limit HISTORY_MAX_TURNS * 2`
+  且降序，配对后最多正好 6 轮，两个切片在可达输入上同值。失效条件同节点名（哪天加宽那个 `limit`，
+  承重点从 SQL 挪回切片）。
+- **W2 的击杀者是「行窗口装满」那一发**（不是任何断边界的用例）：单独复跑
+  `before_ordinal=ordinal + 1` 后 `uv run pytest tests/test_api_chat.py -q --no-cov` →
+  `FAILED tests/test_api_chat.py::test_the_boundary_still_excludes_this_turn_when_the_row_window_is_full`
+  + `1 failed, 27 passed`。
+- **本段新加的那发 HTTP 锚把 R4 / R5 的击杀数各抬一枚**（早先那通 1 failed → 本通 2 failed）。
+  锚名 `tests/test_api_chat.py::test_a_dirty_role_ends_the_stream_with_a_conflict_frame_and_a_200`；
+  它自己配了两发变异复验：`recent_turns` 的自判改成沉默放行 ⇒ 该发红（与
+  `test_a_dirty_role_on_a_history_row_is_refused_rather_than_guessed` 同批红）；把脏值回显加进
+  409 文案 ⇒ 两发同时红（负断言 `"robot" not in message` / `not in str(frames)`）。
+  还原后 `uv run pytest tests/test_api_chat.py tests/test_qanswer_records.py -q --no-cov` → **64 passed**。
+- 前端闸：`make frontend-build` 绿（内含 `vue-tsc --noEmit`），产物 `dist/index.html` 0.59 kB /
+  gzip 0.44 kB、CSS 10.37 kB / gzip 2.21 kB、JS **1,050.99 kB / gzip 338.55 kB**（vite 自报
+  chunk > 500 kB 警告；预算超支登记在第 5 槽）。枚举对拍闸随 `make test` 跑（`test_frontend_contract.py`）。
+- `docs/api.md` 与代码同步由 `tests/test_api_docs.py` 钉；**端点小节里的失败表不在它的射程**（第 5 槽）。
+
+### 3. 基线读数（独占工作树，终树）
+
+命令：`uv run pytest -q --cov=src/kb --cov-report=term-missing`（**带 `--cov`、全库范围、不带 `-rs`**）。
+跑前跑后 `git status --short` 逐字相同（判据 `diff` 两条快照 → 空）。
+
+- **6256 passed, 27 skipped, 139 warnings in 188.50s (0:03:08)**，退出 0。
+- `TOTAL 15855 358 98%`。
+- 本步四份承重模块：`services/qanswer/records.py` 75/0/**100%**、`generation/complete.py` 84/0/**100%**、
+  `generation/prompt.py` 187/3/98%（未覆盖 3 行）、`api/chat.py` 111/3/97%（未覆盖 3 行）。
+- `ruff check` All checks passed；`ruff format --check`（本步四份）already formatted；
+  `mypy src` no issues in 200 source files。
+- **上一通 6255 早于本段两处修复**（`records.py` 的 409 文案 + `test_qanswer_records.py` 的断言升级 +
+  本段新加的 HTTP 锚），那一通登记在册但不能当终树读数用；本通 6256 = 6255 + 本段新增那一发。
+- skip 27 与上一提交台账的 26 之差**不在本步**：短摘要一行可挂两枚，且上一格新登记了门控文件；
+  差额未逐枚归因，按「不可归因」登记而不是写成「本步无新增 skip」。
+- 秒数（188.50s / 早先那通 197.18s）不是常数，不作回归证据（规矩 24）。
+
+### 4. 本步写下又被现量否证的句子
+
+1. **`_HISTORY_TOKEN_CAP` 初值 900 被否证**：1728 格扫参下它把「带记忆」与「没传历史」压成同一形状，
+   抬到 1600。截半兜底那一支（其四）也是被同一读数逼出来的，不是优化。
+2. **`make fmt` 只会动本步文件**：否证——它扫改 14 枚无关文件，`git restore` 后现量「HEAD 本非
+   ruff-format-clean」。以后跑 `make fmt` 要按文件点名，别指望它天然收敛在本步。
+3. **判据 `grep -c "^Would reformat"`**：抓到 0 而事实不为 0——ruff 的真消息是
+   `unformatted: File would be reformatted`。「判据坏而此刻结论对」，判据已换。
+4. **分层那句「`qanswer` 不 import `generation` 之外的生成件」**：被本步重裁成「只 import 值对象、
+   不 import 机器」。重裁的理由写在 `services/qanswer/__init__.py` 模块头：不在这里另立一个同形
+   dataclass 是承重选择（两份「一问一答」的字段表会在下一次加列时静默分叉）。
+5. **第一版 409 文案回显脏值**（`取到 {role!r}`），与同族三处的「不带脏值」以及本步自己写进
+   `docs/api.md` 的那句自相矛盾。修法不是照抄同族：这一位点 `detail` **没有读者**（SSE 帧只带
+   `(code, message)`，答案线程那条日志刻意只记类型名），所以「挪进 detail」在这里等于换一种静默，
+   正解是两处都不带。`http-entry.md` 早先那条「挪进 detail 的另一半必须同时做」在这里兑现不了，
+   已就地写明。
+6. **「W2 那一发存活」为假**：本节初稿（以及 `rules/generation.md` 的同源句子）按更早那通量具输出写成
+   「存活」，本次两通复跑都是**被杀**（击杀者是行窗口装满那一发）。已按现量改口，`rules/generation.md`
+   就地更正。
+7. **「真上游那两发变异各被杀」今天不可复现**：`/tmp/p8web/historygate_server_mutate.py` 今复跑回的是
+   `被杀 / 1 error in 2.44s` 与 `1 error in 1.92s`。裸跑对照即露出真相——
+   `server_gate.ServerNotReadyError: RUN_INTEGRATION=1 而 MYSQL_PASSWORD 为空白`。
+   **那是收集期前置缺失，不是断言击杀**，而这个量具只看退出码，两种红在它眼里同形。
+   ⇒ 早先那通「各被杀」的读数按**继承读数**对待，本轮销不掉也重取不了：
+   缺 `MYSQL_PASSWORD`（`.env` 里那一格空白）与 `DASHSCOPE_API_KEY`（只在 `.env`，任何在场容器的
+   `Config.Env` 都不含它）。按裁决「取不到就回来找用户，不猜、不用空值硬跑」。
+   量具本身待补一条：尾行含 `error` 的判为「作废」而不是「被杀」。
+
+### 5. 未验 / 在册
+
+- **真 MySQL 一档未跑**：`recent_turns` 只在 SQLite 上跑过。规矩 11 那一族的两种坏法（SQLite 裸
+  `LookupError` / 真 MySQL 静默折空串）在替身级**只证了一半**，而本步的窄读 + 自判正是为另一半写的。
+  前置：一台升到 head 的库（主栈 `kb` 仍停 `0001_initial`；新建库要用户明说）。
+- **真浏览器读数未取**：界面侧今天只动了两枚标签与枚举镜像，「上一轮真的被记住了」这句话目前只有
+  替身级断言（开流那一刻的 messages 序列）与人眼未看到的后端。
+- **「历史读必须排在 `next_ordinal` 之后」那句是机制推理，没有变异锚**：`chat.py` 的注释写「挪到取号
+  之前不会在替身级变红，只会在真 MySQL 上撞 `uq_qa_message_session_ordinal`」——前半句由 20 发变异族
+  里**没有这一发**撑着（是真的没做），后半句是 `rules/generation.md` 步 V 那条读数（READ COMMITTED 下
+  不复现、一致读视图那条）的推论。**别读成「已证」**，收口要连真库档交错用例一起做。
+- **`limit` 加宽后 R2 变真 bug**：承重点现在挂在 SQL 的 `limit HISTORY_MAX_TURNS * 2` 上而不是切片上；
+  加宽或改由摘要通路攒轮次（L1 在册）那一天，`turns[-HISTORY_MAX_TURNS:]` 要连用例一起审。
+- **off-by-one 的覆盖很窄**：见第 4 槽第 6 条——`before_ordinal` 目前只被「窗口满」那一发守着，
+  不是被边界语义守着。L1（落库之后才触发摘要）会让它变成真 bug（模型把自己刚说的当上一轮历史，
+  答案越答越像复读）。
+- **按状态码判失败的网关数不到这一族**：这是本步写进 `docs/api.md` 的对外宣称，界面与网关侧零锚
+  （我们自己的 `frontend/src/sse/` 读帧的 `code`，所以界面侧事实上是对的但没有断言钉）。
+- **`docs/api.md` 端点小节的失败表不进文档门禁闸**：`tests/test_api_docs.py` 只解析两个全局错误码小节，
+  所以「给问答端点补 `conflict`」既不红也不被检查，纯靠人核。
+- **首字节延迟的影响未量**：把一条 `SELECT` 排进首帧之后是**为了**不进首字节，但没有 TTFB 对照读数
+  （同一份问答、带与不带历史）。
+- 前端产物 JS **gzip 338.55 kB** 超 app 页 300 kB 预算（用户级 web 规则），本轮未拆；未登记为缺陷，
+  登记为在册。
+- **`docs/progress.md` 那一列「行数级别」与现量对不上**：本格之前它写「三百级 → 四百级」，而
+  `wc -l docs/progress/p8-round1.md` 现量 **1866**。未逐格追溯它是哪一格起不再更新的，
+  按「不可归因」登记并已改成本次读数 + 判据。**这是一族自指计数**（登记它的文件与它数的文件不同，
+  但同一次提交里两样都在动），处方只有一条：写下现量数字的同时写下判据命令，本列已照此改。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。

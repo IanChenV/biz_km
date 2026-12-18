@@ -149,7 +149,7 @@ def test_refusal_codes_do_not_collide_with_the_other_two_code_sets() -> None:
     assert generation & (degraded | dropped) == set()
     assert refusal & generation == set()
     # 反向对照：四套码都非空，否则上面三条断言会因空集而恒真
-    assert len(refusal) == 6 and len(generation) == 13 and degraded and dropped
+    assert len(refusal) == 6 and len(generation) == 15 and degraded and dropped
 
 
 def test_the_generation_code_roster_is_an_explicit_list() -> None:
@@ -170,6 +170,12 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
     「整条答案的拒答原因」的字符串，而上一条的互断言（`refusal & generation == set()`）正是为
     挡这个而写的。带 `kb_` 前缀另起两值，同时保住「零命中」与「命中全被摘」的**分码**：
     前者该去查库里有没有内容，后者该去查授权与 `is_active`，处置人不同。
+
+    `history_dropped` 与 `history_truncated`（记忆甲 L0）同族且**同样不合并**，理由是它们的
+    修复动作相反：前者说「一轮都没进提示」——上下文形状与没传历史逐字相同，该动的是读侧轮数
+    `HISTORY_MAX_TURNS` 或 lane 上限 `_HISTORY_TOKEN_CAP`；后者说「进了一半」——模型看到的是
+    被我们截过的旧答案，该动的是截半额度 `_HISTORY_CLIP_TOKENS`。合成一个码，「关联性为 0」
+    与「关联性只到上一轮的前半段」在看板上就是同一条曲线，而这两种坏法一个要加预算一个要减。
     """
     assert {code.value for code in GenerationCode} == {
         "model_fallback",
@@ -185,6 +191,8 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
         "facts_dropped",
         "kb_no_hits",
         "kb_citations_dropped",
+        "history_dropped",
+        "history_truncated",
     }
 
 

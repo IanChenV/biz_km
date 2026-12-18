@@ -12,7 +12,7 @@ MySQL/S3 口令是一次性生成的临时值，只进进程环境，本文件�
 
 `tests/test_api_chat.py`（替身级）证的是**端点形状**：五帧的次序与封口、`meta` 早于任何正文、首字前
 失败走信封、`on_delta` 永不抛、delta 拼接串是 `content` 前缀、四道身份闸、越权会话 404。那些判据
-不需要真依赖，本文件**一条都不重抄**。本文件只量只有真依赖给得出的六件事：
+不需要真依赖，本文件**一条都不重抄**。本文件只量只有真依赖给得出的七件事：
 
 1. **`degraded_codes` 与 `citations` 在真 MySQL 的 JSON 列上落住了**（前提 6）。那两列只有 Python 侧
    `default=list`、无 `server_default`（MySQL 8.4 的 JSON 列不接受字面量 DEFAULT，裸 INSERT 撞 1364
@@ -32,6 +32,12 @@ MySQL/S3 口令是一次性生成的临时值，只进进程环境，本文件�
    在账上可查，是规矩 10 在问答侧的形状。
 6. **存在性预言机在真库上成立**：局外人拿作者的 `session_id` 与拿一个不存在的 id，**逐字同句同码**，
    且这两发一条消息都不多写。替身级比的是两个响应对象，这里比的是两条谓词各自的读数。
+7. **历史回灌真的走到了线上，且估算上限在真上游上兜得住**。两格：宽裕那一格断第二问的
+   `tokens_input` **严格大于**第一问（替身级的 `ChatStub` 不记账，这一格在 SQLite 上恒为 None），
+   并断两枚历史码**都不出现**——「历史进去了」在 API 面是拿不到的事实，只有上游回 usage 才量得出；
+   挤爆那一格种一条超长旧答案再问，断**至少一枚历史码在场**（缺席就是「整段没记忆」与「给了上下文」
+   同形，规矩 10 那一族）且**没有烧成 `context_overflow`**——`_HISTORY_TOKEN_CAP` 是估算出来的，
+   真 tokenizer 说多少只有真上游知道（`chunking/tokens.py` 那句「估算不是计费口径」在这里兑现）。
 
 档位名**不继承 Settings 的默认值**（理由写在 `_MODEL` 自己的注释上）：步 N 的六格读数见
 `.claude/rules/model-access.md`；步 O 用 `llm_model="qwen-plus"` 自建档位是同处置先例。
@@ -73,7 +79,8 @@ from kb.db.models import Chunk, Document, QaMessage, QaSession
 from kb.db.models.enums import MessageRole, VersionStatus
 from kb.main import create_app
 from kb.processes import worker
-from kb.services.generation.outcome import RefusalReason
+from kb.services.generation.outcome import AnswerOutcome, RefusalReason
+from kb.services.qanswer import next_ordinal, record_answer, record_question
 from kb.services.storage import ObjectStoreConfig, ensure_bucket
 from kb.vectorstore import client as vc
 from kb.workers import JobRunResult
@@ -106,6 +113,14 @@ _FIRST_QUESTION = "单笔超过两千元的报销需要谁审批？"
 _FOLLOWUP_QUESTION = "报销款是每周几集中打款？"
 #: 与任何真会话 id 都不相撞的越界值：在 `le=BIGINT_SIGNED_MAX` 之内，而库里没有这一行。
 _ABSENT_SESSION_ID = 10**12
+
+#: 历史回灌那一格种进去的超长旧答案。长度取「远超 `_HISTORY_TOKEN_CAP` 的估算」而不是某个临界值：
+#: 临界值需要知道线上那一批 sources 有多长，而那是这一格**要量的东西**，不能拿来当选样前提。
+_LONG_HISTORY_QUESTION = "补充一下住宿标准"
+_LONG_HISTORY_ANSWER = "住宿标准按城市档次分档报销。" * 250
+#: 两枚历史码（`GenerationCode.HISTORY_DROPPED` / `HISTORY_TRUNCATED` 的 value）。抄字面量而不
+#: import 枚举：抄错的那一侧会让断言恒假、当场红，而 import 之后码改名会让这一格**静默变绿**。
+_HISTORY_CODES = ("history_dropped", "history_truncated")
 
 
 @dataclass(frozen=True)
@@ -359,6 +374,11 @@ def _json_lines(text: str) -> tuple[dict[str, Any], ...]:
         if isinstance(parsed, dict):
             rows.append(parsed)
     return tuple(rows)
+
+
+def _history_codes(done: dict[str, Any]) -> list[str]:
+    """终帧账目里那两枚历史码。空列表说的是「历史整段原样进场」，不是「这列没记」。"""
+    return [str(code) for code in done["degraded_codes"] if code in _HISTORY_CODES]
 
 
 def _envelope(http: TestClient, world: World, user_id: int, session_id: int) -> dict[str, Any]:
@@ -650,3 +670,92 @@ def test_an_outsider_holding_a_real_session_id_gets_the_same_sentence_as_a_missi
         "越权续聊写出了行：会话/消息计数在两次 404 之间变了"
     )
     sp.report(f"404 逐字同句 `{stolen['error']['message']}`，局外人的账仍是 {before}")
+
+
+# --- 7. 历史回灌：同一问句两遍的 usage 差额，与超长旧答案落的那一枚码 ----------------
+
+
+def test_the_same_question_costs_more_once_a_previous_turn_is_included(
+    http: TestClient, world: World, turn: Turn
+) -> None:
+    """「历史进去了」在 API 面拿不到，只有上游回 usage 才量得出——替身级那一格恒为 None。
+
+    对照刻意做成**同一句话问两遍**：第一遍就是 `turn` 那一发（新会话，库里还没有任何轮），
+    第二遍排在同一会话之后（历史里有一轮）。换成两个不同问句，就会把「检索到的来源变了」
+    与「历史进去了」压进同一个差额里，归因当场失效，那条严格大于也成了随样本内容漂的断言。
+    """
+    bare = _frame(turn.stream, "done")
+    assert bare["refusal_reason"] is None, bare
+    assert isinstance(bare["tokens_input"], int), f"上游没回 usage，这一格量不出东西：{bare}"
+    assert _history_codes(bare) == [], f"新会话的第一问拿到了历史码：{bare['degraded_codes']}"
+
+    second = _ask(http, world, world.author_id, _FIRST_QUESTION, session_id=turn.session_id)
+    assert second.status_code == 200, f"{second.status_code}：{_names(second)}"
+    done = _frame(second, "done")
+    assert done["refusal_reason"] is None, done
+    assert isinstance(done["tokens_input"], int), done
+
+    bare_cost = int(bare["tokens_input"])
+    cost = int(done["tokens_input"])
+    assert cost > bare_cost, (
+        f"同一问句带一轮历史，输入 token 没有变大（{bare_cost} → {cost}）"
+        "——历史没进线上 prompt。替身级那几发只数消息条数，量不到这件事"
+    )
+    assert _history_codes(done) == [], f"一轮正常长度的历史不该被挤掉：{done['degraded_codes']}"
+    sp.report(
+        f"同一问句：无历史 {bare_cost} token，带一轮历史 {cost} token，差额 {cost - bare_cost}"
+    )
+
+
+def test_an_overlong_previous_turn_reports_a_code_and_still_answers(
+    conns: worker.Connections, http: TestClient, world: World, turn: Turn
+) -> None:
+    """估算上限在真 tokenizer 上兜不兜得住，只有真上游知道（`chunking/tokens.py` 那句硬话）。
+
+    旧答案用**生产写端**种进去而不是手搓 INSERT：`recent_turns` 读的正是那张表的窄列，
+    绕过写端就等于绕过了「账面形状」这一半。必须 `commit()`——下一发的历史读发生在
+    `api/chat.py` 答案线程自己的 Session 里，未提交它根本看不见这几行。
+
+    断言只写「至少一枚历史码在场」而不点名哪一枚：落的是 `history_truncated`（截半进场）
+    还是 `history_dropped`（整轮不要）取决于线上那批 sources 占了多大预算，而那是本格的
+    **输入**不是结论——把它钉进断言等于让用例去复述一个未量的数。承重的两件事是：
+    **有码**（否则「整段没记忆」与「给了上下文」同形，规矩 10 那一族）、
+    **没烧成 `context_overflow`**（估算要是压不住真 prompt，这里就是一次真拒答）。
+    """
+    with conns.session_factory() as scope:
+        scope.execute(text("set session innodb_lock_wait_timeout = 3"))
+        ordinal = next_ordinal(scope, tenant_id=world.tenant_id, session_id=turn.session_id)
+        record_question(
+            scope,
+            tenant_id=world.tenant_id,
+            session_id=turn.session_id,
+            ordinal=ordinal,
+            content=_LONG_HISTORY_QUESTION,
+        )
+        record_answer(
+            scope,
+            tenant_id=world.tenant_id,
+            session_id=turn.session_id,
+            ordinal=ordinal + 1,
+            outcome=AnswerOutcome(
+                content=_LONG_HISTORY_ANSWER,
+                requested_model=_MODEL,
+                model=_MODEL,
+            ),
+        )
+        scope.commit()
+
+    stream = _ask(http, world, world.author_id, _FIRST_QUESTION, session_id=turn.session_id)
+    assert stream.status_code == 200, f"{stream.status_code}：{_names(stream)}"
+    done = _frame(stream, "done")
+    codes = _history_codes(done)
+    assert codes, f"超长旧答案进场后一个历史码都没有：{done['degraded_codes']}"
+    assert done["refusal_reason"] is None, (
+        f"估算上限没兜住，超长历史挤成了真拒答 {done['refusal_reason']}：{done}"
+    )
+    assert done["is_degraded"] is True, "落了降级码却没标降级，响应自相矛盾"
+    assert done["model"] == _MODEL, done
+    sp.report(
+        f"{len(_LONG_HISTORY_ANSWER)} 字符的旧答案落 `{codes}`，"
+        f"全部降级码 {done['degraded_codes']}，输入 {done['tokens_input']} token，仍拿到答案"
+    )

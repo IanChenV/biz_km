@@ -38,6 +38,32 @@
    `overflow` **不含**事实段：它与 `fixed` 一样只看「指令 + 问题」，否则「因 facts 超预算而拒答
    并让用户精简问题」成了一个永远说得通、永远错的说法。
 
+会话历史（`history`，记忆甲 L0）再加一条同族口径，它的**渲染形状**与 facts 刻意不同：
+
+6. **历史进 `messages`，不进 system 文本。** facts 是拼进系统消息的一段（它没有轮次身份，
+   只是若干条结论行），历史则是「谁说的」承重的那一段——把它折进 `_INSTRUCTION` 那一段，
+   模型读到的是「有一段带编号的旧内容」，于是上一轮的 `[1]` 会被当成本轮来源引，而本轮的
+   `[1]` 是另一份正文。因此历史渲染成真的 user / assistant 消息，夹在系统消息与本轮问题之间。
+
+   四条连带：其一，**旧答案的角标先剥掉**（`_strip_markers`）——它指向的是上一轮的来源集，
+   留着就是让模型抄一个必然越界的编号，而 `citation_marker_dangling` 会把这个成因报成
+   「模型幻觉引用」。剥只剥答案，**问题原样保留**：改用户说过的话是口径 1 那条的近亲。
+   代价是剥完可能留下一个多余空格，这是刻意的 Cosmetic 成本，不做二次折叠（叠一条空白正则
+   上去就多一处「什么算正文」的判据）。其二，**lane 次序是 首条来源 → 事实 → 历史 → 其余来源**，
+   且历史另有自己的上限（`_HISTORY_TOKEN_CAP`）：预算宽裕时也不把整段会话灌进提示——争的不只是
+   token，还有注意力。首条来源的预留排在历史之前算，所以历史**结构上不可能**挤掉头条来源。
+   其三，`overflow` 同样不含历史，且被挤掉的轮数落进 `dropped_history` → `history_dropped`；
+   这个码不顶替 `context_shrunk`（丢的是来源）也不顶替 `facts_dropped`（丢的是结论行）——
+   四个码对应四个旋钮（`rerank_top_n` / `agent_facts_max_chars` / `HISTORY_MAX_TURNS` /
+   `_HISTORY_TOKEN_CAP`）。
+   其四，**装不下时截半进场，而不是整段归零**（`_clip_turn` → `history_truncated`）。这一支是被
+   现量逼出来的，不是优化：只看轮数与整轮预算的形状下，一条 900 估算 token 以上的旧答案会把
+   整个历史段抹掉，于是「带记忆的提示」与「压根没传历史」逐字相同，只在 `degraded_codes` 里
+   留一行——正是本轮立项要修的那个症状。截的是**答案尾部**、问题一字不动（截问题是口径 1 的近亲），
+   末尾带 `_HISTORY_CLIP_MARK` 让模型知道这一轮被我们截过，且额度不给零头（余量不足
+   `_HISTORY_CLIP_TOKENS` 就仍按丢弃处理）。`history_truncated` 不顶替 `history_dropped`：
+   前者说「上下文给了一半」，运维动的是截半额度；后者说「一条都没给」，动的是轮数与 lane 上限。
+
 指令文本里**不写来源条数**：那个数随收缩变化，写进去就要在循环里重算指令的 token，
 把一遍的不等式变成不动点迭代。
 
@@ -81,6 +107,28 @@ _FACTS_SEPARATOR = "\n\n"
 #: 「有一段业务事实但我看不见」，那正是它开始编业务数字的形状。
 _FACTS_HEADING = "业务事实（来自内部系统，不是知识库来源）："
 
+#: 历史段最多占多少估算 token。**上限在两侧各有一枚，且不是重复**：轮数上限住在读侧
+#: （`services/qanswer/records.py:HISTORY_MAX_TURNS`，它决定发几条 SQL 行回来），这一枚决定
+#: 它们在提示里能占多少预算——一轮可以很长（一次带全引用的长答案），只限轮数等于没限。
+#: 走模块常量而不进 Settings，理由同 `evaluation` 定案 9：进 Settings 就是把口径交给
+#: 「跑它的那台机器」，而同一份代码在两台机器上要能算出同一个提示形状。
+#:
+#: **900 这个初值被现量否证**（2026-12-18 扫参 1728 格）：整轮装不下时原实现只有「丢」一条
+#: 分支，而带引用的答案正文常态就在 900 估算 token 以上（实测阈值：旧答案 800 字进得来、
+#: 900 字整段归零）。结果是「加了记忆」与「没有记忆」在 API 面上逐字相同，只在降级码里
+#: 留一行——正是用户投诉「两个问题的关联性为 0」的那个形状。抬到 1600 让两三条正常答案
+#: 进得来，**但真正把归零那一格关掉的是下面的 `_HISTORY_CLIP_TOKENS` 兜底**，不是这个数。
+_HISTORY_TOKEN_CAP = 1600
+
+#: 兜底那一轮（整段为空时最新一轮截半进场）最多占多少估算 token。**额度不给零头**：
+#: 装不满这一格就整轮不要，而不是截到剩几十字——「报销」两字的旧答案对模型是噪声，
+#: 而 `history_truncated` 会被读成「我们给了上下文」。取舍写进口径 6 其四。
+_HISTORY_CLIP_TOKENS = 1200
+
+#: 截尾处落的标记。**它是唯一允许出现在历史消息里的我方文字**：模型必须能看出这一轮
+#: 是被我们截过的，否则它会把半截结论当成上一轮的完整答案，在本轮接着往下推。
+_HISTORY_CLIP_MARK = "……（上一轮答案过长，后半已省略）"
+
 _INSTRUCTION = (
     "你是企业知识库问答助手。只能依据下面给出的编号来源与业务事实（如有）作答，"
     "不得使用其他知识，不得编造来源。\n"
@@ -122,6 +170,59 @@ def refusal_text(reason: RefusalReason) -> str:
     raise ValueError(f"没有为拒答码准备话术：{reason}")  # pragma: no cover - 枚举新成员才会到
 
 
+@dataclass(frozen=True, slots=True)
+class PriorTurn:
+    """同一会话里已经落定的一问一答（旧 → 新传入）。
+
+    两半都是**已渲染的纯文本**，不带来源身份也不带角标：来源编号是本轮装配的产物（口径 3），
+    上一轮的编号在本轮没有指代对象，所以在 `_normalize_history` 里就被剥掉。
+    类型定义住在生成层而不是 `qanswer/records.py`：这一层的契约是「喂给模型的两段文本」，
+    而库里那一行还有 `role / ordinal / degraded_codes` 一堆与提示无关的东西——把行形状
+    直接递下来，等于让提示装配去读它不该关心的列。
+    """
+
+    question: str
+    answer: str
+
+
+def _clip_turn(turn: PriorTurn, room: int) -> PriorTurn | None:
+    """把一轮历史的答案截到 `room` 估算 token 以内，**只丢字节、不改写**。
+
+    截半而不是转述：转述需要一个摘要器，而摘要器是第二个真值源（它在我们的模型之外再模型
+    一次，且它的错不会落进任何降级码）。二分的是**字符下标**而不是 token 数——估算器
+    （`ESTIMATOR_V1`）没有可用的反函数，中文约 1 token/字、ASCII 约 0.2 token/字，
+    按字符比例反推会在混排正文上越界；二分的单调性由「追加字符不会降低估算」保证
+    （那条单调性是 `chunking/tokens.py:estimate_token_count` 的 docstring 论证过的前提，
+    不是本机观测），方向与口径 4 一致（宁可少给）。
+
+    先剥角标（`_normalize_history` 已做）再截，次序反过来会把 `[12]` 截成 `[1`——
+    残缺的方括号不匹配 `_MARKER_PATTERN`，`dangling_markers` 看不见它，而模型会照抄。
+
+    返回 `None` 是「连问题本身都装不下」，调用方按丢弃处理（`dropped_history` 仍点名）。
+    """
+    question_cost = estimate_token_count(turn.question)
+    if question_cost + estimate_token_count(_HISTORY_CLIP_MARK) >= room:
+        return None
+    answer = turn.answer
+    low, high = 0, len(answer)
+    while low < high:
+        middle = (low + high + 1) // 2
+        candidate = answer[:middle].rstrip() + _HISTORY_CLIP_MARK
+        if question_cost + estimate_token_count(candidate) <= room:
+            low = middle
+        else:
+            high = middle - 1
+    clipped_answer = answer[:low].rstrip() + _HISTORY_CLIP_MARK
+    if question_cost + estimate_token_count(clipped_answer) > room:
+        # 落点越界就按丢弃处理，不发一个超预算的半截答案出去。按上面那条单调性这一支**不可达**：
+        # `low` 只在谓词为真时前移，初值 0 由开头的地板覆盖。留着的理由不是「大概会撞上」而是
+        # 它是唯一一处把「估算器哪天不再单调」翻成丢弃（有码）而不是静默超预算（无码）的地方。
+        # 没有用例覆盖它——删掉整个回退环的变异复验全库绿，读数在 `docs/progress/p8-round1.md`
+        # 「会话历史回灌与两枚历史降级码」那一节的等价变异格。
+        return None
+    return PriorTurn(question=turn.question, answer=clipped_answer)
+
+
 @dataclass(frozen=True)
 class PromptPlan:
     """一次装配的产出：消息、带编号的来源，以及预算账。
@@ -144,6 +245,16 @@ class PromptPlan:
     facts: tuple[str, ...] = ()
     #: 被预算挤掉的事实条数。非零就是 `GenerationCode.FACTS_DROPPED` 的触发条件
     dropped_facts: int = 0
+    #: 真的进了提示的历史轮，**旧 → 新**，且答案里的角标已剥（顺序与传入一致）
+    history: tuple[PriorTurn, ...] = ()
+    #: 被挤掉的历史轮数（从**最旧**那头开始数）。非零就是 `GenerationCode.HISTORY_DROPPED`
+    dropped_history: int = 0
+    #: 被截半进场的那一轮数（今天只可能是 0 或 1）。非零就是 `GenerationCode.HISTORY_TRUNCATED`
+    clipped_history: int = 0
+
+    @property
+    def has_history(self) -> bool:
+        return bool(self.history)
 
     @property
     def has_sources(self) -> bool:
@@ -184,6 +295,42 @@ def _normalize_facts(facts: Sequence[str]) -> tuple[str, ...]:
         if not fact.strip():
             raise ValueError(f"第 {index} 条业务事实是空白串")
         result.append(fact)
+    return tuple(result)
+
+
+def _strip_markers(text: str) -> str:
+    """剥掉旧答案里的角标。**用的是 `dangling_markers` 同一枚正则**，不是第二套判据。
+
+    为什么必须剥：编号是本轮装配的产物（口径 3），上一轮的 `[2]` 在本轮的来源集里没有指代
+    对象。原样发出去，模型仿写一个越界编号 ⇒ `citation_marker_dangling` 报一次警，而那条码
+    说的是「模型幻觉引用」——把人指向模型而不是指向我们的历史渲染（规矩 10：一个码不许两个成因）。
+
+    只做一次 `sub`，不折叠留下的空白：叠一条空白正则上去就多出「什么算正文」的第二处判据，
+    代价换收益不成立。留下的那一个空格是 Cosmetic，认下。
+    """
+    return _MARKER_PATTERN.sub("", text)
+
+
+def _normalize_history(history: Sequence[PriorTurn]) -> tuple[PriorTurn, ...]:
+    """历史必须是 **`PriorTurn` 序列**，两半都非空白；答案在这一步就剥角标。
+
+    形状闸与 `_normalize_facts` 同族：`history="第一轮"` 会被迭代成「每字符一轮」，而
+    `(问, 答)` 裸元组是「读端换了返回类型而调用方没跟上」最省事的一种写法——它渲染出来
+    完全正常，只在消息内容上露馅。剥完之后**再判空白**：一条正文只有 `[1]` 的旧答案
+    剥完会变成一条空的 assistant 消息，上游对它的读法是「上一轮没答出来」，
+    于是模型自己补一句——那正是无来源编造的入口。
+    """
+    if isinstance(history, (str, bytes, bytearray)) or not isinstance(history, Sequence):
+        raise ValueError(f"会话历史必须是 PriorTurn 序列，收到 {type(history).__name__}")
+    result: list[PriorTurn] = []
+    for index, turn in enumerate(history):
+        if not isinstance(turn, PriorTurn):
+            raise ValueError(f"第 {index} 轮历史不是 PriorTurn，收到 {type(turn).__name__}")
+        question = turn.question
+        answer = _strip_markers(turn.answer)
+        if not question.strip() or not answer.strip():
+            raise ValueError(f"第 {index} 轮历史的问或答是空白串（答可能因剥掉角标而空）")
+        result.append(PriorTurn(question=question, answer=answer))
     return tuple(result)
 
 
@@ -238,6 +385,7 @@ def build_prompt(
     *,
     budget: int,
     facts: Sequence[str] = (),
+    history: Sequence[PriorTurn] = (),
 ) -> PromptPlan:
     """按 `chat_token_budget` 拼提示，装不下就从尾部丢来源；事实段先让位但不挤掉首条来源。
 
@@ -247,6 +395,10 @@ def build_prompt(
 
     `facts` 是业务工具算出的结论行（定案 9 的 `OverrunLine` 渲染），不是知识库引用：
     它计入预算、排在来源**之后**、永远不带角标。装不下时的先后次序见模块 docstring 口径 5。
+
+    `history` 是同一会话里已经落定的问答轮（记忆甲 L0），渲染成真的多轮消息而不是 system 里
+    的一段转述，且答案的角标先剥。三条判据（lane 次序、剥角标、`overflow` 不含它）都在
+    模块 docstring 口径 6，那里也写了它与 `facts` 为什么是两种形状而不是复用同一段代码。
     """
     if budget <= 0:
         raise ValueError(f"提示预算必须为正数，收到 {budget}")
@@ -275,7 +427,42 @@ def build_prompt(
         kept_facts.append(fact)
         facts_cost += cost
 
-    spent = fixed + facts_cost
+    # 历史段（口径 6）：余量在事实**之后**算，且首条来源的 `reserve` 已经排在前面扣掉，
+    # 于是 spent + reserve ≤ budget 恒成立——历史结构上挤不掉头条来源，不需要额外分支。
+    # 上限取 `_HISTORY_TOKEN_CAP` 与这块余量的较小值：预算宽裕时也不把整段会话灌进提示。
+    wanted_history = _normalize_history(history)
+    history_room = min(_HISTORY_TOKEN_CAP, budget - fixed - reserve - facts_cost)
+    kept_history: list[PriorTurn] = []
+    history_cost = 0
+    dropped_history = 0
+    for index in range(len(wanted_history) - 1, -1, -1):
+        turn = wanted_history[index]
+        # 逐条估而不是整段估，与来源同一口径（只会高估，方向见口径 4）
+        cost = estimate_token_count(turn.question) + estimate_token_count(turn.answer)
+        if history_room - history_cost < cost:
+            # 让位从**最旧**那头开始：丢掉最近一轮，用户立刻看见「我刚说的话它不认」
+            dropped_history = index + 1
+            break
+        kept_history.append(turn)
+        history_cost += cost
+    kept_history.reverse()
+
+    # 兜底一轮（口径 6 其四）：整段为空时最新那一轮截半进场。**额度不给零头**——余量不足
+    # `_HISTORY_CLIP_TOKENS` 就整轮不要，截到剩几十字的旧答案对模型是噪声，而
+    # `history_truncated` 会被读成「我们给了上下文」。没有这一支，一条超长的旧答案就把
+    # 整个记忆段抹平，「加了记忆」与「没有记忆」在 API 面上逐字相同（2026-12-18 现量过）。
+    clipped_history = 0
+    if not kept_history and wanted_history and history_room >= _HISTORY_CLIP_TOKENS:
+        fallback = _clip_turn(wanted_history[-1], _HISTORY_CLIP_TOKENS)
+        if fallback is not None:
+            kept_history = [fallback]
+            history_cost = estimate_token_count(fallback.question) + estimate_token_count(
+                fallback.answer
+            )
+            dropped_history = len(wanted_history) - 1
+            clipped_history = 1
+
+    spent = fixed + facts_cost + history_cost
     taken: list[str] = []
     sources: list[AnswerCitation] = []
     for citation in citations:
@@ -303,22 +490,32 @@ def build_prompt(
         blocks.append(f"{_FACTS_HEADING}\n{lines}")
     system_text = _FACTS_SEPARATOR.join(blocks)
 
-    messages = (
-        ChatMessage(role=ChatRole.SYSTEM, content=system_text),
-        ChatMessage(role=ChatRole.USER, content=question),
-    )
+    # 历史排在系统消息之后、本轮问题之前：角色序本身就是「哪一段是已定案的旧轮」的
+    # 唯一表达（把它写进 system 文本，旧答案的编号就会冒充本轮来源，见口径 6）
+    messages: list[ChatMessage] = [ChatMessage(role=ChatRole.SYSTEM, content=system_text)]
+    for turn in kept_history:
+        messages.append(ChatMessage(role=ChatRole.USER, content=turn.question))
+        messages.append(ChatMessage(role=ChatRole.ASSISTANT, content=turn.answer))
+    messages.append(ChatMessage(role=ChatRole.USER, content=question))
+
     return PromptPlan(
-        messages=messages,
+        messages=tuple(messages),
         sources=tuple(sources),
         dropped_count=len(citations) - len(sources),
-        estimated_tokens=estimate_token_count(system_text) + estimate_token_count(question),
+        estimated_tokens=(
+            estimate_token_count(system_text) + estimate_token_count(question) + history_cost
+        ),
         overflow=fixed > budget,
         facts=tuple(kept_facts),
         dropped_facts=dropped_facts,
+        history=tuple(kept_history),
+        dropped_history=dropped_history,
+        clipped_history=clipped_history,
     )
 
 
 __all__ = [
+    "PriorTurn",
     "PromptPlan",
     "build_prompt",
     "dangling_markers",

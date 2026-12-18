@@ -9,10 +9,11 @@
 1. **只 flush，不 commit。** 提交点是 `api/chat.py` 的 answer 线程（规矩 5 的两处之一，
    由 `tests/test_app.py` 的 AST 配额表钉住）。这里出现 `commit()` 就是第三个提交点，
    而「服务层自己提交」正是 `db_sync.py` 决定 2 花了一整段挡掉的东西。
-2. **读会话只 `select(QaSession.id)`，不加载实体。** `channel` 与 `role` 是枚举列，外部取值
-   在行加载期是两种坏法（规矩 11）：SQLite 抛裸 `LookupError` 而
-   `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500；MySQL 静默折成空串 ⇒ 零报错。
-   归属判定只需要「有没有这一行」，那就只取那一个整数。
+2. **本层没有一处加载实体。** `channel` 与 `role` 是枚举列，外部取值在行加载期是两种坏法
+   （规矩 11）：SQLite 抛裸 `LookupError` 而 `core/errors.py` 只映射 `AppError` ⇒ 用户侧 500；
+   MySQL 静默折成空串 ⇒ 零报错。归属判定只需要「有没有这一行」，那就只取那一个整数；
+   历史回灌**必须**读 `role`，所以它取的是 `cast(role, String())` 并自己判档（见
+   `recent_turns`）——窄读之后不判，等于把 500 换成沉默。
 3. **序号靠回读，不靠 rowcount，也不靠 `+1` 猜**（规矩 12）：`FOR UPDATE` 锁住父会话行之后
    `coalesce(MAX(ordinal), -1) + 1`。锁是这条的正确性来源——没有它，同一会话的两个并发请求
    会算出同一个序号，然后**其中一发**在 `(session_id, ordinal)` 唯一约束上撞死。
@@ -38,14 +39,15 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.orm import Session
 
-from kb.core.errors import NotFoundError
+from kb.core.errors import ConflictError, NotFoundError
 from kb.core.observability import EventName, sink_for
 from kb.db.models import QaMessage, QaSession
 from kb.db.models.common import utc_now
 from kb.db.models.enums import MessageRole, SessionChannel
+from kb.services.generation.prompt import PriorTurn
 
 if TYPE_CHECKING:
     from kb.llm.call import CallReport
@@ -57,6 +59,13 @@ if TYPE_CHECKING:
 #: 截断在写侧做：留到 INSERT 才撞 MySQL 1406，报错就发生在问答落库上而不是「标题太长」上，
 #: 而后者才是调用方能改的东西（`ActorContext.request_id` 同一口径）。
 SESSION_TITLE_MAX_CHARS = 255
+
+#: 一次问答回灌多少轮历史（记忆甲 L0 的读侧上限）。住在模块常量而不是 Settings：与
+#: `SESSION_TITLE_MAX_CHARS` 同一理由——让基线在他机不可复现的配置项不值得开一个环境变量，
+#: 而且这一枚改的是**行为**不是**取值**（抬高它 = 每一发问答的输入 token 一起涨）。
+#: 它决定发多少行回应用层；「这些行装不装得进预算」由 `generation/prompt.py` 单独裁决，
+#: 两处各一枚常量、各对应一个码（`history_dropped` 的成因可能是这两枚中的任意一枚）。
+HISTORY_MAX_TURNS = 6
 
 #: 新会话的来源。`SessionChannel.ROBOT` 今天零生产者（机器人入口随三家 IM 一起作废，
 #: P8 的验收面是自建 Web 界面），而它仍在枚举里且**不许摘**——理由写在 `db/models/enums.py`；
@@ -232,6 +241,94 @@ def touch_qa_session(session: Session, *, tenant_id: int, session_id: int) -> No
     )
 
 
+# --- 历史回灌（记忆甲 L0 的读端） ------------------------------------------
+
+
+def recent_turns(
+    session: Session,
+    *,
+    tenant_id: int,
+    session_id: int,
+    before_ordinal: int,
+) -> tuple[PriorTurn, ...]:
+    """本会话在 `before_ordinal` **之前**的问答轮，旧 → 新，最多 `HISTORY_MAX_TURNS` 轮。
+
+    五件事各自都会静默出错，所以逐条点名：
+
+    1. **窄读，且只取三列**（口径 2 的下半场）。`select(QaMessage)` 加载实体就会在行加载期把
+       `role` 折成枚举成员：SQLite 对外部取值抛裸 `LookupError`（⇒ 用户侧 500），真 MySQL 静默
+       折成空串（⇒ 零报错地配不上对）。取 `cast(role, String())` 是把脏值**带回来给我们自己判**
+       ——规矩 11 要求窄读之后必须自己判，否则只是把 500 换成沉默。三列之外什么都不取：
+       `degraded_codes` / `citations` 两块 JSON 装配提示时一个字都不读。
+    2. **谓词带 `tenant_id`**（规矩 14）。`session_id` 今天全局唯一，所以这一格在替身级撞不上，
+       但隔离键不能靠「反正撞不上」省掉——名册改写通路在册，将来会话挪租户时它就是串线。
+    3. **`before_ordinal` 是严格早于，不是「靠孤儿跳过兜住」**。今天的调用点在 `record_question`
+       之后、`record_answer` 之前读，本轮那一问确实因为「有问无答」而成不了轮——但那是**另一条
+       规则的副作用**，不是本条的内容。按行数截或去掉谓词，在「落库之后才触发摘要」那第二个调用点
+       （L1 在册）上就会把模型**刚说过**的答案当成上一轮历史喂回给它，表现是答案越答越像复读。
+       显式谓词让这个函数在任何调用点都不把自己的那一轮读进历史。
+    4. **降序取行、升序交回**。升序 `limit N` 会在长会话上永远只回灌**开头**几轮——用户越问越
+       没有上下文，而这条 lane 的全部意义就是上下文。方向与 `build_prompt` 里丢最旧那一侧一致。
+    5. **跳过孤儿答案时不留下任何状态**。那一支什么都不写（进入条件已经把 `pending` 判成 `None`，
+       原先那里挂着一句恒等的 `pending = None`，已删——它让读代码的人以为这一支在复位什么）。
+       承重的是「这一支走完时 `pending` 仍是空」：**连续两个答案行**（中间那一问被删）时，若它留下
+       任何非空值，第二个答案就会配上一个空问题的轮次——那正是注释说要挡的形状，而单发孤儿答案
+       看不见它（孤儿是最后一行时 `pending` 之后不再被任何人读，两种写法等价）。
+
+    脏 role **抛 409**（`ConflictError`）而不是跳过或猜：那一行是谁说的我们不知道，把它当用户
+    说过的话喂给模型是最坏的一支（它是模型写的）。孤儿半轮（有问无答）只**跳过**、不报错——
+    那一轮显然没答完，把没发生过的结论喂进去才是问题，为无害的形状发一次 500 是另一种错。
+
+    只 flush 由「本函数不写」保证；零提交点是口径 1。
+    """
+    rows = session.execute(
+        select(
+            QaMessage.ordinal,
+            cast(QaMessage.role, String()),
+            QaMessage.content,
+        )
+        .where(
+            QaMessage.session_id == session_id,
+            QaMessage.tenant_id == tenant_id,
+            QaMessage.ordinal < before_ordinal,
+        )
+        .order_by(QaMessage.ordinal.desc())
+        .limit(HISTORY_MAX_TURNS * 2)
+    ).all()
+
+    known = {MessageRole.USER.value, MessageRole.ASSISTANT.value}
+    for row_ordinal, role, _content in rows:
+        if role not in known:
+            # 带上 ordinal：这一发是 409 而不是静默跳过（规矩 11「窄读之后必须自己判」），
+            # 代价是那一会话此后每轮都失败——所以红话必须能直接指出**改哪一行**，
+            # 否则运维只能逐列去库里猜。不带上正文：那是用户写的字，不进错误消息。
+            #
+            # 也**不带脏值**，与 `documents/reads.py` / `ingest/progress.py` / `acl/grants.py`
+            # 同族（列名进 message、脏值截断进 detail）。这一位点比它们少一半：通路是 SSE 而不是
+            # 信封，`detail` 在这一族**没有读者**——帧只带 `(code, message)`
+            # （`api/stream.py:error_frame`），答案线程那条日志刻意「只记类型名」
+            # （`api/chat.py` 的 `chat_turn_failed`）。于是「挪进 detail」在这里等于换一种静默，
+            # 正解是两者都不带：坐标（本会话内的序号，调用方自己那格响应里也有）够把那一行查回来。
+            raise ConflictError(f"会话消息的 role 不是已知档位：本会话序号 {row_ordinal}")
+
+    turns: list[PriorTurn] = []
+    pending: str | None = None
+    for _ordinal, role, content in reversed(rows):
+        if role == MessageRole.USER.value:
+            # 上一问没有答案（被删、或答案行还没落）就整个丢掉：宁可少一轮上下文，
+            # 也不把「问题 + 空」当成一轮喂进去——空答案会被模型读成「我上次什么都没答」。
+            pending = content
+            continue
+        if pending is None:
+            # 有答无问：那一句没有可归属的问，宁可少一轮也不编一个空问题给模型
+            # （空问会被读成「用户上次没说话而我答了」，比缺一轮更坏）。这一支不写 pending，
+            # 于是连续两个答案行时第二个仍是孤儿——见上面第 5 点。
+            continue
+        turns.append(PriorTurn(question=pending, answer=content))
+        pending = None
+    return tuple(turns[-HISTORY_MAX_TURNS:])
+
+
 # --- 观测面 -----------------------------------------------------------------
 
 
@@ -302,6 +399,7 @@ def build_sink_callbacks() -> QaSinks:
 
 
 __all__ = [
+    "HISTORY_MAX_TURNS",
     "SESSION_TITLE_MAX_CHARS",
     "QaSinkKwargs",
     "QaSinks",
@@ -309,6 +407,7 @@ __all__ = [
     "load_qa_session",
     "next_ordinal",
     "open_qa_session",
+    "recent_turns",
     "record_answer",
     "record_question",
     "touch_qa_session",

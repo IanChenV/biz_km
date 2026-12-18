@@ -165,6 +165,19 @@ class GenerationCode(StrEnum):
     #: 索引与库不一致的形状，见 `retrieval/citations.py` 的第三道闸
     KB_CITATIONS_DROPPED = "kb_citations_dropped"
 
+    # ---- 记忆甲 L0（会话历史回灌）的两条。为什么单起而不复用上面任何一条：`context_shrunk`
+    # 说的是**来源**被挤（旋钮 `rerank_top_n`），`facts_dropped` 说的是**结论行**被挤
+    # （旋钮 `agent_facts_max_chars`），这两条说的是**旧轮次**。三种「被挤掉」的处置人看的
+    # 是三个不同的数，顶替成任何一个都会把人支到错的旋钮前（规矩 10）。
+
+    #: 至少一轮会话历史一条都没进提示（`build_prompt` 的 `dropped_history`）。
+    #: 这一格在场而 `history_truncated` 不在场时，本轮的上下文形状**等于没有记忆**
+    #: ——「关联性为 0」在库里留下痕迹的唯一去处
+    HISTORY_DROPPED = "history_dropped"
+    #: 兜底进场的那一轮被我们截过尾（`clipped_history`）。模型看到的是半截旧答案 +
+    #: 一枚省略标记；与上一条**两回事**：那条是没给，这条是给了一半
+    HISTORY_TRUNCATED = "history_truncated"
+
 
 @dataclass(frozen=True)
 class AnswerCitation:
