@@ -37,7 +37,15 @@ export interface DocumentDetail {
 
 /** 上传回执九格。`deduped=true` 时四个坐标与 `job_id` 全为 null，但**键永远在场**。 */
 export interface UploadReceipt {
-  document_id: number;
+  /**
+   * 与其余四格同样是 `number | null`。
+   *
+   * `docs/api.md` 的字段表写的是 `int | null`：去重命中时**不回任何库内坐标**（定案于 2026-12-13
+   * 步 R，理由是这个端点只被验过「能往这库写」，回 id 就把重传变成一台扫描库内存在性的预言机）。
+   * 先前这里写成 `number`，于是页面可以直接 `receipt.document_id` 拿去跳详情而不被类型挡一下——
+   * 那个形状在去重命中时是 `null`，症状是跳向 `/documents/null`。
+   */
+  document_id: number | null;
   version_id: number | null;
   version_no: number | null;
   status: string | null;

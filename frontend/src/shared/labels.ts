@@ -46,6 +46,22 @@ const KB_STATUS_LABELS: Readonly<Record<string, string>> = {
   archived: '已归档',
 };
 
+// 来源两档是可数集合，写第三档之前要先回 `db/models/enums.py` 看 `DocumentSource`：
+// `ROBOT` 已于 2026-12-15 整族摘除（`MANUAL` 现在是末尾值），这里多写一档就是给一个
+// 读不到的值留中文，而真正的脏值反倒会原样漏出来——两者都看不出区别。
+const DOCUMENT_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  upload: '导入文件',
+  manual: '手工录入',
+};
+
+// 档位话术说的是「谁能看见」，不是枚举名的直译：`public` 在本系统里指全租户可见，
+// 直译成「公开」会被读成「互联网可见」，而管理员正是拿这一格决定敢不敢放一份工资表进去。
+const ACL_LEVEL_LABELS: Readonly<Record<string, string>> = {
+  private: '仅所有者',
+  department: '本部门',
+  public: '全租户',
+};
+
 const PRINCIPAL_TYPE_LABELS: Readonly<Record<string, string>> = {
   user: '用户',
   department: '部门',
@@ -136,6 +152,14 @@ export function jobKindLabel(value: string | null | undefined): string {
 
 export function kbStatusLabel(value: string | null | undefined): string {
   return render(KB_STATUS_LABELS, value);
+}
+
+export function documentSourceLabel(value: string | null | undefined): string {
+  return render(DOCUMENT_SOURCE_LABELS, value);
+}
+
+export function aclLevelLabel(value: string | null | undefined): string {
+  return render(ACL_LEVEL_LABELS, value);
 }
 
 export function principalTypeLabel(value: string | null | undefined): string {

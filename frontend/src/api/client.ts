@@ -11,6 +11,10 @@
 //    否则它就变成整个应用的第二个真值源。
 // 4. **不隐式转时间**。后端回 naive UTC，转换只走 `api/time.ts`，在这里做会让一半调用方
 //    以为拿到的是 Date 可解析串。
+//
+// 另有一枚**开发旁路缝**（`setDevSeam`，见下面 `DevSeam`）：它让替身世界能在没有服务端的
+// 情况下喂给页面与真服务端**同一个信封形状**。这一缝承重三件事，写在 seam 那段注释里——
+// 只在 DEV 装载、未命中就原样放行到 fetch、失败体也走同一条抛错通路。
 
 import { csrfToken, signOutLocally } from '../shared/session';
 import { ApiError, type Envelope, type Meta } from './envelope';
@@ -49,6 +53,7 @@ export interface RequestOptions {
 }
 
 let onUnauthorized: ((error: ApiError) => void) | null = null;
+let devSeam: DevSeam | null = null;
 
 /**
  * 注入「拿到 401 该做什么」。
@@ -58,6 +63,43 @@ let onUnauthorized: ((error: ApiError) => void) | null = null;
  */
 export function setUnauthorizedHandler(handler: (error: ApiError) => void): void {
   onUnauthorized = handler;
+}
+
+/** 替身要读的三样入参，与 `send` 的 `RequestOptions` 同形（少一枚 `signal`：替身是同步的）。 */
+export interface DevRequest {
+  query?: Record<string, QueryValue>;
+  body?: unknown;
+  form?: FormData;
+}
+
+/** 一次假应答。`status` 与 `envelope` 都要给：本仓有意存在「同 HTTP 不同码」与反向，只给码就丢了另一半。 */
+export interface DevResponse {
+  status: number;
+  envelope: Envelope<unknown>;
+}
+
+export interface DevSeam {
+  /**
+   * 命中就回应答，**不命中必须回 `null`**——回 null 是「这一条我不知道」，`send` 因此照原样
+   * 走 fetch。写成「不命中就抛」会让未覆盖的通路变成红屏而不是走到真网络错误，
+   * 而未覆盖这件事恰恰需要被看见（替身世界未覆盖哪几条通路登记在 `devModeState.gaps`）。
+   */
+  respond(method: string, path: string, request: DevRequest): DevResponse | null;
+}
+
+/**
+ * 注入开发期的假应答。
+ *
+ * 三件事一起成立才是安全的缝，缺一条它就成了后门：
+ * 1. 只有 `dev/bypass.ts` 会调用它，而那份模块只在 `import.meta.env.DEV` 为真时被**动态**装载
+ *    （装载条件见 `main.ts`；生产构建里 `import.meta.env.DEV` 静态折成 false，那一句连同替身数据
+ *    一起被 Rollup 摇掉）。Python 侧有一发用例钉「`setDevSeam` 在非 dev 模块里零调用点」。
+ * 2. 传 `null` 是卸载，不是「装了个永不通用的缝」。
+ * 3. 缝只改**数据从哪来**，不改判定：应答照样走 `apiErrorFromEnvelope` 与 `success !== true`
+ *    那一支，所以替身回一个失败信封时页面拿到的是与真服务端同形的 `ApiError`。
+ */
+export function setDevSeam(seam: DevSeam | null): void {
+  devSeam = seam;
 }
 
 function buildUrl(path: string, query?: Record<string, QueryValue>): string {
@@ -81,6 +123,36 @@ export function requestIdOf(response: Response): string | null {
   return response.headers.get(REQUEST_ID_HEADER);
 }
 
+/**
+ * 从信封造 ApiError。**信封里那一半判定只有这一份**（旁路替身与真 fetch 共用），
+ * 于是「替身回一个失败信封」与「真后端回一个失败信封」在页面上是完全同一种东西——
+ * 这正是缝存在的理由：让替身能替页面把失败分支走一遍，而不是只让页面见到成功体。
+ */
+export function apiErrorFromEnvelope(
+  payload: Envelope<unknown> | null,
+  status: number,
+  requestId: string | null,
+): ApiError {
+  if (payload !== null && typeof payload === 'object' && payload.error !== undefined) {
+    return new ApiError({
+      code: payload.error.code,
+      message: payload.error.message,
+      status,
+      requestId,
+      problems: payload.meta?.problems ?? [],
+      data: payload.data,
+    });
+  }
+  return new ApiError({
+    // 前端自造码，后端不会回它。出现的含义是「拿到了不是信封的东西」，
+    // 通常是对端不是本服务（反代、网关、静态目录错配）。
+    code: 'unexpected_response',
+    message: `服务端返回了无法解析的响应（HTTP ${status}）`,
+    status,
+    requestId,
+  });
+}
+
 /** 401 的唯一分派入口。流式那一族拿到裸 401 也走它，于是「会话过期跳登录」只有一处定义。 */
 export function reportUnauthorized(error: ApiError): void {
   if (onUnauthorized !== null) {
@@ -95,31 +167,13 @@ export function reportUnauthorized(error: ApiError): void {
  * 先同步 peek 队首，是失败就原样 raise），所以那一支的错误码语义与非流式完全一致。
  */
 export async function apiErrorFromResponse(response: Response): Promise<ApiError> {
-  const requestId = requestIdOf(response);
   let payload: Envelope<unknown> | null = null;
   try {
     payload = (await response.json()) as Envelope<unknown>;
   } catch {
     payload = null;
   }
-  if (payload !== null && typeof payload === 'object' && payload.error !== undefined) {
-    return new ApiError({
-      code: payload.error.code,
-      message: payload.error.message,
-      status: response.status,
-      requestId,
-      problems: payload.meta?.problems ?? [],
-      data: payload.data,
-    });
-  }
-  return new ApiError({
-    // 前端自造码，后端不会回它。出现的含义是「拿到了不是信封的东西」，
-    // 通常是对端不是本服务（反代、网关、静态目录错配）。
-    code: 'unexpected_response',
-    message: `服务端返回了无法解析的响应（HTTP ${response.status}）`,
-    status: response.status,
-    requestId,
-  });
+  return apiErrorFromEnvelope(payload, response.status, requestIdOf(response));
 }
 
 async function networkErrorFrom(error: unknown): Promise<ApiError> {
@@ -179,6 +233,19 @@ async function send<T>(
     init.body = options.form;
   }
 
+  // 开发旁路：命中就完全不碰网络。位置在头与 init 都算好之后、fetch 之前，
+  // 于是未装载旁路时（生产恒如此）这一句就是一次 null 比较。
+  if (devSeam !== null) {
+    const stub = devSeam.respond(method, path, {
+      query: options.query,
+      body: options.body,
+      form: options.form,
+    });
+    if (stub !== null) {
+      return await settleDevEnvelope<T>(stub);
+    }
+  }
+
   let response: Response;
   try {
     response = await fetch(buildUrl(path, options.query), init);
@@ -212,6 +279,27 @@ async function send<T>(
     });
   }
   return envelope;
+}
+
+/**
+ * 解开替身的应答。两个分支与 fetch 通路**逐字同判**（`!response.ok` 与 `success !== true`），
+ * 差别只有两处，且都是刻意的：
+ * - 没有 `x-request-id`（那枚响应头是中间件写的）⇒ 排障码显示成「本次请求未返回排障码」，
+ *   这句话在替身世界里是真的；
+ * - 401 仍走 `reportUnauthorized`，于是替身能演出「会话过期跳登录」，不必真等一枚会过期的 cookie。
+ */
+async function settleDevEnvelope<T>(stub: DevResponse): Promise<Envelope<T>> {
+  if (stub.status >= 400) {
+    const error = apiErrorFromEnvelope(stub.envelope, stub.status, null);
+    if (error.status === 401) {
+      reportUnauthorized(error);
+    }
+    throw error;
+  }
+  if (stub.envelope.success !== true) {
+    throw apiErrorFromEnvelope(stub.envelope, stub.status, null);
+  }
+  return stub.envelope as Envelope<T>;
 }
 
 /** 登出拿不到令牌时的降级通路：只清本机态。服务端会话留给 TTL 收尾，话术必须如实。 */

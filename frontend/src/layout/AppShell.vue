@@ -21,6 +21,7 @@ import { signOut } from '../api/auth';
 import { formatDateTime } from '../api/time';
 import { DEFAULT_PATH, LOGIN_PATH } from '../router';
 import { canManage, displayIdentity, knownRole } from '../shared/guards';
+import { devModeState } from '../shared/devMode';
 import { sessionState } from '../shared/session';
 import { roleLabel } from '../shared/labels';
 
@@ -66,6 +67,22 @@ const selectedKeys = computed<string[]>(() => {
 
 /** 未交付入口在名字上留下的后缀。写成常量而不是散在模板里，好让下一位删干净。 */
 const PENDING_SUFFIX = '（本轮未开放）';
+
+/**
+ * 开发旁路的横幅文本。
+ *
+ * 状态住在 `shared/devMode.ts` 而不是这里判环境变量：替身模块只在 DEV 下被装载，
+ * 而外壳要能在**装载之后**知道发生过这件事，又不能因此 import 替身（那会把假数据带进生产包）。
+ * 横幅**不可关闭**：一条能点掉的免责声明等于没有免责声明，而它守的是「把替身读数当服务端读数」
+ * 这一笔真损失。
+ */
+const devBannerText = computed(() => {
+  const gaps = devModeState.gaps;
+  if (gaps.length === 0) {
+    return '登录旁路已开启：身份与数据全部来自替身，不是服务端读数。';
+  }
+  return `登录旁路已开启：身份与数据全部来自替身，不是服务端读数。未覆盖 ${gaps.length} 条通路。`;
+});
 
 /** antd-vue 的 `items` 入参形状（只声明我们用到的三格，`Key` 在本仓恒为 path 字符串）。 */
 interface MenuEntry {
@@ -124,6 +141,18 @@ async function onSignOut(): Promise<void> {
         </div>
       </a-layout-header>
       <a-layout-content class="shell__content">
+        <a-tooltip v-if="devModeState.bypassLogin" placement="bottomLeft">
+          <template #title>
+            <div v-for="gap in devModeState.gaps" :key="gap">{{ gap }}</div>
+          </template>
+          <a-alert
+            class="shell__dev"
+            type="warning"
+            show-icon
+            banner
+            :message="devBannerText"
+          />
+        </a-tooltip>
         <RouterView />
       </a-layout-content>
     </a-layout>
@@ -182,5 +211,13 @@ async function onSignOut(): Promise<void> {
 .shell__content {
   padding: 24px;
   overflow: auto;
+}
+
+/* 通栏：把内容区的 padding 抵消回去，让这条横幅贴到边缘——它与页面内容不是一个层级的事实。 */
+.shell__dev {
+  margin: -24px -24px 16px;
+  border-left: none;
+  border-right: none;
+  border-top: none;
 }
 </style>

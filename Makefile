@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -178,6 +178,13 @@ frontend-build: ## 构建前端产物（内含 vue-tsc 类型门，红即不出 
 
 web-dev: ## 起 Vite 开发服务器（5173 经 proxy 打到 8000；不构成同源验收）
 	cd $(FRONTEND_DIR) && $(NPM) run dev
+
+# 旁路开关走**进程环境变量**而不是 `frontend/.env`：一是 `.env*` 在本仓对代理禁写（模板只由
+# `make env-example` 生成，那是后端那一套），二是一份入库的 `.env` 会让「旁路开着」变成默认状态，
+# 而这个开关的全部安全性来自「默认关且只在 DEV 生效」。Vite 的 loadEnv 让进程环境里的 `VITE_*`
+# 优先级高于 `.env` 文件，所以这一行在有没有 `frontend/.env` 的机器上都是同一个形状。
+web-dev-bypass: ## 起 Vite 并旁路登录（替身数据，不是服务端读数；仅 DEV 生效）
+	cd $(FRONTEND_DIR) && VITE_DEV_BYPASS_LOGIN=1 $(NPM) run dev
 
 run-web: frontend-build ## 同源单进程起界面（后端 8000 直挂 dist，非反代）
 	KB_WEB_DIST=$(WEB_DIST) IDENTITY_SOURCE=$(IDENTITY_SOURCE) AUTH_COOKIE_SECURE=$(AUTH_COOKIE_SECURE) \

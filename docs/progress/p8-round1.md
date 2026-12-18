@@ -1149,6 +1149,113 @@
   `ls .claude/rules/web.md` 报不存在。第 8 格建它时要连**dev proxy 的同源假象**与
   **`X-Accel-Buffering` 不被它认**这两条一起写进去，否则那条指针兑现了但内容不接住引用它的地方。
 
+## 开发期登录旁路与替身世界的读数（2026-12-18，界面本体第 3 格的前置）
+
+### 1. 交付清单
+
+**状态词按本册口径分栏**：这一格交的是**开发期工具**，它不给任何业务面加读数——
+写完它，「知识库面已交付」仍然只到「替身级」，而**替身级 ≠ 真服务端**这件事靠横幅与产物 grep 两道
+一起说，不靠本节的措辞。
+
+- `frontend/src/dev/world.ts`（**新建**）：替身世界的数据本体。五枚知识库/文档/授权/作业/名册常量
+  + 一份可变体 `world`（每个写入**整表换新数组**，不在原数组 push/splice）。
+  **刻意不交 `document_count`**：那一格只有详情交且只能现算，列表里再存一份就是第二真值源，
+  替身会因此允许「列表说 2 篇、详情数出 3 篇」这种服务端给不出的读数。
+- `frontend/src/dev/fixtures.ts`（**新建**）：应答表。每枚 `data` 是按 `docs/api.md` 字段表手抄的
+  **窄投影**（知识库列表行恰 4 键、文档列表行恰 5 键、`grants` 不交 `document_id`），
+  未命中的路径回 `null` 放行进真 fetch 并登记进 `devModeState.gaps`。
+- `frontend/src/dev/bypass.ts`（**新建**）：唯一的安装动作——装缝、置位、预置三格本机态
+  （CSRF 令牌 / 会话到期时刻 / 身份），并 `declareDevGap` 两条已知不覆盖。
+- `frontend/src/env.d.ts`（**新建**）：`ImportMetaEnv` 的声明面。手写而不是靠 `vite/client` 的
+  `[key: string]: any`——旁路开关拼错的形状是「静默失效」，与「这个构建里旁路被关掉了」逐字同形。
+- `frontend/src/api/client.ts`：把信封→`ApiError` 的判定抽成 `apiErrorFromEnvelope`（真 fetch 与
+  替身**共用一支**，替身不另造抛错），新增 `DevRequest` / `DevResponse` / `DevSeam` / `setDevSeam`
+  与 `send()` 里 fetch 之前的那一处插入点。
+- `frontend/src/main.ts`：重构为 `async bootstrap()`，旁路夹在「真处理器之后、挂载之前」
+  （之后 ⇒ 替身触发的 401 走同一套分派；之前 ⇒ 首帧就有身份，不把「后端没起」渲染成「你没登录」）。
+- `frontend/src/layout/AppShell.vue`：不可关闭的告警横幅（能点掉的免责声明等于没有），
+  tooltip 逐条列 `gaps`；文案按 `gaps.length` 分两档。
+- `frontend/src/shared/labels.ts`：补 `documentSourceLabel`（两档）与 `aclLevelLabel`（三档，
+  `public` 译「全租户」不是「公开」）。
+- `frontend/src/api/documents.ts`：`UploadReceipt.document_id` 由 `number` 改成 `number | null`
+  （去重命中时后端四坐标全 null，旧写法会让界面跳向 `/documents/null`）。
+- `tests/test_frontend_dev_seam.py`（**新建**）：装载纪律闸。剥注释后按源文本判四条
+  （读点唯一 / `dev/` 只被 `main.ts` 动态引 / 装缝与置位各一个调用方 / 替身展示名一眼假 + 不取钟），
+  另钉 `Makefile` 注入侧。**不 skip**：目录缺席即红。
+- `Makefile`：新增 `web-dev-bypass`（同批进 `.PHONY`）。开关走**进程环境变量**不是 `frontend/.env`：
+  一是 `.env*` 对代理禁写，二是一份入库的 `.env` 会让「旁路开着」变成默认状态。
+
+### 2. 判据与现量（每条都跑过）
+
+- `uv run pytest tests/test_frontend_dev_seam.py -q` → **9 passed in 0.21s**（三件事：pytest 直跑 /
+  **不带** `--cov` / 单文件）。**反向变异跑过**：临时落一份 `frontend/src/shared/__leakprobe.ts`
+  （内容是一行 `import { world } from '../dev/world';`）⇒
+  `test_dev_directory_is_imported_only_by_the_loader` **当场红**，删掉复跑回 9 passed，
+  `ls frontend/src/shared/` 复核探针已不在场。
+- `make frontend-build` → 绿（内含 `vue-tsc --noEmit -p tsconfig.app.json`）。产物：
+  `dist/index.html` **0.59 kB / gzip 0.44**、css **4.58 kB / gzip 1.25**、
+  js **651.82 kB / gzip 215.37**（上通 651.19 / 215.14，增量即本步新增的横幅与旁路装载那几行）。
+- **「替身不进生产包」这一句有产物级现量，不只是推理**。对 `frontend/dist/assets/*.js` 逐串
+  `grep -c`：`dev-csrf-token-not-a-secret` **0**、`dev-finance` **0**、`installDevBypass` **0**、
+  `VITE_DEV_BYPASS_LOGIN` **0**；`替身` **1**——定位后是 `AppShell` 的横幅**文案**（`computed`
+  里的字符串常量，不被摇掉），不是数据也不是装载动作。
+  所以那句裁定的**准确形状**是：替身模块与替身数据不进产物，一条指向它们的死文案进产物；
+  渲染条件 `devModeState.bypassLogin` 恒 false（唯一置位方不在产物里），故它不可达。
+  **这条判据不进 Python 闸**：它依赖一个 gitignored 目录此刻在不在场（同 `tests/test_static.py`
+  不读 `frontend/dist` 的那条口径），只在台账留命令。
+- `make lint` → **All checks passed!**；`make type` → **Success: no issues found in 200 source files**
+  （与上通**同数**——本步零 `src/` 改动）；新测试文件单独 `uv run mypy tests/test_frontend_dev_seam.py`
+  → **Success**。
+
+### 3. 基线读数（规矩 24）
+
+`make test-cov`（带 `--cov` / 全库 / 独占工作树——跑测前后 `git status --short` diff **为空**）：
+
+- **6108 passed / 26 skipped / 141 warnings in 156.75s**；TOTAL **15757 句缺 355 / 98%**（逐字不变，
+  新增的是测试文件与前端源，都不进 `--cov=src/kb` 射程）。
+- passed **+9** = `tests/test_frontend_dev_seam.py` 现量 collect **9**；skip 不变（本闸不碰服务端门控）。
+- 另取一通不带 `--cov` 的 `make test`（同批代码、跑测前后 status 一致）：
+  **6108 passed / 26 skipped / 86 warnings in 135.01s**。
+  **同一份代码 141 vs 86**——差额按既有口径归给 coverage 改变对象回收时机多出的 `ResourceWarning`，
+  两通各自带命令 / `--cov` / 范围三件事，**跨通比数不构成任何一方的回归证据**。
+- 秒数 156.75s / 135.01s 只作现量，不作证据。
+
+### 4. 本步写下又被否证的句子
+
+- **「全仓只有一处读 `VITE_DEV_BYPASS_LOGIN`，判据 `grep -rln ... frontend/src` == 2」**
+  ——现量 **3**：多出来的是 `dev/bypass.ts` 头注释里那句「装载条件只有一个」。这条判据从一开始就
+  数的是**提及**不是**读点**。改成按读取表达式 `import.meta.env.VITE_DEV_BYPASS_LOGIN` 判（现量
+  代码里 **1** 处，另一处在 `env.d.ts` 的散文里），并把 `main.ts` 注释里那句假判据换掉——
+  **这是本步唯一一处「注释写的判据被自己的判据否证」**，与规矩 25 记的那一形状同源。
+- **闸的第一版红在注释上，而不是红在代码上**：`dev/world.ts` 头注释写着「常量而不是 `new Date()`」，
+  于是「不取钟」那条一发**为假话的举证本身**触发了它。处置不是放宽判据而是**先剥注释再扫**
+  （`_code_text`），并把剥注释的**代价**写进 docstring：被注掉的一行替身名不在射程内。
+- **计划里「归档库挡上传回 `conflict`」**——契约现量是 **`state_conflict`**（`docs/api.md`），
+  与撞号那枚 `conflict` 是两码事。**两枚不互相顶替**是规矩 10 的直接适用面，替身按真码演。
+- **计划里文档详情要有「最后错误」那一格**——`JobProgress` 只交九键，**没有 `last_error`**，
+  那一格今天凭契约画不出来。不是「先不做」，是「做出来就是编的」。
+- **`fixtures.ts` 假设 `Meta` 由 `api/client.ts` 再导出**——第一次 `make frontend-build` 即红
+  （TS2459 declares 'Meta' locally, but it is not exported）。改从真源 `api/envelope.ts` 引。
+  这一发顺带说明「`make test` 全绿」对本步**零证据力**：Python 侧 6108 通里没有一行读到这个错误。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **替身读数不是服务端读数，且今天没有任何一条替身通路被真服务端证实过**。这一格交完，
+  「同源真跑」仍然阻塞在同上两件事：升 `kb` 主库到 head 或新建隔离库（**建库/删库要用户明说**）、
+  以及 `make bootstrap` 拿第一个 super_admin（要 tty + getpass）。
+- **替身应答表与 `docs/api.md` 之间没有闸**。`tests/test_api_docs.py` 对拍的是**后端 ↔ 文档**，
+  替身在射程外；漂了的形状是「DEV 全绿、上线恒空」——正是本格头注释立「窄投影」要挡的那一件，
+  但**它现在只靠 review**。销法二选一：给 `fixtures.ts` 的键集补一发 Python 侧对拍（读文档字段表），
+  或等 vitest 那一格把契约层单测一起补。登记为债，指名属后续轮。
+- **`POST /v1/chat/stream` 不走替身**（它有自己的读流通路，不经 `api/client.ts` 的缝），
+  旁路下那一发仍打到真服务端。已用 `declareDevGap` 挂进横幅 tooltip，**是已知未覆盖而不是缺陷**。
+- **旁路不进生产包只证到「文本层 + 产物 grep 层」**，没有浏览器层核对（network 面板 / 产物加载链）。
+  真浏览器今天仍未打开过（同上一节的第 5 槽）。
+- **`devModeState` 是生产代码里的一个可变单例**，它只为横幅存在。若将来给问答面加「演示模式」一类
+  真功能，别复用这一枚——它的语义是「此刻的数据是假的」，与「演示数据」是两件事。
+- **`make frontend-build` 不在 `make test` 里**（同上通登记的形状）：本步的 vue-tsc 绿只在有人跑过
+  那条命令时成立，CI 侧没有这一格。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。
