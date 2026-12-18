@@ -15,15 +15,22 @@
    场景就是「上次崩了」，等一个周期等于把所有积压任务再压 60 秒。但**不是每轮都扫**——
    回收那条谓词带 filesort（实测 `locked_at` 上没索引，代价与当前 running 行数成正比），
    把它放进每条任务的延迟路径不划算。
-3. **空转才睡轮询间隔，有活不睡**。写成「每轮都睡」的话，一次导入 5000 条要按 5000 x 间隔
-   才排空：队列看着健康，吞吐被一个与负载无关的常数钉死。反过来，队里没东西时必须睡——
+3. **空转才睡轮询间隔，且睡之前先交出事务**。写成「每轮都睡」的话，一次导入 5000 条要按 5000 x
+   间隔才排空：队列看着健康，吞吐被一个与负载无关的常数钉死。反过来，队里没东西时必须睡——
    不睡就是「队列越闲敲库越狠」的忙等，监控上看着像负载高，其实是自己把自己的池占满。
    睡之前先确认「还有下一轮」：被 stop 打断是常驻进程最常见的退出方式，不该每次都白等一个
    间隔（那也是 shutdown 的延迟上界，入口脚本要真快就把 `sleeper` 换成 `Event.wait`）。
+   **另一件睡之前要做的事是 `_end_round_transaction`**：空手一轮时 `run_once` 刻意不提交（没有 job
+   可结算），于是领取那句 `SELECT … FOR UPDATE SKIP LOCKED` 开的事务还挂着——InnoDB 在「扫到 0 行」
+   时照样给 supremum 伪记录加 X 锁，而那把锁正挡着 `ingest_job` 的 INSERT。带着它睡就是**拿队列的
+   空转期去阻塞受理端点**：用户点上传要等满 `innodb_lock_wait_timeout` 才拿到 1205，接口回 500。
+   SQLite 没有间隙锁，这一族在替身级结构上不可见，所以由真库用例
+   `tests/test_worker_idle_lock_mysql.py` 钉；与第 4 条**共用同一个调用点**，不是一个「丢写入」
+   加一个「交事务」。
 4. **`AppError` 不算基础设施故障**。`LeaseLostError` 穿过 `run_once` 是常规竞争结果（行被回收器
    判给了别人），把它计入故障预算，一个长任务密集的队列就会把 worker 判死重启。但两种都必须
    **先回滚**：`run_once` 让那些异常原样穿出，handler 半途的写入还挂在事务里，不回滚就会在下一轮
-   的 claim 里被 flush 出去——我们替别人正在跑的那一行改写了持有者。回滚走 `_discard`，
+   的 claim 里被 flush 出去——我们替别人正在跑的那一行改写了持有者。回滚走 `_end_round_transaction`，
    整层只有那一个 `session.rollback()` 调用点（配额由
    `test_only_the_step_driver_opens_a_transaction` 按数量钉住）。
 5. **故障预算数的是连续值**，一次跑成的轮次清零它。按累计算，一台跑了一整天、只抖过三次的
@@ -35,11 +42,14 @@
 **提交点在这里比 `run_once` 多一处，且只多 reclaim 那一条**：`reclaim_stale` 是全局维护动作，
 不在「推进一条 job」的原子单位里（见 `__init__.py` 决定 3），它写完只 flush，落库必须由本模块
 负责。原样搬到调用方的 unit of work 里就等于「回收要等下一条任务的结算才生效」，而队里可能
-根本没有下一条。
+根本没有下一条。反向的那一侧只有一个 rollback 调用点（`_end_round_transaction`），但它的**调用方
+是三支而不两支**——两支失败加一支空手；把空手那一支漏掉，形状不是崩溃而是「上传等满锁超时」。
 
 能测到哪一步要说清：本模块在 SQLite 上跑的是**顺序语义**（节奏、计数、回滚、退出原因），
 注入的 clock / sleeper 让这些都变成确定的。「两个常驻 worker 同时跑」不属于这个能力范围——
 那要真 MySQL 的 `FOR UPDATE SKIP LOCKED`，见 `tests/test_workers_claim_mysql.py`。
+「空手一轮会不会挡住 `ingest_job` 的 INSERT」同样超出 SQLite 的能力（它没有间隙锁），
+那一格在 `tests/test_worker_idle_lock_mysql.py`。
 """
 
 from __future__ import annotations
@@ -326,11 +336,11 @@ def run_worker(
             )
         except AppError:
             # 易主 / 状态冲突是**别人的行为**：回滚丢掉半途写入，但不烧预算、不退避
-            _discard(session)
+            _end_round_transaction(session)
             tally.aborted += 1
             continue
         except Exception as exc:
-            _discard(session)
+            _end_round_transaction(session)
             tally.failures += 1
             tally.last_failure = f"{type(exc).__name__}: {exc}"
             streak += 1
@@ -342,10 +352,15 @@ def run_worker(
             continue
 
         streak = 0
-        if tally.claimed == claimed_before and _keeps_going(should_stop, tally.rounds, rounds_cap):
-            # 空手而归才轮询；有活就立刻进下一轮（模块 docstring 第 3 条）
-            tally.sleeps.append(poll)
-            sleeper(poll)
+        if tally.claimed == claimed_before:
+            # 空手一轮：`run_once` 没提交（它没有 job 可结算），领取那句加锁读留下的事务还在。
+            # 先交出它再决定睡不睡——顺序反过来就是把 supremum 上的 X 锁挂满一个轮询间隔，
+            # 而那段间隔里受理端点的 `INSERT INTO ingest_job` 只能等锁（模块 docstring 第 3 条）。
+            _end_round_transaction(session)
+            if _keeps_going(should_stop, tally.rounds, rounds_cap):
+                # 空手而归才轮询；有活就立刻进下一轮（模块 docstring 第 3 条）
+                tally.sleeps.append(poll)
+                sleeper(poll)
 
 
 def _run_round(
@@ -383,11 +398,17 @@ def _run_round(
     tally.failed += sum(1 for result in results if not result.succeeded)
 
 
-def _discard(session: Session) -> None:
-    """丢掉一轮没跑完的写入。整层唯一的 `session.rollback()` 调用点。
+def _end_round_transaction(session: Session) -> None:
+    """交出这一轮剩下的事务。整层唯一的 `session.rollback()` 调用点，**三个分支共用**。
 
-    两条 except 分支都走这里：一次失败的 flush 会把 Session 标成「必须 rollback」，留着它
-    下一轮每条语句都抛 `PendingRollbackError`——于是「一次抖动」变成「这台 worker 从此废掉」。
+    两支是失败：一次失败的 flush 会把 Session 标成「必须 rollback」，留着它下一轮每条语句都抛
+    `PendingRollbackError`——于是「一次抖动」变成「这台 worker 从此废掉」；而 `run_once` 让半途
+    写入原样挂在事务里，不滚就会被下一轮的 claim flush 出去，替别人正在跑的那一行改写持有者。
+    第三支是空手：它没有写入可丢，需要丢的是**领取那句加锁读开出来的事务**——不滚就把 supremum
+    上的 X 锁带进睡眠，睡多久就挡多久 `ingest_job` 的 INSERT。
+
+    三种意图共用一个调用点是刻意的：合起来才让「整层唯一的 rollback」这句口径仍然成立，
+    配额也因此不必抬到 2（`test_only_the_step_driver_opens_a_transaction` 按数量钉）。
     """
     session.rollback()
 

@@ -61,7 +61,9 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   于是并发的 `SKIP LOCKED` 返回 0 行。**首次归因给了 `kind IN (...)` 让计划降级，那是错的**：
   不带 `kinds` 的对照同样复现，且悬崖随「被锁行占表的比例」非单调移动（pool=8 A 锁 4 → 0 手，
   A 锁 6 → 20/20 手）。代价只有一个白睡的 `WORKER_IDLE_POLL_SECONDS` 加一次 `--max-rounds` 预算，
-  **不丢作业、不重复领取**。**读它的人别顺手改 `claim_next_jobs`**（加索引提示或改谓词会牵动
+  **不丢作业、不重复领取**（2026-12-18 就地补正：这句只对**作业侧**成立；空手那一支挂着事务去睡
+  会把受理端点的 INSERT 挡到锁超时，修法见本节下面那条「空手一轮在决定睡不睡之前先交出事务」）。
+  **读它的人别顺手改 `claim_next_jobs`**（加索引提示或改谓词会牵动
   「该重试的不重试」那一族分区，治不治是独立一轮的裁决）。
   三条含义：写并发用例**不许断 `claimed == 进程数 × 轮数`**（首版就是这么错的）；要断只断闭合等式
   `未领行数 == 池子余量 + 空手轮数`（把日志侧与库侧扣在一起，任一侧说谎就不成立）；几十行的队列
@@ -111,8 +113,9 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   吞吐被一个与负载无关的常数钉死；睡之前还要确认「还有下一轮」，因为被 stop 打断是常驻进程
   最常见的退出方式，每次白等一个间隔就是 shutdown 的延迟上界）；
   **`AppError` 不算基础设施故障**（`LeaseLostError` 穿过 `run_once` 是常规竞争结果，计入故障预算
-  会让长任务密集的队列把 worker 判死重启）——但两类失败**都必须先回滚**（`_discard` 是整层唯一的
-  `session.rollback()` 调用点）：`run_once` 让 `AppError` 原样穿出，handler 半途的写入还挂在事务里，
+  会让长任务密集的队列把 worker 判死重启）——但两类失败**都必须先回滚**（`_end_round_transaction`
+  是整层唯一的 `session.rollback()` 调用点，2026-12-18 由 `_discard` 改名——原名只讲「丢掉半途的写入」，
+  讲不出第三支意图）：`run_once` 让 `AppError` 原样穿出，handler 半途的写入还挂在事务里，
   不回滚就会在下一轮的 claim 里被 flush 出去，**我们替别人正在跑的那一行改写了持有者**；
   不滚则一次失败的 flush 把 Session 标成待回滚，下一轮每条语句抛 `PendingRollbackError`，
   「一次抖动」变成「这台 worker 从此废掉」。故障预算数的是**连续**失败，一次跑成的轮次清零它。
@@ -126,6 +129,26 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   当证据。前半句已于 2026-12-14（步 T）跨到真进程，量具分工见下文「心跳的可证边界」那一节末尾。
   循环与心跳是互相成就的两侧：只有常驻循环才让「一条 job 的心跳」有意义，而上面那条
   「挂了不再由租约兜底」的取舍也只有在常驻进程里才成立。
+- **空手一轮在决定睡不睡之前先交出事务**（`loop.py` 的 `_end_round_transaction` 第三个调用方，
+  2026-12-18 由上传失败的现场逼出来）。上面「候选读的那把锁」那条把机制记全了（空扫照样锁到
+  supremum），**但把代价记小了**：那句「代价只有一个白睡的 `WORKER_IDLE_POLL_SECONDS`」只对
+  **作业侧**成立，对**写侧**不成立——睡满一个间隔期间，受理端点的 `INSERT INTO ingest_job`
+  要付插入意向锁与那把锁的冲突，等满 `innodb_lock_wait_timeout` 后以 1205 冒 500。现场读数：
+  15 发上传里 3 回 500、5 发 `request_failed` 全带 1205，**间歇而非必现**（只有恰好撞进空转
+  睡眠的那一发才挡）。SQLite 没有间隙锁，所以这一族在替身级整族不可见。
+  三支共用**同一个**回滚调用点而配额 `(1, 1)` 不涨——数的是调用点个数不是分支个数，
+  抬到 2 等于允许「顺手提交前先回滚」（锚：`test_only_the_step_driver_opens_a_transaction`，
+  X3/X4 两发变异各拿到一种红）。锚另两条：替身级
+  `test_an_idle_round_hands_the_transaction_back_before_sleeping`（sleeper 里读
+  `session.in_transaction()`，钉「睡的那一刻手上没有事务」）、真库
+  `tests/test_worker_idle_lock_mysql.py` 三发（机制 / 产品 / 连带——第三发
+  `test_the_reclaim_commit_survives_the_idle_rollbacks` 证明空手的 rollback 不许吃掉
+  `reclaim_stale` 已提交的 `running → pending`）。
+  **顺序也是被测对象**：把交出事务挪到 `sleeper(poll)` 之后不崩、不抛、只是挡满一个间隔，
+  替身级那一发照样红（读的是布尔），真库那一发才区分「挡多久」——两档不互为见证。
+  仍未验：busy 那一支（有活时不睡）会不会饿死 INSERT 没有读数；生产 50 秒超时下的用户等待时长
+  本机未量（量具把探针连接的超时钉成 2 秒）；锁的**模式**没有直读到（本账号读
+  `performance_schema.data_locks` 拿 1142），所以只主张「挡住 / 没挡住」。
 
 ### 结算有四条通道，`rejected` 与 `failed` 不许互相顶替（`workers/settle.py`）
 

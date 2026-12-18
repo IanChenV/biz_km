@@ -1600,6 +1600,129 @@
 - `/favicon.ico` 404 是那唯一一条控制台错误（在册，属静态面那一格）。
 - 富文本的**长文**性能未量：落定后一次性解析，500 字符与 5,000 字符的差异没有读数。
 
+## 空转的 worker 挡住受理端点：supremum 锁与一支被漏掉的回滚（2026-12-18，真 MySQL 现场 + 四发变异）
+
+这一格不是读代码读出来的，是**上传失败**逼出来的。真栈 `kbp8w`（MySQL 8.4 停在 head
+`0007_auth_session`，`make run` 加一台常驻 worker）上点上传，同一时段 uvicorn 访问日志里
+15 发 `POST /v1/documents` 有 **3 回 500**，结构化日志里 **5 发** `request_failed` 全是
+`(1205, 'Lock wait timeout exceeded; try restarting transaction')`，时间戳
+07:48:39 / 07:51:40 / 07:52:47 / 07:54:42 / 07:55:42Z（`request_id` 前缀
+`56423d40` / `d2a38db1` / `57b44c3e` / `e723d13b` / `f9c97a99`）。
+**间歇而不是必现**正是这一格的形状：只有受理那发 INSERT 恰好撞进 worker 的空转睡眠才会挡。
+
+### 1. 交付清单
+
+- `src/kb/workers/loop.py`（35 增 14 删）：空手一轮在**决定睡不睡之前**先交出事务；
+  `_discard` 改名 `_end_round_transaction`，docstring 写清三支意图（两支轮级失败 + 一支空手）
+  与「三种意图共用一个调用点是刻意的」。模块 docstring 第 3 条补后半句、第 4 条跟着改名、
+  「提交点」那一段补上反向的一侧（「一个调用点、三个调用方」），并在「能测到哪一步」里
+  把 SQLite 挡不住的那一格点名给新文件。
+- `src/kb/workers/__init__.py`（6 增 3 删）：决定 3 的配额说明同步改口。
+- `tests/test_workers_claim.py`（9 增 4 删）：`_TRANSACTION_QUOTA` 里 `loop.py` 那一行的注释改口。
+  **配额字面值 `(1, 1)` 一字未动**——这是本格最想留住的一句：调用方从两支变三支，配额不涨。
+- `tests/test_workers_loop.py`（40 增）：`_TransactionAwareSleeper` 夹具（在真要睡的那一刻读一次
+  `session.in_transaction()`，不改被测代码）+
+  `test_an_idle_round_hands_the_transaction_back_before_sleeping`。
+- `tests/test_worker_idle_lock_mysql.py`（新建 355 行 / **3 发**）：见下槽的第二组判据。
+  文件头明写两个前置（同库不得有别的常驻 worker、`ingest_job` 不得有 pending 行），
+  以及「锁的**模式**没有直读到，本文件只主张挡住 / 没挡住」。
+- `.claude/rules/workers.md`：三处同批——「候选读的那把锁」那条的原句上挂 dated 补正
+  （代价那句只对作业侧成立）、新增一条「空手一轮在决定睡不睡之前先交出事务」的口径
+  （含三支共用一个调用点、配额不涨的理由、两档互为盲区、未验面），以及把过期引用 `_discard`
+  改口成新名。判据 `grep -n _discard .claude/rules/workers.md` 现量 **3 处**且**逐处都有归属**：
+  改名注记本身 1 处（「由 `_discard` 改名」），另 2 处是被引测试**文件名**
+  `test_workers_discard.py`——**不是**残留的旧函数名。这条不是「归零」型判据：
+  旧名字留在解释里是刻意的，读者要知道它曾叫什么。
+
+### 2. 判据与现量（每条都跑过）
+
+- **真库**：`RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=13348 … pytest
+  tests/test_worker_idle_lock_mysql.py -q --no-cov` → **3 passed in 3.09s**
+  （跑前 `select count(*) … status='pending'` 回 **0**；库在 `0007_auth_session`）。三发分工：
+  `test_an_unended_idle_claim_blocks_the_intake_insert`（**机制**：手写一笔不交出的空手领取事务，
+  另一条连接的 INSERT 等满 1205；`rollback` 后同一发立刻通过——它是「不修」那侧的反面对照），
+  `test_the_worker_loop_does_not_sleep_on_the_intake_lock`（**产品**：真跑 `run_worker`，
+  探针挂在 sleeper 上，在「决定要睡」那一格去插），
+  `test_the_reclaim_commit_survives_the_idle_rollbacks`（**连带**：空手的 rollback 不许吃掉回收
+  那一步已提交的 `running → pending`，换一条新物理连接读回）。
+- **替身级**：`pytest tests/test_workers_loop.py tests/test_workers_claim.py
+  tests/test_process_worker.py -q --no-cov` → **205 passed in 4.61s**。`make lint` / `make type` 绿。
+- **四发变异存活 0**（`/tmp/p8web/lockgate_mutate.py`，逐发内存还原，替换命中 ≠1 即作废）：
+  - X1 摘掉空手分支那次交出事务 → 替身级 **1 failed**
+    （`test_an_idle_round_hands_the_transaction_back_before_sleeping`）；
+    真库 **2 failed / 1 passed**（产品那格 + 连带那格，机制那格本就不走循环故仍绿）。
+  - X2 把交出事务挪到 `sleeper(poll)` **之后**（顺序写反：不是崩溃而是「挡满一个轮询间隔」）
+    → 替身级 1 failed、真库 1 failed（只有产品那格红——**这正是它必须存在的原因**：
+    替身级读的是布尔，读不出「挡多久」）。
+  - X3 在空手分支另起一处自写 `session.rollback()`（不共用那个调用点）→ 配额闸
+    `test_only_the_step_driver_opens_a_transaction` 当场红。
+  - X4 空手那一支改成 `session.commit()`（交出事务的意图成立，但把「顺手提交」开了个口子）
+    → 同一发配额闸红（commit 那侧 1 → 2）。
+- **修复后的现场对照**（真进程 + 真端点，与上面那批 500 同一台库同一台栈）：常驻
+  `kbp8w-fixed`（16:44 起，探测时已活 1 小时 02 分、队列排空因此**正在空转轮询**）在场时，
+  经真浏览器（真 Chrome + 同源 dist + 真会话 cookie）连发三上传，字节各不相同：
+  三发全 **200**，`document_id` 31 / 32 / 33，`job_id` 208 / 210 / 212，`deduped` 全 false，
+  耗时 **201 / 38 / 28 ms**，控制台零错误。事后 `ingest_job` 回读：三行 `parse` 全部
+  `status=succeeded`、`attempts=1`、`locked_by='kbp8w-fixed'`，pending 回到 0。
+  **同一条通路修复前是等满锁超时**，这才是「挡住 / 没挡住」在 HTTP 层的对照读数。
+
+### 3. 基线读数
+
+本格不取全库基线（工作树里另有用户自己 stage 的 `docs/QA.md`，规矩 24 要独占）。
+量具把 `innodb_lock_wait_timeout` 钉成 **2 秒**（生产默认 50 秒），判读带上下界：
+「挡住」的下界 1.5 秒（留 0.5 秒调度余量），「没排队」的上界 1.0 秒——**2 秒与 30 毫秒之间
+没有中间态**，所以不需要读锁就能二值判定。这不是把生产参数改了：只在探针的新连接上 `set session`，
+`NullPool` 下必须由 connect 事件逐条重打（那条坑记在 `tests/mysql_race_support.py` 文件头）。
+
+### 4. 本步写下又被现量否证的句子
+
+1. **「`loop.py` 那格 `(1, 1)` 说的是两支失败共用一个回滚点」**——否证：现量
+   `_end_round_transaction` 的调用方是**三支**。配额数的是**调用点个数**而不是分支个数，
+   所以三支共用一个点时配额仍是 1；把它写成「配额抬到 2」会把「一个点、三支调用方」读歪成
+   「两处收尾」，而后者才是真该挡的形状（X3/X4 两发的红话指的就是这个）。
+2. **「空手一轮没有写入，所以事务里没有东西可丢，不必收尾」**——否证：领取那句
+   `SELECT … FOR UPDATE SKIP LOCKED` 在**扫到 0 行**时照样开事务并给 supremum 伪记录加 X 锁。
+   「没东西可丢」不等于「没东西要交」，这一字的差别就是那 3 回 500。
+3. **「`ingest_job` 的 INSERT 与 worker 的领取互不相干」**——否证：INSERT 的插入意向锁与那把锁冲突，
+   真库上同时量到「挡住 ⇒ 等满 1205」与「交出 ⇒ 立刻通过」两个读数。
+4. **「1205 只出现在受理端点」**——**只对了一半，且分母没对平**：5 发 `request_failed` 的
+   `path` 串全是 `/v1/documents`（该路径 GET 与 POST 共用，日志行里不带方法），
+   而访问日志同时段只有 3 行 `POST … 500`。**5 与 3 的差未解释**，按未验项登记（见第 5 槽），
+   不许把「3」读成「1205 的次数」。
+5. **「这套机制没人记过」——否证，而且是最该留住的一条：`rules/workers.md`「候选读的那把锁」
+   早在 2026-12-14 步 T 就写对了机制（空扫照样锁到 supremum，`performance_schema.data_locks`
+   直接数到 `RECORD/X@PRIMARY ×11`），**但它把代价记成「只有一个白睡的
+   `WORKER_IDLE_POLL_SECONDS`」**——那句在作业侧成立，在写侧不成立。漏的不是知识而是从
+   「锁住了」走到「锁多久、期间谁在等」的那一步：`claim` 留下的事务当时跨整个轮询间隔不交出。
+   本步已在那条原句上挂 dated 补正，并单列一条口径（含三支共用一个调用点、两档互为盲区的形状）。
+6. **「`rules/workers.md` 不在场」——**这句是我本步自己写进第 5 槽的假话，当场否证**：
+   判据 `ls .claude/rules | wc -l` 现量 **15**，`workers.md` 在场（`CLAUDE.md` 索引表那一行
+   也早已指向它）。成因是那条 `ls` 跑在 `/tmp/p8web` 的工作目录下，把「cwd 里没有」读成了
+   「仓里没有」——**判据命令必须同时钉住自己的工作目录**，否则它给的是另一个目录的事实。
+   同批还露出该文件仍写 `_discard` 是唯一的 rollback 调用点（改名后成了过期引用），两处已随
+   本提交改掉。
+
+### 5. 未验 / 在册
+
+- **5 与 3 那个差没对平**：判据两条——
+  `grep '"event": "request_failed"' <api 日志> | grep -c 1205` 给 **5**；
+  `grep -o 'POST /v1/documents HTTP/1.1" [0-9]*' | sort | uniq -c` 给 12×200 + **3**×500。
+  成因未分辨（可能是同刻的 GET 列表也撞上，也可能是访问日志缺行）。
+- **锁的模式没有直读**：本账号在 `performance_schema.data_locks` 上是 1142、
+  `information_schema.innodb_trx` 上是 1227（现测记录在 `tests/test_api_documents_delete_mysql.py`
+  文件头）。所以本格只主张「这笔事务挡住了别人的 INSERT」，**不主张它是 gap / next-key /
+  supremum 中的哪一种**——与 `rules/workers.md`「候选读的那把锁只有源码级证据」是同一族边界。
+- **生产侧的等待时长未量**：量具钉 2 秒，生产默认 50 秒 ⇒ 真用户在修复前要等满 50 秒才拿到 500。
+  这个数本机未量，别把 2 秒当成用户感知。
+- **`FOR UPDATE` 若哪天被摘掉**，机制那格会当场红而产品那格会**假绿**（压根没锁 ⇒ 插得进去）。
+  文件头写了这层依赖关系：第二格的绿只在第一格绿的前提下可读。
+- 主栈 `kb` 库仍停在 `0001_initial`，所以本文件指着主库跑会 skip 或前提不成立；
+  它今天只在 `kbp8w` 那枚一次性隔离栈上跑过（拆栈即不可复现，按带日期的读数对待）。
+- 空转格的另一半——**「有活时不睡」会不会把 INSERT 饿死**——没有读数。
+  本轮只修了空手那一支，busy 那一支的锁持有期是一条 job 的结算，这是设计而不是已验。
+- **用户侧等了多久没有读数**：访问日志只记服务端码，那 3 回 500 之前浏览器是转圈到超时还是
+  提前中断，本机未量（与上面「生产 50 秒未量」是同一格的两面）。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。

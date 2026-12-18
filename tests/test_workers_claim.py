@@ -2059,7 +2059,9 @@ _TRANSACTION_QUOTA: dict[str, tuple[int, int]] = {
     "runner.py": (2, 1),
     # 续租必须落库才有效；回滚为零（with 关闭时未提交的部分已经回滚掉了）
     "heartbeat.py": (1, 0),
-    # 回收那一步（`reclaim_stale` 只 flush）；回滚在两条轮级失败分支共用的 `_discard`
+    # 回收那一步（`reclaim_stale` 只 flush）；回滚在三支（两轮级失败 + 一空手）共用的
+    # `_end_round_transaction` 里——**一个调用点，所以配额仍是 1**。空手那一支不是可选的：
+    # 领取那句 `FOR UPDATE` 开的事务若带着睡，InnoDB 的 supremum 锁会挡死 `ingest_job` 的 INSERT。
     "loop.py": (1, 1),
 }
 
@@ -2103,9 +2105,12 @@ def test_only_the_step_driver_opens_a_transaction() -> None:
 
     `loop.py` 的一进一退同样已裁决，且都只在「一条 job 的原子单位」之外：提交归给回收那一步
     （`reclaim_stale` 是全局维护动作，原语只 flush，不提交就等于「回收要等下一条任务的结算
-    才生效」，而队里可能根本没有下一条）；回滚归给两条轮级失败分支共用的 `_discard`
-    （一次失败的 flush 会把 Session 标成待回滚，不回滚则下一轮每条语句都抛
-    `PendingRollbackError`）。**领取与结算仍然一处都不许在 loop.py 里提交**——那是 runner 的边界，
+    才生效」，而队里可能根本没有下一条）；回滚归给**三支共用**的 `_end_round_transaction`
+    （两支轮级失败 + 一支空手；一次失败的 flush 会把 Session 标成待回滚，不回滚则下一轮每条语句
+    都抛 `PendingRollbackError`，而空手那一支要丢的是领取那句加锁读开出来的事务——它被带进睡眠
+    就是拿 supremum 上的锁挡受理端点的 INSERT，`tests/test_worker_idle_lock_mysql.py`）。
+    **三支共用一个调用点，所以配额仍是 1**：抬到 2 等于允许有人再加一处「顺手提交前先回滚」，
+    那才是重新裁决边界。**领取与结算仍然一处都不许在 loop.py 里提交**——那是 runner 的边界，
     挪上来就等于把 job 的原子单位拆成两半。
     """
     root = Path(workers_pkg.__file__).resolve().parent

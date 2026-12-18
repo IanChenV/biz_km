@@ -46,9 +46,12 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
    - `heartbeat.py` (1, 0)——见下面那段「刻意开的口子」。
    - `loop.py` (1, 1)——**两处都在一条 job 的原子单位之外**：提交归给回收那一步
      （`reclaim_stale` 是全局维护动作，原语只 flush，不提交就等于「回收要等下一条任务的结算
-     才生效」，而队里可能根本没有下一条）；回滚归给两条轮级失败分支共用的 `_discard`
-     （一次失败的 flush 会把 Session 标成待回滚，不回滚则下一轮每条语句都抛
-     `PendingRollbackError`，「一次抖动」就此变成「这台 worker 从此废掉」）。
+     才生效」，而队里可能根本没有下一条）；回滚归给**三支共用**的 `_end_round_transaction`——
+     两支轮级失败加一支空手。失败那两支：一次失败的 flush 会把 Session 标成待回滚，不回滚则
+     下一轮每条语句都抛 `PendingRollbackError`，「一次抖动」就此变成「这台 worker 从此废掉」。
+     空手那一支没有写入可丢，要丢的是领取那句 `FOR UPDATE` 开出来的事务：不交出去就会被带进
+     轮询睡眠，而 InnoDB 在扫到 0 行时照样锁住 supremum 伪记录，那把锁正挡着 `ingest_job` 的
+     INSERT（SQLite 无间隙锁，这一族只在真库上可见，见 `tests/test_worker_idle_lock_mysql.py`）。
      **领取与结算的提交不许上移到 loop.py**：拆开的代价不是性能，是「租约已写但 job 未结算」
      这种半截状态会从异常路径变成每轮的常态。
 

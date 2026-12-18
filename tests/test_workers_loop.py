@@ -98,6 +98,22 @@ class _Sleeper:
         return lambda: len(self.slept) >= times
 
 
+class _TransactionAwareSleeper:
+    """睡的那一刻顺手记下 Session 的事务状态。
+
+    不改成在循环里插探针：那要动被测代码。「在真正要睡的那一刻读一次」是这个夹具唯一的存在理由
+    ——缺陷的形状正是「带着事务去睡」，而在别处读事务状态都读不到那一格。
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+        self.at_sleep: list[bool] = []
+
+    def __call__(self, seconds: float) -> None:
+        del seconds
+        self.at_sleep.append(self._session.in_transaction())
+
+
 class _Flag:
     """`should_stop` 的替身：部署侧用的是信号处理里被置起来的那个 Event。"""
 
@@ -413,6 +429,30 @@ def test_an_idle_round_sleeps_the_poll_interval(db_session: Session) -> None:
     assert summary.claimed == 0
     assert summary.error is None
     assert sleeper.slept == [WORKER_IDLE_POLL_SECONDS, WORKER_IDLE_POLL_SECONDS]
+
+
+def test_an_idle_round_hands_the_transaction_back_before_sleeping(db_session: Session) -> None:
+    """空手一轮必须**先交出事务再去睡**：这是「拿队列的空转期去阻塞受理端点」那一族的替身级锚。
+
+    `run_once` 在没有 job 可结算时**刻意不提交**（它没有东西可结算），于是领取那句
+    `SELECT … FOR UPDATE SKIP LOCKED` 开出来的事务一直挂着。SQLite 没有间隙锁，所以这里看不见
+    真库上的下场——受理端点的 `INSERT INTO ingest_job` 等满 `innodb_lock_wait_timeout` 拿 1205、
+    接口回 500（那一格在 `tests/test_worker_idle_lock_mysql.py`）。这里能读的是**载体**：
+    `in_transaction()` 为真就意味着连接上挂着一笔未结束的事务，而那正是锁的持有期。
+
+    摘掉空手分支里那次 `_end_round_transaction` 调用，两格读数一起翻红：睡的那一刻为真（前两轮的
+    锁持有期），以及循环返回时仍为真（最后一轮不睡，但事务照样带出门）。
+    """
+    sleeper = _TransactionAwareSleeper(db_session)
+
+    summary = _run(db_session, sleeper=sleeper, max_rounds=3)
+
+    assert summary.claimed == 0, "队里该是空的——这条测的就是空手那一支"
+    assert summary.rounds == 3
+    assert sleeper.at_sleep == [False, False], (
+        f"睡的那一刻仍带着事务（{sleeper.at_sleep}）：真库上这就是挡 INSERT 的那把锁"
+    )
+    assert not db_session.in_transaction(), "循环返回时事务还开着：最后一轮把锁带出了进程"
 
 
 def test_a_busy_round_does_not_sleep_before_the_next_batch(db_session: Session) -> None:
