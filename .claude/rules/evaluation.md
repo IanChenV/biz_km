@@ -198,6 +198,33 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   而 src 不得 import tests（与 `agent/tools/mock.py` 从替身升格是同一条判据）；限额一类事实**从
   `MOCK_LIMITS_CENTS` 渲染**，不许有第二份真值源，否则「解释的标准」与「判定用的标准」会分叉。
   反过来，人来抄的数不进 src，否则会被读成生产默认。
+- **今天有两族语料，共用一个解析器**（2026-12-19 格 4）：`corpus.py` 是**自写演示集**（四篇正文
+  在 .py 里），`policy_corpus.py` + `policies/*.md` 是**抄录集**（十份正文是文件，表在 .py 里）。
+  三条口径由此定：**(1) 正文不能在 tests 也不能在被 ignore 的目录里**——`.gitignore` 的 `data/`
+  匹配任意层级，`docs/data/` 从来不在仓内，所以那十份的**唯一仓内落点是 `policies/`**；目录若改名
+  成 `data`，症状是「我机器上有、别人机器上没有」，判据
+  `git check-ignore -v src/kb/evaluation/policies/` 退 1（tests 里那条
+  `test_the_corpus_directory_is_not_gitignored` 只挡目录名形式的规则，不是完整 gitignore 语义）。
+  **(2) 两套语料各自的「文档全集」必须由调用方点名**：`dataset_from_blueprints` 收
+  `doc_versions`（键 → 版本数）而**不**去读模块级 `CORPUS`——两族键集不相交，读全局会让第一条
+  策略用例报「语料里没有这篇文档」而那句是假的。写漏是 TypeError，不是静默。
+  **(3) `declared_unreferenced` 是口子不是关掉「resolver 多余键」那条**：抄录集里 07
+  （入职与试用期）有正文、会进索引、十二条标注一条都不引用它。硬跑第四条会让装配压根构不出来，
+  于是有人会把 resolver 缩到九篇——那恰好把最容易误召回的一篇从环境里摘掉。所以两侧都挡：
+  声明了却其实被引用 ⇒ 抛（`test_declaring_a_referenced_key_is_rejected`），
+  没声明又没引用 ⇒ 抛（`test_an_undeclared_surplus_key_still_bites`），
+  而「没人考」那句话由 `unasked_doc_keys()` 派生、tests 钉字面值，补题即红。
+- **抄录集不是「真实语料」，它自称虚构**：`docs/data/README.md` 明写「公司名称、制度编号、标准
+  和流程均为虚构，仅用于测试」。所以 R2 那条自证边界只解掉一半——正文与判据不再同出一手（改语料
+  不会顺着改判据），但**挑哪十份、每题期望哪几篇仍是人手填的**。⑤ 在这套语料上的分数读作
+  「换一批不是我写的文档，链路形状还成不成立」，不读作线上质量。反过来有一条**真的降了**：
+  路线图那句「真语料 → 真嵌入基线」里的「真」从今天起只能读作「外部执笔」，谁要把它读成
+  「真实企业文档」需要另找证据。
+- **两族指纹是两个不同的数，都要写进台账**：`EvalDataset.dataset_sha256` 只覆盖**被用例引用到**
+  的字段，改一份没人引用的正文它不动；`policy_corpus.corpus_fingerprint` 覆盖全部十份的
+  `text_sha256`。两个数一起看才分得开「标注改了」与「语料改了」——而 ⑤ 的清库与重灌决策读的
+  是后者。字面值钉在 `test_the_fingerprint_literal_is_pinned`（抬它前先人判方向，同 `EVAL_GOLDEN_REVISION`
+  的两段式），且它**按 key 排序不按 ordinal**：改文件名不该让指纹漂移。
 - **金标的数字是「含义受限」的，不是线上质量背书**（R1）：`EVAL_GOLDEN_REVISION = 1`，两段式钉法
   （形状先行；字面值红**必须**人判方向后抬修订号整表重抄，不要把断言改成实际值）。读表前四件事：
   `dense_hits` 是「该身份可见的行数」而不是「相关内容数」——`StubEmbedder` 的向量全部共线、COSINE

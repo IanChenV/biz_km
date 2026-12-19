@@ -3018,6 +3018,140 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
 - **`docs/progress/测试用户.md` 已由用户自己提交进本分支**（一发单独提交，2026-12-19 15:02，三行，
   形状是用户名 + 明文口令 + 令牌）。本格不碰它、不改写历史、不替它加 ignore——哪样都是用户的裁定。
   只登记一条风险：**这条分支一旦 push，那三行就进公共历史**，`git push` 之前要不要处置归用户。
+## 真语料进 evaluation 包（2026-12-19，#23 的格 4）
+
+`resume/project-roadmap.md` 任务 1 那句「把手写 31 行语料换成 `docs/QA.md` 那 12 问的**真实业务文档**」
+在本格落成了代码，但它的前提同时被语料自己的 README 否证（见第 4 槽首条）。本格交的因此是
+**一条真语料通路 + 一张可机读的标注表**，不是「真企业制度」这四个字。
+口径（两族共用一个解析器、抄录集自称虚构、两枚指纹不是一回事）已进 `.claude/rules/evaluation.md`
+新增的三条，本册只记读数与出处。
+
+### 1. 交付清单
+
+- **`src/kb/evaluation/policies/`**：十份 `.md`，从 `docs/data/` 逐字节抄入（出处判据见第 2 槽）。
+  目录不叫 `data` 的唯一理由就是 `.gitignore` 里那条 `data/` 匹配任意层级。
+- **`src/kb/evaluation/policy_corpus.py`**：清单 `POLICY_MANIFEST`、加载器 `load_policy_docs`、
+  值对象 `PolicyDoc`（含 `text_sha256` / `byte_length`）、十二行标注表 `POLICY_CASES`、
+  派生负档 `_blind` → `POLICY_BLIND_BLUEPRINTS`、`unasked_doc_keys`、`corpus_fingerprint`、
+  `build_policy_dataset`。正文住文件、表与口径住模块，这是 `corpus.py` 那四篇的反面（理由在模块头）。
+- **`src/kb/evaluation/corpus.py`**（+90 / -12）：把原先内联在 `build_dataset` 里的四向报错提成
+  **`dataset_from_blueprints`**，新增两个参——`doc_versions`（必填关键字，文档宇宙由调用方点名）
+  与 `declared_unreferenced`（「有正文但没人考」的声明口子）；导出 `CORPUS_DOC_VERSIONS`；
+  随之内联表 `_DOC_BY_KEY` 成了死代码，删。
+- **`tests/test_eval_policy_corpus.py`** 28 发。
+- **`.claude/rules/evaluation.md`** 三条新口径（挂指针，不在本册重述）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 本文件 `uv run pytest tests/test_eval_policy_corpus.py -q` → **28 passed**；
+  既有全族 `tests/test_eval*.py`（**除**本文件）→ **561 passed**，金标那一族的字面值一格未动。
+- `ruff check src/kb/evaluation/ tests/test_eval_policy_corpus.py` → All checks passed；
+  `ruff format --check` → 21 files already formatted；`mypy src/kb/evaluation/` →
+  **Success: no issues found in 10 source files**。
+- `corpus_fingerprint(load_policy_docs())` = `94927eb667c6fbcb88ed86646133b99f10a6c2380eb55ffdd17864ae5091d0cf`，
+  字面值钉在 `test_the_fingerprint_literal_is_pinned`。
+- 规模（现量，不是估计）：十份正文合计 **18,711 字节**；标注表 **12 行 → 24 条用例**
+  （`qa-01…qa-12` 再接 `qa-01-blind…qa-12-blind`）；期望文档格 **14 枚**（12 条各一枚，
+  qa-04 与 qa-07 各多一枚——判据 `test_the_cross_document_cases_are_exactly_the_annotated_two`）；
+  拒答探针只有 qa-11（`test_qa_11_is_a_key_point_case_flagged_as_a_refusal_probe`）；
+  有正文没人考的那篇 = `{"onboarding"}`（`test_the_unasked_document_is_exactly_the_onboarding_key`，
+  并有 `test_the_unasked_set_shrinks_when_a_case_references_it` 挡派生侧）。
+- **出处两判据**：`diff -r docs/data src/kb/evaluation/policies` → 退 **1** 且只输出
+  `Only in docs/data: QA.md` 与 `Only in docs/data: README.md` 两行，即十份正文逐字节相同；
+  `git show a41a478^:docs/QA.md` 与 `docs/data/QA.md` 用 `diff` 比 → **逐字节相同**，
+  所以那张标注表在仓史上从来只有一个版本，被删的那份与抄进来的这份不是两个真值。
+- `git check-ignore -v src/kb/evaluation/policies/` → 退 **1**（无匹配规则）。
+  另有 `test_the_corpus_directory_is_not_gitignored` 只挡目录名形式那一族，真判据是上面那条。
+- **四发变异**（逐发改、逐发还原；还原后用 `shasum -a 256` 对单文件与整目录各核一次，
+  两次都一致，复跑回到 28 passed）：
+
+  | 变异 | 结果 | 红在哪 |
+  |---|---|---|
+  | 撤 `build_policy_dataset` 里的 `declared_unreferenced=declared` | **2 failed / 26 passed** | `test_the_dataset_builds_and_keeps_declaration_order`、`test_a_resolver_missing_a_declared_key_is_rejected` |
+  | `POLICY_DOC_VERSIONS` 的值 1 → 2 | **3 failed / 25 passed** | `test_policy_versions_are_document_numbers_not_index_versions`、`test_the_one_version_per_document_assumption_holds`、`test_every_golden_document_key_exists_in_the_manifest` |
+  | 某份正文改一个字节（`差旅` → `差旅X`） | **1 failed / 27 passed** | 只有 `test_the_fingerprint_literal_is_pinned` |
+  | 目录里少一份文件 | **11 failed / 17 passed** | 清单、元数据、标题、版号、指纹等多发 |
+
+  这两行读数必须一起看，否则就会写出一句假话：「正文内容变了只有一发挡（指纹），
+  其余 27 发对内容不敏感」；而「少一份文件会连带炸 11 发，因为 `load_policy_docs`
+  抛在断言之前」——**红点数量不是用例精度的指标**，别拿它当覆盖率的替身。
+
+### 3. 基线读数（独占工作树，`make test-cov` 两通）
+
+- **6374 passed, 28 skipped, 139 warnings**；TOTAL **16199 句缺 376 / 98%**。
+  两通计数与覆盖率**逐字相同**，耗时 **176.92s → 173.77s**（规矩 24 那句「秒数不是常数」再添一读）。
+- 与格 3 那一通（**6346 / 28 / 139**，TOTAL 16023 缺 **358**）比：**+28 passed、skip 与 warnings
+  一字未动、句数 +176、缺句 +18**。可比的前提是三条相同：同命令、同带 `--cov`、同全库范围。
+  +28 恰好等于本格新文件的枚数，本格是上一通之后唯一的 `src/` 改动（中间那两发用户提交只动文档），
+  所以这一格**可以**归因——但**缺句 +18 不做分解**：`corpus.py` 新增分支里未被走到的部分
+  与 `policy_corpus.py` 里的报错分支各占多少，本通没按模块点名（那条 grep 只留下了 TOTAL 行）。
+- 两通期间 `src/` 一字未动：四发变异全在第一通开始之前与第二通结束之后完成并还原，
+  第 2 槽的读数复跑也都在通外。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「真语料 / 真实业务文档」**：`docs/data/README.md` 的「数据说明」原文是
+  「公司名称、制度编号、标准和流程均为虚构，仅用于测试，不构成真实企业制度或法律意见」，
+  标题行还写着「本数据集包含 10 份**虚构**企业制度/流程文档」。所以路线图任务 1 的这条前提
+  **不成立**，不是「做到了」而是「问错了」：能交的是「外部执笔、自称演示件的十篇 + 一张十二行标注表」。
+  连带一句要改口——`resume/jd-match.md` 里凡是写成「真实业务语料」的格子都得降档（那一格归阶段 1 收尾）。
+- **「`docs/data/` 那 11 份政策文档 / 当前约 20,281 字节」**：现量 `docs/data` 共 **12 个文件**
+  （十份政策 + `QA.md` + `README.md`），政策文档是 **10 份**（README 的「文档目录」也逐条列了十枚），
+  十份正文 **18,711 字节**、全目录 md **23,024 字节**。判据 `ls docs/data | wc -l` 与
+  `wc -c src/kb/evaluation/policies/*.md`。
+- **「三个身份各一份」**（任务 1 的验收句）：这份语料**没有可见范围这一维**。十篇的元数据只有
+  文档编号 / 版本 / 生效日期 / 归口部门四枚，而「归口部门」是责任归属不是 ACL——09 归口两枚部门
+  （`test_the_two_owner_departments_case_survives_parsing`），正文的适用对象却写着
+  「员工、实习生、外包人员及经授权的供应商」；标注表也只有五列（编号 / 测试类型 / 问题 /
+  预期检索文档 / 评估关注点），**没有身份列**。所以本格只能交出**两档**（标注命中的 `staff`、
+  派生的 `outsider`），第三档要等我们自己的 ACL 世界真造得出区别再说。
+- **「`.gitignore` 首条是 `data/`」**（格 0/1 那节我顺手写下的措辞）：它不在首条。
+  结论没变（语料目录不能叫 `data`），但那句话当时不带判据——复判据 `grep -n "^data/" .gitignore`。
+- **解析器第一版的报错指错方向**：第一版按 `_META_PREFIX` 的长度切前缀，把 `文档编号` 四个字
+  一起切掉了，于是抛的是「标签不在 (文档编号, 版本, 生效日期, 归口部门)」——
+  红话把读者指向「这份文件的元数据写错了」，而真因是我少切了四个字符。
+  现在两端只剥 `**`，那段教训留在 `_parse_meta_line` 的注释里。
+- **差一点把 `README.md` 一起抄进目录**：它也是 `.md`，抄进来就会撞清单的 surplus 检查
+  （`test_an_unlisted_extra_file_is_named_as_surplus` 正是这一族的形状）。这条不算被否证的句子，
+  记在这里是因为「抄一个目录」这个动作默认连 README 一起抄，而挡住它的是本格自己写的用例。
+- **格 0/1 第 5 槽那两句「替代品不进仓」与「一次提交里同时可见」都翻给了现量**：
+  前一句——标注表今天**在仓里**（`POLICY_CASES` 是可机读的那一份，本册第 1 槽），
+  「已删且替代品不进仓」这个判词在本格结束时不再成立；
+  后一句——`docs/QA.md` 不是我在抄进来的同一发提交里删的，用户那发 `a41a478` 提前把它删了，
+  于是那句押下来的「先抄后删、同批可见」**没有发生**，仓里两边都没有那十二行的窗口真实存在过
+ （从 `a41a478` 到本发提交）。教训的形状值得记一句：那条押注只约束**我自己**的提交次序，
+  而删除是一次**任何人都能先做**的动作——用次序挡一个不受自己单方控制的窗口，等于没挡。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **零 ingest**：这十份今天只被读进内存并做了指纹，**没走 parsing / chunking / indexing，
+  没有一行进过 Milvus**。所以本格不产出任何检索数字——块数、token 分布、recall 全部归格 5。
+- **没钉 `dataset_sha256`**：`build_policy_dataset` 的 resolver 坐标是测试里假造的整数，
+  钉它等于把「假坐标」冻成基线。本格钉的是 `corpus_fingerprint`（只吃十篇正文）。
+  真 resolver 下的 `dataset_sha256` 要等格 5 装配那一刻再定，且属「人审方向后整表重抄」那一族
+  （同 `EVAL_GOLDEN_REVISION` 的两档钉法）。
+- **`docs/data/` 故意留在盘上但不入库**：它是出处锚，`diff -r` 那条判据要靠它才跑得起来。
+  它在 `.gitignore` 射程内，**换一台机器就没了**——届时第 2 槽那条出处判据不可复现，
+  只剩 `test_the_fingerprint_literal_is_pinned` 一枚锚。这是有意的取舍，不是遗漏。
+- **标注表的仓内唯一落点现在是 `POLICY_CASES`**：根目录 `docs/QA.md` 已由用户删除，
+  仓内不再有第二份 markdown 版。这是「一个真值源」的结果，**不等于「文档已同步」**——
+  README 那「建议测试方向」八条今天没有任何闸逐条对拍，`docs/api.md` 与 `rules/*.md` 也不提它。
+- **qa-11 的建模是选择不是事实**：`RefusalReason` 没有「相关但没写这件事」那一档，
+  所以它被建成 key-point 用例 + `refusal_probe` 标记而不是 `expected_refusal`。
+  若将来给 `RefusalReason` 增一档（那会连带改分派表与既有拒答用例），这条要重判。
+- **`build_policy_dataset` 今天零生产调用方**：判据 `grep -rn "build_policy_dataset" src` →
+  只有定义处与 `__all__`。它的第一个调用点在格 5 的探针里，故「两族共用一个解析器」那条口径
+  目前只到**替身级**。
+- **抄录集的字符集与分块没验**：十份是中文正文 + 全角标点 + 全角竖线分隔符，
+  而 `MIN_DOC_BYTES / MAX_DOC_BYTES` 挡的是单份文件形状，不是切分产物；
+  真正「切出多少块、块里有没有把元数据行切成孤立一块」是格 5 的第一发读数。
+- `docs/progress/测试用户.md` 的处置与 push 风险沿用格 3 第 5 槽末条，本格无新读数；
+  本册每格提交仍必须带显式 pathspec。**一枚不是我改的树上产物，提交时自己消失了**：
+  本格测量中途 `resume/project-roadmap.md` 首行多出一个空行（`git diff` 一行，不是我改的），
+  到落笔这一发它已与 HEAD 一致（`git diff HEAD -- resume/project-roadmap.md` 空）。
+  来源未追——但「工作树里会出现不由我产生、也会自行消失的改动」这条事实值得记：
+  它意味着显式 pathspec 不只是防误扫，也是防**把别人的未定改动冻进我的提交**。
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。
+  本格第 1、2 槽出现的字节数与用例数**全部带判据命令**，是现量读数不是预计。
 - 不写端点总数（步 Z 的口径）。
 - 不重复 `rules/*.md` 与 `docs/api.md` 的口径，只挂指针——同一个口径的真值只允许有一处。

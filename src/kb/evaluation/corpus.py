@@ -26,7 +26,7 @@ resolver 把本地键翻成库里的坐标，两侧都对不上时报**哪一侧
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
@@ -40,6 +40,7 @@ from .dataset import EvalCase, EvalDataset
 __all__ = [
     "CASE_BLUEPRINTS",
     "CORPUS",
+    "CORPUS_DOC_VERSIONS",
     "CORPUS_IDENTITIES",
     "CORPUS_KEYS",
     "DEFAULT_K",
@@ -47,6 +48,7 @@ __all__ = [
     "CorpusDoc",
     "blueprint_by_id",
     "build_dataset",
+    "dataset_from_blueprints",
 ]
 
 #: 语料用到的身份名。**只有这三个**能出现在 `visible_to` 与 `asks_as` 里。
@@ -288,7 +290,13 @@ CORPUS: tuple[CorpusDoc, ...] = (
 
 CORPUS_KEYS: frozenset[str] = frozenset(doc.key for doc in CORPUS)
 
-_DOC_BY_KEY: Mapping[str, CorpusDoc] = MappingProxyType({doc.key: doc for doc in CORPUS})
+#: 文档键 → **语料里的版本数**。共享解析器用它判「期望的版本存不存在」，
+#: 而不能自己去读 `CORPUS`：真语料那一族（`policy_corpus.py`）的键集与这里完全不相交，
+#: 解析器若按模块全局查表，第一条策略用例就会报「语料里没有这篇文档」，而那句话是假的。
+#: 于是「文档全集」变成调用方必须点名的一项——两套语料各交一份，写漏就是 TypeError。
+CORPUS_DOC_VERSIONS: Mapping[str, int] = MappingProxyType(
+    {doc.key: len(doc.versions) for doc in CORPUS}
+)
 
 CASE_BLUEPRINTS: tuple[CaseBlueprint, ...] = (
     # 正对照本体：一条「问对了就该召得回」的用例。多条负断言指向它，因此它自己**不能**是
@@ -400,6 +408,7 @@ def _resolve_pair(
     pair: tuple[str, int],
     resolver: Mapping[tuple[str, int], tuple[int, int]],
     used: set[tuple[str, int]],
+    doc_versions: Mapping[str, int],
 ) -> tuple[int, int]:
     """本地键 → 库内坐标，并把用过的键记进 `used`（多余键那条判据的唯一依据）。
 
@@ -409,15 +418,15 @@ def _resolve_pair(
     """
     doc_key, version_number = pair
     used.add(pair)
-    doc = _DOC_BY_KEY.get(doc_key)
-    if doc is None:
+    if doc_key not in doc_versions:
         raise ValueError(
             f"{case_id} 的 {side} 引用了语料里没有的文档 {doc_key!r}——该修的是语料或用例"
         )
-    if version_number < 1 or version_number > len(doc.versions):
+    version_count = doc_versions[doc_key]
+    if version_number < 1 or version_number > version_count:
         raise ValueError(
             f"{case_id} 的 {side} 引用了 {doc_key} 的第 {version_number} 版，"
-            f"而语料里这篇只有 {len(doc.versions)} 版——该修的是语料或用例"
+            f"而语料里这篇只有 {version_count} 版——该修的是语料或用例"
         )
     local_key = (doc_key, version_number)
     if local_key not in resolver:
@@ -454,8 +463,19 @@ def _require_coordinate(case_id: str, side: str, value: object) -> int:
     return value
 
 
-def build_dataset(resolver: Mapping[tuple[str, int], tuple[int, int]]) -> EvalDataset:
-    """本地键 → 库内坐标，产出可判据的 `EvalDataset`。
+def dataset_from_blueprints(
+    blueprints: Sequence[CaseBlueprint],
+    resolver: Mapping[tuple[str, int], tuple[int, int]],
+    *,
+    doc_versions: Mapping[str, int],
+    declared_unreferenced: Iterable[tuple[str, int]] = (),
+) -> EvalDataset:
+    """一组用例蓝图 + 本地键 → 库内坐标，产出可判据的 `EvalDataset`。
+
+    **这张函数原来只服务 P5 那四篇演示语料**：P8 真语料那一轮（`policy_corpus.py`）要同一套
+    四个方向的报错，而把那段逻辑复制一份就是给「resolver 有多余键」这条判断养第二个实现——
+    两份迟早分叉，分叉的那一份不会报错，只会让清库漏掉的残留行照样参与召回。所以这里把它提到
+    蓝图序列上，`build_dataset` 退化成「拿本模块那张表调它一次」。
 
     四个方向都挡，且报错都点名「该修哪一侧」：
 
@@ -466,6 +486,13 @@ def build_dataset(resolver: Mapping[tuple[str, int], tuple[int, int]]) -> EvalDa
       不影响任何数字，而它说的是「装配以为自己种了五篇文档，语料其实只用了四篇」——
       ⑤ 的清库按的是装配侧，两侧口径错位时**残留的行照样参与召回**，于是负断言会在一个
       不该成立的环境上成立。
+
+    `declared_unreferenced` 是**给「有意种进库但没人考」的那几格留的口子**，不是关掉第四条：
+    真语料那一族里 07（入职与试用期）有正文、会进索引、十二条标注一条都不引用它。硬跑第四条
+    会让装配根本构不出来，于是有人会把 resolver 缩到九篇——那恰好把「最容易误召回的一篇」
+    从环境里摘掉，负档用例从此跑在一个假世界上。声明之后仍然挡两侧：声明了却其实被引用 ⇒ 抛
+    （补题的人必须同时撤声明，否则 `policy_corpus.unasked_doc_keys` 那句「没人考」开始说谎），
+    没声明又没引用 ⇒ 抛（同第四条）。
     """
     if isinstance(resolver, (str, bytes)) or not isinstance(resolver, Mapping):
         raise ValueError(f"resolver 必须是映射（收到 {type(resolver).__name__}）")
@@ -473,18 +500,18 @@ def build_dataset(resolver: Mapping[tuple[str, int], tuple[int, int]]) -> EvalDa
 
     used: set[tuple[str, int]] = set()
     cases: list[EvalCase] = []
-    for blueprint in CASE_BLUEPRINTS:
+    for blueprint in blueprints:
         cases.append(
             EvalCase(
                 case_id=blueprint.case_id,
                 question=blueprint.question,
                 k=DEFAULT_K,
                 expected=tuple(
-                    _resolve_pair(blueprint.case_id, "expects", pair, resolver, used)
+                    _resolve_pair(blueprint.case_id, "expects", pair, resolver, used, doc_versions)
                     for pair in blueprint.expects
                 ),
                 forbidden=tuple(
-                    _resolve_pair(blueprint.case_id, "forbids", pair, resolver, used)
+                    _resolve_pair(blueprint.case_id, "forbids", pair, resolver, used, doc_versions)
                     for pair in blueprint.forbids
                 ),
                 key_points=blueprint.key_points,
@@ -494,7 +521,58 @@ def build_dataset(resolver: Mapping[tuple[str, int], tuple[int, int]]) -> EvalDa
             )
         )
 
-    surplus = sorted(f"({key[0]!r}, {key[1]})" for key in resolver if key not in used)
+    declared = _normalized_declared(declared_unreferenced)
+    stale = sorted(_pair_text(key) for key in declared if key not in resolver)
+    if stale:
+        raise ValueError(
+            f"declared_unreferenced 声明了这些键，而 resolver 里根本没有：{'、'.join(stale)}"
+            "——装配已经不再种这一篇，声明要一起撤"
+        )
+    referenced_anyway = sorted(_pair_text(key) for key in declared if key in used)
+    if referenced_anyway:
+        raise ValueError(
+            f"这些键被声明为「没人引用」，实际有用例引用它：{'、'.join(referenced_anyway)}"
+            "——补了题就要撤声明，否则「这篇没考」那句话开始说谎"
+        )
+
+    surplus = sorted(_pair_text(key) for key in resolver if key not in used and key not in declared)
     if surplus:
         raise ValueError(f"resolver 里有未被任何用例引用的键：{'、'.join(surplus)}")
     return EvalDataset(cases=tuple(cases))
+
+
+def _pair_text(pair: tuple[str, int]) -> str:
+    return f"({pair[0]!r}, {pair[1]})"
+
+
+def _normalized_declared(declared: Iterable[tuple[str, int]]) -> frozenset[tuple[str, int]]:
+    """声明表按 resolver 的键形状同样校验，且**去重**：重复声明读起来像「强调了两次」，
+    而实际是有人在两张表里各抄了一遍那一条，改一处不改另一处就分叉。
+    """
+    if isinstance(declared, (str, bytes)) or not isinstance(declared, Iterable):
+        raise ValueError(
+            f"declared_unreferenced 必须是 (doc_key, 版本号) 的序列，收到 {type(declared).__name__}"
+        )
+    pairs: list[tuple[str, int]] = []
+    for pair in declared:
+        if isinstance(pair, (str, bytes)) or not isinstance(pair, tuple) or len(pair) != 2:
+            raise ValueError(f"declared_unreferenced 的每一项都必须是二元组（收到 {pair!r}）")
+        if (
+            not isinstance(pair[0], str)
+            or isinstance(pair[1], bool)
+            or not isinstance(pair[1], int)
+        ):
+            raise ValueError(
+                f"declared_unreferenced 的每一项都是 (文档名, 整数版本号)（收到 {pair!r}）"
+            )
+        pairs.append((pair[0], pair[1]))
+    return frozenset(pairs)
+
+
+def build_dataset(resolver: Mapping[tuple[str, int], tuple[int, int]]) -> EvalDataset:
+    """本模块那张蓝图表 → `EvalDataset`。判据与四个方向的报错在 `dataset_from_blueprints`。
+
+    包装而不展开的理由：调用方（⑤ 的装配与 tests）不该知道语料表叫什么，而真语料那一族
+    必须能走同一套坐标解析——两条链共用一个解析器才有「同一个 resolver 写歪两侧都红」。
+    """
+    return dataset_from_blueprints(CASE_BLUEPRINTS, resolver, doc_versions=CORPUS_DOC_VERSIONS)
