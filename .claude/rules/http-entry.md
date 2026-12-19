@@ -924,8 +924,22 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
   scratch 库 `kb_p6r4`，MySQL 8.4，**6 passed / 1.61s**）。反证同批跑：`MYSQL_PORT=1` ⇒ **6 errors**，红话是
   `OperationalError: (2003, Can't connect to MySQL server…)` 指向连接层，**不是 skip**（`*_mysql.py`
   那批只在 `RUN_INTEGRATION != 1` 或 `mysql_password` 空白时模块级跳过）。该档**不打 HTTP**：枚举
-  列的读写在 SQLAlchemy 结果处理器里，与信封隔着三层，真库多出来的只有方言——把 `TestClient` 接到真
-  MySQL 需要 `create_app` 的第二套注入，本轮没有这个缝。
+  列的读写在 SQLAlchemy 结果处理器里，与信封隔着三层，真库多出来的只有方言。
+  **随句给的那条理由里有一格是假的**（2026-12-19 P8 第一轮格 6-A 现量否证）：原文说把 `TestClient`
+  接到真 MySQL 还缺一格注入、那一格当时并不存在——它指的就是 `create_app` 的第二个形参
+  `session_factory`。判据 `git log --oneline -S 'session_factory' -- src/kb/main.py` 现量最早一格落在
+  2026-12-11 那个提交，**比那份文件早三天：缝一直在，是当时没去读签名**。`tests/test_api_agent_mysql.py`
+  因此是**第一份**经 HTTP 打真库的 `*_mysql.py`。不换入口的结论不变，理由收窄成那条结构性的：
+  断言住在结果处理器与方言上，换个入口不换取新事实。`tests/` 侧同款句子同批改。
+  **复扫的两条纪律同批立**（P8 第一轮格 6-A 自己先踩了一脚才量清）：一是**改的时候不许把原句抄回来**，
+  更正只写转述——抄回来就让复扫的 grep 抓到更正自己（规矩 25 那族「判据自污染」的又一发，
+  同 `core/credentials.py` 与 `services/roster/__init__.py` 那两处：坏的是命令的射程，不是结论）；
+  二是**复扫的 pattern 必须是被否证的那句原话，不是更正里对它的转述**——拿转述去搜会同时误报与漏报
+  （更正进命中集，而原句字面量一次都没被搜过）；三是**判据命令本体也要拆形**——把被搜的那个字面量
+  写成带一枚字符类的正则（改动一处即可，命令照样复现），否则「把命令写进活文档」与「不复举被排除的
+  形状」直接相撞，写命令的那份文件自己就是第一条命中。按这三条跑，活文档 **0** 枚命中，
+  余下各一枚落在 `docs/progress/p6-round4.md` 与 `p6-round5.md`——**那是带日期的冻结台账，
+  按规矩 25 的例外不改**。逐字判据命令与读数在 `docs/progress/p8-round1.md` 格 6-A 第 2 槽。
 - **仍未收口（范围，不是遗漏）**：`last_error` 不进契约 ⇒ 「作业为什么判死」在本端点上问到
   `status="rejected"` 为止，要放开得先给 `workers/runner._failure_text` 补一个码（规矩 10 那一族）；
   ~~只有读没有出口~~（**2026-12-14 步 AC 起要分两半读**：`rejected` 从此有了 HTTP 侧的生产者

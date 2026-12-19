@@ -26,7 +26,11 @@ r"""文档列表窄读在真 MySQL 8.4 上的读数（默认 skip）。
    可折，所以列表照常回；详情的 `_checked_source` 拿到 `""` 抛 409）。
 
 **为什么不打 HTTP**：与详情那档同一取舍——信封侧已被替身级 29 发覆盖，真库多出来的只有
-方言，而 `create_app` 没有接真 MySQL 的缝。本文件全部经 `list_documents` 直调或裸 SQL。
+方言。本文件全部经 `list_documents` 直调或裸 SQL。
+（2026-12-19 P8 第一轮格 6-A 更正：原文此处以为 `create_app` 那一侧根本没法指向真库，那个判断是假的——
+缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 因此是**取舍**
+（断言住在结果处理器与方言上，换个入口不换取新事实），不是「做不到」。判据与首份走 HTTP 打真库的
+`*_mysql.py` 见 `rules/http-entry.md` 步 W 那一节末；更正里不复举原句，免得复扫抓到自己的更正。）
 
 跑法（库是本轮新建的 scratch `kb_p6r5`，见 `docs/progress/p6-round5.md`）：
 

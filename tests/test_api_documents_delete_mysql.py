@@ -43,7 +43,10 @@ r"""文档软删 + 作业冻结在真 MySQL 8.4 上的读数（默认 skip）。
 **别把这两格读成「死锁已排除」**，那是本轮刻意没做的那半件。
 
 **不 HTTP 打这一发**：与 jobs / detail 两档同一取舍——写侧的列与锁在 SQLAlchemy 与 InnoDB 里，
-与信封隔着三层，而 `create_app` 没有接真 MySQL 的缝。信封侧由替身级 36 条覆盖。
+与信封隔着三层。信封侧由替身级 36 条覆盖。
+（2026-12-19 P8 第一轮格 6-A 更正：原文此处断言 `create_app` 拿不出一个接真库的注入位，那句是假的——
+缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 是**取舍**，不是「做不到」。
+判据与首份走 HTTP 打真库的 `*_mysql.py` 见 `rules/http-entry.md` 步 W 那一节末；更正里不复举原句。）
 
 跑法（只有 MySQL 必须真；库是本轮新建的 scratch `kb_p6r5`，见 `docs/progress/p6-round5.md`）：
 

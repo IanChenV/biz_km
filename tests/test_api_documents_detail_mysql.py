@@ -21,7 +21,11 @@ r"""文档详情窄读在真 MySQL 8.4 上的读数（默认 skip）。
    这句话只有两边都跑过才写得出来（与 `rules/http-entry.md` 步 W 那条 jobs 侧读数同族）。
 
 **为什么不打 HTTP**：与 jobs 那档同一取舍——枚举行的读写在 SQLAlchemy 结果处理器里，与信封隔着
-三层；信封侧已被替身级 30 发覆盖，真库多出来的只有方言，而 `create_app` 没有接真 MySQL 的缝。
+三层；信封侧已被替身级 30 发覆盖，真库多出来的只有方言。
+（2026-12-19 P8 第一轮格 6-A 更正：原文此处以为 `create_app` 那一侧根本没法指向真库，那个判断是假的——
+缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 是**取舍**，不是「做不到」。
+判据与首份走 HTTP 打真库的 `*_mysql.py` 见 `rules/http-entry.md` 步 W 那一节末；
+更正里不复举原句，免得复扫抓到自己的更正。）
 
 跑法（只有 MySQL 必须真；库是本轮新建的 scratch `kb_p6r5`，见 `docs/progress/p6-round5.md`）：
 

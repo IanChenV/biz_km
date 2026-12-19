@@ -3302,3 +3302,197 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
 - 不写步序、不写预计行数 / 字节数 / 完成百分比；第 1、2、3 槽出现的行数、句数、用例数、警告数
   **全部带判据命令与范围**，是现量读数不是预计。不写端点总数（步 Z 的口径）；
   不重复 `rules/*.md` 的口径，只挂指针。
+
+## agent 链在真 MySQL 上端到端（2026-12-19，#23 的格 6-A）
+
+路线图任务 2 第 4 小格的两半之一（另一半 `*_server.py` 见下一节，未交付）。这一格补的是
+`resume/project-roadmap.md` 短板 3 那句「`*_mysql.py` / `*_server.py` 两族今天对 agent 链全是空白」的**前一半**：
+`tests/test_api_agent_mysql.py` 从此是 agent 链在真 MySQL 8.4 上的第一档端到端读数。
+它量的**不是**「agent 答得好不好」也不是「界面到没到真栈」，而是三件只有真库给得出的方言事实——
+**跨物理连接的提交与回滚**（HTTP 侧那处答案线程的提交点第一次在 InnoDB 上被第二根连接读到）、
+`audit_log.detail` 落**真 `json` 列**（嵌套 map 与空数组在替身级兜得住的那些写歪，在这里会露形），
+以及**外键真的在执行**（`SET NULL` 的级联形状 vs SQLite 替身夹具根本不开 `PRAGMA foreign_keys`）。
+链路本体口径、四道闸、`record_tool_traces` 的提交时点取舍 canonical 在
+`.claude/rules/agent.md` 与 `api/chat.py` 模块头，本册只记读数、判据与被现量否证的句子。
+
+### 1. 交付清单
+
+- **`tests/test_api_agent_mysql.py`**（现量 599 行、**5 发**；判据 `grep -c '^def test_' tests/test_api_agent_mysql.py`）：
+  模块级 `pytestmark = integration` + 文件级 `RUN_INTEGRATION != "1"` 跳过（沿用既有 `_mysql.py` 那族形状，
+  **不走 `server_gate.module_gate`**——那是 `*_server.py` 唯一的门控，两族前置不同）；
+  模块级 `engine` 夹具（跑 `alembic upgrade head`，`database` 为空串或主库 `kb` 时直接 skip）+
+  函数级 `world` 夹具（先擦后建、退出再擦，擦表清单 `_WIPE_TABLES` 现量 **13 张** 加 `tenant` 单独一句，
+  判据 `awk '/^_WIPE_TABLES = \(/{f=1;next} /^\)/{f=0} f && /^    "/{c++} END{print c+0}' tests/test_api_agent_mysql.py`）；
+  五发是：五行在第二根连接上可见、嵌套 detail 落真 `json` 列、答案失败时已 flush 的审计行到不了别的连接、
+  硬删 actor 走 `SET NULL` 保住那两行、SQLite 对照格留住悬空 `actor_id`。
+- **零 `src/` 改动、零迁移、零新依赖、零新注入缝**。`create_app(session_factory=…)` 一直是它的第二个
+  形参——这一格没有给装配面添任何新东西，只加了一个**消费者**，而且它是**第一份**经 HTTP 打真库的
+  `*_mysql.py`（现量判据 `grep -ln 'create_app(' tests/*_mysql.py` → 本文件一枚命中）。我第一版把这句
+  写成了「已有四份在调它」，被自己的判据当场否证，见第 4 槽第二条。
+- **连带改了五处假话**（改文档不改代码，与代码同批提交）。按规矩 25 只给**路径 / 小节名**，不复举被否证的
+  句子（复举就是让复扫的 grep 抓到更正自己）：四份邻居 `*_mysql.py` 的模块 docstring——
+  `tests/test_api_jobs_mysql.py`、`tests/test_api_documents_list_mysql.py`、
+  `tests/test_api_documents_delete_mysql.py`、`tests/test_api_documents_detail_mysql.py`——
+  各有一句把「本档不打 HTTP」归因成一个**不存在的装配缺口**；同一说法在
+  `.claude/rules/http-entry.md`「作业进度读端」一节步 W 那一格里也有一句。
+  五处更正只摘掉「做不到」那一半，**保留原判断**（不打 HTTP 是取舍：断言住在结果处理器与方言上，
+  换入口不换取新事实）。`docs/progress/p6-round4.md` 与 `p6-round5.md` 的同款句子**不改**——
+  那是带日期的冻结台账（规矩 25 的例外），改它等于用今天的读数重写昨天的结论。
+  复扫读数见第 2 槽「五处假话的复扫」，方法与它抓到的一发方法错判见第 4 槽第二、三条。
+- **零门控表同步**（与 6-B 恰好相反，这个不对称值得记下）：`*_mysql.py` 那档在
+  `tests/test_server_gate.py` 里唯一的结构锚是 `test_each_prerequisite_suffix_has_files` 的**后缀**参数化，
+  它钉的是「登记过的后缀真有文件」而不是名单，所以新增一发不必改表；
+  `EXPECTED_SERVER_MODULES` 只点名 `*_server.py`（现量五枚，判据 `grep -A 6 '^EXPECTED_SERVER_MODULES' tests/test_server_gate.py`）。
+  `*_mysql.py` 档的文件数：`ls tests/*_mysql.py | wc -l` → **19**（本格是第 19 份，此前 18）。
+- 锚的复用不是新建：跨连接可见性这条性质住在 `tests/mysql_race_support.py:mysql8_engine`——它由 env 造
+  `Settings()` 且带 **NullPool**，所以每一次 `engine.connect()` 都是**另一根物理连接**。
+  「第二根连接」在这一档不是修辞而是该夹具的既有形状，本格一个新 helper 都没往里加。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+- **真库通**：`RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_DATABASE=kb_p7r4 MYSQL_USER=<容器用户> uv run pytest tests/test_api_agent_mysql.py -q --no-cov`
+  → **5 passed in 8.05s**；同一棵终树稍早另一通 **5 passed in 5.54s**，计数一字不变、秒数差 2.5s
+  （规矩 24「秒数永远不是常数」再添一读）。口令只由 `docker exec kb-mysql sh -c 'printenv MYSQL_PASSWORD'`
+  在赋值右侧取用，**从未打印**。
+- 前置是既有那一条，**不需要 `make bootstrap` 也不需要起进程**：主栈 `kb-mysql` `Up 32 hours (healthy)`、
+  既有 scratch 库 `kb_p7r4`（`alembic_version` 现量 head `0007_auth_session`，升库形状复核判据在 `CLAUDE.md`
+  「仍在后面」第一节）。夹具自己会 `alembic upgrade head`，且显式拒绝跑在主库 `kb` 上。
+- **反证甲**（不带 `RUN_INTEGRATION`）：`uv run pytest tests/test_api_agent_mysql.py -q --no-cov -rs`
+  → **1 skipped in 2.38s**，skip 话术点名两样前置（旗标 + 「`MYSQL_*` 指得到一个真 MySQL」）——
+  是 skip 不是红，符合 `_mysql.py` 那档的形状（对照 6-B 的 `*_server.py`：旗标在而前置空白是**导入期抛**）。
+- **反证乙**（`RUN_INTEGRATION=1 MYSQL_PORT=1`，凭据照给）：**`1 passed, 4 errors in 2.55s`**，
+  红话 `sqlalchemy.exc.OperationalError: (pymysql.err.OperationalError) (2003, "Can't connect to MySQL server on '127.0.0.1' ([Errno 61] Connection refused)")`。
+  四发 error 就是四发碰真库的，**那 1 passed 是刻意不碰库的 SQLite 对照格**（下一节记这条如何否证了我自己的预期）。
+- 门控档与邻居：`uv run pytest tests/test_server_gate.py -q --no-cov` → **32 passed**（它的后缀参数化覆盖到新文件）；
+  `uv run pytest tests/test_api_agent.py tests/test_api_chat.py tests/test_api_agent_mysql.py -q --no-cov`
+  → **45 passed, 1 skipped**（skip 那一发就是无旗标通里的本档，**不是**新文件与邻居互相污染）。
+- `uv run ruff check tests/test_api_agent_mysql.py` → All checks passed；
+  `uv run ruff format --check`（只点本文件）→ **1 file already formatted**。
+  `make type` 一字未动，但**它的绿不覆盖这一格**（见第 4 槽末条）。
+- **一次 agent 问答在真库上是五行**：1 行 `qa_session` + 2 行 `qa_message` + 2 行 `audit_log`。
+  两行审计的 `id` 是 29 / 30，`detail` 里的 `step` 是 1 / 2 且**同序**（排序键只认 `detail["step"]`，
+  `created_at` 只到秒——同批两行在时间戳上不可分序，这是 `rules/agent.md` 既有口径第一次有真库样本）。
+  detail 逐字：
+  `{"ok": true, "step": 1, "codes": [], "call_id": "call-kb", "arguments": {"query": "<masked:12 chars>"}, "elapsed_ms": 5}`
+  与 `{"ok": true, "step": 2, "codes": ["business_data_simulated"], "call_id": "call-expense", "arguments": {"period": "2026-12"}, "elapsed_ms": 0}`。
+  整轮墙钟 0.091s；终帧账读数 `is_degraded=true` / `degraded_codes=business_data_simulated` /
+  `citations_count=2` / `tokens_input` 与 `tokens_output` **为 NULL**（替身 chat 不报 usage，这不是回归）。
+- **`audit_log.detail` 的 JSON 列语义**（只有真 MySQL 给得出，五件一起看才算数）：
+  `information_schema.columns` 的 `data_type` 与 `column_type` 都是 **`json`**；
+  `json_type(json_extract(detail,'$.codes'))` 两行都回 **`ARRAY`**，而第一行那个是**空数组**（不是 NULL）；
+  `json_unquote(json_extract(detail,'$.arguments.query'))` 回的是**脱敏后的串**
+  （`<masked:12 chars>` ⇒ 「脱敏发生在构造那一刻，不在列上」这条既有口径在真列上成立）；
+  `$.arguments.period` 回 `2026-12`（中文与 `-` 在 `utf8mb4_0900_ai_ci` 上往返无损，同一发用例另有一格钉正文）。
+  空数组 vs NULL 那一格正是 `rules/evaluation.md` 记过的「SQLite 兜得住漏带 list 的写侧」的反面：
+  这类 bug 在替身级结构上不可能被发现。
+- **外键真的在执行**：`information_schema.referential_constraints.delete_rule` 回 **`SET NULL`**；
+  硬删 actor 后 `audit_log` 与 `qa_message` 那两行**仍在**、`actor_id` 变 NULL（连带读数一枚：
+  `qa_session.owner_id` 同步被抹平）。同一形状在 SQLite 档里**故意不复现**——对照格量到的是
+  悬空 `actor_id` 被原样留着，因为本仓替身级夹具**没开** `PRAGMA foreign_keys`
+  （现量方 `tests/test_roster_support.py::test_roster_support_engines_do_not_enforce_sqlite_foreign_keys`）。
+  **两档因此是两个命题**，别把「替身级也留住了行」读成「外键行为一致」。
+- **回滚在真 InnoDB 上带走了全部轨迹**：注入答案行 INSERT 失败后，帧序是 `["meta","error"]`（**无 delta 无 done**）、
+  错误帧 `code="internal_error"`、哨兵串不外泄，`(qa_session, qa_message)` 计数 **(0, 0)**，
+  且**第二根连接**读到的 `audit_log` 行数为零。这把「审计随答案同批提交、回滚把轨迹一起带走」
+  （`api/chat.py` 模块头第五节第二条）从推理变成真库读数——它是格 3 那条「契约不再是空话」的对账。
+- **五处假话的复扫（判据按被否证的句子字面量，两条各跑一次）**：
+  `grep -rln "没有接真 MySQL 的[缝]" docs README.md tests src .claude CLAUDE.md` 与同形的
+  `grep -rln "本轮没有这个[缝]\|第二套注[入]" …` ⇒ **活文档各 0**，全库各 1 枚命中且**都落在冻结台账**
+  （前者 `docs/progress/p6-round5.md`、后者 `docs/progress/p6-round4.md`，规矩 25 的带日期快照例外）。
+  **两条 pattern 里那一枚方括号是承重的，不是排版**：判据命令必须写在台账里（规矩 25「写计数债必须
+  同时写判据命令」），而把被排除的字面量原样写进命令，台账自己就成了第一条命中——**第一版就是这么撞的**
+  （当时甲条报出 `p6-round5.md` + `p8-round1.md` 两文件，那第二枚是复扫语句自己）。
+  把一个字符换成字符类，命令照样可复现、散文不再自抓。这是「复举会让 grep 抓到更正」那条纪律的
+  **第三变体**：前两变体是「别把原句抄进更正」与「别拿转述当 pattern」，这一条是
+  **「连判据命令本体都要拆形」**——它是唯一一处「写判据」与「不复举」直接相撞的地方。
+  更正自己**只用转述**（「归因成一个不存在的装配缺口」一类），所以这两条 grep 在改后的树上抓不到更正。
+  残留一处要说明：转述里仍带 `create_app` 与「注入」两个词，**按词族宽匹配仍会抓到更正**——
+  复扫因此只认这两条字面量，不认「提到 `create_app` 就算」。
+- **缝一直在，假话在写下那天就是假的**（不是「后来变旧」）：
+  `git log --oneline --format='%h %ad %s' --date=short -S 'session_factory' -- src/kb/main.py` 最早一格
+  **1bf7ad7 2026-12-11**，而四处文件的新增日期是 `git log --format='%ad' --date=short --diff-filter=A`
+  → jobs / list / detail **2026-12-14**、delete **2026-12-15**。三天的差距意味着那句话**从来没为真过**。
+- 改后复跑（只点这五份文件，`--no-cov`）：`uv run pytest tests/test_api_jobs_mysql.py
+  tests/test_api_documents_list_mysql.py tests/test_api_documents_delete_mysql.py
+  tests/test_api_documents_detail_mysql.py tests/test_server_gate.py -q --no-cov` →
+  **32 passed, 4 skipped**（4 skipped 就是那四份模块级闸，32 全住在 `test_server_gate.py`）；
+  `uv run ruff format --check tests/test_api_*_mysql.py` → **7 files already formatted**。
+
+### 3. 基线读数（**本格未跑全库基线**）
+
+- **`make test-cov` 这一通用户中断，本格不登记全库数**。格 5 记下的 **6467 passed / 28 skipped / 140 warnings**
+  与 TOTAL **16838 缺 385 / 98%** 在本格**一个字都不改**——那两通量的不是这一棵树（本档 5 发不在其中）。
+  全库基线归**格 7**（它需要独占工作树）。
+- 第 2 槽出现的数**全部带命令、带是否 `--cov`、带范围**（单文件 / 两文件 / 后缀 glob），且**都是 `--no-cov`**。
+- **warnings 数本格未量**：三通都是 `--no-cov` 的单文件或两文件范围，换范围就换一个数，
+  按规矩 24 不登记一个与格 5 的 140 / 86 不可比的数。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「一次 agent 问答落下四行」**（我第一版的清单，漏数了 `qa_session` 本身——它把「消息 + 工具账」当成了整轮）：
+  真库现量**五行**。这条否证改了代码不只改文档：那发用例的名字从 `..._four_rows_...` 换成
+  `..._five_rows_...`，模块头三处措辞同步。判据 `grep -c '五行' tests/test_api_agent_mysql.py` → **6**，
+  而余下唯一的「四行」住在正对照那句注释里（**它数的是另一件事**：那一发只数消息与工具账，
+  因为它的判据就是那两组行）——把这句注释也一起「修正」成五行，就会把用例断的集合改错。
+- **「`tests/` 里已有四份 `*_mysql.py` 在调 `create_app`，本格只是加了一个消费者」**：假，且是我在本格
+  清单里写下的第一版原话。判据 `grep -ln 'create_app(' tests/*_mysql.py` 只有**本文件一枚**命中——
+  那四份的模块 docstring 说的恰好是相反的事（「本档不打 HTTP」并归因于一个不存在的装配缺口）。
+  于是这一句被自己的判据否证两次：它把**取舍**读成了**先例**。改成「本文件是第一份经 HTTP 打真库的
+  `*_mysql.py`」，代价是同一格要多写五条更正（见第 1 槽第二条与第 2 槽末三条）。
+  **这条否证的形状值得单独记**：它是「读邻居文件时只读了结论句、没读它给出的理由」的产物，
+  而理由那一半恰好是假的——只读结论就能写出「别人也这么干过」。
+- **「复扫的 grep 可以拿我自己写的更正当 pattern」**：假。第一版我按更正里的转述串去搜，结果是
+  **抓到更正自己**，我据此判成规矩 25 那族「判据自污染」并回去把转述改得更绕。真正该搜的是
+  **被否证的那句原话**——改跑原句字面量后，活文档 **0**、冻结台账各 1，那才是这条口径要求的读数。
+  用转述当 pattern 有两重坏法：**误报**（更正自己进命中集，于是看起来像没改净）与
+  **漏报**（原句字面量一次都没被搜过，改没改净根本不知道）。处方就一句：**判据锚在被否证的句子本体，
+  不锚在更正对它的说法**；而更正那一侧要留的是转述，两侧凑齐才是一次可复现的复扫。
+- **「复扫读数是活文档各 0」（第二版，已把 pattern 换成原句字面量之后）**：仍假。那一版命中的是
+  `p6-round5.md` **与本台账自己**——因为判据命令是**写在这份台账里的**，命令里的 pattern 字面量就是
+  被排除的形状，于是「把命令写进活文档」与「不复举」第一次直接相撞。处方是把 pattern 拆形
+  （一枚字符类，见第 2 槽那条），拆完甲乙两条各回**1 枚冻结台账命中、活文档 0**。
+  这是本仓「判据自污染」的**第三变体**，前两变体（别把原句抄进更正、别拿转述当 pattern）都已登记在上面，
+  而这一变的坏法更安静：**它只在「命令与计数写在同一份活文档」时成立**，
+  而「写计数债必须同时写判据命令」那条规矩恰恰在要求这么写。
+- **「`audit_log` 在真库上零行，所以本档是它的第一个真库写者」**：假。登录那一族早就往那列写行
+  （`tests/test_auth_mysql.py` 的审计格），所以这一档**不能**拿「表从 0 变 N」当证据。
+  承重的那一句收窄成：同一轮里新写的那几行带的是**工具轨迹的 detail 形状**（嵌套 map + `codes` 数组），
+  那是登录审计给不出的形状，也是唯一能钉「JSON 列」这件事的东西。
+- **「`MYSQL_PORT=1` 那一通应该 5 发全 error」**：实际 **4 errors + 1 passed**。那 1 passed 是 SQLite 对照格，
+  它不碰真库因此照跑。**这正是这一档最容易读错的一格**——把「有一发过了」读成「MySQL 还通了一半」，
+  就恰好丢掉这一档最该交出的信息（哪些断言在真库上跑、哪些不是）。已按函数名把四枚 error 点名进
+  模块 docstring 的「三处不进结论」末条，下一位不必重新发明。
+- **「补一发超长工具名撞 1406」**（原计划第 6 发）：被既有形状闸否证，**因此没写**。
+  `NAME_PATTERN = r"[a-z][a-z0-9_]{0,63}"` 的上界已经等于列宽，且 `tests/test_agent_gate.py`
+  钉了 `"x" * 64` 那一发——越界名在注册期就被拒，结构上到不了 MySQL 的 1406。
+  这一格不是漏写，是射程本来不在这。
+- **「`make type` 绿，所以新文件类型干净」**：`make type` 跑的是 `mypy src`（判据 `grep -n '^type:' Makefile`），
+  **tests 不在射程内**。本文件里那处可空 `actor_id` 的 `int()` 转换，是我单独对该文件跑 mypy 才看到的
+  （其余命中都在既有夹具与桩件里，属基线，不动）。登记这条是因为它会反复出现：本仓所有测试文件的
+  类型都没人量，「make type 通过」对它们一个字都不证。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **不构成任何界面读数**：这一档是 `TestClient` + 真库，不经真浏览器也不经真进程栈。
+  `CLAUDE.md` 那句「界面只到替身级」**不因本格改口**（与 2026-12-18/19 那两通真 MySQL 读数的同一限定）。
+- **真 Milvus standalone 一字未碰**（`MILVUS_URI` 空 ⇒ 走 Lite）：agent 链在**服务端索引**上仍是空白，
+  那是 6-B（`tests/test_agent_flow_server.py`，四样前置 + 两处表同步 + 固定管线对比读数），本格未交付。
+  所以短板 3 那句话在本格之后要读成「两族白一族」，不是「两族齐」。
+- **单请求，零并发**：死锁与交错整族仍只写判据未量（沿用第四、五轮同一裁决，**别读成「已排除」**）；
+  本格也不主张任何吞吐数——那个 0.091s 是一发在本机回环上的墙钟，不是基线。
+- **不建库也不删库**：夹具只在 `kb_p7r4` 里按租户擦 13 张表 + `tenant` 那一行，主库 `kb`
+  （仍停在 `0001_initial`）由夹具显式 skip 保护。新建库仍需用户明说。
+- **`feedback` 表仍零写者**、`audit_log` 仍**无读端**（阶段 2 任务 6 那一格）：本格让轨迹**落得下**，
+  没让它**看得见**——「写了没人查」这笔债在本格之后依然成立。
+- **`docs/progress.md` 索引行仍只到 #22**（格 0/1、格 2、格 3、格 4、格 5、本格连续六格未补）：
+  补它归格 7 文档闭环，登记在此是为了别把「索引没写」读成「没做」。
+- **在册未修的一处措辞债（本格刻意不扩大射程，登记在此）**：那四份邻居 `*_mysql.py` 的「跑法」段仍写着
+  「库是本轮新建的 scratch `kb_p6r4` / `kb_p6r5`」一类带**「本轮」**的锚点句，而「本轮」在 P8 已改指称
+  （同 `rules/http-entry.md`「散文不写端点总数」那一节步 Z 点名的「本轮锚点会随轮次推移改指称」同族）。
+  修它要逐处考古「当时的本轮」是哪一轮并换成日期，**与格 6-A 的否证无关**，故不在本发提交里；
+  归格 7 文档闭环一并处理。
+- `docs/progress/测试用户.md` 的处置与 push 风险沿用格 3 第 5 槽末条，本格无新读数；
+  本发提交带显式 pathspec，**逐一命名七份**（一份新增 + 六份修改：四份邻居 `*_mysql.py`、
+  `.claude/rules/http-entry.md`、本台账），判据 `git status --porcelain` 现量的正是这七行且没有第八行。
+- 不写步序、不写预计行数 / 字节数 / 完成百分比；第 1、2、3 槽出现的行数、句数、用例数**全部带判据命令与范围**，
+  是现量读数不是预计。不写端点总数（步 Z 的口径）；不重复 `rules/*.md` 的口径，只挂指针。
