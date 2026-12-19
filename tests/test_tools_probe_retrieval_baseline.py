@@ -1,0 +1,1019 @@
+"""检索基线探针的两份离线用例（读数层 + 入口层的非触网部分）。
+
+`probe_retrieval_baseline` 不进 `make test` 的那一面是**真上游**：真 embedding 与真查询向量
+只在手工带 key 跑时才发生。本文件覆盖它剩下的全部形状——判定表、装配、前置次序、凭据不泄漏。
+分工与 `test_tools_probe_chat_model.py` 同一族：入口公开的名字从入口 import，而入口与读数层
+两份模块都要有钉。
+
+为什么不整份跳过：这一格交的是**基线**而不是 pass/fail，一份只有触网路径才走到的判定表
+等于把结论建在没测过的水泥上。本文件唯一一次真 Lite 跑（`test_run_probe_end_to_end`）
+用的是假 embedding 传输层——它验装配，不验语义质量。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+from collections.abc import Sequence
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sqlalchemy import text
+
+import kb.tools.probe_retrieval_baseline as probe
+from kb.evaluation import EvalCase
+from kb.evaluation.policy_corpus import (
+    POLICY_BLIND_BLUEPRINTS,
+    POLICY_BLUEPRINTS,
+    POLICY_DOC_VERSIONS,
+    POLICY_STAFF_BLUEPRINTS,
+)
+from kb.services.retrieval import RetrievalResult
+from kb.services.retrieval.query import DegradedReason, RetrievedChunk
+from kb.services.storage import ObjectNotFoundError
+from kb.services.storage.s3 import ObjectStorage
+from kb.tools.probe_retrieval_baseline import ProbePrerequisiteError, failure_note, status_of
+from kb.tools.retrieval_baseline_read import (
+    TIER_BLIND,
+    TIER_STAFF,
+    CaseReading,
+    Outcome,
+    Verdict,
+    WorldFacts,
+    exit_code_for,
+    judge,
+    report_lines,
+    summarise_tier,
+)
+from kb.vectorstore import client as vc
+from kb.vectorstore.filters import ChunkVisibility
+from stubs import EmbeddingsClientStub
+
+#: 泄漏哨兵：任何报告行、任何 `error` 尾巴里出现它，就说明有人把 `str(exc)` 抄进了结论。
+_SENTINEL = "sk-SHOULD-NEVER-APPEAR-0123456789"
+
+
+# ---------------------------------------------------------------------------
+# 构造助手
+# ---------------------------------------------------------------------------
+
+
+def _facts(**overrides: Any) -> WorldFacts:
+    """一份「世界自洽」的账目：4 块 = 4 行、两档各一条、坐标都在世界里。"""
+    base: dict[str, Any] = {
+        "stamp": "2026-12-19 00:00:00 UTC",
+        "backend": probe.BACKEND_LITE,
+        "collection": "kb_baseline",
+        "embedding_model": "qwen3.7-text-embedding",
+        "embedding_dim": 8,
+        "docs": 2,
+        "chunks": 4,
+        "indexed_rows": 4,
+        "declared_cases": 2,
+        "indexable_pairs": frozenset({(1, 1), (2, 1)}),
+        "corpus_sha": "a" * 12,
+        "dataset_sha": "b" * 12,
+    }
+    base.update(overrides)
+    return WorldFacts(**base)
+
+
+def _staff(**overrides: Any) -> CaseReading:
+    base: dict[str, Any] = {
+        "case_id": "qa-01",
+        "tier": TIER_STAFF,
+        "k": 5,
+        "expected": ((1, 1),),
+        "recalled": ((1, 1), (2, 1)),
+        "dense_hits": 3,
+        "sparse_hits": 2,
+        "fused_candidates": 4,
+    }
+    base.update(overrides)
+    return CaseReading(**base)
+
+
+def _blind(**overrides: Any) -> CaseReading:
+    base: dict[str, Any] = {
+        "case_id": "qa-01-blind",
+        "tier": TIER_BLIND,
+        "k": 5,
+        "forbidden": ((1, 1),),
+        "control": "qa-01",
+    }
+    base.update(overrides)
+    return CaseReading(**base)
+
+
+def _clean_rows() -> list[CaseReading]:
+    return [_staff(), _blind()]
+
+
+# ---------------------------------------------------------------------------
+# 读数层：CaseReading 的构造期形状
+# ---------------------------------------------------------------------------
+
+
+def test_case_rejects_a_blank_case_id() -> None:
+    with pytest.raises(ValueError, match="case_id"):
+        CaseReading(case_id="  ", tier=TIER_STAFF, k=5)
+
+
+def test_case_rejects_an_unregistered_tier() -> None:
+    """第三档不在 `TIERS` 里：**加档要同时改读数层**，否则这里先红而不是静默折进 staff。"""
+    with pytest.raises(ValueError, match="tier"):
+        CaseReading(case_id="qa-01", tier="manager", k=5)
+
+
+def test_case_rejects_k_below_one() -> None:
+    with pytest.raises(ValueError, match=r"qa-01\.k"):
+        CaseReading(case_id="qa-01", tier=TIER_STAFF, k=0)
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        pytest.param(("1", "2"), id="字符串坐标"),
+        pytest.param(((1, 2, 3),), id="三元组"),
+        pytest.param(((1.0, 2.0),), id="浮点坐标"),
+        pytest.param(((0, 1),), id="非正坐标"),
+        pytest.param("12", id="整个是字符串"),
+    ],
+)
+def test_case_rejects_malformed_pairs(expected: object) -> None:
+    """`"12"` 与 `(1, 2)` 在集合里都合法，但比不中同一批东西——症状同样是 recall 恒 0。"""
+    with pytest.raises(ValueError):
+        CaseReading(case_id="qa-01", tier=TIER_STAFF, k=5, expected=expected)  # type: ignore[arg-type]
+
+
+def test_case_rejects_negative_counts() -> None:
+    with pytest.raises(ValueError, match="dense_hits"):
+        _staff(dense_hits=-1)
+
+
+def test_case_rejects_bool_counts() -> None:
+    """`True` 是 `int` 的子类——不挡就会有人把布尔旗标传进计数位。"""
+    with pytest.raises(ValueError, match="sparse_hits"):
+        _staff(sparse_hits=True)
+
+
+def test_degraded_codes_are_stripped_deduped_and_sorted() -> None:
+    row = _staff(degraded=(" dense_unavailable ", "dense_unavailable", "", "rerank_unavailable"))
+    assert row.degraded == ("dense_unavailable", "rerank_unavailable")
+
+
+def test_metrics_are_none_without_expected_evidence() -> None:
+    """拒答档的 `recall` 是「不适用」不是 0.0：填 0 会凭空多出 12 个零进均值。"""
+    row = _blind()
+    assert row.metrics == {"recall": None, "hit": None, "mrr": None, "ndcg": None}
+    assert not row.has_expected
+
+
+def test_metric_rejects_an_unknown_name() -> None:
+    with pytest.raises(KeyError, match="未知指标"):
+        _staff().metric("precision")
+
+
+def test_metrics_match_the_pinned_ordering() -> None:
+    """钉粒度：期望只有一格、它在第 2 名，于是 mrr=0.5 而 recall=1。"""
+    row = _staff(recalled=((2, 1), (1, 1)))
+    assert row.metric("recall") == 1.0
+    assert row.metric("mrr") == 0.5
+    assert row.metric("hit") is True
+    # 名次 2 的折损 1/log2(3)，理想侧只有一个槽位 ⇒ 分母 1.0
+    assert row.metric("ndcg") == pytest.approx(0.6309, abs=1e-4)
+
+
+def test_rank_of_first_hit_is_not_truncated_by_k() -> None:
+    """名次看整条交付列：「该回来但排在第 9」说的是排序错了，不是召回漏了。"""
+    far = (*tuple((9, 1) for _ in range(8)), (1, 1))
+    row = _staff(recalled=far, dense_hits=9)
+    assert row.rank_of_first_hit == 9
+    assert row.metric("mrr") == 0.0
+    assert row.missed == ()
+
+
+def test_missed_and_violated_are_separate_reads() -> None:
+    row = _staff(expected=((1, 1), (7, 1)), recalled=((2, 1),), forbidden=((2, 1),))
+    assert row.missed == ((1, 1), (7, 1))
+    assert row.violated == ((2, 1),)
+
+
+def test_label_falls_back_to_coordinates_without_a_name() -> None:
+    row = _staff()
+    assert row.label_of((1, 1), {(1, 1): "travel"}) == "travel@1/1"
+    assert row.label_of((4, 5)) == "doc4v5"
+
+
+# ---------------------------------------------------------------------------
+# 读数层：WorldFacts / Verdict 的构造期不变式
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["stamp", "backend", "collection", "embedding_model"])
+def test_facts_need_to_say_which_world_the_numbers_came_from(field: str) -> None:
+    with pytest.raises(ValueError, match=field):
+        _facts(**{field: "   "})
+
+
+def test_facts_reject_a_zero_dim_and_a_world_without_docs() -> None:
+    with pytest.raises(ValueError, match="embedding_dim"):
+        _facts(embedding_dim=0)
+    with pytest.raises(ValueError, match="docs"):
+        _facts(docs=0)
+
+
+def test_facts_drop_blank_rejections() -> None:
+    assert _facts(rejections=("  ", "种索引 travel：上游拒了 X")).rejections == (
+        "种索引 travel：上游拒了 X",
+    )
+
+
+def test_ok_verdict_must_not_carry_reasons() -> None:
+    """每条 reason 都该在判定表里有一个分支——「绿但有一句提醒」是漏分支的形状。"""
+    with pytest.raises(ValueError, match="不得带 reasons"):
+        Verdict(Outcome.OK, ("顺手提一句",))
+
+
+def test_non_ok_verdict_must_name_a_cause() -> None:
+    with pytest.raises(ValueError, match="必须点名"):
+        Verdict(Outcome.INCONCLUSIVE, ("   ",))
+
+
+# ---------------------------------------------------------------------------
+# 读数层：汇总
+# ---------------------------------------------------------------------------
+
+
+def test_summarise_tier_rejects_an_unknown_tier() -> None:
+    with pytest.raises(KeyError, match="没有"):
+        summarise_tier([], "manager")
+
+
+def test_summary_means_skip_errored_and_evidenceless_rows() -> None:
+    rows = [
+        _staff(case_id="a", expected=((1, 1),), recalled=((1, 1),)),
+        _staff(case_id="b", expected=((1, 1),), recalled=((2, 1),), dense_hits=1),
+        _staff(case_id="c", expected=((1, 1),), recalled=(), error="boom"),
+        _blind(),
+    ]
+    summary = summarise_tier(rows, TIER_STAFF)
+    assert (summary.cases, summary.with_expected, summary.errored) == (3, 2, 1)
+    assert summary.metric("hit") == 0.5
+    assert summary.zero_hit == ("b",)
+    assert summary.empty_recalled == 1
+
+
+def test_blind_tier_means_are_all_none() -> None:
+    summary = summarise_tier(_clean_rows(), TIER_BLIND)
+    assert summary.cases == 1
+    assert all(value is None for value in summary.means.values())
+
+
+# ---------------------------------------------------------------------------
+# 读数层：判定表（逐分支）
+# ---------------------------------------------------------------------------
+
+
+def test_judge_is_ok_on_a_self_consistent_world() -> None:
+    assert judge(_clean_rows(), _facts()).outcome is Outcome.OK
+
+
+def test_upstream_rejection_short_circuits_everything_else() -> None:
+    """上游说了不行就没有数——**先判它**，否则后面的分支会拿零行去说「世界可疑」。"""
+    verdict = judge(_clean_rows(), _facts(rejections=("种索引 travel：上游拒了 X",)))
+    assert verdict.outcome is Outcome.REJECTED
+    assert verdict.reasons == ("上游拒了请求：种索引 travel：上游拒了 X",)
+
+
+def test_no_readings_at_all_is_inconclusive() -> None:
+    verdict = judge([], _facts(declared_cases=0))
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    assert "一条用例的读数都没有" in verdict.reasons[0]
+
+
+def test_missing_case_is_reported_as_an_incomplete_table() -> None:
+    verdict = judge(_clean_rows(), _facts(declared_cases=3))
+    assert "实收 2 条" in verdict.reasons[0]
+
+
+def test_errored_cases_are_listed_without_repeating_the_exception() -> None:
+    rows = [_staff(error=_SENTINEL), _blind()]
+    verdict = judge(rows, _facts())
+    joined = " ".join(verdict.reasons)
+    assert "跑挂的用例：qa-01" in joined
+    assert _SENTINEL not in joined
+
+
+def test_more_than_six_failures_gets_a_count_instead_of_a_wall_of_names() -> None:
+    rows = [
+        *[_staff(case_id=f"qa-{index:02d}", error="boom") for index in range(1, 8)],
+        _blind(),
+    ]
+    verdict = judge(rows, _facts(declared_cases=9))
+    assert " 等 7 条" in " ".join(verdict.reasons)
+
+
+def test_degraded_codes_go_to_inconclusive_and_not_into_the_mean() -> None:
+    """降级不是失败也不是 0：它说的是「这一格换了一把尺子」，因此**不许**与其余格并成均值。"""
+    rows = [_staff(degraded=("dense_unavailable",)), _blind()]
+    verdict = judge(rows, _facts())
+    joined = " ".join(verdict.reasons)
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    assert "带降级码的用例：qa-01" in joined
+    assert "dense_unavailable" in joined
+
+
+def test_an_errored_row_does_not_also_count_as_degraded() -> None:
+    """两支各一个动作：跑挂的那一格压根没有数，不该再被列进「换了尺子」。"""
+    rows = [_staff(error="boom", degraded=("dense_unavailable",)), _blind()]
+    joined = " ".join(judge(rows, _facts()).reasons)
+    assert "带降级码的用例" not in joined
+
+
+def test_annotation_outside_the_world_is_an_assembly_split() -> None:
+    rows = [_staff(expected=((99, 99),), recalled=((1, 1),)), _blind()]
+    assert "世界外的版本对" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_index_row_count_must_equal_the_chunk_count() -> None:
+    verdict = judge(_clean_rows(), _facts(indexed_rows=3))
+    assert "索引回读 3 行，落库分块 4 行" in verdict.reasons[0]
+
+
+def test_a_missing_blind_tier_fails_the_acceptance_line() -> None:
+    """验收明写「必须包含预期拒答那一档」——它缺席就是没满足，而不是少一行数据。"""
+    verdict = judge([_staff()], _facts(declared_cases=1))
+    assert "blind 档一条都没跑成" in " ".join(verdict.reasons)
+
+
+def test_a_missing_staff_tier_invalidates_the_blind_zero() -> None:
+    verdict = judge([_blind()], _facts(declared_cases=1))
+    assert "没有正对照" in " ".join(verdict.reasons)
+
+
+def test_a_blind_row_that_still_recalls_leaks() -> None:
+    rows = [_staff(), _blind(recalled=((1, 1),), dense_hits=2)]
+    assert "无权身份仍召得回" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_a_forbidden_pair_in_the_delivery_column_is_a_negative_assertion_failure() -> None:
+    rows = [_staff(forbidden=((2, 1),)), _blind()]
+    joined = " ".join(judge(rows, _facts()).reasons)
+    assert "禁止的版本对仍在交付列里" in joined
+    assert "doc2v1" in joined
+
+
+def test_a_blind_zero_without_a_live_control_is_ambiguous() -> None:
+    rows = [_staff(), _blind(control="qa-404")]
+    assert "缺可对照的 staff 正对照" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_an_errored_control_is_not_a_live_control() -> None:
+    """正对照跑挂了 ⇒ 它不能替 blind 的空背书，与「对照零召回」是两条不同分支。"""
+    rows = [_staff(error="boom"), _blind()]
+    joined = " ".join(judge(rows, _facts()).reasons)
+    assert "缺可对照的 staff 正对照" in joined
+
+
+def test_a_dead_positive_control_makes_the_blind_zero_worthless() -> None:
+    """正对照自己也零召回 ⇒ blind 的空与「索引是空的」不可区分（模块口径第 3 条）。"""
+    rows = [_staff(recalled=(), dense_hits=4), _blind()]
+    assert "正对照自己也零召回" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_all_zero_staff_with_no_dense_hits_reads_as_a_suspicious_world() -> None:
+    rows = [_staff(recalled=(), dense_hits=0), _blind()]
+    assert "staff 档召回行数与 dense 命中同时为 0" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_a_low_but_alive_baseline_still_passes() -> None:
+    """低位 ≠ 无结论（第 4 条）：dense 有行而一格没召回，就是要进台账的那种读数。"""
+    rows = [_staff(recalled=((2, 1),), expected=((1, 1),), dense_hits=4), _blind()]
+    assert judge(rows, _facts()).outcome is Outcome.OK
+
+
+def test_exit_code_only_distinguishes_ok_from_not_ok() -> None:
+    """退 2 归入口的前置层，本表不产生——所以这里只能是 0 或 1。"""
+    assert exit_code_for(Verdict(Outcome.OK)) == 0
+    assert exit_code_for(Verdict(Outcome.REJECTED, ("x",))) == 1
+    assert exit_code_for(Verdict(Outcome.INCONCLUSIVE, ("x",))) == 1
+
+
+# ---------------------------------------------------------------------------
+# 读数层：渲染
+# ---------------------------------------------------------------------------
+
+
+def test_report_header_names_the_world_the_numbers_came_from() -> None:
+    rows, facts = _clean_rows(), _facts()
+    head = "\n".join(report_lines(rows, facts, judge(rows, facts))[:10])
+    assert "milvus-lite" in head
+    assert "`kb_baseline`" in head
+    assert "4 块 / 索引回读 4 行" in head
+    assert "a" * 12 in head
+
+
+def test_report_renders_both_tiers_and_both_case_tables() -> None:
+    rows, facts = _clean_rows(), _facts()
+    body = "\n".join(report_lines(rows, facts, judge(rows, facts)))
+    assert "## 逐用例（staff 档）" in body
+    assert "## 逐用例（blind 档，只看结构）" in body
+    assert "- qa-01-blind 召回 0 行" in body
+
+
+def test_report_separates_the_crashed_tail_from_the_degraded_tail() -> None:
+    rows = [_staff(error="ModelCallError", degraded=("dense_unavailable",)), _blind()]
+    body = "\n".join(report_lines(rows, _facts(), judge(rows, _facts())))
+    assert "跑挂：ModelCallError，降级：dense_unavailable" in body
+
+
+def test_report_lists_unrecalled_evidence_and_the_out_of_window_control() -> None:
+    rows = [
+        _staff(expected=((1, 1), (2, 1)), recalled=((2, 1),), dense_hits=5),
+        _staff(
+            case_id="qa-09",
+            expected=((1, 1),),
+            # 期望落在第 9 名：k=5 之外 ⇒ 这一格是「排序够不着窗口」，不是「没召回」
+            recalled=(*tuple((3, 1) for _ in range(8)), (1, 1)),
+        ),
+        _blind(),
+    ]
+    body = "\n".join(report_lines(rows, _facts(), judge(rows, _facts())))
+    assert "## 没召回到哪些期望证据" in body
+    assert "缺 1 格" in body
+    assert "首命中落在窗口外" in body
+
+
+def test_report_never_prints_the_exception_text() -> None:
+    rows = [_staff(error=failure_note(RuntimeError(_SENTINEL))), _blind()]
+    body = "\n".join(report_lines(rows, _facts(), judge(rows, _facts())))
+    assert _SENTINEL not in body
+
+
+# ---------------------------------------------------------------------------
+# 入口层：两档模型是从语料派生的，不是写死的
+# ---------------------------------------------------------------------------
+
+
+def test_the_corpus_still_yields_exactly_two_identities() -> None:
+    """路线图原文写「三个身份各一份」——这一发是那句被现量否证之后的记录点。
+
+    真出现第三个 `asks_as` 时它**抛**，而不是把它塞进 staff 均值里。
+    """
+    assert set(probe._IDENTITY_TIERS.values()) == {TIER_STAFF, TIER_BLIND}
+    assert len(probe._IDENTITY_TIERS) == 2
+
+
+def test_every_blueprint_case_maps_to_a_registered_identity() -> None:
+    """24 条蓝本逐条走 `identity_for_case` + `tier_for`。
+
+    这是这一格承重的回归锚：写死的 `case_id → 档位` 表在补题之后会继续说「这一条没跑」，
+    而派生表现在就红。
+    """
+    tiers: set[str] = set()
+    for blueprint in POLICY_BLUEPRINTS:
+        identity = probe.identity_for_case(blueprint.case_id)
+        assert identity == blueprint.asks_as
+        tiers.add(probe.tier_for(identity))
+    assert tiers == {TIER_STAFF, TIER_BLIND}
+
+
+def test_the_two_blueprint_tables_are_the_whole_case_set() -> None:
+    assert len(POLICY_STAFF_BLUEPRINTS) + len(POLICY_BLIND_BLUEPRINTS) == len(POLICY_BLUEPRINTS)
+
+
+def test_unknown_case_id_speaks_up() -> None:
+    with pytest.raises(ProbePrerequisiteError, match="不在两张蓝图表里"):
+        probe.identity_for_case("qa-99")
+
+
+def test_unknown_identity_speaks_up() -> None:
+    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的两档里"):
+        probe.tier_for("auditor")
+
+
+def test_a_second_staff_identity_breaks_the_two_tier_premise(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `finance` 是语料侧登记过的第三个身份，政策那十篇用不到它——正好拿来验「冒出来就抛」
+    extra = dataclasses.replace(POLICY_STAFF_BLUEPRINTS[0], case_id="qa-90", asks_as="finance")
+    monkeypatch.setattr(probe, "POLICY_STAFF_BLUEPRINTS", (*POLICY_STAFF_BLUEPRINTS, extra))
+    with pytest.raises(ProbePrerequisiteError, match="两档模型的前提被语料改动打破"):
+        probe._identity_tiers()
+
+
+def test_an_identity_in_both_tables_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    twin = dataclasses.replace(POLICY_STAFF_BLUEPRINTS[0], asks_as="outsider")
+    monkeypatch.setattr(probe, "POLICY_STAFF_BLUEPRINTS", (twin,))
+    with pytest.raises(ProbePrerequisiteError, match="同时出现在有权与无权两张表里"):
+        probe._identity_tiers()
+
+
+# ---------------------------------------------------------------------------
+# 入口层：失败短串（凭据不外泄）
+# ---------------------------------------------------------------------------
+
+
+class _ShapedCallError(RuntimeError):
+    """带 `kind` 与 `status_code` 的失败形状（`llm/call.py` 的外壳）。"""
+
+    def __init__(self, message: str, *, kind: str, status: int) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.status_code = status
+
+
+def test_failure_note_keeps_the_shape_and_drops_the_message() -> None:
+    boom = _ShapedCallError(f"quota for {_SENTINEL}", kind="rate_limited", status=429)
+    note = failure_note(boom)
+    assert note == "_ShapedCallError kind=rate_limited status=429"
+    assert _SENTINEL not in note
+
+
+def test_failure_note_without_kind_or_status_is_just_the_type_name() -> None:
+    assert failure_note(ValueError("bad")) == "ValueError"
+
+
+class _StatusError(RuntimeError):
+    def __init__(self, status: Any) -> None:
+        super().__init__(f"http {status}")
+        self.status_code = status
+
+
+class _ResponseError(RuntimeError):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"status {status}")
+        self.response = SimpleNamespace(status_code=status)
+
+
+def test_status_reads_both_upstream_shapes() -> None:
+    """openai 系挂 `.status_code`，httpx 系只挂 `.response.status_code`。"""
+    assert status_of(_StatusError(401)) == 401
+    assert status_of(_ResponseError(403)) == 403
+    assert status_of(RuntimeError("plain")) is None
+
+
+def test_status_follows_the_cause_chain() -> None:
+    outer = RuntimeError("outer")
+    outer.__cause__ = _ResponseError(429)
+    assert status_of(outer) == 429
+
+
+def test_status_stops_at_the_depth_cap() -> None:
+    node: BaseException = _ResponseError(500)
+    for _ in range(probe._MAX_CAUSE_DEPTH + 3):
+        parent = RuntimeError("hop")
+        parent.__cause__ = node
+        node = parent
+    assert status_of(node) is None
+
+
+def test_bool_is_not_a_status_code() -> None:
+    """`True == 1` 会被当成状态码——那会让一个布尔旗标伪装成 HTTP 1。"""
+    assert status_of(_StatusError(True)) is None
+
+
+def test_seed_note_splits_rejected_from_broken() -> None:
+    class _KindError(RuntimeError):
+        def __init__(self, kind: str) -> None:
+            super().__init__(f"kind {kind}")
+            self.kind = kind
+
+    rejected = probe._seed_note("种索引 travel", _KindError("bad_request"))
+    broken = probe._seed_note("种索引 travel", _KindError("auth"))
+    assert rejected.startswith("种索引 travel：上游拒了")
+    assert broken.startswith("种索引 travel：链路坏了")
+    assert "kind=auth" in broken
+
+
+# ---------------------------------------------------------------------------
+# 入口层：内存对象存储与恒等重排
+# ---------------------------------------------------------------------------
+
+
+def test_memory_storage_roundtrips_through_the_production_gateways() -> None:
+    storage = probe._MemoryStorage()
+    assert not storage.bucket_exists("kb-documents")
+    storage.make_bucket("kb-documents")
+    assert storage.bucket_exists("kb-documents")
+    storage.put_object("kb-documents", "a/b.json", BytesIO(b"payload"), 7)
+    with storage.get_object("kb-documents", "a/b.json") as response:
+        assert response.read() == b"payload"
+        response.release_conn()
+        response.close()
+    storage.remove_object("kb-documents", "a/b.json")
+    with pytest.raises(ObjectNotFoundError):
+        storage.get_object("kb-documents", "a/b.json")
+
+
+def test_memory_storage_is_a_declared_object_storage() -> None:
+    """静态哨兵之外再来一发运行时点名：`isinstance` 只比方法名，签名由 mypy 管。"""
+    assert isinstance(probe._MemoryStorage(), ObjectStorage)
+
+
+def test_memory_storage_refuses_a_length_mismatch() -> None:
+    """网关把 `length` 交给 SDK 做流控；替身少了这一查就允许「写 7 字节记 6 字节」。"""
+    storage = probe._MemoryStorage()
+    storage.make_bucket("b")
+    with pytest.raises(ValueError, match="长度不符"):
+        storage.put_object("b", "k", BytesIO(b"payload"), 6)
+
+
+def test_identity_reranker_keeps_order_and_gives_distinct_scores() -> None:
+    """全 1.0 会让同分次序变成「取决于实现」，那是另一种不可复现。"""
+    hits = probe._IdentityReranker().rerank(query="q", documents=("a", "b", "c"), top_n=2)
+    assert [hit.index for hit in hits] == [0, 1, 2]
+    assert hits[0].score > hits[1].score > hits[2].score
+
+
+# ---------------------------------------------------------------------------
+# 入口层：装配与前置次序
+# ---------------------------------------------------------------------------
+
+
+def test_scratch_engine_has_live_foreign_keys(tmp_path: Path) -> None:
+    engine = probe.open_scratch_engine(f"sqlite:///{tmp_path / 'x.db'}")
+    try:
+        with engine.connect() as conn:
+            assert int(conn.execute(text("PRAGMA foreign_keys")).scalar_one()) == 1
+            names = {
+                row[0]
+                for row in conn.execute(text("select name from sqlite_master where type='table'"))
+            }
+        assert {"chunk", "document_version", "acl_grant"} <= names
+    finally:
+        engine.dispose()
+
+
+def test_build_context_reads_process_env_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("MYSQL_HOST=env-file-sentinel.internal\n", encoding="utf-8")
+    monkeypatch.setenv("MYSQL_PORT", "3399")
+    settings = probe.build_context()
+    assert settings.mysql_host != "env-file-sentinel.internal"
+    assert settings.mysql_port == 3399
+
+
+def test_build_context_overrides_win_over_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--collection` 顶得过 `MILVUS_COLLECTION`：init 参在 pydantic-settings 里优先级最高。"""
+    monkeypatch.setenv("MILVUS_COLLECTION", "from-env")
+    assert probe.build_context(milvus_collection="from-flag").milvus_collection == "from-flag"
+
+
+def test_build_embedder_needs_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="DASHSCOPE_API_KEY"):
+        probe.build_embedder(probe.build_context())
+
+
+def test_collection_is_occupied_reads_three_shapes() -> None:
+    class _Client:
+        def __init__(self, *, exists: bool, rows: Sequence[Any]) -> None:
+            self.exists = exists
+            self.rows = rows
+            self.kwargs: list[dict[str, Any]] = []
+
+        def has_collection(self, *, collection_name: str) -> bool:
+            assert collection_name == "c"
+            return self.exists
+
+        def query(self, **kwargs: Any) -> list[Any]:
+            self.kwargs.append(kwargs)
+            return list(self.rows)
+
+    missing = _Client(exists=False, rows=[])
+    empty = _Client(exists=True, rows=[])
+    used = _Client(exists=True, rows=[{"chunk_id": 1}])
+    assert probe.collection_is_occupied(missing, collection="c") is False
+    assert probe.collection_is_occupied(empty, collection="c") is False
+    assert probe.collection_is_occupied(used, collection="c") is True
+    assert missing.kwargs == []  # 集合不在就没必要发第二次 RPC
+    # 规矩 13：这里读的是「别人刚写进去的东西」，弱档会把非空集合读成空的
+    assert empty.kwargs[0]["consistency_level"] == vc.CONSISTENCY_LEVEL
+    assert empty.kwargs[0]["filter"] == "chunk_id >= 0"
+    assert empty.kwargs[0]["limit"] == 1
+
+
+def test_recalled_pairs_refuses_rows_without_coordinates() -> None:
+    """缺坐标当场抛：拿 `None` 比期望集是「永不相等且零报错」，整表 recall 会静默变 0.0。"""
+    good = SimpleNamespace(chunks=[SimpleNamespace(chunk_id=1, document_id=3, version_id=4)])
+    assert probe._recalled_pairs(good) == ((3, 4),)
+    bad = SimpleNamespace(chunks=[SimpleNamespace(chunk_id=2, document_id=None, version_id=4)])
+    with pytest.raises(AssertionError, match="没带版本坐标"):
+        probe._recalled_pairs(bad)
+
+
+def _world() -> probe.SeededWorld:
+    return probe.SeededWorld(
+        tenant_id=1,
+        kb_id=2,
+        asker_ids={"staff": 3},
+        resolver={},
+        pair_labels={},
+        db_chunks=1,
+        indexed_rows=1,
+    )
+
+
+def _case() -> EvalCase:
+    """一条**已装配**的用例：坐标是库内 `(document_id, version_id)`，不是文档键。
+
+    `CaseReading` 的构造期只收正整数对，喂文档键会当场炸——这一发因此顺带钉住
+    「数据集交出来的粒度」与「读数层吃的粒度」是同一件事。
+    """
+    return EvalCase(
+        case_id="qa-01",
+        question="住宿上限",
+        k=5,
+        expected=((3, 4),),
+        forbidden=((9, 1),),
+        key_points=("每晚限额",),
+        positive_control="qa-01-blind",
+    )
+
+
+def test_read_case_maps_degraded_enums_to_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """降级码进 `degraded` 而不是 `error`，且枚举在这里折成 value 串。"""
+    result = RetrievalResult(
+        visibility=ChunkVisibility(tenant_id=1, principal_refs=()),
+        chunks=(RetrievedChunk(chunk_id=7, text="t", document_id=3, version_id=4),),
+        dense_hits=5,
+        sparse_hits=4,
+        fused_candidates=6,
+        acl_dropped=1,
+        degraded=(DegradedReason.DENSE_UNAVAILABLE, DegradedReason.RERANK_TRIMMED),
+    )
+    monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(probe, "retrieve_by_text", lambda *_args, **_kwargs: result)
+    reading = probe.read_case(
+        probe.build_context(), None, None, None, _world(), _case(), identity="staff"
+    )
+    assert reading.degraded == ("dense_unavailable", "rerank_trimmed")
+    assert reading.error == ""
+    assert reading.recalled == ((3, 4),)
+    assert reading.expected == ((3, 4),)
+    assert reading.forbidden == ((9, 1),)
+    assert reading.control == "qa-01-blind"
+    assert (reading.dense_hits, reading.acl_dropped) == (5, 1)
+    assert reading.tier == TIER_STAFF
+
+
+def test_read_case_records_a_failure_without_echoing_the_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Boom:
+        def embed(self, *_args: Any, **_kwargs: Any) -> None:
+            raise _ShapedCallError(_SENTINEL, kind="auth", status=401)
+
+    monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(probe, "retrieve_by_text", lambda *_args, **_kwargs: _Boom().embed())
+    reading = probe.read_case(
+        probe.build_context(), None, None, None, _world(), _case(), identity="staff"
+    )
+    assert reading.error.startswith("_ShapedCallError")
+    assert _SENTINEL not in reading.error
+
+
+def test_read_case_refuses_an_unregistered_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """档位解析在检索**之前**：把一个没登记的身份塞进去，宁可炸也不能悄悄算进 staff 均值。"""
+    monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
+    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的两档里"):
+        probe.read_case(
+            probe.build_context(), None, None, None, _world(), _case(), identity="auditor"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 入口层：CLI 前置次序（退 2 的三种形状）
+# ---------------------------------------------------------------------------
+
+
+def test_missing_flag_sends_nothing_and_returns_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("未加旗标不该碰配置，更不该碰网络")
+
+    monkeypatch.setattr(probe, "prepare", _boom)
+    assert probe.main([]) == 2
+
+
+def test_missing_credentials_exit_two_without_echoing_anything(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    assert probe.main([probe.CONFIRM_FLAG]) == 2
+    err = capsys.readouterr().err
+    assert "前置不齐" in err
+    assert "不读 .env" in err
+
+
+def test_invalid_config_exit_two(monkeypatch: pytest.MonkeyPatch) -> None:
+    """跨字段矛盾要在构造期拦住（规矩 23）——worker 里的失败没有「这是运维配错」的形状。"""
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x" * 8)
+    monkeypatch.setenv("LLM_FIRST_TOKEN_TIMEOUT_SECONDS", "9999")
+    with pytest.raises(ProbePrerequisiteError, match="配置无效"):
+        probe.prepare(probe._Args(run=True, collection=None, keep_scratch=False))
+
+
+def test_a_server_backed_run_must_name_a_collection(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x" * 8)
+    monkeypatch.setenv("MILVUS_URI", "http://milvus.internal:19530")
+    with pytest.raises(ProbePrerequisiteError, match="必须显式给 --collection"):
+        probe.prepare(probe._Args(run=True, collection=None, keep_scratch=False))
+
+
+def test_an_occupied_collection_is_refused_and_the_scratch_dir_is_cleaned(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    made: list[Path] = []
+
+    def _mkdtemp(*_args: Any, **_kwargs: Any) -> str:
+        created = tmp_path / f"scratch-{len(made)}"
+        created.mkdir()
+        made.append(created)
+        return str(created)
+
+    class _Busy:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def has_collection(self, *, collection_name: str) -> bool:
+            assert collection_name
+            return True
+
+        def query(self, **_kwargs: Any) -> list[dict[str, int]]:
+            return [{"chunk_id": 1}]
+
+        def close(self) -> None:
+            self.closed = True
+
+    busy = _Busy()
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "x" * 8)
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", _mkdtemp)
+    monkeypatch.setattr(probe.vc, "open_client", lambda _settings: busy)
+    with pytest.raises(ProbePrerequisiteError, match="已有行"):
+        probe.prepare(probe._Args(run=True, collection=None, keep_scratch=False))
+    assert made and not made[0].exists()
+    assert busy.closed
+
+
+def test_main_prints_the_report_and_the_exit_code(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    verdict = Verdict(Outcome.INCONCLUSIVE, ("这一轮没跑成",))
+    opened: list[str] = []
+
+    class _Quiet:
+        def close(self) -> None:
+            opened.append("closed")
+
+    monkeypatch.setattr(probe, "prepare", lambda _args: (probe.build_context(), tmp_path, _Quiet()))
+    monkeypatch.setattr(
+        probe, "run_probe", lambda *_args, **_kwargs: (("## 报告体", "第二行"), verdict)
+    )
+    assert probe.main([probe.CONFIRM_FLAG]) == 1
+    out = capsys.readouterr().out
+    assert "## 报告体" in out
+    assert "退出码 1（结论：inconclusive）" in out
+    assert opened == ["closed"]
+
+
+def test_main_keeps_the_scratch_dir_when_asked(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    verdict = Verdict(Outcome.INCONCLUSIVE, ("这一轮没跑成",))
+    (tmp_path / "keepme").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(probe, "prepare", lambda _args: (probe.build_context(), tmp_path, None))
+    monkeypatch.setattr(probe, "run_probe", lambda *_args, **_kwargs: (("",), verdict))
+    assert probe.main([probe.CONFIRM_FLAG, "--keep-scratch"]) == 1
+    assert tmp_path.exists() and (tmp_path / "keepme").exists()
+    assert str(tmp_path) in capsys.readouterr().out
+
+
+def test_dropping_a_scratch_dir_that_refuses_to_go_is_said_out_loud(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """`ignore_errors=True` 的另一半：清不干净必须点名，否则「每跑一次泄漏一份临时目录」零证据。
+
+    三通真跑里有两通留下了 `<目录>/milvus.db/collections/<集合>` 的空壳，而当时没有任何一行
+    输出说这件事——本发用例钉的就是那缺失的一行。这里用假 `shutil` 造「删不掉」，
+    不去造一个真删不掉的目录（那要碰权限与文件系统语义，比要钉的口径大得多）。
+    """
+    leftover = tmp_path / "scratch"
+    leftover.mkdir()
+    (leftover / "milvus.db").mkdir()
+    monkeypatch.setattr(probe, "shutil", SimpleNamespace(rmtree=lambda *_a, **_k: None))
+    probe._drop_scratch(leftover)
+    err = capsys.readouterr().err
+    assert "没清干净" in err and str(leftover) in err
+    assert (leftover / "milvus.db").exists()
+
+
+def test_dropping_a_scratch_dir_is_quiet_when_it_works(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """默认那一档（不带 `--keep-scratch`）清干净了就不许说话——噪声也是一种顶替。"""
+    gone = tmp_path / "scratch"
+    gone.mkdir()
+    (gone / "baseline.db").write_text("x", encoding="utf-8")
+    probe._drop_scratch(gone)
+    assert not gone.exists()
+    assert capsys.readouterr().err == ""
+
+
+def test_main_turns_a_prerequisite_error_from_the_run_into_two(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """语料为空那一支在 `run_probe` 里抛，它同样是前置问题（退 2），不是「跑了但没结论」。"""
+    monkeypatch.setattr(probe, "prepare", lambda _args: (probe.build_context(), tmp_path, None))
+    monkeypatch.setattr(
+        probe,
+        "run_probe",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ProbePrerequisiteError("语料为空")),
+    )
+    assert probe.main([probe.CONFIRM_FLAG]) == 2
+
+
+def test_run_probe_rejects_an_empty_corpus(tmp_path: Path) -> None:
+    with pytest.raises(ProbePrerequisiteError, match="语料为空"):
+        probe.run_probe(probe.build_context(), scratch_root=tmp_path, client=object(), docs=())
+
+
+# ---------------------------------------------------------------------------
+# 入口层：真 Lite 装配（假 embedding 传输层，零网络）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def lite_client(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """一枚模块级的 Lite 文件 + **一个**客户端。
+
+    同一个进程里对同一个 Lite 文件建两个 `MilvusClient` 的行为本仓没验过，所以这里不建第二个；
+    两个用例靠不同集合名隔开，SQLite 库各用各的 `tmp_path`（pytest 负责回收，不留 `/tmp` 债）。
+    """
+    root = tmp_path_factory.mktemp("baseline-lite")
+    settings = probe.build_context(milvus_uri="", milvus_lite_path=str(root / "milvus.db"))
+    client = vc.open_client(settings)
+    yield settings, client
+    probe._close(client)
+
+
+def test_run_probe_end_to_end_against_a_stubbed_transport(lite_client: Any, tmp_path: Path) -> None:
+    settings, client = lite_client
+    stub = EmbeddingsClientStub(dim=settings.embedding_dim)
+
+    lines, verdict = probe.run_probe(settings, scratch_root=tmp_path, client=client, transport=stub)
+
+    assert verdict.outcome is Outcome.OK, verdict.reasons
+    body = "\n".join(lines)
+    assert "## VERDICT：OK" in body
+
+    counts = re.search(r"落库 (\d+) 块 / 索引回读 (\d+) 行", body)
+    assert counts is not None
+    chunks, rows = int(counts.group(1)), int(counts.group(2))
+    assert chunks > 0 and chunks == rows
+
+    # 每条用例一次查询 embedding ⇒ 「走了注入的传输层」这件事有数，而不是「没炸就算走了」
+    assert sum(len(batch) for batch in stub.inputs) == chunks + len(POLICY_BLUEPRINTS)
+
+    staff_lines = [line for line in lines if re.match(r"- qa-\d{2} +\d", line)]
+    blind_lines = [line for line in lines if line.startswith("- qa-") and "-blind " in line]
+    assert len(staff_lines) == len(POLICY_STAFF_BLUEPRINTS)
+    assert len(blind_lines) == len(POLICY_BLIND_BLUEPRINTS)
+    assert all("召回 0 行" in line for line in blind_lines)
+    assert all("降级：" not in line for line in staff_lines + blind_lines)
+
+
+def test_a_seed_failure_yields_a_rejected_report_not_a_baseline(
+    lite_client: Any, tmp_path: Path
+) -> None:
+    """种到第一篇就被上游拒了 ⇒ 交一份**能贴进台账**的报告 + 退 1，而不是半截世界。"""
+    settings, client = lite_client
+    broken = probe.build_context(
+        milvus_uri="",
+        milvus_lite_path=settings.milvus_lite_path,
+        milvus_collection="kb_baseline_fail",
+    )
+    stub = EmbeddingsClientStub(
+        dim=settings.embedding_dim,
+        errors=[_ShapedCallError(_SENTINEL, kind="bad_request", status=400)],
+    )
+
+    lines, verdict = probe.run_probe(broken, scratch_root=tmp_path, client=client, transport=stub)
+
+    assert verdict.outcome is Outcome.REJECTED
+    assert "上游拒了请求：种索引" in " ".join(verdict.reasons)
+    assert probe.exit_code_for(verdict) == 1
+    body = "\n".join(lines)
+    assert _SENTINEL not in body
+    # 世界没种成，报告仍然构造得出来：篇数说的是**加载到的语料**，不是种成功的版本
+    assert f"- 语料：{len(POLICY_DOC_VERSIONS)} 篇 / 落库 0 块 / 索引回读 0 行" in body

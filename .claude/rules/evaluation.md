@@ -225,6 +225,50 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   `text_sha256`。两个数一起看才分得开「标注改了」与「语料改了」——而 ⑤ 的清库与重灌决策读的
   是后者。字面值钉在 `test_the_fingerprint_literal_is_pinned`（抬它前先人判方向，同 `EVAL_GOLDEN_REVISION`
   的两段式），且它**按 key 排序不按 ordinal**：改文件名不该让指纹漂移。
+- **真嵌入基线与替身级金标是两条链、两套数，不许互抄**（2026-12-19 格 5 立探针）：
+  `probe_retrieval_baseline` 与金标闸的差**只有两处**——embedder 换成生产那条真通路、语料换成上一
+  条那十篇。数据库仍是 SQLite、索引仍是 Milvus Lite、重排器仍是恒等的、四个检索常数仍留模块默认、
+  `profile` 仍传 `None`。一次只换一个变量不是洁癖：多换一样，「基线低」就有第二种解释，而这一格
+  最不该产出的正是那种句子。真 Milvus standalone 那一档**不在这里**（前置是另一族，见上面的对照表），
+  且两侧**不能互读**——`vectorstore.md` 已记 Lite 的 BM25 IDF 只在 segment 内统计，同一份语料在
+  服务端可以给出不同的分。
+- **探针的注入缝是 `transport=` 与 `client=`，不是 patch 网络层**：拆成
+  `probe_retrieval_baseline.py`（通路 + CLI）与 `retrieval_baseline_read.py`（常量、数据类、判定、
+  渲染，**不 import 通路层**）两份，方向与 `probe_chat_model` / `probe_first_token` 同族。
+  理由是**指标在读数层算**：入口只交版本对序列，于是「nDCG 分母写错了」这一族可以在离线逐格钉，
+  而一个只有触网才走到的判定表等于把结论建在没测过的水泥上。反向拆（把报告层拆出去）会形成循环
+  import——报告要用读数层的类型。
+- **两档身份是从蓝图表派生的，不是写死的名单**（同上一条同批量到）：`_identity_tiers()` 在
+  staff/blind 任一侧冒出第二个 `asks_as` 时**当场抛**，`tier_for()` 对未登记身份抛而不回落，
+  `_IDENTITY_BY_CASE` 从两张表拼且条数对一次拍（重名 case_id 会静默丢一条）。写死一张
+  `case_id → tier` 表的症状是「补题之后那张表继续说这条用例没跑」。第三档要的是**另一批语料**
+  （抄录集没有可见范围那一维，见上面「抄录集不是真实语料」那条），不是在报告里多一行。
+- **世界是一次性的，且「集合非空」是退 2 而不是警告**：SQLite 与 Lite 文件都落在
+  `tempfile.mkdtemp(prefix="kb-retrieval-baseline-")` 里，因此探针永远碰不到 `./data/milvus_kb.db`
+  （那是主索引，把真向量灌进线上集合是不可逆的动作）。`MILVUS_URI` 非空时必须显式 `--collection`
+  且那个集合必须为空，判据是 `collection_is_occupied`——**恒真谓词 `chunk_id >= 0` 而不是租户谓词**
+  （要挡的正是别的租户/别的轮次留下的行，按租户数会把它们读成空集），并显式 `Strong`。
+  不空就退 2 的理由是静默：往别人用过的集合里灌同一批 `chunk_id`，检索会召回到上一轮残留的行，
+  **读数看着完全正常**，而没人会再去看集合名。
+  一次性世界还有**清理那一侧**：`_drop_scratch` 带 `ignore_errors=True`（Lite 在 `close()` 之后
+  可能还有一次后台落盘，删到一半撞 `Directory not empty` 时，让「清理」去掀掉已经算好的结论是更坏的
+  形状——报告只住 stdout），但**删完仍在的目录必须在 stderr 点名**：三通真跑里有两通留下了
+  `<目录>/milvus.db/collections/<集合>` 的空壳，成因未定（一个只建集合再立刻删的最小复现本机
+  清得干干净净）。所以「跑完就没了」在本格是**意图**而不是事实，锚是
+  `test_dropping_a_scratch_dir_that_refuses_to_go_is_said_out_loud` 与它的静默对照格。
+- **凭据只从进程环境读，且不进报告**，失败短串只到形状为止：`Settings(_env_file=None)`（与
+  `probe_embeddings.py` 同一口径，否则「这批数对应哪把 key、打在哪个集合」重新变成猜的）。
+  `failure_note` 只拼 `type(exc).__name__` + `FailureKind` + 状态码，**不拼 `str(exc)`**——SDK 的
+  客户端 repr 与部分上游 4xx 回显里带凭据或正文，而这份报告是要贴进台账的。`status_of` 沿
+  `__cause__` / `__context__` 找两层来源（`.status_code` 与 `.response.status_code`），
+  与 `model-access.md` 那条同族：只读前者会把 httpx 系的状态码读成 `None`。
+  代价是偶尔得再跑一发才看清原文，这是刻意的那一侧。
+- **`error` 与 `degraded` 是两截尾巴，判定表里也是两个分支**（规矩 10 在这一格的落点）：
+  前者说「这格压根没跑」⇒ 作废结论，后者说「这格有数但换了一把尺子」⇒ 那格不能与其余格并成
+  一个均值。把它们折成一格就会为了「让表变绿」去改断言，而基线探针交的是数不是 pass/fail。
+  同理 `dense_hits` 与 `chunks` / `indexed_rows` 三个数不许合并：读基线数之前**先看窗口与库容量
+  之比**（`candidate_width` 对上索引行数），否则会把「窗口几乎覆盖全库」读成「向量分辨力强」——
+  格 5 的第一组数正是这一形状，逐格读数在 `docs/progress/p8-round1.md` 的格 5 一节。
 - **金标的数字是「含义受限」的，不是线上质量背书**（R1）：`EVAL_GOLDEN_REVISION = 1`，两段式钉法
   （形状先行；字面值红**必须**人判方向后抬修订号整表重抄，不要把断言改成实际值）。读表前四件事：
   `dense_hits` 是「该身份可见的行数」而不是「相关内容数」——`StubEmbedder` 的向量全部共线、COSINE

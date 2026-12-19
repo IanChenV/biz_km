@@ -77,8 +77,9 @@
 - 权限判定只住 `services/acl`，检索/问答/后台一律调它，不允许各自拼过滤条件。
 - 上游调用只有一个入口 `llm/{classify,policy,call,breaker,wiring}`（向量在 `embeddings.py`，
   工具决策环在 `toolcall.py`），调用点不许自拼 try/except + sleep，也不许引入第二个 vendor 客户端。
-- 事务提交点由**三张 AST 配额表按数量钉**：HTTP 侧恰好两处、worker 侧全在 `workers/`、
-  入口侧按文件点名。改配额表等于重新裁决事务边界。
+- 事务提交点由**三张 AST 配额表按数量钉**：应用侧那张恰好四处——请求路径上两处，另两处是
+  「没有请求、走不到 `get_session`」的一次性通路（引导 CLI 与评测探针各一处，各给 1 不给 2）；
+  worker 侧全在 `workers/`、入口的事务形状按文件点名。改配额表等于重新裁决事务边界。
 
 ## 四、模块分析
 

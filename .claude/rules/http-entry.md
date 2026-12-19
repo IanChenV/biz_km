@@ -172,7 +172,8 @@ paths:
   ②**登录期与运行期故意不对称**——`resolve_actor` 在 `session` 档同样不判任何身份事实，
   一张现役票 + 一个已离职的人走的是那句 **403 不是 401**，判据仍只有 `principals_for_user` 一处；
   ③**零新提交点**——登录走既有 `get_session`、服务层只 flush，
-  `tests/test_app.py::_COMMIT_QUOTA` 那两处配额**未改也未红**。
+  `tests/test_app.py::_COMMIT_QUOTA` 未改也未红（说的是**该步那一张表**；表里今天的键数在
+  下面「问答流式端点」一节那条规矩 5 里）。
   仓内零限流这条没变：scrypt 本机单次 0.074s（同时是 DoS 放大系数），本轮裁决仍是
   **不落限流**、改为写死「界面与进程不得直接暴露公网」并把这笔债点名留在 `CLAUDE.md`。
 - **身份接缝的唯一性靠类型兑现**（定案 3）：端点拿到的只有 `ActorDep`（一个 `ActorContext`），
@@ -611,9 +612,14 @@ paths:
   钉它的是 `tests/test_app.py::_COMMIT_QUOTA`（步 P 那格的字面量是 `{core/db_sync.py: 1, api/chat.py: 1}` +
   `_WORKER_COMMIT_TOTAL = 4`；**2026-12-17 步 D' 表里多了第三键
   `processes/bootstrap.py: 1`——它不在 HTTP 侧**，那句「HTTP 侧两处」因此仍然为真，
-  变的是「这张表只装 HTTP 侧」这个隐含读法，也正因为如此那条闸改了名
-  （`test_the_commit_sites_are_exactly_the_three_adjudicated_ones`）。
-  `bootstrap.py` 不在 `src/kb/workers/**` 下，所以 `_WORKER_COMMIT_TOTAL` 不含它），
+  变的是「这张表只装 HTTP 侧」这个隐含读法，也正因为如此那条闸改了名。
+  **第四键在 2026-12-19 格 5 进来**：`tools/probe_retrieval_baseline.py: 1`，它既不在 HTTP 侧也不在
+  入口层，而是一次性评测世界的落库点——登记的理由（不提交就会让 `--keep-scratch` 留下的 SQLite 空着
+  而同一目录的 Lite 有行）写在 `_COMMIT_QUOTA` 那条注释里，本文件不重述。**它不继承给整族探针**：
+  `probe_first_token` 那一族仍由自己的 AST 闸钉着零提交
+  （`tests/test_tools_probe_first_token.py::test_neither_probe_file_writes_a_single_commit`）。
+  两次加键闸都跟着改过名（旧名里的 `http`、再旧名里的 `three` 各成过一句假话）。
+  `bootstrap.py` 与那份探针都不在 `src/kb/workers/**` 下，所以 `_WORKER_COMMIT_TOTAL` 不含它们），
   **按 AST 数 `.commit()` 调用而不数文本**——本仓 docstring 里成段在讲
   提交点（`services/qanswer/__init__.py` 有原文带 `session.commit()` 的句子），按子串计数会把解释
   本身数成违规。改文件不改表即红；往 `api/chat.py` 里再加一处 commit（例如「落完问题先提交一次」）
@@ -712,8 +718,9 @@ paths:
 
 ### 授权写端（P6 第三轮 步 Q：`api/acl.py`）
 
-零迁移、零新依赖、零新配置、**零新提交点**（`tests/test_app.py::_COMMIT_QUOTA` 仍是
-`{core/db_sync.py: 1, api/chat.py: 1}` 两格——步 P 开的那条例外**没有**第三处；`api/acl.py` 与
+零迁移、零新依赖、零新配置、**零新提交点**（那一步交付时 `tests/test_app.py::_COMMIT_QUOTA` 仍是
+`{core/db_sync.py: 1, api/chat.py: 1}` 两格，之后两次加键都不在这一族通路上——步 P 开的那条例外
+**没有**第三处；`api/acl.py` 与
 `services/acl/grants.py` 全程只 flush，`begin_nested()` 是 savepoint 不是提交）。
 三枚端点把 `acl_grant` 从「有表有形零写者」接到 HTTP 面：
 `GET|POST /v1/documents/{document_id}/acl`、`DELETE /v1/documents/{document_id}/acl/{grant_id}`。
@@ -1301,8 +1308,9 @@ standalone + 真百炼）。**替身级 46 条不因它改口径**——它证�
 - **「零新提交点」在这里是被钉住的，不是自觉**：`tests/test_app.py::_COMMIT_QUOTA` 走的是
   「逐文件取配额、缺表项按 0」的算法（`_COMMIT_QUOTA.get(relative, 0)`），所以 `api/roster.py`
   **不必登记**就已经是配额 0 —— 写一句 `session.commit()` 当场红在
-  `test_the_commit_sites_are_exactly_the_three_adjudicated_ones`（2026-12-17 步 D' 改了名：
-  表里第一次有了非 HTTP 侧那一格，旧名里的 `http` 就成了新的一句话假话），红话点名文件与次数。
+  `test_the_commit_sites_are_exactly_the_four_adjudicated_ones`（2026-12-17 步 D' 摘掉过名字里的
+  `http`：表里第一次有了非 HTTP 侧那一格，那个限定词就成了新的一句话假话；2026-12-19 格 5 又改了
+  数目那枚字——同理），红话点名文件与次数。
 - **名册不在 `test_job_chain_closed.py` 的根集里**（`_ENTRY_FILES` 只有 `intake.py` 与 `api/acl.py`），
   所以「后来人给名册接上派发」不会红在可达性那几条，只会红在断言 6 那条
   「派发调用点恰好四处（三个文件）」的**计数**上。这条差别要记着：根集是可达性的入口，

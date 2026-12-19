@@ -100,12 +100,16 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
    （`evaluation` 有 AST 门禁，另两处靠 review）；`services/**` 允许。
 
 5. 数据库通路只有一条且是同步的（`core/db_sync.py`）。翻案要「装 aiosqlite」**且**「服务层签名改
-   异步」两处一起动。Session 绝不挂 `app.state`；提交点由**三张 AST 配额表按数量钉**：HTTP 侧
-   恰好两处（普通请求的 `get_session`；问答流式端点 `api/chat.py` 的答案线程——带 yield 的依赖在
-   响应体开始消费**之前**就退出，流里那份 Session 只能自持自提）；worker 侧全部在 `workers/` 里
-   （`tests/test_workers_claim.py`）；入口侧按文件点名（`tests/test_process_worker.py::_ENTRY_TX_QUOTA`）。
-   入口层那唯一一处提交是**显式裁决**：一次性 CLI 没有请求、走不到 `get_session`，而引导写下的
-   四行必须是一个原子单位（半途而废的比拒绝启动更难查）。改任一张配额表就是重新裁决事务边界。
+   异步」两处一起动。Session 绝不挂 `app.state`；提交点由**三张 AST 配额表按数量钉**。`tests/test_app.py`
+   那张恰好四处，其中**请求路径**上仍是两处（普通请求的 `get_session`；问答流式端点 `api/chat.py`
+   的答案线程——带 yield 的依赖在响应体开始消费**之前**就退出，流里那份 Session 只能自持自提），
+   另两格走**没有请求、走不到 `get_session`** 的一次性通路：入口侧 `processes/bootstrap.py`、
+   工具侧 `tools/probe_retrieval_baseline.py`；worker 侧全部在 `workers/` 里
+   （`tests/test_workers_claim.py`）；入口的事务形状按文件点名（`tests/test_process_worker.py::_ENTRY_TX_QUOTA`）。
+   那两格各是一次**显式裁决**：一次性 CLI 没有请求，而引导写下的四行必须是一个原子单位（半途而废的
+   比拒绝启动更难查）；探针造的评测世界必须落库，否则 `--keep-scratch` 留下的 SQLite 空着而同目录的 Lite
+   文件有行，两半互相指对方漏了。**登记不等于放宽**——两格各给 1 不给 2，且工具那一格不继承给整族探针
+   （`probe_first_token` 那两枚仍由自己的 AST 闸钉成零提交）。改任一张配额表就是重新裁决事务边界。
    三张表的当前配额字面值与理由在 `rules/http-entry.md`。
 
 **上游与失败**

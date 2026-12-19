@@ -3155,3 +3155,150 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
   本格第 1、2 槽出现的字节数与用例数**全部带判据命令**，是现量读数不是预计。
 - 不写端点总数（步 Z 的口径）。
 - 不重复 `rules/*.md` 与 `docs/api.md` 的口径，只挂指针——同一个口径的真值只允许有一处。
+
+## 真嵌入基线探针与第一组数字（2026-12-19，#23 的格 5）
+
+本格第一次把抄录集十篇打进**真上游嵌入**并量出一组检索数。交出来的东西分两件，第二件比第一件有用：
+一组可复现的基线数，和一句**结构性解释**——staff 十二发的四指标齐饱和在 1.0，那不是向量分辨力的证据，
+而是 `CANDIDATE_WIDTH=50` 对索引 56 行的窗口覆盖率（50/56 ≈ 89%）。
+探针口径（两档派生、一次只换两个变量、集合非空退 2、指标无证据渲染成 `-`、清理侧那条）
+已进 `.claude/rules/evaluation.md`，本册只记读数、判据与被现量否证的句子。
+
+### 1. 交付清单
+
+- **`src/kb/tools/retrieval_baseline_read.py`**（现量 590 行，新）：常量、frozen 值对象、四枚指标
+  （`recall / hit / mrr / ndcg`，`ROUND_DIGITS=4`）、`exit_code_for` 的三态判定、报告渲染。
+  **不 import 通路层**，所以判定层可以离线钉（拆分方向与 `probe_chat_read` / `probe_first_token_read` 一致）。
+- **`src/kb/tools/probe_retrieval_baseline.py`**（现量 962 行，新）：通路 + CLI。真 `BailianEmbedder`、
+  真 `vectorize_version` 写索引、真 `retrieve_by_text` 读、一次性文件 SQLite + 一次性 Milvus Lite 目录、
+  `--run` 确认旗标、`--keep-scratch`、`_drop_scratch`、退 0/1/2。**全仓第四枚提交点在这里**
+  （`seed_world` 尾部唯一一处 `session.commit()`）。
+- **`tests/test_tools_probe_retrieval_baseline.py`**（现量 1019 行，**93 发**）。
+- **`tests/test_app.py`**：`_COMMIT_QUOTA` 加第四键，并把那道闸改名
+  `test_the_commit_sites_are_exactly_the_four_adjudicated_ones`——原名点名「两处」，加键之后那个名字就是假话。
+- 旧名与旧列举的活引用同步四处：`src/kb/core/db_sync.py`（决定 4 那段）、`src/kb/services/auth/__init__.py`、
+  `CLAUDE.md` 规矩 5（三格列举改四格）、`resume/project-analysis.md` 与 `resume/technical-highlights.md`
+  （同一句三格列举，各一处）。
+- **`.claude/rules/http-entry.md`**：第四枚提交点的完整理由一节，另两处旧句就地收窄
+  （「`_COMMIT_QUOTA` 那两处配额未改也未红」加范围限定并指向「问答流式端点」；步 Q 那句「仍是两格」
+  改成带时点的叙述——那一步交付时确实是两格，之后两次加键都不在那族通路上）。
+- **`.claude/rules/evaluation.md`**：本格探针的六条口径 + 清理侧那一条（挂在「世界是一次性的，
+  且『集合非空』是退 2 而不是警告」bullet 末）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 本文件 `uv run pytest tests/test_tools_probe_retrieval_baseline.py -q --no-cov` → **93 passed**。
+  scoped 覆盖 `--cov=src/kb/tools` → `probe_retrieval_baseline.py` **363 句缺 8 / 98%**、
+  `retrieval_baseline_read.py` **276 句缺 1 / 99%**。未覆盖的九行**按形状点名，不写行号**（规矩 25）：
+  蓝图表重名 `case_id` 那两行（拼消息 + 抛）、`--collection` 写进 `overrides` 那一行、语料加载失败的
+  `except` 两支、空语料目录那一句、`prepare` 的返回尾、`__main__` 守卫，以及读数层
+  `first_hit_rank` 的 `return None`——staff 十二发全部首名命中，于是「首名不在场回 `None` 而不是 0」
+  这句话在替身级**没有用例锚**，只有 docstring。
+- `make lint` → All checks passed；`uv run ruff format --check`（只点本次六个文件）→ **6 files already formatted**；
+  `make type` → **Success: no issues found in 206 source files**。
+- **三通真跑**（一次性运行器把 `.env` 的键搬进进程环境；runner 在 `/tmp`，不进仓，绝不打印任何值）：
+  08:48:59 / 08:51:12 / 08:52:30 UTC，三通**退出码都是 0**；后两通除时间戳那一行**逐字相同**
+  （判据 `diff <(grep -v '^- 时间' run2) <(grep -v '^- 时间' run3)` → 空），报告 49 行
+  （判据 `grep -c . run3` → 49）。
+- 报告头读数：后端 `milvus-lite`、集合 `kb_chunks`、模型 `qwen3.7-text-embedding` **1024 维**、
+  语料 10 篇、**落库 56 块 / 索引回读 56 行**（规矩 12 的那两个数在这一格相等）、
+  指纹 语料 `94927eb667c6` / 数据集 `7637f10a509f`。VERDICT `OK` —「两档结构判据齐备，逐用例数可作基线」。
+- staff 逐用例：`k=5`、召回恒 5、**dense 恒 50**、sparse 31–50（qa-03 是 32、qa-07 是 31 最低）、
+  融合 51–56、**收权丢恒 0**、命中 1（qa-04 与 qa-07 各 2，恰是格 4 钉的那两枚跨文档用例）、首名恒 1、
+  四指标全 1.0。末节「没召回到哪些期望证据」= **无**。
+- blind 十二发：召回 0 / dense 0 / sparse 0 / 收权丢 0 / **禁格中 0**（禁格数恒 1，
+  qa-04-blind 与 qa-07-blind 是 2）。汇总行那一档四指标是 `-` 而不是 0——无期望证据的用例不进均值。
+- **库侧独立核对**（只读第二连接，跑在 run1 用 `--keep-scratch` 留下的目录上）：`chunk` **56 行**在另一进程里
+  可见 ⇒ 那一处提交真提交了；`acl_grant` **0 行**而 `document_acl` **20 行**（十篇 × `department:2` + `user:1`，
+  `source='level'`）⇒ **blind 的空来自文档级 ACL 物化，不来自任何一条显式授权**。
+- 变异五发，逐发改、逐发还原（还原后 `shasum -a 256` 两份文件与改前逐字一致，复跑回 93 passed）：
+
+  | 变异 | 改哪一处 | 读数 | 红在哪 |
+  |---|---|---|---|
+  | M1 | 读数层 `if leaked:` 改成恒不成立 | 1 failed / 92 passed | `test_a_blind_row_that_still_recalls_leaks` |
+  | M2 | `exit_code_for` 恒退 0 | 4 failed / 89 passed | 退码语义、`main` 打印报告与退码、`--keep-scratch`、种失败落 `REJECTED` 四发 |
+  | M3 | 探针的两档保护改成恒不成立 | 1 failed / 92 passed | `test_a_second_staff_identity_breaks_the_two_tier_premise` |
+  | M4 | 探针 `session.commit()` → `session.flush()` | 1 failed / **115 passed**（两文件同跑） | **只有 `tests/test_app.py::test_the_commit_sites_are_exactly_the_four_adjudicated_ones`** |
+  | M5 | 集合占位读去掉 `consistency_level=` | 1 failed / 115 passed | `test_collection_is_occupied_reads_three_shapes` |
+
+  **M4 是本格最想要的一发读数**：93 发行为用例对「提交还是就地 flush」**全不敏感**（同一个 Session 里
+  未提交的行本来就看得见），拦住它的只有那张按 AST 数 `.commit()` 的配额表。这条把「提交点数量由表钉、
+  不由行为钉」从推理变成读数。M5 是规矩 13 的另一半：`Strong` 在 **Lite 上**也被 kwargs 结构断言钉住，
+  不是只有服务端才管得住——而它红的那一发读的是三种集合形状，不是召回行为。
+
+### 3. 基线读数（独占工作树，`make test-cov` 两通 + 不带 cov 一通）
+
+- 终树 `make test-cov` 两通**逐字相同**：**6467 passed / 28 skipped / 140 warnings**，
+  TOTAL **16838 句缺 385 / 98%**；耗时 **176.73s → 187.21s**。差 10.5s 而计数一字不变，
+  规矩 24 那句「秒数永远不是常数」再添一读。
+- 同一棵终树不带 `--cov` 那一通（`make test`，全库范围）：**6467 passed / 28 skipped / 86 warnings in 147.71s**。
+  **86 与 140 不可比**——差额是 coverage 改变对象回收时机多出的 `ResourceWarning`；跨命令比那两个数
+  就是比一套没定义的口径。passed 与 skip 在两通里守恒，这一格**可以**比。
+- 中途还量过一通 **6465 / 28 / 86**：它落在补 `_drop_scratch` 两发**之前**，登记的是终树这一通。
+  这正是规矩 24 的立项理由——改动落在测量中途，读数是「改动前那棵树」的。
+- 与格 4（**6374 / 28 / 139**，TOTAL 16199 缺 **376**）比：**+93 passed**（恰等于本格新文件的用例枚数）、
+  skip 守恒、句数 **+639**、缺句 **+9**、warnings 139 → 140。可比的前提三条相同：同命令、同带 `--cov`、
+  同全库范围。缺句 +9 与第 2 槽那九行**按模块对上**（探针侧八 + 读数层侧一），不做更细分解。
+- 两通 cov 期间 `src/` 一字未动：五发变异全部在第一通之前完成并还原，第 2 槽的复跑也在通外；
+  三通跑完后 `git status --porcelain` 仍是同一份八改三新的清单。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「staff 四指标全 1.0 ⇒ 真向量把语义分辨出来了」**：被结构否证。dense 恒 50 而索引只有 56 行，
+  融合交回 51–56 行 ⇒ 期望证据只要真落进库里就必然出现在交付列里。**这组数是回归哨兵，不是分辨力证据**。
+  要分辨力得先把候选宽度收到远小于库容，那是独立一格，且改数要同时想起
+  `services/retrieval/config.py` 与 `evaluation` 那两侧的常数（`rules/indexing.md` 的读侧一节）。
+- **「blind 全 0 挡住的是越权，因为 `acl_grant` 里有一条拒绝行」**：现量 `acl_grant=0`。拦下它的是
+  `materialize_document_acl` 按 `acl_level=DEPARTMENT` 物化出的主体集。连带一句要写清：
+  「一次成功的收权」与「压根没授过权」在这一格**同形**，所以 blind 那一档**不证收权通路**，
+  只证过滤谓词生效。
+- **「跑完临时目录就没了」**：三通里两通在 `rmtree` 之后留下 `milvus.db/collections/<集合>` 空壳，
+  而同一份代码写的最小复现又清得干净 ⇒ **成因未定**。已按规矩 10 交最小修复
+  （`_drop_scratch` 清不干净就在 stderr 点名）加两发用例
+  （`test_dropping_a_scratch_dir_that_refuses_to_go_is_said_out_loud` 与它的静默对照格），
+  但那修的是**可见性不是残留**——「跑完就没了」在本格仍是意图，不是事实。
+- **「嵌入文本 68 段」**（我第一版的算术，把 blind 那 12 发算成不付 query embedding）：
+  读 `services/retrieval/ask.py:retrieve_by_text` 否证——`embed_query` 排在主体集判定**之前**，
+  blind 十二发照付。段数因此是 **80 = 56 块 + 24 问句**。且它是**代码构造读数**而非计数器读数：
+  探针没接请求计数，**RPC 数至今未量**。
+- **「全仓的写边界仍然只有应用侧那两处」**（写在 `core/db_sync.py` 决定 4 里）：与 `workers/` 那四处正面冲突，
+  就地降范围成「那枚探针造的是临时世界里的一次性事件……登记它是为了让『多了一处写边界』这件事**看得见**，
+  不是为了让它合法」。
+- **「给第四格登记就等于承认它合法」**：不是。登记只让它可见，配额**各给 1 不给 2**，
+  且工具那一格**不继承给整族探针**——将来第二枚探针再要提交点，仍是重新裁决一次，不是引用这张表。
+- **两处为长度牺牲精确的自纠**：`tests/test_app.py` 那道闸的 docstring 首句我第一版压成
+  「HTTP 两处 + 一次性 CLI 两处」，它把入口 CLI 与工具 CLI 混成一族（前置完全不同：一个要 `tenant` 表，
+  一个要真上游凭据），改回「HTTP 两处 + 入口 CLI 一处 + 评测探针一处」；`ruff` 先炸出两枚 E501
+  （一条长指针行、一句超长 docstring），修完再炸出三枚（两枚未启用的 `# noqa: SLF001`、
+  新用例签名行超长）——**修 lint 的第二轮比第一轮多一条**，这种债只能现量收，不能凭「改过了」推断。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **后端是 Lite，不是服务端**：这组数一字不顶替 `*_server.py` 那一档。BM25 的 IDF 在 Lite 上按段内统计，
+  真服务端另有口径（`rules/vectorstore.md`），所以「sparse 31–50」这个分布本身可能换后端就变。
+  格 6（agent 链真环境档）不覆盖它——那是另一条链的另一组数。
+- **不含真重排**（`reranker=None` ⇒ 恒等）、四常数默认（`RRF_K=60` / `CANDIDATE_WIDTH=50` /
+  `HNSW_EF_SEARCH=64`）、`profile=None`。**一次只换两个变量**（embedder、语料），报告口径段明写这三条；
+  读那四个 1.0 时必须连着这句话读。
+- **`dataset_sha256` 未钉字面值**：`7637f10a509f` 只出现在报告里。它含真 resolver 坐标，而坐标取决于
+  一次性库的自增次序，钉它等于把一次落库次序冻成基线。钉的仍是 `corpus_fingerprint`
+  （`test_the_fingerprint_literal_is_pinned`，格 4）。抬 `dataset_sha256` 属「人审方向后整表重抄」那一族
+  （同 `EVAL_GOLDEN_REVISION` 的两档钉法）。
+- **退 2 的两支没有 CLI 真读数**（`MILVUS_URI` 非空而未给 `--collection`、集合非空）：只有替身级用例。
+  三通全是退 0，也就是这两支的形状**从没在真环境上撞过**——「前置不齐会说清欠哪一样」这句话仍靠离线钉。
+- **两档身份，第三档零覆盖**（承格 4 那条）：同部门不同库、同库不同部门这一族区别今天造不出来，
+  所以本格不产出任何「权限粒度」的证据。
+- **凭据与端点是这批数的一部分**：`.env` 只有 4 枚键（runner 现量 `MILVUS_URI` 空，
+  `EMBEDDING_MODEL` / `EMBEDDING_DIM` / `EMBEDDING_BATCH_SIZE` 未写），所以模型名、维度、base_url
+  取的全是 `Settings` 默认。这批数对应**进程环境里那一把 key**（长度 117，值从未打印进任何输出）。
+  换 key 或换端点后这四个指标**不可与本作差分**——基线的可比性以「同一把 key + 同一个默认端点」为前提，
+  而这个前提今天**没有写进任何闸**。
+- **56 行是十篇各 v1 一次灌入的形状**，不是 reconcile 之后的稳态；`收权丢恒 0` 因为它压根没做撤销动作。
+  规矩 13 那个撤销可见性窗口在这组数里是**缺席**的，别把它读成「窗口不影响召回」。
+- **`docs/progress.md` 索引行从 #23 起连续五格未更新**（格 0/1、格 2、格 3、格 4、本格）：每格的 canonical
+  都在本册，索引行目前只到 #22。补它归**格 7 文档闭环**，登记在此是为了别把「索引没写」读成「没做」。
+- `docs/progress/测试用户.md` 的处置与 push 风险沿用格 3 第 5 槽末条，本格无新读数；
+  本发提交仍带显式 pathspec（工作树里那三份新增 + 八份修改，逐一命名）。
+- 不写步序、不写预计行数 / 字节数 / 完成百分比；第 1、2、3 槽出现的行数、句数、用例数、警告数
+  **全部带判据命令与范围**，是现量读数不是预计。不写端点总数（步 Z 的口径）；
+  不重复 `rules/*.md` 的口径，只挂指针。

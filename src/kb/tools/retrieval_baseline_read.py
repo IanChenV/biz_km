@@ -1,0 +1,590 @@
+"""真嵌入检索基线的**判定与渲染半边**：不碰网络、不读配置、不吃 ORM。
+
+`probe_retrieval_baseline.py` 负责把世界种出来、把每条用例跑一遍，然后把**原始读数**交给本模块。
+分工与 `probe_first_token_read.py`、`evaluation/reconcile.py` 同一族：探针的风险从不在「请求发没发
+出去」，而在「把这次拿到的数读成了什么」。所以判据必须能在离线状态下逐格钉死——一个只有触网路径
+才走到、因此一辈子没有测试覆盖的判定表，等于把结论建立在没测过的水泥上。
+
+五条会写错的口径：
+
+1. **指标在**本模块**算，不在入口算**。入口交的是 `(document_id, version_id)` 序列与期望集，
+   四个数在这里出。若指标在入口算完再传进来，本模块的测试就只是在断言「入口传来的数被原样打印」，
+   而「nDCG 的分母写错了」这一类事故恰好长在算的那一步。
+2. **三态而不是两态**（承 `probe_embeddings.py` 第 2 条）：`ok` / `rejected` / `inconclusive`
+   各对应一个不同的动作。少了 `inconclusive`，「世界没种成」与「基线就是这么低」在报告里长成
+   同一句「recall@5 = 0.0」——前者该去修装配，后者该进文档当基线，混起来两条都丢。
+3. **拒答那一档走结构判据，不走答案判据**。`blind` 用例的期望集是空的，它的「对」= 索引侧
+   **零行可见** + 同一条用例的正对照（staff 那一半）**确实召得回**。两件事缺一条，那个 0 就
+   只是链子坏了。`generation` 的拒答结算不在本探针射程内（替身级金标同样不判它，
+   见 `tests/test_eval_golden.py` 的 `_REFUSAL_NOT_JUDGED_BY_THIS_HARNESS`）。
+4. **低位读数不等于无结论**。全零只在「世界本身可疑」时才判 `inconclusive`（召回行数与
+   dense 命中同时为 0 ⇒ 索引可能是空的），其余情况一律交数——「基线低、已定位到某类问题」
+   正是这一格要产出的句子，把它读成失败就会诱导人把断言改成实际值。
+5. **报告里不出现凭据、不出现正文**。只出坐标、计数、指标、指纹。上游原文与 key 一律不进
+   （拒绝理由由入口拼成短串再传进来，本模块只负责排版）。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+
+from ..evaluation import hit_at_k, ndcg_at_k, recall_at_k, reciprocal_rank
+
+__all__ = [
+    "METRIC_KEYS",
+    "ROUND_DIGITS",
+    "TIERS",
+    "TIER_BLIND",
+    "TIER_STAFF",
+    "CaseReading",
+    "Outcome",
+    "TierSummary",
+    "Verdict",
+    "WorldFacts",
+    "exit_code_for",
+    "judge",
+    "report_lines",
+    "summarise_tier",
+]
+
+#: 两档身份名。`staff` = 标注直接命中的那一半；`blind` = 由 `policy_corpus` 派生的
+#: 「同问题、换无权身份」那一半。**第三档不在这里**：那份语料没有可见范围维度，
+#: 理由记在 `docs/progress/p8-round1.md` 的格 4，不是本模块漏配。
+TIER_STAFF = "staff"
+TIER_BLIND = "blind"
+TIERS: tuple[str, ...] = (TIER_STAFF, TIER_BLIND)
+
+#: 四个逐用例指标，也是汇总表与逐用例表共用的列序。**顺序进字面值**（渲染按它出列），
+#: 改动它等于重排整张表——与 `tests/test_eval_golden.py` 的 `_READING_KEYS` 同一取舍。
+METRIC_KEYS: tuple[str, ...] = ("recall", "hit", "mrr", "ndcg")
+
+#: 与替身级金标同一截位：nDCG 是浮点求和，末位随索引返回次序抖动；截四位既能区分
+#: 「少命中一块」（量级 0.1），又不会让基线每天漂一次。
+ROUND_DIGITS = 4
+
+
+class Outcome(StrEnum):
+    """整轮探针的结论。三态的理由见模块 docstring 第 2 条。"""
+
+    OK = "ok"
+    REJECTED = "rejected"
+    INCONCLUSIVE = "inconclusive"
+
+
+def _pairs(values: Iterable[object], *, side: str) -> tuple[tuple[int, int], ...]:
+    """把任何序列折成 `((int, int), ...)`，形状不对**当场抛**。
+
+    坐标进 `set` 之前必须先确定是整数对：`(3, 7)` 与 `"37"`、`(3, 7, 1)` 在集合里都合法，
+    但前者比不中、后者比不中，症状同样是「recall 恒 0 且零报错」。本模块没有闸在跑，
+    它是入口唯一的错误预算，所以宁可在这里炸。
+    """
+    if isinstance(values, (str, bytes)):
+        raise ValueError(f"{side} 必须是版本对序列（收到 {type(values).__name__}）")
+    out: list[tuple[int, int]] = []
+    for position, item in enumerate(values):
+        if isinstance(item, (str, bytes)) or not isinstance(item, Sequence):
+            raise ValueError(f"{side}[{position}] 不是二元组（收到 {item!r}）")
+        if len(item) != 2:
+            raise ValueError(f"{side}[{position}] 长度不是 2：{tuple(item)!r}")
+        first, second = item
+        if not isinstance(first, int) or not isinstance(second, int):
+            raise ValueError(f"{side}[{position}] 的坐标不是整数：{item!r}")
+        if first <= 0 or second <= 0:
+            raise ValueError(f"{side}[{position}] 的坐标必须为正：{item!r}")
+        out.append((first, second))
+    return tuple(out)
+
+
+def _counts(name: str, value: int, *, minimum: int = 0) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{name} 必须是整数（收到 {type(value).__name__}）")
+    if value < minimum:
+        raise ValueError(f"{name} 不能小于 {minimum}（收到 {value}）")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class CaseReading:
+    """一条用例的原始读数。指标由它现算，不由调用方送进来（第 1 条）。
+
+    `recalled` 是**交付次序**上的版本对，不是 `chunk_id`：后者是 MySQL 自增主键，重灌一次版本
+    就换一批号，而 `EvalCase.expected` 也是同一粒度（这条粒度选择连同理由在金标那边已记，
+    此处只是不重述）。`error` 非空表示这一格压根没跑成——它与「跑成了但一个都没召回来」
+    是两件事，前者作废结论、后者是数据。
+    """
+
+    case_id: str
+    tier: str
+    k: int
+    expected: tuple[tuple[int, int], ...] = ()
+    recalled: tuple[tuple[int, int], ...] = ()
+    dense_hits: int = 0
+    sparse_hits: int = 0
+    fused_candidates: int = 0
+    acl_dropped: int = 0
+    forbidden: tuple[tuple[int, int], ...] = ()
+    control: str | None = None
+    error: str = ""
+    #: `DegradedReason` 的 value 串。**为什么不省**：`dense_unavailable` 那类码说的是「这次检索
+    #: 换了一套口径」，一个换口径的 recall 与一个正常 recall 数字长得一样而含义不同。
+    #: 把它并进 `error` 就把「跑挂了」与「跑成了但降级了」折成一格（规矩 10）。
+    degraded: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.case_id.strip():
+            raise ValueError("case_id 不能为空")
+        if self.tier not in TIERS:
+            raise ValueError(
+                f"{self.case_id}：tier 只能是 {list(TIERS)} 之一（收到 {self.tier!r}）"
+            )
+        object.__setattr__(self, "k", _counts(f"{self.case_id}.k", self.k, minimum=1))
+        object.__setattr__(self, "expected", _pairs(self.expected, side=f"{self.case_id}.expected"))
+        object.__setattr__(self, "recalled", _pairs(self.recalled, side=f"{self.case_id}.recalled"))
+        object.__setattr__(
+            self, "forbidden", _pairs(self.forbidden, side=f"{self.case_id}.forbidden")
+        )
+        for name in ("dense_hits", "sparse_hits", "fused_candidates", "acl_dropped"):
+            _counts(f"{self.case_id}.{name}", getattr(self, name))
+        object.__setattr__(
+            self,
+            "degraded",
+            tuple(sorted({str(item).strip() for item in self.degraded} - {""})),
+        )
+
+    @property
+    def has_expected(self) -> bool:
+        return bool(self.expected)
+
+    @property
+    def rank_of_first_hit(self) -> int | None:
+        """首个命中期望集的**名次**（1 起，扫完整条交付列）。
+
+        不受 `k` 截断：`mrr` 只看前 k 名，而「该回来但排在第 9」这条信息在定位问题时最值钱
+        ——它说的是排序错了不是召回漏了。`k` 之外的命中照样进这个数，`missed` 也照它算。
+        """
+        wanted = set(self.expected)
+        for position, pair in enumerate(self.recalled, start=1):
+            if pair in wanted:
+                return position
+        return None
+
+    @property
+    def missed(self) -> tuple[tuple[int, int], ...]:
+        """期望集里**整轮都没出现**的版本对（不受 k 截断）。
+
+        与 `recall < 1` 的差别有用途：前者说「这块内容在索引里够不着」，后者还包含
+        「够得着但排在窗口外」。截断造成的缺口由 `rank_of_first_hit > k` 单独露出来。
+        """
+        delivered = set(self.recalled)
+        return tuple(pair for pair in self.expected if pair not in delivered)
+
+    @property
+    def violated(self) -> tuple[tuple[int, int], ...]:
+        """交付列里出现的**禁止**版本对。
+
+        它不是 `recall` 的一部分，也不是同一个动作能修的：召回侧漏了要动宽度或切分，
+        这里说的是**该收掉的没收掉**（旧版本、越权身份）。所以它单列一条判定，
+        不与「空召回」合并——合并就把两种坏法折成一个数（规矩 10）。
+        """
+        banned = set(self.forbidden)
+        return tuple(pair for pair in self.recalled if pair in banned)
+
+    def label_of(
+        self, pair: tuple[int, int], labels: Mapping[tuple[int, int], str] | None = None
+    ) -> str:
+        """坐标 → 显示名，供入口与报告共用（避免出现第二套格式化口径）。"""
+        return _label(pair, dict(labels or {}))
+
+    def metric(self, name: str) -> float | bool | None:
+        """单格指标。无期望证据的用例交 `None`——**不是 0.0**。
+
+        把拒答档的 `recall` 记成 0.0 会同时犯两个错：它让汇总均值里凭空多出 12 个零，
+        又把「这一格不适用」说成「这一格全错」。金标那边同一条取舍写成 `if has_evidence else None`。
+        """
+        if not self.has_expected:
+            return None
+        relevant = set(self.expected)
+        if name == "recall":
+            return round(recall_at_k(self.recalled, relevant, self.k), ROUND_DIGITS)
+        if name == "hit":
+            return hit_at_k(self.recalled, relevant, self.k)
+        if name == "mrr":
+            return round(reciprocal_rank(self.recalled, relevant, self.k), ROUND_DIGITS)
+        if name == "ndcg":
+            return round(ndcg_at_k(self.recalled, relevant, self.k), ROUND_DIGITS)
+        raise KeyError(f"未知指标 {name!r}（可用：{list(METRIC_KEYS)}）")
+
+    @property
+    def metrics(self) -> Mapping[str, float | bool | None]:
+        return {name: self.metric(name) for name in METRIC_KEYS}
+
+
+@dataclass(frozen=True, slots=True)
+class WorldFacts:
+    """这一轮世界的账目。判定要用的**全部**非用例事实都在这里，缺一条就判不出「可疑」。
+
+    `chunks` 与 `indexed_rows` 分两格是因为它们**必然**在某一轮开始不等：前者是 `write_chunks`
+    之后回 MySQL 数出来的，后者是索引侧读回来的（规矩 12：结算不信返回计数）。把它们合成一格
+    「已索引块数」就等于放弃了这个探针唯一能顺带验到的交叉计数。
+    """
+
+    stamp: str
+    backend: str
+    collection: str
+    embedding_model: str
+    embedding_dim: int
+    docs: int
+    chunks: int
+    indexed_rows: int
+    declared_cases: int
+    indexable_pairs: frozenset[tuple[int, int]]
+    corpus_sha: str
+    dataset_sha: str
+    #: 上游对请求形状说不行的那些点（`"种索引: kind=bad_request"` 一类）。非空即整轮 `rejected`。
+    rejections: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for name in ("stamp", "backend", "collection", "embedding_model"):
+            if not getattr(self, name).strip():
+                raise ValueError(f"{name} 不能为空——报告要能说清这批数是**哪套东西**给的")
+        object.__setattr__(
+            self, "embedding_dim", _counts("embedding_dim", self.embedding_dim, minimum=1)
+        )
+        for name in ("docs", "chunks", "indexed_rows", "declared_cases"):
+            _counts(name, getattr(self, name))
+        if self.docs < 1:
+            raise ValueError("docs 至少为 1：没有文档的世界测不了检索")
+        object.__setattr__(
+            self, "indexable_pairs", frozenset(_pairs(self.indexable_pairs, side="indexable_pairs"))
+        )
+        object.__setattr__(
+            self,
+            "rejections",
+            tuple(str(item).strip() for item in self.rejections if str(item).strip()),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """判定结果。构造期挡两件事：**无因不结论**，以及「绿得没有解释」。"""
+
+    outcome: Outcome
+    reasons: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        materialized = tuple(str(item).strip() for item in self.reasons if str(item).strip())
+        object.__setattr__(self, "reasons", materialized)
+        if self.outcome is Outcome.OK and materialized:
+            raise ValueError("outcome=ok 不得带 reasons：每一条 reason 都该在判定表里有一个分支")
+        if self.outcome is not Outcome.OK and not materialized:
+            raise ValueError(f"outcome={self.outcome.value} 必须点名为什么——「没结论」也要有出处")
+
+
+@dataclass(frozen=True, slots=True)
+class TierSummary:
+    """一档的汇总。均值只在**有期望证据**的用例上算（第 3 条）。"""
+
+    tier: str
+    cases: int
+    errored: int
+    with_expected: int
+    empty_recalled: int
+    means: Mapping[str, float | None]
+    zero_hit: tuple[str, ...]
+
+    def metric(self, name: str) -> float | None:
+        return self.means.get(name)
+
+    def as_row(self) -> str:
+        cells = [_fmt(value) for value in (self.means[name] for name in METRIC_KEYS)]
+        return (
+            f"{self.tier:<6} {self.cases:>3} {self.with_expected:>4} {self.errored:>3} "
+            f"{self.empty_recalled:>4} {' '.join(f'{cell:>8}' for cell in cells)}"
+        )
+
+
+_SUMMARY_HEADER = f"{'tier':<6} {'用例':>4} {'有证据':>5} {'跑挂':>4} {'空召回':>5} " + " ".join(
+    f"{name:>8}" for name in METRIC_KEYS
+)
+
+
+def summarise_tier(rows: Sequence[CaseReading], tier: str) -> TierSummary:
+    """一档的汇总。`hit` 的均值就是命中率（真=1、假=0）。"""
+    if tier not in TIERS:
+        raise KeyError(f"没有 {tier!r} 这一档（可用：{list(TIERS)}）")
+    picked = [row for row in rows if row.tier == tier]
+    scored = [row for row in picked if row.has_expected and not row.error]
+    means: dict[str, float | None] = {}
+    for name in METRIC_KEYS:
+        values = [row.metric(name) for row in scored]
+        numbers = [float(value) for value in values if value is not None]
+        means[name] = round(sum(numbers) / len(numbers), ROUND_DIGITS) if numbers else None
+    return TierSummary(
+        tier=tier,
+        cases=len(picked),
+        errored=sum(1 for row in picked if row.error),
+        with_expected=len(scored),
+        empty_recalled=sum(1 for row in picked if not row.recalled),
+        means=MappingProxyType(means),
+        zero_hit=tuple(
+            row.case_id for row in scored if row.has_expected and row.metric("hit") is False
+        ),
+    )
+
+
+def judge(rows: Sequence[CaseReading], facts: WorldFacts) -> Verdict:
+    """把读数折成一个结论 + 逐条理由。**这里不判「基线高低」**（第 4 条）。
+
+    每个分支各对应一种「报告会被读错」的形状，次序是硬的：先上游（没有它就没有数），
+    再装配（用例数、期望坐标不在世界里），最后才是世界内部自相矛盾（索引行数、权限、正对照）。
+    """
+    if facts.rejections:
+        return Verdict(
+            Outcome.REJECTED, tuple(f"上游拒了请求：{item}" for item in facts.rejections)
+        )
+
+    reasons: list[str] = []
+    if not rows:
+        return Verdict(Outcome.INCONCLUSIVE, ("一条用例的读数都没有：这一轮什么都没测",))
+
+    if len(rows) != facts.declared_cases:
+        reasons.append(
+            f"数据集声明 {facts.declared_cases} 条用例，实收 {len(rows)} 条——有格子没跑，表是残缺的"
+        )
+
+    failed = [row.case_id for row in rows if row.error]
+    if failed:
+        listed = "、".join(failed[:6])
+        more = f" 等 {len(failed)} 条" if len(failed) > 6 else ""
+        reasons.append(f"跑挂的用例：{listed}{more}（异常记录在逐用例行，不在这里复述）")
+
+    # 跑成了但换了口径：这一格的数与它旁边那格不是同一把尺子量出来的，所以它进 INCONCLUSIVE
+    # 而不是被当作一个正常的低读数（`error` 那一支说的是「压根没跑」，两支各一个动作）
+    degraded_rows = [row for row in rows if not row.error and row.degraded]
+    if degraded_rows:
+        codes = sorted({code for row in degraded_rows for code in row.degraded})
+        listed = "、".join(row.case_id for row in degraded_rows[:6])
+        more = f" 等 {len(degraded_rows)} 条" if len(degraded_rows) > 6 else ""
+        reasons.append(
+            f"带降级码的用例：{listed}{more}（码：{'、'.join(codes)}）——"
+            "这些格的召回是在换过口径的链路上量的，不能与其余格并成一个均值"
+        )
+
+    unknown = sorted(
+        {pair for row in rows for pair in row.expected if pair not in facts.indexable_pairs}
+    )
+    if unknown:
+        reasons.append(
+            f"标注指向世界外的版本对：{[_label(pair, {}) for pair in unknown][:6]}——"
+            "这是装配与标注分叉，不是检索坏了"
+        )
+
+    if facts.indexed_rows != facts.chunks:
+        reasons.append(
+            f"索引回读 {facts.indexed_rows} 行，落库分块 {facts.chunks} 行——"
+            "两侧不同，任何一格的读数都可能建立在缺行上"
+        )
+
+    staff = [row for row in rows if row.tier == TIER_STAFF and not row.error]
+    blind = [row for row in rows if row.tier == TIER_BLIND and not row.error]
+    if not staff:
+        reasons.append("staff 档一条都没跑成：没有正对照，blind 档的空读数不成立")
+    if not blind:
+        reasons.append("blind 档一条都没跑成：预期拒答那一格缺席，验收没满足")
+
+    staff_by_id = {row.case_id: row for row in staff}
+    leaked = [row.case_id for row in blind if row.recalled]
+    if leaked:
+        listed = "、".join(leaked[:6])
+        more = f" 等 {len(leaked)} 条" if len(leaked) > 6 else ""
+        reasons.append(
+            f"无权身份仍召得回：{listed}{more}——世界没有收住权限，"
+            "这一轮的 blind 数不能当拒答档读数用"
+        )
+
+    crossed = sorted(
+        {
+            f"{row.case_id}：{_label(pair, {})}"
+            for row in rows
+            if not row.error
+            for pair in row.violated
+        }
+    )
+    if crossed:
+        listed = "、".join(crossed[:6])
+        more = f" 等 {len(crossed)} 格" if len(crossed) > 6 else ""
+        reasons.append(
+            f"禁止的版本对仍在交付列里（{listed}{more}）——负断言不成立，"
+            "要么收权没生效，要么旧版没截住"
+        )
+    # 正对照：blind 的空必须踩在「同一问题换有权身份就召得回」上，否则那个 0 只证链子坏了（第 3 条）
+    unpaired = [
+        row.case_id
+        for row in blind
+        if not row.recalled
+        and (staff_by_id.get(row.control or "") is None or staff_by_id[row.control or ""].error)
+    ]
+    if unpaired:
+        reasons.append(
+            f"blind 用例缺可对照的 staff 正对照：{'、'.join(unpaired[:6])}——那格空读数的解释不唯一"
+        )
+    dead_controls = [
+        row.case_id
+        for row in blind
+        if not row.recalled
+        and (control := staff_by_id.get(row.control or "")) is not None
+        and not control.recalled
+    ]
+    if dead_controls:
+        reasons.append(
+            f"正对照自己也零召回：{'、'.join(dead_controls[:6])}——"
+            "blind 的空与「索引是空的」不可区分"
+        )
+
+    # 世界可疑而不是基线低：召回与 dense 命中**同时**全零。只写「召回全零」会把一次真实的
+    # 极差基线误判成无结论，而 dense_hits 全零另有一种解释（查询向量根本没算出来）。
+    if staff and all(not row.recalled and row.dense_hits == 0 for row in staff):
+        reasons.append(
+            "staff 档召回行数与 dense 命中同时为 0：索引可能是空的或后端接错了，"
+            "这一轮交不出基线（若世界确实有行，请把这条读成基线为 0 并复核本判据）"
+        )
+
+    if reasons:
+        return Verdict(Outcome.INCONCLUSIVE, tuple(reasons))
+    return Verdict(Outcome.OK)
+
+
+def exit_code_for(verdict: Verdict) -> int:
+    """**0** 交出了一组可用的数；**1** 跑了但结论不成立；**2** 由入口的前置层给（这里不产生）。"""
+    return 0 if verdict.outcome is Outcome.OK else 1
+
+
+def report_lines(
+    rows: Sequence[CaseReading],
+    facts: WorldFacts,
+    verdict: Verdict,
+    *,
+    pair_labels: Mapping[tuple[int, int], str] | None = None,
+) -> tuple[str, ...]:
+    """渲染报告。行序列而非大串：调用方要能逐行断言，而断言一大串就等于断言换行符位置。"""
+    labels = dict(pair_labels or {})
+    lines: list[str] = [
+        "# 真嵌入检索基线",
+        "",
+        f"- 时间：{facts.stamp}",
+        f"- 后端：{facts.backend}，集合 `{facts.collection}`",
+        f"- 嵌入：模型 `{facts.embedding_model}`，维度 {facts.embedding_dim}",
+        f"- 语料：{facts.docs} 篇 / 落库 {facts.chunks} 块 / 索引回读 {facts.indexed_rows} 行",
+        f"- 指纹：语料 `{facts.corpus_sha[:12]}`，数据集 `{facts.dataset_sha[:12]}`",
+        "",
+        f"## VERDICT：{verdict.outcome.value.upper()}",
+    ]
+    if verdict.reasons:
+        lines.extend(f"- 理由：{reason}" for reason in verdict.reasons)
+    else:
+        lines.append("- 两档结构判据齐备，逐用例数可作基线。")
+
+    lines.extend(["", "## 分档汇总", _SUMMARY_HEADER])
+    for tier in TIERS:
+        lines.append(summarise_tier(rows, tier).as_row())
+    lines.append("")
+    lines.append("（`hit` 的均值即命中率；无期望证据的用例不进均值，标 `-`）")
+
+    lines.extend(["", "## 逐用例（staff 档）", _CASE_HEADER])
+    for row in rows:
+        if row.tier == TIER_STAFF:
+            lines.append(_case_line(row))
+
+    lines.extend(["", "## 逐用例（blind 档，只看结构）"])
+    for row in rows:
+        if row.tier == TIER_BLIND:
+            lines.append(
+                f"- {row.case_id} 召回 {len(row.recalled)} 行 / dense {row.dense_hits}"
+                f" / sparse {row.sparse_hits} / 收权丢 {row.acl_dropped}"
+                f" / 禁 {len(row.forbidden)} 格中 {len(row.violated)}"
+                f"{_tail(row)}"
+            )
+
+    misses = [row for row in rows if row.tier == TIER_STAFF and not row.error and row.missed]
+    if misses:
+        lines.extend(["", "## 没召回到哪些期望证据"])
+        for row in misses:
+            pairs = "、".join(_label(pair, labels) for pair in row.missed)
+            rank = row.rank_of_first_hit
+            lines.append(
+                f"- {row.case_id}：期望 {len(row.expected)} 格，缺 {len(row.missed)} 格（{pairs}）"
+                f"，首命中名次 {rank if rank is not None else '无'}，k={row.k}"
+            )
+    else:
+        lines.extend(["", "## 没召回到哪些期望证据", "- 无：每条 staff 用例的期望集都在交付列里。"])
+
+    lagging = [
+        row.case_id
+        for row in rows
+        if row.tier == TIER_STAFF
+        and not row.error
+        and (rank := row.rank_of_first_hit) is not None
+        and rank > row.k
+    ]
+    if lagging:
+        lines.append(f"- 首命中落在窗口外（该动宽度或排序）：{'、'.join(lagging)}")
+
+    lines.extend(
+        ["", "## 口径", "- 重排器是恒等的（`reranker` 不给降级码），故本表**不含真重排**。"]
+    )
+    lines.append("- 指标吃的是版本对序列，与替身级金标同一粒度。")
+    lines.append("- 后端与集合名见报告头：Lite 上的数不等于真服务端的数。")
+    lines.append("- 逐用例行的「降级」尾巴是 `DegradedReason`，它不是 0 也不是失败，")
+    lines.append("    它说的是「这一格换了一把尺子」。")
+    return tuple(lines)
+
+
+_CASE_HEADER = (
+    f"{'用例':<9} {'k':>2} {'召回':>4} {'dense':>5} {'sparse':>6} {'融合':>4} {'收权':>4} "
+    f"{'命中':>4} {'首名':>4} " + " ".join(f"{name:>8}" for name in METRIC_KEYS)
+)
+
+
+def _tail(row: CaseReading) -> str:
+    """跑挂与降级各成一截，**不合并**：前者是「这格没数」，后者是「这格有数但尺子换了」。"""
+    parts = []
+    if row.error:
+        parts.append(f"跑挂：{row.error}")
+    if row.degraded:
+        parts.append(f"降级：{'、'.join(row.degraded)}")
+    return f"，{'，'.join(parts)}" if parts else ""
+
+
+def _case_line(row: CaseReading) -> str:
+    hits = len(set(row.expected) & set(row.recalled))
+    rank = row.rank_of_first_hit
+    cells = [_fmt(row.metric(name)) for name in METRIC_KEYS]
+    return (
+        f"- {row.case_id:<7} {row.k:>2} {len(row.recalled):>4} {row.dense_hits:>5} "
+        f"{row.sparse_hits:>6} {row.fused_candidates:>4} {row.acl_dropped:>4} "
+        f"{hits:>4} {('-' if rank is None else str(rank)):>4} "
+        + " ".join(f"{cell:>8}" for cell in cells)
+        + _tail(row)
+    )
+
+
+def _fmt(value: float | bool | None) -> str:
+    if value is None:
+        return "-"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    return f"{value:.4f}".rstrip("0").rstrip(".") if value else "0"
+
+
+def _label(pair: tuple[int, int], labels: Mapping[tuple[int, int], str]) -> str:
+    """版本对的显示名：有名字用名字（文档 key），没名字就回坐标。
+
+    名字后面**一定带两个库内坐标**：这对 `(document_id, version_id)` 里的第二个数是主键，
+    不是 `version_no`。写成 `attendance#3` 会让人以为「第 3 版」，而那篇文档只有一版——
+    看错一位就会去查一个不存在的版本。
+    """
+    name = labels.get(pair)
+    return f"{name}@{pair[0]}/{pair[1]}" if name else f"doc{pair[0]}v{pair[1]}"

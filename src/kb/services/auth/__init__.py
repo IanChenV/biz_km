@@ -18,8 +18,9 @@
 
 本包**只 flush，不 commit**（规矩 5）：提交点是 HTTP 层的 `get_session` teardown，
 提交点数量由 `tests/test_app.py` 那条
-`test_the_commit_sites_are_exactly_the_three_adjudicated_ones` 按 AST 钉着
-（步 D' 改了名，但本包那一格仍是配额 0——表里的键没有 `services/auth/`，缺表项按 0），
+`test_the_commit_sites_are_exactly_the_four_adjudicated_ones` 按 AST 钉着
+（那道闸随登记的新键改过两次名，本包那一格仍是配额 0——表里的键没有 `services/auth/`，
+缺表项按 0），
 本包任何一处写 `session.commit()` 都会当场红。会话点查按全表唯一键 + 状态谓词，
 **不需要行锁**，所以这里也零 `with_for_update`。那一族今天**没有全仓配额表**——
 `_COMMIT_QUOTA` 只数提交，连 `api/deps.py` 那一处锁也没有闸按数量钉着；守它的是各模块自写的

@@ -395,7 +395,9 @@ def test_the_envelope_has_exactly_one_construction_site() -> None:
 #: 代码推导：改这张表就是重新裁决事务边界，要人的判断，不该由一次顺手改动代劳。
 #:
 #: 键集**不再只住 HTTP 侧**：2026-12-17 步 D' 落了第三格，它在入口层而不在 `api/` 之下，
-#: 所以这张表的名字按目录起的话会当场变成一句假话（函数因此改名）。三格各有各的边界：
+#: 所以这张表的名字按目录起的话会当场变成一句假话（函数因此改名）。
+#: 2026-12-19 格 5 落第四格，它在 `tools/` 而不在任何一条服务通路上——同理，「这张表装的是
+#: 应用侧提交点」那个隐含读法到那一步为止。四格各有各的边界：
 _COMMIT_QUOTA: dict[str, int] = {
     # HTTP 侧普通请求那一路：正常提交、异常回滚（`core/db_sync.py` 决定 4）
     "core/db_sync.py": 1,
@@ -408,6 +410,15 @@ _COMMIT_QUOTA: dict[str, int] = {
     # 一次提交就是把四行拆成两笔账，那是重新裁决而不是补一行代码。
     # 此文件不在 `src/kb/workers/**` 下，所以 `_WORKER_COMMIT_TOTAL` 不含它。
     "processes/bootstrap.py": 1,
+    # 一次性评测世界那一路（`tools/probe_retrieval_baseline.py`，2026-12-19 格 5）：探针自己造的
+    # 世界必须**落库**，否则 `--keep-scratch` 留下的 SQLite 是空的而同一目录里的 Lite 文件有 56 行
+    # ——两半互相指对方漏了，比两半都空更难查。它与 `bootstrap.py` 同一形状：没有请求、走不到
+    # `get_session`，而「种成」这件事的边界就是这一次提交（半途而废的世界被 `seed_world` 整段
+    # rollback，不交出一半）。配额给 1 不给 2：把种世界拆成两笔事务就是重新裁决。
+    # **别把它读成「tools/ 从此可以写库」**：`probe_first_token` 那一族的「量具不造被测之物」
+    # 仍由它自己的 AST 闸钉着
+    # （`tests/test_tools_probe_first_token.py::test_neither_probe_file_writes_a_single_commit`）。
+    "tools/probe_retrieval_baseline.py": 1,
 }
 
 #: `workers/` 那一族的提交总数。逐文件配额住在 `tests/test_workers_claim.py::_TRANSACTION_QUOTA`，
@@ -432,16 +443,24 @@ def _commit_calls(source: str) -> int:
     )
 
 
-def test_the_commit_sites_are_exactly_the_three_adjudicated_ones() -> None:
-    """全仓的提交点恰好三处，且**只有**三处（HTTP 两处 + 入口层一次性 CLI 一处）。
+def test_the_commit_sites_are_exactly_the_four_adjudicated_ones() -> None:
+    """全仓的提交点恰好四处，且**只有**四处：HTTP 两处 + 入口 CLI 一处 + 评测探针一处。
 
     函数名里的 `http` 是 2026-12-17 步 D' 摘掉的：第三格住在 `processes/bootstrap.py`，
     留着那个限定词，这张表就成了一句关于 HTTP 的假话——而它明明在管全仓的提交边界。
+    名字里的数目同理：2026-12-19 格 5 把第四格登记进来（`tools/probe_retrieval_baseline.py`，
+    它在 `tools/` 不在任何服务通路上），「three」那一枚当场变成假话，所以跟着改。
 
     第二处不是「放宽」而是被语义逼出来的：问答的响应体在依赖 teardown 之后才产生，
     沿用 `get_session` 那份 Session 会让线程读写一个已经 close 的 unit of work
     （SQLAlchemy 的 Session 既非线程安全也非可重入）。要么端点自己持有一个并由答案线程提交，
     要么把账推迟到下一次请求去补——后者就是「有答案没账」。
+
+    第四格不是放宽应用侧的边界，而是「量具也得走生产写路径」这件事被登记下来：
+    `tools/probe_retrieval_baseline.py` 造的是一次性世界，它的「种成」必须以一次提交为界——
+    不提交，`--keep-scratch` 留下的 SQLite 是空的而同一目录里的 Lite 文件有行，
+    两半互相指对方漏了。它在 `tools/` 不在 `services/**`，因此**不是任何端点的提交点**；
+    而它不继承「探针一族都可以写库」——`probe_first_token` 那一族的零提交仍由自己的 AST 闸钉着。
 
     配额给**数量**而不只给位置：今天往 `api/chat.py` 再加一处 commit（例如「落完问题先提交一次」）
     就会红，那正是要重新裁决的时刻——把 `qa_message` 两行拆成两个事务，兑现的是完全不同的承诺。
