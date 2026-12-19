@@ -232,8 +232,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 `api/chat.py` 的装配）。设计推理、判据读数与被现量否证的句子在 `docs/progress/p8-round2.md`。
 **路线图那句验收（工具级超时先于 `agent_total_budget_seconds` 触发）今天到替身级**——两发新锚在
 `tests/test_agent_nodes.py`，四样前置齐备的真上游那一档仍零覆盖，见下「仍在后面」。
-**格 2 新增了一枚 `Settings` 字段，因此 `make test` 今天有一发红**（`tests/test_env_example.py` 的模板对拍，
-规矩 22：模板对我禁写，等的是用户跑 `make env-example`，不是待修代码）——**别把这一行读成「门禁全绿」**。
+**格 2 新增了一枚 `Settings` 字段**，`tests/test_env_example.py` 的模板对拍当场红过一发（规矩 22：模板对我
+禁写，等的是用户跑 `make env-example`，不是待修代码）；**该等待已于 2026-12-19 结束**，模板现含
+`AGENT_TOOL_TIMEOUT_SECONDS=30.0` 一行，那一档单独跑 43 passed。
 **上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，

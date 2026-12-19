@@ -273,10 +273,12 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
 - **`src/kb/services/agent/__init__.py`、`graph.py`**：措辞「四道闸」→ 摘掉枚数或改「五道」。
 - **前端两枚**：`frontend/src/api/enums.ts` 的 `DEGRADED_CODES` 按声明序插入；
   `frontend/src/shared/labels.ts` 新增 `tool_timed_out: '工具查询超时'`，并带一句不与上一档合并的理由。
-- **测试**：`def test_` 新增 **12** 处、摘掉 **2** 处（都是改名），净 **10 发新用例 / +20 格**
-  （分解与对账在 §3）；分布 `test_agent_nodes.py` +4 / `test_agent_reflow.py` +5（另 1 改名）/
+- **测试**：`def test_` 新增 **12** 处、摘掉 **2** 处（都是改名），净 **10 发新用例**；
+  执行格 **+21**（10 与 21 是两个口径——parametrize 源表一行一格，不是互相对不上的数）。
+  逐文件分解与两通对账在 §3；分布 `test_agent_nodes.py` +4 / `test_agent_reflow.py` +5（另 1 改名）/
   `test_api_agent.py` +1 / `test_agent_assembly.py` 改名 1 / `test_config.py`、`test_generation_outcome.py`
-  只动表与字面量。判据 `git diff HEAD -- tests/ | grep -c "^+def test_"`（现量 12）。
+  只动表与字面量（`test_config.py` 无新 `def` 却贡献 +7 格，正是那两个口径分家的地方）。
+  判据 `git diff HEAD -- tests/ | grep -c "^+def test_"`（现量 12）。
 - 零迁移、零新依赖、**一枚新 `Settings` 字段**（⇒ 需要用户跑 `make env-example`，见 §5 第一格）。
 - **文档四处**：`CLAUDE.md`（索引行「四道闸」→「五道闸」、现状段增本格、`仍在后面` 那枚 bullet 从
   「模块已交、接线未落」换成「模块与接线都落了，真上游那一档仍零覆盖」）、`.claude/rules/agent.md`
@@ -350,20 +352,45 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
   `uv run pytest tests/test_env_example.py -q --no-cov` → **1 failed / 42 passed**。
   先例在 `docs/progress.md` 的 P7 第二轮那一行（同一发、同一句「等的是用户跑 `make env-example`，
   不是待修代码」），所以本格按同形状提交并把它挂在 §5 第一格。
+  **上面那三个数到此成为带日期的历史读数。** 用户 2026-12-19 跑 `make env-example` 后重跑同一通
+  （`src/` 与 `tests/` 一字未动，独占工作树；这一通跨过午夜，秒数按规矩 24 不进结论）：
+  **6514 passed, 0 failed, 30 skipped, 141 warnings in 176.98s**；`TOTAL 16926 stmts / 385 miss / 98%`。
+  账恰好对得上：**passed +1、failed −1，其余四格（skipped / warnings / stmts / miss）逐字不动**——
+  换一份 `.env.example` 只让那一发模板对拍翻绿，动不了 `--cov=src/kb` 的行表（比的是模板文本与生成器
+  输出）。逐文件那一栏因此与上面完全同值，不再重抄。P7 第二轮索引格记的是同一形状
+  （「用户跑完 `make env-example` 后同树复跑，`src/` 与 `tests/` 一字未动，等待到此结束」）。
+  **本格交付基线以此为准**：6514 / 0 / 30 / 98%。
 - 逐文件（本格改到的那几份，全在 `--cov=src/kb` 的表里）：`llm/tool_attempt.py` **100%**（52 语句零缺）、
   `services/agent/reflow.py` **100%**（91/0）、`services/agent/nodes.py` **100%**（192/0）、
   `services/agent/assembly.py` **100%**（21/0）、`services/agent/graph.py` **100%**（76/0）、
   `core/config.py` **100%**（136/0）、`services/generation/outcome.py` **100%**（77/0）；
   `api/chat.py` **98%**（143 语句缺 3）——那三格是 SSE 中继循环上的两条既有防御分支，
   **不落在本格任何一处 diff 上**（逐 hunk 比对过），行号按规矩 25 不写进活文档。
-- **与格 1 那通对账**：格 1 是不带 `--cov` 的 **6493 passed**，本通执行格 = 6513 + 1 failed = 6514，
-  差额 **+21 = 新增 20 格 + 那一发红的**。20 格分解：`test_agent_nodes.py` 8（两发 parametrize 各 4 与 2，
-  加两发单格）、`test_agent_reflow.py` 5、`test_api_agent.py` 1、`test_config.py` 6
-  （三张 parametrize 源表各加两行，无新 `def`）。逐档格数另量（`--collect-only` 数 `::` 行）：
+- **与格 1 那通对账**：格 1 是不带 `--cov` 的 **6493 passed**，本格模板前那一通 = 6513 passed +
+  1 failed = 执行格 **6514**，差额 **+21**。
+  **本格第一稿在此写的是「+21 = 新增 20 格 + 那一发红的」，两处都歪，按现量改口**：新格是 **21**
+  不是 20；那一发红**不是新增格**，而是既有的 `test_env_example` 模板对拍从 passed 翻成 failed——
+  它吃掉的是「执行格与通过格的差额」而非「执行格的增量」，所以 passed 只涨 20、执行格涨 21。
+  21 格按逐文件 collect 对账（判据：`git show HEAD~1:<file>` 逐个落到 `tests/` 下的临时同名文件、
+  两通各数 `--collect-only` 的 `::` 行，量完删干净并回查 `git status --porcelain`）：
+  `test_agent_nodes.py` 58→66（**+8**，两发 parametrize 各 4 与 2 加两发单格）、
+  `test_agent_reflow.py` 40→45（**+5**）、`test_api_agent.py` 17→18（**+1**）、
+  `test_config.py` 80→87（**+7** 而不是第一稿写的 6：`_CONSTRAINED_PAIRS` +2、
+  「应当合法」那张表 +1、`_AGENT_EDGES` +2、`_AGENT_VIOLATIONS` +2——四张表逐张数过才敢改这个数）；
+  `test_agent_assembly.py` 8→8、`test_agent_graph.py` 31→31、`test_generation_outcome.py` 15→15、
+  `test_mainline_lite.py` 8→8 各 **+0**（assembly 那一发是改名，`test_api_agent_mysql.py` 在两通里
+  都被门控整档跳过、collect 到 0）。合计 **+21**，与差额逐格吻合。
+  **第一稿为什么会写成 20**：手里只有「执行格 +21」与「新 `def` 10 发」两个数，而
+  「20 = 21 − 1」读起来比「21 格 + 既有那发翻了色」更像一套账——于是把一件没发生的事（新增了一发红格）
+  写成了对账项。它与 §4 其余各条同族但成因不同：**那些多是预判错，这一条是没查就顺手把一个减法
+  当成解释**。承重的判据是逐文件 collect 表，不是「哪句读起来更成账」。
+- 逐档格数另量（`--collect-only` 数 `::` 行，六档）：
   nodes 66 / reflow 45 / assembly 8 / api_agent 18 / config 87 / outcome 15 = **239**。
-- **同一棵树今天量了两通全库带 cov**：两通的 passed / skipped / warnings / 覆盖率**逐字相同**
-  （6513 / 30 / 141 / 98%），秒数 **207.48s 与 200.20s**。这是规矩 24 那句「秒数永远不是常数」的
-  又一次现量，不是回归信号也不是改进。
+- **模板前那一棵树量了两通全库带 cov**：两通的 passed / failed / skipped / warnings / 覆盖率
+  **逐字相同**（6513 / 1 / 30 / 141 / 98%），秒数 **207.48s 与 200.20s**。这是规矩 24 那句
+  「秒数永远不是常数」的又一次现量，不是回归信号也不是改进。
+  **今天其实共三通**（另加模板后那一通 6514 / 0 / 176.98s），而**「同一棵树」只对前两通成立**——
+  模板后那一棵树换了 `.env.example` 一行，把这三个数的并列关系写成「今天所有通」就是假话，故此处点名到档。
 - **warnings 141 只属于「带 `--cov` + 跑全库」这一口径**；格 1 那通不带 cov 是 86。
   跨命令比它就是比一套没定义的口径，两个数都不进结论。
 - skip 的读法仍按规矩 24：30 是 `-rs` 摘要点名数，不是 `collected − passed` 推出来的。
@@ -388,6 +415,10 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
   → **211**，而该文件在本格 `git status` 里根本不出现（= HEAD 就是 211）。所以那不是本格改坏的，
   是**格 1 自己 commit 时就差一位**。按「自指计数不追平」的口径**不改格 1 那句话**，
   只在这里记今天的数与判据；要改的人改的是判据不是数。
+- **本格自己写下的对账算式错了**：§3「与格 1 那通对账」第一稿是「+21 = 新增 20 格 + 那一发红的」，
+  现量按逐文件 collect 是**新增 21 格**，而那一发红**是既有格翻了色、不是新增格**。
+  两句都在册于 §3 并带判据，这里只点名它进本节的理由：**它是本册唯一一处「数是自己凑出来的」而非「数没量」**——
+  差一格、且顶替的方向是让一件没发生的事（多出一发新红）读起来像账。
 - **额度闸的名字当场假了**：`test_the_quota_gate_is_the_last_one` 在加完第五道之后不再成立——
   它在**调用点**仍是最后一道，但整条链上后面还有一道。处置是**改名加限定**而不是删掉那发
   （它守的是「额度闸不许挪到第一位」，那个理由一字未变）。
@@ -398,8 +429,10 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
 
 ### 5. 未验 / 在册（别读成已验）
 
-- **模板欠一发用户动作**：`make env-example`（`.env*` 对我禁写，规矩 22）。补完的判据是那一通
-  `1 failed / 42 passed` 回到 43 passed，而全库那通的 failed 归零；**在那之前，`make test` 不是全绿**。
+- **模板那一发用户动作已于当日兑现**（2026-12-19 用户跑 `make env-example`，`.env*` 对我禁写）：
+  `git diff` 只有 `+AGENT_TOOL_TIMEOUT_SECONDS=30.0` 一行，`uv run pytest tests/test_env_example.py -q --no-cov`
+  → **43 passed**；同树重跑全库带 cov → **6514 passed / 0 failed / 30 skipped / 141 warnings / 98%**
+  （读数在 §3 末，那才是本格交付基线）。**门禁这一档到此没有已知红。**
 - **真上游一档零覆盖**：`tests/test_agent_flow_server.py` 那六发在四样齐备的隔离栈上跑过，
   但**不含挂起的工具**——所以「工具级超时先于 `agent_total_budget_seconds` 咬人」在真百炼 + 真网关上
   从未真触发过一次。本格的验收只到替身级（路线图阶段 2 那一行的状态词因此仍是「替身级」不是「真跑」）。
