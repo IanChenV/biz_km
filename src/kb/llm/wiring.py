@@ -70,7 +70,10 @@ def read_retry_policy_from_settings(settings: Settings) -> RetryPolicy:
     而不是让他在一个读侧专用策略里重新发明退避。
 
     真要做入口级 deadline，得先给 `llm/call.py:run_call` 加总预算（`TimeoutPolicy
-    .total_budget_seconds` 今天全仓零消费者）。在那之前本函数是唯一的收紧手段，且它只收紧
+    .total_budget_seconds` 今天全仓零消费者）。**agent 的工具那一跳已有另一种入口级 deadline**
+    （`llm/tool_attempt.py`，P8 第二轮起）：它不给 `run_call` 加总预算字段，而是在每次 attempt
+    之前用注入时钟判一条 `min(整轮 deadline, 起点 + 工具超时)`——本函数那句话因此**只对读侧
+    （`/v1/search` 与问答检索）仍然成立**。在那之前本函数是唯一的收紧手段，且它只收紧
     「重试几次」，不收紧「单跳多久」——后者住在 `EmbeddingSpec.timeout_seconds`，是部署事实，
     不在这里改。
     """

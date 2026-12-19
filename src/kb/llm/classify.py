@@ -15,8 +15,11 @@ kind 就是第二个分类点，而 429 与 401 的可重试性判错一次，�
    （百炼的超长报错是 400 + 文案，判文案就违反第 1 条）：调用方若是按 token 数自己
    知道超限的（生成层拼 prompt 时算过），要显式把 `CONTEXT_TOO_LONG` 交给 `decide`，
    而不是指望这里认出来。`FIRST_TOKEN_TIMEOUT` / `STREAM_STALLED` 同理是**流式过程的状态**
-   而不是异常，所以它们由 `policy.StreamFailureError` 家族带进来（`streaming.py` 抛出、这里读
+   而不是异常，所以它们由 `policy.KindedFailureError` 家族带进来（`streaming.py` 抛出、这里读
    `.kind`），不是让调用点在流循环里自己判「这次算不算超时」——那是第二个分类点。
+   这里**认的是基类而不是那三个流式子类**：工具尝试段（`tool_attempt.py`）也抛一条「我方时钟到点」
+   的信号，它显然不是流式过程，若 `classify` 只认 `StreamFailureError`，调用点就只能自己判超时或
+   新造一个 kind——前者是第二个分类点，后者撞规矩 8。基类让「携带 kind」这件事只有一个入口。
 2. **追 `__cause__`，不追 `__context__`。** langchain 会把 provider 异常重新 raise 成
    自己的类型（`raise SomeError(...) from openai_error`）；不追链的话一次真故障会被
    洗成 `UNKNOWN`——既不进熔断桶（熔断器永远是空桶），又不重试（一次抖动直接判死任务）。
@@ -62,7 +65,7 @@ from .breaker import (
     FAILURE_GROUP_SERVER,
     FAILURE_GROUP_TRANSPORT,
 )
-from .policy import FailureKind, StreamFailureError
+from .policy import FailureKind, KindedFailureError
 
 #: 追 `__cause__` 的最大层数（含异常本身）。包装层一般只有一两层，
 #: 给到 4 已经够 langchain + openai + 我们自己三层叠加；再深就是成环防护的领域了。
@@ -146,8 +149,8 @@ def _classify_one(exc: BaseException) -> FailureKind | None:
     # 自有信号排最前：langchain 会把我们从 `next()` 里抛出的信号重新 raise 成它自己的类型，
     # 而信号与两族供应商异常都没有继承关系。真正把这件事做成的是 `_cause_chain` **从外层开始
     # 判**（信号在内层时不该盖住外层的 HTTP 事实），这里的顺序只是让「先认自己人」在源码里
-    # 看得出来，不是判据成立的依据
-    if isinstance(exc, StreamFailureError):
+    # 看得出来，不是判据成立的依据。按基类认（见口径 1），流式那三支与工具尝试那一支共用这一个入口
+    if isinstance(exc, KindedFailureError):
         return exc.kind
     # dashscope 原生层（重排走这条路）。顺序与 openai 那三支同形：APITimeoutError 是
     # APIConnectionError 的子类，反过来写就永远报 NETWORK，「等到超时」与「连不上」分不开

@@ -59,6 +59,17 @@ paths:
   `call.py` 口径 7 同 doctrine）；审计行要落 `audit_log`；配额耗尽时**拒执行但仍回灌**。另一个不一致：
   `ToolNode` 对多个 tool_calls 是 `asyncio.gather` 并行且没有串行开关，而我们的 tools 节点按原序串行，
   所以审计 `step` 序与副作用序天然一致，一条用例就能钉「乱序返回的两个 call 仍按原序落两行」。
+- **工具那一跳的超时 / 重试 / 熔断在 `llm/tool_attempt.py`，不在 `services/agent/`**（2026-12-19 开，
+  P8 第二轮格 1）：执行段只**捕与折码**（`reflow._executed`），把「值不值得再打一遍、到点没有、
+  桶开没开」交给那个信封——规矩 6。三条只有这一层说得清的形状：**(a)** 超时是**协作式**的，判据只落在
+  尝试边界（进 `run_call` 前一次、每次 attempt 前一次），所以「工具真挂住不返回」那一半仍由它自己的
+  传输超时兜，本信封兑的是「一次工具烧不穿整轮预算」，**别读成「工具挂起已治好」**；**(b)** 熔断桶键是
+  `tool:<注册名>`，名字取自注册表而**不是模型回传的那串**——否则模型换个名字就能把一个挂掉的工具
+  打到永远，且那串长度不受 `audit_log.target_id` 的 64 约束；**(c)** 异常契约是「拆掉 `ModelCallError`
+  的壳、把 `__cause__` 原样交回」，所以 `_executed` 那两条既有 except 一字不改地继续成立，而唯一会漏到
+  调用点的外壳是**熔断未放行**（`__cause__ is None`、`kind is None`、`detail["blocking_groups"]` 有值）。
+  **接线本身在册未落**（下一格：第 5 道「墙钟」闸 + `TOOL_TIMED_OUT` 归因码 +
+  `agent_tool_timeout_seconds`；今天 `run_tool_attempt` 在 `src/` 零消费者）。
 - **模型声明几条就交回几条 tool 消息，一条不能少**（R6）：少一条就是一条孤儿 `tool_calls`，下一发请求
   上游 400，被 classify 成 `BAD_REQUEST → FAIL_FAST`，读起来像「模型抽风」而不是「我们没回灌」。
   而 **`id` 不会被 SDK 补也不会合并**（实测，与「缺 id 自动补」的印象相反）：缺 `id`/`args`/`name`

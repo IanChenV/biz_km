@@ -398,7 +398,9 @@ embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰�
 
 分类在 `llm/classify.py`，决策在 `llm/policy.py`，执行器在 `llm/call.py`，熔断状态在
 `llm/breaker.py`，配置翻译在 `llm/wiring.py`，向量通路在 `llm/embeddings.py`，
-**非流式的工具决策环**在 `llm/toolcall.py`（`run_call` 的第二个消费者，见 `.claude/rules/agent.md`）。
+**非流式的工具决策环**在 `llm/toolcall.py`（`run_call` 的第二个消费者，见 `.claude/rules/agent.md`），
+**工具那一跳的超时 / 重试 / 熔断信封**在 `llm/tool_attempt.py`（`run_call` 的第三个消费者，
+P8 第二轮起；它**不是**第二个失败控制入口——决策仍只走 `policy.decide`，见该模块 docstring 七条口径）。
 调用点不得自行拼 try/except + sleep 重试，也不得自己判 `except TimeoutError`。
 四条已定的规则容易写错，改动前先读这几个文件：
 
@@ -414,3 +416,10 @@ embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰�
   `__cause__`」不是锦上添花而是唯一通路，不追就把一次真故障洗成 `UNKNOWN`（既不进熔断桶也不重试）。
   同一句也说明连接类失败的 `retry_after_ms` 恒为 `None`（那层包装不带 response），不是漏读。不要为了
   「多认一类」去 import `httpx2`：那是 openai 的传递依赖，随对方版本漂移。
+- **「携带 `FailureKind` 的自有信号」认的是基类而不是流式那一族**（2026-12-19 P8 第二轮格 1）：
+  `classify._classify_one` 按 `policy.KindedFailureError` 判，于是 `streaming.py` 那三支与
+  `tool_attempt.py` 那一支共用一个入口。把分支改回只认 `StreamFailureError`，工具超时会洗成
+  `UNKNOWN`——既不进熔断桶又立刻判死，正是「熔断永远空桶」那一格。反过来，新写一条携带 kind 的信号
+  **不许新增 `FailureKind` 成员**（规矩 8），要复用既有成员并把连带代价写清：`ToolTimeoutError` 借的是
+  `FIRST_TOKEN_TIMEOUT`，于是一枚 kind 从此在 `model_call` 账上同时表示「模型首字没来」与「工具墙钟
+  到点」，分开只靠 `model` 列的 `tool:` 前缀——前缀漏一处，归因就串到模型头上。

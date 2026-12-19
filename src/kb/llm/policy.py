@@ -5,8 +5,8 @@
 因为模型挂了还是因为检索没命中。
 
 本模块**不 import 任何供应商 SDK**：这里的类型只吃 `FailureKind`，把异常翻译成 kind 是
-`classify.py` 的活。流式失败的三个信号（`StreamFailureError` 家族）因此也住在这里，而不是住在
-计时那层——`classify` 要认它们，而计时层在 `classify` 的上游调用方那一侧。
+`classify.py` 的活。带 kind 的失败信号（`KindedFailureError` 家族：流式那三个 + 工具尝试那一个）
+因此也住在这里，而不是住在计时那层——`classify` 要认它们，而计时层在 `classify` 的上游调用方那一侧。
 
 不在此文件做的事：真正发起网络请求、熔断状态存储（见 breaker.py）。
 """
@@ -53,21 +53,35 @@ class Action(StrEnum):
     FAIL_FAST = "fail_fast"
 
 
-class StreamFailureError(Exception):
+class KindedFailureError(Exception):
+    """「带的不是哪种异常，而是决策要的那个 `FailureKind`」这一族的共同基类。
+
+    存在理由是一条硬约束：**规矩 8 不许新增 `FailureKind`**（它连带改 `is_retryable` 的分区表
+    与 `classify._BREAKER_GROUPS`，判错代价分别是「该重试的不重试」与「熔断永远空桶」，都比多
+    一个枚举成员难查得多）。于是「我方时钟到点」这类**不是供应商异常**的失败只能靠携带既有成员
+    进分类表。携带者不止流式一族——工具尝试段（`llm/tool_attempt.py`）也要一条，而它显然不是
+    「流式过程」，所以把「携带」这件事本身抽成基类，`classify` 只认基类一个名字。
+
+    与直接 `raise SomeAppError()` 的区别是承重的：`classify` 追 `__cause__` 找的是**成因类型**，
+    而我方超时的成因就是「我们的钟到点」，它在异常层级上没有任何可认的类型。不携带 kind 就只能
+    落 `UNKNOWN`——既不进熔断桶又立刻判死，故障会指向错误的方向。
+
+    基类**故意不实例化即用**：`kind` 无默认值，漏写就是 `AttributeError`，而不是静默落成 UNKNOWN。
+    """
+
+    #: 子类必须覆盖（见上）
+    kind: ClassVar[FailureKind]
+
+
+class StreamFailureError(KindedFailureError):
     """流式过程的失败信号：它带的不是「哪种异常」，而是决策要的那个 `FailureKind`。
 
     为什么住在这里而不是 `streaming.py`：`classify.py` 必须 import 它才能把信号折进 kind，
     而本模块不许 import 任何供应商 SDK（模块 docstring 的分工）。反过来让 `streaming.py`
     定义它，就变成 policy import 计时层——依赖方向倒了，且决策表多一条出网的边。
 
-    三个信号**复用既有枚举成员，不新增 kind**：新增要连带改 `is_retryable` 的分区表与
-    `classify._BREAKER_GROUPS`，那两处判错的代价分别是「该重试的不重试」与「熔断永远空桶」，
-    都比多一个枚举成员难查得多。
+    三个信号**复用既有枚举成员，不新增 kind**（基类那条硬约束的第一次兑现）。
     """
-
-    #: 子类必须覆盖。基线**故意不给默认值**：漏写就是 `AttributeError`，
-    #: 而不是静默落成 UNKNOWN——后者既不进熔断也不重试，故障会指向错误的方向
-    kind: ClassVar[FailureKind]
 
 
 class FirstTokenTimeoutError(StreamFailureError):
@@ -86,6 +100,28 @@ class StreamEmptyError(StreamFailureError):
     """上游答了一段空流。语义上就是「模型服务故障」，所以复用 `UPSTREAM_ERROR`。"""
 
     kind = FailureKind.UPSTREAM_ERROR
+
+
+class ToolTimeoutError(KindedFailureError):
+    """工具尝试段的墙钟到点：它不是供应商异常，因此只能携带 kind 进分类表。
+
+    复用 `FIRST_TOKEN_TIMEOUT` 而不是新增成员（规矩 8），复用后三件事**顺带来自既有表**，
+    这正是选它而不是选 `UNKNOWN` 或 `NETWORK` 的理由：
+
+    1. `is_retryable` 不含 `FIRST_TOKEN_TIMEOUT` ⇒ 到点后不再重跑一遍工具，只走「无退路 ⇒
+       拒绝并给来源」那条分支。工具重试的上界另有其物（`RetryPolicy.max_attempts` 只在
+       **可重试**的 kind 上生效），所以「超时即止损」是白拿的，不需要新写一个分支。
+    2. `classify._BREAKER_GROUPS` 把它折进 transport 桶 ⇒ 一条反复挂起的工具通路会把
+       `tool:<名字>` 那个桶填起来，后续请求直接不被派发。换成 `UNKNOWN` 就永远进不了桶
+       （`_BREAKER_GROUPS.get` 拿不到组名），那正是「熔断永远空桶」那一格。
+    3. 语义上「等了太久没结果」与「连接通了但迟迟没第一个字」是同一件事，只是主体从模型
+       换成了工具；把它们分成两个 kind 会让决策表多出一次没有区别的分支。
+
+    抛出点只有 `llm/tool_attempt.py`：那里的 deadline 由**调用方注入的时钟**判定，所以这一发
+    在测试里是手拨的而不是靠 sleep 撞时序。
+    """
+
+    kind = FailureKind.FIRST_TOKEN_TIMEOUT
 
 
 @dataclass(frozen=True)

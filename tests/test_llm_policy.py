@@ -3,6 +3,10 @@
 末尾那一节是流式接进来之后补的：`stream_started` 一旦为真，「同一模型再来一遍」就永远
 不是正确答案——已吐给用户的内容收不回来。那张分区表因此写成**两个方向**的字面量断言：
 「黑名单漏一类」（曾经的 `CONNECT_TIMEOUT`）与「整表被关掉」在单向断言下长得一模一样。
+
+同一节还覆盖 `ToolTimeoutError`（P8 第二轮起，工具尝试段借用了「携带 kind」这一族）：它带的是
+既有成员而不是新枚举，而规矩 8 的那两代价（该重试的不重试 / 熔断永远空桶）由下面那张分区表
+逐成员断，所以这里只补「它不是流式信号」这一格分界。
 """
 
 from __future__ import annotations
@@ -16,11 +20,13 @@ from kb.llm.policy import (
     Action,
     FailureKind,
     FirstTokenTimeoutError,
+    KindedFailureError,
     RetryPolicy,
     StreamEmptyError,
     StreamFailureError,
     StreamStalledError,
     TimeoutPolicy,
+    ToolTimeoutError,
     backoff_delay_ms,
     decide,
     estimated_backoff_total_ms,
@@ -188,7 +194,7 @@ def test_retry_budget_is_visible_for_latency_checks() -> None:
     assert estimated_backoff_total_ms(policy) == 600
 
 
-# --- 交接之后：流式信号与那张分区表 -------------------------------------------
+# --- 我方携带 kind 的信号与那张分区表 ------------------------------------------
 
 #: 三个信号各自承载的 kind。**复用既有枚举成员而不是新增成员**：新增要连带改下面那张
 #: 可重试分区表与 `classify.py` 的熔断族分区，那两处的错分别是「该重试的不重试」与
@@ -220,6 +226,20 @@ def test_an_empty_stream_is_an_upstream_fault_not_a_new_kind() -> None:
     # 分区表与熔断族同时重新判一遍，而判错的代价比省下的那一行枚举大
     assert StreamEmptyError("没有产出任何块").kind is FailureKind.UPSTREAM_ERROR
     assert {kind for _, kind in _SIGNAL_KINDS} <= set(FailureKind)
+
+
+def test_the_tool_attempt_signal_carries_a_kind_without_being_a_stream_signal() -> None:
+    """工具尝试段那支借用同一族基类，但它**不是**流式过程——两条分界一起断。
+
+    只断「在基类之下」，有人把它挂进 `StreamFailureError` 也绿，而那条读起来是「工具超时
+    发生在流里」，会把排查支到 `streaming.py`。只断「带的是既有成员」，有人顺手把它挪出基类
+    也绿，而 `classify` 按基类认，挪出去就洗成 `UNKNOWN`（熔断永远空桶那一格）。
+    """
+    assert issubclass(ToolTimeoutError, KindedFailureError)
+    assert not issubclass(ToolTimeoutError, StreamFailureError)
+    assert ToolTimeoutError("一条说明性的文案").kind is FailureKind.FIRST_TOKEN_TIMEOUT
+    # 规矩 8：复用成员的**后果**要真读，否则「不新增 kind」只是一句没有代价的话
+    assert is_retryable(ToolTimeoutError("x").kind) is False
 
 
 @pytest.mark.parametrize("kind", list(FailureKind))

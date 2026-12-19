@@ -21,7 +21,7 @@
 | `src/kb/services/indexing/`、`llm/embeddings.py` | `rules/indexing.md` | 写路径 reconcile、向量半边的顺序与结算 |
 | `src/kb/services/acl/`、`vectorstore/filters.py` | `rules/acl.md` | 主体集物化、六条定案、派发与滞留 |
 | `src/kb/services/retrieval/`、`generation/` | `rules/generation.md` | 流式预算、引用角标、失败分派表 |
-| `src/kb/services/agent/`、`llm/toolcall.py` | `rules/agent.md` | 图装配、四道闸、审计、MCP 桥 |
+| `src/kb/services/agent/`、`llm/toolcall.py`、`llm/tool_attempt.py` | `rules/agent.md` | 图装配、四道闸、审计、MCP 桥、工具那一跳的失败控制信封 |
 | `src/kb/evaluation/`、`core/observability.py` | `rules/evaluation.md` | 事件账、金标闸、对账三态、测试门控表 |
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
@@ -115,7 +115,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **上游与失败**
 
 6. 失败控制只有一个入口：`llm/{classify,policy,call,breaker,wiring}.py`（向量在
-   `llm/embeddings.py`，工具决策环在 `llm/toolcall.py`）。调用点不得自拼 try/except + sleep，
+   `llm/embeddings.py`，工具决策环在 `llm/toolcall.py`，工具那一跳的**超时 / 重试 / 熔断信封**在
+   `llm/tool_attempt.py`——它是 `run_call` 的第三个消费者而不是第二个入口：决策仍只走 `policy.decide`，
+   携带 kind 的自有信号统一认 `policy.KindedFailureError` 基类）。调用点不得自拼 try/except + sleep，
    也不得自己判 `except TimeoutError`，不得引入第二条 vendor 客户端。
 
 7. 四条已定：已向用户吐过 token 就不重试；降级不静默（响应要能看出实际模型与 degraded）；
@@ -223,12 +225,18 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 ## 现状
 
-**当前轮：P8 第一轮（进行中）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
+**当前轮：P8 第二轮（进行中，2026-12-19 开册）**，主语是路线图**阶段 2**；格 1 交工具尝试段的失败控制
+（新模块 `llm/tool_attempt.py` + `policy.KindedFailureError` 基类 + `ToolTimeoutError` 借既有 kind），
+设计推理、判据读数与六句被现量否证的句子在 `docs/progress/p8-round2.md`。**这一格只到「模块 + 替身级
+用例」——`run_tool_attempt` 在 `src/` 零消费者**，所以路线图那句验收（工具级超时先于
+`agent_total_budget_seconds` 触发）仍在册，见下「仍在后面」。
+**上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
 2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）；**同日交付路线图阶段 1 的三格**：agent 图接进 HTTP 问答（生产装配点在 `services/agent/` 一侧，CLI 与 HTTP 两个入口共用）、真嵌入 + 真语料的第一组检索数字（探针 `tools/probe_retrieval_baseline.py`，报告只落 stdout）、agent 链的真环境档两族（`tests/test_api_agent_mysql.py` 换真库、`tests/test_agent_flow_server.py` 四样齐真栈六发并与固定管线对跑），收尾是同一天的文档闭环与全库基线两通。**那两组带日期的数字抄在 `README.md`「阶段 1 的两组带日期真读数」一节，本体住台账**。
 **逐格交付清单、基线数、判据读数、
-本步自己写下又被现量否证的假话，全部在 `docs/progress/p8-round1.md`**；已完成轮次索引在
+本步自己写下又被现量否证的假话，第一轮在 `docs/progress/p8-round1.md`、第二轮在
+`docs/progress/p8-round2.md`**；已完成轮次索引在
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
 **别在本文件找基线数**：它没有闸读，会静默变旧，现量请按 `kb-verification`。
 
@@ -243,6 +251,16 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
+
+- **agent 工具那一跳的超时 / 重试 / 熔断：模块已交、接线未落**（`llm/tool_attempt.py`，P8 第二轮格 1）。
+  `run_tool_attempt` 在 `src/` 零消费者（判据 `grep -rn "run_tool_attempt" src/`，命中只有它自己的定义
+  与 `__all__`），所以路线图那句验收今天**只有模块级替身读数**，真上游那一档零覆盖。接线要落四样：
+  `reflow.py` 的第 5 道「墙钟」闸（`dispatched=False`、elapsed 0）与 `TOOL_TIMED_OUT` 折码、
+  `nodes.py` 的 `tool_retry` / `tool_timeout_seconds`、`core/config.py` 的 `agent_tool_timeout_seconds`
+  （构造期拒 `>= agent_total_budget_seconds`，规矩 23）、`api/chat.py` 的装配。**另有一条不是「未接线」
+  而是「接线也治不好」的边界**：超时是协作式的，判据只落在尝试边界上，工具真挂住那一半仍由它自己的
+  传输超时兜——别把这一格读成「工具挂起已治好」。口径在 `rules/agent.md`（「不用 `ToolNode`」那条之后）
+  与 `rules/model-access.md`（「模型失败控制只有一个入口」一节）。
 
 - **真 MySQL 一档：问答历史与知识库两格已跑，`*_server.py` 那档另说**。两通都跑在主栈 scratch 库
   `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）：

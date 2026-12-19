@@ -239,9 +239,11 @@ def test_a_total_budget_overrun_before_any_text_names_the_right_knob() -> None:
 
 
 def test_the_faults_this_module_raises_reach_the_single_classifier() -> None:
-    """本模块是 `StreamFailureError` 的第一个真生产者：发出去的异常必须被唯一分类点认得。
+    """本模块是 `StreamFailureError` 那三支的唯一生产者：发出去的异常必须被唯一分类点认得。
 
     分类表漏掉一个子类的表现是 `UNKNOWN`——既不进熔断桶也不重试，日志里看不出是漏配。
+    「携带 kind」那一族另有第三个生产者（`tool_attempt.py` 的 `ToolTimeoutError`），它**不在**
+    这里：它不是流式过程，靠的是同一个基类入口（见 `test_llm_classify.py` 那一节的标题）。
     """
     assert classify_exception(FirstTokenTimeoutError("x")) is FailureKind.FIRST_TOKEN_TIMEOUT
     assert classify_exception(StreamStalledError("x")) is FailureKind.STREAM_STALLED

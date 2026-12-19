@@ -46,6 +46,15 @@ import `langchain_openai` / `openai` / `dashscope`，**也不得 import `langcha
 **本模块不做的事**：不重试、不判超时、不结算、不执行工具。`run_call` 是唯一的执行器，
 工具的参数闸与审计在 `services/agent/`。这里也没有「交接之后的窗口」——非流式返回即结束，
 所以本模块没有 `stream_chat` 那个 `settle_stream_failure` 的对应物。
+
+**工具那一跳的超时 / 重试 / 熔断住 `llm/tool_attempt.py`，不在这里**（P8 第二轮）。
+路线图阶段 2 第 4 项（详版「任务 3（简版）」）把落点写成
+「`llm/toolcall.py` 与 `services/agent/nodes.py` 的工具执行段」，本格偏离了前半句——偏离的理由
+要写在被点名的那个文件里：本模块讲的是**供应商响应的语义**（上面七条全是
+「上游回的那段 JSON 长什么样」的实测），而工具的失败控制讲的是「一次尝试值不值得再打一遍、
+到点没有、桶开没开」。把两者合到一个文件里，本模块那句「不重试、不判超时、不执行工具」就不再
+成立，而它正是「`toolcall.py` 的边界在哪」的判据。后半句没有偏离：执行段在 `services/agent/`，
+那一层只**捕与折码**（`reflow._executed` 的两条 `except`），不自写重试环与 sleep（规矩 6）。
 """
 
 from __future__ import annotations

@@ -6,8 +6,12 @@
 
 末尾两节是重排客户端接进来之后补的。dashscope 原生层比 openai 多一层的形状是本轮的靶子：
 业务失败走 `error_from_business_code`，它把 `status_code` **硬塞成 200**，所以「先按类、
-再按状态」不是风格而是唯一能认出限流与凭据故障的顺序。自有流式信号排在最前，因为
+再按状态」不是风格而是唯一能认出限流与凭据故障的顺序。自有信号排在最前，因为
 langchain 会把我们从 `next()` 里抛出的东西再包一层。
+
+**认的是基类不是子类**（P8 第二轮）：携带 kind 的那一族有两个生产者——流式（`streaming.py`）
+与工具尝试段（`tool_attempt.py`）。这里的分支若写成 `StreamFailureError`，工具那一支会被洗成
+`UNKNOWN`：既不进熔断桶又立刻判死，而红话一句都没有（`is_breaker_relevant(UNKNOWN)` 为假）。
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from kb.llm.policy import (
     RetryPolicy,
     StreamEmptyError,
     StreamStalledError,
+    ToolTimeoutError,
     backoff_delay_ms,
 )
 
@@ -574,7 +579,7 @@ def test_an_in_stream_error_frame_has_the_kind_but_not_the_hint() -> None:
     assert retry_after_ms(frame) is None
 
 
-# --- 自有流式信号：先于供应商形状 --------------------------------------------
+# --- 自有信号（按基类认）：先于供应商形状 ---------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -583,13 +588,27 @@ def test_an_in_stream_error_frame_has_the_kind_but_not_the_hint() -> None:
         (FirstTokenTimeoutError("首字超时"), FailureKind.FIRST_TOKEN_TIMEOUT),
         (StreamStalledError("块间隔超时"), FailureKind.STREAM_STALLED),
         (StreamEmptyError("没有产出任何块"), FailureKind.UPSTREAM_ERROR),
+        # 第四个不是流：工具尝试段的止损信号借用同一族基类，走的是同一个入口（见模块 docstring）
+        (ToolTimeoutError("工具墙钟到点"), FailureKind.FIRST_TOKEN_TIMEOUT),
     ],
-    ids=["first-token", "stalled", "empty"],
+    ids=["first-token", "stalled", "empty", "tool-timeout"],
 )
 def test_our_own_signal_is_read_before_any_provider_shape(
     signal: BaseException, expected: FailureKind
 ) -> None:
     assert classify_exception(signal) is expected
+
+
+def test_the_tool_timeout_lands_in_a_bucket_instead_of_the_untouchable_pile() -> None:
+    """`UNKNOWN` 那一格是「熔断永远空桶」的字面形状，所以这条要单独断而不是靠上一条推。
+
+    携带 `FIRST_TOKEN_TIMEOUT` 的全部意义就在这两行：可归类（进 transport 桶）且不可重试
+    （到点后不再重跑一遍工具）。少前者，反复挂起的通路没人停派；少后者，一次止损又烧一遍预算。
+    """
+    kind = classify_exception(ToolTimeoutError("工具墙钟到点"))
+
+    assert is_breaker_relevant(kind) is True
+    assert failure_group(kind) == "transport"
 
 
 def test_our_signal_wins_over_the_wrapper_but_not_over_the_fault_it_wraps() -> None:
