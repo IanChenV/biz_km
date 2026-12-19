@@ -2745,7 +2745,144 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
 - 那份 `ai-coding-engineering-governance` 的 skill 文件**来源未查**：它既不是路线的产物也不是
   本会话可见部分建的，本册不替它编理由，按在册项交还用户判定。
 
-## 开册时明确不写的东西
+## Agent 图的生产装配函数（2026-12-19，#23 的格 2）
+
+路线那句「`AgentNodes` 只在测试里构造过」到此有了一份反证物：`src/kb/services/agent/assembly.py`
+交出 `build_agent_nodes`，这张图从此在 `src/` 有一处可读的构造点。状态句：**`src/` 只增不改**——
+`api/**` 四份、`nodes.py`、`graph.py`、`gate.py`、Settings、迁移、`docs/api.md` 一字未动；
+**本格交出的仍是替身级**，且装配函数**零生产调用方**（下一格接 `api/chat.py` 才有读者）。
+
+### 1. 交付清单
+
+- **`src/kb/services/agent/assembly.py`**：一枚只关键字的装配函数。模块头五条口径各挡一种会写歪的
+  形状：① 收标量不收 `Settings`（分层闸，见第 4 槽第 2 条）；② 两枚时钟不是一枚；
+  ③ `breaker` 默认 `None` 且**本模块不构造**（每请求一枚熔断器永远跳不了闸，比没有更糟）；
+  ④ 观测五格由调用点传入、本模块只转发，其中 `on_drop` / `on_embed` **不进 `AgentNodes`**
+  而进 `kb_search` 的构造参数；⑤ 假网关只能经绝对模块路径接进来（定案 10/11 的 grep 面）。
+  另有一段单独写「`ActorContext` 为何在模块内部构造而不开放为参数」——开放那一格，就把「把请求
+  那枚已 commit + close 的 Session 递进答案线程」那条路重新打开了，而它在类型上完全合法。
+- **三枚工具全部注册**（`kb_search` / `expense_report` / `order_lookup`），不是模板那两枚。
+- **两条链逐字相同**：`decision_chain` 与 `generation_chain` 都是 `CallChain(model_chain(profile))`，
+  取向与 `services/generation/answer.py` 一致。在这里分成两条会造出一个没有出处的事实
+  （「决策可以不降级而答案降级」）。`retry` 同一条喂两链**并同样喂检索工具**——一次问答里
+  工具内的 RPC 与图内的 RPC 面对同一个上游，分两张表会漂。
+- **`tests/test_agent_assembly.py`**：八发点名——字段表逐个有点名、真实现按 `is` 判、
+  注册表按声明序点名、假网关走 AST import 集合（含「不构造 `ToolSpec` / `ResolvedTool`」那一支）、
+  四枚闸值无默认值且模块不读 Settings、`ActorContext` 内部构造且签名里没有 `actor` 位、
+  退路档位进链（含空的负对照）、观测缝转发到**两处**（节点三格 + 工具两格 + 熔断器两处同一枚）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 新文件：`uv run pytest tests/test_agent_assembly.py -q --no-cov` → **8 passed in 2.29s**。
+- 相邻八文件（分层、事务配额、文档对拍、评测分层、作业链闭合五道闸，加三份既有 `AgentNodes`
+  构造点与主链路）：
+  `uv run pytest tests/test_agent_layering.py tests/test_app.py tests/test_api_docs.py`
+  `tests/test_eval_layering.py tests/test_job_chain_closed.py tests/test_agent_graph.py`
+  `tests/test_agent_nodes.py tests/test_mainline_lite.py -q --no-cov` → **167 passed, 2 warnings in 19.17s**。
+  按规矩 24 三件事一起记：命令如上、**不带** `--cov`、范围只有这八份文件——换范围再换一个数，
+  这两条 warnings 因此不可与别的通互比。
+- 静态门：`ruff check` → All checks passed；`ruff format --check` → 2 files already formatted；
+  `uv run mypy` → **Success: no issues found in 203 source files**。改前 ruff 抓到三类，各是一次形状：
+  `assembly.py` 的 `TYPE_CHECKING` 块 **I001**（排序在类型检查块里同样生效）、测试文件两发 **E501**
+  （改法是抽内嵌 `modules_of` 与换行，不是放宽行长）、以及 **E731**（五枚 `lambda: None` 默认件
+  → `_sink()` 工厂，每调一次拿到一个新的闭包）。
+- `AgentNodes` 字段表现量：
+  `uv run python -c "from dataclasses import fields, MISSING; from kb.services.agent.nodes import AgentNodes; ..."`
+  → **total 20 / required 16 / defaulted 4**，默认那四枚逐字是 `breaker` / `on_call` / `on_answer` /
+  `on_trace`。锚因此**按字段表驱动**（`fields(nodes)` 分「必需且非 None」与「有默认且为 None」两支），
+  不写死枚数——加一格会红在「这一格没人认领」上，而不是红在一句需要重算的散文上。
+- 装配函数签名形状：`uv run python -c "import inspect; ..."` → **total 24 / keyword_only 24 /
+  required 18 / defaulted 6**，默认那六枚是 `breaker` 加观测五格。
+- 构造位前后：`grep -rn "AgentNodes(" src/ tests/ | wc -l` → **4**（`src/` 一处即本模块，
+  `tests/` 三处）；改前三处全在 `tests/`。
+- **零提交点且不在配额表里**：`grep -c "\.commit()" src/kb/services/agent/assembly.py` → **0**；
+  `tests/test_app.py::_COMMIT_QUOTA` 未登记本文件（`.get(relative, 0)` 因此恒 0）**且那发闸未红**——
+  这是规矩 5 那句「HTTP 侧恰好两处」在本格仍然成立的机器读数。
+- 零生产调用方：`grep -rn "build_agent_nodes" src/` → 只有定义与 `__all__` 两行，**零调用式命中**。
+- 身份闸只跑一次：`grep -rn "identity_offenders" src/` → 两文件，生产调用点是
+  `services/agent/tool.py` 里 `ToolSpec.__post_init__` **一处**（`gate.py` 那几行是定义、递归与
+  文档引用）。装配点因此**既没有绕过通路，也没有义务重跑它**——它构造三枚工具类时已经付了这笔钱。
+
+### 3. 基线读数
+
+**本格不取全库基线**（规矩 24 要独占工作树）。此刻工作树仍非独占，脏件三枚且没有一枚是本格造的：
+`AM .claude/skills/ai-coding-engineering-governance/SKILL.md`（来源未查，格 0+1 那节已登记）、
+` D docs/QA.md`（押到真语料那一格一起提交）、`?? docs/progress/测试用户.md`（未跟踪且含明文凭据，
+见第 5 槽最后一条）。基线数与全库那通 `make test` 一起留给文档闭环那一格现取。
+
+### 4. 本格写下又被现量否证的句子
+
+1. **「`AgentNodes` 的 18 格」**——现量 **20 枚字段**（16 必需 + 4 默认），而装配函数签名是 **24 枚
+   入参**。两张数不等是形状本身：`session` / `tenant_id` / `actor_user_id` / `request_id` 四格
+   折叠成一枚 `ActorContext`，`profile` 一格喂两件事（`token_budget` 与两条链），反向的
+   `on_drop` / `on_embed` 两格**不进字段表**。计划里那个数既不是字段数也不是入参数——
+   按它写断言当场就红。登记的是「计划给的数没有指明数的是什么」这一族。
+2. **「闸值一律从 `settings.agent_*` 读」在这一包里做不到**。`tests/test_agent_layering.py` 的
+   `_BANNED_PREFIXES` 含 `kb.core.config`，且它连 `TYPE_CHECKING` 块与相对 import 一起挡；
+   定案 8 的原话是「节点函数只能收已翻译好的标量与策略对象，翻译是 `llm/wiring.py` 的职责」。
+   处置不是放宽闸，也不是 duck-type 一枚 `settings` 参数（那是把闸降级成约定），而是
+   **本模块收四枚裸标量且不给默认值，Settings 那一读落到格 3 的 `api/chat.py`**——与
+   `processes/worker.py:build_handlers`「收三个标量而不是配置对象」一字同族。给默认值等于在这里
+   抄第二份出厂默认，Settings 改默认后静默不跟。
+3. **「全仓唯一一处完整 `AgentNodes` + `ToolRegistry` 构造」**——现量 **三处**，全在 `tests/`
+   （`test_agent_nodes.py` / `test_agent_graph.py` / `test_mainline_lite.py`）。更要紧的是**模板本身
+   不完整**：`test_mainline_lite.py` 的注册表只装两枚工具（无 `order_lookup`），照它抄会交出一张
+   少一条工具边的图，而「少注册一枚」在替身级**不红任何东西**——模型选不到它就等于它不存在。
+4. **「按 `isinstance`/模块归属判真实现」被换成按 `is` 判**。`time.monotonic` / `time.sleep` /
+   `random.random` 都是内置函数：`isinstance(x, type)` 判不出「是不是它」，而 C 实现的可调用对象
+   没有可靠的 `__module__` 可读。`is` 不但当场写得出来，还更硬——`lambda: time.monotonic()`
+   在「模块归属」那一判下可能蒙过去，在 `is` 下必红。
+5. **`ModelProfile.chat_token_budget` 不是构造字段**而是 `@property`
+   （`max_context_tokens - max_output_tokens`）。第一版夹具把它当字段传 ⇒ **6 failed / 2 passed**，
+   红话 `TypeError: ModelProfile.__init__() got an unexpected keyword argument 'chat_token_budget'`。
+   现在夹具喂那两枚真字段，断言用的 `token_budget` 恰好是它们的差额——顺带把「预算是派生量」
+   钉进了测试形状，而不是留在 `domain/model_profile.py` 的一句话里。
+6. **「断工具里装的是哪一枚」没有公开缝**：`ToolRegistry.__init__` 存的是
+   `ResolvedTool(tool.spec, tool.run)`，而 `ResolvedTool.__slots__ = ("_run", "spec")`——
+   **注册表不持有工具实例**。按 `nodes.registry.resolve("expense_report")._clock` 取值 ⇒
+   **3 failed**，红话 `AttributeError: 'ResolvedTool' object has no attribute '_clock'`。
+   唯一通路是绑定方法的 `__self__`（`_tool_of`）。这是注册表的形状而不是装配的缺陷
+   （节点只该拿到「名字认过之后的执行入口」），但它属于本仓那一族「**量具的坑**」：
+   写「断内部注入件」之前要先确认取法存在，否则红会指向被测量。
+7. **「时钟与 sleeper 换成真的」里的「时钟」是两枚**。节点那格是 `Callable[[], float]`
+   （`evaluate` / `reflow` 拿它做减法，`time.monotonic`）；两枚业务工具那格是
+   `Callable[[], datetime]`（`tools/period.py` 翻译 `current` 哨件，定案 12，`utc_now`）。
+   类型不同所以并不成一枚，但**危险的不是并不起来，而是用 `lambda: utc_now()` 包一层塞进节点格**：
+   它过 mypy 也过替身级，炸点在运行期第一次 `judge` 的减法上。故两枚各钉一处。
+8. **计划写「观测三格（`on_call` / `on_answer` / `on_trace`）」，要接的其实是五格**。
+   `on_drop` / `on_embed` 是 `KbSearchTool` 的构造参数，而 agent 路径的检索**发生在工具内部**——
+   不接的症状是「一次问答零条丢弃账」且零报错（`rules/evaluation.md` 那句「工具自己那几次检索
+   丢掉的引用在固定管线的账上不存在」今天第一次有了接得住它的地方）。另登记一处**没走的岔路**：
+   `services/qanswer/records.py` 那族 `QaSinks` **没有**扩 `on_trace`——它的 `as_kwargs()` 是摊给
+   `answer()` 的，多一格就让 `answer()` 收到一个它没有的关键字。装配点因此收五枚扁参数，
+   这是取舍不是漏抄。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **装配函数今天零生产调用方**（判据见第 2 槽）。所以 `resume/jd-match.md` 2.1 那句「今天答案是
+  **没接**」在本格结束时**仍然为真**，它要等格 3 把 `mode` 接进 `api/chat.py` 才翻面。本格把
+  「生产上那张图长什么样」从「代码里没有任何一处可读」变成「有一处」，**没有**把图接上流量。
+- **运行期那半道闸不在本格射程**：注册期身份闸由 `ToolSpec.__post_init__` 在装配那一刻兑现，
+  运行期参数闸（未知键 / 缺必填 / 类型不符 / enum 越界）住在 `ResolvedTool.call` → `spec.select`，
+  要真跑一轮图才有效。读数在格 3（替身级）与格 6（真环境档），**别把「三枚工具装上了」读成
+  「四道闸都在跑」**。
+- **两枚假网关仍在生产装配里**，且这是定案 11 的有意形状不是占位：`simulated=True` 写死在类里，
+  `business_data_simulated` 因此会跟着每一枚 agent 答案进 `degraded_codes`。真报销 / 订单系统
+  今天**没有通路**；换成真网关是**换掉整个类**，要连 `tools/mock.py` 那句口径一起判。
+- **`breaker` 恒 `None` 的连带**：agent 通路的上游失败保护今天是重试 + 降级链，**没有熔断**
+  （与固定管线一致，不是本格新引入的缺口）。要接就得接**进程级**那一枚，而 HTTP 侧至今没有
+  进程级熔断器（全仓唯一构造点在 `processes/worker.py`）——那是独立一格，别在格 3 顺手塞。
+- **本格读了四枚工具私有槽**（`_clock` / `_on_drop` / `_on_embed` / `_breaker`）。它是**替身级量具**
+  不是对外契约：哪天 `ResolvedTool` 或工具类的槽改名，红的是量具而不是装配。取法与理由已钉在
+  `_tool_of` 的 docstring 与那份模块头末段，动它要连那两段一起判。
+- **`rules/agent.md` 还没有「生产装配函数」那一节**：活文档按格走，本册先记账，文档闭环那一格
+  一次改口（同 `rules/http-entry.md` 补 `mode` 那一格、`rules/model-access.md` 补探针读数那一格）。
+- **`make test` 全库未跑**（只跑点名八文件 + 新文件），故本格只主张「这些文件绿 + lint/type 绿」，
+  不主张无回归。
+- **`docs/progress/测试用户.md` 仍未处置**：现量 `git status --short docs/progress/` 它是 `??`，
+  而 `.gitignore` 只列了 `面试.md`（判据 `git check-ignore -v docs/progress/测试用户.md` 退 1）。
+  那份文件含明文口令与一枚令牌，**本格不提交它也不替它加 ignore**（哪种处置都归用户裁定）；
+  在它有了落点之前，本册每一格提交都必须带显式 pathspec。
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。
 - 不写端点总数（步 Z 的口径）。
