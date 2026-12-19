@@ -152,7 +152,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     拼（`utf8mb4_0900_ai_ci` 折叠大小写与重音）。
 
 15. 要读「库里现在是什么」就必须 `FOR UPDATE` + `populate_existing`：identity map 命中时不覆盖
-    内存值，**锁挡得住「别人同时改」，挡不住「别人已经改完」**。
+    内存值，**锁挡得住「别人同时改」，挡不住「别人已经改完」**。**同族一条库侧事实**（2026-12-19 现量，
+    两档对照在 `tests/test_knowledge_bases_mysql.py::test_the_collision_recheck_runs_against_a_stale_snapshot`）：
+    REPEATABLE READ 的一致读视图冻在第一句**触表**一致读上，`select 1` 这一类不碰任何表的读
+    **建不出视图**；而唯一键冲突的检查读的是**最新**索引记录、不看快照。合起来的后果是
+    「INSERT 撞 1062 → 用普通读复核」这套补偿形状，在视图早于对手建立时**必然**复核到空——
+    那一句「挡不住别人已经改完」在写侧补偿路径上的代价是 500 而不是可分支的 409/200
+    （`services/knowledge_bases/writes.py` 口径四；改不改属独立一格）。
 
 16. 主体串只走 `acl/principals.py:principal_ref`，`acl_version` 与 `principals` 必须同批写入索引。
 
@@ -215,7 +221,8 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 **当前轮：P8 第一轮（进行中）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
-（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通。
+（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
+2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）。
 **逐格交付清单、基线数、判据读数、
 本步自己写下又被现量否证的假话，全部在 `docs/progress/p8-round1.md`**；已完成轮次索引在
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
@@ -225,20 +232,25 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 （不是反代，且挂载是 `KB_WEB_DIST` 的 opt-in，默认后端-only），工具链标准 Vite + npm。
 登录页已裁为**独立整屏 `/login`**（无注册入口）。七面（登录 / 外壳 / 问答 / **问答历史** / 知识库 /
 文档 / 授权）已交付到**替身级**——真浏览器与真进程栈的读数仍欠，见下。
-（**界面之外的两枚问答历史读端今天有真 MySQL 读数**：那是服务层直调，不经 HTTP，
-所以它不改变「界面只到替身级」这句话。）
+（**问答历史读端与知识库建档今天都有真 MySQL 读数**：两通都是服务层与 ORM 直调，不经 HTTP，
+所以它不改变「界面只到替身级」这句话，也不构成任何 `*_server.py` 档的读数。）
 「六面」那个词从 2026-12-18 起不再覆盖全表（多出来的一面有独立路由与独立端点，不是问答面的一格）：
 前六面的集合定义在 `docs/progress/p8-round1.md`「界面本体」一节（那里明写「六面齐」今天是**射程定义**
 而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
-- **真 MySQL 一档：问答历史已跑，知识库未跑**。`tests/test_api_qa_sessions_mysql.py` 十六发已在
-  主栈 scratch 库 `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）真跑通过，
-  逐格读数与被它否证的五条原话在 `docs/progress/p8-round1.md`「问答历史读端的真 MySQL 读数」一节。
-  仍欠的是步 A 那格（`tests/test_knowledge_bases_mysql.py` 十发只有替身级读数）。
-  **卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证两次）：
-  同一套前置（主栈 `kb-mysql` + 既有 scratch 库）足够跑知识库那一通；真卡点是**那一通没人跑**。
+- **真 MySQL 一档：问答历史与知识库两格已跑，`*_server.py` 那档另说**。两通都跑在主栈 scratch 库
+  `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）：
+  `tests/test_api_qa_sessions_mysql.py` 十六发、`tests/test_knowledge_bases_mysql.py` 十发，
+  逐格读数与被它们否证的句子分两节写在 `docs/progress/p8-round1.md`
+  （「问答历史读端的真 MySQL 读数」「知识库建档那十发的真 MySQL 读数」）。
+  知识库那一通交出一条**新的库侧事实**（进规矩 15）：一致读视图冻在第一句**触表**一致读上，
+  `select 1` 建不出视图——于是「撞键之后那次普通复核」在视图真冻住时必然看不见对手行。
+  **两通的卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证两次）：
+  同一套前置（主栈 `kb-mysql` + 既有 scratch 库 + 一枚口令）就够了，不需要 `make bootstrap`
+  也不需要起进程——真卡点一直是**那一通没人跑**，而这一个词从今天起只对 `*_server.py` 那一档成立
+  （它的前置是另一族：真 Milvus standalone，整链另需 RustFS 与百炼 key，对照表在 `rules/evaluation.md`）。
   主库 `kb`（`kb-mysql`）仍停在 `0001_initial`——**新建库要用户明说**，动主库也要。
   升库形状复核判据（换库名即复用；`alembic_version` 只有 `version_num` 一列，别顺手 `select table_name`）：
   `docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
@@ -257,7 +269,10 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **`feedback` 表零写者**；`REINDEX_ALL` 这个 kind 既无 handler 也无生产者。
 - **死锁整族只写判据未量交错**——**别读成「死锁已排除」**。
 
-容器在册：主栈 `kb-mysql` 现有四枚业务库 `kb`（停在 `0001_initial`，落后 head 四枚迁移）/ `kb_p7r2` /
-`kb_p7r3` / `kb_p7r4`；P6 的两枚 scratch 库已删（删库是用户动作），所以 P6 第四、五轮那批并发
+容器在册：主栈 `kb-mysql` 现有四枚业务库 `kb`（停在 `0001_initial`）/ `kb_p7r2` /
+`kb_p7r3` / `kb_p7r4`。**库与 head 的差距只写版本号、不写「落后 N 枚」**：head 现量
+`0007_auth_session`（判据 `ls migrations/versions/*.py | wc -l` → 7），而「落后几枚」每加一枚迁移就
+静默变旧一格且没有任何闸读它——2026-12-19 现量时本文件与 `rules/environment.md` 各写着一枚「四枚」。
+P6 的两枚 scratch 库已删（删库是用户动作），所以 P6 第四、五轮那批并发
 交错读数**今天不可复现**，引用它们只能按继承读数对待。判据与逐库 `alembic_version` 在
 `rules/environment.md` 与对应轮次台账。

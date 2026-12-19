@@ -8,9 +8,13 @@ r"""知识库读写通路在真 MySQL 8.4 上的读数（默认 skip）。
    此刻真的建出了什么：`uq_knowledge_base_tenant_slug` 的列序是 `(tenant_id, slug)`
    （规矩 14 那条键作用域在**这枚键**上第一次被库侧确认）、`slug` 上 `SUB_PART` 为空
    （索引没被截成前缀，「唯一」是全列唯一）、`status` 是 `enum('active','archived')` 而
-   **库侧没有默认值**（兜住建档的是 ORM 显式给值，省掉那一列的裸 INSERT 撞 1364——与
-   `department_membership.is_primary` 同一族），以及 `document.kb_id` 那条外键的
+   **DDL 里没有 DEFAULT 子句**（`column_default` 现量 `NULL`），以及 `document.kb_id` 那条外键的
    `DELETE_RULE` 真为 `RESTRICT`。
+   **但「省掉那一列的裸 INSERT 撞 1364」这句被现量否证**：NOT NULL 的 ENUM 列即便没有 DEFAULT
+   子句也有隐式默认 = 成员表第一个，那一发直接落成 `active` 且零 warning；撞 1364 的是同表里
+   省掉的 varchar 列 `slug`。与 `qa_message.role` 那一格同条库侧事实（`rules/http-entry.md`
+   「问答历史读端一族」末节）。兜住建档的仍然只有 `writes._insert_kb_row` 里那句显式给值，
+   但要说白：**库不拦这一格**。
 2. **折叠大小写**（R2）。列自己的 collation 就折叠，于是库里躺着一行 `HR` 时，按 `hr` 建的
    那一发在真库上走**预检命中 → already**，而同一发在 SQLite 上走**预检落空 → 插出第二行**。
    这是「替身级两行、生产一行」那一族的正面读数，且生产的形状**不是** 1062——折叠让预检代替
@@ -37,10 +41,17 @@ r"""知识库读写通路在真 MySQL 8.4 上的读数（默认 skip）。
 8. **归档不是删除，且库侧有兜底**（R8）。还有文档挂着时删库撞 1451：将来给知识库加删除通路，
    必须一起答「文档跟不跟着走」，那不是应用层判据而是物理约束。
 9. **旧读视图下的撞键复核**（R9）。`except IntegrityError` 之后那次 `_read_slug_occupant`
-   是**普通读**，而 REPEATABLE READ 的读视图在本事务第一句一致读时就建立了——
-   如果那一发的视图早于对手提交，复核会读到空，于是走「原样上抛换 500」而不是
-   `already` / `slug_taken`。这正是规矩 15 那句「锁挡得住别人同时改，挡不住别人已经改完」
-   的形状，也是本文件最可能红的一发。
+   是**普通读**，而 REPEATABLE READ 的读视图冻在本事务**第一句触表一致读**上——视图早于对手
+   提交时复核读到空，于是走「原样上抛换 500」而不是 `already` / `slug_taken`。**这是本文件
+   唯一一发把在册结论翻成产品发现的格子**：现量结局就是 1062 越出服务层，也就是
+   那一支在真并发下对外是 **500**（改不改属独立一格，本步只登记）。
+   连同「**`select 1` 不算第一句一致读**」这条一并钉住——它是本发第一版的原假设，被现量否证，
+   两档暖法各留一发读数当对照。这正是规矩 15 那句「锁挡得住别人同时改，挡不住别人已经改完」
+   在**写侧补偿路径**上的形状。
+10. **建档第一句角色闸的真库读数**（R10）。`require_knowledge_base_admin` 读的是窄列 +
+    `cast(..., String())`；把 `user.role` 涂脏后三种 reason 仍分得开。脏值的两种坏法在
+    `role` 上是**严格模式 1265 / 非严格静默空串**——默认那台库是严格模式，所以第一版那句
+    「涂脏即空串」当场红在写侧（改用非严格涂脏，并把 1265 本身钉成对照）。
 
 **本文件的破坏范围**：只在指定库上跑 `alembic upgrade head`（不 downgrade），删除范围
 **只有自己的租户**（`_TENANT = 990_114`；占用判据 `grep -rhn "^_TENANT = " tests/*.py |
@@ -76,7 +87,7 @@ from sqlalchemy.orm import Session
 
 import factories as f
 import kb.db.models  # noqa: F401  # 让 ORM 全表登记（本文件走 alembic 建表，不靠 create_all）
-from kb.core.errors import ConflictError, PermissionDeniedError
+from kb.core.errors import ConflictError, PermissionDeniedError, ValidationError
 from kb.db.models import KnowledgeBase, Tenant
 from kb.db.models.enums import KnowledgeBaseStatus, UserRole
 from kb.services.ingest.intake import accept_upload
@@ -348,11 +359,15 @@ def test_the_knowledge_base_table_landed_with_the_documented_key_set(
        的列宽帽恰好在 128——那句话的成立前提就是这条索引没被截。
     3. `name` / `slug` / `description` 三列的 collation 逐字是 `utf8mb4_0900_ai_ci`——
        R2 与 R4 的两条折叠结论全部挂在这一枚读数上，不是挂在 `utf8mb4` 这个名字上。
-    4. `status` 是 `enum('active','archived')` 而**库侧没有默认值**
-       （`column_default` 现量 `NULL`）。
-       兜住建档那一行的不是 DDL 而是 `writes._insert_kb_row` 里显式写的
-       `status=KnowledgeBaseStatus.ACTIVE`。省略该列的裸 INSERT 撞 1364——所以「`ARCHIVED`
-       从此有写者」这件事的地基在通路侧，任何绕过 ORM 的写都必须自带这一列。
+    4. `status` 是 `enum('active','archived')` 而 **DDL 里没有 DEFAULT 子句**
+       （`column_default` 现量 `NULL`）。兜住建档那一行的不是 DDL 而是
+       `writes._insert_kb_row` 里显式写的 `status=KnowledgeBaseStatus.ACTIVE`。
+       **但「省掉那一列的裸 INSERT 撞 1364」这句被现量否证**：NOT NULL 的 ENUM 列即便没有
+       DEFAULT 子句也有**隐式默认 = 成员表第一个**，那一发裸 INSERT 直接落成 `active`，
+       零 warning；同表里省略 varchar 列 `slug` 才撞 1364（两档各配一发对照）。
+       与 `qa_message.role` 那一格是同一条库侧事实（`rules/http-entry.md`
+       「问答历史读端一族」末节）。后果要说白：**库不拦这一格**，所以「`ARCHIVED` 从此有写者」
+       那句话的地基只在通路侧——绕过 ORM 的写会把「没填」与「填了 active」写成同一个形状。
     5. `document.kb_id` 那条外键的 `DELETE_RULE` 真为 **RESTRICT**（R8 的前提）。
 
     顺带一条与 `rules/migrations.md` 那批算术同族的读数：InnoDB 为**没有现成索引**的外键
@@ -400,14 +415,33 @@ def test_the_knowledge_base_table_landed_with_the_documented_key_set(
         "而 `writes._insert_kb_row` 只写着前者"
     )
     bare = book.make()
-    with pytest.raises(SQLAlchemyError) as refused:
-        bare.execute(
-            text("insert into knowledge_base (tenant_id, name, slug) values (:t, :n, :s)"),
-            {"t": _TENANT, "n": "无档状态", "s": "no-status"},
-        )
+    bare.execute(
+        text("insert into knowledge_base (tenant_id, name, slug) values (:t, :n, :s)"),
+        {"t": _TENANT, "n": "无档状态", "s": "no-status"},
+    )
+    landed = _rows(
+        bare,
+        "select cast(status as char) from knowledge_base "
+        "where tenant_id = :t and slug = :s",
+        t=_TENANT,
+        s="no-status",
+    )
     bare.rollback()
+    assert landed == [("active",)], (
+        f"省略 `status` 的裸 INSERT 落成了 {landed}：ENUM 的隐式默认不再是成员表第一个，"
+        "上面那句「库侧没有默认值」与 `qa_message.role` 那一格要一起重判"
+    )
+
+    omitted = book.make()
+    with pytest.raises(SQLAlchemyError) as refused:
+        omitted.execute(
+            text("insert into knowledge_base (tenant_id, name) values (:t, :n)"),
+            {"t": _TENANT, "n": "无标识"},
+        )
+    omitted.rollback()
     assert _errno(refused.value) == int(_MYSQL_NO_DEFAULT_CODE), (
-        f"省略 `status` 的裸 INSERT 没撞 1364 而是 {_errno(refused.value)}：{refused.value}"
+        f"省略 varchar 列 `slug` 没撞 1364 而是 {_errno(refused.value)}：那就不存在"
+        "「ENUM 有隐式默认、varchar 没有」这档差别，上面那条对照失去对象"
     )
 
     rules = _rows(
@@ -442,7 +476,10 @@ def test_a_mixed_case_slug_row_is_the_same_key_on_the_real_collation(
     3. **它不是 1062**：预检先命中，数据库根本没被问到。所以「替身级两行、真库报重复键」
        那句要改口成「替身级两行、真库 already / slug_taken」——报错那一支只在**绕过预检**时
        才可达（`_insert_kb_row` 的 `except IntegrityError` 护的是并发，不是大小写）。
-    4. 异名那一支走 409 `slug_taken`，两档分得开（口径三）。
+    4. 异名那一支走 409 `slug_taken`，两档分得开（口径三）。**但请求侧必须写小写**——
+       原先这一发拿 `slug="HR"` 去打撞号，现量拿回的是 `checked_kb_slug` 的 422 而不是 409，
+       于是那句「两档分得开」在 HTTP 面的射程比写下来时窄：折叠是**列**的性质，
+       大写是**入口**被收缩掉的一种写法（各配一发，共三档读数的分解见下面两段断言）。
 
     替身级那一侧不是推理：`tests/test_api_knowledge_bases.py` 的
     `test_the_stub_engine_does_not_fold_case_and_the_fold_needs_the_real_collation`
@@ -479,11 +516,27 @@ def test_a_mixed_case_slug_row_is_the_same_key_on_the_real_collation(
             tenant_id=_TENANT,
             actor_id=world.admin_id,
             name="第三个库",
-            slug="HR",  # pydantic 之前先到的服务层这一支走 checked_kb_slug
+            slug="hr",  # 小写：折叠由列的 collation 做，而不是由请求的写法做（见下那一发）
         )
     clash.rollback()
     assert _errno(raised.value) is None  # 不是驱动报错，是我方 409
     assert raised.value.detail["reason"] == "slug_taken", f"两档被合并了：{raised.value.detail}"
+
+    # 大写那一支**走不到撞号判定**：`checked_kb_slug` 在预检之前就拒了它。于是「同键」这件事
+    # 从 HTTP 面只能由小写写法抵达，服务层那句拒绝的理由（折叠让它是同一个键）因此不是
+    # 可观察行为而是**入口收缩**——本发把它钉成一个形状，免得下一位以为 409 有两条来路。
+    refused_case = book.make()
+    with pytest.raises(ValidationError) as upper:
+        create_knowledge_base(
+            refused_case,
+            tenant_id=_TENANT,
+            actor_id=world.admin_id,
+            name="第四个库",
+            slug="HR",
+        )
+    refused_case.rollback()
+    assert "小写" in str(upper.value), f"拒大写的理由句换了说法：{upper.value}"
+    assert _ids_of_slug(book.make(), "hr") == (stored,), "大写那一支照样落进了库（预检没挡住）"
 
 
 # ------------------------------------------------------------------ R3 NO PAD
@@ -522,18 +575,28 @@ def test_a_trailing_space_slug_is_a_different_key_because_the_collation_is_no_pa
     assert _ids_of_slug(probe, "hr") == (plain.knowledge_base_id,)
     assert _ids_of_slug(probe, "hr ") == (padded,)
 
-    # 派生支同样受这一条支配：`checked_kb_name` 的 strip 让「带尾空格的库名」与
-    # 「不带的」派生出同一个 slug，于是那一发落回 R2 的 already 而不是第二行。
-    spaced = create_knowledge_base(
-        probe,
-        tenant_id=_TENANT,
-        actor_id=world.admin_id,
-        name="  差旅手册  ",
-        slug="hr",
-    )
-    assert spaced.result.value == "slug_taken_or_already_marker"  # 占位，由现量替换
+    # 现量：带尾空格的**标识**写法被 `checked_kb_slug` 先 `strip()` 掉，于是它撞的是精确匹配的
+    # 那一行（`plain`）而**不是**库里真按 `'hr '` 存着的那一行（`padded`）——异名 ⇒ 409
+    # `slug_taken`。这一格此前写的是「落回 R2 的 already」，现量否证：already 只由**同名**产生，
+    # 而 `strip()` 修的是输入形状，不会把两个不同的库名折成同一个。
+    # 换句话说 `strip()` 挡住的坏法是「造出一行读不到的库」，不是「撞号会说成 already」。
+    spaced = book.make()
+    with pytest.raises(ConflictError) as refused_pad:
+        create_knowledge_base(
+            spaced,
+            tenant_id=_TENANT,
+            actor_id=world.admin_id,
+            name="  差旅手册  ",
+            slug="hr ",
+        )
+    assert refused_pad.value.detail["reason"] == "slug_taken", refused_pad.value.detail
+    spaced.rollback()
+    assert _ids_of_slug(book.make(), "hr") == (plain.knowledge_base_id,)
+    assert _ids_of_slug(book.make(), "hr ") == (padded,), "那一发 409 之后尾空格行变了"
 
-    _ = derive_kb_slug("hr ")
+    # 派生那一侧同形：`derive_kb_slug` 收尾时 `rstrip("-")`，尾空格翻成尾连字符再被剥掉，
+    # 所以「带尾空格的库名」与「不带的」派生串逐字相同——两档在键上是一个，不是两个。
+    assert derive_kb_slug("hr ") == derive_kb_slug("hr") == "hr"
 
 
 # ------------------------------------------------------------- R4 重音折叠与派生
@@ -556,7 +619,10 @@ def test_the_derived_slug_folds_accents_into_the_same_key(book: SessionBook) -> 
     world = _seed(book)
     assert derive_kb_slug("Café 手册") == "cafe"
     assert derive_kb_slug("café") == "cafe"
-    assert derive_kb_slug("报销 制度") == "kb-" + __import__("hashlib")  # 占位，见下
+    # 纯中文那一支走兜底串：`sha256(库名原文)[:12]` 加前缀，现量钉字面值（口径「不整洁不行」
+    # 的那一侧——它是 dedupe 键的一部分，换算法等于换键，必须让人看见）。
+    assert derive_kb_slug("报销 制度") == "kb-4cc054617598"
+    assert derive_kb_slug("差旅手册") == "kb-c93323bf7c22"
 
     stored = _seed_raw(book, name="Café 手册", slug="café")
     replay = _create(book, world.admin_id, name="Café 手册")
@@ -594,6 +660,8 @@ def test_releasing_a_savepoint_does_not_commit_on_the_real_engine(
     第二半走生产通路：`read_kb_row` 替身成永远回空 ⇒ 409 `kb_write_not_applied`，
     真库上那一行同样没落下，且**同一条会话之后还能用**（savepoint 回滚不毒化外层事务，
     而 `core/db_sync.py:get_session` 在异常路径上还要用它回滚）。
+    「还能用」这一格把第二发建档排在 monkeypatch 窗口**之外**——排在里面时它拿到的是第二次
+    `kb_write_not_applied`，于是这一发断的是替身的行为而不是会话的行为（现量否证见正文注释）。
     """
     world = _seed(book)
     session = book.make()
@@ -622,18 +690,23 @@ def test_releasing_a_savepoint_does_not_commit_on_the_real_engine(
             )
         assert raised.value.detail["reason"] == "kb_write_not_applied"
         assert _ids_of_slug(broken, "unseen") == (), "抛出点在 savepoint 之内，那一行仍该消失"
-        # 外层事务还能用：这一发证的是「409 之后 get_session 的 rollback 不是对空事务做的」
-        still_alive = create_knowledge_base(
-            broken,
-            tenant_id=_TENANT,
-            actor_id=monkey_patched.admin_id,
-            name="回读落空之后的一行",
-            slug="after-409",
-        )
-        assert still_alive.result.value == "created"
-        broken.rollback()
     finally:
         writes.read_kb_row = original  # type: ignore[assignment]
+
+    # 外层事务还能用：这一发证的是「409 之后 get_session 的 rollback 不是对空事务做的」。
+    # **必须排在替身窗口之外**——原先它写在窗口里面，于是 `read_kb_row` 仍回空，
+    # 那一发拿到的是第二次 `kb_write_not_applied`，「会话还能用」这件事压根没被读到
+    # （现量：`ConflictError: 知识库写入后回读为空`，2026-12-18）。
+    still_alive = create_knowledge_base(
+        broken,
+        tenant_id=_TENANT,
+        actor_id=monkey_patched.admin_id,
+        name="回读落空之后的一行",
+        slug="after-409",
+    )
+    assert still_alive.result.value == "created"
+    assert _ids_of_slug(broken, "after-409") == (still_alive.knowledge_base_id,)
+    broken.rollback()
 
     fresh = book.make()
     assert _ids_of_slug(fresh, "after-409") == (), "同会话里后一发的写没被回滚掉"
@@ -872,21 +945,37 @@ def test_deleting_a_library_with_documents_is_refused_by_the_database(
 def test_the_collision_recheck_runs_against_a_stale_snapshot(book: SessionBook) -> None:
     """撞键之后的那次复核读是**普通读**：旧读视图看不见刚提交的那一行，于是走 bare raise。
 
-    形状是这样：本会话的第一句一致读早于对手的提交 ⇒ 它的读视图**冻在提交前**。
+    形状是这样：本会话的第一句**触表**一致读早于对手的提交 ⇒ 读视图冻在提交前。
     预检读不到（旧视图）→ INSERT 撞 1062（重复键检查读的是**最新**索引记录，不是快照）
-    → `except IntegrityError` 里的 `_read_slug_occupant` 又是普通读（旧视图）→ 读到空
+    → `except IntegrityError` 里的 `_read_slug_occupant` 又是普通读（同一份旧视图）→ 读到空
     → 按口径四「一条都没读到 ⇒ 原样上抛换 500」。
 
-    这一族在替身级**结构性出不来**：SQLite 每语句起一个新事务，没有跨语句的一致读视图。
-    它是规矩 15 那句「锁挡得住别人同时改，挡不住别人已经改完」在**写侧补偿路径**上的形状，
-    也是本文件唯一一发可能把在册结论翻掉的格子——所以它按**假设**写：
+    本发带**两档暖视图手段的对照**，因为「怎么算第一句一致读」这件事今天只有现量能定：
 
-    **假设（跑之前）是** `already` / `slug_taken` 二选一，也就是复核真的读到那一行。
-    如果红的是 `IntegrityError` 逃出来，那么结论是：**口径四那一支在真并发下交的是 500
-    而不是 409/200**，处置有两条且都属独立一格（复核改锁定读 `FOR UPDATE`，
-    或在 `except IntegrityError` 之后重开读视图），本步只把读数与代价点名，不改实现。
+    1. `select 1` 那一档拿到的是 `already`——**它暖不出读视图**。这句否证本发第一版的原假设
+       （「视图冻在 `select 1` 那一句」）：不碰表的语句不建一致读视图，于是那一会话的预检读
+       发生在对手提交**之后**，看见的就是最新行。它留在本发里当对照，钉住「结论换档的原因是
+       暖法换了，不是世界变了」。
+    2. 触表且零命中那一档拿到的是**逃出服务层的 `IntegrityError`（1062）**——上面那条链条
+       逐字成立，`own_rows` 回空集是「视图真冻住」的直接证据（对手那行已提交，本会话仍看不见）。
+
+    所以本发现在真并发下交的是 **500 而不是 409/200**。处置有两条且都属独立一格
+    （复核改锁定读 `FOR UPDATE`，或在 `except IntegrityError` 之后重开读视图），
+    **本步只把读数与代价点名，不改实现**——登记见 `docs/progress/p8-round1.md`。
+
+    这一族在替身级**结构性出不来**：SQLite 每语句起一个新事务，没有跨语句的一致读视图。
+    它是规矩 15 那句「锁挡得住别人同时改，挡不住别人已经改完」在**写侧补偿路径**上的形状。
     """
     world = _seed(book)
+    statement = book.make()
+    statement.execute(text("select 1"))  # 第 1 档：不触表，据现量暖不出读视图
+    table = book.make()
+    # 第 2 档：真碰表且零命中，按 InnoDB 的说法才起一致读视图。
+    table.execute(
+        text("select id from knowledge_base where tenant_id = :t and slug = :s"),
+        {"t": _TENANT, "s": "travel"},
+    )
+
     rival = book.make()
     raced = create_knowledge_base(
         rival,
@@ -897,38 +986,58 @@ def test_the_collision_recheck_runs_against_a_stale_snapshot(book: SessionBook) 
     )
     rival.commit()
     assert raced.result.value == "created"
+    # 对手那一发真的落库了：否则下面的形状会被归因成「压根没撞键」而不是「复核读到旧快照」。
+    assert _ids_of_slug(book.make(), "travel") == (raced.knowledge_base_id,)
 
-    stale = book.make()
-    stale.execute(text("select 1"))  # 读视图在这一句建立，早于上面那次提交之后的一切
-    # 上面那句在 rival 提交**之后**执行，视图因此是新的——所以本发的交错这样造：
-    # 先开 A 的事务并读一次（视图冻在空账面），再由 B 建并提交，最后 A 提同一请求。
-    stale.rollback()
+    def shape_of(victim: Any) -> dict[str, object]:
+        """跑一发撞键建档，把结局摊成可比对的标量，两档都不许把细节留在异常里。"""
+        # 三枚键在两档都置齐：抛出来的那一档没有第二个 id，于是 `same_id` 记 None 而不是缺席——
+        # 键集不齐，两档的 dict 就没法逐字对拍，而「差在哪一格」正是这一发要说的话。
+        shape: dict[str, object] = {"outcome": "unset", "same_id": None, "own_rows": ()}
+        try:
+            again = create_knowledge_base(
+                victim,
+                tenant_id=_TENANT,
+                actor_id=world.admin_id,
+                name="差旅手册",
+                slug="travel",
+            )
+            # `already` 与 `created` 都走正常返回，只有 `result.value` 分得开；
+            # 上一版的捕获只记「没抛」，于是把两档压成一档，那条读数因此不可归因。
+            shape["outcome"] = again.result.value
+            shape["same_id"] = again.knowledge_base_id == raced.knowledge_base_id
+        except ConflictError as caught:
+            shape["outcome"] = f"conflict:{caught.detail.get('reason')}"
+        except SQLAlchemyError as caught:
+            shape["outcome"] = f"sqlalchemy:{type(caught).__name__}:{_errno(caught)}"
+        finally:
+            # 回滚之前读一眼：本会话眼里那一枚 slug 有几行（未提交的那行也算）。
+            # 回滚之后再读就退化成新会话那一档，两档合并就丢掉归因。
+            shape["own_rows"] = _ids_of_slug(victim, "travel")
+            victim.rollback()
+        return shape
 
-    victim = book.make()
-    victim.execute(text("select 1"))  # 视图：此刻 `travel` 还不存在
-    rival_two = book.make()
-    second = create_knowledge_base(
-        rival_two,
-        tenant_id=_TENANT,
-        actor_id=world.admin_id,
-        name="差旅手册",
-        slug="travel",
-    )
-    rival_two.commit()
-    assert second.result.value == "created", "上一发已经建出来了，本发的形状要重看"
+    statement_shape = shape_of(statement)
+    table_shape = shape_of(table)
 
-    with pytest.raises(ConflictError) as folded:
-        create_knowledge_base(
-            victim,
-            tenant_id=_TENANT,
-            actor_id=world.admin_id,
-            name="差旅手册",
-            slug="travel",
-        )
-    victim.rollback()
-    assert folded.value.detail.get("reason") == "slug_taken", (
-        f"复核那一次读落进了旧快照，本发交的是另一个形状：{folded.value.detail}"
-    )
+    # 第 1 档（对照）：`select 1` 不建读视图，于是预检读到最新行，走 ALREADY 且交回同一行 id。
+    assert statement_shape == {
+        "outcome": "already",
+        "same_id": True,
+        "own_rows": (raced.knowledge_base_id,),
+    }
+    # 第 2 档（发现）：视图真冻住时，`own_rows` 回空集——已提交的对手行对本会话不可见；
+    # 而结局是 `IntegrityError` 越出服务层，也就是口径四那一支在并发下交 500。
+    assert table_shape == {
+        "outcome": f"sqlalchemy:IntegrityError:{_MYSQL_DUPLICATE_CODE}",
+        "same_id": None,
+        "own_rows": (),
+    }
+    # 抛出那一档没留下半行：撞键 INSERT 随 savepoint 回滚，库里仍是对手那一枚。
+    assert _ids_of_slug(book.make(), "travel") == (raced.knowledge_base_id,)
+
+
+# ------------------------------------------------------------ R10 建档第一句的角色闸
 
 
 def test_the_role_gate_reads_the_dirty_column_through_a_cast(book: SessionBook) -> None:
@@ -937,7 +1046,7 @@ def test_the_role_gate_reads_the_dirty_column_through_a_cast(book: SessionBook) 
     这一发不属于知识库那四枚端点本身，但它挂在本文件是因为它是**建档的第一句**：
     `require_knowledge_base_admin` → `_require_role` 读的是窄列 + `cast(..., String())`，
     名册 R7 在 `require_roster_admin` 上量过那条 CAST 在真库上回空串，
-    本格补的是**第五枚闸**那条通路：脏 role 的人不该因为枚举静默而拿到放行集。
+    本格补的是 `require_knowledge_base_admin` 那条通路：脏 role 的人不该因为枚举静默而拿到放行集。
     """
     world = _seed(book)
     probe = book.make()
@@ -946,11 +1055,34 @@ def test_the_role_gate_reads_the_dirty_column_through_a_cast(book: SessionBook) 
     member = f.make_user(probe, tenant_row, "member-dirty", role=UserRole.MEMBER)
     probe.commit()
     member_id = int(member.id)
+
+    # 先量**严格模式**那一侧：成员外的 `role` 撞 1265，写不进去（现量：1265 Data truncated
+    # for column 'role'）。所以「脏 role」这个现场在默认部署上是非严格那台库的形状，本发的
+    # 涂脏必须换会话模式，与 R6 的 `knowledge_base.status` 同一族、同一处方。
+    strict = book.make()
+    with pytest.raises(SQLAlchemyError) as refused_write:
+        strict.execute(
+            text("update user set role = :r where id = :i"), {"r": "founder", "i": member_id}
+        )
+    strict.rollback()
+    assert _errno(refused_write.value) == int(_MYSQL_TRUNCATION_CODE), (
+        f"严格模式下脏 role 没撞 1265 而是 {_errno(refused_write.value)}：本列不是这一族，"
+        "下面那条对照失去对象"
+    )
+
     poison = book.make()
+    poison.execute(text(f"set session sql_mode = '{_LENIENT_MODE}'"))
     poison.execute(
         text("update user set role = :r where id = :i"), {"r": "founder", "i": member_id}
     )
     poison.commit()
+
+    # 会话变量活不过提交，回读排在新会话里：判据是「库里此刻是什么」
+    assert _rows(
+        book.make(),
+        "select cast(role as char) from user where id = :i",
+        i=member_id,
+    ) == [("",)], "脏 role 在非严格库上没有折成空串，闸那一档的输入形状要重判"
 
     session = book.make()
     with pytest.raises(PermissionDeniedError) as refused:

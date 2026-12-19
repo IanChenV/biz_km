@@ -1570,7 +1570,13 @@ curl -si -X POST localhost:8000/v1/knowledge-bases \
 - **INSERT 包 `begin_nested()`，撞键后复核再判**。差别来自「数据库挡不挡得住」而不来自风格：
   `knowledge_base` 上**真有** `uq_knowledge_base_tenant_slug`，而那次判定与 INSERT 之间一定有一道缝。
   复核读到的那行同名 ⇒ 并发跑赢，按 `already` 收；异名 ⇒ 409；**一条都没读到 ⇒ 原样上抛换 500**——
-  那是没预料到的约束（外键、schema 漂了），粉成幂等成功是规矩 12 的反面。复核那一读**不看
+  那是没预料到的约束（外键、schema 漂了），粉成幂等成功是规矩 12 的反面。
+  **2026-12-19 收窄这一句：「一条都没读到」不止长在「没预料到的约束」那一支上**。复核是**普通读**，
+  而 REPEATABLE READ 的读视图冻在本事务第一句**触表**一致读上，唯一键冲突的检查却读最新索引记录、
+  不看快照——所以对手那行已经提交时，本发照样撞 1062 而复核读到空，对外就是 **500**
+  （现量两档对照在 `tests/test_knowledge_bases_mysql.py::test_the_collision_recheck_runs_against_a_stale_snapshot`，
+  登记在当前轮台账「知识库建档那十发的真 MySQL 读数」一节；本步只登记结局，改不改属独立一格）。
+  复核那一读**不看
   `deleted_at`**（唯一键本身不看它，闭眼就会「撞了键却说不出撞了谁」），与前面两读故意不同形。
   **回读判定包在同一枚 savepoint 之内**，不是排在它后面：pysqlite 在驱动尚未为写语句真 BEGIN 时
   把 `SAVEPOINT` 当作 `BEGIN`，于是正常退出时那句 `RELEASE` 就是提交，写在后面的 409 会指着一条

@@ -947,6 +947,9 @@
 
 - **真 MySQL 那十发未跑**。前置：Docker Desktop 在跑 + 一台升到 head 的库，而**新建库要用户明说**
   （主库 `kb` 停在 `0001_initial`，落后 head 四枚迁移）。
+  **【2026-12-19 销账】**那十发已在主栈既有 scratch 库 `kb_p7r3` 跑通（**不需要新建库**——本节写下的
+  那句前置被现量否证第二次），读数与它否证的八条原话在本册「知识库建档那十发的真 MySQL 读数」一节；
+  本小节下面那句「R5 至今仍是推的」同时失效，R5 已有库侧读数。
 - **R5 那一发同时兜着一句仍未证的推论**：`test_releasing_a_savepoint_does_not_commit_on_the_real_engine`
   证的是「MySQL 侧 `RELEASE` 不提交」。它**没跑过**，所以那句至今仍是按 pymysql autocommit
   语义**推的**，不是量过的。本节那张表只替 SQLite 一侧拿到了读数。
@@ -2290,6 +2293,218 @@ warnings 按规矩 24 只作登记不作证据，且**带三件事**：本通是
   登记在此免得活文档里出现一张没有消费方的表。
 - 前端产物 JS gzip **341.38 kB**（本步现量，`make frontend-build`），仍超 app 页 300 kB 预算；
   本格未拆也未量新增量（只改注释，构建产物字节数与上一格同一形状）。
+
+## 知识库建档那十发的真 MySQL 读数（2026-12-19，#21）
+
+承「知识库替身级 HTTP 面与 savepoint 边界的读数」第 5 槽欠的那一档，原话是「真 MySQL 那十发未跑」。
+本步零 `src/` 改动：交付的是那一档读数，外加它否证的八处原话（第 4 槽）和一处**把在册结论翻成
+产品发现**的格子（R9）。SQLite 结构性给不出这十族的读数——ENUM 落库存什么、collation 怎么折、
+`RELEASE SAVEPOINT` 到底提没提交、读视图冻在哪一刻。
+状态句：**替身级 + 真 MySQL 两档已跑，不经 HTTP**（真库那一档直调服务层与 ORM）；
+真进程与真浏览器仍欠（#11）。
+
+### 1. 交付清单
+
+- **`tests/test_knowledge_bases_mysql.py`（改，969 → 1098 行；`def test_` 10 发，`+213 −81`）**：
+  第一版是 R1–R9 九族，现量后长成 R1–R10 十族。新增/补实的是四块：
+  **R10**（建档第一句的角色闸 `require_knowledge_base_admin`，此前只在替身级演过）、
+  **R9 的两档暖法对照**（第一版只有一种暖法，而它恰好是建不出读视图的那一种）、
+  **R6 的重放格**（同一发 PUT 再交一次 ⇒ `unchanged`，判据是三格逐个比而不是 rowcount）、
+  **R8 的空库对照**（RESTRICT 只在有子行时咬，删空库是**成功**的）。
+  模块 docstring 十条与正文逐条对齐（此前 R9 / R10 两句与实测不一致，且缺一枚 R10 的小节分隔头）。
+- **`CLAUDE.md` 四处**（判据 `git diff --stat CLAUDE.md`）：「现状」首格从「问答历史已跑，知识库未跑」
+  改成「两格已跑，`*_server.py` 那档另说」并点名两份测试与两节台账名，那句「真卡点是那一通没人跑」
+  从此只对 `*_server.py` 成立；「现状」那句 parenthetical（只有问答历史有真库读数）改成两族；
+  **规矩 15** 补一条同族库侧事实（读视图冻在第一句**触表**一致读上、重复键检查不看快照、
+  写侧补偿路径的代价是 500 而不是 409/200）；「容器在册」那句「落后 head 四枚迁移」换掉（见第 4 槽末尾）。
+- **`.claude/rules/ingest.md`「闸门次序」那条 dated 收窄**：原句「一致读视图在事务第一句
+  **普通读**时建立」里的「普通读」被现量窄了一档——必须触表。排序结论不受影响，
+  所以走 dated 注而不是重写。
+- **`docs/api.md`「建档」那一节的闸门散文补一条 dated 收窄**：原句把「复核一条都没读到 ⇒ 原样上抛换
+  500」只挂在「没预料到的约束（外键、schema 漂了）」上——现量说那一支还有第二条通路（视图冻结 +
+  对手已提交），所以那句话要连着新事实读。
+- **`README.md` 能力表那一行**：知识库读写四枚的状态词从「已交付」升「已真跑」，
+  并把「那一档真库未跑」那句假话换成分层描述（替身级 + 真 MySQL 8.4 十发，不经 HTTP）。
+- **`docs/progress.md` 索引行**：追加本格的 dated 段，并把上一格那句未验项「知识库那十发仍未跑」
+  就地销账；行数级别换成新读数 + 判据。
+- **`.claude/rules/environment.md`「运维账」那一格**：一句从 P6 起就静默变旧的计数句就地换掉
+  （见下面第 4 槽末尾那条）。
+
+### 2. 判据与现量（每条都跑过）
+
+跑法（口令取法见 `.claude/rules/environment.md`；**不建库也不删库**，夹具只做 `alembic upgrade head`，
+已在 head 即空转；删除范围只有自己的 `_TENANT = 990_114`）：
+
+    RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p7r3 \
+      uv run pytest tests/test_knowledge_bases_mysql.py -q --no-cov -rs
+
+读数：**10 passed in 2.34s**（本机两通 2.28s / 2.34s，按规矩 24 秒数不作证据）。发数判据
+`grep -c '^def test_' tests/test_knowledge_bases_mysql.py` → 10。
+
+库侧现量：服务端 **8.4.13**；`kb_p7r3.alembic_version` = **`0007_auth_session`**（= head）；
+schema 默认 collation **`utf8mb4_0900_ai_ci`**；`@@sql_mode` **含 `STRICT_TRANS_TABLES`**——
+R6 与 R10 那两发的 1265 那一支正是它给的。
+
+两条负对照（同一条命令换前置）：
+
+| 档 | 读数 |
+|---|---|
+| 不带 `RUN_INTEGRATION` | `1 skipped`，理由把那两样前置写全（`tests/test_knowledge_bases_mysql.py` 的模块级 skip） |
+| `MYSQL_PORT=1`（配了但连不上） | **10 errors 而非 skip**——门控只判「配了没有」，不判「连上没有」 |
+
+**判据本身跑错的一发（本册第二次同族，所以升成通用一句）**：我第一版把库级 collation 写成
+`select table_schema, column_name, table_collation from information_schema.schemata`，退
+**1054 Unknown column**——库的 collation 住在 `schemata.default_collation_name`，而
+`table_collation` 是 `tables` 的列。上一格「问答历史读端的真 MySQL 读数」第 2 槽记的是
+`alembic_version` 上猜列名那一发，**两个时点两次同族**，处方统一成一句：
+**读 `information_schema` 之前先 `show columns`，不许按表名猜列名。**
+
+逐族读数（每族右边写「为什么替身级出不来」）：
+
+- **R1 库形状**：`information_schema` 现量的索引集合按名字钉死（`PRIMARY`、
+  `uq_knowledge_base_tenant_slug`、`ix_knowledge_base_tenant_id`、`ix_knowledge_base_owner_id`、
+  `fk_knowledge_base_created_by_user`、`fk_knowledge_base_profile_id_model_profile`；
+  判据是那一发的集合等值断言，不是枚数），
+  唯一键列序是 `(tenant_id, slug)`（规矩 14 的键作用域第一次被**库侧**确认），
+  `sub_part` 逐列为空（`slug` 没被截成前缀索引，「唯一」是全列唯一），
+  `name` / `slug` / `description` 三列 collation 均 `utf8mb4_0900_ai_ci`，
+  `status` = `enum('active','archived')` 且 `column_default` 现量 `NULL`（**不等于「这列没有默认值」**，
+  见第 4 槽第 1 条），`document.kb_id` 那条外键 `DELETE_RULE` = `RESTRICT`。
+  外键**不必然带来一枚新索引**：InnoDB 只为没有现成索引的外键列自动建支撑件（这里 `created_by`
+  与 `profile_id` 各一枚），已声明 `index=True` 的 `owner_id` 直接复用 `ix_knowledge_base_owner_id`
+  ——所以「表上有没有覆盖那一列的索引」不能按外键条数推。
+  *替身级出不来：SQLite 那侧 `status` 是带 CHECK 的 VARCHAR，压根没有 ENUM 语义。*
+- **R2 折叠大小写**：库存 `HR` 再按 `hr` 建档 ⇒ **预检命中走 `already`**，回执 slug 回的是
+  **库里那一行的 `HR`** 而不是请求串；`where slug='hr'` 只回一行。异名同键 ⇒ 409 `slug_taken`。
+  而请求侧直接交 `slug="HR"` 是 **422**（`checked_kb_slug` 那句「必须是小写」），不是 409。
+  *SQLite 上同一发走「预检落空 → 插出第二行」——「替身级两行、生产一行」那一族的正面读数。*
+- **R3 NO PAD**：`'hr'` 与 `'hr '` 是**两个键值、两行并存**（唯一键挡不住它们），
+  而 `where slug='hr'` 只回**不带**空格那一行——先落库的 `'hr '` 那一行对 slug 等值读**永久隐身**
+  （HTTP 面的列表按数值 id 读得到它，重放判定看不见它；下场是「界面上两个同名库，只有一个能被标识找到」）。
+  `slug="hr "` 配名「  差旅手册  」⇒ 409 `slug_taken`（不是 `already`）：机制是 `checked_kb_slug`
+  先 `strip()` 掉尾空格，于是那一发撞上的是**精确匹配**的 `plain` 行而非库里真存着 `'hr '` 的那一行，
+  而两行的库名不同 ⇒ `slug_taken`。**`already` 只由同名产生**，`strip()` 修的是输入形状，
+  它不会把两个不同的库名折成同一个。
+  `derive_kb_slug("hr ") == derive_kb_slug("hr") == "hr"`。
+  这一发把 `checked_kb_name` / `checked_kb_slug` 里那句 `strip()` 从「整洁」改成**承重**：
+  不 strip 就造出一行谁也按 slug 改不了的库。*（`user.username` 上先量过，见 `tests/test_auth_mysql.py`；
+`slug` 这一列是第一次。）*
+- **R4 重音折叠与派生**：`derive_kb_slug("Café 手册") == "cafe"`、`derive_kb_slug("café") == "cafe"`
+  —— NFKD 剥组合记号那条理由句「`utf8mb4_0900_ai_ci` 恰好也折叠重音」第一次在 `knowledge_base` 上量到。
+  库存 `café` + 只交名字 ⇒ `already`，回执 slug 是库里的 `café`。两枚中文 fallback 字面值钉死：
+  `kb-4cc054617598`（「报销 制度」）/ `kb-c93323bf7c22`（「差旅手册」）。
+- **R5 savepoint**：savepoint 内插入 + 外层 rollback ⇒ 真 MySQL 上**零行**（`RELEASE SAVEPOINT` 不是提交）；
+  把 `read_kb_row` stub 成 `None` ⇒ 409 `kb_write_not_applied` **且那一行也不在库里**。
+  同一形状在 pysqlite 上是提交（台账「知识库替身级 HTTP 面与 savepoint 边界的读数」现量），
+  所以 `writes.py` 那处修法修的是**两引擎同形**，不是「生产出过假回执」。
+- **R6 归档落进真 ENUM + 脏值两种坏法**：`update_knowledge_base(status="archived")` 之后
+  `cast(status as char)` 逐字回 `archived`；同一发 PUT 重交 ⇒ `unchanged`。
+  成员外的值（哨兵串 `vanished`）在严格模式下 **1265**，且被拒的写入**没动那一列**；
+  摘掉 `STRICT_TRANS_TABLES` 后同一句**静默折成空串**，`_require_writable_kb` 因此走进
+  `unrecognized_status` 那一支（fail-closed，不是放行）。
+  附带一条通路事实：`NullPool` 下会话变量活不过提交，所以判据只能建在「值已落库」而不是
+  「我的会话还松着」。*这一列是脏枚举那族的**第三枚**（`ingest_job.status` / `user.role` / 本列）。*
+- **R7 归档挡上传排在碰存储之前**：归档库的 `accept_upload` ⇒ 409 且 `detail.status == "archived"`、
+  **不含 `reason` 键**——这条区分证的是「真 ENUM 上那条 CAST 回的是成员名而不是序号」，
+  回序号会一路走成 R6 那一支，对外同一枚 409 而 reason 不同。
+  对象存储 recorder 的 `touched` **为空**（一个字节都没写进桶里，不留「库里没文档而桶里有原件」的孤儿），
+  active 对照那一支走到 `put_object` 才炸；rollback 后 `document` 行数 **0**。
+- **R8 归档不是删除**：库里挂着文档时 `delete from knowledge_base` 撞 **1451**（物理约束比应用层
+  判据更早说话）；删**空**库是**成功**的。合起来是本格最有运营含义的一句：
+  「将来顺手加一枚 DELETE」的下场是**对空库悄悄生效、对有库报错**，两种坏法在界面上长成同一句话。
+- **R9 旧读视图下的撞键复核（本步唯一一发把在册结论翻成产品发现的格子）**：
+  `except IntegrityError` 之后那次 `_read_slug_occupant` 是普通读，而读视图冻在本事务
+  **第一句触表一致读**上。两档暖法各留一发，同一份世界、同一个对手会话在既定时刻提交：
+
+  | 进建档之前的暖法 | 结局 | 复核看得见对手行 | 本会话自己的行 |
+  |---|---|---|---|
+  | `select 1`（不触表） | `already` | 是（`same_id` 为真） | 1 行 |
+  | 一发零命中的 `select id from knowledge_base …`（触表） | 裸 `IntegrityError: 1062` 越出服务层 | 否 | **0 行** |
+
+  第二档就是产品发现：**视图冻结后撞键复核结构上是瞎的**，那一支在真并发下对外是 **500**
+  （`core/errors.py` 只映射 `AppError`，1062 不在其中）。改不改属独立一格，本步只登记。
+  这是规矩 15 那句「锁挡得住别人同时改，挡不住别人已经改完」在**写侧补偿路径**上的形状。
+- **R10 角色闸**：`require_knowledge_base_admin` 读窄列 + `cast(..., String())`，把 `user.role`
+  涂成成员外（非严格那一档）之后三种 `reason` 仍分得开——`cast` 在真 ENUM 上没有把脏值洗成合法档。
+
+### 3. 基线读数（`make test-cov`，终树，独占）
+
+    uv run pytest --cov=src/kb --cov-report=term-missing -q
+
+**6315 passed / 28 skipped / 139 warnings；`TOTAL 15964 358 98%`；167.36s**。
+warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--cov`）、范围 = 全库、
+哨兵 = `-rs` 摘要里本模块那一行点名 `tests/test_knowledge_bases_mysql.py`（默认档它只贡献 1 个 skip）。
+与上一格（问答历史那档）的基线**逐字相同**（6315 / 28 / 139 / 15964 358 98%）——本步没动 `src/`，
+只在默认 skip 的测试模块与七份 markdown 里落字，coverage 行表因此不错位；
+秒数从 198.77s 变 167.36s 按规矩 24 既不作回归证据、也不作加速证据。
+
+**独占性是取了两通才拿到的，过程如实登记**。第一通跑在文档改动尚未落完时：跑前 `git status
+--porcelain` 只有测试模块那一枚，跑完多出三通 md，读数同上 in 171.17s。它与终树那一通逐字相同，
+但**「两通一样」不构成对「基线数那一通要独占工作树」的豁免**——那一通只能解释「md 不可能让行表错位」，
+不能证明树干净。登记的是第二通：开跑前七份 md 已就位（只有本槽的措辞是跑后补的，散文不进行表），
+跑前跑后 `git status --porcelain` 逐字一致（判据 `diff /tmp/快照 <(git status --porcelain)` → 空输出）。
+处方因此不是「改 md 不算动树」，而是**把文档改动排在取数之前**。
+下一格若要拿 6315 当对照，请按上面那条命令在自己那一通重取，不要复用本格的数。
+另记一条容易读错的形状：`-rs` 摘要只有 **27 行**而汇总是 **28 skipped**——其中一行的方括号乘数是
+`[2]`。数 skip 要连乘数一起看（判据 `grep -o 'SKIPPED \[[0-9]*\]' | sort | uniq -c`）。
+
+### 4. 本步写下又被现量否证的句子
+
+八条，按「写它的那一刻有多合理」排序，不按发现顺序：
+
+1. **R1「省掉 `status` 的裸 INSERT 撞 1364」**——没撞。NOT NULL 的 ENUM 即便没有 DEFAULT 子句也有
+   **隐式默认 = 成员表第一个**，那一发直接落成 `active` 且**零 warning**；撞 1364 的是同表里
+   被省掉的 varchar 列 `slug`。与 `qa_message.role` 那一格是同一条库侧事实（`rules/http-entry.md`
+   「问答历史读端一族」末节）。兜住建档的仍然只有 `writes._insert_kb_row` 里那句显式给值，
+   但要说白：**库不拦这一格**。
+2. **R9「读视图冻在事务第一句一致读上」→ 必须触表**。`select 1` 建不出读视图，所以第一版那句
+   在本发**恰好**是错的：暖法选了 `select 1`，视图没冻住，撞键复核看得见对手行，于是 R9 在
+   「该证瞎的那一格」上拿到了反的读数。同一条否证打在 `.claude/rules/ingest.md`「闸门次序」那句
+   「第一句**普通读**」上（已 dated 收窄）。
+3. **R9「这一发最可能红」押错了对象**。押的是并发交错本身，红的是暖法选择。教训通用：
+   造「旧快照」这类现场时，**要让哪条读变瞎**必须先单独证一次，不能靠顺带。
+4. **R2「预检那一档与撞键那一档分得开」写得像两档都会跑到**。真库上折叠让预检**代替**了库报错，
+   1062 那一族在 R2 根本不出现——它只在 R9（视图冻结）时才露面。两句话的射程不同，得说清。
+5. **R3 那句「尾部空格那一发落回 `already`」**——方向反了：`'hr '` 与 `'hr'` 是两个键值并存，
+   实际落 `slug_taken`；落回 `already` 的是 R2 的折叠大小写那一族。
+6. **R4 的占位断言 `== "kb-" + __import__("hashlib")`** 是写的时候省事，`TypeError` 当场抓住
+   （`can only concatenate str (not "module") to str`）。两枚中文 fallback 字面值现已钉死，
+   按规矩 17 那一族处理：重抄的是**现量值**，因为这两串是算法输出而不是人定的口径。
+7. **R5「409 之后那个会话仍可建档」断在了 monkeypatch 窗口里**，拿到的是被 stub 成 `None` 的
+   `read_kb_row`（所以是 `kb_write_not_applied`）。把那一发挪出窗口（slug `after-409`）之后
+   才是原句的本意：`created`，且回滚对新会话不可见。
+8. **R10「把 `user.role` 涂脏即得空串」**——默认那台库是严格模式，写侧当场 **1265**；
+   改成非严格涂脏才拿到空串，并把 1265 本身钉成对照。第一版的失败行直接指向
+   `Data truncated for column 'role'`，那是本格最干净的一次红话。
+
+**另：本步顺手抓到的一处静默变旧（不是本步写下的句子，所以不进上面八条）**。取库侧现量时顺手读
+`migrations/versions/` 的枚数，发现 `CLAUDE.md`「容器在册」与 `.claude/rules/environment.md`「运维账」
+各写着「主栈 `kb` 库落后 head **四枚**迁移」，而差的是**六枚**（`0001_initial` → head
+`0007_auth_session`，判据 `ls migrations/versions/*.py | wc -l` → 7）。那句在 P6 那格写下时是对的
+（当时 head 是 `0005`），此后每加一枚迁移它就静默旧一格，且没有任何闸读它——
+`tests/test_api_docs.py` 那族文档门禁管的是路由树与错误码，不管散文里的算术。
+处方按本册既有口径统一成一句：**差距只写版本号 + 判据，不写「落后 N 枚」**。
+同族的另一枚先例是本格第 2 槽那句「按表名猜列名」——**两格内两次**，所以也升成了通用一句。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **R9 的两种处置都没做**：复核改成 `FOR UPDATE` + `populate_existing`，或把那一支换成读提交档。
+  本步只登记结局，不判「该改」——改法要连「预检与复核谁承重」一起重看，那是独立一格。
+- **「对外是 500」是推理而不是读数**：本档十发全部直调服务层与 ORM，没有一发经 `TestClient`，
+  所以没有量到过 HTTP 状态码。那句靠的是 `core/errors.py` 只映射 `AppError` 这条既有事实。
+- **两档是串行制造的旧视图，不是真并发交错**：对手会话在既定时刻提交。死锁整族仍只写判据未量
+  交错（F 组），**别读成「并发已排除」**。
+- **主库 `kb`（`kb-mysql`）仍停 `0001_initial`**，落后 head；升它或新建库都是用户动作。
+  一次性隔离栈 `kbp8w-mysql`（映射 `13348`）的 `kb` 现量已在 head，但本档**没指它**——
+  两档同一份判据、两个连接串，换库复跑尚未做过。
+- **生产 `sql_mode` 未验**：R6 / R10 的两档坏法是在测试库的会话上 `set session` 造出来的，
+  不是从任何部署配置读到的；`core/config.py` 里也没有 `sql_mode` 通路。换部署侧口径时这两族结论
+  一起失效（`rules/migrations.md` 的既有口径）。
+- **`*_mysql.py` 不进任何名单**：本仓没有 CI，删光这一族不会让 `make test` 变红。规矩 24 那句
+  「skip 是静默的」在这一族上双重成立——既默认 skip，又没人跑。
+- **本档射程只有 `knowledge_base` 与其外键两端**：`document` / `chunk` 那一族的真库形状不在这里，
+  文档侧的库侧读数仍住在 P6 各格与 `tests/test_documents_flow_server.py`。
 
 ## 开册时明确不写的东西
 

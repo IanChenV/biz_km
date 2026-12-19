@@ -95,7 +95,7 @@
 | 两档端到端串链（引导 → 登录 → 名册 → 四跳 → 授权 → 召回 → 停权 / 登出 / 撤权） | 已真跑 | Lite 八发 + 四样齐真栈四发（真 MySQL 8.4 / RustFS / Milvus standalone / 百炼 embedding），**两档共用一份判据却不互为见证**：真库上 `ondelete="CASCADE"` 会掩盖清理件漏掉的那张表（跳过 `user_session` 照旧绿），而 Lite 档不走那个清理件、没有对照 | `docs/progress/p7-round2.md`（步 E'） |
 | 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
 | CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
-| 知识库读写四枚（`POST\|GET /v1/knowledge-bases` 等） | 已交付 | 替身级 + 真 MySQL（`docs/progress/p8-round1.md` 步 A 的替身级档；**那一档真库未跑**，前置与问答历史同批） | `docs/progress/p8-round1.md`（步 A、步 A-4） |
+| 知识库读写四枚（`POST\|GET /v1/knowledge-bases` 等） | 已真跑 | 替身级 + 真 MySQL 8.4 十发（**不经 HTTP**：真库那一档直调服务层与 ORM）；那一通把「撞键复核」一格读成产品发现，见台账「R9」那一组 | `docs/progress/p8-round1.md`（步 A、步 A-4，「知识库建档那十发的真 MySQL 读数」一节） |
 | 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
 | 自建 Web 界面（七面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸；真浏览器与真进程栈未跑 | `docs/progress/p8-round1.md`（「界面本体」一节） |
 
