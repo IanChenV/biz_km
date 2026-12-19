@@ -13,10 +13,14 @@
      会随 `.env` 漂移的第二真值源），只把服务端那句话原样交出去。
   5. **失败分派按 `code` 而不是话术**：413 有两种文案、422 有两枚不同的码，按 message 分支
      会在下一次改文案时静默走错那一支。
+  6. **库名怎么写不由这一层决定**，走 `features/kb/kbName.ts:kbRowLabel`（与文档面过滤下拉、
+     列表那一列同一串）。这里此前自写 `status === 'archived' ? …（已归档） : …`，判的是
+     「等于归档」而不是「∉ 放行集」（`rules/web.md` 第 9 格），于是脏值演成一个正常启用的库。
 -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import type { KbRow } from '../../api/knowledgeBases';
+import { kbRowLabel } from '../kb/kbName';
 import { uploadDocument, type UploadReceipt } from '../../api/documents';
 import { ApiError, isApiError } from '../../api/envelope';
 import { formatBytes } from '../../shared/format';
@@ -206,7 +210,7 @@ const detailRoute = computed(() => {
 const kbSelectOptions = computed(() =>
   props.kbOptions.map((row) => ({
     value: row.knowledge_base_id,
-    label: row.status === 'archived' ? `${row.name}（已归档）` : row.name,
+    label: kbRowLabel(row),
   })),
 );
 

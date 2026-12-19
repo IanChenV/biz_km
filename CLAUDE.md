@@ -29,7 +29,7 @@
 | `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
-| `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、控件值域边界 |
+| `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、composable 的 ref 在模板里不脱壳、控件值域边界 |
 | `docker*`、`Makefile`、`pyproject.toml` | `rules/environment.md` | 本机环境约束与编排 |
 
 skill 按名点名（**不写枚数**——工作树与 HEAD 会分叉，那是一笔会自己变旧的债）：

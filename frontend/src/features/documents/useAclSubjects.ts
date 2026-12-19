@@ -33,6 +33,13 @@ export function useAclSubjects() {
   const departments = ref<DepartmentRow[]>([]);
   const loading = ref(false);
   const loaded = ref(false);
+  /**
+   * 逐族的失败位。`loaded` 是「两族都问完了」，它对失败与空表同形，所以**不能**拿来判
+   * 「这一格为什么换不出名字」——那条判断要区分「名册读失败」与「这个人不在第一页」，
+   * 合成一句就把一次运维故障说成一条账面边界（规矩 10）。
+   */
+  const usersFailed = ref(false);
+  const departmentsFailed = ref(false);
   /** 逐族的失败话术。两族独立失败，所以是列表而不是单格。 */
   const errors = ref<string[]>([]);
   const usersTruncated = ref(false);
@@ -50,17 +57,21 @@ export function useAclSubjects() {
     if (userRead.status === 'fulfilled') {
       users.value = [...userRead.value.rows];
       usersTruncated.value = userRead.value.hasMore;
+      usersFailed.value = false;
     } else {
       users.value = [];
       usersTruncated.value = false;
+      usersFailed.value = true;
       failures.push(`用户清单没读出来：${reasonText(userRead.reason)}`);
     }
     if (deptRead.status === 'fulfilled') {
       departments.value = [...deptRead.value.rows];
       departmentsTruncated.value = deptRead.value.hasMore;
+      departmentsFailed.value = false;
     } else {
       departments.value = [];
       departmentsTruncated.value = false;
+      departmentsFailed.value = true;
       failures.push(`部门清单没读出来：${reasonText(deptRead.reason)}`);
     }
     errors.value = failures;
@@ -89,14 +100,31 @@ export function useAclSubjects() {
     })),
   );
 
+  /**
+   * 「按编号找人 / 找部门」的两张表，供既有授权行做姓名富化（`aclSubject.ts`）。
+   *
+   * 键取**字符串**而不是数字：`principal_ref` 在契约上就是裸数字串（`api/acl.ts` 文件头第 1 条），
+   * 拿它直查即可。反过来先 `Number(ref)` 再查，会把「库里那一格写着 abc」演成「写着 NaN」——
+   * 富化失败的原因本身也是要给出去的信息。
+   */
+  const usersById = computed(() => new Map(users.value.map((row) => [String(row.user_id), row])));
+
+  const departmentsById = computed(() =>
+    new Map(departments.value.map((row) => [String(row.department_id), row])),
+  );
+
   return {
     loading,
     loaded,
     errors,
+    usersFailed,
+    departmentsFailed,
     usersTruncated,
     departmentsTruncated,
     userOptions,
     departmentOptions,
+    usersById,
+    departmentsById,
     load,
   };
 }

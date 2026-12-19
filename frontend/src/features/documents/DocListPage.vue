@@ -12,6 +12,11 @@
   过滤下拉复用 `useKbList()`，不再新造第三枚 picker：两枚升序游标实现漂移过一次之后，
   「哪个是权威的」就没有答案了。代价是这枚窗口只读第一页（`KB_PAGE_SIZE` 个库），
   所以下面必须如实标「还有更多没列出来」并给一读——把截断画成完整是本仓最恨的形状。
+  同一枚窗口还兼任「所属知识库」那一列的真值源：那一格原来渲染的是裸编号，而编号对人没有
+  可读性，换算的三条形状口径（认不出不许画空白、读失败与少一行是两个串、非 `active` 带后缀）
+  住在 `features/kb/kbName.ts`，与问答历史那一列逐字同一套。
+  **列与下拉同源，所以两者一起被截断**：名单没读满时，这一列里靠后的库会显示成
+  「库 7（不在已读出的名单里）」，而下拉里压根没有它——那是同一个边界的两个面，不是两件事。
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
@@ -20,6 +25,7 @@ import PageHeader from '../../layout/PageHeader.vue';
 import UploadDialog from './UploadDialog.vue';
 import { useDocList } from './useDocList';
 import { useKbList } from '../kb/useKbList';
+import { kbNameOf, kbRowLabel } from '../kb/kbName';
 import type { UploadReceipt } from '../../api/documents';
 import { formatDateTime } from '../../api/time';
 import { parseRouteId } from '../../shared/format';
@@ -34,7 +40,7 @@ const kb = useKbList();
 const columns = [
   { title: '编号', dataIndex: 'document_id', key: 'document_id', width: 96 },
   { title: '标题', dataIndex: 'title', key: 'title' },
-  { title: '所属知识库', dataIndex: 'kb_id', key: 'kb_id', width: 120 },
+  { title: '所属知识库', dataIndex: 'kb_id', key: 'kb_id', width: 190 },
   { title: '创建', dataIndex: 'created_at', key: 'created_at', width: 170 },
   { title: '主档最后写入', dataIndex: 'updated_at', key: 'updated_at', width: 170 },
 ];
@@ -69,9 +75,19 @@ function onFilterChanged(): void {
 const kbOptions = computed(() =>
   kb.rows.value.map((row) => ({
     value: row.knowledge_base_id,
-    label: row.status === 'archived' ? `${row.name}（已归档）` : row.name,
+    label: kbRowLabel(row),
   })),
 );
+
+/**
+ * 换算的输入做成一枚 computed，而不是每次渲染新拼一个对象字面量：表格逐行调 `kbNameOf`，
+ * 拼字面量会让每行每渲染都造一个新对象（与不可变无关，是纯浪费），而来源本来就是三枚 ref。
+ */
+const kbSource = computed(() => ({
+  rows: kb.rows.value,
+  loaded: kb.loaded.value,
+  pending: kb.loading.value,
+}));
 
 async function applyFilter(kbId: number | null): Promise<void> {
   filterKbValue.value = kbId;
@@ -109,6 +125,16 @@ watch(kbIdFromQuery, (value) => {
   void reload(value);
 });
 
+/**
+ * 「刷新」刷的是这一页的两个来源，不只是文档。
+ *
+ * 只重问文档那一发时，名单读失败后这一页**没有任何入口**能把它救回来：那一列会一直停在
+ * 「库 N（名单没读出来）」而下拉一直是空的，除非刷新整页。两个来源在同一次点击里并发重问。
+ */
+async function refresh(): Promise<void> {
+  await Promise.all([reload(filterKbValue.value), kb.reload()]);
+}
+
 function openDetail(documentId: number): void {
   void router.push(`/documents/${documentId}`);
 }
@@ -121,7 +147,7 @@ function openDetail(documentId: number): void {
       hint="按 id 降序读（新上传的在最前）。列表行只有五列，没有状态——状态只在详情页读，这里不逐行补。"
     >
       <template #actions>
-        <a-button size="small" :loading="loading" @click="reload(filterKbValue)">刷新</a-button>
+        <a-button size="small" :loading="loading || kb.loading.value" @click="refresh()">刷新</a-button>
         <a-button type="primary" size="small" @click="uploadOpen = true">上传文档</a-button>
       </template>
     </PageHeader>
@@ -137,7 +163,19 @@ function openDetail(documentId: number): void {
         @change="onFilterChanged"
         class="doc-page__filter-select"
       />
-      <span v-if="kb.hasMore" class="doc-page__filter-note">
+      <!--
+        `kb` 是 composable 返回的**普通对象**，Vue 只给顶层绑定脱壳，所以这里每一格都要写 `.value`。
+        漏掉不会红也不会崩——`v-if="kb.hasMore"` 拿到的是 Ref 对象，恒真，
+        于是这句「还有更多没列出来」从此常驻（本批修掉的就是这一发）。`vue-tsc` 同样抓不到：
+        对象类型上 `hasMore` 是合法的，模板里的真值判断它不管。
+      -->
+      <span v-if="!kb.loaded.value && !kb.loading.value" class="doc-page__filter-note">
+        知识库名单没读出来，所以下拉是空的；「所属知识库」那一列也只能显示「库 N（名单没读出来）」。
+        <a-button type="link" size="small" :loading="kb.loading.value" @click="kb.reload()">
+          再读一次名单
+        </a-button>
+      </span>
+      <span v-else-if="kb.hasMore.value" class="doc-page__filter-note">
         下拉只列已读出的 {{ kb.count.value }} 个库，还有更多没列出来。
         <a-button type="link" size="small" :loading="kb.loading.value" @click="kb.loadMore()">
           再多读一页
@@ -189,6 +227,14 @@ function openDetail(documentId: number): void {
         -->
         <template v-if="column.key === 'title'">
           <a @click.prevent="openDetail(record.document_id)">{{ record.title }}</a>
+        </template>
+        <template v-else-if="column.key === 'kb_id'">
+          <!--
+            列表行交的是 `kb_id`（裸外键），名字不在这一族的契约上，只能由本页第二读换算。
+            `kbNameOf` 恒回非空：认得出的翻成名字，认不出的翻成「库 N（为什么认不出）」，
+            所以这里不需要再叠一层「读不到时显示什么」的分支。
+          -->
+          <a-typography-text type="secondary">{{ kbNameOf(record.kb_id, kbSource) }}</a-typography-text>
         </template>
         <template v-else-if="column.key === 'created_at'">
           {{ formatDateTime(record.created_at) }}

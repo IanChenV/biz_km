@@ -12,6 +12,14 @@
      「还没有任何一版对外生效」的形状，所以这里渲染成一句话而不是三个破折号。
   3. **详情 409 的码名是 `conflict`，与上传/归档那族的 `state_conflict` 不是同一枚**。
      按 message 分支会随文案漂移，按码分支才立得住；这一发的 message 会点名是哪一列落在枚举成员外。
+  4. **「所属知识库」写库名，但这一格来自第二次请求**。名字经 `GET /v1/knowledge-bases` 换算
+     （`features/kb/kbName.ts`），与详情各读各的；所以「详情 200 而库名换不出来」是一个能真实出现的
+     组合，那一格于是退回「库 N（名单没读出来）」，而「重读」把两读一起重问。
+     格内那句提示只给处置动作（点重读），不再重复原因与编号——同一格挂两个真值源时，
+     第二个往往是那个裸数字。
+     模板里读 `kb` 的属性一律带 `.value`——`kb` 是 composable 返回的**普通对象**，
+     Vue 只给顶层绑定脱壳，`v-if="kb.loaded"` 是一枚恒真的 ref 对象而不是布尔值
+     （`DocListPage` 的「还有更多没列出来」正是这么常驻的，本批改掉了）。
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
@@ -20,6 +28,8 @@ import PageHeader from '../../layout/PageHeader.vue';
 import JobStatusTag from '../jobs/JobStatusTag.vue';
 import { JOB_POLL_INTERVAL_MS, useJobProgress } from '../jobs/useJobProgress';
 import { useSoftDelete, SOFT_DELETE_SCOPE_NOTE } from './useSoftDelete';
+import { useKbList } from '../kb/useKbList';
+import { kbNameOf } from '../kb/kbName';
 import { getDocument, type DocumentDetail } from '../../api/documents';
 import { isApiError } from '../../api/envelope';
 import { formatDateTime } from '../../api/time';
@@ -39,6 +49,23 @@ const readError = ref<{ code: string; message: string; hint: string } | null>(nu
 
 const poll = useJobProgress();
 const removal = useSoftDelete();
+/**
+ * 「所属知识库」那一格要从编号翻成名字，所以这一页多一枚独立读数。
+ *
+ * 它与详情是**两次请求**：详情读成功而名单读失败，是这张表唯一「文档看得见、库名看不见」的形状，
+ * 所以那一格不许画成空白（`features/kb/kbName.ts` 的口径），页面也要给出重问的入口。
+ */
+const kb = useKbList();
+
+const kbName = computed(() =>
+  detail.value === null
+    ? ''
+    : kbNameOf(detail.value.kb_id, {
+        rows: kb.rows.value,
+        loaded: kb.loaded.value,
+        pending: kb.loading.value,
+      }),
+);
 
 /** 地址栏给的文档坐标。失败时也要有值，所以它不是从响应里读出来的。 */
 const documentId = computed(() => parseRouteId(route.params.documentId));
@@ -104,8 +131,13 @@ async function read(): Promise<void> {
   }
 }
 
+/** 「重读」重读的是这一页，不只是详情：名字那一读失败后要有一个恢复入口，否则那格会一直停在裸号。 */
+async function refresh(): Promise<void> {
+  await Promise.all([read(), kb.reload()]);
+}
+
 onMounted(() => {
-  void read();
+  void refresh();
   // 上传回执带过来的那一发作业值得盯：终态前每两秒问一次，由 composable 自己收手。
   poll.start(jobId.value);
 });
@@ -163,7 +195,7 @@ const noActiveVersion = computed(
       hint="详情读的是主档 + 现役版坐标。索引侧的行、对象存储坐标、软删列都不在这份契约上。"
     >
       <template #actions>
-        <a-button size="small" :loading="loading" @click="read()">重读</a-button>
+        <a-button size="small" :loading="loading || kb.loading.value" @click="refresh()">重读</a-button>
         <router-link v-if="gotoAcl !== null" :to="gotoAcl">
           <a-button size="small">授权</a-button>
         </router-link>
@@ -213,7 +245,17 @@ const noActiveVersion = computed(
         <dt>文档编号</dt>
         <dd>{{ detail.document_id }}</dd>
         <dt>所属知识库</dt>
-        <dd>{{ detail.kb_id }}</dd>
+        <dd>
+          {{ kbName }}
+          <!--
+            `kb` 是整枚 composable 对象，模板不会替嵌套的 ref 脱壳，所以这里必须写 `.value`。
+            这句话只给**处置动作**，不再重复原因与编号：`kbName` 那一串自己就说「库 7（名单没读出来）」，
+            这里再写一遍「编号 7｜名单没读出来」是在同一格里挂两个真值源，而第二个还是裸数字。
+          -->
+          <span v-if="!kb.loaded.value && !kb.loading.value" class="doc-detail__kb-note">
+            点上方「重读」再问一次名字
+          </span>
+        </dd>
         <dt>标题</dt>
         <dd>{{ detail.title }}</dd>
         <dt>原件文件名</dt>
@@ -381,6 +423,12 @@ const noActiveVersion = computed(
   color: rgba(0, 0, 0, 0.45);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.doc-detail__kb-note {
+  display: block;
+  color: rgba(0, 0, 0, 0.45);
+  font-size: 12px;
 }
 
 .doc-detail__empty-line {

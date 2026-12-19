@@ -17,16 +17,19 @@
      就是坐标。所以 409 那一支必须留一条「按编号撤销」的窄入口，否则本仓唯一的收权通路
      在界面上是死的。
   4. **`principal_ref` 是裸数字串**（`"7"`），展示串走 `api/acl.ts:grantDisplayRef` 一处。
-     既有行不做姓名富化：名册下拉只有第一页（`ROSTER_DROPDOWN_PAGE_SIZE` 封顶），
-     富化会把「不在这一页里」画成空白，而空白比 `user:42` 更像「这条授权有问题」。
+     2026-12-19 起这一格**做**姓名富化（用户裁定：屏上的 `user:3` 不是人话），原裁定那句
+     「不做富化」被推翻，成立的那一半（「换不出名字不许画成空白」）改由**两行形状**兜：
+     上面人话名、下面裸串照旧。档位表在 `aclSubject.ts` 文件头（五档，含 `label` 与脏值两档
+     不富化），富化的数据源是本页本来就在 mount 时读的 `useAclSubjects()`，**没有新增请求**。
+     富化只加不换：撤销只能按 `grant_id` 撤，把裸串换成名字会误导撤销动作。
 -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useAclSubjects } from './useAclSubjects';
+import { aclSubjectDisplay } from './aclSubject';
 import {
   GRANT_WRITABLE_TYPES,
   addGrant,
-  grantDisplayRef,
   listGrants,
   revokeGrant,
   type GrantChangeReceipt,
@@ -88,21 +91,35 @@ const isLabelSubject = computed(() => subjectType.value === 'label');
 const subjectSelectValue = nullableSelectValue(subjectId);
 const subjectInputValue = nullableInputNumberValue(subjectId);
 
-/**
- * `a-table` 的 `#bodyCell` 槽把行报成 `Record<string, any>`（antd-vue v4 的槽 props 不是泛型的），
- * 而 `grantDisplayRef` 吃 `GrantRow`。形参收成 `unknown` 而不是那个 `Record<string, any>`：
- * 一来我们不往源码里引 `any`，二来 TS2352 会拒「`Record<string, unknown>` 直接当 `GrantRow`」
- * （缺四枚必填属性 ⇒ 重叠不足），走 `unknown` 才是明说的「我知道我在重新收窄」。
- * 依据是 `:data-source="rows"`（`Ref<GrantRow[]>`）加 `row-key="grant_id"`——
- * 送进那一张表的行只可能是 `rows` 里的那些。收窄集中在一处，是为了让后面再加 typed
- * 消费者时不必各自抄一遍。
- */
-function grantRowOf(record: unknown): GrantRow {
-  return record as GrantRow;
-}
+// `a-table` 的 `#bodyCell` 槽把行报成 `Record<string, any>`（antd-vue v4 的槽 props 不是泛型的），
+// 所以此前这里有一枚 `grantRowOf(record) as GrantRow` 的收窄，专门喂给 `grantDisplayRef`。
+// 主体那一格改成在数据侧预拼（`grantRows`，那里的行本来就是 `GrantRow`）之后，
+// 槽里只读拼好的两格字符串，收窄与它那段理由一起撤掉了——不是漏做，是它没有消费者了。
 
 const subjectOptions = computed(() =>
   subjectType.value === 'department' ? subjects.departmentOptions.value : subjects.userOptions.value,
+);
+
+/**
+ * 喂给表格的行：`acl_grant` 的四枚键原样带着（`row-key` 与其余分支照旧读它们），只多出两格说法。
+ *
+ * 为什么在数据侧拼而不是在单元格里连调三次：主体那一格要判「有没有第二行」，
+ * 在模板里调三次 `aclSubjectDisplay` 会让一次渲染出三个临时对象，且三处传的是同一个参数——
+ * 那种重复是漏改的温床。拼在这里，行是新建的副本，`rows` 本身一字未动（不可变）。
+ */
+const grantRows = computed(() =>
+  rows.value.map((row) => {
+    const subject = aclSubjectDisplay(row, {
+      usersById: subjects.usersById.value,
+      departmentsById: subjects.departmentsById.value,
+      usersFailed: subjects.usersFailed.value,
+      departmentsFailed: subjects.departmentsFailed.value,
+      loading: subjects.loading.value,
+      usersTruncated: subjects.usersTruncated.value,
+      departmentsTruncated: subjects.departmentsTruncated.value,
+    });
+    return { ...row, subjectName: subject.name, subjectRef: subject.ref };
+  }),
 );
 
 const jobRoute = computed(() => {
@@ -437,7 +454,7 @@ watch(
     <section class="acl__section">
       <h3 class="acl__heading">当前账面</h3>
       <a-table
-        :data-source="rows"
+        :data-source="grantRows"
         :columns="columns"
         :loading="loading"
         :pagination="false"
@@ -446,7 +463,17 @@ watch(
       >
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'principal'">
-            <a-typography-text code>{{ grantDisplayRef(grantRowOf(record)) }}</a-typography-text>
+            <!--
+              两行是判定：上面是人话名，下面是账面坐标原样。富化**只加不换**——
+              撤权要按编号撤（`DELETE .../acl/{grant_id}`），而「按主体撤销」根本没有通路，
+              把裸串换成名字会让人拿名字去填撤销框。档位与理由在 `aclSubject.ts` 文件头。
+            -->
+            <div class="acl__subject">
+              <span>{{ record.subjectName }}</span>
+              <a-typography-text v-if="record.subjectRef !== null" code class="acl__subject-ref">
+                {{ record.subjectRef }}
+              </a-typography-text>
+            </div>
           </template>
           <template v-else-if="column.key === 'principal_type'">
             {{ principalTypeLabel(record.principal_type) }}
@@ -532,6 +559,18 @@ watch(
   padding: 20px 0;
   text-align: center;
   line-height: 1.7;
+}
+
+/* 主体那一格的两行：人话名在上，账面坐标在下。两行都要能看见，所以不折成一行省略号。 */
+.acl__subject {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.acl__subject-ref {
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.45);
 }
 
 .acl__footnote {
