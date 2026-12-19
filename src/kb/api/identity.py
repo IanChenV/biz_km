@@ -119,10 +119,15 @@ class RequestMeta:
     `services/auth/audit.py:record_auth_event`）。此前这里是「已定义但零消费者」，那句欠账点名在
     `CLAUDE.md` 与本文件的用例；本步划掉的是**这一半**——`ip` / `user_agent` 从此真的被写进库里。
     另一半的措辞要留着写准：`audit_log` 在 B' 之前并非整表零构造点，
-    `services/agent/ledger.py:record_tool_traces` 早就在写它，但那张图**没有路由**
+    `services/agent/ledger.py:record_tool_traces` 早就在写它，但那张图当时**没有路由**
     （台账 A'-3d 现量：`api/` 目录零 agent 路由 ⇒「图是活的、HTTP 面碰不到它」同时成立）。
     所以「审计的第一个 HTTP 写者是登录」与「`audit_log` 有过非 HTTP 的写者」两句都真，
     写成任一句单独的样子都会骗人。
+    **上面那两句的主语是「B' 之前」，不是今天**：2026-12-19 P8 第一轮格 3 起，
+    `api/chat.py` 的 `mode="agent"` 那一档会让 `record_tool_traces` 在 HTTP 请求里被调到，
+    「HTTP 面碰不到它」从此为假。但本段的结论不受影响——那条通路**不经本类**，
+    它只带 `ActorContext.request_id`，`ip` / `user_agent` 两列仍只有 `api/auth.py` 一个写者，
+    所以「审计的第一（也是唯一）个带传输侧事实的 HTTP 写者是登录」今天仍成立。
     当年「留着而不等用到再写」的理由仍然值得复述一遍：`ip` / `user_agent` 两列早就在
     `audit_log` 上（零迁移），真正缺的是「从哪个对象取、超宽了怎么办」这份判据——
     接线那一天不必重新发现一次真库 1406。

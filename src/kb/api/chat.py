@@ -46,6 +46,33 @@ peek 等到的是 `RelayHead` 才开流。于是同一次失败有两条出口�
 `stream_aborted`，于是「我们的队列满了」会被记成「上游断了」。队列有界（容量 1）是有意的，
 满了就等一拍再看停止旗标，而不是丢弃、也不是扩容。
 
+五、一个端点两条链路，`mode` 是**逐请求**选的，不是进程开关
+
+`mode="fixed"`（缺省）走 P4 固定管线，`mode="agent"` 走 Agentic 那张图。放在请求体而不是
+`Settings`，是「本机配错静默换链路」这一族的正面回避：环境变量路线下，一次 `.env` 改动会让
+所有问答悄悄换一条链，而两条链的**读数**（引用数、降级码、墙钟）本来就是要拿来比的——
+一条比另一条好这件事必须由同一时刻、同一身份、同一问句的两发来回答，而不是由部署机上的一行值
+回答。缺省仍是固定管线：新链路不靠「默认就是它」获得流量。
+
+跟着来的三条，每条对应一种写歪：
+
+- **两条链共用同一个提交点与同一批观测缝**（`tests/test_app.py::_COMMIT_QUOTA` 给
+  `api/chat.py` 的配额仍是 1）。`mode` 换的是**生成那一段**怎么跑，不换账落在哪一事务里；
+  为 agent 另开一处 commit 就是把「有答案没账」重新请回来。`on_call` / `on_answer` /
+  `on_drop` / `on_embed` 四格取自同一份 `QaSinks`，`on_trace` 另取一枚 `TOOL_CALL` 的 sink
+  （它不在 `QaSinks` 里：那四格的名字与 `answer()` 的关键字名逐字相同是一条契约，
+  见 `services/qanswer/records.py:QaSinks` 的 docstring，agent 独有的第五格不能挤进去）。
+- **审计行的命运是结构性决定的，不是这里新写的**：`services/agent/nodes.py` 在批边界调
+  `record_tool_traces`（只 flush），于是它随下面那次 `session.commit()` 一起提交，
+  随 `_run_turn` 的 `except BaseException: session.rollback()` 一起回滚。这兑现
+  `services/agent/ledger.py` 模块头那句「接线那个人要自己决定」——**决定是「随答案同批」**，
+  理由是孤儿行会让合规查询说假话，而「图跑挂但工具真被执行过」这一格今天只能靠日志找回。
+- **两条链不等价，且这两处差异本轮不抹平**：① agent 侧**不发流式 delta**（图只把
+  `answer` 交回，`complete()` 在图里没有拿到 `on_delta`），所以帧序是 `meta → done`；
+  ② agent 侧**不消费会话历史**（`AgentRunner.run` 只吃问句）。两者都是既有实现的事实，
+  补齐要动 `AgentNodes` 的字段表，属能力扩展——阶段 1 只做接线与测量，所以这里写死它，
+  并由 `tests/test_api_agent.py` 钉成断言（不是注释）。
+
 `def` 而不是 `async def`：与 `/readyz`、`/v1/search` 同一条理由——同步 driver 与同步模型客户端
 会阻塞事件循环，`def` 端点由 starlette 丢进线程池。
 """
@@ -55,7 +82,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import StreamingResponse
@@ -63,11 +90,14 @@ from fastapi.responses import StreamingResponse
 from ..core.config import Settings
 from ..core.db_sync import SessionDep
 from ..core.logging import bind_request_context, clear_request_context, get_logger
+from ..core.observability import EventName, sink_for
 from ..db.models.common import BIGINT_SIGNED_MAX
 from ..db.models.enums import MessageRole
 from ..llm.policy import model_chain
 from ..llm.wiring import read_retry_policy_from_settings, timeout_policy_from_settings
 from ..services.acl.index_state import acl_version_of
+from ..services.agent.assembly import build_agent_nodes
+from ..services.agent.graph import build_runner
 from ..services.agent.tools.kb_search import MAX_QUERY_CHARS
 from ..services.generation import answer as run_answer
 from ..services.qanswer import (
@@ -99,6 +129,7 @@ from .wiring import (
     EmbedderDep,
     borrowed_index_client,
     make_chat,
+    make_decision_client,
     make_reranker,
     resolve_profile,
 )
@@ -109,6 +140,9 @@ if TYPE_CHECKING:
     from ..domain.model_profile import ModelProfile
     from ..llm.chat import ChatClient
     from ..llm.embeddings import Embedder
+    from ..llm.toolcall import ToolDecisionClient
+    from ..services.agent.outcome import ToolTrace
+    from ..services.generation import AnswerOutcome
     from ..services.qanswer import QaSinks
     from ..services.retrieval.principals import PrincipalView
     from ..services.retrieval.rerank import Reranker
@@ -125,6 +159,39 @@ _THREAD_PREFIX = "kb-chat"
 #: 那一列的同一个枚举成员：帧与行说的是同一个角色，靠的是共用 `MessageRole.ASSISTANT`，
 #: 不是靠两处都写 `"assistant"`——字面量那份会随枚举改名而静默对不上号（规矩 10 的同族）。
 _ANSWER_ROLE = MessageRole.ASSISTANT.value
+
+#: 这个端点认识的两条链路。字面量在 `ChatMode` 里声明一次，`Body()` 的默认值与端点里的
+#: 分派都引用这两个名字——**不允许多处再写一遍 `"agent"`**，否则「加了第三档而没接上分派」
+#: 这种形状在 pydantic 那边通过、在我方这里静默走固定管线。
+#: `tests/test_api_agent.py` 按 `typing.get_args(ChatMode)` 与两枚常量双向对拍，钉的是
+#: 「声明的档位集合 == 代码里真分派的档位集合」，而不是任何一份字面量清单。
+ChatMode = Literal["fixed", "agent"]
+CHAT_MODE_FIXED: ChatMode = "fixed"
+CHAT_MODE_AGENT: ChatMode = "agent"
+
+
+@dataclass(frozen=True, slots=True)
+class _AgentTurn:
+    """agent 档独有的装配件，`mode` 不是它时整格为 `None`。
+
+    单独一个类型，而不是把 `decision_client`、四枚闸值与 `on_trace` 摊进 `_Turn`：
+    固定管线不该带着它一辈子读不到的字段。
+
+    四枚闸值在这里**已经是标量**（`settings.agent_*` 在端点体里读），不带 `Settings` 进线程：
+    `services/agent/**` 全树禁 import `kb.core.config`（`tests/test_agent_layering.py`），
+    翻译只许发生在入口（`assembly.py` 模块头规矩 1，取向同 `processes/worker.py:build_handlers`）。
+
+    `on_trace` 与 `sinks` 里那四格不同源，是刻意的：`QaSinks` 的字段名与 `answer()` 的关键字名
+    逐字相同是一条契约（`services/qanswer/records.py` 模块头），agent 独有的第五格挤进去就把那条
+    契约改成了「四格跟 answer 同名、第五格跟谁同名」。它只由 `core/observability.sink_for` 造。
+    """
+
+    decision_client: ToolDecisionClient
+    max_tool_calls: int
+    tool_result_max_chars: int
+    facts_max_chars: int
+    budget_seconds: float
+    on_trace: Callable[[ToolTrace], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +224,12 @@ class _Turn:
     embedder: Embedder
     reranker: Reranker
     index_injected: object | None
+    #: 这一轮走哪条链。它随请求进来（`mode` 字段），不是进程配置——见模块 docstring 第五节。
+    mode: ChatMode = CHAT_MODE_FIXED
+    #: `mode` 是 agent 时**必须**非 `None`，两者在端点体里成对写。`_generate` 按 `mode` 分派
+    #: 而不是按「这格在不在」分派：后者会把一次装配错误静默洗成「这条链答得差」，而本轮交付的
+    #: 恰恰是两条链的对比读数。
+    agent: _AgentTurn | None = None
 
 
 @router.post("/v1/chat/stream")
@@ -168,11 +241,15 @@ def chat_stream(
     question: Annotated[str, Body(min_length=1, max_length=MAX_QUERY_CHARS)],
     session_id: Annotated[int | None, Body(gt=0, le=BIGINT_SIGNED_MAX, strict=True)] = None,
     kb_ids: Annotated[list[RequestId] | None, Body()] = None,
+    mode: Annotated[ChatMode, Body()] = CHAT_MODE_FIXED,
 ) -> StreamingResponse:
     """一个问题 + 一个会话 → 一串 SSE 帧，顺带把问答两行落进 MySQL。
 
-    入参只有三个，分界线与 `/v1/search` 逐字相同：`kb_ids` 说的是「在哪些库里找」，
+    入参只有四个，前三个的分界线与 `/v1/search` 逐字相同：`kb_ids` 说的是「在哪些库里找」，
     主体集由 `ActorDep` 在请求期物化好，**请求体里没有任何主体、部门、标签字段**。
+    第四个 `mode` 只在两条链路之间选一条，**不改任何权限判定**（它在 `ChatMode` 里枚举，
+    所以 `"hybrid"` 与显式 `null` 都是 422 而不是「读成缺省」——可空写法会让越界值被 FastAPI
+    读成「没传」，`api/search.py` 那条实测同族）。
     `session_id` 缺省即开新会话（新会话的 id 只在 `meta` 帧里出现，所以断流的客户端
     至少拿到一次），带值即续聊，归属不符则是 404 而不是帧。
 
@@ -185,8 +262,10 @@ def chat_stream(
     1. `resolve_profile`——档位决定链首与预算，「装配就错了」必须早于任何写入。
     2. `load_qa_session`——越权/不存在的会话**根本不该起线程**。这也是那条 404 走信封的
        唯一原因：此时一个字节都还没发出去。
-    3. `make_chat` / `make_reranker`——缺凭据在这里抛裸 `RuntimeError`（→ 500），
-       于是「部署没配好」不会变成一帧 `error`。
+    3. `make_chat` / `make_reranker`，以及 `mode="agent"` 时多一枚 `make_decision_client`——
+       缺凭据在这里抛裸 `RuntimeError`（→ 500），于是「部署没配好」不会变成一帧 `error`。
+       它**只在 agent 档调**：固定管线那一档的既有形状因此一字不变，包括「没配百炼 key 的部署
+       仍能把问答跑成缺省那条链」这件事。
     4. `_await_head`——见模块 docstring 第二节。
 
     **本轮未挡的一种输入**：`question=" "`（只有空白）能过 `min_length=1`，于是白烧一次
@@ -203,6 +282,18 @@ def chat_stream(
         )
 
     relay = DeltaRelay()
+    # 只有 agent 档才现造决策客户端与那四枚闸值：固定管线不许为它付一次 `require_dashscope_key()`，
+    # 也不许在 `_Turn` 上带着一辈子读不到的格子（模块 docstring 第五节第一条）。
+    agent: _AgentTurn | None = None
+    if mode == CHAT_MODE_AGENT:
+        agent = _AgentTurn(
+            decision_client=make_decision_client(request, profile),
+            max_tool_calls=settings.agent_max_tool_calls,
+            tool_result_max_chars=settings.agent_tool_result_max_chars,
+            facts_max_chars=settings.agent_facts_max_chars,
+            budget_seconds=settings.agent_total_budget_seconds,
+            on_trace=sink_for(EventName.TOOL_CALL),
+        )
     turn = _Turn(
         factory=request.app.state.session_factory,
         relay=relay,
@@ -220,6 +311,8 @@ def chat_stream(
         embedder=embedder,
         reranker=make_reranker(request, profile),
         index_injected=request.app.state.index_client,
+        mode=mode,
+        agent=agent,
     )
     # `daemon=True` 不是省事：停机时不 join 一条还在读上游的线程，否则优雅停机的下界
     # 就是 `llm_total_budget_seconds`。代价要写明——SIGTERM 之后**正在跑的那次问答会丢账**
@@ -331,7 +424,12 @@ def _run_turn(turn: _Turn) -> None:
 
 
 def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
-    """会话行 → 取号 → 问题行 → 首帧 → 历史 → 生成 → 答案行 → 提交 → 终帧。"""
+    """会话行 → 取号 → 问题行 → 首帧 → 生成（两条链之一）→ 答案行 → 提交 → 终帧。
+
+    中间那一格换掉了名字（原是「历史 → 生成」）：**历史只属于固定管线那一条**，把它留在
+    这条总流程的次序里读，就像两条链都吃历史（模块 docstring 第五节第二条）。
+    前后六步两条链共用，一格都没有分叉——这正是 `_COMMIT_QUOTA` 给本文件的配额仍是 1 的原因。
+    """
     session_id = (
         turn.session_id
         if turn.session_id is not None
@@ -354,6 +452,44 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
     )
     turn.relay.offer(RelayHead(session_id=session_id, message_id=question_id))
 
+    outcome = _generate(turn, session, index, session_id=session_id, ordinal=ordinal)
+
+    answer_ordinal = ordinal + 1
+    record_answer(
+        session,
+        tenant_id=turn.tenant_id,
+        session_id=session_id,
+        ordinal=answer_ordinal,
+        outcome=outcome,
+    )
+    session.commit()
+    turn.relay.offer(RelayDone(outcome=outcome, role=_ANSWER_ROLE, ordinal=answer_ordinal))
+
+
+def _generate(
+    turn: _Turn, session: Session, index: object, *, session_id: int, ordinal: int
+) -> AnswerOutcome:
+    """两条链的唯一分派点。两边都交回一个 `AnswerOutcome`，所以后面六步不用知道走的是哪条。
+
+    抽成一格而不是在 `_settle_turn` 里 if/else，是为了让「分叉只有生成这一段」在源码上只剩一种读法。
+
+    分派按 `turn.mode`，**不按 `turn.agent` 在不在**：后者会让一次装配错误（说 agent 而没带零件）
+    静默退化成「固定管线答了一遍」，而本轮交付的恰恰是两条链的对比读数——那种退化的症状是
+    「agent 档的引用数与固定管线一模一样」，看起来像一条读数，实际是一条假读数。
+    """
+    if turn.mode == CHAT_MODE_AGENT:
+        if turn.agent is None:
+            # 端点体里两格成对写，所以这里不可达；不可达不等于可以写成静默兜底（规矩 21）。
+            msg = "mode 是 agent 而装配件缺席"
+            raise RuntimeError(msg)
+        return _run_agent(turn, turn.agent, session, index)
+    return _run_fixed(turn, session, index, session_id=session_id, ordinal=ordinal)
+
+
+def _run_fixed(
+    turn: _Turn, session: Session, index: object, *, session_id: int, ordinal: int
+) -> AnswerOutcome:
+    """P4 那条固定管线。本函数与格 3 之前**逐字相同**，只是搬了位置。"""
     # 历史读**必须排在 `next_ordinal` 之后**（`rules/generation.md` 步 V 那句「锁是正确性来源」的
     # 未写出前提：本事务在拿锁之前不得已经建立一致读视图）。把这一发挪到取号之前不会在替身级变红，
     # 只会在真 MySQL 上让同一会话的并发问答撞 `uq_qa_message_session_ordinal`。
@@ -366,7 +502,7 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
         before_ordinal=ordinal,
     )
 
-    outcome = run_answer(
+    return run_answer(
         turn.question,
         session=session,
         index=index,
@@ -389,16 +525,53 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
         **turn.sinks.as_kwargs(),
     )
 
-    answer_ordinal = ordinal + 1
-    record_answer(
-        session,
+
+def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) -> AnswerOutcome:
+    """Agentic 那张图：装配（`assembly.build_agent_nodes`）→ 建图 → 跑 → 取它交回的那一个答案。
+
+    **两处差异是既有实现的事实，不是这里漏接**（模块 docstring 第五节第三条，两处都由
+    `tests/test_api_agent.py` 钉成断言）：
+
+    - **不喂历史**：runner 的 `run` 只吃问句（`services/agent/graph.py` 的签名里没有 `history`
+      这一格）。补它要动 `AgentNodes` 的字段表，属能力扩展——阶段 1 只做接线与测量。
+    - **不发 delta**：图里的 `complete()` 拿不到 `on_delta`，所以帧序是 `meta → done`，
+      客户端在整段生成期间看不到一个字。这也是 `turn.relay` 在本函数里一次都不出现的原因。
+
+    `retry` 只有一枚（固定管线那两枚 `retry` / `embed_retry` 在这里合成一枚）：`assembly` 的
+    docstring 明写「`retry` 一条给两链，并同样给检索工具」，理由是一次问答里工具内的 RPC 与图内的
+    RPC 面对同一个上游。两个旋钮在这里退化成一个，是装配点的裁决，本函数只是照它传。
+
+    **审计行不在这里写**：`nodes.py` 在批边界调 `ledger.record_tool_traces`（只 flush），
+    于是它随 `_settle_turn` 那次 `session.commit()` 一起提交，随 `_run_turn` 的
+    `except BaseException: session.rollback()` 一起回滚。决定是「随答案同批」，
+    理由与代价写在模块 docstring 第五节第二条。
+    """
+    nodes = build_agent_nodes(
+        session=session,
         tenant_id=turn.tenant_id,
-        session_id=session_id,
-        ordinal=answer_ordinal,
-        outcome=outcome,
+        actor_user_id=turn.owner_id,
+        principal_view=turn.principal_view,
+        request_id=turn.request_id,
+        index=index,
+        embedder=turn.embedder,
+        reranker=turn.reranker,
+        config=RetrievalConfig.from_settings(turn.settings),
+        profile=turn.profile,
+        chat=turn.chat,
+        decision_client=agent.decision_client,
+        retry=read_retry_policy_from_settings(turn.settings),
+        timeout=timeout_policy_from_settings(turn.settings),
+        max_tool_calls=agent.max_tool_calls,
+        tool_result_max_chars=agent.tool_result_max_chars,
+        facts_max_chars=agent.facts_max_chars,
+        budget_seconds=agent.budget_seconds,
+        on_call=turn.sinks.on_call,
+        on_answer=turn.sinks.on_answer,
+        on_trace=agent.on_trace,
+        on_drop=turn.sinks.on_drop,
+        on_embed=turn.sinks.on_embed,
     )
-    session.commit()
-    turn.relay.offer(RelayDone(outcome=outcome, role=_ANSWER_ROLE, ordinal=answer_ordinal))
+    return build_runner(nodes).run(turn.question).answer
 
 
 def _delta_sink(relay: DeltaRelay) -> Callable[[str], None]:
@@ -412,4 +585,4 @@ def _delta_sink(relay: DeltaRelay) -> Callable[[str], None]:
     return offer
 
 
-__all__ = ["router"]
+__all__ = ["CHAT_MODE_AGENT", "CHAT_MODE_FIXED", "ChatMode", "router"]

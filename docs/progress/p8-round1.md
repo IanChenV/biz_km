@@ -2884,6 +2884,140 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
   那份文件含明文口令与一枚令牌，**本格不提交它也不替它加 ignore**（哪种处置都归用户裁定）；
   在它有了落点之前，本册每一格提交都必须带显式 pathspec。
 
+## Agent 图接进问答端点（2026-12-19，#23 的格 3）
+
+格 2 末节那句「`jd-match.md` 2.1 的『今天答案是没接』在本格结束时**仍然为真**，它要等格 3」到此翻面：
+`POST /v1/chat/stream` 多了第四枚入参 `mode`，`services/agent/` 从此有了一处生产调用方，
+`tools/mock.py` 那两枚假网关第一次被真实流量读到。状态词：**替身级**。
+零迁移、零 Settings 字段、零新依赖、零新端点（`docs/api.md` 的机器闸对路由树那发未红），
+提交点配额未动。八件改动 + 一份新测试文件，没有一件在 `services/**`。
+
+### 1. 交付清单
+
+- **`mode` 只在两条链之间选一条，不改任何权限判定**：`ChatMode = Literal["fixed", "agent"]`，
+  端点缺省 `fixed`，`_Turn` 里同带一格（默认同值）。刻意**不是** `Settings` 字段——按定案 18，
+  进配置就等于「改 `.env` 静默换链」，而两条链的对比必须来自同时刻同身份同问句的两发请求。
+  集合外的值（`"hybrid"`、`"FIXED"`、显式 `null`）**当场 422，不回退缺省**；
+  坏形状是 `mode: ChatMode | None`——FastAPI 会把「没传」与「传了 null」洗成同一种。
+- **`_AgentTurn`**（frozen + slots，七格）：`decision_client` + 四枚闸值 + `on_trace`。
+  四枚闸值无默认值（装配那侧的口径 ②），只在 `mode == "agent"` 时构造，读 `settings.agent_*`。
+- **唯一分叉点是 `_generate`**，按 `turn.mode` 分派而**不按零件在不在**：后者会把一次装配错误
+  静默洗成「这条链答得差」，症状是「agent 档的引用数与固定管线一模一样」——看起来像读数，实际是假读数。
+  端点体里两格成对写，所以「mode 是 agent 而装配件缺席」不可达，仍显式 `raise RuntimeError`（规矩 21）。
+- **`_run_agent`** = `assembly.build_agent_nodes` → `graph.build_runner` → `run(question).answer`；
+  **`_run_fixed` 是本步之前那段代码搬了位置**（「逐字相同」这句没有机器判据，见第 5 槽）。
+- **三格随分叉一起钉住**（`rules/agent.md` 那两条 + `docs/api.md` 帧表）：agent 档帧序是
+  `meta → done` 且**恒零 delta**；**不吃历史**（图没有历史位，是结构不是选择）；
+  `audit_log` 工具轨迹**随答案同批提交**，`_run_turn` 回滚时一起消失。
+- **`tests/test_api_agent.py`（新，665 行 / 16 发定义 / 17 收集）**分五组：源码形状（别名成员、
+  字面量只出现在声明内、分派比常量不比字面量）、装配两格（`_AgentTurn` 调用关键字集 == 字段表 +
+  四枚闸值指回 `settings.agent_*`；`build_agent_nodes` 那一跳的五格逐枚点名）、OpenAPI 契约
+  （有枚举、有默认、**不必填**）、档位边界（集合外 422 且**不触上游**；缺省与显式 `fixed` 逐帧同形）、
+  agent 档的账（两行同批、`meta`/`done` 契约不变、零 delta、轨迹按 `request_id` 落库、
+  答案行 INSERT 失败 ⇒ 轨迹归零、链上看不见上一轮）。
+- **`tests/test_api_chat.py` 开了一格注入缝**（`build_world(..., chat_factory=…)`，默认 `None`
+  时本文件装配不变），被对面 import 走。代价按 `rules/evaluation.md` 那条同款登记：
+  **改本文件夹具会同时红在对面那一族**。
+- 活文档四处：`docs/api.md`（入参表 + 422 那段 + 第二条 curl + 帧表两档 + `degraded_codes`
+  两档之差 + 「五条必须知道的口径」新增审计同批那条）；`rules/agent.md` 台账那一格追加
+  「调用方有了 HTTP 那一个」；`rules/http-entry.md` 把「`record_tool_traces` 仍没有调用端点」
+  那句否证掉（**追加不覆写**，A'-3d 那句留作 dated 读数）；`api/identity.py` 的 `RequestMeta`
+  文档串里「那张图没有路由」改成「当时没有路由」并补一段射程说明。
+
+### 2. 判据与现量（每条都跑过）
+
+- 新文件单独跑：`uv run pytest tests/test_api_agent.py -q --no-cov` → **17 passed in 2.89s**。
+  16 个模块级 `def test_` 收集成 17，差额是集合外 `mode` 那发 parametrize 两支（`hybrid` / `None`）。
+- 六文件：`uv run pytest tests/test_api_agent.py tests/test_api_chat.py tests/test_api_docs.py`
+  `tests/test_app.py tests/test_agent_layering.py tests/test_api_identity.py -q --no-cov`
+  → **130 passed, 2 warnings in 10.71s**。规矩 24 三件事齐记：命令如上、**不带** `--cov`、
+  范围只这六份——换范围换数，这两条 warnings 不可与别的通互比。
+- 静态门：`ruff check`（四件）→ All checks passed；`ruff format --check`（三件）→ already formatted；
+  `uv run mypy` → **Success: no issues found in 203 source files**。**与格 2 同数**，
+  而本格零新增 `src/` 文件——「模块数没变」这件事由此有了一枚机器读数而不是一句散文。
+- 提交点：`grep -c "\.commit()" src/kb/api/chat.py` → 文本 **3**，而按 AST 是 **1**。
+  差别正是 `tests/test_app.py::_commit_calls` 那句「按 AST 数不数文本」的存在理由（另两处是
+  解释提交点的 docstring）。`_COMMIT_QUOTA["api/chat.py"]` 仍是 **1** 且那发闸未红
+  ⇒ 规矩 5「HTTP 侧恰好两处提交」在本格仍然成立，而 `_settle_turn` 前后六步两条链共用、
+  一格没有分叉。
+- 生产调用式现量：`grep -rn "services\.agent" src/kb/api/` → **6 行**命中，其中三行是本格之前就在的
+  常量/类型 import（`identity.py` 的 `ActorContext`、两份 `MAX_QUERY_CHARS`），
+  **新增的只有 `chat.py` 那一条通路**；`grep -rn "build_agent_nodes" src/` → 定义、`__all__`、
+  一处 docstring 引用、`chat.py` 的 import 与调用各一行。**格 2 记的是「零调用式命中」，本格起它是 1**。
+- 三发变异（改后跑、跑完 `diff` 证还原）：
+  1. 分派换成「按 `turn.agent` 在不在」→ **2 failed / 14 passed**，红的恰是「按 mode 分派」与
+     「比命名常量不比裸字面量」两发。
+  2. 端点缺省翻成 `agent` → agent + chat 两文件 **18 failed / 26 passed**（新面 3 + **既有问答 15**）。
+     那 15 发的红话逐字是 `frames = [('meta', …), ('error', {'code': 'model_call_failed', …})]`——
+     缺省档位是整族问答契约的地基，红面比「某一发偏好被改」宽得多，这是它该钉在缺省值上的理由。
+  3. 删掉 `build_agent_nodes(...)` 里的 `on_trace=` 一行 → **16 passed，零红**。见第 4 槽第一条。
+- `AgenticChatStub` **不是本格造的**：`git log -S "class AgenticChatStub" -- tests/stubs.py` 只有一发
+  （P5 Agentic 那轮），本格拉它做决策通路替身，`tests/stubs.py` 一字未动（`git status` 里没有它）。
+
+### 3. 基线读数（独占工作树，`make test-cov` 两通）
+
+- **6346 passed, 28 skipped, 139 warnings**；TOTAL **16023 句缺 358 / 98%**。
+  复跑计数与覆盖率**逐字相同**而耗时 **173.54s → 183.83s**——规矩 24 那句「秒数不是常数」的又一读。
+  两通期间树上没有任何编辑落笔（第 4 槽那发补的锚在**第一通之前**已进树，故两通都含它）。
+- 与册上上一次全库读数（第 21 格那节 **6256 / 27 / 139**，TOTAL 15757 缺 **355**）比：
+  **+90 passed、+1 skipped、缺句 +3、warnings 一字未动**。可比的前提是三条相同：同命令、
+  同带 `--cov`、同全库范围。**不做「+90 全归本格」的归因**——中间隔着 #22 与格 0/1/2 三格，
+  本格单独能指认的是那 17 发。skip 从 27 到 28 的落点未追（`-rs` 摘要在册，两条都是 MySQL 档）。
+- 工作树此刻仍非干净：`A ` 的 skill 文件与 ` D docs/QA.md` 两枚照旧在册且本格不提交它们；
+  另有一枚**用户自己的提交**（见第 5 槽末条）已把 HEAD 从格 2 那一发往前挪了一格。
+
+### 4. 本格写下又被现量否证的句子
+
+1. **「删掉 `on_trace=` 会让测试红」——这条是本格自己交出的假读数**（笔记里写的是「7 failed」）。
+   写台账前重跑那发变异，实况 **16 passed 零红**。根因是分派点看错了对象：`_AgentTurn` 那一发的
+   `on_trace=sink_for(…)` **有** AST 锚（漏了当场红），而**装配件到图之间还有一跳没有锚**——
+   `build_agent_nodes` 的 `on_trace` 默认 `None`，`nodes.py` 只 `if self.on_trace is not None`，
+   于是漏传的唯一症状是「一次 agent 问答零条 `tool_call` 事件」，而事件那一面在替身级没有读端
+   （规矩 10 那一族：静默）。处置是补锚而不是改口径：
+   `test_the_agent_parts_reach_the_assembly_call_site_by_keyword` 按关键字点名那一跳的五枚
+   （四枚闸值 + `on_trace`）必须从装配件同名格取；先在第 3 发变异的状态下跑到 **1 failed in 2.20s**，
+   还原后随六文件 **130 passed** 绿。顺带把本仓那条老教训再钉一遍：**「我记得的变异读数」不是读数**。
+2. **「agent 档有了 HTTP 写者，所以 `identity.py` 那句『审计的第一个 HTTP 写者是登录』要改」**——
+   现量否证：`grep -rn "audit_columns()" src/` 的调用式命中**仍只有 `api/auth.py` 一处**，
+   `RequestMeta` 在本文件之外零引用，而 `ledger.py` 的 `AuditLog(...)` 构造式里 `ip=` / `user_agent=`
+   两格都没有（同形 grep 只在 `services/auth/audit.py` 命中）。所以那句不用动，要动的只有
+   「那张图没有路由」。**两句射程不同，混改会把还成立的那句改坏**——这是本轮第三次撞「一个改动
+   否证一段散文时，先分清这段里有几句在被否证的射程内」。
+3. **在 `docs/api.md` 的 bash 围栏里写了一行顶格 `#` 注释**，以为围栏内的 `#` 与散文无关。
+   当场红：`该节没有 \`done\` 帧字段：\` 清单`。机理是 `tests/test_api_docs.py::_split_sections`
+   **不看围栏**，任何顶格 `#` 都截断端点小节。三种后果（字段表、成功码、`_prose`）全是「变绿」
+   而不是变红，这次红纯属被截的位置恰好在锚点之前。处置：改成散文句 + 另起一个围栏，
+   并把这条坑记回 `_split_sections` 自己的 docstring（**没有闸挡得住「悄悄少比一半」那一支**，
+   所以它属于必须在机制本体留话的形状）。
+4. **「`mode` 那格要同时把 agent 的错误码搬进 `docs/api.md` 的可达码表」**——没做，且**本格的
+   现量不支持做**：`model_*` / `tool_*` 那些档不由本替身路径产出（`AgenticChatStub` 不投那些失败），
+   搬进去要逐枚追 `nodes.py` 的分派，还会牵动 `test_the_error_tables_covers_every_declared_code`
+   的判定。本格只改了 `tool_queries_unresolved` 那一格（它从「属未来那一轮」变成「有 HTTP 侧调用端点」），
+   其余按未收口登记在第 5 槽。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **只到替身级**：agent 通路今天绿的是「形状对、账对、帧对」，不是「答得好」。真百炼上的工具选择
+  正确率、四道闸的运行期分支（未知键 / 缺必填 / 类型不符 / enum 越界）、预算怎么烧完——零读数，
+  那些属格 6 的 `*_server.py` 档。
+- **「`_run_fixed` 只是搬了位置」没有机器判据**：本格只有 review 与 `git diff --numstat`
+  （`chat.py` +188 / -15）。要证它得对函数体做 AST 对照，没做，**别把这句读成已验**。
+- **agent 档的 `degraded_codes` 可达集未逐枚追**（第 4 槽第 4 条）。当前 `docs/api.md` 的写法是
+  「fixed 十二档 / agent 在此之上加十枚 Agentic、不含两枚记忆码」，那句是**读码表得推的**，
+  不是跑出来的分布。
+- **`breaker` 仍恒 `None`**：格 2 那条在册项在本格一字未动——`chat.py` 调装配时没传 `breaker`，
+  所以 agent 通路的 HTTP 侧**没有熔断**，只有重试 + 降级链（与固定管线一致）。要接的是进程级那一枚。
+- **审计随答案回滚只有替身级一发**（`test_a_failure_on_the_answer_row_takes_the_audit_rows_with_it`，
+  断的是 `audit_log` 归零而不是「有 rollback 调用」）。真 MySQL 上同一条未跑，且它依赖 InnoDB 的
+  事务边界——真库档那一格还没排。
+- **agent 台账不带传输侧事实**：按 IP 查「谁在什么时候调了工具」这条路今天**不存在**（不是漏，
+  是射程；要补就得把 `RequestMeta` 递进答案线程，而本格刻意没递，理由在 `chat.py` 模块头）。
+- **限流仍零机制**（`CLAUDE.md` 在册），本格把每请求的上游调用数放大了：`mode="agent"` 会新接一枚
+  decision client，一次问答在四枚闸值之内多付若干轮调用。**生产机上的代价未量**，
+  而「界面与进程不得直接暴露公网」那句仍是未验项而不是已缓解。
+- **`docs/progress/测试用户.md` 已由用户自己提交进本分支**（一发单独提交，2026-12-19 15:02，三行，
+  形状是用户名 + 明文口令 + 令牌）。本格不碰它、不改写历史、不替它加 ignore——哪样都是用户的裁定。
+  只登记一条风险：**这条分支一旦 push，那三行就进公共历史**，`git push` 之前要不要处置归用户。
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。
 - 不写端点总数（步 Z 的口径）。
 - 不重复 `rules/*.md` 与 `docs/api.md` 的口径，只挂指针——同一个口径的真值只允许有一处。

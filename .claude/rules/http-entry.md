@@ -342,6 +342,16 @@ paths:
   焊在了一起**，于是其中一件兑现时会把另一件一起读成兑现。步 B' 之后 `audit_log` 有了写者而
   `record_tool_traces` 仍没有调用端点，所以「契约而非既成事实」对 `ledger.py` **依旧成立**，
   只是它从此只由自己那条理由撑着。
+  **2026-12-19 P8 第一轮格 3 把最后那半句的前置否证了**（追加，不覆掉上面的沿革）：
+  `api/chat.py` 的 `mode="agent"` 那一档调 `services/agent/assembly.build_agent_nodes`，
+  于是 `nodes.py` 在批边界走的 `record_tool_traces` **第一次有了 HTTP 侧调用端点**。
+  「那张图没有路由」这句从这天起为假（现量判据换一条：
+  `grep -rn "services\.agent" src/kb/api/` 命中 `chat.py`，格 3 之前命中 0），
+  而「`audit_log` 的写者分两族」这件事的形状也变了——`api/auth.py` 仍是唯一写 `ip` / `user_agent`
+  那一族的调用方（`audit_columns()` 的调用式命中没扩），多出来的一族只带 `request_id`。
+  「契约而非既成事实」因此**不再成立**：commit 时点现在由 `get_session` 与 `chat.py` 答案线程那两处
+  实际决定，取舍写在 `chat.py` 模块 docstring 第五节第二条（随答案同批，回滚带走轨迹），
+  钉它的是 `tests/test_api_agent.py` 里那发「答案行 INSERT 失败」的用例。
 - **本机真跑清单已执行（2026-12-11，本轮第一验收项）**，全程只碰自己起的一次性隔离栈
   （`KB_STACK_PREFIX=kbp6` + `COMPOSE_PROJECT_NAME=kbp6` + 临时端口 13316/16386 + 一次性生成的
   凭据只存在于一个 umask 077 的临时 env 文件里；输出全程按口令 sed 脱敏）。用完

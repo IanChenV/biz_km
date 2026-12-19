@@ -610,7 +610,7 @@ curl -si -X POST localhost:8000/v1/auth/logout \
 - 身份：需要（`x-tenant-id` + `x-user-id`）
 - 成功状态码：`200`
 
-JSON 请求体，三个入参，分界线与 `POST /v1/search` 逐字相同——`kb_ids` 说的是「在哪些库里找」，
+JSON 请求体，四个入参，前三个的分界线与 `POST /v1/search` 逐字相同——`kb_ids` 说的是「在哪些库里找」，
 「这个人能看什么」永远不由调用方携带：
 
 | 字段 | 必填 | 说明 |
@@ -618,16 +618,32 @@ JSON 请求体，三个入参，分界线与 `POST /v1/search` 逐字相同—�
 | `question` | 是 | 1 到 512 个字符（`MAX_QUERY_CHARS`，与 `/v1/search` 同一个常量）。**只有空白的串能过闸**：`" "` 会白烧一次 embedding，属本轮未收口项 |
 | `session_id` | 否 | 严格正整数，上界 `2**63-1`。缺省即开新会话（新 id 只在 `meta` 帧出现一次）；带值即续聊，归属不符是 `404`（信封，不是帧） |
 | `kb_ids` | 否 | 严格正整数数组。缺省（或空数组）= 此人主体集可见的**全部**库 |
+| `mode` | 否 | `"fixed"`（缺省）或 `"agent"`。**只在两条生成链路之间选一条，不改任何权限判定**：`fixed` 走 P4 固定管线（检索 → 重排 → 一次生成），`agent` 走 Agentic 图（模型决定调哪些工具、跑到配额用尽）。它**不是进程开关**——放在请求体而不是环境变量，是因为同一时刻、同一身份、同一问句的两发对比才是读数，而 `.env` 改一行会让整台机器的问答悄悄换一条链。两档的帧形状不同，见下表 |
 
 两个 id 入参的元素**严格**是整数：`[true]`、`["1"]`、`[1.5]` 一律 422，不是「折算成 1」。
 与 `/v1/search` 共用同一份判据（`api/fields.py`）——宽松模式把 JSON 的 `true` 静默变成整数 `1`，
 服务层那道专门挡布尔的闸拿到的是已经合法化的 int；`{"session_id": true}` 则会被读成
 「续聊会话 1」而不是被拒。
 
+`mode` 的值域由 `api/chat.py:ChatMode` 枚举，集合外的一切（`"hybrid"`、`"FIXED"`、显式 `null`）
+一律 **422** 且**不退回缺省**：一个拼错的链路名如果被读成「没传」，客户端拿到的是固定管线的答案
+而它以为在测另一条链——这正是本字段唯一在防的形状。可空写法（`ChatMode | None`）在这里是坏形状，
+越界值会被读成「没传」（`api/search.py` 那条实测同族）。
+`mode="agent"` 时装配点多现开一枚决策客户端，所以**没配百炼 key 的部署在 `fixed` 档照常问答**，
+只有显式要 `agent` 才会因为缺凭据拿到 500。
+
 ```bash
 curl -sN -X POST localhost:8000/v1/chat/stream \
   -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
   -d '{"question":"国内差旅报销标准","kb_ids":[1]}'
+```
+
+换一条链是同一枚端点、只多一个字段：
+
+```bash
+curl -sN -X POST localhost:8000/v1/chat/stream \
+  -H 'x-tenant-id: 1' -H 'x-user-id: 7' -H 'content-type: application/json' \
+  -d '{"question":"国内差旅报销标准","kb_ids":[1],"mode":"agent"}'
 ```
 
 响应是 `text/event-stream`（规范定死 UTF-8，故不带 charset），另带两个头：
@@ -640,8 +656,8 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 
 | 帧 | 次数 | 说明 |
 | --- | --- | --- |
-| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文 |
-| `delta` | 0 到 N | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N） |
+| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文。两档逐字同形——它不含「走了哪条链」这个事实，要区分得看请求里发的 `mode` |
+| `delta` | `fixed` 档 0 到 N；`agent` 档恒 0 | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N）。**`agent` 档一条都不发**：图只把整段答案交回，生成侧没拿到 `on_delta`，所以帧序是 `meta → done`，客户端在整段生成期间看不到一个字。这是既有实现的事实不是本端点漏接（`rules/generation.md` 与 `api/chat.py` 模块 docstring 第五节），补齐属能力扩展 |
 | `done` | 恰好一次 | 终帧。成功与拒答**都**走它，字段见下表 |
 | `error` | 恰好一次，且仅在流已开始之后 | `{code, message}`。与信封共用同一份失败词汇，见「失败分界」 |
 | `ping` | 今天零发射 | keepalive 的名字已进契约而生产没有发射点（上游是否真发 SSE keepalive 那笔读数没拿到）。与「已定义但尚未对外的错误码」表是同一种处理：名字在场、不产出，是写清楚的范围不是遗漏 |
@@ -676,22 +692,39 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 `all_citations_dropped`（召回了但每一条都在引用回查那一道闸被摘掉，处置人是权限与索引，
 不是知识库内容）、`context_overflow`（引用裁到零条仍装不下脚手架，收缩的是引用不是问题）、
 `model_exhausted`（整条链没跑成且没有退路：交出来源让用户自己判断）、
-`tool_queries_unresolved`（业务工具到配额用尽仍没答上来而知识库那半边是好的——本端点今天产不出，
-属 Agentic 那一族：发射点已在 `services/agent/nodes.py`，缺的是把那张图接进 HTTP 的一步。
+`tool_queries_unresolved`（业务工具到配额用尽仍没答上来而知识库那半边是好的——**只有
+`mode="agent"` 才产得出**：固定管线没有工具这一步。发射点在 `services/agent/nodes.py`，
+2026-12-19 起它有了 HTTP 侧的调用端点，所以这一档不再是「属未来那一轮」。
 2026-12-15 之前这里写的是「属机器人那一轮」——机器人入口整族作废，而这一档的归属本来就不是它）。
 
 **第六档 `stream_aborted` 不在「话术」那一组**：它的 `content` 是**真半截正文**。前端要**同时**
 渲染「已中断」标记与那半截文字——只渲染标记就是把一段可能正是答案的内容丢掉。
 
-`degraded_codes` 今天可能含十二档，且**值集与 `/v1/search` 的 `degraded` 有交集而不是子集**：
+`degraded_codes` 在 `mode="fixed"` 下可能含十二档，且**值集与 `/v1/search` 的 `degraded` 有交集而不是子集**：
 检索层那七档原值透传（两套名字描述同一件事时，看板上就会有两套口径的曲线），加生成层五档——
 `model_fallback`（实际跑通的不是链首）、`context_shrunk`（至少一条来源被预算挤掉，与
 `context_overflow` 的区别是「还有来源」）、`citation_marker_dangling`（正文里出现了来源数之外的
 角标）、`history_dropped`（同会话的上文**一轮都没进提示**，上下文形状与「没带记忆」逐字相同）、
 `history_truncated`（上文进了但被截半，模型看到的是被我们剪过的旧答案）。后两档**不合并**是因为
 修复动作相反：前者该动读侧轮数或历史预算上限，后者该动截半额度——合成一档，「完全没关联」与
-「关联只到上一轮前半段」在看板上就是同一条曲线。生成层另有十档属于 Agentic 路径
-（工具与业务事实的证据），本端点今天产不出来，故不列。
+「关联只到上一轮前半段」在看板上就是同一条曲线。**这两档只有 `mode="fixed"` 产得出**：
+上面的 `agent` 档一栏说了那条链不消费会话历史，所以它永远不会把「记忆被挤掉」这件事记进账——
+在 `mode="agent"` 的响应里见到这两个码就是 bug。
+**上面那句「十二档」说的是固定管线那一档。** `mode="agent"` 在此之外还能产十档 Agentic 的证据，
+因此这个字段是一个**并集**而不是固定清单，客户端必须容忍没见过的取值：
+`tool_unavailable`（工具没跑成：网关报错 / 熔断 / 被拒执行——模型是好的，缺的是证据）、
+`tool_arguments_rejected`（模型给的参数没过闸，回灌固定话术而非上游原文）、
+`tool_output_truncated`（工具**给模型的文本**被 `agent_tool_result_max_chars` 截过——模型没看全）、
+`duplicate_tool_call`（同一轮里 `(tool, args)` 重复）、
+`steps_exhausted`（走到配额或墙钟上限仍未凑够证据，用已收到的东西作答）、
+`business_data_simulated`（业务数据来自 mock 网关——**误接演示数据的唯一运行时读数**，真网关不产它）、
+`facts_truncated`（事实段在**工具侧**被 `agent_facts_max_chars` 截过）、
+`facts_dropped`（事实段在 **prompt 预算**下被挤掉——与上一条是两个闸、两个旋钮，合成一档等于
+告诉运维「有个地方被截了，你自己猜哪个」）、
+`kb_no_hits`（`kb_search` 一次查询零命中——索引好好的，是内容对不上）、
+`kb_citations_dropped`（召回了但引用回查把每一条都摘掉——索引与库不一致的形状）。
+后两档与 `no_relevant_sources` / `all_citations_dropped` **同字不同列**：那两个是整条答案的裁决
+（落 `refusal_reason`），这两个只是**一个工具的产出**，图还要继续跑、另外两个工具可能正好答得上来。
 
 失败分界只有一条判据——**问答两行落住了没有**：
 
@@ -711,7 +744,7 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 `role` 的那一行只能让流以 `error` 帧收场，HTTP 状态码恒为 200。**按状态码判失败的网关在这里
 数不到它**，要盯这一族得读帧的 `code` 或 `qa_message` 的缺席。
 
-四条必须知道的口径：
+五条必须知道的口径：
 
 - **客户端走了，账还是要落**。生成器在断开时只封口（不再接收事件），**既不 join 也不取消**
   答案线程：线程照旧跑完并 commit 那两行。一次已经烧掉 embedding 与生成的问答，它的账目正是
@@ -725,6 +758,11 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 - **同一会话里的连续追问共用 `session_id`，而 `next_ordinal` 靠父会话行上的 `FOR UPDATE`
   取号**。这意味着那把锁横跨整段生成：同一会话的并发提问会串行等待（不撞唯一约束，
   但会等）。多会话并发不受影响。
+- **`mode="agent"` 时，`audit_log` 与问答两行同一次提交**。工具轨迹走 flush-only 的
+  `services/agent/ledger.py:record_tool_traces`，于是它随答案那次 `session.commit()` 一起提交，
+  也随同一事务的回滚一起消失——**一次落库失败的问答不留任何工具轨迹**。这是刻意的（孤儿轨迹会让
+  「这一轮真执行过哪些工具」的合规查询说假话），代价也要说白：「图跑挂而工具真被执行过」那一格
+  今天只能从日志找回，库里没有。要按 `request_id` 关联：`x-request-id` 既是响应头也是 `audit_log.request_id`。
 
 ```text
 event: meta

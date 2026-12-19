@@ -19,6 +19,13 @@ r"""`POST /v1/chat/stream` 的端点行为：帧序、两行落库、首字前�
 （`top_k`、`other_kb_id`、`bind_profile`），问答面一个都不读；借过来会让「改检索夹具」红在
 问答用例上。与 `test_api_chat_server.py` 也不共享——那一份跑真栈，两者结构上不可能同一份代码。
 
+**反向的一次共享是刻意的**：`build_world(..., chat_factory=…)` 是 2026-12-19 格 3 为
+`tests/test_api_agent.py` 开的那一格，它被对面 import 走。分界与上面两句不矛盾——那两句挡的是
+**把别的测试面的入参抄进本文件**，而 agent 档与固定管线是**同一枚端点的第二条链路**（同一个 URL、
+同一批落库行、同一个提交点），另起一份 seed 就是给「`qa_message` 的列形状」养第二份现场。
+代价按 `rules/evaluation.md` 那条同款登记：**改本文件的夹具会同时红在对面那一族**。
+不传 `chat_factory` 时本文件的装配逐字节不变（那一格默认 `None`）。
+
 现场是检索那四个必要条件（`is_active=True`、`Chunk.text_sha256 == text_digest(正文)`、
 一条与该人相交的 `document_acl`、命中自带相交的 `principals`），缺一红在引用层而不是被测形状上。
 外加问答独有的一条：**`ChatStub` 的剧本按 `model_chain(profile)` 逐名给**——只写链首的话，
@@ -30,7 +37,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -62,7 +69,15 @@ from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_set
 from kb.main import create_app
 from kb.services.generation.outcome import PRODUCED_COLUMNS
 from kb.services.retrieval.citations import text_digest
-from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker, search_hit
+from stubs import (
+    AgenticChatStub,
+    ChatChunk,
+    ChatStub,
+    SearchStub,
+    StubEmbedder,
+    identity_reranker,
+    search_hit,
+)
 
 URL = "/v1/chat/stream"
 
@@ -115,7 +130,10 @@ class World:
     app: FastAPI
     index: SearchStub
     embedder: StubEmbedder
-    chat: ChatStub | None
+    #: 注入的是哪一枚生成替身。两档是两个类型而不是一个：`ChatStub` 只有 `stream`（固定管线只读
+    #: 这一半），`AgenticChatStub` 另有 `invoke`（`make_decision_client` 复用 `app.state.chat`，
+    #: 见 `api/wiring.py` 那条「注入方的义务」）。`None` 是「没注入」，此时端点走真默认实现。
+    chat: ChatStub | AgenticChatStub | None
     factory: sessionmaker[Session]
     engine: Engine
     settings: Settings
@@ -300,11 +318,20 @@ def build_world(
     *,
     pages: Sequence[object] | None = None,
     inject_chat: bool = True,
+    chat_factory: Callable[[Settings, list[Any]], Any] | None = None,
 ) -> Iterator[World]:
     """装配一个问答面可用的应用。
 
-    两个入参各是一族用例的注入口：`pages` 是生成剧本（默认恒出 `ANSWER` 一块）、
-    `inject_chat=False` 造「没配生成凭据」那发 500。
+    三个入参各是一族用例的注入口：`pages` 是生成剧本（默认恒出 `ANSWER` 一块）、
+    `inject_chat=False` 造「没配生成凭据」那发 500、`chat_factory` 换掉**整枚**注入件。
+
+    `chat_factory(settings, script)` 收的是解析后的 `Settings` 与已经定好的 `pages`，返回什么
+    就原样进 `create_app(chat=…)` 与 `World.chat`。它存在的唯一理由是 agent 档需要一枚
+    **同时有 `stream` 与 `invoke`** 的替身（`api/wiring.py:make_decision_client` 复用同一格），
+    而本文件的 `ChatStub` 只有前一半。**不传时装配逐字节不变**——`pages` 仍展开成
+    `model_chain(profile)` 每个名字一份剧本，缺这份展开降级分支就会在 `ChatStub.stream`
+    里 KeyError（那条坑的原文在本文件模块 docstring）。与 `inject_chat=False` 同传时
+    工厂白造一枚件被丢掉，那是调用方的笔误而不是两种语义之一，本文件不为它设闸。
     """
     engine: Engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
     Base.metadata.create_all(engine)
@@ -355,7 +382,11 @@ def build_world(
     script = [ChatChunk(ANSWER)] if pages is None else list(pages)
     # 剧本按**档位模型链**逐名给：整链的名字只有 `model_chain` 知道，只写链首的话，
     # 降级分支一旦被走到就是 `ChatStub.stream` 里的 KeyError
-    chat = ChatStub({name: [list(script)] for name in model_chain(profile)})
+    chat: Any = (
+        ChatStub({name: [list(script)] for name in model_chain(profile)})
+        if chat_factory is None
+        else chat_factory(settings, list(script))
+    )
     app = create_app(
         settings,
         session_factory=factory,

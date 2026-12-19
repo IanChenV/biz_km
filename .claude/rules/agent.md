@@ -144,7 +144,14 @@ paths:
   参数 ⇒ 默认值只有秒精度（`.claude/rules/environment.md` 早先已实测），一次问答串行跑三个工具落在同一秒是常态，唯一的定序依据是
   `detail["step"]`。`actor_id` 是 `FK user.id ON DELETE SET NULL`，只能传真实用户 id 或 None（塞工号或
   字符串在开了 FK PRAGMA 的会话里当场 `IntegrityError`）。只 flush 不 commit；图跑完后调用方回滚，
-  审计行一起回滚——这是接受的取舍（孤儿行会让合规查询说假话，比查不到更糟）。`request_id` 从
+  审计行一起回滚——这是接受的取舍（孤儿行会让合规查询说假话，比查不到更糟）。
+  **2026-12-19 起「调用方」有了 HTTP 侧那一个**：`api/chat.py` 的 `mode="agent"` 那一档把图接进
+  问答端点，于是本模块从此有生产调用方，而「随答案同批」这个取舍第一次落到真实事务上——
+  审计行随那次 `session.commit()` 提交，随 `_run_turn` 的 `except BaseException: session.rollback()`
+  一起消失（**一次落库失败的问答不留任何工具轨迹**）。决定写在 `chat.py` 模块 docstring 第五节第二条，
+  钉它的是 `tests/test_api_agent.py` 里那发「答案行 INSERT 失败」的用例（它断
+  `audit_log` 归零，不是断「有回滚调用」）。在此之前本模块零生产调用方，那句「接线那个人要自己决定」
+  是无主的；现在它有名字了，而 `request_id` 从
   `ActorContext` 带下来，按 `audit_log.request_id` 的列宽在构造期挡（R16：不挡则 SQLite 全绿、真库
   INSERT 撞 1406，而报错发生在审计行上而不是问答上）。
 - **两闸两码，别互相顶替**（定案 14 / R15）：`tool_output_truncated` 说的是「**模型**没看全」
