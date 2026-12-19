@@ -1,8 +1,8 @@
-r"""agent 链在**真 MySQL 8.4** 上端到端：跨连接的提交与回滚、审计 detail 的 JSON 列、外键行为。
+r"""agent 链在**真 MySQL 8.4** 上端到端：跨连接的提交与回滚、审计 detail 的 JSON 列、外键行
 **证明范围**：本档只把 **MySQL 换成真库**（`mysql8_engine` + 已升到 head 的 scratch 库），向量与生成
 仍是替身（`SearchStub` + `StubEmbedder` + `AgenticChatStub`）。所以它证的是**落库那一侧**——四道闸、
 上下文收缩、预算、模型答得好不好，本档一个字都不主张。四样前置都真、且要「固定管线与 agent 两条链
-同问句同身份」的对比读数那一档是 `tests/test_api_agent_server.py`，本档不顶它。
+同问句同身份」的对比读数那一档是 `tests/test_agent_flow_server.py`，本档不顶它。
 
 **为什么另起一份装配而不是借 `build_world`**：那一份的引擎写死 `create_engine("sqlite:///…")`，
 没有换库的缝（它的 `chat_factory` 那一格换的是**注入件**而不是库）。本文件因此**借字段表不借装配**：

@@ -3496,3 +3496,121 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
   `.claude/rules/http-entry.md`、本台账），判据 `git status --porcelain` 现量的正是这七行且没有第八行。
 - 不写步序、不写预计行数 / 字节数 / 完成百分比；第 1、2、3 槽出现的行数、句数、用例数**全部带判据命令与范围**，
   是现量读数不是预计。不写端点总数（步 Z 的口径）；不重复 `rules/*.md` 的口径，只挂指针。
+
+## agent 链的真环境档（2026-12-19，#23 的格 6-B）
+
+路线图任务 2 第 4 小格的另一半（前一格是 `tests/test_api_agent_mysql.py`，只把 MySQL 换成真库）。
+这一格交的是**四样前置齐备的那一档**：真 MySQL + 真 RustFS + 真 Milvus standalone + 真百炼
+（既做决策也做生成），并第一次让 agent 链与固定管线**在同一条链路上对跑**——验收要的就是那个对比
+读数，因为「用了 LangGraph」在没有对照读数时只是一个形容词。三条口径 canonical 在
+`.claude/rules/agent.md`（接线那一节末的新增段）与 `.claude/rules/evaluation.md`（门控对照表那一行），
+本册只记读数、判据与被现量否证的句子。
+
+### 1. 交付清单
+
+- **`tests/test_agent_flow_server.py`**（新增；现量 696 行、**6 发**；判据
+  `wc -l < tests/test_agent_flow_server.py` 与 `grep -c '^def test_' tests/test_agent_flow_server.py`）：
+  走 `tests/server_gate.py:module_gate` 的四样前置（`milvus_uri` / `mysql_password` / `s3_access_key` /
+  `dashscope_api_key` 全传，`skip_reason` 点名四样），**文件内零 `pytest.skip`**——那发结构断言按 AST
+  禁它（判据 `grep -c 'pytest.skip\|importorskip' tests/test_agent_flow_server.py` → **0**）。
+  共用件借 `tests/mainline_stack_support.py`（`CHAIN` / `upload` / `drain` / `index_rows` / `report` / `wipe`），
+  自己的坐标只有两枚前缀：租户 slug `l1agentflow-*` 与集合 `l1agentflow_main`，且集合名是随
+  `AGENT = sp.CHAIN.model_copy(update={"llm_model": …, "milvus_collection": …})` 那份副本带下去的
+  ——EMBED 与 ACL 两跳因此也写进这个集合，`.env` 与主栈那个集合一个字都不碰。**零 `src/` 改动、
+  零迁移、零新依赖、零新注入缝**，`compile(checkpointer=None)` 一字未动。
+  六发各证：两链的帧形状分岔（不是数字分岔）、引用只能来自 agent 自己发过的那次 `kb_search`、
+  每枚引用追得到真库活行 ∩ standalone 活行、真模型自己挑的工具名与参数脱敏、局外人档零证据、
+  同一会话先 fixed 后 agent 仍只有一个落库点。
+- **登记的两半一起改**（`rules/evaluation.md` 那句「两处都点名、都不写条数」）：
+  `EXPECTED_SERVER_MODULES` 追加本档（判据 `grep -c '_server\.py",' tests/test_server_gate.py` → **6**），
+  同文件那份「谁要四样齐」的字面量注释把新档并进点名（它原先只点名三份，漏了会让读者按那份注释
+  数前置），对照表加一行，表下面那句「有两次真跑背书」改成**按日期点名**——那个「两次」是一笔
+  每加一档就静默旧一格的计数债，趁这次一起还掉。
+- **三条连带更正**：`rules/agent.md` 的「仍未跑的还有」那一格里摘掉真库 `audit_log` 写入那一条
+  （它由前一格拿到读数、本格补上整链那一档），并在「已认的有损项」段后补一段 dated 的
+  **两档互不顶替**说明（含 TTFB 那条量具限制）；`tests/test_api_agent_mysql.py` 模块头把对比读数那一档
+  指向 `tests/test_api_agent_server.py`——那是一枚指向**永远不会存在的文件**的 forward reference，
+  改成本档真名。判据 `grep -rn "test_api_agent_server" tests .claude` → **0**。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+- 默认门禁（**没有** `RUN_INTEGRATION`）：
+  `uv run pytest tests/test_server_gate.py tests/test_agent_flow_server.py tests/test_api_agent_mysql.py -q --no-cov -rs`
+  → **32 passed / 2 skipped / 3.77s**。两行 skip 各有各的形状：本档由 `server_gate` 给（skip 话术把
+  四样前置写全），前一档由文件级旗标给。**「旗标在而前置空白」那一支不在这里量**——它由
+  `tests/test_server_gate.py` 自己那几发钉，本档不自建第二套门控。
+- 真栈那一通（本机 `make up-local-stack KB_STACK_PREFIX=kbp8w` 起的隔离栈；MySQL 口 13348、
+  RustFS 口 19040、Milvus 口 19540，凭据只在 `/tmp/kbp8w.env` 里、不进本文）：
+  `RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=13348 S3_ENDPOINT=127.0.0.1:19040 MILVUS_URI=http://127.0.0.1:19540 uv run pytest tests/test_agent_flow_server.py -q --no-cov -rs -s`
+  → **6 passed in 26.50s**。秒数只作现量读数（同一棵树复跑会差几十秒，不是常数也不是身份）。
+- **对比读数**（验收要的那一格：同问句「单笔超过两千元的报销需要谁审批？」、同身份、两条链）：
+  固定管线引用 **5** 条、降级码空、拒答 None、tokens **335 / 12**、墙钟 2178ms、正文 22 字符；
+  agent 环引用 **5** 条、降级码空、拒答 None、tokens **371 / 12**、墙钟 3941ms、正文 22 字符、
+  工具账 **1 行**（`kb_search`，step 1，`ok=true`）。
+  这一通读出的不是「agent 更强」而是**它的价**：同一个答案，多烧 36 个输入 token、多一倍墙钟，
+  产出逐字同长。要拿它讲「为什么要这张图」，得换一个固定管线一口答不完的多事实问句——本轮没有造。
+- 局外人 agent 档：帧仍只有 `meta → done`、引用 **0**、拒答 `no_relevant_sources`、
+  降级码 `kb_no_hits` + `steps_exhausted`、工具账 **3 行且全部 `ok=false`**、墙钟 2857ms。
+- 混档：会话一行、四行消息序号 **0..3** 连续，第二问走 agent 档（工具账 1 行、引用 5 条、
+  降级码空、墙钟 2420ms）。这一格证的是 `mode` 不改变**落库形状**。
+- 引用追溯：标题 `差旅报销制度` 取自 MySQL `document.title`（不是索引字段），5 枚全部落在
+  真库 chunk 行与 standalone 那 **11** 枚活行的交集里（`sp.report` 那句「本版本在 MySQL 侧共 11 块可引」）。
+- 脱敏现量：真模型那一发的参数**逐字放行 0 枚**，其余遮成 `<masked:N chars>`——中文串不匹配
+  `[A-Za-z0-9_-]{1,32}`；并断问句原文不出现在 `json.dumps(detail)` 里。
+- **在册的登记缺口**（本格引入之前就有，不顺手补）：
+  `for f in tests/*_server.py; do grep -q "\"$(basename "$f")\"," tests/test_server_gate.py || basename "$f"; done`
+  → `test_api_acl_server.py` / `test_api_chat_server.py` / `test_api_search_server.py` 三份未登记。
+  本格只登记自己这一份——把别人的档并进字面量是另一笔裁决（它会让那三份从此受「删掉要看得见」约束，
+  而它们的作者没批过）。
+
+### 3. 基线读数（**本格未跑全库基线**）
+
+- **`make test-cov` 本格不跑**（用户在本轮已中断过一次那一通；它需要独占工作树，属**格 7**）。
+  格 5 记下的 **6467 passed / 28 skipped / 140 warnings** 与 TOTAL 那行数在本格**一个字都不改**——
+  那两通量的不是这一棵树（本档 6 发不在其中）。
+- 第 2 槽的每个数都带命令、带是否 `--cov`、带范围，三通全是 `--no-cov`。
+- **warnings 数本格未量**：单文件与三文件范围换一次就换一个数，按规矩 24 不登记一个与格 5 不可比的数。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「引用数是两链的分岔证据」**（我的初稿把它写进断言，另配「正文不同」作旁证）：现量 **5 vs 5**、
+  正文逐字同长。路线图警告过的那格假读数——「两条链引用数一模一样」——在这一发上**真的发生了**。
+  于是分岔证据只剩两处**结构性**的：帧序（固定档 ≥1 枚 delta，agent 档**恰好** `meta → done` 零 delta）
+  与审计行归属（agent 请求在 `audit_log` 里有工具账，同一张表上固定档请求零行）。
+  引用数 / 降级码 / 墙钟 / tokens 一律只进 `sp.report`。**这条否证改了代码不只改文档**：
+  第 1 格从「比数字」重写成「比形状 + 交读数」。
+- **「非 200 不发 `x-request-id`，所以它可以当失败判别式」**：假，且我照它写过一发
+  `assert not request_id`。入口给**每一个**响应都写这枚头（含 4xx / 5xx），因此它永远非空。
+  那半个分支整块删掉，改在 `_ask` 里断 `status == 200` 并把帧表与尾三行带进红话——
+  红的时候看得见模型回了什么，比一个恒真的头有用。
+- **「这一档能顺手量出 TTFB / 首字延迟」**：两重否证叠在同一格上。工具侧：`TestClient` 取回的是
+  **整截响应体**，没有逐帧时刻；被测侧：agent 档**压根不发 delta**，正文整段随 `done` 落地。
+  所以两行墙钟不是「agent 慢在第一个 token」，只是整轮耗时。这条写进模块 docstring 与
+  `rules/evaluation.md` 对照表下面，防止下一位把墙钟差读成流式体验差。
+- **「新档不进 `EXPECTED_SERVER_MODULES` 会让那发结构断言当场红」**：假。那发只单向
+  （登记过的名字必须有文件），**加**文件不红——**漏登记是静默的**。这正是 `rules/evaluation.md`
+  里步 E' / F' 记过的形状在本格的复现，区别只是这次两半都当场写了。处方不变：**新增 `*_server.py`
+  必须同时改字面量与对照表，不能靠门禁提醒**。
+- **「局外人那条问句会一条工具都不发」**：假，现量**三发** `kb_search` 全部 `kb_no_hits`，
+  然后才被 `steps_exhausted` 收口。撤权挡住的是**能查到什么**，不是**能不能发起查询**——
+  于是一次越权问句要付三回 embedding + 三回决策。这是**成本事实**不是安全事实（零引用、零证据那条
+  契约仍在），但初稿按「零条工具调用」写过分支，那些分支在真栈上是**空转**的：改成只报读数不断言。
+
+### 5. 未验 / 在册（别读成已做）
+
+- **真栈读数只到这台隔离栈**（`kbp8w` 前缀，本机 Docker）；主栈那台 MySQL 未跑本档，
+  且本档**不建也不删库**（夹具只擦自己的 slug 与自己的集合）。隔离栈的 teardown 仍未做——
+  容器与 `<前缀>_*` 卷还在本机，拆它是用户动作。
+- **仍未跑**：agent 在**真流式**出口下的帧序与 delta（本仓 agent 档无 delta，固定管线有，两者
+  从未在同一根流上比过）；常驻 worker 进程里 LangGraph 自己的执行器与线程 / 事件循环交叠；
+  MCP 的 `initialize` 握手与 `tools/list_changed`；`tool_choice` 各取值；流式增量里非法 `arguments`
+  的可见性。**按禁区明确不做**：HITL、断点续跑、checkpointer——「让 HTTP 走到这张图」与
+  「给这张图加状态持久化」是两笔裁决，混进同一格会把三天的活变成两周。
+- 前端仍只到替身级（`make test` 全绿对 `.vue` 零证据力）；限流与口令复杂度仍零机制；
+  名册的改写 / 删除通路仍缺。逐条在册口径见 `CLAUDE.md`「现状」那一节，本册不重述。
+- **`_REFUSALS` 那两档是本档射程内的全集**，不是全局拒答码集合；把它读成「agent 只会这两样拒」
+  会漏掉固定管线那几档（`upstream_*` 一族），本档没有上游故障现场（真栈上故意打挂上游属另一格）。
+- 本发提交带显式 pathspec，**逐一命名六份**（一份新增 `tests/test_agent_flow_server.py` +
+  五份修改 `tests/test_server_gate.py`、`tests/test_api_agent_mysql.py`、
+  `.claude/rules/evaluation.md`、`.claude/rules/agent.md`、本台账），判据 `git status --porcelain`
+  现量的正是这几行且没有多余项（工作树里 `docs/progress/测试用户.md` 那一族不由本格带上）。

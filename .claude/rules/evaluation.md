@@ -75,9 +75,13 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   | `test_mainline_stack_server.py` | 四样齐备：真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼 key（`make up-local-stack` 的一次性隔离栈） | `RUN_INTEGRATION=1` + 上面那四个 Settings 值全非空 | 旗标缺 → skip（`skip_reason` 点名四样）；任一空白 → 导入期抛 |
   | `test_documents_flow_server.py` | 同上四样，跑的是**端到端串链**（上传 → 六 kind 作业 → 激活 → 引用 → 软删）；同一份共用件 `tests/documents_flow_support.py` 也被 Lite 档 `tests/test_documents_flow.py` 用 | 同上，另需空栈先 `alembic upgrade head` | 同上（skip 话术点名四样） |
   | `test_roster_flow_server.py` | 同上四样，跑的是**名册与会话那条串链**（引导 CLI → 登录 → 建树建人 → 手种一行 `knowledge_base` → 上传 → 授权 → 召回 → 停权撤票 → 登出与撤权）；共用件三份（`roster_flow_support` / `roster_flow_reads` / `roster_flow_world`）各自的用户现量 **3 / 3 / 1**，判据 `for m in roster_flow_support roster_flow_reads roster_flow_world; do printf "%s:%s\n" "$m" "$(grep -rl "^import $m\b\|^from $m import" tests/*.py \| wc -l \| tr -d ' ')"; done`，另有一份 `tests/roster_support.py` 名册夹具用户 **7** 份（同一条换 `$m`）——**夹具跨档复用 ⇒ 改共用件一次要两档加拆件全量**，见下面那条 import 口径 | 同上，另需空栈先 `alembic upgrade head`，且**不建也不删库**（夹具只升库，`test_bootstrap_mysql.py` 那条口径同一族） | 同上（skip 话术点名四样） |
+  | `test_agent_flow_server.py` | 同上四样，跑的是**agent 相对固定管线的对跑**：同一枚 `POST /v1/chat/stream`、同问句同身份两条链（`mode` 是逐请求体字段，不是 Settings 开关），真百炼既做决策也做生成、真 standalone 承载检索集合，另含局外人档与「同一会话先 fixed 后 agent」的混档那一发。共用件 `tests/mainline_stack_support.py`；租户 slug 与集合名是本模块自己的（前缀 `l1agentflow`，集合名走那份 `Settings.model_copy`，不进 `.env`），teardown 只掀自己这些 | 同上，另需空栈先 `alembic upgrade head`，且**不建也不删库** | 同上（skip 话术点名四样） |
 
-  这张表今天有两次真跑背书（2026-12-13 步 L 的 L1：`4 passed in 10.70s`；2026-12-15 步 AD：
-  真栈 `3 passed in 22.73s`、复跑 22.66s，默认门禁那边 `1 skipped` 且理由把那四样前置写全）。
+  这张表的真跑背书按日期点名（不是靠一个「几次」的数——它每加一档就静默旧一格）：
+  2026-12-13 步 L 的 L1 `4 passed`；2026-12-15 步 AD 真栈 `3 passed`、复跑一次，默认门禁那边
+  `1 skipped` 且理由把那四样前置写全；2026-12-19 P8 第一轮格 6-B `6 passed`，同时补上一条
+  **量具限制**：`TestClient` 返回的是整截响应体，所以这一档**给不出 TTFB**，两行墙钟只是读数
+  （agent 档压根没有 delta 帧，`meta → done`），把墙钟写成断言就是让契约依赖整链时序（见该模块 docstring）。
   **表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个口径的两半**：表说「哪些欠账在册」，
   字面量说「被删掉要看得见」，改一处必须改另一处——**两处都点名、都不写条数**。
 - **夹具搬进共用件之后，测试文件必须 import 整条依赖链而不是只 import 自己用到的名字**
