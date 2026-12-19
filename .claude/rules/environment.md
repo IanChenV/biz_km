@@ -264,6 +264,42 @@ Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子�
 `0007_auth_session`，差六枚。**这类「落后 N 枚」的计数句在本仓一律换成版本号 + 判据**
 （判据 `ls migrations/versions/*.py | wc -l`），因为它每加一枚迁移就静默变旧一格，而没有任何闸读它。
 
+**主栈在册库清单（2026-12-19 P8 第一轮格 7 现量）**。`CLAUDE.md` 现状段那句「判据与逐库
+`alembic_version` 在 `rules/environment.md`」到这里才有兑现处——**它指向的那节内容此前不存在**。
+现量按三条关键词分别数（补入前）：`grep -c "业务库"` → 0，`grep -c "show databases"` → 0，
+`grep -c "alembic_version"` → 1（同批另数 `kb_p7r2` / `kb_p7r3` / `kb_p7r4` / `version_num` 皆 0），
+而那唯一一处讲的是一次容量核对
+（「22 张表 = 21 模型表 + `alembic_version`」），与「哪几枚库在册、各自到哪一版」毫无关系。
+**这条指针是假指针而不是旧读数**：CLAUDE.md 那句话从写下起就没有兑现方，所以它不是「过期」，是「从未成立」。
+
+- 库名判据（只回库名与版本号，口令留在容器环境里不外流；容器寻址按上文 `-H` 那一条）：
+
+  ```
+  docker exec -i kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N' <<'SQL'
+  select schema_name from information_schema.schemata
+   where schema_name not in ('information_schema','performance_schema','mysql','sys');
+  SQL
+  ```
+
+  逐库版本要**按库名点出来**：`alembic_version` 只有 `version_num` 一列，没有 `table_schema`，
+  所以跨库只能 UNION 或逐个 `-e "select version_num from <库>.alembic_version"`。
+  **别顺手 `select table_name`**（CLAUDE.md 已记过这一笔），也别把 UNION 拼法抄进活文档——
+  那是量具的一次性形态，抄下来就变成一枚没人再核的口径。
+
+- 2026-12-19 的读数：主库 `kb` 停在 `0001_initial`（未升，升不升由用户定）；`kb_p7r2` 停在
+  `0006_im_layer_removed`；`kb_p7r3` 与 `kb_p7r4` 都在 `0007_auth_session`；
+  **`kb_p6r4` 与 `kb_p6r5` 已不在**（P6 那两枚 scratch 库由用户删除，同一条读数在
+  `rules/migrations.md`「`kb` 停在 `0001`、`kb_p6r4` / `kb_p6r5` 已删」那句）。
+  隔离栈 `kbp8w-mysql` 里只有它自带的那一枚 `kb`，也在 `0007_auth_session`。
+
+- **由此得出一条口径**（这一格真正要落的不是那张表，是这句话）：旧 `*_mysql.py` 「跑法」段里的
+  库名是**当时取数用的那一枚，不是可复跑的前置**。这批文件自己不建表也不迁移
+  （`tests/mysql_race_support.py:mysql8_engine` 只连不建，现量方 `grep -n "command.upgrade\|create_all"` 在那四份里都是 0），
+  所以库必须已经在 head——今天满足的只有 `kb_p7r3` / `kb_p7r4`。**别为了让旧句子成立去新建库**
+  （建库是用户动作），也别把它读成「这一档跑不了了」：换个已升的库名重跑即可。
+  新写的 `*_mysql.py` 走 `tests/test_api_agent_mysql.py` 那个形状——夹具自己
+  `command.upgrade(config, "head")` 且显式拒 `kb`（主库），把「库从哪来」从注释挪进代码。
+
 - **2026-12-14 步 X：前置不齐时「只补缺那一员」是允许的，代价写在拆栈那一侧。**
   问答首字探针需要 MySQL + RustFS + Milvus + 百炼四样，主栈只有前两样，于是**单独起
   `docker/milvus.yml` 一个 project**（`-p kbstepx-srv`，自带 etcd / rustfs / standalone）而**不跑**

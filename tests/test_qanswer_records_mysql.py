@@ -19,10 +19,12 @@
 `database is locked`，与真库的**行级**语义正好相反。所以 `tests/test_qanswer_records.py` 只能证
 「语句里有那一段加锁」，证不了锁的效力。
 
-跑法（只有 MySQL 必须真）：
+跑法（只有 MySQL 必须真。**库名那一格是占位**：本文件不建表也不迁移，要指一枚**已在 head**
+的 scratch 库——2026-12-14 那批读数用的 `kb_p6r4` 自 2026-12-19 起已不在主栈，在册清单与
+口径见 `.claude/rules/environment.md`「主栈在册库清单」一节）：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r4 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=<已在 head 的 scratch 库> \\
       uv run pytest tests/test_qanswer_records_mysql.py -q --no-cov
 """
 

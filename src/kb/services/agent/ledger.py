@@ -30,12 +30,14 @@
 「请求尾部」挪到「发出去之前」。commit 时点今天有且只有两个兑现者（`core/db.py` 的
 `session_scope` 已在 P6 第一轮删掉，它当时零消费者）：HTTP 侧是
 `core/db_sync.py:get_session`（正常返回前 commit），worker 侧是
-`workers/loop.py:run_once`（每条 job 一处）。**两个都不是本函数的调用方**——今天生产里
-还没有任何端点走 `record_tool_traces`，所以「commit 时点归调用方」这句话在本模块仍是
-**契约而非既成事实**：接线那个人要自己决定审计行是随答案一起提交，还是图失败后随事务回滚。
-图跑完后调用方回滚，
-审计行一起回滚——这是接受的取舍：留一份「答案没发出去但审计说发出去了」的孤儿行，
-比留一份「查不到这次工具调用」更糟，因为前者会让合规查询说假话。
+`workers/loop.py:run_once`（每条 job 一处）。**2026-12-19 起本函数有 HTTP 侧那一个调用方**：
+`api/chat.py` 在 `mode="agent"` 那一档调它，于是「commit 时点归调用方」不再是无主的契约——
+接线那侧的裁决是**审计行随那次 `session.commit()` 一起提交，随 `_run_turn` 的回滚一起消失**，
+也就是「一次落库失败的问答不留任何工具轨迹」。取舍的理由不变：留一份「答案没发出去而审计说
+发出去了」的孤儿行，比留一份「查不到这次工具调用」更糟，因为前者让合规查询说假话。
+钉它的是 `tests/test_api_agent.py` 那发「答案行 INSERT 失败」（它断 `audit_log` 归零，
+不是断「有回滚调用」）；`tests/test_api_agent_mysql.py` 在真 InnoDB 上读到同一形状
+——未提交的审计行在第二根连接上看不见。canonical 口径句在 `.claude/rules/agent.md`。
 """
 
 from __future__ import annotations

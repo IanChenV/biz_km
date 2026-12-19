@@ -1,9 +1,11 @@
 """两个**真子进程**常驻 worker 并跑：领取不相交、SIGTERM 打断、崩在半路留下的租约（默认 skip）。
 
-跑法（只有 MySQL 必须真，理由见下）：
+跑法（只有 MySQL 必须真，理由见下）。**库名那一格是占位**：本文件不建表也不迁移，要指一枚
+**已在 head** 的 scratch 库——取数用的 `kb_p6r4` 自 2026-12-19 起已不在主栈，在册清单与口径见
+`.claude/rules/environment.md`「主栈在册库清单」一节：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r4 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=<已在 head 的 scratch 库> \\
       uv run pytest tests/test_worker_processes_mysql.py -q --no-cov
 
 **这一份补的是哪一格。** `tests/test_workers_claim_mysql.py:28-31` 自陈过一条边界：那里的并发

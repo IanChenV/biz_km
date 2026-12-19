@@ -36,10 +36,13 @@ docstring 里，带日期留着）。审的对象是 `services/ingest/intake.py:
 （只关自己 `open_client` 出来的那一个）。代价写清楚：这一格因此**不复证**「请求期真开真关」——
 那半件已由步 L 的 `test_mainline_stack_server.py` 的 HTTP 夹具证过（它刻意**不注入**这一缝）。
 
-跑法（MySQL 与 RustFS 都得真；凭据走 `Settings`，即生产同一条解析路径）：
+跑法（MySQL 与 RustFS 都得真；凭据走 `Settings`，即生产同一条解析路径）。**库名那一格是占位**：
+本文件不建表也不迁移，要指一枚**已在 head** 的 scratch 库——那批读数用的 `kb_p6r5` 自 2026-12-19
+起已不在主栈（库名换过一次的沿革见下面那段），在册清单与口径见 `.claude/rules/environment.md`
+「主栈在册库清单」一节：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r5 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=<已在 head 的 scratch 库> \\
       S3_ACCESS_KEY=xxx S3_SECRET_KEY=xxx \\
       uv run pytest tests/test_api_documents_race_rustfs.py -q --no-cov -rs
 

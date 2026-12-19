@@ -27,15 +27,18 @@ r"""文档列表窄读在真 MySQL 8.4 上的读数（默认 skip）。
 
 **为什么不打 HTTP**：与详情那档同一取舍——信封侧已被替身级 29 发覆盖，真库多出来的只有
 方言。本文件全部经 `list_documents` 直调或裸 SQL。
-（2026-12-19 P8 第一轮格 6-A 更正：原文此处以为 `create_app` 那一侧根本没法指向真库，那个判断是假的——
-缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 因此是**取舍**
+（2026-12-19 P8 第一轮格 6-A 更正：原文此处以为 `create_app` 那一侧根本没法指向真库，
+那个判断是假的——缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 因此是**取舍**
 （断言住在结果处理器与方言上，换个入口不换取新事实），不是「做不到」。判据与首份走 HTTP 打真库的
 `*_mysql.py` 见 `rules/http-entry.md` 步 W 那一节末；更正里不复举原句，免得复扫抓到自己的更正。）
 
-跑法（库是本轮新建的 scratch `kb_p6r5`，见 `docs/progress/p6-round5.md`）：
+跑法（读数取于 P6 第五轮步 AA 新建的 scratch 库 `kb_p6r5`（2026-12-14），见
+`docs/progress/p6-round5.md`——**那枚库 2026-12-19 起已不在主栈**；本文件不建表也不迁移，
+所以 `MYSQL_DATABASE` 要指一枚**已在 head** 的库，在册清单与口径见 `.claude/rules/environment.md`
+「主栈在册库清单」一节。换一个还活着的库名同名重跑即可）：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r5 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=<已在 head 的 scratch 库> \\
       uv run pytest tests/test_api_documents_list_mysql.py -q --no-cov
 """
 

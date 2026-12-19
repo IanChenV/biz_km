@@ -90,13 +90,15 @@
 | `POST /v1/chat/stream`（SSE 问答） | 已真跑 | 真栈，五帧逐块外吐 | `docs/progress/p6-round3.md`（步 P） |
 | 三枚文档授权端点 | 已真跑 | 真库 + 撤后回到原 `acl_version` | `docs/progress/p6-round3.md`（步 S） |
 | 端到端串链（上传 → 六个 kind → 引用 → 软删） | 已真跑 | Lite 与真栈两档，冻结时点刻意不同形 | `docs/progress/p6-round5.md`（步 AD） |
-| Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数 | `docs/progress/p0-p5.md` |
+| Agentic 工具图（两个事实来源一次答完） | 已交付 | Lite + 替身；服务端 tool calling 有探针读数；**四样齐真栈端到端 2026-12-19 起有读数**（见下面「阶段 1 的两组带日期真读数」） | `docs/progress/p0-p5.md`、`docs/progress/p8-round1.md` |
 | 自建登录 + 服务端会话（`POST /v1/auth/login` / `logout`） | 已真跑 | 替身级 + 真 MySQL 8.4 库表读数；**「真进程串链未跑」那半句由步 E' 兑现了一半**——链在同进程 ASGI 上跑绿（四样齐真依赖），独立 uvicorn 进程里的 cookie 往返仍无（属 P8） | `docs/progress/p7-round2.md`（步 B'、步 E'） |
 | 两档端到端串链（引导 → 登录 → 名册 → 四跳 → 授权 → 召回 → 停权 / 登出 / 撤权） | 已真跑 | Lite 八发 + 四样齐真栈四发（真 MySQL 8.4 / RustFS / Milvus standalone / 百炼 embedding），**两档共用一份判据却不互为见证**：真库上 `ondelete="CASCADE"` 会掩盖清理件漏掉的那张表（跳过 `user_session` 照旧绿），而 Lite 档不走那个清理件、没有对照 | `docs/progress/p7-round2.md`（步 E'） |
 | 自建名册（部门树 / 用户 / 归属边写端） | 已真跑 | 替身级 + 真 MySQL 8.4 九发；**「冷启动未验」那一半由步 D' 接走**，删除通路仍无（在册） | `docs/progress/p7-round2.md`（步 C'） |
 | CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
 | 知识库读写四枚（`POST\|GET /v1/knowledge-bases` 等） | 已真跑 | 替身级 + 真 MySQL 8.4 十发（**不经 HTTP**：真库那一档直调服务层与 ORM）；那一通把「撞键复核」一格读成产品发现，见台账「R9」那一组 | `docs/progress/p8-round1.md`（步 A、步 A-4，「知识库建档那十发的真 MySQL 读数」一节） |
 | 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
+| 真嵌入 + 真语料的检索基线（第一组数字） | 已真跑 | 真百炼 embedding + 抄录集十篇，三通退 0 且后两通逐字相同；**索引仍是 Lite、重排仍是恒等的**（一次只换一个变量） | `docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」一节） |
+| Agent 图在四样齐真栈上端到端 | 已真跑 | 真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策与生成同一把 key），六发全绿并与固定管线对跑 | `docs/progress/p8-round1.md`（「agent 链的真环境档」一节） |
 | 自建 Web 界面（七面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸；真浏览器与真进程栈未跑 | `docs/progress/p8-round1.md`（「界面本体」一节） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
@@ -106,6 +108,45 @@
   那一行是**长期在场**的，不是「等哪轮接线」的提示。
 - 管理后台的文档重解析、物理删除与回收站仍未挂上入口。**知识库读写那一半由 2026-12-17 步 A 接走**
   （四枚端点 + `features/kb/` 界面），软删与 `slug` 改道仍不在册——`docs/api.md` 文末「本轮未交付」点名。
+
+### 阶段 1 的两组带日期真读数（2026-12-19）
+
+P8 阶段 1 的验收不写「做完了」，写的是**别处能复跑的数**：一组带日期的真实检索数字，
+以及一次 agent 图在真环境上跑通的记录。两组都在下面，量具、判据与逐格分解在
+`docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」「agent 链的真环境档」两节）。
+
+**一、真嵌入 + 真语料的检索基线**（量具 `src/kb/tools/probe_retrieval_baseline.py`，报告只落 stdout 不入库）
+
+| 项 | 读数 |
+|---|---|
+| 模型 / 维度 | `qwen3.7-text-embedding` / 1024 |
+| 语料 | 抄录集 10 篇；落库 56 块、索引回读 56 行（回读判定而不是信计数，规矩 12 那一族） |
+| 有权档十二发 | 召回恒 5、dense 恒 50、融合 51–56、首名命中恒第 1、四指标全 1.0 |
+| 无权限档十二发 | 召回恒 0，且「禁格中」恒 0 |
+| 两族指纹 | 语料 `94927eb667c6` / 数据集 `7637f10a509f` |
+
+**它不是线上质量**，三层限制都要跟着读：索引仍是 Milvus Lite（服务端 BM25 的 IDF 只在 segment 内
+统计，换后端就是换数）、重排器仍是恒等的、四个检索常数一字未动；语料自称虚构，且「挑哪十篇、
+每题期望哪几篇」仍是人手填的。**它证的是**：真向量通路翻得对、两档身份在同一座库上给出相反的下场
+（库侧独立核对：`acl_grant` 0 行而 `document_acl` 20 行 ⇒ 空集来自文档级物化而非任何一条显式授权）、
+以及这组数可复跑。口径在 `.claude/rules/evaluation.md`「真嵌入基线与替身级金标是两条链、两套数」。
+
+**二、Agent 图在真环境上跑通**（量具 `tests/test_agent_flow_server.py` 六发，四样前置齐备，`6 passed`）
+
+同一个问句（「单笔超过两千元的报销需要谁审批？」）、同一身份、两条链对跑：
+
+| 链 | 引用 | tokens 入/出 | 墙钟 | 工具账 |
+|---|---|---|---|---|
+| 固定管线 | 5 | 335 / 12 | 2178ms | 无（它不发工具） |
+| Agent 图 | 5 | 371 / 12 | 3941ms | `kb_search` 1 行，`ok=true` |
+
+这组读数给出的是**它的价**而不是「agent 更强」：同一个答案多烧 36 颗输入 token、多一倍墙钟、
+产出逐字同长。要讲「为什么要这张图」得换一个固定管线一口答不完的多事实问句，本轮没有造。
+另两格是硬证据：局外人走 agent 档 ⇒ 引用 0、拒答 `no_relevant_sources`、工具账 3 行全部 `ok=false`；
+同一会话先固定管线后 agent ⇒ 仍只有一行会话、四行消息序号连续（`mode` 不改变落库形状）。
+
+**两组共同的欠账**：真浏览器与独立 uvicorn 进程里的界面读数（上面「自建 Web 界面」那一行），
+以及 P7 收口那档「替身级与真栈串起来」的格。
 
 ## 快速开始
 
@@ -613,7 +654,7 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
 | P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
-| P8 | **自建 Web 界面**（机器人入口已取消） | **第一轮进行中**：同源静态挂载 + Vue 七面已交付到替身级，真浏览器与真进程栈读数仍欠 | `docs/progress/p8-round1.md` |
+| P8 | **自建 Web 界面**（机器人入口已取消） | **第一轮进行中**：同源静态挂载 + Vue 七面已交付到替身级，真浏览器与真进程栈读数仍欠。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19） | `docs/progress/p8-round1.md` |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
 不是遗漏）；SSE 只能手写 `fetch` + 分帧，因为 `EventSource` 既不能 POST 也不能带自定义头；
@@ -681,8 +722,10 @@ tests/test_roster_memberships.py tests/test_roster_users.py --collect-only -q --
 不再是按形式（另开的树）主张。秒数 172.21 与上面第六通那个数逐字相同而两棵树差 783 行 `src/`
 新代码——**同一个秒数可以出现在两棵差异巨大的树上**，别把秒数当身份。）**
 三个数一起读，且**取数那一通必须独占工作树**——改动落在测量中途，coverage 会把整张行表错位并
-伪造出一笔回归。基线数的 canonical 在当前轮台账 `docs/progress/p7-round2.md`，
-本文这个数字只是抄一份好读，不主张自己是最新。
+伪造出一笔回归。基线数的 canonical 在当前轮台账（P7 第二轮是 `docs/progress/p7-round2.md`，
+2026-12-19 起是 `docs/progress/p8-round1.md`），本文这个数字只是抄一份好读，不主张自己是最新。
+**（2026-12-19 P8 第一轮格 7 那一通：`make test-cov` 6467 passed / 30 skipped / 141 warnings，
+TOTAL 16838 句缺 385 / 98%；同树不带 `--cov` 那通是 6467 / 30 / 86。skip 比上一轮记的 28 多两枚，来自本格新增的两档门控文件；141 与 86 不可比（见上面「带三件事」那条）。逐格分解与两通对照在 `docs/progress/p8-round1.md`「基线读数」一节。）**
 上一格 A'-3f 那通是 5471 / 0 / 21（14293 句缺 321），**B' 有行为改动所以数必然变**：
 采集口径 5471 → 5582（+111），`passed + failed` 正好等于 collected；skip 那 +1 是新增
 `tests/test_auth_mysql.py` 那一发**模块级** skip，而模块级 skip 不进 collected，

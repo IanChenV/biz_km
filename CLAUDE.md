@@ -226,7 +226,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **当前轮：P8 第一轮（进行中）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
-2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）。
+2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）；**同日交付路线图阶段 1 的三格**：agent 图接进 HTTP 问答（生产装配点在 `services/agent/` 一侧，CLI 与 HTTP 两个入口共用）、真嵌入 + 真语料的第一组检索数字（探针 `tools/probe_retrieval_baseline.py`，报告只落 stdout）、agent 链的真环境档两族（`tests/test_api_agent_mysql.py` 换真库、`tests/test_agent_flow_server.py` 四样齐真栈六发并与固定管线对跑），收尾是同一天的文档闭环与全库基线两通。**那两组带日期的数字抄在 `README.md`「阶段 1 的两组带日期真读数」一节，本体住台账**。
 **逐格交付清单、基线数、判据读数、
 本步自己写下又被现量否证的假话，全部在 `docs/progress/p8-round1.md`**；已完成轮次索引在
 `docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
@@ -253,8 +253,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   `select 1` 建不出视图——于是「撞键之后那次普通复核」在视图真冻住时必然看不见对手行。
   **两通的卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证两次）：
   同一套前置（主栈 `kb-mysql` + 既有 scratch 库 + 一枚口令）就够了，不需要 `make bootstrap`
-  也不需要起进程——真卡点一直是**那一通没人跑**，而这一个词从今天起只对 `*_server.py` 那一档成立
-  （它的前置是另一族：真 Milvus standalone，整链另需 RustFS 与百炼 key，对照表在 `rules/evaluation.md`）。
+  也不需要起进程——真卡点一直是**那一通没人跑**。2026-12-19 之后这句话要按族说清：
+  `*_server.py` 那一档在 **agent 链**上真跑过（四样齐隔离栈，六发全绿，见台账「agent 链的真环境档」一节），
+  问答历史与知识库那两族的 `*_server.py` 仍没人跑（它的前置是另一族：真 Milvus standalone，整链另需 RustFS 与百炼 key，对照表在 `rules/evaluation.md`）。
   主库 `kb`（`kb-mysql`）仍停在 `0001_initial`——**新建库要用户明说**，动主库也要。
   升库形状复核判据（换库名即复用；`alembic_version` 只有 `version_num` 一列，别顺手 `select table_name`）：
   `docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e

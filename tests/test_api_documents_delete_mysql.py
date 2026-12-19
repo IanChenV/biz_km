@@ -48,10 +48,14 @@ r"""文档软删 + 作业冻结在真 MySQL 8.4 上的读数（默认 skip）。
 缝就是它的第二个形参 `session_factory`，一直在那儿。本文件不打 HTTP 是**取舍**，不是「做不到」。
 判据与首份走 HTTP 打真库的 `*_mysql.py` 见 `rules/http-entry.md` 步 W 那一节末；更正里不复举原句。）
 
-跑法（只有 MySQL 必须真；库是本轮新建的 scratch `kb_p6r5`，见 `docs/progress/p6-round5.md`）：
+跑法（只有 MySQL 必须真。这批读数取于 P6 第五轮步 AA 新建的 scratch 库 `kb_p6r5`（2026-12-14），
+见 `docs/progress/p6-round5.md`；**那枚库 2026-12-19 已不在主栈**（删库是用户动作）。
+本文件自己不建表也不迁移，所以 `MYSQL_DATABASE` 必须指向一枚**已经在 head** 的库——在册库清单
+与「库名是当时的取数处、不是前置条件」这条口径见 `.claude/rules/environment.md`
+「主栈在册库清单」一节，换一个还活着的库名同名重跑即可）：
 
     RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \\
-      MYSQL_PASSWORD=xxx MYSQL_DATABASE=kb_p6r5 \\
+      MYSQL_PASSWORD=xxx MYSQL_DATABASE=<已在 head 的 scratch 库> \\
       uv run pytest tests/test_api_documents_delete_mysql.py -q --no-cov
 """
 
