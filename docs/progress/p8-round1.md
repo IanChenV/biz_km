@@ -2651,6 +2651,100 @@ warnings 三件事按规矩 24 齐备：命令 = `make test-cov`（**带** `--co
 - **契约面一字未动**（零新端点、零新枚举、零新降级码、零新 Settings 字段），故 `docs/api.md`、
   `make env-example`、四道枚举对拍闸无需改口——现量：闸绿。
 
+## Agent 接进 HTTP 与真嵌入基线：开两格（2026-12-19，#23 的格 0 + 格 1）
+
+`resume/project-roadmap.md` 阶段 1 落地。它补的是 `resume/jd-match.md` 第二节量出的那两格**同质**短板：
+2.2 与 2.5 缺的是同一件（真嵌入真语料的效果数字），2.1 与 2.3 缺的是同一件（agent 链没落到生产面）。
+本册按路线的八格排次登记，**本格只交「量未量的」与「让未提交产物能进仓」两格**，
+后面六格（生产装配 / `mode` 字段 / 真语料 / 探针 / 真环境档 / 文档闭环）各带自己的节往下追加。
+状态句：**开格零 `src/` 行为改动**（`api/wiring.py` 那一份是上一批未提交产物的审改，不是新通路）。
+
+### 1. 交付清单
+
+- **格 0（纯测量）**：量三件事——隔离栈 `kbp8w-mysql` 那座库的版本、主栈 `kb-mysql` 四座库的
+  全量 sweep、迁移树 head 与枚数。判据与读数见第 2 槽。
+- **格 1（审改三份未提交产物）**：
+  - `tests/test_api_wiring.py`：模块头三处改口。① 首句「五格」换掉（它数的是**立项理由**而用例是
+    六发，两个数在读者眼里是同一个东西，于是这句话从写下起就像假话）——现在既不写「共几格」
+    也不写「共几发」，改为明写**为什么这两个数不相等**（第 1 格带两发：一格两读 + 它的前提本身）；
+    ② 前向引用 `tests/test_api_agent.py` 与 `tests/test_api_agent_mysql.py` 加上「此刻还不在本仓」
+    的限定并说明为什么不补指针（指向不存在文件的指针读起来像已交付）；③ 删掉遗留的
+    `def _unused(*_args: Any)`——`Any` 未 import，那是一发潜在的 ruff F821，而它的 docstring 引的
+    「夹具自己写」在本模块头根本没有对应句子，**双重悬空**。
+  - `tests/stubs.py`：`__all__` 里 `"AgenticChatStub"` 的位置不合 ruff RUF022 的排序（`--fix` 落）。
+  - `src/kb/api/wiring.py:make_decision_client`：**只审不改**。两条承重规则（`spec` 只许走
+    `decision_chat_spec_from_profile`；复用 `app.state.chat` 因此 `create_app` 不长第九格）与
+    「注入的替身必须自己实现 `invoke`」那条义务**在上一批里已经写进 docstring**——计划给这一格
+    派的工作没有对象，那是**已完成**不是漏做（第 4 槽第 1 条）。
+- **`docs/QA.md` 的删除暂不进本提交**（见第 5 槽第 1 条，理由与它新家的落点绑在真语料那一格）。
+
+### 2. 判据与现量（每条都跑过）
+
+- 库版本 sweep（只回版本行，不打印口令；口令由容器内 `$MYSQL_ROOT_PASSWORD` 就地展开）：
+  `docker exec <容器> sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e "select SCHEMA_NAME
+  from information_schema.SCHEMATA where SCHEMA_NAME like \"kb%\""'`，逐库换
+  `select version_num from <库>.alembic_version`。**`schemata` 的列名是 `SCHEMA_NAME`**——
+  写成 `column_default` 那族的老错（按表名猜列名，本册两格内同族两次）当场 1054。
+  读数：**`kbp8w-mysql` 只有一座 `kb%` 库叫 `kb`，已在 head `0007_auth_session`**；
+  主栈 `kb-mysql` 四座分别是 `kb`=`0001_initial` / `kb_p7r2`=`0006_im_layer_removed` /
+  `kb_p7r3`=`0007_auth_session` / `kb_p7r4`=`0007_auth_session`。服务端两栈同为 **8.4.13**。
+- head 与枚数：`ls migrations/versions/*.py | wc -l` → **7**；`uv run alembic heads` →
+  `0007_auth_session (head)`。**库与 head 的差距只写版本号、不写「落后 N 枚」**（`CLAUDE.md`
+  那条：每加一枚迁移就静默变旧一格，且没有闸读它）。
+- **格 0 的结论是「没有动作」**：路线那格原写着「若未达 head 要先升库」——`kbp8w` 这一座**早就在
+  head**，所以真栈 agent 档既不需要升库也不需要新建库。这是本册第三次否证
+  「真 MySQL 一档的卡点是缺一台升到 head 的库」（前两次在「问答历史读端的真 MySQL 读数」与
+  「知识库建档那十发的真 MySQL 读数」两节）：**卡点从来是没跑，不是没库**。
+- 静态门：`uv run ruff check tests/test_api_wiring.py src/kb/api/wiring.py tests/stubs.py` → All checks passed
+  （改前 2 发：RUF022 一处、E501 一处——后者是我改模块头时把首句拉长的**连带**，见第 4 槽第 3 条）；
+  `uv run mypy src/kb/api/wiring.py` → no issues。
+- 用例：`uv run pytest tests/test_api_wiring.py tests/test_api_chat.py -q --no-cov` → **34 passed**。
+  带 `test_api_chat.py` 是刻意的对照：本批改了 `tests/stubs.py` 的 `__all__` 顺序，而问答那一族
+  是 `AgenticChatStub` 之外最大的 `stubs` 消费者。
+
+### 3. 基线读数
+
+**本格不取全库基线**（规矩 24 要独占工作树，而此刻工作树非独占：除本批三件外另有
+`AM .claude/skills/ai-coding-engineering-governance/SKILL.md` 与 ` D docs/QA.md`）。
+基线留给整轮收口那一格现取，判据按 `kb-verification`。
+
+### 4. 本格写下又被现量否证的句子
+
+1. **「格 1 = 审改三份产物，其中两份要改」**——`make_decision_client` 那条「把注入方的义务写进
+   docstring」的工作在上一批就已经做完了（现量：那句「占住这一格的替身**必须自己有 `invoke`**」
+   在文件里）。计划是按**摘要**写的而不是按文件写的，所以派了一格无对象的活。登记它是为了留下
+   「计划会派空格」这一族，而不是把它读成审漏了。
+2. **「`tests/test_api_wiring.py` 的『五格』是个错」**——严格说不是错：那份清单数的确实是五条
+   **理由**，六发用例挂在五条理由上（第 1 条挂两发，且文件自己写了「另配一发」）。坏的是**歧义**
+   而不是数值：读者会拿它去数 `def test_`。所以处置是「把为什么不等于写出来」而不是「把数改对」。
+3. **改模块头时把首句拉成 112 字符**，ruff E501 当场抓到——本册「修文档的人自己写进一条新债」
+   那一族的又一发（同「`make fmt` 只动本步文件」那两条）。改法是换行，不是放宽行长。
+4. **「未提交产物有三份」**——工作树里其实是**五处**改动，其中两处（那份新 skill、`docs/QA.md`
+   的删除）不在路线射程内也不是我建的。按显式 pathspec 提交因此不是洁癖，是唯一挡住把它们扫进去
+   的东西（本仓已有前例：一次裸 `git commit` 把两枚 0 字节 skill 文件带进了一发不相关的提交）。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **`docs/data/` 整目录被 gitignore 挡在仓外**——本格新量到的一条，且它改的是路线的一处前提。
+  判据 `git check-ignore -v docs/data/QA.md` → `.gitignore` 首条 `data/`（无引导斜杠，匹配任意层级）。
+  所以那十份政策文档与 `QA.md` **今天不在版本库里**，只存在于本机。后果分两支：
+  ①真语料抄进 `src/kb/evaluation/` 因此**不是风格选择而是唯一通路**——否则「基线在他机可复现」
+  这句话直接不成立（`rules/evaluation.md` 定案 9 那条「不进 Settings 否则基线在他机不可复现」
+  是同一顾虑的反面）；②凡引 `docs/QA.md` 的活文档（`resume/` 三份、`docs/progress.md` 与本册各一处）
+  从此指向一个**已删且替代品不进仓**的路径，收口那一格要连着改口。
+- **`docs/QA.md` 的删除押到真语料那一格再提交**：它 tracked（用户 2026-12-18 自行提交），
+  内容此刻只在被 ignore 的 `docs/data/` 里。先删后抄会出现一段「仓里两边都没有那 12 条」的窗口，
+  所以次序是**抄进来那天删掉它**，一次提交里同时可见。
+- **`kbp8w-*` 这套隔离栈今天齐了四样前置**（现量 `docker ps`：`kbp8w-mysql` / `kbp8w-rustfs` /
+  `kbp8w-srv-rustfs-1` / `kbp8w-srv-standalone-1` 均 healthy，另有 `kbp8w-srv-etcd-1` 与
+  `kbp8w-redis`）。**「齐」是容器在场而不是端口与凭据已核对**——真环境那一格开跑前仍要现量
+  `MILVUS_URI` / `S3_ENDPOINT` 的映射端口，别拿这张表当「直接就能跑」。
+  主栈与 `kbrj-*` 同批在册且**本格一字未动**。
+- **`make test` 全库未跑**（只跑了点名两文件），故本格不主张「无回归」——只主张这两文件绿 +
+  lint/type 绿。全库那通留给改到 `src/` 行为的那一格。
+- 那份 `ai-coding-engineering-governance` 的 skill 文件**来源未查**：它既不是路线的产物也不是
+  本会话可见部分建的，本册不替它编理由，按在册项交还用户判定。
+
 ## 开册时明确不写的东西
 
 - 不写步序、不写预计行数 / 字节数 / 完成百分比（A'-3g 已现量否证过一次「70%」这种不带判据的数）。

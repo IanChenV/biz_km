@@ -41,6 +41,7 @@ __all__ = [
     "BATCH",
     "DIM",
     "MODEL",
+    "AgenticChatStub",
     "ChatChunk",
     "ChatStub",
     "DecisionStub",
@@ -778,3 +779,45 @@ class DecisionStub:
     @property
     def histories(self) -> list[tuple[BaseMessage, ...]]:
         return [entry[1] for entry in self.calls]
+
+
+class AgenticChatStub:
+    """合体替身：一个对象同时满足 `ChatClient`（`stream`）与 `ToolDecisionClient`（`invoke`）。
+
+    为什么非要合体而不是「再注入一个缝」：Agentic 的装配从 `app.state.chat` **这一格**里取两个协议
+    （`make_chat` 拿 `stream`，`make_decision_client` 拿 `invoke`；`create_app` 因此没有第九格，
+    义务与红法记在 `src/kb/api/wiring.py:make_decision_client` 的 docstring 里）。既然生产侧是一格
+    两读，替身也只能占那一格——注入两个对象反而测不到真形状。
+
+    两半**委托**给既有替身而不是重写脚本逻辑：`ChatStub` 的「按模型名给剧本 + 越界取末项」与
+    `DecisionStub` 的「越界取末项 + 异常项即抛」都是被既有用例钉过的口径，抄第二份就会漂成
+    「HTTP 档的替身与节点档的替身对一个坏脚本的行为不同」。观测面直接把两半交出去
+    （`decisions` / `chat`），不在本类上重数一遍计数——同一件事两个读法就有两个真值源。
+
+    **不加宽 `ChatStub`**：那会让全部问答用例的替身悄悄长出一个没人声明的能力，
+    而「只实现 `stream` 的替身喂给 Agentic 通路」那一发红法（请求期 `AttributeError` → 500）
+    本身就是 `make_decision_client` 那条 docstring 想让人看见的形状。
+    """
+
+    def __init__(
+        self,
+        decisions: Sequence[Any],
+        scripts: dict[str, list[list[object]]] | None = None,
+    ) -> None:
+        self.decisions = DecisionStub(decisions)
+        self.chat = ChatStub(dict(scripts or {}))
+
+    def invoke(
+        self,
+        model: str,
+        messages: Sequence[BaseMessage],
+        tools: Sequence[Any] = (),
+        *,
+        parallel_tool_calls: bool = False,
+    ) -> AIMessage:
+        return self.decisions.invoke(
+            model, messages, tools, parallel_tool_calls=parallel_tool_calls
+        )
+
+    def stream(self, model: str, messages: tuple[Any, ...]) -> StreamUpstream:
+        return self.chat.stream(model, messages)

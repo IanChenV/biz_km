@@ -1,4 +1,4 @@
-r"""HTTP 侧的运行时装配：索引客户端、embedding 与重排客户端、档位解析。
+r"""HTTP 侧的运行时装配：索引客户端、embedding / 重排 / 生成与工具决策客户端、档位解析。
 
 与 `llm/wiring.py` 分两个文件，不是「大小写之分」而是**方向不同**：那边把 `Settings` 翻成值对象
 （`RetryPolicy` / `EmbeddingSpec` / `ChatSpec`），进程里任何位置都能调；这边把 `Settings` 翻成
@@ -6,7 +6,9 @@ r"""HTTP 侧的运行时装配：索引客户端、embedding 与重排客户端�
 而 import 到 FastAPI，而 `workers/` 那条「不得 import Settings」的 AST 门禁管不住「间接 import
 了整个 HTTP 栈」。
 
-四个注入缝的读法与 `api/storage.py` 逐字同构——**`None` 是「用真默认实现」，不是「关掉这一项」**：
+四个注入缝的读法与 `api/storage.py` 逐字同构——**`None` 是「用真默认实现」，不是「关掉这一项」**
+（`chat` 那一格从 Agentic 通路起有**两个消费者**：生成通路取它的 `stream`，工具决策步取它的
+`invoke`。同一个 `BailianChatClient` 天然满足两个协议，所以那是**一格两读**而不是第五格）：
 
 1. **不在装配期开**。`create_app()` 期间构造客户端意味着每次装配都要按 `Settings` 建连接，而
    测试用的 `Settings(_env_file=None)` 凭据恒为空，`BailianEmbedder` / `BailianReranker` 的
@@ -44,8 +46,10 @@ from ..domain.model_profile import ModelProfile
 from ..llm.chat import BailianChatClient, ChatClient
 from ..llm.embeddings import BailianEmbedder, Embedder
 from ..llm.rerank import BailianReranker
+from ..llm.toolcall import ToolDecisionClient
 from ..llm.wiring import (
     chat_spec_from_profile,
+    decision_chat_spec_from_profile,
     default_profile_from_settings,
     embedding_spec_from_settings,
     read_retry_policy_from_settings,
@@ -63,6 +67,7 @@ __all__ = [
     "get_embedder",
     "get_index_client",
     "make_chat",
+    "make_decision_client",
     "make_reranker",
     "resolve_profile",
 ]
@@ -197,6 +202,42 @@ def make_chat(request: Request, profile: ModelProfile) -> ChatClient:
         api_key=settings.require_dashscope_key(),
         base_url=settings.dashscope_base_url,
         spec=chat_spec_from_profile(profile),
+        policy=timeout_policy_from_settings(settings),
+    )
+
+
+def make_decision_client(request: Request, profile: ModelProfile) -> ToolDecisionClient:
+    """按**这个请求解析出来的档位**造工具决策客户端。与 `make_chat` 同族，也不同族。
+
+    两件事只有在这一格成立，写歪的形状都不是报错：
+
+    1. **`spec` 只许走 `decision_chat_spec_from_profile`**（恒 `enable_thinking=False`）。跟随档位
+       的话，症状是「决策步整条路 400」→ `BAD_REQUEST → FAIL_FAST` → 每次问答 502，而排查的人
+       会先去翻图装配而不是翻档位。推理与「探针证明可行时改的是那一行、不是往 `ModelProfile`
+       里加 agent 专用字段」的口径在 `llm/wiring.py`，这里只保证这一格不绕过它——装配点自拼
+       `ChatSpec` 就是第二个真值来源。
+    2. **它复用 `app.state.chat`，`create_app` 因此没有第九格**。理由不是省事而是那个类天然满足
+       两个协议：`BailianChatClient` 同时有 `stream`（`ChatClient`）与 `invoke`
+       （`ToolDecisionClient`），而 `llm/toolcall.py` 的协议 docstring 明写「图与节点的替身实现
+       这一个即可」。**连带一条注入方的义务**：占住这一格的替身**必须自己有
+       `invoke`**——只实现 `stream` 的 `ChatStub` 喂给 Agentic 通路，红法是请求期
+       `AttributeError` → 500 `internal_error`，而不是「这个缝没接对」。合体的替身是
+       `tests/stubs.py:AgenticChatStub`，别为此加宽 `ChatStub`（那会让全部问答用例的替身悄悄
+       长出一个没人声明的能力）。
+
+    与 `make_chat` 相同的那一半不再复述：没有对应的关闭动作（`BailianChatClient` 无 `close`
+    公开成员，构造不建连接），所以可以在请求体内现造、递给整张图；`policy` 同样走
+    `timeout_policy_from_settings` 而非档位；缺凭据抛裸 `RuntimeError` → 500，不翻译成业务码。
+    """
+    injected: ToolDecisionClient | None = request.app.state.chat
+    if injected is not None:
+        return injected
+
+    settings: Settings = request.app.state.settings
+    return BailianChatClient(
+        api_key=settings.require_dashscope_key(),
+        base_url=settings.dashscope_base_url,
+        spec=decision_chat_spec_from_profile(profile),
         policy=timeout_policy_from_settings(settings),
     )
 
