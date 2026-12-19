@@ -147,6 +147,15 @@ class Settings(BaseSettings):
     # （`nodes.py` 口径 4），过冲上界是一整轮，而用户等待上限是产品口径不是推理口径。被截断的
     # 产物是「带 `steps_exhausted` 的、用已收集证据作答」，不是一条 502。
     agent_total_budget_seconds: float = Field(default=180.0, gt=0)
+    # **单次工具调用**的墙钟上界（秒）。它是 `agent_total_budget_seconds` 之下的一道细分闸：
+    # 总预算只在**节点之间**生效（`nodes.py` 口径 4），所以一条挂起的检索网关过去会被打满整轮，
+    # 这一位让它最多烧掉 30 秒就把控制权交回决策模型（`llm/tool_attempt.py`）。
+    # 30 秒不是实测结论而是政策选择——本机没有真业务网关，量不出「一次内部检索该等多久」；
+    # 它的上界意义大于精确性意义：**没这一位时一次工具调用的上界是整轮 180 秒**。
+    # `gt=0` 挡的是「配成 0 ⇒ 第一次尝试之前就判超时」，那一格的症状是「工具永远不可用」，
+    # 与网关故障同形而处置完全不同。构造期另拒 `>=` 总预算（见 `_validate_agent_budget`）：
+    # 那等于让运维以为「工具级超时在保护我」而它一次都不会触发（`deadline_of` 取 `min`）。
+    agent_tool_timeout_seconds: float = Field(default=30.0, gt=0)
     # 回灌给**决策模型**的工具正文上限（字符）。它挡的是 R7 那条真风险：决策历史单调增长，
     # 而 `run_call` 拿到 `SHRINK_CONTEXT` 时不执行缩窗，直接上抛 → 越问越容易 502。
     # 1200 ≈ 一轮一条引用的正文规模；三档默认配额跑满是三条，加上问句与提示前缀约 4k token。
@@ -250,11 +259,22 @@ class Settings(BaseSettings):
         也能起进程，症状是每次问答都被 deadline 掐在第一次 `evaluate` 上，交出一条
         `steps_exhausted` 的降级答案——运维看到的是「模型答得差」，而实际是两行数对不上。
         报错文本按仓库纪律点出**两个** env 键名：只说一个，读报错的人会去改错的那个旋钮。
+
+        第二格（工具超时 < 整轮预算）是同族的另一种坏法，且更安静：它不起进程就报错不了的
+        形状，而是让新加的那道闸**恒不触发**——`AttemptBudget.deadline_of` 取两个数的 `min`，
+        配成 `>=` 时永远轮到整轮那一支，于是「一次工具挂 180 秒」照旧，而配置文件读起来像已经挡了。
         """
         if self.agent_total_budget_seconds <= self.llm_total_budget_seconds:
             raise ValueError(
                 "AGENT_TOTAL_BUDGET_SECONDS 必须大于 LLM_TOTAL_BUDGET_SECONDS"
                 f"（收到 {self.agent_total_budget_seconds} 与 {self.llm_total_budget_seconds}）"
+            )
+        # 单次工具超时必须严格小于整轮预算。`>=` 而不是 `>`：等于时 `deadline_of` 的 `min` 恒取整轮
+        # 那一支，于是「工具级超时」这道闸一次都不会触发而运维以为它在保护请求。
+        if self.agent_tool_timeout_seconds >= self.agent_total_budget_seconds:
+            raise ValueError(
+                "AGENT_TOOL_TIMEOUT_SECONDS 必须小于 AGENT_TOTAL_BUDGET_SECONDS"
+                f"（收到 {self.agent_tool_timeout_seconds} 与 {self.agent_total_budget_seconds}）"
             )
         return self
 

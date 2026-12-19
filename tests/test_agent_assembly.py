@@ -136,9 +136,16 @@ def _timeout() -> TimeoutPolicy:
 def assemble(**overrides: object) -> AgentNodes:
     """按生产装配点的最小合法入参造一张图；`overrides` 用来造对照（换档位、换身份）。
 
-    四枚闸值给的是**与出厂默认无关的野值**（11 / 3333 / 4444 / 55.5）：这样「装配点自己抄了一份
+    闸值给的是**与出厂默认无关的野值**（11 / 3333 / 4444 / 55.5 / 12.5）：这样「装配点自己抄了一份
     Settings 默认」与「装配点如实转发入参」在这份文件里必然给出不同读数，后者才是绿的。
-    第 4 格另按签名判「有没有默认值」，两条判据不重叠。
+    签名那格另判「有没有默认值」，两条判据不重叠。
+
+    `retry` 与 `tool_retry` 在这里是**两个不同的野值**（1 对 3 次，退避曲线也不同）。它们相等的话
+    本格就退化成「传了两次同一个对象」，而格 2 接线的整个主张是「两枚不同源的策略喂两个不同的环」：
+    值相同则「装配点把 `retry` 顺手也当 `tool_retry` 传」这条坏写法全绿（`nodes.py` 的字段表
+    与 `api/chat.py` 的 AST 锚都看不出——前者只看转发了没有，后者住在另一个文件里）。
+    `tool_timeout_seconds`（12.5）必须小于 `budget_seconds`（55.5），否则 `AgentNodes.__post_init__`
+    那道跨字段闸会先炸，本文件的红会落在装配而不是转发。
     """
     kwargs: dict[str, object] = {
         "session": _SESSION,
@@ -154,11 +161,13 @@ def assemble(**overrides: object) -> AgentNodes:
         "chat": _CHAT,
         "decision_client": _DECISION,
         "retry": RetryPolicy(max_attempts=1),
+        "tool_retry": RetryPolicy(max_attempts=5, backoff_base_ms=7, backoff_cap_ms=9),
         "timeout": _timeout(),
         "max_tool_calls": 11,
         "tool_result_max_chars": 3333,
         "facts_max_chars": 4444,
         "budget_seconds": 55.5,
+        "tool_timeout_seconds": 12.5,
     }
     kwargs.update(overrides)
     return build_agent_nodes(**kwargs)  # type: ignore[arg-type]
@@ -188,8 +197,18 @@ def test_every_field_of_the_graph_has_an_owner() -> None:
     assert nodes.max_steps == soft_max_steps(11)
     assert nodes.facts_max_chars == 4444
     assert nodes.budget_seconds == 55.5
+    assert nodes.tool_timeout_seconds == 12.5
     assert nodes.token_budget == 4321
     assert nodes.breaker is None
+    # 两枚策略**不是同一个对象也不同值**：这条是「装配点没把 `retry` 顺手当 `tool_retry` 传」
+    # 在本文件唯一的落点。只断 `tool_retry.max_attempts == 5` 已经够，`is not` 是顺带的——
+    # 它挡的是「同一枚传两格」那种写法在野值相等时（比如有人把两处都改回默认）悄悄躲过数值断言。
+    assert nodes.tool_retry is not nodes.retry
+    assert nodes.tool_retry == RetryPolicy(max_attempts=5, backoff_base_ms=7, backoff_cap_ms=9)
+    # `kb_search` 内部那次检索 RPC 拿的是**读侧**那一枚（`retry`），不是外环那枚：
+    # 上面 `assemble()` 的 docstring 说清了分工，这一格是它唯一的机器兑现。
+    search = _tool_of(nodes, "kb_search")
+    assert search._retry is nodes.retry
 
 
 def test_the_clocks_and_jitter_are_the_real_implementations() -> None:
@@ -268,8 +287,14 @@ def test_the_fake_gateways_reach_the_assembly_by_absolute_module_path() -> None:
     assert "ResolvedTool" not in constructed
 
 
-def test_the_four_knobs_have_no_defaults_and_the_module_reads_no_settings() -> None:
-    """四枚闸值**无默认值**，且本模块不 import `kb.core.config`。
+def test_the_gate_knobs_have_no_defaults_and_the_module_reads_no_settings() -> None:
+    """下表点名的每一枚闸值都**无默认值**，且本模块不 import `kb.core.config`。
+
+    名单是**点名**而不是「签名里除这几枚之外的全部」——新增一格闸值时把它补进名单是一次显式动作，
+    漏补的后果不是静默放行而是**那一格从来没被这条锚判过**（与 `rules/http-entry.md` 那条
+    「按名字集合说话」的锚同族取舍：计数式闸在加格子时红得吵人，点名式在漏补时不响）。
+    格 2 起名单里有 `tool_timeout_seconds`：它是唯一一枚「不带默认就没人能省」的超时上界，
+    而给它一个 30.0 的默认等于让装配点替 `Settings` 做决定——正是下面那段要挡的形状。
 
     给 `max_tool_calls: int = 3` 这样的默认，装配点在语法上仍「从入参读」，在实际链路上却是
     「调用点忘了传就走 3」——而 3 是 `Settings` 的出厂值，不是这里的裁定。改 Settings 默认后
@@ -283,7 +308,14 @@ def test_the_four_knobs_have_no_defaults_and_the_module_reads_no_settings() -> N
     """
     params = inspect.signature(build_agent_nodes).parameters
 
-    for name in ("max_tool_calls", "tool_result_max_chars", "facts_max_chars", "budget_seconds"):
+    for name in (
+        "max_tool_calls",
+        "tool_result_max_chars",
+        "facts_max_chars",
+        "budget_seconds",
+        "tool_timeout_seconds",
+        "tool_retry",
+    ):
         assert params[name].default is inspect.Parameter.empty, f"{name} 带了默认值"
         assert params[name].kind is inspect.Parameter.KEYWORD_ONLY
 

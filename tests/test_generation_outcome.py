@@ -149,7 +149,7 @@ def test_refusal_codes_do_not_collide_with_the_other_two_code_sets() -> None:
     assert generation & (degraded | dropped) == set()
     assert refusal & generation == set()
     # 反向对照：四套码都非空，否则上面三条断言会因空集而恒真
-    assert len(refusal) == 6 and len(generation) == 15 and degraded and dropped
+    assert len(refusal) == 6 and len(generation) == 16 and degraded and dropped
 
 
 def test_the_generation_code_roster_is_an_explicit_list() -> None:
@@ -176,12 +176,20 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
     `HISTORY_MAX_TURNS` 或 lane 上限 `_HISTORY_TOKEN_CAP`；后者说「进了一半」——模型看到的是
     被我们截过的旧答案，该动的是截半额度 `_HISTORY_CLIP_TOKENS`。合成一个码，「关联性为 0」
     与「关联性只到上一轮的前半段」在看板上就是同一条曲线，而这两种坏法一个要加预算一个要减。
+
+    `tool_timed_out` 与 `tool_unavailable` **同族且不合并**（P8 第二轮格 2 新增，是这一格唯一的
+    新降级码）：后者说「上游回了一个错」，处置人去查网关日志；前者说「上游没回，我们不等了」，
+    处置人要动 `agent_tool_timeout_seconds` 或去看那条 RPC 自己的传输超时。顶替成任何一个都把
+    「一次挂起」与「一次报错」折成同一条曲线，而这两件事的修复动作毫无交集。
+    `steps_exhausted` 是第三个近邻也不并进来——那一格是我们自己收尾的，旋钮在
+    `agent_max_tool_calls`（`nodes.py` 的 `_TOOL_CODES` 那节写的正是这条分界）。
     """
     assert {code.value for code in GenerationCode} == {
         "model_fallback",
         "context_shrunk",
         "citation_marker_dangling",
         "tool_unavailable",
+        "tool_timed_out",
         "tool_arguments_rejected",
         "tool_output_truncated",
         "duplicate_tool_call",

@@ -80,7 +80,7 @@ export const SESSION_CHANNELS = ['web', 'robot', 'api'] as const;
 export const REFUSAL_REASONS = ['no_relevant_sources', 'all_citations_dropped', 'context_overflow', 'model_exhausted', 'stream_aborted', 'tool_queries_unresolved'] as const;
 
 /** `src/kb/services/generation/outcome.py:GenerationCode`，喂 `done` 帧的 `degraded_codes`。 */
-export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped', 'history_dropped', 'history_truncated'] as const;
+export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_timed_out', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped', 'history_dropped', 'history_truncated'] as const;
 
 /** `src/kb/services/retrieval/citations.py:DropReason`，喂 `POST /v1/search` 的 `data.dropped` 键。 */
 export const DROP_REASONS = ['missing', 'tenant_mismatch', 'chunk_inactive', 'version_inactive', 'document_deleted', 'acl_revoked', 'text_drift', 'row_unreadable'] as const;

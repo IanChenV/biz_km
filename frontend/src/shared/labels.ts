@@ -83,6 +83,9 @@ const DEGRADED_CODE_LABELS: Readonly<Record<string, string>> = {
   context_shrunk: '压缩了上下文',
   citation_marker_dangling: '有角标落空',
   tool_unavailable: '工具不可用',
+  // 与上一档不合并的理由在 `src/kb/services/generation/outcome.py`：前者说「上游回了个错」，
+  // 后者说「上游没回，我们不等了」——处置人一个查网关日志、一个调 AGENT_TOOL_TIMEOUT_SECONDS。
+  tool_timed_out: '工具查询超时',
   tool_arguments_rejected: '工具入参被拒',
   tool_output_truncated: '工具输出被截断',
   duplicate_tool_call: '重复调用已合并',

@@ -8,10 +8,11 @@
 
 1. **收标量，不收 `Settings`**（定案 8）。`services/agent/**` 全树禁 import
    `kb.core.config`（`tests/test_agent_layering.py` 的 `_BANNED_PREFIXES`，含 TYPE_CHECKING
-   与相对 import），本模块不例外。翻译「配置 → 四枚闸值」住在调用点
+   与相对 import），本模块不例外。翻译「配置 → 标量闸值」住在调用点
    （`api/chat.py`，`rules/http-entry.md` 那句「端点只做翻译」），取向与
    `processes/worker.py:build_handlers` / `build_embed_handler` 一字不差。
-   本模块因此**不给这四枚默认值**：给了就是在这里抄第二份出厂默认，Settings 改默认后静默不跟。
+   本模块因此**不给这些闸值默认值**（枚数不在这里写死，现量看下面的签名）：给了就是在这里抄第二份
+   出厂默认，Settings 改默认后静默不跟。
 
 2. **两枚时钟，不是一枚**。`AgentNodes.clock` 是 `Callable[[], float]`（图算流逝秒数，
    `evaluate` 与 `reflow` 拿它做减法）；两枚业务工具的 clock 是 `Callable[[], datetime]`
@@ -22,6 +23,9 @@
    **每次问答新建一次**——每请求一枚熔断器永远跳不了闸，比没有更糟（它读起来像有保护）。
    取向与生产固定管线一致：`api/chat.py` 也不传 breaker，全仓唯一构造点在 `processes/worker.py`
    （常驻进程）。要接就接**进程级**那一枚，从调用点传进来。
+   **格 2 接线之后这句话的射程变宽了**：同一枚 `breaker` 会经 `AgentNodes` 转给工具信封
+   （`AttemptBudget.breaker`），所以「工具级熔断」在今天的生产通路上同样是**惰性的**——
+   接线交的是超时与重试，熔断只交到「桶键已经备好」这一层。别把它读成已生效。
 
 4. **观测五格由调用点传入，本模块只转发**（规矩 10：留痕不许静默）。其中 `on_drop` /
    `on_embed` **不进 `AgentNodes`**，它们进 `kb_search` 工具的构造参数——agent 路径的检索
@@ -92,11 +96,13 @@ def build_agent_nodes(
     chat: ChatClient,
     decision_client: ToolDecisionClient,
     retry: RetryPolicy,
+    tool_retry: RetryPolicy,
     timeout: TimeoutPolicy,
     max_tool_calls: int,
     tool_result_max_chars: int,
     facts_max_chars: int,
     budget_seconds: float,
+    tool_timeout_seconds: float,
     breaker: CircuitBreaker | None = None,
     on_call: Callable[[CallReport], None] | None = None,
     on_answer: Callable[[AnswerOutcome], None] | None = None,
@@ -108,7 +114,7 @@ def build_agent_nodes(
 
     **调用方的义务**（本函数挡不住，因为挡它就要读配置或开第二份真值）：
 
-    - 四枚闸值取自 `settings.agent_*`，不在这里也不在端点里重抄字面量。
+    - 标量闸值取自 `settings.agent_*`，不在这里也不在端点里重抄字面量。
     - `session` 是**本线程自持自提**的那一枚（`api/chat.py` 的答案线程），不是请求 Session。
     - `principal_view` 由 `services/acl` 展开，`ActorContext` 会当场判它与 `actor_user_id` 相等；
       不等就抛 `ValueError`（规矩 21：越过 pydantic 的身份不自洽是我方 bug，生产侧 500）。
@@ -117,6 +123,13 @@ def build_agent_nodes(
 
     `retry` 一条给两链（`nodes.py` 字段表明写「两条链共用」），并**同样**给检索工具：
     一次问答里工具内的 RPC 与图内的 RPC 面对的是同一个上游，分两张表会漂。
+
+    `tool_retry` 是格 2 新加的第二枚，与上面那句**不冲突**，因为它管的不是同一跳：`retry` 管的是
+    图**自己**发出去的那些模型调用、以及 `kb_search` 内部那次检索 RPC；`tool_retry` 管的是
+    「一次工具调用失败后，要不要把整个工具再跑一遍」那一层外环（`llm/tool_attempt.py`）。
+    两枚在调用点是**不同的调用式**（读侧 `read_retry_policy_from_settings` 对写侧
+    `retry_policy_from_settings`），理由逐字写在那两份里；把它们合成一枚会让工具那一跳一次都不重试。
+    嵌套由此变成「外环 3 次 x 内环 1 次」而不是 3x3——内层是读侧，本就 1 次。
     """
     registry = ToolRegistry(
         [
@@ -164,6 +177,8 @@ def build_agent_nodes(
         generation_chain=chain,
         chat=chat,
         retry=retry,
+        tool_retry=tool_retry,
+        tool_timeout_seconds=tool_timeout_seconds,
         timeout=timeout,
         token_budget=profile.chat_token_budget,
         max_tool_calls=max_tool_calls,

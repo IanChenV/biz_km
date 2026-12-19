@@ -1,4 +1,4 @@
-"""一次工具调用的裁决与回灌：四道闸的顺序、id 逐条对应、失败不回灌原文。
+"""一次工具调用的裁决与回灌：五道闸的顺序、id 逐条对应、失败不回灌原文。
 
 这一层是计划点名的两条硬口径的落点，而**两条都只会静默出错**：
 
@@ -19,8 +19,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 
+from kb.llm.breaker import FAILURE_GROUP_SERVER, BreakerPolicy, BreakerState, CircuitBreaker
+from kb.llm.policy import RetryPolicy
+from kb.llm.tool_attempt import AttemptBudget, tool_target
 from kb.llm.toolcall import ToolCall, ToolTurn
 from kb.services.agent.context import ActorContext
 from kb.services.agent.outcome import ToolTrace
@@ -30,6 +34,7 @@ from kb.services.agent.reflow import (
     PHRASE_DUPLICATE,
     PHRASE_FAILED,
     PHRASE_QUOTA,
+    PHRASE_TIMED_OUT,
     PHRASE_UNKNOWN_TOOL,
     UNKNOWN_TOOL_NAME,
     CallOutcome,
@@ -51,6 +56,7 @@ from kb.services.retrieval.citations import Citation
 from kb.services.retrieval.principals import PrincipalView
 
 TOOL_UNAVAILABLE = GenerationCode.TOOL_UNAVAILABLE.value
+TOOL_TIMED_OUT = GenerationCode.TOOL_TIMED_OUT.value
 TOOL_ARGUMENTS_REJECTED = GenerationCode.TOOL_ARGUMENTS_REJECTED.value
 TOOL_OUTPUT_TRUNCATED = GenerationCode.TOOL_OUTPUT_TRUNCATED.value
 DUPLICATE_TOOL_CALL = GenerationCode.DUPLICATE_TOOL_CALL.value
@@ -78,6 +84,11 @@ class _Clock:
     """按下标发值，读越界就重复末值。
 
     不用 `time.sleep`：那既慢又 flaky，而这里要断的是「跑挂那次计了时间、被闸拒那次没计」。
+
+    「重复末值」这一格从格 2 起是**承重**的而不是便利：同一枚钟现在被 `_executed` 与
+    `AttemptBudget` 两处读，读点比接线前多，若越界抛 IndexError，既有那批发时断言会红在
+    量具上而不是红在判据上。代价是「多读了几次钟」在这文件里看不见——所以下面 `_budget`
+    的注释点名了读序。
     """
 
     def __init__(self, *values: float) -> None:
@@ -88,6 +99,37 @@ class _Clock:
         value = self.values[min(self.reads, len(self.values) - 1)]
         self.reads += 1
         return value
+
+
+def _budget(
+    clock: _Clock,
+    *,
+    timeout: float = 1_000.0,
+    max_attempts: int = 1,
+    breaker: CircuitBreaker | None = None,
+) -> AttemptBudget:
+    """工具那一跳的失败控制信封。
+
+    `timeout` 默认给一枚**大到打不中**的数：既有那些用例断的是闸序与账目，不是墙钟，让第五道
+    闸在它们中间悄悄触发就是把一批断言换成噪声。第五道闸的两发自己带小 timeout。
+
+    `max_attempts` 默认 1，同理——它把重试环折成一发，于是 `len(tool.calls) == 1` 这类断言仍只数
+    「进过工具几次」，不是「信封打了几个 attempt」。重试环本身那一族的形状在
+    `tests/test_llm_tool_attempt.py`，本文件只管信封之后 reflow 怎么记账。
+
+    **只有「派发之后才到点」那两发放开到 2，这是量具要求不是场景选择**：`_attempt` 的到点判据
+    跑在每次尝试之前，而第一次进来时墙钟必然还没走（`run_tool_attempt` 进门已判过一次），所以
+    `entered is True` 那一支结构上只能由**第二次**尝试的判据产生。给它 1 就是让那条分支永不可达，
+    而它正是「一次工具烧掉的钱要按实际烧的记」那半句的唯一证据。
+    """
+    return AttemptBudget(
+        retry=RetryPolicy(max_attempts=max_attempts, backoff_base_ms=1, backoff_cap_ms=1),
+        timeout_seconds=timeout,
+        clock=clock,
+        sleeper=lambda _seconds: None,
+        rng=lambda: 0.5,
+        breaker=breaker,
+    )
 
 
 class _Tool:
@@ -149,6 +191,10 @@ def _run(
     max_tool_calls: int = 3,
     seen: frozenset[str] = frozenset(),
     clock: _Clock | None = None,
+    timeout: float = 1_000.0,
+    max_attempts: int = 1,
+    hard_deadline: float = 100_000.0,
+    breaker: CircuitBreaker | None = None,
 ) -> CallOutcome:
     return run_one(
         call,
@@ -158,11 +204,14 @@ def _run(
         seen=seen,
         registry=registry,
         actor=_actor(),
-        clock=clock or _Clock(),
+        budget=_budget(
+            clock or _Clock(), timeout=timeout, max_attempts=max_attempts, breaker=breaker
+        ),
+        hard_deadline=hard_deadline,
     )
 
 
-# ---------------------------------------------------------------- 1. 四道闸的顺序
+# ---------------------------------------------------------------- 1. 五道闸的顺序
 
 
 def test_malformed_arguments_are_named_before_the_tool_name() -> None:
@@ -212,10 +261,15 @@ def test_a_repeat_call_is_named_before_the_quota_gate() -> None:
     assert outcome.turn.content == PHRASE_DUPLICATE
 
 
-def test_the_quota_gate_is_the_last_one() -> None:
+def test_the_quota_gate_is_the_last_one_at_the_call_site() -> None:
     """前三道都放行而额度见底 → `steps_exhausted` + 额度话术；差一条就照常执行。
 
     两半都要：只有前者时，「把额度闸整个删掉」与「把它挪到第一位」都是绿的。
+
+    名字里的「at the call site」是格 2 加上去的：额度之后还有第五道（墙钟），但那道判据住在
+    `llm/tool_attempt.py`，`run_one` 只在它于派发前到点时记账（见下面
+    `test_the_wall_clock_refuses_before_the_tool_is_touched`），所以「在这里的最后一道」与
+    「整条链的最后一道」不是同一件事，别让一个名字同时承担两句。
     """
     registry = ToolRegistry([_Tool()])
 
@@ -241,7 +295,129 @@ def test_a_zero_credit_closes_the_feature_rather_than_opening_it() -> None:
     assert _run(_call(), registry, used=0, max_tool_calls=0).codes == (STEPS_EXHAUSTED,)
 
 
-# ---------------------------------------------------------------- 2. 回灌的文本
+# ------------------------------------------------- 2. 第五道闸：墙钟，以及它治不好的那一半
+
+
+def test_the_wall_clock_refuses_before_the_tool_is_touched() -> None:
+    """整轮预算已经花光时才轮到第五道闸：工具一次都没进，账上就一个字都不许记。
+
+    取值刻意是 `hard_deadline=0.0` 对上一枚正数 timeout——`deadline_of` 取的是**两者较小**，
+    所以这一格断的是「派发之前」那一支（`entered is False`）：`dispatched` 假、`elapsed_ms` 零、
+    `tool.calls` 空。这三样各挡一种写歪：算进额度就给「预算耗尽后模型还在试」开了无限次免费尝试；
+    记上耗时就把排队算成上游慢（`evaluate.tool_seconds` 会拿它推生成起点）；真调了工具就是
+    在一条已经超时的通路上烧钱。
+    """
+    tool = _Tool()
+
+    outcome = _run(_call(), ToolRegistry([tool]), clock=_Clock(0.0), hard_deadline=0.0)
+
+    assert outcome.codes == (TOOL_TIMED_OUT,)
+    assert outcome.turn.content == PHRASE_TIMED_OUT
+    assert outcome.dispatched is False
+    assert outcome.trace.ok is False
+    assert outcome.trace.elapsed_ms == 0
+    assert tool.calls == []
+
+
+def test_the_tool_deadline_bites_while_the_round_budget_still_has_room() -> None:
+    """路线图那条验收在本层的形状：工具级超时先于整轮预算触发，而它烧过一次额度。
+
+    `timeout=30` 对 `hard_deadline=180`（`agent_total_budget_seconds` 的量级），钟在第三次读时
+    跳到 30.0——于是到点的是**每工具**那一条线，整轮还剩 150 秒。第一次 attempt 真打进了工具
+    （`httpx.ConnectTimeout`，可重试），所以这一支走的是 `entered is True`：`dispatched` 真、
+    `elapsed_ms` 记账、`len(tool.calls)` 恰 1（第二次尝试在进工具**之前**就被到点判据挡下，
+    没进工具）。
+
+    `max_attempts=2` 因此是量具而不是场景：第一发的失败要有人接着才轮得到第二次判点，见
+    `_budget` 的 docstring。这也正是「协作式超时治不好真挂起」那句的正面证据——判据只落在尝试边界上，
+    本发断的是尝试边界**认得**到点，不是「一个不返回的线程被掐断了」；后者压根到不了第二次尝试。
+    """
+    tool = _Tool(raises=httpx.ConnectTimeout("连接挂起"))
+
+    outcome = _run(
+        _call(),
+        ToolRegistry([tool]),
+        clock=_Clock(0.0, 0.0, 0.0, 30.0, 30.0),
+        timeout=30.0,
+        max_attempts=2,
+        hard_deadline=180.0,
+        breaker=None,
+    )
+
+    assert outcome.codes == (TOOL_TIMED_OUT,)
+    assert outcome.dispatched is True
+    assert outcome.trace.elapsed_ms == 30_000
+    assert outcome.trace.elapsed_ms < 180_000
+    assert len(tool.calls) == 1
+
+
+def test_an_open_breaker_is_not_counted_as_a_call_we_made() -> None:
+    """熔断未放行：`ModelCallError` 的 `kind` 与 `__cause__` 都是 None，这一支既不算派发也不计时。
+
+    它与上一条**同码不同账**（都进 `TOOL_TIMED_OUT` 之外的 `TOOL_UNAVAILABLE`），与「网关真挂了」
+    那一发（`test_a_failed_rpc_still_costs_a_credit`）同码同话术但 `dispatched` 相反——这正是
+    `_executed` 里 `blocked = exc.kind is None` 那一判的存在理由：把两折成一格，「上游挂了」与
+    「我们决定不再打它」在看板上就是同一件事，而运维要动的旋钮不同（规矩 10）。
+    """
+    tool = _Tool()
+    breaker = CircuitBreaker(BreakerPolicy(failure_threshold=1, min_calls=1), clock=lambda: 0.0)
+    breaker.record_failure(tool_target("kb_search"), FAILURE_GROUP_SERVER)
+
+    outcome = _run(_call(), ToolRegistry([tool]), breaker=breaker)
+
+    assert outcome.codes == (TOOL_UNAVAILABLE,)
+    assert outcome.turn.content == PHRASE_FAILED
+    assert outcome.dispatched is False
+    assert outcome.trace.elapsed_ms == 0
+    assert tool.calls == []
+    assert breaker.state(tool_target("kb_search"), FAILURE_GROUP_SERVER) is BreakerState.OPEN
+
+
+def test_both_timeout_branches_hand_the_model_one_phrase() -> None:
+    """两支墙钟到点给模型的话术逐字相同，而 `dispatched` 相反——这句话同时钉住两个形状。
+
+    为什么话术里不许写「这条调用未执行」：重试环里到点那一支前一次真打出去过，谎报未执行会让模型
+    原样重发同一条查询，而那正是一次挂起的通路最不该被反复捶的情形。
+    为什么额度仍要分两档：两者烧的钱不同，混档就是「反复撞挂掉的网关」那条没有上限的循环。
+
+    后一支与 `test_the_tool_deadline_bites_while_the_round_budget_still_has_room` 是**同一个世界**，
+    断的是另一根轴（话术相同 vs 到点在哪条线上）——两发不许互相顶替，也不许合并成一发：合并后
+    「话术改了一半」与「额度算错了一半」会红在同一条断言上，读不出是哪一半。
+    """
+    pre_dispatch = _run(_call(), ToolRegistry([_Tool()]), clock=_Clock(0.0), hard_deadline=0.0)
+    after_attempt = _run(
+        _call(),
+        ToolRegistry([_Tool(raises=httpx.ConnectTimeout("连接挂起"))]),
+        clock=_Clock(0.0, 0.0, 0.0, 30.0, 30.0),
+        timeout=30.0,
+        max_attempts=2,
+        hard_deadline=180.0,
+    )
+
+    assert pre_dispatch.turn.content == after_attempt.turn.content == PHRASE_TIMED_OUT
+    assert (pre_dispatch.dispatched, after_attempt.dispatched) == (False, True)
+
+
+def test_the_three_refusal_codes_point_at_three_different_knobs() -> None:
+    """规矩 10 在本层的落点：三枚码各指一个旋钮，两两不许互相顶替。
+
+    `tool_unavailable` 去查网关日志、`tool_timed_out` 去调 `agent_tool_timeout_seconds`、
+    `steps_exhausted` 去调 `agent_max_tool_calls`。三个世界在同一发里造，断的是**集互不相同**——
+    只断「这一支是这一码」会放过「把两枚合成一枚」那种改法，而那种改动在响应里仍然「有降级码」，
+    看着什么都没坏。
+    """
+    unavailable = _run(_call(), ToolRegistry([_Tool(raises=ToolExecutionError("挂了"))])).codes
+    timed_out = _run(_call(), ToolRegistry([_Tool()]), clock=_Clock(0.0), hard_deadline=0.0).codes
+    exhausted = _run(_call(), ToolRegistry([_Tool()]), used=3, max_tool_calls=3).codes
+
+    assert {unavailable, timed_out, exhausted} == {
+        (TOOL_UNAVAILABLE,),
+        (TOOL_TIMED_OUT,),
+        (STEPS_EXHAUSTED,),
+    }
+
+
+# ---------------------------------------------------------------- 3. 回灌的文本
 
 
 def test_an_unregistered_name_gets_our_own_tool_list_back() -> None:
@@ -326,10 +502,15 @@ def test_the_argument_gate_refuses_an_identity_key_the_model_invented() -> None:
 def test_every_refusal_still_answers_under_its_own_call_id(
     call: ToolCall, used: int, duplicate: bool
 ) -> None:
-    """R6 的字面要求：**五种**拒执形状（四道闸 + 参数闸）每条都回灌，且 id 逐条对上。
+    """R6 的字面要求：**五种**拒执形状（参数闸一枚加前四道闸各一枚）每条都回灌，且 id 逐条对上。
 
     断 `turn.call_id` 与 `trace.call_id` 两个读数而不是一个：前者决定上游会不会 400，
     后者决定审计能不能把这次拒执对回模型的那轮声明。少一处对上都是静默的。
+
+    第五道（墙钟）**不进这张表**，不是漏了：它要换的是 `_budget` 的取值而不是
+    `(call, used, duplicate)` 三元组，塞进来的话这一发参数化就得给每行再带两个默认值，
+    读起来像「五种形状有五种预算」。
+    它单独一发（`test_the_wall_clock_refuses_before_the_tool_is_touched`），断的也不只是回灌。
     """
     seen = frozenset({call_key(call.name, call.arguments)}) if duplicate else frozenset()
 
@@ -352,7 +533,7 @@ def test_a_refused_call_carries_no_elapsed_time() -> None:
     assert outcome.trace.elapsed_ms == 0
 
 
-# ---------------------------------------------------------------- 3. 额度只数真发出去的
+# ---------------------------------------------------------------- 4. 额度只数真发出去的
 
 
 def test_two_calls_with_one_credit_left_still_produce_two_replies() -> None:
@@ -410,7 +591,7 @@ def test_an_argument_error_before_the_rpc_costs_nothing() -> None:
     assert len(tool.calls) == 1
 
 
-# ---------------------------------------------------------------- 4. 跑通的那一支
+# ---------------------------------------------------------------- 5. 跑通的那一支
 
 
 def _citation() -> Citation:
@@ -534,13 +715,14 @@ def test_the_actor_hands_straight_through_to_the_tool() -> None:
         seen=frozenset(),
         registry=ToolRegistry([tool]),
         actor=actor,
-        clock=_Clock(),
+        budget=_budget(_Clock()),
+        hard_deadline=100_000.0,
     )
 
     assert tool.calls[0]["actor"] is actor
 
 
-# ---------------------------------------------------------------- 5. 名字与清单
+# ---------------------------------------------------------------- 6. 名字与清单
 
 
 @pytest.mark.parametrize(
@@ -598,7 +780,7 @@ def test_the_shape_text_is_key_order_stable_and_keeps_the_chinese() -> None:
     assert "\\u" not in first
 
 
-# ---------------------------------------------------------------- 6. CallOutcome 的构造期闸门
+# ---------------------------------------------------------------- 7. CallOutcome 的构造期闸门
 
 
 def _trace(**overrides: Any) -> ToolTrace:

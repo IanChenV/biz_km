@@ -138,6 +138,14 @@ class GenerationCode(StrEnum):
     #: 工具没跑成（网关报错 / 熔断 / 被拒执行）。与 `MODEL_EXHAUSTED` 不同侧：模型是好的，
     #: 缺的是证据；答案照出，但要标明这一部分没被内部系统确认
     TOOL_UNAVAILABLE = "tool_unavailable"
+    #: 工具那一跳的**墙钟到点**（`llm/tool_attempt.py` 的协作式超时）。与上面那条、以及下面的
+    #: `STEPS_EXHAUSTED` **三码分立，不可互顶**（规矩 10）：`tool_unavailable` 说「上游回了个错」
+    #: （处置人查网关日志），`tool_timed_out` 说「上游没回，我们不等了」（处置人调
+    #: `agent_tool_timeout_seconds` 或查那条 RPC 的传输超时），`steps_exhausted` 说「我们自己
+    #: 收尾的」（处置人调 `agent_max_tool_calls`）。顶替成任何一个都会把人支到错的旋钮前。
+    #: 它也是「一次挂起的工具是否真被打断」的唯一对外读数——协作式超时抢不动线程，
+    #: 但到点后这一格在账上，不在账上就是一次静默的挂起
+    TOOL_TIMED_OUT = "tool_timed_out"
     #: 模型给的参数没过闸（未知键、格式不对）。回灌的是固定话术，不是上游原文
     TOOL_ARGUMENTS_REJECTED = "tool_arguments_rejected"
     #: 工具**给模型的文本**被截断（`agent_tool_result_max_chars`）。模型没看全

@@ -147,7 +147,8 @@
 
 1. **GraphRAG / 知识图谱增强**：约 20KB 语料、11 份文档，图谱构建成本远高于收益，
    且没有任何一个已识别的 badcase 指向「缺关系推理」。
-2. **Multi-Agent / Agent 编排框架**：单图 + 四道闸 + 三重预算已经是这个业务面的合理上限；
+2. **Multi-Agent / Agent 编排框架**：单图 + 一整套拒执闸 + 三重预算已经是这个业务面的合理上限
+   （闸数随轮次长，故不写枚数）；
    多 Agent 会把短板 2（零生产调用方）复制成两个。
 3. **引入 ragas / deepeval**：本仓已有明确退出理由（`ragas` 降级 `jiter` 且自带第二套不经
    `classify/policy/breaker` 的上游通道；`deepeval` 装三个全局 pytest 插件改变 `make test` 语义，

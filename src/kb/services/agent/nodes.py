@@ -1,9 +1,10 @@
 """四个节点：图真正执行的东西，也是本轮所有闸门唯一落地的地方。
 
 分工是三层的，别把它揉成一团：`evaluate.py` 只**判**（纯函数，不碰网络不碰状态写入），
-`reflow.py` 只裁**一条**调用（四道拒执闸 + 回灌话术），本模块把两者接成「一次超步 →
-一份状态增量」。节点里没有一条判据是就地重写的——重写的那一侧迟早与纯函数那一层漂移，
-而漂移的方向永远是更宽的那个（`tests/test_agent_layering.py` 的同一 doctrine）。
+`reflow.py` 只裁**一条**调用（拒执闸 + 回灌话术，闸的数目与次序写在 `reflow.py` 模块头），
+本模块把两者接成「一次超步 → 一份状态增量」。节点里没有一条判据是就地重写的——
+重写的那一侧迟早与纯函数那一层漂移，而漂移的方向永远是更宽的那个
+（`tests/test_agent_layering.py` 的同一 doctrine）。
 
 七条会在这一层写错的口径：
 
@@ -40,6 +41,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kb.llm.tool_attempt import AttemptBudget
 from kb.llm.toolcall import (
     assistant_message,
     decide_turn,
@@ -110,9 +112,16 @@ PHRASE_NEEDS_MORE_EVIDENCE = (
 
 #: 「有一条本该到手的内部数据没拿到」的码集，`finish` 第一道闸的判据。
 #:
-#: 为什么是这三条：它们各自对应**一次具体的、发出去却没成形的查询**。缺一条就会把「内部系统
+#: 为什么是这四条：它们各自对应**一次具体的、发出去却没成形的查询**。缺一条就会把「内部系统
 #: 没回」说成「知识库里没有相关内容」（`RefusalReason` 那条成员注释点名的错误归因），多一条
 #: 则会把一次正常的重问判成故障。
+#:
+#: `tool_timed_out`（P8 第二轮格 2 新增）在两侧都该收进来，且理由不是「它也是工具失败」：
+#: 这一档的对外话术是「内部系统查询没有及时返回」，与超时**逐字同义**，无论它来自重试环里到点的
+#: 止损（真发出去过）还是第五道墙钟闸（整轮预算先到，一次都没发）。反之不收它，一条挂起的检索
+#: 网关就会走 `no_relevant_sources`——那句说的是「库里没有相关内容」，把人指向补内容，
+#: 而该查的是网关。与下面 `steps_exhausted` 那条相反：那一句是**我们自己收尾的**，
+#: 话术里没有一个字指向上游。
 #:
 #: 刻意**不在**里面的四条，以及它们为什么不该在这儿：
 #:
@@ -123,11 +132,12 @@ PHRASE_NEEDS_MORE_EVIDENCE = (
 #: - `steps_exhausted`：这条最容易被误收进来，两个生产者都不指向任何上游——`evaluate` 发它是
 #:   「我们决定不再试了」，`reflow` 的第 4 道闸发它是「额度用尽，这条**根本没发出去**」。
 #:   拿它当「内部系统没回」的证据，就是把一次我们自己收的尾甩锅给报销系统，而那正是本集合
-#:   存在的理由（错误归因）本身。去掉它也不损失覆盖：真的有一次查询没成形时，上面三条里
+#:   存在的理由（错误归因）本身。去掉它也不损失覆盖：真的有一次查询没成形时，上面几条里
 #:   至少有一条已经在了。
 _TOOL_CODES: frozenset[str] = frozenset(
     {
         GenerationCode.TOOL_UNAVAILABLE.value,
+        GenerationCode.TOOL_TIMED_OUT.value,
         GenerationCode.TOOL_ARGUMENTS_REJECTED.value,
         GenerationCode.DUPLICATE_TOOL_CALL.value,
     }
@@ -339,6 +349,7 @@ class AgentNodes:
     字段按「谁读它」分组，不是按字母序：
 
     - 工具侧：`registry` / `actor` / `max_tool_calls` / `facts_max_chars` / `clock`
+      / `tool_retry` / `tool_timeout_seconds`
     - 决策侧：`decision_client` / `decision_chain` / `retry` / `breaker` / `sleeper` / `rng`
     - 收尾侧：`generation_chain` / `chat` / `timeout` / `token_budget`
     - 闸值：`max_steps` / `budget_seconds`
@@ -346,6 +357,14 @@ class AgentNodes:
 
     `retry` **两条链共用**：它是「上游被捶的节奏」，不是「某个模型的重试次数」。分两个字段
     迟早漂移成两套退避曲线（`llm/embeddings.py` 复用 `llm_retry_*` 的同一条理由）。
+
+    `tool_retry` 是**唯一一处**故意不跟上一条共用的地方，且它与 `retry` 是**不同的两个数**：
+    生产装配点给 `retry` 传的是读侧策略（`_READ_MAX_ATTEMPTS = 1`，理由写在 `llm/wiring.py`），
+    而工具那一跳**有人等**（一问一答的流里），读侧那条理由在这里恰好不成立，该走写侧的三次
+    （`llm/tool_attempt.py` 模块末段的 (b)）。把两枚合成一枚的代价不是「少一个旋钮」，是
+    让「检索网关抖一下」直接判死——一次都不重试。所以这里宁可留两个字段名相近，也要让
+    「同一个退避曲线、不同的次数」这件事在字段表上看得见（判据在 `tests/test_api_agent.py`，
+    钉的是装配点那两行是**不同的调用式**而不是同一个变量）。
 
     **三条观测缝默认 None，且必须成套注入才凑得齐一条问答的账。** agent 路径烧两类模型调用：
     `decide` 每轮一次非流式决策（可能带重试环，因此是**多条** `model_call`），
@@ -368,6 +387,10 @@ class AgentNodes:
     generation_chain: CallChain
     chat: ChatClient
     retry: RetryPolicy
+    #: 工具那一跳的重试次数（与 `retry` 刻意不同源，见类 docstring）
+    tool_retry: RetryPolicy
+    #: 单次工具调用的墙钟上界（秒），`AttemptBudget.timeout_seconds`。协作式，抢不动真挂起的线程
+    tool_timeout_seconds: float
     timeout: TimeoutPolicy
     token_budget: int
     max_tool_calls: int
@@ -394,9 +417,44 @@ class AgentNodes:
         if isinstance(self.budget_seconds, bool) or self.budget_seconds <= 0:
             msg = f"budget_seconds 须是正数，收到 {self.budget_seconds!r}"
             raise ValueError(msg)
+        # 这两道与 `core/config.py:_validate_agent_budget` 是**同一件事的两层**，不是重复：
+        # `services/agent/**` 全树禁 import `kb.core.config`（`tests/test_agent_layering.py`），
+        # 所以 Settings 那道构造期闸挡不住不走 HTTP 的装配点（探针、将来的 worker 通路）。
+        # 上界是**形状**——哪一层先看到越界值就该由谁挡，绕开端点的调用方根本没有 pydantic 那道
+        # （同族判据见 `rules/http-entry.md` 步 Q 那一节）。
+        if isinstance(self.tool_timeout_seconds, bool) or self.tool_timeout_seconds <= 0:
+            msg = f"tool_timeout_seconds 须是正数，收到 {self.tool_timeout_seconds!r}"
+            raise ValueError(msg)
+        # 严格小于：等于时 `deadline_of` 的 `min` 恒取整轮那一支，于是「工具级超时」这道闸
+        # 一次都不会触发而配置文件读起来像它在保护请求（规矩 23 同族，`>=` 不是 `>`）
+        if self.tool_timeout_seconds >= self.budget_seconds:
+            msg = (
+                f"tool_timeout_seconds（{self.tool_timeout_seconds}）必须小于 "
+                f"budget_seconds（{self.budget_seconds}）"
+            )
+            raise ValueError(msg)
         for label, hook in (("clock", self.clock), ("sleeper", self.sleeper), ("rng", self.rng)):
             if not callable(hook):
                 raise ValueError(f"{label} 必须可调用——本层不读墙上时钟，一律由装配点注入")
+
+    def attempt_budget(self) -> AttemptBudget:
+        """工具那一跳的预算：**从本节点自己的字段现造**，不存成字段。
+
+        为什么不存：`AgentNodes` 是 frozen + slots，没有 `__dict__`，`cached_property` 用不了；
+        而在 `__post_init__` 里往非字段属性塞东西要 `object.__setattr__` 绕开 frozen，等于在本层
+        开一条「构造后可变」的口子。每次现造的代价是一次 dataclass 构造，换来的是**结构上不可能**
+        出现「工具用注入钟而退避睡真觉」那种半替身组合——那正是 `tests/test_agent_nodes.py`
+        里最难查的一类形状（用例全绿而生产行为不同）。
+        """
+        return AttemptBudget(
+            retry=self.tool_retry,
+            timeout_seconds=self.tool_timeout_seconds,
+            clock=self.clock,
+            sleeper=self.sleeper,
+            rng=self.rng,
+            breaker=self.breaker,
+            on_report=self.on_call,
+        )
 
     def new_state(self, question: str) -> AgentState:
         """起一次问答的状态。
@@ -466,8 +524,9 @@ class AgentNodes:
 
         `step` 恒取 `len(trace) + 1` 而不是循环下标：被拒执行的调用也占一号，而
         `AgentOutcome` 要求轨迹步序从 1 稠密（断一号整条返回值构造不出来）。
-        `used` 只在 `dispatched` 时自增（决策 A）：四道拒执闸一条都没发出去，把它们计进额度
-        会让出口报出「已用 4 / 上限 3」这种自相矛盾的账。
+        `used` 只在 `dispatched` 时自增（决策 A）：一条都没发出去的那几道闸（含第五道墙钟与
+        熔断未放行）不计额度，把它们计进会让出口报出「已用 4 / 上限 3」这种自相矛盾的账。
+        反过来「发出去过又失败」的每一次都计，包括重试环里到点的那一发止损——上游真被捶过。
 
         额度到顶时**仍然逐条回灌**（R6）：`run_one` 的配额分支交的是「未执行」的 tool 消息，
         少一条就是一条孤儿 `tool_calls`，下一发请求 400 并被 classify 成 `BAD_REQUEST`，
@@ -480,6 +539,11 @@ class AgentNodes:
         facts = list(state.facts)
         codes: list[str] = list(state.codes)
         turns = []
+        # 预算对象一轮造一次、每条调用共享：它是 frozen 的纯配置，而真正每次重算的是
+        # `deadline_of(started, hard_deadline)` 里那个 `started`（信封内部读注入钟）。
+        # 提到循环外只省一次构造，不改变「每条工具调用有自己的起点」这件事。
+        budget = self.attempt_budget()
+        hard_deadline = state.deadline
 
         for call in state.pending:
             outcome = run_one(
@@ -490,7 +554,8 @@ class AgentNodes:
                 seen=seen,
                 registry=self.registry,
                 actor=self.actor,
-                clock=self.clock,
+                budget=budget,
+                hard_deadline=hard_deadline,
             )
             trace.append(outcome.trace)
             turns.append(outcome.turn)

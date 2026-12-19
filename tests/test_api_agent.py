@@ -1,7 +1,7 @@
 r"""`POST /v1/chat/stream` 的 **agent 档**：`mode` 字段、唯一分派点、两条链的三处差异。
 
 **证明范围**：SQLite 文件库 + `SearchStub` + `StubEmbedder` + `AgenticChatStub`（决策与生成两半都是
-替身）。所以这一族证的是**接线**而不是「agent 答得好」——图内部的四道闸、审计形状、收缩与预算
+替身）。所以这一族证的是**接线**而不是「agent 答得好」——图内部的五道闸、审计形状、收缩与预算
 住在 `tests/test_agent_*.py` 与 `tests/test_mainline_lite.py` 的第五段，真上游那一档属
 `tests/test_api_agent_server.py`（**本轮不存在**，见文末「未验」）。
 
@@ -211,16 +211,16 @@ def test_the_dispatch_compares_against_the_named_constant_and_never_a_bare_liter
 
 
 # --------------------------------------------------------------------------------------
-# 装配那一格：字段表 == 调用点的关键字集，四枚闸值各自指回 `settings.agent_*`
+# 装配那一格：字段表 == 调用点的关键字集，五枚闸值各自指回 `settings.agent_*`
 # --------------------------------------------------------------------------------------
 
 
 def test_the_agent_parts_call_site_matches_its_fields_and_reads_the_gates_from_settings() -> None:
-    """`_AgentTurn(...)` 那一发调用的关键字集 == `_AgentTurn` 的字段表，且四枚闸值都读 Settings。
+    """`_AgentTurn(...)` 那一发调用的关键字集 == `_AgentTurn` 的字段表，且五枚闸值都读 Settings。
 
     三件一起钉，因为三件的坏法各不相同：
 
-    - **漏一枚关键字**：`_AgentTurn` 那四枚闸值没有默认值（刻意，见 `assembly.py` 第一条口径），
+    - **漏一枚关键字**：`_AgentTurn` 那五枚闸值没有默认值（刻意，见 `assembly.py` 第一条口径），
       漏了就 `TypeError`，那是响的；但**漏 `on_trace`** 不响——它默认 `None`，
       于是「一次问答零条工具账」是唯一的症状（规矩 10 那一族）。
     - **闸值写成字面量**：`settings.agent_*` 改成 8 而生产仍按 3 跑，替身级全绿。
@@ -245,6 +245,7 @@ def test_the_agent_parts_call_site_matches_its_fields_and_reads_the_gates_from_s
         "tool_result_max_chars": "agent_tool_result_max_chars",
         "facts_max_chars": "agent_facts_max_chars",
         "budget_seconds": "agent_total_budget_seconds",
+        "tool_timeout_seconds": "agent_tool_timeout_seconds",
     }
     by_name = {keyword.arg: keyword.value for keyword in call.keywords}
     for field, setting in gates.items():
@@ -269,7 +270,7 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
     （`assembly.py` 口径 ③④）。于是「装配拿到了 sink 而图没拿到」是一条类型合法、
     运行期零报错的通路：2026-12-19 现量过这一格——删掉那一行 `on_trace=agent.on_trace,`
     之后本文件 **16 passed**，症状只剩「一次 agent 问答零条 `tool_call` 事件」，
-    而事件那一面在替身级没有读端（规矩 10 那一族）。四枚闸值同族但**更响一点**：
+    而事件那一面在替身级没有读端（规矩 10 那一族）。五枚闸值同族但**更响一点**：
     漏传会落到 `assembly` 那侧的出厂默认，`settings.agent_max_tool_calls` 改了而图不跟。
 
     不按数量断言（入参表会随格增删），只按名字断「这几枚的值就是装配件里那一枚」。
@@ -288,6 +289,7 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         "tool_result_max_chars",
         "facts_max_chars",
         "budget_seconds",
+        "tool_timeout_seconds",
         "on_trace",
     )
     for field in forwarded:
@@ -297,6 +299,47 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         )
         assert isinstance(node.value, ast.Name) and node.value.id == "agent", field
         assert node.attr == field, f"{field} 那格接的不是装配件里同名的那一枚"
+
+
+def test_the_two_retry_slots_are_filled_by_two_different_factories() -> None:
+    """`retry` 与 `tool_retry` 必须来自**不同的调用式**，逐枚点名函数名。
+
+    这是 `chat.py:_run_agent` docstring 点名要钉的那一发。形状上两格都是 `RetryPolicy`，
+    把 `tool_retry` 改成 `read_retry_policy_from_settings(turn.settings)`（与左邻逐字相同）
+    类型合法、装配不响、`make test` 全绿——而 `read_*` 的 `max_attempts` 硬编码为 1
+    （`llm/wiring.py` 那条读侧口径），于是「工具级重试」这件事在形状上存在、在次数上永远是 1，
+    而唯一能让它现形的场景（一次连接超时之后该不该再打一遍）恰好是本轮接线要服务的那个。
+
+    **只断两枚 dump 不相等是更弱的锚**：它放过「两枚都换成第三个工厂」那种改法（比如都填
+    `retry_policy_from_settings`，读侧那格从此多打两次）。所以逐枚点名期望的函数名。
+
+    顺带一句不要误读：默认 Settings 下两枚**确有取值差**（写侧 3 来自 `LLM_MAX_ATTEMPTS`，
+    读侧 1 来自硬编码），但那是取值读数不是结构保证——运维把 `LLM_MAX_ATTEMPTS=1` 写进 `.env`
+    就抹平它，而那一档是合法配置。本锚钉的是「两个来源」，不是「两个数」。
+    """
+    tree = _module_tree()
+    call = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "build_agent_nodes"
+    )
+    by_name = {keyword.arg: keyword.value for keyword in call.keywords}
+    expected = {
+        "retry": "read_retry_policy_from_settings",
+        "tool_retry": "retry_policy_from_settings",
+    }
+    for field, factory in expected.items():
+        node = by_name.get(field)
+        assert isinstance(node, ast.Call), f"build_agent_nodes 的 {field} 不是工厂调用"
+        assert isinstance(node.func, ast.Name), field
+        assert node.func.id == factory, f"{field} 应由 {factory}() 供，实际是 {node.func.id}()"
+        # 两枚都只吃那一枚 Settings：换成第二处配置来源就是第二个真值源（规矩 23 那一族）。
+        assert len(node.args) == 1 and not node.keywords, field
+        arg = node.args[0]
+        assert isinstance(arg, ast.Attribute) and arg.attr == "settings", field
+        assert isinstance(arg.value, ast.Name) and arg.value.id == "turn", field
 
 
 def test_the_openapi_schema_carries_the_mode_field_with_its_default_and_no_requirement(

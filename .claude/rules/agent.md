@@ -68,8 +68,26 @@ paths:
   打到永远，且那串长度不受 `audit_log.target_id` 的 64 约束；**(c)** 异常契约是「拆掉 `ModelCallError`
   的壳、把 `__cause__` 原样交回」，所以 `_executed` 那两条既有 except 一字不改地继续成立，而唯一会漏到
   调用点的外壳是**熔断未放行**（`__cause__ is None`、`kind is None`、`detail["blocking_groups"]` 有值）。
-  **接线本身在册未落**（下一格：第 5 道「墙钟」闸 + `TOOL_TIMED_OUT` 归因码 +
-  `agent_tool_timeout_seconds`；今天 `run_tool_attempt` 在 `src/` 零消费者）。
+  **接线已于 2026-12-19 P8 第二轮格 2 落地**（第 5 道「墙钟」拒执闸 + `GenerationCode.TOOL_TIMED_OUT`
+  归因码 + `AgentNodes.attempt_budget` + `core/config.py:agent_tool_timeout_seconds` + `api/chat.py`
+  装配）。那条「零消费者」的判据**换形状**：按调用式扫 `grep -rn "run_tool_attempt(" src/` 现量
+  **1**（唯一消费点是 `reflow.py` 的 `_executed`），裸名扫是 5（含定义、`__all__` 与两处散文——同
+  `password_length_issue` 那一课，计数句的判据必须与结论同形）。**验收只到替身级**，锚分两档不重叠：
+  信封与折码在 `tests/test_agent_reflow.py` 的 `test_the_tool_deadline_bites_while_the_round_budget_still_has_room`
+  与 `test_the_wall_clock_refuses_before_the_tool_is_touched`；节点这一侧（同时钉 `hard_deadline` 取
+  `state.deadline`、额度、trace、码）在 `tests/test_agent_nodes.py` 的
+  `test_the_node_burns_the_tool_line_while_the_round_budget_still_has_room`，连同它上面那发
+  `test_the_attempt_budget_is_built_from_the_tool_hop_fields_only` 一起是「接线链最后一环」的唯一锚。
+  真百炼 + 真网关上「工具级超时先于
+  `agent_total_budget_seconds` 咬人」从未真触发过一次——它要的前置是 `*_server.py` 那一族（四样齐），
+  而那一族的现有六发不含挂起的工具。**同批量到的一条两档事实**（变异复验的副产品，别写成一句）：
+  把 `attempt_budget()` 的 `retry=self.tool_retry` 错写成 `retry=self.retry`（决策环那一位），替身级
+  红法**不是**「折成 `tool_unavailable`」而是 `httpx.ConnectTimeout` **穿出** `_executed`——
+  `llm/tool_attempt.py:_propagate` 在有 `__cause__` 时裸重抛 cause，而 `_executed` 那四枚 except 不含
+  httpx 系。生产侧到不了这个形状，
+  因为三枚工具都过 `services/agent/tools/upstream.py:call_upstream`（其余一律翻成 502 一族的
+  `ToolExecutionError`）。所以「会折成 tool_unavailable」与「会穿出」两句**对同一枚变异同时成立，
+  只是档位不同**——把它写成任一句都是另一种静默。
 - **模型声明几条就交回几条 tool 消息，一条不能少**（R6）：少一条就是一条孤儿 `tool_calls`，下一发请求
   上游 400，被 classify 成 `BAD_REQUEST → FAIL_FAST`，读起来像「模型抽风」而不是「我们没回灌」。
   而 **`id` 不会被 SDK 补也不会合并**（实测，与「缺 id 自动补」的印象相反）：缺 `id`/`args`/`name`
@@ -91,10 +109,18 @@ paths:
   从消息里读不回「这条是畸形 args」）。合并两份清单时的次序是**可执行的在前、被拒的在后**（口径 7）：
   这让「被拒的不抢执行配额」成为次序本身的性质，而不依赖节点记得判。
 - **配额的计量口径是 `dispatched`，不是 `trace.ok`**：跑通与跑挂都算 dispatched（上游真被捶过一次，
-  不计就给「反复撞同一个挂掉的网关」开了一个没有上限的循环），四道拒执闸与参数闸挡下的都不算
-  （否则一次「模型连发 4 条而配额是 3」会让出口报「已用 4 / 上限 3」这种自相矛盾的账）。
-  四道闸的次序是裁决不是巧合：**畸形 args → 未知工具 → 重复 → 额度**；把额度提到最前，会让「配额满那一步
-  恰好还有一条畸形参数」只报 `steps_exhausted`，运维看不出真正卡住的是参数格式。
+  不计就给「反复撞同一个挂掉的网关」开了一个没有上限的循环），五道拒执闸里派发前到点的那一支与参数闸
+  挡下的都不算（否则一次「模型连发 4 条而配额是 3」会让出口报「已用 4 / 上限 3」这种自相矛盾的账）。
+  五道闸的次序是裁决不是巧合：**畸形 args → 未知工具 → 重复 → 额度 → 墙钟**（2026-12-19 P8 第二轮格 2
+  追加第五道，此前是四道）；把额度提到最前，会让「配额满那一步恰好还有一条畸形参数」只报
+  `steps_exhausted`，运维看不出真正卡住的是参数格式。反过来把重复放到额度之后，会让一条本不花上游钱的
+  重复调用被报成超配额。
+  **第五道是一次刻意的落点偏离**：它的判据不住 `reflow.py` 而住 `llm/tool_attempt.py:AttemptBudget.deadline_of`
+  （`min(整轮硬截止, 本工具上限)`），本层只在**派发之前**到点时记一笔 `dispatched=False` / `elapsed_ms=0`
+  的账——与前面四道同形；重试环里到点那一支真打过，因此 `dispatched=True`。在这里重写一遍 `min(...)`
+  就有两处合流点，而两处漂移的方向是「工具级超时与整轮预算谁先咬人」变得不确定。折码三档不许互顶（规矩 10）：
+  `tool_timed_out` → 调 `agent_tool_timeout_seconds`；`tool_unavailable` → 查网关（未注册工具 / 上游报错 /
+  熔断未放行 / 重试额度烧尽四事同码，处置人是同一个）；`steps_exhausted` → 调 `agent_max_tool_calls`。
 - **去重键与 token 估算都必须先把 `MappingProxyType` 摊平**（本机实测）：json 的 C 编码器不认
   `mappingproxy`（`TypeError: Object of type mappingproxy is not JSON serializable`），而
   `ToolCall.arguments` 的每一层都是它。所以 `call_key` 先 `dict(...)`、`json_shape` 带
@@ -221,7 +247,8 @@ paths:
   所以这条天花板**原样留着**，不是已清；不接第四节点的理由从「零读数」换成了「有一次读数、
   不足以定阈值」。这是一个更强的位置，不是一个被削弱的立场。
 
-**本轮不主张服务端结论**：图的装配、消息转换、四道闸、审计、去重、预算在 SQLite + Milvus Lite +
+**本轮不主张服务端结论**：图的装配、消息转换、那一族拒执闸（闸数随轮次长，2026-12-19 格 2 起是五道，
+故此处不写枚数）、审计、去重、预算在 SQLite + Milvus Lite +
 注入的假决策客户端 / 假网关上真跑（`make test-cov` 下 `services/agent/**` 与 `llm/toolcall.py` 逐文件
 100%，主链路 `tests/test_mainline_lite.py` 的第五段两条用例跑完「两个事实来源一句话答完」与它的
 负对照，九条变异复验逐条命中且红都落在这两条上）。以下四条已在 2026-12-11 拿到真读数

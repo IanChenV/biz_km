@@ -115,6 +115,18 @@ _CONSTRAINED_PAIRS: tuple[tuple[dict[str, object], tuple[str, ...]], ...] = (
         {"upload_max_bytes": 60_000_000, "parse_max_bytes": 50_000_000},
         ("UPLOAD_MAX_BYTES", "PARSE_MAX_BYTES"),
     ),
+    (
+        # 工具级超时**等于**整轮预算：`deadline_of` 取 `min`，于是这道新闸一次都不会触发，
+        # 而 `.env` 读起来像「一次工具挂不住整轮」。这一格比 `>` 更难查，因为它没有任何报错，
+        # 只在真挂起时表现为「等了 180 秒才降级」——与没配这道闸逐字相同。
+        {"agent_tool_timeout_seconds": 180, "agent_total_budget_seconds": 180},
+        ("AGENT_TOOL_TIMEOUT_SECONDS", "AGENT_TOTAL_BUDGET_SECONDS"),
+    ),
+    (
+        # 更宽的对照：工具闸反而大于整轮预算，同样必须拒（同一个 `>=` 分支的另一侧）。
+        {"agent_tool_timeout_seconds": 300, "agent_total_budget_seconds": 180},
+        ("AGENT_TOOL_TIMEOUT_SECONDS", "AGENT_TOTAL_BUDGET_SECONDS"),
+    ),
 )
 
 
@@ -151,6 +163,14 @@ def test_contradictory_budgets_fail_at_construction(
         {"chunk_max_tokens": 512, "chunk_min_tokens": 80},
         {"agent_total_budget_seconds": 180, "llm_total_budget_seconds": 45},
         {"agent_total_budget_seconds": 46, "llm_total_budget_seconds": 45},
+        # 工具闸严格小于整轮预算：与上面 `>=` 那两格相对，证明方向没写反。
+        # 整轮那一位要同时压到 40，否则会先撞上「AGENT 必须大于 LLM」那一格而假绿；
+        # LLM 那一位则必须仍大于默认的 `LLM_FIRST_TOKEN_TIMEOUT_SECONDS`，否则撞的是第三条闸。
+        {
+            "agent_tool_timeout_seconds": 10,
+            "agent_total_budget_seconds": 40,
+            "llm_total_budget_seconds": 30,
+        },
         # 两闸**相等**在这里是合法的，与上面 AGENT/LLM 那条相反：两道闸量的是同一件事
         # （字节数），相等只是「解析侧不再留余量」，不会让上传闸失去意义。
         {"upload_max_bytes": 52_428_800, "parse_max_bytes": 52_428_800},
@@ -209,7 +229,7 @@ def test_embedding_budget_violations_name_the_field_they_came_from(
 
 
 # ---------------------------------------------------------------------------
-# Agentic 问答的五个旋钮：单边界取值
+# Agentic 问答的旋钮：单边界取值（**不写枚数**——每加一位就静默旧一格，现量看下面那张表）
 # ---------------------------------------------------------------------------
 
 #: 「刚好在闸口上」的取值。与 `_EMBEDDING_EDGES` 同一形状：只测中间值就测不出 `le` 写成 `lt`。
@@ -221,6 +241,11 @@ _AGENT_EDGES: tuple[tuple[str, object], ...] = (
     ("agent_max_tool_calls", 0),
     ("agent_max_tool_calls", 16),
     ("agent_total_budget_seconds", 46.0),
+    # 工具闸的两个边界各自挡一种写反：`0.001` 挡 `gt` 写成了 `ge`（配上「永远等不到」的值
+    # 比不配更糟，而 0 本身在 `_AGENT_VIOLATIONS` 里），`179.9` 挡跨字段那道 `>=` 写成了 `>`
+    # ——后者会让「工具闸 == 整轮预算」这一格合法，而那恰好是一次静默的失效（见上面那两发）。
+    ("agent_tool_timeout_seconds", 0.001),
+    ("agent_tool_timeout_seconds", 179.9),
     ("agent_tool_result_max_chars", 1),
     ("agent_tool_result_max_chars", 20000),
     ("agent_facts_max_chars", 1),
@@ -235,6 +260,10 @@ _AGENT_VIOLATIONS: tuple[tuple[str, object], ...] = (
     ("agent_max_tool_calls", 17),
     ("agent_total_budget_seconds", 0),
     ("agent_total_budget_seconds", -1.0),
+    # `0` 收下以后不是启动失败，是「每一条工具调用都在派发前判超时」——症状是工具永远不可用，
+    # 与网关彻底挂了同形，而处置完全不同（改配置 vs 查上游）
+    ("agent_tool_timeout_seconds", 0),
+    ("agent_tool_timeout_seconds", -1.0),
     ("agent_tool_result_max_chars", 0),
     ("agent_tool_result_max_chars", 20001),
     ("agent_facts_max_chars", 0),
@@ -359,13 +388,20 @@ def test_the_session_knobs_have_no_cross_field_constraint_to_reject() -> None:
 
 
 def test_the_agent_defaults_leave_room_for_the_llm_budget() -> None:
-    """默认值本身必须过这条跨字段闸。
+    """默认值本身必须过**每一道**跨字段闸，且新那一位的默认要钉住字面值。
 
     两个数各自合法而合起来配坏，是这一族校验唯一还没覆盖的形状：把
     `AGENT_TOTAL_BUDGET_SECONDS` 的默认调到 30 以下，进程照样起、`make test` 里除了这条
     没有一处会红，而线上每次问答都在第一次 `evaluate` 上被掐断。
+
+    第二次加的那一道闸同样只在默认值上会配坏：把 `AGENT_TOOL_TIMEOUT_SECONDS` 的默认抬到
+    180 以上，`make test` 里那两发 `_CONSTRAINED_PAIRS` 用例（显式传两个数）一字不动地继续绿，
+    而全库默认形状变成「工具级超时永不触发」。所以这里除了比大小还钉 `== 30.0`——
+    两段式：抬它是一次显式裁决，不是让默认漂移顺手溜过（`EVAL_GOLDEN_REVISION` 同族纪律）。
     """
     settings = build()
 
     assert settings.agent_total_budget_seconds > settings.llm_total_budget_seconds
+    assert settings.agent_tool_timeout_seconds < settings.agent_total_budget_seconds
+    assert settings.agent_tool_timeout_seconds == 30.0
     assert settings.agent_max_tool_calls == 3

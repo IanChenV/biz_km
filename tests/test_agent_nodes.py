@@ -31,6 +31,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import pytest
 from langgraph.graph.message import add_messages
 
@@ -142,6 +143,24 @@ class _FakeTool:
         )
 
 
+class _SlowTool(_FakeTool):
+    """每跑一发就把共享钟往前拨一段——「真网关挂起」在替身级唯一的可注入形状。
+
+    它覆写的是 `run` 而不是包一层新类：`_FakeTool.run` 已经负责记录 `calls`，而本用例的一条
+    判据恰好是「工具**只被真打了一次**」。拨钟排在抛异常**之前**，因为挂起的语义是「时间过去了
+    而没结果」；先抛后拨的话，第二发判点看到的还是零，第五道闸就永远到不了。
+    """
+
+    def __init__(self, *, burn: float, seconds: list[float], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._burn = burn
+        self._seconds = seconds
+
+    def run(self, arguments: dict[str, Any], actor: ActorContext) -> ToolResult:
+        self._seconds[0] += self._burn
+        return super().run(arguments, actor)
+
+
 def _actor(session: Any) -> ActorContext:
     return ActorContext(
         tenant_id=1,
@@ -167,12 +186,18 @@ def _nodes(*, tool: Any = None, session: Any = None, **overrides: Any) -> AgentN
         "generation_chain": CallChain(("answer",)),
         "chat": ChatStub({}),
         "retry": RetryPolicy(max_attempts=1, backoff_base_ms=1, backoff_cap_ms=1),
+        # 工具那一跳的外环与 `retry` 同为「不重试」，且与它**不同源**：本文件要的是「一条用例只动
+        # 一个闸」，而 `test_api_agent.py` 那发按 AST 比调用式的锚钉的是生产装配点，不是这里。
+        "tool_retry": RetryPolicy(max_attempts=1, backoff_base_ms=1, backoff_cap_ms=1),
         "timeout": TimeoutPolicy(1.0, 1.0, 1.0, 10.0),
         "token_budget": 100_000,
         "max_tool_calls": 3,
         "max_steps": 14,
         "facts_max_chars": 4_000,
         "budget_seconds": 600.0,
+        # 恒 0 的钟配上这一位，第五道「墙钟」闸在本文件里永不自己触发；
+        # 要测它得让钟走到，见 `tests/test_agent_reflow.py` 里那两支
+        "tool_timeout_seconds": 30.0,
         "clock": lambda: 0.0,
         "sleeper": lambda _seconds: None,
         "rng": lambda: 0.0,
@@ -267,11 +292,50 @@ def test_a_non_positive_wall_clock_budget_is_refused(bad: object) -> None:
     更准的说法是：0 预算配恒 0 时钟**不**触发（`0 > 0` 为假），配任何真实时钟都立刻触发——
     于是那条问答变成「一步都不走、直接带 steps_exhausted 收尾」，与「墙钟闸正常工作」在响应上
     不可区分。正对照 0.5：它是个荒谬的预算但形状合法，闸不该替运维裁决数值大小。
+
+    正对照那一行**必须同时压低 `tool_timeout_seconds`**：那道「工具超时必须小于整轮预算」的闸
+    排在正数闸**之后**，所以负向那半句照旧由正数闸说话；而 0.5 这个荒谬预算配上默认的工具超时，
+    红话会指向另一枚旋钮——症状是「一个荒谬预算被说成配置矛盾」。这不是闸的顺序错了
+    （「先说这个值非法、再说两个值不自洽」正是运维能读懂的次序），是正对照要自洽。
     """
     with pytest.raises(ValueError, match="budget_seconds 须是正数"):
         _nodes(budget_seconds=bad)  # type: ignore[arg-type]
 
-    assert _nodes(budget_seconds=0.5).budget_seconds == 0.5
+    assert _nodes(budget_seconds=0.5, tool_timeout_seconds=0.1).budget_seconds == 0.5
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 0.0])
+def test_a_non_positive_tool_timeout_is_refused(bad: object) -> None:
+    """`tool_timeout_seconds<=0` 与「不设工具超时」是两件事，而前者必须当场拒。
+
+    0 或负数过了构造期会走到 `AttemptBudget.__post_init__`——它同样拒，但那道闸的红话指向
+    `llm/tool_attempt.py`，而错在装配这个节点的入口。更坏的是负数若被放行，
+    `deadline_of` 算出 `起点 + 负数` 恒小于起点，于是**每一次**工具调用都在派发前判超时：
+    工具一整轮都不执行，而 `dispatched=False` 让它不计配额、不进熔断桶，账上干净得像没有工具。
+    正对照取一个真小的正数：闸判形状不判数值大小。
+    """
+    with pytest.raises(ValueError, match="tool_timeout_seconds 须是正数"):
+        _nodes(tool_timeout_seconds=bad)  # type: ignore[arg-type]
+
+    assert _nodes(tool_timeout_seconds=0.001).tool_timeout_seconds == 0.001
+
+
+@pytest.mark.parametrize(("timeout", "budget"), [(600.0, 600.0), (1_800.0, 600.0)])
+def test_a_tool_timeout_that_outranks_the_round_budget_is_refused(
+    timeout: float, budget: float
+) -> None:
+    """工具超时**等于**整轮预算也要拒，不只是大于。
+
+    `deadline_of` 取的是 `min(整轮, 起点 + 工具超时)`：两者相等时 `min` 恒落在整轮那一支，
+    于是这道新闸一次都不触发，而 `.env` 读起来像它在保护请求。那正是规矩 23 要挡的形状
+    （跨字段矛盾活到运行期才失败，而 worker 侧的失败没有「这是配错」的形状）。
+    与 `core/config.py:_validate_agent_budget` 是同一件事的两层——`services/agent/**`
+    禁 import `kb.core.config`，所以 Settings 那道闸挡不住不走 HTTP 的装配点。
+    """
+    with pytest.raises(ValueError, match="必须小于"):
+        _nodes(tool_timeout_seconds=timeout, budget_seconds=budget)
+
+    assert _nodes(tool_timeout_seconds=budget - 0.5, budget_seconds=budget) is not None
 
 
 @pytest.mark.parametrize("hook", ["clock", "sleeper", "rng"])
@@ -574,6 +638,113 @@ def test_a_failed_upstream_burns_quota_but_does_not_ban_the_retry() -> None:
     assert again["tool_calls_used"] == 2
     assert [entry.step for entry in again["trace"]] == [1, 2]
     assert len(sink.rows) == 2
+
+
+def test_the_attempt_budget_is_built_from_the_tool_hop_fields_only() -> None:
+    """`attempt_budget()` 是接线链的最后一环，而它**今天没有任何锚**——这一发补上。
+
+    上面三条各钉一段：`test_agent_assembly.py` 证字段真落进 `AgentNodes`，
+    `test_agent_reflow.py` 用它自己的预算对象证信封语义，`test_api_agent.py` 证 `chat.py` 的调用式。
+    中间这一环（`nodes.py` 把字段翻成 `AttemptBudget`）若写成 `retry=self.retry` 或
+    `timeout_seconds=self.budget_seconds`，**其余三档一字不红**：变异复验现量，把任一枚（乃至两枚
+    一起）改坏，`tests/test_api_agent.py` + `tests/test_agent_reflow.py` +
+    `tests/test_agent_assembly.py` 合跑三通都是 **71 passed**。类型合法、构造期不响，而工具那一跳
+    从此不重试也不止损——`agent_tool_timeout_seconds` 变成一个只在 `.env` 里保护请求的旋钮
+    （规矩 23 最怕的那一格）。
+
+    按**值来源**逐枚断而不是按数量断：`retry` 与 `tool_retry` 同为 `RetryPolicy`，
+    六个字段里写错任何一枚都是类型合法的。取一个与 `retry` 明显不同的 `tool_retry`
+    （`max_attempts=5`），于是「两枚都指向 `self.retry`」连 `==` 都过不去，`is` 只是更直接。
+    `clock` / `sleeper` / `rng` / `breaker` / `on_report` 五枚注入缝一起钉——
+    把 `on_report` 写成 `self.on_answer` 会让工具那一跳的模型账记进答案账，两档都全绿。
+    """
+    seconds = [0.0]
+    nodes = _nodes(
+        clock=lambda: seconds[0],
+        tool_retry=RetryPolicy(max_attempts=5, backoff_base_ms=7, backoff_cap_ms=9),
+        tool_timeout_seconds=12.5,
+    )
+
+    budget = nodes.attempt_budget()
+
+    assert budget.retry is nodes.tool_retry
+    assert budget.retry.max_attempts == 5
+    assert budget.retry is not nodes.retry
+    assert budget.timeout_seconds == 12.5
+    assert budget.timeout_seconds != nodes.budget_seconds
+    assert budget.clock is nodes.clock
+    assert budget.sleeper is nodes.sleeper
+    assert budget.rng is nodes.rng
+    assert budget.breaker is nodes.breaker
+    assert budget.on_report is nodes.on_call
+
+
+def test_the_node_burns_the_tool_line_while_the_round_budget_still_has_room() -> None:
+    """路线图那条验收在**节点**这一侧的形状：工具级 30s 先于整轮 180s 触发。
+
+    与 `tests/test_agent_reflow.py` 那一发（同名前半句，本发因此刻意换个名——两份文件里同名的
+    锚会让 pytest 摘要行分不清是哪一层红的）不重叠：那发从 `run_one` 进，证的是信封与折码；
+    这一发从 `nodes.tools(state)` 进，同时钉住两件只有节点才有的东西：
+    `hard_deadline` 取的是 `state.deadline`（写成 `self.budget_seconds` 的话，两个数系会在
+    `started_at` 非零时分叉，而那正是常驻 worker 的常态），以及 `trace` / 额度 / 码怎么落。
+
+    量具：`_SlowTool` 每跑一发把共享钟往前拨 30.0 再抛一个**可重试**的连接超时。于是第一发真打
+    出去（时间烧到 30s），重试环接着要打第二发，而第二发的判点看到 `30.0 >= 30.0` 就地止损。
+    `tool_retry` 给 2 次是量具不是场景——1 次的话第二次判点结构上到不了（见 reflow 档同一条）。
+
+    **两枚变异各量过一通，红法与写这一发时的预判不同（预判被现量否证）**：
+    把 `attempt_budget()` 里的 `retry=self.tool_retry` 换成 `retry=self.retry`（变异甲）、
+    `timeout_seconds=self.tool_timeout_seconds` 换成 `self.budget_seconds`（变异乙），
+    三档合跑（本文件 + api_agent + reflow）各得 **2 failed / 127 passed**，红的是本文件这两发，
+    而 reflow 档那一发**不红**——它自造预算对象，不经 `attempt_budget()`。所以「接线链最后一环」
+    此前确实只有本文件这两发在守，而这两枚变异此前确实是零红的。
+    但红法**不是**预判里那句「折成 `tool_unavailable`」，而是**异常穿出**：
+    `_propagate` 在有 `__cause__` 时裸重抛 cause，而 `_executed` 只捕
+    `ToolTimeoutError` / `ModelCallError` / `ToolArgumentError` / `ToolExecutionError` 四枚，
+    裸 `httpx.ConnectTimeout` 不在其中 ⇒ 整发用例红在 `_FakeTool.run` 那个 `raise` 上，
+    连第一条断言都到不了。生产侧不出现这个形状：三枚工具都过
+    `services/agent/tools/upstream.py:call_upstream`，它把非本族异常一律翻成 502 一族的
+    `ToolExecutionError`，于是那一支才会折成 `tool_unavailable`。两个说法对同一枚变异都成立，
+    只是档位不同——别把其中一个单独当成结论（规矩 24）。
+    要看**是哪枚字段写错了**，得读上面那发值锚的红话（变异乙逐字是 `assert 600.0 == 12.5`，
+    直接指名字段）；本发只说「这一环坏了」。
+
+    三条断言各自的牙齿（变异之外仍要它们）：
+    - 码是 `tool_timed_out` 而非 `tool_unavailable`：到点与网关挂掉是两个旋钮
+      （规矩 10：`agent_tool_timeout_seconds` vs 查网关日志）。
+    - `len(tool.calls) == 1`：止损发生在**派发之前**，工具没被打第二遍。若是「打完了才判超时」，
+      这一位会变成 2——那正是「协作式超时抢不动真挂起的线程」那一格，别让它蒙过去。
+    - `elapsed_ms == 30_000` 且 `< 180_000`：账上记的是工具真烧掉的那 30s，不是整轮预算。
+    """
+    seconds = [0.0]
+    tool = _SlowTool(
+        burn=30.0,
+        seconds=seconds,
+        error=httpx.ConnectTimeout("连接挂起"),
+    )
+    sink = _Sink()
+    nodes = _nodes(
+        tool=tool,
+        session=sink,
+        clock=lambda: seconds[0],
+        tool_retry=RetryPolicy(max_attempts=2, backoff_base_ms=1, backoff_cap_ms=1),
+        tool_timeout_seconds=30.0,
+    )
+    call = ToolCall(call_id="c1", name="kb_search", arguments={"query": "差旅"})
+
+    increment = nodes.tools(_state(pending=(call,), started_at=0.0, budget_seconds=180.0))
+
+    assert GenerationCode.TOOL_TIMED_OUT.value in increment["codes"]
+    assert GenerationCode.TOOL_UNAVAILABLE.value not in increment["codes"]
+    assert len(tool.calls) == 1
+    assert increment["trace"][0].ok is False
+    assert increment["trace"][0].elapsed_ms == 30_000
+    assert increment["trace"][0].elapsed_ms < 180_000
+    # 止损那一发真打出去过，所以烧额度（口径：`dispatched` 是计量口径，与 `ok` 无关）
+    assert increment["tool_calls_used"] == 1
+    assert len(sink.rows) == 1
+    assert [message.tool_call_id for message in increment["messages"]] == ["c1"]
+    assert seconds[0] < 180.0, "整轮预算没到点，触发的只能是工具级那一枚"
 
 
 def test_an_empty_pending_batch_writes_no_audit_row_and_no_round_trip() -> None:

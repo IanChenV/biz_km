@@ -136,6 +136,9 @@ def _build_nodes(
 
     `budget_seconds` 给到 600、时钟恒 0：本文件的超限**只**由步数闸触发，这样「步数闸在配额闸
     之外补了一格刹车」这件事是单独可数的（墙钟那一支归 `test_agent_evaluate.py`）。
+    恒 0 的钟同时让 P8 第二轮格 2 第五道闸也永不触发（生效上界是
+    `min(600, 0 + tool_timeout)`，而 `now` 永远是 0）——本文件因此不证任何工具级超时，
+    那一族判据在 `test_agent_reflow.py` 与 `test_llm_tool_attempt.py`。
 
     `on_call` / `on_answer` / `on_trace` 是第 8 节那批观测缝用例的注入点，默认 `None`——
     本文件其余每一条都跑在「没接线」的形状上，那正是清单 5 要守的默认装配。
@@ -165,12 +168,14 @@ def _build_nodes(
         generation_chain=CallChain(("answer",)),
         chat=chat,
         retry=RetryPolicy(max_attempts=1, backoff_base_ms=1, backoff_cap_ms=1),
+        tool_retry=RetryPolicy(max_attempts=1, backoff_base_ms=1, backoff_cap_ms=1),
         timeout=TimeoutPolicy(1.0, 1.0, 1.0, 10.0),
         token_budget=100_000,
         max_tool_calls=3,
         max_steps=max_steps,
         facts_max_chars=4_000,
         budget_seconds=600.0,
+        tool_timeout_seconds=30.0,
         clock=lambda: 0.0,
         sleeper=lambda _seconds: None,
         rng=lambda: 0.0,

@@ -1570,12 +1570,17 @@ def _run_agent(
         generation_chain=CallChain(("qwen-max",)),
         chat=chat,
         retry=RetryPolicy(max_attempts=1),
+        # 工具那一跳的重试与上面同一档（1 次）而不是取 `settings.llm_max_attempts`：
+        # 本链的断言建在「每个工具恰好一次往返」的计数上，让它真重试会把轨迹长度变成时序函数。
+        # 超时那一格仍取出厂默认，与上面那段「预算全部取自 settings.agent_*」同一条取向。
+        tool_retry=RetryPolicy(max_attempts=1),
         timeout=_ANSWER_TIMEOUT,
         token_budget=profile.chat_token_budget,
         max_tool_calls=settings.agent_max_tool_calls,
         max_steps=soft_max_steps(settings.agent_max_tool_calls),
         facts_max_chars=settings.agent_facts_max_chars,
         budget_seconds=settings.agent_total_budget_seconds,
+        tool_timeout_seconds=settings.agent_tool_timeout_seconds,
         clock=hand,
         sleeper=lambda _seconds: None,
         rng=lambda: 0.5,

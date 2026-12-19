@@ -21,7 +21,8 @@
 - `tool.py` + `gate.py` + `context.py`：工具协议、名字与身份的闸门、身份上下文。
 - `tools/`：`kb_search` / `expense` / `order` 与演示数据（`tools/mock.py`，**不从包 re-export**）。
 - `mcp.py`：MCP 工具描述 → 我们的 `ToolSpec` 的桥（默认全拒 + 白名单）。
-- `nodes.py` 四个节点的执行；`reflow.py` 回灌给决策模型的话术与四道拒执闸；
+- `nodes.py` 四个节点的执行；`reflow.py` 回灌给决策模型的话术与五道拒执闸
+  （第五道是墙钟，判据在 `llm/tool_attempt.py`，本包只负责在派发前给它记一笔账）；
   `evaluate.py` 路由判据（纯函数 + 注入时钟，**不发模型调用**）。
 - `graph.py` 只接线：拓扑、两个闸的换算常量、把 values 事件还原成状态。
 - `ledger.py`：工具轨迹 → `audit_log` 行（只 flush，事务边界仍归调用方）。

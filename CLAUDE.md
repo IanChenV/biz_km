@@ -21,7 +21,7 @@
 | `src/kb/services/indexing/`、`llm/embeddings.py` | `rules/indexing.md` | 写路径 reconcile、向量半边的顺序与结算 |
 | `src/kb/services/acl/`、`vectorstore/filters.py` | `rules/acl.md` | 主体集物化、六条定案、派发与滞留 |
 | `src/kb/services/retrieval/`、`generation/` | `rules/generation.md` | 流式预算、引用角标、失败分派表 |
-| `src/kb/services/agent/`、`llm/toolcall.py`、`llm/tool_attempt.py` | `rules/agent.md` | 图装配、四道闸、审计、MCP 桥、工具那一跳的失败控制信封 |
+| `src/kb/services/agent/`、`llm/toolcall.py`、`llm/tool_attempt.py` | `rules/agent.md` | 图装配、五道闸、审计、MCP 桥、工具那一跳的失败控制信封 |
 | `src/kb/evaluation/`、`core/observability.py` | `rules/evaluation.md` | 事件账、金标闸、对账三态、测试门控表 |
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
@@ -227,9 +227,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 **当前轮：P8 第二轮（进行中，2026-12-19 开册）**，主语是路线图**阶段 2**；格 1 交工具尝试段的失败控制
 （新模块 `llm/tool_attempt.py` + `policy.KindedFailureError` 基类 + `ToolTimeoutError` 借既有 kind），
-设计推理、判据读数与六句被现量否证的句子在 `docs/progress/p8-round2.md`。**这一格只到「模块 + 替身级
-用例」——`run_tool_attempt` 在 `src/` 零消费者**，所以路线图那句验收（工具级超时先于
-`agent_total_budget_seconds` 触发）仍在册，见下「仍在后面」。
+格 2 把它接进链路（`reflow.py` 的第五道「墙钟」闸 + `GenerationCode.TOOL_TIMED_OUT` 折码 +
+`nodes.py:AgentNodes.attempt_budget` + `core/config.py` 的 `agent_tool_timeout_seconds` +
+`api/chat.py` 的装配）。设计推理、判据读数与被现量否证的句子在 `docs/progress/p8-round2.md`。
+**路线图那句验收（工具级超时先于 `agent_total_budget_seconds` 触发）今天到替身级**——两发新锚在
+`tests/test_agent_nodes.py`，四样前置齐备的真上游那一档仍零覆盖，见下「仍在后面」。
+**格 2 新增了一枚 `Settings` 字段，因此 `make test` 今天有一发红**（`tests/test_env_example.py` 的模板对拍，
+规矩 22：模板对我禁写，等的是用户跑 `make env-example`，不是待修代码）——**别把这一行读成「门禁全绿」**。
 **上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
@@ -252,12 +256,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
-- **agent 工具那一跳的超时 / 重试 / 熔断：模块已交、接线未落**（`llm/tool_attempt.py`，P8 第二轮格 1）。
-  `run_tool_attempt` 在 `src/` 零消费者（判据 `grep -rn "run_tool_attempt" src/`，命中只有它自己的定义
-  与 `__all__`），所以路线图那句验收今天**只有模块级替身读数**，真上游那一档零覆盖。接线要落四样：
-  `reflow.py` 的第 5 道「墙钟」闸（`dispatched=False`、elapsed 0）与 `TOOL_TIMED_OUT` 折码、
-  `nodes.py` 的 `tool_retry` / `tool_timeout_seconds`、`core/config.py` 的 `agent_tool_timeout_seconds`
-  （构造期拒 `>= agent_total_budget_seconds`，规矩 23）、`api/chat.py` 的装配。**另有一条不是「未接线」
+- **agent 工具那一跳的超时 / 重试 / 熔断：模块与接线都落了，真上游那一档仍零覆盖**（`llm/tool_attempt.py`
+  + P8 第二轮格 2 的四样接线）。消费点现量一枚（判据**按调用式**扫：`grep -rn "run_tool_attempt(" src/`
+  → `services/agent/reflow.py` 那一处；按裸名扫另有定义、`__all__` 与两处文案，同 `password_length_issue`
+  那一课），路线图那句验收今天有的是**替身级两发**（`tests/test_agent_nodes.py` 的值锚 + 行为锚，
+  两枚变异各量过牙齿），真百炼 + 真网关上「工具级超时先于整轮预算咬人」从未真触发过一次——
+  它要的前置是 `*_server.py` 那一族（四样齐），而那一族的现有六发不含挂起的工具。
+  **另有一条不是「未接线」
   而是「接线也治不好」的边界**：超时是协作式的，判据只落在尝试边界上，工具真挂住那一半仍由它自己的
   传输超时兜——别把这一格读成「工具挂起已治好」。口径在 `rules/agent.md`（「不用 `ToolNode`」那条之后）
   与 `rules/model-access.md`（「模型失败控制只有一个入口」一节）。

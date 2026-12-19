@@ -710,13 +710,20 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 「关联只到上一轮前半段」在看板上就是同一条曲线。**这两档只有 `mode="fixed"` 产得出**：
 上面的 `agent` 档一栏说了那条链不消费会话历史，所以它永远不会把「记忆被挤掉」这件事记进账——
 在 `mode="agent"` 的响应里见到这两个码就是 bug。
-**上面那句「十二档」说的是固定管线那一档。** `mode="agent"` 在此之外还能产十档 Agentic 的证据，
-因此这个字段是一个**并集**而不是固定清单，客户端必须容忍没见过的取值：
-`tool_unavailable`（工具没跑成：网关报错 / 熔断 / 被拒执行——模型是好的，缺的是证据）、
+**上面那句「十二档」说的是固定管线那一档。** `mode="agent"` 在此之外还能产下面这一族 Agentic 的证据
+（不写枚数：那是一枚会随加码静默变旧的债，而这一族没有闸读它），因此这个字段是一个**并集**
+而不是固定清单，客户端必须容忍没见过的取值：
+`tool_unavailable`（工具没跑成：未注册的名字 / 上游网关报错 / 熔断未放行 / 重试额度烧尽——四事同码，
+因为处置人是同一个；模型是好的，缺的是证据）、
+`tool_timed_out`（单次工具尝试撞到自己的截止：派发前到点，或重试环里到点。**与 `steps_exhausted`
+分码**——前者该动 `agent_tool_timeout_seconds`，后者该动配额或步数，合成一档就把「网关慢」与
+「轮次多」压成同一条曲线，而它们的处置人不同）、
 `tool_arguments_rejected`（模型给的参数没过闸，回灌固定话术而非上游原文）、
 `tool_output_truncated`（工具**给模型的文本**被 `agent_tool_result_max_chars` 截过——模型没看全）、
 `duplicate_tool_call`（同一轮里 `(tool, args)` 重复）、
-`steps_exhausted`（走到配额或墙钟上限仍未凑够证据，用已收到的东西作答）、
+`steps_exhausted`（走到**整轮**墙钟、配额或超步上限仍未凑够证据，用已收到的东西作答。
+这里的「墙钟」是 `agent_total_budget_seconds` 那一档，**不含工具级超时**——那一格另发
+`tool_timed_out`，两者不许互顶）、
 `business_data_simulated`（业务数据来自 mock 网关——**误接演示数据的唯一运行时读数**，真网关不产它）、
 `facts_truncated`（事实段在**工具侧**被 `agent_facts_max_chars` 截过）、
 `facts_dropped`（事实段在 **prompt 预算**下被挤掉——与上一条是两个闸、两个旋钮，合成一档等于

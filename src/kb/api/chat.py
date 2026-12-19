@@ -94,7 +94,11 @@ from ..core.observability import EventName, sink_for
 from ..db.models.common import BIGINT_SIGNED_MAX
 from ..db.models.enums import MessageRole
 from ..llm.policy import model_chain
-from ..llm.wiring import read_retry_policy_from_settings, timeout_policy_from_settings
+from ..llm.wiring import (
+    read_retry_policy_from_settings,
+    retry_policy_from_settings,
+    timeout_policy_from_settings,
+)
 from ..services.acl.index_state import acl_version_of
 from ..services.agent.assembly import build_agent_nodes
 from ..services.agent.graph import build_runner
@@ -174,12 +178,17 @@ CHAT_MODE_AGENT: ChatMode = "agent"
 class _AgentTurn:
     """agent 档独有的装配件，`mode` 不是它时整格为 `None`。
 
-    单独一个类型，而不是把 `decision_client`、四枚闸值与 `on_trace` 摊进 `_Turn`：
+    单独一个类型，而不是把 `decision_client`、那些闸值与 `on_trace` 摊进 `_Turn`：
     固定管线不该带着它一辈子读不到的字段。
 
-    四枚闸值在这里**已经是标量**（`settings.agent_*` 在端点体里读），不带 `Settings` 进线程：
+    闸值在这里**已经是标量**（`settings.agent_*` 在端点体里读），不带 `Settings` 进线程：
     `services/agent/**` 全树禁 import `kb.core.config`（`tests/test_agent_layering.py`），
     翻译只许发生在入口（`assembly.py` 模块头规矩 1，取向同 `processes/worker.py:build_handlers`）。
+
+    `tool_timeout_seconds` 是这一格里唯一的**超时上界**，而配套的重试策略
+    **不在**这里——`RetryPolicy` 在装配点由 `wiring.retry_policy_from_settings` 现造（同
+    `retry` 那一枚的处理）：把策略对象存进 `_AgentTurn` 等于让端点体承担「谁决定退避曲线」，
+    而那个决定只住在 `llm/wiring.py`。标量与策略分开走，是这两格不同源的唯一理由。
 
     `on_trace` 与 `sinks` 里那四格不同源，是刻意的：`QaSinks` 的字段名与 `answer()` 的关键字名
     逐字相同是一条契约（`services/qanswer/records.py` 模块头），agent 独有的第五格挤进去就把那条
@@ -191,6 +200,7 @@ class _AgentTurn:
     tool_result_max_chars: int
     facts_max_chars: int
     budget_seconds: float
+    tool_timeout_seconds: float
     on_trace: Callable[[ToolTrace], None]
 
 
@@ -282,7 +292,7 @@ def chat_stream(
         )
 
     relay = DeltaRelay()
-    # 只有 agent 档才现造决策客户端与那四枚闸值：固定管线不许为它付一次 `require_dashscope_key()`，
+    # 只有 agent 档才现造决策客户端与那些闸值：固定管线不许为它付一次 `require_dashscope_key()`，
     # 也不许在 `_Turn` 上带着一辈子读不到的格子（模块 docstring 第五节第一条）。
     agent: _AgentTurn | None = None
     if mode == CHAT_MODE_AGENT:
@@ -292,6 +302,7 @@ def chat_stream(
             tool_result_max_chars=settings.agent_tool_result_max_chars,
             facts_max_chars=settings.agent_facts_max_chars,
             budget_seconds=settings.agent_total_budget_seconds,
+            tool_timeout_seconds=settings.agent_tool_timeout_seconds,
             on_trace=sink_for(EventName.TOOL_CALL),
         )
     turn = _Turn(
@@ -541,6 +552,14 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
     docstring 明写「`retry` 一条给两链，并同样给检索工具」，理由是一次问答里工具内的 RPC 与图内的
     RPC 面对同一个上游。两个旋钮在这里退化成一个，是装配点的裁决，本函数只是照它传。
 
+    **但 `retry` 与 `tool_retry` 是两枚，且必须来自不同的调用式。** 前者是读侧
+    （`read_retry_policy_from_settings`，`max_attempts` 硬编码 1），后者是写侧
+    （`retry_policy_from_settings`，`LLM_MAX_ATTEMPTS` 默认 3）。读侧那句「1 次」的理由是
+    「没有入口级 deadline，多打一次就把交互式检索从 60s 拖到 180s」——而工具那一跳**有**
+    deadline（`tool_attempt.AttemptBudget.deadline_of`），所以那条理由在这里不成立，
+    拿同一枚去填两格就是让「工具级重试」这件事在形状上存在、在次数上永远是 1。
+    钉它的是 `tests/test_api_agent.py` 里那发按 AST 比调用式的锚。
+
     **审计行不在这里写**：`nodes.py` 在批边界调 `ledger.record_tool_traces`（只 flush），
     于是它随 `_settle_turn` 那次 `session.commit()` 一起提交，随 `_run_turn` 的
     `except BaseException: session.rollback()` 一起回滚。决定是「随答案同批」，
@@ -560,11 +579,13 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
         chat=turn.chat,
         decision_client=agent.decision_client,
         retry=read_retry_policy_from_settings(turn.settings),
+        tool_retry=retry_policy_from_settings(turn.settings),
         timeout=timeout_policy_from_settings(turn.settings),
         max_tool_calls=agent.max_tool_calls,
         tool_result_max_chars=agent.tool_result_max_chars,
         facts_max_chars=agent.facts_max_chars,
         budget_seconds=agent.budget_seconds,
+        tool_timeout_seconds=agent.tool_timeout_seconds,
         on_call=turn.sinks.on_call,
         on_answer=turn.sinks.on_answer,
         on_trace=agent.on_trace,
