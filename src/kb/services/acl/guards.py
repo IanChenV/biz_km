@@ -16,6 +16,17 @@ ACL 这一层将来会被后台 REST 直接调（改档位、加授权），「i
 住处（CLAUDE.md 规矩 2），三个写端点各调一次 `require_grant_admin` 就漏不了，而放端点侧则是
 「新增第四个授权端点时忘写那一行」——忘写的形状是 **200 而不是 403**，零报错。
 
+**2026-12-20 格 4 起这里是六枚闸，且第一次有一枚不为管理面**（多出 `require_audit_reader`，
+随审计读端落）。前五枚共用 `_ADMIN_ROLES` 或它的更窄子集，判的都是「能不能**改**东西」；
+第六枚的放行集是 `{auditor, super_admin}`——**含一个不能改任何东西的角色，
+排掉一个能改很多东西的角色**。所以从这一枚起，「不在 `_ADMIN_ROLES` 里」不再等于
+「填进 `user.role` 不改变任何判定」：`auditor` 第一次有了实效，而 `_ADMIN_ROLES` 那一段
+「共用要显式」的论证需要它的另一半——**不共用同样是显式的**：两套放行集各管一种能力
+（改东西 / 看行踪），混进一枚就再也没法单独收窄其中一件。
+这条不对称的连带写在 `require_audit_reader` 函数头与 `rules/acl.md`：既有测试表里躺着一条
+隐含假设「auditor 在所有闸上都是那个不够格的人」，放行它的真实成本不在新端点，
+而在把那条假设改成显式的按闸取样。
+
 **2026-12-17 步 A 起这里是五枚闸**（多出 `require_knowledge_base_admin`，随知识库写端落）。
 「四枚」是 2026-12-16 步 C' 的读数，那一段论证原样留在下面，因为它讲的是**加闸时的分叉形状**，
 与枚数无关；改枚数不改论证。加第五枚仍然是「传一套 allowed + message + gate」而不是复制判定，
@@ -87,7 +98,12 @@ def positive_id(value: object, *, name: str) -> None:
 #: 直接升成全局管理员——那是**扩权**，且是放行时看不出、只有越权事后才看得见的那一种。
 #: 范围判定属下一轮，已写进 `.claude/rules/acl.md` 的未收口项。
 #:
-#: `auditor` 同理不在：它的既有语义是「读审计」，从没承诺过能改授权或删文档。
+#: `auditor` 同理不在：它的语义是「读审计」，从没承诺过能改授权或删文档。
+#: **2026-12-20 格 4 起这句话有了另一半**：`auditor` 第一次真有一枚闸读它
+#: （`_AUDIT_READER_ROLES`，本文件第一枚**不属于管理面**的放行集）。所以「不在 `_ADMIN_ROLES`
+#: 里」从今天起不再等于「这个角色填进 `user.role` 不改变任何判定」——它等于「你能进审计页，
+#: 进不了别的」。两个方向都是裁决：把 `auditor` 并进这里是扩权（读账本的人拿到了改账本的资格），
+#: 把 `kb_admin` 并进那一枚同样是（**能改东西与能看所有人的 ip / 登录时刻 / 工具轨迹是两件事**）。
 #:
 #: **名字不带闸名是有意的**：它今天被四枚闸共读，命名成 `_GRANT_ADMIN_ROLES` 会让「删除侧也读它」
 #: 看着像串用，于是下一个人更可能复制一份自己的集合出来——那正是本文件要挡的那两个真值来源。
@@ -97,8 +113,8 @@ def positive_id(value: object, *, name: str) -> None:
 #: 能改授权的人=能改名册的人，本产品的答案是没有差异，所以共用；有差异那天改这里。
 _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER_ADMIN})
 
-#: 闸内三种失败共用一句话（本文件今天有**五枚话术**：授权、删除、名册、角色、知识库，
-#: 而三种 `reason` 词汇五枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
+#: 闸内三种失败共用一句话（本文件今天有**六枚话术**：授权、删除、名册、角色、知识库、审计，
+#: 而三种 `reason` 词汇六枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
 #: 「查无此人」与「角色不够」与「角色列里躺着读不懂的值」若是三种话术，
 #: 调用方就能拿响应文案**枚举租户内的角色分布**——那与本轮刻意挡住的
 #: 可枚举性同形（`api/identity.py` 定案 5 把「跨租户」与「不存在」并成同句是同一条理由）。
@@ -284,6 +300,76 @@ def require_knowledge_base_admin(session: Session, *, tenant_id: int, user_id: i
     )
 
 
+#: 审计读侧的放行集。**这是本文件第一枚不为管理面的集合**，且它与 `_ADMIN_ROLES` **互不包含**：
+#: 多一档 `auditor`（能看行踪而不能改东西），少一档 `kb_admin`（能改东西而不能看行踪）。
+#: 共同成员只有 `super_admin`，那个交集由 `test_the_audit_reader_set_is_exactly_the_two_audit_roles`
+#: （`tests/test_acl_role_gates.py`）钉成一枚。写成子集或超集都是假的——那两种形状各自对应
+#: 一次真能发生的扩权（并 `auditor` 进管理面 / 并 `kb_admin` 进读侧）。
+#:
+#: 摘 `kb_admin` 不是漏：`_ADMIN_ROLES` 那四枚闸管的是「改授权、删文档、改名册、建库」，
+#: 全是写侧；审计行里躺着的是**所有人的登录 ip、user_agent、登录时刻，以及每次工具调用的参数摘要**。
+#: 一个能建档能归档的人没有理由默认拿到这一份。「能改东西」与「能看所有人的行踪」是两种能力，
+#: 混在一枚集合里就再也没法单独收窄其中一件（而本文件上面那句「名字不带闸名是有意的」讲的是
+#: **共用要显式**，此处不共用同样是显式的：真要让 `kb_admin` 也能读审计，改的是这一枚常量，
+#: 那一次改动不会顺带影响任何写侧端点）。
+#:
+#: `dept_admin` 不在：与 `_ADMIN_ROLES` 同一条理由——它的语义是部门范围内，而 `audit_log`
+#: 没有部门列（判据 `command grep -cE "dept|department" src/kb/db/models/audit.py` → **0**，
+#: **必须带 `-E`**：不带时 `|` 在 ugrep 与 GNU grep 上都是字面量，那条会「因为没在找而返回空」
+#: 而不是「因为没找到而返回空」——同一条命令两种空法，读数一样），
+#: 「只看本部门产生的审计行」在这张表的形状上**根本表达不出来**，不是暂缺判定而是缺列。
+#: 部门维度的审计属另一格，代价是 `audit_log` 加列 + 迁移 0002 至 0007 那条双流 DDL 对拍重算。
+_AUDIT_READER_ROLES: frozenset[UserRole] = frozenset({UserRole.AUDITOR, UserRole.SUPER_ADMIN})
+
+#: 审计侧的话术。**它是第六枚闸，不是前五枚的别名**：闸名进 `detail.gate` 而那句
+#: `logger.warning` 不打 message（`core/errors.py`），把审计页的被拒记成「无权修改知识库」，
+#: 排查的人就去翻 `knowledge_base` 表，而那一发从未碰过它（规矩 10 在话术这一面的形状）。
+#: 与名册、角色那两枚分开的话术同一条理由。
+#:
+#: **不新增 `detail.reason` 词汇**：`unknown_user` / `insufficient_role` / `unrecognized_role`
+#: 三种成因在本枚闸上与其余五枚确实是同一件事，两套词汇只会让不可枚举性多维护一份对照表。
+#: 两个数（三个词、一处 detail 构造点）都由 `tests/test_acl_role_gates.py` 里那发
+#: `test_the_refusal_vocabulary_has_one_construction_site_and_three_words` 按 AST 数。
+#: **不在这里复举 grep 模式**：本条初稿写过两条文本判据，两条各自被自己否证——
+#: 注释正文里写出了被数的那个形状，于是判据抓到了它自己要排除的东西（一次数成 2、一次仍数成 2，
+#: 而真值分别是 3 与 1）。规矩 25 那条「复扫用的散文自己不许举一个被排除的形状」讲的是复扫，
+#: 同一个坑在**计数判据**上一模一样，且更阴：数对不上时人倾向改代码而不是改判据。
+#: 换成 AST 锚之后这一格不再有「复跑对不上」的形状——数的是节点，注释写什么都抓不到。
+#:
+#: 六枚闸共用这一套词：**枚数涨而这两个数不动**就是「没造第二个真值来源」的机器读数。
+_NOT_AUDIT_READER_MESSAGE = "该用户无权查看审计记录"
+
+
+def require_audit_reader(session: Session, *, tenant_id: int, user_id: int) -> None:
+    """这个人有没有资格读**全租户**的审计记录。没有则 403。
+
+    判定本体住在 `_require_role`，与另外五枚同源：窄列怎么读、为什么先过 `positive_id`、
+    闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
+
+    **它是本包第一枚「读侧」角色闸**，而这条不对称要连理由一起留：`rules/acl.md` 从步 Q 起
+    就写着「角色闸住服务层不住端点」，而同一节里知识库那枚闸的 docstring 写着「读端不设闸」。
+    两者不矛盾——那里说的是「**能看到哪些资源**」的读端（答案在主体集里，不在角色上），
+    本枚说的是「**能看到别人的行踪**」的读端。前者的越权通路靠租户边界挡得住，
+    后者挡不住：`audit_log` 一行按 `(tenant_id, created_at)` 存全租户所有人的动作，
+    租户边界只保证读不到别的租户，**不保证读不到本租户里比自己高的人**。
+    所以这一枚必须有，且必须有读者（此前 `audit_log` 在 `src/` 真·零读端，
+    而 `auditor` 真·零实效——两者是同缺一个出口的两面）。
+
+    **调用点必须排在任何审计读之前**，与 `require_document_admin` 那条同形：
+    不够格的人拿一个不存在的 `request_id` 要得到 403 而不是「空列表」——
+    否则「这个请求 id 在不在」成了一条不需要权限的探针。审计面的详情端点尤其：
+    它的空结果本身是合法答案（一次请求可以零工具账），不能拿空列表当存在性回答。
+    """
+    _require_role(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        allowed=_AUDIT_READER_ROLES,
+        message=_NOT_AUDIT_READER_MESSAGE,
+        gate="audit_reader",
+    )
+
+
 def _require_role(
     session: Session,
     *,
@@ -293,10 +379,11 @@ def _require_role(
     message: str,
     gate: str,
 ) -> None:
-    """五枚角色闸共用的那一次角色读。
+    """六枚角色闸共用的那一次角色读。
 
     枚数沿革：两枚（步 AC 加删除侧）→ 四枚（2026-12-16 步 C' 加名册侧与角色侧）
-    → 五枚（2026-12-17 步 A 加知识库侧）。
+    → 五枚（2026-12-17 步 A 加知识库侧）→ 六枚（2026-12-20 格 4 加审计读侧，
+    **第一次不为管理面**）。
 
     **承重的不是枚数，是「本文件只有一条 `select`」**——`tests/test_acl_role_gates.py`
     按 AST 钉的就是这一条，而它的名字说的是「判定读」不是「所有读」。
@@ -361,7 +448,7 @@ def _require_role(
 
 
 def _refused(message: str, gate: str, reason: str, *, user_id: int) -> PermissionDeniedError:
-    """造那条 403。`reason` 五枚闸共用一套词汇，`gate` 说清是谁拒的。
+    """造那条 403。`reason` 六枚闸共用一套词汇，`gate` 说清是谁拒的。
 
     `gate` 那一键不是装饰：HTTP 侧那句日志是
     `logger.warning("app_error", code=exc.code, detail=exc.detail)`
@@ -379,6 +466,7 @@ def _refused(message: str, gate: str, reason: str, *, user_id: int) -> Permissio
 
 __all__ = [
     "positive_id",
+    "require_audit_reader",
     "require_document_admin",
     "require_grant_admin",
     "require_knowledge_base_admin",
