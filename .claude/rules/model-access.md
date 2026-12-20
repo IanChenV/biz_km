@@ -128,12 +128,16 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
 注入点上，所以判定逻辑本身有 40 条离线用例（`tests/test_tools_probe_embeddings.py`）。量出来后把
 `VERDICT` 那两行抄回这里并同步 README 的技术栈行；不要把「文档说支持」当「实测过」。
 
-`EMBEDDING_BATCH_SIZE` 的默认 **10 是保守占位，不被任何观测支持**（官方文档对 batch 上限自相矛盾，
-10 与 20 两处都出现过；2026-12-11 从 embedding 指南的模型表读到的是**批次大小 20 / 每批最大
-128,000 token**，`qwen3.7-text-embedding` 那一行——这是文档读数不是实测，因为**这把 key 打不到向量
-路由**（见上面「两个前提」），要抬到 20 得先有一把能跑 `probe_embeddings` 的 key 复验一次，
-否则就是把一个保守占位换成一个同样没被观测支持的数）。它的 `le=256` 上界同样不是上游的数，而是「一批失败只重一批」不退化成
-「重跑整版」的容量口径。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
+**下面这一段写于 2026-12-10 那把 key 还打不到向量路由的时候，它的第一句已被本文件上面那条
+退 0 读数否证，留着只为说明「文档口径升成实测口径」这一步是怎么走的**：当时说「`EMBEDDING_BATCH_SIZE`
+的默认 10 是保守占位，不被任何观测支持」（官方文档对 batch 上限自相矛盾，10 与 20 两处都出现过；
+从 embedding 指南的模型表读到的是**批次大小 20 / 每批最大 128,000 token**，那是文档读数不是实测）。
+今天的口径是上面那条：**上界是量出来的**（20 可用、21 被拒），所以默认 10 读作「已知上界的一半」
+而不是「不知上界在哪」。两句之间的差别正是规矩 10 要挡的形状——同一个数值配两种证据强度，
+结论该动的方向不同。抬到 20 仍是一次显式改动（改 `Settings` 默认值 ⇒ `.env.example` 要由用户重跑），
+且那次读数只覆盖本机一次观测，不是容量结论。
+而 `le=256` 那个闸门**至今仍然不是上游给的数**，它是「一批失败只重一批」不退化成「重跑整版」
+的容量口径；别把它读成「上游支持 256 条一批」。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
 （一跳的墙钟 / 跳数），退避曲线刻意复用 `llm_retry_*`——本仓只有一条上游捶打的节奏，两套退避
 迟早漂移；`tests/test_llm_wiring.py::test_embedding_retry_policy_splits_attempts_and_shares_backoff`
 红的时候就是在提醒这件事要拆了。
@@ -226,8 +230,19 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 **据它做的改动（2026-12-13）**：`core/config.py` 的 `llm_model` 默认值由 `qwen3.7-plus` 换成
 **`qwen3.8-flash`**（退 0 + VERDICT「可以切」满足用户裁决的两个条件），并已重跑 `make env-example`。
 **主张**：默认档位在今天的生产凭据上跑得通、首字在预算内。**不主张**：答案质量（探针只证「上游答了
-那个问题」）、容量（单点观测）、思考内容对用户可见（格 3：拿不到）、`qwen3.8-flash` 的 tools
-支持度（工具决策那一跳此前只在 `qwen3.7-plus` 上验过，见上面 `decision-model` 那段）。
+那个问题」）、容量（单点观测）、思考内容对用户可见（格 3：拿不到）。
+
+**上面那句里只剩一条还在「不主张」之列，另有一条已被读数替掉**（2026-12-19 P8 第一轮格 6-B）：
+`qwen3.8-flash` 的 tools 支持度在 2026-12-13 那天确实完全未测（那一跳此前只在 `qwen3.7-plus`
+上验过，见上面 `decision-model` 那段），而它现在**跑通过完整工具决策环**——`tests/test_agent_flow_server.py`
+六发里 agent 档落下真工具账（一发 `kb_search` 1 行且 `ok=true`、另一发 3 行全部 `ok=false`、
+局外人那发三发 `kb_search` 全部空召回），且模型自报的工具名全落在生产注册表内
+（`test_the_tool_names_and_arguments_a_real_model_chose_are_legal`）。
+这一格仍然**不能**被读成什么：不能读成「每一发都会发工具」——那一档对工具账不做断言，只报读数
+（该模块 docstring 那句「不主张的东西，逐条是范围而不是遗漏」管的就是它）；也不能读成答案对不对，
+它证的是「这一跳在真网关上有形状合法的往返」。**尤其不要把它读成工具级超时已验**：真网关上
+从未挂起过一次工具调用，`llm/tool_attempt.py` 那一档仍零覆盖（在册见 `CLAUDE.md`「仍在后面」
+第一条与 `rules/agent.md`）。「只在 `qwen3.7-plus` 上验过」那句仍成立，只是不再是唯一样本。
 
 判读时容易写错、且已经钉进代码形状的九条口径（后四条 2026-12-13 由一次 review 补上，每条都对应一个
 「报告看起来合理但结论是错的」实例）：
@@ -387,8 +402,14 @@ tenant 990115 / kb 156「报销与出差」/ 语料切成 3 块，每发新会�
 `is_degraded false`、`citations_count 4`、`tokens 315/33`、`latency_ms 1701`；
 embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰到在册上限 20）。
 
-- **档位是刻意钉死的**：用例里写 `_MODEL = "qwen3.8-flash"`，**不继承** `CHAIN.llm_model`——
-  生产默认档 `qwen3.7-plus` 在当前凭据恒 403（上面 2026-12-13 那节），继承就把用例写成常红。
+- **档位是刻意钉死的**：用例里写 `_MODEL = "qwen3.8-flash"`，**不继承** `CHAIN.llm_model`。
+  本仓这条口径的原始写法（「生产默认档 `qwen3.7-plus` 在当前凭据恒 403」）**是错的**，且错在
+  写下它的那天就成立不了：`core/config.py` 的 `llm_model` 默认值在 2026-12-13 就已换成
+  `qwen3.8-flash`（见上面「据它做的改动」那节）。钉死的真理由是 **`CHAIN.llm_model` 来自跑用例
+  那台机器的 `.env`**——继承它等于把一条真栈用例的成败交给一份不入库的配置：`.env` 若还写着
+  403 的旧名，用例常红，而红话指向网关而不是指向那行配置。403 那一格归 `probe_chat_model` 管。
+  **同一句错话还留在 `tests/test_documents_flow_server.py` 的 `_MODEL` 注释里**（`src/` 与 `tests/`
+  的注释不在本册射程，登记不修；改它要连那条注释的上下文一起，别只抹掉结论）。
 - **软删后那一发的「没烧模型」由 `model is None` 作证**，不是由 stub 计数：`citation_drop` ×4 全
   `reason == document_deleted`，终帧 `is_degraded true` + `refusal_reason all_citations_dropped` +
   `citations_count 0`。替身档数的是 `ChatStub` 被调几次，那证的是另一件事（规矩 10：两族留痕不互顶）。

@@ -9,7 +9,8 @@ paths:
 
 > 跨模块硬规矩与「改什么先读哪份」的索引表在全局 `CLAUDE.md`，本文件只放该模块的口径与实测出处。原始全文快照：`docs/archive/CLAUDE.md.2026-12-12.md`。
 
-本包五个模块（`states` / `keys` / `intake` / `activation` / `progress`）的完整推理各在模块 docstring 里，这里只记
+本包五个**职责**模块（`states` / `keys` / `intake` / `activation` / `progress`；包里另有
+`errors.py` 一处错误声明，它不算职责模块，所以 `ls` 会数出六个文件而下面说五个）的完整推理各在模块 docstring 里，这里只记
 「改别的模块时会踩到」的那一面。`(tenant_id, dedupe_key)` 的作用域、`enqueue` 的回读判定与 128 列宽都在
 `rules/workers.md`，本文件只补「谁拼这个键、拼成什么形状」。
 
