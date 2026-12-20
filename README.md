@@ -13,7 +13,142 @@
 > 给编码代理看的跨层规矩在 [CLAUDE.md](CLAUDE.md)，两边口径应当一致；
 > 发现不一致时**以代码为准**并回头修文档。
 
+## 演示
+
+三类资产：**一组真截图 / 一段 25 秒录屏 / 一条 curl 直达的答案流**。
+它们拍自真进程，不是替身层的渲染稿——真 headless Chrome、真 uvicorn、真 MySQL 8.4、
+真 Milvus standalone、真百炼。
+
+**出处（provenance，2026-12-20 一批）**：P8 的隔离栈世界——租户 `p8web`、知识库 14「测试企业」
+（星河十份制度文档、135 块）、生成 `qwen3.8-flash` + 嵌入 `qwen3.7-text-embedding`、
+向量集合 `MILVUS_COLLECTION=kb_p8w_chunks`、服务端口 8010、身份档 `IDENTITY_SOURCE=session`。
+**这批资产不在 `make test` 里，也没有任何门禁钉着它**：它是给人看的样子，不是判据；
+下面「这一节不证明什么」那一格列出它挡不住的结论。
+入库前逐帧复核过脱敏——录屏里登录那一段口令是**掩码点**，登录页截图是空表单，
+画面上的明文只有租户标识与用户名（不是凭据），零 cookie / 零 token / 零上游 key。
+
+### 八个面
+
+八面 = 登录 / 外壳 / 问答 / 问答历史 / 知识库 / 文档 / 授权 / 审计账。问答面给了三张
+（流式中、落定、展开引用），审计面给了两张（列表、一次请求的轨迹），所以一共十一张。
+
+| 面 | 图 | 这一张在看什么 |
+|---|---|---|
+| 登录 | ![登录页](docs/demo/01-login.png) | 独立整屏、无注册入口；空表单，资产里不出现任何凭据 |
+| 外壳 | ![登录后外壳](docs/demo/02-shell.png) | 侧栏五枚入口 + 顶栏身份格（`用户 37` / `超级管理员`） |
+| 问答·流式中 | ![答案流式进行中](docs/demo/03-chat-streaming.png) | 真中间态：正文此刻是**未渲染的原始 markdown**（`###` 与半截表格行），停止按钮在场、引用还没长出来 |
+| 问答·落定 | ![答案落定](docs/demo/04-chat-answer.png) | Markdown 表格已渲染、正文带 `[2][3]` 角标；顶栏还挂着登录那一发拿到的到期时刻（刷新后变「未知」——`whoami` 不返回它） |
+| 问答·引用 | ![展开引用](docs/demo/05-chat-cites.png) | 五条来源的标题 / 小节路径 / 块类型 / 块序，加元信息格（正常回答 · 模型 · 令牌入出 · 耗时）——答案能追到出处 |
+| 问答历史 | ![历史会话](docs/demo/06-qa-history.png) | 只读自己的会话；列表不给总数（后端信封没有 `total`） |
+| 知识库 | ![知识库列表](docs/demo/07-kb.png) | 列表与建档入口；这一屏两行都是「启用」，页头那句「归档的库也在列表里」是**判定**不是画面 |
+| 文档 | ![文档列表](docs/demo/08-documents.png) | **未按库过滤**时两个库混排；页头自己写了「这张表没有状态列」——列表端点不读那三枚枚举 |
+| 授权 | ![文档授权](docs/demo/09-acl.png) | 空账面：「这篇没有显式授权。这不等于谁都不可以读」+「这一张表是账面，不是生效集」；撤销只按编号，没有按主体的入口 |
+| 审计账 | ![审计账列表](docs/demo/10-audit.png) | 按条件读；这一族不给总数 |
+| 审计轨迹 | ![一次请求的轨迹](docs/demo/11-audit-trail.png) | agent 档那一发的工具轨迹：`kb_search` · 第 1 步 · 982 ms · `query=<masked:21 chars>` |
+
+### 录屏：一发问答一直走到工具轨迹
+
+<video src="docs/demo/walkthrough.mp4" controls width="840"></video>
+
+不能内嵌播放的环境走链接：[docs/demo/walkthrough.mp4](docs/demo/walkthrough.mp4)
+（25.44 秒、1280×800、H.264 / mp4、351 KB）。
+
+次序是：登录 → 选知识库 14 → 提一发采购问题 → 看它流式吐字 → 落定后展开引用 →
+进审计账 → **把动作名过滤成 `agent_tool_call`** → 按条件读 → 看这一次。
+最后一格是本轮（P8 第二轮格 5）交付的那一半入口：工具轨迹页。
+
+### curl 直达的答案流
+
+先登录拿票（口令只在 `make bootstrap` 时由运维在 tty 上设，这里用 `<你的口令>` 占位）：
+
+```bash
+curl -s -c /tmp/kb-jar.txt -X POST localhost:8010/v1/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"tenant":"p8web","username":"webadmin","password":"<你的口令>"}' | jq
+```
+
+然后那一发问答——**curl 侧必须 `-N`**，否则 SSE 会被攒到最后一次到齐，看着像「没有流式」：
+
+```bash
+curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
+  -H 'content-type: application/json' \
+  -d '{"question":"普通员工去上海出差，酒店每晚住宿上限是多少？","kb_ids":[14]}'
+```
+
+真回执（2026-12-20 落在 8010 上那一通，逐字捕获 14 帧：1 `meta` + 12 `delta` + 1 `done`；
+下面 `delta` 留前 6 帧、`done` 按字段裁剪，裁剪不影响任何一帧的形状）：
+
+```text
+event: meta
+data: {"session_id":39,"message_id":129,"model":"qwen3.8-flash","acl_version":1011776668731441736}
+
+event: delta
+data: {"text":"上海"}
+
+event: delta
+data: {"text":"属于一线城市，普通"}
+
+event: delta
+data: {"text":"员工在该"}
+
+event: delta
+data: {"text":"类城市出差"}
+
+event: delta
+data: {"text":"的酒店"}
+
+event: delta
+data: {"text":"每"}
+
+...（另 6 帧 delta，含把角标一段段吐出来的 `[1][`、`][3]`、`。`）
+
+event: done
+data: {"content":"上海属于一线城市，普通员工在该类城市出差的酒店每晚上限为 600 元 [1][2][3]。",
+       "model":"qwen3.8-flash","requested_model":"qwen3.8-flash",
+       "is_degraded":false,"refusal_reason":null,"degraded_codes":[],
+       "citations":[{"number":1,"chunk_id":75,"document_id":20,"ordinal":9,"kind":"table",
+                     "heading":"3. 酒店标准",
+                     "section_path":"星河科技差旅预订与出行管理办法 > 3. 酒店标准"},
+                    ...（共 5 条，此处留第 1 条）],
+       "tokens_input":1240,"tokens_output":29,"latency_ms":2108}
+```
+
+三件事在这一发里能直接看见：**`meta` 先回**（会话与消息编号在答案之前落库）、
+**角标是随流长出来的**（`[1][` 与 `][3]` 各自是一帧 `delta`，不是事后拼的）、
+**`is_degraded:false` + `degraded_codes:[]`**（这一条链路完全按预期跑完，没有走降级）。
+
+同一发换成 agent 档（`"mode":"agent"`）后形状**不一样**，而且差别不在预期那一格上：
+
+```bash
+curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
+  -H 'content-type: application/json' \
+  -d '{"question":"对比普通员工和部门负责人在飞机与高铁上的差旅标准，并说明 80,000 元的采购要走什么流程","kb_ids":[14],"mode":"agent"}' \
+  -D /tmp/kb-headers.txt
+```
+
+回执只有 **1 帧 `meta` + 1 帧 `done`，零帧 `delta`**——整段答案只在 `done` 里一次到齐，
+而 `done` 的 `content` 是完整的（带 `[2]` 角标）。工具那一跳落在审计账里：
+`x-request-id: 658d7949fe74407fa1c53cee5b965992` 就是上面第 11 张图的关联串。
+
+### 这一节不证明什么
+
+- **不证明界面在真浏览器之外还对**：截图与录屏都是 headless Chrome 单视口（1440×900 / 1280×800），
+  没有响应式与无键盘路径。控制台唯一一枚 error 是 favicon 404（在册的既有观测噪音）。
+- **不证明数字**：`600 元`、`135 块`、`latency_ms:2108` 都是那一个世界在那一刻的读数，
+  换一个库、换一个模型通路就变；它们不是基准，也不进任何门禁。
+- **不证明限流与口令强度**：登录端点每次付一发 scrypt，而本仓今天**零限流机制**、
+  **零口令复杂度检查**（长度那一半有，复杂度没有）。见下面的「安全」一节。
+- **不证明撤销可见性**：撤销语义要在真 Milvus standalone 上才复现得出来（Lite 上复现不出），
+  而这一批资产里没有撤销那一格。
+- **agent 档零 `delta` 是现量到的事实，不是设计意图**：固定管线逐 token 流、agent 档整段回，
+  两条通路在流式这一格上**行为不同**。这一句今天只有两发读数撑着，未收口进契约。
+- **审计账不等于问答账**：那一拍的世界里 `audit_log` 只有两族写者（登录 / 登出、agent 的工具轨迹），
+  上面那条固定管线问答在表里**零行**——它落在 `qa_session` / `qa_message`，不落审计账。
+  所以第 10 张图那种「按条件读」看不到第 4、5 张图那一发问答，**不是漏，是那一族没有写者**。
+
 ## 目录
+
+演示排在第一位，所以目录在它之后。
 
 1. [这个项目在做什么](#这个项目在做什么)
 2. [现在能跑什么](#现在能跑什么)
@@ -99,8 +234,8 @@
 | 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
 | 真嵌入 + 真语料的检索基线（第一组数字） | 已真跑 | 真百炼 embedding + 抄录集十篇，三通退 0 且后两通逐字相同；**索引仍是 Lite、重排仍是恒等的**（一次只换一个变量） | `docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」一节） |
 | Agent 图在四样齐真栈上端到端 | 已真跑 | 真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策与生成同一把 key），六发全绿并与固定管线对跑 | `docs/progress/p8-round1.md`（「agent 链的真环境档」一节） |
-| 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已交付 | **只到替身级 HTTP 档**（同进程 ASGI + 内存库，75 格）；真 MySQL 未跑，且 `utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的大小写折叠是**可达形状**而未验 | `docs/progress/p8-round2.md`（格 4-B、格 5-A） |
-| 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有；真浏览器与真进程栈未跑 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B） |
+| 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已真跑 | 替身级 HTTP 档（同进程 ASGI + 内存库，75 格）**+ 真 MySQL 8.4 十七发**（不经 HTTP：服务层与 ORM 直调）。立项那条靶子量实了而且**更宽**——`utf8mb4_0900_ai_ci` 的折叠不止打在 `request_id` 的等值过滤上，也打在 `action` 过滤器上；同通另交出规矩 11 与 12 各一条库侧事实 | `docs/progress/p8-round2.md`（格 4-B、格 5-A、格 6） |
+| 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器 + 真进程栈那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
   `tests/test_api_docs.py` 按运行时路由树双向对拍。本文不写端点总数——写了它就是一句没有闸、
@@ -837,6 +972,7 @@ TOTAL 16838 句缺 385 / 98%；同树不带 `--cov` 那通是 6467 / 30 / 86。s
 | 环境实测（Docker / 时区 / 镜像 / 健康检查） | `.claude/rules/environment.md` | 无 | 「已知坑」的一句话版 |
 | 上游模型实测（batch 上限、首字时刻、失败分类） | `.claude/rules/model-access.md` + `src/kb/tools/probe_*.py` | 探针不进 `make test`（无网络、无凭据） | 三态退码怎么读那一条 |
 | 操作步骤（起栈、迁移、探针、收口） | `.claude/skills/*/SKILL.md` | 无 | 快速开始的可照抄子集 |
+| 演示资产（截图与录屏本体） | `docs/demo/`（11 枚 PNG + 1 枚 mp4，入库） | **无，且结构性不会有**：二进制资产没有断言可写，量具是 `/tmp` 里的一次性脚本、不落库 | 「演示」一节的 provenance 与「这一节不证明什么」 |
 
 **这份地图存在的理由**：同一句口径在三个地方各写一份，最后只有被门禁钉着那一份还活着。
 新写一句话时先问它该住哪一行——如果那里已经成立了，本文改成指针而不是复述。
