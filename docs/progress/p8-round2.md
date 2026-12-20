@@ -5,7 +5,10 @@
 > - 上一轮台账：`docs/progress/p8-round1.md`（2026-12-17 开册，2026-12-19 交完 #23 的格 0~7，
 >   路线图**阶段 1** 的三格齐；界面本体与 A~F 六组仍有未勾项，那一册还没到「整轮收口」的状态词）
 > - 本轮主语：`resume/project-roadmap.md` 的**阶段 2**——格 1 与格 2 合起来是其中「每工具超时 + 重试 +
->   熔断」那一格（格 1 交信封，格 2 接线；路线图那一行的状态词在两格之后仍是**替身级**，见格 2 §5）
+>   熔断」那一格（格 1 交信封，格 2 接线；路线图那一行的状态词在两格之后仍是**替身级**，见格 2 §5）；
+>   格 3 是「MCP 最小真通路」那一格（只到进程级，见格 3 §5）；格 4 两节是「`audit_log` 读端 +
+>   工具轨迹可见性」的**前两格**（闸与读端，**2026-12-20 回填**，见格 4 抬头），该项整项仍未收口——
+>   缺的是 HTTP 端点与界面（格 5）
 > - 状态词表与「一轮一份」的口径：`docs/progress.md` 的「状态词」小节
 >
 > **开册时不排后续格的顺序**：阶段 2 余下几格的前置（哪些旋钮进 `Settings`、限流与口令复杂度是否
@@ -781,3 +784,153 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
   本身是那条过期记录的证据而非新债）。**所以本格收口时行号债清零**，
   而**全仓的清零数按这三族的过滤器口径成立，不按裸计数成立**——把端口与上游坐标混进「仓内行号债」，
   那个归零就是假的。
+
+## 格 4 · 阶段 2 第 6 项的前两格（2026-12-20 交付，**2026-12-20 由格 5 开工时回填**）
+
+> **这两节是回填件，不是当日记录。** 交付当天的读数只落进了两枚提交信息
+> （`e77a524` 第六枚角色闸、`21f3569` 审计读端），本文件因此一度只写到格 3——
+> 与 `docs/progress.md` 索引里那句「一轮一份」脱节。回填时逐条重跑判据，
+> 标「2026-12-20 复跑」的即复跑结果，其余按提交信息原样抄录并点名出处。
+> **抄录而非重测的部分如实标注**：四发变异的读数、`/tmp` 冒烟的逐格序列都**没有重跑**——
+> 前者要改源码才能重放（改完得回滚，风险大于收益），后者压根不进仓（见格 4-B §5 那条债务）。
+
+## 格 4-A · 第六枚角色闸 `require_audit_reader`（2026-12-20，阶段 2 第 6 项的第 1 格）
+
+### 0. 设计：第一枚不为管理面的闸，也是第一枚与 `_ADMIN_ROLES` 互不包含的放行集
+
+`_AUDIT_READER_ROLES = {auditor, super_admin}` 相对 `_ADMIN_ROLES` 多一档**改不动任何东西**的
+`auditor`、少一档**能改知识库**的 `kb_admin`，交集恰为 `super_admin`。判定本体仍走既有
+`_require_role`，**不新增 `detail.reason` 词汇**——失败词表守恒由测试的 AST 锚钉住（见 §2 末）。
+同批把 `_require_role` / `_refused` 的注释从「五枚」改口成「六枚」，并给 `_ADMIN_ROLES` 那段
+「共用要显式」补上另一半：**不共用同样是显式的**。口径 canonical 在 `.claude/rules/acl.md`。
+
+### 1. 交付清单
+
+两文件：`src/kb/services/acl/guards.py`（`_AUDIT_READER_ROLES` / `_NOT_AUDIT_READER_MESSAGE` /
+`require_audit_reader` / `__all__` 补一枚）与 `tests/test_acl_role_gates.py`
+（`GATES` 与 `GATE_MESSAGES` 各补一行；`insufficient_role` 的取样从写死 `auditor` 改成按闸 keyed 的
+`INSUFFICIENT_ROLE_SAMPLE`——`audit_reader` 换 `kb_admin` 取样；另加三发锚）。
+**零迁移、零新配置、零新依赖**，因此不欠 `make env-example` 一通。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+- `uv run pytest tests/test_acl_role_gates.py -q` → **63 passed**（改动前该档 45 上下）；
+  **2026-12-20 复跑**（在合并进 `main` 之后、格 5 开工之前）同命令仍是 **63 passed**。
+- 三发新锚的形状：放行集**字面值**锚（含与 `_ADMIN_ROLES` 交集那一格）、按 `list(UserRole)` 的
+  **全档开合**锚、取样表自身不退化的**结构**锚。另有一发
+  `test_the_refusal_vocabulary_has_one_construction_site_and_three_words` 用 AST 数
+  「detail 构造点 == 1 处、reason == 3 词」。
+- 四发变异各量过牙齿，且**两个方向各归一枚锚**——这不是巧合而是分工：
+  ① 从 `_AUDIT_READER_ROLES` 摘掉 `auditor` → **只有字面值锚红**（1 failed / 62 passed）；
+  ② 把 `require_audit_reader` 的 `allowed=` 指向 `_ADMIN_ROLES`（常量没动、接线错了）→
+  **4 failed**：开合锚在 `auditor` 与 `kb_admin` 两档各红一次、取样表那一发红、退化检查那一发红。
+  也就是「挂错放行集」这一族有独立锚，**不靠字面值兜**；
+  ③ 在 `require_audit_reader` 之前插一处自造 detail 的拒绝 → 构造点锚红在
+  `['_rogue_refusal', '_refused']`；
+  ④ 把 `unknown_user` 换成第四种词 → **9 failed**（含那发 AST 锚与「三种失败同句」那一族）。
+
+### 3. 基线读数
+
+全库 `make test` → **6567 passed / 30 skipped / 99 warnings in 175.70s**（不带 `--cov`）。
+对照格 3 收口那通同命令 6552 / 30 / 86：**+15 发全部来自本格新增**；warnings 那 +13
+按规矩 24 **不构成回归证据**（跨命令比的是两套没定义的口径）。**本格未跑带 coverage 的基线通**——
+那一通的落点在格 2 §3，与本格无关，别把两通并成一通引用。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「摘掉 `auditor` 会让两锚各红」是错的**：开合锚断的是「闸的下场 == 这一档在不在放行集里」，
+  它读的就是那枚常量，常量变了它跟着变，所以只红字面值那一发。初稿按现量改口。
+- **两条**文本**判据各自被自己否证**：数 reason 词、数 detail 构造点的那两条 grep，
+  把**注释正文里写出来的被数形状**一起抓了进来（报 2 与 2，真值 3 与 1）。处置是**撤掉那两条判据**、
+  把计数移进 AST 用例，`guards.py` 只留测试函数名指针（规矩 25 同族：复扫判据不得抓到它自己要排除的东西）。
+
+### 5. 未验 / 在册（别读成已验）
+
+- 新闸交付当天**零生产调用方**（按调用式扫 `grep -rn "require_audit_reader(" src/` 只回定义本身）；
+  「闸排在任何审计读之前」这句话到格 4-B 才有落点，现量见下。
+- 真 MySQL 上 `user.role` 脏值折空串那一支**仍未量**（与既有五枚同一限定，规矩 11 的方言差）。
+
+## 格 4-B · 审计表的第一批读端 `src/kb/services/audit/`（2026-12-20，阶段 2 第 6 项的第 2 格）
+
+### 0. 设计：补的是出口，不是能力
+
+`audit_log` 自迁移 `0001_initial` 起就有、写者两族（`record_auth_event` 与 `ToolTrace.as_detail()`），
+而当时 `src/` 里**一条读回来的语句都没有**——「有审计」与「审计可查」差的就是本包。
+两支读端：`list_audit_log`（租户内降序分页）与 `read_request_trail`（一次请求的升序轨迹）。
+`require_audit_reader` 调在**服务层第一句**而不是端点（`.claude/rules/acl.md`「角色闸住服务层」）。
+包口径三条（只读零提交 / 不开第二个写者 / 闸在服务层）与今天没交付的四格
+（按时间范围查、导出、保留期清理、跨面跳转）在 `src/kb/services/audit/__init__.py` 模块头。
+
+排序键从计划初稿的 `(created_at DESC, id DESC)` **收回成 `id`**（`created_at` 只到秒，
+复合排序配裸 id 游标会漏行，反例实测在 §4）。连带一条对索引的诚实说法：正因为按 `id` 倒序，
+这一读与 `ix_audit_log_tenant_created_at` 的关系**比初稿说的更弱**——索引建它的唯一理由
+（某租户某段时间）今天没被本格兑现，真被读到的是主键倒扫带租户过滤。
+游标键复用既有 `next_before_id` / `next_after_id`，**不新增第 6 枚 `meta` 键**，
+`frontend/src/api/envelope.ts` 一字不改。零迁移、零新依赖、零新 `Settings` 字段。
+
+### 1. 交付清单
+
+`src/kb/services/audit/reads.py`（三个 frozen dataclass：`AuditRow` 十列 / `AuditPage` / `AuditTrailPage`；
+两支读端；六枚私有判据 `_detail_mapping` / `_to_audit_row` / `_page_size_or_raise` / `_plausible_id` /
+`_clamp_cursor` / `_filter_text`；显式窄列 `_AUDIT_COLUMNS`，不整实体读）
+与 `src/kb/services/audit/__init__.py`。**422 行全在 `src/`，tests 侧一字未加**（后果见 §5）。
+
+### 2. 判据与现量
+
+- `make lint` / `make type`（211 文件）/ `ruff format --check` 全绿。
+- 相邻四套闸合跑 **111 passed**：`tests/test_acl_role_gates.py` + `tests/test_app.py` +
+  `tests/test_agent_layering.py` + `tests/test_api_docs.py`。新包零提交被 `tests/test_app.py`
+  那张按 `rglob` + `.get(relative, 0)` 的配额表**自动覆盖**——这是本格唯一一处「既有闸自动挡新代码」
+  的形状，也是**别给新文件补表项**这条规矩的兑现处。
+- 一次性冒烟（`/tmp`，**不进仓**）跑通两支读端：降序首页 `[4,3]` + `has_more=True` + `next_before_id=3`，
+  第二页 `[2,1]` 收尾；`action` / `actor_id` 过滤各命中；`member` 与跨租户操作者都在读账之前被拒
+  （`detail.gate == "audit_reader"`，后者是 `unknown_user` 而不是 404）；`page_size=0` 与空白
+  `request_id` 走裸 `ValueError`。
+- **口径五的界线两侧各量一次**：`2**63` / `0` / `-1` / `True` / `"7"` 不触审计表；
+  `2**62` / `2**63-1` 触表回空页；`None` 是「不过滤」哨兵而非坏值。
+  越界整数在 SQLite 绑定参数期抛 `OverflowError: Python int too large to convert to SQLite INTEGER`
+  这一句今天有了本机读数（此前是从 `.claude/rules/http-entry.md` 步 E 继承的）。
+- **2026-12-20 回填时复跑三条判据**：按调用式扫 `grep -rnE "require_audit_reader\(" src/ --include="*.py"`
+  → **3**（1 处 def + 2 处调用，调用点在 `reads.py` 两支读端各一枚）；同一条判据的**裸名扫法**
+  `grep -rn "require_audit_reader" src/` → **9**（另 6 处是定义、`__all__` 与三处散文，
+  `guards.py` 与 `__init__.py` 的解释句自己就在名单里）；
+  `grep -rn "services\.audit" src/ --include="*.py" | wc -l` → **0**。
+  **2026-12-20 另加一条**：`grep -rn "list_audit_log\|read_request_trail" tests/` → **0**。
+
+### 3. 基线读数
+
+**本格没有独立的全库基线通**（当天那通 6567 / 30 / 99 属于格 4-A 收口，见格 4-A §3）。
+本格交的是 422 行 `src/` 且**零新用例**，所以 collected 数不动——这一点在 2026-12-20 那通
+（全库 6567 passed / 30 skipped / 99 warnings in 193.17s，不带 `--cov`，跑在合并后的 `main`）里成立：
+两格合起来对全库计数的净增量仍只有格 4-A 那 15 发。**别把「6567 里含本格」读成「本格有读数」**：
+本格那 422 行在仓内没有一行用例踩着它跑。
+
+### 4. 本格写下又被现量否证的句子
+
+- **口径二那条反例不再只是「可构造」，而是实测；但实测把序改了**：三行手工 id
+  （`created_at` 11 / 11 / 10）在 `(created_at DESC, id DESC)` 下实测是 **`[2,1,3]`**，
+  id 游标两页可达 `{1,2}`、漏掉 `{3}`。**本条初稿写的序是 `B, A, C`——结论对、序是我编的**，
+  句子已按实测改掉并在 docstring 里留案。
+- **「第一次按 `(tenant_id, created_at)` 列序读」不成立**（排序键换成 `id` 后），
+  且索引那一半的措辞也要跟着改口（见 §0）。
+- **`detail` 为 `null` 从「正常形状」降级成「脏值形状」**：列声明 `JSON, nullable=False, default=dict`，
+  且两族写者都显式传真 dict。冒烟里那个 `{}` 是**我自己省略 `detail=` 才落进去的**。
+  界面与 `docs/api.md` 因此不许把 `null` 渲染成「本次操作无详情」。
+- **「除本包外零调用方」这条判据初稿写坏了**：`grep -rn "services\.audit" src/ --include="*.py"`
+  现量 **0** 不是「除本包外 0」，而是**连本包自己都不命中**（包内走 `from .reads import` 与
+  `kb.db.models.audit`，绝对名 `kb.services.audit` 全仓零在场）。一条对自己被测对象瞎的判据读 0，
+  与「确实没人用」同形。换成按调用式扫才有内容——这是 `password_length_issue` / `run_tool_attempt`
+  那一课的**第三次犯**。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **本格最大的债：422 行读端在仓内零用例**（判据见 §2 末那条 `tests/` 现量 0）。
+  所有逐格读数来自**一次性的 `/tmp` 冒烟，别人跑不出来**。这条债由格 5（HTTP 读端）第一笔偿还：
+  `tests/test_api_audit.py` 会是这两支读端的第一批仓内用例，且是**经 HTTP 打**而不是直调服务层。
+- **索引到底被不被用**（`ix_audit_log_tenant_created_at`）零读数——属真库 `EXPLAIN` 那一格。
+- `utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的**大小写折叠**未量：`main.py` 的 `_REQUEST_ID_SHAPE`
+  允许大写且不抹平，所以两笔请求的账在详情页并成一条是**可达形状**。
+- 真 HTTP 档、四样前置齐备的真上游档、界面档各零覆盖（当天 `src/` 侧也零生产调用方）。
+- 空详情页三种成因里「客户端编的 id」与「这次请求真没产生账」**不可区分**（需另一次存在性判定，
+  属另一格）；端点统一回 200 空列表，界面文案不得暗示 id 无效。
+- 「id 序 = 拿到自增值的次序而非提交次序」是**推理不是读数**（并发族整族在册排除）。
