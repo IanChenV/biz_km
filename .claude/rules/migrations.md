@@ -5,6 +5,9 @@ paths:
   - "src/kb/db/base.py"
   - "tests/test_migrations.py"
   - "tests/test_db_common.py"
+  - "tests/test_migrations_*.py"
+  - "tests/migrations_enum_support.py"
+  - "tests/test_db_*.py"
 ---
 
 # 迁移与模型的一致性怎么证

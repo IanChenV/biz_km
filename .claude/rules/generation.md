@@ -2,6 +2,14 @@
 paths:
   - "src/kb/services/generation/**"
   - "src/kb/services/retrieval/**"
+  - "src/kb/services/qanswer/**"
+  - "src/kb/api/chat.py"
+  - "src/kb/api/stream.py"
+  - "src/kb/domain/model_profile.py"
+  - "tests/test_retrieval_*.py"
+  - "tests/test_generation_*.py"
+  - "tests/test_qanswer_*.py"
+  - "src/kb/services/documents/**"
 ---
 
 # 检索与生成半边的跨层规矩

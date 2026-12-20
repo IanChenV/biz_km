@@ -7,6 +7,9 @@ paths:
   - "pyproject.toml"
   - "uv.lock"
   - "src/kb/tools/env_example.py"
+  - "tests/test_env_example.py"
+  - "tests/test_compose_env.py"
+  - ".python-version"
 ---
 
 # 环境约束与本机 Docker 编排的由来

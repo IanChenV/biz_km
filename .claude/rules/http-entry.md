@@ -9,6 +9,22 @@ paths:
   - "docs/api.md"
   - "tests/test_api*.py"
   - "tests/test_health.py"
+  - "src/kb/core/credentials.py"
+  - "src/kb/services/auth/**"
+  - "src/kb/services/roster/**"
+  - "src/kb/services/knowledge_bases/**"
+  - "tests/test_auth*.py"
+  - "tests/test_roster*.py"
+  - "tests/test_bootstrap*.py"
+  - "tests/test_knowledge_bases*.py"
+  - "tests/test_core_credentials.py"
+  - "tests/roster_support.py"
+  - "tests/roster_flow_*.py"
+  - "tests/test_validation.py"
+  - "tests/test_app.py"
+  - "tests/test_core_db_sync.py"
+  - "tests/test_core_error_permanence.py"
+  - "tests/test_process_bootstrap.py"
 ---
 
 # REST 入口、身份接缝与进程入口

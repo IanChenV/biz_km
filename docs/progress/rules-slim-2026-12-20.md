@@ -166,6 +166,42 @@ canonical 在 `evaluation.md` 哪一节**，站得住的两件事（约 0.2s 窗
 管、工具账不断言只读数、约 0.2s 窗口，四句原样在位）。
 未验：没有跑 `make test`——本格只动 `.claude/rules/*.md`，零 `src/` 零 `tests/`，测试对此无读数。
 
+### 格 6（paths 漏项补全 + 一处过宽收窄）
+
+改的是 15 份的 frontmatter，**正文一字未动**。判据范围是 `git ls-files` 里 `src/ tests/ migrations/`
+三棵树共 **454 个文件**（§0 那句「132 / 515」含 `frontend/` 与 `docs/`，两处的分母不同，别横比）。
+
+- paths 条目 **72 → 146**；代码树零命中 **132 → 9**。
+- 剩余 9 格是刻意的，不是漏的：六枚 `__init__.py`（包声明没有主题）加 `tests/{conftest,factories,stubs,documents_flow_support}.py`
+  里除最后一枚外的三份跨切夹具——`conftest.py` 与 `factories.py` 被全部主题的测试共用，
+  把它们罩进任何一份 rules 都会让「改夹具」注入一份不相干口径。
+  （`documents_flow_support.py` 已在补全第二轮归给 `evaluation.md`，因为门控对照表就点名它。）
+- 归属不是按目录猜的，是**按「哪份正文已经点名了它」**：判据
+  `grep -l <名字> .claude/rules/*.md`。据此落地的几例——`generation.md` 收了正文写过的
+  `src/kb/services/documents/**`、`api/{chat,stream}.py`、`domain/model_profile.py`；
+  `indexing.md` 收了正文两处点名的 `workers/hop_embed.py` 与 `acl/index_state.py`；
+  `http-entry.md` 收了身份名册一族（`core/credentials.py`、`services/{auth,roster,knowledge_bases}/**`
+  及六族测试），因为那些口径今天就写在这份文件里。
+- **一处收窄**：`web.md` 的 `frontend/**` → `frontend/src/**` 加五枚点名配置。现量效果：该 glob
+  集合在被 gitignore 的未追踪文件（`node_modules`、`dist`）上命中 **22,920 → 0**。
+  代价登记：改 `frontend/package-lock.json` 不再注入 `web.md`，而锁文件变更常连着依赖口径——
+  若后续证明该格需要留痕，补一枚 `frontend/package-lock.json` 即可，不必退回整目录。
+- **两处审计判定被现量否证，本格不做**：① 曾列「`vectorstore.md` 的 `tests/*_server.py` 过宽」——
+  现量它只命中 7 个追踪文件，而那份正文仅 4,831 字符，收窄省不下任何注入；② 曾列
+  「`chunking.md` 漏 `parsing/serialize.py`」——它已被 `parsing.md` 的 `src/kb/services/parsing/**`
+  罩住，是假空隙。**两处都记「不收窄/不补」而不改文件**。
+
+**本格把按次注入成本抬高了，这是设计而不是副作用**，所以读数要写清：同一 454 文件集上，
+改一个代码文件平均注入 **24,236 → 36,152 字符**（估算 +7.2k token/次），中位 21,984 → 26,780，
+最坏 120,948 → 121,603（同一格，`src/kb/processes/worker.py` = `http-entry.md` + `workers.md`）。
+抬价的根因只有一枚：`http-entry.md` 现在被 **93 个**代码文件命中而它有 **89,891 字符**（≈35k token）。
+于是原本「可选的瘦身」变成承重项——**格 7（带日期读数外迁）与格 11（拆 `auth-roster.md`）
+从优化升级为必要**，且顺序改为先拆再瘦（先拆可避免同一段文字搬两次）。
+各份的射程现量：http-entry 93 / agent 55 / generation 43 / workers 41 / model-access 41 /
+evaluation 40 / migrations 29 / vectorstore 29 / parsing 24 / acl 21 / indexing 17 /
+chunking 14 / ingest 14 / web 9 / environment 3。
+复扫：146 条 paths 逐条 `git ls-files` 对拍，**死路径 0 条**。
+
 ## 3 未验与在册
 
 - 两处**代码注释里带着已被否证的口径**，本册射程外（不动业务代码与用例），在此点名待后续一格：

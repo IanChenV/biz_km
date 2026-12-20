@@ -6,6 +6,19 @@ paths:
   - "tests/server_gate.py"
   - "tests/test_eval*.py"
   - "src/kb/tools/reconcile_index.py"
+  - "src/kb/services/audit/**"
+  - "tests/test_core_observability.py"
+  - "tests/test_observability_wiring.py"
+  - "tests/test_tools_probe_llm_judge.py"
+  - "tests/test_tools_probe_token_calibration.py"
+  - "tests/test_tools_reconcile_index.py"
+  - "tests/test_server_gate.py"
+  - "tests/test_documents_flow*.py"
+  - "tests/mainline_stack_support.py"
+  - "tests/eval_seed.py"
+  - "src/kb/tools/retrieval_baseline_read.py"
+  - "tests/test_tools_probe_retrieval_baseline.py"
+  - "tests/documents_flow_*.py"
 ---
 
 # 评测、可观测与门控的跨层规矩

@@ -5,6 +5,9 @@ paths:
   - "src/kb/vectorstore/client.py"
   - "tests/test_indexing*.py"
   - "tests/test_llm_embeddings.py"
+  - "src/kb/workers/hop_embed.py"
+  - "src/kb/services/acl/index_state.py"
+  - "tests/test_services_indexing_acl_sync.py"
 ---
 
 # 入库写路径与向量半边

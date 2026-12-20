@@ -5,6 +5,10 @@ paths:
   - "src/kb/db/models/job.py"
   - "tests/test_workers*.py"
   - "tests/test_process_worker.py"
+  - "tests/test_worker_*.py"
+  - "tests/mysql_race_support.py"
+  - "tests/test_job_chain_closed.py"
+  - "tests/sql_trace_support.py"
 ---
 
 # 队列、领取循环与常驻 worker

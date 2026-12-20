@@ -5,6 +5,9 @@ paths:
   - "docker/milvus.yml"
   - "tests/test_storage_rustfs.py"
   - "tests/*_server.py"
+  - "tests/test_storage_*.py"
+  - "tests/test_vectorstore_*.py"
+  - "tests/storage_fakes.py"
 ---
 
 # RustFS 与 Milvus 服务端的实测口径

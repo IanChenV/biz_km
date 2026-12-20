@@ -2,6 +2,8 @@
 paths:
   - "src/kb/services/parsing/**"
   - "tests/test_parsing*.py"
+  - "tests/pdf_samples.py"
+  - "tests/xlsx_samples.py"
 ---
 
 # 解析层的口径与静默坑

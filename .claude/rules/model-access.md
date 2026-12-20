@@ -4,6 +4,13 @@ paths:
   - "src/kb/tools/probe_*.py"
   - "src/kb/domain/model_profile.py"
   - "src/kb/core/config.py"
+  - "tests/test_llm_*.py"
+  - "tests/test_config.py"
+  - "tests/test_model_profile.py"
+  - "tests/test_tools_probe_chat_model.py"
+  - "tests/test_tools_probe_embeddings.py"
+  - "tests/test_tools_probe_first_token.py"
+  - "tests/test_tools_probe_tool_calling.py"
 ---
 
 # 模型接入（百炼端点、凭据现状、向量与重排通路）

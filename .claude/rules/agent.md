@@ -5,6 +5,10 @@ paths:
   - "src/kb/llm/toolcall.py"
   - "tests/test_agent*.py"
   - "tests/test_mcp_stdio.py"
+  - "src/kb/llm/tool_attempt.py"
+  - "tests/test_llm_tool_attempt.py"
+  - "tests/test_llm_toolcall*.py"
+  - "tests/mcp_demo_child.py"
 ---
 
 # Agentic 层的跨层规矩

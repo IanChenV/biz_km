@@ -1,6 +1,11 @@
 ---
 paths:
-  - "frontend/**"
+  - "frontend/src/**"
+  - "frontend/index.html"
+  - "frontend/vite.config.ts"
+  - "frontend/tsconfig*.json"
+  - "frontend/package.json"
+  - "frontend/components.d.ts"
   - "src/kb/api/static.py"
   - "tests/test_static.py"
   - "tests/test_frontend_*.py"

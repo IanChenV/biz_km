@@ -6,6 +6,9 @@ paths:
   - "src/kb/core/crypto.py"
   - "tests/test_mainline_lite.py"
   - "tests/test_db_identity.py"
+  - "tests/test_acl_*.py"
+  - "tests/test_services_acl_*.py"
+  - "tests/acl_materialize_support.py"
 ---
 
 # ACL 物化的跨层规矩
