@@ -377,7 +377,11 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   `ef_search` 轴的离线不可观测性
   （见上）；`read_indexed_acl_principal_states` 的服务端分端口径仍是防御性常量（16_384 有没有撞上
   未量）；窗口量级来自本机单容器 standalone，**不是容量结论**；`DropReason`
-  分布不出门、`audit_log` 无读端仍属 P6 观测面（本轮记的「`degraded_codes` 无列」已由迁移 `0004`
-  解掉，缺的换成「`qa_message` 零写者」）；`dispatch_acl_change` 当时仍零生产调用方（2026-12-13
+  分布不出门、**`audit_log` 无读端那一格已于 2026-12-20 失效**（P8 第二轮格 5 交付两枚只读端点
+  `GET /v1/audit` 与 `GET /v1/audit/requests/{request_id}`，字段表与四条读侧口径的 canonical 在
+  `docs/api.md` 那两个小节，行为锚在 `tests/test_api_audit.py`）——**但这一格没销完**：交的是读端，
+  不是「管理端看得见的审计与轨迹视图」，且它今天只到替身级（真 MySQL 档与真浏览器档均未跑）。
+  同一条括号里那句「缺的换成 `qa_message` 零写者」**本身也是旧读数**（步 P 起那张表就有写者了）——
+  **这一串「仍未证」的清单每一格都要现量再引，别整条照抄**；`dispatch_acl_change` 当时仍零生产调用方（2026-12-13
   步 I 起第一个调用点在 `workers/hop_index.py`，同日步 K 起它是两个且都已注册，
   口径见 `.claude/rules/ingest.md`）。

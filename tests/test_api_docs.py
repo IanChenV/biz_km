@@ -55,8 +55,12 @@ from kb.db.models.enums import JobKind, MessageRole, UserRole
 from kb.llm.policy import model_chain
 from kb.llm.wiring import default_profile_from_settings, embedding_spec_from_settings
 from kb.main import create_app
-from kb.services.agent.context import REQUEST_ID_MAX_CHARS
+from kb.services.agent.context import REQUEST_ID_MAX_CHARS, ActorContext
+from kb.services.agent.ledger import record_tool_traces
+from kb.services.agent.outcome import ToolTrace, summarize_arguments
 from kb.services.auth import CSRF_HEADER_NAME, SESSION_COOKIE_NAME, issue_session
+from kb.services.auth.audit import LOGIN_ACTION, record_auth_event
+from kb.services.retrieval.principals import PrincipalView
 from kb.workers import enqueue
 from storage_fakes import _StubStorage
 from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker
@@ -178,6 +182,17 @@ class _Live:
     所以这一格**不是门禁的必需品**，它让本节 curl 示例与文档里那张十四列元素表不是凭空写的——
     元素内部的列本来就没有机器闸（与知识库列表同一处结构性盲区）。
 
+    `audit_user_id`（2026-12-20 审计读端起）是**第二枚身份**而不是 `user_id` 的升档。两枚审计端点
+    够格的角色是 `auditor` / `super_admin`，而夹具主身份是 `kb_admin` —— 它打这两枚必然 403，
+    字段表那条会停在 403 上。为什么不顺手把 `alice` 升成 `super_admin`：那会让**上面**那段
+    `roster_user_id` 的取舍当场变假（它整段依赖「`kb_admin` 过得了 `require_roster_admin`
+    却过不了只认 `super_admin` 的那枚」），也会把三枚授权端点的角色闸前态换掉。
+    **两族放行集不重叠这件事是判定不是漏接**（能改授权的人读不到审计、读得到审计的人改不动授权），
+    行为用例在 `tests/test_api_audit.py`；门禁只需要一个够格的人把 200 那一支跑出来。
+    前态走**两族真写者**（`record_auth_event` + `record_tool_traces`）而不是直插 `AuditLog(...)`：
+    本文件比的是「文档写的形状 == 真响应」，而真响应的十列由写者决定——自己构造实体就等于
+    拿夹具编的前态去对拍生产交出的列，那正是本文件一路在挡的「门禁看着在跑、比的是猜出来的形状」。
+
     `raw_token` / `csrf_token`（步 B' 起）是**夹具自己签的一张现役会话票**，不是登录端点的回执。
     为什么不「先打一发 login、拿它的 Set-Cookie 去打 logout」：那会让 `_CALLS` 里的一个条目依赖
     另一个条目的**执行结果**，而这张表的前提是「每发各自独立可打」——两条断言按同一序各跑一遍，
@@ -197,6 +212,7 @@ class _Live:
     department_id: int
     roster_user_id: int
     qa_session_id: int
+    audit_user_id: int
     raw_token: str
     csrf_token: str
 
@@ -257,6 +273,48 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         # 为门禁供形状（字段表只比 `data` 顶层键集，空页也过），理由见 `_Live` 的 docstring。
         qa = f.make_qa_session(session, tenant, int(user.id), title="差旅报销咨询")
         f.make_qa_message(session, tenant, qa, ordinal=0, role=MessageRole.USER.value)
+        # 审计两枚读端的操作者。**只为人 seed，不为角色升档**（理由见 `_Live.audit_user_id`）。
+        auditor = f.make_user(session, tenant, "watcher", role=UserRole.AUDITOR)
+        # 两族账共用一枚 `request_id`，于是轨迹那一发的元素里同时出现登录行与工具行——
+        # 这正是本格要对外说的那句话（一次请求的两面），也是文档那张十列表最的一份真样本。
+        # 坐标是常量而非夹具派生（`_AUDIT_REQUEST_ID`）：与 `_ABSENT_GRANT_ID` 同一先例，
+        # 路径里的串不需要从别的端点回执取，取夹具 id 反而会把两枚端点钉进同一枚人的身份。
+        record_auth_event(
+            session,
+            tenant_id=int(tenant.id),
+            actor_id=int(auditor.id),
+            action=LOGIN_ACTION,
+            request_id=_AUDIT_REQUEST_ID,
+            ip="203.0.113.9",
+            user_agent="pytest",
+            detail={"outcome": "ok"},
+            target_id="1",
+        )
+        record_tool_traces(
+            ActorContext(
+                tenant_id=int(tenant.id),
+                actor_user_id=int(auditor.id),
+                principal_view=PrincipalView(
+                    user_id=int(auditor.id),
+                    refs=(f"user:{int(auditor.id)}",),
+                    dept_ids=(),
+                    label_ids=(),
+                ),
+                request_id=_AUDIT_REQUEST_ID,
+                session=session,
+            ),
+            [
+                ToolTrace(
+                    step=1,
+                    call_id="call-1",
+                    tool="kb_search",
+                    ok=True,
+                    elapsed_ms=12,
+                    arguments=summarize_arguments({"query": "差旅报销标准", "top_k": 3}),
+                    codes=(),
+                )
+            ],
+        )
         session.commit()
         # id 在 Session 外还要可读，所以在关闭之前取出来（不是靠 expire_on_commit=False）
         tenant_id = int(tenant.id)
@@ -268,6 +326,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         department_id = int(dept.id)
         roster_user_id = int(target.id)
         qa_session_id = int(qa.id)
+        audit_user_id = int(auditor.id)
 
     # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
     settings = Settings(_env_file=None, identity_source="trusted_headers")
@@ -313,6 +372,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             department_id=department_id,
             roster_user_id=roster_user_id,
             qa_session_id=qa_session_id,
+            audit_user_id=audit_user_id,
             raw_token=issued.raw_token,
             csrf_token=issued.csrf_token,
         )
@@ -709,6 +769,11 @@ _ABSENT_GRANT_ID = 4_000_000_001
 _ROSTER_NEW_USERNAME = "roster-newcomer"
 _ROSTER_PASSWORD = "kb-apidocs-roster-pw"
 
+#: 审计两枚读端共用的一枚关联 id 常量。**它不是夹具派生值**：两族写者都收它作入参，
+#: 所以「轨迹那一发的路径」与「库里那两行的 `request_id`」同源于一处声明（与 `_ABSENT_GRANT_ID`
+#: 同一先例）。长度在 `REQUEST_ID_MAX_CHARS` 内，越界会停在 422 而字段表那条会红在夹具上。
+_AUDIT_REQUEST_ID = "req-apidocs-audit"
+
 
 @dataclass(frozen=True, slots=True)
 class _Call:
@@ -978,6 +1043,23 @@ _CALLS: dict[str, _Call] = {
     # ③ 两条断言按同一序各跑一遍，于是 login 落两行会话 + 两行审计，logout 第一次真撤、
     #    第二次拿 `revoked=false`。**键集与状态码在两趟之间逐字相同**——这正是登出做成幂等 200
     #    而不是 401 换来的：门禁可以反复打同一发而不用重置夹具。
+    # 两枚审计读端。**`extra_headers` 在这里是第一次真的顶掉一枚身份头**（`_send` 那条
+    # 「附加头后写」的优先级）：主身份是 `kb_admin`，过不了 `require_audit_reader`，所以这两发
+    # 用夹具里那个 `auditor` 的 `x-user-id`。`identity=True` 仍然要给——这两枚真挂 `ActorDep`
+    # （身份标注那条断言按依赖图对拍），`x-tenant-id` 也来自它；只换人、不换租户。
+    "GET /v1/audit": _Call(
+        method="GET",
+        path="/v1/audit",
+        identity=True,
+        extra_headers=lambda live: {"x-user-id": str(live.audit_user_id)},
+    ),
+    "GET /v1/audit/requests/{request_id}": _Call(
+        method="GET",
+        path="/v1/audit/requests/{request_id}",
+        identity=True,
+        path_args=lambda _live: {"request_id": _AUDIT_REQUEST_ID},
+        extra_headers=lambda live: {"x-user-id": str(live.audit_user_id)},
+    ),
     "POST /v1/auth/login": _Call(
         method="POST",
         path="/v1/auth/login",

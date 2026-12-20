@@ -191,6 +191,14 @@ paths:
   是无主的；现在它有名字了，而 `request_id` 从
   `ActorContext` 带下来，按 `audit_log.request_id` 的列宽在构造期挡（R16：不挡则 SQLite 全绿、真库
   INSERT 撞 1406，而报错发生在审计行上而不是问答上）。
+  **2026-12-20 P8 第二轮格 5-A 起这一族第一次有读端**：`GET /v1/audit/requests/{request_id}` 把
+  `detail` 的六键**原样交出**（`step` / `call_id` / `ok` / `elapsed_ms` / `arguments` / `codes`），
+  读端不重做遮罩也不收敛成摘要——遮罩做在构造那一刻，读端重算等于承认有两个 sanitise 点。
+  两条连带要说白：① 本文件那句「改名等于清空看板的查询维度」从此**有了对象**（`action` 与
+  `target_type` 是 `GET /v1/audit` 仅有的两枚自由串过滤器的取值，仍无注册表）；
+  ② `docs/api.md` 问答流式那一节那句「图跑挂那一格仍只能从日志找回」**没有因为读端而改变**——
+  读端读不到的是同一批行，别把「有 API 可查」读成「失败问答的轨迹可追」。
+  读端口径的 canonical 在 `rules/http-entry.md`「审计账的 HTTP 读端」与 `rules/acl.md`「第六枚角色闸」。
 - **两闸两码，别互相顶替**（定案 14 / R15）：`tool_output_truncated` 说的是「**模型**没看全」
   （`agent_tool_result_max_chars`，执行点 `tools/clamp.py`），`facts_truncated` 说的是「**我们**把结论丢了」
   （`agent_facts_max_chars`，执行点 `nodes.py` 聚合 facts 处），`facts_dropped` 说的是「prompt 预算挤掉」

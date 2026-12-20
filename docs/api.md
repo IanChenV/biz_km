@@ -28,7 +28,15 @@
 `GET /v1/qa-sessions/{session_id}/messages`——它们是 `qa_session` / `qa_message` 两表的**第一批读者**
 （写者是步 P 的 `POST /v1/chat/stream`；那张表从落形到 2026-12-18 之前只有写没有读，
 所以界面里的历史会话只能做成刷新即失忆）。第二枚交出的元素键集与流式 `done` 帧**逐字同集**，
-于是「从帧里看到的」与「从库里读回的」是同一份契约而不是两份。
+于是「从帧里看到的」与「从库里读回的」是同一份契约而不是两份
++ **2026-12-20 P8 第二轮格 5 的审计读端两枚** `GET /v1/audit` 与
+`GET /v1/audit/requests/{request_id}`——它们是 `audit_log` 那张表在全仓 HTTP 面的**第一枚读端**。
+此前两族写者（2026-12-16 步 B' 的登录/登出、2026-12-19 P8 第一轮格 3 的 agent 工具轨迹）都在往那张表
+写行而没有任何一条读回来的路，所以路线图阶段 2 那句「今天写了没人看得见」到这天才有落点。
+此前的只读端点里只有 `GET /v1/documents/{document_id}/acl` 一枚设角色闸（它回的是**裁决结果**），
+其余一律只到租户边界（问答历史那一族还再收窄到本人）；本组是第二枚，且**第一次不为管理面**——
+要 `auditor` 或 `super_admin`，而放行集与另外五枚角色闸共用的 `_ADMIN_ROLES` **互不包含**。口径与理由在
+下面 `### GET /v1/audit` 那一节与「错误码」表 `permission_denied` 行。
 
 重解析（以及物理删除、回收站、知识库软删）仍未挂上，见文末「本轮未交付」。
 
@@ -181,7 +189,7 @@
 | `account_stopped` | 401 | `AccountStoppedError` | 仅 `POST /v1/auth/login`，且**排在口令校验之后**。全仓唯一一支**故意不同句**的 401：它说的是「你有账号但被停了」，而这句话在口令过之后才允许说。四档 `deleted_at` / `left_at` / `status=left` / `status=disabled` 加一档「`status` 的值不认识」（真 MySQL 上脏值被 `mysql.ENUM` 折成空串，正落这一支）逐字同句 |
 | `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
-| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 四句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量五枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）。分成五句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
+| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 六句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量六枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，今天连同第六枚一起改口），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到这六个名字分成两族。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）。分成六句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
 | `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
@@ -335,6 +343,12 @@ docstring。只由 worker 抛出，与上一码同样不进任何端点的响应
 
 因此**调用方不能假设自己发出去的 id 一定会被回显**——以响应头里的为准。
 
+**2026-12-20 起这一列有读端了**：`GET /v1/audit/requests/{request_id}` 按它读回一次请求留下的
+全部审计行（含 agent 的工具轨迹）。这让上面那句「不做截断」的代价从假设变成对外承诺——
+截断在响应头上看不出任何问题，而两个带同一长前缀的请求会在轨迹页里**并成一次请求的账**，
+读出「这一次问答调了六次工具」这种既不存在又好排查的假话。同理「整体丢弃换成自生成的」
+也让调用方**不能**拿自己发出去的串去查轨迹页（那会读回空），只能拿响应头里的那一枚。
+
 ## 身份来源：`IDENTITY_SOURCE`
 
 需要身份的端点，凭据来自下面三档之一，且默认整体关闭。**只有当前那一档的凭据形态会被读**——
@@ -479,6 +493,209 @@ Redis 与 RustFS 目前**不在** `checks` 里，理由不同，且 RustFS 那�
 ```bash
 curl -si localhost:8000/readyz
 ```
+
+### GET /v1/audit
+
+列**本租户**的审计账，按自增 `id` 倒排（最新在前）。2026-12-20 落地，是 `audit_log` 那张表在全仓
+HTTP 面的**第一枚读端**：登录/登出那一族自 2026-12-16 步 B' 起就在写它，agent 的工具轨迹那一族自
+2026-12-19 起也在写它（`POST /v1/chat/stream` 的 `mode="agent"`），而全仓没有一条读回来的路——
+「谁在什么时候、从哪个地址登进来、这一轮问答调了几次工具、每次多久」只活在进程日志里。
+路线图阶段 2 那句「今天写了没人看得见」到这一天才有了落点。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空页仍是 200 + `entries: []`——「这个租户还没有账」不是「这一页读不到」）
+
+```bash
+curl -si 'localhost:8000/v1/audit?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+**够格的角色只有两档：`auditor` / `super_admin`。** 这是全仓第一枚**不为管理面**的角色闸，而它的
+放行集与另外五枚共用的 `_ADMIN_ROLES`（`kb_admin` / `super_admin`）**互不包含**：`kb_admin` 能改授权、
+能删文档、能建知识库，却读不到审计；`auditor` 读得到所有人的登录地址与工具参数，却什么都改不动。
+这个不对称是裁定不是漏接——「能改东西」与「能看每个人在什么时候做过什么」是两件事，合并就等于让
+被审计的人掌握自己的审计清单。闸住在 `services/audit/reads.py` 的第一句
+（`services/acl/guards.py:require_audit_reader`，判据**排在任何读之前**，也早于「空页直接返回」），
+话术是「该用户无权查看审计记录」，与身份层那两句分开（见错误码表 `permission_denied` 行）。
+`tests/test_api_audit.py` 里承重的那一发不是「够格的人读得到」，而是**三档不够格的人打这两枚端点
+全部 403，且审计表一次都没被读**。
+
+```bash
+curl -si 'localhost:8000/v1/audit?action=auth_login&actor_id=9' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+查询参数（五个都可省，越界一律 422 不夹取）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `100` | `1..500`（`api/audit.py` 的 `_PAGE_SIZE_DEFAULT` / `_PAGE_SIZE_MAX`，数值与问答历史相同但是**另一套私有常量**——跨族不共用先例见 `api/documents.py` 那套 20 / 100）。上界挡的是「一发请求把整张只追加表读进内存」：它会进 `limit()`，是唯一由调用方决定的成本项。下界承重同 `GET /v1/documents`：`page_size=0` 若放行，「多取一行」会给出**空数组配 `has_more=true`**，游标停住且零报错 |
+| `before_id` | int \| 省略 | 省略（第一页） | `1..BIGINT` 的**排他**游标：只回 `id < before_id` 的行。方向与文档列表、问答会话列表同为 **DESC**，**与知识库、名册那族 `after_id`/ASC 逐字相反** |
+| `action` | string \| 省略 | 省略（不按动作筛） | 长度 `1..64`（= `audit_log.action` 列宽，常量 `ACTION_MAX_LENGTH`）。**三种输入三种下场**：省略 ⇒ 不过滤；空串 ⇒ 422；**库里没有的动作名 ⇒ 200 空页**。空串这一档刻意与「没填」分开——让 `?action=` 静默折成不过滤，界面一条漏填的下拉框就会把「筛不到」显示成「这个人没做过任何动作」（规矩 10 的「码不许互相顶替」在查询串上的同族）。**未知值不判**：库里没有 `action` 的注册表（两族写者各写各的串），把「这枚名字不认识」翻成 422 要在 `src/` 造第二份动作清单，而那份清单第一次过时的症状是「筛得出旧名字筛不出新名字」 |
+| `target_type` | string \| 省略 | 省略 | 同上，声明时用的也是同一枚列宽常量。今天见过的取值是 `session`（登录那一族）与 `tool`（轨迹那一族），**但取值表不是放行集**，新写者加一档不需要改这里 |
+| `actor_id` | int \| 省略 | 省略 | `1..BIGINT`。**这一枚是过滤坐标而不是调用方自称**——它不重跑任何判定，只是「只看这个人留下的行」，因此「用 `?actor_id=` 读别人的行」正是本端点的用途（与 `GET /v1/qa-sessions` 的「只读自己」是相反的选择，两处是独立裁决）。越界在 HTTP 侧是 422，在服务层是空页且**不发那一读**，两侧各挡一次、不互相顶替（同 `api/fields.py:DocumentIdPath` 那一族）。`2**62` 是**合法**坐标：它照实进 SQL 并回空页——「查无其行」与「压根不是坐标」是两种事实，`2**63` 才是越界 |
+
+**过滤器只有这三枚，且不开第四种。** `ip` / `user_agent` / `detail` 无索引，按它们筛会退化成全表扫，
+而 `detail` 是 JSON 列——表达式在两个方言上不同形。**也不接受裸 `target_id`**：`target_type` 与
+`target_id` 是一对，`session` 那一族装会话 id、`tool` 那一族装工具名，同名不同物，
+先选类型再解释 id 才有意义。**没有 `since` / `until`**：时间范围不在本格射程，而 `created_at`
+只到秒（见下面口径一）。`audit_log` 上那枚 `(tenant_id, created_at)` 索引今天**没被本端点兑现**——
+索引到底用没用属未验项，别把「建了索引」读成「这一族查询很快」。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `entries` | array | 本页审计行元素，按 `id` **降序**。空页是 `[]`，不是缺键 |
+
+每行固定十列，全部是 `audit_log` 表自己的列（**元素内部没有机器闸**——字段表对拍只比 `data`
+顶层键集，与问答会话列表、消息列表同一处结构性盲区，逐列清单以本表为准）。
+渲染点是 `api/audit.py:_audit_row`，**逐键显式写出**而不是 `dataclasses.asdict`：值对象没有构造期闸，
+`asdict` 会把「服务层多取一列」静默变成「对外多承诺一列」。**行里没有 `tenant_id`**——
+租户由身份层决定而不是由响应回显，既有端点没有一个回它。
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `audit_id` | int | 自增 id。同时是排序键与游标坐标（下面口径一） |
+| `actor_id` | int \| null | 干这件事的人。`user` 行被删时该列被 `ondelete="SET NULL"` 抹平，于是「谁干的」查无此人——**那是一种事实而不是缺数据**，界面要说「此人已不在名册」而不是「记录缺失」 |
+| `request_id` | string \| null | 关联到日志、以及关联到下一节那枚端点的那枚串。**为 `null` 的行没有对应的轨迹页**（SQL 里 `request_id = X` 永远匹配不到 NULL），界面不许给这一行渲染跳转。不经中间件的直调通路就是这么长的，所以它是常态而不是异常 |
+| `action` | string | 动作名。两族写者各写各的串，今天在册的是 `auth_login` / `auth_logout`（`services/auth/audit.py`）与 `agent_tool_call`（`services/agent/ledger.py`）。**没有注册表也不建**，理由同上面 `action` 那一格 |
+| `target_type` | string \| null | 客体类型，见上一格 |
+| `target_id` | string \| null | 客体坐标，含义由 `target_type` 决定（**串不是整数**：`session` 那一族放的是会话 id 的十进制串，`tool` 那一族放的是工具名） |
+| `detail` | object \| null | 那一格的账。工具轨迹固定六键，见下一节。**非对象的脏值交 `null` 而不是折成 `{}`**：`{}` 说「确实一项都没有」，`null` 说「这一格读不出」，两件事不许顶替（规矩 10）。**`null` 今天不是生产可达的形状**——列是 `nullable=False` 且两族写者都显式交一个真 dict，只有库里躺着脏值时才走到那一支。界面因此**不许把它渲染成「本次操作无详情」** |
+| `ip` | string \| null | 来源地址。今天只有登录那一族写它（`api/auth.py` 是 `audit_columns()` 的唯一生产调用方），工具轨迹那一族交 `null` |
+| `user_agent` | string \| null | 同上，两族的差别与 `ip` 一致 |
+| `created_at` | string | naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（库里存的就是裸值）。界面侧只许走 `frontend/src/api/time.ts` 那一根管子，按本地时区裸解析会差整小时数。**它不是排序键**，见口径一 |
+
+`meta` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`），不做第二遍聚合 |
+| `next_before_id` | int \| null | 下一页游标 = 本页末项的 `audit_id`。**空页 ⇒ `null`；末页也给数**——照游标再发一发拿到的是空页而不是错误，所以 null 说的是「这一页一条都没有」而不是「后面没有更多」 |
+
+四条只在读侧成立的口径：
+
+- **排序键是 `audit_log.id`，不是 `created_at`。** 后者只有**秒精度**，同秒写入的多行必然并列，
+  按它降序翻页会漏行。现量反例三行（`A(created_at=10, id=3)` / `B(11, 2)` / `C(11, 1)`）：
+  按 `created_at` 降序给出 `B, C, A`，游标推到 `C` 的 id（1）之后，`A` 的 id 是 3 就**永远读不到**。
+  这一族的排序键因此必须等于游标键必须等于全序键。代价说白：**这一列不能读成「按时间排」**——
+  并发写下 id 序是「拿到自增值的次序」而不是提交次序，界面文案不许承诺时间序。
+- **可见范围只到租户边界，不给 per-owner 缝。** 谓词是 `tenant_id` 一列，同租户内 `auditor`
+  看得见包括 `super_admin` 在内所有人的登录时刻与地址。这与 `GET /v1/qa-sessions` 的「只读自己」
+  是**相反**的选择：审计是租户的合规资产，问答正文是个人的。
+- **读端不重做脱敏判定。** `detail` 原样交出，遮罩做在写入那一刻（`agent/outcome.py:summarize_arguments`：
+  只有 `[A-Za-z0-9_-]{1,32}` 的串逐字留，其余折成 `<masked:N chars>`，容器与浮点折成 `<masked:opaque>`）。
+  所以「读端会不会漏出正文」的答案取决于写端，**别在这一层再遮一遍**——两层遮罩必然分叉，
+  而分叉的表现是「同一行在列表里被遮、在轨迹页里没被遮」。
+- **审计表只追加，读端因此零写、也不取行锁**（规矩 15：没有并发对手要挡，`FOR UPDATE` 只会把
+  一张只追加表变成热点）。`api/audit.py` 与 `services/audit/reads.py` 都**不在** `tests/test_app.py`
+  的事务配额表里，而那张表按 `.get(relative, 0)` 取值，所以谁往这两份文件里加一处 `session.commit()`
+  就当场红。**别给它们补表项**——补表项等于批准，读端不需要批准。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | **两道，且话术不同**：身份层那两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句）；以及**审计角色闸**——`role` 既不是 `auditor` 也不是 `super_admin`，**或库里 `role` 的值读不懂**，三档恒为「该用户无权查看审计记录」。`reason` 的区分只进 `detail`（`unknown_user` / `insufficient_role` / `unrecognized_role`）与日志，不进响应体 |
+| `422` | `validation_failed` | 五个查询参数任一越界或非整数（`page_size=0` / `page_size=501` / `before_id=0` / `actor_id=-1` / 非十进制串 / 超 BIGINT）；`action` 或 `target_type` 为空串或超 64 字符。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 404**（列表不吃坐标），也**没有 409**。服务层那一侧另有判据，且**三种越界走三条路**，
+别把它们并成一句：`page_size < 1`、非整数的 `before_id` 抛裸 `ValueError`（⇒ 500 而不是 422——
+那是给 CLI 与运维脚本的下游闸，按规矩 21 越过 pydantic 逃出来的 `ValueError` 是我方 bug）；
+整数游标 `before_id` 越界是**夹取**到 `[0, BIGINT_SIGNED_MAX]`（`_clamp_cursor`，挡的是 SQLite
+绑定参数期的 `OverflowError`——不夹就会「翻到头」长成 500）；等值过滤坐标 `actor_id` 越界**或非整数**
+则是**空页且不触库**（`_plausible_id`——它挡的是「压根不是坐标」，夹取会把一个垃圾读成一个合法位置）。
+后两条与 `GET /v1/documents` 那族逐字同形。HTTP 侧 pydantic 排在它们前面，所以那三支从本端点
+今天都不可达，只有直调方才看得见。
+
+### GET /v1/audit/requests/{request_id}
+
+读**一次请求**留下的全部审计行，`id` **升序**（早 → 晚）。与上一节同批落地，
+是路线图阶段 2 那句「工具轨迹可见性」今天的落点。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（这一次没有账仍是 200 + `entries: []`）
+
+```bash
+curl -si 'localhost:8000/v1/audit/requests/req-0f2c8a' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+角色闸与上一节**同一枚**（`require_audit_reader` 调在服务层第一句，两族端点共用一份判定，
+不是两份名单），所以「`kb_admin` 读不到列表也读不到轨迹」。
+
+路径参数：
+
+| 参数 | 类型 | 边界与语义 |
+| --- | --- | --- |
+| `request_id` | string | 长度 `1..64`，且**至少含一个非空白字符**（`api/audit.py` 的 `pattern`）。上界 import 自 `services/agent/context.py:REQUEST_ID_MAX_CHARS`，不另抄一个 64。**判空白用 `pattern` 而不是端点里先 strip**：`reads.py` 的纪律是「判空白用 strip、进谓词用原值」，端点只负责挡「压根没给坐标」而不负责归一化——于是**前导空白按原值匹配**，`/v1/audit/requests/%20req-0f2c8a` 回 200 空页而不是命中那一行。**它不是整数**：`request_id` 是关联键不是主键，可能是 `uuid4().hex`，也可能是网关带进来的串 |
+
+查询参数（两个都可省，越界一律 422 不夹取）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `page_size` | int | `100` | `1..500`，与上一节同一对私有常量 |
+| `after_id` | int \| 省略 | 省略（第一页） | `1..BIGINT` 的**排他**游标：只回 `id > after_id` 的行。方向与上一节**刻意相反**（与 `GET /v1/qa-sessions/{session_id}/messages` 同一条理由）：看一次请求干了什么要按发生的次序读 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `entries` | array | 本页审计行元素，按 `id` **升序**。空页是 `[]`，不是缺键 |
+
+**元素十列与上一节逐字相同**（同一枚 `_audit_row`，同一份 `_NOT_*` 之外的可空性说法）。
+这一节只补轨迹特有的那一格：`action=agent_tool_call` 的行的 `detail` 固定六键
+（`agent/outcome.py:ToolTrace.as_detail()`），**原样交出，端点不收敛成摘要也不重做遮罩**——
+遮罩已经做在构造那一刻。
+
+| `detail` 键 | 类型 | 说明 |
+| --- | --- | --- |
+| `step` | int | 这一次请求内的第几步（从 1 起）。升序翻页时它是「第几跳」的人读标识 |
+| `call_id` | string | 上游给这枚工具调用的 id，与模型那一轮的 `tool_calls` 对应。**它是上游坐标不是我方坐标**，不作外键用 |
+| `ok` | bool | 这一跳成没成。`false` 时看 `codes` |
+| `elapsed_ms` | int | 这一跳的墙钟毫秒数。**它是读数不是断言**——真上游的抖动不在本仓射程 |
+| `arguments` | object | 已脱敏的入参摘要，值只有三档：逐字留下的短标量、`<masked:N chars>`、`<masked:opaque>`（口径三）。**不含正文、不含金额** |
+| `codes` | array | 失败码列表，空数组表示这一跳没有降级也没有失败 |
+
+**一次请求可能同时出现两族账**：登录那一族与工具轨迹那一族共用 `audit_log.request_id` 这一列。
+它们在同页出现是**同一次请求的两面**，不是脏数据——这正是「一次问答里连了几次工具」今天
+唯一有读数的地方（MCP 那一族仍零生产调用方，见 `CLAUDE.md` 现状段）。
+
+`meta` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `has_more` | bool | 由**多取一行**判出（`LIMIT page_size + 1`） |
+| `next_after_id` | int \| null | 下一页游标 = 本页末项的 `audit_id`。**空页 ⇒ `null`；末页也给数** |
+
+三条只在读侧成立的口径：
+
+- **空轨迹是 200 + 空数组，不是 404**（`services/audit/reads.py` 口径三）。三种成因里「这一次走的
+  是固定管线、压根没产生工具账」与「审计行的 `request_id` 落成了 NULL（不经中间件的直调通路
+  就是这么长的）」都是**真实存在过的请求**，报 404 等于让界面说一句假话；而客户端编的 id
+  与这两种在库里不可区分——要区分就得另开一台存在性预言机。界面文案因此只能说
+  「这一次没有可出示的审计行」，**不得暗示 id 无效**。
+- **不筛 `action`，所以两族一起回**。要只看工具账就在列表那枚端点上 `?action=agent_tool_call`；
+  在本枚上开一个 `?only_tools=` 会让「一次请求的两面」重新变成两个真值。
+- **排序键 = 游标键 = `id`（升序），与上一节同一个理由**：`created_at` 只到秒，同秒的
+  「登录 → 两次工具调用」会并列，按它升序翻页会把后两跳读成同一格。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句 + 审计角色闸（三档同句「该用户无权查看审计记录」），与上一节逐字相同 |
+| `422` | `validation_failed` | `request_id` 空串 / 全空白 / 超 64 字符；`page_size=0` 或 `>500`；`after_id=0` / 非十进制 / 超 BIGINT。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常 |
+
+这一发**没有 404 也没有 409**：审计坐标不对外宣称存在性（上面口径一），`audit_log` 没有 ENUM 列
+所以规矩 11 那一族在本面不可达。服务层的两枚 `ValueError`（`page_size < 1`、非整数的 `after_id`）
+与「`request_id` 全空白」那一条同理都在下游闸上，从本端点不可达——空白那支由 `pattern` 提前挡成
+422，正是为了不让它长成 500（规矩 21）。串坐标**不做长度早退**：`reads.py` 拿到什么就进谓词什么，
+所以一个 64 字符的陌生串照实触表、回空页。
 
 ### POST /v1/auth/login
 
@@ -769,7 +986,10 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
   `services/agent/ledger.py:record_tool_traces`，于是它随答案那次 `session.commit()` 一起提交，
   也随同一事务的回滚一起消失——**一次落库失败的问答不留任何工具轨迹**。这是刻意的（孤儿轨迹会让
   「这一轮真执行过哪些工具」的合规查询说假话），代价也要说白：「图跑挂而工具真被执行过」那一格
-  今天只能从日志找回，库里没有。要按 `request_id` 关联：`x-request-id` 既是响应头也是 `audit_log.request_id`。
+  今天只能从日志找回，库里没有（回滚把两半一起带走，这是上面那句的同一条理由）。
+  **有账的那一半从此有读端**：`x-request-id` 既是响应头也是 `audit_log.request_id`，而 2026-12-20 起
+  那一列可以直接拿去发 `GET /v1/audit/requests/{request_id}`，读回这一轮的工具轨迹——
+  此前这句话只能兑成「拿去 grep 日志」，而日志不在契约里。
 
 ```text
 event: meta
@@ -2655,7 +2875,12 @@ KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
   **真库档只到语句形状**——`tests/test_roster_mysql.py` 证的是唯一键、锁与枚举窄读落在真 MySQL 上，
   而名册 × 授权的竞态、`FOR UPDATE` 在真库上对「同一个人」的串行化、整条 CLI → 登录 → 名册 →
   授权 → 召回的串链全部属本轮收口那一格
-- 反馈、审计查询、metrics 端点
+- **反馈与 metrics 端点**。**审计查询这一项已从本行摘掉**（2026-12-20 P8 第二轮格 5 交付两枚只读
+  端点，见上面 `### GET /v1/audit` 与 `### GET /v1/audit/requests/{request_id}`），另两项仍零通路，
+  所以别把这一行整条读成已交付：`feedback` 表至今零写者，而 metrics 端点缺的是采集层本身
+  （`core/observability.py` 只发事件、明确不在进程内建聚合器）。
+  **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」，且它的读数只到替身级——
+  真 MySQL 档与真浏览器档都还没跑
 
 ## 门禁
 

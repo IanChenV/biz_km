@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from .acl import router as acl_router
+from .audit import router as audit_router
 from .auth import router as auth_router
 from .chat import router as chat_router
 from .documents import router as documents_router
@@ -38,5 +39,10 @@ api_router.include_router(chat_router)
 api_router.include_router(qa_sessions_router)
 api_router.include_router(acl_router)
 api_router.include_router(jobs_router)
+# 审计读端排在**所有**写者之后：次序讲的仍是依赖，而这里的依赖是反向的——
+# 别的端点写下 `audit_log` 的行（登录/登出、工具轨迹），本模块把那批行读回来。
+# 挂在中间会让读者以为「审计是别人的前置」，而它今天只是后置的一层出口。
+api_router.include_router(audit_router)
 
-# `knowledge_bases` 已于 2026-12-17 步 A 挂在名册与文档之间；剩余挂载位是 admin 一族。
+# `knowledge_bases` 已于 2026-12-17 步 A 挂在名册与文档之间；`audit` 已于 2026-12-20 挂在末尾，
+# 剩余挂载位是 admin 一族的其余几枚（MCP 管理端在册）。
