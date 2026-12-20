@@ -16,10 +16,8 @@ paths:
 
 ### 入库写路径（`services/indexing`，P3-2 第一轮）
 
-这一层是 ORM 之前最后一站。**「只有 `indexing` 的签名里能出现 `Session` 与模型类」是旧口径，
-已不成立**：实测 `acl/{index_state,materialize}`、`agent/context`、`generation/answer`、
-`indexing/{chunks,inventory,vectorize}`、`retrieval/{citations,citations_rows,principals}`、
-`ingest/intake` 共十一个服务模块都收 `session: Session`，且全仓**没有**任何 AST 门禁执行那句话。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/indexing.md`「旧口径的否证原话与十一模块现量（Session 签名口径）」一节（2026-12-20 外迁）。
+
 准确形状是：`Session` 与 ORM 模型允许出现在**服务层**（`services/**`），而 `chunking` /
 `parsing` / `evaluation` 三个纯函数层不得出现（分块层刻意不允许，理由见 `.claude/rules/chunking.md`）。两条已定的边界：
 
@@ -223,18 +221,11 @@ CLAUDE.md 规矩 11，2026-12-14 步 W 真库读数把它从一句话拆成两�
   因为 reconcile 在新读视图下认得出那些行。三条都到替身级之外了，但**不主张**在生产 50 秒
   锁超时下也不会撞——那只是把等待拉长。
 
-量具本身有三笔口径（写下一条真连接并发的用例都会再踩）：`NullPool` 下 `commit()` **真的关掉连接**，
-所以 `set session innodb_lock_wait_timeout` 挂在 Session 上活不过第一次提交（首跑实测：本该两秒返回的
-1205 等了二十几秒）——要钉它得挂引擎的 `connect` 事件；用例里的 `.close()` 写在函数体末尾，
-中途失败就执行不到，未关的 Session 是一条活连接挂着未提交事务，下一格的清场 DELETE 会等满锁超时
-（首跑 7 格跑成 306 秒）——登记在案、teardown 统一收尾；`storage.on_ir_stored` 递的是对象键，
-直接接 `threading.Event.set` 会在 `put_object` 里抛 `TypeError`，红话指向「交错没摆出来」而真因在量具上。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/indexing.md`「量具的三笔口径与首跑读数」一节（2026-12-20 外迁）。
+- 写任何「真连接并发」用例都要先处置量具本身：Session 工厂由调用方注入，钉并发要挂引擎的 connect 事件；三笔量具事故抄录在 `docs/progress/rules-readings/indexing.md` 对应一节。
 
-**1213 环形等待在 2026-12-14 步 V 量到了**（`tests/test_ingest_hop_race_mysql.py` 第 9 格）：反序者不是
-ACL 作业而是 **PARSE 自身**，且判据要按错误号（1213 与 1205 同为 `OperationalError`）——
-归因与逐条读数在 `rules/ingest.md` 的「激活只写两列」末尾，本处只留对本节的影响：**上一段那批「全是单向
-等待」的格子不是没成环，而是成环要第三支写者**（两个生产函数各按自己的次序跑），别把「本轮没量到」
-读成「这条路径不存在」。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/indexing.md`「2026-12-14 步 V 的 1213 读数与对本节的影响」一节（2026-12-20 外迁）。
+- 别把「本轮没量到」读成「这条路径不存在」；1213 环形等待的逐条读数与被撤掉的归因在 `docs/progress/rules-readings/indexing.md`「2026-12-14 步 V 的 1213 读数与对本节的影响」一节。
 
 **这一族仍未量的**（范围，不是遗漏）：
 「CHUNK 把块翻回不可见 → EMBED 结算翻回可见」那个窗口的**长度**在本档只能证「提交前另一条连接

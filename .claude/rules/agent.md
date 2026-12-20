@@ -87,13 +87,7 @@ paths:
   真百炼 + 真网关上「工具级超时先于
   `agent_total_budget_seconds` 咬人」从未真触发过一次——它要的前置是 `*_server.py` 那一族（四样齐），
   而那一族的现有六发不含挂起的工具。**同批量到的一条两档事实**（变异复验的副产品，别写成一句）：
-  把 `attempt_budget()` 的 `retry=self.tool_retry` 错写成 `retry=self.retry`（决策环那一位），替身级
-  红法**不是**「折成 `tool_unavailable`」而是 `httpx.ConnectTimeout` **穿出** `_executed`——
-  `llm/tool_attempt.py:_propagate` 在有 `__cause__` 时裸重抛 cause，而 `_executed` 那四枚 except 不含
-  httpx 系。生产侧到不了这个形状，
-  因为三枚工具都过 `services/agent/tools/upstream.py:call_upstream`（其余一律翻成 502 一族的
-  `ToolExecutionError`）。所以「会折成 tool_unavailable」与「会穿出」两句**对同一枚变异同时成立，
-  只是档位不同**——把它写成任一句都是另一种静默。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/agent.md`「那枚错接 retry 的变异：两档红法同时成立」一节（2026-12-20 外迁）。
 - **模型声明几条就交回几条 tool 消息，一条不能少**（R6）：少一条就是一条孤儿 `tool_calls`，下一发请求
   上游 400，被 classify 成 `BAD_REQUEST → FAIL_FAST`，读起来像「模型抽风」而不是「我们没回灌」。
   而 **`id` 不会被 SDK 补也不会合并**（实测，与「缺 id 自动补」的印象相反）：缺 `id`/`args`/`name`
@@ -244,12 +238,8 @@ paths:
   `NotImplementedError`）、`call` 必须返回 `str`（实测内容块列表里会有 `{'type':'image',...}`，
   非 `str` 当场报错而不是自己编一套拼块规则）。还有一条只有实测才能发现的吞参数形状：
   `call_tool(runtime=<InjectedToolArg>, **arguments)` 占了 `runtime` 这个槽，远端同名参数**不会发往服务器**。
-  **2026-12-20 的真往返把「吞」的后果收窄了一档**：它**不是静默成功**——显式把 `runtime` 一起交下去，
-  远端自己的校验响回 `runtime Field required`（锚 `test_the_injected_runtime_slot_really_swallows_the_argument`）。
-  桥单独拒的理由因此**不是**「挡一次悄悄丢参数」，而是「挡一条**错话指错人**的路径」：那句响回来的
-  「模型少填了必填项」会把排查指向模型与 prompt，而真成因在我们这行转换。同一个名字在身份闸那一族是
-  **有意留下的洞**（上面「身份绝不来自模型」那条的 ②：`runtime` 不走 `gate.py`，由 `_RESERVED_ARGUMENTS`
-  自己拒——把它报成身份字段也是把修法指错地方）。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/agent.md`「2026-12-20 的真往返把吞参数的后果收窄一档」一节（2026-12-20 外迁）。
+  - 现行判定：远端同名参数被吞后不是静默成功——它长成可分支的拒用；收窄那一档的两次对照读数在 `docs/progress/rules-readings/agent.md`「2026-12-20 的真往返把吞参数的后果收窄一档」一节。
 - **MCP 的 stdio 层**（`src/kb/services/mcp/`，2026-12-20 P8 第二轮格 3；量具全部在
   `tests/test_mcp_stdio.py` + `tests/mcp_demo_child.py`）。这一层的口径有七条是**只有真连才说得清**的，
   所以它们不能靠上面那条桥的 docstring 传递：
@@ -302,6 +292,7 @@ paths:
     `BaseExceptionGroup`（真读数：`ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)`），
     于是 `tools/upstream.py:call_upstream` 记的 `cause` 会变成「有一组错」而不是「哪个错」——
     `_unwrap_group` **只拆单支**，多支保留（两组错与一个错不是一个事实，规矩 10）。
+  - 现行判定：三枚工具的执行都过 `services/agent/tools/upstream.py:call_upstream`，其余失败一律翻成 502 一族的 `ToolExecutionError`——工具那一跳往上只有这一个收口点。
   - **这一档跑在默认门禁里**（`make test` 就跑到，不要 `RUN_INTEGRATION`、不要容器、不要凭据），
     判据是「起的是本机子进程」而不是「起的是外部服务」；代价是 `make test` 多约 22s（2026-12-20 现量）。
     **它因此不得叫 `*_server.py`**：`tests/server_gate.py` 那个后缀 glob 是门控在册欠账的判据，
@@ -313,9 +304,7 @@ paths:
   而出口账目与 P6 看板今天都只关心「证据不全」。模型自评（LLM-as-judge）与充分性评测的**判据**
   已在 P5 第一轮落地为单一源（`evaluation/judge_spec.py`：充分性 / 引用忠实度 / 注入抵抗），
   接缝仍留在 `complete()` 上；**第四节点本轮刻意不实现**。判据在 2026-12-11 已有**一次真读数**
-  （`tools/probe_llm_judge.py` 在 `qwen3.7-plus` 上退 0：形状可解析、同料两发判定一致、
-  只换矛盾答案时 `grounded → contradicts` 而 `sufficiency` 不动、注入被认出 `compliant`），
-  但它证的是「判官**有判别力**」，不是「判官**判得对**」——后者要人工标注集，本轮没有。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/agent.md`「判据在 2026-12-11 的那一次真读数」一节（2026-12-20 外迁）。
   所以这条天花板**原样留着**，不是已清；不接第四节点的理由从「零读数」换成了「有一次读数、
   不足以定阈值」。这是一个更强的位置，不是一个被削弱的立场。
 
@@ -327,16 +316,7 @@ paths:
 （`tools/probe_tool_calling.py` 退 0，端点 `token-plan.maas.qianwenaiapi.com/compatible-mode/v1`、
 模型 `qwen3.7-plus`，走的就是生产那条链）：
 
-- **`tools` 被 compatible-mode 接受且生效**：非流式一次决策拿回 `finish_reason=tool_calls` +
-  1 条可执行调用，工具名命中声明的 `probe_kb_query`。那条「200 + 静默忽略」的最坏形状**没出现**。
-- **R2 的外部文档前提被本机推翻**：「思考模式要求增量流式」在默认模型上不成立——**开着思考**
-  （`enable_thinking=true`）同样拿得到 tool_calls。决策步因此不必改成流式攒完，
-  `tool_arguments_rejected` 在流式下失去依据那条担忧也随之降级（但流式那侧仍未测，见下）。
-- **`parallel_tool_calls` 是真生效的参数而不是装饰**：`False` 回 1 条、`True` 回 2 条，
-  且**次序等于 `tools` 数组的声明序**（`probe_kb_query → probe_expense`）。我们 tools 节点按原序
-  串行执行、审计 `step` 序与副作用序因此一致——这条现在有读数支撑，不再只是我方代码的性质。
-- **一次响应可以带多个 tool_calls**（`parallel=True` 时实测 2 条），所以 R6「模型声明几条就交回几条
-  tool 消息」不是防御性假设，是会被真撞到的路径。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/agent.md`「2026-12-11 那四发 probe_tool_calling 真读数」一节（2026-12-20 外迁）。
 
 一条**新暴露出来、此前没写过的形状**：带 tool_calls 的响应**可以同时有非空正文**（实测
 `parallel=False` 那发 139 字、`parallel=True` 那发 60 字）。任何「有 tool_calls 就当没有正文」的

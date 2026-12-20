@@ -24,9 +24,9 @@ paths:
 而它们各自漏掉的形状都不一样：
 
 - **`vue-tsc` 按项目文件类型检查，不看导入图**。一个页面只要存在就被检查，**不需要有人路由到它**。
-  于是「菜单入口已解禁 + `make frontend-build` 全绿」可以与「产物里根本没有那个页面」同时成立
-  （2026-12-18 实测：四面未登记进 `router.ts`，类型门与构建双双绿，产物 `sources` 里少 20 枚模块）。
+  于是「菜单入口已解禁 + `make frontend-build` 全绿」可以与「产物里根本没有那个页面」同时成立。
   症状不是红，是点进去由兜底页说「这一格不在已交付的界面里」——**误导，不是失败**。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「2026-12-18 四面未登记进 `router.ts`、两道门双双绿而产物缺席的实测」一节（2026-12-20 外迁）。
 - **`components.d.ts` 是自动引入的产物且自带 `@ts-nocheck`**，所以它不校验登记名是不是真导出；
   `AntDesignVueResolver` 对认不出的 `a-xxx` 标签**既不登记也不报错**，构建照过（同一批实测：
   野标签 `<a-bogu-spline />` 插进在用组件里，`make frontend-build` 仍绿）。
@@ -75,8 +75,7 @@ paths:
    `next_after_ordinal` / `problems`），全仓**零 `total`、零 `page_size` 发射点**。
    所以界面不许显示「共 N 条」，也不许回显「每页 N 条」，也不许显示「共 N 场会话」（会话列表同样不交
    总数，且行里没有 `message_count`——那一格是聚合，后端刻意不算）。
-   **那句「只有四枚」从写下到 2026-12-18 为真**，第五枚随历史读端进来时把 `envelope.ts` 的 `Meta`
-   与 `rules/http-entry.md` 的同款句子一起顶了；判据与改口记录在 `rules/http-entry.md`。
+   - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 3 格「只有四枚」被第五枚 `meta` 键顶掉的沿革」一节（2026-12-20 外迁）。
 4. **成功恒 200，没有 201**。上传看去重要看 `deduped`，不看状态码；去重命中时四个坐标加 `job_id`
    **全 null 但键永远在场**——分支判**值**不判**键**，且命中支不许跳详情（会跳向 `/documents/null`）。
 5. **`GET /v1/documents` 的行里没有 `status`**。列表页因此没有状态可渲染，
@@ -102,14 +101,7 @@ paths:
 9. **角色分派一律判「∉ 放行集」，绝不写「`=== null` 才隐藏」**。规矩 11 那一档：`role` 脏值既不是
    合法档也不是 null。这一条在 `shared/guards.ts` 与 `AppShell.vue` 两处都要成立。同类：认不出的枚举值
    **原样显示**，不许折进最近的一档（折档就是把一次真写入说成没写）。
-   **这一格 2026-12-18 起有库侧读数而不是推理**（`tests/test_api_qa_sessions_mysql.py`）：严格模式下
-   成员外的值根本写不进（退 1265），摘掉 `STRICT_TRANS_TABLES` 才静默折成**空串**（现量
-   `("", 0)`）。所以两种部署给界面的是两种脏值——**空串与脏串都要走「∉ 放行集」**，
-   而「`=== null` 才隐藏」在两侧都是错的，因为库里压根没有 null 那一档（列是 NOT NULL）。
-   同库另量一条更隐蔽的：省略 NOT NULL 的 ENUM 列**不报错**，MySQL 给它隐式默认 = 成员表第一个
-   （`role` → `'user'`、`channel` → `'web'`）。于是「写方没填」与「写方填了首档」在库里同形，
-   界面无法区分——所以 `features/qa/QaHistoryPage.vue` 头注那句「`channel` 今天恒 `web`」的
-   **理由要补一半**：不只是零写者，写方省略那一列时库自己也折成首档。
+   - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」一节（2026-12-20 外迁）。
 
 ## 模板吃到的可能是 ref 对象，而不是布尔值
 
@@ -124,9 +116,7 @@ paths:
 不是类型错误；`make test` 一行 `.vue` 都不读；第一节那两条判据看的是模块图与组件登记，
 不看表达式。所以这一族的错**只在人眼看真浏览器时暴露**，而真浏览器那一档今天仍欠（#11）。
 
-现量一发（2026-12-19 本批修掉）：`features/documents/DocListPage.vue` 的
-「知识库名单还有更多没列出来」就是这么常驻的——`v-if="kb.hasMore"` 改成 `kb.hasMore.value`
-之后它才真的按数据出现。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「2026-12-19 现量一发（`DocListPage` 的 `kb.hasMore` 未脱壳）」一节（2026-12-20 外迁）。
 
 复扫判据（形状式，且**必须剥注释**——本仓的解释性注释正好在写这句话，不剥会抓到它自己）：
 模板段里 `kb.<小写名>` 后面既不跟 `(` 也不跟 `.value` 的，就是待审。2026-12-19 现量 **0**。
@@ -152,7 +142,7 @@ paths:
   而实现把 `emit('finish', values)` 整段包在 `if (props.model)` 里、`validateFields` 在没有
   `model` 时直接 reject——**少绑它，点提交与按回车都是零请求且零报错**（页面不跳、字段不标红、
   控制台只剩 favicon 那枚既有 404）。实测（2026-12-18，真 Chrome + 真栈 A/B，唯一差异是一枚属性）：
-  带 `:model="form"` 出 `POST /v1/auth/login` 200 并落 `/chat`，摘掉后 `requests []` 且停在 `/login`。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「2026-12-18 真 Chrome + 真栈 A/B 的 `:model` 实测读数」一节（2026-12-20 外迁）。
   **`vue-tsc` 抓不到它**（`npm run build` 两通都绿，且 `components.d.ts` 自带 `@ts-nocheck`），
   所以判据只能按源码结构建：`tests/test_frontend_form_gate.py`——凡绑 `@finish` 的 `<a-form>`
   必须同标签绑非空 `:model`，并在「全仓再无 `@finish`」时**主动红**而不是静默空转。

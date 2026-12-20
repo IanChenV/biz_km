@@ -46,13 +46,11 @@ DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / �
 （404 也是一个答复），只是答的不是「批量上限」这个问题。
 2026-12-11 把三台主机 × 四条路由 × 五个名字一次性对齐过，判别链是齐的（**401 = 还没走到路由；
 404 Model not exist = 路由在、名字不在那台的名单；400 url error = 名字在名单但路由不对**）。
-**同一日由用户补齐的成因（平台侧口径，不是我们的实测）**：token-plan 是**专属环境**，它的
-API key 与模型列表与其他环境**均不互通**，并且**它不提供 Embedding（向量）与 Rerank 模型**，
-只有文本生成族。这把尺子一次量平了三件事——别的主机回 401 是环境隔离的必然（不是 key 失效、
-也不是区域没开）；token-plan 回 404 不是「名字打错」而是**那台本就不含这两族**；以及
-**部署时 `DASHSCOPE_API_KEY` 与两个 base_url 必须成对来自同一个环境**——混用（token-plan 的 key
-指普通百炼的 base_url，或反过来）不会有一个能用的组合。要接向量与重排，得**换一套非 token-plan
-环境的凭据 + 端点**，那是账号侧的事，不是改配置项的一行值。
+**部署侧硬约束（承重）**：`DASHSCOPE_API_KEY` 与两个 base_url **必须成对来自同一个环境**，混用不
+存在任何一个可用组合；要接向量与重排得换一套该环境有效的凭据 + 端点，那是账号侧的事，不是改配置项
+的一行值。
+- 这些逐发读数与沿革（含「token-plan 是专属环境、不提供 Embedding 与 Rerank 两族」那三条平台侧口径）
+  在 `docs/progress/rules-readings/model-access.md`「token-plan 专属环境的平台侧成因口径」一节（2026-12-20 外迁）。
 
 **同一日稍晚换成按量计费的普通百炼 key，上面那两个前提已销账，且部署已整体脱离 token-plan**
 （下面那段 token-plan 读数保留为历史，别再当现状引用）。当前的配置现状实测过——`.env` 里
@@ -74,42 +72,18 @@ API key 与模型列表与其他环境**均不互通**，并且**它不提供 Em
   （0.86552… / 0.55958… / 0.03455…）。我们生产走的是原生 SDK `Client.rerank.create`，即后一条。
   「仍未实测」清单里那条「这把 key 到不了 rerank 通路」已不成立；**仍成立**的是 `documents` 的
   条数与长度上限未量、`instruct` 参数我们没在用。
-- **生成链今天被账号模式卡住，不是被路由卡住**：同一个 key 打 `qwen3.7-plus` 回 **403**
-  `AllocationQuota: Free quota exhausted. To continue accessing the model on a paid basis, please
-  add funds or disable the "use free tier only" mode`，而 `qwen-plus` 与 `qwen3.7-max` 是 **200**，
-  `qwen-turbo` 回 **429** `limit_requests`。也就是 403 说的是**这一个模型的免费额度**加上「仅免费
-  额度」模式，不是 key 失效、也不是端点坏了——换名即通就是证据。副作用要说清：**P6 的真跑清单里
-  凡打 `llm_model` 的步骤（问答、生成、judge 探针）那时都会撞这一条**，要么充值/关掉「仅免费额度」，
-  要么把 `LLM_MODEL` 换成一个有额度的名字。**2026-12-13 走的是后一条**：`probe_chat_model` 退 0 之后
-  默认值已换成 `qwen3.8-flash`（逐格读数与「不主张什么」在下面步 N 那一节），`.env` 若仍写着旧名
-  则那条卡点照旧成立——真栈用例因此**不继承** `.env` 的模型名，见 `docs/progress/p6-round3.md` 的「步 P 的读数」。顺带一条与 `enable_thinking` 同族的读数：
-  `qwen3.7-max` 在**没传** `enable_thinking` 时照样回了 `reasoning_content`，也就是公网百炼那台
-  与 token-plan 一样**默认开思考**——`wiring.decision_chat_spec_from_profile` 恒置 `False` 那条
-  在两台网关上都是承重的。
+- **生成链曾被账号模式卡住，不是被路由卡住**：403 `AllocationQuota: Free quota exhausted` 说的是**那
+  一个模型的免费额度**加上「仅免费额度」模式，不是 key 失效也不是端点坏——换名即通就是证据。默认档
+  已于 2026-12-13 换成 `qwen3.8-flash`，而 `.env` 若仍写着旧名那条卡点照旧成立 ⇒ **真栈用例不继承
+  `.env` 的模型名**，见 `docs/progress/p6-round3.md` 的「步 P 的读数」。同族一条承重读数：公网百炼与
+  token-plan **都默认开思考**（没传 `enable_thinking` 也回 `reasoning_content`），故
+  `wiring.decision_chat_spec_from_profile` 恒置 `False` 那一条在两台网关上都承重。
+- 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「生成链被账号模式卡住的那组状态码」一节（2026-12-20 外迁）。
 
-下面是 token-plan 那把 key 期间的逐条读数（判别链本身仍然可用，配置现状已不是这样）：
-
-- `.env` 里 `DASHSCOPE_BASE_URL` 指的是公网 `dashscope.aliyuncs.com/compatible-mode/v1`，而那把
-  key 在那台**连 chat 都是 401** ⇒ 当时配置的那一对组合压根跑不了生成，探针拿到读数全靠把
-  `DASHSCOPE_BASE_URL` 注入成 token-plan。换成按量计费的普通 key 后这条卡点消失，**但 P6 真跑清单
-  现在卡在另一处**——`qwen3.7-plus` 的 403（见上面那段）。
-- 文档给的向量/重排主机是 `https://maas.qianwenaiapi.com`（原生 `/api/v1`、OpenAI 兼容
-  `/compatible-mode/v1/embeddings`、兼容重排 `/compatible-api/v1/reranks`），另一份模型页写
-  `cn-beijing.maas...`。**两台对这把 key 一律 401**（含 chat 对照），也就是它不是「区域没开」，
-  是这把 key 不归属那两台。
-- token-plan（这把 key 唯一有效的那台）：`/models` 回 25 条，**零** embedding / rerank 名（清单是
-  chat + audio ASR/TTS + 图像 + 视频 + `decision-model` / `decision-model-preview` / `auto`）；
-  三条向量路由 × `qwen3.7-text-embedding` / `qwen3.7-text-embedding-flash` / `qwen3-vl-embedding` /
-  `text-embedding-v4` / `text-embedding-v3`，加五条重排名（含公网标准名 `gte-rerank` /
-  `gte-rerank-v2` / `qwen3-rerank`）**全部 404 Model not exist**，而 `/compatible-api/v1/reranks`
-  在那台是**无 code 的裸 404**（路由压根不存在）。⇒ 读数与平台侧口径同向，两件事分开说：
-  **`/models` 列举不能当「不含向量」的证明**——那 25 条零向量名与「那 15 个名字全 404」只是
-  **同向证据，不是独立证明**。**实测到的是**「这把 key 在这台拿不到那 15 个名字」；**平台侧声明的是**「token-plan 根本不含
-  Embedding 与 Rerank 两族」。后者把上一版那句「不能主张网关不含向量」替掉了，但仍要说清它是
-  **被告知而非被测出**——我们没有拿第二把 token-plan 的 key 做对照，也没量过「不互通」的确切
-  边界（哪些模型在另一侧、路由形状是否一致，全未验）。
-  结向量这张账要一把在 `maas.qianwenaiapi.com` 上有效的普通 API key，**换 `DASHSCOPE_BASE_URL`
-  一个值不够**——key 与环境是绑在一起的。
+- 现行结论：那张「三台主机 × 四条路由 × 五个名字」的矩阵**今天没有生产意义**，只留下判别方法
+  （401 / 404 / 400 那句仍在上面）；`/models` 列举**不能**当「这台不含向量」的证明——同向证据不是独立
+  证明，「被告知」不等于「被测出」。
+- 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「token-plan 那把 key 的逐条读数」一节（2026-12-20 外迁）。
 - 顺带从文档拿到**两条未经实测但可直接抄的口径**（抄的时候要说清是文档口径、不是实测读数）：
   `qwen3.7-text-embedding` 的批次大小是 **20**、每批最大 128,000 token、维度
   2560/2048/1536/**1024（默认）**/768/512/256 —— 与 `EMBEDDING_BATCH_SIZE=10` 的「保守占位」不冲突
@@ -135,14 +109,9 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings
 注入点上，所以判定逻辑本身有 40 条离线用例（`tests/test_tools_probe_embeddings.py`）。量出来后把
 `VERDICT` 那两行抄回这里并同步 README 的技术栈行；不要把「文档说支持」当「实测过」。
 
-**下面这一段写于 2026-12-10 那把 key 还打不到向量路由的时候，它的第一句已被本文件上面那条
-退 0 读数否证，留着只为说明「文档口径升成实测口径」这一步是怎么走的**：当时说「`EMBEDDING_BATCH_SIZE`
-的默认 10 是保守占位，不被任何观测支持」（官方文档对 batch 上限自相矛盾，10 与 20 两处都出现过；
-从 embedding 指南的模型表读到的是**批次大小 20 / 每批最大 128,000 token**，那是文档读数不是实测）。
-今天的口径是上面那条：**上界是量出来的**（20 可用、21 被拒），所以默认 10 读作「已知上界的一半」
-而不是「不知上界在哪」。两句之间的差别正是规矩 10 要挡的形状——同一个数值配两种证据强度，
-结论该动的方向不同。抬到 20 仍是一次显式改动（改 `Settings` 默认值 ⇒ `.env.example` 要由用户重跑），
-且那次读数只覆盖本机一次观测，不是容量结论。
+2026-12-10 那句「默认 10 是保守占位、不被任何观测支持」的原话与它被上面退 0 读数否证的经过（规矩
+10 那一族）在 `docs/progress/rules-readings/model-access.md`「文档口径升成实测口径的那一步」一节（2026-12-20 外迁）。
+
 而 `le=256` 那个闸门**至今仍然不是上游给的数**，它是「一批失败只重一批」不退化成「重跑整版」
 的容量口径；别把它读成「上游支持 256 条一批」。`embedding_timeout_seconds` 与 `embedding_max_attempts` 各管一件事
 （一跳的墙钟 / 跳数），退避曲线刻意复用 `llm_retry_*`——本仓只有一条上游捶打的节奏，两套退避
@@ -173,10 +142,11 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 
 `src/kb/tools/probe_chat_model.py`（通路 + 报告 + CLI）与 `src/kb/tools/probe_chat_read.py`
 （常量、数据类、判定、解析，**不 import 通路层**，依赖单向）+ 95 条离线用例
-（`tests/test_tools_probe_chat_model.py`，两文件合计覆盖 97%：读数层 100%，通路层 93%，未盖住的
-十五格是 `make_sampler` 的取样闭包（真 `BailianChatClient`，`client=` 缝之外没有别的替身法）、
-`_to_arrival` 的返回、`_config_error_line` 的空 `errors()` 兜底、`__main__` 守卫。`raw_control`
-**整段有离线覆盖**——`transport=httpx.MockTransport(...)` 是它唯一的注入缝，别去 patch 网络层凑数）。
+（`tests/test_tools_probe_chat_model.py`）。现行的是这两条：真触网那一格（`make_sampler` 的取样闭包走真
+`BailianChatClient`）在 `client=` 缝之外没有别的替身法；而 `raw_control` **整段有离线覆盖**——
+`transport=httpx.MockTransport(...)` 是它唯一的注入缝，别去 patch 网络层凑数。逐文件覆盖率与「未盖住的
+是哪几格」是带日期读数，这些逐发读数与沿革在
+`docs/progress/rules-readings/model-access.md`「步 N 量具的覆盖率明细」一节（2026-12-20 外迁）。
 拆分的方向选在**读数层出去**而不是报告层出去：报告要用 `Measurement` / `RawRun` / `MEASURE_POLICY`，
 反向拆会形成循环 import。入口名 `kb.tools.probe_chat_model` 靠再导出保持不变，公开面一个字没改
 （用例仍从入口模块 import，只有一处例外：patch `Settings` 必须打在 `probe_chat_read` 上——
@@ -188,24 +158,16 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
 单一注入缝 `client=`），不新建 vendor 客户端；退 0/1/2 同 `probe_embeddings` 的口径
 （0 = 有结论，1 = 至少一问未测出，2 = 没凭据或旗标敲错，**顺序是旗标 → 配置 → 凭据**，已实测退 2 那一发）。
 
-**六格读数（2026-12-13，两通真跑，均退 0；量具 `kb.tools.probe_chat_model --thinking both --with-raw`，
-宽预算 120/300 那一发）**。凭据走的是生产那一对（`.env` 解析出的 base_url + key，由人放进程环境，
-代理不读 `.env`，输出只印 host 与 key 长度），问句固定且不含业务数据：
-
-| 名 / 思考 | 首块 | 首个正文字 | 块数（正文 / usage-only / 静默） | 最大间隔 | raw data 帧（reasoning / content）/ 注释行 |
-|---|---|---|---|---|---|
-| `qwen3.8-flash` off | 0.803s | 0.803s | 53（49 / 1 / 3） | 0.084s | 35（0 / 32）/ **0** |
-| `qwen3.8-flash` on | 2.159s | 2.159s | 73（27 / 1 / 45） | 0.121s | 72（**44** / 25）/ **0** |
-| `qwen-plus` off | 0.537s | 0.537s | 44（40 / 1 / 3） | 0.162s | 未取 |
-| `qwen-plus` on | **15.78s** | **15.78s** | 229（25 / 1 / 203） | 0.202s | 未取 |
-| `qwen3.7-plus` 两档 | — | — | `ModelCallError kind=auth status=403` | — | — |
+**六格读数（2026-12-13，两通真跑，均退 0）**：量具是 `kb.tools.probe_chat_model --thinking both
+--with-raw`，宽预算 120/300 那一发；凭据走生产那一对，由人放进进程环境——**代理不读 `.env`，输出
+只印 host 与 key 长度**，问句固定且不含业务数据。表体（五个名字 × 两档的首块 / 首个正文字 / 块数 /
+最大间隔 / raw 帧数）在 `docs/progress/rules-readings/model-access.md`「步 N 六格读数表」一节（2026-12-20 外迁）。
 
 逐格结论与**它不能顶替什么**：
 
-- **格 1 通路**：`qwen3.8-flash` 在生产凭据 + 公网 compatible-mode 上 `stream=True` **跑通**，
-  两档都通。`qwen3.7-plus`（改之前的 `Settings.llm_model` 默认值）**两档都 403 `kind=auth`**，
-  宽预算与 `--production-budget` 各跑一次都是 403 ⇒ 生产默认档位在 2026-12-13 这天**一上线就必死**，
-  而替身级永远看不出来（`ChatStub` 不吃真上游）。这是「换名」这一格的真样本，不是推理。
+- **格 1 通路**：`qwen3.8-flash` 在生产凭据 + 公网 compatible-mode 上 `stream=True` **两档都跑通**，
+  而档位的死活替身级永远看不出来（`ChatStub` 不吃真上游）。
+  这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「步 N 格 1 通路的逐发读数」一节（2026-12-20 外迁）。
 - **格 2 延迟（结论与计划原文相反，要按这一条读）**：四个 OK 格里 **`首块` 与 `首个正文字` 逐字相同**
   （0.803/0.803、2.159/2.159、0.537/0.537、15.78/15.78）。原因是构造的：`derive_stats` 取
   `arrivals[0]` 当 `first_byte`，而 SDK 迭代器在思考期**一个块都不给** ⇒ 那个减法（`first_text −
@@ -220,19 +182,18 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   `build_default_profile` 的入参默认都是 `False`，未绑档位的知识库走 `llm/wiring.py:
   default_profile_from_settings` 拿到的就是它），off 档两个名都在 1s 内；
   要抬它得连带抬 `llm_total_budget_seconds=45`（跨字段构造期闸）。
-- **格 3 raw 对照**：flash-on 的裸 HTTP 里有 **44 个 `reasoning_content` 帧**、25 个 content 帧，
-  而同一发 SDK 通道的首块在 2.159s ⇒ **`chat.py` 口径 7（langchain 的 delta 转换丢掉思考）第一次
-  拿到直接对拍证据**，此前它只是推理。另有一条不要写错的：静默块数（flash-on 45、`qwen-plus`-on 203）
-  与 reasoning 帧数（44）**不是同一批东西**——由 `arrivals[0]` 即首字可推，全部静默块都落在首字**之后**，
-  所以「静默块 = 思考块」这个等式**不成立**，本表不主张它是什么。
+- **格 3 raw 对照**：裸 HTTP 里的 `reasoning_content` 帧第一次给 `chat.py` 口径 7（langchain 的 delta
+  转换丢掉思考）拿到直接对拍证据，此前它只是推理。另有一条不要写错：**「静默块 = 思考块」这个等式
+  不成立**——全部静默块都落在首字**之后**（由 `arrivals[0]` 即首字可推），这份读数不主张它是什么。
+  这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「步 N 格 3 raw 对照的逐帧读数」一节（2026-12-20 外迁）。
 - **格 4 usage-only**：四个 OK 格里恒 **1** ⇒ 帧层必须过滤，且过滤点只有一个
   （`services/generation/complete.py` 的 `if text:` 之内）。
 - **格 5 keepalive**：两发 raw 的**注释行都是 0** ⇒ 这一发没看到上游发 keepalive，但单点观测
   不足以判「不会发」（两发的首字前静默形状差一个量级，没有对照样本）。所以 `api/stream.py:ping_frame`
   **仍无发射点**，条件从「没量到」改成「量到了再说」。
-- **格 6 对照名**：`qwen-plus` / `qwen3.7-max`（后者第一通 0.824s）都是 200 ⇒ 403 是**单个名的免费
-  额度 + 「仅免费额度」模式**，不是 key 失效也不是路由坏。这一格把 2026-12-11 那条「403 不是名单证据」
-  从口径变成了带样本的读数。
+- **格 6 对照名**：`qwen-plus` / `qwen3.7-max` 都是 200 ⇒ 403 是**单个名的免费额度 + 「仅免费额度」
+  模式**，不是 key 失效也不是路由坏——这一格把「403 不是名单证据」那条口径变成带样本的读数。
+  这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「步 N 格 6 对照名的逐发读数」一节（2026-12-20 外迁）。
 
 **据它做的改动（2026-12-13）**：`core/config.py` 的 `llm_model` 默认值由 `qwen3.7-plus` 换成
 **`qwen3.8-flash`**（退 0 + VERDICT「可以切」满足用户裁决的两个条件），并已重跑 `make env-example`。
@@ -322,22 +283,13 @@ Rerank 模型，**不含 Embedding**。Embedding 换模型等于换语义空间�
   `retrieve_by_text(retry=...)`（查询 embedding 那一跳）与 `make_reranker`。取舍与「为什么不做成
   环境变量」见 `.claude/rules/indexing.md` 的读侧一节，本文件不重抄。
 
-**2026-12-13 的一次性隔离栈读数**（`tests/test_api_search_server.py`，7 passed；真 MySQL 8.4 +
-真 RustFS 1.0.7 + 真 Milvus v2.6.8 standalone + 真百炼 embedding 与 qwen3-rerank；凭据只在临时
-env 文件里、输出按口令脱敏）：
-
-- 作者侧五条命中**逐条** `source == "reranked"`、`degraded == []`、首条 `final_score`
-  0.9570221244108754（RRF 融合分不是这个量纲，见 `api/search.py:_hit`）。这是 `BailianReranker`
-  第一个生产构造点的首次真读数。
-- `POST /v1/search` 端到端 9 发：**372.9 / 413.7 / 665.8 / 682.8 / 738.2 / 845.0 / 969.3 /
-  1650.9 / 2000.1 ms**。这个区间含一次 query embedding + 两路 `search` + 一次 rerank RPC，
-  所以它是**读路径的墙钟基线**，不是 `ask.py` 那句「最坏 ~180s」的替代——后者是「上游全坏时重试
-  预算耗尽」的上界，本轮没有量那种形状。
-- 档位真落在条数上：`model_profile.rerank_top_n=2` 绑到知识库后，融合 11 条 → 交 2 条，
-  且请求体里写 `top_k=5` **顶不穿**（`top_k` 只做端点侧截断，不塞进 `RetrievalConfig.rerank_top_n`，
-  理由见 `api/search.py` 模块 docstring 第一条）。
-- `/readyz` 首访 20.3ms 且 `checks = {"mysql": "ok", "milvus": "ok"}`（上一轮同栈 13.7ms）——
-  「506ms 的大头是每请求新建 Lite 客户端」那句从此只适用于 Lite，真服务端的首访量级是几十毫秒。
+**2026-12-13 的一次性隔离栈**（`tests/test_api_search_server.py`；真 MySQL 8.4 + 真 RustFS 1.0.7 + 真
+Milvus v2.6.8 standalone + 真百炼 embedding 与 qwen3-rerank；凭据只在临时 env 文件里、输出按口令脱敏）
+跑通并取了数。留在本处的三条现行结论：那九发端到端区间是**读路径的墙钟基线**，不替代 `ask.py` 那句
+「最坏 ~180s」（那是上游全坏、重试预算耗尽的上界，本轮没量过那种形状）；档位真落在条数上，`top_k`
+**顶不穿** `model_profile.rerank_top_n`（只做端点侧截断，理由见 `api/search.py` 模块 docstring 第一条）；
+「506ms 的大头是每请求新建 Lite 客户端」那句从此**只适用于 Lite**，真服务端的首访量级是几十毫秒。
+- 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「步 O 的一次性隔离栈读数」一节（2026-12-20 外迁）。
 
 ### 问答首字的量具：`probe_first_token`（2026-12-14 步 X 落，三态退码各一发真读数）
 
@@ -355,21 +307,14 @@ env 文件里、输出按口令脱敏）：
   因为 `_run_turn` 的次序是「会话行 → 问题行 → `RelayHead` → `run_answer`」（`api/chat.py`）。
   报告并列两列就是为了证这件事：**它一旦不等，说明有别的帧抢在 meta 之前落地，那是 SSE 契约变更**，
   不是「这次数没读准」。
+  （「下表」那张逐发表已外迁：`docs/progress/rules-readings/model-access.md`「步 X 退 0 那一通的
+  逐发读数」一节，与下面那枚指针同节；不是 `probe_chat_model` 那节的「步 N 六格读数表」。）
 - `first_content_delta_at`——首个**带正文**的 delta。这才是业务意义上的 TTFB。
   判据认 `delta` 帧里的非空文本，空串 delta 不算（这一点被一次变异复验钉着）。
 
-**退 0 那一通的逐发读数**（真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼，
-tenant 990115 / kb 156「报销与出差」/ 语料切成 3 块，每发新会话；readyz 2.77s **不计入任何时刻**）：
-
-| 发 | 首字节 | meta 帧 | 首个带正文 delta | 末帧 | meta→正文 | delta 帧 | 正文字符 | 字节 |
-|---|---|---|---|---|---|---|---|---|
-| 1 | 0.287 | 0.287 | 1.866 | 2.906 | 1.579 | 37 | 141 | 2967 |
-| 2 | 0.053 | 0.053 | 1.395 | 2.460 | 1.342 | 36 | 141 | 2935 |
-| 3 | 0.056 | 0.056 | 1.298 | 2.224 | 1.242 | 33 | 138 | 2821 |
-
-同一通里 worker 排空是 `claimed=6 succeeded=6 failed=0 reclaimed=0 aborted=0`，回库点名
-`ingest_job` id 12210..12215（parse / acl_recompute / chunk / embed / index / acl_recompute）——
-步 K 补的三条排点第一次以真行形状对上。
+**退 0 那一通**跑在真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼上（tenant 990115 /
+kb 156「报销与出差」/ 语料切成 3 块，每发新会话；readyz **不计入任何时刻**），三通里首字节与 meta 帧
+逐字相同。逐发表与同通 worker 排空的回库点名在 `docs/progress/rules-readings/model-access.md`「步 X 退 0 那一通的逐发读数」一节（2026-12-20 外迁）。
 
 三条**不能往上报**的读法：
 
@@ -404,10 +349,8 @@ tenant 990115 / kb 156「报销与出差」/ 语料切成 3 块，每发新会�
 
 ### 串链真栈上的档位读数（2026-12-15 步 AD，`tests/test_documents_flow_server.py`）
 
-`POST /v1/chat/stream` 在一次性隔离栈（真 MySQL + 真 RustFS + 真 Milvus standalone + 真百炼）上
-第一次走完整条链，四样都是真上游：`model == requested_model == "qwen3.8-flash"`、
-`is_degraded false`、`citations_count 4`、`tokens 315/33`、`latency_ms 1701`；
-embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰到在册上限 20）。
+`POST /v1/chat/stream` 在一次性隔离栈（真 MySQL + 真 RustFS + 真 Milvus standalone + 真百炼）上第一次
+走完整条链，四样都是真上游。那一发的逐字段读数在 `docs/progress/rules-readings/model-access.md`「步 AD 串链真栈档位读数」一节（2026-12-20 外迁）。
 
 - **档位是刻意钉死的**：用例里写 `_MODEL = "qwen3.8-flash"`，**不继承** `CHAIN.llm_model`。
   本仓这条口径的原始写法（「生产默认档 `qwen3.7-plus` 在当前凭据恒 403」）**是错的**，且错在
@@ -417,9 +360,9 @@ embedding 实测通路仍是 `qwen3.7-text-embedding`（`batch_size 2`，没碰�
   403 的旧名，用例常红，而红话指向网关而不是指向那行配置。403 那一格归 `probe_chat_model` 管。
   **同一句错话还留在 `tests/test_documents_flow_server.py` 的 `_MODEL` 注释里**（`src/` 与 `tests/`
   的注释不在本册射程，登记不修；改它要连那条注释的上下文一起，别只抹掉结论）。
-- **软删后那一发的「没烧模型」由 `model is None` 作证**，不是由 stub 计数：`citation_drop` ×4 全
-  `reason == document_deleted`，终帧 `is_degraded true` + `refusal_reason all_citations_dropped` +
-  `citations_count 0`。替身档数的是 `ChatStub` 被调几次，那证的是另一件事（规矩 10：两族留痕不互顶）。
+- **软删后那一发的「没烧模型」由 `model is None` 作证**，不是由 stub 计数（规矩 10：两族留痕不互顶）；
+  那一发的 `citation_drop` / `refusal_reason` / `citations_count` 字段值在
+  `docs/progress/rules-readings/model-access.md`「步 AD 软删那一发的字段读数」一节（2026-12-20 外迁）。
 - **`latency_ms` 与端点耗时是读数不是契约**（同 2026-12-14 步 X 那条取舍），别拿它设 SLO。
 
 ### 模型失败控制只有一个入口

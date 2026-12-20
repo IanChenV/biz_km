@@ -31,8 +31,7 @@ paths:
   `tests/test_ingest_states.py::test_a_settled_version_cannot_be_carry_back_into_chunking`
   （48 条里新增那一格，字面边集没动——**这是判定不是遗漏**：真要允许就地重切得先给 `SETTLE` 一条
   退回 `INDEXING` 的边，而那等于让「已对外可见的版本」在重放中途变回不可见，撞规矩 13 那一族）。
-  同一形状在真库上有配套读数：CHUNK 的结算把「块翻回不可见」与「EMBED 排出去」放进**同一个提交**
-  （提交前另一条连接两件都看不见，提交后同时看见），见 `rules/indexing.md` 的步 U 那节。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「CHUNK 结算同提交的步 U 配套读数」一节（2026-12-20 外迁）。
 - **已认的有损项（P6 第二轮的范围，不是遗漏）**：枚举没有 `CHUNKING` 档，`CHUNK` 与 `EMBED` 共用
   `INDEXING` 出口，后台读到 `INDEXING` 分不清「块写完了等向量」与「向量算到一半」。分辨要加列，
   本轮迁移预算已用尽；写 CHUNK/EMBED 两侧的账目时都要带上这一条限定，别当成可推的中间态。
@@ -40,10 +39,7 @@ paths:
   CHUNK 推完档之后的 `INDEXING` 行，与一次被中断的 EMBED 留下的 `INDEXING` 行，在状态列上**不可分辨**；
   能分辨的是内容列（`chunk_count > 0` 且 `chunk.embedding_model` 等于注入名 vs `indexed_at` 为空）。
   别把 `INDEXING` 读成「可以推下一跳了」——它在这一档上有两个含义完全相反的读法。
-- **步 H 落地时迁移表一字未动**（2026-12-12，`TRANSITIONS[CHUNK]` 三边：
-  `(parsing,indexing) / (indexing,indexing) / (failed,indexing)`，入口集实测 = 那三档，出处
-  `tests/test_workers_chunk.py` 的参数化那族）。所以「加一跳要同时改三处」那条流程今天没被走到；
-  真正第一次被生产调用方走到的键构造是 `hop_dedupe_key(EMBED, version_id, job.attempts)`（见下节）。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「步 H 落地时迁移表一字未动（2026-12-12）」一节（2026-12-20 外迁）。
 - `INDEX` 是唯一能写 `STALE → READY` 的写者（回滚到旧版本只有这条边能走）；刻意没有 `(STALE, STALE)`，
   留这条边等于让「降错了对象」在表里合法。`SETTLE` 写不到 `READY`/`STALE`：内容已算好的版本失败在
   激活那一跳，写成 FAILED 会把好版本显示成坏的。
@@ -63,9 +59,7 @@ paths:
   是白名单而不是「随便传个 `JobKind`」。
 - `attempt` **只能取自 job 行**（`IngestJob.attempts`）：handler 自报的值在租约易主后就是错的，而错的
   attempt 会造出两个键指向同一轮，幂等就此失效。受理侧没有既有行，故恒为 `FIRST_ATTEMPT`。
-  **这条在 2026-12-12 第一次有生产调用方**：`workers/hop_chunk.py:_queue_embed` 传的是
-  `job.attempts`（领取之后的计数），排的是下一跳 EMBED 的键。变异复验把 `job.attempts` 写成 `1`
-  一次红两条用例（`tests/test_workers_chunk.py` 的重放那一族）——所以这不是纸面口径了，它有形状可红。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「attempt 第一次有生产调用方与变异复验（2026-12-12）」一节（2026-12-20 外迁）。
 - `a{attempt}` 段的存在理由是「终态行只改状态不删行、唯一索引永久有效」：不带轮次的键会让「永久失败后
   运维重排」被幂等吃掉，表现是「点了重导但什么都没发生」，**且零报错**。
 - 这里不再验字符集与列宽——`enqueue` 那一层已挡空白与超长，同一个形状判据在两处各写一份迟早漂成两套。
@@ -108,14 +102,7 @@ paths:
   把库内存在性做成可探测的预言机，以及把规矩 11 那族枚举脏值重新接进受理路径——**它在两种方言上是
   两种坏法**（SQLite 行加载期抛裸 `LookupError` ⇒ 用户侧 500，真 MySQL 静默折成空串 ⇒ 零报错且不
   等于任何一档），后者更坏。排序也一并去掉了——一列都不回，判存在就够。
-- **受理侧的去重窗口 2026-12-15 步 AE 关掉了，代价是后到的那一发以 500 收场**。此前它是
-  **一条 join 普通读**，第四轮步 V 第一次拿到真库读数：两发同并发射时各自看不见对面未提交的
-  `document` 行、各建一篇，`a=0.253s / b=0.140s`、两篇文档同一枚摘要、两条 PARSE 键加两条主体集键，
-  **全程零报错**（`document.file_sha256` 上只有普通索引，而 `uq_ingest_job_tenant_dedupe_key` 因键里带
-  version id 而**结构上不可能**撞上）。那份读数留在 `docs/progress/p6-round4.md` 的「步 V 的读数之四」，
-  它是当时的真值；**同摘要并发在两代之间换了结局**（AE 后 HTTP 面复跑：两发 2.06~2.17s、一篇、
-  两条键、B 回 500 `internal_error`）。下面按「写反了不报错」排序，完整推理在
-  `services/ingest/intake.py:_has_duplicate` 的 docstring 里。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「去重窗口关闭前后的两代对照读数（步 V、步 AE）」一节（2026-12-20 外迁）。
 
   - **两条都必须是锁定读，且调用点是事务首句。** 第四轮步 V 第 2 格量过：`FOR UPDATE` 序列化写者，
     **但不保证随后的普通 SELECT 拿到新值**——一致读视图若在拿锁之前建立，那句普通读回旧快照。
@@ -198,11 +185,8 @@ paths:
   因为计数无论报哪个数都不回答「这一轮有没有真做事」。全局锁序是
   `document → document_version`，与 `materialize_document_acl` 内部同序（两处都对该 document 行取
   `FOR UPDATE`，同事务重入安全）；反过来排会与并发跑动的 ACL 作业形成环形等待。
-- **那句「全局锁序」只有两元，未成文的另一半 2026-12-14 有了读数。** 外键全集（七条）与
-  **`document ↔ document_version` 互为父子**、以及「一条未提交的子行 INSERT 会在父行上取隐式锁，
-  于是没写 `document` 任何一列的 PARSE 事务照样挡住 `UPDATE document`」——逐条实测在
-  `rules/indexing.md` 的「逐跳谓词竞态的真库读数」那节，本处不重抄。对激活这一跳的直接含义：
-  它那句「反过来排会成环形等待」不只是**推理**了——互为父子意味着反向顺序在库里是**可达**的。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「全局锁序未成文的另一半有了读数（2026-12-14）」一节（2026-12-20 外迁）。
+- 反向顺序在库里是可达的，别按「先取 A 后取 B」推断安全；逐格交错读数在 `docs/progress/rules-readings/ingest.md`「全局锁序未成文的另一半有了读数（2026-12-14）」一节。
 - **那半句归因错了，2026-12-14 步 V 把 1213 量到时顺手改掉**：`activation.py` 写的是「反过来排
   会与并发跑动的 **ACL 作业**形成环形等待」，而真库上第一次量到的那对反序写者是 **PARSE 自己**——
   `hop_parse` 的实际次序是「UPDATE `document_version`（拿版本行锁）→ INSERT `ingest_job`
@@ -260,23 +244,9 @@ paths:
 （信封与对拍规矩见 `rules/http-entry.md`）。激活另有一条 Lite 端到端
 （`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`，
 2026-12-13：真排队 → 真领取 → 真 handler，断「索引字节一行没动」与「引用闸随之打开」）。
-**「真 MySQL 上还没跑过」这句在 2026-12-13 步 L 之后就不成立了**（当时这里没同步，2026-12-14 步 W
-一并改口）：`(tenant_id, dedupe_key)` 唯一索引、ENUM 列、幂等重放在真库 8.4 上都有过读数，
-分别落在 `tests/test_mainline_stack_server.py`、`tests/test_api_jobs_mysql.py`、
-`tests/test_ingest_hop_race_mysql.py`。**其余仍是替身级**——SQLite 文件库 + 内存对象存储，
-本包那四个写侧模块没有一条直接打真库的用例（它们经步 L / 步 U 的整链与逐跳竞态用例间接过了一遍）。
-**2026-12-15 步 AE 给 `intake` 这一个补上了直接真库档**：`tests/test_ingest_dedupe_mysql.py`
-（八格，主栈容器里的 scratch 库）打的是 `document` / `document_version` 两张表的锁形状与错误号，
-HTTP 面另有 `tests/test_api_documents_race_rustfs.py` 三格复跑。`states` / `keys` / `activation`
-三个模块**仍没有**自己的真库档——上面那句「其余仍是替身级」对它们照旧成立。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「真 MySQL 一档的改口沿革与逐模块覆盖现状」一节（2026-12-20 外迁）。
 
-2026-12-13 步 K 另加了一条**以生产注册表为被测对象**的用例
-（`tests/test_mainline_lite.py::test_the_registered_chain_carries_uploaded_bytes_to_a_citable_version`）：
-入口是 `accept_upload`，装配只顶掉 `BailianEmbedder` 与 `embedding_spec_from_settings` 两处上游，
-handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 `(领到的 kind, 版本档位)`，
-实测序列是 **PARSE / ACL_RECOMPUTE / CHUNK / EMBED / INDEX / ACL_RECOMPUTE**，档位停在
-`parsing / parsing / indexing / ready / ready / ready`。前面每条 hop 用例都是「测试自己排一条 job、
-自己递一张一格 handlers」，证的是接缝；这条证的才是**那张表翻得对**。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「步 K 以生产注册表为被测对象的用例与六轮实测序列」一节（2026-12-20 外迁）。
 
 ### 仍未落的（是范围不是遗漏）
 
@@ -325,21 +295,9 @@ handler 表来自 `processes/worker.py:build_handlers` 本体。六轮逐轮断 
   此前 PARSE / CHUNK / INDEX 的 pending 行只是在库里烂掉，现在它们是可领的了——`eval_seed` 灌的行、
   隔离栈残留的行，`make worker` 第一轮就会开始真跑。**上线前必须先清点 `ingest_job`**（这条写在
   `docs/progress/p6-round2-readings.md` 的「步 K 的读数」里，属上线动作而不是本步实现）。
-- **整链已在真依赖上跑通（2026-12-13 步 L 的 L1）。** `tests/test_mainline_stack_server.py`
-  四条用例走真 MySQL 8.4 + 真 RustFS + 真 Milvus v2.6.8 standalone + 真百炼 embedding，
-  一处上游都不顶（与 Lite 那条同名形状的唯一差别）。领取序
-  `parse → acl_recompute → chunk → embed → index → acl_recompute` 与档位序
-  `parsing / parsing / indexing / ready / ready / ready` 在真库上**与 Lite 那张表逐字相同**——
-  这条不是「反正一样」的确认，而是本步的一条风险结案：此前担心 MySQL 自增次序与真 RPC 交错会
-  改排序，量出来没改，所以 Lite 表继续当形状口径用。整链墙钟 1.67~2.24s（11 块 / 6 次 embedding
-  RPC；墙钟是真墙钟，`drain` 只在每轮之间把**业务时钟**前推 60s，否则重试那一发领不到）。
-  `document.status` 与 `last_indexed_at`
-  依旧是零写者（见上「激活只写两列」第 1 条，别在那里重复记）。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「整链已在真依赖上跑通（步 L 的 L1，领取序与档位序真库读数）」一节（2026-12-20 外迁）。
 - **受理侧那条 ACL 在真链上必然空转一次，且它以 WARNING 落账。** 2026-12-13 真栈读到的两行：
-  `acl_sync outcome=nothing_indexed`（`index_rows_read=0`）紧跟
-  `job_drift` WARNING「MySQL 主体集有改动而索引侧一行都没碰」。这是步 K 那条排点的**直接后果**
-  （首版主体集排在 CHUNK/EMBED 之前），不是故障——INDEX 之后那一发才是真活
-  （`outcome=already_current`、`skipped_current=11`，因为 EMBED 已把 `acl_version` 写进索引）。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/ingest.md`「真栈读到的两行（acl_sync 空转与 job_drift 的落账细节）」一节（2026-12-20 外迁）。
   看板按「WARNING = 有事」统计的人会把它算成事故，所以口径写在这里：**新文档导入的一发
   `job_drift` 是预期形状**。它同时说明另一件事：这条通路此前只在替身级跑过，
   「首发空转」这个形状今天才有读数（`acl_sync` 那五个分支值的字面清单没变，不用改投影）。

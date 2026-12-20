@@ -86,16 +86,8 @@ paths:
   `unknown shorthand flag: 'H' in -H`。`make -n` 只打印不执行，所以它当时全绿——
   「渲染正确」不等于「能跑」，这一条就是本轮把 make up-local 从「已验证」降级重测的原因。
   改用环境变量后三个目标共用同一个口径，不必各记各的旗标位置。
-  **2026-12-08 端到端真跑通**（`KB_STACK_PREFIX=kbw make up-local SVC="mysql redis"`，
-  凭据走临时环境变量注入，不读 `.env`）：两容器 `Up (healthy)`；容器内
-  `@@global.time_zone='+00:00'`、`@@session.time_zone='+00:00'`、`NOW(6)=UTC_TIMESTAMP(6)` 为 1、
-  `utf8mb4` / `utf8mb4_0900_ai_ci`；照这套连上去 `make migrate` 真建出 0001 + 0002，
-  `alembic check` 报 `No new upgrade operations detected`，`information_schema` 出行
-  22 张表（21 模型表 + `alembic_version`），与 `.claude/rules/migrations.md` 那节记的数**逐字对上**。
-  仍未证的：rustfs 服务本身（复用的是并行轨道已在跑的 `kb-rustfs`，端口 9000/9001 只有一个宿主位置），
-  以及「拿 `.env` 里的真凭据起整套」——本轮的口令是临时造的，只证明编排与迁移通路，
-  不证明运维那份 `.env` 与卷里已初始化的账号一致。用完 `down -v --remove-orphans` 清干净，
-  未触碰 `kb-mysql-claim` / `kb-rustfs`。
+  - 这批带日期的容器/库读数在 `docs/progress/rules-readings/environment.md`「2026-12-08 端到端真跑通的容器与迁移读数」一节（2026-12-20 外迁）。
+
   **写 override 文件时的一个坑**：compose v2 对 `ports` 是**追加**而不是替换（实测渲染出
   `3306` 与临时端口同时存在），要顶掉基础文件的映射必须用 `ports: !override`；
   `environment` 这类映射才是按键合并。入库那份 `docker/mirror.override.yml` **只换镜像**，
@@ -147,12 +139,7 @@ paths:
   `docker/milvus.yml` 的三个宿主端口与网络名因此改成了带默认值的旋钮，默认值按字面钉在
   `tests/test_compose_env.py::test_milvus_stack_knobs_default_to_the_original_ports_and_network`
   （改默认值没有任何运行时检查会发现，同主栈那条一个道理）。
-  **`down-local-stack` 的删卷那一步炸过一次 127，且是「`make -n` 全绿、真跑才炸」的老形状**：
-  写成 `echo $vols | xargs $(LOCAL_DOCKER_ENV) docker volume rm` 时，xargs 把第一个词
-  `DOCKER_CONFIG=/tmp/dockcfg` 当程序名去 exec（env 赋值前缀是 shell 语法，xargs 不解析），报
-  `No such file or directory` 退 127——而它前面两个 project 的 down **已经成功**，所以症状是
-  「容器网络都没了，卷静默留着」。改成把两个变量挂在 `xargs` 自己身上（由它继承给 docker）。
-  幂等两条也真跑过：连跑两次 down 无错；不存在的 prefix 跑 down 退 0 并打印「隔离栈 … 无遗留卷」。
+  - 这批带日期的容器/库读数在 `docs/progress/rules-readings/environment.md`「down-local-stack 删卷退 127 那次事故与幂等复跑读数」一节（2026-12-20 外迁）。
 - **但 down 读的也是同一份插值环境，2026-12-13 的最终拆栈就是从这里炸出两条**（主栈与 `kbrj_*`
   全程没动，坏的都是隔离栈自己的收尾）：(a) `docker-compose.yml` 与 `milvus.yml` 的凭据是 `${X:?set in .env}`，
   而 **`down` 同样要插值**——不 source 起栈时那份凭据文件就跑不通：两个 project 的 down 各退 1，
@@ -267,13 +254,9 @@ Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子�
 `0007_auth_session`，差六枚。**这类「落后 N 枚」的计数句在本仓一律换成版本号 + 判据**
 （判据 `ls migrations/versions/*.py | wc -l`），因为它每加一枚迁移就静默变旧一格，而没有任何闸读它。
 
-**主栈在册库清单（2026-12-19 P8 第一轮格 7 现量）**。`CLAUDE.md` 现状段那句「判据与逐库
-`alembic_version` 在 `rules/environment.md`」到这里才有兑现处——**它指向的那节内容此前不存在**。
-现量按三条关键词分别数（补入前）：`grep -c "业务库"` → 0，`grep -c "show databases"` → 0，
-`grep -c "alembic_version"` → 1（同批另数 `kb_p7r2` / `kb_p7r3` / `kb_p7r4` / `version_num` 皆 0），
-而那唯一一处讲的是一次容量核对
-（「22 张表 = 21 模型表 + `alembic_version`」），与「哪几枚库在册、各自到哪一版」毫无关系。
-**这条指针是假指针而不是旧读数**：CLAUDE.md 那句话从写下起就没有兑现方，所以它不是「过期」，是「从未成立」。
+- 这批带日期的容器/库读数在 `docs/progress/rules-readings/environment.md`「主栈在册库清单补入前的 grep 现量」一节（2026-12-20 外迁）。
+
+**主栈在册库清单与逐库版本判据**
 
 - 库名判据（只回库名与版本号，口令留在容器环境里不外流；容器寻址按上文 `-H` 那一条）：
 

@@ -191,11 +191,10 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
   **真库那格照样绿**（紧跟的 UPDATE 自己在同一批行上取 X 锁，事务内不可区分），
   所以这一句只能由 AST 闸 `test_the_candidate_read_is_locked_in_the_source` 钉。
   **别拿「真库第 4 格绿」读成「那句锁有行为证据」**——它与 `removal.py` 的锁序归因同批收窄。
-  **两遍谓词的分工有量了**（2026-12-15 步 AD，`docs/progress/p6-round5.md` 的变异表）：
-  摘**候选 SELECT 侧**的 `status == PENDING` ⇒ `test_workers_discard.py` **7 failed**（五种终态
-  参数化那一发在内）；摘**UPDATE 侧**同一条件 ⇒ **只 1 failed**，且那是 SQL 形状断言不是行为用例。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/workers.md`「两遍谓词的分工有量了（2026-12-15 步 AD 的变异表）」一节（2026-12-20 外迁）。
   所以 docstring 那句「第二遍是安全网」是**真的弱**——它今天只由形状作证，「候选读与 UPDATE 之间
   被别处领走」这一支在两档都没量到（同上一段 AC-M1 那族）。别把两遍读成互为备份的等价闸门。
+  （两遍各自落在哪几枚变异上，逐发数在 `docs/progress/rules-readings/workers.md`「两遍谓词的分工有量了」一节）
 - 四条都不碰 `DocumentVersion.status`：作业与版本是两个主体的状态，联动要一个新的降级码
   （见下「未收口」）。
 
@@ -363,13 +362,7 @@ MySQL 8.4，`RUN_INTEGRATION=1` 全文件 **15 passed**），所以那一条的�
 跑不起来（实测等满 busy timeout 报 `database is locked`，同上面心跳那一段）。真 MySQL 上「谓词实际
 挡住哪几档」「别的事务能否落进这个窗口」都还没拿到读数。
 
-11 发变异（2026-12-12 本机，clean `__pycache__` 下逐发单点改动后跑 `tests/test_workers_parse.py`
-46 条）**全部被杀，零存活**：摘 status 谓词 → 1 红；摘 tenant 谓词 → 1 红；两条摘要互换 → 19 红；
-窄读去 `cast` → 1 红（红话正是 `sqltypes.py` 那句裸 `LookupError`，M3 是这条口径最硬的存在证明）；
-摘入口判定 → 3 红；`.values` 里顺手推 status → 20 红；摘回读两条否决 → 2 红（各一条，一一对应）；
-位置列只判 None → 6 红（空白参数化那六条）；摘重解析痕 → 2 红；少写 `ir_bucket` → 4 红；判档挪到
-读字节之后 → 5 红。**最后两发的红话值得留意**：`ir_bucket` 少写那列同时让桶名注入与摘要对账三条
-跟着红——说明那几族用例其实是从「桶名与指纹自洽」这一个前提推的，拆不出更细的排查方向。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/workers.md`「PARSE 的 11 发变异逐发红话（2026-12-12 本机，clean `__pycache__`）」一节（2026-12-20 外迁）。
 
 ### CHUNK 推一档、排下一跳，并把块写成不可见（`workers/hop_chunk.py:build_chunk_handler`）
 
@@ -439,12 +432,8 @@ version 的列，CHUNK 写的是 `chunk` 表的行）。链路上半截「谁写
 出现在绑定参数里），两条否决靠 `moved_under_the_write` 在同连接同事务注入——**窗口真、来源假**，
 SQLite 的库级写锁让第二种来源结构上跑不起来（同上面心跳那一段的实测结论）。
 
-16 发变异（2026-12-12 本机，暖 `__pycache__`，逐发单点改 `hop_chunk.py` 后跑
-`tests/test_workers_chunk.py` 48 条）：**首跑杀 15、存活 1，补断言后 16/16 全杀**。逐发数：
-摘 status 谓词 1、摘档位回读 1、`is_active` 写 True 2、attempt 写死第一轮 2、两支否决 reason 合并 1、
-内部自拼 `ChunkConfig()` 2、摘空计划闸 2、空计划顶用 `chunk_unstorable` 的码 2、快照计数改常量 1、
-两族痕共用 reason 1、推档目标改 `READY` 26、脏枚举不判 1、IR 四列少验 `ir_size_bytes` 1、
-留痕改 early-return 1、推档 UPDATE 顺手多写 `indexed_at` 1、排下一跳挪到推档之前 0（见上第 7 条）。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/workers.md`「CHUNK 的 16 发变异逐发数（2026-12-12 本机，暖 `__pycache__`）」一节（2026-12-20 外迁）。
+
 脚本的替换式**不唯一或未命中即中止**，不静默跳过（一次跨行断词没命中就是靠这条发现的）。
 
 **那三件 CHUNK 的真库事 2026-12-14 步 U 已量**（`tests/test_ingest_hop_race_mysql.py`），逐条读数与
@@ -523,9 +512,8 @@ M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互�
   真红杀掉。下一轮的脚本要把「有 failed」与「collect error」分成两类——**一个只报「杀了几个」的
   脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
 
-Lite 端到端只加了一条（`tests/test_mainline_lite.py::test_activating_a_version_is_what_makes_the_index_citable`）：
-真排队 → 真领取 → 真 handler 之后，MySQL 两列变了、**索引行逐字节不变**、同事务排出的一条
-ACL_RECOMPUTE 被领到并判 `ALREADY_CURRENT`、引用闸从「全部 `VERSION_INACTIVE` 摘掉」翻成「本版可引」。
+- 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/workers.md`「Lite 端到端那一发的读数（test_activating_a_version_is_what_makes_the_index_citable）」一节（2026-12-20 外迁）。
+
 没有走 `_ask` / ChatStub：`rerank_top_n` 截断叠加 Lite 同分让「哪个版本活下来」不确定，所以复用同一次
 召回的 `hits` 直接调 `load_citations`，两次输入完全相同、只有 MySQL 变。
 

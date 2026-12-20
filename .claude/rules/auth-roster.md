@@ -80,8 +80,7 @@ paths:
   `grep -rn "disable_user" src/` 现量 0），停权是那一发 PUT 的一档状态而不是独立端点；
   ②`revoke_all_active_for_user` **已交付**（`services/auth/sessions.py` 里真有那枚 def），
   唯一生产调用方就是上面那一支，按档位映射 `revoke_reason`。
-  上面那两句在 B' 当天是史实，读成今天是假话——**「不交付」的理由（没有调用方）恰好是被 B'
-  自己点名的那笔债被 C' 销掉的过程**，别把它读成 B' 判断错。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「「B' 当天那两句是史实，读成今天是假话」的沿革注」一节（2026-12-20 外迁）。
 - **Cookie 五格属性里两格不可关**：`HttpOnly` 与 `SameSite=Lax`（关掉任何一格都让本节的 CSRF
   口径失去意义）；`Secure` 由 `auth_cookie_secure` **可关**，默认 True，唯一的合法关闭理由是
   本机 http 冒烟。`Path=/`、`Max-Age=ttl`。**没加 `__Host-` 前缀**——它在 http 下被浏览器直接丢掉，
@@ -108,12 +107,10 @@ paths:
   （`logout` / `departed` / `disabled`），**不新建 ENUM**——新枚举列会进 A'-1b 那三条有序链闸的射程
   且只能末尾追加，这一格不值得为三个字符串扩比对面。
 - **用户名大小写折叠：那条唯一键在 MySQL 上不分大小写，两侧 `func.lower()` 是必需的。**
-  2026-12-16 在 `kb_p7r3`（MySQL 8.4.13.1）现量：`alice` 之后建 `ALICE` ⇒ **1062**，
-  撞 `uq_user_tenant_username`；`user.username` 的 collation 是 `utf8mb4_0900_ai_ci`。
-  **这条读数是判掉 §「加不加 `LOWER()`」的依据**：SQLite 区分大小写，把两处 `func.lower()` 删掉
-  替身级**照样全绿**——只有真库能告诉你是「两个人共用一个账号」还是「两个账号」。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「2026-12-16 在 kb_p7r3 的现量（1062 那格）与判 `LOWER()` 的依据」一节（2026-12-20 外迁）。
   同一族的第二条真库读数：`_read_user("alice   ")` 回 None（`utf8mb4_0900_ai_ci` 是 **NO PAD** 族，
   尾部空格参与比较）⇒ 登录侧那句 `strip()` 是**承重**的，不是整洁。
+  （第一条读数在 `docs/progress/rules-readings/auth-roster.md`「2026-12-16 在 kb_p7r3 的现量（1062 那格）与判 `LOWER()` 的依据」一节）
   **已知且接受的代价**：谓词写成 `LOWER(username) = LOWER(%s)` 之后
   `uq_user_tenant_username` 的**第二段用不上**，索引退化成「按 `tenant_id` 前缀扫该租户的用户」。
   登录是低 QPS 端点，而同一发请求里那 0.074s 的 scrypt 比一次租户内索引扫描贵几个量级——
@@ -132,11 +129,7 @@ paths:
   全 401、`is_permanent` 一律 False**，`csrf_check_failed` 与 `session_expired` 分开是刻意的——
   前者说「凭据的一半不对」，修复动作是「重取令牌」；后者说「没有凭据」，修复动作是「重新登录」
   （`core/errors.py` 那条「401 里也要按修复动作分码」的口径，与 401/403 不合并同族）。
-  **变异复验 T1（2026-12-16）**：单独把 `_require_csrf` 挪到 `revoke_session` 之后，
-  `tests/test_api_auth.py` **全绿**——CSRF 那一支走 `raise`，回滚使那次撤销从未落库，
-  症状被另一条机制盖住了。要让它现形必须**同时**把 `except` 里的 `rollback()` 改成 `commit()`
-  （两点变异），红才落在 CSRF 那一族四档全部。**这条读数的用处不是「测试不够」，
-  而是写下「这一族的正确性由两件事共同撑着，单点变异测不到它」**。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「登出 CSRF 次序的变异复验 T1（2026-12-16）」一节（2026-12-20 外迁）。
 - **加一枚错误码的连带，与「加一枚端点的连带」是两条轴，别并进同一张清单。**
   本格新增四枚 `UnauthorizedError` 子类。
   **计划写在 §4 的那句「必红」是预判错**（与 A'-2 那个「预判会红而实际不红」的 whoami 闸同族）：
@@ -149,22 +142,7 @@ paths:
   （401 + 非永久 + 挂在 `UnauthorizedError` 之下，三件一起钉，少钉任何一件都会静默漂）。
   永久名单**不加**——这四枚不产生作业，`workers/settle.py:abandon` 永远看不到它们；
   这一句写进了那条用例的注释，因为「为什么不进名单」比「为什么不红」更容易被后人重问。
-  端点那七件的落点：docs 小节 + 成功码行 ✓、文首「已交付」改口 ✓、文末「本轮未交付」改口 ✓（那句
-  原本写着「自建登录属 P7」，兑现方换成本轮）、`_CALLS` 补两发 ✓、夹具补 seed ✓、
-  删掉那句 `RequestMeta` 零消费者的在册欠账 ✓（`api/auth.py` 是 `audit_columns()` 今天唯一生产调用方，
-  判据 `grep -rn audit_columns src/`）、错误码表**这次是只补不删** ✓——四枚是本轮新建的类，
-  此前不在「今天不可达」表里，与「码早就声明过、这轮才有端点走到它」那种搬行（`conflict` 一族）
-  是两种情形，别混读成一个模板。
-  **顺带量到那张清单自己的沿革算不通**（在册不修，修它要考古步 AA/AB 的每一件落在哪）：
-  那句「步 W 记的是五件，步 AA / AB 各加两件，步 AC 加三件」按加法给 5+4+3=**12**，
-  而 `rules/http-entry.md` 里它下面「现在逐件列」的清单是**七件**（判据
-  `awk '/加一枚端点的连带必改今天走的是七件/,/计数句不再是其中一件/' .claude/rules/http-entry.md | grep -c '^  [0-9]\.'`）——
-  差的五件（读端不设闸、越界 id 两方言、`_FROZEN_KINDS` 守卫、永久名单第三处、`rules/http-entry.md` 那句「没做的事」）
-  在沿革句的括号里点过名，却从未落到清单上。**这正好是该清单那句「没有任何一道门禁发现它变短或变长」的实证**。
-  **后半句在 2026-12-17 步 F' 被裁为「不该列」而不是「漏列」**：那五件里三件是那一轮的判定、
-  一件属另一条轴（加一枚错误码的连带）、一件是清单第三件的同义重复——补进去等于给下一位交付端点的人
-  派三件并不存在的工作。裁决写在 `rules/http-entry.md`「沿革那笔加法不成立」那一节，清单保持**七件**；
-  那一节同时把上面这条区间式判据换成旗标式（**换法不改今日读数，仍 7**——坏法要等起点句长出第二处才显形）。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「步 B' 的端点那七件落点与七件清单的沿革算账」一节（2026-12-20 外迁）。
 - **`_CALLS` 那两发的夹具接函数而不是字面 raw token**（`tests/test_api_docs.py`）：
   会话列落库的是摘要，字面 token 会让「文档对拍」变成对一个库里不存在的值的对拍，
   且哪天熵源换了它照样绿。夹具把 raw 经 `token_digest` 之后再进表，红才落在契约上。
@@ -211,8 +189,7 @@ paths:
 本节只写跨层的那一面**（三处各管一层，别互相抄——步 AA/AB/AC 立的分界）。
 
 - **成功码恒 200，本模块不出现 201**。现量：`grep -rn "status_code" src/kb/api/` 只有 `health.py` 一处。
-  （2026-12-16 交付前复核：本模块 docstring 原先那句「只有 `health.py` 写过 `status_code`」
-  让这条 grep **抓到它自己要排除的东西**——判据自污染，同规矩 25 那族。改成「写过响应状态码」。）
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「成功码 grep 的交付前复核（判据自污染，2026-12-16）」一节（2026-12-20 外迁）。
   理由不是「保持一致」而是幂等语义：`created` 与 `already`、`replaced` 与 `unchanged`
   对客户端的下一步动作是同一件事，分到 201/200 会让重放的客户端必须写两个分支。
 - **`PUT /v1/users/{user_id}` 的 `role` 与 `status` 是必填体字段，没有默认值**——
@@ -301,9 +278,7 @@ paths:
   （它们活在那枚一次性 CLI 的 stderr 里）。于是这条 grep 从 D' 起**不再等价于「对外 reason 清单」**，
   按它数对外枚数会多数两枚；要量对外那一族得再减 `seed.py`
   （判据 `grep -rn '"reason": "' src/kb/services/roster/*.py --exclude=seed.py` 现量 5）。
-  **第四枚是交付前复核补的，不是原设计**：归属替换原先在「回读说边没了」时只记一条 warning
-  并回 200——那是规矩 12 的反面（回读都读了却不判定），症状是「端点说 replaced 而库里那条边不存在」，
-  且 receipt 的 `removed` 集合会被外租户脏行污染（`_rows` 原先不过滤 `Department.tenant_id`）。
+  - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/auth-roster.md`「第四枚 reason 码是交付前复核补的，不是原设计」一节（2026-12-20 外迁）。
   两支分开是有意的：回读回答「炸的是不是我们预期的那条约束」，集合差回答「最终形状对不对」，
   前者挡 `IntegrityError` 把外键/非空冒充成唯一键（`_edge_row_present` 认不出就原样上抛换 500），
   后者挡「约束没撞但边就是没了」。canonical 在 `services/roster/memberships.py` 口径六。
