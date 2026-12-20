@@ -202,7 +202,45 @@ evaluation 40 / migrations 29 / vectorstore 29 / parsing 24 / acl 21 / indexing 
 chunking 14 / ingest 14 / web 9 / environment 3。
 复扫：146 条 paths 逐条 `git ls-files` 对拍，**死路径 0 条**。
 
+### 格 7（`http-entry.md` 整节切出 `auth-roster.md`）
+
+原编号格 11，按格 6 末段那句「先拆再瘦」提到外迁之前执行。**切的是两节**：「自建登录与服务端会话」
+＋「名册写端一族」，合 303 行 / 17,759 字符。判据就是格 6 那一发现量：`http-entry.md` 被 93 个代码
+文件命中而它有 89,891 字符，而其中身份那一族（`services/roster/**`、`core/credentials.py`、六族测试）
+与信封/进程入口的命中面几乎不重叠——**同一份文字同时为「改一个 HTTP 信封」和「改一条名册校验」收款**。
+
+- 新文件 `.claude/rules/auth-roster.md`：18,551 字符 / 329 行 / 14 条 paths / 射程 30（`src/tests/migrations`
+  三棵树口径）。正文**逐字**搬运：与备份对拍，303 行里只差 **3 行**，且那三行全是文件指代
+  （「本文件那句」→`rules/http-entry.md`、「同文件…那一节」→ 点名、「而它下面」→ 补上文件名）——
+  搬运不改判据，判据 `python3` 逐行 difflib 对拍（`/tmp/he-orig` 解出的备份 vs 现版），差异行已逐条列在本册。
+- `http-entry.md`：89,891 → **72,148 字符**，1,543 → 1,237 行，paths 摘掉已交出去的 10 条（余 15 条），
+  射程 93 → **67**。删除处留一段六行位置说明（分界句仍是原来那句：本文件管「怎么进来、错了怎么回」，
+  auth-roster 管「这个人是谁」，acl 管「他能看什么」），不让读者以为那两节被删了。
+- 指代同步改了五处：`http-entry.md` 内两处「见下面」；`acl.md` 两处（「名册写端一族」「自建登录与服务端
+  会话」）；`CLAUDE.md` 规矩 2 那句 canonical 指针 + 口令复杂度那条判据；并在 `CLAUDE.md` 索引表**新增一行**
+  （`services/{auth,roster}/`、`core/credentials.py`、`api/{auth,roster}.py` → `rules/auth-roster.md`）。
+  全仓复扫 `grep -rn '自建登录\|名册写端一族'` 确认没有留下指向 `http-entry.md` 的活指针。
+- **按次注入成本重算**（同一 454 文件集、同一脚本）：平均 **36,152 → 29,611 字符**（≈ −4.4k token/次），
+  中位 26,780 → 24,391，最坏 121,603 → **103,860**（仍是 `src/kb/processes/worker.py`）。
+  单格最狠的读数：改 `src/kb/services/roster/users.py` 或 `tests/test_roster_flow.py` 注入
+  **89,891 → 18,551 字符**（−71,340）；改 `src/kb/api/auth.py` 反向多付 808 字符（90,699），因为两份
+  现在都命中它——**这是刻意的双层，不是漏摘**。
+- 全库现状：**16 份 / 363,984 字符 / paths 条目 150 条 / 死路径 0**。条目数从 146 起算（格 6 收尾）
+  加 14 减 10；判据是 `python3` 逐份 `yaml.safe_load` 取 `paths` 求和。**别用
+  `grep -c '  - "'` 数它**——那会把正文里同缩进的破折号条目算进来，现量同一条管道给 158，
+  差的八条全在 `---` 之后的散文里（本册「计数句必须带判据」那条又多一发实证）。
+  死路径判据把 `git ls-files` **全量**当分母：`Makefile`、`.env.example`、`uv.lock`、
+  `.python-version` 都是真文件，只按代码后缀筛会误报四条死路径。
+
 ## 3 未验与在册
+
+- **`auth-roster.md` 是否真按 `paths` 加载，本会话不可自证**：新文件的注入行为只能由**下一个新会话**
+  读到 `.claude/rules/*.md` 时是否带上它来确认（同格 2 那句销账条件）。已证的只有形状：首字节 `---\n`、
+  `yaml.safe_load` 解出 14 条、每条对 `git ls-files` 全量都有命中。若加载器其实只看目录而忽略 `paths`，
+  这一格（以及前面所有收窄）省的都不是注入量而是行数——**在册未验，不当已交付**。
+- 切出**没有**解掉格 6 末登记的那条根因的另一半：`http-entry.md` 的 paths 仍含 `docs/api.md`，
+  而规矩 20 要求每个端点改动都同步它 ⇒ 改一份 130,264 字符的文档仍注入 `http-entry.md` 1,237 行。
+  这一格把它从 1,543 行降到 1,237 行，**没有把它从文档通路上摘掉**（摘不摘属独立裁决，理由见那条）。
 
 - 两处**代码注释里带着已被否证的口径**，本册射程外（不动业务代码与用例），在此点名待后续一格：
   `tests/test_documents_flow_server.py` 的 `_MODEL` 注释仍写「生产默认值在当前凭据恒回 403」

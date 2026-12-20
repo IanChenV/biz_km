@@ -27,6 +27,7 @@
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
 | `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
+| `services/auth/`、`services/roster/`、`core/credentials.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、名册写端与冷启动 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
 | `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、composable 的 ref 在模板里不脱壳、控件值域边界 |
@@ -91,7 +92,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
    随机值的像）。冷启动形状：`make bootstrap` 是一个**显式动作**，不在启动期自动发生、不给
    环境变量后门，它同时写下 `tenant` 那唯一一行（判据 `grep -rn "bootstrap" src/kb/core/config.py` → 0）。
    现量、判据与沿革的 canonical：`rules/acl.md`「ACL 判定只有一处（口径与范围）」「名册写端不派发」
-   两节；登录与会话口径在 `rules/http-entry.md`「自建登录与服务端会话」一节。
+   两节；登录与会话口径在 `rules/auth-roster.md`「自建登录与服务端会话」一节。
 
 3. 链路：导入 → parsing（结构化 IR）→ chunking → indexing；查询 → retrieval（dense+BM25→RRF→rerank）
    → generation（引用 + 拒答）。分块只看 IR，不碰原始文件。
@@ -296,7 +297,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **限流零机制**：登录端点每次付 0.074s scrypt（本机数，生产机未量）。本轮只写死「界面与进程不得
   直接暴露公网」这句话，**它是未验项而不是「已缓解」**。
 - **口令复杂度/字典/复用检查零机制**：长度那一半有（`core/credentials.password_length_issue` 全仓
-  唯一），复杂度没有。按词族扫会抓到自己的否认句，要按结构扫（判据见 `rules/http-entry.md`）。
+  唯一），复杂度没有。按词族扫会抓到自己的否认句，要按结构扫（判据见 `rules/auth-roster.md`）。
 - **名册缺改写与删除通路**：用户能建能改，部门**只能建**（`services/roster/departments.py` 只有
   `create_department` / `list_departments`，没有 `PUT /v1/departments/{id}`）；两族都不能删。
   降档/复权也没有通路——最后一个现役超管被误停的下场仍是手工写库恢复（预防在 `users.py` 口径八）。
