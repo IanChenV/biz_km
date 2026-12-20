@@ -632,6 +632,10 @@ migrations 2 / workers 1 / http-entry 1，其中带小节名的 5 条由 `pointe
 | 自动记忆索引 `MEMORY.md` | 1,216 字符 / ≈0.6k | 同左 |
 | **合计** | ≈**53.8k token** | ≈**23.6k token（−56.1%）** |
 
+**本表的「优化后」是阶段五收口现场，不是文件末态**：阶段六（用户追加裁定）又动了用户级两件——
+`rules/hooks.md` 口径重写（+1,198 字符，同族无条件）与 `rules/common/` 十份转按路径。最新无条件
+集读数写在 §6 格 13 末表，本表不回填（它是 4.1/4.3 那一套对照的分母）。
+
 **口径注（一条自曝）**：本表 token 列统一用「`ord(c) > 0x2E7F` 记 1、其余 0.28」。格 10 那张表沿抄了
 §0 审计当时的估算值（48 份记 26.8k、1 份记 13.9k），而 §0 的 CJK 类边界比本表窄——所以同一棵树在本
 册里有两个估算数（优化前 52.1k 与 53.8k，差 1.7k）。**降幅比值本身稳定**（−54.7% vs −56.1%），
@@ -704,3 +708,103 @@ migrations 2 / workers 1 / http-entry 1，其中带小节名的 5 条由 `pointe
   的削减**。如果后续判定「token 优先于覆盖」，回退形状是现成的——把格 6 新加的 84 条 paths 条目
   按文件撤回去（判据 `python3 docs/progress/tools/rules-slim/injection_cost.py /tmp/rules-backup-2026-12-20/project`
   直接给出撤后读数），但那样 §0 那 132 个盲区文件会重新变回零命中。
+
+## 6 阶段六：用户追加裁定「真建钩子 + common 十份转 paths」
+
+裁定原文（2026-12-20，紧接阶段五报告之后）：**「真建钩子,common/十份转 paths」**。
+
+这一发当场否证了本册 4.6 给的第一条低风险路线。4.6 写的是：用户级两处「声称有机器闸而实盘无」应
+**改文档承认不在场**（把 `rules/hooks.md` 那三节改写成「处方（未启用）」），因为改文档比建钩子便宜。
+用户选的是反方向——**让机器闸真在场，而不是让文档改口说它不在场**。两类修法成本差一个量级
+（改文档约百字符，建钩子要动 `settings.json` 与一份第三方脚本），所以这不是「哪个更容易」的选择，
+是对「文档失实到什么程度必须用代码偿还」的裁定。本册的立项理由正是「活文档里写着机器闸、实盘没有」，
+而收口方式由用户拍成了「补实盘」。
+
+### 格 12：八枚钩子真接进 `~/.claude/settings.json`
+
+**先量后写（三件现场事实，决定了形状）**：
+
+1. 八枚脚本**本来就都在** `~/.claude/scripts/hooks/`（ECC 发行件 43 份之一族），缺的只是接线——
+   判据：接线前 `python3 -c "import json,pathlib; print('hooks' in json.loads((pathlib.Path.home()/'.claude/settings.json').read_text()))"` → `False`。
+2. 本机 **prettier / zed / tmux 三样都未安装**（`command -v` 各 0 行）——这直接决定了 `rules/hooks.md`
+   原文那三句里「打开 Zed 审查」不可能发生，也决定了格式化钩子在本仓零动作。
+3. 发行件的 `bash-hook-dispatcher.js` 按 `ECC_HOOK_PROFILE` 门控，默认 `standard` 档**静默跳过**
+   tmux 与 git-push 两枚（两枚在 `hooks.json` 里标 `strict`）。⇒ **八枚一律直连 settings，不经
+   dispatcher**：走 dispatcher 会造出「配置在场、实盘被门控跳过」的新一处声称与实盘不符，
+   正是本格要消灭的形状。
+
+**交出三件**：
+
+- `~/.claude/settings.json` 顶层新增 `hooks`：PreToolUse 3 / PostToolUse 4 / Stop 1。写入由
+  `docs/progress/tools/rules-slim/wire_user_hooks.py` 完成——**不手改 JSON**（该文件含明文 token
+  与六个环境键，手改的代价是抄漏一个）。脚本只做三件事：构造新 dict（不就绪修改）、写临时件后
+  回读逐键比对、丢键/被改/缺脚本三者任一即拒绝落盘。实测：首跑「已写入 hooks：8 条 / 3 个事件 /
+  原有 6 键，现 7 键，丢 0，改动 0」，复跑「无变化」，且 `原六键逐字节等值: True`。
+- `~/.claude/scripts/hooks/post-bash-pr-created.js` 一处**本地补丁**（改第三方发行件，故单列）：
+  原实现只读 `input.tool_output?.output`，而原生 PostToolUse 给的是 `tool_response`——直连 settings
+  时永远拿空串，即「接进来也是 no-op」。补丁三种形状都认。
+- `~/.claude/rules/hooks.md` 口径重写：969 → **2,167 字符（+1,198）**，三句失实改成八行实测表 +
+  一条覆盖全表的事实。
+
+**备份与回退**：`~/.claude/backups/settings.json.2026-12-20.bak`（2,281 字符，写盘前逐字符核对与
+原文件一致）；rules 树本体仍在 `~/.claude/rules-backup-user-2026-12-20.tar.gz`（本册格 1 那份，未动）。
+回退一条命令：`cp ~/.claude/backups/settings.json.2026-12-20.bak ~/.claude/settings.json`。
+
+#### 逐枚行为读数（`probe_user_hooks.py`，喂原生 schema 的 stdin，8/8 退 0）
+
+| 脚本 | 靶 | 实测 |
+|---|---|---|
+| tmux-reminder | `make test` | 退 0，stderr `[Hook] Consider running in tmux...`，**不阻断** |
+| git-push-reminder | `git push -u origin main` | 退 0，stderr 自陈 `Continuing with push (reminder only)`，不调任何编辑器 |
+| doc-file-warning | 工程外 `NOTES.md` / 本册台账 | 前者警告 True，后者静默 True（名单 + 结构目录白名单） |
+| pr-created | `gh pr create` + `tool_response.stdout` 含 PR URL | URL 命中 True；喂 ECC 的 `tool_output.output` 也命中 True（两形状兼容，即补丁的回归位） |
+| post-edit-format | 无格式化器配置的 `.ts` | 退 0，**源文件字节未变**，stdin 原样透传 |
+| post-edit-typecheck | 不存在的 `.tsx` | 退 0，stderr 空（不抛非零） |
+| console-warn | 含 `console.log` 的 `.ts` | 退 0，stderr 含文件名 + 行号 + **该行源码原文**（见下方风险） |
+| check-console-log | 临时 git 仓内改动的 `d.ts` / 非仓目录 | 仓内报文件 True，非仓静默 True |
+
+**落盘总查**：按本次运行窗口归因，`~/.claude` 下除宿主自写路径外**零新建/零改写**。
+
+#### 真会话触发证明（不是「配置在场」，是「跑起来了」）
+
+单跑脚本正确仍不等于宿主会调它。装一枚临时 canary（把真 payload 追加到日志）跑嵌套会话
+`claude -p ... --output-format stream-json --include-hook-events`，抓完即摘（摘后 `--check` 报「无变化」）：
+
+- **`hook_started` 13 / `hook_response` 13**，分布 PreToolUse:Bash 3、PostToolUse:Bash 2、
+  PreToolUse:Write 2、PostToolUse:Write 4、Stop 2 —— 与「8 枚直连 + 5 次 canary」一一对上，
+  证明 matcher 与事件挂载都生效。
+- **原生 payload 字段实盘形状**：PreToolUse 键集含 `tool_input/tool_name/permission_mode/effort/
+  prompt_id/stop_hook_active(仅 Stop)` 等；**Bash 的 `tool_response` 键 = `stdout / stderr /
+  interrupted / isImage / noOutputExpected`**；**Write 的 `tool_response` 键 = `content / filePath /
+  originalFile / structuredPatch / type / userModified`，没有 stdout**。
+- **警告到不了模型**：模型侧 tool_result 里 `[Hook]` 出现 **0 次**；同一句 console.log 警告只在
+  `--include-hook-events` 的 `hook_response.output` 里出现 1 次。⇒ 这八枚是提示件不是闸，
+  「配了钩子」不等于「模型会因此改行为」。
+
+#### 两处额外代价读数（接线是否划算）
+
+- **typecheck 真跑而非空转**：本仓 `frontend/src/main.ts` 上 1.0s、无输出（该 tree clean，底层
+  `npx tsc --noEmit` 本体 0.53s）；另在隔离小工程故意写错类型 ⇒ stderr 报
+  `bad.ts(1,14): error TS2322`、1.6s、退 0。脚本自带 30s 内部上限，我给 settings 的是 60s。
+- **format 在本仓零动作**：`frontend/package.json` 无 prettier/biome/dprint，也无配置文件。
+  **但这是用户级钩子**——换到装了 prettier 的仓，它会在每次 JS/TS 编辑后**改写源文件**。
+
+#### 本轮被现量否证的句子（五句，其中三句是文档原文、两句是我自己写的）
+
+1. `rules/hooks.md`「在推送之前打开 Zed 进行代码审查」——脚本不调 zed，本机也没装；它自陈 reminder only。
+2. `rules/hooks.md`「拦截不必要的 .md/.txt 文件创建」——**不拦截**（退 0），判据是九个文件名命中 +
+   结构目录白名单，是名单匹配不是内容判断。
+3. `rules/hooks.md`「记录 PR URL 和 GitHub Actions 状态」——不落盘、不查 Actions，只打印一行提示。
+4. **我自己这一格写的落盘观察**：首版打印「telemetry 目录现状：2 个文件」，被读成钩子副作用——
+   那两枚是 Claude Code 11 月的 failed-event 落盘（mtime 在场即证），且八枚脚本 `grep -rln telemetry`
+   零命中。**存在性不等于因果**，已改成按运行时间窗归因，改后同一格报「零落盘」。
+5. **我在补丁注释里写的**「原生 Claude Code 的 PostToolUse 在 Bash 下为 `{stdout, stderr, ...}`」——
+   字段名对，但当时是**推断**；本轮 canary 才拿到五枚真实键集（见上）。注释现在有据可查。
+
+#### 未验证（不留成「已缓解」）
+
+- **交互式 TUI 下人是否看得见 stderr 警告**：未量，只量了 headless（`-p`）那一档。
+- 八枚在真长会话里的**累计时延**：未量（单发 typecheck 1.0–1.6s 已知，format 无配置时零成本）。
+- **console-warn 会把源码原文打进日志与 stream**：含密钥的改动上这是泄露面，本轮只登记不处置。
+- 限流、口令复杂度、名册改写/删除三族在册项**本格一个都没动**。
+- 跨项目形状（装了 prettier / 有 CI 格式化闸的仓）下 format 钩子与既有流程是否打架：未在任何那种仓跑过。
