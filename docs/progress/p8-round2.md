@@ -9,7 +9,10 @@
 >   格 3 是「MCP 最小真通路」那一格（只到进程级，见格 3 §5）；格 4 两节是「`audit_log` 读端 +
 >   工具轨迹可见性」的**前两格**（闸与读端，**2026-12-20 回填**，见格 4 抬头）；
 >   格 5-A 交该项的 HTTP 读端面（两枚只读端点 + 75 格替身级用例 + 文档与 rules 同步，2026-12-20），
->   **该项整项仍未收口**——剩格 5-B 界面那一格，且它不是 roadmap 6a（MCP 管理端是另一格）
+>   格 5-B 交审计账的界面两面（八面里的第八面，同日）；格 6 交该项读端的**真 MySQL 一档**
+>   （17 发 + `reads.py` 三处 docstring 回填，**零行为改动**，同日）——
+>   **该项整项仍未收口**：真浏览器与真进程栈两档仍欠，且问答面至今没有通向轨迹页的入口
+>   （格 6 不是 roadmap 6a，MCP 管理端是另一格）
 > - 状态词表与「一轮一份」的口径：`docs/progress.md` 的「状态词」小节
 >
 > **开册时不排后续格的顺序**：阶段 2 余下几格的前置（哪些旋钮进 `Settings`、限流与口令复杂度是否
@@ -1281,3 +1284,186 @@ $ uv run pytest -q            # = make test；不带 --cov；范围 = 全库
 `原 178 / 现 230 / 移出段 57`，因为上一段那次就地修注释又添了一行）。
 判据就是上面那条命令，别按本节行数推。这条闸的口径本身是格 8 立的：
 **对保留句的任何合法编辑都会读成丢失**，处置是存档原话而不是改小写意。
+
+## 格 6 · 审计读端的真 MySQL 一档（2026-12-20，阶段 2 第 6 项交完读端与界面之后的第三格；**格 5-A §5 挂的那笔折叠欠账从今天起有读数，而且比立项那句更宽**）
+
+> 用户 2026-12-20 点的题只有七个字：「审计读端的真 MySQL」。本格**零 `src/` 行为改动**——
+> 一份新文件 `tests/test_api_audit_mysql.py`（17 发，默认门禁里**模块级 skip、不收集**）
+> 加 `src/kb/services/audit/reads.py` 三处 docstring 回填（口径二、口径五、`read_request_trail`；
+> 见 §6）。**`api/audit.py` 一字未动**。
+>
+> **分层要说白**：这一档是**服务层直调 + 真库**（`list_audit_log` / `read_request_trail` 直接拿
+> `Session` 调），不经 `TestClient`、不经 uvicorn、不起浏览器。所以它与
+> `tests/test_api_qa_sessions_mysql.py`（16 发）、`tests/test_knowledge_bases_mysql.py`（10 发）
+> 同档，而**不是** `*_server.py` 档：它既不构成 HTTP 面的真进程读数，也不改变
+> 「界面只到替身级」那句话。跑在主栈 scratch 库 `kb_p7r3`（`alembic_version` = head
+> `0007_auth_session`、服务端 8.4.13）——**不需要 `make bootstrap`，也不新建库**。
+
+### 0. 立项时的三条靶子，各自的结局
+
+`rules/http-entry.md` 那句欠账把这一档能新证的事**只列了一件**（`request_id` 等值过滤的大小写折叠）。
+三条靶子跑完的结局：
+
+| 靶子（立项原话） | 结局 |
+|---|---|
+| 「`utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的**大小写折叠**……既没测也没挡」 | **成立，且比原句更宽**：折叠不止在 `request_id`，也在 `action` 过滤器上（R2 两发）；「没挡」也被现量确认——两笔只差大小写的请求在详情页并成一条轨迹，无任何一层拦。**但同族反着来的一条原句没料到**：`0900_ai_ci` 是 **NO PAD**，尾随空格**不**折叠 |
+| 「索引到底被不被用属未验项，量法是第 7 格那档真库 `EXPLAIN`」（`reads.py` 口径二） | **量掉了，且口径二那句预测被否证**：不是主键倒扫，是 `ix_audit_log_tenant_created_at` + `Using filesort`（R7）。顺带否证**本格自己初稿写下的**一句归因（§4 第 3 条） |
+| 「本面没有 ENUM 列、没有软删列，那一档能新证的主要是……」 | **这句把这一档说窄了**：`audit_log` 确实两样都没有，但**角色闸读的是 `user.role`（真 ENUM）**、actor 走的是 `user` 的 `SET NULL` 边——同一档在**别的表**上量出 ENUM 三档与级联抹平（R5 三发）。规矩 11 那一族在本面「不可达」是对的，「这一档因此没多少可证」是错的 |
+
+### 1. 交付清单：17 发分七组，每发旁边写着「替身级为什么给不出」
+
+| 组 | 发数 | 新证的事（只列 SQLite 结构性给不出的） |
+|---|---:|---|
+| **R1 库形状** | 4 | 索引集**逐名**（PRIMARY + 六枚二级，两条复合的**列序**钉死）；六枚串列逐列 `utf8mb4_0900_ai_ci`；`created_at` 是 `datetime(6)` 而 `default` 落进 DDL 是 `now()`；**只有 `actor_id` 建外键且 `ON DELETE SET NULL`，`tenant_id` 根本不建**；`detail` 是 NOT NULL 的 json 而 **DDL 里无默认**（省列 1364、非 JSON 文本 3140） |
+| **R2 等值语义** | 2 | 只差大小写的两枚 `request_id` 并成**一条**轨迹（现量 2 行），同一谓词套 `cast(... as binary)` 就分得开（现量 1 行）；`?action=AUTH_LOGIN` 命中库里写着的 `auth_login`；**但 `"auth_login "` 不命中 `"auth_login"`**（NO PAD） |
+| **R3 时间** | 2 | 两族写者都不传 `created_at` ⇒ 列留得住 6 位小数而**每一行都是整秒**，同一秒内靠 `id` 才分得开（口径二的真库根据）；`now()` 取的是**会话时区**——把一条连接拨到 `+08:00` 再插一行，与默认连接那行**差整 8 小时**，两行混排进同一张列表 |
+| **R4 JSON** | 2 | MySQL **重写 JSON 成员次序**（按键长再按字节）⇒ `detail` 交出的是「原样」不是「原序」；JSON `null` / 标量 / 数组**进得去** NOT NULL 列（挡的是 SQL NULL），读端交 `null` 而不抛 |
+| **R5 上界·级联·脏枚举** | 3 | `2**63` 匹配空集而**不塌成同一个浮点**（`select 9223372036854775807 = 9223372036854775808` → 0），越界**写**是 1264 且**不抬 `auto_increment`**；删掉操作人 ⇒ `actor_id` 被抹平而**账还在**；`user.role` 三档（见 §2） |
+| **R6 锁** | 1 | 另一根连接持 `for update` 行锁时只读投影**照样返回**；同一把锁下补一发对照 `for update` 等满 **1205**——**对照才让「没阻塞」成为读数而不是运气**（口径六那句「规矩 15 在这里说的是它不够」第一次有反例） |
+| **R7 EXPLAIN** | 3 | 列表那一读的计划；轨迹那一读的计划；末发是 NULL 坐标的两半合读（列表交出它、轨迹永不可达） |
+
+**共用量具走同一条管子**：全部读数以**应用自己那条 `utf8mb4` 连接**为准，不经 `mysql` 命令行——
+理由见 §4 第 6 条。破坏范围只有本文件自己的两枚租户（990_118 / 990_119），
+**不发任何改 `auto_increment` 的写、不建库也不删库**（R5 的理由）。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+```
+$ RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \
+    MYSQL_PASSWORD="$(docker exec kb-mysql printenv MYSQL_PASSWORD)" MYSQL_DATABASE=kb_p7r3 \
+    uv run pytest tests/test_api_audit_mysql.py -q --no-cov
+17 passed in 5.25s            # 终树复跑；更早两通 4.98s / 5.23s，秒数不作结论（规矩 24）
+
+$ uv run pytest tests/test_api_audit_mysql.py -q --no-cov --collect-only
+SKIPPED [1] tests/test_api_audit_mysql.py: 集成测试需显式开启……
+no tests collected            # 默认门禁里这 17 发一条都不跑
+```
+
+- **`role` 三档**（R5c，五格按**次序**跑在一发里，`_require_role` 这枚判定读第一次落在真 ENUM 上）：
+  ① `member` → 拒 `insufficient_role`（改档前的靶子）；② 写成 `'AUDITOR '` → **严格模式收下**，
+  库里是**声明拼写** `auditor`（`char_length`=7、`cast(role as binary)='auditor'` 成立）→ 闸**放行**；
+  ③ `' auditor'`（前导）→ **1265** 且**列不变**（正对照，挡「任何 update 都会改写」的误读）；
+  ④ `'auditors'` → 严格 1265，摘到非严格才静默折成 `''` → 闸 `unrecognized_role`（**不是 500 也不是放行**）；
+  ⑤ 旁租户那枚 auditor → `unknown_user`（谓词带 `tenant_id`，库里有人也读不到）。
+  **②③ 合起来是本格最锋利的一格**：同一族空格在 **ENUM 成员解析**上吃尾随不吃前导，
+  在 `utf8mb4_0900_ai_ci` 的**串等值比较**上（NO PAD）**两者都不吃**——同一台库两种列两套规矩，
+  方向相反。后果如实写：裸 SQL 用大写或带尾随空格写角色，与规范写法在库里**同形**，
+  「谁被提过档」在审计与名册两侧都读不出差别（本档零提档写端，故只量形状不量成因）。
+- **两发计划读数**（8.4.13、400 + 200 行统计量）：列表 → `key=ix_audit_log_tenant_created_at`、
+  `key_len=8`、`Extra` 含 `Using filesort`；动作过滤那一读 `ix_audit_log_action`
+  **在 `possible_keys` 里而不被选**；轨迹 → `type=ref`、`key=ix_audit_log_request_id`、
+  `key_len=259`（整根 `varchar(64)` = 64×4+2+2）、`Extra` 含 `Using where`（**租户是回表后再筛的**）。
+- **两发变异复验（量具的牙齿，不是装饰）**：
+  **M1** = 把轨迹读的 `tenant_id` 谓词摘掉 → R7b **红在 `Using where` 那一格，且红在行级断言之前**
+  （`Extra` 直接变成 `None`）——也就是说「租户边界没有索引级强制力」这句在真库上是**量**出来的，
+  不是推出来的。**M2** = 把列表排序键换成 `created_at.desc()` → **同时红两发**：R7a 的 filesort
+  消失（`Extra` 变 `Backward index scan`）与 R3a 的「同一秒内 id 序即页序」。
+- **`_explain_real` 不手抄 SQL**：用 `before_cursor_execute` 抓住读端**自己发出的**那条语句再
+  `explain` 它（`Connection.exec_driver_sql("explain " + stmt, params)`，pymysql 的 pyformat + dict，
+  **不得包 `text()`**）。手抄的句子量到的是抄的那句话——改 `reads.py` 不会让抄写版变红，
+  而本档其余各发都是「改读端会红」的形状。钉「恰好一条语句」的断言顺带挡住第二类漂移：
+  哪天读端多发一条碰 `audit_log` 的语句，这里当场红而不是被平均掉。
+- **真数据侧现量一发（不属本档，是风险落地度）**：跑着真读数的 `kbp8w-mysql` 那个 `kb` 库此刻
+  23 行账、`count(distinct request_id)` 同为 23（**说明没有一行 `request_id IS NULL`**），
+  而「只差大小写就并键」的键组现量 **0** 枚。判据（只读）：
+  `select count(*) from (select lower(request_id) k from kb.audit_log where request_id is not null
+  group by lower(request_id) having count(distinct cast(request_id as binary)) > 1) t`。
+  **这是「今天没撞上」，不是「不会撞上」**——`main.py` 的白名单允许大写且不抹平，读侧不挡。
+
+### 3. 基线读数
+
+**本格只跑一通全库**（`make test`，不带 `--cov`，全库范围），跑在**树定稿之后**——
+本格改了 `src/kb/services/audit/reads.py` 的三处 docstring，按规矩 24 那一通不能落在测量中途：
+
+```
+$ uv run pytest -q            # = make test；不带 --cov；范围 = 全库
+6645 passed, 31 skipped, 99 warnings in 197.75s (0:03:17)
+```
+
+对账四件：
+
+- **passed 6645 与格 5-B 那通逐字相同**，即**本格对默认门禁一条用例都没有加也没有减**——
+  新增的 17 发全部住在 `*_mysql.py` 的文件级 skip 后面。这正是这一档应有的形状：
+  它把真库读数交给**愿意跑它的人**，而不是把 5 秒的往返塞进每个人的门禁。
+- **skipped 30 → 31**，增量一枚可点名：`tests/test_api_audit_mysql.py` 的模块级 skip
+  （话术逐字沿用同族那句「集成测试需显式开启：`RUN_INTEGRATION=1`（且 `MYSQL_*` 指得到一个真 MySQL）」）。
+  **别拿 `collected − passed` 推 skip**（规矩 24）：模块级 skip 不进 collected，这一枚只在 `-ra` 的
+  skip 明细里看得见。
+- **warnings 99 → 99**：同命令、同范围、同样不带 `--cov`，三件事齐备才比得动。
+- **秒数** 相对格 5-B 那通 217.12s 不可比，**不作结论**。本档自己也量到同一棵树两通
+  **三个计数逐字相同而秒数 181.35 / 197.75**（两通之间只隔三行 docstring）——
+  规矩 24 那句「把秒数变了读成回归是成本最低的一种错」在同一天第二次兑现。
+- **coverage 本格不报**：要报就得按规矩 24 独占工作树重跑两通，属整轮收口那一格。
+  本格 `src/` 侧**只有 docstring**，Python 行表里新增的可执行单元是**零**——
+  这一点由 `ruff format --check` + `mypy src`（212 份源文件，Success）两侧合起来兜，
+  而不是由覆盖率数字兜。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「尾随空格会被排序规则吃掉」是推理不是读数**：初稿据此把 `reads.py` 口径五那句
+  「尾随空格的下场是空页」读成「靠折叠兜住」。NO PAD 现量把它推翻——**结论仍成立，理由换成
+  「库里可能有带空白的行而原值匹配不到」**。已就地回填 `reads.py`（§6 第 2 条）。
+- **「本档要新证的主要是一件」被否证**（§0 表第三行）：`audit_log` 无 ENUM、无软删列只说明
+  **本表**没有载体，而这一档的闸与外键都跑在**别的表**的这两种列上。写欠账时把「本面无载体」
+  误写成「本档价值有限」，是一句会让下一格不去跑的话。
+- **「`key_len=8` 说清 `created_at` 没参与」是**本格自己初稿**写下的归因，被 M2 当场否证**：
+  把排序键换成 `created_at.desc()` 之后 `key_len` **逐字不变**（它只量**定位前缀**），
+  变的是 `Extra`。所以那一发真正承重的是第四格断言（filesort），第三格只钉「定位前缀 = `tenant_id`
+  一列」。已改测试的 docstring 与断言话术，并把「别拿 key_len 当证据」回填进 `reads.py` 口径二——
+  **这一格是本册「为一个还没跑的量具编一句因果」的第二发**（第一发是格 4-B 那条漏行反例的序）。
+- **R5c 的靶子最初是错的**：写的是「`role='auditor '` 折成空串」，现量它**根本不被拒**且落成
+  成员 `auditor` 并**被闸放行**；真折成空串的是成员外串 `'auditors'`，且**需要摘掉严格模式**才写得出。
+  靶子换成两枚（`'auditors'` 折空串、`' auditor'` 吃 1265 作正对照）。**若不现量就把初稿钉成断言，
+  这一发会以「库不给那个下场」的形状常红，而下一位会去改断言。**
+- **`Session.exec_driver_sql` 不存在**（SQLAlchemy 2.1.10 实测 `AttributeError`）：那枚方法在
+  `Connection` 上。按 `Session` 的记忆写就当场炸，改成 `book.make().connection()` 后拿到计划。
+  与本仓既有那条「`Session` 无 close 类事件也无 `__del__`」同族——**2.1 的 `Session` 面比 1.4 窄**。
+- **规矩 12 那句「同一台库、两根客户端管子两个数」第二次现量，且这次在字符串比较上**：
+  `mysql` 命令行回 `@@collation_connection = latin1_swedish_ci`（**PAD SPACE**），
+  于是 `'a'='a '` → **1**；应用那条连接（`utf8mb4_0900_ai_ci`，NO PAD）→ **0**。
+  同一条结论（R2b）用 CLI 量会得到**反向读数**，而 CLI 恰恰是人排查时先摸的那根管子和口令来源。
+- **「一次探针把某台库的自增推到溢出」这句我没能核实是哪一台库**：因此 §5 只写「本档写作过程中的
+  一次探针」而不点名。当日可复现的前置与判据是各库 `audit_log` 的 `auto_increment`
+  （`docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
+  "select table_schema, coalesce(auto_increment,0) from information_schema.tables
+  where table_name="audit_log" order by table_schema"'`）→ 主栈 `kb` / `kb_p7r2` / `kb_p7r3` 皆 **1**、
+  `kb_p7r4` **51**；一次性栈 `kbp8w-mysql` 的 `kb` **46**。**「没有一台现在被钉住」是今天的读数，
+  不是「不会再发生」**：写成功一次 `BIGINT_SIGNED_MAX` 就把这张自增表推到溢出（此后不带 id 的写撞
+  1467，只能改 `auto_increment` 恢复），所以本档**刻意只发失败那一枚**（1264，它不改计数器）。
+- **「`information_schema` 的 `column_default IS NULL` 不等于没有默认值」这条规矩 11 同族事实，
+  在本表方向相反**：NOT NULL 的 **ENUM** 列有隐式默认（成员表第一个）所以省列不报错，
+  而 NOT NULL 的 **JSON** 列没有默认、省列撞 1364。**同一句判据在两种列上给两种下场**，
+  所以那条规矩只能按列型说，不能按「`column_default` 是不是 NULL」说。
+- **「五枚串列」是数错的，实际六枚**：模型里 `String(` 现量 6 处（`request_id` / `action` /
+  `target_type` / `target_id` / `ip` / `user_agent`），而循环断言从一开始就是六枚全跑——
+  写下的是「五」，跑的是「六」。判据 `grep -c "String(" src/kb/db/models/audit.py` → 6。
+  本册 §1 的表因此按现量写。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **计划读数与两件事绑定**：库版本（8.4.13）与统计量规模（400 + 200 行）。
+  5 行时优化器**确实**改挑主键倒扫——那是本机现量而不是设想。换版本、换数据量，这两发**该红**，
+  红话指向「重读口径二」而不是「改读端」。
+- **这一档不证 HTTP 面**：信封、422、`pattern=r"\S"`、`ActorDep` 接缝全在
+  `tests/test_api_audit.py`（替身级 75 发）里钉，本档一条都不重复。
+  **真进程栈与真浏览器两档仍欠**（格 5-A / 格 5-B 那两笔未销）。
+- **时区那一格只量了形状**：全仓零处设 `time_zone`（判据 `grep -rn "time_zone" src/` → **0**，不止连接层），
+  本机不偏是容器 `system_time_zone=UTC` 的**运气**。生产机若偏，`created_at` 整段平移
+  而界面按 naive UTC 渲染——**这一格没有任何闸**，属部署事实。
+- **`user_agent` / `ip` 两列的真值通路未量**：本档造的行由服务层写，`ip` / `user_agent` 恒空
+  （只有 `api/auth.py` 那一族填它们，而它需要真请求）。R1b 量到的是列形不是内容。
+- **折叠并键在真数据上今天零枚**（§2 末条）——登记为**未挡且未撞**，不是已缓解。
+  要挡只有两个候选位置：`main.py` 生成 `x-request-id` 时折小写，或在读侧对 `request_id` 做
+  `binary` 比较——**两处都会改动既有契约**（前者改对外关联键的可见形状，后者改索引可用性），
+  本格只把它的**可达性**钉成断言，取舍属下一格。
+- **不发成功的那一枚越界写**（R5 的理由），因此「写成功 `BIGINT_SIGNED_MAX` → 后续 1467」这条链
+  在本档**只有文档没有用例**：它是一次性事故，钉进常驻档会让每跑一次就要修一次计数器。
+
+### 6. rules 与 docstring 回填（四处，2026-12-20）
+
+| 位置 | 改成了什么 | 为什么必须改 |
+|---|---|---|
+| `.claude/rules/http-entry.md`「审计账的 HTTP 读端」状态行 | 那一整段（原本把这档记成未跑、只点名一件预期能新证的事）换成已交付读数 + 四件新证（折叠更宽 / NO PAD / `user.role` 三档 / 两条计划） | 那句是**假话句**（无日期锚点、读者按当下读），按本仓「假话句当场改」的口径同批改；**更正里只写转述、不抄回原句**，否则复扫那条 grep 会抓到更正自己 |
+| `.claude/rules/evaluation.md` 末节那条在册项 | 把「两档均未跑」那半句拆成三半：**真 MySQL 已跑**（17 发并指向本格）、真浏览器与真进程栈仍欠；同批把上一格那句「交的是读端，不是管理端看得见的视图」随格 5-B 改口 | 同一族——它跟着格 5-A 的状态词写，而那一句在格 5-B 之后已经两半过期、只剩半句为真。**活文档里不留被否证的原句字面量**，复扫才不会被更正自己抓到 |
+| `CLAUDE.md` 规矩 12 | 把「同一台库、两根客户端管子两个数」那条的射程从 **rowcount** 放宽到**「同一句 SQL 可以有两个答案」**，并附本格的 `'a'='a '` 两档读数 | 那一格现量的是**第二次**，而这次落在比较语义上：原句只讲 rowcount，下一位拿 CLI 复核一条字符串谓词时会以为「管子只影响行数」。放宽的同时把两枚测试文件都点名，避免两处读数各自漂 |
+| `src/kb/services/audit/reads.py` 三处 docstring | 口径二：撤掉「未验项」并**收回主键倒扫那句预测**，附「别拿 `key_len` 当证据」；口径五：加 NO PAD 与折叠那条**方向相反**的库侧事实；`read_request_trail`：加计划读数与两枚锚 | 那三句都是「以推理冒充读数」的形态；读数到手后原句要么假要么误导。**指针一律走路径 / 小节名 / 测试函数名**（规矩 25） |

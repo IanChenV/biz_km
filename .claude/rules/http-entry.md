@@ -1150,12 +1150,28 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   `.get(relative, 0)` 取值，`api/audit.py` 不在表内因此配额恒 0（变异复验：往列表端点塞一处
   `session.commit()` ⇒ `tests/test_api_audit.py` 与 `tests/test_app.py` **各红一发**，
   红话逐字点名「提交了 1 次，配额是 0」）。**别给它补表项**。
-- **状态：只到替身级**。`tests/test_api_audit.py` 现量 **75 passed**（40 发函数经参数化展开），
-  跑在文件库 SQLite + `TestClient(raise_server_exceptions=False)` 上。
-  真 MySQL 一档**未跑**（本面没有 ENUM 列、没有软删列，那一档能新证的主要是
-  `utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的**大小写折叠**——`main.py` 的
-  `_REQUEST_ID_SHAPE` 允许大写且不抹平，所以两笔请求的账在详情页并成一条是可达形状，
-  今天既没测也没挡）；真浏览器与界面档属下一格。
+- **状态：替身级 + 真 MySQL 两档已跑**。`tests/test_api_audit.py` 现量 **75 passed**（40 发函数经参数化展开），
+  跑在文件库 SQLite + `TestClient(raise_server_exceptions=False)` 上；
+  `tests/test_api_audit_mysql.py` 现量 **17 passed**（2026-12-20，主栈 scratch 库 `kb_p7r3`，
+  `alembic_version` = head，服务层直调不经 HTTP，跑法与逐格读数在
+  `docs/progress/p8-round2.md` 格 6）。**仍欠真浏览器与真进程栈两档**，不是这一档。
+  **那一档本来要证的那件事已量到，且比立项那句更宽**：`utf8mb4_0900_ai_ci` 的**大小写折叠**
+  不止打在 `request_id` 的等值过滤上，也打在 `action` 过滤器上——只差大小写的两笔请求在
+  详情页**并成一条轨迹**（现量 2 行），`main.py` 的 `_REQUEST_ID_SHAPE` 允许大写且不抹平，
+  读侧**刻意不挡**（挡它要在读侧造第二份 id 判据）。本节原先挂的那笔「没测也没挡」的欠账因此改为
+  **「已测、仍未挡，且真数据上今天没撞上」**（`kbp8w.kb` 现量 23 行账、折叠并键 0 枚——
+  那是读数不是保证）。**同族反着来的一条立项没料到**：`0900_ai_ci` 是 **NO PAD**，
+  尾随空格**不**参与折叠，所以 `"auth_login "` 与 `"auth_login"` 是两个值——
+  `reads.py` 口径五那句「判空白用 strip、进谓词用原值」在真库上成立，但**理由不是折叠会吃掉空格**。
+  **另外三件只在真库上有载体**：① 角色闸读的 `user.role` 是**真 ENUM**（本表无 ENUM 不等于本档无 ENUM
+  可证），三档读数 = 成员外串严格模式 1265 / 非严格静默折成空串 → 闸 `unrecognized_role` 而不是 500、
+  `'AUDITOR '`（大写带尾随）**收下并落成声明拼写 `auditor` 而后放行**，`' auditor'`（前导）被拒——
+  **ENUM 成员解析吃尾随不吃前导，与串等值的 NO PAD 方向相反**；② 操作人被删时 `actor_id` 被
+  `SET NULL` 抹平而**账仍然列出**（软删列不在本表，级联边在 `user` 那一侧）；
+  ③ 两条 `EXPLAIN`：列表走 `ix_audit_log_tenant_created_at` + **`Using filesort`**
+  （**否证**了 `reads.py` 口径二原先预测的「主键倒扫」），轨迹走 `ix_audit_log_request_id`
+  而**租户键不在索引里**（回表后 `Using where` 再筛），跨租户同名 id 会被扫到只是不交出。
+  **计划读数与库版本、行数规模绑定**（5 行时优化器确实改挑主键倒扫），换版本要重读而不是改断言。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 
