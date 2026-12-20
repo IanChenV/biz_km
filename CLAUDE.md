@@ -21,7 +21,7 @@
 | `src/kb/services/indexing/`、`llm/embeddings.py` | `rules/indexing.md` | 写路径 reconcile、向量半边的顺序与结算 |
 | `src/kb/services/acl/`、`vectorstore/filters.py` | `rules/acl.md` | 主体集物化、六条定案、派发与滞留 |
 | `src/kb/services/retrieval/`、`generation/` | `rules/generation.md` | 流式预算、引用角标、失败分派表 |
-| `src/kb/services/agent/`、`llm/toolcall.py`、`llm/tool_attempt.py` | `rules/agent.md` | 图装配、五道闸、审计、MCP 桥、工具那一跳的失败控制信封 |
+| `src/kb/services/agent/`、`src/kb/services/mcp/`、`llm/toolcall.py`、`llm/tool_attempt.py` | `rules/agent.md` | 图装配、五道闸、审计、MCP 桥与 stdio 传输层、工具那一跳的失败控制信封 |
 | `src/kb/evaluation/`、`core/observability.py` | `rules/evaluation.md` | 事件账、金标闸、对账三态、测试门控表 |
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
@@ -235,6 +235,12 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **格 2 新增了一枚 `Settings` 字段**，`tests/test_env_example.py` 的模板对拍当场红过一发（规矩 22：模板对我
 禁写，等的是用户跑 `make env-example`，不是待修代码）；**该等待已于 2026-12-19 结束**，模板现含
 `AGENT_TOOL_TIMEOUT_SECONDS=30.0` 一行，那一档单独跑 43 passed。
+**格 3（2026-12-20）交阶段 2 第 5 项「MCP 最小真通路」**：新建 `src/kb/services/mcp/`（stdio 传输层——
+真 stdio 会话、握手、发现、同步封套、协作式超时与滞留；`mcp` 与 `langchain-mcp-adapters` 第一次被
+`src/` 真 import，此前全仓零命中）+ 真 `FastMCP` 子进程对手件 `tests/mcp_demo_child.py` +
+**38 格跑在默认门禁里**的 `tests/test_mcp_stdio.py`，`mcp` 由传递依赖升为直接主依赖。
+**它只到进程级且 `src/` 侧零生产调用方**——路线图那句从此有读数，而「半件」的判定不变（四样仍零实现：
+鉴权、`tools/list_changed`、`streamable_http`、任何非本仓自写的 server），逐条在册于下。
 **上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
@@ -296,6 +302,16 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   降档/复权也没有通路——最后一个现役超管被误停的下场仍是手工写库恢复（预防在 `users.py` 口径八）。
 - **P7 收口两档串链未跑**（替身级与真栈串起来那一格）。
 - **`feedback` 表零写者**；`REINDEX_ALL` 这个 kind 既无 handler 也无生产者。
+- **MCP：通路已证到进程级，链路与管理端两格未做**（2026-12-20 P8 第二轮格 3）。已交的是
+  `src/kb/services/mcp/stdio.py`（一条真 stdio 会话）与 `tests/test_mcp_stdio.py` 的 38 格真往返；
+  **未交的是接线**——`grep -rn "services\.mcp" src/ --include="*.py"` 现量 **0**，所以「agent 的一次
+  问答里连了几次 MCP」这条口径今天只有代码形状、没有读数，而装配期发现（`get_tools()` 是协程）
+  仍无生产调用方。**另有三格独立在册**：① **管理端要能看见 MCP**（用户 2026-12-19 明确要求登记为任务：
+  配了哪个 server、连没连上、发现几枚、哪枚被拒、哪行 allowlist 没生效——今天这些只活在 pytest 里）；
+  ② **真实第三方 server 那一档零实现**（鉴权、`tools/list_changed` 热更新、`streamable_http` 传输，
+  含 `resume/` 那个飞猪设想）；③ **新包不在 agent 层 import 禁线的射程内**（那条 AST 闸按
+  `_agent_modules()` 只 glob `services/agent/**`），所以「别在 MCP 层造第二套上游客户端」
+  今天没有结构闸。口径与读数在 `rules/agent.md`「MCP 的 stdio 层」与 `docs/progress/p8-round2.md` 格 3。
 - **死锁整族只写判据未量交错**——**别读成「死锁已排除」**。
 
 容器在册：主栈 `kb-mysql` 现有四枚业务库 `kb`（停在 `0001_initial`）/ `kb_p7r2` /

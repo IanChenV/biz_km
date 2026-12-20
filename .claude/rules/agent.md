@@ -1,8 +1,10 @@
 ---
 paths:
   - "src/kb/services/agent/**"
+  - "src/kb/services/mcp/**"
   - "src/kb/llm/toolcall.py"
   - "tests/test_agent*.py"
+  - "tests/test_mcp_stdio.py"
 ---
 
 # Agentic 层的跨层规矩
@@ -223,7 +225,11 @@ paths:
   分数，本轮**不假装重排过**，只在 docstring 与本节承认这个语义。顺带两条 `tools/kb_search.py` 的口径：
   「没召回到」与「召回了但引用全被摘掉」是两支两码（`kb_no_hits` / `kb_citations_dropped`，同一族混码
   会让运维去查检索而不是查授权），只把「索引挂了」折成 `ToolExecutionError`，降级码原值透传且排在最前。
-- **MCP 桥的四条硬规矩**（`agent/mcp.py`，2026-12-10 用内存假 session 在真包上实测，**未连真 server**）：
+- **MCP 桥的四条硬规矩**（`agent/mcp.py`。两批读数：**2026-12-10** 那份用内存假 session 驱动真包，
+  **2026-12-20** 起这四条 + 装配点那三件在一条真 stdio 会话上各有一条往返读数，落在
+  `tests/test_mcp_stdio.py`（传输层在 `services/mcp/`，见下面「MCP 的 stdio 层」一节）。
+  「未连任何真 server」那句自 2026-12-20 起不再成立，但**它只到进程级**——对手件是本仓自己写的
+  server，所以证的是传输层与转换层的契约对得上，不是某个真实第三方 server 能接）：
   **默认全拒**、必须显式 allowlist（`agent_mcp_allowed_tools`，适配包**没有**官方过滤参数，白名单是唯一
   闸门）；`tool_name_prefix` 默认 `False`（且该参数被描述为将随 `langchain.mcp.MCPAdapter` 移除）⇒
   `{server}_` 由桥自己拼，否则两个 server 各有一个 `search` 时**静默只剩一个**，且前缀是模型唯一看得见
@@ -233,8 +239,70 @@ paths:
   桥看成「成功且非空」）、同步化归装配点（转换出的工具只有协程实现，`.invoke()` 直接
   `NotImplementedError`）、`call` 必须返回 `str`（实测内容块列表里会有 `{'type':'image',...}`，
   非 `str` 当场报错而不是自己编一套拼块规则）。还有一条只有实测才能发现的吞参数形状：
-  `call_tool(runtime=<InjectedToolArg>, **arguments)` 占了 `runtime` 这个槽，远端同名参数**不会发往服务器**
-  ⇒ 桥单独拒。
+  `call_tool(runtime=<InjectedToolArg>, **arguments)` 占了 `runtime` 这个槽，远端同名参数**不会发往服务器**。
+  **2026-12-20 的真往返把「吞」的后果收窄了一档**：它**不是静默成功**——显式把 `runtime` 一起交下去，
+  远端自己的校验响回 `runtime Field required`（锚 `test_the_injected_runtime_slot_really_swallows_the_argument`）。
+  桥单独拒的理由因此**不是**「挡一次悄悄丢参数」，而是「挡一条**错话指错人**的路径」：那句响回来的
+  「模型少填了必填项」会把排查指向模型与 prompt，而真成因在我们这行转换。同一个名字在身份闸那一族是
+  **有意留下的洞**（上面「身份绝不来自模型」那条的 ②：`runtime` 不走 `gate.py`，由 `_RESERVED_ARGUMENTS`
+  自己拒——把它报成身份字段也是把修法指错地方）。
+- **MCP 的 stdio 层**（`src/kb/services/mcp/`，2026-12-20 P8 第二轮格 3；量具全部在
+  `tests/test_mcp_stdio.py` + `tests/mcp_demo_child.py`）。这一层的口径有七条是**只有真连才说得清**的，
+  所以它们不能靠上面那条桥的 docstring 传递：
+  - **分工是「契约 / 传输」两半**：`agent/mcp.py` 管远端说的是**什么**（全名 allowlist、前缀、注册期闸、
+    去毒限量），`services/mcp/` 管**怎么真的连上**（子进程、握手、发现、同步封套、生命周期与超时）。
+    真包（`mcp` / `langchain_mcp_adapters`）的 import **只住这一层**——上面那条桥吃的是已归一化的
+    发现清单，把真包塞进它会改 `tests/test_agent_layering.py` 的放行名单，而那份名单**刻意不含**
+    `langchain_mcp_adapters`（它同时是「不在名单里的第三方」的探针）。**本层不住 `llm/`**：
+    MCP server 不是模型通路，它的失败已由 `llm/tool_attempt.py` 在工具那一跳统一记账，本层再造一套
+    重试/熔断就是规矩 6 要挡的第二入口。**本层只交两样**：一条活会话，以及「到点没回」这一事实。
+  - **一条射程事实**：那条「`services/agent/**` 不得 import 供应商 SDK」的 AST 闸按
+    `_agent_modules()` 只 glob `services/agent/**`，**不覆盖 `services/mcp/`**；覆盖到 `services/**`
+    的只有「不得构造 langchain 消息」那一发。所以「别在 MCP 层造第二套上游客户端」今天
+    **只有模块头口径 + review，没有结构闸**（在册，补它属独立一格）。
+  - **两个放行信号不可合一**：`_handed`＝「握手**有结论**了」（成功或失败都置位，放行 `__enter__`），
+    `_finished`＝「常驻任务**真退出了**」（`close()` 等它才意味着子进程拆完）。合成一个是**必然超时**
+    ——本模块第一稿正是那形状，症状是 `__enter__` 报「未在 20s 内完成握手」而远端 0.3s 就答完；
+    2026-12-20 的变异复验把 `_handed.set()` 挪到等待之后，红法**不是断言不过而是夹具进不去**
+    （1 error / 21.53s）。**另有一处同族但更轻的**：`close()` 的两条 warning 分支（任务取消后仍不退、
+    join 后线程仍活）**至今未跑过**——要命中得伪造本层自己的 `Event`/`Thread`，那是在测提线木偶。
+    所以「会话关干净」是**结果级**证据（`test_closing_the_session_reaps_the_child_process` 读
+    `os.kill(pid, 0)` 抛 `ProcessLookupError`），而「关不干净会不会响」是未验项。
+  - **超时之后这条会话就作废**：`future.result(timeout)` 到点抛的是**等待方**的超时，投进去的协程
+    不会被取消（与 `llm/tool_attempt.py` 那条「协作式超时抢不动真挂起的线程」同族，这一跳挂的是
+    **别人的 stdio 管道**）。超时后请求与响应的配对不可信（远端仍可能把上一发回给下一发，而那种答案
+    在账上是**成功**），于是会话标成**滞留**、后续调用直接 `McpStaleSessionError`
+    （锚 `test_a_tool_that_overstays_marks_the_session_stalled`）。**别把这一格读成「MCP 挂起已治好」。**
+  - **`call_timeout` 的默认值必须大于 `agent_tool_timeout_seconds`（30.0）**：一次工具烧穿预算时
+    要先咬人的是 `llm/tool_attempt.py` 那一跳——**只有它发得出 `tool_timed_out` 这个归因码**；
+    本层的 60.0 是兜底，到点折进 `tool_unavailable`，处置人从「调预算」变成「查那个 server」。
+    次序由 `test_the_two_default_timeouts_keep_the_attribution_order` 钉住（改小当场红），
+    两枚默认值本身是**策略取值不是实测值**。**配置形状也在构造期挡**：`args` 给裸串会被逐字符拆成
+    参数序列、`server` 会拼进**模型看见的全名前缀**所以按标识符形状挡（它是配置事实不是展示名）。
+  - **异常族是一枚基类三枚子类，而子类会顶掉 `pytest.raises` 的区分力**：
+    `McpTransportError(ToolExecutionError)` ← `McpStaleSessionError` / `McpSessionClosedError` /
+    `McpUnsupportedContentError`。挂 `ToolExecutionError` 是为了走既有分派（桥上折 `tool_unavailable`），
+    分三枚的理由是**处置人不同**（滞留与传输找那个 server，「会话已关闭」与「没发现就调」找我方那一行
+    `with` 的作用域）。**只断基类会让「没发现就调」顶替成一次看似成立的超时**，所以本层的断言一律先看
+    `detail["stage"]`（`initialize` / `tools/list` / `tools/call` / `closed` / `not_discovered`）。
+  - **内容块 → `str` 的规则住在这一层，且必须住这一层**（上面那条桥只声明「非 `str` 当场报错」，
+    而「远端回了一张图」这句话的成因是块类型）。规则：**只收 `type == "text"` 并用换行拼接；
+    出现任何非文本块整条拒**。不「跳过非文本只留文本」——那会把「工具给了图」洗成「工具给了半句话」，
+    而模型的预算按半句话算；同族另一格是**多块拼接而不是取首块**（只取首块在测试里读起来完全正常）。
+    一条**已认的有损**：现量 `converted.ainvoke()` 交回的是**已拆包**的内容块列表（artifact 在进本层
+    之前就脱手），所以「本通路只走文本」目前是**上游做的**、没有闸；改成 `.coroutine` 直调时
+    「要不要交给模型」要显式裁决。
+  - **失败短串只到形状为止**：`_brief` 折行并截 160 字符，远端自己写的那句话既不该撑爆日志也不该
+    带出正文或凭据（与 `rules/evaluation.md` 探针那条「不拼 `str(exc)`」同族）。同族另一格：
+    `create_session` 内部是 anyio task group，异常若**穿出**那层 `async with` 会被包成
+    `BaseExceptionGroup`（真读数：`ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)`），
+    于是 `tools/upstream.py:call_upstream` 记的 `cause` 会变成「有一组错」而不是「哪个错」——
+    `_unwrap_group` **只拆单支**，多支保留（两组错与一个错不是一个事实，规矩 10）。
+  - **这一档跑在默认门禁里**（`make test` 就跑到，不要 `RUN_INTEGRATION`、不要容器、不要凭据），
+    判据是「起的是本机子进程」而不是「起的是外部服务」；代价是 `make test` 多约 22s（2026-12-20 现量）。
+    **它因此不得叫 `*_server.py`**：`tests/server_gate.py` 那个后缀 glob 是门控在册欠账的判据，
+    而 `tests/mcp_demo_child.py` 是**被子进程执行的夹具程序**、压根不该进 pytest 收集
+    （`test_every_server_module_routes_through_the_shared_gate` 当场炸过一次，处置是改名而不是放宽 glob）。
 - **Evaluator 判不了「答不答得上」**（R4，本轮接受的天花板）：`evaluate.py` 是纯函数 + 注入时钟，四条
   判据只覆盖「未消化的 tool_calls / 工具成没成 / 来源数 / 配额与墙钟」。因此「标准查到了但答非所问」
   会被判成充分。`steps_exhausted` 一码盖两因（配额用完与墙钟到点）也是有意的取舍——分开要新增码，
@@ -277,8 +345,10 @@ paths:
 `tool_calls` 的 `id` 是否**恒**唯一且非空（本次四发都拿到了可用的 id——探针走的是
 `toolcall.py` 那条转换，空或重复会被 `turn_of` 当场判成「响应不可信」而报失败，四发全过说明
 **这四发**没问题，但探针没有把这一条写成独立断言，不能当契约）。仍未跑的还有：LangGraph 在常驻进程里的
-线程 / 事件循环交叠（同步 `.invoke()` 之外还有一层它自己的执行器）、MCP 的 `initialize` 握手、鉴权、
-`tools/list_changed` 通知、`stdio` 与 `streamable_http` 的真实行为。**已认的有损项**：订单字段形状没有
+线程 / 事件循环交叠（同步 `.invoke()` 之外还有一层它自己的执行器）。**MCP 那一族要按两半说**（2026-12-20）：
+`initialize` 握手、`tools/list`、`tools/call` 在 stdio 上**已有进程级读数**（`tests/test_mcp_stdio.py`，
+下面「MCP 的 stdio 层」一节点名）；仍**零读数**的是鉴权、`tools/list_changed` 热更新、
+`streamable_http` 传输，以及**任何非本仓自写的 server**。**已认的有损项**：订单字段形状没有
 任何真实依据（是为验「多业务工具注册表」而造的第二个形状，不是对外契约）；限额是全公司一张表（真实
 标准按职级 / 城市 / 舱位分档）；`ToolExecutionError.detail` 的上游原文在这一层没有日志出口，与 P4 记的
 `DropReason` 分布不出门同属 P6 观测面（P4 那三条里的「`degraded_codes` 无列」已被迁移 `0004` 解掉，
@@ -292,7 +362,9 @@ paths:
 两条链的帧形状分岔、引用只能来自 agent 自己发过的那次 `kb_search`、每枚引用追得到真库活行与
 真 standalone 活行的交集、真模型自己挑的工具名与参数脱敏、局外人档零证据、同一会话先 fixed
 后 agent 仍只有一个落库点。两档合起来**仍不主张**：`tool_choice`、流式下的畸形 `args`、
-常驻进程里 LangGraph 的执行器交叠、MCP 真握手（上面那几句原样留着），也**不主张首字延迟**——
+常驻进程里 LangGraph 的执行器交叠、也**不主张首字延迟**——
+（MCP 那一族曾在这句里，2026-12-20 起它由**第三份档**单独证到进程级，见上面「MCP 的 stdio 层」；
+这两档本身仍不跑 MCP。）
 `TestClient` 取回的是整截响应体，而 agent 档不发 delta 帧（`meta → done`），所以那一档的墙钟
 只进 `sp.report` 读数、不进断言（同上那条量具限制写在 `rules/evaluation.md` 的对照表下面）。
 **接线没有动定案 6**：`compile(checkpointer=None)` 一字未改，本轮没有 HITL 也没有断点续跑——

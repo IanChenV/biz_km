@@ -35,9 +35,12 @@
 - LangGraph **真在用**：`services/agent/graph.py` 取 `StateGraph` / `END` / `START` /
   `GraphRecursionError`，`services/agent/state.py` 取 `add_messages`；`add_conditional_edges`
   四处。但 `compile_agent_graph` 落的是 `compile(checkpointer=None)`，是显式定案不是遗漏。
-- **四枚声明了却零 import 的依赖**：`langchain-milvus`、`langchain-community`、
-  `langchain-mcp-adapters`、`mcp`。判据要含函数内延迟 import 那两种形状，否则漏判。
-  这条直接决定「MCP」在简历里能写到什么程度，见第四节 B 层第 10 条。
+- **两枚声明了却零 import 的依赖**：`langchain-milvus`、`langchain-community`。
+  判据要含函数内延迟 import 那两种形状，否则漏判。
+  **2026-12-19 这曾是四枚**：`langchain-mcp-adapters` 与 `mcp` 自 2026-12-20 起在 `src/` 有 import
+  （前者是两处函数内延迟 import，后者只在 `TYPE_CHECKING` 段，运行期真 import 在夹具
+  `tests/mcp_demo_child.py`）。**罪名撤掉不等于能力成立**——新包在 `src/` 零生产调用方。
+  这条仍直接决定「MCP」在简历里能写到什么程度，见第四节 B 层第 10 条。
 - 检索侧三个可引用的常数：`services/retrieval/config.py` 的 `RRF_K = 60` /
   `CANDIDATE_WIDTH = 50` / `HNSW_EF_SEARCH = 64`，`rerank` 后截 `top_n = 5`。
 
@@ -127,10 +130,14 @@ Agent 架构 20×6.5 + RAG 20×6.5 + Tool/MCP 15×6.0 + 工程化 15×9.0
 9. **Agentic 工具图**：LangGraph 四节点 + 四道身份闸 + 审计写者 + `AgentNodes` 生产装配函数
    尚不存在。`README.md`「现在能跑什么」那节自己标的就是「已交付」而非「已真跑」，
    这个自律是资产，面试要保住。
-10. **MCP 桥**：`agent/mcp.py` 398 行，安全设计一流——默认全拒精确全名白名单、先筛后转、
+10. **MCP 桥**：`agent/mcp.py` 四百行量级（写「N 行」这种数会随 docstring 自己变旧，
+    要就现量 `wc -l src/kb/services/agent/mcp.py`），安全设计一流——默认全拒精确全名白名单、先筛后转、
     转换期复用注册表同一套判据（不另写一遍）、出入各设一道闸、`strip_record_marks` 防远端正文
-    伪造「【来源】」冒充两条库引用。**但 2026-12-10 是用内存假 session 驱动的，未连任何真 server**，
-    且 `langchain-mcp-adapters` 在 `src/` 零 import。
+    伪造「【来源】」冒充两条库引用。**「未连任何真 server」与「`src/` 零 import」两句自 2026-12-20 起假**：
+    那天新建 `services/mcp/stdio.py`，在一条真 stdio 子进程会话上量到 38 格往返
+    （`tests/test_mcp_stdio.py`，对手件 `tests/mcp_demo_child.py` 是真 FastMCP）。
+    **但档位仍是这一层，不是那一层**：只到**进程级**（对手件本仓自写）、`src/` 侧零生产调用方
+    （`grep -rn "services\.mcp" src/ --include="*.py"` 现量 0）、管理端一格没有。
 11. **七面 Web 界面** + 同源 `StaticFiles` 挂载：`make frontend-build` 绿 + 四道读源码文本的
     对拍闸。真浏览器只人工开过一次 Chrome（那次抓到 `<a-form>` 缺 `:model` 致提交零请求，已补闸）。
 12. **问答流式端点 `POST /v1/chat/stream` 是真跑过的**（真栈五帧逐块外吐，`docs/progress/p6-round3.md`
@@ -171,11 +178,16 @@ Agent 架构 20×6.5 + RAG 20×6.5 + Tool/MCP 15×6.0 + 工程化 15×9.0
 的理由（兜住后熔断不记、降级码不发，失败被洗成内容）在面试里是**一等好的洞察**，但拒了自带机制
 之后自己没补等价机制——面试官下一句就是「那你自己怎么做的」。这是「知道坑」与「填了坑」的距离。
 
-### 短板 4——MCP 只能算半件
+### 短板 4——MCP 只能算半件（2026-12-20 换了一半的理由，判定不变）
 
-转换语义真写了且写得好，但发现 / 连接 / 健康检查 / 热更新零实现。JD 明写「理解 Function Calling /
-MCP 的边界」，所以简历只能写「设计了 MCP 工具接入的安全转换层（默认全拒白名单 + 双向往来消毒）」，
-**不能写「实现了 MCP 能力」**。
+转换语义真写了且写得好。曾列的四样空白里，**连接与发现在那天有了 stdio 那一半**——
+`services/mcp/stdio.py` 真起子进程、真握手、真 `tools/list`，38 格跑在默认门禁里。
+剩下三样仍零实现：**健康检查、`tools/list_changed` 热更新、鉴权**（外加 `streamable_http` 传输
+与任何**非本仓自写**的 server）。更要命的是**它没接进任何东西**：`src/` 里零生产调用方，
+所以「agent 一次问答连了几次 MCP」这句话今天只有代码形状、没有读数，管理端也一格没有。
+JD 明写「理解 Function Calling / MCP 的边界」，所以简历仍只能写
+「设计了 MCP 工具接入的安全转换层（默认全拒白名单 + 双向往来消毒），并在真 stdio 子进程上验过它」，
+**不能写「实现了 MCP 能力」**——「验过」那三个字的射程是进程级，写之前要把这句一并带上。
 
 ### 短板 5——交付运维证据链断裂
 

@@ -451,3 +451,333 @@ elapsed 0），用 `run_tool_attempt` 包 `resolved.call`；`nodes.py` 收 `tool
   那张表的每一行还挂着一个分数，换事实不换分数是半改，而重打分是整个 `resume/` 的一份活，不属本格射程。
 - **限流与口令复杂度仍零机制**、**名册缺改写与删除通路**、**`feedback` 表零写者**——不在本格射程，
   逐条在册于 `CLAUDE.md`。
+
+## 格 3 · MCP 最小真通路：一条真 stdio 会话与它的第一组真往返读数（2026-12-20，阶段 2 第 5 项；**路线图那句「连一个真 stdio server，把转换层跑在真往返上」在这一格第一次有读数**）
+
+### 0. 设计：这一格补的是证据不是能力，以及五处「更简单的写法」各坏在哪
+
+**登记方**：`resume/project-roadmap.md` 阶段 2 第 5 项原文「MCP 最小真通路：连一个真 stdio server，
+把转换层跑在真往返上」（排序表那一行给的收益是「让『MCP』从半件变成一件」）。用户 2026-12-19 点名。
+
+**它补的不是新能力，是否证一句话**：`services/agent/mcp.py` 与新建的 `services/mcp/stdio.py` 两份模块头
+一直写着「未连任何真 server」——2026-12-10 那四条硬规矩的**全部形状证据出自一份内存假 session**。
+于是「转换层的契约对不对得上真包」在本仓是零读数，而 `resume/` 四格据此把 MCP 判成半件。
+
+**为什么单独成 `services/mcp/` 一包**（三条理由的原文住 `src/kb/services/mcp/__init__.py` 的模块头）：
+① 分工——`agent/mcp.py` 管「远端说的是什么」（全名 allowlist、`{server}_{}` 前缀、注册期闸、去毒限量），
+本包管「怎么真的连上」（子进程、`initialize` 握手、`tools/list`、协程调用的同步封套、生命周期与超时）；
+② 层界闸 `tests/test_agent_layering.py` 的放行名单**刻意不含** `langchain_mcp_adapters`（④ 的裁定），
+并拿它当「不在名单里的第三方」的探针——把真包 import 塞进 agent 层要么改那份名单、要么让 agent 层
+同时持有「契约」与「传输」两件事，而前者被特意拆开的理由是「桥吃的是已归一化的发现清单」；
+③ 不住 `llm/`：MCP server 不是模型通路，它的失败已由 `llm/tool_attempt.py` 在工具那一跳统一记账，
+本层再造一套重试/熔断就是规矩 6 要挡的第二入口。**本层只交两样东西**：一条活会话，
+以及「到点没回」这一事实。
+
+**五处「更简单的写法」各坏在哪**（每条要么有真读数、要么有一次变异，量具点名在 §1 与 §2）：
+
+1. **同步封套不能写成 `asyncio.run`，也不能借调用方的循环。** 转换出的对象是只有协程实现的
+   `StructuredTool`（真读数：`.invoke()` → `NotImplementedError: StructuredTool does not support
+   sync invocation.`），而它的会话**绑死在建它的那个循环上**。每次 `asyncio.run` 等于每发重起一个
+   子进程加一次握手，且调用方已在循环里时当场炸；借调用方的循环也不行——agent 的节点是同步链路，
+   `api/chat.py` 跑在流式线程里。落地形状是**一条自有事件循环的守护线程**停在
+   `async with create_session(...)` 内部等放行事件，调用经 `run_coroutine_threadsafe` 投进去。
+   会话因此在一次生命周期内**复用**：真读数两发之后远端自己回 `call #2`。
+2. **两个放行信号不可合一。** `_handed`＝「握手**有结论**了」（成功或失败都置位，放行 `__enter__`），
+   `_finished`＝「常驻任务**真退出了**」（`finally` 置位，`close()` 等它才意味着子进程拆完）。
+   合成一个是**必然超时**，本模块第一稿正是那个形状，症状是 `__enter__` 报「未在 20s 内完成握手」
+   而远端 0.3s 就答完了。变异 D 拿到 **1 error / 21.53s**——红法本身就是那句话的证据（§2 末表）。
+3. **异常不许长成 `BaseExceptionGroup`。** `create_session` 内部是 anyio task group，异常若**穿出**
+   那层 `async with` 会被包成组（真读数：裸 `await` 那一发拿到
+   `ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)`，底下才是
+   `_MCPToolExecutionError`）。后果落在 `services/agent/tools/upstream.py:call_upstream` 记的
+   `cause`：运维看到「有一组错」而不是「哪个错」，而这一族的处置人是「去查那个 server」。
+   处置是每一跳都在 `async with` **之内**跑完，再加 `_unwrap_group` **只拆单支**——多支保留，
+   因为「两组错」与「一个错」不是一个事实（规矩 10）。
+4. **到点没回要说得出代价。** `future.result(timeout)` 到点抛的是**等待方**的超时，投进去的协程
+   **不会被取消**（与格 1 那条「协作式超时抢不动真挂起的线程」同族，区别只是这一跳挂的是
+   **别人的 stdio 管道**）。超时后请求与响应的配对已不可信（远端仍可能把上一发回给下一发，
+   而那种答案在账上是**成功**），所以本会话被标成**滞留**、后续调用直接 `McpStaleSessionError`，
+   而不是继续等一次大概率的错配。
+5. **`call_timeout` 的默认值必须大于格 2 那枚 `agent_tool_timeout_seconds`（30.0）。**
+   一次工具烧穿预算时要先咬人的是 `llm/tool_attempt.py` 那一跳——**只有它发得出 `tool_timed_out`
+   这个归因码**；本层是兜底（远端真挂住时不让会话线程永远占着），到点折进 `tool_unavailable`，
+   处置人从「调预算」变成「查那个 server」。把默认值调到 30 以下就会偷走归因码，
+   所以它有一条**值锚**（两枚 `DEFAULT_*` 常量 + 一条与 Settings 默认值的不等式）而不只写这句话。
+
+**内容块 → `str` 的规则也住在这一层，且必须住在这一层**：`agent/mcp.py` 只声明「非 `str` 的返回当场
+报错」，而「远端回了一张图」这句话的成因（块类型）是传输层的职责。规则是——**只收 `type == "text"`
+的块并用换行拼接；出现任何非文本块整条拒**。不「跳过非文本、只留文本」：那会把「工具给了图」洗成
+「工具给了半句话」，而模型的预算按半句话算。同族另一格：**多块是拼接不是取首块**——只取首块的写法
+在测试里读起来完全正常（两块都在库里躺着，只是模型看到一块），且它与「远端只回了一块」在账上同形。
+
+**三档措辞先钉住**，免得这份档被读成它没有证明的东西（原文在 `tests/test_mcp_stdio.py` 模块头）：
+① 它是**默认门禁档**，不要 `RUN_INTEGRATION`、不要容器、不要凭据——判据是「起的是本机子进程」而不是
+「起的是外部服务」，把它门控起来等于让这条通路重新变成没人跑的绿；代价是 `make test` 多约 22s（现量）。
+② 它**只到进程级**：对手件是我们自己写的 server，所以这里证的是「传输层与转换层的契约对得上」，
+**不是**「某个真实第三方 MCP server 能接」。③ 断言**只钉结构**（抛不抛、哪个码、`detail` 的键与值），
+**不钉秒数**——超时用例把上限调到亚秒级再断「到点没回」这件事**成立**，而不是断它花了多久。
+**还有一条档位划分的限制**：本档不跑图、不跑 HTTP，所以「agent 的一次问答里连了几次 MCP」
+这条口径仍只有代码形状、没有读数——它属于 MCP 的 HTTP 接线那一格（§5）。
+
+### 1. 交付清单
+
+- **新建 `src/kb/services/mcp/__init__.py`（现量 43 行）**：包层口径（三条分工理由）+ 九个对外名字
+  的再导出。**真包 import 只住在这一族的函数体与 `TYPE_CHECKING` 里**，不在 `__init__`。
+- **新建 `src/kb/services/mcp/stdio.py`（现量 562 行）**：`StdioServer`（构造期挡三件事——`args`
+  给裸串会被逐字符拆成参数序列、`command` 去空后非空、`server` 按标识符形状挡，因为它会拼进
+  **模型看见的全名前缀**，是配置事实不是展示名）；`McpStdioSession`（**构造无副作用、`__enter__`
+  才起进程**）；`mcp_stdio_session` 上下文管理器；两枚默认超时常量（20.0 / 60.0）；`_brief`
+  （折行 + 截 160 字符——远端自己写的那句话不该撑爆日志，也不该带出正文或凭据）；`_unwrap_group`；
+  `_blocks_to_text`。
+- **异常族一枚基类三枚子类**：`McpTransportError(ToolExecutionError)` ← `McpStaleSessionError` /
+  `McpSessionClosedError` / `McpUnsupportedContentError`。基类挂在 `ToolExecutionError` 下是为了走
+  既有分派（桥上折 `tool_unavailable`），三枚子类的分界是**处置人不同**：滞留与传输找那个 server，
+  「会话已关闭」与「没发现就调」找我方那一行 `with` 的作用域。**这条分界有一处工具层的连带**：
+  子类会顶掉 `pytest.raises(McpTransportError)` 的区分力，所以本档的断言一律先看 `detail["stage"]`
+  （`initialize` / `tools/list` / `tools/call` / `closed` / `not_discovered`）。
+- **新建 `tests/mcp_demo_child.py`（现量 154 行）**：真 `FastMCP` stdio 进程，**13 枚工具各自为一格
+  形状而存在**——`echo_text`（正文回显，证头部行在前远端在后）、`ping`（零参数）、`boom`（远端 raise）、
+  `picture`（返回 image 块）、`two_lines`（两块文本）、`blank`（跑通但什么都没回）、
+  `takes_runtime`（远端有个占注入槽的参数名）、`list_arg`（数组参数）、`whoAreYou`（驼峰**工具名**）、
+  `profile`（驼峰**参数名** `userId`）、`count`（远端自己数被调次数）、`self_pid`（证进程分离，
+  并写 pidfile）、`slow`（挂过超时）。两枚环境变量开关：`MCP_DEMO_STDERR_NOISE`、`MCP_DEMO_PIDFILE`。
+- **新建 `tests/test_mcp_stdio.py`（现量 634 行）**：34 个 `def` / **38 格** collect（一枚 parametrize
+  五值），六段：通路本身 / 交给桥的那一半 / 注册期三闸在真 schema 上 / 默认全拒与 unused /
+  超时与配置形状 / 只有直接调用才走到的零件（本档唯一的非往返格）。夹具 `session` **先 `discover()`
+  再交出去**不是保险丝，是本层口径：句柄只从一次真 `tools/list` 长出来。
+- **`pyproject.toml` + `uv.lock`**：`mcp>=1.30,<2.0` 进**主依赖**。此前它只是
+  `langchain-mcp-adapters`（自身要 `>=1.24,<2.0`）的传递依赖。列它不为锁版本，是为了让
+  「这批读数读的是 SDK 的哪一族行为」有出处：**1.30.0**（FastMCP 的 `outputSchema` 校验、
+  `tools/list` 的 schema 形状、适配包交回的内容块键集都属换大版本就会变的形状）。
+  下界取**实测版本**而不是 adapters 的下界——没量过的版本不该被我们的声明说成「支持」。
+  **位置选主依赖而不是 dev 组，与本轮计划里那句「按事实应进 dev 组」相反**：现量事实是 `src/` 只在
+  `TYPE_CHECKING` 里 import `mcp`（判据 `grep -rn "^from mcp\|^import mcp" src/ --include="*.py"`
+  → 只有 stdio 那份的两枚类型期 import），运行期真 import 只在夹具；但 `langchain-mcp-adapters`
+  已在主依赖且它的转换函数在本层**运行期**调用，把同一条通路的两个包分进两组会造出
+  「一半在生产一半在 dev」的新常态。**这是一次显式选择**，改回 dev 的人要先回答那一句。
+- **零迁移、零新 `Settings` 字段、零新对外端点**：两枚超时住**模块常量**（同
+  `rules/evaluation.md` 定案 9 的理由——进 Settings 就等于让这条通路读「跑它的那台机器」的值），
+  所以本格**不触发** `make env-example` 与 `tests/test_api_docs.py` 两处连带。
+- **`src/` 侧零生产调用方**：判据 `grep -rn "services\.mcp" src/ --include="*.py"` → **0 命中**，
+  全仓唯一读者是 `tests/test_mcp_stdio.py`。本格交的是**通路 + 读数**，「谁在装配时连、连几次、
+  怎么配」是下一格（HTTP 接线），管理端落点是任务 #11。
+- **文档七处**：本台账格 3、`docs/progress.md` 索引行、`CLAUDE.md`（索引表那行加 `src/kb/services/mcp/`、
+  现状段增本格、`仍在后面` 增一枚 MCP 的射程 bullet）、`.claude/rules/agent.md`（`paths:` 扩到
+  `src/kb/services/mcp/**`；「未连真 server」改口；「吞参数」按真读数收窄；新增 stdio 层的口径一节）、
+  `.claude/rules/evaluation.md`（夹具程序不得占用 `*_server.py` 那条命名判据）、
+  `src/kb/services/agent/mcp.py` 模块头那句过期记录、`tests/test_agent_layering.py` 那句
+  「真包 import 因此住在 P6 的装配点」（HEAD 现量：`git grep langchain_mcp_adapters HEAD -- src`
+  → **0 命中**，所以那句此前是**在册而未落**，今天才第一次成立且落点不是 P6 那个文件）。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+- 三门：`uv run ruff check src/kb/services/mcp tests/test_mcp_stdio.py tests/mcp_demo_child.py`
+  → **All checks passed**；`uv run mypy` → **Success: no issues found in 210 source files**；
+  `uv run ruff format --check`（点名本格那 4 份）→ **4 files already formatted**。
+  **mypy 那个数有一条不能凑的账**：格 2 那通是 207，本通 210，而 `find src -name "*.py" | wc -l`
+  现量 **209**、`git ls-tree -r --name-only HEAD src | grep -c "\.py$"` 现量 **207**（本格新增 2 份）。
+  **209 与 210 那位差没查成因**，按规矩 24 记成口径注记：别把「207 → 210」读成「本格加了 3 份文件」。
+- 本档单跑：`uv run pytest tests/test_mcp_stdio.py -q --no-cov` → **38 passed in 22.16s**。
+  这个秒数按规矩 24 **不进结论**，但它同时是「本档给 `make test` 加了大约 22s」的现量——
+  一条真往返档的真实代价，写在这是为了下轮不必重新量。
+- **13 枚工具的全集写成 `DEMO_TOOLS` 一个集合**而不是散在各处：新增一枚就必须在这里改一次，
+  于是「夹具漂了而断言还说没漂」那一族会变成当场红（判据 `test_the_handshake_runs_against_a_real_child_process`
+  的集合相等断言）。
+- 真读数逐格（每条点名它**否证哪一种写法**，完整断言在函数名下）：
+  - **握手 0.294s**（本机，13 枚工具 + `initialize` 一对往返）。`DEFAULT_OPEN_TIMEOUT_SECONDS = 20.0`
+    **不是这个数的量级外推**：大头是**对方进程的冷启动**，换 Python 发行版、换打包产物、首次 import
+    走磁盘都会推到秒级；取 20s 是给「别人机器上慢」留量，不是给「远端可以慢慢起」开口。
+  - `test_the_session_is_reused_across_calls` → `call #1` / `call #2`（远端自己数的）。
+    这条否证的是「同步封套其实每次 `asyncio.run`」那种写法。
+  - `test_the_handshake_runs_against_a_real_child_process` → `self_pid` ≠ `os.getpid()` **且等于
+    夹具自己写的 pidfile**。本仓第一条「工具真的跑在另一个进程里」的证据（假 session 时代它不可证伪）。
+  - `test_closing_the_session_reaps_the_child_process` → `close()` 后 `os.kill(pid, 0)` 抛
+    `ProcessLookupError`（3s 轮询）。本档唯一一条**不许静默**的读数：留一个活子进程不会让任何断言变红，
+    只会在长跑进程里堆管道与僵尸。实现侧对「关不干净」是落 warning 而**不抛**（teardown 抛会把一次
+    已经算完的结论变成失败），所以这条读的是**结果**不是日志。
+  - `test_the_raw_return_is_a_list_of_plain_dict_blocks` → `await .ainvoke({...})` 交回的是
+    **已拆包**的 `list[dict]`，每块含 `type`/`text` 且**另有一枚我方不转发的键**（`id`）；
+    `response_format` 确实是 `content_and_artifact`。这条是**删掉一个拆包件的依据**（§4 第一格）。
+    键集只断「含 type/text 且另有未转发键」，**不钉死上游那三枚**——那是版本行为不是契约。
+  - `test_the_forwarded_schema_is_the_remote_one` → `parameters["query"]` 里躺着 FastMCP 自造的
+    `title: "Query"`。**反向断言（`title` 在场）比正向更有牙**：它一旦消失说明有人在传输层提前删键，
+    而桥的 `ToolSpec` 键白名单从此不再被真往返测到（两处各改一半 = 「远端多一个键，两侧都以为对方挡了」）。
+  - `_convert` 的两个参数**都是显式写出的，但理由不同**：`handle_tool_errors=False` 反默认
+    （真读数：留 `True` 时一次 `isError=True` 会变成一段写着错误话术的**正常文本**，`ok=True`、
+    零降级码、熔断不记）；`tool_name_prefix=False` 与默认同值，钉它是因为那个默认值属于上游——
+    真读数两枚：传 `False` 时 `.name` 逐字等于远端名（驼峰 `whoAreYou` 也原样），传 `True` 时同一枚
+    工具长成 `demo_whoAreYou`，**而那恰好是桥的全名形状**，于是「绕过桥却长着桥的名字」成了一个
+    上游改一次默认值就能造出来的现场（全名 allowlist、保留名闸、去毒限量一概没跑）。
+  - `test_the_injected_runtime_slot_really_swallows_the_argument` → 显式把 `runtime` 一起交下去，
+    远端报回 `runtime Field required`：**名字被吞是真的，但不是静默**（`call_tool(runtime=<InjectedToolArg>,
+    **arguments)` 把这个名字占成了自己的注入槽）。所以桥那句「吞参数」在真 server 上要按两档说——
+    它响回来，只是响成一句「模型少填了必填项」，把排查指向模型而不是我们这行转换。
+  - 注册期三闸在真 schema 上各咬一次，且**故意分三枚工具**：`demo_takes_runtime`（保留名）、
+    `demo_whoAreYou`（驼峰工具名过不了 `NAME_PATTERN`）、`demo_profile`（驼峰**参数名** `userId`
+    撞身份闸的词根 + 后缀）。合在一枚工具上红的时候看不出是哪道闸咬的——这是本档的一条**夹具设计判据**。
+  - `test_the_default_gate_denies_everything_the_allowlist_does_not_name` → 空 allowlist ⇒ `tools == ()`
+    且 `denied` 恰是 13 枚全名；`test_an_allowlist_entry_written_as_a_bare_name_is_reported_as_unused`
+    → 写裸名 `echo_text` 接不上，且 `unused == ("echo_text",)`——`unused` 是整条配置链上唯一会说出
+    「你写的那行没生效」的地方，漏了它一次漏配在界面上读起来像「这个工具就是不好用」。
+  - `test_an_empty_return_is_reported_as_unavailable` → 跑通了但什么都没回 ⇒ `ok is False` +
+    `codes == (tool_unavailable,)`，不是一条满血的空答案。
+  - `test_a_non_text_block_is_refused_without_leaking_its_payload` → `detail["block"] == "image"`，
+    且**两条 `not in` 断言钉住 base64 不在报错与 `detail` 的 repr 里**——适配包把图块转成
+    `{"type": "image", "base64": ..., "mime_type": ...}`，那串会随 `AppError.detail` 进日志。
+  - `test_a_missing_executable_is_a_transport_error_not_a_wait` → 配错路径**当场**失败（断 `< 5.0s`）
+    且 `detail["cause"] == "FileNotFoundError"`。分不开这两件事的写法，症状是「配错一个路径之后每个
+    请求都先站 20 秒」，而运维读到的是「MCP 慢」，处置人从「改配置」变成「查网络」。
+  - `test_a_tool_that_overstays_marks_the_session_stalled` → 第一发是超时（`stage == "tools/call"`、
+    `timeout_seconds ≈ 0.3`），第二发**直接** `McpStaleSessionError` 且 `stalled_tool == "slow"`。
+    `stage` 先判是因为 `McpSessionClosedError` 也是 `McpTransportError` 的子类——只断
+    `timeout_seconds` 会让「没发现就调」顶替成一次看似成立的超时（**这是本档写「码之间不许互顶」的
+    第一次自咬**，判据同规矩 10）。
+  - `test_the_two_default_timeouts_keep_the_attribution_order` → 两枚默认值 + Settings 那枚的**次序**：
+    把 `DEFAULT_CALL_TIMEOUT_SECONDS` 从 60 改成 10 的写法在这一发当场红。
+  - `test_an_unchecked_timeout_is_refused_before_the_process_starts` 五值（`0 / -1 / "20" / None / True`）
+    → 放行 `0` 或负数的形状是「每一次调用都立刻超时」，读起来像远端在挂；放行字符串的形状是
+    `future.result(timeout="20")` 抛裸 `TypeError`，且发生在一场**已经开好的会话中间**。
+- **四发变异**（每枚各跑一次；锚点计数先判 `== 1`，跑完还原并核对与备份逐字相同）：
+
+  | 变异 | 改动 | 量具（单发） | 红法 |
+  |---|---|---|---|
+  | A | `handle_tool_errors=False` → `True` | `test_a_server_side_exception_raises_instead_of_becoming_content` | 1 failed |
+  | B | 非文本块改成「跳过而不是整条拒」（插一枚 `continue`） | `test_a_non_text_block_is_refused_without_leaking_its_payload` | 1 failed |
+  | C | 超时后不标滞留（删 `self._stalled = tool or stage`） | `test_a_tool_that_overstays_marks_the_session_stalled` | 1 failed |
+  | D | 两个放行信号合一（`_handed.set()` 挪到 `await _wake.wait()` **之后**） | `test_the_handshake_runs_against_a_real_child_process` | **1 error / 21.53s** |
+
+  **D 的红法比 A/B/C 更值钱**：它不是断言不过，是**夹具就进不去**（`__enter__` 等满握手上限）——
+  「两信号合一 ⇒ 必然超时」这句话由此不是推论而是读数。
+  **锚点唯一性现量一次**：`handle_tool_errors=False` 在 `stdio.py` 出现**两次**（docstring 与代码各一），
+  第一版脚本按裸名替换被 `count == 1` 的自检当场拦住；换成带换行与缩进的锚点才成立。
+  与格 2 那条同族：**变异锚点要带上下文，否则它量的是文档里那句话而不是代码**。
+- **覆盖缺口两格是刻意不补**：`stdio.py` 那 2 格是 `close()` 末尾的两条 warning 分支
+  （`mcp_session_task_stuck`、`mcp_session_thread_alive`——常驻任务取消后仍不退、join 后线程仍活）。
+  要命中它们得伪造本层自己的同步原语（自己造的 `Event`/`Thread` 假装不退），那是在测提线木偶
+  而不是测通路。按规矩 10/24 写成**未验项**（§5），不写成「已覆盖 99% 所以关干净了」。
+
+### 3. 基线读数
+
+两通各跑一次、**独占工作树**（跑前 lint/type 已绿，两通之间零 `src` 与 `tests` 改动；
+台账与 rules 的回填在两通**都跑完之后**才开始）：
+
+- **不带 `--cov`**：`uv run pytest -q` → **6552 passed, 30 skipped, 86 warnings in 167.74s**。
+- **带 `--cov`**：`uv run pytest -q --cov=src/kb --cov-report=term` →
+  **6552 passed, 30 skipped, 141 warnings in 202.29s**；`TOTAL 17133 stmts / 387 miss / 98%`。
+- 逐文件（本格改到的那三份，全在表里）：`services/mcp/stdio.py` **205 语句 / 2 缺 / 99%**
+  （缺的就是 §2 末那两条 warning 分支）、`services/mcp/__init__.py` **2 / 0 / 100%**、
+  `services/agent/mcp.py` **111 / 0 / 100%**（桥那份此前也是 100%，本档没有把它降下来）。
+- **与格 2 交付基线对账（两个口径都精确对上，这是本格最干净的一笔账）**：
+  passed **6514 → 6552 = +38**，恰等于本档 collect 格数（判据
+  `uv run pytest tests/test_mcp_stdio.py --collect-only -q --no-cov` → `38 tests collected`）；
+  stmts **16926 → 17133 = +207**，恰等于新建那两份模块的语句数之和（205 + 2）；
+  miss **385 → 387 = +2**，恰等于 `stdio.py` 那两条未补的 warning 分支。
+  **没有任何既有用例翻色**——本格是纯新增档，与格 2 那通「passed 只涨 20 而执行格涨 21
+  （一发既有模板对拍翻了色）」是两种账，别把两个差额读成一回事。
+- **一条必须点名的测量事故**（规矩 24 的「改动落在测量中途会伪造出一笔回归」在本格真发生一次）：
+  本档**中途**曾量到 `TOTAL 17133 / 403 miss`，而终树是 **387**。差额 16 格**不是回归**，是那次测量
+  落在「最后 8 发零件用例尚未写下」的树上——那 8 发直接调用 `_blocks_to_text` / `_unwrap_group` /
+  `connection()` / 两次 `close()`，把一批既有防御分支第一次跑到了。**403 因此是一个中间读数，
+  不是交付读数**，本格交付数以 **387** 为准；写在这里是因为「覆盖率凭空少了 16 格」是这一族
+  最容易被当成真回归去追的形状。
+- warnings **86 与 141 是两个口径**（不带 cov vs 带 cov，同一棵树），与格 2 那两通同形，跨命令比它
+  就是比一套没定义的口径，两个数都不进结论。
+- skipped 仍是 **30**：本档**不进** `*_server.py` 门控（§0 末），所以它出现在 passed 里而不是
+  skipped 里——这是本仓第一条**跑在默认门禁里的真往返 MCP 档**。读法照规矩 24：30 是 `-rs` 摘要点名数。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「`invoke_raw` 要拆 `content_and_artifact` 的二元组」是我先写下、再被读数删掉的。**
+  本模块第一稿有一个 `_content_of` 拆包件，它的 docstring 声称「不拆就是每一次成功调用都被报成
+  本通路不认的内容块」——**那句是假的**：现量 `response_format` 确实是 `content_and_artifact`，
+  但 `await .ainvoke()` 交回的是**已经拆过**的内容块列表（langchain 的 `BaseTool.ainvoke` 对这一格式
+  取 `response[0]`），artifact 在进本层之前就脱手了。那个件**永远不命中**，故删，并把依据留在
+  `invoke_raw` 的 docstring 里。**连带一条有损**：「本通路只走文本」目前是**上游做的**，
+  不是我们写的分支——因此它也没有闸。哪天换成 `.coroutine` 直调，artifact 会第一次出现在眼前，
+  那时「要不要交给模型」是一格要显式裁决的事，不是顺手加的透传。
+- **「两个放行信号可以合成一个 `threading.Event`」是本模块第一稿的形状**，被一次真握手否证
+  （远端 0.3s 答完而 `__enter__` 报 20s 没握手）。它后来既是注释也是变异 D 的靶子。
+- **我在同一轮里第二次写下假读数**：`_await` 的 docstring 第一稿写着「M5 变异证明 awaitable 会红」
+  ——**那发变异从未跑过**。自查后删掉，改为读 **CPython 3.13.3 源码**得到的机制事实
+  （`asyncio.tasks.run_coroutine_threadsafe` 第一句就是 `if not coroutines.iscoroutine(coro):
+  raise TypeError`），并明写「违约形状未实测」。这条与本册格 2 那条「数是自己凑出来的」同族但更坏：
+  格 2 是算式凑的，本格是**把一次没做的测量写成做过的**。**它的成因是同一条**——手上只有一个
+  「应该会长什么样」的直觉，没有读数就下笔。
+- **「`tests/mcp_demo_server.py` 是个无害的文件名」被门控闸当场否证**：
+  `test_every_server_module_routes_through_the_shared_gate` 按 `*_server.py` glob 点名在册欠账并要求
+  每个命中者调 `module_gate`，而那一个是**被子进程执行的夹具程序**、根本不该进 pytest 收集。
+  处置是**改名 `mcp_demo_child.py`**，不动门控也不放宽 glob——放宽等于给「新写一份真服务端用例却忘了
+  门控」开一个合法的逃生口。判据与口径进 `rules/evaluation.md`。
+- **改名后我漏了一处引用**：`pyproject.toml` 里那条依赖注释仍写着旧文件名（判据
+  `grep -rn "mcp_demo" --include="*.py" --include="*.toml" .` → 三处命中、一处指旧名）。
+  同族教训在格 2 已经写过一次（「按词族扫会抓到自己的否认句」），这次是反向的：
+  **改名要连注释一起扫**，而注释里的文件名没有任何闸读。
+- **「夹具里一枚驼峰工具就够钉两闸」是错的夹具设计**：第一稿把驼峰名与身份形参数合在同一枚工具上，
+  红的时候分不清是 `NAME_PATTERN` 咬的还是身份闸咬的。拆成 `whoAreYou` 与 `profile` 两枚后各咬各的。
+  另有一条同类：`profile` 刻意把参数写成 Python 形参 `userId` 而不是 `Field(alias=...)`——
+  后者会让**远端自己** `TypeError`，那是一条与身份闸无关的错，会把红话指到夹具身上。
+- **「`StdioServer.env` 会继承父进程环境」不成立**：适配包交下去的是**整份** `env`，
+  只塞 `MCP_DEMO_*` 会让子进程连 `PATH` 都没有——那是一条与本层无关的失败，却会长成「server 起不来」。
+  夹具的 `_spec` 因此显式 `{**os.environ, **extra_env}` 并在 docstring 里写明这是口径不是方便。
+- **`mcp` 该进 dev 组那句计划被本次交付否证**（选择与理由在 §1 第三格）：写下来是因为当时只看了
+  「src 只在 `TYPE_CHECKING` 读它」，没看「同一条通路的另一个包已在主依赖」。**登记它是为了说明
+  主/dev 的分界在本仓不是「运行期 import 有没有」一条判据**，别下轮拿那条直觉再判一次。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **只到进程级**：对手件是**我们自己写的** server。真实第三方 MCP server 那一格仍欠（含它的
+  鉴权、`streamable_http` 传输、`tools/list_changed` 热更新、发现与健康检查——四样今天**零实现**）。
+  所以 `resume/` 那句「半件」仍然成立，改的只是「未连任何真 server」这一条事实。
+- **MCP 没接进任何链路**：`src/` 零生产调用方（§1 判据）。**「agent 的一次问答里连了几次 MCP」
+  这条口径今天只有代码形状、没有读数**——它属于 HTTP 接线那一格，不在本格射程。
+- **新包不在 agent 层的 import 禁线射程内**：`test_agent_layering.py` 那条「不得 import 供应商 SDK」
+  的 AST 闸按 `_agent_modules()`（只 glob `services/agent/**`）**不覆盖** `services/mcp/`；
+  覆盖到 `services/**` 的是「不得构造 langchain 消息」那一发。**所以「别在 MCP 层造第二套上游客户端」
+  今天只有模块头口径 + review，没有结构闸**。补它属独立一格（要同时决定新包的层界名单口径）。
+- **两格覆盖缺口在册**（§2 末）：`close()` 的两条 warning 分支未跑过 ⇒
+  **「会话关干净」在本档是结果级证据（子进程真没了），而「关不干净会不会响」是未验项**。
+- **超时仍是协作式的**（格 1 那条原样继承）：判据只落在尝试边界上，一次真挂住的 stdio 管道
+  仍由 SDK 与对端决定。**别把本格读成「MCP 挂起已治好」**。
+- **两枚默认超时是策略取值不是实测值**：60.0 与 20.0 都没有一次真 server 挂起或真慢启动的读数支持
+  （只有本机 0.294s 这一次握手，它只支撑「20s 不是给慢起的远端开的口」那一半理由）。
+- **stdout 被噪声打断那一格不在射程**：它的坏法由 SDK 的读取任务决定而不是由本层决定，
+  登记在 `rules/agent.md` 的未验项里（本档只量了 stderr 不是协议通道）。
+- **`.args` 那条 KeyError 至今只有假 session 量过**：官方 FastMCP 给零参数工具的是
+  `properties: {}`，`.args` 是 `{}` 而不是 KeyError，所以桥里那句「缺 `properties` 直接 KeyError」
+  说的是「远端真漏了那个键」的形状。**本层不消费 `.args`**（自取 `inputSchema`），
+  那一格在本档**没被覆盖**——`rules/agent.md` 那句不改口，改成点名这一格没覆盖它。
+- **管理端落点未做**（用户 2026-12-19 明确要求登记为任务）：MCP 的验证目前只在 pytest 与探针级，
+  web 上看不见「配了哪个 server、连没连上、发现了几枚、哪枚被拒/哪行 allowlist 没生效」。
+  在册于任务 #11。
+- **`resume/` 四格的 MCP 事实随本格过期**（`project-analysis.md`、`project-diagnosis.md`、
+  `jd-match.md`、`resume-project.md` 各有一处「未连真 server」/「全仓零 import」）：本格把**事实**
+  换成带日期的真读数并保留「半件」判定与分数，理由同格 2 那一条——**换事实不换分数是半改**，
+  但这一处的旧事实**直接否证于本格的读数**，留着会让人在面试里说出一句今天已经假的话。
+- **顺带量到两处别格的过期句，本格不改、只登记**（改它们要抄的是 P8 第一轮格 6 的读数，
+  那属那一格的文档闭环；在本格顺手改掉会让「谁验的哪一格」重新变成猜的）。判据两条：
+  `grep -rn "AgentNodes 生产装配函数尚不存在\|只在三份测试里构造过" resume/*.md` 与
+  `grep -rn "HTTP 问答调.\{0,4\}固定管线" resume/*.md`。落点：`project-analysis.md` 一处、
+  `jd-match.md` 两处、`interview-questions.md` 一处、`resume-project.md` 一处（备查表那一行整段）。
+  现量反证三件（2026-12-20，`grep -rn` 按调用式）：`build_runner` 在 `src/` 有**一枚**消费点
+  （`api/chat.py`）；`AgentNodes(` 在 `src/` 有**一枚**构造点（`services/agent/assembly.py`，
+  即生产装配函数已经存在）；`api/chat.py` 有 `ChatMode = Literal["fixed", "agent"]` 的分派常量对
+  与 `mode="agent"` 分支。**这四句今天读起来像「agent 链没接进产品面」，而那句话在格 6 交付当天就假了。**
+  **但不是那一段里每句都假**，别一格改成全假：`interview-questions.md` 同处的
+  「这个裁决我今天还没做，`Settings` 里连模式开关都不存在」**仍然成立**——`mode` 是**逐请求体字段**
+  （`api/chat.py` 模块头明写「放在请求体而不是 Settings」的理由），所以「由客户端指定档位」不等于
+  「系统自己会路由」。改那一格时要留这一半，否则新写的句子在下一轮又假一次。
+  另有一条连带：`resume-project.md` 口述版收尾那句「Agent 那条链路目前只到替身级」同样过期，
+  但它的前半（有没有装配进 HTTP）与后半（真上游四样齐那一档跑没跑满）是两件事——
+  前者已由格 6 换掉，后者只在 `p8-round1.md` 的格 6-B 有六发读数，**所以换句子的人要判的是
+  「替身级」这个词在这一行还指不指得对**，不是照抄一句「已接进链路」。
+- **规矩 25 的三形状复扫在本格改动文件上的读数（2026-12-20，18 份文件逐个跑）**：形状一
+  （`.py:NN`）**1 处**、形状二（`.md:NN`）**0 处**、形状三（裸 `:NNN`）**15 处**。
+  **三处都不是本格新写的行号指针**：形状一那一处是 `tests/test_agent_layering.py` 里指向
+  `.venv` 内已钉版本 LangGraph 源码的坐标（判据
+  `git log --oneline -1 -S"_branch.py:70" -- tests/test_agent_layering.py` → 一枚 Agentic 轮的旧提交），
+  属规矩 25 明写的**豁免第三族**（那是「我们读到的上游事实」，换成小节名反而丢掉可核对性）；
+  形状三 15 处**逐条看过全是端口**——README 14 处 `localhost:8000` / `0.0.0.0:8000` / `127.0.0.1:8000`，
+  `docs/progress.md` 1 处 `localhost:8010`（且那一处是在**复述** `docs/api.md` 里那 14 处端口这件事，
+  本身是那条过期记录的证据而非新债）。**所以本格收口时行号债清零**，
+  而**全仓的清零数按这三族的过滤器口径成立，不按裸计数成立**——把端口与上游坐标混进「仓内行号债」，
+  那个归零就是假的。

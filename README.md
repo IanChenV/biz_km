@@ -499,6 +499,9 @@ src/kb/
 ├── services/
 │   ├── agent/          Agentic 编排（graph 四节点 / state / nodes / evaluate / reflow
 │   │                   / tool + gate 注册表与身份闸 / context / outcome / ledger / mcp / tools）
+│   ├── mcp/            外部工具的 stdio 传输层（真子进程会话 + 自有事件循环的同步封套 +
+│   │                   协作式超时与滞留；`mcp` / `langchain_mcp_adapters` 的真 import 只住这里，
+│   │                   agent 层只定义契约。**src 侧零生产调用方**，接线与管理端是下一格）
 │   ├── acl/            权限判定唯一一处（principals / index_state / materialize
 │   │                   / recompute / guards 角色闸 / grants acl_grant 的唯一写者）
 │   ├── auth/           自建登录（login 的次序与话术 / sessions 摘要与撤销 / audit 只留成功）
@@ -599,7 +602,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 模型（Rerank） | `dashscope` 原生 SDK 的 `Client.rerank.create` | 2026-12-09 改判：不用 `langchain_community.DashScopeRerank`——它包的是 1.x shim 且无条件覆盖模型名，接不上按类分派的分类表 |
 | 模型（上限） | compatible-mode 的 batch 与维度已量过 | 20 可用 / 21 被拒，七个白名单维度全接受；`EMBEDDING_BATCH_SIZE` 默认 10 因此是已知上界的一半。逐条读数在 `.claude/rules/model-access.md` |
 | 编排 | LangGraph 1.3.0，手拼 `StateGraph`（不用 prebuilt、不开 checkpointer） | 四条实测口径会咬人（`recursion_limit` 只认 config 顶层一类），逐条清单在 `.claude/rules/agent.md` |
-| 工具接入 | 原生 function calling；外部工具经 `langchain-mcp-adapters` 转成我们自己的 `ToolSpec` | MCP 桥没有官方过滤参数，所以 `agent_mcp_allowed_tools` 默认全拒是唯一白名单；`handle_tool_errors` 必须显式传 `False` |
+| 工具接入 | 原生 function calling；外部工具经 `langchain-mcp-adapters` 转成我们自己的 `ToolSpec`；stdio 传输层自 2026-12-20 起在**真 FastMCP 子进程**上有 38 格往返读数 | MCP 桥没有官方过滤参数，所以 `agent_mcp_allowed_tools` 默认全拒是唯一白名单；`handle_tool_errors` 必须显式传 `False`（默认值会把远端失败渲染成一段正常文本）。**只到进程级且零生产调用方**：对手件是本仓自写的 server |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl` | 每格式一个单一职责的小库 + 一个适配器；openpyxl 走非只读模式（只读没有 `merged_cells`），代价已实测并写在 `.claude/rules/parsing.md` |
 | 日志 | structlog | 请求上下文带 `request_id`；账目 → 事件的唯一发射器是 `core/observability.py` |
 

@@ -33,8 +33,17 @@ dependencies = [
     "openpyxl>=3.1.5",
     "langgraph>=1.3,<2.0",
     "langchain-mcp-adapters>=0.3,<0.4",
+    # `services/mcp/stdio.py` 在类型期 import `mcp.ClientSession` 与 `mcp.types.Tool`，
+    # `tests/mcp_demo_child.py` 在运行期 import `mcp.types` 与 `mcp.server.fastmcp.FastMCP`。
+    # 此前它只是 `langchain-mcp-adapters`（自身要求 `>=1.24,<2.0`）的传递依赖。列它不是为了锁版本，
+    # 是为了让「我们的夹具读的是 SDK 的哪一族行为」有出处：2026-12-20 那批真往返读数全部量自
+    # **1.30.0**，而 FastMCP 的 `outputSchema` 校验、`tools/list` 的 schema 形状、适配包交回的内容块
+    # 键集（含自造的 `title` 与 `id`）都属于换大版本就会变的形状。下界取实测版本而不是 adapters
+    # 的下界：没量过的版本不该被我们的声明说成「支持」。
+    "mcp>=1.30,<2.0",
     # `api/documents.py` 直接用 `Form` / `File` / `UploadFile`，multipart 解析器是它的地基。
-    # 今天它只是 `mcp`（← `langchain-mcp-adapters`）的传递依赖，而 MCP 那一轮尚未排期。缺它的
+    # 它是 `mcp`（← `langchain-mcp-adapters`）的传递依赖；`mcp` 本身已在上面直接列出，因为它被
+    # 我们的代码 import，而这一条只被 `api/documents.py` 的路由装饰器间接要求。缺它的
     # 形状本机实测过（假 import 钩子挡住两个模块名，fastapi 0.165.2）：`import fastapi` 不炸，
     # 带 `File(...)` 的路由在**装饰期**就抛 `RuntimeError`（`ensure_multipart_is_installed`），
     # 也就是起进程时装配 `kb.api.documents` 当场失败——够响，所以这不是缺陷，是**依赖卫生**：

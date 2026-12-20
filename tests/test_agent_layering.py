@@ -66,8 +66,12 @@ _MESSAGE_CONSTRUCTORS: frozenset[str] = frozenset({"AIMessage", "ToolMessage", "
 #:   的另一面。真有人接了 checkpointer，这条用例不会红，红的是那条显式传参（它带一段为什么）。
 #: - **`langchain_mcp_adapters` 不在这里**（④ 的裁定）：桥吃的是已归一化的发现清单
 #:   （`DiscoveredMcpTool`），因为协程化、内容块取文、`handle_tool_errors=False` 三件事都只在
-#:   装配点做得动（`mcp.py` 的模块 docstring 逐条记了实测形状）。真包 import 因此住在 P6 的装配点，
-#:   agent 层只定义契约。它是下面那条「不在名单里的第三方」用例的探针——**拿它而不是拿一个假包名**
+#:   装配点做得动（`mcp.py` 的模块 docstring 逐条记了实测形状）。真包 import 因此住在装配点那一侧的
+#:   `services/mcp/stdio.py`（2026-12-20 落地，这是 `src/` 第一次真 import 这两个包），
+#:   agent 层只定义契约。**由此得出一条射程事实**：那条「不得 import 供应商 SDK」的 AST 闸按
+#:   `_agent_modules()` 只覆盖 `services/agent/**`，**新包不在它的射程里**——所以「别在 MCP 层造
+#:   第二套上游客户端」今天只有模块头口径 + review，没有结构闸（在册，补它属独立一格）。
+#:   它是下面那条「不在名单里的第三方」用例的探针——**拿它而不是拿一个假包名**
 #:   来验判据，是因为它正是那条边界上唯一有人会因为「反正 MCP 要接」而顺手加进来的名字。
 #:
 #: 两个包都**不在 `_BANNED_PREFIXES` 里**（禁线挡的是供应商 SDK 与其传输层，不是编排框架），

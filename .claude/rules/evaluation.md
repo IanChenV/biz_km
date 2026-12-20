@@ -84,6 +84,17 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   （agent 档压根没有 delta 帧，`meta → done`），把墙钟写成断言就是让契约依赖整链时序（见该模块 docstring）。
   **表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个口径的两半**：表说「哪些欠账在册」，
   字面量说「被删掉要看得见」，改一处必须改另一处——**两处都点名、都不写条数**。
+- **`*_server.py` 这个后缀是判据，所以夹具程序不得占用它**（2026-12-20 P8 第二轮格 3 撞出来）：
+  `test_every_server_module_routes_through_the_shared_gate` 按 `*_server.py` glob **在册欠账**并要求
+  每个命中者调 `module_gate`；而 MCP 那条真通路的对手件是**被子进程执行的夹具程序**
+  （`tests/mcp_demo_child.py`，跑的是 stdio 子进程，不是外部服务），它压根不该进 pytest 收集。
+  初稿起名 `mcp_demo_server.py` 当场把那条闸炸红。**处置是改名，不是放宽 glob 也不是给它加一个豁免名单**
+  ——豁免等于给「新写一份真服务端用例却忘了门控」开一个合法的逃生口，而那条闸正是挡这个形状的。
+  **同族的一条反向口径**：真通路的测试本体也**不必**进 `*_server.py` 档——判据是「起的是本机子进程」
+  而不是「起的是外部服务」，所以 `tests/test_mcp_stdio.py` 跑在默认门禁里（不要 `RUN_INTEGRATION`、
+  不要容器、不要凭据），代价是 `make test` 多约 22s。把它门控起来等于让这条通路重新变成没人跑的绿
+  （与规矩 24 要挡的静默同形）。**改名要连注释一起扫**：这一格自己漏了 `pyproject.toml` 里那条
+  依赖注释仍指旧文件名，判据 `grep -rn "mcp_demo" --include="*.py" --include="*.toml" .`。
 - **夹具搬进共用件之后，测试文件必须 import 整条依赖链而不是只 import 自己用到的名字**
   （2026-12-17 步 E' 立；M9 / M10 两发变异各拿到一种坏法）：autouse 夹具与「夹具的夹具」
   （形参链）在 pytest 里按**模块命名空间**解析，跨文件搬走后漏 import 那一枚，症状分两支——

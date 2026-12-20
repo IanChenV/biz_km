@@ -46,9 +46,13 @@
 
 - LangGraph 真在 `src/` 四处 import，但 `compile_agent_graph` 落的是 `compile(checkpointer=None)`
   —— 这是显式定案不是遗漏，所以**没有** interrupt / Human-in-the-loop / 跨调用恢复。
-- **四枚在 `pyproject.toml` 声明、全仓零 import 的包**：`langchain-milvus`、`langchain-community`、
-  `langchain-mcp-adapters`、`mcp`。判据要含函数内延迟 import 那两种形状，否则会漏判。
-  这条直接决定「MCP」在简历里只能写成什么。
+- **两枚在 `pyproject.toml` 声明、全仓零 import 的包**：`langchain-milvus`、`langchain-community`。
+  判据要含函数内延迟 import 那两种形状，否则会漏判。
+  **这条 2026-12-19 曾是四枚**：`langchain-mcp-adapters` 与 `mcp` 从 2026-12-20 起在 `src/` 有 import
+  （`services/mcp/stdio.py`——前者是两处**函数内延迟 import**，后者只在 `TYPE_CHECKING` 段，
+  运行期真 import 在 `tests/mcp_demo_child.py`）。**所以「声明了没用」这个罪名从 MCP 那两个包上撤掉了，
+  但没有换成「MCP 已接进链路」**——`grep -rn "services\.mcp" src/ --include="*.py"` 现量 0，
+  新包今天零生产调用方。这条仍直接决定「MCP」在简历里只能写成什么。
 - Redis：容器在 compose 里跑、`Settings.redis_url` 存在、**代码零客户端**。属于第三档。
 
 ## 三、架构与数据流
@@ -124,9 +128,12 @@
 
 - **LangGraph Agentic 图**：四节点 ReAct 形 + 条件路由 + 三重预算 + `AgentNodes` 生产装配函数
   尚不存在（只在三份测试里构造过）。
-- **MCP 桥**：398 行安全转换层（默认全拒精确全名白名单、先筛后转、转换期复用注册表同一套判据、
-  出入各设一道闸、`strip_record_marks` 防远端正文伪造来源标记），
-  但验证时用的是内存假 session，**未连任何真 server**。
+- **MCP 桥**：四百行量级安全转换层（现量 `wc -l src/kb/services/agent/mcp.py`；默认全拒精确全名白名单、先筛后转、转换期复用注册表同一套判据、
+  出入各设一道闸、`strip_record_marks` 防远端正文伪造来源标记）。验证分两批：**2026-12-10** 那份用
+  内存假 session 驱动真包；**2026-12-20** 起在一条真 stdio 子进程会话上有 38 格往返读数
+  （`tests/test_mcp_stdio.py` + `tests/mcp_demo_child.py`，传输层新建在 `services/mcp/`）。
+  **但它只到进程级**：对手件是本仓自己写的 server，且这一层在 `src/` **零生产调用方**——
+  既没接进 agent 图也没接进 HTTP，管理端一格没有。
 - **七面 Web 界面** + 同源挂载 + 四道读源码文本的对拍闸；真浏览器只人工开过一次 Chrome。
 - **统一失败控制、ACL、对账内核、审计写者**：代码与用例在位，跨真依赖的端到端组合读数部分欠。
 

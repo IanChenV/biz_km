@@ -26,9 +26,13 @@
    代价要说清：某个远端工具描述为空会让装配失败，处置是从 allowlist 里摘掉它——
    一条模型永远选不到的工具本来也不该接。
 
-装配点（P6）必须做的三件事，都是 2026-12-10 在真包上实测出来的形状，不是文档印象
-（`langchain-mcp-adapters` 0.3.2 + `langchain-core` 1.9.x，用内存假 session 驱动
-`convert_mcp_tool_to_langchain_tool`，未连任何真 server）：
+装配点必须做的三件事，最早一批形状是 2026-12-10 在真包上实测出来的（`langchain-mcp-adapters`
+0.3.2 + `langchain-core` 1.9.x，用内存假 session 驱动 `convert_mcp_tool_to_langchain_tool`），
+**2026-12-20 起这三件各有一条真 stdio 往返读数**（对手件是 `tests/mcp_demo_child.py` 那个真 FastMCP
+子进程，量具 `tests/test_mcp_stdio.py`；传输层住 `services/mcp/stdio.py`）。两批读数的分工不同，
+别把它们读成同一件：12-10 那批证的是「真包的函数签名与返回形状」，12-20 那批证的是
+「这些形状在一条真会话上仍然成立，且远端进程真的是另一个进程」。**它只到进程级**——
+对手件是本仓自己写的 server，所以真实第三方 server 那一格仍欠：
 
 - **`handle_tool_errors=False`。** 默认值是 `True`，此时一次 MCP 执行错误（`isError=True`）
   会以**一段正常文本**返回（实测拿到 `[{'type': 'text', 'text': '上游炸了', ...}]`）。桥看到的
@@ -40,12 +44,17 @@
   实测直接 `NotImplementedError: StructuredTool does not support sync invocation.`。所以
   `DiscoveredMcpTool.call` 必须是一个**同步** callable（自己的事件循环、或 `asyncio.run` 包一层
   ——注意已在循环里时 `asyncio.run` 会炸）。本层不 try 那个 `NotImplementedError`：接住它等于
-  宣称「同步路径跑得通」，而它跑不通。
+  宣称「同步路径跑得通」，而它跑不通。**装配点 2026-12-20 落在
+  `services/mcp/stdio.py:McpStdioSession`，选的是「一条自有事件循环的守护线程」而不是
+  `asyncio.run`**：后者等于每发重起一个子进程加一次握手，而会话在一条生命周期内是复用的
+  （真读数：远端自己数到 `call #2`）。
 - **`call` 必须返回 `str`。** 转换出的工具 `response_format='content_and_artifact'`，`.ainvoke`
   交回的是**内容块列表**（实测含 `{'type': 'image', 'base64': ...}`）。`str()` 那种列表进
   `model_text` 就是把 Python repr 与 base64 塞给模型。本模块对非 `str` 的返回**当场报错**，
   而不是猜一套「取 `type == 'text'` 的块再拼」的规则：那是远端与我们的语义分叉点，该在装配点
-  一次说清。
+  一次说清。**装配点 2026-12-20 说清了，规则在 `services/mcp/stdio.py`**：只收文本块、多块换行
+  拼接、出现任何非文本块整条拒（不「跳过非文本只留文本」——那会把「工具给了图」洗成「工具给了
+  半句话」，而模型的预算按半句话算）。
 
 **远端的两头都不受信，本模块因此在出入各设一道闸**：
 
