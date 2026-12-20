@@ -10,9 +10,11 @@
 
 第三段最值钱，因为替身是**界面唯一能跑到的服务端**。它多给一格，页面就写出一段真后端
 满足不了的代码，且在 DEV 下全绿；它少给一格，页面就有一段永远走不到的死支。本轮开工第一发
-现量即证明这不是设想：替身曾发过四枚 `page_size`，而 `src/kb/api/**` 全仓的 `meta` 只有四枚键
-（`has_more` / `next_after_id` / `next_before_id` / `problems`），`page_size` 与 `total`
-**零发射点**——那句假话住在 `.claude/rules/http-entry.md`「文档读端一族与软删」一节，
+现量即证明这不是设想：替身曾发过四枚 `page_size`，而 `src/kb/api/**` 全仓的 `meta` 键集
+**由运行期扫描现量**（判据就是 `test_the_meta_interface_matches_the_backend_meta_universe`，
+故这里不抄枚数——2026-12-18 问答消息读端就加进过 `next_after_ordinal`，抄下来的数当天变旧），
+而 `page_size` 与 `total` 到今天仍**零发射点**——那句假话住在
+`.claude/rules/http-entry.md`「文档读端一族与软删」一节，
 从写下那天起就没被代码兑现过（判据见 `test_the_backend_emits_neither_page_size_nor_total`）。
 它顺着「文档 → 替身 → TS 类型」长成了三层一致，只有对着运行时读才看得出来，
 而那正是本文件唯一直接对撞后端的一发。
@@ -453,15 +455,28 @@ _STUB_TABLES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "qaSessionListBody": (("GET /v1/qa-sessions", "data"),),
     "qaMessageRow": (("GET /v1/qa-sessions/{session_id}/messages", "element"),),
     "qaMessageListBody": (("GET /v1/qa-sessions/{session_id}/messages", "data"),),
+    # 审计两枚端点**共用同一份元素形状**（同一枚 `_audit_row`），而文档只在列表那一节列了元素表
+    # ——轨迹那一节写的是「与上一节逐字相同」的散文，没有第二张可比。所以元素侧只登记一次，
+    # **不给轨迹节造一张元素表**：造了就是把散文抄成第二份真值源，改列时会只改一处。
+    "auditRow": (("GET /v1/audit", "element"),),
+    # `data` 顶层键则两节都有表且都只有一张（`entries`），所以两侧都登记——
+    # 共用一枚构造器正是为了「只改一节就红」。
+    "auditListBody": (
+        ("GET /v1/audit", "data"),
+        ("GET /v1/audit/requests/{request_id}", "data"),
+    ),
     "ascPageMeta": (
         ("GET /v1/knowledge-bases", "meta"),
         ("GET /v1/departments", "meta"),
+        # 轨迹是升序那一支：与列表同形状、反方向，并进来的唯一条件是游标键同集（`next_after_id`）。
+        ("GET /v1/audit/requests/{request_id}", "meta"),
     ),
     # 会话列表与文档列表同为降序主键游标，`meta` 逐字同集，所以共用一枚构造器；
     # 消息那一枚**不并进这里**——它的游标键不是 id（`ordinalPageMeta`）。
     "descPageMeta": (
         ("GET /v1/documents", "meta"),
         ("GET /v1/qa-sessions", "meta"),
+        ("GET /v1/audit", "meta"),
     ),
     "ordinalPageMeta": (("GET /v1/qa-sessions/{session_id}/messages", "meta"),),
     "problemsMeta": ((_BACKEND, "problems"),),

@@ -1152,3 +1152,132 @@ M4 与 M4b 是同一枚约束在两枚参数上的两次删除，读数 1 与 2 
 - **`make frontend-build` 与真浏览器仍未跑**：本格只动 `src/` 与 `tests/`，前端零改动
   （界面在格 5-B）。全库基线两通已跑，读数在 §3——**但那两通对前端零证据力**（`make test`
   没有一行读到 `.vue`），别拿 6642 当界面档的绿灯。
+
+## 格 5-B · 审计与工具轨迹的界面面（2026-12-20，阶段 2 第 6 项的第 4 格；**路线图那句「今天写了没人看得见」从今天起有界面**）
+
+> 本格是用户 2026-12-20 那句裁定「HTTP 读端 + 界面，分两格提交」的第二格。
+> 路线图阶段 2 第 6 项从今天起**代码两半齐**（HTTP 读端 + 界面），而**验收那句仍只到替身级**——
+> 真浏览器与真栈那一档未跑（§5 第 1 条）。**6a（管理端要能看见 MCP）不在这一项里**，别混同。
+
+### 0. 设计：交的是「看得见」，以及四处「更省事的写法」各坏在哪
+
+两面新页：**审计账列表**（`GET /v1/audit`）与**一次请求的轨迹**（`GET /v1/audit/requests/{request_id}`）。
+「工具轨迹可见性」**不是第三面**——它是轨迹页里那一节的另一种投影（同一批行的第二次渲染），
+所以它**没有自己的 `loading` / `error`**：多一套状态就会与上面那张表不同步，
+而不同步的症状是「表里两行工具账、下面三小节」。
+
+四处刻意不省事，各自的坏法：
+
+1. **入口的可见性从布尔换成档位**（`gate: 'open' | 'manage' | 'audit'`）。格 5-A §5 预埋的那句
+   「`adminOnly` 两个方向都错」在本格现量成立：`true` 把 `auditor` 挡在门外（它本该看得见），
+   `false` 让 `kb_admin` 点进去吃一发 403。**没有改成两枚布尔**——两枚布尔能拼出「同时要求管理面
+   与审计面」这一格**服务端不存在**的组合且没人会红；声明成 `Record<NavGate, …>` 之后，
+   新增一档忘了给判定是 `vue-tsc` 当场红。同理 `shared/guards.ts` 里**不许出现取并集的封装**：
+   并集一存在，`rules/web.md` 第 9 格那条纪律就在共享层被绕过去。
+2. **「操作者」列吃第二次请求**（`GET /v1/users`），且那枚 composable **留成对象不解开**——
+   `error` / `loading` / `loaded` 三格在这一页已被账那一读占了名，同名解开会把两次独立请求的失败
+   混成一次（与 `QaHistoryPage.vue` 的 `kb` 同一裁定；代价点名是复扫字符类要多一枚，见 §2）。
+   这一格能成立**全靠名册读端不设角色闸**：`auditor` 读得到账也读得到那些人的名字，
+   否则本列今天就退化成一面「用户 7」的编号墙。
+3. **工具账那四档判定只住 `features/audit/toolTrace.ts` 一处**，页面与编排都调它
+   （`claimsToolTrace` / `readToolTrace`），于是「表里那几行是工具账」「下面那几节」
+   「编排里的 `toolSteps`」三处同源。初稿在轨迹页里自己比了一次动作名，收口被自己的 docstring
+   抓住——§4 末条。
+4. **替身把 422 演全**（页大小、串长度、空白坐标、非正整数游标），而本文件上面几支既有 handler
+   是**夹取**。理由与 `api/documents.py` 那句同向：**替身比后端宽松，是比没有替身更坏的事**——
+   夹取的替身会让页面写出一段真服务端拒绝的代码而 DEV 全绿。
+
+零 `src/` 改动、零新依赖、零新 `Settings` 字段、零新错误码、`meta` 键没扩（所以
+`frontend/src/api/envelope.ts` 的**接口体**一字未改，只改了一句说错的注释，见 §4 第 6 条）。
+
+### 1. 交付清单
+
+**新增八枚**（`frontend/src/`）：
+
+| 文件 | 行数 | 装的是什么 |
+|---|---:|---|
+| `api/audit.ts` | 124 | 两枚只读端点 + `AuditRow` 十键（`target_id` 是串不是整数） |
+| `features/audit/useAuditLog.ts` | 133 | DESC 游标，且**筛选与游标同批**（`applied` 由编排记住） |
+| `features/audit/useAuditTrail.ts` | 137 | ASC 游标 + `missingCoordinate`（不发请求也不造码） |
+| `features/audit/useActorRoster.ts` | 95 | 名单那一读（本仓第二枚嵌套 composable 的来源） |
+| `features/audit/actorName.ts` | 81 | 编号→人话名的判定，硬删那一档单列（`ACTOR_GONE_TEXT`） |
+| `features/audit/toolTrace.ts` | 154 | `detail` 的四档窄读 + 入参/码的渲染，动作名常量唯一产地 |
+| `features/audit/AuditListPage.vue` | 424 | 列表页，头注七件必须写在页面上而不只在注释里的事 |
+| `features/audit/AuditTrailPage.vue` | 502 | 轨迹页，头注六件 |
+
+**改动十枚**：`router.ts`（两枚路由，登记在兜底之前）｜`layout/AppShell.vue`（`adminOnly` → `gate` 三档 + 审计入口）｜`shared/guards.ts`（`AUDIT_READER_ROLES` + `canReadAudit`，**不复用** `canManage`）｜`shared/fieldValue.ts`（第三枚换算 `blankToNull`，管的不是控件值域而是 URL）｜`api/envelope.ts`（**只改一句注释**）｜`layout/PageHeader.vue`（那句「六个页面」已失效）｜`dev/world.ts`（`WorldAuditEntry` + 种子账）｜`dev/projections.ts`（`auditRow` / `auditListBody`）｜`dev/fixtures.ts`（`respondAudit` 两支 + 四枚 dev-only 上界）｜`components.d.ts`（自动引入的产物，非手写）。
+
+**两枚闸同批改**：`tests/test_frontend_stub_contract.py`（`_STUB_TABLES` 加两枚构造器，`ascPageMeta` / `descPageMeta` 各补一枚端点键位）与 `tests/test_frontend_values_contract.py`（`SET_TRUTH` 加 `shared/guards.ts:AUDIT_READER_ROLES`、`DISPATCH_TRUTH` 加 `features/audit/toolTrace.ts`，后者真值取自 `ToolTrace.as_detail()`）。轨迹那一节**不造第二张元素表**——`docs/api.md` 在那里写的是「与上一节逐字相同」的散文，补一张表就是第二份真值源。
+
+### 2. 判据与现量（每条都跑过，跑在终树上）
+
+- 七文件合跑（四道对拍闸 + `test_frontend_dev_seam` + `test_frontend_form_gate` + `test_frontend_markdown_gate`）→ **154 passed**。
+- **闸的牙齿（正对照，不靠记忆）**：把两枚闸的 **HEAD 版**抄进工作树跑 → **6 failed**，六发全是「双向登记」那一族——`test_the_registration_table_covers_every_literal_set`、`test_the_dispatch_registration_covers_every_dispatch_site`、`test_the_probe_reads_what_it_claims_to_read`、`test_the_mutations_are_not_no_ops`、`test_every_projection_builder_is_registered`、`test_the_answer_table_emits_nothing_but_registered_projections`。旧闸读新树红，说明「写了新面而不登记」今天是**响**的而不是静默的。
+- `make frontend-build` → 绿（`vue-tsc --noEmit` + `vite build`）。
+- 判据 1（产物 `sources` 双向差集）→ 磁盘 69 / 产物 63；只在磁盘的仍是**在册那几枚**（`api/search.ts`、`dev/` 四枚、`env.d.ts`），只在产物**空**——审计八枚全部进图。
+- 判据 2（组件登记双向差）→ **25 / 25**，两向皆空（枚数只作当次现量，不作常数）。
+- ref 未脱壳复扫 → 命中 **0**；正对照：摘掉 `AuditListPage.vue` 模板里一处 `.value` → 当场报 `actors.loading`。判据本身的两处坑见 §4 最后一条。
+- `make lint` / `make type` → 绿（mypy 212 文件）。
+- 全库 `make test` 读数在 §3。
+
+### 3. 基线读数
+
+**本格只跑一通全库**（`make test`，不带 `--cov`，全库范围），它是**改后回归通**而不是新基线：
+
+```
+$ uv run pytest -q            # = make test；不带 --cov；范围 = 全库
+6645 passed, 30 skipped, 99 warnings in 217.12s (0:03:37)
+```
+
+对账三件：
+
+- **passed**：格 5-A 那通 6642 + 3 = 6645，**无任何既有格翻色**。三发增量逐文件归因（拿两枚闸的 HEAD 版在同一棵树上对跑）：`tests/test_frontend_values_contract.py` 40 → 41（`SET_TRUTH` 新键进参数化）、`tests/test_frontend_stub_contract.py` 44 → 46（`_STUB_TABLES` 两枚新构造器）。
+- **warnings** 99 → 99：同命令、同范围、同样不带 `--cov`，三件事齐备才比得动（规矩 24）。
+- **秒数** 相对格 5-A 那通 202.15s 不可比，**不作结论**。
+- **coverage 本格不报**：要报就得按规矩 24 独占工作树重跑两通，属整轮收口那一格；本格零 `src/` 改动，Python 侧行表没有新单元。
+
+### 4. 本格写下又被现量否证的句子
+
+- **「`adminOnly` 只是方向反了」是格 5-A 留下的假设，本格把它否证**：真形状是**一枚布尔表达不了两个互不包含的集合**（`src/kb/services/acl/guards.py` 的 `_ADMIN_ROLES` 与 `_AUDIT_READER_ROLES`，交集恰为 `super_admin`）。所以改的是**形状**（换档位）而不是取值。
+- **「工具账的 `detail` 有七键」会数出七**——`dataclasses.fields(ToolTrace)` 是七枚，而 `as_detail()` 只交六枚（`tool` 落在 `target_id` 列）。闸的登记因此**从 `as_detail()` 现量取值**，不抄字段表。**注意这一族的坏法不是红**：往登记表里多塞一枚后端不发的键，`test_every_dispatched_literal_is_a_value_the_backend_can_send` 仍绿（它判子集），于是那格成为「永远走不到的分支的合法护照」。
+- **字面量闸连红三发**：① `case` 分派未登记（正当）；② `code` 分派未登记——**载体是一句 `typeof` 类型窄化**，不是分派；③ 我为了**解释第 ②发**写下的注释里原样复举了那个形状，于是**闸抓到了它自己的说明**。第 ③发与本仓规矩 25「复扫判据不得抓到它自己要排除的形状」、格 5-A §4 那条「变异夹具命中自己 docstring」同族，但**第一次发生在前端字面量闸上**。修法按同一判据走：改**调用点**写法，不改正则（改正则会把真分派一起放掉），也不往登记表里塞类型名当错误码（那是给判据开第一处例外）。
+- **两发红在 `make frontend-build`，而 `make test` 那 6645 通对它们零证据力**：① TS2345——`noUncheckedIndexedAccess` 不看正则捕获组必然在场，`trail[1]` 是 `string | undefined`，写成 `?? ''` 而非非空断言（空串正好走「压根没给坐标」那一发 422）；② TS2322——antd `Typography` 的 `type` 值域里没有 `'default'`，normal 那一档是**不传**。两发都由 `vue-tsc` 那一半抓的，`vite build` 一律绿。
+- **「越界一律 422 而不是夹取」这句在写进替身前被后端源码收窄**：只有**页大小与串长度**在 HTTP 侧 422；`before_id` 在服务层走 `_clamp_cursor` 夹取、`actor_id` 走 `_plausible_id` 交空页（HTTP 侧因为 `Query(gt=0, le=…)` 先挡才也是 422）。替身演的是 **HTTP 那一层**，别把这句读成「服务层也 422」——那是格 5-A §4 第一条已经否证过的同一件事。
+- **`api/envelope.ts` 那句「`reason` 是英文短码」是假的**：真后端 422 的 `problems[].reason` 取的是 pydantic 的 `err["msg"]`（`src/kb/core/errors.py` 的 `_validation_error`），是整句英文（如「Input should be greater than 0」）。三处页面把它摊进字段（判据 `grep -rln "problems" frontend/src/features` → `KbForm.vue` / `LoginPage.vue` / `UploadDialog.vue`），所以症状是难看不是坏；而**替身自造短码**在 `dev/fixtures.ts` 既有 handler 里早已如此，本格没有分叉它，只在 `respondAudit` 头注点名。**已就地改注释**（`Problem` 接口体一字未动），并把「不许按 `reason` 分支」写进 `rules/web.md` 第 3 格。
+  这一处同时**推翻格 5-A 提交信息里那句「`meta` 键未扩（`envelope.ts` 一字不改）」**：那半句按**键集**说是对的，但「一字不改」把「没有新键」与「这一族的注释已被验过」混成了一个——假话正好躺在那六个字覆盖不到的地方。从本格起，那句话要读成「**键集**未扩」。
+  顺带量到一条**既有**的替身/后端不同形：`dev/fixtures.ts` 里四处既有 handler 把 `page_size` 夹取（判据 `grep -n "Math.max(1, Math.min" frontend/src/dev/fixtures.ts` → 4），而真后端**八处** `page_size` 声明**全部**是 `Query(ge=1, le=…)`（判据 `grep -rn "page_size: Annotated" src/kb/api/*.py` → 8：audit 两枚、qa_sessions 两枚、roster 两枚、documents 一枚、knowledge_bases 一枚；documents.py 另有一处 `page_size` 命中是 docstring 不是声明）。今天界面实际发出的四个值（50 / 20 / 200 / 100）都在界内所以**无现实危害**，那四处夹取藏的是下一次——**而没有任何一道闸能读到它**（四道闸不执行替身）。
+  本条初稿写的是「六枚端点」，按族数错了枚数；上表是复跑判据后的现量。**这条本身就成了本节标题该举的例子**。
+- **`AuditTrailPage.vue` 里那枚 `toolRow` 重拼了一次判定**（`row.action === AUDIT_TOOL_ACTION`），而它自己的 docstring 写着「判定与 `toolSteps` 同源（都走 `claimsToolTrace`）」——**注释为假而代码在场，两道门都不红**。收口时改成调 `claimsToolTrace`，`AUDIT_TOOL_ACTION` 因此退出页面 import。同族教训：**页面里第二次比同一枚字面量，就是把跨语言抄写从一处扩成两处**，而那枚常量的全部意义是「只有一处」。
+- **复扫判据自己有两处会写歪**（已连同修法进 `rules/web.md`）：lookahead 前**不加 `\b`** 时回溯会把捕获组截短，报出 `actors.loadin` 这种**源码里根本不存在的名字**——看着像命中却指不回原文；且报出的序号是「模板段去注释后的行序」而**不是文件行号**，按它回原文会指错地方。另有一发假阴性差点被读成「判据没牙齿」：`perl -0pi`（整份文件当一条记录且不带 `/g`）只替换了**第一处**，而它落在 `<script>` 里，模板扫当然零命中。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **只到替身级**：真浏览器零读数。更硬的一层是**四道闸全是「读源码文本」型**，它们不执行替身也不起页面，所以 `respondAudit` 那**一百四十行**分支（DESC/ASC、四种 422、`decodeURIComponent`、长度上界）与两枚页面、三枚编排**没有任何执行级覆盖**。§2 那条「旧闸读新树必红」是本格能给到的最强牙齿。
+- **替身演不到的形状**（逐样点名，别读成「都演了」）：403（`DEV_WHOAMI.role` 恒 `super_admin`）、`detail: null`、四键以下的畸形 `detail`（`malformed` 那一档在 DEV 走不到）、`<masked:opaque>` 那一档、页大小与串长越界的 422（分支在，种子数据不触发）、名单没读出来那一档（名单恒读得到）。前几支的文案页面里都写了，**只有人眼看真后端时才可能被读到**。
+- **抄的第二份上界，四枚加一枚，全无对拍闸**：`dev/fixtures.ts` 的 100 / 500 / 64 / 64（其中两枚 64 **同数不同源**——过滤器那枚 import 自 `db/models/audit.py` 的列宽，路径坐标那枚 import 自 `services/agent/context.py` 的关联串上界，列宽一改就分家），加上 `api/audit.ts` 的默认请求量 `AUDIT_PAGE_SIZE`（与 `api/qaSessions.ts` 的 `QA_PAGE_SIZE` 同族第二枚；判据 `grep -rn "^const QA_PAGE_SIZE\|^const AUDIT_PAGE_SIZE" frontend/src/api/` → 2 枚，皆 100）。判据形状若要补：AST 读 `src/kb/api/audit.py` 的模块级整型常量与 `Annotated` 里的 `ge` / `le` / `min_length` / `max_length`。**今天没补**，属「漂了没人知道」那族。
+- **问答面没有通向轨迹页的入口**：`QaMessageRow` 不带 `request_id`，而「那一次问答连了几次工具」恰恰是最想点进去看的地方。本格零改动问答面，所以「工具轨迹可见性」只兑现了**从审计账进**那一半；另一半要么给消息行补一枚 `request_id`（写侧改动，属服务层那一格），要么与 6a（管理端看见 MCP）同批做。
+- **`gate` 档位 ↔ `router.ts` 登记 ↔ 台账三处之间没有闸**：`rules/web.md` 判据 4 从本格起把台账指针改成「按 `docs/progress.md` 索引现量」，代价是那句话**不再能 grep**，同批全靠人跑。
+- **沿用格 5-A §5，不在本节重复登记**的四格：真 MySQL 上 `utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的大小写折叠、服务层那六支零仓内用例、`ix_audit_log_tenant_created_at` 的 `EXPLAIN`、限流零机制。
+
+### 6. rules 回填（`.claude/rules/web.md`，2026-12-20）
+
+只写「在界面这一侧写错会静默出错」的口径 + 日期与量具，读数仍住本节。四处保留句被改写，
+一处新增：
+
+| 小节 | 改成了什么 | 为什么必须改 |
+|---|---|---|
+| 第一节判据 2 | 「最近一通」的读数从 2026-12-19 那通换成 2026-12-20 这通（**25 / 25**） | 那句话的句式就是「最近一通量到 X」，不换就是过期支票 |
+| 第一节判据 4 | 同批从**三处**变**四处**（多了 `gate` 档位），且台账指针**不再点名轮次文件**，改成按 `docs/progress.md` 索引现量 | 点名具体台账会让判据指向过期那一本；代价点名写进 rules——那句话从此**不可 grep** |
+| 第 3 格 | 新增一格：`problems[].reason` 是 pydantic 的**整句 `msg`**，页面只许原样画、不许分支 | 原话「是英文短码」是假的，且假话正躺在类型定义旁边 |
+| 第 9 格 | 新增一层：后端有**两个互不包含的放行集**，故入口是档位不是布尔，且禁拼布尔、禁并集封装 | 第 9 格原句只管「`role` 脏值」，管不到「一枚布尔表达不了两个集合」这一族 |
+| ref 脱壳那一节 | 「`kb` 是唯一嵌套来源」换成**两名**，并把判据命令整段写进 rules | 原句预告了「新增第二枚时要加进字符类」却没给命令——第二枚真来了，靠记忆加就漏 |
+| 控件层的边界 | 「上限数字不许抄第二份」拆成**三档**（生产页面不许抄 / 替身必须抄且今天无闸 / `api/` 默认请求量可整枚省掉） | 原句一刀切，而替身**恰恰必须**抄——不抄就演不出 422，那才是更坏的形状 |
+
+**机械判据（本仓自建的「删掉要看得见」闸）**：`python3 docs/progress/tools/rules-slim/noloss_check.py web.md`
+→ 只改 rules 时报 **丢失 12 行**，把四段移前形态逐字补进
+`docs/progress/rules-readings/web.md`「2026-12-20 格 5-B 回填时的移前形态」一节后报 **丢失 0 行**。
+同一次输出还报了 `原 178 / 现 229 / 移出段 55` 三格——**它们是那次运行的输出，不是常数**：
+「原」钉在基线提交，「现」与「移出」随 rules 现版长行而变（本节写完后复跑已读成
+`原 178 / 现 230 / 移出段 57`，因为上一段那次就地修注释又添了一行）。
+判据就是上面那条命令，别按本节行数推。这条闸的口径本身是格 8 立的：
+**对保留句的任何合法编辑都会读成丢失**，处置是存档原话而不是改小写意。

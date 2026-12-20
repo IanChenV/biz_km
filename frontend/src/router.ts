@@ -25,6 +25,8 @@ import DocDetailPage from './features/documents/DocDetailPage.vue';
 import DocListPage from './features/documents/DocListPage.vue';
 import QaHistoryPage from './features/qa/QaHistoryPage.vue';
 import QaSessionPage from './features/qa/QaSessionPage.vue';
+import AuditListPage from './features/audit/AuditListPage.vue';
+import AuditTrailPage from './features/audit/AuditTrailPage.vue';
 
 export const LOGIN_PATH = '/login';
 /** 登录后的落点。先问答面是本轮裁定的界面次序。 */
@@ -52,7 +54,7 @@ const routes: readonly RouteRecordRaw[] = [
       // 空路径落到问答面，而不是先做一枚中转页：中转页只会多一次「菜单里哪个是当前的」的歧义。
       { path: '', redirect: DEFAULT_PATH },
       { path: 'chat', name: 'chat', component: ChatPage, meta: { title: '问答' } },
-      // 三面登记在兜底**之前**——vue-router 按登记序匹配，而 `:pathMatch(.*)*` 吃剩下的一切，
+      // 业务面全部登记在兜底**之前**——vue-router 按登记序匹配，而 `:pathMatch(.*)*` 吃剩下的一切，
       // 所以这一族唯一的序要求就是「排在最后那条之前」。菜单的 `delivered: true` 与这里成对：
       // 只改菜单不改路由，症状恰好是「入口亮着、点进去说这一格未交付」，
       // 而那句话由兜底页如实写出——它不会红，只会误导。故同批改。
@@ -84,6 +86,17 @@ const routes: readonly RouteRecordRaw[] = [
         name: 'qa-session',
         component: QaSessionPage,
         meta: { title: '会话明细' },
+      },
+      // 审计两枚。菜单那格是**第三档** `gate: 'audit'`（放行集与管理面互不包含），
+      // 与这里的成对登记同批；只改一侧的症状与上面那条一样：入口亮着而产物里没有这一页。
+      // 段名 `requestId` 与 `features/audit/AuditTrailPage.vue` 里读的那一枚成对——
+      // **它不是整数**，所以这一族不吃 `parseRouteId`，改一处就断一处。
+      { path: 'audit', name: 'audit', component: AuditListPage, meta: { title: '审计账' } },
+      {
+        path: 'audit/requests/:requestId',
+        name: 'audit-trail',
+        component: AuditTrailPage,
+        meta: { title: '审计轨迹' },
       },
       // 兜底必须挂在 `AppShell` **之内**而不是顶层：挂外面会把外壳一起丢掉（侧栏与顶栏都没），
       // 而那正是「空白页」这一症状的另一种写法——兜底页的意义就是说清「差的是这一格功能」，

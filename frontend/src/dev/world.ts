@@ -527,6 +527,162 @@ export const WORLD_QA_MESSAGES: readonly WorldQaMessage[] = [
 ];
 
 /**
+ * 审计账一行。与 `GET /v1/audit` 的元素表同集（投影在 `projections.ts`），固定十列。
+ *
+ * **没有 `tenant_id`**：租户由身份层决定而不是由响应回显，全仓没有一枚端点回它。
+ * `detail` 按 `unknown` 收（列是 JSON，两族写者各写各的键），但下面的取值**逐键抄写侧真值源**：
+ * 登录那一族只有 `expires_at`（`api/auth.py` 与 `services/auth/login.py` 两处同一个键），
+ * 工具那一族恰好六键（`services/agent/outcome.py:ToolTrace.as_detail()`，**注意不是七字段**——
+ * `tool` 落在 `target_id` 列而不是 detail 里）。替身多发一键就是放行一段真服务端凑不出的代码。
+ */
+export interface WorldAuditEntry {
+  audit_id: number;
+  /** 干这件事的人。**硬删账号时该列被 `ondelete="SET NULL"` 抹平**，所以 `null` 是一种事实。 */
+  actor_id: number | null;
+  /** 关联串。**为 `null` 的行没有轨迹页**（SQL 里 `request_id = X` 永远匹配不到 NULL）。 */
+  request_id: string | null;
+  /** 动作名。后端没有注册表，所以这里也不建——串按两族写者的字面值抄。 */
+  action: string;
+  target_type: string | null;
+  /** 客体坐标，**是串不是整数**：`session` 放会话行的 id，`tool` 放工具名。 */
+  target_id: string | null;
+  detail: Record<string, unknown> | null;
+  /** 只有登录那一族写它（`services/agent/ledger.py` 不交这两列），工具行恒 `null`。 */
+  ip: string | null;
+  user_agent: string | null;
+  created_at: string;
+}
+
+/**
+ * 这些替身账**按 `audit_id` 降序摆**（与列表端点的序一致，替身不排序就得存对序）。
+ * **枚数不写进这句话**——加一行不必回来改标题（同 `rules/web.md`「枚数不进小节名」那条纪律）。
+ *
+ * 只演后端真能产出的形状，因此**没有**的那几样要逐样点名（枚数同样不写死）：
+ * - **没有 `detail: null` 的行**——列是 `nullable=False` 而两族写者都显式交一个真 dict，
+ *   那一支只在「库里躺着读不懂的值」时走得到，不是常态；界面仍为它写了文案（`toolTrace.ts` 第 3 条）。
+ * - **没有四键以下的畸形行**——`as_detail()` 恒交六键，造一行缺格的等于演一条后端写不出的账。
+ * - **没有 403**：`DEV_WHOAMI.role` 是 `super_admin`，替身演不出拒绝，那一支只能等真栈。
+ *
+ * 覆盖到的分支：同一 `request_id` 上的两步工具账（含一步失败带码）、`request_id` 为 `null` 的行
+ * （不给跳转）、`actor_id` 为 `null` 的行（此人已不在名册）、`actor_id` 指向**已软删**账号的行
+ * （`GET /v1/users` 按 `deleted_at IS NULL` 过滤，所以名单里没有它——与硬删那一档是两个串）、
+ * `actor_id` 指向**已离职**账号的行（名字后面带状态后缀，`actorName.ts` 头注第 5 条那句
+ * 「状态不是装饰」今天在替身里有可见形状：合规回看要的正是「这个人当时还能不能登进来」）。
+ *
+ * 另有几行共用同一枚秒级时间戳而 `audit_id` 不同——**列表里「写入」那一列必然并列**，
+ * 那不是种子写歪了，而是「排序键是编号不是时刻」那句话在替身里的形状（页面文案因此不许写「按时间倒序」）。
+ */
+export const WORLD_AUDIT_ENTRIES: readonly WorldAuditEntry[] = [
+  {
+    // 指向**已离职**账号（在名单里，`status` 不是 `active`）：这一格要换出名字并带状态后缀。
+    audit_id: 7,
+    actor_id: 4,
+    request_id: 'req-2e88b5',
+    action: 'auth_login',
+    target_type: 'session',
+    target_id: '44088',
+    detail: { expires_at: '2026-12-18T07:20:00' },
+    ip: '198.51.100.23',
+    user_agent: 'Mozilla/5.0 (替身旁路，不是真浏览器读数)',
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    audit_id: 6,
+    actor_id: 1,
+    request_id: 'req-9c1f04',
+    action: 'auth_logout',
+    target_type: 'session',
+    // `target_id` 是会话行的 id 的**十进制串**（`api/auth.py` 交 `str(found.session_id)`）。
+    target_id: '44012',
+    detail: { expires_at: '2026-12-18T09:00:00' },
+    ip: '203.0.113.7',
+    user_agent: 'Mozilla/5.0 (替身旁路，不是真浏览器读数)',
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    // 挂起的工具那一跳：`arguments` 是**空对象**而不是缺键——拒执分支
+    // （`reflow.py:_refused`）根本没把入参送出去，`{}` 与「读不出」是两件事。
+    audit_id: 5,
+    actor_id: 1,
+    request_id: 'req-0f2c8a',
+    action: 'agent_tool_call',
+    target_type: 'tool',
+    target_id: 'order_lookup',
+    detail: {
+      step: 2,
+      call_id: 'call_8f21c0',
+      ok: false,
+      elapsed_ms: 30000,
+      arguments: {},
+      codes: ['tool_timed_out'],
+    },
+    ip: null,
+    user_agent: null,
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    // 入参的值是**写侧脱敏后**的读数：中文问题过不了 `[A-Za-z0-9_-]{1,32}`，
+    // 折成 `<masked:N chars>`（`outcome.py:summarize_arguments`）。读端不再遮一遍。
+    audit_id: 4,
+    actor_id: 1,
+    request_id: 'req-0f2c8a',
+    action: 'agent_tool_call',
+    target_type: 'tool',
+    target_id: 'kb_search',
+    detail: {
+      step: 1,
+      call_id: 'call_7d10aa',
+      ok: true,
+      elapsed_ms: 412,
+      arguments: { query: '<masked:13 chars>' },
+      codes: [],
+    },
+    ip: null,
+    user_agent: null,
+    created_at: SEED_TIME_NEW,
+  },
+  {
+    // 硬删过账号的人留下的登录账：这一格 `null` 说的是「查无此人」而不是「记录缺失」。
+    audit_id: 3,
+    actor_id: null,
+    request_id: 'req-4b77e1',
+    action: 'auth_login',
+    target_type: 'session',
+    target_id: '43988',
+    detail: { expires_at: '2026-12-17T02:40:00' },
+    ip: '203.0.113.24',
+    user_agent: 'Mozilla/5.0 (替身旁路，不是真浏览器读数)',
+    created_at: SEED_TIME_MID,
+  },
+  {
+    // 不经中间件的直调通路留下的账：没有关联串，所以这一行**没有轨迹页可跳**。
+    audit_id: 2,
+    actor_id: 1,
+    request_id: null,
+    action: 'auth_login',
+    target_type: 'session',
+    target_id: '43970',
+    detail: { expires_at: '2026-12-16T22:00:00' },
+    ip: '203.0.113.7',
+    user_agent: 'curl/8.8.0 (替身)',
+    created_at: SEED_TIME_MID,
+  },
+  {
+    // 指向**已软删**账号（id 7 不在 `WORLD_USERS` 里，因为读端挡 `deleted_at IS NULL`）。
+    audit_id: 1,
+    actor_id: 7,
+    request_id: 'req-1d0a55',
+    action: 'auth_login',
+    target_type: 'session',
+    target_id: '43902',
+    detail: { expires_at: '2026-12-12T06:00:00' },
+    ip: '198.51.100.9',
+    user_agent: 'Mozilla/5.0 (替身旁路，不是真浏览器读数)',
+    created_at: SEED_TIME_OLD,
+  },
+];
+
+/**
  * 可变的那一份（写端点会改它）。
  *
  * 每个写入都整表换新数组，不在原数组上 push/splice——与全局不可变规矩同向，

@@ -40,15 +40,22 @@ paths:
    以及 `env.d.ts`（环境声明文件，结构上不可能进图，**不是**未接线）。
 2. **组件登记**：抽 `components.d.ts` 的 `^    A\w+:` 与 `frontend/src/**/*.vue` 里的 `<a-[a-z-]+`，
    归一是「`A` 前缀 + 各段首字母大写」（`a-typography-text` → `ATypographyText`）后取双向差。
-   枚数**只作当次现量、不作常数**（它在涨，且涨的是页面而不是这条判据）：最近一通 2026-12-19
-   量到 **24 / 24**，双向差集皆空。**少了那枚 `A` 前缀会得到两个不相交的等长集合**——
+   枚数**只作当次现量、不作常数**（它在涨，且涨的是页面而不是这条判据）：最近一通 2026-12-20
+   量到 **25 / 25**，双向差集皆空。**少了那枚 `A` 前缀会得到两个不相交的等长集合**——
    那是判据自己写歪，不是世界坏了，所以这一族第一次跑要拿「已知在场的一枚」正对照。
 3. **中文哨兵不许用 grep 产物判定**：esbuild 默认 `charset: 'ascii'` 把非 ASCII 转义，
    中文串在 dist 里恒 0 命中——那是转义不是缺席。要判「某段文案/某个模块进没进产物」走判据 1。
-4. **改动面同批**：`router.ts` 的子路由、`AppShell.vue` 的 `delivered`、`docs/progress/p8-round1.md`
-   的逐面清单是**一件事的三处**，改一处就欠两处。（那句话原写「六面清单」，2026-12-18 问答历史
-   那一面进来后就不覆盖全表了——多出来的一面有独立路由与独立端点，不是问答面的一格。
-   同批改口的还有 `CLAUDE.md` 与 `README.md`，三处都改比只改这里便宜。）
+4. **改动面同批**：`router.ts` 的子路由、`AppShell.vue` 的 `delivered` **与它的 `gate` 档位**、
+   当前轮台账的逐面清单是**一件事的四处**，改一处就欠三处。
+   - 台账那一处的指针**不写死轮次文件名**：按 `docs/progress.md` 的索引现量找当前轮那一份。
+     这里曾点名一份具体台账，而界面的读数从 P8 第二轮起分册记在该轮的**另一份**里——
+     写死文件名会让这条判据指向过期那一本还不红。**代价点名**：换成索引后，这句话本身
+     不再能被 grep 到具体台账，同批全靠人跑（2026-12-20 审计面那一格的裁定）。
+   - `gate` 那一处是 2026-12-20 **新长出来的第四处**：此前入口只有一枚 `adminOnly` 布尔，
+     它挡错人也藏不住错，形状原因见第 9 格。
+   - 另两处同批是 `CLAUDE.md` 现状段与 `README.md` 的面表，都改比只改这里便宜。
+   （沿革：那句话原写「六面清单」，2026-12-18 问答历史那一面进来后就不覆盖全表了——
+   多出来的一面有独立路由与独立端点，不是问答面的一格。）
 
 `make frontend-build` 不在 `make test` 里，也没有 CI：这些绿灯只在有人跑过那条命令时成立。
 
@@ -75,6 +82,12 @@ paths:
    `next_after_ordinal` / `problems`），全仓**零 `total`、零 `page_size` 发射点**。
    所以界面不许显示「共 N 条」，也不许回显「每页 N 条」，也不许显示「共 N 场会话」（会话列表同样不交
    总数，且行里没有 `message_count`——那一格是聚合，后端刻意不算）。
+   - **`problems[].reason` 是 pydantic 的整句 `msg`，不是短码**（`src/kb/core/errors.py` 的
+     `_validation_error` 取的就是 `err["msg"]`，例如「Input should be greater than 0」）。
+     所以页面只许把它**原样画出来**，**不许按它分支**——那是会随 pydantic 版本改写的英文句子。
+     可分支的那一格是 `error.code`。（2026-12-20 现量；`frontend/src/api/envelope.ts` 的注释
+     此前写的是「英文短码」，是假的，已就地改注释（`Problem` 的**接口体一字未动**）；
+     改因抄在 `docs/progress/p8-round2.md` 格 5-B 第 4 节。）
    - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 3 格「只有四枚」被第五枚 `meta` 键顶掉的沿革」一节（2026-12-20 外迁）。
 4. **成功恒 200，没有 201**。上传看去重要看 `deduped`，不看状态码；去重命中时四个坐标加 `job_id`
    **全 null 但键永远在场**——分支判**值**不判**键**，且命中支不许跳详情（会跳向 `/documents/null`）。
@@ -101,6 +114,18 @@ paths:
 9. **角色分派一律判「∉ 放行集」，绝不写「`=== null` 才隐藏」**。规矩 11 那一档：`role` 脏值既不是
    合法档也不是 null。这一条在 `shared/guards.ts` 与 `AppShell.vue` 两处都要成立。同类：认不出的枚举值
    **原样显示**，不许折进最近的一档（折档就是把一次真写入说成没写）。
+   - **同一条纪律 2026-12-20 在审计面长出第二层：入口的可见性不是一枚布尔，因为后端有两个
+     互不包含的放行集。** 真值源 `src/kb/services/acl/guards.py` 的 `_ADMIN_ROLES`
+     （`kb_admin` + `super_admin`）与 `_AUDIT_READER_ROLES`（`auditor` + `super_admin`），
+     交集恰为 `super_admin`（判据 `grep -rn "^_ADMIN_ROLES\|^_AUDIT_READER_ROLES" src/kb/services/acl/guards.py`）。
+     所以一枚 `adminOnly` 在**两个方向上都错**：`true` 把该看得见账的 `auditor` 挡在门外，
+     `false` 让点得进去必吃 403 的 `kb_admin` 看见入口。**形状因此是档位**：
+     `AppShell.vue` 的 `type NavGate = 'open' | 'manage' | 'audit'` 配
+     `GATE_TESTS: Readonly<Record<NavGate, (role) => boolean>>`——新增一档忘了给判定是
+     `vue-tsc` 当场红。**不许退成布尔，也不许拼两枚布尔**：两枚布尔能表达「同时要管理面与审计面」
+     这一格服务端不存在的组合，且没人会红。同理 `shared/guards.ts` 里**不许出现取并集的封装**
+     （`canManageOrReadAudit` 一类）：并集一存在，本条纪律就在共享层被绕过去，而共享层正是
+     每个页面都会 import 的地方。
    - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」一节（2026-12-20 外迁）。
 
 ## 模板吃到的可能是 ref 对象，而不是布尔值
@@ -119,12 +144,41 @@ paths:
 - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「2026-12-19 现量一发（`DocListPage` 的 `kb.hasMore` 未脱壳）」一节（2026-12-20 外迁）。
 
 复扫判据（形状式，且**必须剥注释**——本仓的解释性注释正好在写这句话，不剥会抓到它自己）：
-模板段里 `kb.<小写名>` 后面既不跟 `(` 也不跟 `.value` 的，就是待审。2026-12-19 现量 **0**。
+模板段里「嵌套 composable 对象名 `.` 小写名」后面既不跟 `(` 也不跟 `.value` 的，就是待审。
+2026-12-19 与 2026-12-20 两通现量都是 **0**。判据命令（字符类就是「嵌套来源」的名单，改一处要改这里）：
+
+```bash
+python3 - <<'PY'   # 只看模板段，先剥 HTML 注释；字符类 = 嵌套 composable 对象的名单
+import re, pathlib
+PAT = re.compile(r"\b(kb|actors)\.([a-z]\w*)\b(?!\s*\.value)(?!\s*\()")
+for p in sorted(pathlib.Path("frontend/src").rglob("*.vue")):
+    tpl = re.search(r"<template[^>]*>.*</template>", p.read_text(encoding="utf-8"), re.S)
+    if not tpl:
+        continue
+    body = re.sub(r"<!--.*?-->", "", tpl.group(0), flags=re.S)
+    for m in PAT.finditer(body):
+        print(p, m.group(0))
+PY
+```
+
 两种不在射程内、别当命中数：HTML 注释里的示例串（编译期就丢了）；
 `kb.reload()` 这类**方法**——只有 ref 状态要脱壳，函数不用。
-`kb` 是今天唯一的嵌套来源，**新增第二枚 composable 对象时要把它一并加进那条字符类**，
-不加就等于看不见（与 `tests/test_frontend_form_gate.py` 那种「全仓再无 `@finish` 就主动红」的
-黑名单式纪律相反，这里没有现成的红可依赖）。
+
+**今天有两名嵌套来源，不再是一枚**：`kb`（`useKbList`，问答历史明细页）与 `actors`
+（`useActorRoster`，2026-12-20 审计账列表页的第二枚 composable 对象——它**刻意不解开**，
+因为 `error` / `loading` / `loaded` 三名已被账那一读占了名，同名解开会把两次独立请求的失败混成一次）。
+**新增第二枚对象时不把它加进那条字符类，就等于看不见**（与 `tests/test_frontend_form_gate.py`
+那种「全仓再无 `@finish` 就主动红」的黑名单式纪律相反，这里没有现成的红可依赖）。
+
+判据自己有四处会写歪（2026-12-20 全部现量过，每一处都曾给出过一个**看起来像结论**的错读数）：
+
+- `\b` 必须放在 lookahead **之前**（`([a-z]\w*)\b(?!\s*\.value)`）。缺它时回溯会把捕获组截短，
+  报出 `actors.loadin` 这种**源码里根本不存在的名字**——看着像命中却指不回原文。
+- 报出的序号是「模板段去注释后的行序」而**不是文件行号**，按它回原文会指错地方；定位请用 `m.group(0)`。
+- **必须剥注释**（上面那句解释本身就在字符类射程内）。
+- 做正对照时**别用 `perl -0pi`**（不带 `/g` 且把整份文件当一条记录，只替换第一处，
+  而第一处往往在 `<script>` 里）——那会得到一发**假阴性**，读起来像「判据没牙齿」。
+  2026-12-20 的正对照是摘掉 `AuditListPage.vue` 模板里一处 `.value`，判据当场报 `actors.loading`。
 更省事的一条写法是在 `<script>` 里把要用的那几枚**拆成顶层绑定**（`const kbLoaded = kb.loaded`），
 顶层会脱壳，模板里就不再有漏写 `.value` 的机会。
 
@@ -148,8 +202,21 @@ paths:
   必须同标签绑非空 `:model`，并在「全仓再无 `@finish`」时**主动红**而不是静默空转。
   同族读法：`AntDesignVueResolver` 对野标签既不登记也不报错（见本文件第一节），
   组件层的「绿」从来不是通路存在的证据。
-- **上限一类数字不许抄第二份**（上传体积 `UPLOAD_MAX_BYTES`、`reason` 列宽 255、下拉分页
-  `ROSTER_DROPDOWN_PAGE_SIZE`）。界面写死一个数，就随 `.env` 与迁移漂，漂了以后是「本地放行、服务端 422」。
+- **上限一类数字要按「谁抄」分三档，别混成一条禁令**（2026-12-20 审计面那一格把这句话收窄了）：
+  1. **生产页面不许抄第二份**（上传体积 `UPLOAD_MAX_BYTES`、`reason` 列宽 255、下拉分页
+     `ROSTER_DROPDOWN_PAGE_SIZE`）——界面写死一个数，就随 `.env` 与迁移漂，漂了以后是
+     「本地放行、服务端 422」，而 422 在界面上读起来像用户填错了。
+  2. **替身层（`dev/`）必须抄**：它要在离线时演出后端那发 422，不抄就只会放行。
+     但**今天这些副本一枚闸都没有**——四道对拍闸拍键集与调用点字面量，**不拍数字**。
+     现量与判据：`grep -n "^const AUDIT_" frontend/src/dev/fixtures.ts` → 四枚（两枚页大小、
+     两枚串长，而**两枚 64 同数不同源**：过滤器那枚 import 自 `db/models/audit.py` 的列宽，
+     路径坐标那枚 import 自 `services/agent/context.py` 的关联串上界，列宽一改就分家）。
+     同族一条**既有**不同形：`grep -n "Math.max(1, Math.min" frontend/src/dev/fixtures.ts` → 四处
+     handler 把 `page_size` **夹取**，而真后端八处 `page_size` 声明
+     （`grep -rn "page_size: Annotated" src/kb/api/*.py`）**全部**是 `Query(ge=1, le=…)`。
+     今天界面发出的值都在界内所以无现实危害，藏的是下一次；四道闸不执行替身，**没有一道能读到它**。
+  3. **`api/` 里那枚「默认请求量」可以整枚省掉**：它是「不带 `pageSize` 时发几」而不是任何服务端
+     约束，抄它只是把一处惯性变成第二份数（现量 `grep -rn "^const QA_PAGE_SIZE\|^const AUDIT_PAGE_SIZE" frontend/src/api/` → 两枚皆 100）。
 
 ## 静态挂载与部署形状的两个假象
 

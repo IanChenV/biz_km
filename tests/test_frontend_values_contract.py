@@ -43,6 +43,7 @@ import pytest
 from kb.api import stream
 from kb.db.models import enums as db_enums
 from kb.services.acl import guards as acl_guards
+from kb.services.agent import outcome as agent_outcome
 from kb.services.generation import outcome
 from kb.services.knowledge_bases import writes as kb_writes
 from kb.services.retrieval import citations, query
@@ -77,6 +78,18 @@ _LOCAL_CODES: Final[frozenset[str]] = frozenset(
 
 def _values(enum_cls: type[Enum]) -> frozenset[str]:
     return frozenset(str(member.value) for member in enum_cls)
+
+
+def _tool_trace_detail_keys() -> frozenset[str]:
+    """工具账 `detail` 的键集：**实例化后现量**，不抄六枚字面量。
+
+    为什么不能按 `dataclasses.fields(ToolTrace)` 取：那一族有**七**枚字段，而 `as_detail()`
+    只交六枚——`tool` 落在 `audit_log.target_id` 列（`services/agent/ledger.py`），不在 detail 里。
+    抄字段表会让窄读多要求一格永远填不满的 `tool`，于是每一行真账都被读成「轨迹缺格」。
+    这也是本闸登记的唯一稳妥读法：读**投影函数返回了什么**，而不是读对象有什么。
+    """
+    trace = agent_outcome.ToolTrace(step=1, call_id="call_probe", tool="kb_search")
+    return frozenset(trace.as_detail())
 
 
 def _read(relative: str) -> str:
@@ -206,6 +219,12 @@ SET_TRUTH: Final[dict[str, frozenset[str]]] = {
     "shared/guards.ts:ADMIN_ROLES": frozenset(
         str(member.value) for member in acl_guards._ADMIN_ROLES
     ),
+    # 审计读端的放行集是**另一枚常量**，与上面那枚互不包含（交集只有 `super_admin`）。
+    # 登记成两行而不是复用：把它们并成一枚集合就是菜单那一格 `adminOnly` 曾犯的错——
+    # 「能改东西」与「能看每个人的操作记录」在服务端是两个判定，界面无权取并集也无权取交集。
+    "shared/guards.ts:AUDIT_READER_ROLES": frozenset(
+        str(member.value) for member in acl_guards._AUDIT_READER_ROLES
+    ),
     "api/jobs.ts:TERMINAL_JOB_STATUSES": _values(db_enums.JobStatus),
     "main.ts:SESSION_GONE_CODES": _backend_error_codes(),
 }
@@ -294,6 +313,11 @@ def test_the_status_buckets_do_not_double_classify() -> None:
 # --- 分派字面量 ---------------------------------------------------------------
 
 _CASE = re.compile(r"case '([a-z_]+)':")
+#: 纯形状判据，所以**会把一次类型窄化数成分派点**：形参叫 `code`、全等、右侧是小写串字面量，
+#: 这三件事写在一起就命中（`typeof` 那一式正是这个形状，捕到的是那个类型名）。
+#: 不改正则去排除（那会把 `x.code === 'a'` 这类真分派一起放掉），也不往登记表里塞类型名
+#: 当错误码——撞上了就改**调用点**的写法。2026-12-20 审计窄读那一处的现量与裁定
+#: 抄录在 `docs/progress/p8-round2.md` 格 5-B §4（同族的自污染另有三次，见规矩 25 与格 5-A §4）。
 _CODE_EQ = re.compile(r"code === '([a-z_]+)'")
 
 #: 每一处分派点的真值源。登记到**文件**粒度而不是全仓一个宇宙：全仓并集会把
@@ -321,6 +345,12 @@ DISPATCH_TRUTH: Final[dict[str, dict[str, frozenset[str]]]] = {
     "features/qa/useQaMessages.ts": {
         "code": _backend_error_codes() | _HANDLER_CODES
     },
+    # 工具账的窄读：那一处 `switch` 分派的不是错误码，而是 `audit_log.detail` 的**键名**，
+    # 所以真值源是写侧那枚投影（`ToolTrace.as_detail()`），不是任何枚举——
+    # 键集在 `docs/api.md` 的 `detail` 键表里也有一张，两处若分叉，先失守的是这一枚。
+    # 判据仍是子集（本闸统一口径），于是它挡的是「界面多要求一格后端不发的键」，
+    # 那会让每一行真账都被读成「轨迹缺格」而不是「这不是工具账」。
+    "features/audit/toolTrace.ts": {"case": _tool_trace_detail_keys()},
 }
 
 

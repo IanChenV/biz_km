@@ -21,6 +21,7 @@
 import type { Problem } from '../api/envelope';
 import { type Whoami } from '../shared/session';
 import {
+  type WorldAuditEntry,
   type WorldDepartment,
   type WorldDocument,
   type WorldGrant,
@@ -339,10 +340,38 @@ export function qaMessageListBody(rows: readonly ReturnType<typeof qaMessageRow>
   };
 }
 
+/**
+ * `GET /v1/audit` 的元素十列（轨迹那一枚**逐字同集**，共用同一份渲染点，所以只登记列表那一节）。
+ *
+ * `detail` 原样交出——**读端不重做脱敏**（遮罩做在写入那一刻，两层遮罩必然分叉）。
+ * 这里也不收敛成摘要：替身一旦替页面把六键压成一格文本，页面就再也演不出「轨迹缺格」的形状。
+ */
+export function auditRow(row: WorldAuditEntry) {
+  return {
+    audit_id: row.audit_id,
+    actor_id: row.actor_id,
+    request_id: row.request_id,
+    action: row.action,
+    target_type: row.target_type,
+    target_id: row.target_id,
+    detail: row.detail,
+    ip: row.ip,
+    user_agent: row.user_agent,
+    created_at: row.created_at,
+  };
+}
+
+/** 两枚审计端点的 `data` **同键名**（都叫 `entries`）但游标键不同，见 `ascPageMeta` / `descPageMeta`。 */
+export function auditListBody(rows: readonly ReturnType<typeof auditRow>[]) {
+  return {
+    entries: rows,
+  };
+}
+
 // --- meta 与失败体 ---
 
 /**
- * 升序游标那一族的 `meta`（知识库列表、名册两族读端）。
+ * 升序游标那一族的 `meta`（知识库列表、名册两族读端、审计轨迹）。
  *
  * **没有 `page_size`**：后端全仓的 `meta` 只有 `has_more` / `next_after_id` / `next_before_id` /
  * `next_after_ordinal` / `problems` 五格，没有任何一处回显客户端提交的页大小。替身回显它 ⇒
@@ -357,7 +386,8 @@ export function ascPageMeta(hasMore: boolean, nextAfterId: number | null) {
 }
 
 /**
- * 降序游标那一族（文档列表、问答会话列表）的 `meta`。与上一枚**刻意不合并**：方向是契约的一部分。
+ * 降序游标那一族（文档列表、问答会话列表、审计账列表）的 `meta`。与上一枚**刻意不合并**：
+ * 方向是契约的一部分——审计那两枚端点共用一行形状却吃相反的方向，正是这一处分家的最好例子。
  *
  * 两枚降序端点的游标键同名同型（都是本页末项的主键），所以共用；**会话与消息不共用**，见下一枚。
  */

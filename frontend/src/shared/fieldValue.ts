@@ -1,4 +1,8 @@
-// 「可空数字坐标」与控件值域之间的那一次窄换算，全仓一处。
+// 「可空坐标」与控件值域 / 查询串之间的那几次窄换算，全仓一处。
+//
+// 2026-12-20 起这里第三枚（`blankToNull`）吃的不是控件值域而是 **URL**：判据与上面两枚不同
+// （`buildUrl` 不跳空串），但形状同族——都是「界面里的空」与「发出去的空」之间那一次换算，
+// 拆到页面里写就会各写各的，而这一族的差别（`?action=` 是 422，省略是不筛）恰好是服务端在册的裁定。
 //
 // 为什么需要它：本仓「没填」的内部表示一律是 **null**（`uploadDocument` 对非正整数直接抛、
 // `addGrant` 的 `principal_id` 要求严格正整数、`GET /v1/documents` 的 `kb_id` 省略即不过滤、
@@ -61,4 +65,24 @@ export function nullableInputNumberValue(
       source.value = positiveId(value);
     },
   });
+}
+
+/**
+ * 文本框的「没填」→ `null`。给**查询串**用，与上面两枚同族但射程不同：
+ * 上面管控件值域，这一枚管 URL。
+ *
+ * 为什么必须有它：`api/client.ts:buildUrl` 只跳 `null` / `undefined`，**不跳空串**，
+ * 于是一个漏填的输入框会发出 `?action=`。而 `GET /v1/audit` 那一族的空串是**故意**判 422 的
+ * （`docs/api.md` 的 `action` 那一格：让空串静默折成不过滤，就会把一次漏填显示成
+ * 「这个人没做过任何动作」）。所以折 null 是界面这一侧的活，服务端不替它做。
+ *
+ * 折之前先 `trim`：全空白的输入串在列上是匹配不到任何行的（库里不存前导空格的动作名），
+ * 拿它去问服务端只会得到一张空表，而空表读起来像「查无此事」。
+ */
+export function blankToNull(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed === '' ? null : trimmed;
 }

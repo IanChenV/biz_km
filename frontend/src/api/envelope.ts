@@ -13,7 +13,12 @@ export interface ErrorBody {
   message: string;
 }
 
-/** 422 的逐字段原因。field 是 pydantic 的字段路径，reason 是英文短码。 */
+/**
+ * 422 的逐字段原因。`field` 是 pydantic 的字段路径，`reason` 是 pydantic 的**整句 `msg`**
+ * （`src/kb/core/errors.py` 的 `_validation_error` 取 `err["msg"]`，例如
+ * 「Input should be greater than 0」），**不是短码**——全仓页面只把它原样画出来，
+ * 不许按它分支：那是会随 pydantic 版本改写的英文句子，不是稳定标识。
+ */
 export interface Problem {
   field: string;
   reason: string;

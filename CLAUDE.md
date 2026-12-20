@@ -26,7 +26,7 @@
 | `src/kb/vectorstore/`、`services/storage/` | `rules/vectorstore.md` | 服务端 vs Lite 的行为差、RustFS 口径 |
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
-| `src/kb/api/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口 |
+| `src/kb/api/`、`src/kb/services/audit/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口、审计账的 HTTP 读端 |
 | `services/auth/`、`services/roster/`、`core/credentials.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、名册写端与冷启动 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
@@ -242,6 +242,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **38 格跑在默认门禁里**的 `tests/test_mcp_stdio.py`，`mcp` 由传递依赖升为直接主依赖。
 **它只到进程级且 `src/` 侧零生产调用方**——路线图那句从此有读数，而「半件」的判定不变（四样仍零实现：
 鉴权、`tools/list_changed`、`streamable_http`、任何非本仓自写的 server），逐条在册于下。
+**格 4（2026-12-20，回填件）与格 5（同日，A/B 两格）交阶段 2 第 6 项「`audit_log` 读端 + 工具轨迹可见性」**：
+`services/audit/reads.py` 两枚只读 + `api/audit.py` 两枚端点（**「读端不设角色闸」那条规矩的
+第一个反例**，且放行进的是新立的 `_AUDIT_READER_ROLES` 而不是管理面集合）+ `features/audit/`
+七枚视图与编排（**入口的可见性从此是一枚档位而不是一枚布尔**——后端有两个互不包含的放行集）。
+**代码两半齐，而验收仍只到替身级**：四道对拍闸全是「读源码文本」型、不执行替身，
+真浏览器与真栈那一档未跑；**问答面至今没有通向轨迹页的入口**（消息行不带 `request_id`），
+所以「工具轨迹可见性」只兑现了从审计账进那一半。设计推理与被现量否证的八句在 `docs/progress/p8-round2.md`。
 **上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
@@ -254,13 +261,15 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 已定的框架裁定：P8 的 web 用 **Vue + Ant Design Vue**，部署是**同源 + 同进程挂 `StaticFiles`**
 （不是反代，且挂载是 `KB_WEB_DIST` 的 opt-in，默认后端-only），工具链标准 Vite + npm。
-登录页已裁为**独立整屏 `/login`**（无注册入口）。七面（登录 / 外壳 / 问答 / **问答历史** / 知识库 /
-文档 / 授权）已交付到**替身级**——真浏览器与真进程栈的读数仍欠，见下。
+登录页已裁为**独立整屏 `/login`**（无注册入口）。八面（登录 / 外壳 / 问答 / **问答历史** / 知识库 /
+文档 / 授权 / **审计账**）已交付到**替身级**——真浏览器与真进程栈的读数仍欠，见下。
 （**问答历史读端与知识库建档今天都有真 MySQL 读数**：两通都是服务层与 ORM 直调，不经 HTTP，
 所以它不改变「界面只到替身级」这句话，也不构成任何 `*_server.py` 档的读数。）
 「六面」那个词从 2026-12-18 起不再覆盖全表（多出来的一面有独立路由与独立端点，不是问答面的一格）：
 前六面的集合定义在 `docs/progress/p8-round1.md`「界面本体」一节（那里明写「六面齐」今天是**射程定义**
-而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节。
+而不是完成度），第七面在「问答历史的两枚读端与两枚视图」一节，**第八面（审计账两面：列表与
+一次请求的轨迹）在 `docs/progress/p8-round2.md` 格 5-B**。上面那枚面数**没有任何闸读**——
+它同批要人跑的那几处在 `rules/web.md` 判据 4。
 
 仍在后面（在册未收口——这些是约束，不是历史）：
 
@@ -294,6 +303,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   既不在 `make test` 里也没有 CI。判据住在 `rules/web.md`（产物 `sources` 差集那一族），
   真栈那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）。
+  **另有一层比「没跑真浏览器」更硬**：前端那四道对拍闸**全是「读源码文本」型**——不执行替身、
+  不起页面，所以 `dev/fixtures.ts` 各 handler 的分支与两面页的模板表达式**连替身级执行覆盖都没有**；
+  这一族唯一的强制力是「写了新面而不登记 → 当场红」（2026-12-20 以「旧闸读新树」正对照量过）。
+- **审计与工具轨迹只兑现了一半**：问答面的消息行不带 `request_id`，所以「那一次问答连了几次工具」
+  在界面上**点不进去**（只能从审计账列表进轨迹页）。补它要么给消息行补一列（写侧改动，属服务层那一格），
+  要么与下面的 MCP 管理端同批。同格另登记：替身层抄的第二份上界**没有一枚对拍闸**
+  （四道闸拍键集与字面量、不拍数字），判据在 `docs/progress/p8-round2.md` 格 5-B §5。
 - **限流零机制**：登录端点每次付 0.074s scrypt（本机数，生产机未量）。本轮只写死「界面与进程不得
   直接暴露公网」这句话，**它是未验项而不是「已缓解」**。
 - **口令复杂度/字典/复用检查零机制**：长度那一半有（`core/credentials.password_length_issue` 全仓

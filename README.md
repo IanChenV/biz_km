@@ -99,7 +99,8 @@
 | 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
 | 真嵌入 + 真语料的检索基线（第一组数字） | 已真跑 | 真百炼 embedding + 抄录集十篇，三通退 0 且后两通逐字相同；**索引仍是 Lite、重排仍是恒等的**（一次只换一个变量） | `docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」一节） |
 | Agent 图在四样齐真栈上端到端 | 已真跑 | 真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策与生成同一把 key），六发全绿并与固定管线对跑 | `docs/progress/p8-round1.md`（「agent 链的真环境档」一节） |
-| 自建 Web 界面（七面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸；真浏览器与真进程栈未跑 | `docs/progress/p8-round1.md`（「界面本体」一节） |
+| 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已交付 | **只到替身级 HTTP 档**（同进程 ASGI + 内存库，75 格）；真 MySQL 未跑，且 `utf8mb4_0900_ai_ci` 对 `request_id` 等值过滤的大小写折叠是**可达形状**而未验 | `docs/progress/p8-round2.md`（格 4-B、格 5-A） |
+| 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有；真浏览器与真进程栈未跑 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
   `tests/test_api_docs.py` 按运行时路由树双向对拍。本文不写端点总数——写了它就是一句没有闸、
@@ -657,7 +658,7 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
 | P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
-| P8 | **自建 Web 界面**（机器人入口已取消） | **第一轮进行中**：同源静态挂载 + Vue 七面已交付到替身级，真浏览器与真进程栈读数仍欠。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19） | `docs/progress/p8-round1.md` |
+| P8 | **自建 Web 界面**（机器人入口已取消） | **两轮都进行中**：同源静态挂载 + Vue 八面已交付到替身级，真浏览器与真进程栈读数仍欠。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19）；**阶段 2 自 2026-12-19 开册已交四格**（格 1-2 工具尝试段的失败控制与接线，真上游那一档零覆盖；格 3 MCP stdio 通路，只到进程级且零生产调用方；格 4-5 审计账的读端与界面，从此「今天写了没人看得见」有界面而验收仍只到替身级） | `docs/progress/p8-round1.md` 与 `docs/progress/p8-round2.md` |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
 不是遗漏）；SSE 只能手写 `fetch` + 分帧，因为 `EventSource` 既不能 POST 也不能带自定义头；

@@ -10,7 +10,8 @@
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
 // 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、鉴权两枚、知识库四枚、文档四枚、
-// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚。小节名见 `docs/api.md` 的同名章节。
+// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚、审计读端两枚。
+// 小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
 import type { Meta } from '../api/envelope';
@@ -19,6 +20,8 @@ import {
   aclListBody,
   aclGrantRow,
   ascPageMeta,
+  auditListBody,
+  auditRow,
   deleteBody,
   departmentListBody,
   departmentRow,
@@ -50,6 +53,7 @@ import {
 import {
   DEV_WHOAMI,
   SEED_TIME_NEW,
+  WORLD_AUDIT_ENTRIES,
   WORLD_DEPARTMENTS,
   WORLD_QA_MESSAGES,
   WORLD_QA_SESSIONS,
@@ -70,6 +74,21 @@ const ACCEPTED_VERSION_STATUS = 'parsing';
 const DEV_CSRF_TOKEN = 'dev-csrf-token-not-a-secret';
 /** 去重那一支的摘要串：形状与真 sha256 同（64 位十六进制），值本身不承重。 */
 const DEV_DEDUP_SHA256 = 'dev00000000000000000000000000000000000000000000000000000000000dedup';
+
+/**
+ * 审计两枚读端的三个边界，**是抄的第二份**：真值分别在 `src/kb/api/audit.py`
+ * （`_PAGE_SIZE_DEFAULT` / `_PAGE_SIZE_MAX` / `ACTION_MAX_LENGTH` 用法）与
+ * `src/kb/db/models/audit.py`（`ACTION_MAX_LENGTH`、`request_id` 的 `String(64)`），
+ * 对外读数在 `docs/api.md` 的「GET /v1/audit」两节。
+ *
+ * 抄它只为让替身**不比后端宽松**（见 `respondAudit` 第一条）——DEV 件的数字没有任何闸读，
+ * 后端改了这里会静默变旧。所以：**别把这三枚数引出 `dev/` 之外**，页面一律不读它们，
+ * 上界一类数字在界面侧的正确形状是「照实发出去，让服务端说 422」。
+ */
+const AUDIT_PAGE_SIZE_DEFAULT = 100;
+const AUDIT_PAGE_SIZE_MAX = 500;
+const AUDIT_FILTER_MAX = 64;
+const AUDIT_REQUEST_ID_MAX = 64;
 
 function ok(data: unknown, meta?: Meta): DevResponse {
   return {
@@ -559,6 +578,121 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
   return null;
 }
 
+/**
+ * 审计账两枚读端。**只读**：这张表只追加，后端本轮交付的就是两枚 GET，替身不演写。
+ *
+ * 三处与既有 handler 不同形，都是被契约逼出来的：
+ *
+ * 1. **越界回 422 而不是夹取**。上面几支写的是 `Math.max(1, Math.min(size, 500))`——那是替身
+ *    比后端宽松，正是本文件头注要避免的形状。审计的 `page_size` 上界在真服务端是 422
+ *    （`docs/api.md` 的失败表），夹取会让页面写出一段真服务端拒绝的代码而 DEV 全绿。
+ * 2. **空串与省略是两种输入**：省略 ⇒ 不过滤，空串 ⇒ 422。所以判定按 `undefined` 而不是按假值，
+ *    顺手 `if (action)` 就会把「一条漏填的下拉框」演成「筛出了全部」——那正是后端分开两档的理由。
+ * 3. **轨迹那一枚没有 404**：空轨迹恒 200 + `[]`（三种成因在库里不可区分，报 404 等于让界面
+ *    说一句假话）。替身若在此处补一发 404，页面那段「不许暗示 id 无效」的文案就永远走不到。
+ * 4. **下面那些 `reason` 是自造短码，不是后端那句话**：真服务端 422 的 `problems[].reason`
+ *    取的是 pydantic 的整句 `msg`（`core/errors.py` 的 `_validation_error`），而本文件既有 handler
+ *    一律写短码（`missing` / `too_long` / `pattern`）。这里**沿用既有写法**以免一支与另一支分叉，
+ *    代价点名在 `docs/progress/p8-round2.md`「格 5-B」第 4 节与 `.claude/rules/web.md`
+ *    「契约里挑出来的、界面最容易写歪的九格」第 3 格：页面只把它原样画出来，
+ *    **谁按 `reason` 分支就是照着替身的自造值写真后端代码**。
+ *
+ * 两枚端点**方向相反**（列表 DESC 吃 `before_id`，轨迹 ASC 吃 `after_id`），与问答历史同一族理由，
+ * 所以分两支而不抽通用分页器。串坐标不做长度早退之外的一切归一化：**前导空白按原值匹配**，
+ * 于是 `/v1/audit/requests/%20req-0f2c8a` 在真服务端是 200 空页，这里也是。
+ */
+function respondAudit(method: string, path: string, request: DevRequest): DevResponse | null {
+  if (method !== 'GET') {
+    return null;
+  }
+  const query = request.query ?? {};
+  const rawSize = query['page_size'];
+  const size = rawSize === undefined ? AUDIT_PAGE_SIZE_DEFAULT : num(rawSize, 0);
+  if (!Number.isInteger(size) || size < 1 || size > AUDIT_PAGE_SIZE_MAX) {
+    return invalid([problemEntry('page_size', 'out_of_range')]);
+  }
+
+  if (path === '/v1/audit') {
+    const rawCursor = query['before_id'];
+    let beforeId: number | null = null;
+    if (rawCursor !== undefined && rawCursor !== null) {
+      const parsed = intOrNull(rawCursor);
+      if (parsed === null || parsed < 1) {
+        return invalid([problemEntry('before_id', 'not_a_positive_integer')]);
+      }
+      beforeId = parsed;
+    }
+    const actor = query['actor_id'];
+    let actorId: number | null = null;
+    if (actor !== undefined && actor !== null) {
+      const parsed = intOrNull(actor);
+      if (parsed === null || parsed < 1) {
+        return invalid([problemEntry('actor_id', 'not_a_positive_integer')]);
+      }
+      actorId = parsed;
+    }
+    // 等值过滤的三个串：**空串是 422，未知值是 200 空页**，两档都不折进「没填」。
+    const action = query['action'];
+    if (action !== undefined && !usableFilter(String(action))) {
+      return invalid([problemEntry('action', filterIssue(String(action)))]);
+    }
+    const targetType = query['target_type'];
+    if (targetType !== undefined && !usableFilter(String(targetType))) {
+      return invalid([problemEntry('target_type', filterIssue(String(targetType)))]);
+    }
+    const pool = WORLD_AUDIT_ENTRIES.filter(
+      (row) => beforeId === null || row.audit_id < beforeId,
+    )
+      .filter((row) => action === undefined || row.action === String(action))
+      .filter((row) => targetType === undefined || row.target_type === String(targetType))
+      .filter((row) => actorId === null || row.actor_id === actorId)
+      .sort((a, b) => b.audit_id - a.audit_id);
+    const page = pool.slice(0, size);
+    return ok(
+      auditListBody(page.map(auditRow)),
+      descPageMeta(pool.length > size, lastId(page, (row) => row.audit_id)),
+    );
+  }
+
+  const trail = /^\/v1\/audit\/requests\/([^/?#]+)$/.exec(path);
+  if (trail !== null) {
+    // `?? ''` 不是补一个假值：捕获组在这条正则下不可能缺席（`+` 要求至少一格），
+    // 但 `noUncheckedIndexedAccess` 不看正则——空串走的是下面「压根没给坐标」那一支，正是 422。
+    const requestId = decodeURIComponent(trail[1] ?? '');
+    // 上界与「至少一个非空白字符」都住在 `api/audit.py` 的 `pattern`；这里只挡「压根没给坐标」。
+    if (requestId.trim() === '' || requestId.length > AUDIT_REQUEST_ID_MAX) {
+      return invalid([problemEntry('request_id', requestId.trim() === '' ? 'blank' : 'too_long')]);
+    }
+    const rawCursor = query['after_id'];
+    let afterId: number | null = null;
+    if (rawCursor !== undefined && rawCursor !== null) {
+      const parsed = intOrNull(rawCursor);
+      if (parsed === null || parsed < 1) {
+        return invalid([problemEntry('after_id', 'not_a_positive_integer')]);
+      }
+      afterId = parsed;
+    }
+    const pool = WORLD_AUDIT_ENTRIES.filter((row) => row.request_id === requestId)
+      .filter((row) => afterId === null || row.audit_id > afterId)
+      .sort((a, b) => a.audit_id - b.audit_id);
+    const page = pool.slice(0, size);
+    return ok(
+      auditListBody(page.map(auditRow)),
+      ascPageMeta(pool.length > size, lastId(page, (row) => row.audit_id)),
+    );
+  }
+  return null;
+}
+
+/** 一枚过滤器串合不合法：非空且不超列宽。空串**不是**「不过滤」（后端刻意分开这两档）。 */
+function usableFilter(raw: string): boolean {
+  return raw !== '' && raw.length <= AUDIT_FILTER_MAX;
+}
+
+function filterIssue(raw: string): string {
+  return raw === '' ? 'blank' : 'too_long';
+}
+
 function respondMisc(method: string, path: string, _request: DevRequest): DevResponse | null {
   if (path === '/v1/whoami' && method === 'GET') {
     return ok(whoamiBody(DEV_WHOAMI));
@@ -588,7 +722,16 @@ function respondMisc(method: string, path: string, _request: DevRequest): DevRes
 
 export const devSeam: DevSeam = {
   respond(method: string, path: string, request: DevRequest): DevResponse | null {
-    for (const handler of [respondMisc, respondKnowledgeBases, respondDocuments, respondAcl, respondRoster, respondQaHistory]) {
+    const handlers = [
+      respondMisc,
+      respondKnowledgeBases,
+      respondDocuments,
+      respondAcl,
+      respondRoster,
+      respondQaHistory,
+      respondAudit,
+    ];
+    for (const handler of handlers) {
       const answer = handler(method, path, request);
       if (answer !== null) {
         return answer;
