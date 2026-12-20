@@ -847,3 +847,78 @@ file that holds it」——写了它，老版本会**整份跳过** `settings.js
 现量是四处但**注入树只有三处**（第四处在 archive 不注入），`~/.claude/rules/typescript/` 下
 **没有** git-workflow.md（那里只有 coding-style/hooks/patterns/security/testing 五份）——
 本册前面写「四份副本里的……」时未点名，读起来像四份都在生效，是一处方才澄清的措辞债。
+
+### 格 14：`~/.claude/rules/common/` 十份转按路径加载
+
+裁定第二半。落地件是 `docs/progress/tools/rules-slim/scope_common_rules.py`（`--check` / `--revert`
+两个模式都在，复跑报「合计改动 0 份」）。**frontmatter 必须从第 0 字节起**——格 2 修的那发就是
+「首字节一个换行 ⇒ paths 永不生效而文件读起来一切正常」，所以这类改动只能由脚本写、由实测收。
+
+**glob 怎么定的（这十份是语言无关内核，没有天然路径）**：不硬造「按主题分目录」的假 glob，
+而是给每份它**真被用到的那些面**。`coding-style/patterns/code-review/development-workflow/git-workflow/agents/performance`
+七份挂 16 种源码扩展名（`.py .ts .tsx .js .jsx .vue .go .rs .java .kt .swift .c .cpp .h .php .rb`）
+加各自的补充面（`.gitignore`、`**/CHANGELOG.md`、`docs/**`、`**/package.json` 等）；
+`testing.md` 只挂测试面（`**/tests/**`、`**/test_*.py`、`**/*.spec.ts`、`pytest.ini`、`pyproject.toml`）；
+`security.md` 挂源码 + 鉴权/迁移/DDL/`.env.example`/compose 面；`hooks.md` 只挂设置文件面。
+`git-workflow` 与 `agents` 挂源码面的理由写在脚本文档字符串里：**它们的触发时机（提交、派发智能体）
+就发生在刚编辑完代码之后，而那正是「读到一个 `.py`」之后**——不是随手宽挂。
+
+**安全前提（先量再动）**：转走前无条件集是 28 份 / 32,107 字符（= 阶段五的 30,098 加格 12 的
++1,198 加格 13 的 +811，三笔对得上）。按主题名清点副本数：八个主题各留 2 份无条件（顶层变体 +
+`ecc/zh/` 对译），`code-review` 与 `development-workflow` 各留 1 份（`ecc/zh/`，顶层无同名件）。
+**没有任何主题因本格归零**——这是「转 paths 不等于删约束」的硬前提，不成立就不该做。
+
+#### 注入实测（三通嵌套会话，同目录只变「读到哪类文件」）
+
+靶目录 `/tmp/scopetest/` 放 `README.md` + `a.py` + `tests/test_x.py`，各通都是
+`claude -p --model haiku` 且点名禁止一切工具（除需要的 Read），要求逐行抄出上下文里
+`/Users/hugokchen/.claude/rules/` 开头的路径。
+
+| 通 | 动作 | 报出路径 | 其中 `common/` |
+|---|---|---|---|
+| S1 | 不碰任何文件 | 17 行 | **0 份** |
+| S2 | Read `a.py` | 30 行 | **8 份**（`testing` 与 `hooks` 不在内） |
+| S3 | Read `tests/test_x.py` | 38 行 | **9 份**（比 S2 恰多多出 `common/testing.md`） |
+
+S2/S3 是这格真正的证据：**glob 按设计分工**——读源码 brings 回七份内核，`common/testing.md` 只在
+碰到测试文件时才回来，`common/hooks.md` 三通都没回来（它只挂设置文件面）。S1 报 17 行而按盘上清单
+应是 18 份，缺的是**顶层 `security.md`**，而它在 S3 里出现了——**说明自报口径本身有一发漏报**，
+差分结论（S1 的 common=0、S2 的 testing 缺席、S3 的 testing 在场）不受影响，但任何用「让会话自己
+报清单」量的数都要带这个误差位。另记一笔失败的量法：先试过从嵌套会话的 transcript jsonl 里 grep
+规则路径，结果 **0 命中**——`Contents of` 走系统上下文不落 jsonl，那条路只能证「没记录」不能证「没注入」。
+
+#### 盘面读数（全为现量，同一把尺）
+
+- 用户级无条件 rules：28 份 / 32,107 字符 / ≈13.1k → **18 份 / 15,626 字符 / ≈8.5k**（−4.6k）
+- 按路径加载的用户级 rules：68 份 → **78 份**
+- **每会话固定注入合计 ≈23.6k → ≈19.9k token**（对照 4.2 的优化前 53.8k，累计 **−63.0%**）。
+  明细：用户级 rules 8.5k + 项目 `CLAUDE.md` 9.7k + 用户 `CLAUDE.md` 1.1k + `MEMORY.md` 0.6k，
+  项目侧无条件 rules 仍为 0 份。
+- **但省下的是「不碰源码的会话」那一档**：S2 那种命中源码面的会话实测注入 ≈12.5k（18 份无条件
+  + 回来的 8 份 common 正文），只比转走前省 ≈0.6k。**别把 −4.6k 读成每会话都省**——本仓满是
+  `.py`，编码会话里这十份大部分照样回来。回退一条命令：`python3 docs/progress/tools/rules-slim/scope_common_rules.py --revert`。
+
+#### 本格新写进盘上的字数与为什么不算亏
+
+十份各新增 260–350 字符的 frontmatter（合计 +3,032 字符**在盘上**，判据 `--check` 复跑那十行差值）。
+**注入文本不含 frontmatter** 这一条的依据不是本格的 S1–S3（那三通只比了路径清单，没比正文，
+我一度把它写成「正文逐字对得上」——那是没有凭据的收据，已撤），而是本会话现场：编辑 `.py` 后
+追加进来的 `ecc/python/coding-style.md` 等五份抬头，渲染出的正文**首行是 `# Python Coding Style`**，
+盘上该文件的前四行是 `---` / `paths:` / 两条 glob。→ 宿主注入时剥掉了 frontmatter，故这 +3,032
+字符只换磁盘体积，不进上下文。**留一分**：这是从渲染结果反推，未读加载器源码。
+
+**同格内又量到一发更直接的现场**：写完上面那些之后我编辑本台账（`docs/progress/` 下的 `.md`），
+宿主**当场追加注入**了 `common/code-review.md` 与 `common/development-workflow.md` 两份（它们的
+glob 含 `docs/**`），渲染出的正文首行是 `# Code Review Standards`，而盘上同一文件首行是 `---`。
+这一发同时证了三件事：**paths 在用户级生效、生效是会话内即时发生的（不必等新会话）、注入剥
+frontmatter**。而它同时也把 S1 那个误差位的反面暴露出来——**本格改的 glob 立刻改变了本格自己的
+上下文**，所以「改完之后的度量」永远测不到「改之前的那个会话」。
+
+#### 未验证
+
+- 加载器对 frontmatter 内 YAML 注释（本脚本用一行 `# scoped-by-rules-slim-2026-12-20` 做回退识别标记）
+  的处理只观测了「paths 生效」这一侧，未读加载器源码；若某版本因注释拒绝整块，表现会退回无条件注入
+  ——判据现量：`head -3 ~/.claude/rules/common/coding-style.md` 与 S1 的 common=0 同时成立才叫生效。
+- 别的工程里（React/Swift/Ruby 等）这些 glob 的实际命中率未量；本册只在本仓与 `/tmp/scopetest` 量过。
+- 格 10 在册的「`ecc/zh/` 对译族与顶层变体族三份同题并存」**仍未处置**（要用户裁决留哪一族做活体），
+  那才是下一发 −4k 量级的东西；本格动的是十份副本里的第二份，不是那笔三重债。
