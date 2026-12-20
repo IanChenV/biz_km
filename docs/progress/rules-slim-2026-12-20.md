@@ -808,3 +808,42 @@ migrations 2 / workers 1 / http-entry 1，其中带小节名的 5 条由 `pointe
 - **console-warn 会把源码原文打进日志与 stream**：含密钥的改动上这是泄露面，本轮只登记不处置。
 - 限流、口令复杂度、名册改写/删除三族在册项**本格一个都没动**。
 - 跨项目形状（装了 prettier / 有 CI 格式化闸的仓）下 format 钩子与既有流程是否打架：未在任何那种仓跑过。
+
+### 格 13：另一处「声称有机器闸而实盘无」的成因定位（归属行）
+
+格 10 在册那条写的是「结论为真但**它指名的机制不在那个文件里**，真成因未定位 ⇒ 按规矩 10 写未验」。
+本格把「未定位」换成读数，于是那三处副本的措辞可以改（改的是归因，不是结论）。
+
+**现量链**（三条各带判据）：
+
+- 零归属为真：`git log --pretty=%B | grep -ci "co-authored-by"` → **0**，而 `git rev-list --count HEAD`
+  → **220**。全史无一行归属。
+- 但**没有任何设置承载它**：`~/.claude/settings.json`（现 7 键）、`settings.local.json`（1 键）、
+  `~/.claude.json` 三处的键名清单里既无 `attribution` 也无 `includeCoAuthoredBy`；
+  托管设置 `/Library/Application Support/ClaudeCode/managed-settings.json` 与
+  `/etc/claude-code/managed-settings.json` **两个文件都不在场**（判据逐路径存在性检查）。
+  全 HOME 扫 `includeCoAuthoredBy` 只命中 changelog 缓存与会话转录——即**只有文档在谈它，没有配置在用它**。
+- 真实成因是**提示可被规则压过**：钉在 `~/.claude/cache/changelog.md` 的两句修复记录——
+  「the attribution reminder overriding a CLAUDE.md or memory rule against commit and pull request
+  attribution」与「commit and PR attribution text now arrives as a conversation note」。
+  即宿主以对话提示投递归属要求，而 CLAUDE.md / 本规则能赢下它。本机就活在这个形状上：
+  会话的 harness 指令写着「在提交信息结尾加 Co-Authored-By」，用户级与项目级规则写着禁用，
+  实盘 220 提交零归属 ⇒ **是模型服从指令的结果，不是机器闸**。
+
+**归属那句话在全树只有四处副本**（判据 `grep -rln -i "attribution\|归属" ~/.claude/rules/
+~/.claude/rules-archive/` → 4 行）：注入树三份已改，第四份在 `rules-archive/2026-12-20/ecc/common/`
+——那是格 3 挪出的逐字相同副本，**不注入故不改**（改它等于重写已归档的现场）。
+注入树三处的字符变化：顶层 `git-workflow.md` 900→1,143、`ecc/zh/` 389→580、`common/` 622→999，
+合计 **+811 字符**，三份都在无条件注入集里——又是一发花钱的修正，与格 12 同一族。
+措辞从「已通过 settings.json 全局禁用」换成「指令约定，不是配置」，并写清机器级开关是
+`"attribution": false` **以及为什么仍不设它**：changelog 记录「older CLI versions skip a settings
+file that holds it」——写了它，老版本会**整份跳过** `settings.json`，把格 12 刚接的八枚钩子连
+`env` / `permissions` 一起丢掉。这是本册第二次撞到同一个判断：**把一个声称改成实盘之前，要先量
+实盘那条路会不会连带拆掉别的**（第一次是走 dispatcher 门控）。
+
+**未做**（要用户裁决，不擅自动手）：是否愿意承担「整份跳过」风险去真设 `"attribution": false`
+把这条从约定升级成机器闸——本机 CLI `claude --version` → 2.1.241 够新，但用户级规则跨所有工程
+生效，别的机器上的老版本会连格 12 那八枚一起丢掉。另：审计曾把这句话记在「四份副本」名下，
+现量是四处但**注入树只有三处**（第四处在 archive 不注入），`~/.claude/rules/typescript/` 下
+**没有** git-workflow.md（那里只有 coding-style/hooks/patterns/security/testing 五份）——
+本册前面写「四份副本里的……」时未点名，读起来像四份都在生效，是一处方才澄清的措辞债。
