@@ -1,6 +1,6 @@
 ---
 name: kb-migration-change
-description: 改 ORM 模型、加列、加约束、动迁移时使用。含生成/执行流程、离线双 DDL 门禁的三条已知炸点、真 MySQL 8.4 复核清单与对象数口径。动 src/kb/db/models 或 migrations 前读这份。
+description: 改 ORM 模型、加列、加约束、动迁移时使用。含生成/执行流程、离线双 DDL 门禁的三条已知炸点、真 MySQL 8.4 复核清单、对象数口径，以及两批对象数的判据命令（模型侧探针 + information_schema 库侧计数）。动 src/kb/db/models 或 migrations 前读这份。
 ---
 
 # 迁移与模型的改动（步骤）
@@ -57,3 +57,63 @@ DDL」的辅助函数都要核对**出现次数 == 命中组数**：失配返回
   模型侧靠 `TimestampMixin` 的 ORM `default/onupdate` 兜，`server_default` 只是绕过 ORM 时的备份。
 - 探针表若注册在 `Base.metadata` 上，用完要 `metadata.remove`，否则 `create_all` 造幽灵表、
   autogenerate 把它写进迁移。
+
+## 5. 对象数判据命令（0006 之后的口径）
+
+逐字来自 `.claude/rules/migrations.md`「0006 之后的库形状」一节（2026-12-20 格 9 外迁）。
+命令是流程，所以住这份 skill；配套的三条「量具自身的假读数」是约束，仍留在 rules 里被注入。
+
+```bash
+# 模型侧（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
+uv run python -c '
+import sqlalchemy as sa, kb.db.models as m
+from kb.db.base import Base
+t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
+print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
+      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
+      sum(u(x,sa.ForeignKeyConstraint) for x in t),
+      sum(1 for x in t for c in x.columns if c.comment))'
+
+# 库侧（把 kb_p7r2 换成目标库）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select (select count(*) from information_schema.tables where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.columns where table_schema=\"<DB>\"),
+       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.statistics where table_schema=\"<DB>\"),
+       (select count(*) from information_schema.referential_constraints where constraint_schema=\"<DB>\"),
+       (select count(*) from information_schema.check_constraints where constraint_schema=\"<DB>\"),
+       (select count(*) from information_schema.columns where table_schema=\"<DB>\" and column_comment<>\"\");"'
+```
+
+## 6. 对象数判据命令（0007 之后的口径）
+
+同样逐字来自 `migrations.md`「0007 之后的库形状」一节。库名换成 `kb_p7r3`，root 口令只从
+容器环境取，命令里只出现变量名。本轮另三条假读数仍在 rules。
+
+```bash
+# 库侧：表 / 列 / distinct(表,索引) / statistics / 外键 / CHECK / 注释列（仅模型表那一栏）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select (select count(*) from information_schema.tables where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
+       (select count(*) from information_schema.referential_constraints where constraint_schema=\"kb_p7r3\"),
+       (select count(*) from information_schema.check_constraints where constraint_schema=\"kb_p7r3\"),
+       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" and column_comment<>\"\");"'
+
+# 库侧：多列索引数、最宽档、自动建的那些索引（三条独立读数）
+docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+select sum(c-1) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name) x;
+select count(*) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name having c>1) y;
+select table_name,index_name from information_schema.statistics where table_schema=\"kb_p7r3\" and index_name like \"fk_%\" group by table_name,index_name order by table_name;"'
+
+# 模型侧：与上一节同一个探针脚本，输出七项（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
+uv run python -c '
+import sqlalchemy as sa, kb.db.models as m
+from kb.db.base import Base
+t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
+print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
+      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
+      sum(u(x,sa.ForeignKeyConstraint) for x in t),
+      sum(1 for x in t for c in x.columns if c.comment))'
+```

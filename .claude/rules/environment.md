@@ -120,74 +120,18 @@ paths:
   （quay.io 的 registry API 本机可达）。本机 Docker VM 实测 8 CPU / 4.1 GB，
   Milvus Standalone 在这台机器上跑得起来（见上一条的实测内存），
   权限与分区相关的复核不再需要先借一台 Linux 机器。
-- **一次性隔离栈是 `make up-local-stack` / `make down-local-stack`**（2026-12-13 落，量具就是那一轮
-  真跑：`KB_STACK_PREFIX=kbstepl` + 同值 `COMPOSE_PROJECT_NAME` + 四个让开的端口，凭据走
-  `umask 077` 的临时文件、全程不读 `.env`、输出按口令 sed 脱敏）。它是**两个 compose project**
-  而不是一份合并编排：`<prefix>` 跑 `docker-compose.yml`（容器 `<prefix>-{mysql,redis,rustfs}`、
-  卷 `<prefix>_*`、网络 `<prefix>_default`），`<prefix>-srv` 跑 `docker/milvus.yml`（容器
-  `<prefix>-srv-{etcd,rustfs,standalone}-1`、卷 `<prefix>-srv_*`、网络 `${KB_MILVUS_NETWORK:-kb}`）。
-  合并那条（一次 `-f` 两份）刻意不走：两份各有一个 `rustfs` 服务，merge 时 `ports` 是**追加**、
-  `networks` 一处有一处没有，要跑通得往已证文件里塞 `!override`。
-  **并跑的第二套要同时让开四个端口和一个网络名**，两者的报案力度完全不对称，这条是实测不是推理：
-  端口撞了当场 `Bind for 0.0.0.0:<p> failed: port is already allocated`、退 125，先起的那套照常服务
-  （撞完量了 healthz 仍 200），但那次失败的 `docker run` 会留下一个已创建的容器要手动 `docker rm -f`；
-  网络名撞了**只打一条** `a network with name kb exists but was not created for project "…"` 的
-  warning、退码 0、容器照建且真的挂进别人的网络——不报错那一种才是隔离栈的隐患（两套号称互不相干的
-  容器同处一个二层，只能靠 `docker network inspect` 看出来）。反过来 teardown 是安全的：手建一个不带
-  compose project label 的 `kb` 网络，再跑**不设** `KB_MILVUS_NETWORK` 的 `down-local-stack`，那个
-  外来网络**没被删**（compose 只拆自己 project 建的东西）。危险只在一侧，但那一侧足够坏。
-  `docker/milvus.yml` 的三个宿主端口与网络名因此改成了带默认值的旋钮，默认值按字面钉在
-  `tests/test_compose_env.py::test_milvus_stack_knobs_default_to_the_original_ports_and_network`
-  （改默认值没有任何运行时检查会发现，同主栈那条一个道理）。
+- **一次性隔离栈是 `make up-local-stack` / `make down-local-stack`**（2026-12-13 落）——它是**两个
+  compose project** 而不是一份合并编排，`KB_STACK_PREFIX` 与 `COMPOSE_PROJECT_NAME` **两个都要给**。
+  两 project 的容器/卷/网络命名、并跑要同时让开的四个端口与一枚网络名、两份编排为何不能合并、
+  以及「端口撞了当场退 125 而网络撞了只打一条 warning 且退码 0」那次不对称读数，逐字在
+  `.claude/skills/kb-local-stack`「一次性隔离栈（两个 project 的完整形状）」一节（2026-12-20 格 9 外迁）。
   - 这批带日期的容器/库读数在 `docs/progress/rules-readings/environment.md`「down-local-stack 删卷退 127 那次事故与幂等复跑读数」一节（2026-12-20 外迁）。
-- **但 down 读的也是同一份插值环境，2026-12-13 的最终拆栈就是从这里炸出两条**（主栈与 `kbrj_*`
-  全程没动，坏的都是隔离栈自己的收尾）：(a) `docker-compose.yml` 与 `milvus.yml` 的凭据是 `${X:?set in .env}`，
-  而 **`down` 同样要插值**——不 source 起栈时那份凭据文件就跑不通：两个 project 的 down 各退 1，
-  被目标里的 `-` 前缀吞成 `(ignored)`，可见的失败反而是后面的删卷报 `volume is in use`。
-  红话指向卷、根因是凭据，属于「把人支去找错东西」那一族。(b) `down-local-stack` **不透传** up 侧那四个
-  `KB_MILVUS_*` 旋钮（它只设 project 名与镜像名），所以带 `KB_MILVUS_NETWORK` 起的栈、down 时插值出来
-  的是默认的 `kb` → `Network kb / No resource found to remove`，而真正的
-  `kbstepl` 网络静默留下（`network inspect` 显示归 `kbstepl-srv`、0 个容器）。容器与卷都拆干净了，
-  残留只有一枚网络。**处置没改 Makefile**（那是 B 族之外的另一笔收口，且默认值路径已证过）：
-  记的是「起隔离栈时用了什么环境变量，拆的时候就得带同一套；拆完看 `docker network ls`，别只看
-  `docker ps` 与 `docker volume ls`」。
-  - **追加（2026-12-17 步 E' 第三次撞上，同形）：残留判据按 `<前缀>` grep 时，结构性看不见默认那张。**
-    `docker/milvus.yml` 的 `networks.kb.name: ${KB_MILVUS_NETWORK:-kb}`，**不传这个变量时网络的真名
-    就是不带前缀的 `kb`**——它既不含 `<前缀>` 也不含 `-srv`，于是 teardown 那张「容器 / 网络 / 卷
-    三项 grep 前缀各 0 行」的表**在它身上必然为真**，无论它活没活着。本轮 up 显式传了
-    `KB_MILVUS_NETWORK=kbp7e1-srv-net`、down 没传，compose 按默认插值出 `kb` 并打
-    `Network kb  No resource found to remove`，真名那张留在场，靠手工 `docker network rm` 收掉
-    ——**如果当时没显式命名，这张就悄悄留在场上且任何前缀判据都报干净**。
-    所以拆栈后的清点判据是**全量** `docker network ls`（不带 grep），前缀 grep 只用来确认
-    「属于本次的那些没了」，不能用来主张「没有残留」。
-    **在册的修法仍是两条、都属独立一格**：让 down 透传同一套 `KB_MILVUS_*`，或让默认名带前缀
-    （后者动的是已证过默认值的字面量，会红在
-    `tests/test_compose_env.py::test_milvus_stack_knobs_default_to_the_original_ports_and_network`，
-    那是那条默认值在册的用例，不是顺手改得了的）。
-  - **追加（同日）：那份「必填插值」名单此前只列了两枚，现量是 5 枚 / 9 处，且旧判据量不出任何东西。**
-    名单（`grep -rn '\${[A-Za-z0-9_]\+:?' docker-compose.yml docker/*.yml` 现量 **9 处命中 / 5 枚名字**）：
-    `MYSQL_ROOT_PASSWORD`、`MYSQL_PASSWORD`、`S3_ACCESS_KEY`（两份文件各一枚）、`S3_SECRET_KEY`（同）、
-    `MILVUS_IMAGE`。判据要点是**必须带上变量名与冒号那段字符类**：
-    裸扫 `grep -rn ':?'` 现量 **12 行**：九处真插值之外还多抓三行注释，其中两行正是在讲
-    「要用 `:?` 而不是给默认值」这件事本身（判据把自己要排除的东西算进来，又一发），
-    而写成 `\$\{[A-Z0-9_]+:\?\}` （**结尾带右花括号**）现量 **0**——
-    那些插值全都在 `?` 后面跟了一句提示文本（`set in .env` / `pin an explicit milvusdb/milvus tag`），
-    所以那条正则匹配的形态本仓从来不存在。
-    **`MILVUS_IMAGE` 混在凭据名单里是有意的**：`:?` 管的是「缺失就拒绝起」，与「是不是秘密」无关，
-    把两件事读成一件事会让人只列那四枚。
-    **台账 E' 第 6 节那句「现量 8 处 / 5 枚」按它自己写的判据不可复现**（裸扫给 12 行，锚定给 9 处），
-    名字那一半对得上（5 枚）——按追加式保留旧读数，改的是判据而不是数。
-  **`compose healthy` 不等于「三样依赖真能用」**，起栈后要各打一发真探针（本轮读数）：MySQL 容器内与
-  宿主侧（`pymysql` 走 13326，即应用真正用的驱动）都连上，`8.4.13` / 全局与会话 `+00:00` /
-  `utf8mb4_0900_ai_ci` / 新卷 `kb` 库 **0 张表**（所以它是 L3 迁移复核要的干净库），且应用账号读
-  `mysql.user` 被拒（1142，最小权限在场）；RustFS `GET :19010/health` 200 而 `/` 403（与既有口径一致），
-  新卷里只有 `.rustfs*` 两个内部目录 ⇒ **应用桶尚未创建**，别把「桶存在」当前提；Milvus
-  `GET :9091/healthz` 200 且 `pymilvus` 按真 URI `list_collections()` 返回空。**起之前先清点场上是谁**：
-  本轮 `docker ps` 里另有 `kbrj-*`（另一个 worktree 的 Milvus 栈，占 19531/9092、网络 `kbr`），
-  19530/9091 是空着的，但那两个默认值是 `0.0.0.0` 发布而不是回环，同网段可访。
-  `MYSQL_USER` / `MYSQL_DATABASE` 在 compose 里是 `${...:-kb}`，与 `Settings.mysql_user/database`
-  的默认值同名同值——**别在隔离栈里给这两个塞别的值**，一塞就和应用侧的默认漂开，而 healthcheck 恰好
-  也按它们连，漂了会表现为「容器 healthy 但应用 1045」。
+- **但 down 读的也是同一份插值环境**——起隔离栈时用了什么环境变量，拆的时候就得带同一套；拆完的
+  残留清点判据是**全量** `docker network ls`，前缀 grep 只能主张「本次那些没了」，**不能**主张
+  「没有残留」（不传 `KB_MILVUS_NETWORK` 时那张网络的真名是不带前缀的 `kb`，任何前缀判据在它身上
+  恒为真）。那次炸出的两条形状、必填插值名单的现量判据、`compose healthy` 之后该打哪几发真探针、
+  以及「别在隔离栈里给 `MYSQL_USER` / `MYSQL_DATABASE` 塞别的值」那一格，逐字在同一份 skill 的
+  「拆栈：同一份插值环境、网络残留与 healthy 之后的逐依赖真探针」一节（2026-12-20 格 9 外迁）。
 - **步 O 又跑了一次同一套（2026-12-13，`KB_STACK_PREFIX=kbstepo`），三条复用性读数**：
   (a) `docker/milvus.yml` 的 `MILVUS_IMAGE` 仍是 `${…:?pin an explicit milvusdb/milvus tag}`
   **无默认**，带 mirror 前缀的镜像名由 `Makefile:LOCAL_MILVUS_IMAGE` 注入——所以「compose 文件里
@@ -228,7 +172,8 @@ paths:
   第一次 `make down-local-stack` 的失败长这样——四条
   `error while interpolating …: required variable … is missing a value: set in .env`，两个 project 的
   down 各退 1 被 `-` 前缀吞成 `(ignored)`，最后可见的却是六条 `volume is in use`。红话指向卷、
-  根因是凭据，与上文「但 down 读的也是同一份插值环境」那条的 (a) 记的形状逐字一致，
+  根因是凭据，与 `.claude/skills/kb-local-stack`「拆栈：同一份插值环境、网络残留与 healthy 之后的
+  逐依赖真探针」一节 (a) 记的形状逐字一致，
   **所以它不是一次历史，是一个还活着的陷阱**。
   起因是顺序：用户把 `.env` 里那三枚 1 字符占位改回空白，正好落在「取完读数」与「拆栈」之间。
   处置是把本条 (a) 的取法用在拆栈上（`docker inspect` 拿四枚凭据 + `KB_MILVUS_NETWORK=kbstepp-net`
@@ -260,12 +205,8 @@ Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子�
 
 - 库名判据（只回库名与版本号，口令留在容器环境里不外流；容器寻址按上文 `-H` 那一条）：
 
-  ```
-  docker exec -i kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N' <<'SQL'
-  select schema_name from information_schema.schemata
-   where schema_name not in ('information_schema','performance_schema','mysql','sys');
-  SQL
-  ```
+  命令本体逐字在 `.claude/skills/kb-local-stack`「主栈在册库的清点判据」一节（2026-12-20 格 9 外迁）；
+  口令留在容器环境里不外流，容器寻址按上文 `-H` 那一条。
 
   逐库版本要**按库名点出来**：`alembic_version` 只有 `version_num` 一列，没有 `table_schema`，
   所以跨库只能 UNION 或逐个 `-e "select version_num from <库>.alembic_version"`。
@@ -300,7 +241,7 @@ Milvus 与百炼）——改档依据是**四样前置里没有一样在靶子�
   (c) **`down` 删容器也删网络，但不删命名卷**——那一跑可见
   `Network kbstepx-net Removing / Removed`，而 `kbstepx-srv_{etcd,milvus,rustfs}_data` 三枚在
   `down` 之后仍在 `docker volume ls` 里，要 `docker volume rm` 指名。所以「孤儿只剩网络」那句
-  （上文 (b) 那条）**只对 `down-local-stack` 那个不透传旋钮的脚本成立**，直接跑 compose 的孤儿是**卷**。
+  （`kb-local-stack` 同一节 (b) 那条）**只对 `down-local-stack` 那个不透传旋钮的脚本成立**，直接跑 compose 的孤儿是**卷**。
   拆完三张表核过：容器 / 卷 / 网络里 `kbstepx` 全空，主栈 `kb-*` 与别家 `kbrj-*` 一字未动。
 - mysql 的 healthcheck **不能**用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也**退出 0**
   （输出 `Access denied for user 'root'@'127.0.0.1' (using password: NO)` 但服务在说话就算健康），

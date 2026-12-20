@@ -505,12 +505,10 @@ M3 一发即红）。留痕三族（空主体 / 重放 / 回滚）关键词互�
   `test_the_pointer_update_touches_no_other_document_column`（按 SET 列集判「这一句只碰指针」），
   用例数因此 68 → 69。要记住的口径是：**规矩 11 的「窄读 + `cast`」只护读侧，写侧的枚举越界在替身
   上没有形状**，只能靠「断这条 UPDATE 碰了哪几列」守着。真 MySQL 8.4 上同一发是 1265 数据截断，没量过。
-- **M11 首跑是「假杀」**：脚本打出 `KILLED` 而实际红话是 `1 error in 0.53s`——替换式把
-  `_REASON_REPLAY = _REASON_ROLLBACK` 排到被引用常量之前，导入期 `NameError`，判据
-  `"1 failed" in stdout or returncode != 0` 把退码 2 当成了命中。**变异造成语法/导入炸不算杀**
-  （那条用例压根没跑），改成语义替换后由 `test_the_three_trace_keywords_are_mutually_exclusive`
-  真红杀掉。下一轮的脚本要把「有 failed」与「collect error」分成两类——**一个只报「杀了几个」的
-  脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
+- **M11 首跑是「假杀」**：脚本打出 `KILLED` 而那条用例压根没跑——**变异造成语法/导入炸不算杀**。
+  这是变异流程的陷阱而不是本跳的约束，逐字（含那条判据的写坏形状与「分两类」的待办）在
+  `.claude/skills/kb-verification`「变异复验（主张「用例守住了 X」之前）」一节的追加条里
+  （2026-12-20 格 9 外迁）。
 
 - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/workers.md`「Lite 端到端那一发的读数（test_activating_a_version_is_what_makes_the_index_citable）」一节（2026-12-20 外迁）。
 

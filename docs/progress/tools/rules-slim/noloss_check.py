@@ -22,17 +22,30 @@ BASE_COMMIT = "858a9a1"  # Rules 精简格 7 收尾，即格 8 的移前树
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 RULES = ROOT / ".claude/rules"
 READINGS = ROOT / "docs" / "progress" / "rules-readings"
+SKILLS = ROOT / ".claude" / "skills"
+
+# 格 9 起判据多了一个来源：操作型内容逐字搬到 skill（按需加载、不在注入路径里）。
+# 这里**按文件点名**而不是把整棵 skills 树并进并集——否则任何一份 skill 里恰好出现过的
+# 句子都算「没丢」，那道「删掉要看得见」的效力就随文件数一起稀释掉了。
+SKILL_SOURCES: dict[str, list[str]] = {
+    "environment.md": ["kb-local-stack"],
+    "migrations.md": ["kb-migration-change"],
+    "workers.md": ["kb-verification"],
+}
 
 
 def git_lines(name: str) -> set[str]:
-    out = subprocess.run(
+    """基线树里那份 rules 的非空行集合；基线里没有该文件时返空集（新切出的册无历史可对）。"""
+    proc = subprocess.run(
         ["git", "show", f"{BASE_COMMIT}:.claude/rules/{name}"],
         cwd=ROOT,
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout
-    return {ln.strip() for ln in out.splitlines() if ln.strip()}
+    )
+    if proc.returncode != 0:
+        print(f"（基线 {BASE_COMMIT[:7]} 里没有 .claude/rules/{name}：{name} 无行集可对）")
+        return set()
+    return {ln.strip() for ln in proc.stdout.splitlines() if ln.strip()}
 
 
 def file_lines(path: pathlib.Path) -> set[str]:
@@ -42,13 +55,24 @@ def file_lines(path: pathlib.Path) -> set[str]:
     return {ln.strip() for ln in text.splitlines() if ln.strip()}
 
 
+def skill_lines(name: str) -> set[str]:
+    out: set[str] = set()
+    for skill in SKILL_SOURCES.get(name, []):
+        out |= file_lines(SKILLS / skill / "SKILL.md")
+    return out
+
+
 def check(name: str) -> bool:
     old = git_lines(name)
-    keep = file_lines(RULES / name) | file_lines(READINGS / name)
+    in_rules = file_lines(RULES / name)
+    in_readings = file_lines(READINGS / name)
+    in_skills = skill_lines(name)
+    keep = in_rules | in_readings | in_skills
     missing = sorted(old - keep)
+    by_skill = len((old - in_rules - in_readings) & in_skills)
     print(
-        f"{name}: 原 {len(old)} 行 / 现 {len(file_lines(RULES / name))} 行 / "
-        f"移出段 {len(file_lines(READINGS / name))} 行 / 丢失 {len(missing)} 行"
+        f"{name}: 原 {len(old)} 行 / 现 {len(in_rules)} 行 / "
+        f"移出段 {len(in_readings)} 行 / skill 承接 {by_skill} 行 / 丢失 {len(missing)} 行"
     )
     for m in missing[:12]:
         print("   丢失:", m[:110])
@@ -58,7 +82,9 @@ def check(name: str) -> bool:
 
 
 def main() -> int:
-    names = sys.argv[1:] or sorted(p.name for p in READINGS.glob("*.md"))
+    names = sys.argv[1:] or sorted(
+        {p.name for p in RULES.glob("*.md")} | {p.name for p in READINGS.glob("*.md")}
+    )
     bad = [n for n in names if not check(n)]
     if bad:
         print("非零丢失:", ", ".join(bad))

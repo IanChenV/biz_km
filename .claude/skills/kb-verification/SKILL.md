@@ -1,6 +1,6 @@
 ---
 name: kb-verification
-description: 在本仓跑验收、或要主张「某个行为已经验证」时使用。含默认测试路径、四层证据表、*_server / *_mysql / rustfs 的门控与 skip 判读、变异复验的做法。改任何服务层代码前读这份。
+description: 在本仓跑验收、或要主张「某个行为已经验证」时使用。含默认测试路径、四层证据表、*_server / *_mysql / rustfs 的门控与 skip 判读、变异复验的做法（含「变异造成语法/导入炸不算杀」那条流程陷阱）。改任何服务层代码前读这份。
 ---
 
 # 验收怎么跑（步骤）
@@ -53,6 +53,16 @@ Lite 上「写完立刻读到新值」是**必然**，撤销窗口复现不出�
 - 已知的两例**等价变异**要如实记，不要谎称已验：`get_session` 异常分支的 `rollback`（被
   `close()` 的隐式回滚兜住）；`_last_success_model` 取首条与取末条（`run_call` 一成功就 return）。
 - 红落在**别处**也要记，那是判据选错的信号（例：`gate.py` 那条「按字面量清单排除」的锚点）。
+
+- **M11 首跑是「假杀」**：脚本打出 `KILLED` 而实际红话是 `1 error in 0.53s`——替换式把
+  `_REASON_REPLAY = _REASON_ROLLBACK` 排到被引用常量之前，导入期 `NameError`，判据
+  `"1 failed" in stdout or returncode != 0` 把退码 2 当成了命中。**变异造成语法/导入炸不算杀**
+  （那条用例压根没跑），改成语义替换后由 `test_the_three_trace_keywords_are_mutually_exclusive`
+  真红杀掉。下一轮的脚本要把「有 failed」与「collect error」分成两类——**一个只报「杀了几个」的
+  脚本，会把「没跑到」报成「跑死了」**。逐条见 `docs/progress/p6-round2-readings.md` 的「步 I 的读数」。
+
+  逐字来自 `.claude/rules/workers.md`「INDEX 只翻两列」一节的替身级边界（2026-12-20 格 9 外迁）。
+  同一节那条 M15 是**约束**（写侧枚举越界在替身级没有形状），不属操作流程，仍留在 rules 里被注入。
 
 ## 5. 写结论时的分层措辞
 

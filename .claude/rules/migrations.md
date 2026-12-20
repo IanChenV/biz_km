@@ -192,27 +192,8 @@ P7 第二轮**破了两次例**，且两次都不是把口径改了：步 A'-2 �
 
 判据命令（这一批数**必须**带着命令读，`CLAUDE.md` 规矩 25 那条）：
 
-```bash
-# 模型侧（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
-uv run python -c '
-import sqlalchemy as sa, kb.db.models as m
-from kb.db.base import Base
-t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
-print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
-      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
-      sum(u(x,sa.ForeignKeyConstraint) for x in t),
-      sum(1 for x in t for c in x.columns if c.comment))'
-
-# 库侧（把 kb_p7r2 换成目标库）
-docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
-select (select count(*) from information_schema.tables where table_schema=\"<DB>\"),
-       (select count(*) from information_schema.columns where table_schema=\"<DB>\"),
-       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"<DB>\"),
-       (select count(*) from information_schema.statistics where table_schema=\"<DB>\"),
-       (select count(*) from information_schema.referential_constraints where constraint_schema=\"<DB>\"),
-       (select count(*) from information_schema.check_constraints where constraint_schema=\"<DB>\"),
-       (select count(*) from information_schema.columns where table_schema=\"<DB>\" and column_comment<>\"\");"'
-```
+命令本体逐字在 `.claude/skills/kb-migration-change`「对象数判据命令（0006 之后的口径）」一节
+（2026-12-20 格 9 外迁：命令是流程，所以下面那三条「量具自身的假读数」是约束，两者不同住）。
 
 同一轮踩到三条**量具自身的假读数**，写下来免得下一位重踩（与上面 `CREATE_TIME` 那条同族）：
 
@@ -280,33 +261,8 @@ select (select count(*) from information_schema.tables where table_schema=\"<DB>
 
 判据命令（沿用上一节的口径，把库名换成 `kb_p7r3`；root 口令只从容器环境取，命令里只出现变量名）：
 
-```bash
-# 库侧：表 / 列 / distinct(表,索引) / statistics / 外键 / CHECK / 注释列（仅模型表那一栏）
-docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
-select (select count(*) from information_schema.tables where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
-       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
-       (select count(distinct table_name,index_name) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
-       (select count(*) from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\"),
-       (select count(*) from information_schema.referential_constraints where constraint_schema=\"kb_p7r3\"),
-       (select count(*) from information_schema.check_constraints where constraint_schema=\"kb_p7r3\"),
-       (select count(*) from information_schema.columns where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" and column_comment<>\"\");"'
-
-# 库侧：多列索引数、最宽档、自动建的那些索引（三条独立读数）
-docker exec kb-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
-select sum(c-1) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name) x;
-select count(*) from (select count(*) c from information_schema.statistics where table_schema=\"kb_p7r3\" and table_name<>\"alembic_version\" group by table_name,index_name having c>1) y;
-select table_name,index_name from information_schema.statistics where table_schema=\"kb_p7r3\" and index_name like \"fk_%\" group by table_name,index_name order by table_name;"'
-
-# 模型侧：与上一节同一个探针脚本，输出七项（表 / 列 / Index / UniqueConstraint / 主键 / 外键 / 注释列）
-uv run python -c '
-import sqlalchemy as sa, kb.db.models as m
-from kb.db.base import Base
-t=list(Base.metadata.tables.values()); u=lambda x,c: len([k for k in x.constraints if isinstance(k,c)])
-print(len(t), sum(len(x.columns) for x in t), sum(len(x.indexes) for x in t),
-      sum(u(x,sa.UniqueConstraint) for x in t), sum(1 for x in t if x.primary_key is not None),
-      sum(u(x,sa.ForeignKeyConstraint) for x in t),
-      sum(1 for x in t for c in x.columns if c.comment))'
-```
+命令本体逐字在 `.claude/skills/kb-migration-change`「对象数判据命令（0007 之后的口径）」一节
+（2026-12-20 格 9 外迁）。模型侧那一发与上一节是同一个探针脚本，两节共用。
 
 本轮新增三条**量具自身的假读数**（与上一节那三条同族，写下来免得下一位重踩）：
 
