@@ -2,7 +2,11 @@
 覆盖率基线三通、一枚读 markdown 的索引闸，并量出一处替身测试偷读宿主凭据）；
 **格 8（2026-12-21）主语换了一本账**：
 用户裁定先收任务 3，于是本格交 CI（四发提交，含 ops 那一格第一次进 git），
-代价是量到「牙齿档自己会红在一行日志文案上」与「对的结果来自上一通留下的脏树」**）
+代价是量到「牙齿档自己会红在一行日志文案上」与「对的结果来自上一通留下的脏树」；
+**格 9 与 格 10（2026-12-21）主语又各换一次**——分别是任务 2 的开册 RED 档与任务 4
+（把进程级熔断器接进 HTTP 装配点）。本格交完，`CircuitBreaker(` 的构造点从一处变两处，
+代价是量到**接上之后那条通路上半开探测没有消费者**（判据走 `state()` 而不走 `allow()`，
+于是窗口翻倍与探测额度两格都不生效）
 
 > **指针（dated 2026-12-20）**
 >
@@ -1345,4 +1349,346 @@ HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
   在不在场**，所以它们不能当同一条件重复实验用。
 - 门控 skip 话术里那句「四样前置」按 §3 第 2 条应变五样，**本提交未改**：改了会让
   `tests/test_server_gate.py` 与 `CLAUDE.md` 那句「四样前置齐备」一起对不上，属文档闭环那一格
-  （格 10）同批改，不在测试半边顺手改。
+  同批改，不在测试半边顺手改。（**格 10 的更正，2026-12-21**：本条原写「属文档闭环那一格（格 10）」
+  是错的指认——格 10 是**任务 4** 的闭环，不覆盖任务 2 的这批话术。归属改指**任务 2 GREEN 那一格**，
+  35 处 / 15 份文件的判据与两形判据的分歧数在格 10 §4。）
+
+## 格 10 · 任务 4：把进程级熔断器接进 HTTP 装配点，代价是量到「接上之后那条通路上半开探测没有消费者」（2026-12-21）
+
+**本格的主语第四次换账**：格 1~7 是任务 1，格 8 是任务 3，格 9 是任务 2，本格是
+`resume/project-roadmap.md` 四·**任务 4**「工具级熔断接进 HTTP 装配点」。依赖行写的是
+「任务 4（熔断接 HTTP）──> 独立，成本极低，可与任务 3 同批」，且自注
+「这一格让『实现了工具级熔断』这句话去掉『仅 worker 路径』限定，属于叙事收益 > 代码收益」。
+
+**那句「成本极低」只对代码半边成立，而它恰好把代价挪到了别处。** `src/` 三处各几行；
+但 `instrumented is False` 那一句从写下起被**三份 rules、`docs/api.md` 两处、`CLAUDE.md` 两处、
+`resume/` 三处**当成一条已定裁登记着（判据 `grep -rn "instrumented" .claude CLAUDE.md docs/api.md resume/`），
+`app.state` 一旦有 breaker，那一族句子在同一秒全部变假。所以「叙事收益 > 代码收益」这句
+兑现成了**文档代价 > 代码代价**（§3 第 5 条）。
+
+**运维侧那一半不是范围扩张，是这格逼出来的连带**：`api/ops.py` 模块头口径二原句是
+「本模块**没有**任何一枚注入源」——那句话在 `main.create_app` 挂上 breaker 之后为假。
+留问答侧接、运维侧不接，得到的是一台**双口径机器**：同一个进程里 agent 档累计的桶，
+运维页说「本进程未装配熔断器」。按规矩 10 这是「留痕静默」的另一种形状，所以本格两半同批。
+
+### 1. 交付清单（文件级，三枚提交：`feat:` = `96feeab`，`test:` = 覆盖率基线照出的那一发，docs 闭环 = 末发）
+
+`feat:` 半边（13 份文件）：
+
+- `src/kb/main.py`：`create_app` 装配期挂 `app.state.breaker`，策略由
+  `breaker_policy_from_settings(resolved)` 从本进程 `Settings` 翻译。构造点注释写死一条
+  **不给注入位是有意的**——测试世界要验的正是「本进程这一张」，开缝等于换掉被验对象；
+  连带 `tests/test_api_wiring.py` 钉住的参数名集合因此一字未改（那条锚
+  `test_the_assembly_function_takes_no_new_seam_for_the_agent_path` 未红）。
+- `src/kb/api/chat.py`：`_AgentTurn` 新增**必填**字段 `breaker`（那张字段表零默认值，八枚全是），
+  取 `request.app.state.breaker`，在 `_run_agent` 里转发给 `build_agent_nodes`。
+  字段 docstring 点名它是那一格里**唯一不由本请求构造、也不随请求作废**的一枚。
+- `src/kb/api/ops.py`：`read_ops_metrics` 收 `Request`，第⑤区交那枚进程级熔断器；
+  口径二整段改写——从「不传是裁决」换成「读它必须只读 + 这是**每副本各一份**的读数，
+  界面不许渲染成集群健康度」。
+- `src/kb/services/agent/assembly.py`：口径 3 重写（`breaker` 默认 `None` 保留的理由、
+  同一枚经 `AgentNodes` 转给工具信封 ⇒ 工具级熔断在 **agent 档 HTTP 通路**上从今天起已生效，
+  以及必须一起说的两句限定）。**零行为改动。**
+- `src/kb/services/ops/reads.py`、`src/kb/services/ops/__init__.py`、
+  `src/kb/processes/worker.py`：docstring 口径回填三处（未交付清单首项、
+  `UpstreamZone.instrumented` 那句「`True` + 空桶说的是『装配了而一次都没失败过』」、
+  worker 那句「常驻进程才是它有意义的生命期」）。**零行为改动。**
+- `tests/test_api_agent_breaker.py`（**新文件，3 发**）：验收句本体、桶键的射程、构造点策略。
+  模块头另登记两条只登记不修（`audit_log` 分不出被拦与派发后失败；固定管线不接）。
+- `tests/test_api_ops_metrics.py`：36→37 发函数、收集 **45→46**。翻向
+  `test_the_http_path_never_instruments_the_fifth_zone` ⇒
+  `test_the_http_path_hands_the_process_breaker_to_the_fifth_zone`；新增
+  `test_refreshing_the_ops_page_leaves_the_half_open_probe_budget_untouched`；
+  `_Api` 开 `settings_kwargs` 覆盖口；新增 `_dotted` 那枚 AST 量具（按子串找
+  `app.state.breaker` 会把 `api/ops.py` 口径二那整段解释数进命中）。
+- `tests/test_api_chat.py`：`chat_settings` / `build_world` 开 `settings_kwargs` 覆盖口
+  （走同一枚 `Settings(...)` 调用式，故规矩 23 的构造期跨字段闸照旧生效）。
+- `tests/test_api_agent.py`：`agent_world` 原样透传（**不加默认值**）；`forwarded` 名单加
+  `breaker`（七枚）；§3 第 4 条那句旧假话从 docstring 里剥掉。
+- `tests/test_llm_breaker.py`（16 发不变）、`tests/test_api_ops_metrics_mysql.py`：
+  两处口径更正（§3 第 1、2 条各对应一处）。
+
+`test:` 半边（**它不是补档，是覆盖率基线照出来的一格真漏**，见 §2 末条与 §3 第 12 条）：
+
+- `tests/test_api_ops_metrics.py`：46→47 发。新增
+  `test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact`
+  ——本格把 `instrumented is False` 那一支改口成「只留给直调 `read_ops_snapshot` 而不传的调用方」，
+  而**这句话在改口后的树上没有任何用例执行它**（那一支唯一的读者此前是 HTTP 档）。
+  断的仍是两件事不许互顶：`{"instrumented": False, "buckets": []}`，不是「漏接时报空」。
+  模块头那句「其余四十发**全绿**」同时改成「其余各发」并给现量判据
+  （`--collect-only -q` 末行）——**那是一枚自格 2 起就随每次加发自增的计数，而全仓没有任何闸读它**。
+
+docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`docs/progress.md` 索引一行、
+`.claude/rules/http-entry.md`（第⑤区那条整条改口 + 新增「两个字段有一格没有生产者」那条）、
+`.claude/rules/agent.md`（新增「工具级熔断不再『仅 worker 路径』」整条）、
+`.claude/rules/model-access.md`（新增「熔断器的生命期与三个方法」一节，含方法分工表）、
+`docs/api.md` 四处字段与散文 + 口径二那一格（见下）、`src/kb/api/ops.py` 的 docstring 一段、
+`CLAUDE.md`（现状段新增格 9 与格 10 两段 + 主语换账句、上一册那句改成「当时」、
+「仍在后面」两条：熔断限定换词与新增半开零消费者在册条）、
+`resume/project-roadmap.md`（兑现账表两行 + 任务 4 正文整段 + 依赖行收盘注 + 阶段 3 第 9 项）、
+`resume/project-diagnosis.md` 五处（结论一句话注、能力表两行、在飞那格、短板 3 整节改写）、
+`README.md` 四处（设计约束第 4 条下新增「熔断器是进程内两件、两份互不相知」那一段、
+「现在能跑什么」表**新增一行**把 HTTP 通路的工具级熔断登记成已交付且只到替身级、
+运维快照那行的发数与 `instrumented` 改口、里程碑 P8 那行两轮→三册）。
+
+**顺带回写了两处上一册留下、本格才撞见的假话**（都属「口径回写欠账」而不是本格的改动面，
+但两次都是**同一句话的承重理由**变了，拆开改会留半真半假，故同批）：
+
+1. `src/kb/api/ops.py` 与 `docs/api.md` 那句「**五区之间不是同一瞬间，因为十五次聚合读之间作业
+   正在被领走**」——它已被上一册格 8 的真 MySQL 读数**当场否证**（一次快照确实是同一个读视图，
+   锚在角色闸那条窄读），`services/ops/reads.py` 口径六当时改了，而这两份**没改**。
+   判据 `grep -rn "不是同一瞬间" src/ docs/api.md .claude/rules/` 现量三处（改口前那三处**字面同源**
+   而理由分叉：只有 `reads.py` 带的是改后的理由）。改口按 canonical 走：区间闭合，不闭合的是
+   **视图与 `now` 之间**；
+   「只能读成一组读数、不许读成对账」这句结论不动，**换的是理由**。
+   **为什么今天才被发现**：`tests/test_api_docs.py` 拍键集 / 状态码 / 错误码，**不拍散文**——
+   这与 §3 第 5 条是同一件事的两个实例（口径面没有闸）。
+2. `resume/project-diagnosis.md`「在飞」那一格的四条子断言（未跟踪 / 无 `docs/api.md` 条目 /
+   指向不存在的测试 / `breaker` 无装配点）已由格 8 与本格逐格作废。按本仓一贯口径**保留原句**
+   并加带日期的更正注，不删——那是当时的证据本体，删掉等于用今天重写昨天。
+
+### 2. 判据与现量（每条都跑过）
+
+**树锚**（规矩 24 最后一段）：全量那通与六通变异复验跑在
+**`46e59f2` + 未提交工作树（`git status --short` 13 行）**；此后只有三处
+**注释 / docstring 级**改动（`assembly.py` 的交叉引用格号、新文件模块头那句前置、
+`main.py` 的计数句），已提交的读数是改完之后在同一工作树复跑的定向批与两道静态闸。
+
+- **docs 半边落笔后复跑**（树锚换成 `46e59f2` + 未提交工作树 **10 行**——`src/` 侧只剩
+  `api/ops.py` 的 docstring，其余九行全是文档面）：
+  `uv run pytest tests/test_api_docs.py tests/test_progress_index.py
+  tests/test_api_ops_metrics.py tests/test_api_agent_breaker.py -q --no-cov`
+  → **67 passed, 2 warnings**（三件事按规矩 24 齐：命令、**不带 `--cov`**、
+  范围是**四文件而不是全库**——换范围再换一个 warnings 数，与上面全库那通的 111 不可比）。
+  同一命令在末笔改动前后各跑一遍，**passed 与 warnings 逐字相同而墙钟 10.11s → 24.87s**：
+  按规矩 24「秒数永远不是常数」，这差额**不是**回归证据，故本处只报计数不报秒数。
+  这一通选这四发不是随手点的：`test_api_docs.py` 是 `docs/api.md` 五处改口唯一的机器闸，
+  `test_progress_index.py` 是「开册即在索引落一行」那枚结构闸（本册同时改了册抬头与
+  `docs/progress.md`），另两发覆盖 `api/ops.py` docstring 所在端点的行为面。
+  `make lint` 清；`make type` `Success: no issues found in 215 source files`
+  （`src/` 侧本批动了 docstring，故这两道要重跑而不是继承 feat 那发的读数）。
+
+- 定向五文件（本格全部改动面）：`uv run pytest tests/test_api_agent_breaker.py
+  tests/test_api_ops_metrics.py tests/test_api_agent.py tests/test_api_chat.py
+  tests/test_llm_breaker.py -q --no-cov` → **111 passed in 9.83s**。
+- `make lint` 清；`make type` `Success: no issues found in 215 source files`。
+- 全库：`uv run pytest -q`（= `make test`，**不带 `--cov`**）→
+  **6836 passed, 32 skipped, 111 warnings in 281.16s**。与格 7 那通
+  （`6769 passed / 31 skipped / 167 warnings`）**不是同一口径**：那通带 `--cov` 且跑在
+  无 `.env` 的隔离工作树上，本通不带且 `uv run` 会把根目录 `.env` 注进子进程；
+  两通之间还隔着格 8 与格 9 的提交，所以 6769→6836 **不可归因给本格**。
+  文件级增量本格自己数得清：**净 +4 发**（新文件 3 + ops 新增 1，另 1 发是翻向不改计数）。
+  **skip 31→32 本格未取归因**，登记在 §4。
+- 三条结构现量（都是本格的口径本体）：
+  - `grep -rn "CircuitBreaker(" src/` → **2**：`main.py` 的 `create_app`（新）与
+    `processes/worker.py` 的 `build_handlers`（旧），
+    两处都经 `breaker_policy_from_settings`，所以「策略只由 `Settings` 决定」这句话仍是一处真值。
+    （这一格原先写的是两处行号，且其中一处写下当天就漂了一行——按规矩 25 换成函数名指针。）
+  - `grep -rn "\.allow(" src/` → **0**（定义 `llm/breaker.py` 与测试侧命中不在射程内）。
+  - `grep -rn "blocking_groups" src/` → 定义在 `llm/call.py`，生产消费点同文件那一跳的
+    重试循环内。合起来即 §3 第 6 条那条**新的行为事实**。
+- **只读探针**（`/tmp/probe_breaker_no_allow.py`，不入库；输出四行）：按生产那一路跑
+  （`record_failure` → 推钟过冷却 → `state()` / `blocking_groups` → 再 `record_failure`），
+  取 `open_seconds=1.0 / max_open_seconds=8.0 / half_open_max_probes=2`，量到：
+  冷却后 `state()` 渲染 `half_open` 且 `blocking_groups` 为空（**熔断能恢复，不是死锁**）、
+  再失败后 `open_for_seconds` 仍是 **1.0 而不是 2.0**（**窗口翻倍永不触发**）、
+  `probes_in_flight` 恒 **0**（**半开探测额度不起作用**）。判据可复跑：
+  `uv run python` 那份脚本，或按上面三步自己走一遍。
+- **六通变异复验**（harness `/tmp/mut_g10_teeth.py`，临时件不入库——故锚点字面值抄在下面，
+  否则下一位只能重新发明一遍注入）。四条 teeth 纪律继承格 8 那一档：锚点命中必须恰为 1、
+  注入失败也要还原、每通前后各打一次 `git status --short`（**首尾同为 13 行**）、
+  最后复跑正对照；断的是「红在哪几发」而不是「非零」。
+
+| 注入 | 落点 | 读数 | 红在哪几发 |
+|---|---|---|---|
+| A 快照改用 `allow()` 逐桶探（挪到锁外） | `llm/breaker.py` | 2 failed / 44 passed (5.71s) | 刷运维页那发 + 注入桶渲染那发 |
+| B 问答侧每请求现造一枚 | `api/chat.py` | 2 failed / 1 passed (6.36s) | 发 1 + 发 2，**锚绿**（§3 第 3 条） |
+| C 构造点写死出厂策略 | `main.py` | 3 failed (2.10s) | 锚 + 发 1 + 发 2 全红 |
+| D 桶键不含工具名 | `llm/tool_attempt.py` | 2 failed (3.24s) | 不只发 2，发 1 同红（§3 第 2 条） |
+| E 运维端点退回不传 | `api/ops.py` | 3 failed / 43 passed (5.04s) | 点名那发 + 刷运维页 + 空租户那发 |
+| F 运维端点每请求现造 | `api/ops.py` | 2 failed / 44 passed (4.80s) | 点名那发（AST 那格） |
+
+  还原后复跑：`test_api_agent_breaker.py` **3 passed (2.42s)**、
+  `test_api_ops_metrics.py` **46 passed (4.80s)**。锚点字面值（三处易歪，照抄）：
+  `chat.py` 那枚是**十二空格**缩进的 `breaker=request.app.state.breaker,`、
+  `ops.py` 那枚是**八空格**缩进的同一串、`main.py` 那枚整行是
+  `app.state.breaker = CircuitBreaker(breaker_policy_from_settings(resolved))`。
+- E 那通比预期多红一发（`test_an_empty_tenant_is_200_and_not_404`）：本格把它的
+  `instrumented` 期望从 `False` 改成了 `True`，所以漏接会让它一起红。**那条改口是有意的**，
+  它让「空桶」与「没装配」在门禁上不可互顶（规矩 10）——多出来的那一发红话正是这件事。
+- `make test` 里没有任何一枚闸读 `app.state.breaker` 的名字（`tests/test_app.py` 的
+  `app.state` 断言族按参数名集合与 Session 归属判，不按把手清单），所以「把手」这一族
+  今天的强制力只在新加那发 AST 锚上——它钉的是 `api/ops.py` 传下去的属性链，不是 `main.py` 挂了它。
+  挂与传是两枚锚，**B 那通证明本格只有一枚**。
+- **覆盖率基线（独占工作树，规矩 24 末段）**：`git worktree add /tmp/bkm-g10-baseline HEAD --detach`
+  后 `git apply` 当时那 10 行文档改动，命令
+  `uv run pytest --cov=src/kb --cov-report=term-missing -q` →
+  **6836 passed, 32 skipped, 191 warnings in 426.82s，退 0**；
+  `TOTAL 17794 · 400 · 98%`。**树锚**：`46e59f2` + 已 apply 的 10 份文档文件，
+  **不含**随后那发 `test:`（本册 §1 第二族）与 `README.md` 四处——故那两处的连带读数
+  不在这一通里，重跑属下一格。warnings 三件事齐（该命令、**带** `--cov`、**全库**范围）：
+  191 与上面那通不带 `--cov` 的 111 **不可比**（格 7 那通带 `--cov` 是 167，差额同样只能按
+  「口径不同的两通」读）。
+- **本批改动面的逐文件数**：`api/ops.py` 27/0、`main.py` 88/0、`llm/tool_attempt.py` 52/0、
+  `llm/wiring.py` 41/0、`services/agent/assembly.py` 21/0 —— **五份 100%**；
+  `llm/breaker.py` 112/**2**（missing 名单上的两行是策略构造期那两条区间校验的 `raise`
+  ——`open_seconds` 区间与 `half_open_max_probes` 下界；本批未改该文件，属既存）；
+  `api/chat.py` 144/**3**（三行分别是 `event is None` 的续循环与「第二个首帧」那条 `RuntimeError`
+  的两行，都不在本批改动面上）；`services/ops/reads.py` 188/**1**。
+  **这四处只按代码内容点名不按 missing 名单上的行号点名**（规矩 25：coverage 的行号与台账里的
+  行号一样随每次编辑漂，抄进活文档等于把一份当天就假的读数交给下一位）。
+- **那唯一一处新增 miss 恰好是本格的接线造成的，而且它只在这量具上现形。**
+  `reads.py` 那一行是 `_read_upstream` 里 `if breaker is None` 的返回（`instrumented=False`
+  那一支）——接线前 HTTP 档是它**唯一**的读者（`api/ops.py` 不传），接线后端点恒传
+  `request.app.state.breaker`，于是那一支**失去读者**。`TOTAL` 的 miss 是 400 而上一基线
+  （格 7）是 399，**但这两通跑在不同的树上**（其间格 8 落了 CI 与 ops 的 git 化，语句数
+  17555 → 17794），所以那句「+1 全在这一行」**不是靠两通相减得来的**——它靠两件事：
+  本批改动面里落进 missing 名单的只有这一行（其余五份 100%，另两处是既存），以及下面那句
+  「补完即消失」。归因方式是**按行认它**而非再跑一通：补完那发测试后
+  单文件带 `--cov=src/kb/services/ops` 重跑，missing 名单里那一行消失（只剩同函数之后的一批）。
+  **这一格值得单独留一句机制**：「某个分支从此没有执行者」在全库门禁上的表现是
+  **miss +1**，而**没有任何一道行为闸变红**——`make test` 全绿对此零证据力，
+  `make lint` / `make type` 也看不见。**本格 §4 那条「半开那两格不生效今天没有用例」是同一族的
+  另一格**——差别在册：那一格是**本格的射程边界**（要它得先改决策通路，登记不修），
+  而这一格是**本格自己造的**（接线把那行的读者拆掉了），所以它属修的一族。
+
+### 3. 本格写下又被现量否证的句子
+
+1. **「快照里逐桶调 `allow()` 这个坏法写不出来——`threading.Lock` 非重入，快照持锁再取锁必自锁」**
+   （那句话此刻还写在 `tests/test_llm_breaker.py` 的模块头里，是它自己登记的一条「落点选择理由」）。
+   变异 A 把它挪到锁外（先取键、释放、逐桶探一遍、二次进锁渲染）**跑得起来**，且当场红三处
+   （纯度那两发 + 刷运维页那发）。已就地改写：「自锁」挡住的只是最懒的一种写法，
+   **承重的是断言而不是那把锁**。
+2. **「桶键不含工具名只会红在发 2（那一发才断两枚工具分头计数）」**——我在 `test_the_open_breaker_
+   blocks_only_the_tool_that_failed` 的 docstring 里就是这么写的。实测 D 通**发 1 同红**，
+   红在它那句对照（`kb_search` 也要照发）：一刀切的桶把检索工具一起连坐了。
+   连带一处归因写歪：我在发 1 docstring 里用「短路」描述这一族坏法，实际形状是**连坐**——
+   两种都会红在那枚对照上，但「短路」会让人去查请求级 while 循环而不是查桶键。
+3. **「C 那通证明了有锚兜住接线，漏接会三发全红」**——B 通把它否了：漏接（每请求现造）
+   红 2 发而**结构锚绿**。那枚锚钉的是 `_AgentTurn` 字段表与 `chat.py` 调用式的**名字集合**，
+   钉不住「递进来的那枚是不是进程那一张」。**新登记一条锚盲区**：本族的「行为对不对」
+   只有发 1 一枚（按网关计数），改 `chat.py` 那行接线时它是唯一的牙齿。
+4. **「`_AgentTurn` 那五枚闸值没有默认值，但漏 `on_trace` 不响——它默认 `None`」**
+   （`tests/test_api_agent.py` 里既有的句子，2026-12-19 写下）。现量那张 dataclass
+   **八枚字段零默认值**，`on_trace` 也在其中——那句话把**下一跳**（`build_agent_nodes` 的入参表
+   里 `breaker` 与观测五格确实有默认值）的事实安到了这一跳上。已剥，并把「不响的是下一跳」
+   写成明话，指向它真正的射程（`test_the_agent_parts_reach_the_assembly_call_site_by_keyword`）。
+5. **「这一格成本极低」（路线图依赖行）与「本格只动两份 `src/`」**——代码确实极低，
+   但口径面是七份文件加两本 `resume/`；`docs/api.md` 那三处**没有任何闸会读**
+   （`test_api_docs.py` 拍键集 / 状态码 / 错误码，**不拍散文**），漏改是静默的。
+   「叙事收益 > 代码收益」这句被现量成了一笔**文档债**：叙事改口的成本比代码高一个量级。
+6. **「接进 HTTP 之后半开探测那一档就生效了」**——`src/` 里 `.allow(` 零命中：整条决策通路
+   问的是 `blocking_groups`（读 `state()`），而 `probes_in_flight` 与 OPEN→HALF_OPEN 的**持久化**
+   只发生在 `allow()` 里。探针据此量到 §2 那三行。后果要分开说清，别读成一条 bug 清单：
+   熔断**仍能恢复**（`_view` 会渲染半开 ⇒ `blocking_groups` 变空），但**半开并发不受
+   `half_open_max_probes` 约束**，且**窗口翻倍永不触发**（`record_failure` 里那一句
+   `if bucket.state is HALF_OPEN` 读的是存储态，而存储态在这条路上永远是 OPEN）。
+   这条不是本格引入的（worker 的 EMBED 一跳同形），本格做的是**把它的影响面从一次性批量
+   扩大到在线请求**。修它属独立一格（要让 `call.py` 那一跳改走 `allow()`），
+   登记在 §4；连带一条**对外可见的形状**：第⑤区那列 `probes_in_flight` 在生产通路上恒 0，
+   而它没有任何一句话说明这件事（规矩 10 缺的那第三句）。
+7. **册抬头没跟着格号走**：格 9 开册时没更新本册标题（标题停在「格 8」），本格一并补登。
+   `tests/test_progress_index.py` 比的是**索引 ↔ 台账的册名**，不比每册抬头里的格清单，
+   所以这类漏登结构性没有闸——与格 7 那枚新闸是同一族只差一格射程。
+8. **交叉引用猜未来的格号**：`assembly.py` 口径 3 里我写「2026-12-21 P8 第三轮 格 9」，
+   而本格的格号是 10——写下那一行时 格 9 已在册，我按「我改的是它的下一格」心算，忘了
+   **本册格号是登记序而登记序不等于我心里的次序**（格 9 之后还排着任务 4）。已改。
+   同族一条纪律：活文档里指自己所在的那一格，要么写「本格」要么等闭环时现量格号。
+9. **「`app.state` 上从此多第九枚把手」**——那是我在 `main.py` 文件头写的一句**无判据计数**。
+   现量：无条件挂 8 枚（settings / index_probe / object_storage / index_client / embedder /
+   reranker / chat / breaker），另有分支内两枚（`db_engine` / `session_factory`），
+   按不同数法「第八」「第九」「第十」都能自证。已剥掉枚数，改成指向一条**有闸的事实**——
+   缝的枚数由 `tests/test_api_wiring.py` 钉的 `create_app` 参数名集合管着。
+   这正是规矩 25 与「写计数债必须同时写判据命令」那条的同一个错：**能数的东西要么写判据，
+   要么不数**；「把手」没有闸（`make test` 里没有任何一枚断言读 `app.state` 的名字清单，见 §2 末条）。
+10. **「这条不在本格射程，登记不改」是我先下的判断，落笔时才发现它是半对**：
+    `docs/api.md` 与 `api/ops.py` 那句「五区不是同一瞬间（作业正在被领走）」被我判为
+    「上一册格 8 的口径回写欠账，本格只登记」。登记完之后再去写 `docs/api.md` 第⑤区那一段，
+    才发现**同一个小节里两条口径挨着**：一条讲「经 HTTP 恒 `true`」（本格新写的），
+    一条讲「五区之间不是同一瞬间」（上一册留的假理由）——**分开改会得到一段自相矛盾的文案**，
+    而它正是 §3 第 5 条那句「文档代价」最具体的形状：代价不只在不属本轮的那一批句子，
+    而在**本轮的句子与之相邻**。故同批改（§1 末段）。
+    一条纪律要记下：判「不在射程」之前先看**它和本次要写的句子是不是同一段**。
+11. **两处构造点本册最初是按行号记的，而其中一个写下当天就漂了**。
+    §2 那条三枚结构现量原本在两个文件名后面各带一枚行号，收尾按规矩 25 的三形状复扫
+    （`.py` 后跟冒号数字 / `.md` 同形 / 裸冒号多位数——只跑第一形状会漏掉另两种）
+    抓到本格自己刚写的那一行；复扫时顺手重跑 `grep -n`，`main.py` 那一处比台账写的**大一行**
+    （本批在 `create_app` 里加过一行注释）。这就是本条规矩的机制本身，不是措辞洁癖：
+    **行号在活文档里不是「不精确」而是「当天就假」**，而它不会红在任何一道闸上。
+    已换成函数名指针（`create_app` 的装配段 / `build_handlers` 的 handler 字典）。
+    台账刻意不复举那两个数字，也不复举被排除的字面形状——复举会让复扫的 grep 抓到更正自己。
+13. **本格自己让两处发数在同一天变陈旧，且它们都是当下时态的承诺句**。
+    `README.md` 那句「替身级 HTTP 档 46 发」与 `resume/project-roadmap.md` 那句「替身级 45 发」
+    分别在格 10 的 feat 与 test 两发落地后过期（45→46→47）。**它们是 2026-12-21 那通
+    「计数句要带判据」的同族**：数一份用例清单的枚数写进面向人的文档，而全仓没有任何闸读
+    `tests/` 下的发数（判据 `grep -rEn "rglob|glob\(" tests/*.py` 的命中全在 src 根与服务包根）。
+    两处已改成「数字 + 现量判据」（`--collect-only -q --no-cov` 末行），这样下一位不必重新
+    发明一遍怎么数——但**根治只有整类删掉**，本处保留数字是因为 README 那张表就是在讲交付规模。
+12. **「`false` 那一支从此只留给直调 `read_ops_snapshot` 而不传的调用方」——这句改口在写下的
+    同一刻没有任何用例执行它。** 它是本格最承重的一次改口（写进 `docs/api.md`、三份 rules、
+    `CLAUDE.md`），而它把 HTTP 档从「常走的一支」改判成「不常走的一支」，等于**顺手拆掉了那一行
+    唯一的读者**：`make test` 全绿、`make lint` / `make type` 全绿、五通变异复验全按预期红，
+    没有一处提示「这句话现在只有散文在撑」。抓到它的是覆盖率基线里
+    `services/ops/reads.py` 从 100% 掉到 99% 那一格（对账见 §2 末三条）。
+    **所以本格的结论要带一句方法论**：改「谁走哪一支」的口径时，光改文档与断言不够，
+    得同时问「剩下那一支还有没有执行者」——这一格的答案在门禁上不可见，只在 `--cov` 的
+    missing 名单里可见，而 `--cov` 那一通按规矩 24 要独占干净树，**天然是闭环最后一步**，
+    于是这类漏在流程上注定晚于所有其他闸现形。已补
+    `test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact`。
+
+### 4. 未验 / 在册（别读成已验）
+
+- **真上游从未把它打跳过一次闸**：三发跑在真 `CircuitBreaker` + 替身工具上，
+  而「真百炼 / 真网关把某枚工具打到连续失败」这一格属 `*_server.py` 那一档——
+  它的前置按本册格 9 §3 第 2 条是**五样**（第五样是「这条库上没有第二个常驻 worker」），
+  且它与用户保留的演示栈共库（用户 2026-12-21 明令不碰）。所以「HTTP 通路的工具级熔断」
+  今天这句话的强度是**替身级**。
+- **§3 第 6 条那两格不生效今天没有用例**：本格的三发断的是「第二发不发 RPC」与「按桶生效」，
+  没有一枚断半开探测额度或窗口翻倍——那需要决策通路改走 `allow()`，是**独立一格的实现**
+  而不是本格的漏挡。**别把这条读成「半开已验」**。
+- **固定管线 `mode="fixed"` 至今不接 breaker**（那条通路没有工具那一跳，模型那一跳要不要接
+  是另一次裁决）。所以「实现了工具级熔断」去掉「仅 worker 路径」之后，
+  新的准确说法是「**agent 档 HTTP 通路上已接**」。
+- **`audit_log` 分不出「被拦」与「派发后失败」**：`ToolTrace.as_detail()` 六键里没有
+  `dispatched`，两族都是 `tool_unavailable`。本文件靠网关计数在测试里分开，生产里分开它
+  要动审计字段表（属独立一格，与格 5-B 那条「问答面没有 `request_id` 入口」同一张表）。
+- **前端至今没有运维页**：第⑤区从 `instrumented is False` 变成真读数，今天只有 `curl` 看得见，
+  「界面不许把它渲染成集群健康度」那条口径**没有任何执行者**（八面那句不覆盖它）。
+- **`docs/api.md` 五处散文改口没有闸**（`test_api_docs.py` 拍键集 / 状态码 / 错误码，**不拍散文**），
+  本格已逐处改，但漏改不会红——这是 §3 第 5 条那句「文档代价」的具体形状，不是抽象说法。
+  **同族第二层**：`src/kb/api/ops.py` 那段 docstring 的改口同样零闸——本仓没有任何用例读
+  端点 docstring 的散文，所以「代码改了口径而文案没跟上」这一格在 HTTP 面上是结构性的
+  （`rules/web.md` 那句「前端四道闸全是读源码文本型」是同一族的另一面）。
+- **`llm/call.py` 口径 2 那句条件句今天到点，登记而未裁决**：它末尾原写「接了并发调用方时
+  要重新权衡这一条」，而本格把 breaker 接进了并发的 HTTP 进程。**判据**
+  `grep -rn "接了并发调用方" src/` 现量 1（就是那句承诺本身，此前无任何登记指向它）。
+  到点的具体形状：冷却一到，`state()` 对**所有**并发请求渲染成放行，于是一批请求同时捶同一个
+  坏网关，而不封顶在 `half_open_max_probes`——比「那枚配置不起作用」更强，是在线流量的形状。
+  **不改的理由也写在明处**：改走 `allow()` 会把「探测已消耗而永不结算」的配额泄漏引进在线通路
+  （`call.py` 口径 2 原本的立论），而不改则并发下不封顶。两条出路各有代价，属独立一格的裁决。
+- **格 9 §4 末条那句「属文档闭环那一格（格 10）」的指认不成立，本格调正它**：本格是**任务 4**
+  的闭环，不覆盖任务 2 那一批「四样前置」话术（门控 skip 文案、`tests/test_server_gate.py`、
+  `rules/evaluation.md` 对照表、`README.md`）。**枚数只按判据说，且这里两条形近而枚数差一倍的判据
+  都要写出来**（规矩 25「写计数债必须同时写判据命令」）：
+  `grep -rn "四样前置\|四样齐" tests/ .claude/rules/ README.md CLAUDE.md` → **35 处 / 15 份文件**；
+  放宽成 `grep -rn "四样" …| grep -v "四样东西\|四样各自\|四样本"` → **51 处**（多出来的是一句
+  话里另数了四样别的东西，例如 `tool_attempt.py` 那句「时钟、退避、熔断器、账」）。
+  它属**任务 2 GREEN 那一格**的同批回写（`tests/test_agent_flow_server.py` 里已有那句
+  「本档的前置从四样长成五样」，而同文件模块头与 skip 话术仍写四样——**文件内部已经分叉**）。
+  本格只改了 `CLAUDE.md`「仍在后面」里那一处并**明写「其余在册不擅改」**，以免再造一处静默分叉。
+- **skip 枚数 31→32 未归因**：两通口径不同（带/不带 `--cov`、有无 `.env`、隔两格的提交），
+  按规矩 24 那两句「两个数只能现量」「比它就是比一套没定义的口径」，这里只登记差额存在、
+  **不登记成回归也不是清账**。真要归因得在独占干净树上跑同命令两通。
+- **变异 harness 是临时件**：`/tmp/mut_g10_teeth.py` 不入库，锚点字面值已抄在 §2，
+  它们随 `chat.py` / `ops.py` / `main.py` 那三行任何一次改写而失效（届时先重取锚点，别改断言）。
+- **覆盖率基线跑在 worktree 上，而它跑的那棵树不是交付树**：独占树
+  `/tmp/bkm-g10-baseline` 只 apply 了当时那 10 份文档文件，**不含**随后那发 `test:`（47 发）
+  与 `README.md` 四处。所以 §2 那组数（`6836 passed / TOTAL 17794 · 400`）在交付树上**已知会再变**：
+  passed +1、`services/ops/reads.py` 回到 100%、TOTAL miss 回落 1。**没有重跑第二通**——
+  再跑要另起独占树（规矩 24），属整轮收口那一格，不属本格。
+  **别把 §2 那组数当成交付树的基线抄走**（`docs/progress.md` 索引与 `CLAUDE.md` 因此只写
+  「格 10 交基线一通」并按上面这句限定）。
+- **skip 32 那一格自此有了半句归因，但仍不点名**：同一棵树的**不带** `--cov`（111 warnings）
+  与**带** `--cov`（191 warnings）两通里 `32 skipped` 逐字相同 ⇒ 与格 7 那通 31 的差额
+  **不来自 `--cov`，来自树**。真点名要逐文件看 skip 来源，本格未做，**仍按未归因登记**。
+- **未 push**：分支无 upstream，push 是用户动作；`.github/workflows/ci.yml` 至今零 runner 读数。

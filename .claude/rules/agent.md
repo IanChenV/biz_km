@@ -88,6 +88,21 @@ paths:
   `agent_total_budget_seconds` 咬人」从未真触发过一次——它要的前置是 `*_server.py` 那一族（四样齐），
   而那一族的现有六发不含挂起的工具。**同批量到的一条两档事实**（变异复验的副产品，别写成一句）：
   - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/agent.md`「那枚错接 retry 的变异：两档红法同时成立」一节（2026-12-20 外迁）。
+- **工具级熔断不再「仅 worker 路径」（2026-12-21 P8 第三轮 格 10）**：`CircuitBreaker` 此前唯一的
+  构造点在 `processes/worker.py`，于是 HTTP 进程里那枚信封永远面对一张空表——「实现了工具级熔断」
+  这句话在在线通路上是空的。现在 `create_app` 也装配一枚进程级的（与 `LLMClient` 同生命周期，
+  **不挂 Session**，**不给注入位**），`api/chat.py` 把它经 `_AgentTurn` 转给 `build_agent_nodes`，
+  同一枚再经 `AgentNodes` 转给 `AttemptBudget.breaker`。**两句限定要一起说**：固定管线
+  （`mode="fixed"`）至今不接它（那条通路没有工具那一跳，模型那一跳要不要接是另一次裁决）；
+  而**真上游从未把它打跳过一次闸**——验收只到替身级（`tests/test_api_agent_breaker.py` 三发，
+  判据是**网关计数**而不是响应帧或耗时）。两条只有这一层说得清的连带事实：
+  ① **同一枚 breaker 同时点亮工具与模型/决策那一跳**，所以「按桶隔离」的证据必须在计数上分头涨
+  （去掉桶键里的工具名会让「一个网关抖一下、另两个业务系统一起停摆」全绿）；
+  ② **被拦那一发在 `audit_log` 上与「派发后失败」同码同形**（`ToolTrace.as_detail()` 六键里没有
+  `dispatched`），所以界面上分不出「网关回了错」与「我方压根没发」——本家用例用计数在测试里分开，
+  生产里分开它属独立一格（在册）。另有一条不在本层而在 `llm/breaker.py` 的事实影响这一格的读法：
+  生产通路只调 `state()` 不调 `allow()`，故**半开探测额度与失败窗口翻倍两格不生效**——
+  口径与判据在 `rules/http-entry.md` 第⑤区那两条。
 - **模型声明几条就交回几条 tool 消息，一条不能少**（R6）：少一条就是一条孤儿 `tool_calls`，下一发请求
   上游 400，被 classify 成 `BAD_REQUEST → FAIL_FAST`，读起来像「模型抽风」而不是「我们没回灌」。
   而 **`id` 不会被 SDK 补也不会合并**（实测，与「缺 id 自动补」的印象相反）：缺 `id`/`args`/`name`

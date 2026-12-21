@@ -78,6 +78,10 @@
 **结论一句话**：今天的瓶颈不再是「有没有」，而是**「有，但证据不分辨」**——
 效果数字全 1.0、agent 相对固定管线无增益、熔断在 HTTP 路径惰性、MCP 通路零调用方，
 四格共用同一个病因：**测的东西太容易被自己通过**。
+（**2026-12-21 更正，保留原句不删**：这四格里已动两格——效果数字由 `四·任务 1` 换成了分辨力表，
+「熔断在 HTTP 路径惰性」由 `四·任务 4` 接上。剩两格仍为真。而本册新量到的是**同族第五格**：
+接上熔断之后才发现它的半开那一档**在生产通路上压根没有消费者**——
+「接线完成」这句话自己也需要分辨力，它是本段那个病因的又一实例。）
 
 ---
 
@@ -87,12 +91,12 @@
 |---|---:|---|---|
 | Agent 架构 | 7.5 | `services/agent/assembly.py:build_agent_nodes` 是 `src/` 唯一 `AgentNodes` 构造点，被 `api/chat.py` 消费；四节点 ReAct 形环 + 两枚条件路由 + 三重预算（调用配额 / 步数 / 墙钟）；`AgentRunner.run` 图外补跑 finish 并预填 `STEPS_EXHAUSTED`；历史收缩走 `remove_oldest_round` 返回 `RemoveMessage`；真栈六发与固定管线对跑 | `checkpointer=None` ⇒ 无 interrupt / 无 HITL / 无跨调用恢复；无多 Agent（是裁定不是遗漏）；**前端不发 `mode`**，故这条生产通路对真实用户不可达；agent 档不流式、不读历史 |
 | RAG 技术深度 | 7.0 | 双路独立 `.search()` + 客户端 RRF（`retrieval/fuse.py:fuse`，按到达序不按 distance；**刻意弃用 native hybrid_search**，实测它在 Lite 上静默吞顶层 filter 会召回他租户行）；Milvus 原生 BM25 + 集合侧 jieba；全量候选重排后才截 `top_n`；召回后逐行二次 `is_visible` | query 侧零增强（rewrite / multi-query / HyDE / 意图分类 / 同义词**全仓零实现**，逐条 grep 见第七节）；去重只有融合层按 `chunk_id` 并集，无语义近重复去除；parent-child 三层字段俱在但引擎从不赋值、检索零消费；PDF 无 OCR 且双栏明确不解 |
-| Tool Calling / MCP | 7.0 | 自建 `ToolSpec`（JSON Schema 子集、只收三标量）+ 注册期 `__post_init__` 与运行期 `ToolSpec.select` 两层闸；身份闸 `agent/gate.py` 按结构封死可承载身份的字段；`llm/tool_attempt.py` 把工具那一跳封进**同一个** `run_call` 入口（超时/重试/熔断），折码 `tool_timed_out` 与 `tool_unavailable` / `steps_exhausted` 三档不互顶；MCP 有真 stdio 子进程 38 格往返 + 默认全拒精确全名白名单桥 | **熔断在 HTTP 路径是惰性的**：`CircuitBreaker(` 全仓唯一构造点在 `processes/worker.py`，`build_agent_nodes` 不造也不接 ⇒ 简历里「工具级熔断」这句话的射程是 worker，不是问答；超时是协作式的（判据只落在尝试边界），真挂住的 RPC 仍由它自己的传输超时兜；幂等只有同问答内 `state.py:call_key` 去重，不是下游幂等键；MCP 桥零生产调用方，且缺鉴权 / `tools/list_changed` / `streamable_http` |
+| Tool Calling / MCP | 7.0 | 自建 `ToolSpec`（JSON Schema 子集、只收三标量）+ 注册期 `__post_init__` 与运行期 `ToolSpec.select` 两层闸；身份闸 `agent/gate.py` 按结构封死可承载身份的字段；`llm/tool_attempt.py` 把工具那一跳封进**同一个** `run_call` 入口（超时/重试/熔断），折码 `tool_timed_out` 与 `tool_unavailable` / `steps_exhausted` 三档不互顶；MCP 有真 stdio 子进程 38 格往返 + 默认全拒精确全名白名单桥 | **熔断在 HTTP 路径曾是惰性的**（本行原写「唯一构造点在 `processes/worker.py`，`build_agent_nodes` 不造也不接」——**2026-12-21 四·任务 4 已接**，构造点两枚、`api/chat.py` 把它递进装配点，故那句射程限定要改成「agent 档 HTTP 通路已接，到替身级；固定管线不接；真上游从未打跳过一次闸」）；**同批量到一条新的短板**：生产判据只调只读的 `state()` 而 `allow()` 零调用点 ⇒ 半开探测不封顶、失败窗口不翻倍、运维页第⑤区 `probes_in_flight` 恒 0 而无生产者（`llm/call.py` 口径 2 那句「接了并发调用方时要重新权衡」的条件已到点，登记未裁决）；超时是协作式的（判据只落在尝试边界），真挂住的 RPC 仍由它自己的传输超时兜；幂等只有同问答内 `state.py:call_key` 去重，不是下游幂等键；MCP 桥零生产调用方，且缺鉴权 / `tools/list_changed` / `streamable_http` |
 | Memory | 5.0 | `qanswer/records.py:recent_turns` 近 6 轮真回灌进 `generation/prompt.py:build_prompt`，降序取升序回、孤儿半轮跳过、脏 role 抛 409，被预算挤掉记 `dropped_history`——**存了且真用了**；两枚读端 + 真 MySQL 十六发 | 无长期记忆、无摘要压缩、无过期回收、无跨会话召回；**agent 档完全不读历史**，所以「多轮」这句话只在固定管线成立 |
 | 工程化 | 9.0 | `workers/claim.py:claim_next_jobs` 真 `FOR UPDATE` 领取 + `populate_existing`、900s 租约、`heartbeat.py` **另一条连接**上提交、`settle.py` 四通道（`succeed`/`fail`/`abandon`/`discard_pending`）+ `reclaim_stale`、`runner.py:_is_permanent` 按异常类判永久失败、`backoff.py` 把退避写成 `run_after` 时间戳而**应用侧零 sleep**；`runner.run_once` 只领登记过的 kind（`unhandled_kinds` 是显式读数）；统一信封与错误码单点；三张 AST 提交点配额表 | **作业失败对运维不可见**：`ingest_job.last_error` 一直在写（`runner.py:_failure_text`），但 `api/jobs.py:_progress_reads` 只交九键并**显式排除**它——无 DLQ、无任何 HTTP 面读得到「这发为什么失败」，`REJECTED` 的唯一恢复通路是人工重排（`dedupe_key` 含 `attempt` 故是新行）；第一个失败读数是未提交的 ops 第①区。另：索引侧漂移只报不修（`evaluation/reconcile.py` 报 `DRIFT` 后无补排通路）；`aiomysql` + `sqlalchemy[asyncio]` 是声明件全仓零 import——**依赖表与架构裁定互相指对方错** |
 | 数据与存储 | 8.5 | 21 表，Alembic 0001→0007 线性 + 两流 DDL 离线比对（`tests/test_migrations.py` 不覆盖 ENUM 取值顺序，故另有三条独立枚举闸）；组织树走闭包表；「MySQL 唯一真相」有兑现点（激活只写 MySQL 两列；`vectorstore/client.py` 的 query 全 Strong 且按 AST 钉数）；批量写不信 rowcount 有真库读数；`materialize_document_acl` 是投影而 `acl_grant` 是唯一真值写侧 | **一批「读侧谓词已就位、写侧从未接」的列**（详见第四节 C 层清单，含 `user.deleted_at` / `knowledge_base.deleted_at` / `department.deleted_at` / `label_assignment` / `JobStatus.CANCELED` / `qa_session.is_closed`）——它们不是死码而是**恒不命中的分支**，比死码更难发现；`outbox_event` 整表零写者；`feedback` 零读零写；`REINDEX_ALL` 既无 handler 也无生产者；Redis 三件都在（compose / `Settings` / health 注释）而零客户端 |
 | 稳定性与安全 | 7.0 | `llm/{classify,policy,call,breaker}` 单点失败治理，分桶熔断 + 半开；`stream_started=True` 后整表关重试；身份三档且只有 `api/identity.py` 一个接缝——`disabled` 走 `else` 分支（将来加第五档默认仍是关的）、`trusted_headers` 在任何 SELECT 之前做形状闸（`getlist` 拒复数、用 `_ASCII_DIGITS` 而非 `str.isdigit()` 因为后者认全角）、`session` 档带身份头只打一条 `identity_header_ignored` warning 然后**忽略**；租户隔离**双层**（`vectorstore/filters.py:visibility_expression` 无条件给三条 + Python 侧 `enforce_visibility` 复筛，缺 principals 判**不可见** fail-closed）；库里只存令牌摘要，明文票只在签发那一发的 `Set-Cookie` 出现一次；cookie `httponly + samesite=lax + secure` 默认开；**无 JWT 是可撤销性的裁定**；`readyz` 刻意写成 `def` 而非协程（探测走同步 driver），且 `_failure` 只交异常类名——因为 pymysql/milvus 原文带 `'kbadmin'@'10.0.0.3' (using password: YES)` | 限流零机制，且**这不是「没做」而是「看着像做了」**：`core/errors.py:RateLimitedError`（429 / `rate_limited`）定义在案而 `src/` 内**零 raise 站点**，读代码的人会以为限流已存在；CSRF 只覆盖**登出这一条链**（`api/auth.py:_require_csrf` 三处命中全在那儿），五枚名册写端 + 文档上传删除 + 三枚授权端 + 知识库写端都不查。这里要说准：`samesite=lax` 兜的是「带着已有会话 cookie 的跨站写」，而**登录 CSRF 恰好不需要已有 cookie**（票是被那发 POST 的响应签出去的），所以 lax 对登录这一发不成立——今天兜住它的是「界面与进程不得直接暴露公网」这句部署约束，**不是机制**；by-id 读全部只到租户粒度（`grep -rn "Document.owner_id\|Document.created_by ==" src/kb` **返回空**，归属列被写却从不作读谓词）；口令只有长度策略，复杂度/字典/复用零检查；`require_role_admin` 只放 `super_admin` 且无降级/再提权通路——最后一个超管停用后**名册写侧结构性不可达**，只能回 `make bootstrap`；死锁整族只写判据未量交错 |
-| 可观测性 | 6.5 | `core/observability.py:EventName` 六枚（`model_call`/`embed_batch`/`acl_sync`/`answer`/`citation_drop`/`tool_call`）**全部有真发射点**——`processes/worker.py:build_sinks`、`api/search.py` 模块级两枚 sink、`api/chat.py` 的 `on_trace`、`services/qanswer/records.py` 的 `on_call`/`on_answer`/`on_drop`，不是声明件；`emit` 遇非法字段**整体拒收**且警告只带字段名不带值；structlog JSON 渲染器单例 + `ensure_ascii=False`；`citation_drop` 逐条成行不折计数；`audit_log` 从 2026-12-20 起**有 HTTP 读端与界面两面** | **`request_id` 不跨进程**：`grep -rn "request_id" src/kb/workers src/kb/processes` 现量**零命中**，作业 payload 不带它、`processes/worker.py` 从不调 `bind_request_context`——于是「谁上传的这篇 → 那批作业跑得怎么样」这条链在日志层是断的，只能靠 `ingest_job.document_id` 反查；trace 只到 HTTP 边界为止；无 Prometheus 端点（ops 那枚吐的是统一信封 JSON，**采集器不能直接 scrape**），且其第⑤区恒 `instrumented is False`；无告警；无 OpenTelemetry |
+| 可观测性 | 6.5 | `core/observability.py:EventName` 六枚（`model_call`/`embed_batch`/`acl_sync`/`answer`/`citation_drop`/`tool_call`）**全部有真发射点**——`processes/worker.py:build_sinks`、`api/search.py` 模块级两枚 sink、`api/chat.py` 的 `on_trace`、`services/qanswer/records.py` 的 `on_call`/`on_answer`/`on_drop`，不是声明件；`emit` 遇非法字段**整体拒收**且警告只带字段名不带值；structlog JSON 渲染器单例 + `ensure_ascii=False`；`citation_drop` 逐条成行不折计数；`audit_log` 从 2026-12-20 起**有 HTTP 读端与界面两面** | **`request_id` 不跨进程**：`grep -rn "request_id" src/kb/workers src/kb/processes` 现量**零命中**，作业 payload 不带它、`processes/worker.py` 从不调 `bind_request_context`——于是「谁上传的这篇 → 那批作业跑得怎么样」这条链在日志层是断的，只能靠 `ingest_job.document_id` 反查；trace 只到 HTTP 边界为止；无 Prometheus 端点（ops 那枚吐的是统一信封 JSON，**采集器不能直接 scrape**），且其第⑤区**原写**恒 `instrumented is False`——2026-12-21 四·任务 4 起经 HTTP 恒 `true`，而那本身成了新的观测缺陷：桶里的 `probes_in_flight` 恒 0 且没有生产者（生产判据走只读 `state()`，`allow()` 零调用点），响应里没有任何一句话说明这件事；无告警；无 OpenTelemetry |
 | 测试 | 9.0 | 约 6,645 collected / 98% 覆盖（继承读数）；`tests/stubs.py` 是 RPC 契约桩而非返回值桩；AST 分层闸群；`tests/server_gate.py` 门控本身受审 + `EXPECTED_SERVER_MODULES` 防「删了真栈用例还写已跑」；skip 被当静默错误对待 | 无 `--cov-fail-under`——80% 是人审散文不是闸；`make frontend-build` 不在 `make test` 也不在 CI；四道前端对拍闸全是「读源码文本」型、不执行替身 ⇒ 分支级连替身执行覆盖都没有；**没有一处证据表明这棵测试树在别的机器上绿过** |
 | 效果评估 | 5.0 | 两条链并存且不许互抄：替身级金标闸（`EVAL_GOLDEN_REVISION=1` 两段式钉法，字面值红必须人判方向后整表重抄）+ 真嵌入基线探针（`tools/probe_retrieval_baseline.py`，真百炼 embedder、24 格、退 0 三通带日期）；`metrics.py` 五判据 + RankMovement；`judge_spec.py` 三轴判据单一源 | **两组数都被自己的结构否证**（这一列是 2026-12-20 版的账，其中头一条已被下面那格的「追加」处理）：真嵌入基线四指标全 1.0 是因为 `CANDIDATE_WIDTH=50` 对 56 行索引约 89% 覆盖（台账原话「这组数是回归哨兵，不是分辨力证据」）——**2026-12-21 换成分辨力档**：51 篇 / 849 块、窗覆盖 5.9%，消融四列 recall 0.8854 / 0.8854 / 0.8698 / **0.9323**；那枚 `24 格` 是 2026-12-19 那通的读数行数，分辨力档是 **48 行**（16 题 × 三档）；金标 8 发跑在 `StubEmbedder` 上（向量共线 ⇒ `recall` 恒 1.0、`structural` 恒 0）；身份**已从两档补到三档**（2026-12-21 的 `partial`，而原先登记的卡点「语料无可见范围维」是假的——`PolicyDoc.owner_departments` 一直在，缺的是 `seed_world` 不读它）；基线跑在 Lite + SQLite 而非 standalone/真 MySQL；judge 判据零真读数；`sweep.py` 量具在位从未产出敏感性读数 |
 
@@ -265,6 +269,12 @@ C-3 是清依赖。**最危险的是 C-2**：那些分支看起来是功能，�
   **它是交付运维轴的第一个出口**，方向正确；但 `docs/api.md` 没有 `/v1/ops` 条目、
   代码 docstring 指向一份**不存在的** `tests/test_api_ops_metrics.py`，且 `breaker` 参数没有装配点传入
   ⇒ 那一格恒为 `instrumented is False`。
+  **（2026-12-21 更正，原句保留**——它已是历史叙述而不是当下断言**）**：这四格逐格失效——
+  两份文件已进 git 且补上 45 + 8 发自带测试（`四·任务 3` / 格 8），`docs/api.md` 有条目并过
+  `tests/test_api_docs.py` 对拍，`breaker` 自 `四·任务 4` / 格 10 起由 `api/ops.py` 传
+  `request.app.state.breaker` ⇒ 经 HTTP 恒 `true`。**但本段那个病没走，只是换了形状**：
+  今天这一格「看着像有熔断账」而 `probes_in_flight` 恒 0 无生产者，与 `RateLimitedError`
+  「定义在案而零 raise 站点」是同一族——声明层比实现层看起来更完成。
 
 ---
 
@@ -310,12 +320,28 @@ dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / **+真重排 0.9323**，硬负例�
 （`on_delta` 一个回调、`recent_turns` 一个入参、前端一个切换控件），但**这三格不补，
 「Agentic RAG」在面试里就只是一个标题词，而且是一个会被追问「用户怎么用到它」的标题词**。
 
-### 短板 3——工具级可靠性：机制齐了，生产射程只到 worker
+### 短板 3——工具级可靠性：机制齐了；①那格 2026-12-21 已修，短板换成「在线通路的半开那一档没有消费者」
 
-超时/重试/熔断信封 2026-12-19 落了，但两件事要一起说：① `CircuitBreaker(` 唯一构造点在
-`processes/worker.py`，HTTP 问答每请求新建一张图 ⇒ **工具级熔断在问答路径上不携带状态**；
-② 真上游那一档零覆盖，且超时是协作式的——工具真挂住那一半仍由它自己的传输超时兜。
-**别把这一格读成「工具挂起已治好」**，也别在简历里写「实现了工具熔断」而不带「worker 路径」这个限定。
+超时/重试/熔断信封 2026-12-19 落了，本节原先列的两件事：
+
+① `CircuitBreaker(` 唯一构造点在 `processes/worker.py`，HTTP 问答每请求新建一张图 ⇒
+**工具级熔断在问答路径上不携带状态**。**这一格已由 `四·任务 4`（2026-12-21，格 10）修掉**：
+`create_app` 装配进程级一枚（与 `LLMClient` 同生命周期、不挂 Session、不给注入位），
+`api/chat.py` 递进 `build_agent_nodes`。验收那两发今天有三发，判据是网关计数而不是响应帧
+（「我方拦了」与「模型没再要工具」在帧上同形）。
+② 真上游那一档零覆盖，且超时是协作式的——工具真挂住那一半仍由它自己的传输超时兜。**这一格不变**。
+
+**但接上之后量出新的第三件，它比①更难写进简历**：生产判据走只读的 `state()`，而唯一会持久化
+OPEN→HALF_OPEN、唯一写 `probes_in_flight` 的 `allow()` 在 `src/` 里**零调用点**（判据
+`grep -rn "\.allow(" src/` → 0）。于是熔断**仍能恢复**，而半开并发不受 `half_open_max_probes`
+约束、失败窗口永不翻倍；这一格在 worker 通路上一直如此（所以①修的是「带不带状态」，没修「半开
+生效没有」），任务 4 做的是把它的影响面从一次性批量**扩大到在线请求**。
+`llm/call.py` 口径 2 末尾那句「接了并发调用方时要重新权衡这一条」的触发条件正是本格，
+按「登记不擅改」处理。
+
+**别把这一格读成「工具挂起已治好」**。简历措辞的账也随之换：不再写「实现了工具熔断（仅 worker 路径）」，
+改成「工具级熔断已接进在线问答通路（agent 档，替身级验收）；**固定管线不接、真上游从未打跳过一次闸、
+半开探测在生产里没有消费者**」——三条限定一条不许省。
 
 ### 短板 4——MCP 是两件半成品而不是一件成品
 

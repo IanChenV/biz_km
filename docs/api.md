@@ -2141,24 +2141,38 @@ curl -si 'localhost:8000/v1/ops/metrics?window_hours=72' -H 'x-tenant-id: 1' -H 
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `instrumented` | bool | 本次调用有没有拿到一枚熔断器。**它是全区第一个键，也是唯一一枚否定事实**：为假时 `buckets` 恒空，而那句话说的是「本进程未装配熔断器」，**不是**「上游都没问题」。今天生产 HTTP 通路上**恒 `false`**——`api/ops.py` 不传 `breaker`（`create_app` 的八个缝里没有熔断器那一张，由 `tests/test_api_wiring.py` 按参数名集合钉住不扩）。这不是漏接而是既有裁决：给 HTTP 进程装一枚会让「上游健康吗」变成每副本各一份的读数。界面必须渲染那句否定，不许渲染一串 `closed` 冒充事实 |
-| `buckets` | array | 桶元素，按 `(model, group)` 定序。字段七枚：`model` / `group`（分桶坐标）、`state`（`closed` / `open` / `half_open`）、`consecutive_failures`、`total_calls`、`probes_in_flight`、`open_for_seconds`。**它不带 `opened_at`**——那是 `time.monotonic()` 的浮点，对墙钟与对另一个进程都没有意义，交出去就会有人拿它算「开了多久」而那个减法在跨重启后是负的；「开了多久」改由 `open_for_seconds`（冷却窗口本身，配置量）说，「现在还放行吗」由 `state` 说 |
+| `instrumented` | bool | 本次调用有没有拿到一枚熔断器。**它是全区第一个键，也是唯一一枚否定事实**：为假时 `buckets` 恒空，而那句话说的是「这次调用压根没拿到熔断器」，**不是**「上游都没问题」。**2026-12-21 起经 HTTP 恒 `true`**——`api/ops.py` 传的是 `app.state.breaker`（构造点在 `main.create_app`，与 `LLMClient` 同生命周期而不挂 Session；`create_app` 的八个缝**没有**为它扩，缝的枚数仍由 `tests/test_api_wiring.py` 按参数名集合钉住）。`false` 那一支从此只留给**直调 `read_ops_snapshot` 而不传**的调用方，钉它的用例是
+`tests/test_api_ops_metrics.py::test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact`。**两件事不许互相顶替**（规矩 10）：`true` 加空 `buckets` 说的是「装配了而一次都没失败过」，`false` 加空桶说的是「这里没有证据」。更要紧的一句：**这是每副本各一份的读数，不是集群健康度**——`CircuitBreaker` 是进程内的锁内字典，跨副本聚合零实现，界面不许把它渲染成「上游整体状态」 |
+| `buckets` | array | 桶元素，按 `(model, group)` 定序。字段七枚：`model` / `group`（分桶坐标）、`state`（`closed` / `open` / `half_open`）、`consecutive_failures`、`total_calls`、`probes_in_flight`、`open_for_seconds`。**它不带 `opened_at`**——那是 `time.monotonic()` 的浮点，对墙钟与对另一个进程都没有意义，交出去就会有人拿它算「开了多久」而那个减法在跨重启后是负的；「开了多久」改由 `open_for_seconds`（冷却窗口本身，配置量）说，「现在还放行吗」由 `state` 说。**两列从今天起有了新形状**（2026-12-21）：`model` 列装的**不再只有模型名**——agent 档把同一枚熔断器转给了工具信封，工具那一跳的桶键是 `tool:` + **注册名**（前缀只在 `llm/tool_attempt.py:tool_target` 一处拼，调用点不许自己拼），所以这一列会混出 `tool:order_lookup` 一类值，**它不是模型标识**，界面不许拿它去查模型档位；`probes_in_flight` 在生产通路上**恒 0**——唯一写它的是 `allow()`，而 `src/` 里零调用点（判据 `grep -rn "\.allow(" src/` → 0），所以那一列今天**没有生产者**，读数 0 说的是「没计数」而不是「没人在探测」 |
 
 `state` 走的是渲染视图而不是内部字段：冷却已到而没人来调用的桶，**内部仍写着 `open`**
 （只有 `allow()` 会把它翻成 `half_open` 并写回）。运维读的是「现在会不会放行」，所以出示
 `half_open` 才是真话。快照因此**一条副作用都不许有**——拿 `allow()` 逐桶探一遍是最省字的写法，
 也是错的：一次页面刷新就会把若干枚桶的探测额度吃光，让第一个真实请求被拒，
-而**读端把线上行为改了**这件事在任何日志里都看不见。
+而**读端把线上行为改了**这件事在任何日志里都看不见（那一格由
+`tests/test_api_ops_metrics.py::test_refreshing_the_ops_page_leaves_the_half_open_probe_budget_untouched`
+钉住；服务层那一侧 `test_the_fifth_zone_renders_an_injected_breaker_without_a_hidden_field`
+是同族的第二处锚，它证的是「渲染而不写回」本身）。
+**同一段话在 2026-12-21 之后要补一句，而它是坏消息**：生产通路的判据是
+`llm/call.py:blocking_groups`（读 `state()`）而**不是** `allow()`，`src/` 里 `.allow(` 零调用点
+（判据 `grep -rn "\.allow(" src/` → 0），所以「写回」这一支今天**零发生**——熔断仍会在冷却后放行
+（渲染视图给的），但半开并发不受 `half_open_max_probes` 约束、失败后窗口也不翻倍
+（`record_failure` 里那句 `if bucket.state is HALF_OPEN` 读的是存储态，而它在条路上永远是 `open`）。
+**别把上面那句「只有 `allow()` 会写回」读成「半开那一档已生效」**：它说的是一件从没发生过的事。
 
 五条只在读侧成立、且会被人读歪的口径：
 
 - **口径一：`window_hours` 只折第③④区。** 第①②区是**状态存量**——把「积压多少」折进 24 小时，
   一条排了三天没人领的作业就会从视图里消失，而运维恰恰是要看它；第⑤区是进程内状态。
   界面因此不许把五区笼统说成「最近 N 小时」。
-- **口径二：五区之间不是同一瞬间。** 十五次聚合读共用一条 Session 事务，但 InnoDB 的一致性读视图
-  冻在第一句**触表**读上（规矩 15 的库侧事实），而本层不取 `FOR UPDATE`——所以「`pending` 少了三条
-  而 `succeeded` 没涨」是完全合法的中间形状（作业正在被领走）。响应只能读成**一组读数**，
-  **不许**读成一次对账；做对账的是 `evaluation/reconcile.py` 那一族（MySQL 与 Milvus 两侧并排读）。
+- **口径二：五区读的是同一批行，但不是同一瞬间。** 十五次聚合读共用一条 Session 事务，而 InnoDB
+  的一致性读视图冻在第一句**触表**读上（规矩 15 的库侧事实），本通路那一句正是角色闸的窄读
+  ——所以「`pending` 少了三条而 `succeeded` 没涨」**不是**「我们读到半程」的中间形状，那种形状
+  在这条通路上结构上不存在（2026-12-21 真 MySQL 现量后改口，原先给的理由已被否证）。
+  不闭合的是**视图与 `now` 之间**：`now` 取在锚定之后，而 `deferred` / `stale_running` /
+  `active_sessions` 三格拿它比锚定之前读到的行，差额是一通响应的时长。响应因此仍只能读成
+  **一组读数**，**不许**读成一次对账——它说的是锚定那一刻的库，不是读它的那一刻；做对账的是
+  `evaluation/reconcile.py` 那一族（MySQL 与 Milvus 两侧并排读）。
 - **口径三：不取行锁，且零提交。** 本层没有一处「读前态 → 算差集 → 写」的算术，取锁只会把
   `document` / `user` 主行的锁按住整个响应期；八张表都是**别的层在写**的表，运维读它们不需要阻止
   别人写。`api/ops.py` 与 `services/ops/reads.py` 都**不在** `tests/test_app.py` 的事务配额表里，
@@ -3079,8 +3093,11 @@ KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
   聚合而不是进程内的记忆。别把这两句当成互相否证，也别把 metrics 那一格读成 Prometheus 已交付：
   **文本暴露格式没有**（统一信封是规矩 20，而未认证的聚合数撞规矩 2，真要它得先裁
   「谁能在不登录的情况下读到队列长度」）、**告警没有**（本项明写「不做告警，先把数出来」）、
-  **按小时的时序曲线没有**、**跨进程熔断视图没有**，且第⑤区在生产 HTTP 通路上**恒
-  `instrumented: false`**——那一进程压根没装熔断器。
+  **按小时的时序曲线没有**、**跨进程熔断视图没有**。第⑤区那句「生产 HTTP 通路上恒
+  `instrumented: false`」**由 2026-12-21 P8 第三轮 格 10 作废**：`main.create_app` 装配了本进程那一张
+  熔断器并经 `app.state.breaker` 交出，所以经 HTTP 是**本副本**的真读数。
+  **但「跨进程熔断视图没有」这一格原封不动**——从「压根没装」变成「每个副本各装一份而互不相知」，
+  聚合仍然零实现，别把前者作废读成后者交付。
   `feedback` 表至今零写者，`REINDEX_ALL` 那一员仍既无 handler 也无生产者。
   **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」——问答面的消息行不带
   `request_id`，所以「那一次问答连了几次工具」在界面上点不进去，只能从审计账列表进轨迹页。

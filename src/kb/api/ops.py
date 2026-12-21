@@ -99,9 +99,13 @@ def read_ops_metrics(
     与上游 tokenizer 不同源，规矩 18）、`latency_p50_ms` / `latency_p95_ms`（nearest-rank 现算，
     且样本上界由 `MAX_OPS_LATENCY_ROWS` 兜，读满即 422 而不是截断）。
 
-    **五区之间不是同一瞬间**（口径六）：本层不取 `FOR UPDATE`，十五次聚合读之间作业可能正在被领走，
-    于是「pending 少了三条而 succeeded 没涨」是完全合法的中间形状。响应只能读成**一组读数**，
-    不许读成一次对账——做对账的是 `evaluation/reconcile.py` 那一族。
+    **五区读的是同一批行，但不是同一瞬间**（口径六，2026-12-21 现量后改口，canonical 在
+    `services/ops/reads.py` 口径六）：一致性读视图冻在角色闸那条不带 `FOR UPDATE` 的窄读上，
+    所以「我们自己读到半程」那种形状在这条通路上结构上不存在——原先那句「十五次聚合读之间作业
+    正在被领走」的理由已被否证。不闭合的是**视图与 `now` 之间**（`now` 取在锚定之后，而
+    `deferred` / `stale_running` / `active_sessions` 拿它比锚定之前读到的行）。响应因此仍只能读成
+    **一组读数**，不许读成一次对账——它说的是锚定那一刻的库，不是读它的那一刻；做对账的是
+    `evaluation/reconcile.py` 那一族。
     """
     snapshot = read_ops_snapshot(
         session,
