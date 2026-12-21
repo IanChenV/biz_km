@@ -287,6 +287,30 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   这件事的证据形状是 diff 而不是主张**：把两通报告的 `## 逐用例（staff 档）` 与 `## 消融四列`
   两节各自 `awk` 出来 `diff` → 空。补档动了 `seed_world` 的部门与成员关系，那会扰动向量检索的候选集，
   所以「前两档没变」不是显然的，不这样对一次就没有读数。
+- **真重排那一通在 2026-12-21 也补到三档，读数是**：staff 16/16 recall **0.9323** / hit 1 /
+  mrr 0.9531 / ndcg 0.9151；`partial` 16 题里 **12 题有可见期望**、四指标全 1、隐身合计 12 格
+  （qa-04=3、qa-06=2、qa-07=3、qa-08=1、qa-12=2、qa-13=1）且 `漏回` 与 `收权丢` 全 0，
+  其中 qa-06 / 07 / 12 / 13 对 `clerk` **全隐**（有证据数从 16 掉到 12 就是这么来的）；
+  blind 仍 16 发零召回、四指标 `-`。**`partial` 从恒等档的 0.9583 抬到 1.0 这一格要说清它是哪种比法**：
+  两通的**分母同为「12 题有可见期望」**，所以它是同一把尺子上的真差异（可以读作重排收益）；
+  而 `partial` 与 `staff` 两行之间**永远不可比大小**（分母换了，那只对恒等档成立的那句在此重复一次，
+  因为它最容易被读反）。**别把三个数并成一句**：`partial` 的 mrr/hit 恒 1 是分母效应的老账，
+  与这次 recall 的 0.0417 差额不是同一件事。
+  staff 未召回三格两档相同（`invoice-red-flush@14`、`fixed-asset-procurement@26`、`trade-secret@50`）
+  ⇒ **补档没有扰动 staff，这是 diff 量出来的而不是主张**：两通用**同一条** awk 各抽 `## 逐用例（staff 档）`
+  与 `## 消融四列` 再 `diff` → 均退 0。**awk 的结束条件必须同时列 `partial` 与 `blind` 两个小节名**——
+  少列一个会抽出 37 行去和 19 行比，量出一笔假差异（本格第一次就中在这）。
+- **替身档世界不读宿主凭据**（2026-12-21 现量，是一条真缺陷而不是一条风格）：
+  `tests/test_tools_probe_retrieval_baseline.py` 那族 Lite 装配用例此前在**根目录带 `.env` 的机器上绿、
+  在克隆仓 / 隔离工作树上红**（`RuntimeError: DASHSCOPE_API_KEY is not configured`），根因是
+  **`uv run` 会把项目根目录的 `.env` 注进子进程环境**——`build_context` 走
+  `Settings(_env_file=None, …)` 只关掉了 pydantic 的 dotenv 源，**关不掉进程环境那一半**。
+  所以「凭据只从进程环境读」这条口径在 CLI 路与测试路是两种强度：前者吃 `.env` 通常正是要的，
+  后者绝不该依赖它。修法是在替身世界写死一枚假值（`OFFLINE_STUB_KEY`）——那四发注入的是
+  `EmbeddingsClientStub`，一次外发都不会发生，而 `build_embedder` 只看 key 非空。
+  **两条取证纪律由本格的两次误读钉下**：① 以「两棵树」为轴的断言**先在同一通命令里打 `pwd`**——
+  Bash 的工作目录跨调用持久，那次「主树旧版也红」实际落在工作树，带显式 `cd` 重跑后方向反过来；
+  ② **`env -u VAR` 在 shell 本来就没有该变量时是空转**，先打 `${VAR:+有}` 再拿它当对照。
 - **探针的注入缝是 `transport=` 与 `client=`，不是 patch 网络层**：拆成
   `probe_retrieval_baseline.py`（通路 + CLI）与 `retrieval_baseline_read.py`（常量、数据类、判定、
   渲染，**不 import 通路层**）两份，方向与 `probe_chat_model` / `probe_first_token` 同族。

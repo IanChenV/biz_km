@@ -908,3 +908,179 @@ blind 档 16 发在两通里都是**召回 0 行 / dense 0 / sparse 0 / 收权�
   **存量行未扫**——CLAUDE.md 与索引里那些历史冒号不在本格射程内，整份文件的逐条分解属整轮收口那一格。
   本格一度想把「第三种命中的是端口」写进读数，那是**没跑就先写的句子**：新增行上它命中 0，
   端口那一族活在本格的 diff 之外。
+
+---
+
+## 格 7 · 整轮收口：真重排 × 三档、覆盖率基线三通、一枚新落的索引闸，与一次 `cwd` 漂移造成的假对照（2026-12-21，任务 1 的实现步骤第 7 步之后）
+
+本格不写新链路，交的是**把上一格登记为「欠」的三格档位补到能引用**，外加一枚机械闸。
+分五节，其中 §3 那一条 `cwd` 误读本格自己中了两次。
+
+### 1. 交付清单（文件级）
+
+| 落点 | 内容 |
+|---|---|
+| `tests/test_progress_index.py` | **新建**，4 发：台账册名 ↔ `docs/progress.md` 行集双向对拍 + 「只允许一格标当前轮」+ 当前轮指向的册必须是编号最大那册。射程只到 `p\d+(-round…|-p\d+)` 两族，理由在文件 docstring（放宽到整棵目录会抓到一枚该被**处置**而不是被**登记**的意外文件，见 §2 末条）。 |
+| `tests/test_tools_probe_retrieval_baseline.py` | 替身档世界注入 `OFFLINE_STUB_KEY`（`lite_client` 夹具 + 三处 `build_context` 调用点），并写明为什么这是修缺陷而不是开后门。 |
+| `src/kb/services/indexing/__init__.py`、`src/kb/workers/__init__.py` | 各一处 docstring 指针：`migrations/env.py:24` → 「`migrations/env.py` 里 `set_main_option` 那一处在用」（规矩 25 的 `src/` 射程，见 §2 复扫）。**零行为改动**。 |
+| 报告正本（只落 stdout，抄进本节） | `--reranker bailian` × 三档那一通，VERDICT **OK**、退 0。 |
+| 基线 | 覆盖率三通（§2），首通带 4 发 RED，不作基线数。 |
+
+### 2. 判据与现量（每条都跑过）
+
+**真重排 × 三档（补上格 4 那通欠的第三档）**——报告头逐字：
+`时间 2026-12-21 06:33:57 UTC`、`后端 milvus-lite，集合 kb_chunks`、
+`嵌入 qwen3.7-text-embedding / 1024 维`、`语料 51 篇 / 落库 849 块 / 索引回读 849 行`、
+`分辨力 候选窗 50 / 索引 849 行 = 覆盖 5.9%（判据上限 25%）`、`重排器 qwen3.7-text-rerank`、
+`指纹 语料 3337904fe9d4 / 数据集 a4f1e387a8ac`。分档汇总三行：
+
+| 档 | 用例 | 有证据 | recall | hit | mrr | ndcg |
+|---|---|---|---|---|---|---|
+| staff | 16 | 16 | **0.9323** | 1 | 0.9531 | 0.9151 |
+| partial | 16 | **12** | 1 | 1 | 1 | 1 |
+| blind | 16 | 0（空召回 16） | `-` | `-` | `-` | `-` |
+
+- **`partial` 的 recall 从恒等档那通的 0.9583 抬到 1.0，这一格要说清它是哪一种比法**：两通的
+  **分母同为「16 题里 12 题有可见期望」**，所以它是同一把尺子上的真差异，可以读作重排在这一档的收益；
+  而 `partial` 与 `staff` 两行之间**永远不可比大小**（分母换了，格 5 §1 那句「并进去等于换一条题」
+  在这里照样成立）。同一条纪律的反面也要留着：`partial` 的 `mrr` 与 `hit` 恒 1 是分母效应不是收益，
+  与这 0.0417 不是一件事，别并成一句「第三档也变好了」。
+- **第三档「收住没有」的证据在格子上而不是在指标上**：`partial` 十六行合计**隐身 12 格**
+  （qa-04=3、qa-06=2、qa-07=3、qa-08=1、qa-12=2、qa-13=1），而 `漏回` 与 `收权丢` 两列**全 0**；
+  其中 qa-06 / 07 / 12 / 13 四题对 `clerk` **全隐**（有证据数从 16 掉到 12 就是这么来的）。
+  判据 `grep -c "漏回" <报告>` → 17（16 行 + 表头那一句），逐格读数是 0。
+- `blind` 十六行仍是「召回 0 行 / 禁 N 格中 **0**」——这一列与第三档那两列各说一件事，不并格（规矩 10）。
+- staff 未召回三格与格 4 同一组：`invoice-red-flush@14/14`、`fixed-asset-procurement@26/26`、
+  `trade-secret@50/50`。**别把它读成「补档后仍没进步」**：格 4 那通也是这三格，因为补档刻意不动 staff。
+- **「加档不是换尺子」的证据形状是 diff 而不是主张**，且这次把上一格那个 awk 边界 bug 一起修了：
+  两通用**同一条** awk（`/^## 逐用例（staff/{p=1} /^## 逐用例（partial|^## 逐用例（blind/{p=0} p`）各抽
+  staff 段 → 两通均 **19 行**，`diff` 退 0；`## 消融四列` 一节同样 diff 退 0
+  （dense 0.8854 / sparse 0.8854 / fused 0.8698 / reranked 0.9323，硬负例 23 / 26 / 28 / 24 逐字未动）。
+  上一格用旧 awk 量出「37 对 19」的假差异，成因是漏写 partial/blind 两个结束条件（格 5 §2 已记）。
+
+**覆盖率基线三通**（全部跑在 `git worktree` 出来的隔离树上，**不是**主树——主树工作区里同时挂着
+`src/kb/api/ops.py` 那一族未提交改动，基线数不能建在它上面，规矩 24「基线数那一通要独占工作树」）：
+
+| 通 | 树内容 | 结果 |
+|---|---|---|
+| 首通 | HEAD + 未修复的替身世界 | `4 failed, 6761 passed, 31 skipped, 165 warnings in 273.61s`；`TOTAL 17555 stmts / 482 miss / 97%`；退出码 1 |
+| 二通 | 同树 + `OFFLINE_STUB_KEY` | `6765 passed, 31 skipped, 167 warnings in 709.69s`；`TOTAL 17555 / 399 / 98%`；退出码 0 |
+| 三通 | 二通 + `tests/test_progress_index.py` | `6769 passed, 31 skipped, 167 warnings in 358.87s`；`TOTAL 17555 / 399 / 98%`；退出码 0 |
+
+- 首通与二通的账**精确闭合**：`stmts` 17555 一字未动（新增件全住 `tests/`），`passed` +4 恰等于翻色的
+  那四发，`miss` **482 → 399 = −83**——那 83 行正是那四发从没走到的 Lite 装配 / 渲染 / 清理分支。
+  **首通那个 97% 不能当基线抄**：它是「四发压根没跑完」的树的照片。
+- 两通秒数 273.61 / 709.69 **不作结论**（规矩 24：同一棵树两通计数可比、秒数不可比）。
+- warnings 165 / 167 两数各自带「命令 = `uv run pytest -q --cov=src/kb`、带 `--cov`、全库」这一口径；
+  与不带 cov 的 99 不可比。
+
+**索引闸的两发变异（牙齿实测，跑在终树上，还原后 `git diff --stat` 为空、标记枚数回到 1）**：
+
+| 变异 | 结果 |
+|---|---|
+| M1 从 `docs/progress.md` 删掉 `p8-round3.md` 那一行 | `3 failed, 1 passed in 0.26s` |
+| M2 复制那一行并把册名改成不存在的 `p8-round3-copy.md` | `2 failed, 2 passed in 0.25s`（同时红「唯一当前轮」与「索引不提死链」两发） |
+
+M2 的第一版写坏过一发：`sed` 在**同一行内**追加了标记，于是 `len(marked)` 仍是 1，跑成 4 passed——
+那不是一个反证。**「复制标记」必须是复制那一行**，与 `docs/progress/p8-round2.md` 格 5-A 记的
+「变异要改结构而不是改文案」同族。
+
+**规矩 25 的三形状复扫**（判据是两段可重跑的 python 扫，别只抄数）：
+
+```bash
+# 全仓，形状 A = 路径:行号，按「被引路径是否存在」分族
+python3 - <<'PY'
+import re, subprocess, pathlib
+pat = re.compile(r"([\w./-]+\.(?:py|md)):(\d+)")
+for f in [x for x in subprocess.run(["git","ls-files"],capture_output=True,text=True).stdout.split()
+          if x.endswith((".py",".md"))]:
+    for m in pat.finditer(pathlib.Path(f).read_text(encoding="utf-8")):
+        print(f, m.group(0), pathlib.Path(m.group(1)).exists())
+PY
+# 活文档射程（CLAUDE.md / README.md / docs/api.md / 当前轮台账 / .claude/rules/**）另加形状 B = 裸 `:NNN`
+```
+
+- 同一棵树**两种过滤管道两组数**：带前导边界字符的 → 289 命中（62 存在 / 227 不存在）；不带的 →
+  291 命中（49 存在 / 242 不存在）。这正是规矩 25 那句话的现行实例，**所以本仓从此只认下面那一组**：
+- **活文档射程**：形状 A 共 **10** 处，其中 **8 处指不存在路径**（全属上游 site-packages 坐标豁免族：
+  `sqlalchemy/*` 六枚 + `fastapi/dependencies/utils.py` + `pdfplumber/table.py`），**2 处指存在文件**
+  而两处都是**「关于行号的行号」**（`.claude/rules/http-entry.md` 里那两句在讲「行号会漂、已剥掉」，
+  被引证的坏例子本身，第三豁免族）；形状 B 共 **10** 处，全是端口一类假阳性。
+- **`src/` + 顶层文档 + 当前轮台账这一族今天清零**：复扫前 2 处（`services/indexing/__init__.py` 与
+  `workers/__init__.py` 各引 `migrations/env.py:24`），按 §1 改成符号指针后复扫 → **0**
+  （判据 `python3` 同上，过滤 `git ls-files src CLAUDE.md README.md docs/api.md docs/progress/p8-round3.md`）。
+- 别把「全仓 62 / 49」读成违规数：那两族里 `tests/` 与 `docs/progress/p1~p7` 的历史行号是**带日期的
+  证据本体**，规矩 25 明写不改它们。
+
+**最终确认通（主树，`uv run pytest tests/test_progress_index.py
+tests/test_tools_probe_retrieval_baseline.py -q`）** → **128 passed in 89.42s**。
+它取代的是压缩前那通被中断的后台运行（落盘件 275 字节、无 summary 行，见 §3 末条）。
+lint / format / mypy 三闸在本格件上全绿；全库基线数不取自主树（主树挂着另一族未提交改动），见上面那张三通表。
+
+**一枚意外入库的文件（只写路径与形状，不写值）**：`docs/progress/测试用户.md` 由 `e71f0ff`
+（2026-12-19，提交信息就叫「测试用户」）引入，**今天仍是 tracked**——判据三条各自独立：
+`git -c core.quotepath=false ls-files docs/progress/ | grep 测试用户` 命中、
+`git -c core.quotepath=false ls-tree --name-only origin/main docs/progress/ | grep -c 测试用户` 回 **1**、
+`git log --diff-filter=D --all -- <该路径>` **空**（从未被删过）。即它不只在历史里，**公开仓库的
+HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
+**本条差点被写成假句**：第一次用 `git ls-files | grep` 判定「不在索引」，那是 `core.quotepath`
+把非 ASCII 路径转成八进制转义后 grep 自然不中——**同一族坑本册已记过一次（`make test-cov` 按模块名传参）**。
+文件三行的形状是「5 字符小写字母数字 / 8 字符纯小写 / 40 字符小写字母数字」，与用户名 / 口令 /
+长令牌一一对得上；只读查 `kbp8w-mysql` 的 `kb.user`（`select role, status … where role='super_admin'`，
+不回显任何标识）→ 那一枚**仍是 `super_admin` / `active`**。本格**没有**把值复制进任何文档、提交或结论。
+处置（轮换 / 停用、`git rm`、是否重写历史再强推）**属用户裁定**（动库与动历史都是用户动作），
+在裁定前本轮**不 push**。
+
+### 3. 本格写下又被现量否证的句子
+
+- **最尖一句：一次「对照实验」的两棵树其实是同一棵树。** 我为否证「宿主 `.env` 掩盖了绿」而跑的
+  「主树旧版单跑 → 4 failed in 12.27s」，实际落在 `/tmp/kb-cov-wt`——**Bash 的工作目录跨调用持久**，
+  而上上一条命令里的 `cd /tmp/kb-cov-wt` 把它带走了。带显式 `cd` 重跑后读数反过来：主树 **4 passed
+  in 120.43s**、无 `.env` 的工作树 **4 failed**。教训钉成一条纪律：**任何以「两棵树 / 两个环境」为轴的
+  断言，先在同一通命令里打 `pwd`**，否则读到的是自己 cwd 的投影。
+- **「`env -u DASHSCOPE_API_KEY` 是对照」为假**：本会话的 shell 里本来就没有这枚变量
+  （判据 `${DASHSCOPE_API_KEY:+有}` 打印为空），`env -u` 是**空转**；剥完仍读到 True 才说明注入来自
+  `uv run` 读根目录 `.env`。一次空转的对照比没有对照更坏——它给结论披了一件实测外衣。
+- **「`Settings(_env_file=None)` 挡住了 `.env`」只有一半成立**：它挡住 pydantic 的 dotenv 源，
+  挡不住 `uv run` 把 `.env` 写进子进程环境。连带一条本格没做的在册项：`tools/probe_*.py` 的
+  「凭据只从进程环境读」口径在**测试与手工 CLI 两条路上是两种强度**——CLI 路经 `uv run` 仍会吃到
+  `.env`（那通常是要的），测试路则**绝不该**依赖它（本格的修复就是把这一格从环境里拿回来）。
+- **「覆盖率基线只需一通」被否证**：首通那 4 发红让 `miss` 虚高 83 行，按它写基线就是抄一张坏照片。
+  三通里只有绿那通能当基线数，而它得等修复件到位。
+- **「索引闸已经落盘」为假**：压缩回来时 `tests/test_progress_index.py` 在盘上**不存在**（从未提交，
+  只在被截断的上下文里活着）。按同一份口径重建后 4 发全绿 + 两发变异重跑，但这条要留着——
+  **未提交的闸等于没有闸**，与格 6 那句「代码会红，文档不会」是同一族。
+- **「M2 已量过牙齿」在本格重跑前不成立**：上一版的 M2 改的是行内文案（见 §2 那张表下的说明），
+  跑成 4 passed；那次读数没被写下，但**当时我把它当成了实测**。假实测的代价是这一通重跑。
+- **「`git ls-files | grep` 说该文件不在索引」是假阴性**：git 默认 `core.quotepath=true` 把非 ASCII
+  路径转成八进制引号形式，中文文件名因此**永远不命中**明文 grep。加 `-c core.quotepath=false` 后
+  三判据（`ls-files` / `ls-tree origin/main` / `log --diff-filter=D`）各自独立成立。这是本册第二次同一族：
+  上一族叫「旧闸读新树」，这一族叫**「判据的过滤条件把要抓的东西转义掉了」**——凡「grep 不中 = 不存在」
+  的断言，要先问 grep 读到的那串字节是不是文件名本身。
+- **「最终确认通已经跑完」为假**：压缩前那通后台运行的落盘件只有 **275 字节 / 5 行**、无 `passed`
+  summary 行——它是被中断的，而 `tail` 的退出码 0 让我一度读成「E=0 已确认」。**后台任务的退出码要读
+  它自己的输出末尾**，不是读我查看它的那条命令。主树重跑两文件 → **128 passed in 89.42s**，
+  这一条才是本格的最终读数。
+
+### 4. 任务 1 验收句的档位对账（欠三格 → 欠两格）
+
+| 格 6 §4 登记的那三格欠账 | 今天 |
+|---|---|
+| `--reranker bailian` 那通跑在第三档之前 ⇒ 真重排 × `partial` 零读数 | **已交**（§2 首节，VERDICT OK，隐身 12 格有逐格读数） |
+| coverage 基线那一通未跑（要独占工作树） | **已交**（三通，**基线数以跑在交付树上的三通为准**：`6769 passed / 31 skipped / 167 warnings / TOTAL 17555 · 399 · 98%`） |
+| 真 Milvus standalone 从未覆盖分辨力表 | **仍欠**——前置是另一族（四样齐：真 MySQL + RustFS + standalone + 百炼 key），且它要验的恰是**服务端过滤表达式**，而分辨力表今天全部跑在 Lite 上 |
+
+**「他人可复现的那通绿」这一格从今天起有读数**：在无 `.env` 的隔离树上，这四发不再需要任何宿主凭据。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **真 Milvus standalone × 分辨力表**：上表第三行，唯一仍欠的档位，且它不是「再跑一遍」而是**换一档**。
+- **三通的账已闭合而秒数不作结论**：passed 6765 → **6769**（恰 +4），`TOTAL` 的 stmts 与 miss
+  与二通**逐字相同**（17555 / 399）——那四发只读 markdown，对 `src/kb` 行表新增零语句，所以
+  「一模一样」是必然；而同一棵树两通秒数 709.69 / 358.87 差近一倍，按规矩 24 那句话它不进结论。
+- **索引闸的射程**：仍只钉轮次台账两族。放宽到整棵 `docs/progress/*.md` + 点名例外，前置是 §2 末条
+  那枚文件的处置——**先把不该在的东西删掉，再让闸覆盖全树**，反过来就是用闸给它发通行证。
+- **README / CLAUDE.md 里那几行数字仍无闸**（格 6 那条在册债未销）；本格新落的闸只管「册名 ↔ 索引」。
+- **泄漏处置未决 → 本轮不 push**：合 `main` 与推 `origin` 两步都停在用户裁定之后。
+- **主树另有未提交改动**（`src/kb/api/ops.py`、`src/kb/services/ops/`、`docs/api.md`、`router.py`、
+  `breaker.py`、`guards.py` 及两份测试）：它们**不属本轮**，本格提交只 `git add` 自己那些路径。

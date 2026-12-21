@@ -12,10 +12,10 @@
 1. **同步 `Session`，不是 `AsyncSession`。** 三条事实合起来是当前唯一可证的做法：
    `aiosqlite` 未安装（`uv.lock` 零命中），异步 DB 代码在现有 `tests/conftest.py` 的
    `db_session` fixture 上一行都跑不了；入库天然是独立 worker 进程，异步对它没有收益；
-   `Settings.mysql_sync_dsn` 已存在（`migrations/env.py:24` 在用），`pymilvus.MilvusClient`
-   本身也是同步客户端（`vectorstore/client.py`）。P6 第一轮起 Web 侧**也是**这一条通路
-   （`core/db_sync.py`，异步那套已删），全仓只剩一条 Session 装配。**翻案条件**：装上
-   `aiosqlite` 且服务层签名改异步——**两处一起动**才翻，只动一处会得到「异步引擎 +
+   `Settings.mysql_sync_dsn` 已存在（`migrations/env.py` 里 `set_main_option` 那一处在用），
+   `pymilvus.MilvusClient` 本身也是同步客户端（`vectorstore/client.py`）。P6 第一轮起 Web
+   侧**也是**这一条通路（`core/db_sync.py`，异步那套已删），全仓只剩一条 Session 装配。
+   **翻案条件**：装上 `aiosqlite` 且服务层签名改异步——**两处一起动**才翻，只动一处会得到「异步引擎 +
    同步服务层」这种两边都不成立的形状，见 `core/db_sync.py` docstring 第 1 条。
 2. **事务边界属于调用方。** 本层只 `flush` 不 `commit`：worker 要把「写块」与
    「记 job 进度」放进同一个 unit of work。在这一层 commit 会让上层的失败恢复无从下手。

@@ -234,7 +234,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **当前轮：P8 第三轮（进行中，2026-12-20 开册）**，主语是 **2026-12-20 版**路线图
 `resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」
 （它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个**不是同一个东西**，引用按册名点）。
-格 1~6 交完任务 1 的实现步骤 1~7：覆盖率字段与 `INCONCLUSIVE` 那一支（**它把 2026-12-19 那组
+格 1~7 交完任务 1 的实现步骤 1~7 与整轮收口：覆盖率字段与 `INCONCLUSIVE` 那一支（**它把 2026-12-19 那组
 「四指标全 1.0」当场判成无结论**——那是窗口盖过 56 行库容的算术，不是链路强）；消融四列与三枚旗标
 （`services/retrieval/pipeline.py:retrieve_staged` 让消融档与生产**共用同一个函数体**，
 `ask.py:build_text_query` 因此从私有升为公开）；语料 10 篇 / 56 块 → **51 篇 / 849 块** +
@@ -243,9 +243,18 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 部分有权，`PARTIAL_IDENTITY = "clerk"` 只在探针侧，隐身住**世界**的 `SeededWorld.pair_groups`
 而不是标注的第二份真值源）。设计推理、判据读数与逐格被现量否证的句子在 `docs/progress/p8-round3.md`。
 **任务 1 的验收句今天兑现**（带日期、四列不全为 1.0、报告头写覆盖率、且覆盖三档而不是原要求的两档），
-而**它的档位仍欠三格**：`--reranker bailian` 那一通跑在第三档落地之前（真重排 × `partial` 零读数）、
-真 Milvus standalone 从未覆盖分辨力表、coverage 基线那一通未跑（要独占工作树）。
-口径在 `.claude/rules/evaluation.md`「三档身份是从蓝图表派生的」「第三档（`partial`）」两条。
+**格 7（同日）交整轮收口**：真重排那一通补到三档（staff recall 0.9323 不变、`partial` 有证据 12 格、
+隐身合计 12 而 `漏回` 与 `收权丢` 全 0，`## 消融四列` 与 staff 段与补档前**逐字相同**——对拍用的是
+同一把 awk，不是「看着一样」）；覆盖率基线三通跑在隔离工作树上（**首通带 4 发 RED，那个 97% 不是
+基线**；交付树上的数是 `6769 passed / 31 skipped / 167 warnings / TOTAL 17555 · 399 · 98%`）；
+新落一枚读 markdown 的结构闸 `tests/test_progress_index.py`（4 发，把「开册即在索引落一行」从人记得
+改变成会红）。**同一格还交出一条真实的可复现性缺陷**：替身档那四发此前依赖 `uv run` 把根目录 `.env`
+注进子进程才绿——`Settings(_env_file=None)` 挡得住 dotenv，**挡不住 `uv run` 的环境注入**；修法是
+在替身世界写死一枚假凭据（`OFFLINE_STUB_KEY`），判据三通与两次误读（`cwd` 漂移、空转的 `env -u`）
+逐条在 `docs/progress/p8-round3.md` 格 7 §3。**任务 1 的档位从此只欠一格**：真 Milvus standalone
+从未覆盖分辨力表（前置是另一族四样齐，且它要验的恰是服务端过滤表达式）。
+口径在 `.claude/rules/evaluation.md`「三档身份是从蓝图表派生的」「第三档（`partial`）」
+与「替身档世界不读宿主凭据」三条。
 
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制

@@ -23,8 +23,9 @@ locked_by / locked_at / started_at / finished_at / last_error / dedupe_key` 与
 1. **同步 `Session`，不是 `AsyncSession`。** 理由与 `services/indexing/__init__.py` 同一条：
    `aiosqlite` 未安装（`uv.lock` 零命中），异步 DB 代码在现有 `db_session` fixture 上一行都
    跑不了；入库天然是独立 worker 进程，异步对它没有收益；`Settings.mysql_sync_dsn` 已存在
-   （`migrations/env.py:24` 在用）。P6 第一轮起 Web 侧**也是**这一条通路（`core/db_sync.py`，
-   异步那套已删）——所以这一条不再是「两套并存、互不牵动」，而是全仓唯一一条同步 Session 装配。
+   （`migrations/env.py` 里 `set_main_option` 那一处在用）。P6 第一轮起 Web 侧**也是**这一条通路
+   （`core/db_sync.py`，异步那套已删）——所以这一条不再是「两套并存、互不牵动」，而是全仓
+   唯一一条同步 Session 装配。
    **翻案条件**：装上 `aiosqlite` 且服务层签名改异步——**两处一起动**才翻，见
    `core/db_sync.py` docstring 第 1 条。
 2. **不 import `Settings`。** 租期取 `db/models/job.py` 的 `CLAIM_TIMEOUT_SECONDS`，退避是

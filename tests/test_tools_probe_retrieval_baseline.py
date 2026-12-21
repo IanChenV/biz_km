@@ -1464,15 +1464,38 @@ def test_run_probe_rejects_an_empty_corpus(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+#: 替身档世界用的假凭据。**它不是后门**：这一段四发都注入 `EmbeddingsClientStub` 作传输层，
+#: 一次外发都不会发生，而 `build_embedder` 只看 key 非空。故写死一枚假值，不读调用方环境。
+OFFLINE_STUB_KEY = "offline-stub-key"
+
+
 @pytest.fixture(scope="module")
 def lite_client(tmp_path_factory: pytest.TempPathFactory) -> Any:
     """一枚模块级的 Lite 文件 + **一个**客户端。
 
     同一个进程里对同一个 Lite 文件建两个 `MilvusClient` 的行为本仓没验过，所以这里不建第二个；
     两个用例靠不同集合名隔开，SQLite 库各用各的 `tmp_path`（pytest 负责回收，不留 `/tmp` 债）。
+
+    **凭据那一格是显式注入的，不是继承调用方环境**（2026-12-21 现量，两棵树各一通）：
+    `build_embedder` 无论传输层是替身还是真客户端都要 `settings.dashscope_api_key` 非空，而
+    `build_context` 走 `Settings(_env_file=None, …)`——**它按口径刻意不读 `.env`**（探针模块
+    docstring 第 3 条：「这批数对应哪把 key」不能靠猜）。但 `.env` 还是进得来：**`uv run` 把项目根
+    目录的 `.env` 注进子进程环境**，于是 `Settings(_env_file=None)` 只关掉 dotenv 那一半、关不掉
+    进程环境那一半。后果是这四发在「根目录有带 key 的 `.env`」的机器上绿、在克隆仓 / 他人机 /
+    隔离工作树上红，报 `RuntimeError: DASHSCOPE_API_KEY is not configured`，且**用的还是宿主那把真
+    key 的名字，一次外发都没有**（绿得没有任何信息量）。判据三通（同一份未修复代码）：
+    主树单跑这四发 → `4 passed in 120.43s`；无 `.env` 的隔离工作树全库跑 → 这 4 发
+    `RuntimeError: DASHSCOPE_API_KEY is not configured`；`env -u DASHSCOPE_API_KEY uv run python -c`
+    仍读到 True（shell 里本来就没有它，`env -u` 是空转）——那才是「注入来自 `uv run` 而不是来自导出」
+    的正证。这里给一枚假值而不是给环境后门，是因为这一段本来就是「假 embedding 传输层，零网络」——
+    要真凭据是口径错位。
     """
     root = tmp_path_factory.mktemp("baseline-lite")
-    settings = probe.build_context(milvus_uri="", milvus_lite_path=str(root / "milvus.db"))
+    settings = probe.build_context(
+        milvus_uri="",
+        milvus_lite_path=str(root / "milvus.db"),
+        dashscope_api_key=OFFLINE_STUB_KEY,
+    )
     client = vc.open_client(settings)
     yield settings, client
     probe._close(client)
@@ -1550,6 +1573,7 @@ def test_a_saturating_window_flips_that_same_world_to_inconclusive(
         milvus_uri="",
         milvus_lite_path=settings.milvus_lite_path,
         milvus_collection="kb_baseline_wide_window",
+        dashscope_api_key=OFFLINE_STUB_KEY,
     )
     stub = EmbeddingsClientStub(dim=settings.embedding_dim)
 
@@ -1589,6 +1613,7 @@ def test_ablation_splits_that_world_into_four_discriminating_columns(
         milvus_uri="",
         milvus_lite_path=settings.milvus_lite_path,
         milvus_collection="kb_baseline_ablated",
+        dashscope_api_key=OFFLINE_STUB_KEY,
     )
     stub = EmbeddingsClientStub(dim=settings.embedding_dim)
 
@@ -1641,6 +1666,7 @@ def test_a_seed_failure_yields_a_rejected_report_not_a_baseline(
         milvus_uri="",
         milvus_lite_path=settings.milvus_lite_path,
         milvus_collection="kb_baseline_fail",
+        dashscope_api_key=OFFLINE_STUB_KEY,
     )
     stub = EmbeddingsClientStub(
         dim=settings.embedding_dim,
