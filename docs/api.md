@@ -883,7 +883,7 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 
 | 帧 | 次数 | 说明 |
 | --- | --- | --- |
-| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version, chain}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文。第五枚 `chain`（2026-12-21 起在场）说的是**本轮实际走的那条链**，取值与请求里的 `mode` 同源而**不由客户端自报**——它是这一发响应里唯一说得清「谁答的」的一格，因为两档的帧序从此逐字同形 |
+| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version, chain}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文。第五枚 `chain`（2026-12-21 起在场）说的是**本轮实际走的那条链**，取值与请求里的 `mode` 同源而**不由客户端自报**——它是这一发响应里唯一说得清「谁答的」的一格，因为两档的帧序从此逐字同形。**今天的读数是两者恒等**（2026-12-22 现量 `src/kb/api/chat.py`）：`chat_stream` 把同一个值既交给分派又交进这一格，而「说 `agent` 却没带装配件」那一支是裸 `RuntimeError`（→ 500）而不是回落固定管线，所以「要 `agent` 而拿到 `fixed`」当前**不可达**；这一格的价值因此是「由服务端签发」而非「能反驳客户端」 |
 | `delta` | 两档都是 0 到 N | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N）。**`agent` 档自 2026-12-21 起也发**：图里只有收尾那一跳（`complete()`）外吐，决策轮的自述文本与工具回灌**一律不外吐**，所以「收到的 delta 拼起来 = `done.content`」这一不变式两档同形（钉它的是 `tests/test_api_agent.py::test_the_agent_tier_streams_deltas_that_concatenate_to_the_answer_row`）。此前这里给 `agent` 档写的中间帧下界是零（并给了一个只有两帧的帧序），那句从今天起为假 |
 | `done` | 恰好一次 | 终帧。成功与拒答**都**走它，字段见下表 |
 | `error` | 恰好一次，且仅在流已开始之后 | `{code, message}`。与信封共用同一份失败词汇，见「失败分界」 |

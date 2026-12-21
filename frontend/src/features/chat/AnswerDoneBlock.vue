@@ -65,14 +65,19 @@ const streamErrorHint = computed(() => {
   <article class="answer">
     <!--
       第一格是本轮**实际走过的链路**，读的是服务端写下的 `meta.chain`——不是页面选择的那一枚 `mode`。
-      两者可以不同（选了 agent 而该请求最终由固定管线答，是契约允许的形状），把它们画成同一件事
-      就等于用客户端自报替换服务端事实，而这一格存在的全部理由是让人能看出「我没拿到我要的那条链」。
+      **今天两者恒等**：`api/chat.py:chat_stream` 把同一个值既交给两条链路的分派又交进这一格，
+      而「选了 agent 却没带装配件」那一支是 raise 而不是回落，所以「我要 agent 而它给了 fixed」
+      这一发在当前代码里**不可达**，本格今天不构成一条可对账的告警（2026-12-22 现量，
+      第一版写成「契约允许的形状」是假话，已改口）。它仍画服务端那一枚的理由有两条：
+      ①这一格的权威来自签发方而不是客户端自报；②真出现回落时不必改界面就能看出来。
+      另有一格在册未做：`chain` **不落库**（`db/models/qa.py` 零该列），所以刷新后从
+      「历史会话」那一面读不回「这一条是谁答的」——本格的读数只在当场可见（属独立一格）。
       认不出的档位原样显示（`shared/labels.ts` 的宽进兜底），不折进最近的一档。
     -->
     <div v-if="answer.meta" class="answer__meta">
       链路 {{ chatModeLabel(answer.meta.chain) }} ·
       会话 {{ answer.meta.session_id }} · 问题行 {{ answer.meta.message_id }} ·
-      档位版本 {{ answer.meta.acl_version }}
+      权限快照版本 {{ answer.meta.acl_version }}
     </div>
 
     <a-alert v-if="isEmptyStreaming" type="info" message="正在检索并生成…" show-icon />

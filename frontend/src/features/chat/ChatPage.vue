@@ -13,8 +13,12 @@
      这里只是不给一个没有意义的按钮，不改写任何话术。
   4. **链路档位是逐请求的，不是页面开关**：`mode` 随每一次发送现取（见 `useChatRun`），
      所以发送过程中改它不动正在流的那一轮，只决定下一问。页面上这一格说的是「**要**哪条链」，
-     而「**走了**哪条链」只在回答的元信息里由服务端回（`AnswerDoneBlock.vue` 读 `meta.chain`）——
-     两者分开画，是因为把它们画成同一个就是把客户端自报当成服务端事实。
+     而「**走了**哪条链」只在回答的元信息里由服务端回（`AnswerDoneBlock.vue` 读 `meta.chain`）。
+     **今天两者恒等**——`api/chat.py:chat_stream` 把同一个值既交给分派又交进 `meta.chain`，
+     而「选了 agent 却没带装配件」那一支是 raise 而不是回落，所以「选了 agent 结果由固定管线答」
+     在当前代码里**不可达**（2026-12-22 现量；本页第一版把它写成「契约允许的形状」是假话，已改口）。
+     两格仍然分开画不为今天的分岔，而为两件事：这一格显示的是**服务端签发**的值而不是客户端自报，
+     以及真出现回落时界面不必改代码就能看出来。
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
@@ -22,17 +26,24 @@ import MessageList from './MessageList.vue';
 import KbPicker from './KbPicker.vue';
 import { useChatRun } from './useChatRun';
 import PageHeader from '../../layout/PageHeader.vue';
-import { CHAT_MODES, type ChatMode } from '../../api/enums';
+import { CHAT_MODES, DEFAULT_CHAT_MODE, type ChatMode } from '../../api/enums';
 import { chatModeLabel } from '../../shared/labels';
 
 const question = ref('');
 const selectedKbIds = ref<number[]>([]);
 /**
- * 本轮**请求**走的链路。选项直接由 `CHAT_MODES` 映射，不在这里再抄一份档位串——
- * 那会变成第三真值源（后端 `api/chat.py:ChatMode`、镜像 `api/enums.ts`，界面这一份只该派生）。
- * 默认 `fixed` 与后端那一格的默认值同义，而不是「界面替后端选了个保守档」。
+ * 本轮**请求**走的链路。选项与初始值都派生自 `api/enums.ts`，不在这里抄任何档位串——
+ * 那是第三真值源（后端 `api/chat.py:ChatMode`、镜像 `api/enums.ts`，界面这一份只该派生）。
+ * 初始值取 `DEFAULT_CHAT_MODE` 而不是写死 `'fixed'`：那枚镜像与端点形参的缺省由
+ * `tests/test_frontend_contract.py` 的标量族对拍，「界面这一档与后端不填时同一档」
+ * 从此是一条会被读的断言，而不是一句注释。
  */
-const mode = ref<ChatMode>('fixed');
+const mode = ref<ChatMode>(DEFAULT_CHAT_MODE);
+/**
+ * 提到顶层算一次：`CHAT_MODES` 是常量，写在模板里每渲染一次就新建一份数组，
+ * antd 的 `Select` 因此每轮都看到一枚新 prop。与 `frameParser.ts:KNOWN_FRAMES` 同一种写法。
+ */
+const MODE_OPTIONS = CHAT_MODES.map((value) => ({ value, label: chatModeLabel(value) }));
 
 // 解构而不是留一个 `run` 对象：模板只对**顶层** ref 自动取值，
 // 包在普通对象的属性里的 ref 要写 `run.turns.value` 才动，那种写法迟早有一处漏掉 `.value`。
@@ -94,13 +105,9 @@ function refill(): void {
 
       <div class="chat__scope">
         <div class="chat__scope-label">本轮链路</div>
-        <a-select
-          v-model:value="mode"
-          :options="CHAT_MODES.map((value) => ({ value, label: chatModeLabel(value) }))"
-          class="chat__mode"
-        />
+        <a-select v-model:value="mode" :options="MODE_OPTIONS" class="chat__mode" />
         <div class="chat__scope-hint">
-          这里选的是「这一轮要哪条链」；实际走了哪条由服务端在回答的元信息里回，两者可以不同。
+          这里选的是「这一轮要哪条链」；回答的元信息里显示的是服务端签发的那一枚，以它为准。
           发送之后再改它不影响正在流的这一轮，只决定下一问。
         </div>
       </div>

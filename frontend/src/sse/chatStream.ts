@@ -6,6 +6,10 @@
 // `mode` 与 `meta.chain` 是一对，但**不是同一件事**：前者是「我要哪条链」，后者是服务端回
 // 「这一轮实际走了哪条」。界面上显示的是后者（见 `AnswerDoneBlock.vue`），回显前者就是把
 // 客户端自报当成服务端事实。
+// **今天的读数是两者恒等**（2026-12-22 现量 `src/kb/api/chat.py`）：`chat_stream` 把同一个
+// `mode` 既交给 `_generate` 的分派又交进 `meta_frame(chain=turn.mode)`，而「说 agent 却没带
+// 装配件」那一支按 `turn.mode` 判定后直接 raise——**回落固定管线在当前代码里不存在**。
+// 所以这一对不是「一条已量到的分岔」，而是「一条留好出口的分工」：分岔的形状今天无替身、无真栈用例。
 //
 // 为什么不用 `EventSource`：它只支持 GET，而这一枚是 POST + JSON 体，且需要
 // `credentials` 与 `x-csrf-token`。所以只能手写 `fetch` + `ReadableStream`——

@@ -9,7 +9,9 @@
 //
 // 模板纪律（闸按此抽取，改格式等于让闸失明）：
 // 1. 每族一行 `export const <大写下划线名> = [...] as const;`；
-// 2. 成员一律单引号、不带转义；
+// 1b. **标量族**一行 `export const <大写下划线名> = '原样串' as const;`——只有「后端某个入参的
+//     缺省值」用它（值域对拍不覆盖缺省值），所以这类行数是个位数；
+// 2. 成员一律单引号、不带转义（标量就是只有一个成员的同一件事）；
 // 3. 值写后端下发的**原样串**，不做大小写或命名风格转换。
 // 界面文案不住这里（见 `shared/labels.ts`），本文件只放能和对拍的事实。
 
@@ -98,14 +100,24 @@ export const RANK_SOURCES = ['fused', 'reranked'] as const;
 export const SSE_FRAME_NAMES = ['meta', 'delta', 'done', 'error', 'ping'] as const;
 
 /**
- * `src/kb/api/chat.py:ChatMode`。
+ * `src/kb/api/chat.py:ChatMode`（值域）。
  *
  * 真值源是一枚 `Literal`，不是 `Enum`——它与上一条同属「非枚举的真值源」，闸侧因此按
- * `get_args()` 现量而不抄字面量。两个用途共用这一族：发请求时选哪条链，以及读
- * `meta.chain` 时判服务端说的是不是认识的档位。**界面不许自己拼第三份档位串**
- * （`api/chat.py` 里 `"fixed"` / `"agent"` 的裸字面串配额已用满，前端再造一处就是第二真值源）。
+ * `get_args()` 现量而不抄字面量。用途只有一个：**发请求时能填哪几档**（控件选项由它派生）。
+ * 「服务端下发的档位我认不认识」今天不走这里——`meta.chain` 的显示走 `shared/labels.ts`
+ * 的宽进兜底（认不出就原样显示），那是另一条通路，别把两件事读成一件事。
+ * **界面不许自己拼第三份档位串**（`api/chat.py` 里 `"fixed"` / `"agent"` 的裸字面串配额已用满）。
  */
 export const CHAT_MODES = ['fixed', 'agent'] as const;
+
+/**
+ * `src/kb/api/chat.py:chat_stream` 形参 `mode` 的缺省值，与 `PYTHON_SCALARS["DEFAULT_CHAT_MODE"]`
+ * 对拍（那张表读的是**函数签名**，不是 `chat.CHAT_MODE_FIXED` 常量）。
+ *
+ * 它必须待在这份文件里而不是页面里：控件总要一个初始值，写在页面里就是一枚没人对拍的档位字面串。
+ * 值域对拍**不覆盖缺省值**——后端把默认翻向时，只有这一枚标量闸会红。
+ */
+export const DEFAULT_CHAT_MODE = 'fixed' as const;
 
 /**
  * 全仓 `AppError.code`（按 `code = "..."` 抽取，闸扫 `src/kb` 下的全部 .py）。

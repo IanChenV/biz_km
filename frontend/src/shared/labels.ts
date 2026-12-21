@@ -161,8 +161,12 @@ const MESSAGE_ROLE_LABELS: Readonly<Record<string, string>> = {
   assistant: '答',
 };
 
-// 问答链路两档。这里的话术说的是「这一轮由哪条链答的」，所以它必须配 `meta.chain`（服务端事实）
-// 而不是客户端发出的那一枚 `mode`——回显自己的选择等于把「要什么」画成「给了什么」。
+// 问答链路两档。同一份话术被**两处**用，那两处说的是两件事：
+// 控件选项（`features/chat/ChatPage.vue`）是「这一轮**要**哪条链」，
+// 回答的元信息格（`features/chat/AnswerDoneBlock.vue`）是「服务端回了**走了**哪条链」。
+// 两处的中文词相同，因为它们指同一个东西的两种视角；**不许把它们合成一格**——
+// 元信息那一格只许读 `meta.chain`，那一发不变量由
+// `tests/test_frontend_values_contract.py:CHAIN_READ_SITES` 钉（回显客户端选择会让它红）。
 // 两档不合并成「普通 / 高级」一类：用户据此判断该不该等更久、该找谁查工具轨迹，
 // 而这两件事的处置人不同（规矩 10）。
 const CHAT_MODE_LABELS: Readonly<Record<string, string>> = {
@@ -178,7 +182,16 @@ export function messageRoleLabel(value: string | null | undefined): string {
   return render(MESSAGE_ROLE_LABELS, value);
 }
 
-/** 问答链路的话术。入参是 `meta.chain`（服务端写下），不是请求里发出的档位。 */
+/**
+ * 问答链路的话术。入参可以是服务端写下的 `meta.chain`，也可以是控件里那一档
+ * （两处同词，见上方表注）。
+ *
+ * **签名比同族其余八枚窄是刻意的**：其余几枚收 `string | null | undefined` 是因为它们读的
+ * 那一格真可能缺席（详情行的可选列），而 `meta.chain` 在 `frameParser.ts` 里是非空 `string`——
+ * 这里留可空就等于留一条「服务端没写也照样说得出口」的通路。写成 `string` 后，
+ * 谁把 `answer.meta?.chain` 传进来会撞 `vue-tsc`，而那正是该撞的（缺席要在**调用处**判，
+ * 不是在这枚译名函数里静默兜底）。
+ */
 export function chatModeLabel(value: string): string {
   return render(CHAT_MODE_LABELS, value);
 }
