@@ -15,8 +15,10 @@
 与 `tests/test_api_audit.py` 同族（同为只读端点 + 一枚角色闸 + 同一条 `before_cursor_execute` 量具）
 而**没有**分页、游标与 `meta`：本端点唯一的入参是 `window_hours`。承重发的形状因此逐字同形——
 它必须自带正对照，否则「量具一条语句都没收到」也是绿。**变异复验已量（2026-12-21）**：摘掉服务层
-第一句那句 `require_ops_reader` 后**只有角色那一族五发红**（承重发点名在内），其余四十发**全绿**——
+第一句那句 `require_ops_reader` 后**只有角色那一族五发红**（承重发点名在内），其余各发**全绿**——
 越权恰恰是形状与计数断言看不见的那一半，所以「五发红」不是冗余而是同一道闸的五种取样。
+（那句读数当时记的是「其余四十发」，本文件此后加了发的数**由现量给**而不是抄那句：
+`uv run pytest tests/test_api_ops_metrics.py --collect-only -q --no-cov` 末行。）
 
 十一族断言各自挡的都是「看起来更简单的另一种写法」：
 
@@ -47,7 +49,10 @@
 11. **第⑤区读的是本进程那枚熔断器，而读它不许有副作用**：AST 钉端点传下去的值必须是
     `request.app.state.breaker`——挡「端点里每请求现造一枚」（那条不报错，只是永远数不到桶）；
     另发把冷却配到 1 毫秒、跳闸后连刷三次页面，断桶渲染成 `half_open` 而半开探测额度一枚没烧——
-    挡「用 `allow()` 实现快照」（那是读端把线上行为改了，而任何日志里都看不见，规矩 10）。
+    挡「用 `allow()` 实现快照」（那是读端把线上行为改了，而任何日志里都看不见，规矩 10）；
+    再一发打的是**直调 `read_ops_snapshot` 而不传**那一支（`False` + 空桶）——格 10 接线后 HTTP
+    恒传非 `None`，那一支从此只有直调方走得到，所以「`false` 留给直调」这句话必须有执行者，
+    不能只活在 `docs/api.md` 与两份口径里（它当初正是这样漏掉一行覆盖的）。
 
 `window_hours` 两枚边界、行数上界、五区键集、熔断桶键集与那句拒人话术在本文件里**按字面值重写
 一遍**，不引用被测模块的常量——引用它就等于让「常量写错」与「用例跟着一起错」互相印证；
@@ -1387,6 +1392,27 @@ def test_the_http_path_hands_the_process_breaker_to_the_fifth_zone(api: _Api) ->
         }, node.lineno
         assert _dotted(keywords["breaker"]) == "request.app.state.breaker", node.lineno
     assert _zone(_send(api), "upstream") == {"instrumented": True, "buckets": []}
+
+
+def test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact(
+    api: _Api,
+) -> None:
+    """直调方不传 `breaker` 时第⑤区回 `instrumented is False` + 空桶——**而这句话今天有读者了**。
+
+    这一发是 2026-12-21 格 10 补的，起因不是「想到要测」而是**覆盖率基线把它照出来**：
+    `services/ops/reads.py` 那条 `if breaker is None` 分支此前唯一的读者就是 HTTP 档（空库那发），
+    而格 10 把 HTTP 通路接上 `app.state.breaker` 并把那发的期望从 `False` 翻成 `True` 之后，
+    那一行就**再没人走了**。基线读数对上：`reads.py` 同为 188 语句，覆盖率从 100% 掉到 99%，
+    而全库 TOTAL 的 miss 恰好 +1（逐格对账在格 10 §2 末三条，跑法与限定在 §4 首条）。
+    于是「`false` 那一支从此只留给直调不传的调用方」这句写进 `docs/api.md` 与本仓两份口径的话，
+    在写下它的同一刻**没有任何用例走得到**。补一发比把它登记成未验项便宜，且后者会让那句话
+    继续以「已裁口径」的样子流传。
+
+    断的仍是**两件事不许互顶**（规矩 10）：`False` + 空桶 = 「这里没有证据」，
+    `True` + 空桶 = 「装配了而还没见过失败」（后者由上面那发与空库那发钉）。
+    所以本发不复用那两处断言，而是把两个键集并排写出来。
+    """
+    assert _render(api, None)["upstream"] == {"instrumented": False, "buckets": []}
 
 
 #: 让「冷却已过」在这一发里等得起的那组配置。**只改冷却长度，不改判定形状**：阈值 1/1 是
