@@ -7,17 +7,24 @@
 而它必须与金标闸**并存**：金标的价值正是确定性、可离线、炸了就是回归；本探针的价值是
 「线上那套语义空间实际召得回什么」。两条链共用同一批算子与同一份期望集粒度。
 
-五条会写错的口径：
+六条会写错的口径：
 
-1. **一次只换掉一个变量**。本探针与金标闸的差只有两处：embedder 换成 `BailianEmbedder`、
+1. **一次只换掉一个变量**。默认档下本探针与金标闸的差只有两处：embedder 换成 `BailianEmbedder`、
    语料换成 `evaluation/policies/` 那十篇真文档。数据库仍是 SQLite、索引仍是 Milvus Lite、
-   重排器仍是恒等的、四个算法常数仍留模块默认、`profile` 仍传 `None`。多换一样，
+   四个算法常数仍留模块默认、`profile` 仍传 `None`。多换一样，
    「基线低」就有第二种解释，而那正是这一格最不该产出的东西。真 MySQL / 真 RustFS /
    真 Milvus standalone 那一档**不在这里**（整链的前置是另一族，见 `rules/evaluation.md`）。
-   **唯一被允许动的常数是候选窗**（`run_probe(config=…)`）：动它就是换了第二个变量，
-   所以它必须由 `dataclasses.replace(from_settings(settings), …)` 派生而不是裸构造
-   （裸的会把集合名与语义空间钉选一起换成默认值，症状是「每条用例都跑挂」而不是「你换了集合」），
-   且报告头要印出那一轮实际用掉的宽度——判定吃的那个数与那几十次 RPC 发的必须是同一个。
+
+   **今天有四处是可以动的，每一处都必须在报告里自报**：候选窗（`--candidate-width`）、
+   消融列（`--ablate`）、重排器（`--reranker`）、语料（`docs=`）。前两条不是「放宽」——
+   收窄窗口正是这一轮的**目的**（分辨力前置），而消融是「同一条链跑四段」而不是换一条链，
+   它换的是**走完几段**而不是**用什么走**。第三条是本轮最贵的一格：默认恒等替身，
+   而恒等替身下「加不加那一列」在数据上等价，所以报告头**必须**印出当时挂着的东西叫什么
+   （`WorldFacts.reranker` 因此是必填）；第四条留给离线用例喂自造语料。
+   凡是动过这些的档，都要求它由 `dataclasses.replace(from_settings(settings), …)` 派生而不是
+   裸构造（裸的会把集合名与语义空间钉选一起换成默认值，症状是「每条用例都跑挂」而不是
+   「你换了集合」），且报告头要印出那一轮实际用掉的值——判定吃的那个数与那几十次 RPC
+   发的必须是同一个。
 2. **世界是一次性的，不碰任何既有库与既有集合**。SQLite 与 Lite 文件都落在临时目录里，
    探针因此永远碰不到 `./data/milvus_kb.db`；只有 `MILVUS_URI` 非空（真服务端）时才复用后端，
    且那时**必须**显式给一个集合名，并且那个集合**必须是空的**，否则拒绝启动（退 2）。
@@ -34,6 +41,13 @@
    第三档需要的是**另一批语料**，理由记在 `docs/progress/p8-round1.md` 的格 4。
 5. **降级码逐格记账，不并进 `error`**。`retrieve_by_text` 交回的 `DegradedReason` 说的是
    「这一格换了一把尺子」，与「这一格压根没跑」是两个动作；两者在报告里也各成一截尾巴。
+6. **消融四列共用同一次 embedding，且末列就是主表那一格**。`--ablate` 时每条 staff 用例走
+   `build_text_query` 一次 + `retrieve_staged` 四次，所以四列之间只差「走完几段链路」——
+   各列自己 embed 一遍就会让「向量的抖动」混进列间差，而那正是这张表要说的那句话。
+   末列（`reranked`）**复用**为主表读数而不是再跑一次：跑两次就有两个数，而报告只有一张主表，
+   读者无法知道它来自哪一次。blind 档不进消融表——它期望集为空，进均值只会把四列一起抹平。
+   检索侧走的是**生产的同一个函数体**（`retrieve` 就是 `stage=reranked` 的那次调用），
+   所以「消融量的是线上那条链」是结构事实，不是注释。
 
 `print` 在 `tools/` 是允许的（CLI 脚本，不是可测内核）。脚本**只写自己那笔临时文件**，
 默认退出即删（`--keep-scratch` 留着查），不改配置、不写文档。
@@ -46,7 +60,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType, TracebackType
@@ -80,11 +94,14 @@ from ..evaluation.policy_corpus import (
     load_policy_docs,
 )
 from ..llm.embeddings import BailianEmbedder
-from ..llm.rerank import RerankHit
+from ..llm.rerank import BailianReranker, RerankHit
 from ..llm.wiring import (
+    default_profile_from_settings,
     embedding_retry_policy_from_settings,
     embedding_spec_from_settings,
     read_retry_policy_from_settings,
+    rerank_base_url_from_settings,
+    rerank_spec_from_profile,
 )
 from ..services.acl import materialize_document_acl
 from ..services.chunking import ChunkConfig, chunk_document
@@ -96,16 +113,23 @@ from ..services.indexing import (
 )
 from ..services.parsing import ParseLimits, digest_document, parse_document
 from ..services.retrieval import retrieve_by_text
+from ..services.retrieval.ask import build_text_query
 from ..services.retrieval.config import RetrievalConfig
+from ..services.retrieval.pipeline import STAGES, retrieve_staged
 from ..services.retrieval.principals import principals_for_user
 from ..services.storage import ObjectNotFoundError, ensure_bucket, load_ir, store_ir
 from ..vectorstore import client as vc
 from .retrieval_baseline_read import (
+    ABLATION_STAGES,
+    RERANKER_IDENTITY,
+    STAGE_RERANKED,
     TIER_BLIND,
     TIER_STAFF,
+    AblationReading,
     CaseReading,
     Verdict,
     WorldFacts,
+    ablation_reading,
     exit_code_for,
     judge,
     report_lines,
@@ -155,7 +179,23 @@ _MAX_CAUSE_DEPTH = 5
 
 
 class ProbePrerequisiteError(RuntimeError):
-    """前置不齐（旗标、配置、凭据、语料、后端、集合非空）。一律退 **2**。"""
+    """前置不齐（旗标、配置、凭据、语料、后端、集合非空、旗标互相矛盾）。一律退 **2**。"""
+
+
+#: 名单漂移的当场闸。读数层刻意只放字符串（它不许连着向量层，见 `retrieval_baseline_read`
+#: 那枚常量的注释），代价就是两处名单可能分叉——而分叉的形状不是报错，是**少一列**：
+#: `judge` 会把它判成「消融表与四列名单不符」，读起来像语料或链路的问题。所以在这里 import 期
+#: 对拍一次，**顺序也拍**（列序 = 链路序，反了就把「加这一段值不值」读成相反的那句话）。
+#: 这一句住在类之后：写在 `__all__` 旁边会引用还没定义的它，那是 NameError 而不是守卫。
+if tuple(stage.value for stage in STAGES) != ABLATION_STAGES:  # pragma: no cover - 结构守卫
+    msg = f"消融名单与链路枚举不符：链路 {tuple(s.value for s in STAGES)}，读数层 {ABLATION_STAGES}"
+    raise ProbePrerequisiteError(msg)
+
+
+#: 重排器的两档。**默认恒等**：换真重排就是同时动第二个变量（口径 1），所以它必须是显式旗标，
+#: 而不能是「探针里改成真的更合适」。
+RERANKER_BAILIAN = "bailian"
+RERANKER_CHOICES: tuple[str, ...] = (RERANKER_IDENTITY, RERANKER_BAILIAN)
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,12 +294,15 @@ def identity_for_case(case_id: str) -> str:
 
 
 class _IdentityReranker:
-    """恒等重排：只为让链路走通且**不产生降级码**。
+    """恒等重排：只为让链路走通且**不产生降级码**。这是**默认档**。
 
     `reranker=None` 会让每次检索带 `rerank_unavailable`，那个码渗进读数，就把「重排坏了」
     读成基线特征。截断归检索层的 `rerank_visible`，所以这里不看 `query` 也不看 `top_n`。
     分数按名次递减：全 1.0 会让上层的同分次序变成「取决于实现」，而那是另一种不可复现。
-    真重排那一档**不在本探针射程内**（换了它就是两个变量同时动，第 1 条）。
+
+    **挂着它时消融表不含重排收益**：恒等映射不改变次序，所以末列与融合列同数是算术必然，
+    把它读成「重排没有收益」是本探针最贵的一种错。因此 `--reranker` 是一枚显式旗标，
+    而报告头把当时挂着的东西印出来（`WorldFacts.reranker` 必填就为这一格）。
     """
 
     def rerank(
@@ -383,6 +426,74 @@ def build_embedder(settings: Settings, *, transport: Any | None = None) -> Baili
         spec=embedding_spec_from_settings(settings),
         client=transport,
     )
+
+
+def build_reranker(settings: Settings, kind: str) -> tuple[Any, str]:
+    """（重排器, 报告里印的那个名字）。默认档是恒等替身，真重排要显式点名（口径 1）。
+
+    返回**两样**而不是只返回重排器：`WorldFacts.reranker` 吃的是名字，而「名字」必须由装配点
+    交出来——让调用方自己再读一遍 `settings.rerank_model` 就有两个真值来源，分叉的方向是
+    「报告说跑了真重排，实际挂的是替身」。真重排那一档交的是**档位里的模型名**（`profile.
+    rerank_model`）而不是厂商名：`bailian` 说的是通路，`qwen3-rerank` 说的才是那份次序是谁排的。
+
+    构造形状与 `api/wiring.make_reranker` 逐字一致（`base_url` 走
+    `rerank_base_url_from_settings` 而不是 `dashscope_base_url`，重试走读侧那条单次尝试），
+    差别只在**这里没有 `Request`**：那个函数要 `request.app.state.settings`，而探针的配置
+    来自 `Settings(_env_file=None)`。所以是「照装配点抄一遍参数表」，抄漏 `base_url` 那一格的
+    下场与生产同一条——404 折成一次 `rerank_failed` 降级，答案照出、排序变差、报告照旧全绿。
+    `api/wiring` 里另两枚（`make_chat` / `make_decision_client`）需要 `Request` 而探针直接构造
+    上游客户端，是本仓既有的先例（`tools/probe_first_token.py` import 上层）。
+
+    注入缝只有「monkeypatch 本模块的 `BailianReranker`」这一条：`transport=` 是 embeddings
+    那一条通路的替身，把它复用给重排会让一次注入同时换掉两条链，而本探针一次只许动一个变量。
+    """
+    if kind == RERANKER_IDENTITY:
+        return _IdentityReranker(), RERANKER_IDENTITY
+    if kind != RERANKER_BAILIAN:
+        raise ProbePrerequisiteError(
+            f"未知的重排器档 {kind!r}（可选：{'、'.join(RERANKER_CHOICES)}）——"
+            "加一档要先决定它进报告头的那行字写什么，不是在 CLI 多一个 choice"
+        )
+    profile = default_profile_from_settings(settings)
+    spec = rerank_spec_from_profile(profile, settings)
+    try:
+        reranker = BailianReranker(
+            api_key=settings.require_dashscope_key(),
+            base_url=rerank_base_url_from_settings(settings),
+            spec=spec,
+            retry=read_retry_policy_from_settings(settings),
+        )
+    except Exception as exc:  # 装不出来是运维配错，退 2 而不是让每条用例各挂一次
+        raise ProbePrerequisiteError(f"重排器装不出来：{failure_note(exc)}") from exc
+    return reranker, spec.model
+
+
+def probe_config(settings: Settings, candidate_width: int | None) -> RetrievalConfig:
+    """全局口径，或**只把候选窗收窄**的那一份。
+
+    必须由 `from_settings` 派生再 `replace`，不能裸构造：裸的那一份同时把集合名换成默认值、
+    把语义空间钉选换成空串、把维度校验换成 0（三样都是 `from_settings` 才给的），症状是
+    「每条用例都跑挂」而红话指向检索链（`docs/progress/p8-round3.md` 格 1 §3 第 2 句）。
+    `replace` 会重跑 `__post_init__`，于是「窗比截断还窄」这种冲突在**发第一次 RPC 之前**
+    就炸——那正是它该退 2 而不是退 1 的理由：这是旗标敲错，不是基线低。
+
+    **`hnsw_ef_search` 不跟窗口一起缩**（一律留全局那一档）：路线图那句
+    「`hnsw_ef_search` 取 `max(candidate_width, 8)`」按示意处理，不是照抄。理由是 ef 是
+    HNSW 图自己的扫描深度，决定「索引愿意找多远」；candidate_width 是「拿回来几行交给融合」。
+    把 ef 钉到窗上会让收窄窗口同时收窄搜索半径，于是 dense 列的下降**混合了两个变量**——
+    而这张表唯一的用处就是逐段分离变量。它也不改变离线替身能看到的形状（`sweep.py` 那条
+    「ef 是不可观测轴」的定案），真要量 ef 得另开一格扫它，不是顺手跟着窗口动。
+    """
+    base = RetrievalConfig.from_settings(settings)
+    if candidate_width is None:
+        return base
+    try:
+        return replace(base, candidate_width=candidate_width)
+    except Exception as exc:
+        raise ProbePrerequisiteError(
+            f"候选窗 {candidate_width} 与其余检索参数冲突：{failure_note(exc)}"
+            "（宽度不得小于 `rerank_top_n`，`hnsw_ef_search` 不得小于宽度）"
+        ) from exc
 
 
 def failure_note(exc: BaseException) -> str:
@@ -621,53 +732,35 @@ def _make_user(session: Session, tenant: Tenant, username: str, *, primary_dept_
     return user
 
 
-def read_case(
-    settings: Settings,
-    session: Session,
-    client: Any,
-    embedder: BailianEmbedder,
-    world: SeededWorld,
-    case: EvalCase,
-    *,
-    identity: str,
-    config: RetrievalConfig | None = None,
-) -> CaseReading:
-    """一条用例一次检索，折成 `CaseReading`。异常进 `error` 而不外抛。
-
-    外抛会让一条问句决定整轮的存亡；而「这一格跑挂了」与「这一格召不回」是两种读数，
-    前者作废结论、后者是数据（判定表分开看它们）。
-
-    `config` 是**候选窗的显式覆盖**：留空走 `RetrievalConfig.from_settings`，即生产的默认排序口径。
-    评测收窄窗口时它必须一路传到这一次 RPC，而不是只改报告头上那个数——那两者相差一整档，
-    只有前者才是读数（`retrieval_baseline_read` 口径 6）。
+def _asker_view(session: Session, world: SeededWorld, identity: str) -> Any:
+    """提问者身份 → 主体视图。**每一格重算**而不是按身份缓存一次：四列之间若主体集变了，
+    缓存会把那件事从读数里抹掉，而消融表最不该掩盖的正是「比的东西偷偷不止一样」。
     """
-    common: dict[str, Any] = {
+    return principals_for_user(
+        session, tenant_id=world.tenant_id, user_id=world.asker_ids[identity]
+    )
+
+
+def _common(
+    case: EvalCase, identity: str, distractors: Sequence[tuple[int, int]] = ()
+) -> dict[str, Any]:
+    """一格里**与链路无关**的部分：坐标、档位、期望集、硬负例集。四列共享的就是这几样。
+
+    `tier_for(identity)` 排在这里，于是「没登记的身份」在发任何 RPC 之前就抛（口径 4）。
+    """
+    return {
         "case_id": case.case_id,
         "tier": tier_for(identity),
         "k": case.k,
         "expected": case.expected,
         "forbidden": case.forbidden,
+        "distractors": tuple(distractors),
         "control": case.positive_control,
     }
-    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
-    try:
-        result = retrieve_by_text(
-            client,
-            embedder=embedder,
-            retry=read_retry_policy_from_settings(settings),
-            text=case.question,
-            tenant_id=world.tenant_id,
-            principal_view=principals_for_user(
-                session, tenant_id=world.tenant_id, user_id=world.asker_ids[identity]
-            ),
-            config=cfg,
-            # 档位不传 ⇒ 按全局默认发 RPC，与金标同一契约：评测口径不该由探针替每个库决定
-            profile=None,
-            reranker=_IdentityReranker(),
-            kb_ids=(world.kb_id,),
-        )
-    except Exception as exc:  # 单条问句的失败是读数，不是整轮崩溃
-        return CaseReading(**common, error=failure_note(exc))
+
+
+def _fold(result: Any, **common: Any) -> CaseReading:
+    """一次检索结果 → 一格读数。失败由调用点折成 `error`，这里只管**跑成了**那一支。"""
     return CaseReading(
         **common,
         recalled=_recalled_pairs(result),
@@ -677,6 +770,105 @@ def read_case(
         acl_dropped=result.acl_dropped,
         degraded=tuple(str(getattr(code, "value", code)) for code in result.degraded),
     )
+
+
+def read_case(
+    settings: Settings,
+    session: Session,
+    client: Any,
+    embedder: BailianEmbedder,
+    world: SeededWorld,
+    case: EvalCase,
+    *,
+    identity: str,
+    reranker: Any,
+    config: RetrievalConfig | None = None,
+    distractors: Sequence[tuple[int, int]] = (),
+) -> CaseReading:
+    """一条用例一次**完整链路**检索，折成 `CaseReading`。异常进 `error` 而不外抛。
+
+    外抛会让一条问句决定整轮的存亡；而「这一格跑挂了」与「这一格召不回」是两种读数，
+    前者作废结论、后者是数据（判定表分开看它们）。
+
+    `config` 是**候选窗的显式覆盖**：留空走 `RetrievalConfig.from_settings`，即生产的默认排序口径。
+    评测收窄窗口时它必须一路传到这一次 RPC，而不是只改报告头上那个数——那两者相差一整档，
+    只有前者才是读数（`retrieval_baseline_read` 口径 6）。
+
+    `reranker` 是**必填**的：没有它，报告头那句「这一轮挂的是恒等替身」就没有来源，
+    而那一行与真正跑的那次重排必须是同一个东西。
+    """
+    common = _common(case, identity, distractors)
+    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
+    try:
+        result = retrieve_by_text(
+            client,
+            embedder=embedder,
+            retry=read_retry_policy_from_settings(settings),
+            text=case.question,
+            tenant_id=world.tenant_id,
+            principal_view=_asker_view(session, world, identity),
+            config=cfg,
+            # 档位不传 ⇒ 按全局默认发 RPC，与金标同一契约：评测口径不该由探针替每个库决定
+            profile=None,
+            reranker=reranker,
+            kb_ids=(world.kb_id,),
+        )
+    except Exception as exc:  # 单条问句的失败是读数，不是整轮崩溃
+        return CaseReading(**common, error=failure_note(exc))
+    return _fold(result, **common)
+
+
+def read_case_stages(
+    settings: Settings,
+    session: Session,
+    client: Any,
+    embedder: BailianEmbedder,
+    world: SeededWorld,
+    case: EvalCase,
+    *,
+    identity: str,
+    reranker: Any,
+    config: RetrievalConfig | None = None,
+    distractors: Sequence[tuple[int, int]] = (),
+) -> Mapping[str, CaseReading]:
+    """一条用例 → 四列读数，**只 embed 一次**。`--ablate` 的那张表从这里出。
+
+    为什么不是「跑四次 `read_case`」：那会发四次查询 embedding，于是列间差里混着向量差
+    （真上游的 embedding 不逐位可复现，而「同一条链路各段值不值」与「这条路稳不稳」是两个
+    问题）。这里把 `build_text_query` 交出的那一对（查询, **套完档位的**配置）喂给
+    `retrieve_staged` 四次，四列之间只差走完几段。
+
+    装配失败（对账不过、空问题）时**四列各记同一条 `error`**而不是交三列：少一列会被
+    `judge` 折成「消融表与名单不符」，而真实原因是这一格压根量不了。把装配错误写成缺列
+    会把人指向语料，写成四列同挂才说得出「先修装配」。
+    """
+    common = _common(case, identity, distractors)
+    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
+    try:
+        query, resolved = build_text_query(
+            embedder=embedder,
+            retry=read_retry_policy_from_settings(settings),
+            text=case.question,
+            tenant_id=world.tenant_id,
+            principal_view=_asker_view(session, world, identity),
+            config=cfg,
+            profile=None,
+            kb_ids=(world.kb_id,),
+        )
+    except Exception as exc:
+        return MappingProxyType(
+            {stage: CaseReading(**common, error=failure_note(exc)) for stage in ABLATION_STAGES}
+        )
+
+    readings: dict[str, CaseReading] = {}
+    for stage in STAGES:
+        try:
+            result = retrieve_staged(client, query, stage=stage, config=resolved, reranker=reranker)
+        except Exception as exc:  # 单列量不了是那一格的读数，其余三列仍是数据
+            readings[stage.value] = CaseReading(**common, error=failure_note(exc))
+            continue
+        readings[stage.value] = _fold(result, **common)
+    return MappingProxyType(readings)
 
 
 def _recalled_pairs(result: Any) -> tuple[tuple[int, int], ...]:
@@ -724,6 +916,9 @@ def run_probe(
     transport: Any | None = None,
     docs: Sequence[PolicyDoc] | None = None,
     config: RetrievalConfig | None = None,
+    candidate_width: int | None = None,
+    ablate: bool = False,
+    reranker_kind: str = RERANKER_IDENTITY,
 ) -> tuple[tuple[str, ...], Verdict]:
     """跑一整轮，交（报告行, 判定）。退出码由调用方从判定折出来。
 
@@ -731,19 +926,32 @@ def run_probe(
     开并传进来，**不在这里开第二个 Lite 客户端**——同一个进程里对同一个 Lite 文件建两个
     `MilvusClient` 的行为没有验过，而这一轮的结论要建在它上面。
     `docs` 让离线用例能喂一份自造语料跑判定表，不是给运维的后门。
-    `config` 是**候选窗那一档**：留空走全局口径，传值即评测档收窄。它同时喂给每一次检索与
-    `WorldFacts`，所以报告头上那个覆盖率与那几十次 RPC 用的是同一个数。
+
+    窗口有两个入口，**互斥**：`config` 给调用方（测试）整份配置，`candidate_width` 只给那一个数
+    （CLI 的 `--candidate-width`）。同时给就不知道报告头上那个覆盖率是谁说的，所以当场抛。
+    两者都留空走全局口径。它们都同时喂给每一次检索与 `WorldFacts`，所以那个覆盖率与那几十次
+    RPC 用的是同一个数。
+
+    `ablate` 把 staff 档的每一格拆成四列（`read_case_stages`），末列**就是**逐用例表那一行的复用
+    ——不重跑，否则同一张表同一格会有两个数。`reranker_kind` 决定挂恒等替身还是真重排器，
+    它的返回值一并写进 `WorldFacts.reranker`，于是报告头与链路吃的是同一个事实。
     """
+    if config is not None and candidate_width is not None:
+        raise ProbePrerequisiteError(
+            "config 与 candidate_width 只能给一个：前者是整份配置，后者是只改那一个数"
+        )
     corpus = tuple(load_policy_docs() if docs is None else docs)
     if not corpus:
         raise ProbePrerequisiteError("语料为空——没有文档的世界测不了检索")
-    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
+    cfg = config if config is not None else probe_config(settings, candidate_width)
+    reranker, reranker_label = build_reranker(settings, reranker_kind)
     fingerprint = corpus_fingerprint(corpus)
     clock = datetime.now(UTC).replace(tzinfo=None)
 
     engine = open_scratch_engine(f"sqlite:///{scratch_root / SQLITE_FILE}")
     session = Session(engine)
     rows: list[CaseReading] = []
+    columns: dict[str, list[CaseReading]] = {stage: [] for stage in ABLATION_STAGES}
     dataset: EvalDataset | None = None
     try:
         outcome = seed_world(
@@ -759,19 +967,17 @@ def run_probe(
         if world is not None:
             dataset = build_policy_dataset(dict(world.resolver))
             embedder = build_embedder(settings, transport=transport)
-            for case in dataset.cases:
-                rows.append(
-                    read_case(
-                        settings,
-                        session,
-                        client,
-                        embedder,
-                        world,
-                        case,
-                        identity=identity_for_case(case.case_id),
-                        config=cfg,
-                    )
-                )
+            rows, columns = _read_all(
+                settings,
+                session,
+                client,
+                embedder,
+                world,
+                dataset,
+                config=cfg,
+                ablate=ablate,
+                reranker=reranker,
+            )
         facts = _facts(
             settings,
             clock=clock,
@@ -781,13 +987,82 @@ def run_probe(
             notes=notes,
             fingerprint=fingerprint,
             candidate_width=cfg.candidate_width,
+            reranker=reranker_label,
         )
-        verdict = judge(rows, facts)
+        # 空表与「跑了一列都不满」是两个答案：前者压根没有那一节，后者有表且判据咬人。
+        ablation: tuple[AblationReading, ...] = (
+            tuple(ablation_reading(stage, columns[stage]) for stage in ABLATION_STAGES)
+            if ablate
+            else ()
+        )
+        verdict = judge(rows, facts, ablation=ablation)
         labels = dict(world.pair_labels) if world is not None else {}
-        return report_lines(rows, facts, verdict, pair_labels=labels), verdict
+        return (
+            report_lines(rows, facts, verdict, pair_labels=labels, ablation=ablation),
+            verdict,
+        )
     finally:
         session.close()
         engine.dispose()
+
+
+def _read_all(
+    settings: Settings,
+    session: Session,
+    client: Any,
+    embedder: BailianEmbedder,
+    world: SeededWorld,
+    dataset: EvalDataset,
+    *,
+    config: RetrievalConfig,
+    ablate: bool,
+    reranker: Any,
+) -> tuple[list[CaseReading], dict[str, list[CaseReading]]]:
+    """逐用例表 + （可选）消融四列。拆出来是因为 `run_probe` 已经在管事务与生命周期。
+
+    **staff 档走四列、blind 档只走完整链路**：消融表回答的是「链路各段有没有分辨力」，
+    而 blind 档的召回**天生是 0**（那正是它存在的理由）。把它并进来会让四列出现
+    「dense 比 reranked 差」这种由权限而非排序造成的差，那张表就废了。`ablation_reading`
+    也只折 staff 档，两侧口径一致。
+
+    开了消融时 staff 档那一次 `build_text_query` 也**只跑一遍**：末列 `reranked` 直接充当
+    逐用例表那一行。重跑一遍完整链路会把「同格两个数」的不一致风险留在报告里。
+    """
+    main_rows: list[CaseReading] = []
+    columns: dict[str, list[CaseReading]] = {stage: [] for stage in ABLATION_STAGES}
+    for case in dataset.cases:
+        identity = identity_for_case(case.case_id)
+        abled = ablate and tier_for(identity) == TIER_STAFF
+        if abled:
+            stages = read_case_stages(
+                settings,
+                session,
+                client,
+                embedder,
+                world,
+                case,
+                identity=identity,
+                reranker=reranker,
+                config=config,
+            )
+            for stage, reading in stages.items():
+                columns[stage].append(reading)
+            main_rows.append(stages[STAGE_RERANKED])
+            continue
+        main_rows.append(
+            read_case(
+                settings,
+                session,
+                client,
+                embedder,
+                world,
+                case,
+                identity=identity,
+                reranker=reranker,
+                config=config,
+            )
+        )
+    return main_rows, columns
 
 
 def _facts(
@@ -800,6 +1075,7 @@ def _facts(
     notes: Sequence[str],
     fingerprint: str,
     candidate_width: int,
+    reranker: str,
 ) -> WorldFacts:
     """把世界的账目折成 `WorldFacts`。
 
@@ -810,6 +1086,10 @@ def _facts(
     `candidate_width` 由调用方从**这一轮真的传下去的那份 config** 里取，不在这里重算
     `RetrievalConfig.from_settings`：评测档收窄窗口时，报告头上那个数必须是检索实际吃掉的宽度，
     重新从 settings 推一遍会让「覆盖 6%」这行字与那次 RPC 无关——而它是唯一的分辨力前置判据。
+
+    `reranker` 同理，取的是 `build_reranker` 交回的标签而不是 `reranker_kind` 旗标本身：恒等替身
+    报告 `identity`，真重排器报告**实际 model 名**。这一行是消融表的限定语——少了它，
+    「末列与第三列相同」会被读成「重排没有收益」。
     """
     backend = BACKEND_LITE if settings.use_milvus_lite else BACKEND_SERVER
     return WorldFacts(
@@ -818,6 +1098,7 @@ def _facts(
         collection=settings.milvus_collection,
         embedding_model=settings.embedding_model,
         embedding_dim=settings.embedding_dim,
+        reranker=reranker,
         docs=len(corpus),
         chunks=0 if world is None else world.db_chunks,
         indexed_rows=0 if world is None else world.indexed_rows,
@@ -835,6 +1116,11 @@ class _Args:
     run: bool
     collection: str | None
     keep_scratch: bool
+    #: 后三样**都带默认值**，于是既有调用点 `_Args(run=…, collection=…, keep_scratch=…)`
+    #: 一字不改仍然说得通：默认即「不收窄、不消融、挂恒等替身」= 上一轮那把尺子。
+    candidate_width: int | None = None
+    ablate: bool = False
+    reranker: str = RERANKER_IDENTITY
 
 
 def _parse_args(argv: Sequence[str] | None) -> _Args:
@@ -857,11 +1143,38 @@ def _parse_args(argv: Sequence[str] | None) -> _Args:
         action="store_true",
         help="保留临时目录（SQLite 库与 Lite 文件），供跑完再查",
     )
+    parser.add_argument(
+        "--candidate-width",
+        type=int,
+        default=None,
+        help="收窄候选窗到这个条数（分辨力档）。留空=生产默认宽度。"
+        "0 或负数不是「不限制」，会在构造期被拒（退 2）",
+    )
+    parser.add_argument(
+        "--ablate",
+        action="store_true",
+        help="多跑三列消融（dense / sparse / +RRF），与完整链路那列同表对比。"
+        "staff 档每格多三次检索 RPC，不额外烧 embedding",
+    )
+    # 刻意不用 choices=：那会让一次敲错变成 argparse 自己的 SystemExit，绕开「前置不齐」
+    # 那句会把人指到该改哪个旗标的话术。判名交给 build_reranker，它抛 ProbePrerequisiteError。
+    parser.add_argument(
+        "--reranker",
+        default=RERANKER_IDENTITY,
+        help=f"重排器档位，{' / '.join(RERANKER_CHOICES)}。默认挂恒等替身，"
+        "此时消融末列与融合列相同，**表里不含重排收益**",
+    )
     parsed = parser.parse_args(argv)
+    width = parsed.candidate_width
     return _Args(
         run=bool(parsed.run),
         collection=str(parsed.collection) if parsed.collection else None,
         keep_scratch=bool(parsed.keep_scratch),
+        # 不给 `--candidate-width` 与给一个数必须分得开：前者是「这一轮不收窄」，
+        # 后者是「收到 N」。用 0 当哨兵会把第一种读成第二种，`bool(width)` 也挡不住负数。
+        candidate_width=None if width is None else int(width),
+        ablate=bool(parsed.ablate),
+        reranker=str(parsed.reranker),
     )
 
 
@@ -873,7 +1186,20 @@ def prepare(
     次序承 `probe_first_token` 那条读数：裸 traceback 既不给人退 2 也不说该动哪个变量。
     临时目录**总是**建（SQLite 永远是一次性文件库），Lite 模式下再把 `milvus_lite_path`
     指进同一目录，于是「一次性」这件事只有一处需要清理。
+
+    新旗标的**名字与符号**在这里查，不等到 `run_probe`：那两件事不需要 Settings、不需要凭据、
+    也不该先建一份临时目录再告诉你敲错了。跨字段那一层（窗比截断窄、窗比 ef 大）仍在
+    `probe_config` 里由 `RetrievalConfig` 自己判——它才是那个口径的持有者。
     """
+    if args.reranker not in RERANKER_CHOICES:
+        raise ProbePrerequisiteError(
+            f"重排档位 {args.reranker!r} 不在名单里：只认 {' / '.join(RERANKER_CHOICES)}"
+        )
+    if args.candidate_width is not None and args.candidate_width < 1:
+        raise ProbePrerequisiteError(
+            f"候选窗必须是正整数，{args.candidate_width} 不是——「不收窄」请省掉这个旗标"
+        )
+
     overrides: dict[str, Any] = {}
     if args.collection:
         # init 参在 pydantic-settings 里优先级最高，所以 `--collection` 顶得过 `MILVUS_COLLECTION`
@@ -960,9 +1286,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        lines, verdict = run_probe(settings, scratch_root=root, client=client)
+        lines, verdict = run_probe(
+            settings,
+            scratch_root=root,
+            client=client,
+            candidate_width=args.candidate_width,
+            ablate=args.ablate,
+            reranker_kind=args.reranker,
+        )
     except ProbePrerequisiteError as exc:
-        # 语料为空那一支会从 `run_probe` 里抛；它与「前置不齐」是同一个动作，不另开一档
+        # 语料为空、窗口与档位敲错那几支都会从 `run_probe` 里抛；它们与「前置不齐」是
+        # 同一个动作（退 2 且一个调用都不该发），不另开一档
         print(f"前置不齐：{exc}", file=sys.stderr)
         return 2
     finally:

@@ -5,7 +5,7 @@
 出去」，而在「把这次拿到的数读成了什么」。所以判据必须能在离线状态下逐格钉死——一个只有触网路径
 才走到、因此一辈子没有测试覆盖的判定表，等于把结论建立在没测过的水泥上。
 
-六条会写错的口径：
+七条会写错的口径：
 
 1. **指标在**本模块**算，不在入口算**。入口交的是 `(document_id, version_id)` 序列与期望集，
    四个数在这里出。若指标在入口算完再传进来，本模块的测试就只是在断言「入口传来的数被原样打印」，
@@ -27,6 +27,11 @@
    1.0 是**窗口的读数而不是链子的读数**。这一支排在逐用例各支之前：它决定的不是哪一格低，
    而是整张表还算不算数。而它只看窗口占库容的比例，不看那四个数本身——「数很漂亮」与
    「数是怎么来的」是两件事，只报前者就会让后者永远没有读数。
+7. **消融表量的是「走完几段」，不是「跑了几次」**（`ABLATION_STAGES`）。四列必须来自
+   **同一条查询向量、同一个候选宽、同一个截断**，否则列间的差里混着输入的差。它自己也需要
+   一道分辨力闸：四列全是 1.0 时这张表什么也没消融——那不是链路的胜利而是**用例集饱和**，
+   该动的旋钮在语料（硬负例）不在检索。这一支只判「有没有差别」，逐列的数照旧交出去。
+   **缺一列同样不成立**：三列的表会被当成四列读，而缺的恰好是「加这一段值不值」的那一格。
 """
 
 from __future__ import annotations
@@ -39,22 +44,46 @@ from types import MappingProxyType
 from ..evaluation import hit_at_k, ndcg_at_k, recall_at_k, reciprocal_rank
 
 __all__ = [
+    "ABLATION_STAGES",
     "INCONCLUSIVE_COVERAGE_MAX",
     "METRIC_KEYS",
+    "RERANKER_IDENTITY",
     "ROUND_DIGITS",
+    "STAGE_DENSE",
+    "STAGE_FUSED",
+    "STAGE_RERANKED",
+    "STAGE_SPARSE",
     "TIERS",
     "TIER_BLIND",
     "TIER_STAFF",
+    "AblationReading",
     "CaseReading",
     "Outcome",
     "TierSummary",
     "Verdict",
     "WorldFacts",
+    "ablation_reading",
     "exit_code_for",
     "judge",
     "report_lines",
     "summarise_tier",
 ]
+
+#: 消融列的名字。**这里是字符串而不是 `services.retrieval.pipeline.RetrievalStage`**：
+#: 本模块的立意是「不碰网络、不读配置、不吃 ORM」，而那条枚举连着向量层。代价是两处名单
+#: 可能漂移，所以探针在 import 期对拍一次（`tools/probe_retrieval_baseline.py`），对不上当场抛
+#: ——与 `_IDENTITY_BY_CASE` 的条数对拍同一取舍。
+STAGE_DENSE = "dense"
+STAGE_SPARSE = "sparse"
+STAGE_FUSED = "fused"
+STAGE_RERANKED = "reranked"
+
+#: 消融表必须有的四列，**次序 = 链路次序**（每加一段，前一列是它的对照）。
+ABLATION_STAGES: tuple[str, ...] = (STAGE_DENSE, STAGE_SPARSE, STAGE_FUSED, STAGE_RERANKED)
+
+#: 恒等重排替身的标签。用它时末列与融合列**同数是算术必然**，不是「重排没有收益」
+#: （`docs/progress/p8-round3.md` 格 2）。
+RERANKER_IDENTITY = "identity"
 
 #: 两档身份名。`staff` = 标注直接命中的那一半；`blind` = 由 `policy_corpus` 派生的
 #: 「同问题、换无权身份」那一半。**第三档不在这里**：那份语料没有可见范围维度，
@@ -141,6 +170,11 @@ class CaseReading:
     fused_candidates: int = 0
     acl_dropped: int = 0
     forbidden: tuple[tuple[int, int], ...] = ()
+    #: 标注为「同主题、但不是这题的答案」的版本对（硬负例）。**不是** `forbidden`：
+    #: 后者是「这行出现在交付列里就是越权或旧版泄漏」，前者是「这行出现是合法的，只是排错了」——
+    #: 两者要动的旋钮相反（收权 / 截版本 vs 语料难度与排序质量），合成一格就分不出该改哪个。
+    #: 缺省空序列**兼容旧调用**（本字段落地时语料还没标过硬负例），代价见 `hard_negative_hits`。
+    distractors: tuple[tuple[int, int], ...] = ()
     control: str | None = None
     error: str = ""
     #: `DegradedReason` 的 value 串。**为什么不省**：`dense_unavailable` 那类码说的是「这次检索
@@ -161,6 +195,15 @@ class CaseReading:
         object.__setattr__(
             self, "forbidden", _pairs(self.forbidden, side=f"{self.case_id}.forbidden")
         )
+        object.__setattr__(
+            self, "distractors", _pairs(self.distractors, side=f"{self.case_id}.distractors")
+        )
+        # 同一版本对既「该召回」又「是干扰项」时，`recall` 与 `hard_negative_hits` 会互相顶替：
+        # 一个说它对、一个说它错，而两个数都动不了。这是标注矛盾，不是读数，所以当场拒。
+        clash = set(self.expected) & set(self.distractors)
+        if clash:
+            listed = "、".join(f"{pair[0]}/{pair[1]}" for pair in sorted(clash))
+            raise ValueError(f"{self.case_id}：同一版本对不能既是期望证据又是硬负例（{listed}）")
         for name in ("dense_hits", "sparse_hits", "fused_candidates", "acl_dropped"):
             _counts(f"{self.case_id}.{name}", getattr(self, name))
         object.__setattr__(
@@ -205,6 +248,16 @@ class CaseReading:
         不与「空召回」合并——合并就把两种坏法折成一个数（规矩 10）。
         """
         banned = set(self.forbidden)
+        return tuple(pair for pair in self.recalled if pair in banned)
+
+    @property
+    def distractor_hits(self) -> tuple[tuple[int, int], ...]:
+        """交付列里出现的**硬负例**（按交付次序，不去重名次）。
+
+        它与 `recall` 是两笔账：`recall` 低可以是「该来的没来」，这一格说的是「不该排在前面的
+        排进来了」。收窄语料前这一格恒为空，所以它的读者是消融表而不是判定表。
+        """
+        banned = set(self.distractors)
         return tuple(pair for pair in self.recalled if pair in banned)
 
     def label_of(
@@ -257,6 +310,10 @@ class WorldFacts:
     #: 这一轮**实际用掉的**候选窗宽度，不是模块常量：评测档可以显式收窄它，而判定要读的是
     #: 跑出来的那一档。必填没有默认值——有默认就等于「忘了传」能悄悄算出一个漂亮的覆盖率。
     candidate_width: int
+    #: 这一轮的重排器是谁：`RERANKER_IDENTITY` 或模型名。**必填**的理由与宽度同一条——
+    #: 恒等替身下消融表末列与融合列同数是算术必然，把它读成「重排没有收益」是本探针最贵的
+    #: 一种错，而唯一能挡住它的就是报告头上印出当时真挂着的那个对象叫什么。
+    reranker: str
     declared_cases: int
     indexable_pairs: frozenset[tuple[int, int]]
     corpus_sha: str
@@ -265,7 +322,7 @@ class WorldFacts:
     rejections: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ("stamp", "backend", "collection", "embedding_model"):
+        for name in ("stamp", "backend", "collection", "embedding_model", "reranker"):
             if not getattr(self, name).strip():
                 raise ValueError(f"{name} 不能为空——报告要能说清这批数是**哪套东西**给的")
         object.__setattr__(
@@ -364,7 +421,89 @@ def summarise_tier(rows: Sequence[CaseReading], tier: str) -> TierSummary:
     )
 
 
-def judge(rows: Sequence[CaseReading], facts: WorldFacts) -> Verdict:
+@dataclass(frozen=True, slots=True)
+class AblationReading:
+    """消融表的**一列**：链路走到某一步为止时，同一批 staff 用例上的汇总。
+
+    指标不自己算——由 `ablation_reading` 从 `summarise_tier` 折出来。理由与模块第 1 条同一条：
+    算两遍就有对不上的一天，而对不上的那一列看起来只是「这一段链路没收益」。
+    """
+
+    stage: str
+    cases: int
+    scored: int
+    errored: int
+    means: Mapping[str, float | None]
+    #: 交付列里落进硬负例的**次数**（跨用例求和）。`None` 是「这套用例一条硬负例都没标注」，
+    #: **不是 0**：填 0 会把「没标」说成「标了且都没挤进来」——那是本表最想区分的一句话，
+    #: 而语料侧的标注在下一格才落地（`docs/progress/p8-round3.md` 格 3）。
+    hard_negative_hits: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.stage not in ABLATION_STAGES:
+            raise ValueError(
+                f"未知消融列 {self.stage!r}（可用：{list(ABLATION_STAGES)}）——"
+                "加一列要先决定它与哪一段链路对应，不是在表里多一行"
+            )
+        for name in ("cases", "scored", "errored"):
+            _counts(f"{self.stage}.{name}", getattr(self, name))
+        if self.scored > self.cases:
+            raise ValueError(f"{self.stage}：计分用例 {self.scored} 条多于用例总数 {self.cases} 条")
+        if self.errored > self.cases:
+            raise ValueError(f"{self.stage}：跑挂 {self.errored} 条多于用例总数 {self.cases} 条")
+        missing = [name for name in METRIC_KEYS if name not in self.means]
+        if missing:
+            raise ValueError(f"{self.stage}：均值缺指标 {missing}——缺列会渲染成 0 而不是 `-`")
+        object.__setattr__(self, "means", MappingProxyType(dict(self.means)))
+
+    def metric(self, name: str) -> float | None:
+        if name not in METRIC_KEYS:
+            raise KeyError(f"未知指标 {name!r}（可用：{list(METRIC_KEYS)}）")
+        return self.means[name]
+
+    @property
+    def is_perfect(self) -> bool:
+        """这一列四个指标全满分。**没有计分行时为 False**——空表不构成饱和证据。"""
+        values = [self.means[name] for name in METRIC_KEYS]
+        return self.scored > 0 and all(value is not None and value >= 1.0 for value in values)
+
+    def as_row(self) -> str:
+        cells = " ".join(f"{_fmt(self.means[name]):>8}" for name in METRIC_KEYS)
+        distractors = "-" if self.hard_negative_hits is None else str(self.hard_negative_hits)
+        return (
+            f"{self.stage:<9} {self.cases:>3} {self.scored:>4} {self.errored:>3} {cells} "
+            f"{distractors:>6}"
+        )
+
+
+def ablation_reading(stage: str, rows: Sequence[CaseReading]) -> AblationReading:
+    """一列的读数：只吃 staff 档（blind 档期望集为空，进均值会把那张表整体拉平）。
+
+    干扰项计数在**全表都没有标注**时交 `None`。为什么不逐列各交自己的：消融表是拿列间差说话的，
+    一列有标注另一列没有是装配错误而不是读数差异——所以「标没标」是这张表的**全局**属性。
+    """
+    summary = summarise_tier(rows, TIER_STAFF)
+    labelled = any(row.distractors for row in rows if row.tier == TIER_STAFF)
+    return AblationReading(
+        stage=stage,
+        cases=summary.cases,
+        scored=summary.with_expected,
+        errored=summary.errored,
+        means=summary.means,
+        hard_negative_hits=(
+            sum(len(row.distractor_hits) for row in rows if row.tier == TIER_STAFF)
+            if labelled
+            else None
+        ),
+    )
+
+
+def judge(
+    rows: Sequence[CaseReading],
+    facts: WorldFacts,
+    *,
+    ablation: Sequence[AblationReading] = (),
+) -> Verdict:
     """把读数折成一个结论 + 逐条理由。**这里不判「基线高低」**（第 4 条）。
 
     每个分支各对应一种「报告会被读错」的形状，次序是硬的：先上游（没有它就没有数），
@@ -426,6 +565,24 @@ def judge(rows: Sequence[CaseReading], facts: WorldFacts) -> Verdict:
             "窗口几乎每次都能把期望证据捞进来，这组的 recall 与 hit 是窗口的读数而不是链子的读数，"
             "要它构成证据得先把宽度收窄到库容的 5%~10%"
         )
+
+    # 消融表自己的分辨力前置（口径 7）。排在覆盖率之后：窗口先决定「有没有可能失败」，
+    # 四列再决定「这张表量出了差别没有」。缺列与饱和各说一件事，不合并（规矩 10）。
+    if ablation:
+        missing = [stage for stage in ABLATION_STAGES if stage not in {r.stage for r in ablation}]
+        extra = sorted({r.stage for r in ablation} - set(ABLATION_STAGES))
+        if missing or extra:
+            named = "、".join(missing + extra)
+            reasons.append(
+                f"消融表与四列名单不符（缺或多：{named}）——不完整的表会被当成完整的读，"
+                f"而缺的那一列恰好是「加这一段值不值」"
+            )
+        elif all(row.is_perfect for row in ablation):
+            reasons.append(
+                "消融四列的每个指标都是满分：这一轮什么也没消融。这不是链路强，是**用例集饱和**——"
+                "期望证据在窄窗里也几乎必然回来。要动的旋钮是语料难度"
+                "（同主题不同阈值 / 例外覆盖一般 / 跨部门近似条款），不是检索参数"
+            )
 
     staff = [row for row in rows if row.tier == TIER_STAFF and not row.error]
     blind = [row for row in rows if row.tier == TIER_BLIND and not row.error]
@@ -507,8 +664,13 @@ def report_lines(
     verdict: Verdict,
     *,
     pair_labels: Mapping[tuple[int, int], str] | None = None,
+    ablation: Sequence[AblationReading] = (),
 ) -> tuple[str, ...]:
-    """渲染报告。行序列而非大串：调用方要能逐行断言，而断言一大串就等于断言换行符位置。"""
+    """渲染报告。行序列而非大串：调用方要能逐行断言，而断言一大串就等于断言换行符位置。
+
+    `ablation` 留空即**不渲染那一节**——没跑消融的报告不该出现一张空的四列表，
+    否则「没跑」在纸面上与「跑了是 0」又是同一个形状。
+    """
     labels = dict(pair_labels or {})
     lines: list[str] = [
         "# 真嵌入检索基线",
@@ -521,6 +683,7 @@ def report_lines(
             f"- 分辨力：候选窗 {facts.candidate_width} / 索引 {facts.indexed_rows} 行 = "
             f"覆盖 {facts.coverage_ratio:.1%}（判据上限 {INCONCLUSIVE_COVERAGE_MAX:.0%}）"
         ),
+        f"- 重排器：`{facts.reranker}`",
         f"- 指纹：语料 `{facts.corpus_sha[:12]}`，数据集 `{facts.dataset_sha[:12]}`",
         "",
         f"## VERDICT：{verdict.outcome.value.upper()}",
@@ -575,9 +738,44 @@ def report_lines(
     if lagging:
         lines.append(f"- 首命中落在窗口外（该动宽度或排序）：{'、'.join(lagging)}")
 
-    lines.extend(
-        ["", "## 口径", "- 重排器是恒等的（`reranker` 不给降级码），故本表**不含真重排**。"]
-    )
+    if ablation:
+        lines.extend(["", "## 消融四列", _ABLATION_HEADER])
+        by_stage = {row.stage: row for row in ablation}
+        lines.extend(by_stage[stage].as_row() for stage in ABLATION_STAGES if stage in by_stage)
+        lines.extend(
+            [
+                "",
+                "（四列吃**同一条查询向量、同一个候选宽、同一个 `rerank_top_n` 截断**，"
+                "列间只差「走完几段链路」。）",
+            ]
+        )
+        if facts.reranker == RERANKER_IDENTITY:
+            lines.append(
+                f"- 本轮重排器是恒等替身：`{STAGE_RERANKED}` 与 `{STAGE_FUSED}` 两列"
+                "**同数是算术必然**，本表**不含**重排收益。要那一格得 `--reranker bailian` 重跑。"
+            )
+        else:
+            lines.append(
+                f"- 本轮重排器是 `{facts.reranker}`，故 `{STAGE_RERANKED}` 与 `{STAGE_FUSED}` 的差"
+                "**才是**重排的读数；它只在同一批用例、同一份窗口上成立。"
+            )
+        if all(row.hard_negative_hits is None for row in ablation):
+            lines.append(
+                "- 「硬负例」列是 `-`：这套用例**没有标注**干扰项，所以「recall 掉了」与"
+                "「干扰项挤进前列」在这张表里仍是同一种形状。"
+            )
+        perfect = [row.stage for row in ablation if row.is_perfect]
+        if len(perfect) == len(ablation):
+            lines.append("- 四列全满分——见 VERDICT 理由里的饱和那一支，别把它读成链路已到位。")
+
+    lines.extend(["", "## 口径"])
+    if facts.reranker == RERANKER_IDENTITY:
+        lines.append(
+            "- 重排器是恒等的（不给降级码，也不改次序），故逐用例表**不含真重排**；"
+            "报告头那一行写的是实际挂着的东西。"
+        )
+    else:
+        lines.append(f"- 重排器是 `{facts.reranker}`（真上游），逐用例表与消融末列都吃它。")
     lines.append("- 指标吃的是版本对序列，与替身级金标同一粒度。")
     lines.append("- 后端与集合名见报告头：Lite 上的数不等于真服务端的数。")
     lines.append("- 逐用例行的「降级」尾巴是 `DegradedReason`，它不是 0 也不是失败，")
@@ -588,6 +786,13 @@ def report_lines(
 _CASE_HEADER = (
     f"{'用例':<9} {'k':>2} {'召回':>4} {'dense':>5} {'sparse':>6} {'融合':>4} {'收权':>4} "
     f"{'命中':>4} {'首名':>4} " + " ".join(f"{name:>8}" for name in METRIC_KEYS)
+)
+
+
+_ABLATION_HEADER = (
+    f"{'列':<9} {'用例':>3} {'计分':>4} {'跑挂':>4} "
+    + " ".join(f"{name:>8}" for name in METRIC_KEYS)
+    + f" {'硬负例':>6}"
 )
 
 

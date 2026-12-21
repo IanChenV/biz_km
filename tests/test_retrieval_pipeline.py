@@ -324,6 +324,209 @@ def test_a_sparse_only_fallback_does_not_loosen_the_handed_visibility() -> None:
     assert DegradedReason.DENSE_UNAVAILABLE in result.degraded
 
 
+# ---------------------------------------------------------------------------
+# 消融列（P8 第三轮 格 2）
+#
+# 消融表的立意是「同一份查询、四段链路各量一次」。所以这一族钉的**不是**「retrieve 还能不能跑」，
+# 而是三件更容易写歪的事：只跑该跑的那一路、没跑的那一路不许顶替成空读数、四列的**截断**一致
+# （不截的那一列赢在条数上，量的就不是排序而是宽度）。
+
+
+def _staged(**overrides: object) -> rc.RetrievalConfig:
+    payload: dict[str, object] = {
+        "candidate_width": 6,
+        "rerank_top_n": 3,
+        "hnsw_ef_search": 8,
+    }
+    payload.update(overrides)
+    return rc.RetrievalConfig(**payload)  # type: ignore[arg-type]
+
+
+def test_the_stage_names_are_the_ablation_column_labels() -> None:
+    """值串就是报告表头那一列。与读侧的字符串表对拍，**不 import 读侧**（分层方向是读侧在下）。"""
+    assert [stage.value for stage in pl.STAGES] == ["dense", "sparse", "fused", "reranked"]
+    assert pl.RetrievalStage.RERANKED.value == "reranked"
+
+
+def test_the_stage_order_is_chain_order_so_deltas_read_as_gains() -> None:
+    """表倒着排会把「融合带来多少」读成「融合掉了多少」，次序必须是链路次序。"""
+    assert pl.STAGES == (
+        pl.RetrievalStage.DENSE,
+        pl.RetrievalStage.SPARSE,
+        pl.RetrievalStage.FUSED,
+        pl.RetrievalStage.RERANKED,
+    )
+
+
+def test_the_dense_column_sends_only_the_dense_rpc() -> None:
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
+
+    result = pl.retrieve_staged(client, _query(), stage=pl.RetrievalStage.DENSE, config=_staged())  # type: ignore[arg-type]
+
+    assert client.calls == [vs.DENSE_FIELD]
+    assert [chunk.chunk_id for chunk in result.chunks] == [1]
+    assert result.stage is pl.RetrievalStage.DENSE
+
+
+def test_the_sparse_column_sends_only_the_sparse_rpc_and_never_touches_the_reranker() -> None:
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
+    reranker = _StubReranker()
+
+    result = pl.retrieve_staged(
+        client,
+        _query(),
+        stage=pl.RetrievalStage.SPARSE,
+        config=_staged(),
+        reranker=reranker,
+    )  # type: ignore[arg-type]
+
+    assert client.calls == [vs.SPARSE_FIELD]
+    assert reranker.documents == ()
+    assert [chunk.chunk_id for chunk in result.chunks] == [2]
+
+
+def test_the_fused_column_fuses_but_never_asks_the_reranker() -> None:
+    """这一列量的是 RRF。让恒等重排过一遍再交出去，那一列就与 reranked 逐字相同而没人会察觉。"""
+    client = SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(3)])
+    reranker = _StubReranker()
+
+    result = pl.retrieve_staged(
+        client,
+        _query(),
+        stage=pl.RetrievalStage.FUSED,
+        config=_staged(rerank_top_n=2),
+        reranker=reranker,
+    )  # type: ignore[arg-type]
+
+    assert client.calls == [vs.DENSE_FIELD, vs.SPARSE_FIELD]
+    assert reranker.documents == ()
+    assert result.fused_candidates == 3
+    assert len(result.chunks) == 2
+    assert all(chunk.source is RankSource.FUSED for chunk in result.chunks)
+
+
+def test_every_column_is_cut_to_the_same_final_count() -> None:
+    """不截的那一列交付更多行，于是「这一列更好」可能只是「这一列更长」。"""
+    client = SearchStub(dense=[search_hit(index) for index in range(1, 7)])
+
+    for stage in pl.STAGES:
+        result = pl.retrieve_staged(client, _query(), stage=stage, config=_staged())  # type: ignore[arg-type]
+        assert len(result.chunks) <= 3, f"{stage} 列没截到 rerank_top_n"
+
+
+def test_an_untouched_path_reports_zero_because_it_was_not_run() -> None:
+    """单路列里另一路是 0，而 0 的含义是「没跑」不是「跑了没召回」——区分它看 `stage`。"""
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2), search_hit(3)])
+
+    dense = pl.retrieve_staged(client, _query(), stage=pl.RetrievalStage.DENSE, config=_staged())  # type: ignore[arg-type]
+    sparse = pl.retrieve_staged(client, _query(), stage=pl.RetrievalStage.SPARSE, config=_staged())  # type: ignore[arg-type]
+
+    assert (dense.dense_hits, dense.sparse_hits, dense.fused_candidates) == (1, 0, 0)
+    assert (sparse.dense_hits, sparse.sparse_hits, sparse.fused_candidates) == (0, 2, 0)
+    # `RankSource` 不扩成员（前端契约钉着），所以单路列的 source 只说「没被重排」。
+    # 认列**只认 stage**——这条断言钉的就是「别拿 source 去推列」这件事。
+    assert all(chunk.source is RankSource.FUSED for chunk in dense.chunks)
+
+
+def test_a_single_path_column_refuses_to_report_an_absent_path_as_an_empty_one() -> None:
+    """该路挂了还交空集，就是把「索引坏了」写成「这条问句召回为 0」（pipeline 立意同一条）。"""
+    client = SearchStub(dense=RetrievalUnavailableError("稠密挂了"))
+
+    with pytest.raises(RetrievalUnavailableError, match="dense"):
+        pl.retrieve_staged(client, _query(), stage=pl.RetrievalStage.DENSE, config=_staged())  # type: ignore[arg-type]
+
+
+def test_a_vectorless_query_cannot_fill_the_dense_column() -> None:
+    """没向量时稠密路**没跑**（`ran=False`），它不是「跑成零行」。列必须拒收这种错位。"""
+    client = SearchStub(sparse=[search_hit(4)])
+
+    with pytest.raises(RetrievalUnavailableError, match="dense"):
+        pl.retrieve_staged(
+            client, _query(vector=()), stage=pl.RetrievalStage.DENSE, config=_staged()
+        )  # type: ignore[arg-type]
+
+    assert client.calls == []
+
+
+def test_a_single_path_column_still_reports_the_acl_cut() -> None:
+    client = SearchStub(dense=[search_hit(1), search_hit(2, principals=("department:99",))])
+
+    result = pl.retrieve_staged(client, _query(), stage=pl.RetrievalStage.DENSE, config=_staged())  # type: ignore[arg-type]
+
+    assert result.acl_dropped == 1
+    assert result.degraded == (DegradedReason.ACL_DROPPED,)
+
+
+def test_a_single_path_column_carries_no_rerank_or_fusion_code() -> None:
+    """刻意不传重排器时也不许发 `RERANK_UNAVAILABLE`：那是「这一步没在列里」不是「这一步坏了」，
+    而判定表把任何降级码都读成「这一格换了尺子」。"""
+    client = SearchStub(dense=[search_hit(1)], sparse=[search_hit(2)])
+
+    for stage in (pl.RetrievalStage.DENSE, pl.RetrievalStage.SPARSE, pl.RetrievalStage.FUSED):
+        result = pl.retrieve_staged(client, _query(), stage=stage, config=_staged())  # type: ignore[arg-type]
+        assert DegradedReason.RERANK_UNAVAILABLE not in result.degraded, stage
+
+
+def test_retrieve_is_the_reranked_column_and_nothing_else() -> None:
+    """生产入口与消融表的最后一列必须是同一个函数——另写一份就是把口径分叉成两处。"""
+    plain = SearchStub(dense=[search_hit(2), search_hit(1)], sparse=[search_hit(3)])
+    staged = SearchStub(dense=[search_hit(2), search_hit(1)], sparse=[search_hit(3)])
+    reranker = _StubReranker()
+
+    first = pl.retrieve(plain, _query(), config=_staged(), reranker=reranker)  # type: ignore[arg-type]
+    second = pl.retrieve_staged(
+        staged,
+        _query(),
+        stage=pl.RetrievalStage.RERANKED,
+        config=_staged(),
+        reranker=_StubReranker(),
+    )  # type: ignore[arg-type]
+
+    assert first.chunks == second.chunks
+    assert first.degraded == second.degraded
+    assert (first.dense_hits, first.sparse_hits, first.fused_candidates) == (
+        second.dense_hits,
+        second.sparse_hits,
+        second.fused_candidates,
+    )
+    assert first.stage is pl.RetrievalStage.RERANKED
+    assert second.stage is pl.RetrievalStage.RERANKED
+
+
+def test_the_reranked_column_is_the_only_one_the_reranker_may_rewrite() -> None:
+    client = SearchStub(dense=[search_hit(1), search_hit(2)], sparse=[search_hit(3)])
+
+    fused = pl.retrieve_staged(
+        client,
+        _query(),
+        stage=pl.RetrievalStage.FUSED,
+        config=_staged(),
+        reranker=_StubReranker(),
+    )  # type: ignore[arg-type]
+    ranked = pl.retrieve_staged(
+        client,
+        _query(),
+        stage=pl.RetrievalStage.RERANKED,
+        config=_staged(),
+        reranker=_StubReranker(),
+    )  # type: ignore[arg-type]
+
+    assert all(chunk.source is RankSource.FUSED for chunk in fused.chunks)
+    assert all(chunk.source is RankSource.RERANKED for chunk in ranked.chunks)
+
+
+def test_the_vector_dimension_check_runs_on_every_column() -> None:
+    """消融不是放松校验的理由：维度错了的四列一起变成无意义的排序。"""
+    client = SearchStub(dense=[search_hit(1)])
+    cfg = rc.RetrievalConfig(expected_vector_dim=8)
+
+    for stage in pl.STAGES:
+        with pytest.raises(IndexShapeError, match="维度"):
+            pl.retrieve_staged(client, _query(vector=(0.1, 0.2)), stage=stage, config=cfg)  # type: ignore[arg-type]
+
+    assert client.calls == []
+
+
 def test_the_hit_row_carries_the_identity_the_citation_gate_needs() -> None:
     """引用回查要用 chunk_id / document_id / version_id / text_sha256，缺一就得再问一次索引。"""
     client = SearchStub(dense=[search_hit(6)])

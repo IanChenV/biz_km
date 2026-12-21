@@ -38,7 +38,9 @@ from kb.services.storage import ObjectNotFoundError
 from kb.services.storage.s3 import ObjectStorage
 from kb.tools.probe_retrieval_baseline import ProbePrerequisiteError, failure_note, status_of
 from kb.tools.retrieval_baseline_read import (
+    ABLATION_STAGES,
     INCONCLUSIVE_COVERAGE_MAX,
+    RERANKER_IDENTITY,
     TIER_BLIND,
     TIER_STAFF,
     CaseReading,
@@ -105,6 +107,9 @@ def _facts(**overrides: Any) -> WorldFacts:
         "collection": "kb_baseline",
         "embedding_model": "qwen3.7-text-embedding",
         "embedding_dim": 8,
+        # 必填，且默认写的是**恒等替身**：夹具如果说的是真重排器，那三十几发判定表用例就会
+        # 建在一句假话上（消融末列与融合列同数是替身才有的性质）
+        "reranker": RERANKER_IDENTITY,
         "docs": 2,
         "chunks": 40,
         "indexed_rows": 40,
@@ -851,6 +856,15 @@ def _case() -> EvalCase:
     )
 
 
+def _identity_reranker() -> Any:
+    """恒等重排替身。`read_case` 现在**必填**这一参，所以每处调用都得有个来源。
+
+    不复用一个模块级单例：替身无状态，但共享实例会让「四列共用同一个重排器」这件事
+    在测试里看不出是刻意还是巧合。
+    """
+    return probe._IdentityReranker()
+
+
 def test_read_case_maps_degraded_enums_to_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -867,7 +881,14 @@ def test_read_case_maps_degraded_enums_to_values(
     monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(probe, "retrieve_by_text", lambda *_args, **_kwargs: result)
     reading = probe.read_case(
-        probe.build_context(), None, None, None, _world(), _case(), identity="staff"
+        probe.build_context(),
+        None,
+        None,
+        None,
+        _world(),
+        _case(),
+        identity="staff",
+        reranker=_identity_reranker(),
     )
     assert reading.degraded == ("dense_unavailable", "rerank_trimmed")
     assert reading.error == ""
@@ -907,9 +928,19 @@ def test_read_case_passes_the_requested_window_through(
         _world(),
         _case(),
         identity="staff",
+        reranker=_identity_reranker(),
         config=_NARROW_CONFIG,
     )
-    probe.read_case(probe.build_context(), None, None, None, _world(), _case(), identity="staff")
+    probe.read_case(
+        probe.build_context(),
+        None,
+        None,
+        None,
+        _world(),
+        _case(),
+        identity="staff",
+        reranker=_identity_reranker(),
+    )
 
     assert [cfg.candidate_width for cfg in seen] == [6, CANDIDATE_WIDTH]
 
@@ -924,7 +955,14 @@ def test_read_case_records_a_failure_without_echoing_the_message(
     monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
     monkeypatch.setattr(probe, "retrieve_by_text", lambda *_args, **_kwargs: _Boom().embed())
     reading = probe.read_case(
-        probe.build_context(), None, None, None, _world(), _case(), identity="staff"
+        probe.build_context(),
+        None,
+        None,
+        None,
+        _world(),
+        _case(),
+        identity="staff",
+        reranker=_identity_reranker(),
     )
     assert reading.error.startswith("_ShapedCallError")
     assert _SENTINEL not in reading.error
@@ -937,7 +975,14 @@ def test_read_case_refuses_an_unregistered_identity(
     monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
     with pytest.raises(ProbePrerequisiteError, match="不在探针登记的两档里"):
         probe.read_case(
-            probe.build_context(), None, None, None, _world(), _case(), identity="auditor"
+            probe.build_context(),
+            None,
+            None,
+            None,
+            _world(),
+            _case(),
+            identity="auditor",
+            reranker=_identity_reranker(),
         )
 
 
@@ -1171,6 +1216,67 @@ def test_the_default_window_flips_that_same_world_to_inconclusive(
     body = "\n".join(lines)
     assert "## VERDICT：INCONCLUSIVE" in body
     assert f"候选窗 {CANDIDATE_WIDTH}" in body
+
+
+def test_ablation_splits_that_world_into_four_discriminating_columns(
+    lite_client: Any, tmp_path: Path
+) -> None:
+    """同一棵交付树、同一份语料、同一套替身，加 `ablate=True` ⇒ 四列**不全为满分**。
+
+    这一发是路线图第 1 步那句反饱和锚在离线侧的落点：如果窄窗下四列仍然全 1.0，那说明
+    语料造得不够难，不是链路强。现量（2026-12-21，窗 6 / 索引 56 行 = 覆盖 10.7%）是
+    dense recall 0.375、sparse 1.0、fused 0.9583、reranked 0.9583——**锚已经咬到了**，
+    且不必等格 C 的新语料。字面值不进断言（整链时序与替身向量都会动它），断的是性质。
+
+    三条一起钉才说明这一格是分辨力表而不是四个数：四列共用一次 embedding（否则量到的
+    列间差里混着向量差）；末列与融合列同数时报告**自己说出**那是恒等替身的算术必然；
+    blind 档不进任何一列（它的合法零召回会冒充成排序收益）。
+    """
+    settings, client = lite_client
+    ablated = probe.build_context(
+        milvus_uri="",
+        milvus_lite_path=settings.milvus_lite_path,
+        milvus_collection="kb_baseline_ablated",
+    )
+    stub = EmbeddingsClientStub(dim=settings.embedding_dim)
+
+    lines, verdict = probe.run_probe(
+        ablated,
+        scratch_root=tmp_path,
+        client=client,
+        transport=stub,
+        config=_narrow_config(ablated),
+        ablate=True,
+    )
+
+    body = "\n".join(lines)
+    assert "## 消融四列" in body
+    section = body.split("## 消融四列", 1)[1].split("\n\n", 1)[0]
+    wanted = set(ABLATION_STAGES)
+    rows = [
+        line.split()
+        for line in section.splitlines()
+        if len(line.split()) > 1 and line.split()[0] in wanted
+    ]
+    assert [row[0] for row in rows] == list(ABLATION_STAGES), "列序就是链路序，不是字母序"
+    # 每列都跑满了 staff 档（blind 一档都不该在里面）
+    assert {row[1] for row in rows} == {str(len(POLICY_STAFF_BLUEPRINTS))}
+
+    # 反饱和锚：列名 + 用例/计分/跑挂三个整数 + 四个指标，四列十六格至少一格不是满分
+    means = {row[0]: [float(value) for value in row[4:8]] for row in rows}
+    assert all(len(values) == 4 for values in means.values()), rows
+    assert not all(value >= 1.0 for values in means.values() for value in values), (
+        f"窄窗下四列仍全满分，说明语料不够难而非链路强：{means}"
+    )
+
+    # 一次 embedding 都没多：四列共用同一条查询向量
+    counts = re.search(r"落库 (\d+) 块 / 索引回读 (\d+) 行", body)
+    assert counts is not None
+    assert sum(len(batch) for batch in stub.inputs) == int(counts.group(1)) + len(POLICY_BLUEPRINTS)
+
+    # 恒等替身那一格必须自己在报告里否认「重排收益」，而不是等人去猜末列为什么与融合列同数
+    assert "同数是算术必然" in body
+    assert verdict.outcome is Outcome.OK, verdict.reasons
 
 
 def test_a_seed_failure_yields_a_rejected_report_not_a_baseline(

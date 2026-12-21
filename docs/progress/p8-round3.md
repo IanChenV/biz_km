@@ -1,4 +1,4 @@
-# P8 第三轮 · 2026-12-20 版路线图的阶段 1（同日开册；**格 1 交付候选窗覆盖率的判定分支，它把上一组「四指标全 1.0」当场判成无结论**）
+# P8 第三轮 · 2026-12-20 版路线图的阶段 1（同日开册；**格 1 交付候选窗覆盖率的判定分支，它把上一组「四指标全 1.0」当场判成无结论；格 2（2026-12-21）交消融四列与三枚旗标，代价是量到那条反饱和锚在没有新语料时就已经绿了**）
 
 > **指针（dated 2026-12-20）**
 >
@@ -133,8 +133,12 @@ grep -rn "WorldFacts(" src/ tests/                                     # 恰好�
   真跑那一通归格 4（要连着烧几十次 embedding 调用，与消融四列同批跑才划算）。
 - **消融四列与 `--candidate-width` / `--ablate` 旗标未做**（格 2）。今天 `read_case` 与 `run_probe`
   能吃 config，但 CLI 还敲不出那个数；`AblationReading` 值对象零实现。
+  （**已于 2026-12-21 的格 2 交掉**：三枚旗标、值对象、四列判定分支、Lite 档反饱和锚齐备。）
 - **`distractor_ids` 与逐用例硬负例计数未加**（格 3）。所以「recall 掉了」与「干扰项变多了」
   今天在这张表里**仍然是同一种形状**——这正是规矩 10 禁止合并的那一格，未收口。
+  （格 2 交的是**读数侧那一半**：`CaseReading.distractors` / `.distractor_hits` /
+  `AblationReading.hard_negative_hits` 与渲染，探针的调用点仍不传值 ⇒ 该列现量恒为 `-`。
+  **语料侧标注与「同一版本对不能既是期望又是干扰项」那条闸的真数据仍未收口**，还是格 3。）
 - **扩语料未做**（格 3）。库容仍是 56 行，因此 25% 那道闸在本格的真实形状上是「拦住了 89%」，
   而不是「在一座有几百块的库上量出带宽内的差异」。
 - **第三身份档未做**（格 5）：`_identity_tiers()` 仍只认两档，`seed_world` 仍不读
@@ -144,3 +148,201 @@ grep -rn "WorldFacts(" src/ tests/                                     # 恰好�
   `docs/progress.md` 索引要挂本册、`CLAUDE.md` 现状段要换当前轮，都在本轮的收尾格里。
   `.claude/rules/evaluation.md` 那条「读基线数之前先看窗口与库容量之比」**本格已就地改口**
   ——它从「读的人记得看一眼」升成了判定分支加报告头字段，那一处是活文档，不等收尾格。
+
+## 格 2 · 消融四列与三枚旗标：`retrieve_staged` / `--candidate-width` / `--ablate` / `--reranker`（2026-12-21，任务 1 的实现步骤第 4、5 步）
+
+**登记方**：路线图四·任务 1 步骤 4（「加 `--candidate-width`，把窗口收到库容 5%~10%，重跑取第一组
+**有分辨力**的数」）与步骤 5（「加 `--ablate` 四列；同时决定 rerank 列用真模型还是标恒等」）。
+格 1 §4 那两条在册各收一半：旗标、四列、判定分支**齐**，真跑那一通**仍欠**（格 4）。
+路线图谱选了「标恒等」那一支，`--reranker bailian` 是留给下一通的入口而不是已交付的读数。
+
+### 0. 设计：这一格每个选择都是在「两种都不报错的写法」里选会报错的那种
+
+- **链路侧只多一个入口，且它就是生产那一跳**：`retrieve_staged(client, query, stage=…)` 与
+  `retrieve` 共用同一批私有件（`_visibility_of` / `_recall_dense` / `_recall_sparse` / `fuse` /
+  `rerank_visible`），而 `retrieve` 本身被改成 `stage=RERANKED` 的薄壳。所以「消融量的是线上那条链」
+  不需要用例维持——**它在结构上成立**。反面的写法（在链路外面另写一份分档版）量到的永远是那一份新的，
+  两半之差会先被读成「融合的收益」。
+- **`RetrievalStage` 是新枚举，不给 `RankSource` 加成员**。两枚枚举回答两个问题：`RankSource` 问
+  「这一行的次序谁定的」（它是前端契约镜像钉着的两值枚举，加成员当场红），本枚举问「这一次检索跑到
+  哪一步为止」。合成一格就没法说「单路列里 `source` 仍是 `FUSED`」那句真话。
+- **四列共用同一次 embedding，靠的是把装配公开出来**：`services/retrieval/ask.py` 里
+  `build_text_query`（套档位 → 对账 → 构造查询 → embed，返回**查询 + 套完档位的配置**两样）从
+  `retrieve_by_text` 里分出来，后者成为它的用户。两种备选都被否掉：给 `retrieve_by_text` 加一枚
+  「只装配不检索」的旗标会把两个返回形状塞进一个函数，调用方仍要判 `if`；在探针里重抄那四步等于
+  给同一条链造第二个实现，**改一处漏一处且漏的那处不报错**。交回 `cfg` 而不是让调用方自己再
+  `from_settings` 一次：`profile` 是在函数里套上去的，少这一个返回值四列就会拿两套截断跑。
+- **恒等重排是默认档，而报告头必须说出当时挂着的是谁**：`WorldFacts.reranker` 做成**必填**。
+  恒等映射不改变次序，于是末列与融合列同数是**算术必然**；把它读成「重排没有收益」是本探针最贵的
+  一种错，而唯一挡得住它的就是那一行字与真正跑的那次重排是同一个东西（不是标签，不是注释）。
+  真重排要显式 `--reranker bailian`；`build_reranker` 交出（重排器, 报告里印的名字）两样而不是只交
+  重排器——名字由装配点说出，调用方自己再读一遍 `settings.rerank_model` 就有两个真值来源，
+  分叉的方向是「报告说跑了真重排，实际挂的是替身」。
+- **消融表只吃 staff 档，且末列**复用**为主表那一行**。blind 档的召回合法为 0（那正是它存在的理由），
+  并进四列就会出现「dense 比 reranked 差」这种由权限而非排序造成的差，那张表就废了；`ablation_reading`
+  与 `_read_all` 两侧同一口径。末列不重跑：跑两次就有两个数，而报告只有一张主表，读者无法知道它来自哪一次。
+- **`hnsw_ef_search` 不跟窗口一起缩**（对路线图那段示意按「示意」处理，格 1 已定过一次这条纪律）。
+  ef 是 HNSW 图自己的扫描深度（「索引愿意找多远」），`candidate_width` 是「拿回来几行交给融合」。
+  把 ef 钉到窗上会让收窄窗口同时收窄搜索半径，于是 dense 列的下降**混合两个变量**——而这张表唯一的
+  用处就是逐段分离变量。它也不改变离线替身能看到的形状（`sweep.py` 早已定案 ef 是不可观测轴），
+  真要量 ef 得另开一格扫它，而不是顺手跟着另一个旋钮动。
+- **两族失败分两档记**：`build_text_query` 那一步挂 ⇒ **四列各记同一条 error**（交三列会被 `judge`
+  折成「消融表与名单不符」，把人指向语料而不是装配）；某一段 `retrieve_staged` 自己挂 ⇒ 只记那一列，
+  其余三列仍是数据。前者是「这一格压根量不了」，后者才是「这一段链路量不了」。
+- **名单漂移在 import 期对拍，次序也拍**。读数层刻意只放字符串 `STAGE_*`（它不许连着向量层），
+  代价是两处名单可能分叉；探针在 import 期比 `STAGES` ↔ `ABLATION_STAGES`，不等抛
+  `ProbePrerequisiteError`（退 2 那一族，不是退 1）。次序反了会把「加这一段值不值」读成相反的那句话。
+
+### 1. 交付清单（文件级）
+
+- `src/kb/services/retrieval/pipeline.py`：新枚举 `RetrievalStage`（四值）+ 常量 `STAGES`（次序即链路序）；
+  `RetrievalResult` 新增**带默认值**的 `stage` 字段（生产调用点一个字不改，默认即完整链路）；
+  新入口 `retrieve_staged`；私有件 `_single_column`（该路没跑成 ⇒ **抛**而不是交空集——空集会被
+  评测折成「这一列召回 0」，而真实原因是「这一列量不了」）；`_recall_codes` 的返回型从 `list` 改成
+  `tuple`（两个消费点一个是原样透传、一个是拼接；交可变列表进去会让同一份留痕在两列上一个是 list
+  一个是 tuple，而 frozen dataclass 的 `__eq__` 判它们**不相等**——这一条现量过）；`retrieve` 改为薄壳。
+  模块 docstring 补一段消融那一段的立意（「生产不传它」+「末列与线上同一个函数体」）。
+- `src/kb/services/retrieval/ask.py`：`build_text_query` 升为公开入口并多返回一份 `cfg`，
+  `retrieve_by_text` 变成「装配 + `retrieve`」两步；docstring 新增一段说清**为什么公开它**与
+  **为什么不给生产入口加旗标**。生产语义一字未改，判据是 `tests/test_retrieval_ask.py`
+  **一份未动**（534 行 / 25 发）而它原样绿。
+- `src/kb/tools/retrieval_baseline_read.py`：模块口径从六条改口为**七条**（新增「消融表量的是
+  走完几段，不是跑了几次」）；`STAGE_*` 四枚 + `ABLATION_STAGES` + `RERANKER_IDENTITY`；
+  值对象 `AblationReading`（构造期挡未知列名 / 挡计数越界 / 挡缺指标列；`is_perfect` 在**无计分行时为
+  False**，空表不构成饱和证据）；`ablation_reading` 从 `summarise_tier` 折而不自己算第二遍；
+  `CaseReading` 新增 `distractors` 字段与 `distractor_hits` 属性，构造期挡「同一版本对既是期望又是
+  干扰项」；`WorldFacts.reranker` **必填**；`judge` 新增消融三支（缺一列 / 多出列 / 四列全满分）；
+  `report_lines` 新增 `## 消融四列` 一节与两条说明句（恒等免责、未标注免责）；`__all__` 多七枚。
+- `src/kb/tools/probe_retrieval_baseline.py`：新旗标 `--candidate-width` / `--ablate` / `--reranker`
+  （**刻意不用 `choices=`**：那会让一次敲错变成 argparse 自己的 `SystemExit`，绕开「前置不齐」那句
+  把人指到该改哪个旗标的话术）；`probe_config`（只换宽度，从 `from_settings` 派生再 `replace`）；
+  `build_reranker` 两档 + `_IdentityReranker`；`read_case_stages`（一次 embed、四次 staged）；
+  `_read_all` 从 `run_probe` 拆出（后者已在管事务与生命周期）；`read_case` 的 `reranker` 改成**必填**；
+  `_common` 多收 distractors；import 期名单对拍；模块口径从五条改口为**六条**。
+- `tests/test_retrieval_pipeline.py`：**24 发 → 38 发**。逐列钉「只发该发的那次 RPC」（dense 列只发
+  稠密、sparse 列不碰重排器、fused 列不问重排器）、四列同一截断、未跑那一路记 0 而不是记空、
+  无向量填不满 dense 列、单列仍报 ACL 丢弃但不带重排/融合降级码、`retrieve` 恒等于 `RERANKED`
+  那一列、维度校验排在每一列之前。
+- `tests/test_tools_probe_retrieval_ablation.py`：**新建 43 发**，覆盖读数层（名单与序、构造期三支、
+  `is_perfect` 两向、列的折法与主表同一算式、blind 不进列、硬负例 `None` vs 0、标注矛盾当场拒、
+  判定三支含正对照、渲染含恒等免责句与真重排档的反向措辞）、装配层（三档重排器、`--reranker bailian`
+  的参数表与 `api/wiring.make_reranker` 对拍——含 `base_url` 那条承重负锚）、`probe_config` 的
+  「只动宽度」、四列共用一次 `build_text_query`、装配失败落四列、单列失败不落其余三列、末列即主表行、
+  blind 不进任何列，以及 CLI 三枚旗标经 `main` 的接线（含默认档守恒）。
+- `tests/test_tools_probe_retrieval_baseline.py`：**105 发 → 106 发**，新增
+  `test_ablation_splits_that_world_into_four_discriminating_columns`（Lite 真往返那一档的反饱和锚）。
+
+**零 `Settings` 字段、零 `.env` 改动、零迁移、零新依赖**——三枚新旋钮全是 CLI 旗标而不是配置项，
+因此既不需要重跑 `make env-example`（规矩 22），也不让「窗口收多窄」这件事经 `.env` 读到跑它的那台
+机器（承 P5 定案 9 那条理由：进 Settings 就等于让基线在他机不可复现）。
+
+### 2. 判据与现量（每条都跑过）
+
+```bash
+uv run pytest tests/test_tools_probe_retrieval_ablation.py -q      # 43 passed
+uv run pytest tests/test_retrieval_pipeline.py -q                  # 38 passed
+uv run pytest tests/test_tools_probe_retrieval_baseline.py -q      # 106 passed
+uv run pytest tests/test_retrieval_ask.py -q                       # 25 passed，文件一字未改
+uv run ruff check src tests && uv run mypy src                     # 均绿
+grep -rn "retrieve_staged(" src/                                   # 恰好三处：定义 / retrieve 薄壳 / 探针
+grep -rn "build_text_query(" src/                                  # 一处定义 + 两处调用，无第二份装配
+```
+
+**Lite 档 A/B 两通**（同一棵树、同一份窄窗 6、同一套 `EmbeddingsClientStub`，只换 `ablate`。
+量具在 `/tmp` 不入库，做法是包住 Lite 客户端的 `search` 计数并读 `stub.inputs`）：
+
+| 档 | 报告头 | VERDICT | embedding 批条数 | `client.search` 次数 |
+|---|---|---|---|---|
+| `ablate=False` | 窗 6 / 索引 56 行 = 覆盖 10.7% | OK | 80 | 48 |
+| `ablate=True` | 同上 + 「重排器：`identity`」 | OK | 80 | **96** |
+
+消融表本体（2026-12-21，**替身级**，那十篇未扩）：
+
+```
+列          用例   计分   跑挂   recall      hit      mrr     ndcg    硬负例
+dense      12   12   0    0.375   0.4167   0.2569   0.2765      -
+sparse     12   12   0        1        1        1   0.9933      -
+fused      12   12   0   0.9583        1   0.6389    0.717      -
+reranked   12   12   0   0.9583        1   0.6389    0.717      -
+```
+
+四条读数与**它们各自不能顶替什么**：
+
+1. **embedding 批条数 80 = 56 块正文 + 24 条问句**，两通逐字相同 ⇒「四列共用一次向量化」是量出来的
+   而不是注释；问句仍是 24（12 staff + 12 blind）而不是 12×4+12。
+2. **检索 RPC 从 48 翻到 96**：`retrieve_staged` 的 fused / reranked 两列各自重跑一遍双路召回
+   （staff 每格 6 次而非 2 次）。这一格是**成本不是缺陷**——共用召回前缀会把「哪一段动了」与
+   「前缀有没有被复用」混起来，而这里烧的只是 Lite 上的往返。真服务端那一档倍数同形、**未量**。
+3. **`reranked` 与 `fused` 四指标逐位相同**：报告头印着 `identity`，表下那句话印着「同数是算术必然」，
+   所以这一格**不含**重排收益。真收益要 `--reranker bailian` 那一通（未跑，见 §4）。
+4. **`sparse` 列 1.0 而 `dense` 列 0.375 是两把尺子的形状，不是链路强弱**：`StubEmbedder` 的向量
+   共线（COSINE 同分，dense 交回哪几行由索引次序决定），而 BM25 在十篇字面重合高的正文上确实召回得动。
+   于是「融合把 recall 从 0.375 抬到 0.9583」这一句**方向可读、百分点不可读**——它读的是
+   「一条瘸腿路被另一条救回来」，不是「RRF 值 0.58」。
+
+全库那一通（**命令 `make test`，不带 `--cov`，范围全库**；工作树同时带着用户在进行中的运维面改动）：
+
+```
+6728 passed, 31 skipped, 111 warnings in 231.86s (0:03:51)      # 退 0
+```
+
+- 对格 1 那通的 6670，差额 **+58** 且**逐文件分解刚好对上**：新建 43 + pipeline 14 + baseline 1。
+  这句话只在这组条件下成立（同命令、同范围、不带 `--cov`），别当基线常式（规矩 24）。
+- 31 条 skip 与 111 warnings 与格 1 逐字相同，**不是本格引入的**，也不与别的轮次的 warnings 数比。
+- 秒数从 193.29 走到 231.86：本格确实新增了 Lite 往返，但「秒数不是常数」那一族也在同一通里，
+  **未拆开归因**。
+
+### 3. 本格写下又被现量否证的句子
+
+1. **「反饱和锚要等新语料才可能绿」**——路线图步骤 5 与格 1 的在册都把这条锚挂在「扩语料之后」。
+   现量：**在原来那十篇 / 56 行库上、窗 6，锚当场就绿了**（十六格里已有多格不是满分）。
+   于是这句话要反过来读：它绿的原因在替身档上是 dense 那一路被共线替身打瘸，**不是题目变难**。
+   本格因此把这条锚的定位写死：**它挡的只有「四列全满分」那一个形状**（那是饱和的充分证据），
+   它不证明「有分辨力」——后一句今天仍只有格 3 的硬负例能给，`--ablate` 换不来。
+2. **「`--ablate` 就是跑四次完整入口」**——落笔后才发现形状不对：那会发四次查询 embedding，列间差里
+   混着向量差。改成一次 `build_text_query` + 四次 `retrieve_staged`（`read_case_stages`）。
+   代价是 `ask.py` 必须公开装配那一半，也就是本清单里最大的一处生产文件改动——**它不是顺手重构**。
+3. **「消融四列会把检索 RPC 乘以四」**。现量是 ×2（48 → 96）：单路那一列各只发一次，fused 与 reranked
+   各重发双路，blind 档压根不进表。原先那句是按列数推的，不是按调用点数的。
+4. **`RerankHit` 没有 `.document`**。首版断言写的是「恒等替身把正文原样退回」，`AttributeError`；
+   它的字段是 `(index, score)`，次序靠下标。改锚为「恒等档保持候选次序」，并顺带钉住**替身不做
+   `top_n` 截断**（截断只发生在链路末端那一格）——否则末列与融合列的同数会有第二种成因。
+5. **「报告头印 `bailian`」**——`build_reranker` 交出的名字是 `spec.model`，默认档位下现量为
+   `qwen3.7-text-rerank`。通路名与模型名不是一回事，这一格印错就是让读者以为跑了别的档位。
+6. **「一份只含 blind 用例的数据集就能证『blind 不进任何一列』」**——造不出来：标注契约上有三支闸
+   （负断言必须带 `positive_control`、空期望必须带 `expected_refusal`、`positive_control` 必须指向
+   **同一数据集内**的用例），单用例的 blind 集在构造期就炸。那一发因此改成**正向**断言（staff 在列里、
+   blind 只在主表），而不是弱一格的「表里没有 blind 行」；`pytest.fail` 那一版写法一并撤掉。
+   同批把「期望/干扰同对 → 抛」钉成一支正向锚。
+7. **路线图示意的列名与字段型**：`stage` 那里写 `"rrf" / "rerank"`，本仓落 `fused / reranked`
+   （与 `RetrievalStage` 的 value 同串，因为报告列名与链路枚举必须能互读）；
+   `hard_negative_hits: int` 落 `int | None`——`None` 说的是「这套用例一条都没标注」，
+   填 0 会把它说成「标了且都没挤进来」，而这两句话要动的旋钮相反（规矩 10 的落点）。
+
+### 4. 未验 / 在册（别读成已验）
+
+- **真上游那一通仍未跑**（格 4）。本格所有数都只到**替身级 + Lite**：`EmbeddingsClientStub` 的向量、
+  Lite 的 BM25（IDF 只在 segment 内统计，服务端不是）、恒等重排器。**没有一条本格读数可以进
+  `README.md` 那张表**。路线图验收句要的「四列不全为 1.0 且报告头写着 coverage_ratio」今天在场，
+  但它是替身档那一格；验收要的是真嵌入那一档。
+- **`--reranker bailian` 那一档从未真挂过真重排器**。它有离线锚（参数表逐键对拍 + `base_url` 那条
+  承重负锚 + 装不出来退 2 + 敲错名退 2），但**零次真往返**：要一对真凭据，且要恒等档与 bailian 档
+  **各跑一遍**才谈得上「重排收益」。路线图那两选项里本格交的是「标恒等」，另一支没做。
+- **`distractors` 的调用点恒空**：读数侧的字段、计数、渲染、标注矛盾闸都在，而 `_read_all` 不传值
+  ⇒「硬负例」列现量恒为 `-`。**别把这一列的 `-` 读成「没有硬负例挤进前列」**；语料侧标注是格 3。
+- **三枚旗标的组合只在窗 6 那一档上验过**。更窄的窗（覆盖 <5%）、`config` 与 `candidate_width`
+  互斥那一支、窗小于截断那一支各有离线锚，但没有真跑读数。
+- **ef 轴依旧不可观测**：本格只是决定「不跟着窗缩」，`sweep.py` 那条定案原样在册。
+- **三份文件越过长线**（本仓「典型 200~400、单文件最大 800 行」）：
+  `src/kb/tools/probe_retrieval_baseline.py` 1318（HEAD 时 984，本格 +334）、
+  `src/kb/tools/retrieval_baseline_read.py` 838（HEAD 时 633，本格 +205）、
+  `tests/test_tools_probe_retrieval_ablation.py` 897（新建）。判据
+  `wc -l src/kb/tools/probe_retrieval_baseline.py src/kb/tools/retrieval_baseline_read.py tests/test_tools_probe_retrieval_ablation.py`。
+  HEAD 时 `src/` 越线的是三枚（`vectorstore/client.py` 1048 / 本探针 984 / `services/roster/users.py` 959），
+  本格把枚数推到**四枚**。**没拆的理由登记在这里而不是悄悄留着**：消融的读数与主表的判定共用
+  `summarise_tier` 与 `judge`，按现在的依赖方向拆出第三份会形成 import 环（`judge` 要吃
+  `AblationReading`，而折那一列要吃 `summarise_tier`）。真能下刀的缝在**更下面**——把指标与
+  `summarise_tier` 抽成一份 `retrieval_metrics`，两份读数层都向下依赖它；那是一格独立的重排，
+  与格 3 的扩容不同批，**别在扩语料时顺手做**。
+- **文档闭环未做**：`README.md` 那张表加一行、`docs/progress.md` 挂本册、`CLAUDE.md` 换当前轮，
+  都在本轮的收尾格里。`.claude/rules/evaluation.md` 已就地补上消融四列的口径（活文档不等收尾格）。

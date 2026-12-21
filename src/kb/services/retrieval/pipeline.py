@@ -20,11 +20,17 @@ BM25（或稠密）本身就是可用结果，前提是 `degraded` 里有码。
 
 依赖只有 Milvus 客户端与一个可选的重排器（协议注入），所以本函数在没有模型凭据、
 没有数据库、没有 `.env` 的环境里就能跑与断言。
+
+消融那一段（`retrieve_staged` + `RetrievalStage`）是给评测的入口，**生产不传它**：
+「同一份查询、四段链路各量一次」只能在链路内部实现——在链路外面另写一份等于量了第二套检索，
+而两套的差会先被读成「融合的收益」。它也不改变生产口径：`retrieve` 就是
+`stage=RERANKED` 的那一次调用，末列与线上走的是同一个函数体。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from kb.vectorstore.filters import ChunkVisibility
@@ -42,6 +48,35 @@ if TYPE_CHECKING:
 #: 维度校验的报错文案要点名两个可改的对象（查询向量 / 配置的期望维度），
 #: 只说「维度不符」的报错无法运维——没人能判断是自己配错了还是 Embedding 服务换了模型。
 _DIMENSION_HINT = "查询向量与索引语义空间维度不符"
+
+
+class RetrievalStage(StrEnum):
+    """消融列的名字：链路在**哪一步停下**。
+
+    值串就是评测报告表头那一列，改它等于重排一张已贴进台账的表。生产调用方不传这个参数——
+    `retrieve` 恒等于 `RERANKED`，所以本枚举在链路上唯一的读者是
+    `tools/probe_retrieval_baseline.py`（`docs/progress/p8-round3.md` 格 2）。
+
+    刻意**不是**给 `RankSource` 加成员：那是前端契约镜像钉着的两值枚举
+    （`tests/test_frontend_contract.py`），而 `RankSource` 回答的是「这一行的次序谁定的」，
+    本枚举回答的是「这一次检索跑到哪一步为止」——两个问题不同，合进一格就让
+    「单路列里 source 仍是 FUSED」这件事无处可说。
+    """
+
+    DENSE = "dense"
+    SPARSE = "sparse"
+    FUSED = "fused"
+    RERANKED = "reranked"
+
+
+#: 消融列的**固定次序**：每加一段链路，前一列是它的对照。反过来排会把
+#: 「融合带来多少增益」读成「融合掉了多少」，而这两句话要动的旋钮相反。
+STAGES: tuple[RetrievalStage, ...] = (
+    RetrievalStage.DENSE,
+    RetrievalStage.SPARSE,
+    RetrievalStage.FUSED,
+    RetrievalStage.RERANKED,
+)
 
 
 @dataclass(frozen=True)
@@ -65,6 +100,10 @@ class RetrievalResult:
     #: 表达式放行、结果侧被拦下的行数。非零即「索引侧表达式与服务端行为不一致」，要告警
     acl_dropped: int = 0
     degraded: tuple[DegradedReason, ...] = ()
+    #: 这一次跑到哪一步为止。**默认即完整链路**，所以生产调用点一个字都不用改。
+    #: 它带默认值不是为了省事：消融表要靠它把「另一路的计数为 0」读成「那一路没跑」而不是
+    #: 「那一路召回为 0」——没有这一格，单路列与「只有一路可用」的降级列在数据上无法区分。
+    stage: RetrievalStage = RetrievalStage.RERANKED
 
 
 def _visibility_of(query: RetrievalQuery, config: RetrievalConfig) -> ChunkVisibility:
@@ -161,10 +200,13 @@ def _recall_sparse(
 
 def _recall_codes(
     dense: _PathRecall, sparse: _PathRecall, acl_dropped: int
-) -> list[DegradedReason]:
+) -> tuple[DegradedReason, ...]:
     """降级码的**顺序固定**：召回路 → ACL，重排码之后追加。
 
     固定顺序不是洁癖：`degraded` 会进响应元数据，两次同因故障必须给出同一个元组。
+    返回型也是元组而不是列表：它有两个消费点，其中一个（融合列）把它**原样**交给
+    `RetrievalResult.degraded`，另一条（重排列）才做拼接——交可变列表进去就是让「同一份留痕」
+    在不同列上一个是 list 一个是 tuple，而两者的等值判定在 dataclass 上不相等。
     """
     codes: list[DegradedReason] = []
     # 只写 `not usable` 不写 `failed or not usable`：`usable` 已是 `ran and not failed`，
@@ -176,26 +218,76 @@ def _recall_codes(
         codes.append(DegradedReason.SPARSE_UNAVAILABLE)
     if acl_dropped:
         codes.append(DegradedReason.ACL_DROPPED)
-    return codes
+    return tuple(codes)
 
 
-def retrieve(
+def _single_column(
+    stage: RetrievalStage,
+    path: _PathRecall,
+    cfg: RetrievalConfig,
+    visibility: ChunkVisibility,
+) -> RetrievalResult:
+    """只跑一路的那两列。
+
+    该路没跑成（挂了，或**没有向量所以压根没发 RPC**）时**报错**而不是交空集：空集会被
+    评测折成「这条问句在这一列召回 0」，而真实原因是「这一列量不了」。这与本模块立意那条
+    「基础设施故障不许伪装成内容缺失」是同一件事，只是这次的读者是报告而不是生成层。
+
+    另一路的计数留 0——那不是「跑了是 0」，读者靠 `stage` 分辨（`source` 分不出来，
+    它在单路列里仍是不带重排的那一档）。
+    """
+    if not path.usable:
+        raise RetrievalUnavailableError(
+            f"消融列 {stage.value} 的召回路没有读数：{cfg.collection}",
+            detail={
+                "collection": cfg.collection,
+                "stage": stage.value,
+                "path_ran": path.ran,
+            },
+        )
+    dense = stage is RetrievalStage.DENSE
+    return RetrievalResult(
+        visibility=visibility,
+        chunks=path.candidates[: cfg.rerank_top_n],
+        dense_hits=path.raw_hits if dense else 0,
+        sparse_hits=0 if dense else path.raw_hits,
+        acl_dropped=path.dropped,
+        # 只有收权那一码：这一列没走重排，给它一个重排降级码就是把「没做这一步」
+        # 写成「这一步坏了」（规矩 10：码不许互相顶替）
+        degraded=((DegradedReason.ACL_DROPPED,) if path.dropped else ()),
+        stage=stage,
+    )
+
+
+def retrieve_staged(
     client: object,
     query: RetrievalQuery,
     *,
+    stage: RetrievalStage,
     config: RetrievalConfig | None = None,
     reranker: Reranker | None = None,
 ) -> RetrievalResult:
-    """跑完整条检索链路。不修改 `query`，不读 `Settings`，不发第二次冗余 RPC。"""
+    """跑链路到 `stage` 为止。评测消融四列用；生产走 `retrieve`（= `RERANKED`）。
+
+    与 `retrieve` 共用同一批私有件（`_visibility_of` / `_recall_*` / `fuse` / `rerank_visible`），
+    所以「消融测的是生产那条链」不是一句注释而是结构事实。**不自建第二套检索**是这条入口
+    存在的唯一理由：另写一套的话，量到的永远是那套新的。
+
+    四列共享的东西刻意做到字面共享：同一份 `query`（同一个向量）、同一个 `config`
+    （同一个候选宽）、同一个截断（`rerank_top_n`）。四列之间只差「走完几段」，
+    否则比的就不是链路而是输入。
+    """
     cfg = config or RetrievalConfig()
     # 维度校验先于任何 RPC：一条注定无意义的排序不该先花掉两次往返
     _check_vector_dim(query, cfg)
     visibility = _visibility_of(query, cfg)
 
+    if stage in (RetrievalStage.DENSE, RetrievalStage.SPARSE):
+        runner = _recall_dense if stage is RetrievalStage.DENSE else _recall_sparse
+        return _single_column(stage, runner(client, query, visibility, cfg), cfg, visibility)
+
     dense = _recall_dense(client, query, visibility, cfg)
     sparse = _recall_sparse(client, query, visibility, cfg)
-    acl_dropped = dense.dropped + sparse.dropped
-
     attempted = [path for path in (dense, sparse) if path.ran]
     if attempted and all(path.failed for path in attempted):
         # 双路全挂：报错，不返回空集。空集会被上游读成「库里没有这篇内容」并触发拒答。
@@ -205,10 +297,25 @@ def retrieve(
         )
 
     fused = fuse(dense.candidates, sparse.candidates, rrf_k=cfg.rrf_k)
+    acl_dropped = dense.dropped + sparse.dropped
+    codes = _recall_codes(dense, sparse, acl_dropped)
+    if stage is RetrievalStage.FUSED:
+        # 不经过 `rerank_visible`：传 `reranker=None` 会发 `RERANK_UNAVAILABLE`，而判定表把任何
+        # 降级码读成「这一格换了尺子」。融合列的截断就是**截断**，不是一次失败的重排。
+        return RetrievalResult(
+            visibility=visibility,
+            chunks=tuple(fused[: cfg.rerank_top_n]),
+            dense_hits=dense.raw_hits,
+            sparse_hits=sparse.raw_hits,
+            fused_candidates=len(fused),
+            acl_dropped=acl_dropped,
+            degraded=codes,
+            stage=stage,
+        )
+
     ranked: RerankOutcome = rerank_visible(
         fused, query_text=query.text, reranker=reranker, top_n=cfg.rerank_top_n
     )
-
     return RetrievalResult(
         visibility=visibility,
         chunks=ranked.chunks,
@@ -216,8 +323,30 @@ def retrieve(
         sparse_hits=sparse.raw_hits,
         fused_candidates=len(fused),
         acl_dropped=acl_dropped,
-        degraded=(*_recall_codes(dense, sparse, acl_dropped), *ranked.degraded),
+        degraded=(*codes, *ranked.degraded),
+        stage=stage,
     )
 
 
-__all__ = ["RetrievalResult", "retrieve"]
+def retrieve(
+    client: object,
+    query: RetrievalQuery,
+    *,
+    config: RetrievalConfig | None = None,
+    reranker: Reranker | None = None,
+) -> RetrievalResult:
+    """跑完整条检索链路。不修改 `query`，不读 `Settings`，不发第二次冗余 RPC。
+
+    它就是消融表的最后一列（`RetrievalStage.RERANKED`）——生产入口与评测末列**同一个函数**，
+    所以「基线量的是线上那条链」不需要额外用例去维持，它在结构上成立。
+    """
+    return retrieve_staged(
+        client,
+        query,
+        stage=RetrievalStage.RERANKED,
+        config=config,
+        reranker=reranker,
+    )
+
+
+__all__ = ["STAGES", "RetrievalResult", "RetrievalStage", "retrieve", "retrieve_staged"]

@@ -33,6 +33,13 @@
    本入口只消费 `.refs`；`_validate_principal_refs` 判的是形状，**不判这个人是否真属于该主体**，
    那是 `principals_for_user` 的活。绕过它等于把可见性交给请求体，且全程零报错。
 
+**`build_text_query` 是公开的，而它只是 `retrieve_by_text` 的前四步**（2026-12-21 P8 第三轮）：
+检索消融要「一条查询向量、同一条链跑四段」，而 `retrieve_by_text` 是「一条向量、一次完整链路」。
+把装配那四步留在私有里，消融就只能重抄一遍（套档位、对账、校验入参、embed 失败退稀疏-only）——
+那等于给同一条链造第二个实现，之后改一处漏一处，而漏的那处**不报错**，表现是消融表里
+「dense 段有收益」实际是两处降级判据漂移。公开它而不是给 `retrieve_by_text` 加一个
+「只装配不检索」的旗标：旗标会把两个返回形状塞进一个函数，调用方仍要判 `if`。
+
 `kb_ids` / `exclude_document_ids` 在本入口规整成升序去重的正整数元组，`RetrievalQuery`
 那边只校验不规整——这里收的是请求体里的 id，提交顺序不由我们定，不排就会让「同一批库、
 不同顺序」变成一个 422，而那句「必须严格升序」对用户是无法执行的话。
@@ -133,8 +140,7 @@ def _reconcile(config: RetrievalConfig, embedder: Embedder) -> None:
         )
 
 
-def retrieve_by_text(
-    client: object,
+def build_text_query(
     *,
     embedder: Embedder,
     retry: RetryPolicy,
@@ -143,30 +149,22 @@ def retrieve_by_text(
     principal_view: PrincipalView,
     config: RetrievalConfig | None = None,
     profile: ModelProfile | None = None,
-    reranker: Reranker | None = None,
     kb_ids: Iterable[int] = (),
     exclude_document_ids: Iterable[int] = (),
     breaker: CircuitBreaker | None = None,
     sleeper: Callable[[float], None] = time.sleep,
     rng: Callable[[], float] = random.random,
     on_report: Callable[[BatchReport], None] | None = None,
-) -> RetrievalResult:
-    """一句话 → 检索结果。查询向量的产生与降级都收在这里。
+) -> tuple[RetrievalQuery, RetrievalConfig]:
+    """一句话 →（带向量的查询，**套完档位后**的配置）。不碰索引。
 
-    顺序是硬的：**套档位 → 对账 → 构造查询（校验用户输入）→ embed → retrieve**。
-    前三步都是「不花一次模型调用就能知道的错」，排在 embed 之前才兑现口径 1 那句
-    「装配错误不该先烧一次模型调用」。
-    把构造查询摆在 embed 之前，一份空问题、一个非正租户、一条脏主体串就不会先烧掉一次
-    embedding 调用再报错；把对账摆在两者之前，装配错误就不会因为「这个问题恰好不合法」
-    而被掩盖成入参问题。
+    为什么把这一半单独交出去：`retrieve_by_text` 是「embed 一次 + 检索一次」，而检索消融要
+    「embed 一次 + 同一条链跑四段」。在调用方重抄一遍装配（套档位、对账、校验入参、降级成
+    稀疏-only）就是给那条链造第二个实现——量到的差会先被读成链路的差。所以这里放的是
+    **同一个**装配，`retrieve_by_text` 也只是它的用户。
 
-    返回值里的 `visibility` 是下游回查引用的**唯一**凭据（口径 3）。
-
-    `profile` 是「这个知识库要几条」进入检索的**唯一**路径——今天只有 `rerank_top_n`，
-    `rerank_model` 不在这里消费（它活在传进来的 `reranker` 里，两处各读一次就有对不上的一天）。
-    不传是合法的（P5 评测与压测按全局默认跑），但生产读路径漏传**不报错**，表现是某个库把
-    最终条数调成 3 而线上仍交 5 条。因此装配点（P6 的 `/search`、`services/generation`）
-    必须显式传，别依赖默认值。
+    交回 `cfg` 而不是让调用方自己再 `from_settings` 一次：`profile` 是在本函数里套上去的，
+    调用方手里那份还没有 `rerank_top_n`。少这一个返回值，消融四列就会拿两套截断跑。
     """
     cfg = config or RetrievalConfig()
     if profile is not None:
@@ -203,6 +201,59 @@ def retrieve_by_text(
         vector = ()
 
     query = replace(base, vector=tuple(vector)) if vector else base
+    return query, cfg
+
+
+def retrieve_by_text(
+    client: object,
+    *,
+    embedder: Embedder,
+    retry: RetryPolicy,
+    text: str,
+    tenant_id: int,
+    principal_view: PrincipalView,
+    config: RetrievalConfig | None = None,
+    profile: ModelProfile | None = None,
+    reranker: Reranker | None = None,
+    kb_ids: Iterable[int] = (),
+    exclude_document_ids: Iterable[int] = (),
+    breaker: CircuitBreaker | None = None,
+    sleeper: Callable[[float], None] = time.sleep,
+    rng: Callable[[], float] = random.random,
+    on_report: Callable[[BatchReport], None] | None = None,
+) -> RetrievalResult:
+    """一句话 → 检索结果。查询向量的产生与降级都收在这里。
+
+    顺序是硬的：**套档位 → 对账 → 构造查询（校验用户输入）→ embed → retrieve**。
+    前三步都是「不花一次模型调用就能知道的错」，排在 embed 之前才兑现口径 1 那句
+    「装配错误不该先烧一次模型调用」。
+    把构造查询摆在 embed 之前，一份空问题、一个非正租户、一条脏主体串就不会先烧掉一次
+    embedding 调用再报错；把对账摆在两者之前，装配错误就不会因为「这个问题恰好不合法」
+    而被掩盖成入参问题。四步的实现在 `build_text_query` 里，本函数只补最后那一步。
+
+    返回值里的 `visibility` 是下游回查引用的**唯一**凭据（口径 3）。
+
+    `profile` 是「这个知识库要几条」进入检索的**唯一**路径——今天只有 `rerank_top_n`，
+    `rerank_model` 不在这里消费（它活在传进来的 `reranker` 里，两处各读一次就有对不上的一天）。
+    不传是合法的（P5 评测与压测按全局默认跑），但生产读路径漏传**不报错**，表现是某个库把
+    最终条数调成 3 而线上仍交 5 条。因此装配点（P6 的 `/search`、`services/generation`）
+    必须显式传，别依赖默认值。
+    """
+    query, cfg = build_text_query(
+        embedder=embedder,
+        retry=retry,
+        text=text,
+        tenant_id=tenant_id,
+        principal_view=principal_view,
+        config=config,
+        profile=profile,
+        kb_ids=kb_ids,
+        exclude_document_ids=exclude_document_ids,
+        breaker=breaker,
+        sleeper=sleeper,
+        rng=rng,
+        on_report=on_report,
+    )
     return retrieve(client, query, config=cfg, reranker=reranker)
 
 
@@ -229,4 +280,4 @@ def _positive_ids(ids: Iterable[int], what: str) -> tuple[int, ...]:
     return tuple(sorted(unique))
 
 
-__all__ = ["embed_query", "retrieve_by_text"]
+__all__ = ["build_text_query", "embed_query", "retrieve_by_text"]
