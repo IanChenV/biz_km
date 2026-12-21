@@ -1014,7 +1014,7 @@ PY
 
 **最终确认通（主树，`uv run pytest tests/test_progress_index.py
 tests/test_tools_probe_retrieval_baseline.py -q`）** → **128 passed in 89.42s**。
-它取代的是压缩前那通被中断的后台运行（落盘件 275 字节、无 summary 行，见 §3 末条）。
+它取代的是压缩前那通被中断的后台运行（落盘件 275 字节、无 summary 行，见 §3「最终确认通已经跑完」那条）。
 lint / format / mypy 三闸在本格件上全绿；全库基线数不取自主树（主树挂着另一族未提交改动），见上面那张三通表。
 
 **一枚意外入库的文件（只写路径与形状，不写值）**：`docs/progress/测试用户.md` 由 `e71f0ff`
@@ -1067,6 +1067,12 @@ HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
   summary 行——它是被中断的，而 `tail` 的退出码 0 让我一度读成「E=0 已确认」。**后台任务的退出码要读
   它自己的输出末尾**，不是读我查看它的那条命令。主树重跑两文件 → **128 passed in 89.42s**，
   这一条才是本格的最终读数。
+- **「本格已提交到 main」为假**：会话开头的状态快照写「Current branch: main」，而实测当前分支是
+  `feat/retrieval-discriminative-eval`，`main` 停在 8 枚之前。第一次 `git push origin main` 因此
+  把**不含本格的** `d254740 → 985d4d8` 推了上去，输出看起来像成功。**快照里的分支名不是现量**——
+  凡以「推到哪条分支」为轴的断言，判据是 `git rev-parse --abbrev-ref HEAD` 加 `git branch -vv`，
+  不是上下文头部那一段。合 main 用 `git branch -f`（快进且**不 checkout**）：主树工作区正挂着另一族
+  未提交改动，切分支会让它无处可去。
 
 ### 4. 任务 1 验收句的档位对账（欠三格 → 欠两格）
 
@@ -1089,6 +1095,6 @@ HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
 - **README / CLAUDE.md 里那几行数字仍无闸**（格 6 那条在册债未销）；本格新落的闸只管「册名 ↔ 索引」。
 - **泄漏处置已裁、轮换未验**：`git rm` 那一半随本格之后一发提交落地；**账号轮换 / 停用**是用户动作，
   本册**没有**任何读数证明它做过——在那之前「公开历史里那串值仍然可用」是当前的默认假设。
-  当前分支就是 `main`，故无合并动作；push 只等 `git rm` 那一发。
+  push 的通路是「`feat/retrieval-discriminative-eval` 快进 `main` 后推 `main`」（见 §3 末条）。
 - **主树另有未提交改动**（`src/kb/api/ops.py`、`src/kb/services/ops/`、`docs/api.md`、`router.py`、
   `breaker.py`、`guards.py` 及两份测试）：它们**不属本轮**，本格提交只 `git add` 自己那些路径。
