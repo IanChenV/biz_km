@@ -5,6 +5,11 @@
 `isKnown()` 多拒一个合法值，界面显示成「不认识」；多一个成员，则是一个后端永远不会下发的分支。
 两种都不会红，所以这一族必须由 Python 侧的闸读。
 
+**契约块里从此有两种形状**（2026-12-22，任务 2 第 ③ 格）：数组族（值域）与标量族
+（后端某个入参的**缺省值**）。加后者的理由不是「顺手」：`ChatPage.vue` 的档位控件要一个初始值，
+而「界面这一枚与后端那一枚同义」此前只是注释——后端把缺省翻向时前端静默不跟，类型仍完全合法，
+界面就会恒发与后端缺省相反的那一档。**值域对拍不覆盖缺省值**，所以那句话必须升成断言。
+
 **这发闸的存在前提**：`frontend/` 的源文件不在 `make lint` / `make type` / `make test` 三套
 Python 工具配置的射程内（那是刻意的，见 `docs/progress/p8-round1.md`
 「同源静态挂载与第一份前端产物的读数」第 5 槽），因此 `make test` 是它唯一的执行入口——
@@ -17,6 +22,7 @@ Python 工具配置的射程内（那是刻意的，见 `docs/progress/p8-round1
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 from enum import Enum
 from pathlib import Path
@@ -45,6 +51,12 @@ _ENTRY: Final[re.Pattern[str]] = re.compile(
 )
 #: 模板纪律的第二行：成员一律单引号、不带转义、逗号后一个空格。
 _MEMBER: Final[re.Pattern[str]] = re.compile(r"\A'([^'\\]*)'\Z")
+#: 模板纪律的第三种行：**标量**族 `export const <大写下划线> = '原样串' as const;`。
+#: 它必须带 `as const`——少了它 TS 侧推成 `string`，`ref<ChatMode>(DEFAULT_CHAT_MODE)`
+#: 会当场红，那是好事；但本闸要的不是编译过，是「这一枚与后端缺省同义」被读出来。
+_SCALAR: Final[re.Pattern[str]] = re.compile(
+    r"\Aexport const (?P<name>[A-Z][A-Z0-9_]*) = '(?P<value>[^'\\]*)' as const;$"
+)
 
 
 def _contract_text() -> str:
@@ -53,8 +65,8 @@ def _contract_text() -> str:
     return _ENUMS_TS.read_text(encoding="utf-8")
 
 
-def _parse_contract(text: str) -> dict[str, frozenset[str]]:
-    """按严格模板抽取契约块。任何**不合模板**的一行都抛错而不是跳过。
+def _split_contract(text: str) -> tuple[dict[str, frozenset[str]], dict[str, str]]:
+    """按严格模板把契约块拆成（数组族, 标量族）。任何**不合两种模板**的一行都抛错而不是跳过。
 
     「跳过不认识的行」会让闸失明的方式很具体：有人把某族改成多行数组或双引号，那一族就
     静默退出对拍，而摘要仍然全绿。所以这里宁可红。
@@ -66,12 +78,21 @@ def _parse_contract(text: str) -> dict[str, frozenset[str]]:
         raise AssertionError(msg)
 
     families: dict[str, frozenset[str]] = {}
+    scalars: dict[str, str] = {}
     for raw in text[start + len(_BEGIN) : end].splitlines():
         line = raw.strip()
         if not line or line.startswith(("//", "*", "/*")):
             continue
         match = _ENTRY.match(line)
         if match is None:
+            scalar = _SCALAR.match(line)
+            if scalar is not None:
+                name = scalar.group("name")
+                if name in scalars:
+                    msg = f"同名标量出现两次，后一份会静默顶掉前一份：{name}"
+                    raise AssertionError(msg)
+                scalars[name] = scalar.group("value")
+                continue
             msg = f"契约块里有不符合模板的一行（改格式等于让本闸失明）：{line[:80]}"
             raise AssertionError(msg)
         members: list[str] = []
@@ -89,7 +110,17 @@ def _parse_contract(text: str) -> dict[str, frozenset[str]]:
             msg = f"同名族出现两次，后一份会静默顶掉前一份：{name}"
             raise AssertionError(msg)
         families[name] = frozenset(members)
-    return families
+    # 这里**不查两名同集**：`_ENTRY` 要求 `= [`、`_SCALAR` 要求 `= '`，一行不可能同时命中两者，
+    # 所以那条判定没有执行者（格 10 那一课的反面：写了没人走的分支，六道闸全绿）。
+    return families, scalars
+
+
+def _parse_contract(text: str) -> dict[str, frozenset[str]]:
+    return _split_contract(text)[0]
+
+
+def _parse_scalars(text: str) -> dict[str, str]:
+    return _split_contract(text)[1]
 
 
 def _values(enum_cls: type[Enum]) -> frozenset[str]:
@@ -124,6 +155,19 @@ PYTHON_TRUTH: Final[dict[str, frozenset[str]]] = {
     # 「`db/models/enums.py` 每族要么镜像要么声明不消费」，而 `ChatMode` 根本不住在那份文件里。
     # 用 `get_args` 现量而不抄 `('fixed', 'agent')`：抄一份就是把本闸要挡的第二真值源写进判据。
     "CHAT_MODES": frozenset(get_args(chat.ChatMode)),
+}
+
+#: 契约块里的**标量**族：TS 名 → 后端那个入参此刻的缺省值（同样导入期现量，不抄字面串）。
+#: 为什么单开一张表而不是塞进 `PYTHON_TRUTH`：那张表的值域是 `frozenset[str]`，
+#: 且 `test_the_registered_families_are_exactly_the_ones_in_the_mirror` 判的是「族名集合双向相等」——
+#: 把一枚标量混进去，要么把它当成单元素集合（于是「后端加一档」与「后端改缺省」共用一条红话），
+#: 要么就得改那条完整性判定（一次改动污染二十条既有对拍的口径）。分表让两族各有自己的完整性判定。
+#:
+#: 真值源取**函数签名的默认值**而不是 `chat.CHAT_MODE_FIXED` 那枚常量：端点写的是
+#: `mode: Annotated[ChatMode, Body()] = CHAT_MODE_FIXED`，界面要对齐的是「不填时服务端按哪档跑」，
+#: 那是签名这一格。取常量会在有人把端点缺省改成另一枚常量时静默放行。
+PYTHON_SCALARS: Final[dict[str, str]] = {
+    "DEFAULT_CHAT_MODE": str(inspect.signature(chat.chat_stream).parameters["mode"].default),
 }
 
 #: 后端有、界面今天**不消费**的枚举族。空着的含义是「界面无需认识这些值」，
@@ -223,7 +267,11 @@ _SPECIAL_FAMILIES: Final[frozenset[str]] = frozenset({"BACKEND_ERROR_CODES"})
 
 
 def test_the_registered_families_are_exactly_the_ones_in_the_mirror() -> None:
-    """族名集合双向相等：镜像里多一族（后端改了没人登记）与少一族（闸表里挂着死条目）都红。"""
+    """族名集合双向相等：镜像里多一族（后端改了没人登记）与少一族（闸表里挂着死条目）都红。
+
+    这一发只管**数组族**；标量族由 `test_the_registered_scalars_are_exactly_the_ones_in_the_mirror`
+    管自己那一半，两张名单不共用一条判定（理由写在 `PYTHON_SCALARS` 上方）。
+    """
     mirrored = set(_parse_contract(_contract_text()))
 
     assert mirrored == set(PYTHON_TRUTH) | _SPECIAL_FAMILIES
@@ -238,6 +286,54 @@ def test_each_family_matches_the_backend_value_set(family: str) -> None:
     assert mirrored == truth, (
         f"{family} 漂移：镜像独有 {sorted(mirrored - truth)}，后端独有 {sorted(truth - mirrored)}"
     )
+
+
+def _check_scalar(text: str, name: str) -> None:
+    """标量族的判定**住在这里**，正反两路（真树与变异树）共用同一个函数。
+
+    反证里重抄一遍比较就会长成假牙齿：判定被改松（`==` 写成 `in`）时，反证照绿而正路也照绿。
+    与 `_check_pool` 同一条纪律（见 `tests/test_frontend_values_contract.py`）。
+    """
+    mirrored = _parse_scalars(text)
+    assert name in mirrored, f"契约块里没有标量 {name}——改名或删行要同批改这张表"
+    truth = PYTHON_SCALARS[name]
+
+    assert mirrored[name] == truth, (
+        f"{name} 漂移：镜像写 {mirrored[name]!r}，后端此刻的缺省是 {truth!r}"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(PYTHON_SCALARS))
+def test_each_scalar_default_matches_the_backend_default(name: str) -> None:
+    _check_scalar(_contract_text(), name)
+
+
+def test_the_registered_scalars_are_exactly_the_ones_in_the_mirror() -> None:
+    """标量族同样双向：镜像里多一枚（后端改了缺省而没人登记）与少一枚都红。
+
+    这一发存在的理由与数组族那条一致——只判「登记的都对」挡不住「有新项没进表」，
+    而缺省值漂掉恰恰是**新增一项**的形状（后端把默认翻向而界面停在旧值）。
+    """
+    mirrored = set(_parse_scalars(_contract_text()))
+
+    assert mirrored == set(PYTHON_SCALARS)
+
+
+def test_a_flipped_backend_default_would_actually_be_reported() -> None:
+    """牙齿：把镜像里的缺省改成另一档，判定必须点名它。
+
+    在内存里改（不落盘），锚点先数一遍命中——本仓量过「锚点命中三次」那一族
+    （`docs/progress/p8-round3.md` 格 8），`replace(..., 1)` 在重复命中时会静默改到第一处。
+    """
+    needle = "export const DEFAULT_CHAT_MODE = 'fixed' as const;"
+    original = _contract_text()
+    assert original.count(needle) == 1, f"变异锚点命中 {original.count(needle)} 次"
+    flipped = set(PYTHON_TRUTH["CHAT_MODES"]) - {PYTHON_SCALARS["DEFAULT_CHAT_MODE"]}
+    other = sorted(flipped)[0]
+    mutated = original.replace(needle, f"export const DEFAULT_CHAT_MODE = '{other}' as const;", 1)
+
+    with pytest.raises(AssertionError, match="DEFAULT_CHAT_MODE 漂移"):
+        _check_scalar(mutated, "DEFAULT_CHAT_MODE")
 
 
 def test_the_error_code_family_matches_the_app_error_subclasses() -> None:
@@ -295,6 +391,12 @@ def test_every_model_enum_is_either_mirrored_or_declared_unconsumed() -> None:
         "export const xRoles = ['a'] as const;",
         # 多行数组：模板要求一行，跨行就抽不到
         "export const X = [\n  'a',\n] as const;",
+        # 标量族的双引号（同一条「成员一律单引号」纪律，只是只有一个成员）
+        'export const X = "a" as const;',
+        # 标量族缺 `as const`：TS 侧推成 string，字面量身份就丢了
+        "export const X = 'a';",
+        # 标量族带类型标注：模板不认，于是那一行既不是数组也不是标量——必须红而不是被跳过
+        "export const X: Foo = 'a' as const;",
     ],
 )
 def test_the_parser_refuses_lines_off_the_template(sample: str) -> None:
@@ -302,6 +404,8 @@ def test_the_parser_refuses_lines_off_the_template(sample: str) -> None:
 
     没有这一发，「有人改了格式 → 那一族静默退出对拍 → 摘要全绿」就是本闸唯一没被挡的坏法，
     而它是代价最高的一种（其余几族对拍得再准，漂掉的那一族恰好没人看）。
+    加了标量族之后这一发更要紧：`_split_contract` 现在按两种模板依次试，
+    一种「看起来像标量但差一点」的写法若被静默放过，那枚缺省值就退出口径。
     """
     text = f"{_BEGIN}\n{sample}\n{_END}"
 

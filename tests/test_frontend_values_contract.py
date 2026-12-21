@@ -214,12 +214,9 @@ _STATUS_SET = re.compile(
 
 #: 「哪枚集合对拍哪个真值源」的唯一名单。键是 `frontend/src` 相对路径 + 常量名。
 SET_TRUTH: Final[dict[str, frozenset[str]]] = {
-    f"{_JOB_TONE}:RUNNING_STATUSES": _values(db_enums.JobStatus)
-    | _values(db_enums.VersionStatus),
-    f"{_JOB_TONE}:DONE_STATUSES": _values(db_enums.JobStatus)
-    | _values(db_enums.VersionStatus),
-    f"{_JOB_TONE}:DEAD_STATUSES": _values(db_enums.JobStatus)
-    | _values(db_enums.VersionStatus),
+    f"{_JOB_TONE}:RUNNING_STATUSES": _values(db_enums.JobStatus) | _values(db_enums.VersionStatus),
+    f"{_JOB_TONE}:DONE_STATUSES": _values(db_enums.JobStatus) | _values(db_enums.VersionStatus),
+    f"{_JOB_TONE}:DEAD_STATUSES": _values(db_enums.JobStatus) | _values(db_enums.VersionStatus),
     f"{_JOB_TONE}:IN_PROGRESS_STATUSES": _values(db_enums.JobStatus)
     | _values(db_enums.VersionStatus),
     # 管理面放行集的真值在服务端那枚常量上（`guards.py` 明写它被四枚闸共读），
@@ -343,17 +340,11 @@ DISPATCH_TRUTH: Final[dict[str, dict[str, frozenset[str]]]] = {
     "sse/frameParser.ts": {"case": frozenset(stream.FRAME_NAMES)},
     # `router.ts` 只在「这两枚说明服务端压根没答」那一支比码，故真值源是本机码。
     "router.ts": {"code": _LOCAL_CODES},
-    "features/documents/DocDetailPage.vue": {
-        "code": _backend_error_codes() | _HANDLER_CODES
-    },
-    "features/documents/AclPanel.vue": {
-        "code": _backend_error_codes() | _HANDLER_CODES
-    },
+    "features/documents/DocDetailPage.vue": {"code": _backend_error_codes() | _HANDLER_CODES},
+    "features/documents/AclPanel.vue": {"code": _backend_error_codes() | _HANDLER_CODES},
     # 历史消息那一族只比一枚码：404「这场对话读不到」与 200 空页「这场对话没有消息」必须分开渲染。
     # 其余码不在这里分派（编排把 `code` 原样交给页面显示排障话术，不分支）。
-    "features/qa/useQaMessages.ts": {
-        "code": _backend_error_codes() | _HANDLER_CODES
-    },
+    "features/qa/useQaMessages.ts": {"code": _backend_error_codes() | _HANDLER_CODES},
     # 工具账的窄读：那一处 `switch` 分派的不是错误码，而是 `audit_log.detail` 的**键名**，
     # 所以真值源是写侧那枚投影（`ToolTrace.as_detail()`），不是任何枚举——
     # 键集在 `docs/api.md` 的 `detail` 键表里也有一张，两处若分叉，先失守的是这一枚。
@@ -428,6 +419,18 @@ _INTERFACE = re.compile(
 #: 「必须有一个字面问号」，于是一整族静默读出空集。`test_the_probe_reads_what_it_claims_to_read`
 #: 的「每一枚点名项都有成员」正是挡这一发的：本闸第一版就写丢了它。
 _IFACE_MEMBER = re.compile(r"^  (?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P<optional>\?)?: ", re.MULTILINE)
+#: 同一件事的**宽**版本：连非导出声明一起数。它只服务
+#: `test_the_frame_probe_reads_what_it_claims_to_read` 那条「解析器不是瞎的」的判定——
+#: `_INTERFACE` 只认 `export interface`，于是「新写一枚非导出的载荷 interface」会静默绕开
+#: 完整性判定，而那句 docstring 若写「每一枚 interface」就是超售（2026-12-22 现量到）。
+#: 本文件不打算把它放宽到「连非导出一起对拍」：非导出声明不是线协议（见下表）。
+_IFACE_ANY = re.compile(r"^\s*(?:export )?interface (?P<name>[A-Za-z][A-Za-z0-9_]*)", re.MULTILINE)
+
+#: 分帧器里**非导出**的 interface：本机拼装的中间形状，不是后端下发的载荷，
+#: 故刻意不进 `FRAME_TRUTH`（射程本身由下面那发宽窄差集钉）。
+#: 它与 `FRAME_INTERFACES_NOT_PINNED` 的分工不同——那一表是「导出但无后端真值源」，
+#: 这一表是「根本不进解析射程」。空着的含义是「今天没有非导出声明」，由那一发完整性判定钉住。
+_IFACES_NOT_EXPORTED: Final[frozenset[str]] = frozenset({"ParsedBlock"})
 
 
 def _emitted_payload(frame: str) -> dict[str, object]:
@@ -542,7 +545,11 @@ def test_each_declared_frame_interface_is_the_emitted_key_set(name: str) -> None
 
 
 def _check_frame_registration(source: str) -> None:
-    """双向完整性（与译名表、状态集合同判据）：新声明一枚 interface 而未点名，当场红。"""
+    """双向完整性（与译名表、状态集合同判据）：新声明一枚 interface 而未点名，当场红。
+
+    射程是**导出**声明（`_INTERFACE` 只认 `export interface`）；非导出那几枚由
+    `test_the_frame_probe_reads_what_it_claims_to_read` 末尾的宽窄差集管，两发合起来才叫闭合。
+    """
     found = set(_frame_interfaces(source))
 
     assert found == set(FRAME_TRUTH) | FRAME_INTERFACES_NOT_PINNED, (
@@ -555,11 +562,97 @@ def test_the_frame_registration_covers_every_declared_interface() -> None:
     _check_frame_registration(_read(_FRAMES))
 
 
-def test_no_frame_interface_declares_the_same_key_twice() -> None:
-    """同名两格不报错，只让后一份静默顶掉前一份（与译名表那发同判据）。"""
-    for name, keys in _frame_interfaces(_read(_FRAMES)).items():
+def _check_frame_duplicates(source: str) -> None:
+    """一枚 interface 里同名两格 → 红。判定住这里，正反两路共用（与 `_check_pool` 同律）。
+
+    **立项前提 2026-12-22 被现量否证过一次**：本发第一版的 docstring 写「同名两格不报错，
+    只让后一份静默顶掉前一份」，那是对象字面量的行为（`{a: 1, a: 2}` 静默取后者）。
+    interface 里同名两格由 `vue-tsc` 报 **TS2300 Duplicate identifier**——本机 tsc 现量。
+    这一发于是**不是**「挡住一件 TS 挡不住的事」，而是**把那条 TS 纪律钉进 `make test` 的射程**
+    （`make frontend-build` 不在 `make test` 里，也不在 Python 工具链里——
+    见 `rules/web.md` 第一节）。
+    那句话必须按这个口径写：把它说成独有能力，下一次有人重构 TS 侧就会顺手删掉这一发。
+    """
+    for name, keys in _frame_interfaces(source).items():
         duplicates = {key for key in keys if keys.count(key) > 1}
         assert not duplicates, f"{name} 里 {sorted(duplicates)} 出现了不止一次"
+
+
+def test_no_frame_interface_declares_the_same_key_twice() -> None:
+    _check_frame_duplicates(_read(_FRAMES))
+
+
+# --- 五帧的载荷去哪了（帧名维度的完整性）----------------------------------------
+
+#: 帧名 → 钉住键集的 interface 名。`Citation` 不对应一枚帧名（它是 `done` 里的嵌套行），
+#: 所以它出现在 `FRAME_TRUTH` 而**不**出现在这张表里。
+FRAME_PAYLOAD_INTERFACES: Final[dict[str, str]] = {
+    "meta": "MetaFrame",
+    "done": "DoneFrame",
+    "error": "StreamErrorFrame",
+}
+#: 有载荷、但载荷是**内联断言**（`frameParser.ts:dispatch` 里那句
+#: `(payload as { text?: unknown }).text`），没有声明 interface，因此键集无人比对。
+#: 登记成「刻意如此」而不是漏了——与 `FRAME_INTERFACES_NOT_PINNED` 同一纪律（2026-12-22 补：
+#: 本族第一版只登记了 `FrameSink`，那是 interface 维度的完整性，帧名维度上 delta 是瞎的）。
+FRAME_PAYLOADS_INLINE: Final[frozenset[str]] = frozenset({"delta"})
+#: 无载荷帧：`encode_sse` 只发 `event: ping`，键集恒空，没有可比对的东西。
+FRAME_PAYLOADS_EMPTY: Final[frozenset[str]] = frozenset({"ping"})
+
+
+def _check_frame_payload_coverage(declared: set[str]) -> None:
+    """发射器每发一帧，本闸对它的载荷**要么比对、要么明写为什么不比对**。
+
+    挡的形状：后端加一帧 `tool`，前端在 `switch` 里补一个分支（于是 `_check_frames` 照绿），
+    但它的载荷一格都没比对过——帧名维度的完整性与 interface 维度的完整性不是同一件事。
+    """
+    covered = set(FRAME_PAYLOAD_INTERFACES) | FRAME_PAYLOADS_INLINE | FRAME_PAYLOADS_EMPTY
+
+    assert covered == declared, (
+        f"载荷口径不闭合：无口径 {sorted(declared - covered)}，"
+        f"已无此帧 {sorted(covered - declared)}"
+    )
+    # 指向的 interface 必须真在键集表里，否则这张表指着一枚已被删的声明而两发判定都绿。
+    dangling = sorted(set(FRAME_PAYLOAD_INTERFACES.values()) - set(FRAME_TRUTH))
+    assert not dangling, f"载荷表指向未进 `FRAME_TRUTH` 的 interface：{dangling}"
+
+
+def test_every_emitted_frame_has_a_payload_verdict_or_a_declared_gap() -> None:
+    _check_frame_payload_coverage(set(stream.FRAME_NAMES))
+
+
+# --- 「走了哪条链」那一格只许读服务端签发的那一枚 --------------------------------
+
+#: 界面里渲染**服务端签发链路**的每一处调用点（相对 src 的路径 → 必须逐字在场的表达式）。
+#: 为什么要有这一发：`FRAME_TRUTH` 钉的是键集，钉不住**界面读哪一格**——把
+#: `chatModeLabel(answer.meta.chain)` 改成回显页面的 `mode`，七道前端闸 + `vue-tsc` +
+#: `make test` 全绿，而这一格存在的全部理由（客户端自报不等于服务端事实）当场被破。
+#: 「写了新面而不登记 → 当场红」这一族此前只在 `test_frontend_form_gate.py` 那种
+#: 全仓扫描式黑名单上兑现过，这里是第一枚「读了另一格就红」的正向锚。
+#: 数量判**恰为一**（与 `tests/test_frontend_markdown_gate.py` 同律）：两枚说明有人加了
+#: 第二处渲染，零枚说明锚点已被顺手改掉——两者都不该静默。
+CHAIN_READ_SITES: Final[dict[str, str]] = {
+    "features/chat/AnswerDoneBlock.vue": "chatModeLabel(answer.meta.chain)",
+}
+
+
+def _check_chain_read_sites(source: str, relative: str) -> None:
+    anchor = CHAIN_READ_SITES[relative]
+    count = source.count(anchor)
+
+    assert count == 1, (
+        f"{relative} 里 `{anchor}` 命中 {count} 次（应为恰 1 次）："
+        "0 次是这一格改了读法，>1 次是多出一处渲染"
+    )
+    # 同一文件里绝不许出现「把页面选的档位画进回答元信息」的形状。
+    # 按调用式扫而不是按裸名扫：`mode` 这个词在别处另有含义（同 `password_length_issue` 那一课）。
+    echoed = re.findall(r"chatModeLabel\(\s*(?!answer\.meta\.chain)[\w.]+\s*\)", source)
+    assert not echoed, f"{relative} 用 {echoed} 渲染链路——那一格只许读服务端回的 `meta.chain`"
+
+
+def test_the_chain_cell_reads_the_server_issued_frame_field() -> None:
+    for relative in sorted(CHAIN_READ_SITES):
+        _check_chain_read_sites(_read(relative), relative)
 
 
 # --- 分帧器管了几种帧 ----------------------------------------------------------
@@ -570,9 +663,7 @@ def _handled_frames(source: str) -> set[str]:
 
     `meta` 在 `switch` 之前用 `if` 单独判（它是「恒首帧」那条纪律的兑现点），所以两处都读。
     """
-    return set(_CASE.findall(source)) | set(
-        re.findall(r"parsed\.event === '([a-z_]+)'", source)
-    )
+    return set(_CASE.findall(source)) | set(re.findall(r"parsed\.event === '([a-z_]+)'", source))
 
 
 def _check_frames(source: str) -> None:
@@ -652,7 +743,8 @@ def test_the_frame_probe_reads_what_it_claims_to_read() -> None:
     但 `_check_frame_registration` 的「已消失」那一半会把它误读成「前端删了载荷」——
     所以这里先证「读到的是全部声明，且每一枚点名项都有成员」。
     """
-    interfaces = _frame_interfaces(_read(_FRAMES))
+    source = _read(_FRAMES)
+    interfaces = _frame_interfaces(source)
     assert len(interfaces) == len(FRAME_TRUTH) + len(FRAME_INTERFACES_NOT_PINNED), (
         f"分帧器里解析出的 interface 与两张名单的并不上：{sorted(interfaces)}"
     )
@@ -660,6 +752,16 @@ def test_the_frame_probe_reads_what_it_claims_to_read() -> None:
         assert interfaces[name], f"{name} 一个成员都没读到：`_IFACE_MEMBER` 的缩进判据坏了"
     # 真值侧也不能是空集——它由发射器现量，空集意味着 `encode_sse` 交回了空对象。
     assert all(len(keys) > 0 for keys in FRAME_TRUTH.values()), "后端帧形读出空集"
+
+    # 射程本身也要量一次：宽窄两版解析的差集**恰等于**登记表里的非导出声明。
+    # 少了这一发，「`_INTERFACE` 只认 `export`」就是一句没写在 docstring 里的超售——
+    # 有人新写一枚非导出的载荷 interface，完整性判定与上面那条计数都会照绿（2026-12-22 现量：
+    # 本文件当时有 6 枚 interface 声明而闸只读到 5 枚，缺席那枚是 `ParsedBlock`）。
+    every = set(_IFACE_ANY.findall(source))
+    assert every - set(interfaces) == set(_IFACES_NOT_EXPORTED), (
+        f"非导出声明与登记表不符：只在源码 {sorted(every - set(interfaces))}，"
+        f"只在名单 {sorted(set(_IFACES_NOT_EXPORTED) - every)}"
+    )
 
 
 # --- 变异：证明这些断言有牙齿 ---------------------------------------------------
@@ -698,9 +800,7 @@ _MUTATIONS: Final[dict[str, tuple[str, str, str, Callable[[str], None]]]] = {
         "const RETRY_STATUSES: ReadonlySet<string> = new Set<string>(['retrying']);"
         "\nconst DONE_STATUSES:",
         # 完整性判定读的是**整棵树**，所以变异只换掉那一枚文件，其余按原样并进去。
-        lambda mutated: _check_set_registration(
-            {**_frontend_sources(), _JOB_TONE: mutated}
-        ),
+        lambda mutated: _check_set_registration({**_frontend_sources(), _JOB_TONE: mutated}),
     ),
     # 分派码打错一个字母：分派判定必须红。
     "typo_code": (
@@ -731,6 +831,38 @@ _MUTATIONS: Final[dict[str, tuple[str, str, str, Callable[[str], None]]]] = {
         "export interface BogusFrame {\n  zzz: string;\n}\n\nexport interface MetaFrame {",
         lambda mutated: _check_frame_registration(mutated),
     ),
+    # **反方向**：界面多抄一格而后端不发。上面那枚 `drop_a_frame_key` 证的是「后端在发而界面少抄」，
+    # 两支的症状不同（前者画成空白，后者读成 `undefined` 且永不报错），而相等判定本该同时抓住两者——
+    # 只证一支就是「比较被写成子集」时反证照样绿（本仓 2026-12-21 量过同族形状）。
+    "add_a_frame_key": (
+        _FRAMES,
+        "  acl_version: number;\n",
+        "  acl_version: number;\n  bogus_field: string;\n",
+        lambda mutated: _check_frame_keys(mutated, "MetaFrame"),
+    ),
+    # interface 里同名两格：重复判定必须红。立项前提已由 TS2300 改写，见 `_check_frame_duplicates`。
+    "duplicate_frame_key": (
+        _FRAMES,
+        "  session_id: number;\n",
+        "  session_id: number;\n  session_id: number;\n",
+        _check_frame_duplicates,
+    ),
+    # 把服务端签发的那一格换成回显页面选择：回显不变量必须红。
+    # 这一枚是本格最想要的牙齿——它是那一格存在的全部理由，而键集闸对它完全失明
+    # （键名一个都没变，变的只是**读哪一格**）。
+    "echo_client_mode": (
+        "features/chat/AnswerDoneBlock.vue",
+        "chatModeLabel(answer.meta.chain)",
+        "chatModeLabel(mode)",
+        lambda mutated: _check_chain_read_sites(mutated, "features/chat/AnswerDoneBlock.vue"),
+    ),
+    # 元信息那一格里出现第二处同族渲染：恰为一枚的数量判定必须红。
+    "second_chain_site": (
+        "features/chat/AnswerDoneBlock.vue",
+        "chatModeLabel(answer.meta.chain)",
+        "chatModeLabel(answer.meta.chain) / chatModeLabel(answer.meta.chain)",
+        lambda mutated: _check_chain_read_sites(mutated, "features/chat/AnswerDoneBlock.vue"),
+    ),
 }
 
 
@@ -744,7 +876,12 @@ def test_a_mutated_literal_would_actually_be_reported(name: str) -> None:
     """
     relative, needle, replacement, check = _MUTATIONS[name]
     original = _read(relative)
-    assert needle in original, f"变异锚点没命中：{name} / {needle!r}"
+    # 判**恰为一次**而不是「在场」：`replace(..., 1)` 在锚点重复命中时会静默改到第一处，
+    # 而第一处未必是判据点名要动的那一格——同族现量读数在 `docs/progress/p8-round3.md` 格 8
+    # （`docs/api.md` 的小节标题命中三次）。命中两次以上时这一发红，而不是给出一条假的牙齿证据。
+    assert original.count(needle) == 1, (
+        f"变异锚点命中 {original.count(needle)} 次，改不到判据那一格：{name} / {needle!r}"
+    )
     mutated = original.replace(needle, replacement, 1)
     assert mutated != original, f"{name} 改完逐字未变"
 
@@ -757,9 +894,13 @@ def test_the_mutations_are_not_no_ops() -> None:
 
     第三件是这一族的守恒项：若真判定本身已经红了，上面那发就退化成「红确实让红变红」，
     什么也不证。所以这里显式跑一遍未变异的判定，当场要求它们各自通过。
+    「锚点唯一」在这里也数一遍（而不是只数 `in`）：两发变异共用一枚锚点时，
+    第一处改完第二处就不在场了——那种形状下 `in` 会绿而判定早已改不动目标格。
     """
     for name, (relative, needle, replacement, check) in _MUTATIONS.items():
         source = _read(relative)
-        assert needle in source, f"{name} 的锚点在 {relative} 里读不到"
+        assert source.count(needle) == 1, (
+            f"{name} 的锚点在 {relative} 里命中 {source.count(needle)} 次"
+        )
         assert needle != replacement, f"{name} 的替换与原文一样，那是假反证"
         check(source)
