@@ -290,9 +290,15 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 **一条方向与猜测相反的壳侧事实进了本格**：`$code，`（变量紧跟全角逗号）炸的是 **UTF-8 locale**
 而**不是** C/POSIX（bash 3.2.57 现量），于是牙齿档自己红在日志文案上、`set -u` 终止脚本、
 `git checkout --` 漏跑、树留在脏状态——**下一通的「通过」于是建立在一个不相干的原因上**。
-判据形状从此带上「每通前后各打一次 `git status --short`」。六条未验项在册
-（美西镜像可达性、CI 空库首通 ≠ 本机有历史状态的 `kb_p7r3`、runner 的 bash 版本、
-本机无 `actionlint`、workflow 零闸读、不 push），逐条在 `docs/progress/p8-round3.md` 格 8 §4。
+判据形状从此带上「每通前后各打一次 `git status --short`」。
+**同日这格自己那条「不 push」的未验项被处置掉**（`main` 上已有 push，于是有了首通 runner
+读数：run 在 `f219a73` 上 completed/success，`frontend` / `backend` / `gate-teeth` 三枚 green、
+`integration-mysql` 按设计 skipped；判据 `gh run list --workflow ci --limit 10` → 恰一行）。
+**它兑现的正是路线图那句「CI 上有一个可分享的绿链接」**，而它 green 的是 `main` 那棵树——
+本分支 14 份 `src/` 与 `tests/` 改动不在上面。其余未验项逐条在册（**不写枚数**——本格刚把一枚划掉，
+写枚数就要为一次处置改一次；且没有任何闸读它）于 `docs/progress/p8-round3.md` 格 8 §4：
+美西镜像可达性、CI 空库首通 ≠ 本机有历史状态的 `kb_p7r3`（它今天**根本没跑**，是 skipped）、
+runner 的 bash 版本（首通只取结论层，未取日志）、本机无 `actionlint`、workflow 零闸读。
 
 **格 9（2026-12-21，任务 2 开册）交的是 RED 而不是实现**（本提交**零 `src/`**，唯一改动文件
 `tests/test_agent_flow_server.py`）：把任务 2 立项那三格坏行为（agent 档不流式、不读历史、
@@ -439,13 +445,18 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   传输超时兜——别把这一格读成「工具挂起已治好」。口径在 `rules/agent.md`（「不用 `ToolNode`」那条之后）
   与 `rules/model-access.md`（「模型失败控制只有一个入口」一节）。
 
-- **CI：定义在场，而 runner 至今零读数**（2026-12-21 P8 第三轮 格 8 落 `.github/workflows/ci.yml`）。
+- **CI：定义在场，`main` 上已有首通 green，而本分支的改动从未上 runner**（2026-12-21 P8 第三轮
+  格 8 落 `.github/workflows/ci.yml`；同日现量改口，原先本条写的是「runner 至今零读数」）。
   它跑的是四道既有门禁（lint / type / test / **frontend-build**）——**不是 README「测试与门禁」
   那五道**：`make fmt` 是就地改写文件的（其只读形态本机量出 17 份文件会被重排，整树格式化属
   独立裁决），`make test-cov` 的覆盖率从来没有判据。**别把「CI 绿」读成「五道绿」**。
   另有一枚常驻 `gate-teeth` 注入契约漂移断「某道闸必须红」（形状与四条纪律在 `rules/evaluation.md`
   「写 CI 侧的任何正对照都得照抄 teeth 档那四条纪律」那条）。路线图那句验收**「CI 上有一个可分享的
-  绿链接」今天未兑现**——它等的是 push（用户动作），不是代码。**且 workflow 文件本身不在任何闸的
+  绿链接」今天兑现了**（判据 `gh run list --workflow ci --limit 10` → 恰一行：run 在 `main` 的
+  `f219a73` 上 completed/success，四枚 job 里 `gate-teeth` 亦 green、`integration-mysql` 按设计
+  skipped）——**但它 green 的是那棵树，不是本分支**：workflow 的 `push` 只列 `main`
+  （判据 `grep -rn "branches:" .github/workflows/ci.yml` → 唯一命中），本分支虽已 push 而未开 PR，
+  所以格 9 / 格 10 的改动至今零 runner 读数。**且 workflow 文件本身不在任何闸的
   射程内**（判据 `grep -rn "\.github" tests/` → 0），所以「CI 与 Makefile 目标脱钩」只会红在
   runner 上而不会红在 `make test` 上。口径在 `rules/evaluation.md`（「CI 的射程与门控表是两把尺子」）
   与 `docs/progress/p8-round3.md` 格 8。
@@ -482,8 +493,15 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   "select version_num from kb_p7r3.alembic_version"'`（只回版本行，不打印口令）。
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   不在 `make test` 里。**「也没有 CI」那句从 2026-12-21 起要改口**：`.github/workflows/ci.yml`
-  已在场（四枚 job，含一枚常驻注入漂移的 `gate-teeth`），但它**从未在 runner 上跑过一次**
-  （本分支无 upstream、零 push）——所以对本条而言效力不变，只是从「没有 CI」变成「有 CI 而零读数」。
+  已在场（四枚 job，含一枚常驻注入漂移的 `gate-teeth`），且 `main` 上已有首通 green——
+  **其中 `frontend` 那一枚 green 覆盖的前端树与本交付树逐字相同**（判据
+  `git diff --name-only origin/main...HEAD` → 24 份里**零份**在 `frontend/` 下），
+  所以「`make frontend-build` 从未在他人机器上跑过」这句从今天起为假。
+  **而它对「界面只到替身级」这条结论一点没动**：runner 上跑的是 `vue-tsc` + `vite build`，
+  不执行替身、不起页面，四道对拍闸仍是读源码文本型。首通 green 的另一半仍要限定：
+  `src/` 与 `tests/` 有 14 份差异不在那棵树上（判据
+  `git diff --name-only origin/main...HEAD -- src/ tests/ | wc -l`，两半各 7 份），
+  所以格 9 的 RED 与格 10 的接线从未被 runner 验过。
   **另有一层比「没跑」更硬**：没有任何闸读 workflow 文件本身（判据 `grep -rn "\.github" tests/` → 0），
   所以「CI 与 Makefile 目标脱钩」只会红在 runner 上而不会红在 `make test` 上。
   判据住在 `rules/web.md`（产物 `sources` 差集那一族），

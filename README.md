@@ -723,8 +723,11 @@ frontend/
 
 `frontend/dist` 与 `node_modules` 不入库（`.gitignore` 里含 `frontend/.vite/`）。
 **前端自己的门只有 `make frontend-build`，而它不在 `make test` 里**（CI 定义自 2026-12-21 在场：
-`.github/workflows/ci.yml` 有一枚 frontend job 跑 `npm ci` + 这道门，**但它从未在 runner 上跑过一次**，
-所以这句在通路上线这一格上效力不变），所以「绿」不等于通路上线：
+`.github/workflows/ci.yml` 有一枚 frontend job 跑 `npm ci` + 这道门，且它已在 runner 上 green 过一次
+（判据 `gh run list --workflow ci --limit 10` → 恰一行；那通跑在 `main` 的树上，而 `frontend/`
+与当前交付树逐字相同——判据 `git diff --name-only HEAD origin/main -- frontend/` → 空），
+**但 green 的是类型检查与构建，不是通路**：runner 不执行页面、不起后端，所以这句在通路上线这一格
+上效力不变），所以「绿」不等于通路上线：
 `vue-tsc` 按项目文件类型检查、不看导入图，`AntDesignVueResolver` 对认不出的 `a-xxx` 标签既不登记也不报错
 （两条都是 2026-12-18 实测）。四道对拍闸与「产物 `sources` 差集」那族判据在 `.claude/rules/web.md`。
 
@@ -776,7 +779,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认源指向国内镜像，代价写在 `pyproject.toml` 注释与下面「已知坑」 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}`；`python-multipart` 是直接依赖 |
-| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`；CI 定义 2026-12-21 起在场而 runner 零读数。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
+| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`；CI 定义 2026-12-21 起在场，且那枚 frontend job 同日已在 runner 上 green 过一次（跑的是 `main` 的树）。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
 | 关系库 | MySQL 8.4 + SQLAlchemy 2 + Alembic | 唯一真相源；排序规则全库 `utf8mb4_0900_ai_ci`（折叠大小写与重音）；容器显式钉 `--default-time-zone=+00:00` |
 | 向量库 | Milvus 服务端 / 本机 Milvus Lite | 派生索引；服务端 tag 需 ≥2.6；写后立读有约 0.2s 窗口（实测区间在 `.claude/rules/vectorstore.md`），所以每次 `query` 显式 `Strong`；Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
@@ -840,7 +843,7 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
 | P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
-| P8 | **自建 Web 界面**（机器人入口已取消） | **三册都在册**（前两轮册内仍有未勾项）：同源静态挂载 + Vue 八面已交付到替身级，真浏览器与真进程栈读数仍欠。**第三轮 2026-12-20 开册，到 2026-12-21 已交到格 10**（判据 `grep -c "^## 格" docs/progress/p8-round3.md` → 10）：格 1~7 交完路线图四·**任务 1**「把检索评测从回归哨兵升级成分辨力表」并整轮收口（**第一组有分辨力的真读数在这里**，「四指标全 1.0」被当场判成无结论）；格 8 交 CI 定义与常驻的「闸必须红」牙齿档（runner 上零读数，等 push）；格 9 是任务 2 的开册 RED（在真栈上量出，并量到那一档还有第五种前置）；格 10 交任务 4（工具级熔断接进 HTTP 装配点）。**注意格号是登记序而不是任何一本任务的步骤序**。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19）；**阶段 2 自 2026-12-19 开册已交到格 8**（判据 `grep -n "^## 格" docs/progress/p8-round2.md`——**枚数 12 而最后一格叫格 8**——格 4 与格 5 各是一枚父格抬头 + A、B 两格；
+| P8 | **自建 Web 界面**（机器人入口已取消） | **三册都在册**（前两轮册内仍有未勾项）：同源静态挂载 + Vue 八面已交付到替身级，真浏览器与真进程栈读数仍欠。**第三轮 2026-12-20 开册，到 2026-12-21 已交到格 10**（判据 `grep -c "^## 格" docs/progress/p8-round3.md` → 10）：格 1~7 交完路线图四·**任务 1**「把检索评测从回归哨兵升级成分辨力表」并整轮收口（**第一组有分辨力的真读数在这里**，「四指标全 1.0」被当场判成无结论）；格 8 交 CI 定义与常驻的「闸必须红」牙齿档（同日 push 后 `main` 上已有首通 completed/success，但本分支的改动至今未上 runner）；格 9 是任务 2 的开册 RED（在真栈上量出，并量到那一档还有第五种前置）；格 10 交任务 4（工具级熔断接进 HTTP 装配点）。**注意格号是登记序而不是任何一本任务的步骤序**。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19）；**阶段 2 自 2026-12-19 开册已交到格 8**（判据 `grep -n "^## 格" docs/progress/p8-round2.md`——**枚数 12 而最后一格叫格 8**——格 4 与格 5 各是一枚父格抬头 + A、B 两格；
 格 1-2 工具尝试段的失败控制与接线，真上游那一档零覆盖；格 3 MCP stdio 通路，只到进程级且零生产调用方；
 格 4-5 审计账的读端与界面，从此「今天写了没人看得见」有界面而验收仍只到替身级；格 6 把那两枚读端
 在真 MySQL 8.4 上跑通；格 7 交演示资产（真截图 + 录屏 + 真答案流，零断言无门禁）；
@@ -873,8 +876,10 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 `FAILED` 行点名那枚用例」——不是「非零」，因为收集错误也非零而那条路径压根没跑到断言。
 真库那一族（`*_mysql.py`，判据 `ls tests/test_*_mysql.py | wc -l`）走**定时 + 手动**，
 `*_server.py` 那一族**刻意不跑**（它的前置是四样齐，造假前置会让闸红得没有信息量）。
-**而 CI 自己今天零读数**：它从未在 runner 上跑过一次（推送是用户动作），
-且没有任何闸读 workflow 文件（判据 `grep -rn "\.github" tests/` → 0），
+**CI 自己已有首通 runner 读数**（2026-12-21 现量：run 在 `main` 的 `f219a73` 上 completed/success，
+`frontend` / `backend` / `gate-teeth` 三枚 green、`integration-mysql` 按设计 skipped；判据
+`gh run list --workflow ci --limit 10` → 恰一行。**它是四道门禁 green，不是本文上面说的五道**）。
+**但这条在册债没变**：没有任何闸读 workflow 文件（判据 `grep -rn "\.github" tests/` → 0），
 所以「CI 与 Makefile 目标脱钩」只会红在 runner 上，不会红在 `make test` 上。
 
 默认路径里有**三层**证据，别混成一层：纯 SQLite + 假替身（全跑）、本机 Milvus Lite

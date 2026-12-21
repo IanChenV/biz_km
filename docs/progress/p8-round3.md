@@ -1219,10 +1219,39 @@ HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
   只会红在 runner 上，不会红在 `make test` 上——这与「活文档零闸读」是同一族在册债。
   **本格只做了一半**：`.claude/rules/evaluation.md` 的 `paths:` 已纳入 `.github/workflows/**`
   （改 workflow 会带回口径），但**口径不等于强制力**——那一族仍零执行闸。
-- **路线图 §8 那句「CI 首通必须包含一发正对照」今天只到本机预演级**：三处漂移 + 两枚反向对照
-  都有读数，但跑的是 macOS 的 bash 3.2 与本机依赖树，不是 runner。**别把它写成「首通已过」**。
-- **§9 的「可分享的绿链接」仍未兑现**，等的是 push（用户动作，本分支无 upstream）；
-  本分支现比 `main` 领先四发（判据 `git log --oneline main..HEAD | wc -l`）。
+- **路线图 §8 那句「CI 首通必须包含一发正对照」：首通已过 runner（2026-12-21 同日改口）**。
+  原先这句是「只到本机预演级——跑的是 macOS 的 bash 3.2 与本机依赖树，不是 runner，
+  **别把它写成「首通已过」**」；而 `main` 上那一通 `gate-teeth` **success**（43s），
+  所以「首通已过」从今天起为真，且它**同时**给出一条本机预演没给的事实：
+  注入三处 + 两枚反向对照在 runner 的 shell 与依赖树上没有复现本机那发 `$code，` 炸点。
+  **限定三句**：① 它是 `f219a73` 那棵树的首通，不含格 9 / 格 10 的改动；② 本次只取了
+  `gh run view --json jobs` 的**结论层**（success / 起止时刻），**没取逐行日志**，
+  所以「三处注入各自红在哪枚用例」这一层在 runner 上仍未读数——按本机预演写下的四条纪律，
+  green 应当意味着三处都咬住，但那是**按设计推**而不是按日志读；③ teeth 档 green 只说
+  「注入的漂移确实让那道闸红了且被流水线判为成功」，**不说**那三道闸本身是对的
+  （本机预演量到的「牙齿档自己会红在日志文案上」就是这类形状）。
+- **§9 的「可分享的绿链接」已兑现（2026-12-21 同日改口，本条是 canonical 读数）**：
+  全仓至今**只有一通** runner 读数（判据
+  `gh run list --workflow ci --limit 10` → 1 行；走系统代理，端口现取 `scutil --proxy`）：
+  run `50779790215`，workflow `ci`，event `push`，分支 **`main`**，head SHA `f219a73`，
+  **completed / success**，2026-12-21T10:24:15Z → 10:31:27Z（7m12s），
+  链接 `https://github.com/IanChenV/biz_km/actions/runs/50779790215`。四枚 job 逐个读数（判据
+  `gh run view 50779790215 --json jobs`）：`frontend` success（28s）、`backend` success（6m17s）、
+  `gate-teeth` success（43s，排在 backend 之后）、`integration-mysql` **skipped**（显示名首段是
+  `integration`；**键与显示名不同名**，按名字 `gh run list` 出来的那一列与按 `jobs[].name` 取到的
+  都不是 yaml 里那个键）。它是**没跑而不是跑红**——上面「`integration-mysql` 首通零读数」那条
+  的前置今天仍没到（cron 是每周二 03:37，这通是 push 触的）。
+  **三个限定，缺任何一个这句都会读成「CI 已验本分支」**：
+  ① 那通跑的树是 `f219a73`，**不含本册格 9 与格 10 的任何改动**（格 10 的 `feat:` / `test:` /
+  文档闭环四发从未上 runner）；② 本分支 `feat/retrieval-discriminative-eval` 已 push 并设
+  upstream，**而这次 push 没有触发任何 run**——workflow 的 `push` 只列 `main`（判据
+  `grep -rn "branches:" .github/workflows/ci.yml` → 全文件唯一命中 `branches: [main]`），
+  且尚未开 PR，
+  所以 `pull_request` 那一支也没走到；③ green 的是**四道门禁 + teeth**，不是 README 说的五道
+  （`make fmt` 与 `make test-cov` 不在其上），且它不覆盖真库那一档。
+  **同族第一条本机预演的读数没在 runner 上复现**：`gate-teeth` 在 runner 上 **success**，
+  而本机那发红在 `$code，` 的 UTF-8 locale 炸点上——**这不等于 runner 的 bash 版本已量到**
+  （本次只取结论，未取日志；`bash --version` 那一格仍零读数，仍按未验在册）。
 - **`make fmt` 那 17 份未处置**，且「其中几份属 ruff 版本漂移新判」这个分解没量过——
   想清这格要先回答的是**钉版还是整树格式化**，两者都是一次性裁决，不在本格射程。
 
@@ -1698,4 +1727,10 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
 - **skip 32 那一格自此有了半句归因，但仍不点名**：同一棵树的**不带** `--cov`（111 warnings）
   与**带** `--cov`（191 warnings）两通里 `32 skipped` 逐字相同 ⇒ 与格 7 那通 31 的差额
   **不来自 `--cov`，来自树**。真点名要逐文件看 skip 来源，本格未做，**仍按未归因登记**。
-- **未 push**：分支无 upstream，push 是用户动作；`.github/workflows/ci.yml` 至今零 runner 读数。
+- **本格的改动至今零 runner 读数**（2026-12-21 同日改口，原先这条写的是「未 push」）：
+  本分支已 push 且设了 upstream（判据 `git rev-parse --abbrev-ref @{u}`），但 workflow 的 `push`
+  只列 `main`，**所以这次 push 没触发任何 run**；格 10 的 `feat:` / `test:` / 两枚 `docs:`
+  从未在他人机器上跑过。首通 runner 读数的逐条数值、判据与三个限定按「路径 + 小节」记在
+  **本册格 8 §4 那条「§9 的「可分享的绿链接」已兑现」**（一处真值，别在本格重抄一遍数字）。
+  要拿到覆盖本批改动的 runner 读数，出路是开 PR（`pull_request` 那一支）或手动
+  `workflow_dispatch`，两者都是用户动作。
