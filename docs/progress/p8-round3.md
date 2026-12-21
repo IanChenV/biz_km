@@ -1774,7 +1774,8 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
   `_assert_ran_to_completion`（只判首尾与「无 `error`」）。
 - `tests/test_api_agent_mysql.py`：两处同族帧序断言放宽成首尾（真库那一族的承重格是「另一根连接
   读得到那五行」与「审计随答案回滚」，不是 delta 枚数）。
-- **明确不动**：`tests/test_agent_flow_server.py`（格 9 已在真栈侧翻过；它第 687 行那枚
+- **明确不动**：`tests/test_agent_flow_server.py`（格 9 已在真栈侧翻过；它
+  `test_an_outsider_running_the_tool_loop_still_gets_no_evidence` 里那枚
   `("meta", "done")` 钉的是**话术类拒答**那一发，恒零 delta 是 `rules/generation.md` 那条不变式，
   接线后仍为真——留着它比翻向更有价值，它是两档共同成立的那条锚）；`src/` 全体；`frontend/` 全体。
 
@@ -1812,9 +1813,19 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
    所以 `meta` 帧加键改键**六道闸全绿**，本格那两枚「恰等于五枚」是全仓唯一守卫——
    而它在今天之前压根不存在（原锚只有固定档那一发断过四键）。写成在册欠账而不是顺手补完：
    `meta` 的对外形状不进机器对拍，属独立一格。
-2. **「前端那四道对拍闸会抓到 `MetaFrame` 少一个键」——不抓。** 本提交没动 `frontend/`，
+   **这一句的「没有闸」到 2026-12-22 只对外形的一半成立**：格 12 给帧载荷补了键集对拍
+   （`FRAME_TRUTH`），但那是**前端 interface ↔ 发射器产物**那一半；Python 侧 `meta` 的键集仍然
+   只有本格那两枚「恰等于五枚」在守。判据：`grep -c "meta" tests/test_api_docs.py` → **5**，
+   其中**没有一枚是键集断言**（三处注释、一处 `Base.metadata`、一处 `error_envelope(meta={})`），
+   而该文件自己在 `_live_data_fields` 上方就登记着「本文件从不比对 `meta` 帧的键集」——
+   那句是 2026-12-21 现量写的，今天复跑仍然为真。
+2. **「前端那四道对拍闸会抓到 `MetaFrame` 少一个键」——当时不抓。** 本提交没动 `frontend/`，
    全库仍 6831 passed。这是 `rules/web.md` 那句「四道闸全是读源码文本型」第一次在同一批改动上
    给出**正对照**：它们拍帧名五只，不拍任何一帧的键集。
+   **这一句 2026-12-22 起要按格 12 改口**：第四道对拍闸（`tests/test_frontend_values_contract.py`）
+   从此多了一族键集对拍，而它抓到的第一发正是本条说它抓不到的那一枚（`MetaFrame` 少 `chain`）。
+   本条不删——它记的是「当时的射程」，而「读源码文本型、不执行替身、不起页面」那句对它
+   新长的这一族同样成立：**键集拍得住，值拍不住**（`chain` 里装错一档，闸照绿）。
 3. **「三枚不对称锚翻完就齐了」——翻完是 5 枚改动 + 2 枚新增。** 路线图那句只点名三枚，
    实际连带两处同族帧序断言（breaker 与 mysql 各两处）与两处键集断言（`test_api_stream.py`、
    `test_api_chat.py`）。**判据**：`grep -rn '"meta", "done"' tests/` 翻向前列 6 处、翻完剩 **3 处**
@@ -1970,6 +1981,11 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
 4. **`meta` 键集全仓仍无任何闸在守这件事，GREEN 没有改变它**（RED §3 第 1 条原样在册）：
    本批把 `chain` 加进 `meta` 帧后 `make test` 一字不红，正是因为没有闸——那两枚「恰等于五枚」
    仍是全仓唯一守卫。
+   **这句 2026-12-22 起作废一半**：`tests/` 侧那两枚仍是 Python 侧唯一守卫，但**界面那一半**
+   从今天起有闸（格 12 的 `FRAME_TRUTH` 把四枚帧载荷的键集钉到发射器产物上）。
+   方向要写清：键集判的是**相等**而不是子集，所以「前端抄漏一格」与「后端多发一格」两侧都会红
+   （与译名表 `_check_pool` 同一条纪律，理由在那份文件头）。它挡不住的是**值**——
+   `chain` 恒发 `"fixed"` 而 interface 里那格名字没变，闸照绿。
 
 #### 5.5 未验 / 在册（别读成已验）
 
@@ -1977,12 +1993,269 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
   真 Milvus standalone、真上游、真浏览器三档零读数（规矩 24）。格 9 那条**第五样前置**
   （这条库上没有第二个常驻 worker）仍未收口，8010 与演示环境用户明令不碰，
   所以「agent 档在产品面上可达」今天有的是**契约 + 替身级两档**，不是产品面读数。
-- **前端至今零改动**（任务 2 第 ③ 格未开）：`MetaFrame` 没有 `chain`、请求体没有 `mode`、
-  界面上没有档位切换控件，所以「实际走了哪条链」今天**只有 `curl` 看得到**。
-  `make test` 全绿对前端零证据力（没有一行读到 `.vue`）。
+- **本格交付时前端零改动**（任务 2 第 ③ 格未开）：`MetaFrame` 没有 `chain`、请求体没有 `mode`、
+  界面上没有档位切换控件，所以「实际走了哪条链」当时**只有 `curl` 看得到**。
+  **这一句 2026-12-22 起为假，见格 12**：三样都补上了，且它不是「顺手补完」而是本格的在册欠账
+  （§5.4 第 4 条那条）。末句仍然成立且更重要——`make test` 全绿对前端零证据力（没有一行读到
+  `.vue`），格 12 换上的替代证据是**七道前端闸 + `vue-tsc`**，它们全是读源码文本型，
+  不执行替身也不起页面。
 - **`--cov` 基线未在本批重跑**：它必须跑在独占干净树上（规矩 24），属整轮收口那一格。
   本批 6 份 `src/` 里最可能落进 missing 的是 `toolcall.py` 那两枚 `ValueError` 支与
   `graph.py` 的 docstring-only 改动（后者零新支，前者有正负用例——**这是预测，不是读数**）。
 - **`test_api_agent_mysql.py` 的真库档本批未重跑**（改动只有注释折行）；
   `tests/test_agent_flow_server.py` 那族真栈档同样未跑，前置与上面第一条相同。
 - 313.51s / 72 passed / 58 passed 都是现量，不是常数也不是身份（规矩 24）。
+
+---
+
+## 格 12 · 任务 2 第 ③ 格：把档位切到界面上，代价是量到「一枚正则少一个量词，整族静默读出空集」（2026-12-22，任务 2 实现步骤第 ③ 步）
+
+格 11 交完 agent 档的接线（`f2aa192`）并在 §5.5 留了一句「前端至今零改动」；本格把那句话说完，
+同时兑掉格 11 §5.4 第 4 条那笔在册欠账（`meta` 的键集全仓没有闸）。**两枚提交**：
+`4119827` 是 `test:`（两枚闸文件，零 `src/` 零 `frontend/`，七发红着进册），
+`168775e` 是 `feat:`（七份前端源文件，零 `src/` 零 `tests/`）。
+
+### 1. 交付清单（文件级）
+
+闸半边（`4119827`）：
+
+- `tests/test_frontend_contract.py`：`PYTHON_TRUTH` 补 `CHAT_MODES`。真值源是
+  `api/chat.py:ChatMode` 一枚 `Literal` 而不是枚举，故与 `SSE_FRAME_NAMES` 同属「非枚举的真值源」，
+  按 `get_args()` 现量而不抄字面串；它**不进** `_truth_classes()`——那张表只服务
+  「`db/models/enums.py` 每族要么镜像要么声明不消费」，而 `ChatMode` 不住在那份文件里。
+- `tests/test_frontend_values_contract.py`：新立**帧载荷那一族**（`FRAME_TRUTH` 四枚 interface ↔
+  `encode_sse` 产物拆出的键集，导入期现量）、`FRAME_INTERFACES_NOT_PINNED`
+  （`FrameSink` 全是方法，`_IFACE_MEMBER` 结构上读不到成员——登记成「不钉」而不是漏了）、
+  双向完整性一发、重复键一发、帧探针非空独立一发；`POOL_TRUTH` 补 `CHAT_MODE_LABELS`；
+  `_MUTATIONS` 补 `drop_a_frame_key` 与 `unregistered_frame` 两件。
+  模块头同时删掉了自己那句枚数（第一版在「这些清单是哪几族」上写死过一个数，当天就比
+  `POOL_TRUTH` 少几条）。
+
+前端半边（`168775e`），按「谁把值递给谁」排：
+
+- `frontend/src/api/enums.ts`：契约块内新增 `CHAT_MODES`，块外派生 `ChatMode` 类型。
+  头注第 1 行从「后端枚举 value 的手抄镜像」改口为「后端下发取值的手抄镜像」——
+  这一族与 `SSE_FRAME_NAMES` 都不是枚举，那句原话在同文件里已经数错了两次。
+- `frontend/src/sse/frameParser.ts`：`MetaFrame` 补 `chain`，类型**故意标 `string` 而不是联合**
+  （与 `DoneFrame.role` 同一条纪律：帧里的枚举值按原样收，收窄等于假设后端永不下发名单外档位，
+  而那个假设破了症状是 TS 编译期炸而不是界面上说错话）。
+- `frontend/src/sse/chatStream.ts`：`ChatRunPayload.mode` **必填**；请求体补 `mode`，
+  次序与端点形参一致；头注从「请求三格」改口为「请求四格」并写下 `mode` 与 `meta.chain` 的分工。
+- `frontend/src/shared/labels.ts`：`CHAT_MODE_LABELS` 两档 + `chatModeLabel`。入参标 `string`
+  而非可空——`meta_frame` 的 `chain: str` 是必填参数，这里留可空就是留一条「服务端没写也说得出」的通路。
+- `frontend/src/features/chat/useChatRun.ts`：`ChatRunOptions.mode()` 是**取值函数**而不是快照
+  （composable 在页面装配时就建好，档位是用户随时会切的），`ask()` 每问现取。
+  同批改掉一处假话：头注第 1 条原写「**没有会话读端**……刷新即失忆是**服务端现状**」——
+  `GET /v1/qa-sessions` 两枚读端自 2026-12-18 就在路由树里，那句从写下那天起就晚了一天。
+  现在说的是「本状态机不接会话读端」，指向这一页而不是后端。
+- `frontend/src/features/chat/ChatPage.vue`：档位控件（`a-select`，选项由 `CHAT_MODES.map()` 派生），
+  默认 `fixed` 与后端那一格的默认值同义而不是「界面替后端选了保守档」；头注从三条判定补到四条，
+  写清档位是逐请求的、发送后改它不动正在流的那一轮。
+- `frontend/src/features/chat/AnswerDoneBlock.vue`：元信息格首格画 `chatModeLabel(answer.meta.chain)`，
+  注释明写它读的是服务端事实。
+
+### 2. 判据与现量（每条都跑过，每通前后各打一次 `git status --short`）
+
+**RED 那通的树 = `f2aa192` + 未提交的两枚闸文件**（2026-12-21）：
+`uv run pytest tests/test_frontend_contract.py tests/test_frontend_values_contract.py -q`
+→ **7 failed / 74 passed / 5.87s**。逐条 = 镜像族 2（族集合与真值表不等）、译名族 2、
+帧族 `MetaFrame` 1（红话「界面独有 []，后端独有 ['chain']」）、探针非空 1
+（`assert 16 == 17`）、变异三件前置 1（真判定本身就红）。
+
+**GREEN 与全链路（2026-12-22，树 = `4119827` + 未提交的七份前端源文件）**：
+
+- 同一条命令 → **81 passed**（七发全收敛，含 `MetaFrame` 那发红话的反面）。
+- 七道前端闸全族 `uv run pytest tests/test_frontend_*.py -q` → **165 passed**。
+- 全库 `make test` → **6852 passed / 32 skipped / 111 warnings / 410.67s**。
+  与格 11 §5.2 那通（`d793d6a` + 未提交 GREEN = `f2aa192` 的内容，6841 passed / 32 skipped /
+  111 warnings）对账，差额 **+11 逐字落在本批两枚闸文件上**：判据是开一枚 `f2aa192` 的临时工作区
+  （`git worktree add /tmp/km-base f2aa192`，跑完 `git worktree remove`）后同一命令两侧取数——
+  那边 `--collect-only -q` → **70 tests collected**，本树 → **81**。分解：帧族参数化 4 +
+  完整性 1 + 重复键 1 + 帧探针 1 + 变异参数化 2 + 镜像族参数化 1 + 译名族参数化 1 = 11。
+  **skipped 与 warnings 一字未动**，且没有一枚既有用例被带红。
+- `make frontend-build`（`vue-tsc --noEmit -p tsconfig.app.json` + `vite build`）绿，
+  且 `frontend/components.d.ts` **一字未改**——新控件复用已在册的 `a-select` 走 `:options`，
+  没有引入新标签。这一点是刻意的设计约束：`AntDesignVueResolver` 对认不出的 `a-xxx`
+  既不登记也不报错（`rules/web.md` 第一节），少一枚新标签就少一处只能靠判据 2 才看得见的地方。
+- `rules/web.md` **判据 2**：登记 25 / 在用 25，双向差集皆空（与 2026-12-20 那通同数——
+  本格没加组件）。正对照两枚：`a-select` → `ASelect`、`a-typography-text` → `ATypographyText`。
+  **同批现量到本判据自己写歪的形状**：首段若不只摘「`a-` 前缀」而参与归一，会得到 `AASelect`
+  一类，于是量出**两个不相交的等长集合（25 / 25）**——那正是本文件预警的「判据自己坏掉」，
+  读起来却像「所有组件都既在册又不在册」。差别只在两差集是否非空满集，不在枚数。
+- `rules/web.md` **判据 1**（`npx vite build --sourcemap` 后取 `dist/assets/*.js.map` 的 `sources`
+  双向差）：只在磁盘的仍是 `api/search.ts`、`dev/` 四枚、`env.d.ts`，与在册差集**逐字相同、零新增**；
+  `features/chat/` 七枚全在产物里（含本批改的两份 `.vue`）。
+- `make lint` → All checks passed；`make type` → Success（215 份）。
+- **顺手量到 `ruff format` 的旧读数作废**（格 11 §5.2 那条登记的「17 份」）：
+  `uv run ruff format --check src tests` → **19 份会被重排**；`uv run ruff format --check .` →
+  **20 份**。两个数是**不同 scope 的两个问题**，不许互顶——活文档里那句「17 份」当年是
+  `src tests` 口径（`.claude/rules/evaluation.md` 点名了命令），今天同一命令量出 19。
+  登记不改：整树格式化属独立裁决，且 `make fmt` 不在 CI 四道门禁里。
+
+### 3. 本格新量到的六条
+
+1. **一枚正则少一个外层量词，能让整族静默读出空集。** `_IFACE_MEMBER` 首版写成
+   `(?P<optional>\?)`（必须有字面问号）而不是 `(?P<optional>\?)?`。症状不是报错而是四支同红：
+   `Citation` / `DoneFrame` / `StreamErrorFrame` 三支红在「键集不等」上而红话是
+   「界面独有 []」——**空集读起来像「前端把成员删光了」，不是像「闸瞎了」**。
+   这一族的守卫是新立一发 `test_the_frame_probe_reads_what_what_it_claims_to_read`
+   （正名见文件，判「每一枚点名项都读到 ≥1 个成员」+「解析出的 interface 数等于两张名单之和」）。
+2. **一发测试里的第一条 assert 会遮蔽其后所有判定。** 帧族的非空判定原本并在
+   `test_the_probe_reads_what_it_claims_to_read` 里，而那一发的第一条（译名表枚数相等）在 RED 期
+   **必然先红**——于是最需要它的时刻（判据刚写完、还没人验过）它恰好是瞎的。
+   处置不是调顺序（下一次换个先发红就会重现）而是**拆成独立一发**。
+3. **`ruff format --check -` 在 stdin 上失败时零输出、只有退出码 1。** 据此（尤其再套一层 `| grep`）
+   会得出「HEAD 已格式化」的**假结论**。换成「落文件 + `--config pyproject.toml --check`」重测才量出
+   HEAD 本来就 unformatted，进而确认本批 5 处里只有 `data_lines` 是我引入的。
+   形状教训：**量具自己也要有一次正负对照**，否则它给的「零命中」和「零输出」是同一种沉默。
+4. **「四样齐」不是「整链前置齐」——本格处置格 9 登记的回写射程。** 判据
+   `grep -rn "四样前置\|四样齐" tests/ .claude/rules/ README.md CLAUDE.md docs/ resume/`
+   → **83 处 / 27 份文件**（含已收口台账与 `docs/archive/`）。处置是**定义而不是替换**：
+   那 83 处里绝大多数点名的是 `tests/server_gate.py` **逐项检查的四样配置**，那句话今天仍然为真；
+   假的是从它推「所以整链前置齐了」。所以只在**口径的 canonical 处**下刀
+   （`server_gate` 的判据说明、`.claude/rules/evaluation.md` 门控那一节、`.claude/rules/agent.md`
+   那一句、`CLAUDE.md` 现状段与「仍在后面」），把第五样（这条库上没有第二个常驻 worker，
+   **无闸**）定义成「门控之外的一格」。**理由写在这里**：逐处替换会把 83 处句子改成 83 处
+   措辞漂移，而其中多数会改坏——skip 理由文案说「四样前置由 server_gate 逐项点名」，
+   改成五样就成了描述一枚不存在的闸。
+5. **量具之外，本格在自己的树上抓到一处不是我改的改动。** 会话开始时工作树带着
+   `resume/project-roadmap.md` 的一处空档（`cfg = RetrievalConfig(` 被改成 `cfg =RetrievalConfig(`），
+   而它不属于本轮任何一格。若不逐通 `git diff --stat` 点名文件，它会在下一枚 `feat:` 里
+   被顺手 `git add -A` 带走。**形状**：`git add` 一律点名，不写 `-A`（本批两枚提交都这样做）。
+6. **界面这一侧从此有两格互不顶替的事实，而**没有闸读得到「有人把它们画成同一格」**。
+   请求体的 `mode` 是「要哪条链」，`meta.chain` 是「走了哪条链」；`AnswerDoneBlock.vue` 只许读后者。
+   把回显客户端选择写进元信息格，`vue-tsc`、七道前端闸、`make test`、判据 1/2 全绿——
+   这与 `ChatPage.vue` 那句「本界面没有历史读端」是同族（文案一类不在任何闸的射程内，只能靠人看）。
+   本格能钉的只有**词汇表只有一份**（`CHAT_MODES` 派生选项）与**键集相等**（`FRAME_TRUTH`）。
+
+### 4. 未验 / 在册（别读成已验）
+
+- **真浏览器零读数**：七道前端闸全是读源码文本型，不执行替身、不起页面；
+  「档位真的能点、请求体真的带 `mode`、元信息那一格真的画出来」今天只有 TS 侧与产物接线证据。
+  补它要的那组动作与 `rules/web.md` 末节欠的同一格（起栈、授权、`.env`），
+  且 8010 与演示环境用户明令不碰。
+- **替身层演不出第二档**：`frontend/src/dev/` 零改动是**现量**而非假设——`dev/bypass.ts` 明写
+  流式问答不走替身缝，`streamChat` 全仓唯一调用点在 `useChatRun.ts`。后果是离线世界里
+  切到 `agent` 那一发照旧放行进真 fetch，所以「离线 demo 能演 agent 档」这句今天不成立。
+- **「选了 `agent` 而服务端回 `chain=fixed`」那一支——本格第一版写的是「契约允许的形状，
+  界面上从此看得见但零用例」，那句 2026-12-22 被现量否证**：`api/chat.py` 的分派与签发读的是
+  同一个值，而「说 agent 却没带装配件」是裸 `RuntimeError`（→ 500）而不是回落，
+  所以那一支**结构上不可达**（不是「没用例」而是「没有通路」）。四处注释与一句用户可见文案
+  同批改口，过程与被否证的措辞在格 13 §3 第一条——本条只留指针，不把那句假话抄回台账。
+- **真栈那一档未跑**（逐字继承格 11 §5.5 第一条）：第五样前置在册（这条库上没有第二个常驻
+  worker，无闸），8010 与演示环境不碰，所以「agent 档在产品面上可达」今天兑现到
+  **契约 + 替身级 + 前端类型/接线级**，不是产品面读数。
+- **键名之外的类型与可空性本族不钉**，已明登记为盲区：`AnswerOutcome.requested_model` 与 `model`
+  在默认值上是空串 / `None`，而 `frameParser.ts` 把两格都声明成非空 `string`；生产路径今天会不会
+  交出 `null` 没量过。把可空性钉进 `FRAME_TRUTH` 属独立一格。
+- **`--cov` 基线未跑**（须独占干净树，规矩 24）；且它对前端**零射程**（`--cov=src/kb` 不读 TS），
+  所以本格的覆盖率证据是「零 `src/` 改动 ⇒ 不应移动」这一预测，跑完回填本条。
+- 5.87s / 410.67s / 24.99s 都是现量，不是常数也不是身份（规矩 24）；
+  它们与格 11 那通的 313.51s 不可互顶（不同树、不同范围）。
+
+### 5. 任务 2 的验收句逐条对账（`resume/project-roadmap.md` 四·任务 2 第 6/8/9 节原文）
+
+写这一节是因为**路线图的三格都交完了，而它的验收标准没有全兑现**——只写「任务 2 完成」
+就是把「三格都做了」当成「这一任务达标」，而这两件事在路线图里是分开的两段。
+
+| 路线图原句 | 今天到哪 | 证据 / 欠的那一半 |
+|---|---|---|
+| 第 6 节 ①「先把『历史注入』做成一次**对照读数**（同两轮问句、有无历史、agent 档），证明这一格确实修了个坏行为，**再动代码**」 | **未按此序做**（偏离，登记不粉饰） | 交的是 RED 断言（格 11：两枚不对称锚翻向 + 新锚）而不是带日期的对照读数。理由是格 11 量到第五样前置（这条库上没有第二个常驻 worker）——真读数要的那档今天卡在那儿。**后果**：「这一格确实修了个坏行为」目前只有**替身级证据**（`tests/test_api_agent.py` 的值锚 + 行为锚），没有一次「同一问句、有历史 vs 无历史」的实际对比 |
+| 第 6 节 ②③④（接 `on_delta` / 前端 / `docs/api.md`） | 交完 | `f2aa192`、格 12 两枚提交、`docs/api.md`「流式问答」的 `mode` 行与 `meta` 行 |
+| 第 8 节「现有两枚不对称锚要改成反向断言」 | 交完 | 格 11 §1；`test_an_outsider_running_the_tool_loop_still_gets_no_evidence` 一族 |
+| 第 8 节「前端四道对拍闸同步登记新面（不登记会当场红）」 | 交完且**超出原要求** | 格 12 §2 的 RED 7 发正是「登记前先红」的兑现；`fb06011` 另把登记面从「调用点字面量」扩到**帧键集 + 标量缺省 + 读哪一格** |
+| 第 8 节「真栈那一档补一发『agent 档流式逐块到达』——否则这条改动只到替身级」 | **未做** | 前置是 `*_server.py` 那一族五样（第五样无闸）。这一句是路线图自己给的判据，按它：**任务 2 今天只到替身级 + 契约级** |
+| 第 9 节「一次带日期的 agent vs 固定管线对照，含**两轮**用例，且墙钟差要写清楚来源（工具跳数 / 首字 TTFB / 生成段），不接受只报一个总秒数」 | **未兑现** | 全库今天**没有**任何一通行级对照读数。`tests/test_agent_flow_server.py` 有固定管线与 agent 两档对跑（格 9）但它是**链路形状**对照（`chain` 与工具账），不是墙钟差分解；`docs/progress/p8-round1.md`「阶段 1 的两组带日期真读数」那节是**检索**与**首字**两组，不含两轮 agent vs fixed |
+
+**结论一句（可对外）**：任务 2 的实现步骤 ②③④ 与测试方案前两格已交（替身级 + 契约级），
+**验收标准第 9 节那句未兑现**，卡点是 `*_server.py` 那一族的五样前置而非代码缺口。
+下一轮补它的正确顺序仍是路线图那个：先取对照读数（它同时是「这一格真修了坏行为」的证据），
+再谈「不劣于固定管线」这半句——**今天这半句没有读数**，不许按标题读成已达成。
+
+## 格 13 · 收代码审查：四处注释里的假话、一枚写歪的立项前提，与 E501 的宽度算法（2026-12-22，任务 2 第 ③ 格的审查处置）
+
+### 1. 来源与逐条处置
+
+审查对象是格 12 那两枚提交（`4119827` 两闸文件、`168775e` 前端七份）。派给 `code-reviewer` 的
+处方带了三条本仓专属约束：按 `rules/web.md` 的口径审而不是通用偏好、**只报文件/函数名级定位**
+（本仓活文档禁行号）、以及「值域只许由 `enums.ts` 契约块派生，任何第二份档位串都要指出」。
+结论是 **CRITICAL 0 / HIGH 2 / MEDIUM 7 / LOW 3**，另附「核过且干净」三处（`mode` 沿链无漏传、
+模板未脱壳 0 命中、键集对拍不是空转）——**那三处也是证据**，它们把「本批没有的问题」钉成
+现量而不是「没查出来」。
+
+**处置前逐条自己复核**（不把 subagent 断言当结论，本仓已量过一次「审查者引的坐标不存在」）。
+下表每行右侧是**今天实际发生的事**，不是建议：
+
+| 编号 | 审查者说 | 我核到的 | 处置 |
+|---|---|---|---|
+| HIGH 1 | 四处把「`mode` 与 `meta.chain` 可以不同」写成契约允许的形状，而分派与签发读同一个值、缺件是 raise | 属实。核 `api/chat.py` 后确认那一支**结构上不可达** | **假话当场改口**（与代码同批，`ea45e41`）：`AnswerDoneBlock.vue` 注释、`ChatPage.vue` 头注第 4 条 + `chat__scope-hint` 用户可见文案、`chatStream.ts` 头注、`frameParser.ts` 的 `MetaFrame.chain` jsdoc，五处同批改口径；`docs/api.md` 的 `meta` 帧那一行同步 |
+| HIGH 2 | `ref<ChatMode>('fixed')` 正是同批注释自己禁止的第二真值源，且「默认值与后端同义」没有判据 | 属实，且**比审查者说的更窄**：类型标注让它不至于无声漂（后端改名 `vue-tsc` 会红），真正没判据的只有「等价」那一半 | **修**（`fb06011` 闸 → `ea45e41` 实现）：契约块内新增标量行 `DEFAULT_CHAT_MODE`，后端真值由 `inspect.signature(chat.chat_stream).parameters["mode"].default` **运行时现量**；`ChatPage.vue` 改读它 |
+| MEDIUM 1 | 回显不变量（元信息格读哪一格）没有任何闸，而它是这一格存在的全部理由 | 属实。把 `answer.meta.chain` 换成页面 `mode`，七道前端闸 + `vue-tsc` + `make test` 全绿 | **修**：`CHAIN_READ_SITES` 判恰为一枚 + 禁读别的格的调用式扫描 + 变异件 `echo_client_mode` / `second_chain_site` |
+| MEDIUM 2 | `enums.ts` 给 `CHAT_MODES` 声明的第二枚用途（判 `meta.chain` 认不认识）全仓零实现 | 属实。认不出走的是 `labels.ts` 的宽进兜底，`isKnown` 从未被 chain 用过 | **删用途而不接 `isKnown`**：接它属独立一格（要给「服务端下了名单外档位」一记 anomaly，规矩 10）。表注改成只写有实现者的那一枚用途 |
+| MEDIUM 3 | `delta` 载荷既没钉也没登记进「不钉」名单 | 属实。四枚钉住、`ping` 与 `FrameSink` 登记、唯独 `delta` 两头都不在 | **修**：拆成 `FRAME_PAYLOAD_INTERFACES` / `FRAME_PAYLOADS_INLINE`（`delta`）/ `FRAME_PAYLOADS_EMPTY`（`ping`）三张名单，另加「五帧名减已处置帧 = 空」的完备性判定，新帧不点名就红 |
+| MEDIUM 4 | 「每一枚 interface 未点名当场红」超售——`_INTERFACE` 只吃 `export`，`ParsedBlock` 不在射程 | 属实（现量：该文件 6 枚声明、闸读 5 枚） | **修判据而不吹句子**：`_IFACE_ANY` 放宽到可选 `export` 全覆盖，非导出的那枚进 `_IFACES_NOT_EXPORTED` 显式登记理由（本机拼装类型，不是线协议）；宽窄差集另有一发断言 |
+| MEDIUM 5 | 重复键那一发的立项前提对 interface 为假，且没有变异反证 | **前半句审查者是对的、我原句是错的**：本机 `tsc --strict` 现量 interface 同名两格报 **TS2300 Duplicate identifier**，静默顶掉是**对象字面量**那一族 | **改口 + 补牙齿**：docstring 从「TS 不报错」改成「把 TS 侧纪律钉进 `make test` 射程」（`make frontend-build` 不在 `make test` 里，这一条仍成立），并补变异件 `duplicate_frame_key` |
+| MEDIUM 6 | `_MUTATIONS` 的 runner 只判锚点在场，重复命中会静默改到第一处 | 属实，且是本仓格 8 刚量过的同族（当时红在 `docs/api.md` 小节标题命中三次） | **修形状**：两发 runner 改判 `original.count(needle) == 1`；方向补 `add_a_frame_key`（证「界面多抄而后端不发」，原先只证「少抄」） |
+| MEDIUM 7 | `chain` 不落库，历史那一面读不到「这一条是谁答的」，而注释把它说成一条可对账事实 | 属实（`db/models/qa.py` 与 `services/qanswer/` 零 `chain` 命中） | **登记不修**：补列属独立一格。`AnswerDoneBlock.vue` 注释改成明写「刷新即失去这一格读数，链只在流式响应里回」 |
+| LOW 1 | `chatModeLabel(value: string)` 比同族其它八枚窄 | 属实，但**这是刻意裁决不是疏漏**：格 12 写下它时就给了理由（`meta_frame` 的 `chain: str` 是必填，留可空等于留一条「服务端没写也说得出」的通路） | **拒绝**，登记理由：撞 TS 比静默降级好。jsdoc 补一句说明窄签名是裁决，防下一位「顺手统一」 |
+| LOW 2 | 模板内联 `CHAT_MODES.map(...)` 每次渲染新建数组 | 属实，且与 `KNOWN_FRAMES` 那种「顶层算一次」的既有写法同形 | **采纳**：提到 `<script>` 顶层 `const MODE_OPTIONS` |
+| LOW 3 | 同页两个词指两件事：新控件「本轮链路」与既有 `acl_version` 译作「档位版本」 | 属实，且**冲突是本批引入的**（本批刚把「档位/链路」立成严格区分的一对） | **采纳**：文案改「权限快照版本」。`docs/progress/p8-round1.md` 里那句旧译名**按历史读数保留**（规矩 25 的例外），不改 |
+
+### 2. 判据与现量（每通都带它跑在哪棵树上）
+
+**测试前后各打一次 `git status --short`**（格 8 那四条纪律）；除明写 SHA 者外，「当前树」= 
+`ea45e41` 之前的未提交改动。
+
+- **RED**（`168775e` + 未提交的 `tests/test_frontend_contract.py`）：`3 failed / 33 passed`。
+  红在三枚新闸的正断言上，逐条是「缺省值未镜像」「`delta` 未处置」「元信息格无调用点锚」。
+- **GREEN**（同一份闸文件 + `ea45e41` 的实现）：`93 passed`。
+- 前端闸全族：`177 passed`。
+- `tests/test_frontend_*.py tests/test_api_docs.py` 合跑：`191 passed, 2 warnings`（**不带 `--cov`**；
+  这枚 warnings 数只在「同一命令 + 同一范围 + 不带 cov」这一格内可比，别与全库那通比）。
+- `make frontend-build`：绿（`vue-tsc` + `vite build`），产物 `dist/assets/index-*.js` 约 1091 kB /
+  gzip 约 350 kB。**`components.d.ts` 一字未改**——这是一条有意义的负读数：本批新增的是常量与
+  注释，没有新组件，所以自动引入产物不该动；它动了就说明有人顺手改了模板。
+- `make lint`：**首跑 4 发 `E501`** → 修后 All checks passed。见 §3 第三条。
+- `make type`：Success（215 份）。
+- 变异复验：`_MUTATIONS` 本批新增四件（`add_a_frame_key` / `duplicate_frame_key` /
+  `echo_client_mode` / `second_chain_site`），逐件断「注入后必须抛且红话点名那枚判定」。
+
+### 3. 这一格新量到的、以及被现量否证的句子
+
+1. **「没有用例」与「没有通路」是两种分岔，而本仓此前只用过前一个词。** HIGH 1 那四处假话的成因
+   不是没读过代码——我读过 `chat.py`，读到的是「今天没有用例覆盖分岔」，就把这句写成了
+   「契约允许的形状」。这两句的差别在**能否被证伪**：前者说这一格将来可能响，后者说它今天就不存在。
+   审查者那句「这一格今天**不可证伪**」正是我漏掉的一步。**写法从此固定**：描述某分支可达性时，
+   先问「有没有一条通路能走到它」，再问「有没有用例走过它」，两句不许互顶。
+2. **`vue-tsc` 对 interface 重名是报错而不是静默**（**TS2300 Duplicate identifier**，本机
+   `frontend/node_modules/.bin/tsc --strict` 现量）。本仓那条「同名两格后一份静默顶掉前一份」的经验
+   来自**译名表**那一族（对象字面量），把它外推到 interface 是我自己写歪的——**同族读法在不同语法
+   构造上方向可以相反**，与规矩 11 那批「ENUM 在两种方言上是两种坏法」同形。
+3. **`ruff` 的 `E501` 按显示宽度算，CJK 记 2 列**，所以 100 列上限对本仓满篇中文注释实际是 ≈50 字。
+   首跑 4 发红，我第一遍**按字符数**找只找到部分（剩下几行字符数不足 100 而显示宽度超），
+   改用一个按 `unicodedata.east_asian_width` 复算的脚本才定位全部 4 行。
+   这条对本仓是承重的：**任何「这行看着不长」的判断在中文注释上都不成立**，判据只能跑 `make lint`。
+4. **零执行者的判定要删而不是留**（格 10 那一课的第二发）：`_split_contract` 里我写了
+   「同名既在数组族又在标量族」的冲突检查，而数组族要求 `= [`、标量族要求 `= '`，
+   两正则结构上不可能同时命中同一行。**留着它等于给下一位读者一条他从没需要的规则**，
+   且它永远不会红——改成注释明写「为什么不查这一格」。
+5. **审查者报的「干净三处」同样要进台账。** 它们是本批唯一的负向证据：
+   `useChatRun(` / `streamChat(` 各只有 1 枚调用点（现量）、模板未脱壳字符类临时加宽后 0 命中、
+   `_emitted_payload` 的「`data` 恰一行」前置不是静默的。
+   下一次改这一族时，这三条是可以直接引用的现量而不用重找。
+
+### 4. 未验在册（逐条写它欠哪一档）
+
+- **`make test-cov` 的独占树基线还没跑**：本格改动全在前端与闸文件上，`src/` 零改动，
+  但**「覆盖率不降」目前是预测不是读数**——按格 10 那一课，预测不许写成实测。收尾那一通跑完回填。
+- **`DEFAULT_CHAT_MODE` 标量行是一次模板纪律变更**（契约块此前只有数组行）。`rules/web.md` 的
+  「契约块两种形状」那一格还没回填；回填前，下一位往契约块加标量行的人只能从 `_SCALAR` 的
+  docstring 反推模板。
+- **替身层（`dev/fixtures.ts`）不演流式档位**：档位的分岔在替身级本来就没有通路（§3 第一条），
+  而替身层连 `mode` 都不读。所以「界面选了 agent 后替身返回什么」今天没有读数——
+  它属替身级还是真栈级，取决于先补哪一边，**不许读成「已验」**。
+- **真浏览器 / 真进程栈那两档依旧零读数**，前置仍是 `*_server.py` 那一族的五样（第五样无闸）。
+  七道闸 + `vue-tsc` 全绿对「切了档位真的换了链」这件事的证据力是**契约级**，不是行为级。
+- **`isKnown` 那枚未接的通路**（MEDIUM 2 选了删用途而不是接上）：服务端若真下发名单外档位，
+  界面上的行为是「原样显示」，没有任何 anomaly 声音。按规矩 10 这是一个已登记的静默，
+  登记而未修。
