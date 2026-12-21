@@ -10,6 +10,7 @@ paths:
   - "tests/test_api*.py"
   - "tests/test_health.py"
   - "src/kb/services/knowledge_bases/**"
+  - "src/kb/services/ops/**"
   - "tests/test_knowledge_bases*.py"
   - "tests/test_validation.py"
   - "tests/test_app.py"
@@ -1172,6 +1173,59 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   （**否证**了 `reads.py` 口径二原先预测的「主键倒扫」），轨迹走 `ix_audit_log_request_id`
   而**租户键不在索引里**（回表后 `Using where` 再筛），跨租户同名 id 会被扫到只是不交出。
   **计划读数与库版本、行数规模绑定**（5 行时优化器确实改挑主键倒扫），换版本要重读而不是改断言。
+
+### 运维快照读端一族（2026-12-21 P8 第二轮 格 8：`api/ops.py` + `services/ops/reads.py`）
+
+一枚只读端点 `GET /v1/ops/metrics`，把八张账目表（`ingest_job` / `knowledge_base` / `document` /
+`document_version` / `chunk` / `qa_message` / `audit_log` / `user_session`）聚合成一次五区快照。
+零迁移、零新依赖、零新配置字段、**零新提交点**（`api/ops.py` 与 `services/ops/**` 都不在
+`_COMMIT_QUOTA` 表里，故配额恒 0；**别给它们补表项**——补表项 = 批准，而读端不需要批准）。
+七条读侧口径的 canonical 在 `services/ops/reads.py` 模块头，本节只收跨层的、写错会静默出错的几件。
+
+- **第七枚角色闸，也是第一次「成员相同而常量分开」**：`require_ops_reader` 放行
+  `{auditor, super_admin}`，与 `_AUDIT_READER_ROLES` **成员相同而常量独立**（共享的是判定
+  `guards._require_role`，不共享裁决——哪天要放开 `dept_admin` 看运维而不看审计，共用常量会两处
+  一起放开且没人报错）。判据按话术常量数：`grep -c "^_NOT_.*_MESSAGE = " src/kb/services/acl/guards.py`。
+  「读端不设角色闸」那条口径**第二个反例**（第一个是审计读端）：本出口读的是全租户的作业、
+  问答与账目，租户边界在这里挡不住「同租户里一个 `member` 看整条运维链」。
+- **闸在服务层第一句，端点侧零命中**（与审计那一格同一条纪律，按调用式扫：
+  `grep -rn "require_ops_reader(" src/kb/api/` → 0）。承重用例因此不是「够格的人读得到」而是
+  **不够格的人打端点得 403 且那八张表一次都没被读**
+  （`tests/test_api_ops_metrics.py::test_an_insufficient_role_never_reads_the_eight_ops_tables`），
+  并且**同用例内配一枚正对照**（`auditor` 必须真触发读取）——否则那组负断言会在「闸整个没接」
+  的世界里照样绿。量具是 `before_cursor_execute`，**不是 caplog**（本仓恒空）。
+- **「文档/docstring 按名字指一个测试文件」这种指针，全仓没有任何闸读**。本格开工时
+  `services/ops/reads.py` 有两处 docstring 与 `docs/api.md` 有一行按名字点了**当时不存在**的
+  `tests/test_api_ops_metrics*.py`（`docs/api.md` 那一行还按**测试函数名**引它），
+  而三处都绿着过了一天。判据：`grep -rEn "rglob|glob\(" tests/*.py` 的命中全落在 src 根与服务包根上，
+  **没有一枚闸枚举 `tests/` 下的文件名**。所以这种指针的强制力是零，唯一的核法是交付前自己 grep 一遍。
+  与 `CLAUDE.md` 在册那条「新包不在 agent 层 import 禁线的射程内」同族：**范围缺口本身就是静默**——
+  `src/kb/services/ops/**` 此前也不在任何一份 rules 的 `paths:` 里（2026-12-21 已补进本文件）。
+- **一次快照是同一个读视图，锚点是角色闸那条窄读**。InnoDB 的一致性读视图冻在第一句**触表**读上，
+  而本通路的第一句正是 `guards._require_role` 那条不带 `FOR UPDATE` 的窄读，所以五区**读的是同一批行**；
+  「可能不闭合」那句被现量否证，真正不闭合的是**视图与 `now` 之间**（`now` 取在锚定之后）。
+  改这一格之前先读
+  `tests/test_api_ops_metrics_mysql.py::test_the_snapshot_is_one_read_view_anchored_by_the_role_gate`
+  ——**同一发还量到规矩 15 的一条写法前提：锁定读不许经派生表**（`select … from (子查询) for update`
+  会按本事务的一致读视图物化派生表、锁住那枚临时表，拿回**旧账**且零报错；平铺那一支读到最新）。
+  那一发与优化器计划绑定，换库版本要重读而不是改断言。
+- **会话时区偏移在本面不止是「显示不准」**：一条把 `time_zone` 拨到 `+08:00` 的连接写下 `now(6)` 进
+  `run_after`，读端会把它数成 `deferred`、界面积压算出**负数**，而那条真卡住的 `running` 行因
+  `locked_at` 在未来**永不进** `stale_running`——而 **worker 回收滞留作业的谓词同形**，
+  所以那行**也不会被重领**。这是「一行作业永久卡住」，不是「运维页面数字难看」。
+  读数在 `tests/test_api_ops_metrics_mysql.py`（偏钟那发与它的 UTC 对照那发，**缺一发就归不了因**）。
+- **第⑤区（上游熔断）经 HTTP 恒 `instrumented is False`，这是裁决不是漏接**：熔断状态本属进程内、
+  跨副本不可聚合，缝留在 `read_ops_snapshot(breaker=…)` 而 `api/ops.py` 不传（接它会撞
+  `tests/test_api_wiring.py` 钉住的 `create_app` 参数名集合）。**界面不许把那一区渲染成「一切正常」**；
+  它今天只能 `curl`——前端没有运维页，八面那句不覆盖它（它不是一个面）。
+- **加一枚端点的连带必改七件，本格落点**：会红的三件全落（`_CALLS` 一发、小节集合对拍、
+  成功码那一行）；第 3 与第 6 件（文末「本轮未交付」的改口与欠账句的删除）**经现量无对象**——
+  `docs/api.md` 从未写过「运维出口无端点」那一行，别为了清单好看先写一行再划掉。
+  第 7 件**零新码**（复用 `permission_denied` / `validation_failed` / `internal_error`），
+  两张错误码表一字未动。**第 4 件这一格特别容易漏**：`_CALLS` 里那一发必须带**够格角色**的身份，
+  而夹具主用户 `alice` 是 `kb_admin` ⇒ 必 403，字段表那条闸就会拿一个 403 体当响应形状。本格**复用**
+  审计那一格已 seed 的 `audit_user_id`（`extra_headers` 给的是它而不是新身份），不再 seed 第二枚，
+  也**不升 `alice` 的档**——那会污染名册与授权那两族的闸前态。
 
 ### 散文不写端点总数（P6 第五轮 步 Z）
 

@@ -1701,3 +1701,242 @@ TOTAL                          17251    393    98%
 | `README.md`「现在能跑什么」两行 +「文档地图」一行 | 审计账那行按格 6 改口成已真跑（**本格发现格 6 一直没回填到 README**）；八面那行按本格改口并明写「不是验收」；地图新增演示资产行、门禁格写「无，且结构性不会有」 | 规矩 4 在 `rules/web.md` 那一格明写「另两处同批是 `CLAUDE.md` 现状段与 `README.md` 的面表」——本格动了界面状态词，四处就得同批。**留一句假话比多写一句贵** |
 | `.claude/rules/web.md` 同一节末尾**另起一枚**（不动「三枚 DOM 事实」那个标题，因为它**不是 DOM**） | 「图注按像素写不按组件写」：空账面 / 混排 / 视口线以下三种坏法，加口径「代码读的是契约，像素读的是那一格世界」 | 前三枚的读者是写脚本的人，这一枚的读者是**写完资产写文档的人**。同一族（闸读不到、只会静默留假话），同一节比新开一节便宜 |
 | `CLAUDE.md` 格 7 那句**摘掉枚数**（原写「被现量否证的八句」） | 改成「句子逐条在格 7 §4」并点名最后一发是图注那族 | 本格自己后来又添了两发，枚数当场变旧而**没有任何闸读它**——这正是本文件「别在本文件找基线数」那条的现行实例。**计数债要么带判据要么别写** |
+
+## 格 8 · 运维快照读端 `GET /v1/ops/metrics`（2026-12-21，**阶段 3 第 9 项**的读端那一半；**回填件**——代码 2026-12-20 写完却从未进过 git，也没兑掉它对自己许的两张支票）
+
+> **本格不在本册主语上**：格 1~7 的主语是路线图**阶段 2**，而这一格是**阶段 3 第 9 项**
+> （「`/metrics` 等价运维出口」）。它登记在本册而不另开册，只因实现落在 2026-12-20（与格 5~7 同日），
+> 先例是格 4 自己就标着「2026-12-20 由格 5 开工时回填」。
+>
+> **它同时是任务 3 的前一半**（2026-12-20 版 `resume/project-roadmap.md` 四·任务 3「把工作树修回绿，
+> 并把门禁变成他人可复现的绿」）。任务 3 的立项句是「ops 那格当前把工作树弄红了」——**这句是假的**
+> （§4 第 1 条）。真正的洞有三件，路线图一件都没写到：这一格对测试许了两张**空头支票**、整格**从未
+> 进过 git**、全仓**零 CI**。前两件在本格，第三件登记在 `docs/progress/p8-round3.md`
+> （那一册的主语是任务 1，所以那一格按「插进来的任务 3 格」写）。
+
+### 0. 设计：补的是出口不是能力，五处「更省事的写法」各坏在哪
+
+**能力早就在，缺的是投影。** 八张表（`ingest_job` / `knowledge_base` / `document` /
+`document_version` / `chunk` / `qa_message` / `audit_log` / `user_session`）里躺着的行就是运维要看的全部
+事实，零迁移零新依赖零新配置零新表。`core/observability.py` 的 P5 定案 8（只 emit、不建聚合器）
+**一字未动**：那句说的是「别在进程里维护一份会漂的记忆」，不是「不许读账目行的聚合」。
+
+五处刻意不选更省事写法的地方，每处指名它挡的是哪一种：
+
+| 裁决 | 挡掉的写法 | 那个写法的坏法 |
+|---|---|---|
+| **第⑤区经 HTTP 恒 `instrumented is False`**，缝留在 `read_ops_snapshot(breaker=…)` 的调用点而 `api/ops.py` 不传 | 「顺手接进 `create_app`」 | 撞 `tests/test_api_wiring.py` 钉住的参数名集合（会红，故不是静默）；但**真正的代价是语义**——给 HTTP 进程装一枚 `CircuitBreaker` 会把「本进程的熔断状态」变成每副本各一份的读数，那是一次独立的行为改动，不是一次接线。`api/chat.py` 今天不构造熔断器、`services/agent/assembly.py` 明写默认 `None` |
+| **`breaker.snapshot()` 走 `_view` 而不走 `allow()`** | 「复用现成的 `allow()` 读状态」 | `allow()` 有副作用：一次运维页面刷新就烧掉一枚桶的半开探测额度。纯度由两发锚住（行为版 + 结构版），另有「快照列的是**有记忆的桶**而不是被查过的桶」一发 |
+| **`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES` 成员相同而常量独立** | 「既然一样就共用一个常量」 | 共享的是**判定**（`guards._require_role`），不共享**裁决**：哪天要放开 `dept_admin` 看运维而不看审计，共用常量就会两处一起放开且没人报错。这是全仓第七枚角色闸，也是**第一次有两枚集合成员相同而常量分开**（判据 `grep -c "^_NOT_.*_MESSAGE = " src/kb/services/acl/guards.py` → 7） |
+| **存量不折窗、流量才折窗**（`window_hours` 只作用第③④区） | 「五区统一按窗口收，看着整齐」 | 把「积压多少」折进 24 小时，一条排了三天的作业就从视图里消失了，而运维恰恰是要看它。界面文案因此不得把五区笼统说成「最近 N 小时」 |
+| **有界读读满即抛 422**（第③区分位数必须读回原值，`MAX_OPS_LATENCY_ROWS`） | 「`limit()` 截一刀就好」 | 规矩 12 那一族：静默截断会把「最新 N 条的 p95」读成「全窗口的 p95」——那是本出口最像真话的一种假话 |
+
+**零新提交点，且新文件不在配额表里正是想要的形状**：`tests/test_app.py::_COMMIT_QUOTA` 按
+`.get(relative, 0)` 取值，`api/ops.py` 与 `services/ops/reads.py` 都不在表内（判据
+`grep -n "ops" tests/test_app.py` → 0 命中），所以谁往读端塞一处 `.commit()` 当场红。
+**别给它们补表项**（补表项 = 批准，读端不需要批准）——与「审计账的 HTTP 读端」那一格同一条口径。
+
+**本格存在的另一半理由是那两张空头支票。** `src/kb/services/ops/reads.py` 有两处 docstring
+（`_enumerated` 的逐格读数、`_summed` 的「两种非空形状来自两台引擎」）按文件名点了
+`tests/test_api_ops_metrics_mysql.py`，而 `docs/api.md` 的 `unrecognized_status_rows` 那一行按
+**测试函数名**引了 `test_the_status_buckets_cover_every_job_status`——写下那天起，**这三处指的都不存在**。
+没有任何闸读得到这件事：全仓没有一枚闸枚举 `tests/` 下的文件名（判据
+`grep -rEn "rglob|glob\(" tests/*.py`，命中全落在 src 根与服务包根上）。
+**所以「文档指向测试」这种指针的强制力是零**，除非有人真的去跑一次 `grep`。这是本格交掉的东西，
+也是 §6 把它写进 rules 的理由。
+
+### 1. 交付清单：三提交，逐格点名
+
+| 提交 | 内容 |
+|---|---|
+| `8c89a12` **feat** | `src/kb/api/ops.py`（238 行，五枚端点口径在模块头、逐键渲染而**不用** `dataclasses.asdict`）+ `src/kb/services/ops/{__init__.py,reads.py}`（读端 634 行）+ `guards.py` 第七枚闸 `require_ops_reader` 与 `_NOT_OPS_READER_MESSAGE` + `llm/breaker.py` 的 `snapshot()` / `BreakerBucket` 只读投影 + `router.py` 挂载 + `docs/api.md` 的 `### GET /v1/ops/metrics` 小节（含第⑤区那张表）+ 两枚机器闸同步（`tests/test_api_docs.py` 的 `_CALLS`、`tests/test_acl_role_gates.py` 的闸名单） |
+| `1068fcc` **test** | `tests/test_api_ops_metrics.py`（45 发 / 36 函数，判据 `grep -c '^def test_'`）、`tests/test_api_ops_metrics_mysql.py`（8 发，默认 skip）、`tests/test_llm_breaker.py`（11 发 → 16 发） |
+| 本格 **docs** | 逐处点名见下面 §6 那张表（`.claude/rules/http-entry.md` 新增一节并把 `src/kb/services/ops/**` 纳入 `paths:`、`reads.py` 口径六/七与 `_summed` / `_enumerated` 四处 docstring 回填（**零行为改动**）、`CLAUDE.md` 现状段 + 规矩 11 / 15 / 24 + 「仍在后面」两格、`README.md` 两行、`docs/progress.md` 索引行、`resume/project-roadmap.md` 两处、以及本册这一节自己） |
+
+**替身档 36 发函数的承重格**（每行「它挡哪一种看起来更简单的写法」）：
+
+| 发 | 挡的坏法 |
+|---|---|
+| `test_an_insufficient_role_never_reads_the_eight_ops_tables` | 「403 就是闸生效了」——它同用例内配一枚 `auditor` 作**正对照**，否则那组「八张表一次都没被读」的负断言会在闸整个没接的情况下照样绿（量具 `before_cursor_execute`；caplog 在本仓恒空） |
+| `test_the_endpoint_writes_no_role_gate_and_no_query_of_its_own` | 「闸接在端点更直观」——按调用式扫端点侧**零命中**，判据与审计那一格同一 |
+| `test_the_read_path_opens_no_commit_anywhere_it_touches` | 顺手 commit |
+| `test_the_status_buckets_cover_every_job_status` | 新增一档 `JobStatus` 而读端漏数——**双向**求差（少列与多列都红），`docs/api.md` 按这个名字引它 |
+| `test_the_service_turns_an_out_of_range_window_into_422` / `test_the_service_refuses_a_non_integer_window_with_a_bare_value_error` | 两支不同码互顶（规矩 10）：越界 → `ValidationError`（422），非 int → 裸 `ValueError`（→500，规矩 21） |
+| `test_the_frozen_literals_still_match_the_source` | 403 话术在测试里逐字重抄而不 import——重抄是**约定**，那发对拍是它的闸 |
+| `test_the_http_path_never_instruments_the_fifth_zone` | 把第⑤区那格「今天恒 False」写成实现漏接 |
+| `test_a_tombstone_is_its_own_field_and_never_a_status_bucket` | 软删折进状态档（一列两义） |
+| `test_the_open_tally_sorts_by_count_then_key` / `test_a_missing_reading_is_null_not_zero` | 开放集定序靠 dict 插入序；`null` 与 `0` 混同（「不适用」与「一条脏值都没有」是两件事） |
+
+### 2. 判据与现量（每条都跑过）
+
+```
+$ uv run pytest tests/test_api_ops_metrics.py -q --no-cov
+45 passed
+$ uv run pytest tests/test_api_ops_metrics.py --collect-only -q | tail -1
+45 tests collected          # 36 函数经三张参数化表展开成 45；我两次心算都算错（41、44）——现量才是量具
+
+$ uv run pytest tests/test_llm_breaker.py -q --no-cov
+16 passed                   # 此前 11 发对 snapshot() 零命中
+
+$ RUN_INTEGRATION=1 MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 MYSQL_USER=kb \
+    MYSQL_PASSWORD="$(docker exec kb-mysql printenv MYSQL_PASSWORD)" MYSQL_DATABASE=kb_p7r3 \
+    uv run pytest tests/test_api_ops_metrics_mysql.py -q --no-cov
+8 passed                    # 连跑三通均 8 passed；秒数不作结论（规矩 24）
+
+$ uv run pytest tests/test_api_ops_metrics_mysql.py -q --no-cov --collect-only
+SKIPPED [1] ...: 集成测试需显式开启     # 默认门禁里这 8 发一条都不跑
+$ … MYSQL_DATABASE=kb uv run pytest tests/test_api_ops_metrics_mysql.py -q --no-cov
+8 skipped                 # 指主库当场 skip，且 skip 之前零 SQL
+```
+
+**两条 skip 通路各量到，且跑完复核主库 `kb` 仍停 `0001_initial`**（判据
+`docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
+"select version_num from kb.alembic_version"'`）；本档两枚租户（990_120 / 990_122）teardown 后在
+`kb_p7r3` 里的行数是 **0 / 0**（按库点名的 `select count(*) … where tenant_id in (…)`）。
+**不建库不删库、不发任何改 `auto_increment` 的写。**
+
+**真库八组读数**（每发旁边写着「替身级为什么给不出」，逐格在
+`tests/test_api_ops_metrics_mysql.py` 的模块 docstring）：
+
+| 组 | 新证的事 |
+|---|---|
+| **S1 库形状与四条会话前提** | `ingest_job.status` **此刻**真是六成员 ENUM 且声明序与 `JobStatus` 逐字相同（DDL 与代码是两条独立来源，替身级只比得上代码那一半）；它的 `information_schema.columns.collation_name` **非 NULL**（§4 第 4 条）；四条后几发承重的前提做成断言而不是模块头说明（`@@collation_connection` / `@@sql_mode` 含两旗标 / `@@transaction_isolation` / `@@time_zone=SYSTEM`） |
+| **S2 脏 status 折叠后的闭合性** | 非严格模式把 `'bogus'` 静默折成空串（严格模式同句撞 1265，两档都量）；快照数进 `unrecognized_status_rows` 且六档相加 + 未建模 = 裸 SQL **独立通路**数出的总行数。**最尖的一格是它只被数到一次**（§5 第 1 条） |
+| **S3 / S4 偏钟与 UTC 钟对照** | 一条 `+08:00` 连接写下的 `now(6)` 进 `run_after` ⇒ `deferred=1`、`oldest_pending_at` 落在 `generated_at` **之后**约 8 小时（界面积压算出**负数**）、那条真卡住的 `running` 行因 `locked_at` 在未来而**永不进** `stale_running`；同形状改用 `utc_timestamp(6)` 三格全部正常。**没有 S4，S3 只能说明「我们的读法奇怪」而不能说明成因在写侧的钟** |
+| **S5 `SUM()` 的四种形状** | `Decimal` / `Decimal('0')` / `int` / `None` 四态齐，快照字段 `type(...) is int`。SQLite 只给得出后两态，所以「`Decimal` 也折得动」在替身级是**恒真**的断言 |
+| **S6 开放集分组吃排序规则** | 两行只差大小写的 `refusal_reason` 并成一档（现量 1 条 count=2）而 `refused_answers` 仍是 2（**计数闭合而拆分丢失**）；套 `cast(... as binary)` 就分得开。**这一发放宽了格 6 那句**（§4 第 6 条） |
+| **S7 1055 真 armed 而读端躲过** | 同一 Session 里「select 带 cast / group by 不带」照撞 1055（旗标不是装饰），而 `_status_bucket` 的合并分组照跑并交出闭合账面。**顺带否证它原先那句因果**（§4 第 2 条） |
+| **S8 一次快照就是同一个读视图** | 见 §4 第 3、5 条（两发首跑红都在这一组） |
+
+**一切读数只走应用那条 `utf8mb4` 连接**（规矩 12）：`mysql` 命令行那根管子的
+`@@collation_connection` 是 `latin1_swedish_ci`（**PAD SPACE**），S1 / S6 / S7 全建立在串比较上——
+拿 CLI 读数当依据会当场造出假事实。
+
+**三发变异复验（各跑各还，还原后 `diff` 核对为同一份）**：
+
+| 变异 | 下场 |
+|---|---|
+| M1 摘掉 `read_ops_snapshot` 第一句的 `require_ops_reader` | 5 发红，含承重那发 `test_an_insufficient_role_never_reads_the_eight_ops_tables` |
+| M2 从 `_QUEUE_TERMINAL_STATUSES` 删一枚 `rejected` | **恰好** `1 failed, 44 passed`，红在 `test_the_status_buckets_cover_every_job_status`，退 1——**这正是任务 3 后一半那枚 teeth job 要断的形状**（退出码恰为 1 且 `FAILED` 行点名那枚测试） |
+| M3 把 S8 里的闸调用挪到别处提交之后 | 红在第一发断言，红话 `pending=0 failed=2`——证「视图锚在角色闸那条窄读」不是恒真 |
+
+### 3. 基线读数
+
+- 全库 `uv run pytest -q --no-cov`（跑在含 feat + test 两提交的树上，`8c89a12` 提交当时量）：
+  **6832 passed / 32 skipped / 111 warnings / 342.49s / 退 0**。增量逐笔归因：对上一基线
+  6782 / 31，+45 来自 `tests/test_api_ops_metrics.py`（现量收集同为 45）、+5 来自
+  `tests/test_llm_breaker.py`（11 → 16）、+1 skip 来自新的 `*_mysql.py` 模块级跳过——
+  **三笔相加恰为 +50 / +1，无未解释增量**。
+- `uv run ruff check .` 全绿；`uv run mypy src` → 215 文件 no issues。
+- 本格 docs 提交之前的 docstring 改动**只动注释**，ruff / mypy 复跑各绿一次。
+- **收口后复跑**（`uv run pytest -q --no-cov`；起跑点是本节 §6 那张表定稿之前，**其后再写的只有本台账
+  正文那几处补写**——而它没有任何闸读内容，故这一通就是交付树上的数）：
+  **6832 passed / 32 skipped / 111 warnings / 411.04s / 退 0**。计数与 warnings 与 feat 那通
+  **逐字相同**，只有秒数差 68.55s（按规矩 24 不作结论）。
+  **这句话不许读成「文档不在任何闸的射程内」**——七份文件里 `docs/progress.md` **正是被读内容的那一份**：
+  `tests/test_progress_index.py`（P8 第三轮 格 7 落的结构闸）`read_text` 它并按行比对索引与台账册名，
+  它两通都绿说明我在表单元里追加那一段没破坏结构。**其余六份今天确实零闸读**：
+  本台账正文只被按**文件名** glob（那枚闸取 `.stem`，不读内容），`CLAUDE.md` 在 `tests/` 里的命中
+  全是 docstring 散文引用，而 README 那一族命中只出现在那枚闸自己引用的**判据字符串**里
+  （判据两条：`grep -rn "read_text\|Path(" tests/test_progress_index.py` 与
+  `grep -rn "README\.md" tests/ | grep -c "read_text"` → 0）。
+- **覆盖率那一通**（`uv run pytest --cov=src/kb --cov-report=term-missing -q`，独占工作树，
+  docstring 改动已落定之后才起）：**6832 passed / 32 skipped / 191 warnings / 537.68s / 退 0**，
+  `TOTAL 17790 · 399 · 98%`。本格四枚文件的逐文件读数：
+  `src/kb/api/ops.py` 27 语句 **100%**、`src/kb/services/ops/reads.py` 188 语句 **100%**、
+  `src/kb/services/ops/__init__.py` 2 语句 **100%**、`src/kb/llm/breaker.py` 112 语句 98%
+  （未覆盖那两行是既有桶的分支，不是本格的 `snapshot()`）。
+- **191 与上面那通的 111 不可比**（规矩 24）：同一份代码带 `--cov` 与不带量出的 warnings 数不同，
+  差额是 coverage 改变对象回收时机多出的 `ResourceWarning`；换范围再换一个数。秒数同理不作结论。
+  与**同命令同范围**的上一基线（格 7 那通 167）相比它涨了 24，本格**没有逐发归因**（新那两份文件
+  各带 engine 与 `TestClient` 的生命周期，是这类涨的最常见出处）——登记在此只为不让它看起来像没动过，
+  它按规矩 24 不构成任何结论。
+- `TOTAL` 语句数从上一基线 17555 涨到 **17790**（+235），而**未覆盖数一字未动**（399 → 399）。
+  分解：本格三枚新文件自己占 **217**（就是上面那三行 coverage 读数相加），余下约 18 落在
+  `guards.py` / `router.py` / `breaker.py` 的新增半边——**那一句是按文件归属说的，不是逐语句比对来的**
+  （判据 `git diff --name-only HEAD~2 HEAD` 点名六枚 src 文件）。
+  **对上一基线 6769（P8 第三轮 格 7 的交付树）到 6782 那 13 发本格没有归因**——它们落在我动手前
+  就在工作树里的 `tests/test_acl_role_gates.py` / `tests/test_api_docs.py` 改动上，属 ops 未提交
+  那半边的一部分，本格只按「+45 / +5 / +1 skip」逐笔归因**自己**引入的那 50 发。
+
+### 4. 本格写下又被现量否证的句子
+
+1. **路线图自己那句**：「ops 那格当前把工作树弄红了」。**按当下的树不成立**——2026-12-21 现量
+   `uv run pytest tests/test_api_docs.py -q --no-cov` → **14 passed**，动手前全库
+   `6782 passed / 31 skipped / 退 0`。**本格不把它写成「路线图说假话」**，因为那三发的成因路线图
+   自己列出来了（`docs/api.md` 无 `/v1/ops` 条目、`guards.py` 七枚 `_NOT_*_MESSAGE` 而文档写「六枚」），
+   而那两处恰是它写下那句**之后**、在同一片未提交改动里补掉的——所以那句很可能在当时为真。
+   **它缺的是锚点**：读数没记自己跑在哪棵树上（无 SHA、没写「含未提交改动」），于是今天既无法复现
+   也无从判断它当时红在哪三发。这是规矩 24 那句「两个数只能现量」在**立项文书**这一侧的实例，
+   同族的是路线图表格里那句「在飞」——它一住就是四五天，而它描述的整格从未进过 git。
+   它确实让 `CLAUDE.md` / `README.md` / 台账**三处都没登记**这枚端点（p8-round2 只到格 7），
+   但那是**欠账**不是**红**。任务 3 的靶子因此从「修红」换成了三件路线图没料到的事
+   （空头支票 / 整格未进 git / 零 CI）——**立项句的因果错位，而任务的必要性反而更强**：
+   一次红会被 `make test` 抓到，而「绿只对这台机器成立」没有任何本机抓手能抓到。
+2. **`_status_bucket` 那句因果**：原文说它躲过 1055 是因为「select 与 group by 复用同一个表达式对象，
+   否则两次独立构造会报错」。S7 把同一个表达式**按相同文本写两遍**——**不报错**。报的是
+   「两侧表达式不一致」，不是「两次独立构造」。复用对象挡的是**漂移**，不是必然报错。
+3. **口径六那句「五区之间可能不闭合」**：不成立。本层第一句 `require_ops_reader` 里那条窄读
+   （不带 `FOR UPDATE`）**就是**建立一致性视图的那一句，五区读的是同一批行。
+   结论「响应只能读成一组读数、不许读成一次对账」**照旧成立**，但它的**机制**换了：
+   不闭合的是**视图与 `now` 之间**（`now` 取在锚定之后，`deferred` / `stale_running` /
+   `active_sessions` 拿它比锚定之前的行，差额是一通响应的时长），以及**视图与「现在的库」之间**。
+   文档已改口（§6）。
+4. **「ENUM 列不该有串排序规则」**——S1 首跑红过一发，断 `collation_name is None` 而实得
+   `utf8mb4_0900_ai_ci`。ENUM 在 MySQL 里**就是**串类型。这一格反过来是 S6 那笔分组折叠的**机制所在**
+   （折叠打在**列**的排序规则上，与连接那枚恰好同名）。与规矩 11 那句
+   「`column_default IS NULL` 不等于没有默认值」同族而方向相反：**`information_schema` 的读数
+   不按直觉说话，两族各在一侧**。
+5. **「锁定读读到的是最新」**（规矩 15 那句修法的无条件读法）——S8 首跑第二发红：把锁定读的谓词
+   包进**派生表**，回来的是**旧账** `pending,pending`。派生表按本事务的一致读视图物化，
+   `for update` 锁的是那枚临时表而不是基表行，**且零报错**。平铺那一支读到最新，已另断言。
+   所以规矩 15 从此带一条**写法前提**：锁定读不许经派生表。这一发与**优化器计划绑定**，
+   换版本要重读而不是改断言。
+6. **格 6 那句「折叠只打在等值过滤器上」**——S6 量到**分组也吃**。后果不止台账：
+   「两种写法各占一行」这个界面预期在真库上不成立（§5 第 3 条处置）。
+7. **我自己两次算错的收集数**（先 41 后 44，实为 45）。没有一句话说进任何文件，故无外部代价——
+   但它正是规矩 24 那句「两个数只能现量」在**心算**这一侧的实例：参数化表让「函数数」与「用例数」
+   是两个口径，而差额只能从 `--collect-only` 读。
+8. **原计划那句「照抄审计范本的 `require_positive_id("tenant_id", …)`」**：没有照抄（口径二）。
+   两处各调一次会造出**第二份真值来源**且坏法不同（`workers/checks.py` 那枚抛裸 `ValueError` → 500，
+   闸内那枚 → 422）。这不是首跑否证而是**落地前**读签名读出来的——登记在此是因为它是
+   「范本照抄」这一族最容易顺手做错的一格。
+
+### 5. 未验 / 在册（别读成已验）
+
+- **S2 量到的那条只登记不修**：同一行脏 status 进了 `unrecognized_status_rows`，却对 `by_kind`
+  整个隐身（谓词只认 `pending` / `running`，脏值不是 live 档，于是 `by_kind.unrecognized` 回 0）。
+  **「按 kind 看积压」这一格对它是瞎的，而响应里没有任何一句话说这件事**——规矩 10 在这里缺的是
+  第三句（前两格各说一件事，没有一格说「这两格对同一行不一致」）。修它要动响应字段表，
+  连带 `docs/api.md` 与键集闸，属**独立一格**，本格不裁决。
+- **S6 的界面侧后果未处置**：`rules/web.md` 与前端那族「开放集两种写法各占一行」的预期，
+  在真库上会被排序规则折叠并成一行。本格只在台账点名，没改界面也没改用例。
+- **真库那一档只跑过一组前提**（8.4.13 / `utf8mb4_0900_ai_ci` / `REPEATABLE-READ` /
+  `@@time_zone=SYSTEM`），四条已被 S1 钉成断言——**换库会红在前提上而不是红在一次偶然的旧账上**。
+  派生表那一发另与优化器计划绑定。
+- **第⑤区经 HTTP 恒 `instrumented is False`**：跨进程熔断视图零实现（熔断状态本属进程内，
+  跨副本不可聚合）。这不是「接线漏了」而是裁决，但它意味着**运维页面上的第⑤区在生产 HTTP 通路上
+  是一格空白**——界面不许把它渲染成「一切正常」。
+- **按小时的时序曲线、块与向量的对账、保留期与清理、告警、Prometheus 文本出口**一律未做，
+  逐格归属写在 `docs/api.md` 与本模块头（别读成已做）。
+- **界面侧零格**：本格交的是后端读端 + 测试 + 文档，`frontend/` 里**没有**运维快照页。
+  所以这枚端点今天只能 `curl`。八面那句不动（它不是一个面）。
+- **不 push**：本分支 `feat/retrieval-discriminative-eval` 至今**没有 upstream**（判据
+  `git branch -vv` 当前行不带 `[origin/…]`），推送由用户按「github 直连被挡要走系统代理」那条自己发。
+
+### 6. rules 与文档回填（2026-12-21；下表逐处点名，**不写枚数**——本表自己就是名单，
+收口自查时又补了两行，写死枚数就会在这一刻变旧）
+
+| 位置 | 改成了什么 | 为什么必须改 |
+|---|---|---|
+| `.claude/rules/http-entry.md` **`paths:` 新增 `src/kb/services/ops/**`，并新增一节「运维快照读端一族」**（测试侧不必加——`tests/test_api*.py` 那一条早已覆盖本格的三份文件） | 只收跨层那几件（闸在服务层第一句且端点侧零命中、文档指向测试的指针**没有闸读**、同一读视图那条前提、偏钟的写侧连带），**不抄字段表** | 改 `services/ops/` 此前**不命中任何一份 rules**——`paths:` 里没有它，于是那七条口径只在文件自己的 docstring 里活着。与 CLAUDE.md 在册那条「新包不在 agent 层 import 禁线的射程内」同族：**范围缺口本身就是静默** |
+| `src/kb/services/ops/reads.py` 口径六 / 口径七 / `_summed` / `_enumerated` | 口径六按 §4 第 3 条改口（机制换掉、结论留下）；口径七把「另有一发对照读数」这句**前向承诺**换成已兑现的读数（含 worker 重领那一格连带）；`_summed` 补四态现量；`_enumerated` 补 S2 那条只登记不修的形状 | 那两处 docstring 是本格两张空头支票的**本体**。支票兑了而话还写成将来时，下一位读者会以为还有一档没跑 |
+| `CLAUDE.md` 现状段 | 新增格 8 一段（读端已交、四条只在真库上量得到的读数、第⑤区恒 False、界面零格），并把末句按 §4 第 1 条改口成「缺的是锚点不是真假」 | 现状段是本文件唯一的轮次指针；不点格 8，下一位读者会以为运维出口仍「在飞」 |
+| `CLAUDE.md` **规矩 11** | 原句之后补「同族两条」：ENUM 列**有**列级排序规则（`collation_name` 非 NULL）＋**分组也吃**大小写折叠，并写明折叠打在列上而不是连接上 | 那两条都是**反直觉方向**的库侧事实，而本文件规矩 11 已有的那句只教了「`column_default IS NULL` 不等于没有默认值」——不补，下一位仍会按直觉判 ENUM |
+| `CLAUDE.md` **规矩 15** | 追加一条**写法前提**：锁定读不许经派生表（经它拿回旧账且零报错），点名那一发测试函数 | 原句「要读库里现在是什么就必须 `FOR UPDATE` + `populate_existing`」今天是**必要而不充分**的——照它写仍会拿到旧账，且这次没有任何错误信号 |
+| `CLAUDE.md` **规矩 24** | 末段补「带日期的读数必须带上它跑在哪棵树上（SHA 或明写含未提交改动）」 | §4 第 1 条那一课的真机制在这里：**没有树状态的读数，下一片改动之后同时失去真伪与可复现性**——今天的复跑绿分不清「当初是假话」与「当初为真而树已变」 |
+| `CLAUDE.md`「仍在后面」 | 新增一枚运维出口的 bullet（未做的六件逐件点名 + 第⑤区是裁决不是欠账 + `by_kind` 那条只登记不修的瞎格）；另把「真 MySQL 一档」那行从**三格已跑**改成**四格**并补上本格那八发与它交出的两条 | 那一条的标题本身就是计数（「三格已跑」），不改就变成一句过期事实；而 `*_mysql.py` 那族的历史是**卡点没人跑**这条在册口径的证据链 |
+| `README.md`「现在能跑什么」 | 新增一行：运维快照一枚只读端点，状态**已真跑**（替身级 45 发 + 真 MySQL 8.4 八发），验到哪一层写「后端读端，界面零格」 | 规矩 24 那一族：状态词动了就得同批改四处。**八面那句不动**——它不是一个面，加进去会让「面数」这个词从此覆盖不住八 |
+| `README.md` 里程碑 P8 那行 | 「阶段 2 已交**四格**」改成「已交到格 8」并带判据（`grep -n "^## 格" docs/progress/p8-round2.md`），补格 6 / 7 / 8 各一句 | 那一格原句自己就是坏例子：写着「四格」而括号里点了五格，且停在 2026-12-20 之前——**枚数没有判据时它不是简写，是静默过期** |
+| `docs/progress.md` 索引行 | p8-round2 那行末尾补格 8 一段，行数级别那格按判据重取（现量 `wc -l docs/progress/p8-round2.md`） | 索引是**唯一**会被读的入口；那一行此前停在格 7 |
+| `resume/project-roadmap.md` | 状态表那行从「**在飞** / 未提交，且当前把工作树弄红了」改口成「后端读端已交」并写明该项的下半仍未做；任务 3 的「当前问题」段下补一段**执行时修正** | 它是**路线图自己**——不就地标注，下一位读到的仍是一句按当下的树不成立的立项句，而这份文件是排序的唯一入口 |

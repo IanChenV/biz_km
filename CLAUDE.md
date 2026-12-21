@@ -144,6 +144,12 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     同族另量一条：**`information_schema` 的 `column_default IS NULL` 不等于「这列没有默认值」**——
     NOT NULL 的 ENUM 列即使 DDL 无 DEFAULT 也有隐式默认（成员表第一个），严格模式不拦省略，于是
     「写方没填」与「写方填了首档」在库里同形（现量 `tests/test_api_qa_sessions_mysql.py`）。
+    **同族两条，方向相反**（2026-12-21 现量 `tests/test_api_ops_metrics_mysql.py`）：
+    **ENUM 列在 `information_schema.columns` 上是有串排序规则的**（`utf8mb4_0900_ai_ci`，非 NULL），
+    别按「ENUM 走数值序」的直觉判它；同一批另量到**分组也吃大小写折叠**（此前只记在等值过滤器上）。
+    后者的机制是折叠打在**列**的排序规则上——与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免。
+    于是两种写法的自由串在 `group by` 后**并成一档而计数仍闭合**：拆分丢失而总数不丢，
+    按规矩 10 这两件事不许互相顶替（并档不是少数了几条）。
 
 12. 批量写与结算**不信 rowcount**，回读再判定。理由不是「MySQL 报改变数、SQLite 报匹配数」——
     那句在本仓通路上不成立：SQLAlchemy 的 MySQL dialect 在连接期把 `CLIENT.FOUND_ROWS` 硬 OR 进
@@ -171,6 +177,12 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     「INSERT 撞 1062 → 用普通读复核」这套补偿形状，在视图早于对手建立时**必然**复核到空——
     那一句「挡不住别人已经改完」在写侧补偿路径上的代价是 500 而不是可分支的 409/200
     （`services/knowledge_bases/writes.py` 口径四；改不改属独立一格）。
+    **同族又一条，且它直接给本条的修法加了一枚写法前提**（2026-12-21 现量，
+    `tests/test_api_ops_metrics_mysql.py::test_the_snapshot_is_one_read_view_anchored_by_the_role_gate`）：
+    **锁定读不许经派生表**——`select … from (子查询) for update` 会按**本事务**的一致读视图物化那个
+    派生表、锁住的是那枚临时表而不是基表行，于是**静默拿到旧账**（平铺那一支照读到最新）。
+    「要读库里现在是什么就 `FOR UPDATE`」这句因此只对平铺形状成立。它与优化器计划绑定，
+    换库版本要重读而不是改断言。
 
 16. 主体串只走 `acl/principals.py:principal_ref`，`acl_version` 与 `principals` 必须同批写入索引。
 
@@ -213,6 +225,10 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     任何「warnings 从 N 涨到 M」在本仓都不构成回归证据。**秒数永远不是常数**——同一棵交付树多通
     `make test-cov` 计数与覆盖率逐字相同而秒数差几十秒，把「秒数变了」读成回归是成本最低的一种错。
     逐通读数写在 `docs/progress/` 对应轮次台账里，不进本文件。
+    **同族一条（2026-12-21 由立项文书学到）**：**带日期的读数必须带上它跑在哪棵树上**——SHA，
+    或明写「含未提交改动」。只写「现量 → 3 failed」的读数，在下一片改动之后就**同时**失去真伪与
+    可复现性：今天的复跑绿分不清「当初是假话」与「当初为真而树已变」，于是既改不掉也复核不了。
+    实例与分解在 `docs/progress/p8-round2.md` 格 8 §4 第一条。
 
 25. **行号引用不进活文档**：`.claude/rules/**`、`CLAUDE.md`、`README.md`、`docs/api.md`、当前轮台账、
     `src/` 的 docstring 里，指针只允许**路径 / 小节名 / 测试函数名**三种。已收口的历史台账
@@ -298,6 +314,29 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 故等它 = 拍不到中间态）。设计推理与被现量否证的句子逐条在 `docs/progress/p8-round2.md` 格 7 §4
 （其中一枚是**图注按代码写、不按像素写**：五格与实拍不符，含授权那一格拍的是**空账面**；
 另两枚收在「只能靠访问外部页面拿的读数在本仓不可复现」与「嵌什么要先问在哪个平台上被读」）。
+**格 8（2026-12-21，回填件）交阶段 3 第 9 项的读端那一半**（`GET /v1/ops/metrics`：把八张账目表聚合成
+五区只读快照；第七枚角色闸 `require_ops_reader` 与 `_OPS_READER_ROLES`——**第一次有两枚集合成员相同
+而常量分开**；`llm/breaker.py` 的 `snapshot()` 走 `_view` 不走 `allow()`，故一次页面刷新不烧半开探测额度）：
+**代码 2026-12-20 就写完了，却从未进过 git**（`src/kb/api/ops.py` 与 `src/kb/services/ops/` 是 untracked，
+而 `docs/api.md` 的端点小节与两枚机器闸同步早已写下），且它对自己许了**两张空头支票**——
+两处 docstring 与 `docs/api.md` 一行按名字指的测试文件当时**根本不存在**（全仓没有一枚闸枚举 `tests/`
+下的文件名，判据 `grep -rEn "rglob|glob\(" tests/*.py`）。本格交测试半边
+（`tests/test_api_ops_metrics.py` 45 发、`tests/test_llm_breaker.py` 11 → 16 发、
+`tests/test_api_ops_metrics_mysql.py` 真 MySQL 8.4 八发跑在主栈 scratch 库 `kb_p7r3`，
+**不建库不删库**、主库 `kb` 复核仍停 `0001_initial`）与文档闭环，并交出四条**只在真库上量得到**的读数：
+一次快照其实**是同一个读视图**（锚在角色闸那条窄读，故 `reads.py` 口径六「五区之间可能不闭合」被否证）、
+**锁定读不许经派生表**（经它拿回旧账且零报错——进规矩 15 的写法前提）、
+ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
+（`utf8mb4_0900_ai_ci`——别按「ENUM 走数值序」判它，与规矩 11 那条 `column_default` 同族而方向相反）、
+以及**分组也吃大小写折叠**（放宽格 6 那句「折叠只打在等值过滤器上」）。两格合起来说的是同一件事：
+**折叠打在列的排序规则上**，与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免；
+后果是「两种写法各占一行」的界面预期在真库上不成立。
+第⑤区经 HTTP 恒 `instrumented is False`（裁决不是漏接：接它会撞 `tests/test_api_wiring.py` 钉住的
+参数名集合）；**前端至今没有运维页**，八面那句不覆盖它。
+设计推理与被现量否证的句子逐条在 `docs/progress/p8-round2.md` 格 8（**第一句是路线图自己**：
+「ops 那格当前把工作树弄红了」——按当下的树不成立（复跑同一文件 14 passed），**而它缺的不是真假而是
+锚点**：那通读数没记自己跑在哪棵树上，故今天既不可复现也无从判断它当时红在哪三发。
+口径进了规矩 24 最后一段，本格不复述）。
 **再上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
@@ -335,20 +374,26 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   传输超时兜——别把这一格读成「工具挂起已治好」。口径在 `rules/agent.md`（「不用 `ToolNode`」那条之后）
   与 `rules/model-access.md`（「模型失败控制只有一个入口」一节）。
 
-- **真 MySQL 一档：问答历史、知识库、审计账读端三格已跑，`*_server.py` 那档另说**。三通都跑在主栈 scratch 库
+- **真 MySQL 一档：问答历史、知识库、审计账读端、运维快照读端四格已跑，`*_server.py` 那档另说**。
+  四通都跑在主栈 scratch 库
   `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）：
   `tests/test_api_qa_sessions_mysql.py` 十六发、`tests/test_knowledge_bases_mysql.py` 十发、
-  `tests/test_api_audit_mysql.py` 十七发（2026-12-20），
-  逐格读数与被它们否证的句子分三节写在
+  `tests/test_api_audit_mysql.py` 十七发（2026-12-20）、
+  `tests/test_api_ops_metrics_mysql.py` 八发（2026-12-21），
+  逐格读数与被它们否证的句子分四节写在
   `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」「知识库建档那十发的真 MySQL 读数」）
-  与 `docs/progress/p8-round2.md` 格 6。
+  与 `docs/progress/p8-round2.md` 格 6 与格 8。
   知识库那一通交出一条**新的库侧事实**（进规矩 15）：一致读视图冻在第一句**触表**一致读上，
   `select 1` 建不出视图——于是「撞键之后那次普通复核」在视图真冻住时必然看不见对手行。
   审计读端那一通交出**规矩 11 与 12 各一条**：同一台库上 **ENUM 成员解析吃尾随空格而
   `utf8mb4_0900_ai_ci` 的串等值不吃**（方向相反，故「脏值折成空串」那一族要按列型说而不能按
   排序规则说）；以及 CLI 与应用连接在同一串比较上反向（规矩 12 的射程因此从 rowcount 放宽到
   「同一句 SQL 两个答案」，两处都已就地改）。
-  **三通的卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证三次）：
+  运维快照那一通交出**规矩 11 与 15 各一条**：ENUM 列**带**列级排序规则且**分组也吃**大小写折叠
+  （已并进规矩 11 那一段）；以及**锁定读不许经派生表**——经它拿回旧账且零报错（并进规矩 15）。
+  同通第一条读数否证了 `src/kb/services/ops/reads.py` 自己那句「五区之间可能不闭合」：
+  一次快照**确实是同一个读视图**，锚在服务层第一句角色闸的那条窄读上。
+  **四通的卡点从来不是「没有一台升到 head 的库」**（2026-12-17 那两句已被现量否证三次）：
   同一套前置（主栈 `kb-mysql` + 既有 scratch 库 + 一枚口令）就够了，不需要 `make bootstrap`
   也不需要起进程——真卡点一直是**那一通没人跑**。2026-12-19 之后这句话要按族说清：
   `*_server.py` 那一档在 **agent 链**上真跑过（四样齐隔离栈，六发全绿，见台账「agent 链的真环境档」一节），
@@ -370,6 +415,14 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   在界面上**点不进去**（只能从审计账列表进轨迹页）。补它要么给消息行补一列（写侧改动，属服务层那一格），
   要么与下面的 MCP 管理端同批。同格另登记：替身层抄的第二份上界**没有一枚对拍闸**
   （四道闸拍键集与字面量、不拍数字），判据在 `docs/progress/p8-round2.md` 格 5-B §5。
+- **运维出口只交了读端那一半**（2026-12-21 格 8）：`GET /v1/ops/metrics` 五区在替身级与真 MySQL
+  都有读数，而**未做的那几件不是「接线漏了」**——界面零格（没有 `/ops` 页面，也没有通向它的入口，
+  今天只能 `curl`）、按小时的时序曲线、块与向量的对账、保留期与清理、告警、Prometheus 文本出口。
+  **另有一格是裁决而不是欠账**：第⑤区经 HTTP 恒 `instrumented is False`（熔断状态本属进程内，
+  跨副本不可聚合），所以界面不许把它画成「一切正常」。
+  **还有一条只登记不修的瞎格**：`by_kind` 的谓词只认 `pending` / `running`，被静默折成空串的脏
+  status 进了 `unrecognized_status_rows` 却对 `by_kind` 整个隐身——「按 kind 看积压」对它读不到，
+  而响应里没有任何一句话说明这件事（规矩 10 缺的第三句）。修它要动响应字段表，属独立一格。
 - **限流零机制**：登录端点每次付 0.074s scrypt（本机数，生产机未量）。本轮只写死「界面与进程不得
   直接暴露公网」这句话，**它是未验项而不是「已缓解」**。
 - **口令复杂度/字典/复用检查零机制**：长度那一半有（`core/credentials.password_length_issue` 全仓

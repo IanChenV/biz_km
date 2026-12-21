@@ -47,12 +47,22 @@ ENUM 列（`ingest_job.status` / `kind`、`knowledge_base.status`、`document.st
 **`SUM()` 在空集上返回 NULL 而不是 0**，本层显式翻译（`_summed`），否则 `null` 会被界面读成
 「这一格坏了」而它说的是「一条都没有」。
 
-**六、一次快照不是同一瞬间。**
-十五次聚合读共用一条 Session 事务，但 InnoDB 的一致性读视图冻在第一句**触表**读上（规矩 15 的库侧
-事实），而本层不取 `FOR UPDATE`（口径七）——所以五区之间**可能不闭合**：读到 `pending` 少了三条而
-`succeeded` 没涨是完全合法的中间形状（作业正在被领走）。响应因此只能读成「一组读数」，
-**不许**读成「一次对账」。做对账的是 `evaluation/reconcile.py` 那一族
-（MySQL 与 Milvus 两侧并排读），不在本出口。
+**六、一次快照是同一个读视图，但不是同一瞬间。**
+十五次聚合读共用一条 Session 事务，而 InnoDB 的一致性读视图冻在第一句**触表**读上（规矩 15 的库侧
+事实）。本层那句锚点是 `require_ops_reader` 里的角色闸窄读——它不带 `FOR UPDATE`，因此**就是**建立
+视图的那一句（2026-12-21 现量
+`tests/test_api_ops_metrics_mysql.py::test_the_snapshot_is_one_read_view_anchored_by_the_role_gate`；
+本句此前写的是「五区
+之间**可能不闭合**」，被那一发当场否证）。所以五区**读的是同一批行**：「我们自己读到半程」那种
+形状在这条通路上结构上不存在。库本身在锚定那一刻是否闭合，取决于写者的事务边界，**不由本出口
+担保**。真正不闭合的是**视图与 `now` 之间**：`now` 取在视图锚定之后，而 `deferred` /
+`stale_running` / `active_sessions` 三格拿它去比锚定之前读到的行——差额是一通响应的时长，
+不是一天的账。响应因此仍只能读成「一组读数」，**不许**读成「一次对账」，只是理由换了：
+区间闭合，而它说的是**锚定那一刻的库**，不是读它的那一刻。做对账的是
+`evaluation/reconcile.py` 那一族（MySQL 与 Milvus 两侧并排读），不在本出口。
+同一次现量另交一条写法前提：**换 Session 才看得见新账**，而同一事务里**平铺的** `for update`
+读到最新；把锁定读的谓词包进**派生表**会退回旧账且零报错（同一次现量的另半，与优化器计划绑定）。
+动这一格之前先读那一发。
 
 **七、不取 `FOR UPDATE`，且时钟只读一次。**
 与 `acl/grants.py:list_grants`、`audit/reads.py` 口径六同一理由：本层没有一处
@@ -63,7 +73,12 @@ ENUM 列（`ingest_job.status` / `kind`、`knowledge_base.status`、`document.st
 分两次读就会出现「按 A 时刻算窗口、按 B 时刻算租约」那种自相矛盾的快照。
 `now` 取应用侧 `utc_now()`（naive UTC，与 `UTCDateTime` 存储口径一致）而不是 `func.now()`：
 后者在 SQLite 与 MySQL 上不同形，且 MySQL 的 `now()` 取的是**会话时区**（`rules/migrations.md` 实测
-偏移 8 小时）。真库那一档另有一发对照读数（`NOW(6)` 与 `UTC_TIMESTAMP(6)` 的等值）。
+偏移 8 小时）。**那句话在本通路上已有对照读数**（2026-12-21，
+`tests/test_api_ops_metrics_mysql.py`）：把一条连接拨到 `+08:00` 再写 `now(6)` 进 `run_after`，
+读端会把它数成 `deferred=1`、`oldest_pending_at` 落在 `generated_at` **之后**约 8 小时（界面积压
+算出负数），且那条 `running` 行因 `locked_at` 在未来而**永不进** `stale_running`——同形状改用
+`utc_timestamp(6)` 三格全部正常。对照那一发还量到一条**比读端更坏的连带**：worker 回收滞留作业的
+谓词同形，所以那行**也不会被重领**。所以这不是「界面显示不准」而是「一行作业永久卡住」。
 
 今天没交付的格子，逐格给归属（别读成已做）：**跨进程熔断视图**（`CircuitBreaker` 是进程内的，
 HTTP 进程今天压根没装它——`api/chat.py` 不传 breaker，`services/agent/assembly.py` 明写默认 `None`
@@ -300,6 +315,10 @@ def _summed(value: Decimal | int | None) -> int:
 
     标注里两种非空形状来自两台引擎，不是防御性写法：MySQL 对整数列的 `SUM()` 回 `Decimal`
     （pymysql 把 DECIMAL 翻成 `Decimal`），SQLite 回 `int`。`COUNT()` 两方言都回 `int`。
+    2026-12-21 在真库上量全四态——`sum(int 列)` 是 `Decimal`、`sum(case … else 0)` 是
+    `Decimal('0')`、`count(*)` 是 `int`、空集是 `None`，而快照交出的对应字段 `type(...) is int`。
+    SQLite 只给得出 `int` 与 `None` 那两态，所以「`Decimal` 也折得动」在替身级是一条**恒真**的断言
+    （读数在 `tests/test_api_ops_metrics_mysql.py` 里 `sum` 形状那一发）。
     写成 `object` 会让这里过不了 mypy（`object` 不含 `__int__`），而 `Any` 会把这格真的判没。
     """
     return 0 if value is None else int(value)
@@ -320,7 +339,12 @@ def _enumerated(members: Sequence[str], counts: Mapping[str, int]) -> Tally:
     匹配是**逐字相等**，不 strip、不比大小写。这一句要按列型说而不能按排序规则说：
     真 MySQL 上 ENUM 成员解析吃尾随空格（`'running  '` 落库就是 `running`，cast 回来是干净成员），
     而 `utf8mb4_0900_ai_ci` 的串等值不吃——所以这里看得见的脏值只剩「空串」与「成员外的整串」两种
-    形状，两者都落进 `unrecognized`。逐格读数在 `tests/test_api_ops_metrics_mysql.py`。
+    形状，两者都落进 `unrecognized`。逐格读数在 `tests/test_api_ops_metrics_mysql.py`
+    （脏 status 那一发），它同时量到一条**只登记不修**的形状：同一行脏值进了
+    `unrecognized_status_rows`，却对 `by_kind` 整个隐身——那一格的谓词只认 `pending` / `running`，
+    脏值不是 live 档，于是 `by_kind.unrecognized` 回 0。「按 kind 看积压」对它是**瞎的**，
+    而响应里没有任何一句话说这件事（规矩 10 缺的是第三句）。修它要动响应字段表，
+    连带 `docs/api.md` 与键集闸，属独立一格。
     """
     modeled = frozenset(members)
     return Tally(
