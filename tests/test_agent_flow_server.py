@@ -1,7 +1,8 @@
 r"""agent 链与固定管线在**四样前置全真**的栈上对跑一次（默认 skip）。
 
 量具是真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策环与生成共用同一条公网通路）。
-跑法（前置：`make up-local-stack` 起的隔离栈六件 healthy，**新卷要先 `alembic upgrade head`**；
+跑法（前置：`make up-local-stack` 起的隔离栈六件 healthy，**新卷要先 `alembic upgrade head`**，
+**且那条库上没有第二个常驻 worker**——它不由 `server_gate` 判，理由与读数见 `_EXPECTED_HOPS`；
 MySQL/S3 口令是一次性生成的临时值，只进进程环境，本文件从不读 `.env`）::
 
     set -a; . /tmp/<前缀>.env; set +a
@@ -13,12 +14,14 @@ MySQL/S3 口令是一次性生成的临时值，只进进程环境，本文件�
 `tests/test_api_agent.py` 证**端点形状**（帧序、`done` 键集、历史不进图、四道身份闸、
 审计只随答案同批），全在替身上游 + SQLite 上；`tests/test_api_agent_mysql.py` 把**库换成真
 InnoDB**（跨连接的提交与回滚、`detail` 的嵌套 JSON 列、`actor_id` 的外键），向量与生成仍是替身。
-本文件只量四样前置齐了才拿得到的六件事：
+本文件只量四样前置齐了才拿得到的七件事：
 
 1. **两条链在同一时刻、同一身份、同一问句上真的分岔了**。判据不是「引用数不同」——那是会撞上的
    偶然，恰恰是 `api/chat.py:_generate` 的 docstring 点名的那种假读数（症状写成「agent 档的引用数
-   与固定管线一模一样」）。承重的是两处**结构性**不同形：固定档 ≥1 枚 delta 而 agent 档帧序**恰好**
-   `meta → done`；agent 档有工具账而**固定档在同一张表上零行**。
+   与固定管线一模一样」）。承重的是两处**结构性**不同形：`meta.chain` 两档各报自己那一枚；
+   agent 档有工具账而**固定档在同一张表上零行**。（**2026-12-21 换过第一项**：agent 侧接上
+   `on_delta` 之后两档都流式，帧形不再是分岔证据，它改成「两档各自 ≥1 枚 delta」——
+   那一格挡的是「接线只接了一半」。）
 2. **agent 档的引用只能来自它自己发过的工具调用**：引用非空 ⇒ 该请求至少一行 `kb_search` 轨迹。
    这一格在替身级问不出来——那里剧本是喂进去的，模型没有「自己决定查不查」这件事。
 3. **引用回读得到真服务端索引里的活行**（规矩 13 的显式 `Strong` 第一次走 agent 通路，且这里的
@@ -28,17 +31,28 @@ InnoDB**（跨连接的提交与回滚、`detail` 的嵌套 JSON 列、`actor_id
    怎么算」，这一格证的是「闸打在轨迹构造点，与谁填的参数无关」。
 5. **局外人经模型驱动的工具环仍然拿不到来源**：拒答归因、两行照落账、引用零条——权限只住一处
    （CLAUDE.md 规矩 2）在一条**由模型决定查什么**的通路上取读数。
+   **它那一发仍断 `meta → done` 且这不为错**：话术拒答走 `generation/complete.py:settle()` 而不是
+   `_generate()`，那里没有 `on_delta` 发射点，所以拒答恒零 delta 是**两条链共同的口径**，
+   不是「agent 侧接线漏了」——别把它跟第 1 格一起翻向。
 6. **两条链共用同一处提交点与同一批序号**：同一会话里固定档接 agent 档，序号仍是 0..3、会话仍一行。
    替身级那一格是 AST 数 commit 调用点（`tests/test_app.py::_COMMIT_QUOTA`），证的是「只有一处」；
    这一格证「那一处对两条链都真的落住了」。
+7. **同会话纯指代追问的对照**：有历史与无历史两发各取一次读数（工具跳数 / 引用 / tokens / 墙钟 /
+   答案里出没出现只有上一轮才锚得到的那个词），并断确定性的那三格（发 delta、`meta.chain`、
+   序号 0..3）。对照表**不判**：接线前两发**逐字同形**（零跳、零引用、等长拒答话术），
+   接线后差额又不可归因——`kb_search` 发几次本身就改引用数与 tokens。于是「引用差」在两头
+   都不是「历史进没进 wire」的判据。那件事由替身级钉（那里模型是脚本），见下面那句量具限制。
 
-**对比读数**（验收要的那一格）在第 1 格末尾 `sp.report` 交回：引用数 / 降级码 / 墙钟 / tokens。
+**对比读数**（验收要的那一格）在第 1 格末尾、第 7 格**断言之前**由 `sp.report` 交回：
+引用数 / 降级码 / 墙钟 / tokens。第 7 格那一处刻意不等在第 1 格那个位置上——接线前那一跑会在
+「发 delta」当场红，若对照表排在断言之后，RED 就只剩红话而没有人有无历史两档的差值可比。
 它们**一律不进断言**——两档谁比谁好是这批读数的结论而不是前提，而秒数与 token 数在本仓永远只是
 读数（`CLAUDE.md` 规矩 24 与 18）。这一格的意义是「有了一组可比的数」，不是「agent 更好」。
 
 一条**量具自身的限制**继承自 `test_api_chat_server.py`：`TestClient` 的传输层在 portal 跑完后一次性
 交整个响应体，所以逐行读回来的墙钟不是首字延迟。本文件只报整段耗时，**不主张任何 TTFB**。
-agent 档连 delta 都没有，TTFB 在那一档压根不是一个可观测量。
+agent 侧接上 `on_delta` 之后「首个带正文的 delta」在那一档**第一次成为可观测量**，但本文件量不到它——
+量它的是 `src/kb/tools/probe_first_token.py`（真起 uvicorn + `curl -N`）。
 
 它**不主张**的东西，逐条是范围而不是遗漏：答案对不对（只断结构可对账）；模型这一发到底发没发工具
 调用（发没发、发几条、发哪几种都是**读数**，本文件的断言对「零条」也成立）；并发与断流（用户裁决
@@ -67,7 +81,7 @@ import mainline_stack_support as sp
 from kb.api.chat import CHAT_MODE_AGENT, CHAT_MODE_FIXED, ChatMode
 from kb.api.identity import TENANT_HEADER, USER_HEADER
 from kb.db.models import AuditLog, Chunk, Document, QaMessage, QaSession
-from kb.db.models.enums import MessageRole, VersionStatus
+from kb.db.models.enums import JobKind, MessageRole, VersionStatus
 from kb.main import create_app
 from kb.processes import worker
 from kb.services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
@@ -103,6 +117,24 @@ _URL = "/v1/chat/stream"
 _MODEL = "qwen3.8-flash"
 AGENT = sp.CHAIN.model_copy(update={"llm_model": _MODEL, "milvus_collection": _COLLECTION})
 
+#: 本 worker 必须**自己**领完整条链的五跳。少一跳不等于「队空了」，而等于**同库上有第二个 worker
+#: 把后半链领走了**——2026-12-21 首跑量到：抢活者领走 chunk 之后的四跳，于是 `drain` 只拿到
+#: parse + acl_recompute 两跳就看见空队返回，档位断言当场读到 `parsing`；4 秒后库侧确实翻到了
+#: ready（它把链跑完了），而那份向量落在**它自己的** `MILVUS_COLLECTION` 里，本集合零行。
+#: 两件事因此必须分开钉：**「链跑完了」不是「链是我跑的」**。抢活那一支若只由后面的「索引零行」兜，
+#: 红话会把运维指向「集合没建」而不是「这条库上有对手」，判据正是这里点名的这条：
+#: `ps -eo pid,etime,command | grep kb.processes.worker`。
+#: 所以本档的前置从四样长成五样：**旗标 + MySQL + RustFS + Milvus + 真百炼，且这条库上没有对手**。
+#: `server_gate` 判不到第五样（它判「配了没有」，不判「有没有第二个进程」），补它属独立一格；
+#: 而在既有栈上让它归零要动别人的常驻进程，**不是本测试能代做的动作**——这一支的红按环境事实读。
+_EXPECTED_HOPS = (
+    JobKind.PARSE.value,
+    JobKind.CHUNK.value,
+    JobKind.EMBED.value,
+    JobKind.INDEX.value,
+    JobKind.ACL_RECOMPUTE.value,
+)
+
 #: 同问句是对跑的前提而不是巧合：答案唯一落在样本正文的「审批流程」一节，两条链拿到的语料完全一样，
 #: 差额才可归因到链路。字面量与 `test_api_chat_server.py` 的第一问逐字相同，**但不 import 它**——
 #: 那一份的问句与它的 `World`、它的替身无关的真库夹具同生命周期，跨 `*_server.py` 借常量会把两个
@@ -110,6 +142,16 @@ AGENT = sp.CHAIN.model_copy(update={"llm_model": _MODEL, "milvus_collection": _C
 _QUESTION = "单笔超过两千元的报销需要谁审批？"
 #: 混档续聊的第二问（同会话、换链路），落在「打款时间」一节。
 _FOLLOWUP = "报销款是每周几集中打款？"
+
+#: **对照那两问**：第一问唯一落在「额度标准」表的住宿那一行，第二问是纯指代句——
+#: 它不含任何能定位到住宿的内容词（「那一档」「备注」在整篇里都复现），所以只有拿到上一轮才答得出。
+#: 与 `_FOLLOWUP` 的区别是刻意的：那一枚自带「报销款」「打款」两个锚点词，孤立发也检索得到，
+#: 拿它做「有无历史」的对照会得到一个**看不出差别**的读数，而那会被读成「历史没用」。
+_PRIOR_TURN_Q = "出差住宿每个月的额度上限是多少？"
+_ANAPHORA_TURN_Q = "那一档的备注里还写了什么？"
+#: 住宿那一行**独有**的字面串（样本正文「一线城市上限，超出部分个人承担」）。
+#: 只当对照读数的标记用，不进断言——真模型措辞会变，而「答案里出现了这个词」不是本轮的验收项。
+_ANAPHORA_MARK = "一线城市"
 
 #: 两条零证据分支（`RefusalReason.NO_RELEVANT_SOURCES` / `TOOL_QUERIES_UNRESOLVED` 的 value）。
 #: 抄字面量而不 import 枚举：抄错会让断言恒假、当场红；import 之后枚举改名会让这一格**静默变绿**
@@ -148,7 +190,13 @@ class World:
 
 @dataclass(frozen=True)
 class Run:
-    """一发问答的原始读数（判据留在用例，夹具只取数）。"""
+    """一发问答的原始读数（判据留在用例，夹具只取数）。
+
+    `chain` 取自 **`meta` 帧**而不是请求里发的那个 `mode`：本文件要读的是「服务端实际走了哪条链」，
+    回显请求字段的那一份在装配错误时（说 agent 而跑成固定管线）照样绿，恰恰是最需要它红的那一格。
+    取不到时留**空串**而不是 `KeyError`——那样红话是「`'' == 'agent'`」而指向契约缺席，
+    比红在夹具的解析里（把人指向 `_ask`）更可诊断。
+    """
 
     tier: str
     status_code: int
@@ -157,6 +205,7 @@ class Run:
     names: tuple[str, ...]
     done: dict[str, Any]
     seconds: float
+    chain: str
 
 
 @dataclass(frozen=True)
@@ -242,7 +291,10 @@ def world(
         def observe(result: JobRunResult, elapsed: float) -> None:
             assert result.succeeded, f"{result.kind.value} 没跑成：{result.error!r}"
 
-        sp.drain(scope, handlers, worker_id="l1agentflow", observe=observe)
+        results = sp.drain(scope, handlers, worker_id="l1agentflow", observe=observe)
+        kinds = [result.kind.value for result in results]
+        stolen = sorted(set(_EXPECTED_HOPS) - set(kinds))
+        assert not stolen, f"本 worker 只领到 {kinds}，缺 {stolen}——见 `_EXPECTED_HOPS` 那格"
         assert sp.status_of(scope, version_id)[0] == VersionStatus.READY.value
         rows = sp.index_rows(
             conns.index_client,
@@ -351,6 +403,7 @@ def _ask(
         names,
         dict(done),
         seconds,
+        str(meta.get("chain") or ""),
     )
 
 
@@ -429,23 +482,32 @@ def test_the_two_chains_branch_in_shape_not_in_numbers(pair: Pair) -> None:
 
     为什么不敢拿「引用数不同」当分岔证据：两档的引用都来自同一批真索引行，撞成同一个数是可能的；
     而 `api/chat.py:_generate` 的 docstring 点名的假读数恰好长成那样——一次装配错误（说 agent 而
-    跑的是固定管线）在数字上看不出来。承重的两件事：
+    跑的是固定管线）在数字上看不出来。承重的两件事（2026-12-21 换过一次，**按今天写**）：
 
-    - **帧序**：固定档 ≥1 枚 delta，agent 档**恰好** `meta → done`（零 delta、零 error）。
+    - **链路事实**：`meta.chain` 两档各报自己那一枚且**互不相等**。它是「服务端实际走了哪条链」，
+      不是请求字段回显——回显那份在装配错误时照样绿。
     - **工具账**：agent 档的请求在 `audit_log` 里有行（若它真发了调用），固定档的请求**零行**。
       审计写点在 `services/agent/nodes.py`，不在请求中间件——固定档那一发若也写出行，说明有人把
       轨迹记账挪到了链路外，那「谁调了工具」这张表就说假话。
+
+    **原先第一项是「帧序：固定档 ≥1 枚 delta 而 agent 档恰好 `meta → done`」**，那句在 agent 侧
+    接上 `on_delta` 之后就不再是分岔证据——两条链都流式，帧形就共用了。这里因此改成**两档各自
+    ≥1 枚 delta**（它挡住的是「接线只接了一半」：delta 从固定管线漏出来而 agent 侧仍然空白），
+    而分岔的承重换给上面那两件事。
 
     两档的对外键集仍必须**同一份**（`{role, ordinal}` 之外的列名一字不差），否则界面按固定档写的
     解析在 agent 档上炸，而固定档全绿。
     """
     fixed, agent = pair.fixed, pair.agent
 
-    assert fixed.names[0] == "meta" and fixed.names[-1] == "done", fixed.names
-    assert fixed.names.count("delta") >= 1, f"固定档没发 delta：{fixed.names}"
-    assert "error" not in fixed.names, fixed.names
-    assert agent.names == ("meta", "done"), (
-        f"agent 档的帧序不是 meta → done：{agent.names}——要么接线动了，要么中间出了 error 帧"
+    for run in (fixed, agent):
+        assert run.names[0] == "meta" and run.names[-1] == "done", run.names
+        assert run.names.count("delta") >= 1, f"{run.tier} 档没发 delta：{run.names}"
+        assert "error" not in run.names, run.names
+    # 帧形从此**不是**分岔证据（两条链都流式），所以这里同时收下另外两处结构性不同形：
+    # `meta.chain` 说的是服务端实际走了哪条链，工具账只在 agent 档那一侧存在（下面那条）。
+    assert fixed.chain == CHAT_MODE_FIXED and agent.chain == CHAT_MODE_AGENT, (
+        f"`meta` 帧没交出链路事实：固定档 {fixed.chain!r} / agent 档 {agent.chain!r}"
     )
 
     assert pair.fixed_traces == (), (
@@ -694,3 +756,88 @@ def test_a_mixed_tier_session_keeps_one_booking_point_and_ordinary_ordinals(
         f"（工具账 {len(traces)} 行，引用 {len(run.done['citations'])} 条，"
         f"降级码 {_codes(run)}，墙钟 {run.seconds * 1000:.0f}ms）"
     )
+
+
+# --- 7 同会话追问：流式到位，外加「有无历史」那组对照读数 ------------------------
+
+
+def test_a_followup_that_only_makes_sense_with_the_prior_turn_streams(
+    http: TestClient, conns: worker.Connections, session: Session, world: World
+) -> None:
+    """纯指代句的追问：同会话那一发流式到位，并把「有历史 / 无历史」两发的对照交回。
+
+    路线图任务 2 那句「第二轮追问能引用上一轮的内容」要的是**对照**，而对照需要一个孤立发的参照系：
+    同一枚指代句 `冷` 在新会话里发（库里没有上一轮可注入），同一枚句 `续` 在已有上一轮的会话里发。
+    两发的身份、档位、语料、模型档位全同，唯一差异是会话里有没有前一行。
+
+    **断言只落在确定性的那三格**，因为真模型不是常量：
+
+    - agent 档**发 delta**（接线缺席时这一格就是本轮要修的坏行为本身——用户盯着整段生成时间的空白）；
+    - `meta.chain` 报 `agent`，且**冷发与续发同值**——它是服务端事实而不是请求回显；
+    - 序号照走 0..3 且两问同会话（历史进了图不许动提交点，那是第 6 格已钉的那一处）。
+
+    **对照表只 report 不判，且排在断言之前**（本文件唯一一处这种次序，理由见下面那条注释）；
+    不判的理由不是保守而是它结构上判不了。草稿里那句「冷发也召得回同一张表」**已被现量否证**：
+    接线前两发是**逐字同形**（各零跳、各零引用、各一条等长拒答话术），也就是「引用差」在接线前
+    压根不存在；接线后一旦出现差值，它同时又可由「这一发模型多调了几次 `kb_search`」解释——
+    本世界只有一篇文档、夹具读数 **11 块**（判据就是 `sp.report` 那句「索引侧 N 行」），
+    一张额度表被检索到几次都答得出同一句话。两头都判不了，所以它只 report。
+    真正钉死「第二发的 wire 里含第一发的问句」的是替身级
+    `tests/test_api_agent.py` 那两发（那里模型是脚本，差一格就红）。本格给的是**真模型拿到历史之后
+    行为变了没有**的读数：工具跳数、引用数、tokens、墙钟、答案里出没出现只有上一轮才锚得到的那个词。
+    两发 tokens 的差额也**不**当证据——工具环本身就会让两发跳数不同。
+    """
+    first = _ask(http, world, world.author_id, _PRIOR_TURN_Q, CHAT_MODE_AGENT)
+    follow = _ask(
+        http, world, world.author_id, _ANAPHORA_TURN_Q, CHAT_MODE_AGENT, session_id=first.session_id
+    )
+    cold = _ask(http, world, world.author_id, _ANAPHORA_TURN_Q, CHAT_MODE_AGENT)
+
+    # **读数先落、判定后行**（与既有各格相反的一处次序，理由是本轮的 RED 那一通）：对照表若排在
+    # 断言之后，接线前那一跑会在 `meta.chain` 当场炸掉，于是「确实修了个坏行为」只剩一句红话，
+    # 没有有无历史两档的带日期差值。排在前面则 RED 与 GREEN 两通都交回同一张表，差别只在它下面几行。
+    follow_traces = _traces(conns, world, follow.request_id)
+    cold_traces = _traces(conns, world, cold.request_id)
+    follow_text = str(follow.done["content"])
+    cold_text = str(cold.done["content"])
+    sp.report(
+        "同会话追问的对照（唯一自变量是「会话里有没有上一轮」，一律不进断言）：",
+        f"  有历史：工具账 {len(follow_traces)} 行，引用 {len(follow.done['citations'])} 条，"
+        f"拒答 {follow.done['refusal_reason']}，"
+        f"tokens {follow.done['tokens_input']}/{follow.done['tokens_output']}，"
+        f"墙钟 {follow.seconds * 1000:.0f}ms，答案 {len(follow_text)} 字符，"
+        f"含 `{_ANAPHORA_MARK}`：{_ANAPHORA_MARK in follow_text}",
+        f"  无历史：工具账 {len(cold_traces)} 行，引用 {len(cold.done['citations'])} 条，"
+        f"拒答 {cold.done['refusal_reason']}，"
+        f"tokens {cold.done['tokens_input']}/{cold.done['tokens_output']}，"
+        f"墙钟 {cold.seconds * 1000:.0f}ms，答案 {len(cold_text)} 字符，"
+        f"含 `{_ANAPHORA_MARK}`：{_ANAPHORA_MARK in cold_text}",
+        f"  第一问（同会话，供锚定）：引用 {len(first.done['citations'])} 条，"
+        f"工具账 {len(_traces(conns, world, first.request_id))} 行",
+        "  两档都走 agent 档，故 delta 与 chain 之外的差额不可归因到历史（见 docstring）",
+    )
+
+    assert follow.session_id == first.session_id, "续聊换了会话，对照的自变量就不再是历史"
+    assert cold.session_id != first.session_id, "冷发撞进了同一个会话，它就不再是「无历史」那一档"
+    for run in (first, follow, cold):
+        assert run.chain == CHAT_MODE_AGENT, f"`meta` 帧没交出链路事实：{run.chain!r}"
+        assert run.names.count("delta") >= 1 and run.names[-1] == "done", run.names
+        assert "error" not in run.names, run.names
+    assert first.done["ordinal"] == 1 and follow.done["ordinal"] == 3, (
+        f"两问同档续聊的序号不是 1 / 3：{first.done['ordinal']} / {follow.done['ordinal']}"
+    )
+    assert cold.done["ordinal"] == 1, cold.done["ordinal"]
+    assert str(follow.done["content"]), "续问交了空答案"
+
+    rows = session.execute(
+        select(QaMessage.ordinal, cast(QaMessage.role, String()))
+        .where(QaMessage.session_id == follow.session_id)
+        .order_by(QaMessage.ordinal)
+    ).all()
+    assert [int(row[0]) for row in rows] == [0, 1, 2, 3], rows
+    assert [str(row[1]) for row in rows] == [
+        MessageRole.USER.value,
+        MessageRole.ASSISTANT.value,
+        MessageRole.USER.value,
+        MessageRole.ASSISTANT.value,
+    ], rows
