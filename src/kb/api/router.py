@@ -12,6 +12,7 @@ from .documents import router as documents_router
 from .health import router as health_router
 from .jobs import router as jobs_router
 from .knowledge_bases import router as knowledge_bases_router
+from .ops import router as ops_router
 from .qa_sessions import router as qa_sessions_router
 from .roster import router as roster_router
 from .search import router as search_router
@@ -43,6 +44,10 @@ api_router.include_router(jobs_router)
 # 别的端点写下 `audit_log` 的行（登录/登出、工具轨迹），本模块把那批行读回来。
 # 挂在中间会让读者以为「审计是别人的前置」，而它今天只是后置的一层出口。
 api_router.include_router(audit_router)
+# 运维出口紧跟审计读端：这里的次序是**出口叠出口**，与上面那条「后置的一层出口」同一条理由但多一格。
+# 第④区聚合的正是审计那一族写下的 `audit_log` 行，所以它排在读那些行的端点之后——
+# 反过来挂会让人以为运维快照是审计读端的前置。路径互不相交，顺序在这里仍是文档而不是匹配。
+api_router.include_router(ops_router)
 
-# `knowledge_bases` 已于 2026-12-17 步 A 挂在名册与文档之间；`audit` 已于 2026-12-20 挂在末尾，
-# 剩余挂载位是 admin 一族的其余几枚（MCP 管理端在册）。
+# `knowledge_bases` 已于 2026-12-17 步 A 挂在名册与文档之间；`audit` 与 `ops` 两枚只读出口
+# 已于 2026-12-20 挂在末尾，剩余挂载位是 admin 一族的其余几枚（MCP 管理端在册）。

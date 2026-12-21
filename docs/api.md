@@ -36,7 +36,13 @@
 此前的只读端点里只有 `GET /v1/documents/{document_id}/acl` 一枚设角色闸（它回的是**裁决结果**），
 其余一律只到租户边界（问答历史那一族还再收窄到本人）；本组是第二枚，且**第一次不为管理面**——
 要 `auditor` 或 `super_admin`，而放行集与另外五枚角色闸共用的 `_ADMIN_ROLES` **互不包含**。口径与理由在
-下面 `### GET /v1/audit` 那一节与「错误码」表 `permission_denied` 行。
+下面 `### GET /v1/audit` 那一节与「错误码」表 `permission_denied` 行
++ **2026-12-20 P8 第二轮格 8 的运维快照一枚** `GET /v1/ops/metrics`——它把 `ingest_job` /
+`knowledge_base` / `document` / `document_version` / `chunk` / `qa_message` / `audit_log` /
+`user_session` 八张表的账聚成一次五区只读快照，是那些表在全仓 HTTP 面的**第一批聚合读者**
+（此前 `src/` 里一条把它们 group by 的语句都没有，判据 `grep -rn "group_by" src/kb --include="*.py"`
+交付前现量 0）。零迁移、零新依赖、零新配置、**零新提交点**、**零新错误码**（五枚可达码全部复用）。
+它同时是第七枚角色闸与第二枚不为管理面的闸，口径在 `### GET /v1/ops/metrics` 那一节。
 
 重解析（以及物理删除、回收站、知识库软删）仍未挂上，见文末「本轮未交付」。
 
@@ -189,7 +195,7 @@
 | `account_stopped` | 401 | `AccountStoppedError` | 仅 `POST /v1/auth/login`，且**排在口令校验之后**。全仓唯一一支**故意不同句**的 401：它说的是「你有账号但被停了」，而这句话在口令过之后才允许说。四档 `deleted_at` / `left_at` / `status=left` / `status=disabled` 加一档「`status` 的值不认识」（真 MySQL 上脏值被 `mysql.ENUM` 折成空串，正落这一支）逐字同句 |
 | `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
-| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 六句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量六枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，今天连同第六枚一起改口），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到这六个名字分成两族。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）。分成六句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
+| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 七句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量七枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数、六枚是同日线上的格 5 到格 8 之间。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，第六枚落地时才连同开头那句一起改口；第七枚于同日格 8 落地，本行随即再 bump 一次），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到这七枚分成两族。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）、**「该用户无权查看运维指标」**（运维快照读端一枚，同日 P8 第二轮格 8；放行集是 `auditor` / `super_admin`——与审计那一枚**成员相同而常量独立**（`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES` 是两个 frozenset，共享的是判定 `_require_role` 而不是裁决本身）。这是**只读那一族第一次有两枚闸**，也因此第一次出现「两枚闸放行集恰好相等」：合并成一枚常量今天的读数一样，而「审计读者自动也是运维读者」这件事就再没人判过一次，日后分叉（给外部审计师开运维账与给他看内部工具参数是两件事）也没有闸会提醒。话术仍各写一句而不是共用「该用户无权查看」——把审计那句回给一个想刷运维页面的人，运维就去翻 `audit_log` 的授权而那里根本没错）。分成七句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
 | `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
@@ -509,7 +515,8 @@ HTTP 面的**第一枚读端**：登录/登出那一族自 2026-12-16 步 B' 起
 curl -si 'localhost:8000/v1/audit?page_size=100' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 ```
 
-**够格的角色只有两档：`auditor` / `super_admin`。** 这是全仓第一枚**不为管理面**的角色闸，而它的
+**够格的角色只有两档：`auditor` / `super_admin`。** 这是全仓第一枚**不为管理面**的角色闸
+（第二枚是同日格 8 的 `GET /v1/ops/metrics`，见下面那一节；两枚**成员相同而常量独立**），而它的
 放行集与另外五枚共用的 `_ADMIN_ROLES`（`kb_admin` / `super_admin`）**互不包含**：`kb_admin` 能改授权、
 能删文档、能建知识库，却读不到审计；`auditor` 读得到所有人的登录地址与工具参数，却什么都改不动。
 这个不对称是裁定不是漏接——「能改东西」与「能看每个人在什么时候做过什么」是两件事，合并就等于让
@@ -1994,6 +2001,195 @@ curl -si -X PUT localhost:8000/v1/knowledge-bases/1 \
 **归档是否该级联撤权因此与「归档是否该级联软删」是同一格**，两笔债一起登记在
 `docs/progress/p8-round1.md`，不在本文预测。
 
+### GET /v1/ops/metrics
+
+一次**五区只读快照**：入库作业链的存量、MySQL 侧的内容账面、窗口内的问答流量、窗口内的活动、
+本进程的熔断视图。2026-12-20 P8 第二轮格 8 落地，是那八张表在全仓 HTTP 面的**第一批聚合读者**——
+`ingest_job` / `qa_message` / `audit_log` 自迁移 `0001_initial` 起就在写行，而 `src/` 里把它们
+聚合起来的语句一条都没有（判据 `grep -rn "group_by" src/kb --include="*.py"` 交付前现量 0）。
+「有账」与「看得见账」差的就是 `services/ops/reads.py` 这一层。它不是计数器、不是预聚合、
+也不是进程内聚合器：`core/observability.py` 的 P5 定案 8「只 emit、不建聚合器」一字未动——
+那句说的是别在进程里维护一份会漂的记忆，不是不许读账目行的聚合。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（空库也是 200 且五区键齐——本端点没有坐标，「库里一条都没有」是它能给出的
+  最完整的一个答案，不是 404 也不是空体）
+
+```bash
+curl -si 'localhost:8000/v1/ops/metrics?window_hours=72' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+**够格的角色只有两档：`auditor` / `super_admin`。** 这是第七枚角色闸，也是第二枚**不为管理面**的闸。
+它与 `### GET /v1/audit` 那一枚**成员相同而常量独立**（`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES`
+是两枚 frozenset，共享的是判定 `guards._require_role`，不是裁决本身）：合并成一枚常量今天的读数一样，
+而「审计读者自动也是运维读者」这件事就再没人判过一次——放行集日后必然分叉（给外包审计师开运维账
+与给他看内部工具轨迹是两件事），那时共用的常量要拆，而拆开的那一刻不会有任何一道闸提醒。
+话术是「该用户无权查看运维指标」，与身份层那两句分开（见错误码表 `permission_denied` 行）。
+闸住在 `services/ops/reads.py` 的第一句（`services/acl/guards.py:require_ops_reader`），
+判据**排在八张表的任何一次聚合读之前**；端点侧按调用式扫**零命中**角色闸。因此承重的用例
+不是「够格的人读得到」，而是**不够格的人打这枚端点得 403 且八张表一次都没被读**
+（量具 `before_cursor_execute`——caplog 在本仓恒空）。
+
+查询参数（只有这一枚，可省）：
+
+| 参数 | 类型 | 默认 | 边界与语义 |
+| --- | --- | --- | --- |
+| `window_hours` | int | `24` | `1..168`（`DEFAULT_OPS_WINDOW_HOURS` / `MAX_OPS_WINDOW_HOURS`，住在 `services/ops/reads.py`）。**越界是 422 而不是夹取**：本端点唯一的入参就是它，夹取会让「窗口」在客户端与响应里是两套数。**它只作用在第③④区**（见下面口径一）。上界 168 = 七天是「第③区那条无索引的 `qa_message.created_at` 扫得起」的经验边界，不是从上游量出来的数——真正的成本上界由 `MAX_OPS_LATENCY_ROWS` 兜。**这两枚常量都不进 `Settings`**：这是本出口的读法上界而不是部署差异，进配置就要动 `.env.example`（规矩 22 的禁写格），并给运维一枚能把读端自己打挂的旋钮 |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `generated_at` | string | 本次快照的**唯一**时刻，naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（库里存的就是裸值）。窗口边界、`deferred` 的「未到期」、`stale_running` 的租约界、`active_sessions` 的过期界**共用同一个它**——分两次读时钟就会出现「按 A 时刻算窗口、按 B 时刻算租约」那种自相矛盾的读数。界面侧只许走 `frontend/src/api/time.ts` 那一根管子 |
+| `window_hours` | int | 回显真正生效的窗口。**只有第③④区按它折**，界面不许把它显示成全局标题 |
+| `queue` | object | 第①区：入库作业链的存量（不折窗） |
+| `content` | object | 第②区：MySQL 侧的内容账面（不折窗） |
+| `answer` | object | 第③区：窗口内的问答流量 |
+| `activity` | object | 第④区：窗口内的审计账与现役会话 |
+| `upstream` | object | 第⑤区：本进程的熔断视图（与窗口无关） |
+
+**成功体没有 `meta`**：本端点不分页，因此没有游标可交。`meta` 键全集仍是五枚（见「统一响应信封」
+那一节），本端点一枚都不发，`frontend/src/api/envelope.ts` 因此一字不改——而这条「不改」由
+`tests/test_frontend_stub_contract.py::test_the_meta_interface_matches_the_backend_meta_universe`
+**反向**守着：谁在这里加一枚 `meta` 键而前端类型不补，那发当场红。
+
+**各区内部键没有机器闸**——`tests/test_api_docs.py` 只比 `data` 顶层那七枚（与文档列表、
+审计列表同一处结构性盲区），逐键清单以本节的五张表为准。渲染点是 `api/ops.py` 的五个分区函数，
+**逐键显式写出**而不是 `dataclasses.asdict`：值对象没有构造期闸，`asdict` 会把「服务层多取一列」
+静默变成「对外多承诺一列」，而且里面有 tuple。
+
+计数格有两种来源、同一形状，先在这里说完，各区表里只标它是哪一类：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `entries` | array | 元素固定两键 `key` / `count`。**是数组不是对象**：`{键: 数}` 会把服务层钉好的次序交给客户端的哈希序，而那列次序有语义（见下两段），界面不许重排 |
+| `unrecognized` | int \| null | **枚举行**（`ingest_job.kind`、`knowledge_base.status`、`document.status`、`document_version.status`）给整数：落在成员外（含真 MySQL 静默折成的空串）的行合计，**只计数不回显那枚脏串**——把库里一个手改的值原样交给界面，等于让它变成对外文案。**开放集行**（`audit_log.action`、`qa_message.refusal_reason`）给 `null`，意思是「这一集不适用」（自由串没有枚举基线），**不是**「一条脏值都没有」——两件事不许顶替（规矩 10） |
+
+枚举行的 `entries` **按枚举声明序**，成员即使计数为 0 也在场——「这一档今天零条」与
+「这一档不存在」是两件事，缺位会让界面渲染成空白而运维以为列被截断了。开放集行按
+`(-count, key)` 排，把最常用的那一档放到第一行，那正是运维要看的次序。
+
+**第①区 `queue`**（`ingest_job`，五次聚合读）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `pending` | int | 排队中的条数 |
+| `running` | int | 在跑的条数，**含** `locked_at` 为 NULL 的行与租约未过期的行 |
+| `succeeded` | int | 已跑成 |
+| `failed` | int | 已判死（退避走完） |
+| `canceled` | int | 已取消。**这一档今天恒 0**——`canceled` 全仓零生产者（在册项，别读成「没有取消这回事」） |
+| `rejected` | int | 已被拒（含 `DELETE /v1/documents/{document_id}` 那条定点判死的通路） |
+| `unrecognized_status_rows` | int | 状态落在六档之外的条数。这六档是**逐格显式字段**而不是一个 tally，为的是「新加一档而这里没跟上」时那一档的行会落进这一格（可见）而不是从响应里消失（静默）；对拍锚 `tests/test_api_ops_metrics.py::test_the_status_buckets_cover_every_job_status` |
+| `by_kind` | 枚举行 | 按 `JobKind` 数**未终态**（`pending` + `running`）的作业。折的是活档而不是全表：终态的 kind 分布属历史曲线，不在本出口 |
+| `deferred` | int | `status=pending` 且 `run_after > generated_at` 的条数，即「排了队但还没到点」 |
+| `oldest_pending_at` | string \| null | 最早那条 pending 的入队时刻。`null` 说的是「没有 pending 行」，**不是**「这一格没读过」。界面算积压时长用 `generated_at - oldest_pending_at`，两者同一个钟因此自洽 |
+| `stale_running` | int | `running` 且 `locked_at` 老于一整个租约（`CLAIM_TIMEOUT_SECONDS`）的条数。**它与 `running` 是包含关系而不是互补**：别把两格相减当成「僵尸作业数」——真正该由 `workers/settle.reclaim_stale` 回收的那个数是它的谓词，而本层一条也不改 |
+| `closed_in_window` | int | 窗口内**入队**、现在已终态的条数。折的是 `created_at` 而不是 `finished_at`：后者可空（退回 pending 那一支不写它），按它折窗会让一部分行整个消失。代价说白：一条「上周排上、今早跑完」的作业不进这一格，所以它是**吞吐的下界**而不是吞吐 |
+
+**第②区 `content`**（`knowledge_base` / `document` / `document_version` / `chunk`，四次聚合读，
+一条也不折窗）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `knowledge_bases` | 枚举行 | 按 `KnowledgeBaseStatus` 数未软删的库 |
+| `knowledge_base_soft_deleted` | int | 墓碑那一档。**它不在上面的 tally 里**：软删不是一个状态档位（`KnowledgeBaseStatus` 三档里没有它），混进去会让界面把「已删」显示成一种状态 |
+| `documents` | 枚举行 | 按 `DocumentStatus` 数未软删的文档 |
+| `document_soft_deleted` | int | 同上，墓碑独立成格 |
+| `versions` | 枚举行 | 按 `VersionStatus` 数全部版本行 |
+| `active_versions` | int | `document_version.is_active` 为真的行数，即「当前生效的那一版」有几版 |
+| `chunk_rows` | int | `chunk` 总行数 |
+| `chunk_visible_rows` | int | `chunk.is_active` 为真的行数，即「检索召得回」那一半。与 `chunk_rows` 的差额是 CHUNK 刚落库、还没被 EMBED 结算翻开的块，**不是丢了的块** |
+| `chunk_tokens_estimate` | int | `sum(chunk.token_count)`。**估算不是计费口径**（规矩 18）：那一列由分块层的估算器写下，与上游 tokenizer 不同源。对外文案与界面**必须带「估算」字样**，不许拿它做容量结论或账单 |
+
+墓碑与状态共用一次 `group by`（一个 `case` 表达式数出两件事），代价也要说白：
+**在这一读法下墓碑行自己的状态列不可见**——「按状态数已删文档」是另一格，本出口没有它。
+
+**第③区 `answer`**（`qa_message` 窗口内，两条聚合读 + 一条逐行有界读）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `questions` | int | 窗口内 `role=user` 的行数 |
+| `answers` | int | 窗口内 `role=assistant` 的行数 |
+| `degraded_answers` | int | 其中 `is_degraded` 为真的条数 |
+| `refused_answers` | int | 其中带 `refusal_reason` 的条数（= `refusal_reasons` 各档之和） |
+| `refusal_reasons` | 开放集行 | 拒答原因分布。它**不是枚举列**：那一列写的是自由串，没有注册表可对照，故 `unrecognized` 恒 `null` |
+| `latency_samples` | int | 参与分位数计算的行数。**它与 `answers - latency_missing` 恒等**——两条都给是因为它们各能独立崩：只给前者看不出「有多少行压根没写耗时」，只给后者看不出分位数是按几个样本算的 |
+| `latency_missing` | int | 窗口内答案里 `latency_ms` 为 NULL 的条数（缺证据显式成格，不混进分位数） |
+| `latency_p50_ms` | int \| null | **nearest-rank**：升序取第 `ceil(50·n/100)` 个，不做插值——插值会造出一个库里从来没有过的读数。秩用整数上取整算，走浮点除法在样本大到某个程度时会差一名，而差一名这件事没有任何闸读得到 |
+| `latency_p95_ms` | int \| null | 同上，秩 95 |
+| `latency_max_ms` | int \| null | 样本最大值。**无样本时三枚都是 `null` 而不是 0**——「没有样本」与「样本说 0 毫秒」是相反的两件事（规矩 10） |
+| `tokens_input` | int | 窗口内答案行的 `sum(tokens_input)` |
+| `tokens_output` | int | 同上，出参那一半 |
+| `tokens_unaccounted` | int | 其中 `tokens_output` 为 NULL 的条数。读数不闭合时先看这一格，别看 `tokens_output` 本身——后者说的是「记下来多少」而不是「该记多少」 |
+| `degraded_codes` | 开放集行 | 逐行在 **Python 侧**数出来的降级码分布。不 `group by` 是因为 `degraded_codes` 是 JSON 列，在两种方言上都不是可分组标量 |
+| `degraded_codes_unreadable` | int | 读不懂的条目数：列值不是 list 算 1 条，list 里每个非串元素算 1 条。**这一格非零说明有写者绕过了 `services/qanswer/records.py` 的构造点**，那是数据坏了的信号而不是业务事实 |
+
+分位数必须读回原值（MySQL 8.4 没有 `percentile_cont`），逐行读受 `MAX_OPS_LATENCY_ROWS`（现量 2000）
+兜底，**读满即 422 而不是静默截断**（规矩 12）：截断会把「最新两千条的 p95」读成「全窗口的 p95」，
+那是本出口最像真话的一种假话。处置是缩小 `window_hours`。
+
+**第④区 `activity`**（`audit_log` + `user_session`，三次聚合读）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `audit_rows` | int | 窗口内审计行数 = `audit_actions` 各档之和 |
+| `audit_actions` | 开放集行 | 动作名分布。**它同时是全仓唯一一处能把「固定管线问答零行」这件事量出来的地方**——`audit_log` 只有两族写者（登录那一族与 agent 工具轨迹那一族），所以 `auth_login` 在场而问答没有对应行是常态：审计账不等于问答账 |
+| `distinct_actors` | int | 窗口内账行里出现的不同 `actor_id` 数。`actor_id` 为 NULL 的行（操作人已被级联抹平）**不计入**这一格，但仍然计进 `audit_rows`——两格之差因此可以大于零 |
+| `active_sessions` | int | 未撤销且未到期的 `user_session` 行数。**这是「发出去多少张还活着的票」不是「有几个人在线」**：同一个人多端登录就是多行，界面文案不许写「在线人数」 |
+
+**第⑤区 `upstream`**（`llm/breaker.py:CircuitBreaker.snapshot()`）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `instrumented` | bool | 本次调用有没有拿到一枚熔断器。**它是全区第一个键，也是唯一一枚否定事实**：为假时 `buckets` 恒空，而那句话说的是「本进程未装配熔断器」，**不是**「上游都没问题」。今天生产 HTTP 通路上**恒 `false`**——`api/ops.py` 不传 `breaker`（`create_app` 的八个缝里没有熔断器那一张，由 `tests/test_api_wiring.py` 按参数名集合钉住不扩）。这不是漏接而是既有裁决：给 HTTP 进程装一枚会让「上游健康吗」变成每副本各一份的读数。界面必须渲染那句否定，不许渲染一串 `closed` 冒充事实 |
+| `buckets` | array | 桶元素，按 `(model, group)` 定序。字段七枚：`model` / `group`（分桶坐标）、`state`（`closed` / `open` / `half_open`）、`consecutive_failures`、`total_calls`、`probes_in_flight`、`open_for_seconds`。**它不带 `opened_at`**——那是 `time.monotonic()` 的浮点，对墙钟与对另一个进程都没有意义，交出去就会有人拿它算「开了多久」而那个减法在跨重启后是负的；「开了多久」改由 `open_for_seconds`（冷却窗口本身，配置量）说，「现在还放行吗」由 `state` 说 |
+
+`state` 走的是渲染视图而不是内部字段：冷却已到而没人来调用的桶，**内部仍写着 `open`**
+（只有 `allow()` 会把它翻成 `half_open` 并写回）。运维读的是「现在会不会放行」，所以出示
+`half_open` 才是真话。快照因此**一条副作用都不许有**——拿 `allow()` 逐桶探一遍是最省字的写法，
+也是错的：一次页面刷新就会把若干枚桶的探测额度吃光，让第一个真实请求被拒，
+而**读端把线上行为改了**这件事在任何日志里都看不见。
+
+五条只在读侧成立、且会被人读歪的口径：
+
+- **口径一：`window_hours` 只折第③④区。** 第①②区是**状态存量**——把「积压多少」折进 24 小时，
+  一条排了三天没人领的作业就会从视图里消失，而运维恰恰是要看它；第⑤区是进程内状态。
+  界面因此不许把五区笼统说成「最近 N 小时」。
+- **口径二：五区之间不是同一瞬间。** 十五次聚合读共用一条 Session 事务，但 InnoDB 的一致性读视图
+  冻在第一句**触表**读上（规矩 15 的库侧事实），而本层不取 `FOR UPDATE`——所以「`pending` 少了三条
+  而 `succeeded` 没涨」是完全合法的中间形状（作业正在被领走）。响应只能读成**一组读数**，
+  **不许**读成一次对账；做对账的是 `evaluation/reconcile.py` 那一族（MySQL 与 Milvus 两侧并排读）。
+- **口径三：不取行锁，且零提交。** 本层没有一处「读前态 → 算差集 → 写」的算术，取锁只会把
+  `document` / `user` 主行的锁按住整个响应期；八张表都是**别的层在写**的表，运维读它们不需要阻止
+  别人写。`api/ops.py` 与 `services/ops/reads.py` 都**不在** `tests/test_app.py` 的事务配额表里，
+  而那张表按 `.get(relative, 0)` 取值，所以谁往这两份文件里加一处 `session.commit()` 就当场红。
+  **别给它们补表项**——补表项等于批准，读端不需要批准。
+- **口径四：`stale_running` 是读数不是动作。** 回收卡住的作业是 `workers/settle.reclaim_stale` 的活，
+  本出口一条 UPDATE 都不发。把「查看」顺手做成「干预」的代价是运维刷一次页面就退避掉一批作业。
+- **口径五：三枚字段带估算或上界语义，对外文案不许去掉那个词**——`chunk_tokens_estimate`
+  （规矩 18）、`latency_p50_ms` / `latency_p95_ms`（nearest-rank 现算且样本有上界）、
+  `closed_in_window`（吞吐的下界）。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | **两道，且话术不同**：身份层那两句（不存在 / 跨租户 / 已软删 同句；停权与脏 `status` 同句）；以及**运维角色闸**——`role` 既不是 `auditor` 也不是 `super_admin`，**或库里 `role` 的值读不懂**，三档恒为「该用户无权查看运维指标」。`reason` 的区分只进 `detail`（`unknown_user` / `insufficient_role` / `unrecognized_role`）与日志，不进响应体 |
+| `422` | `validation_failed` | **三种成因、两种形状**。pydantic 侧（带 `meta.problems`，不回显提交值）：`window_hours` 非整数 / `<1` / `>168`。服务层侧（**不带 `meta`**，是具体那一句话）：窗口内答案超过 `MAX_OPS_LATENCY_ROWS` 条，分位数拒绝按截断样本计算——**那一支从 HTTP 真的走得到**，且它是本端点唯一一枚「既不是客户端笔误、也不是我方 bug」的 422，处置是缩小窗口。服务层另有越界那一支（与 pydantic 同一对边界、两侧各挡一次、不互相顶替），从 HTTP 到不了 |
+| `500` | `internal_error` | 未知异常；以及直调方给非整数 `window_hours`（bool / 串 / 浮点）时服务层抛的裸 `ValueError`——按规矩 21 那是我方装配错而不是客户端能分支的条件，所以**刻意不翻成 422**。HTTP 侧由 pydantic 先挡，这一支只给绕开它的调用方看 |
+
+本端点**没有 404**（没有坐标可判存在性）也**没有 409**（不写任何一张表，因此不存在
+「库里现在是什么形状」这一族冲突）。本格**零新错误码**：五枚全部复用，两张错误码表因此一字未动。
+
+今天没有的格子，逐格给归属（别读成已做）：**Prometheus 文本出口**（统一信封是规矩 20，
+而未认证的聚合数撞规矩 2——真要它得先裁「谁能在不登录的情况下读到队列长度」）；**告警**
+（路线图本项明写「不做告警，先把数出来」）；**跨进程熔断视图**（`CircuitBreaker` 是进程内的）；
+**按小时的时序曲线**（要 `date_format` 表达式，两方言不同形，且 `qa_message.created_at` 无索引）；
+**块与向量的对账**（MySQL 里没有「这行有没有向量」的列，那是 reconcile 探针的活）；
+**保留期与清理**；**看板导出**（无图表库，也不打算为一个页面引入一枚）。
+
 ### GET /v1/qa-sessions
 
 列**我自己**的历史问答会话，创建序倒排。2026-12-18 落地，是 `qa_session` 表在全仓 HTTP 面的
@@ -2875,12 +3071,24 @@ KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
   **真库档只到语句形状**——`tests/test_roster_mysql.py` 证的是唯一键、锁与枚举窄读落在真 MySQL 上，
   而名册 × 授权的竞态、`FOR UPDATE` 在真库上对「同一个人」的串行化、整条 CLI → 登录 → 名册 →
   授权 → 召回的串链全部属本轮收口那一格
-- **反馈与 metrics 端点**。**审计查询这一项已从本行摘掉**（2026-12-20 P8 第二轮格 5 交付两枚只读
-  端点，见上面 `### GET /v1/audit` 与 `### GET /v1/audit/requests/{request_id}`），另两项仍零通路，
-  所以别把这一行整条读成已交付：`feedback` 表至今零写者，而 metrics 端点缺的是采集层本身
-  （`core/observability.py` 只发事件、明确不在进程内建聚合器）。
-  **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」，且它的读数只到替身级——
-  真 MySQL 档与真浏览器档都还没跑
+- **反馈端点**。**审计查询与 metrics 两格已从本行摘掉**（2026-12-20 P8 第二轮格 5 交付两枚只读
+  端点，见上面 `### GET /v1/audit` 与 `### GET /v1/audit/requests/{request_id}`；同日格 8 交付
+  运维快照 `### GET /v1/ops/metrics`）。**本条原先那句「metrics 端点缺的是采集层本身」被格 8
+  当场否证**：八张表自迁移 `0001_initial` 起就在写行，缺的是**读者**而不是采集——
+  `core/observability.py` 那句「只发事件、不在进程内建聚合器」一字未动，运维出口读的是账目行上的
+  聚合而不是进程内的记忆。别把这两句当成互相否证，也别把 metrics 那一格读成 Prometheus 已交付：
+  **文本暴露格式没有**（统一信封是规矩 20，而未认证的聚合数撞规矩 2，真要它得先裁
+  「谁能在不登录的情况下读到队列长度」）、**告警没有**（本项明写「不做告警，先把数出来」）、
+  **按小时的时序曲线没有**、**跨进程熔断视图没有**，且第⑤区在生产 HTTP 通路上**恒
+  `instrumented: false`**——那一进程压根没装熔断器。
+  `feedback` 表至今零写者，`REINDEX_ALL` 那一员仍既无 handler 也无生产者。
+  **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」——问答面的消息行不带
+  `request_id`，所以「那一次问答连了几次工具」在界面上点不进去，只能从审计账列表进轨迹页。
+  **档位在 2026-12-20 之后要按两半读**（本句原先笼统写「真 MySQL 档与真浏览器档都还没跑」，
+  前半句已被同日格 6 否证）：真 MySQL 那一档**已跑**（`tests/test_api_audit_mysql.py` 十七发，
+  服务层与 ORM 直调、不经 HTTP，故它不改变「界面只到替身级」那句话）；真浏览器那一档只有
+  `docs/demo/` 里两张演示截图（`10-audit.png` / `11-audit-trail.png`）——**零断言、单视口、无门禁**，
+  是资产不是验收。仍欠的是**真进程栈**那一档
 
 ## 门禁
 

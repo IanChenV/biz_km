@@ -71,6 +71,29 @@ def _new_bucket() -> _Bucket:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class BreakerBucket:
+    """一枚桶的**只读**投影，给运维出口渲染用（2026-12-20 P8 第二轮 格 8）。
+
+    与内部 `_Bucket` 分开的两件事：
+
+    - **不带 `opened_at`**。那是 `time.monotonic()` 的浮点数，对墙钟与对另一个进程都没有意义——
+      把它交出去就会有人拿它算「开了多久」，而那个减法在跨重启后是负的。开闸多久改由
+      `open_for_seconds`（冷却窗口本身，配置量）说，「现在还开着吗」由 `state` 说。
+    - `state` 走 `_view` 而不是直接取字段：冷却已到但没人来调用的桶，**内部仍写着 OPEN**
+      （`allow()` 才会把它翻成 HALF_OPEN 并写回）。运维读的是「现在会不会放行」，
+      所以出示 HALF_OPEN 才是真话；而 `state()` 那一条既有通路也是这么做的，两者同源。
+    """
+
+    model: str
+    group: str
+    state: BreakerState
+    consecutive_failures: int
+    total_calls: int
+    probes_in_flight: int
+    open_for_seconds: float
+
+
 class CircuitBreaker:
     """按 (model, failure_group) 分桶的熔断器。非分布式：每个进程各自判定。"""
 
@@ -93,6 +116,36 @@ class CircuitBreaker:
         _require_group(group)
         with self._lock:
             return self._view(model, group).state
+
+    def snapshot(self) -> tuple[BreakerBucket, ...]:
+        """本进程此刻所有桶的只读投影，按 `(model, group)` 定序。
+
+        **一条副作用都不许有**，所以这里只走 `_view`（渲染）而不走 `allow`（会写回桶并占用
+        half-open 的探测额度）。拿 `allow()` 逐桶探一遍来实现快照是这一格最省字的写法，
+        也是错的：一次运维页面刷新就会把若干枚桶的探测额度吃光，让本该放行的第一个真实请求
+        被拒——**读端把线上行为改了**，而这在任何日志里都看不见（同一族的「留痕不许静默」）。
+
+        空 tuple 有两种成因且都是真话：本进程从没打过山上（桶表为空），或所有桶都 closed。
+        区分它们的不是这里而是调用方的 `instrumented` 旗标（`services/ops/reads.py` 第⑤区）。
+        迭代在锁内做：`_buckets` 的每次替换都在 `self._lock` 下发生，因此锁内看不到半更新字典，
+        而 `_view` 不取锁（同 `state()` 的用法），不会自锁。
+        """
+        with self._lock:
+            return tuple(
+                BreakerBucket(
+                    model=model,
+                    group=group,
+                    state=bucket.state,
+                    consecutive_failures=bucket.consecutive_failures,
+                    total_calls=bucket.total_calls,
+                    probes_in_flight=bucket.probes_in_flight,
+                    open_for_seconds=bucket.open_for,
+                )
+                for (model, group), bucket in sorted(
+                    ((key, self._view(*key)) for key in self._buckets),
+                    key=lambda item: item[0],
+                )
+            )
 
     def allow(self, model: str, group: str = FAILURE_GROUP_SERVER) -> bool:
         """现在是否还可以调用该模型。OPEN 时调用方应转向降级链而不是排队等待。"""

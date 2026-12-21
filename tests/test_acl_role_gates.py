@@ -1,5 +1,14 @@
 """角色闸**并列**钉：同一份角色读、各自的话术、同一个失败划分。
 
+**2026-12-20 格 8 起本文件收七枚闸**（多出 `ops_reader`）。这一枚带来的是本文件此前没有的一种
+靶子：**两枚闸的放行集成员逐字相同，而它们是两枚独立常量**。那种形状下所有成员断言都会照绿
+（成员确实相同），所以「共享判定而不共享裁决」这句话只能靠**常量身份**钉——
+`test_the_ops_reader_set_is_a_separate_constant_with_the_same_members` 里那发 `is not` 是本文件
+唯一读得出这件事的断言。它挡的坏法恰好是最省事的写法：`_OPS_READER_ROLES = _AUDIT_READER_ROLES`
+一行搞定，五枚成员断言一字不改而语义已经合并，下一次「审计只留给合规」会连带改掉运维面。
+另一格刻意**不做**：不在取样表上追求「每枚闸取不同角色」——两枚读侧闸今天能拒的有内容的档位
+就只有 `kb_admin`，硬造差异只能靠摘掉一个真成员，那是拿测试改写裁决。分叉留给集合常量那一格管。
+
 **2026-12-20 格 4 起本文件收六枚闸**（多出 `audit_reader`）。这一步在本文件里留下一条比新闸本身
 更要紧的改动：下面那发「三种失败同句」原本把 `insufficient_role` 的取样角色**写死成 `auditor`**，
 那等于把「auditor 在每一枚闸上都是那个不够格的人」当成公理钉在测试里——它是 `guards.py` 里
@@ -70,12 +79,15 @@ from kb.services.acl.guards import (
     _NOT_DOCUMENT_ADMIN_MESSAGE,
     _NOT_GRANT_ADMIN_MESSAGE,
     _NOT_KB_ADMIN_MESSAGE,
+    _NOT_OPS_READER_MESSAGE,
     _NOT_ROLE_ADMIN_MESSAGE,
     _NOT_ROSTER_ADMIN_MESSAGE,
+    _OPS_READER_ROLES,
     require_audit_reader,
     require_document_admin,
     require_grant_admin,
     require_knowledge_base_admin,
+    require_ops_reader,
     require_role_admin,
     require_roster_admin,
 )
@@ -109,6 +121,7 @@ GATES: dict[str, Callable[..., None]] = {
     "role_admin": require_role_admin,
     "knowledge_base_admin": require_knowledge_base_admin,
     "audit_reader": require_audit_reader,
+    "ops_reader": require_ops_reader,
 }
 
 #: 每枚闸自己的话术。**从三元表达式换成表是有原因的**：两枚闸时 `gate_name == "grant_admin"`
@@ -123,6 +136,7 @@ GATE_MESSAGES: dict[str, str] = {
     "role_admin": _NOT_ROLE_ADMIN_MESSAGE,
     "knowledge_base_admin": _NOT_KB_ADMIN_MESSAGE,
     "audit_reader": _NOT_AUDIT_READER_MESSAGE,
+    "ops_reader": _NOT_OPS_READER_MESSAGE,
 }
 
 
@@ -143,6 +157,13 @@ GATE_MESSAGES: dict[str, str] = {
 #: 是一个**有内容**的拒绝样例：拿 `member` 取样只能证「这个人到处都不够格」，证不出两枚放行集
 #: 真的在某一档上分叉过。**这张表因此同时是裁决的记录**：哪一档人被哪一枚闸挡在外面，逐格在册。
 #: 少登记一枚会红在 `test_every_public_gate_is_registered_here`（不靠 `KeyError` 半路炸）。
+#:
+#: **`ops_reader` 也取 `kb_admin`，这不是抄上一行**：两枚读侧闸的成员集今天逐字相同，
+#: 所以「被它挡住且有内容的那一档」今天只能是同一档。这一格的意图写在别处——
+#: 两枚闸的**分叉**由 `test_the_ops_reader_set_is_a_separate_constant_with_the_same_members`
+#: 钉（常量身份与对管理面的交集），而不是由取样表钉；取样表钉的是「每一枚闸确实拒了某个
+#: 有角色的人」。等有一天两枚集合真分叉（例如运维开放给 `kb_admin` 而审计不开放），
+#: 这张表会跟着分叉，而那一刻正是它该红一次的时候。
 INSUFFICIENT_ROLE_SAMPLE: dict[str, UserRole] = {
     "grant_admin": UserRole.AUDITOR,
     "document_admin": UserRole.AUDITOR,
@@ -150,6 +171,7 @@ INSUFFICIENT_ROLE_SAMPLE: dict[str, UserRole] = {
     "role_admin": UserRole.AUDITOR,
     "knowledge_base_admin": UserRole.AUDITOR,
     "audit_reader": UserRole.KB_ADMIN,
+    "ops_reader": UserRole.KB_ADMIN,
 }
 
 #: `positive_id` 认得的四种坏形状。两枚闸各自都要过同一道自查，越界的下场必须是 422
@@ -357,9 +379,7 @@ def test_the_audit_reader_set_is_exactly_the_two_audit_roles() -> None:
 
 
 @pytest.mark.parametrize("role", list(UserRole))
-def test_the_audit_reader_gate_opens_only_for_the_audit_roles(
-    world: World, role: UserRole
-) -> None:
+def test_the_audit_reader_gate_opens_only_for_the_audit_roles(world: World, role: UserRole) -> None:
     """`audit_reader` 的开合逐字等于 `role in _AUDIT_READER_ROLES`。
 
     **这是 `auditor` 第一次有任何一格判定读它**——此前这个角色在 `src/` 里只出现在枚举声明与
@@ -378,6 +398,44 @@ def test_the_audit_reader_gate_opens_only_for_the_audit_roles(
     if refusal is not None:
         assert refusal.detail["reason"] == "insufficient_role"
         assert refusal.detail["gate"] == "audit_reader"
+
+
+def test_the_ops_reader_set_is_a_separate_constant_with_the_same_members() -> None:
+    """`_OPS_READER_ROLES` 的成员与审计那枚今天逐字相同，而它是**另一枚对象**。
+
+    本格唯一新形状的锚，四格各挡一种漂移：
+    - **字面值**：挡「顺手把 `kb_admin` 并进运维面」（那是把「能改东西」当成「能看运营账」，
+      与第六枚摘 `kb_admin` 是同一条理由的第二次兑现）。
+    - **`is not`**：挡「省事写成 `_OPS_READER_ROLES = _AUDIT_READER_ROLES`」。这一格是**唯一**
+      读得出「两枚闸共享判定而不共享裁决」的断言——成员断言在别名写法下全部照绿，
+      因为成员确实相同。少了它，「今天同集不等于同一件事」这句话就只有注释没有牙齿。
+    - **与 `_ADMIN_ROLES` 的交集恰为 `super_admin`**：与审计那枚同构，挡的是方向相反的扩权。
+    - **不断两枚读侧集合相等**：那会把「审计留给合规、运维开放给值班」那次**正当的**收窄钉成常红。
+      分叉的代价由上面的 `is not` 与下面那发按成员开合的锚分别承担，不需要一条相等断言代管。
+    """
+    assert frozenset({UserRole.AUDITOR, UserRole.SUPER_ADMIN}) == _OPS_READER_ROLES
+    assert UserRole.KB_ADMIN not in _OPS_READER_ROLES
+    assert UserRole.DEPT_ADMIN not in _OPS_READER_ROLES
+    assert _OPS_READER_ROLES is not _AUDIT_READER_ROLES, "两枚读侧闸共用了同一枚集合常量"
+    assert _OPS_READER_ROLES != _ADMIN_ROLES
+    assert frozenset({UserRole.SUPER_ADMIN}) == _OPS_READER_ROLES & _ADMIN_ROLES
+
+
+@pytest.mark.parametrize("role", list(UserRole))
+def test_the_ops_reader_gate_opens_only_for_the_ops_roles(world: World, role: UserRole) -> None:
+    """`ops_reader` 的开合逐字等于 `role in _OPS_READER_ROLES`。
+
+    与审计那枚分成两发而不是并成一发的理由同 `audit_reader` 那发的末段：**并进来会让
+    「两枚闸读同一枚集合」这种坏法一起绿**——而这一枚上那种坏法有了新形状（成员相同、
+    常量分开），行为锚只能证「开合划分对」，证不了「它们各自是一张独立的表」。
+    所以这一发与上一发是两件事：这里量行为，那里量常量身份。
+    """
+    refusal = world.refuse(require_ops_reader, user_id=world.user_of[role])
+    expected_open = role in _OPS_READER_ROLES
+    assert (refusal is None) is expected_open, f"{role} 在 ops_reader 闸上下场不对"
+    if refusal is not None:
+        assert refusal.detail["reason"] == "insufficient_role"
+        assert refusal.detail["gate"] == "ops_reader"
 
 
 def test_a_denial_from_the_delete_gate_does_not_borrow_the_grant_sentence(
@@ -686,7 +744,7 @@ def test_the_sampling_table_records_a_real_divergence(world: World) -> None:
 
 
 def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> None:
-    """`detail` 只有一处构造、`reason` 只有三个词。**六枚闸共用，枚数涨而这两个数不动**。
+    """`detail` 只有一处构造、`reason` 只有三个词。**七枚闸共用，枚数涨而这两个数不动**。
 
     为什么是 AST 而不是注释里的一条 grep：本格的初稿给的就是两条文本判据，**两条各自被自己否证**
     ——注释正文写出了被数的那个形状，于是那条 grep 抓到它自己要排除的东西（一次报 2 一次仍报 2，
@@ -698,17 +756,13 @@ def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> N
     - **构造点 > 1**：有人绕过 `_refused` 直接 `raise PermissionDeniedError(detail=…)`，
       那正是「同一件事两个真值来源」——`gate` 键会在其中一处漏掉，而漏的那处的日志与另一枚闸
       逐字节相同（`core/errors.py` 那句不打 message）。
-    - **词 > 3**：新增一档 reason。三种成因在六枚闸上是同一件事，第四种词要新维护一张
+    - **词 > 3**：新增一档 reason。三种成因在七枚闸上是同一件事，第四种词要新维护一张
       「哪个闸报哪种」的对照表，而那张表没有任何一发用例能证它填全了。
     """
     tree = _tree()
     functions = _functions(tree)
 
-    builders = [
-        name
-        for name, body in functions.items()
-        if "reason" in _detail_dict_keys(body)
-    ]
+    builders = [name for name, body in functions.items() if "reason" in _detail_dict_keys(body)]
     assert builders == ["_refused"], f"造 detail 的不止一处：{builders}"
 
     words = {
@@ -726,7 +780,7 @@ def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> N
 
 
 def test_the_registered_messages_are_pairwise_distinct() -> None:
-    """六枚话术两两不同。**规矩 10 在话术这一面的直接判据**。
+    """七枚话术两两不同。**规矩 10 在话术这一面的直接判据**。
 
     单独一发而不是并进上面那发：上一发红时说的是「少一枚」，这一发红说的是「两枚顶了一句」，
     两种坏法的修法方向相反（补登记 vs 改文案）。合成一发的话，红话只有一条能读出来，

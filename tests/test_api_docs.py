@@ -1015,6 +1015,17 @@ _CALLS: dict[str, _Call] = {
         # `description` 交 null 是**显式清空**，与省略是两件事——见 `api/knowledge_bases.py` 口径四。
         body=lambda _live: {"name": "门禁改过的知识库", "description": None, "status": "active"},
     ),
+    # 运维快照那一发排在知识库之后、问答历史之前：按路径字典序（文档小节序与表内序在这一格
+    # 恰好同源）。身份取夹具里那个 `auditor` 而**不是**升 `alice` 的档——与上面两枚审计读端
+    # 同一条理由、同一个seed（`_OPS_READER_ROLES` 的成员今天与 `_AUDIT_READER_ROLES` 逐字相同，
+    # 但它们是两枚独立常量，两族放行集会不会继续重合属判定而不是巧合，见 `rules/acl.md`）。
+    # 只换人不换租户：这一发读的是**租户级**账面，`x-tenant-id` 仍来自夹具主身份。
+    "GET /v1/ops/metrics": _Call(
+        method="GET",
+        path="/v1/ops/metrics",
+        identity=True,
+        extra_headers=lambda live: {"x-user-id": str(live.audit_user_id)},
+    ),
     # 问答历史两枚读端排在知识库之后、`DELETE` 之前：它们只读、不 destroy，也不给后续发供坐标
     # （`qa_session_id` 由夹具 seed，与 `raw_token` 同一先例——不靠前一发的回执喂后一发）。
     "GET /v1/qa-sessions": _Call(method="GET", path="/v1/qa-sessions", identity=True),
