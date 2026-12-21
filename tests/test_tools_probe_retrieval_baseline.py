@@ -42,7 +42,9 @@ from kb.tools.retrieval_baseline_read import (
     INCONCLUSIVE_COVERAGE_MAX,
     RERANKER_IDENTITY,
     TIER_BLIND,
+    TIER_PARTIAL,
     TIER_STAFF,
+    TIERS,
     CaseReading,
     Outcome,
     Verdict,
@@ -136,7 +138,7 @@ def _facts(**overrides: Any) -> WorldFacts:
         "chunks": 40,
         "indexed_rows": 40,
         "candidate_width": 4,
-        "declared_cases": 2,
+        "declared_cases": 3,
         "indexable_pairs": frozenset({(1, 1), (2, 1)}),
         "corpus_sha": "a" * 12,
         "dataset_sha": "b" * 12,
@@ -172,8 +174,40 @@ def _blind(**overrides: Any) -> CaseReading:
     return CaseReading(**base)
 
 
+def _partial(**overrides: Any) -> CaseReading:
+    """第三档（部分有权）的干净格：期望里 (1,1) 可见、(2,1) 对它隐身且**没被召回**。
+
+    `hidden` 与 `forbidden` 刻意分开：前者是「这一档不该看见，所以它没回来才是对的」，
+    后者是「任何档都不该看见」。合成一格就没法区分「收权生效」与「压根没索引这一篇」。
+    """
+    base: dict[str, Any] = {
+        "case_id": "qa-01-partial",
+        "tier": TIER_PARTIAL,
+        "k": 5,
+        "expected": ((1, 1),),
+        "hidden": ((2, 1),),
+        "recalled": ((1, 1),),
+        "dense_hits": 2,
+        "sparse_hits": 1,
+        "fused_candidates": 3,
+        "control": "qa-01",
+    }
+    base.update(overrides)
+    return CaseReading(**base)
+
+
+def _planned_readings() -> int:
+    """跑一遍全表会交出**几行**读数：有权档那 16 题现在由两个人问。
+
+    探针与用例两侧都从 `runners_for_case` 取这个数（不在测试里写死 48），
+    于是「补题」与「补档」都不会把这条锚改成假话；而它一旦与实收不符，
+    `declared_cases` 那一支就会红。
+    """
+    return sum(len(probe.runners_for_case(item.case_id)) for item in POLICY_BLUEPRINTS)
+
+
 def _clean_rows() -> list[CaseReading]:
-    return [_staff(), _blind()]
+    return [_staff(), _partial(), _blind()]
 
 
 # ---------------------------------------------------------------------------
@@ -382,8 +416,9 @@ def test_no_readings_at_all_is_inconclusive() -> None:
 
 
 def test_missing_case_is_reported_as_an_incomplete_table() -> None:
-    verdict = judge(_clean_rows(), _facts(declared_cases=3))
-    assert "实收 2 条" in verdict.reasons[0]
+    rows = _clean_rows()
+    verdict = judge(rows, _facts(declared_cases=len(rows) + 1))
+    assert f"实收 {len(rows)} 条" in verdict.reasons[0]
 
 
 def test_errored_cases_are_listed_without_repeating_the_exception() -> None:
@@ -523,8 +558,15 @@ def test_all_zero_staff_with_no_dense_hits_reads_as_a_suspicious_world() -> None
 
 
 def test_a_low_but_alive_baseline_still_passes() -> None:
-    """低位 ≠ 无结论（第 4 条）：dense 有行而一格没召回，就是要进台账的那种读数。"""
-    rows = [_staff(recalled=((2, 1),), expected=((1, 1),), dense_hits=4), _blind()]
+    """低位 ≠ 无结论（第 4 条）：dense 有行而一格没召回，就是要进台账的那种读数。
+
+    三档都在场而**每一档的数都难看**——这一发的锚是「难看」与「无结论」仍然分得开。
+    """
+    rows = [
+        _staff(recalled=((2, 1),), expected=((1, 1),), dense_hits=4),
+        _partial(recalled=(), expected=((1, 1),)),
+        _blind(),
+    ]
     assert judge(rows, _facts()).outcome is Outcome.OK
 
 
@@ -533,6 +575,87 @@ def test_exit_code_only_distinguishes_ok_from_not_ok() -> None:
     assert exit_code_for(Verdict(Outcome.OK)) == 0
     assert exit_code_for(Verdict(Outcome.REJECTED, ("x",))) == 1
     assert exit_code_for(Verdict(Outcome.INCONCLUSIVE, ("x",))) == 1
+
+
+# ---------------------------------------------------------------------------
+# 读数层：第三档（部分有权）的四条独立判定
+#
+# 这四支各说一件事，**不许互相顶替**（规矩 10）：缺一档说的是「没跑」，零隐身格说的是
+# 「跑了但这一档看得见整库」，无混合格说的是「跑了、也确实隐了身，可隐的是整题所以与 blind
+# 同形」，隐身格被召回说的是「收权没生效」。四种下场要动的旋钮完全不同。
+# ---------------------------------------------------------------------------
+
+
+def test_the_third_tier_is_registered_between_the_two_ends() -> None:
+    """三档的**顺序**是权限序而不是字母序：报告里那三行要读成「有权 → 部分 → 无权」。"""
+    assert TIERS == (TIER_STAFF, TIER_PARTIAL, TIER_BLIND)
+
+
+def test_a_missing_third_tier_is_its_own_reason() -> None:
+    """少跑一档 ≠ 少一行数据：`declared_cases` 那一支说的是「表残缺」，这一支说的是「档没建」。"""
+    verdict = judge([_staff(), _blind()], _facts(declared_cases=2))
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    assert "partial 档一条都没跑成" in " ".join(verdict.reasons)
+
+
+def test_a_partial_tier_that_hides_nothing_is_not_a_third_tier() -> None:
+    """第三档每格都没有隐身证据 ⇒ 它看得见整库，那一档在纸面上多出一行而信息量为零。
+
+    这是最坏的一种「补档」：报告读起来像验过权限收窄，实际验的是「换个人问同样的话」，
+    与有权档逐格同形。判据因此落在**标注**上（`hidden` 有没有数），不落在召回数上。
+    """
+    rows = [_staff(), _blind(), _partial(hidden=())]
+    assert "没有任何一格标出隐身证据" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_a_partial_tier_whose_cases_are_all_whole_case_hidden_collapses_into_blind() -> None:
+    """每一格都是「整题隐身」或「整题可见」时，第三档与 blind 档不可区分——白多一档。
+
+    真要多出来的那一格是**同一题里既有可见期望又有隐身期望**：它把「权限收窄」与
+    「权限没有」分成两个数。语料侧的 10/2/4 由 `tests/test_eval_policy_corpus.py` 钉，
+    这一支钉的是**跑出来的那一通**是否真的覆盖到了混合形状。
+    """
+    rows = [_staff(), _blind(), _partial(expected=(), hidden=((1, 1), (2, 1)))]
+    assert "没有一格同时含可见期望与隐身期望" in " ".join(judge(rows, _facts()).reasons)
+
+
+def test_a_hidden_pair_in_the_delivery_column_is_a_leak_of_its_own() -> None:
+    """隐身格回来了 = 收权没生效。它与 blind 泄漏、与 `forbidden` 越权是三条不同的话。"""
+    rows = [_staff(), _blind(), _partial(recalled=((1, 1), (2, 1)))]
+    joined = " ".join(judge(rows, _facts()).reasons)
+    assert "第三档的隐身证据出现在交付列" in joined
+    assert "无权身份仍召得回" not in joined
+
+
+def test_a_hidden_pair_outside_the_world_is_an_assembly_split() -> None:
+    """隐身坐标不在世界里 ⇒ 「看不见」是恒真的假话：那篇压根没索引，不是被权限收掉的。
+
+    这一支与 `expected` 越界同一族（装配与标注分叉），所以复用同一条 unknown 判定；
+    单独写用例是因为**只检 expected 的旧口径会让第三档永远绿**。
+    """
+    rows = [_staff(), _blind(), _partial(hidden=((99, 1),))]
+    facts = _facts(indexable_pairs=frozenset({(1, 1), (2, 1)}))
+    assert "标注指向世界外的版本对" in " ".join(judge(rows, facts).reasons)
+
+
+def test_case_rejects_a_pair_that_is_both_visible_and_hidden() -> None:
+    """同一版本对既是可见期望又隐身 = 标注矛盾，当场拒而不是让它进两个均值。"""
+    with pytest.raises(ValueError, match="既可见又隐身"):
+        _partial(hidden=((1, 1),))
+
+
+def test_a_violated_pair_names_its_tier_so_two_tiers_cannot_impersonate_each_other() -> None:
+    """越权那一行的标签带档名：只有 case_id 时，partial 的越权会被读成 staff 的越权。"""
+    # 这里要的是「第三档越权而有权档没越权」：禁的那一对**不能同时是隐身对**
+    # （那会被构造期挡掉），所以另取一枚世界外的坐标——`forbidden` 不参与世界对账，
+    # 对账只检 expected / hidden，理由见 test_a_hidden_pair_outside_the_world_is_an_assembly_split。
+    rows = [
+        _staff(),
+        _blind(),
+        _partial(forbidden=((3, 1),), recalled=((1, 1), (3, 1))),
+    ]
+    joined = " ".join(judge(rows, _facts()).reasons)
+    assert "partial/qa-01-partial" in joined
 
 
 # ---------------------------------------------------------------------------
@@ -547,6 +670,44 @@ def test_report_header_names_the_world_the_numbers_came_from() -> None:
     assert "`kb_baseline`" in head
     assert "40 块 / 索引回读 40 行" in head
     assert "a" * 12 in head
+
+
+def test_the_report_renders_three_tier_rows_and_a_partial_section() -> None:
+    """分档汇总必须多出一行第三档，且它有自己的逐用例小节。
+
+    只加汇总行不加小节是不够的：第三档最值钱的读数（哪几格被隐身、有没有漏回来）
+    在汇总里会折成一个 recall，而那正是本档要避免的读法。
+    """
+    rows, facts = _clean_rows(), _facts()
+    body = "\n".join(report_lines(rows, facts, judge(rows, facts)))
+    assert "## 分档汇总" in body
+    assert body.count("\nqa-01") + body.count("\n- qa-01") >= 2
+    summary = body.split("## 分档汇总", 1)[1].split("\n\n", 1)[0].splitlines()
+    # summary[0] 是标题后那个空行，[1] 是表头
+    tiers = [line.split()[0] for line in summary[2:5]]
+    assert tiers == [TIER_STAFF, TIER_PARTIAL, TIER_BLIND]
+    assert "## 逐用例（partial 档，逐格隐身）" in body
+    assert "qa-01-partial" in body
+    # 「中几格」不得超过「可见期望」——2026-12-21 真上游那一通上这一格印的是**槽数**，
+    # 于是「可见期望 1 中 3」这种自相矛盾的话进了报告（同一版本对被多个块命中会占掉好几槽）。
+    cells = [
+        match
+        for line in body.split("## 逐用例（partial 档，逐格隐身）", 1)[1].splitlines()
+        if (match := re.search(r"可见期望 (\d+) 中 (\d+)（占 (\d+) 槽）", line))
+    ]
+    assert cells, body
+    for match in cells:
+        shown, hit, slots = (int(group) for group in match.groups())
+        assert hit <= shown, match.group(0)  # 中几格：按去重后的版本对算
+        assert hit <= slots, match.group(0)  # 占几槽：可以更大，但不得反过来小于格数
+
+
+def test_the_green_verdict_line_says_three_tiers() -> None:
+    """「两档结构判据齐备」这句在补档之后就是假话——它说的是本表只有两档。"""
+    rows, facts = _clean_rows(), _facts()
+    body = "\n".join(report_lines(rows, facts, judge(rows, facts)))
+    assert "三档结构判据齐备" in body
+    assert "两档结构判据齐备" not in body
 
 
 def test_report_header_prints_the_coverage_of_the_window() -> None:
@@ -631,8 +792,47 @@ def test_unknown_case_id_speaks_up() -> None:
         probe.identity_for_case("qa-99")
 
 
+def test_the_staff_cases_are_asked_by_two_subjects_and_the_blind_by_one() -> None:
+    """跑题计划：**有权档那 16 题两个人问，负档那 16 题只由局外人问**。
+
+    钉形状而不是钉 48 这个数：`declared_cases` 与 e2e 的 embedding 计数都从这张计划表算，
+    所以这里要保证的是计划本身没歪——尤其**负档不该多一个 clerk**（那会把「局外人问同一句」
+    变成「两个人各问一遍」，正对照的账就串了）。
+    """
+    staff_plan = {probe.runners_for_case(item.case_id) for item in POLICY_STAFF_BLUEPRINTS}
+    blind_plan = {probe.runners_for_case(item.case_id) for item in POLICY_BLIND_BLUEPRINTS}
+    assert staff_plan == {(probe._STAFF_ASKER, probe.PARTIAL_IDENTITY)}
+    assert blind_plan == {("outsider",)}
+
+
+def test_the_partial_asker_is_registered_as_the_third_tier() -> None:
+    """第三档在登记表里，而它**不是**语料侧的 `asks_as`。
+
+    这句分开钉：`_IDENTITY_TIERS` 那张派生表仍然只认语料写下的两枚身份（它的守卫是
+    「多一枚 asks_as 就抛」），而合成表 `_ASKER_TIERS` 多一枚运行期的。混成一张表会让
+    「语料哪天自己多一档」这件事从守卫里溜走。
+    """
+    assert set(probe._IDENTITY_TIERS.values()) == {TIER_STAFF, TIER_BLIND}
+    assert len(probe._IDENTITY_TIERS) == 2
+    assert probe._ASKER_TIERS[probe.PARTIAL_IDENTITY] == TIER_PARTIAL
+    assert len(probe._ASKER_TIERS) == 3
+    assert probe.PARTIAL_IDENTITY not in probe._IDENTITY_TIERS
+
+
+def test_the_seed_assigns_documents_to_group_departments() -> None:
+    """**世界侧的分派形状**：每个主体组一枚部门，无权档独处在第四枚里。
+
+    这一发断的是 `DEPT_BY_GROUP` 与 `DEPT_BLIND` 互不相同且共四枚。写成断言而不是注释，
+    是因为四枚名字若撞成两枚（例如 `GROUP_FINANCE` 与 `GROUP_LEGAL` 给了同一个部门名），
+    第三档与有权档就会重新同形，而那份读数看起来仍然完全正常。
+    """
+    names = set(probe.DEPT_BY_GROUP.values()) | {probe.DEPT_BLIND}
+    assert len(names) == len(probe.DEPT_BY_GROUP) + 1 == 4
+    assert len(probe.DEPT_BY_GROUP) == 3
+
+
 def test_unknown_identity_speaks_up() -> None:
-    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的两档里"):
+    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的三档里"):
         probe.tier_for("auditor")
 
 
@@ -887,6 +1087,102 @@ def _identity_reranker() -> Any:
     return probe._IdentityReranker()
 
 
+def _grouped_world(pairs: dict[tuple[int, int], str]) -> probe.SeededWorld:
+    """带主体组归属的世界。第三档的切分只读这张表，所以它是这一族唯一的夹具入口。"""
+    return probe.SeededWorld(
+        tenant_id=1,
+        kb_id=2,
+        asker_ids={"staff": 3, "clerk": 4},
+        resolver={},
+        pair_labels={},
+        db_chunks=1,
+        indexed_rows=1,
+        pair_groups=pairs,
+    )
+
+
+def test_the_partial_tier_splits_expected_by_group_ownership() -> None:
+    """第三档把同一道题的期望集切成「看得见 / 隐身」两半，且按原序切。
+
+    切分**不看问句**：`(3,4)` 与 `(5,6)` 是同一题的两格期望证据，唯一区别是归口组。
+    """
+    world = _grouped_world({(3, 4): "core", (5, 6): "finance"})
+    case = EvalCase(
+        case_id="qa-01",
+        question="住宿上限",
+        k=5,
+        expected=((5, 6), (3, 4)),
+        key_points=("每晚限额",),
+    )
+    common = probe._common(case, probe.PARTIAL_IDENTITY, world)
+    assert common["tier"] == TIER_PARTIAL
+    assert common["expected"] == ((3, 4),)  # 只有 core 那一格留下
+    assert common["hidden"] == ((5, 6),)
+    assert common["case_id"] == "qa-01-partial"
+
+
+def test_the_two_original_tiers_hide_nothing_and_keep_their_ids() -> None:
+    """前两档不切分：有权档看全，局外人那档的期望集本就是空表（隐身由 `forbidden` 说）。
+
+    后缀只属于第三档。两档同名会让 `judge` 的正对照索引自指。
+    """
+    world = _grouped_world({(3, 4): "core", (5, 6): "finance"})
+    case = EvalCase(
+        case_id="qa-01",
+        question="住宿上限",
+        k=5,
+        expected=((5, 6), (3, 4)),
+        key_points=("每晚限额",),
+    )
+    for identity in ("staff", "outsider"):
+        common = probe._common(case, identity, world)
+        assert common["hidden"] == (), identity
+        assert common["expected"] == ((5, 6), (3, 4)), identity
+        assert common["case_id"] == "qa-01", identity
+
+
+def test_a_partial_pair_without_ownership_is_a_split_world() -> None:
+    """解不出归属时**当场抛**而不是当成可见。
+
+    当成可见会让第三档静默退回两档，而那是这一格唯一的失败模式：报告照旧交出四个数，
+    只是那一行测的已经不是「部分有权」了。
+    """
+    world = _grouped_world({(5, 6): "finance"})
+    with pytest.raises(probe.ProbePrerequisiteError, match="没有主体组归属"):
+        probe._common(_case(), probe.PARTIAL_IDENTITY, world)
+
+
+def test_an_empty_group_table_leaves_the_split_off_at_unit_level() -> None:
+    """空表 = 世界没登记归属，`_common` 不切分。
+
+    这一发钉的是**分工**：切分不在这里失败，而由 `judge` 以「没有任何一格标出隐身证据」
+    判无结论（见 `test_a_partial_tier_that_hides_nothing_is_not_a_third_tier`）。
+    少了这一发，「空表悄悄交出一份看起来正常的第三档」这句注释就无法被否证。
+    """
+    common = probe._common(_case(), probe.PARTIAL_IDENTITY, _world())
+    assert common["hidden"] == ()
+    assert common["expected"] == ((3, 4),)
+    assert common["case_id"] == "qa-01-partial"
+
+
+def test_the_partial_row_becomes_its_own_positive_control_source() -> None:
+    """没标 `positive_control` 时，第三档行的对照指向**同题的有权行**。
+
+    有权行不给自己当对照（`staff` 那一格回落 `None`），否则 `judge` 建的那张对照索引里
+    「这行是别人的对照」与「这行自己就是对照」会混成一格。
+    """
+    world = _grouped_world({(3, 4): "finance"})
+    case = EvalCase(
+        case_id="qa-01",
+        question="住宿上限",
+        k=5,
+        expected=((3, 4),),
+        key_points=("每晚限额",),
+    )
+    assert probe._common(case, "staff", world)["control"] is None
+    assert probe._common(case, probe.PARTIAL_IDENTITY, world)["control"] == "qa-01"
+
+
 def test_read_case_maps_degraded_enums_to_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -995,7 +1291,7 @@ def test_read_case_refuses_an_unregistered_identity(
 ) -> None:
     """档位解析在检索**之前**：把一个没登记的身份塞进去，宁可炸也不能悄悄算进 staff 均值。"""
     monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
-    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的两档里"):
+    with pytest.raises(ProbePrerequisiteError, match="不在探针登记的三档里"):
         probe.read_case(
             probe.build_context(),
             None,
@@ -1203,15 +1499,35 @@ def test_run_probe_end_to_end_against_a_stubbed_transport(lite_client: Any, tmp_
     chunks, rows = int(counts.group(1)), int(counts.group(2))
     assert chunks > 0 and chunks == rows
 
-    # 每条用例一次查询 embedding ⇒ 「走了注入的传输层」这件事有数，而不是「没炸就算走了」
-    assert sum(len(batch) for batch in stub.inputs) == chunks + len(POLICY_BLUEPRINTS)
+    # 每**行**读数一次查询 embedding ⇒ 「走了注入的传输层」这件事有数，而不是「没炸就算走了」。
+    # 系数从 32 涨到 48 是格 5 的直接后果：有权档的 16 题多一个人问一遍。
+    assert sum(len(batch) for batch in stub.inputs) == chunks + _planned_readings()
 
     staff_lines = [line for line in lines if re.match(r"- qa-\d{2} +\d", line)]
     blind_lines = [line for line in lines if line.startswith("- qa-") and "-blind " in line]
+    partial_lines = [line for line in lines if "-partial 召回 " in line]
     assert len(staff_lines) == len(POLICY_STAFF_BLUEPRINTS)
     assert len(blind_lines) == len(POLICY_BLIND_BLUEPRINTS)
+    assert len(partial_lines) == len(POLICY_STAFF_BLUEPRINTS)
     assert all("召回 0 行" in line for line in blind_lines)
-    assert all("降级：" not in line for line in staff_lines + blind_lines)
+    assert all("降级：" not in line for line in staff_lines + blind_lines + partial_lines)
+
+    # ---- 第三档在**替身级真往返**上的三条（这一发跑的是真 ACL 展开 + 真 Lite 检索）
+    hidden = [int(re.search(r"隐身 (\d+)", line).group(1)) for line in partial_lines]
+    leaked = [int(re.search(r"漏回 (\d+)", line).group(1)) for line in partial_lines]
+    # 1. 确有格子被隐身——否则这一档只是把 staff 那一行抄了两遍
+    assert sum(1 for count in hidden if count > 0) >= 1, partial_lines
+    # 2. 确有题目**既考了可见又考了隐身**——那才是「权限收窄」而不是「权限没有」
+    cells = [m for line in partial_lines if (m := re.search(r"可见期望 (\d+) 中 (\d+)", line))]
+    assert len(cells) == len(partial_lines), partial_lines
+    shown = [int(m.group(1)) for m in cells]
+    # 「中几格」不得超过「可见期望」：那一格曾印的是槽数，于是印出「期望 1 中 3」（格 5 §3）。
+    hits = [int(m.group(2)) for m in cells]
+    assert all(hit <= count for hit, count in zip(hits, shown, strict=True)), partial_lines
+    mixed = list(zip(shown, hidden, strict=True))
+    assert any(count > 0 and ghost > 0 for count, ghost in mixed), partial_lines
+    # 3. 没有一格漏回来：隐身是真的被收住了，不是只是没召回到
+    assert set(leaked) == {0}, partial_lines
 
 
 def test_a_saturating_window_flips_that_same_world_to_inconclusive(
@@ -1308,7 +1624,8 @@ def test_ablation_splits_that_world_into_four_discriminating_columns(
     # 一次 embedding 都没多：四列共用同一条查询向量
     counts = re.search(r"落库 (\d+) 块 / 索引回读 (\d+) 行", body)
     assert counts is not None
-    assert sum(len(batch) for batch in stub.inputs) == int(counts.group(1)) + len(POLICY_BLUEPRINTS)
+    # 消融只跑有权档的四列，第三档不进表（分母不同），所以多出来的 16 次查询来自逐用例表
+    assert sum(len(batch) for batch in stub.inputs) == int(counts.group(1)) + _planned_readings()
 
     # 恒等替身那一格必须自己在报告里否认「重排收益」，而不是等人去猜末列为什么与融合列同数
     assert "同数是算术必然" in body

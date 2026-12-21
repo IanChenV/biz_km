@@ -36,13 +36,18 @@
    同一口径）。报告里只有坐标、计数、指标、指纹——没有正文、没有上游原文、没有 key。
    逐用例的失败只记 `type(exc).__name__` 与 `FailureKind`：`str(exc)` 在 SDK 客户端 repr 里
    可能带 key，而这份报告是要贴进台账的。代价是偶尔得再跑一发才看清原文，这是刻意的那一侧。
-4. **两档身份，不是三档**。这里只有 `staff`（有权）与 `blind`（无权）两档，卡点在**种世界那一侧**
-   而不是标注那一侧：`seed_world` 给每一篇文档同一个 `owner_dept_id` 与同一个
-   `AclLevel.DEPARTMENT`，于是任何两个部门的成员在这套语料上的可见集完全相同
-   ——正文里写了不同适用范围也没用。
-   `_identity_tiers()` 在语料一侧冒出第三个 `asks_as` 时**当场抛**而不是把它塞进某一档。
-   补第三档要改的是按文档键分派归口部门 + 只属于第二个部门的 asker + 逐用例隐身，
-   理由的沿革记在 `policy_corpus.py` 的 `BLIND_SUFFIX` 与 `docs/progress/p8-round1.md` 的格 4。
+4. **档位有三档，而语料侧身份只有两个**。报告吃 `staff / partial / blind`（权限序），
+   提问者的 asker 键是 `staff / clerk / outsider`。中间那一档**不是** `asks_as`：
+   `partial` 问的是**同一批题**，只换一个权限更窄的人，所以语料侧不需要多一类标注
+   （`CORPUS_IDENTITIES` 一字未动，那是与 P5 金标共享的闭集）。
+   2026-12-21 之前这里只有两档，卡点在**种世界那一侧**而不是标注那一侧：当时 `seed_world`
+   给每一篇文档同一个 `owner_dept_id`，于是任何两个部门的成员可见集完全相同
+   ——正文里写了不同适用范围也没用。现在按主体组分派归口部门（core / finance / legal），
+   第三档只挂 core，于是它的隐身是**世界的属性**（`SeededWorld.pair_groups`），
+   标注里没有第二份真值源。
+   `_identity_tiers()` 仍在语料侧冒出第三个 `asks_as` 时**当场抛**而不是把它塞进某一档——
+   那一抛管的是「有人往标注里加了第四档」，与上面那句「第三档不进语料侧」是同一件事的两面。
+   沿革记在 `policy_corpus.py` 的 `BLIND_SUFFIX` 与 `docs/progress/p8-round1.md` 的格 4。
 5. **降级码逐格记账，不并进 `error`**。`retrieve_by_text` 交回的 `DegradedReason` 说的是
    「这一格换了一把尺子」，与「这一格压根没跑」是两个动作；两者在报告里也各成一截尾巴。
 6. **消融四列共用同一次 embedding，且末列就是主表那一格**。`--ablate` 时每条 staff 用例走
@@ -79,6 +84,7 @@ from ..db.base import Base
 from ..db.models import (
     Chunk,
     Department,
+    DepartmentMembership,
     Document,
     DocumentVersion,
     KnowledgeBase,
@@ -88,6 +94,10 @@ from ..db.models import (
 from ..db.models.enums import AclLevel
 from ..evaluation import EvalCase, EvalDataset
 from ..evaluation.policy_corpus import (
+    GROUP_CORE,
+    GROUP_FINANCE,
+    GROUP_LEGAL,
+    PARTIAL_VISIBLE_GROUPS,
     POLICY_BLIND_BLUEPRINTS,
     POLICY_BLUEPRINTS,
     POLICY_DOC_VERSIONS,
@@ -95,6 +105,7 @@ from ..evaluation.policy_corpus import (
     PolicyDoc,
     build_policy_dataset,
     corpus_fingerprint,
+    dept_group_of,
     load_policy_docs,
 )
 from ..llm.embeddings import BailianEmbedder
@@ -128,6 +139,7 @@ from .retrieval_baseline_read import (
     RERANKER_IDENTITY,
     STAGE_RERANKED,
     TIER_BLIND,
+    TIER_PARTIAL,
     TIER_STAFF,
     AblationReading,
     CaseReading,
@@ -170,7 +182,14 @@ OWNER_USERNAME = "owner-baseline"
 ASKER_PREFIX = "asker-"
 #: 平铺部门的名字。写成常量而不是拼身份名：`department.name` 会进主体串的显示，
 #: 拼出来的那个会在换身份名时跟着变，而这不是任何人想要的不稳定性。
-DEPT_STAFF = "policy-eligible"
+#:
+#: **第三档落地时这里从两名变成四名**（2026-12-21 格 5）：原来的 `policy-eligible` 一名
+#: 装不下「部分有权」——一个部门要么整片看得见要么整片看不见，于是有权与部分有权
+#: 在同一名下必然同形。现在的形状是**按主体组建部门**（core / finance / legal 三枚平铺），
+#: 有权 asker 用 `department_membership` 兼挂三枚（看得全），第三档 asker 只挂 core（看得窄），
+#: 无权 asker 独处在 `policy-outside`（什么都看不见）。
+#: 不用部门树做这件事的理由是**方向**：`principals._department_ids` 只向上取祖先，
+#: 所以「父部门看子部门文档」在这套展开里不成立——要收权得靠成员关系而不是层级。
 DEPT_BLIND = "policy-outside"
 
 #: 只有这两类失败说明「上游对这个请求形状说了不行」（承 `probe_embeddings.py` 第 2 条）。
@@ -202,6 +221,29 @@ RERANKER_BAILIAN = "bailian"
 RERANKER_CHOICES: tuple[str, ...] = (RERANKER_IDENTITY, RERANKER_BAILIAN)
 
 
+#: 第三档的 asker 键名。**它不是语料侧的 `asks_as`**——第三档问的是同一道题，
+#: 只是换一个「权限更窄的人」问。把它塞进 `CORPUS_IDENTITIES` 会同时改到 P5 那四篇的
+#: 词汇表（那是一张共享闭集），而语料侧根本没有多出一类标注。
+PARTIAL_IDENTITY = "clerk"
+#: 第三档读数行的 id 后缀。必须与 staff 行的 id **不同**：`judge` 的正对照按 case_id 建索引，
+#: 两档同名会让「谁是谁的对照」变成字典后写覆盖先写。
+PARTIAL_SUFFIX = "-partial"
+
+#: 主体组 → 部门名。三枚组名来自 `policy_corpus`（那是正文归口的分派结果，语料侧已钉），
+#: 部门名住在这里（那是种世界那一侧的坐标，不该渗进纯函数层）。
+DEPT_BY_GROUP: Mapping[str, str] = MappingProxyType(
+    {
+        GROUP_CORE: "policy-core",
+        GROUP_FINANCE: "policy-finance",
+        GROUP_LEGAL: "policy-legal",
+    }
+)
+
+#: 第三档**看得见**的主体组，从语料侧那张表读，不在探针里另抄一份（两个真值源会漂移，
+#: 而漂移的症状是「报告说隐了身，实际隐的是别的组」）。
+_PARTIAL_VISIBLE: frozenset[str] = frozenset(PARTIAL_VISIBLE_GROUPS)
+
+
 @dataclass(frozen=True, slots=True)
 class SeededWorld:
     """种完之后的世界坐标。
@@ -216,8 +258,14 @@ class SeededWorld:
     asker_ids: Mapping[str, int]
     resolver: Mapping[tuple[str, int], tuple[int, int]]
     pair_labels: Mapping[tuple[int, int], str]
+    #: 版本对 → 主体组名（`core` / `finance` / `legal`）。第三档的隐身判据只读这张表：
+    #: 「这道题的哪几格期望证据对它不可见」是**世界的属性**，不是问句的属性。
+    #: 缺省空表 = 世界没登记归属，于是 `_common` 不切分，`judge` 会以
+    #: 「没有任何一格标出隐身证据」判无结论——**空表不会悄悄交出一份看起来正常的第三档**。
+    #: 位置在**最后**：前面几样都是必填，带默认值的字段排在中间会让整个构造签名错位。
     db_chunks: int
     indexed_rows: int
+    pair_groups: Mapping[tuple[int, int], str] = MappingProxyType({})
 
 
 @dataclass(slots=True)
@@ -266,6 +314,20 @@ def _identity_tiers() -> Mapping[str, str]:
 
 _IDENTITY_TIERS: Mapping[str, str] = _identity_tiers()
 
+#: 语料侧两档 + 运行期第三档，合成** asker 键 → 报告档位**这一张表。
+#: 第三档不在 `_IDENTITY_TIERS` 里，因为那一枚键不是 `asks_as`（见 `PARTIAL_IDENTITY` 的注释）；
+#: 分两张表而不在 `_identity_tiers` 里塞进去，是为了让那张派生函数继续只证「语料没多写一档」。
+_ASKER_TIERS: Mapping[str, str] = MappingProxyType(
+    {**_IDENTITY_TIERS, PARTIAL_IDENTITY: TIER_PARTIAL}
+)
+if len(_ASKER_TIERS) != len(_IDENTITY_TIERS) + 1:  # pragma: no cover - 结构守卫
+    msg = f"第三档的 asker 键 {PARTIAL_IDENTITY!r} 与语料侧身份撞名，两档会互相顶替"
+    raise ProbePrerequisiteError(msg)
+
+#: 语料侧有权档的那枚身份名（`asks_as="staff"` 那一枚）。第三档跑的是**同一批题**，
+#: 所以要从这里取而不是硬编码字符串——把题面换成另一枚身份时，第三档跟着换，不会掉队。
+_STAFF_ASKER: str = next(key for key, value in _IDENTITY_TIERS.items() if value == TIER_STAFF)
+
 #: `case_id → asks_as`。从蓝图表派生，**不写死**：写死的那一份会在补题之后继续说「这一条没跑」。
 #: 两张表的 case_id 互不相同（负档带 `-blind` 后缀），重了就下面这个字典静默丢一条，
 #: 所以条数在这里对一次拍。
@@ -282,11 +344,27 @@ def tier_for(asks_as: str) -> str:
 
     回落会把「新加的那一档没进报告」读成「这一档没数据」，而实际是它压根没跑。
     """
-    tier = _IDENTITY_TIERS.get(asks_as)
+    tier = _ASKER_TIERS.get(asks_as)
     if tier is None:
-        known = "、".join(f"{key}→{value}" for key, value in sorted(_IDENTITY_TIERS.items()))
-        raise ProbePrerequisiteError(f"身份 {asks_as!r} 不在探针登记的两档里（现量：{known}）")
+        known = "、".join(f"{key}→{value}" for key, value in sorted(_ASKER_TIERS.items()))
+        raise ProbePrerequisiteError(
+            f"身份 {asks_as!r} 不在探针登记的三档里（现量：{known}）——"
+            "补一档要在登记处补，不是在报告里多一行"
+        )
     return tier
+
+
+def runners_for_case(case_id: str) -> tuple[str, ...]:
+    """一道题由**谁**问。有权档的那 16 题跑两人（同事 + 第三档），负档那 16 题只跑局外人。
+
+    第三档复用有权档的题面而不是新造一批题，是这一档全部意义的来源：同一道题、同一个
+    期望集，只有可见范围变了，于是 `staff` 与 `partial` 两行的差**就是权限的价**。
+    给第三档另配题，那张表读起来就又只剩「检索难不难」了。
+    """
+    identity = identity_for_case(case_id)
+    if tier_for(identity) is TIER_STAFF:
+        return (identity, PARTIAL_IDENTITY)
+    return (identity,)
 
 
 def identity_for_case(case_id: str) -> str:
@@ -613,9 +691,11 @@ def seed_world(
 ) -> SeedOutcome:
     """把语料逐版种进一次性世界：物化 ACL 后真 embed 进索引，再激活现行版。
 
-    两档身份各一个**平铺**部门：有权那一档的部门就是文档归口部门（owner 也在这里），
-    无权档的部门里只有一个提问者。平铺就够——`principals._department_ids` 无条件并入 seeds，
-    所以不写 `department_closure` 行也展开得开（金标同一取舍）。
+    部门按**主体组**建而不是按提问者建：core / finance / legal 三枚归口组各一枚，外加无权档
+    独占的那一枚，全部**平铺**（无父子）。差别全在成员关系条数上——有权档兼挂三组所以看全，
+    第三档只挂 core 所以看窄，无权档一组都不挂所以什么都看不见。平铺就够——
+    `principals._department_ids` 无条件并入 seeds，所以不写 `department_closure` 行也展开得开
+    （金标同一取舍）。
 
     任一版本失败就**停下来交空世界 + notes**：继续跑会把「少种了三篇」的世界读成「基线低」。
     `session.rollback()` 是必须的——半截的 chunk 行配上空的 `document_acl` 是一个自洽性
@@ -629,35 +709,71 @@ def seed_world(
     session.add(kb)
     session.flush()
 
-    # 每个 `asks_as` 一个部门，部门名由**档位**决定而不是由身份名拼（第 4 条口径的连带）
-    depts: dict[str, Department] = {}
-    for identity in sorted(_IDENTITY_TIERS):
-        name = DEPT_STAFF if _IDENTITY_TIERS[identity] == TIER_STAFF else DEPT_BLIND
-        depts[identity] = _make_department(session, tenant, name)
-    staff_identity = next(key for key, value in _IDENTITY_TIERS.items() if value == TIER_STAFF)
-    owner_dept = depts[staff_identity]
+    # 部门按**主体组**建，而不是按身份建：三枚组名部门 + 一枚无权部门，平铺（无父子）。
+    # 平铺就够——`principals._department_ids` 无条件并入 seeds，所以不写 `department_closure`
+    # 行也展开得开（金标同一取舍）；而收权那一半靠的是**成员关系条数**，不是层级。
+    group_depts = {
+        group: _make_department(session, tenant, name) for group, name in DEPT_BY_GROUP.items()
+    }
+    blind_dept = _make_department(session, tenant, DEPT_BLIND)
+    # owner 挂在 core 组：它的 `user:<id>` 那一支主体只影响「自己建的文档」，
+    # 而建档归口是下面按组分派的 `owner_dept_id`，两件事不该互相背书。
+    owner_dept = group_depts[GROUP_CORE]
     owner = _make_user(session, tenant, OWNER_USERNAME, primary_dept_id=owner_dept.id)
-    askers = {
-        # 每档两个用户里的「问的人」那一位：只有 owner 的话，「看得见」可能来自
-        # `user:<owner>` 那一支，档位基线那条支路就没被任何一条用例走过（金标同一条理由）
-        identity: _make_user(
-            session, tenant, f"{ASKER_PREFIX}{identity}", primary_dept_id=depts[identity].id
-        ).id
-        for identity in sorted(_IDENTITY_TIERS)
+
+    # 每档两个用户里的「问的人」那一位：只有 owner 的话，「看得见」可能来自
+    # `user:<owner>` 那一支，档位基线那条支路就没被任何一条用例走过（金标同一条理由）
+    staff_asker = _make_user(
+        session, tenant, f"{ASKER_PREFIX}{_STAFF_ASKER}", primary_dept_id=group_depts[GROUP_CORE].id
+    )
+    # **有权档兼挂三组**（2026-12-21 格 5）：分组之前它挂一枚部门就能看全库，
+    # 分组之后只看 core 就成了「部分有权」。这一步不是装饰——不补成员关系，
+    # 第一档与第三档的差就同时包含「多两个部门」与「换了个人」，那张表读不出权限的价。
+    for extra in (GROUP_FINANCE, GROUP_LEGAL):
+        session.add(
+            DepartmentMembership(
+                tenant_id=tenant.id, user_id=staff_asker.id, department_id=group_depts[extra].id
+            )
+        )
+    session.flush()
+    # 无权档独处在 `policy-outside`：那枚部门里**只有提问者**，没有任何文档归口到它。
+    # 它的部门不能取三组里任何一组——取了它就不是「无权」而是「部分有权」，
+    # 而 blind 档那 16 行零召回（整个正对照结构的支点）会当场变成越权。
+    askers: dict[str, int] = {
+        _STAFF_ASKER: staff_asker.id,
+        **{
+            identity: _make_user(
+                session, tenant, f"{ASKER_PREFIX}{identity}", primary_dept_id=blind_dept.id
+            ).id
+            for identity in sorted(_IDENTITY_TIERS)
+            if identity != _STAFF_ASKER
+        },
+        # 第三档的 asker 只属于 core 一枚：**这一行是整个第三档的定义所在**。
+        # 它与有权档同属一枚部门，差的全在成员关系条数上，于是两档之间的差只剩权限。
+        PARTIAL_IDENTITY: _make_user(
+            session,
+            tenant,
+            f"{ASKER_PREFIX}{PARTIAL_IDENTITY}",
+            primary_dept_id=group_depts[GROUP_CORE].id,
+        ).id,
     }
 
     resolver: dict[tuple[str, int], tuple[int, int]] = {}
     pair_labels: dict[tuple[int, int], str] = {}
+    pair_groups: dict[tuple[int, int], str] = {}
     embed_retry = embedding_retry_policy_from_settings(settings)
 
     for doc in docs:
+        # 归口部门 → 主体组 → 该组的部门。**这是分派发生的地方**：正文那行归口不直接建主体，
+        # 中间隔一层组名，是为了让「三档」与「十三枚部门名」脱钩（见 `policy_corpus` 那三张名单）。
+        group = dept_group_of(doc.owner_departments)
         document = Document(
             tenant_id=tenant.id,
             kb_id=kb.id,
             title=doc.title,
             acl_level=AclLevel.DEPARTMENT.value,
             created_by=owner.id,
-            owner_dept_id=owner_dept.id,
+            owner_dept_id=group_depts[group].id,
         )
         session.add(document)
         session.flush()
@@ -695,6 +811,7 @@ def seed_world(
                 version.is_active = True
                 resolver[(doc.key, version_no)] = (document.id, version.id)
                 pair_labels[(document.id, version.id)] = doc.key
+                pair_groups[(document.id, version.id)] = group
         except Exception as exc:  # 种到第几篇失败必须交出来，不能半截当真世界
             session.rollback()
             return SeedOutcome(notes=[_seed_note(f"种索引 {doc.key}", exc)])
@@ -716,6 +833,7 @@ def seed_world(
             asker_ids=MappingProxyType(dict(askers)),
             resolver=MappingProxyType(dict(resolver)),
             pair_labels=MappingProxyType(dict(pair_labels)),
+            pair_groups=MappingProxyType(dict(pair_groups)),
             db_chunks=db_chunks,
             indexed_rows=indexed_rows,
         )
@@ -745,23 +863,49 @@ def _asker_view(session: Session, world: SeededWorld, identity: str) -> Any:
     )
 
 
-def _common(case: EvalCase, identity: str) -> dict[str, Any]:
-    """一格里**与链路无关**的部分：坐标、档位、期望集、硬负例集。四列共享的就是这几样。
+def _common(case: EvalCase, identity: str, world: SeededWorld) -> dict[str, Any]:
+    """一格里**与链路无关**的部分：坐标、档位、期望集、隐身集、硬负例集。四列共享的就是这几样。
 
     `tier_for(identity)` 排在这里，于是「没登记的身份」在发任何 RPC 之前就抛（口径 4）。
 
     硬负例集从 `case.distractors` 读，**不是调用方另塞一份**：这一列一旦有第二个真值来源，
     「用例上标了一套、读数按另一套算」就是规矩 10 禁的那一格（两个数都动不了，而表上看不出串了）。
     四列共享的正是这几样，所以它只能有一个来源。
+
+    **第三档在这里把期望集切成两半**：归口组在 `_PARTIAL_VISIBLE` 里的那些进 `expected`，
+    其余进 `hidden`。切分的输入是**世界的归属**（`world.pair_groups`）而不是标注里再写一份
+    「这一档能看哪几篇」——后者是第二个真值源，且它一旦与世界分叉，症状是
+    「隐身那一半压根没索引」被读成「权限收住了」。坐标解不出归属时**当场抛**而不是当成可见：
+    当成可见会让第三档静默退回两档，而那是这一格唯一的失败模式。
     """
+    tier = tier_for(identity)
+    case_id = f"{case.case_id}{PARTIAL_SUFFIX}" if tier == TIER_PARTIAL else case.case_id
+    visible = case.expected
+    hidden: tuple[tuple[int, int], ...] = ()
+    if tier == TIER_PARTIAL and world.pair_groups:
+        shown: list[tuple[int, int]] = []
+        ghost: list[tuple[int, int]] = []
+        for pair in case.expected:
+            try:
+                group = world.pair_groups[pair]
+            except KeyError:
+                raise ProbePrerequisiteError(
+                    f"{case_id}：期望坐标 {pair} 没有主体组归属——世界与标注分叉了"
+                ) from None
+            (shown if group in _PARTIAL_VISIBLE else ghost).append(pair)
+        visible, hidden = tuple(shown), tuple(ghost)
     return {
-        "case_id": case.case_id,
-        "tier": tier_for(identity),
+        "case_id": case_id,
+        "tier": tier,
         "k": case.k,
-        "expected": case.expected,
+        "expected": visible,
+        "hidden": hidden,
         "forbidden": case.forbidden,
         "distractors": case.distractors,
-        "control": case.positive_control,
+        # 第三档的正对照是**同一道题的有权那一行**（不是负档那条）。
+        # 有权行自己不当自己的对照：`judge` 用 `control` 建 staff 索引，自指会把那一格读成
+        # 「这行是别人的对照」，而它是别人的对照的来源。
+        "control": case.positive_control or (case.case_id if tier == TIER_PARTIAL else None),
     }
 
 
@@ -802,7 +946,7 @@ def read_case(
     `reranker` 是**必填**的：没有它，报告头那句「这一轮挂的是恒等替身」就没有来源，
     而那一行与真正跑的那次重排必须是同一个东西。
     """
-    common = _common(case, identity)
+    common = _common(case, identity, world)
     cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     try:
         result = retrieve_by_text(
@@ -846,7 +990,7 @@ def read_case_stages(
     `judge` 折成「消融表与名单不符」，而真实原因是这一格压根量不了。把装配错误写成缺列
     会把人指向语料，写成四列同挂才说得出「先修装配」。
     """
-    common = _common(case, identity)
+    common = _common(case, identity, world)
     cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     try:
         query, resolved = build_text_query(
@@ -1024,36 +1168,62 @@ def _read_all(
 ) -> tuple[list[CaseReading], dict[str, list[CaseReading]]]:
     """逐用例表 + （可选）消融四列。拆出来是因为 `run_probe` 已经在管事务与生命周期。
 
-    **staff 档走四列、blind 档只走完整链路**：消融表回答的是「链路各段有没有分辨力」，
+    **staff 档走四列、其余两档只走完整链路**：消融表回答的是「链路各段有没有分辨力」，
     而 blind 档的召回**天生是 0**（那正是它存在的理由）。把它并进来会让四列出现
-    「dense 比 reranked 差」这种由权限而非排序造成的差，那张表就废了。`ablation_reading`
-    也只折 staff 档，两侧口径一致。
+    「dense 比 reranked 差」这种由权限而非排序造成的差，那张表就废了。
+    第三档同理不进四列：它的**分母**与前两档不同（只看可见期望），并进去等于
+    把两道不同的题算成同一列。`ablation_reading` 也只折 staff 档，两侧口径一致。
 
     开了消融时 staff 档那一次 `build_text_query` 也**只跑一遍**：末列 `reranked` 直接充当
     逐用例表那一行。重跑一遍完整链路会把「同格两个数」的不一致风险留在报告里。
+
+    一道题可以交回多行（有权档那 16 题同时喂 staff 与第三档），所以这里返回**列表**而不是
+    一行；行数与 `declared_cases` 的对账在 `_facts` 里用同一个 `runners_for_case` 算，
+    两处共用一份计划，于是「跑漏一档」一定会被那一条理由抓到。
     """
     main_rows: list[CaseReading] = []
     columns: dict[str, list[CaseReading]] = {stage: [] for stage in ABLATION_STAGES}
     for case in dataset.cases:
-        identity = identity_for_case(case.case_id)
-        abled = ablate and tier_for(identity) == TIER_STAFF
-        if abled:
-            stages = read_case_stages(
-                settings,
-                session,
-                client,
-                embedder,
-                world,
-                case,
-                identity=identity,
-                reranker=reranker,
-                config=config,
+        for identity in runners_for_case(case.case_id):
+            main_rows.extend(
+                _read_one(
+                    case,
+                    identity,
+                    settings,
+                    session,
+                    client,
+                    embedder,
+                    world,
+                    reranker,
+                    config=config,
+                    ablate=ablate,
+                    columns=columns,
+                )
             )
-            for stage, reading in stages.items():
-                columns[stage].append(reading)
-            main_rows.append(stages[STAGE_RERANKED])
-            continue
-        main_rows.append(
+    return main_rows, columns
+
+
+def _read_one(
+    case: EvalCase,
+    identity: str,
+    settings: Settings,
+    session: Session,
+    client: Any,
+    embedder: BailianEmbedder,
+    world: SeededWorld,
+    reranker: Any,
+    *,
+    config: RetrievalConfig,
+    ablate: bool,
+    columns: dict[str, list[CaseReading]],
+) -> list[CaseReading]:
+    """一格的读法：消融开且是**有权档** → 四列同出；否则一次完整链路。
+
+    单独成函数只是为了让内层那道身份循环不套到四层深——它不改任何判据，
+    `abled` 仍然只认 `TIER_STAFF`，而第三档恰恰**不该**进那张表（理由见 `_read_all`）。
+    """
+    if not (ablate and tier_for(identity) == TIER_STAFF):
+        return [
             read_case(
                 settings,
                 session,
@@ -1065,8 +1235,21 @@ def _read_all(
                 reranker=reranker,
                 config=config,
             )
-        )
-    return main_rows, columns
+        ]
+    stages = read_case_stages(
+        settings,
+        session,
+        client,
+        embedder,
+        world,
+        case,
+        identity=identity,
+        reranker=reranker,
+        config=config,
+    )
+    for stage, reading in stages.items():
+        columns[stage].append(reading)
+    return [stages[STAGE_RERANKED]]
 
 
 def _facts(
@@ -1107,7 +1290,14 @@ def _facts(
         chunks=0 if world is None else world.db_chunks,
         indexed_rows=0 if world is None else world.indexed_rows,
         candidate_width=candidate_width,
-        declared_cases=len(dataset.cases) if dataset is not None else len(POLICY_BLUEPRINTS),
+        # 对账的是**计划里的行数**而不是用例数：有权档那 16 题现在交回两行。
+        # 用同一个 `runners_for_case` 求，于是「计划 48 行、实收 32 行」这种掉档一定会显形，
+        # 而不是安静地少一档报告还说自己齐了。
+        declared_cases=(
+            sum(len(runners_for_case(case.case_id)) for case in dataset.cases)
+            if dataset is not None
+            else sum(len(runners_for_case(item.case_id)) for item in POLICY_BLUEPRINTS)
+        ),
         indexable_pairs=frozenset() if world is None else frozenset(world.resolver.values()),
         corpus_sha=fingerprint,
         dataset_sha="" if dataset is None else dataset.dataset_sha256,

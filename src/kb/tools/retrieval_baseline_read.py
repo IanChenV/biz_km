@@ -55,6 +55,7 @@ __all__ = [
     "STAGE_SPARSE",
     "TIERS",
     "TIER_BLIND",
+    "TIER_PARTIAL",
     "TIER_STAFF",
     "AblationReading",
     "CaseReading",
@@ -85,12 +86,21 @@ ABLATION_STAGES: tuple[str, ...] = (STAGE_DENSE, STAGE_SPARSE, STAGE_FUSED, STAG
 #: （`docs/progress/p8-round3.md` 格 2）。
 RERANKER_IDENTITY = "identity"
 
-#: 两档身份名。`staff` = 标注直接命中的那一半；`blind` = 由 `policy_corpus` 派生的
-#: 「同问题、换无权身份」那一半。**第三档不在这里**：那份语料没有可见范围维度，
-#: 理由记在 `docs/progress/p8-round1.md` 的格 4，不是本模块漏配。
+#: 三档身份名。`staff` = 标注直接命中的那一半；`blind` = 由 `policy_corpus` 派生的
+#: 「同问题、换无权身份」那一半。
+#: **第三档不在 `policy_corpus` 的 `asks_as` 里**（那是与 P5 金标共享的闭集，多一档要动的是
+#: 标注而不是这里）——它是运行期的第三个提问者：同一批题、同一个期望集，只换权限宽度。
+#: 2026-12-21 之前这里只有两端，当时登记的理由（「语料没有可见范围维度」）是**假话**：
+#: 蓝图表与自写正文都有 `owner_departments` 那一维，缺的是**种世界不读它**。
+#: 沿革在 `docs/progress/p8-round1.md` 的格 4 与 `docs/progress/p8-round3.md` 的格 5。
 TIER_STAFF = "staff"
+#: 第三档：**部分有权**。它与另两档的差别不是「分数高低」而是**形状**——
+#: 同一道题里，一部分期望证据可见、一部分被权限收掉，于是「权限收窄」与「权限没有」
+#: 第一次成为两个数（2026-12-21 格 5 补上；此前只有两端，中间那一格是空的）。
+#: 顺序是权限序而不是字母序：报告那三行要能从上往下读成「有权 → 部分 → 无权」。
+TIER_PARTIAL = "partial"
 TIER_BLIND = "blind"
-TIERS: tuple[str, ...] = (TIER_STAFF, TIER_BLIND)
+TIERS: tuple[str, ...] = (TIER_STAFF, TIER_PARTIAL, TIER_BLIND)
 
 #: 四个逐用例指标，也是汇总表与逐用例表共用的列序。**顺序进字面值**（渲染按它出列），
 #: 改动它等于重排整张表——与 `tests/test_eval_golden.py` 的 `_READING_KEYS` 同一取舍。
@@ -170,6 +180,12 @@ class CaseReading:
     fused_candidates: int = 0
     acl_dropped: int = 0
     forbidden: tuple[tuple[int, int], ...] = ()
+    #: **仅第三档用**：本题的期望证据里，这一档**看不见**的那一部分。
+    #: 它不是 `forbidden`——后者是「任何身份都不该看见，出现即越权」，
+    #: 前者是「对有权的同事它是证据，对我它不该出现」，两者同时在场才说明权限**在起作用**。
+    #: 把它并进 `forbidden` 会带来两种坏法：越权判定与隐身判定共用一个数（规矩 10），
+    #: 以及「这一档的 recall 只按可见期望算」这件事从字段上消失，读表的人不知道分母换过。
+    hidden: tuple[tuple[int, int], ...] = ()
     #: 标注为「同主题、但不是这题的答案」的版本对（硬负例）。**不是** `forbidden`：
     #: 后者是「这行出现在交付列里就是越权或旧版泄漏」，前者是「这行出现是合法的，只是排错了」——
     #: 两者要动的旋钮相反（收权 / 截版本 vs 语料难度与排序质量），合成一格就分不出该改哪个。
@@ -195,6 +211,17 @@ class CaseReading:
         object.__setattr__(
             self, "forbidden", _pairs(self.forbidden, side=f"{self.case_id}.forbidden")
         )
+        object.__setattr__(self, "hidden", _pairs(self.hidden, side=f"{self.case_id}.hidden"))
+        # 同一版本对既「这一档该召回」又「这一档看不见」= 标注自相矛盾。
+        # 放任的话它会同时进 recall 的分子与隐身计数，两个数互相顶替，而哪个都不算错。
+        ghost = set(self.expected) & set(self.hidden)
+        if ghost:
+            listed = "、".join(f"{pair[0]}/{pair[1]}" for pair in sorted(ghost))
+            raise ValueError(f"{self.case_id}：同一版本对不能既可见又隐身（{listed}）")
+        banned_ghost = set(self.forbidden) & set(self.hidden)
+        if banned_ghost:
+            listed = "、".join(f"{pair[0]}/{pair[1]}" for pair in sorted(banned_ghost))
+            raise ValueError(f"{self.case_id}：同一版本对不能既全局禁止又只是本档隐身（{listed}）")
         object.__setattr__(
             self, "distractors", _pairs(self.distractors, side=f"{self.case_id}.distractors")
         )
@@ -204,6 +231,12 @@ class CaseReading:
         if clash:
             listed = "、".join(f"{pair[0]}/{pair[1]}" for pair in sorted(clash))
             raise ValueError(f"{self.case_id}：同一版本对不能既是期望证据又是硬负例（{listed}）")
+        ghost_noise = set(self.hidden) & set(self.distractors)
+        if ghost_noise:
+            # 分开报是因为两句指向不同的修法：前者是「第三档的隐身名单写错」，
+            # 后者是「硬负例标错」。合并成一句会让人去改错那一列。
+            listed = "、".join(f"{pair[0]}/{pair[1]}" for pair in sorted(ghost_noise))
+            raise ValueError(f"{self.case_id}：同一版本对不能既本档隐身又是硬负例（{listed}）")
         for name in ("dense_hits", "sparse_hits", "fused_candidates", "acl_dropped"):
             _counts(f"{self.case_id}.{name}", getattr(self, name))
         object.__setattr__(
@@ -249,6 +282,22 @@ class CaseReading:
         """
         banned = set(self.forbidden)
         return tuple(pair for pair in self.recalled if pair in banned)
+
+    @property
+    def hidden_hits(self) -> tuple[tuple[int, int], ...]:
+        """本档**应当看不见**却出现在交付列里的版本对。
+
+        它与 `violated` 分开的理由是动作相反：`violated` 非空要说「旧版没截住」或「越权」，
+        这一格说的是「权限收窄没生效」——前者动版本与过滤条件，后者动主体集物化。
+        合成就把人支使去查错的那一侧。
+        """
+        ghost = set(self.hidden)
+        return tuple(pair for pair in self.recalled if pair in ghost)
+
+    @property
+    def is_mixed(self) -> bool:
+        """本题对这一档**既考了可见、又考了隐身**——第三档之所以是第三档的唯一判据。"""
+        return bool(self.expected) and bool(self.hidden)
 
     @property
     def distractor_hits(self) -> tuple[tuple[int, int], ...]:
@@ -387,12 +436,13 @@ class TierSummary:
     def as_row(self) -> str:
         cells = [_fmt(value) for value in (self.means[name] for name in METRIC_KEYS)]
         return (
-            f"{self.tier:<6} {self.cases:>3} {self.with_expected:>4} {self.errored:>3} "
+            f"{self.tier:<8} {self.cases:>3} {self.with_expected:>4} {self.errored:>3} "
             f"{self.empty_recalled:>4} {' '.join(f'{cell:>8}' for cell in cells)}"
         )
 
 
-_SUMMARY_HEADER = f"{'tier':<6} {'用例':>4} {'有证据':>5} {'跑挂':>4} {'空召回':>5} " + " ".join(
+# tier 列宽 8：第三档的名字 `partial` 恰好 7 字符，`<6` 会把它挤出一格并把整列错位。
+_SUMMARY_HEADER = f"{'tier':<8} {'用例':>4} {'有证据':>5} {'跑挂':>4} {'空召回':>5} " + " ".join(
     f"{name:>8}" for name in METRIC_KEYS
 )
 
@@ -541,8 +591,15 @@ def judge(
             "这些格的召回是在换过口径的链路上量的，不能与其余格并成一个均值"
         )
 
+    # `hidden` 一起检：**只检 expected 的旧口径会让第三档永远绿**——
+    # 隐身坐标若压根不在世界里，「看不见」就是恒真的假话（没索引 ≠ 被权限收掉）。
     unknown = sorted(
-        {pair for row in rows for pair in row.expected if pair not in facts.indexable_pairs}
+        {
+            pair
+            for row in rows
+            for pair in (*row.expected, *row.hidden)
+            if pair not in facts.indexable_pairs
+        }
     )
     if unknown:
         reasons.append(
@@ -585,11 +642,17 @@ def judge(
             )
 
     staff = [row for row in rows if row.tier == TIER_STAFF and not row.error]
+    partial = [row for row in rows if row.tier == TIER_PARTIAL and not row.error]
     blind = [row for row in rows if row.tier == TIER_BLIND and not row.error]
     if not staff:
         reasons.append("staff 档一条都没跑成：没有正对照，blind 档的空读数不成立")
     if not blind:
         reasons.append("blind 档一条都没跑成：预期拒答那一格缺席，验收没满足")
+    if not partial:
+        reasons.append(
+            "partial 档一条都没跑成：三档缺中间那一格，「权限收窄」与「权限没有」仍是同一个数——"
+            "要补的是种世界那一侧的第三个 asker 与它的部门归属，不是在这里多写一行判定"
+        )
 
     staff_by_id = {row.case_id: row for row in staff}
     leaked = [row.case_id for row in blind if row.recalled]
@@ -603,7 +666,7 @@ def judge(
 
     crossed = sorted(
         {
-            f"{row.case_id}：{_label(pair, {})}"
+            f"{row.tier}/{row.case_id}：{_label(pair, {})}"
             for row in rows
             if not row.error
             for pair in row.violated
@@ -616,6 +679,27 @@ def judge(
             f"禁止的版本对仍在交付列里（{listed}{more}）——负断言不成立，"
             "要么收权没生效，要么旧版没截住"
         )
+    # 第三档的三条各说一种「这一档白设」，且修法互不相同（规矩 10：不并成一条）。
+    if partial and not any(row.hidden for row in partial):
+        reasons.append(
+            f"partial 档 {len(partial)} 格没有任何一格标出隐身证据：它看得见整库，"
+            "于是这一档与 staff 档逐格同形、只多一行均值。要动的是种世界的部门归属，"
+            "不是把这一支放宽"
+        )
+    if partial and not any(row.is_mixed for row in partial):
+        reasons.append(
+            "partial 档没有一格同时含可见期望与隐身期望：每一格都是整题隐身或整题可见，"
+            "那它与 blind 档不可区分——本档要的读数恰恰是「同一题里被切成两半」那一格"
+        )
+    ghosted = [row.case_id for row in partial if row.hidden_hits]
+    if ghosted:
+        listed = "、".join(ghosted[:6])
+        more = f" 等 {len(ghosted)} 条" if len(ghosted) > 6 else ""
+        reasons.append(
+            f"第三档的隐身证据出现在交付列：{listed}{more}——权限收窄没生效，"
+            "这一档的 recall 分母（只看可见期望）也就不再是「同一条题更难答」而是「换了一条题」"
+        )
+
     # 正对照：blind 的空必须踩在「同一问题换有权身份就召得回」上，否则那个 0 只证链子坏了（第 3 条）
     unpaired = [
         row.case_id
@@ -691,18 +775,44 @@ def report_lines(
     if verdict.reasons:
         lines.extend(f"- 理由：{reason}" for reason in verdict.reasons)
     else:
-        lines.append("- 两档结构判据齐备，逐用例数可作基线。")
+        lines.append("- 三档结构判据齐备，逐用例数可作基线。")
 
     lines.extend(["", "## 分档汇总", _SUMMARY_HEADER])
     for tier in TIERS:
         lines.append(summarise_tier(rows, tier).as_row())
     lines.append("")
-    lines.append("（`hit` 的均值即命中率；无期望证据的用例不进均值，标 `-`）")
+    lines.append(
+        "（`hit` 的均值即命中率；无期望证据的用例不进均值，标 `-`。"
+        "**`partial` 一行的分母只算可见期望**，它与 `staff` 行不可直接比大小——"
+        "两者不是同一把尺子，读成「第三档更低所以检索更差」就是把权限账记到了检索头上。）"
+    )
 
     lines.extend(["", "## 逐用例（staff 档）", _CASE_HEADER])
     for row in rows:
         if row.tier == TIER_STAFF:
             lines.append(_case_line(row))
+
+    lines.extend(["", "## 逐用例（partial 档，逐格隐身）"])
+    partial_rows = [row for row in rows if row.tier == TIER_PARTIAL]
+    if not partial_rows:
+        lines.append("- 本档未跑：三档缺中间那一格，见 VERDICT 理由。")
+    else:
+        for row in partial_rows:
+            visible = set(row.expected)
+            slots = [pair for pair in row.recalled if pair in visible]
+            ghost = len(row.hidden)
+            leaked = len(row.hidden_hits)
+            lines.append(
+                f"- {row.case_id} 召回 {len(row.recalled)} 行 / 可见期望 {len(visible)} 中 "
+                f"{len(set(slots))}（占 {len(slots)} 槽） / 隐身 {ghost} 漏回 {leaked}"
+                f" / 收权丢 {row.acl_dropped}{_tail(row)}"
+            )
+        lines.append(
+            "（「隐身」是本题对这一档**不该看见**的期望格；「漏回」非 0 = 权限没收住，"
+            "它进 VERDICT 而不进任何一列的均值。「中几格」与「占几槽」是两个数："
+            "指标吃的是版本对序列，同一格被多个块命中会占掉好几槽——只印一个就会读出"
+            "「期望一共 1 格却命中 3 次」那种自相矛盾的话。）"
+        )
 
     lines.extend(["", "## 逐用例（blind 档，只看结构）"])
     for row in rows:

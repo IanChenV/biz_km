@@ -570,3 +570,121 @@ def test_caseblueprint_is_reused_not_duplicated() -> None:
     """
     assert all(isinstance(case.blueprint, CaseBlueprint) for case in POLICY_CASES)
     assert all(isinstance(blueprint, CaseBlueprint) for blueprint in POLICY_BLUEPRINTS)
+
+
+# ---------------------------------------------------------------------------
+# 归口部门分派（2026-12-21 格 5：身份档从两档补到三档的**输入侧**）
+#
+# 这一族只证「语料能不能支撑第三档」，不证第三档怎么跑——后者在
+# `tests/test_tools_probe_retrieval_baseline.py`。分开放的理由是**代价不同**：
+# 这里的断言在 `make test` 里就红，而那侧要人手工跑探针才有读数。
+# ---------------------------------------------------------------------------
+
+
+def _docs_by_key() -> dict[str, object]:
+    return {doc.key: doc for doc in load_policy_docs()}
+
+
+def test_the_dept_group_rosters_partition_every_known_department() -> None:
+    """三张部门名册必须**恰好覆盖** `KNOWN_DEPARTMENTS`，不重不漏。
+
+    写成「三族并集 == 闭集」而不是「每族都是闭集的子集」：后者放过**漏登记**——
+    一个没进任何名册的部门名会在分派时抛，而那枚抛落在**跑探针的人**身上，
+    不落在改正文的人身上（改正文那一通只跑 `make test`，探针不在门禁里）。
+    """
+    legal = policy_corpus.LEGAL_DEPTS
+    finance = policy_corpus.FINANCE_DEPTS
+    core = policy_corpus.CORE_DEPTS
+    assert not (legal & finance) and not (legal & core) and not (finance & core)
+    assert legal | finance | core == KNOWN_DEPARTMENTS
+
+
+def test_the_dept_group_precedence_is_legal_then_finance_then_core() -> None:
+    """同时挂两口的正文按**保密面更窄的那一口**归口，且优先序是显式表而不是遍历顺序。
+
+    这一条只在少数几篇上有后果（`customer-data` 挂「信息安全部 + 法务部」那一族），
+    但它是「谁隐身」的判据：把一篇同时挂法务与财务的正文判给财务，第三档就看得见它，
+    而它写的是保密义务——**归口判宽的代价是让隐身那一半变成假话**。
+    优先序也不能靠 `DEPT_GROUPS` 的元组顺序兑现：那张表若被重排，归口就跟着变而无人改动判据。
+    """
+    assert policy_corpus.DEPT_GROUPS == (
+        policy_corpus.GROUP_LEGAL,
+        policy_corpus.GROUP_FINANCE,
+        policy_corpus.GROUP_CORE,
+    )
+    assert policy_corpus.dept_group_of(("采购部", "合规部")) == policy_corpus.GROUP_LEGAL
+    assert policy_corpus.dept_group_of(("财务部", "法务部")) == policy_corpus.GROUP_LEGAL
+    assert policy_corpus.dept_group_of(("采购部", "人力资源部")) == policy_corpus.GROUP_FINANCE
+    assert policy_corpus.dept_group_of(("行政部", "人力资源部")) == policy_corpus.GROUP_CORE
+    # 元组里的先后不改变归口：优先级来自表，不来自正文里那行归口怎么排
+    assert policy_corpus.dept_group_of(("合规部", "采购部")) == policy_corpus.GROUP_LEGAL
+
+
+def test_an_unlisted_department_is_rejected_not_defaulted() -> None:
+    """未登记的部门名**抛**，不静默落进 `core`。
+
+    兜底成 core 的写法会让一篇「医保部」正文凭空进第三档的可见集，而第三档的隐身断言
+    恰好建立在「看不见的那些」上——那是**朝错的方向还错得安静**。
+    空元组也抛：`dept_group_of(())` 落进任何一档都是猜，而 `load_policy_docs` 那边
+    「归口非空」另有断言，这一发是**它自己被拿来分派时**的闸。
+    """
+    with pytest.raises(ValueError, match="医保部"):
+        policy_corpus.dept_group_of(("财务部", "医保部"))
+    with pytest.raises(ValueError, match="至少一枚"):
+        policy_corpus.dept_group_of(())
+
+
+def test_the_dept_group_split_is_pinned() -> None:
+    """51 篇分派的**闭集读数**：24 / 15 / 12。
+
+    钉成字面值而不是「三族都非空」：这一格决定第三档能看见多少库容，
+    而「能看见多少」就是那份分辨力读数的分母。改任意一篇的归口行会当场把它炸红，
+    那一次炸红要有人判方向（同 `PINNED_FINGERPRINT` 的两段式），不要顺手改成实际值。
+    """
+    groups = [policy_corpus.dept_group_of(doc.owner_departments) for doc in load_policy_docs()]
+    assert len(groups) == EXPECTED_DOC_COUNT
+    assert groups.count(policy_corpus.GROUP_CORE) == 24
+    assert groups.count(policy_corpus.GROUP_FINANCE) == 15
+    assert groups.count(policy_corpus.GROUP_LEGAL) == 12
+
+
+def test_the_third_tier_hides_gold_inside_a_case_not_only_whole_cases() -> None:
+    """第三档必须至少考到**同一题里逐格隐身**那一形状。
+
+    只有「整题不可见」的用例时，第三档与 blind 档同形（两者的下场都是零行），
+    那张表就白多一档。真要多出来的正是「期望集被切成可见与隐身两半」那一格——
+    它把「权限收窄」与「权限没有」分成两个数，而那是任务 1 要分辨力表回答的问题本身。
+    逐用例计数（10 全可见 / 2 混合 / 4 全隐身）是**这份选组的定义**，改 `gold` 标注会炸这里。
+    """
+    visible = set(policy_corpus.PARTIAL_VISIBLE_GROUPS)
+    by_key = _docs_by_key()
+    mixed = hidden = shown = 0
+    for blueprint in POLICY_STAFF_BLUEPRINTS:
+        groups = {
+            policy_corpus.dept_group_of(by_key[key].owner_departments)  # type: ignore[attr-defined]
+            for key, _ in blueprint.expects
+        }
+        seen = len(groups & visible)
+        if seen == 0:
+            hidden += 1
+        elif seen == len(groups):
+            shown += 1
+        else:
+            mixed += 1
+    assert (shown, mixed, hidden) == (10, 2, 4)
+    assert mixed >= 1, "第三档只剩整题隐身，它与 blind 档就无法区分"
+
+
+def test_the_partial_visible_groups_is_a_proper_non_empty_subset() -> None:
+    """`PARTIAL_VISIBLE_GROUPS` 只能取那三档名，且**不得含全部三档**。
+
+    含全部就等于「第三档看得见整库」——那一档的隐身断言恒真，报告里那一节会一直全绿，
+    而**全绿的第三档比没有第三档更坏**（它读起来像验过）。空集同样不合法：那就退回 blind 档。
+    """
+    groups = {
+        policy_corpus.GROUP_CORE,
+        policy_corpus.GROUP_FINANCE,
+        policy_corpus.GROUP_LEGAL,
+    }
+    chosen = set(policy_corpus.PARTIAL_VISIBLE_GROUPS)
+    assert chosen and chosen < groups

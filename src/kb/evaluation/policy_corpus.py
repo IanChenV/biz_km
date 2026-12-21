@@ -81,8 +81,16 @@ from .dataset import EvalDataset
 
 __all__ = [
     "BLIND_SUFFIX",
+    "CORE_DEPTS",
+    "DEPT_GROUPS",
+    "FINANCE_DEPTS",
+    "GROUP_CORE",
+    "GROUP_FINANCE",
+    "GROUP_LEGAL",
+    "LEGAL_DEPTS",
     "MAX_DOC_BYTES",
     "MIN_DOC_BYTES",
+    "PARTIAL_VISIBLE_GROUPS",
     "POLICY_BLIND_BLUEPRINTS",
     "POLICY_BLUEPRINTS",
     "POLICY_CASES",
@@ -95,6 +103,7 @@ __all__ = [
     "build_policy_dataset",
     "corpus_fingerprint",
     "default_policy_root",
+    "dept_group_of",
     "load_policy_docs",
     "policy_case_by_id",
     "referenced_doc_keys",
@@ -199,6 +208,81 @@ POLICY_DOC_KEYS: frozenset[str] = frozenset(POLICY_MANIFEST)
 #: 而那个 1 是断言不是巧合：`test_the_one_version_per_document_assumption_holds` 拿磁盘上的
 #: 文件数对拍它。将来给某篇补第二版，改的是这张表的值，不是解析器的判据。
 POLICY_DOC_VERSIONS: Mapping[str, int] = MappingProxyType(dict.fromkeys(POLICY_MANIFEST, 1))
+
+# ---------------------------------------------------------------------------
+# 归口部门 → 主体组（2026-12-21 格 5：把身份档从两档补到三档的**输入侧**）
+#
+# 为什么这三张名单住在语料层而不在探针里：分派的输入是 `PolicyDoc.owner_departments`，
+# 也就是**正文里那一行归口部门**。把它放进探针就等于「探针按自己的偏好重新解释正文」，
+# 而正文改一个字应该让分派炸红——炸在 `make test` 而不是炸在两分钟之后那通真上游。
+#
+# 为什么是**三组而不是 13 个部门**：主体集按部门建，13 枚就是 13 个 asker 与 13 套可见集，
+# 而报告只有三档。取组名的代价是「同组内两个部门的文档在第三档上不可分」，
+# 这一格要分辨的是「有权 / 部分有权 / 无权」，不是「哪两个部门更近」。
+# ---------------------------------------------------------------------------
+
+GROUP_CORE = "core"
+GROUP_FINANCE = "finance"
+GROUP_LEGAL = "legal"
+
+#: 优先序，**从上往下第一个命中即归口**。这张表是判据本身，不是登记处——
+#: 把它重排会静默改掉若干篇双部门正文的归属，故 `DEPT_GROUPS` 的顺序由用例钉成字面三元组。
+DEPT_GROUPS: tuple[str, ...] = (GROUP_LEGAL, GROUP_FINANCE, GROUP_CORE)
+
+#: 保密面最窄的一口：同时挂到这里的正文一律归 legal，双部门篇按**更窄**的那一侧走。
+LEGAL_DEPTS: frozenset[str] = frozenset({"法务部", "合规部", "信息安全部"})
+#: 钱与供应商那一口。
+FINANCE_DEPTS: frozenset[str] = frozenset({"财务部", "采购部"})
+#: 余下八枚：人、行政、IT、数据、质量、运营、客户成功、市场。
+CORE_DEPTS: frozenset[str] = frozenset(
+    {
+        "人力资源部",
+        "行政部",
+        "信息技术部",
+        "数据智能部",
+        "质量部",
+        "运营部",
+        "客户成功部",
+        "市场部",
+    }
+)
+
+_DEPT_TO_GROUP: Mapping[str, str] = MappingProxyType(
+    dict.fromkeys(LEGAL_DEPTS, GROUP_LEGAL)
+    | dict.fromkeys(FINANCE_DEPTS, GROUP_FINANCE)
+    | dict.fromkeys(CORE_DEPTS, GROUP_CORE)
+)
+
+#: 第三档（部分有权）**看得见**的组。取 `("core",)` 是现量选出来的，不是随手取第一档：
+#: 另两枚组合（含 finance 或 legal）会让 16 道 staff 题**全部整题可见**，
+#: 于是第三档与有权档逐格同形、只是分母不同——白多一档。只有 `core` 这一枚
+#: 造出「同一题里既有可见格又有隐身格」（10 全见 / 2 混合 / 4 全隐，
+#: 逐用例读数由 `tests/test_eval_policy_corpus.py` 钉住）。
+#: **不含全部三档**是硬约束：那等于「第三档看得见整库」，隐身断言恒真、那一节永远全绿。
+PARTIAL_VISIBLE_GROUPS: tuple[str, ...] = (GROUP_CORE,)
+
+
+def dept_group_of(departments: Sequence[str]) -> str:
+    """一篇正文的归口部门 → 主体组名。
+
+    两条失败都抛而不是兜底：空归口（解析漏字段）与**未登记的部门名**（打错字或新增部门）。
+    兜底成 `core` 会让那篇凭空进第三档的可见集，而第三档的全部价值在「看不见的那些」上。
+    未列名那一句把 `KNOWN_DEPARTMENTS` 闭集与这三张名单缝在一起——只在一侧加部门会当场红。
+    """
+    names = tuple(departments)
+    if not names:
+        raise ValueError("归口部门至少一枚，才能分派主体组（收到空）")
+    unknown = [name for name in names if name not in _DEPT_TO_GROUP]
+    if unknown:
+        raise ValueError(
+            f"归口部门 {sorted(unknown)} 不在三张主体组名单里——新增部门要同时改名单与闭集"
+        )
+    hit = {_DEPT_TO_GROUP[name] for name in names}
+    for group in DEPT_GROUPS:
+        if group in hit:
+            return group
+    raise ValueError(f"归口部门 {sorted(names)} 命中了未知组名 {sorted(hit)}")
+
 
 #: 派生负档用例的 id 后缀。`corpus.py` 那张表用 `finance` 造硬负例，这一族**没有第二种可见范围**。
 #:

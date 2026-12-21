@@ -40,6 +40,7 @@ from kb.tools.retrieval_baseline_read import (
     STAGE_RERANKED,
     STAGE_SPARSE,
     TIER_BLIND,
+    TIER_PARTIAL,
     TIER_STAFF,
     AblationReading,
     CaseReading,
@@ -57,6 +58,8 @@ _SENTINEL = "sk-SHOULD-NEVER-APPEAR-0123456789"
 
 _STAFF_CASE = POLICY_STAFF_BLUEPRINTS[0].case_id
 _BLIND_CASE = POLICY_BLIND_BLUEPRINTS[0].case_id
+#: 第三档的行 id：同题换人，所以它带后缀而不是新键（`judge` 的正对照按 case_id 建索引）。
+_PARTIAL_CASE = f"{_STAFF_CASE}{probe.PARTIAL_SUFFIX}"
 
 
 # ---------------------------------------------------------------------------
@@ -76,7 +79,9 @@ def _facts(**overrides: Any) -> WorldFacts:
         "chunks": 40,
         "indexed_rows": 40,
         "candidate_width": 4,
-        "declared_cases": 2,
+        # 三档各一行：`judge` 自 2026-12-21 起缺任一档就判无结论。
+        # 这个数必须与 `_clean_rows` 同批动——只对一侧会让「缺档」与「表残缺」两支互顶。
+        "declared_cases": 3,
         "indexable_pairs": frozenset({(1, 1), (2, 1)}),
         "corpus_sha": "a" * 12,
         "dataset_sha": "b" * 12,
@@ -112,8 +117,30 @@ def _blind(**overrides: Any) -> CaseReading:
     return CaseReading(**base)
 
 
+def _partial(**overrides: Any) -> CaseReading:
+    """第三档那一格：同一道 staff 题，`(1,1)` 可见、`(2,1)` 对它隐身。
+
+    它必须**同时**出现在这里与 `_facts` 的 `declared_cases` 里——`judge` 从 2026-12-21 起
+    把「缺第三档」判成无结论，一份两行的干净表就不再是干净表。
+    """
+    base: dict[str, Any] = {
+        "case_id": f"{_STAFF_CASE}{probe.PARTIAL_SUFFIX}",
+        "tier": TIER_PARTIAL,
+        "k": 5,
+        "expected": ((1, 1),),
+        "hidden": ((2, 1),),
+        "recalled": ((1, 1),),
+        "dense_hits": 2,
+        "sparse_hits": 1,
+        "fused_candidates": 3,
+        "control": _STAFF_CASE,
+    }
+    base.update(overrides)
+    return CaseReading(**base)
+
+
 def _clean_rows() -> list[CaseReading]:
-    return [_staff(), _blind()]
+    return [_staff(), _partial(), _blind()]
 
 
 def _perfect_column(stage: str, **overrides: Any) -> AblationReading:
@@ -236,6 +263,19 @@ def test_the_blind_tier_is_not_part_of_a_column() -> None:
     column = ablation_reading(STAGE_DENSE, _clean_rows())
     assert column.cases == 1
     assert column.metric("recall") == 1.0
+
+
+def test_the_partial_tier_is_not_part_of_a_column() -> None:
+    """读数层那一半：`ablation_reading` 只折有权档，第三档不进分母。
+
+    与上面那发配对是因为**两侧都可能在偷加行**：入口层漏挡会让第三档进 `columns`，
+    读数层放宽会让它进 `cases`。这里刻意把第三档那一格的 recall 造成 **0.0**——
+    用 `_clean_rows()` 那个 1.0 的夹具，两档并进一列与不并进是同一个数，等于没断言。
+    """
+    rows = [_staff(), _partial(recalled=(), dense_hits=1, sparse_hits=1, fused_candidates=2)]
+    column = ablation_reading(STAGE_DENSE, rows)
+    assert (column.cases, column.scored, column.errored) == (1, 1, 0)
+    assert column.metric("recall") == 1.0  # 并进来就是 (1.0 + 0.0) / 2 = 0.5
 
 
 def test_unlabelled_hard_negatives_read_as_absent_not_as_zero() -> None:
@@ -539,7 +579,9 @@ def _world() -> probe.SeededWorld:
     return probe.SeededWorld(
         tenant_id=1,
         kb_id=2,
-        asker_ids={"staff": 3, "outsider": 4},
+        # 三档各一个提问者；`clerk` 是运行期第三档的 asker 键（不是语料侧 `asks_as`）。
+        # 本文件的 `_read_all` 用例都打桩掉了取数，所以这里只需要名字齐，不需要真部门。
+        asker_ids={"staff": 3, "clerk": 5, "outsider": 4},
         resolver={},
         pair_labels={},
         db_chunks=2,
@@ -766,15 +808,31 @@ def _fake_columns(tag: str) -> dict[str, CaseReading]:
     return {stage: _staff(case_id=f"{tag}-{stage}", tier=TIER_STAFF) for stage in ABLATION_STAGES}
 
 
+def _plain_reader(**by_identity: CaseReading) -> Any:
+    """按 asker 键分派的完整入口替身；**没登记的那一枚当场 fail**。
+
+    不写成 `lambda *_a, **_kw: _blind()`：第三档落地后一道有权档的题会走两次完整入口，
+    一律返回同一行就让「少跑一档」与「两档同形」在断言上分不开（而那正是本格唯一要防的错）。
+    """
+
+    def _read(*_a: Any, **kwargs: Any) -> CaseReading:
+        identity = str(kwargs["identity"])
+        if identity not in by_identity:
+            pytest.fail(f"完整入口被一个没登记的身份调到：{identity!r}")
+        return by_identity[identity]
+
+    return _read
+
+
 def test_the_reranked_column_is_the_main_row_not_a_second_reading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """末列**直接充当**逐用例表那一行。重跑一遍完整链路就会在同一张表里留两个数。"""
     stages = _fake_columns("qa")
     monkeypatch.setattr(probe, "read_case_stages", lambda *_a, **_k: stages)
-    monkeypatch.setattr(
-        probe, "read_case", lambda *_a, **_k: pytest.fail("staff 档开了消融就不该走完整入口")
-    )
+    # 只登记第三档那一枚：有权档要是也走完整入口，`_plain_reader` 当场 fail（那正是旧写法
+    # 那句 `pytest.fail("staff 档开了消融就不该走完整入口")` 现在管的那件事）。
+    monkeypatch.setattr(probe, "read_case", _plain_reader(clerk=_partial()))
     rows, columns = probe._read_all(
         probe.build_context(),
         None,
@@ -786,21 +844,24 @@ def test_the_reranked_column_is_the_main_row_not_a_second_reading(
         ablate=True,
         reranker=probe._IdentityReranker(),
     )
-    assert rows == [stages[STAGE_RERANKED]]
+    assert rows == [stages[STAGE_RERANKED], _partial()]
     assert columns[STAGE_FUSED] == [stages[STAGE_FUSED]]
 
 
-def test_the_blind_tier_stays_out_of_every_column(
+def test_the_non_staff_tiers_stay_out_of_every_column(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """同一轮里 staff 档进四列、blind 档只进逐用例表。
+    """同一轮里只有 staff 档进四列；blind 与 partial **各按自己的理由**只进逐用例表。
 
-    blind 的召回**合法为 0**（那正是它存在的理由），并进来会让四列出现「dense 比 reranked 差」
-    这种由权限而非排序产生的差，那张表就废了。断言取「列里只有 staff 那一格」而不是
-    「列是空的」——空列同时兼容「两档都没进」这一种错法。
+    两支的理由不许并成一句（规矩 10）：**blind** 的召回合法为 0，并进来会让四列出现
+    「dense 比 reranked 差」这种由权限而非排序产生的差；**partial** 的召回不为 0，但它的
+    **分母换了**（隐身那几格不计入期望），并进来等于把两道不同的题算成同一列。
+
+    断言取「列里只有 staff 那一格」而不是「列是空的」——空列同时兼容「三档都没进」这一种错法；
+    而主表那一行序同时钉住「一道有权档的题交回两行」，少跑一档在这张表上就藏不住。
     """
     monkeypatch.setattr(probe, "read_case_stages", lambda *_a, **_k: _fake_columns("qa"))
-    monkeypatch.setattr(probe, "read_case", lambda *_a, **_kw: _blind())
+    monkeypatch.setattr(probe, "read_case", _plain_reader(clerk=_partial(), outsider=_blind()))
     rows, columns = probe._read_all(
         probe.build_context(),
         None,
@@ -812,7 +873,7 @@ def test_the_blind_tier_stays_out_of_every_column(
         ablate=True,
         reranker=probe._IdentityReranker(),
     )
-    assert [row.case_id for row in rows] == [f"qa-{STAGE_RERANKED}", _BLIND_CASE]
+    assert [row.case_id for row in rows] == [f"qa-{STAGE_RERANKED}", _PARTIAL_CASE, _BLIND_CASE]
     for stage in ABLATION_STAGES:
         assert [row.case_id for row in columns[stage]] == [f"qa-{stage}"]
         assert all(row.tier == TIER_STAFF for row in columns[stage])
@@ -825,7 +886,7 @@ def test_without_ablation_every_case_goes_through_the_plain_entry(
     monkeypatch.setattr(
         probe, "read_case_stages", lambda *_a, **_k: pytest.fail("没开消融不该拆列")
     )
-    monkeypatch.setattr(probe, "read_case", lambda *_a, **_k: _staff())
+    monkeypatch.setattr(probe, "read_case", _plain_reader(staff=_staff(), clerk=_partial()))
     rows, columns = probe._read_all(
         probe.build_context(),
         None,
@@ -837,7 +898,9 @@ def test_without_ablation_every_case_goes_through_the_plain_entry(
         ablate=False,
         reranker=probe._IdentityReranker(),
     )
-    assert len(rows) == 1
+    # 2 而不是 1：有权档那一道题现在由两个人问，而**默认档不多发一次 embedding** 说的是
+    # 「不拆四列」，不是「只跑一个人」——第三档那一格本来就是一次完整链路。
+    assert [row.case_id for row in rows] == [_STAFF_CASE, _PARTIAL_CASE]
     assert all(columns[stage] == [] for stage in ABLATION_STAGES)
 
 
