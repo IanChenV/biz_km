@@ -35,6 +35,10 @@ r"""Agent 图的生产装配点：`services/agent/assembly.py:build_agent_nodes`
    进检索工具。后两枚是最容易漏的一族——agent 路径的检索发生在工具**内部**，固定管线那两份账
    在 agent 支上根本不存在，漏接就是「一次问答一条引用丢弃账都没有」。同一格还顺带钉了熔断器：
    它在两处都是**入参转发**，装配点一律不构造。
+8. **尾组里那两格不是观测缝**（2026-12-21 任务 2 起在场）：`history` 是生成输入，`on_delta` 是
+   对外正文通道。它们与第 7 格的坏法不同档——那五枚丢掉少一行账，这两枚丢掉少的是答案本身
+   （记不住上一句 / 一个字都不外吐）。而且两处都**有默认值**，所以「收了参数却不转发」在
+   `lint` 与 `mypy` 上全绿，只有引用同一性的断言看得见。
 
 另有一条只由现量撑着的形状：`ToolRegistry.resolve` 回的是 `ResolvedTool`（只带 `spec` 与绑定
 的 `run`），**不是工具实例**——所以本文件读工具内部的注入件必须走 `run.__self__`（见 `_tool_of`）。
@@ -61,6 +65,7 @@ from kb.services.agent.nodes import AgentNodes
 from kb.services.agent.tools.expense import ExpenseTool
 from kb.services.agent.tools.kb_search import KbSearchTool
 from kb.services.agent.tools.order import OrderTool
+from kb.services.qanswer.records import PriorTurn
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.principals import PrincipalView
 from stubs import StubEmbedder, embedding_spec, identity_reranker
@@ -185,13 +190,23 @@ def test_every_field_of_the_graph_has_an_owner() -> None:
 
     # 按「有没有默认值」分档，不按名字点名：格 3 要给观测侧加 `on_delta`，
     # 点名的那张表不会为新格变红，于是「加了一格却没人管它」正是这条锚该挡的形状。
-    defaulted = [f.name for f in fields(nodes) if f.default is not MISSING]
+    defaulted = [f for f in fields(nodes) if f.default is not MISSING]
     required = [f.name for f in fields(nodes) if f.default is MISSING]
     for name in required:
         assert getattr(nodes, name) is not None, f"{name} 这一格是空的"
-    # 默认态下带默认的那几格**必须**是 None：非 None 意味着装配点自己造了熔断器或回调，
-    # 那是第二份真值（观测由调用点绑，见 `services/qanswer/records.py:build_sink_callbacks`）。
-    assert all(getattr(nodes, name) is None for name in defaulted), defaulted
+    # 默认态下带默认的那几格**必须还是它自己的默认值**（2026-12-21 任务 2 改口，原判据是「必须
+    # 是 None」）：不是默认值意味着装配点自己造了熔断器、回调或一份历史，那是第二份真值
+    # （观测由调用点绑，见 `services/qanswer/records.py:build_sink_callbacks`；
+    # 历史由入口读，见 `api/chat.py:_run_agent`）。
+    #
+    # **换判据而不是放宽判据**：`history` 的默认是空元组而不是 None，所以「有默认」这一族从此
+    # 混了两件事——「未绑的槽」与「空的输入」。原判据会把前者当合规、把后者当违规，而后者正是
+    # 本格的目的（装配点不自造历史）。换成「等于自己的默认值」两族都还咬得住：自造一枚回调、
+    # 一枚熔断器、或一份非空历史都当场红。按名字豁免 `history` 是更坏的写法——名字表不会为
+    # 下一格变红，那正是上面那句注释立项要挡的东西。
+    for entry in defaulted:
+        value = getattr(nodes, entry.name)
+        assert value is entry.default or value == entry.default, entry.name
 
     assert nodes.max_tool_calls == 11
     assert nodes.max_steps == soft_max_steps(11)
@@ -403,3 +418,27 @@ def test_the_observability_seams_are_forwarded_to_where_the_work_happens() -> No
     # 熔断器同样两处、同一枚：节点与检索工具各持一份引用。装配点若「顺手」自造一枚，
     # 这两格会指向两个不同的对象——每请求一枚熔断器永远跳不了闸（口径 3）。
     assert tool._breaker is _BREAKER
+
+
+def test_the_two_input_slots_are_forwarded_and_are_not_observability_seams() -> None:
+    """`history` 与 `on_delta` 各转发一次，且**不许**被当成第六、第七格观测缝。
+
+    这一格是上一格的对照而不是补充：上面五枚丢掉只影响可观测性（少一行账），而这两枚丢掉
+    影响的是**用户看到的东西**——少传 `history` 就是「界面永远记不住上一句」，少传 `on_delta`
+    就是「agent 档一个字都不外吐」。两处漏传都是**完全合法的 Python**：`AgentNodes` 上这两格
+    都有默认值，所以装配点收了参数却不转发，`make lint` 与 `make type` 在补上转发之前都不会
+    红（本仓 2026-12-21 首跑就是这个形状：`history=` 转发了而 `on_delta=` 漏了，全库只有
+    行为档那一发红，装配档直到本格才钉住）。判据因此落在**引用同一性**上：
+    同一枚对象，不是「长得一样」。
+    """
+    history = (PriorTurn(question="上一问", answer="上一答"),)
+    on_delta = _sink()
+    nodes = assemble(history=history, on_delta=on_delta)
+
+    assert nodes.history is history
+    assert nodes.on_delta is on_delta
+    # 转发不等于串门：这两枚只进节点，一律不许经 `kb_search` 的构造参数（工具不生成正文，
+    # 也不读会话历史）。上一格里那两枚观测缝的归属恰好相反，并排写才有对照力。
+    tool = _tool_of(nodes, "kb_search")
+    assert not hasattr(tool, "_on_delta")
+    assert not hasattr(tool, "_history")

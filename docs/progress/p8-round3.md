@@ -1855,3 +1855,134 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
   在 `_frames` 里判），而这两条的区别不属于任务 2。
 - 296.17s 与 7.64s 都是现量，不是常数也不是身份（规矩 24）；两通的**范围**不同（全库 / 四文件），
   所以 68 passed 与 6831 passed 不可互顶。
+
+### 5. GREEN 半边（同日，同一格的实现档）：接上之后量到的第一条，是我自己写在 docstring 里的假话
+
+上面四节是 RED（零 `src/`）。本节是它的对半：六份 `src/` + 两份 `tests/` 新增 + 四处假话句改口。
+**本格因此跨两个提交**：RED 那枚是 `d793d6a`，GREEN 这枚是它之后的一枚 `feat:`。
+
+#### 5.1 交付清单（文件级）
+
+`src/` 六份，按「谁把话传给谁」排，不是按字母：
+
+- `api/stream.py`：`meta_frame` 长出第五枚**必填**参数 `chain: str`（无默认值）。给默认值的那一支
+  刻意不留——漏传的调用点会静默发出一枚写死的链名，症状是把 agent 的读数归到固定管线上，
+  而那恰好是这一格存在的唯一理由。
+- `api/chat.py`：① `_run_agent` 自己调 `recent_turns`（与 `_run_fixed` 同一枚读端、同一组坐标、
+  同一条「排在取号之后」的次序前提）；② `on_delta=_delta_sink(turn.relay)` **复用固定档那枚绑定**
+  而不是另写 lambda；③ `_frames` 的 meta 帧递 `chain=turn.mode`（不是客户端自报，也不新增裸档位
+  字面串——RED 把 `"fixed"` / `"agent"` 各钉成恰好 2 处）；④ 模块 docstring 三处改口。
+- `services/agent/assembly.py`：签名 +`history: Sequence[PriorTurn] = ()` 与 +`on_delta`，
+  `AgentNodes(...)` 里两处转发；口径 4 末段写下「**同名单里只有 `on_delta` 不是观测格**」与
+  「两格都有默认值 ⇒『收了参数却不转发』在 lint 与类型上全绿」。
+- `services/agent/nodes.py`：`AgentNodes` 两枚字段；`new_state` 的种子形状恒为
+  `[system, (human, ai)*, human]`；`finish_outcome` 把 `history` 与 `on_delta` 递给 `complete()`；
+  局部量 `carried`（决策消息链）与 `self.history`（问答对）**刻意不同名**——两个意思共用一个词，
+  下一次有人「顺手把种子也摘一轮」就会让会话历史在第二拍凭空少一问。
+- `llm/toolcall.py`：新枚 `HistoryTurn` Protocol（成员是**只读 property** 而不是变量：`PriorTurn`
+  是 frozen dataclass，变量成员会逼实现侧可写）+ `history_messages`。**三条判定写在它的
+  docstring 里，都在「顺手统一」会做错的方向上**：不借 `assistant_message`（那枚值对象的
+  `model` / `attempt` 必填，历史轮没有调用账，借它就得编一次尝试数 → 口径 6 上开门）；
+  **不剥角标**（与 `prompt.py` 的历史归一化方向相反——决策侧那些消息从不进答案调用的 body，
+  成因不在这一跳；代价是模型看得见上一轮的 `[1]`，本轮不为此导出第二枚公开件）；
+  空白半轮抛 `ValueError` 而不是跳过（静默丢一轮会让「历史里其实有三问没答」被读成「四问都答完」）。
+- `services/agent/graph.py`：`AgentRunner.run` 的 docstring 改口，**签名仍只有 `question`**——
+  历史与外吐都发生在图里而不进 `run` 的入参，这条不对称是承重的（历史是装配期的事实）。
+
+`tests/` 两份新增（全库因此 **+2 枚**，无删除）：
+`test_agent_assembly.py::test_the_two_input_slots_are_forwarded_and_are_not_observability_seams`
+（装配点转发锚，判据形状从 RED 的「字段表在场」换成「调用式实参」——字段有默认值，
+在场不等于被递）与 `test_api_agent.py::test_a_squeezed_history_on_the_agent_lane_is_booked_not_lost_silently`
+（下面 §5.3 第 1 条）。另两处非行为改动：`test_api_docs.py` 那段「四键」的 stale 注释（RED §4
+登记的那格，按「假话句当场改」在本批改掉）、`test_api_agent_mysql.py` 一处注释折行（**零行为改动**，
+故该文件的真库档本批**未重跑**）。
+
+活文档四处（同批）：`docs/api.md` 的 `mode` / `meta` / `delta` 三行与那两枚历史码的前言改口；
+`.claude/rules/agent.md` 两条（分岔证据从**帧形**换成 `meta.chain` 与工具账；量具限制那句换承重理由）；
+`.claude/rules/evaluation.md` 同族那句；`src/kb/api/chat.py` 模块 docstring。
+
+#### 5.2 判据与现量（树 = `d793d6a` + 未提交的工作树，13 份文件）
+
+- 新锚首跑即**绿**：`uv run pytest tests/test_api_agent.py::test_a_squeezed_history_on_the_agent_lane_is_booked_not_lost_silently -q`
+  → **1 passed**。**这不是「用例没用牙」而是本档的算术**——见 §5.3 第 1 条，它把 HTTP 档能走到的
+  那一支当场量了出来。
+- 定向三通：四文件（`test_api_agent` `test_api_docs` `test_agent_assembly` `test_api_chat`）
+  → **72 passed / 2 warnings**；三文件（去掉 `test_api_docs`）→ **58 passed**。范围不同，两个数不可互顶。
+- 全库 `uv run pytest -q` → **6841 passed / 32 skipped / 111 warnings / 313.51s**（不带 `--cov`）。
+  与 RED 那通对账：6831 passed + 8 failed = 6839，本通 6841，差额**逐字等于本批新增的两枚用例**
+  （`git diff tests/` 里 `+def test_` 两枚、`-def test_` 零枚）；**skipped 与 warnings 一字未动**，
+  八枚 RED 全部翻绿且没有一枚既有用例被带红。前后各打一次 `git status --short` → 13 份，未漂移。
+- `uv run ruff check .` → All checks passed；`uv run mypy src` → Success（215 份）。
+- **`ruff format --check .` 现量 20 份会被重排**（判据
+  `uv run ruff format --check . > /tmp/f.txt 2>&1; grep -o "  --> .*" /tmp/f.txt | cut -d: -f1 | sort -u`），
+  与本批 13 份改动文件**交集为空**（同一份文件里 `comm -12`）。CLAUDE.md 那句「本机量出 17 份」
+  从今天起是旧读数——**登记而不改**：整树格式化属独立裁决，且 `make fmt` 不在 CI 四道门禁里。
+- **变异复验两枚，各量一次，复原走反向 Edit**（纪律见 §5.4 第 2 条）：
+  M1 摘 `on_delta=on_delta` → **3 failed**；M2 摘 `history=history` → **3 failed**
+  （RED 期重量是 2，第三枚正是本批新增那发历史留痕锚——**它当场证明自己有牙**）。
+  复原后判据复核：`grep -n "history=\|on_delta=" src/kb/services/agent/assembly.py` →
+  **195 / 214**，与变异前的行号逐字相同，再跑三文件 → 58 passed。
+
+#### 5.3 接上之后才量得到的四条事实
+
+1. **HTTP 档逼不出「整轮丢弃」那一支，只逼得出「截半」**，而且这不是推断。`chat_token_budget` 是
+   `ModelProfile` 的派生属性（`max_context_tokens - max_output_tokens`），而 `Settings` 里没有任何
+   context / output token 字段能把预算压到「连 1200 的截半额度都装不下」（判据
+   `grep -rn "context_tokens" src/kb/core/config.py` → **0**），`create_app` 也不收 profile 注入位。
+   于是新锚钉的是 `history_truncated` **在场** + `history_dropped` **缺席**，而
+   `docs/api.md` 那句「这两档只有 `mode="fixed"` 产得出，在 agent 响应里见到就是 bug」当场为假
+   ——两档两链**都产得出**（同一份 `build_prompt`、同两处留痕），差别只在**锚不齐**。
+   **「另一枚没有锚」不等于「产不出」**，也不许反过来读成「可达」。
+2. **`meta.chain` 的取值来源没有 AST 锚，而这是本批唯一一次「刻意不钉」变成实际风险**。RED §4
+   那条登记今天兑现了一次：写锚时把取值写成等于 `CHAT_MODE_FIXED` / `CHAT_MODE_AGENT` 常量，
+   而实现里 `chain=turn.mode` 走的是**档位常量本身**，所以「谁答的」这件事在响应里只有一格说话、
+   在源码里有两处（`_generate` 的分派 + `_frames` 的递值）。分派按 `turn.mode` 而**不按 `turn.agent`
+   在不在**这条既有锚（`test_the_dispatch_follows_the_mode_and_not_the_presence_of_the_parts`）
+   挡住了退化的那一半，另一半（`chain` 与真正跑的那条链分叉）今天只有行为用例覆盖。
+3. **「种子历史摘不动」不是一条推测，它现在写进了 `new_state` 的注释里，而它对应的预算格零读数**：
+   `remove_oldest_round` 只摘带 `tool_calls` 的往返，种子那几对是 `human` / `ai`，因此永不进它的射程。
+   于是「喂历史之后 R7 那条超长 502 会不会重开」既没证也没否证（RED §4 那条在册原样留给整轮收口）。
+   **且不得为此新增 `Settings` 字段**（规矩 22，`.env.example` 对用户禁写）。
+4. **次序前提现在有两份散文，零份对拍**：GREEN 选了「两链各自读」而不是「分派点读一次递给两链」
+   （RED 的 AST 锚把 `recent_turns` 钉在 `_run_agent` 体内**恰好一处**，那支才合法）。代价是
+   「历史读必须排在 `next_ordinal` 之后」这条真 InnoDB 上的正确性前提，在 `_run_fixed` 与
+   `_run_agent` 各写了一份注释，而没有任何闸比对它们——哪天加第三档就是第三份。属独立一格。
+
+#### 5.4 本批被现量否证的、以及一条写给下一次的纪律
+
+1. **我自己在本批写下的假话，被本批的 grep 抓到**：`chat.py` 模块 docstring 那句
+   「历史由本函数在**分派点**读一次」与实现不符（实际是两链各读）。它写下时我脑子里的形状是那条
+   没被选的 GREEN 路线。**教训按形状记**：docstring 描述接线形状时，要么先跑 `grep -n "recent_turns(" src/`
+   数调用点，要么写完立刻数——这条与 `auth-roster.md` 那句「按结构扫而不是按词族扫」同族。
+2. **复原未提交文件绝对不许用 `git checkout -- <file>`**（本批真炸过一枚，代价是整份 GREEN 改动）。
+   那枚变异在 `assembly.py` 上跑完后按惯例执行了 `git checkout --`，而 `assembly.py` 当时带着
+   **本批未提交的六处改动**——checkout 回的是 HEAD 那一版，于是改动整份消失且 git 里没有任何记录
+   （untracked 与 modified 的区别救不了 modified）。此后变异复原只用**反向 Edit**，并立刻用
+   「行号 + 定向复跑」双重复核（§5.2 最后一条那个 195 / 214 就是复核本身）。
+   **这条不是洁癖，是一次重做的成本**：六处改动是逐处重落的。
+3. **改口的散文不许把被否证的句子原样抄回来**（本批第二次在同一族上兑现）：首版四处改口里有三处
+   直接引用了原句字面量，于是复扫 `meta → done` 的命中集合里**更正自己占了三席**。全部换成转述后
+   现量：`grep -rn "不发 delta\|没有 delta 帧\|不消费会话历史\|meta → done" CLAUDE.md README.md docs/api.md .claude/rules src/`
+   → **4 处**，逐条点名且**都不是漏改**：`model-access.md` 与 `probe_first_token.py` 各一枚是
+   「不许写成『端点不发 delta』」那类禁令，`complete.py` 那一枚说的是**固定管线**的话术类拒答
+   （至今为真），`graph.py` 那一枚是「把它读成……是过期推论」的反面提醒。
+   活文档（`docs/api.md`、`agent.md`、`evaluation.md`、`chat.py`）**零命中**。
+4. **`meta` 键集全仓仍无任何闸在守这件事，GREEN 没有改变它**（RED §3 第 1 条原样在册）：
+   本批把 `chain` 加进 `meta` 帧后 `make test` 一字不红，正是因为没有闸——那两枚「恰等于五枚」
+   仍是全仓唯一守卫。
+
+#### 5.5 未验 / 在册（别读成已验）
+
+- **全部到替身级**：SQLite 文件库 + `SearchStub` + `StubEmbedder` + `AgenticChatStub`。
+  真 Milvus standalone、真上游、真浏览器三档零读数（规矩 24）。格 9 那条**第五样前置**
+  （这条库上没有第二个常驻 worker）仍未收口，8010 与演示环境用户明令不碰，
+  所以「agent 档在产品面上可达」今天有的是**契约 + 替身级两档**，不是产品面读数。
+- **前端至今零改动**（任务 2 第 ③ 格未开）：`MetaFrame` 没有 `chain`、请求体没有 `mode`、
+  界面上没有档位切换控件，所以「实际走了哪条链」今天**只有 `curl` 看得到**。
+  `make test` 全绿对前端零证据力（没有一行读到 `.vue`）。
+- **`--cov` 基线未在本批重跑**：它必须跑在独占干净树上（规矩 24），属整轮收口那一格。
+  本批 6 份 `src/` 里最可能落进 missing 的是 `toolcall.py` 那两枚 `ValueError` 支与
+  `graph.py` 的 docstring-only 改动（后者零新支，前者有正负用例——**这是预测，不是读数**）。
+- **`test_api_agent_mysql.py` 的真库档本批未重跑**（改动只有注释折行）；
+  `tests/test_agent_flow_server.py` 那族真栈档同样未跑，前置与上面第一条相同。
+- 313.51s / 72 passed / 58 passed 都是现量，不是常数也不是身份（规矩 24）。

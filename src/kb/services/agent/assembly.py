@@ -35,6 +35,15 @@
    `on_embed` **不进 `AgentNodes`**，它们进 `kb_search` 工具的构造参数——agent 路径的检索
    发生在工具内部，固定管线那两份账在本通路上不存在，漏接的症状是「一次问答零条丢弃账」。
 
+   **同名单里只有 `on_delta` 不是观测格**（2026-12-21 起它也在尾组里，容易被当成第六格观测缝）：
+   那五格写的是事件账，丢掉只影响可观测性；`on_delta` 写的是**用户的响应体**，接错方向是会对外
+   说假话的（把决策轮的自述文本外吐，客户端看到的正文与落库正文就分叉）。所以它进
+   `AgentNodes.on_delta` 而**只被 `complete()` 消费**，理由与只接哪一跳写在
+   `nodes.py` 那枚字段的注释里。`history` 同理不是观测件——它是生成输入。
+   **两格都有默认值，因此「收了参数却不转发」在 lint 与类型上全绿**（唯一的机器落点是
+   `tests/test_agent_assembly.py::test_the_two_input_slots_are_forwarded_and_are_not_observability_seams`
+   与 `tests/test_api_agent.py` 那两发行级锚；本模块首跑就漏转发过一枚，读数在那两份的 docstring）。
+
 5. **假网关只能经绝对模块路径接进来**（定案 10/11）。`agent/tools/__init__.py` 刻意零
    re-export，所以这一行的 import 语句本身就是「谁接了演示数据」的唯一答案，可 grep、可数。
    业务真网关（报销系统、订单系统）今天**没有通路**——`MockExpenseGateway` 是有意为之的
@@ -50,7 +59,7 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 from kb.db.models.common import utc_now
@@ -77,6 +86,7 @@ if TYPE_CHECKING:
     from kb.services.agent.nodes import CallReport
     from kb.services.agent.outcome import ToolTrace
     from kb.services.generation.outcome import AnswerOutcome
+    from kb.services.qanswer.records import PriorTurn
     from kb.services.retrieval.citations import Dropped
     from kb.services.retrieval.config import RetrievalConfig
     from kb.services.retrieval.principals import PrincipalView
@@ -98,6 +108,7 @@ def build_agent_nodes(
     config: RetrievalConfig,
     profile: ModelProfile,
     chat: ChatClient,
+    history: Sequence[PriorTurn] = (),
     decision_client: ToolDecisionClient,
     retry: RetryPolicy,
     tool_retry: RetryPolicy,
@@ -113,6 +124,7 @@ def build_agent_nodes(
     on_trace: Callable[[ToolTrace], None] | None = None,
     on_drop: Callable[[Dropped], None] | None = None,
     on_embed: Callable[[BatchReport], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> AgentNodes:
     """装配一次问答要用的那张图。全程无 IO、无提交、无副作用。
 
@@ -180,6 +192,7 @@ def build_agent_nodes(
         decision_chain=chain,
         generation_chain=chain,
         chat=chat,
+        history=history,
         retry=retry,
         tool_retry=tool_retry,
         tool_timeout_seconds=tool_timeout_seconds,
@@ -196,4 +209,7 @@ def build_agent_nodes(
         on_call=on_call,
         on_answer=on_answer,
         on_trace=on_trace,
+        # 上面三枚是观测缝，这一枚不是（口径 4 末段）：它接的是对外正文通道，
+        # 只有 `complete()` 消费它，决策那一跳不外吐。
+        on_delta=on_delta,
     )

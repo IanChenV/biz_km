@@ -54,7 +54,7 @@ from kb.services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
 from kb.services.agent.nodes import AgentNodes
 from kb.services.agent.tools.mock import MOCK_SEEDED_MONTH
 from kb.services.generation.outcome import PRODUCED_COLUMNS, GenerationCode
-from stubs import AgenticChatStub, assistant_with_calls
+from stubs import AgenticChatStub, ChatChunk, assistant_with_calls
 from test_api_chat import (
     ANSWER,
     QUESTION,
@@ -746,6 +746,59 @@ def _content_of(message: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
+#: 一条「旧答案长到本轮装不下」的正文。倍数与 `tests/test_generation_answer.py` 那两发同族而
+#: **各写一份**：那一族的字面量住在服务层用例里，提成共享常量就等于让 HTTP 档的红去指一份
+#: 服务层的数（改哪一边都会把另一边的读数一起挪位）。尾部那枚角标是「这轮引用过来源」的形状，
+#: 不带它，历史那一行会被引用层当成另一种正文处理。
+_OVERLONG_PRIOR_ANSWER = "很长的旧答案。" * 900 + " [1]。"
+
+
+def test_a_squeezed_history_on_the_agent_lane_is_booked_not_lost_silently(
+    tmp_path: Path,
+) -> None:
+    """路线图 四·任务 2 第 ② 格的后半句：**被预算挤掉时同样记历史留痕**（规矩 10）。
+
+    上一发只证「历史进了两半」，它没说「历史进不去时发生什么」。那正是这一格的全部价值：
+    接线做完后最坏的形状不是「报错」，而是**旧答案一个字没进提示而响应里没有任何一句话说明
+    这件事**——替身级与线上看起来完全一样。所以断的是 `degraded_codes`，不是断 `build_prompt`
+    被调过。
+
+    两枚历史码**逐字不许互顶**（`history_dropped` 指向 `HISTORY_MAX_TURNS` / `_HISTORY_TOKEN_CAP`，
+    `history_truncated` 指向 `_HISTORY_CLIP_TOKENS`，该动的旋钮不同），因此这一发同时断
+    「在场的那枚在」与「不在场的那枚不在」——服务层那两发（`tests/test_generation_answer.py`）
+    是逐码各一发，这里按 HTTP 档实际走到的那一支钉，另一支的在册状态写在 `docs/progress/`
+    对应轮次台账（`resume/project-roadmap.md` 那句话没点名是哪一枚）。
+
+    取「第二轮」而不是「第一轮带历史」：这一族的真值源是库里的上一行（`recent_turns`），
+    手搓历史会绕开读侧，而绕开读侧的锚证不到接线。
+    """
+    with agent_world(tmp_path, pages=[ChatChunk(_OVERLONG_PRIOR_ANSWER)]) as world:
+        first = frames_of(world.post(mode=CHAT_MODE_AGENT, question="第一轮哨件问句"))
+        session_id = frame_of(first, "meta")["session_id"]
+        # 负对照：第一轮自己没有历史，因此也不许凭空有历史留痕码。**不判整个码集为空**——
+        # agent 档恒带 `business_data_simulated`（演示网关的运行时读数，定案 11），那是另一件事。
+        first_codes = frame_of(first, "done")["degraded_codes"]
+        assert "history_truncated" not in first_codes, first_codes
+        assert "history_dropped" not in first_codes, first_codes
+
+        generations_before = len(world.chat.chat.calls)
+        second = frames_of(
+            world.post(mode=CHAT_MODE_AGENT, question=QUESTION, session_id=session_id)
+        )
+        codes = frame_of(second, "done")["degraded_codes"]
+        assert "history_truncated" in codes, codes
+        assert "history_dropped" not in codes, codes
+
+        # 码说了「截过半」，就得同时看得见那半截真进了提示——否则「截半」实为「截成空」，
+        # 而那与上一支在码上只有一个字的差别（服务层那发同族的截半锚同法）。
+        fresh = world.chat.chat.calls[generations_before:]
+        assert fresh, "第二发压根没走到生成，这条用例是空转"
+        carried = [m for m in fresh[0][1] if m.role.value == "assistant"]
+        assert len(carried) == 1, [m.role.value for m in fresh[0][1]]
+        assert carried[0].content.startswith("很长的旧答案。")
+        assert len(carried[0].content) < len(_OVERLONG_PRIOR_ANSWER)
+
+
 def test_the_graph_now_carries_a_history_slot_and_a_delta_slot() -> None:
     """「agent 档吃历史、也发 delta」是**图那一侧的签名事实**，不只是本文件的行为断言碰巧成立。
 
@@ -769,9 +822,9 @@ def test_the_graph_now_carries_a_history_slot_and_a_delta_slot() -> None:
 
 
 def test_the_agent_run_reads_history_with_the_existing_reader_and_the_existing_delta_sink() -> None:
-    """`_run_agent` 经 `recent_turns` 读历史、经 `_delta_sink` 绑回调，两个坐标由分派点按关键字递入。
+    """`_run_agent` 经 `recent_turns` 读历史、经 `_delta_sink` 绑回调。
 
-    三条各挡一种**不报错**的写法：
+    两个坐标由分派点按关键字递入。三条各挡一种**不报错**的写法：
 
     - **`recent_turns` 恰好一处**：agent 侧另写一个历史 reader（直接 `select(QaMessage)`）在类型上
       完全合法，症状是「轮数上界、配对规矩与角标剥离各有一套」——`rules/generation.md` 那一族

@@ -45,6 +45,7 @@ from kb.llm.tool_attempt import AttemptBudget
 from kb.llm.toolcall import (
     assistant_message,
     decide_turn,
+    history_messages,
     human_message,
     message_text,
     system_message,
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.llm.toolcall import AgentMessage, MessageRemoval, ToolDecisionClient
     from kb.services.generation.outcome import AnswerOutcome
+    from kb.services.qanswer.records import PriorTurn
     from kb.services.retrieval.citations import Citation
 
     from .outcome import ToolTrace
@@ -351,9 +353,12 @@ class AgentNodes:
     - 工具侧：`registry` / `actor` / `max_tool_calls` / `facts_max_chars` / `clock`
       / `tool_retry` / `tool_timeout_seconds`
     - 决策侧：`decision_client` / `decision_chain` / `retry` / `breaker` / `sleeper` / `rng`
-    - 收尾侧：`generation_chain` / `chat` / `timeout` / `token_budget`
+    - 收尾侧：`generation_chain` / `chat` / `timeout` / `token_budget` / `on_delta`
     - 闸值：`max_steps` / `budget_seconds`
     - 观测侧：`on_call` / `on_answer` / `on_trace`
+    - **两侧共读**：`history`——`new_state` 把它种进决策消息，`finish_outcome` 把它透传给
+      `complete()`。它是本装配体里唯一一格被两条链读，因为它就是「同一次问答的上下文」，
+      在两侧各存一份会变成两个真值源（规矩 10 同族：那两份迟早分叉且都不报错）。
 
     `retry` **两条链共用**：它是「上游被捶的节奏」，不是「某个模型的重试次数」。分两个字段
     迟早漂移成两套退避曲线（`llm/embeddings.py` 复用 `llm_retry_*` 的同一条理由）。
@@ -378,6 +383,11 @@ class AgentNodes:
     引用丢弃（`on_drop`）与查询向量（`on_embed`）**不在这里接**：agent 路径的检索发生在
     `kb_search` 工具内部，那两个缝已住在工具构造参数上（见 `tools/kb_search.py`），
     在这里再开一对就会出现「同一个丢弃事件有两个发射点」。
+
+    `on_delta` 是**第四枚默认 None 的可调用字段，但它不是观测缝**——别把它算进上面那句
+    「三条」里，也别照着那三条给它加 `sink_for` 式的事件名绑定。它是**出路**：把答案正文
+    一块块交给调用方，而观测缝交的是账目。它只接 `complete()`，**绝不接决策轮**——
+    决策轮的正文是模型在规划时说的话（口径 5），把它外吐等于把定案 1 的下半场推翻。
     """
 
     registry: ToolRegistry
@@ -404,6 +414,12 @@ class AgentNodes:
     on_call: Callable[[CallReport], None] | None = None
     on_answer: Callable[[AnswerOutcome], None] | None = None
     on_trace: Callable[[ToolTrace], None] | None = None
+    #: 会话历史。**取数不在本层**：由 `api/chat.py` 用既有的
+    #: `services/qanswer/records.py:recent_turns` 读好再递进来。在这一层再开一条读通路，
+    #: 就等于给「同一场问答的历史」造第二个真值源，而固定管线那一条已经在读同一个 reader。
+    history: Sequence[PriorTurn] = ()
+    #: 逐块外吐的接缝，只接收尾那一次生成（见类 docstring 末段）。
+    on_delta: Callable[[str], None] | None = None
 
     def __post_init__(self) -> None:
         _require_models("decision_chain", self.decision_chain)
@@ -463,14 +479,24 @@ class AgentNodes:
         写两个字段（`started_at` 与 `deadline`）就有两个真值来源，节点在某处重算一次
         `started_at + budget` 就会在长任务里分叉且零报错（`state.py` 模块末段）。
 
-        种子只有两条消息：`DECISION_INSTRUCTION` 与用户原句。**不塞检索结果**——决策历史是
+        种子是 `DECISION_INSTRUCTION` + **历史对** + 用户原句，形状恒为
+        `[system, (human, ai)*, human]`。**不塞检索结果**——决策历史是
         跨轮攒工具往返的那一条链，最终装配是另一条（定案 1）。
+
+        历史那几对在 `llm/toolcall.py:history_messages` 里成形，本层不出现消息类型
+        （口径 1）；它带的是 `human` / `ai` 两档而**没有 `tool_calls`**，因此
+        `remove_oldest_round` 摘不动它——超长预算那一格的连带后果登记在
+        `docs/progress/p8-round3.md` 格 11，不在这里处置。
         """
         if not isinstance(question, str) or not question.strip():
             msg = "问句不能是空串：空问句会让检索与决策两侧都拿到一个无指向的请求"
             raise ValueError(msg)
         return AgentState(
-            messages=[system_message(DECISION_INSTRUCTION), human_message(question)],
+            messages=[
+                system_message(DECISION_INSTRUCTION),
+                *history_messages(self.history),
+                human_message(question),
+            ],
             question=question,
             started_at=self.clock(),
             budget_seconds=self.budget_seconds,
@@ -482,19 +508,24 @@ class AgentNodes:
         预检在**发之前**：超预算就先摘一轮（模块级 `shrink_history` 那段），再把摘过的历史
         交给模型。摘无可摘时照发——估算只会高估，而这里没有一条「不烧模型就能收尾」的路。
 
+        **这里的「历史」与 `self.history` 不是一件事**，局部量因此叫 `carried`：前者是**决策
+        消息链**（含跨轮工具往返，会被 `remove_oldest_round` 摘短），后者是**上一轮之前的
+        问答对**（进链时是 `human` / `ai`，永不带 `tool_calls`，因而摘不动）。两个意思共用一个
+        词的话，下一次有人「顺手把种子也摘一轮」就会让会话历史在第二拍凭空少一问。
+
         `parallel_tool_calls=False` 是**待量**而非已知（R2/探针第 3 问）。它关不掉也不致命：
         节点侧仍按 `tool_calls` 原序串行执行，配额按**条数**计，所以最坏是多花一条额度。
         """
         payloads = self.registry.payloads()
         removals: tuple[MessageRemoval, ...] = ()
         codes: tuple[str, ...] = ()
-        history = list(state.messages)
-        if estimate_history(history, payloads) > self.token_budget:
-            removals, codes = shrink_history(history)
-            history = drop_by_id(history, removals)
+        carried = list(state.messages)
+        if estimate_history(carried, payloads) > self.token_budget:
+            removals, codes = shrink_history(carried)
+            carried = drop_by_id(carried, removals)
 
         turn = decide_turn(
-            history,
+            carried,
             client=self.decision_client,
             chain=self.decision_chain,
             retry=self.retry,
@@ -694,12 +725,14 @@ class AgentNodes:
             timeout=self.timeout,
             started_at=started_at,
             facts=facts,
+            history=self.history,
             prefilled_codes=codes,
             breaker=self.breaker,
             clock=self.clock,
             sleeper=self.sleeper,
             rng=self.rng,
             on_call=self.on_call,
+            on_delta=self.on_delta,
             on_answer=self.on_answer,
         )
 

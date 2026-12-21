@@ -343,7 +343,8 @@ def test_one_agent_turn_lands_five_rows_a_second_connection_reads(world: World) 
     meta = frame_of(frames, "meta")
     done = frame_of(frames, "done")
     # 只判首尾：agent 档自 2026-12-21 起也发 delta（`tests/test_api_agent.py` 那发恒等锚管枚数），
-    # 而这一发的承重格是「另一根连接读得到那五行」，把 delta 枚数抄在这里就是给同一个事实第二处真值源。
+    # 而这一发的承重格是「另一根连接读得到那五行」；把 delta 枚数抄在这里，就是给
+    # 同一个事实开出第二处真值源。
     order = names(frames)
     assert order[0] == "meta" and order[-1] == "done", order
 

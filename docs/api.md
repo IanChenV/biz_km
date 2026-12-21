@@ -842,7 +842,7 @@ JSON 请求体，四个入参，前三个的分界线与 `POST /v1/search` 逐�
 | `question` | 是 | 1 到 512 个字符（`MAX_QUERY_CHARS`，与 `/v1/search` 同一个常量）。**只有空白的串能过闸**：`" "` 会白烧一次 embedding，属本轮未收口项 |
 | `session_id` | 否 | 严格正整数，上界 `2**63-1`。缺省即开新会话（新 id 只在 `meta` 帧出现一次）；带值即续聊，归属不符是 `404`（信封，不是帧） |
 | `kb_ids` | 否 | 严格正整数数组。缺省（或空数组）= 此人主体集可见的**全部**库 |
-| `mode` | 否 | `"fixed"`（缺省）或 `"agent"`。**只在两条生成链路之间选一条，不改任何权限判定**：`fixed` 走 P4 固定管线（检索 → 重排 → 一次生成），`agent` 走 Agentic 图（模型决定调哪些工具、跑到配额用尽）。它**不是进程开关**——放在请求体而不是环境变量，是因为同一时刻、同一身份、同一问句的两发对比才是读数，而 `.env` 改一行会让整台机器的问答悄悄换一条链。两档的帧形状不同，见下表 |
+| `mode` | 否 | `"fixed"`（缺省）或 `"agent"`。**只在两条生成链路之间选一条，不改任何权限判定**：`fixed` 走 P4 固定管线（检索 → 重排 → 一次生成），`agent` 走 Agentic 图（模型决定调哪些工具、跑到配额用尽）。它**不是进程开关**——放在请求体而不是环境变量，是因为同一时刻、同一身份、同一问句的两发对比才是读数，而 `.env` 改一行会让整台机器的问答悄悄换一条链。两档的帧形状相同，靠 `meta.chain` 分，见下表 |
 
 两个 id 入参的元素**严格**是整数：`[true]`、`["1"]`、`[1.5]` 一律 422，不是「折算成 1」。
 与 `/v1/search` 共用同一份判据（`api/fields.py`）——宽松模式把 JSON 的 `true` 静默变成整数 `1`，
@@ -855,6 +855,9 @@ JSON 请求体，四个入参，前三个的分界线与 `POST /v1/search` 逐�
 越界值会被读成「没传」（`api/search.py` 那条实测同族）。
 `mode="agent"` 时装配点多现开一枚决策客户端，所以**没配百炼 key 的部署在 `fixed` 档照常问答**，
 只有显式要 `agent` 才会因为缺凭据拿到 500。
+
+**两档的帧形状自 2026-12-21 起逐字相同**（`meta → delta* → done`），区分「这一轮走的是哪条链」
+只能读 `meta.chain`，不能靠帧序、也不能靠 delta 的有无——下面那张表说的就是这件事。
 
 ```bash
 curl -sN -X POST localhost:8000/v1/chat/stream \
@@ -880,8 +883,8 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 
 | 帧 | 次数 | 说明 |
 | --- | --- | --- |
-| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文。两档逐字同形——它不含「走了哪条链」这个事实，要区分得看请求里发的 `mode` |
-| `delta` | `fixed` 档 0 到 N；`agent` 档恒 0 | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N）。**`agent` 档一条都不发**：图只把整段答案交回，生成侧没拿到 `on_delta`，所以帧序是 `meta → done`，客户端在整段生成期间看不到一个字。这是既有实现的事实不是本端点漏接（`rules/generation.md` 与 `api/chat.py` 模块 docstring 第五节），补齐属能力扩展 |
+| `meta` | 恰好一次，恒为首帧 | `{session_id, message_id, model, acl_version, chain}`。**它是断流之后唯一还能把已收到的 delta 归上账的东西**，所以早于任何正文。第五枚 `chain`（2026-12-21 起在场）说的是**本轮实际走的那条链**，取值与请求里的 `mode` 同源而**不由客户端自报**——它是这一发响应里唯一说得清「谁答的」的一格，因为两档的帧序从此逐字同形 |
+| `delta` | 两档都是 0 到 N | `{text}`，正文增量。只发非空正文——思考块与 usage-only 块不发（思考内容在 SDK 的 delta 转换里就没拿到，见 `rules/model-access.md` 的步 N）。**`agent` 档自 2026-12-21 起也发**：图里只有收尾那一跳（`complete()`）外吐，决策轮的自述文本与工具回灌**一律不外吐**，所以「收到的 delta 拼起来 = `done.content`」这一不变式两档同形（钉它的是 `tests/test_api_agent.py::test_the_agent_tier_streams_deltas_that_concatenate_to_the_answer_row`）。此前这里给 `agent` 档写的中间帧下界是零（并给了一个只有两帧的帧序），那句从今天起为假 |
 | `done` | 恰好一次 | 终帧。成功与拒答**都**走它，字段见下表 |
 | `error` | 恰好一次，且仅在流已开始之后 | `{code, message}`。与信封共用同一份失败词汇，见「失败分界」 |
 | `ping` | 今天零发射 | keepalive 的名字已进契约而生产没有发射点（上游是否真发 SSE keepalive 那笔读数没拿到）。与「已定义但尚未对外的错误码」表是同一种处理：名字在场、不产出，是写清楚的范围不是遗漏 |
@@ -931,9 +934,14 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 角标）、`history_dropped`（同会话的上文**一轮都没进提示**，上下文形状与「没带记忆」逐字相同）、
 `history_truncated`（上文进了但被截半，模型看到的是被我们剪过的旧答案）。后两档**不合并**是因为
 修复动作相反：前者该动读侧轮数或历史预算上限，后者该动截半额度——合成一档，「完全没关联」与
-「关联只到上一轮前半段」在看板上就是同一条曲线。**这两档只有 `mode="fixed"` 产得出**：
-上面的 `agent` 档一栏说了那条链不消费会话历史，所以它永远不会把「记忆被挤掉」这件事记进账——
-在 `mode="agent"` 的响应里见到这两个码就是 bug。
+「关联只到上一轮前半段」在看板上就是同一条曲线。**这两档两链都产得出**（2026-12-21 任务 2 改口；
+此前这里写的是「只有 `mode="fixed"` 产得出，在 agent 响应里见到就是 bug」——那句从接线落地那刻起
+为假：`services/agent/nodes.py` 把同一份历史递给同一个 `complete()`，于是走的是同一份
+`build_prompt` 与同两处留痕）。两档在 agent 那一侧的**锚不齐**：截半那一枚有
+`tests/test_api_agent.py::test_a_squeezed_history_on_the_agent_lane_is_booked_not_lost_silently`，
+丢弃那一枚在 HTTP 档**没有锚**——`chat_token_budget` 是档位派生属性而 `Settings` 里没有能压低它的
+字段（判据 `grep -rn "context_tokens" src/kb/core/config.py` → 0），经 HTTP 逼不出那一支。
+**「没有锚」不等于「产不出」**，也别反过来据此说它可达：它今天只是没被钉住。
 **上面那句「十二档」说的是固定管线那一档。** `mode="agent"` 在此之外还能产下面这一族 Agentic 的证据
 （不写枚数：那是一枚会随加码静默变旧的债，而这一族没有闸读它），因此这个字段是一个**并集**
 而不是固定清单，客户端必须容忍没见过的取值：
@@ -1000,7 +1008,7 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 
 ```text
 event: meta
-data: {"session_id":12,"message_id":33,"model":"qwen3.8-flash","acl_version":8392241120}
+data: {"session_id":12,"message_id":33,"model":"qwen3.8-flash","acl_version":8392241120,"chain":"fixed"}
 
 event: delta
 data: {"text":"国内出差需提前一周"}

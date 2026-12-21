@@ -67,11 +67,18 @@ peek 等到的是 `RelayHead` 才开流。于是同一次失败有两条出口�
   随 `_run_turn` 的 `except BaseException: session.rollback()` 一起回滚。这兑现
   `services/agent/ledger.py` 模块头那句「接线那个人要自己决定」——**决定是「随答案同批」**，
   理由是孤儿行会让合规查询说假话，而「图跑挂但工具真被执行过」这一格今天只能靠日志找回。
-- **两条链不等价，且这两处差异本轮不抹平**：① agent 侧**不发流式 delta**（图只把
-  `answer` 交回，`complete()` 在图里没有拿到 `on_delta`），所以帧序是 `meta → done`；
-  ② agent 侧**不消费会话历史**（`AgentRunner.run` 只吃问句）。两者都是既有实现的事实，
-  补齐要动 `AgentNodes` 的字段表，属能力扩展——阶段 1 只做接线与测量，所以这里写死它，
-  并由 `tests/test_api_agent.py` 钉成断言（不是注释）。
+- **两条链在帧形上从此同形，而它们仍然不是同一条链**（2026-12-21 任务 2 改口；此前这一格写的是
+  「两处差异本轮不抹平」，那两样是 agent 那一档的中间帧与历史消费。**更正只写转述**——原句字面量
+  抄回来会让复扫的 grep 抓到更正自己（同一课见 `rules/http-entry.md` 的复扫三条纪律）。两处都由
+  `tests/test_api_agent.py` 钉成断言，断言随实现一起翻了向）：
+  ① `complete()` 现在拿到 `on_delta`，agent 档也逐块外吐；② 历史由**两条链各自**读一次
+  （同一个 `recent_turns`、同一组坐标，坐标由分派点按关键字递入），agent 那份再经装配点交给图。
+  「在分派点读一次、递给两链」是 RED 时并列的另一条合法路线，GREEN 没选它，取舍与代价写在
+  `docs/progress/p8-round3.md` 格 11。于是两档的帧序都是
+  `meta → delta* → done`，**「这一段是谁答的」在响应里只剩 `meta` 的 `chain` 那一格说得出**——
+  这就是它 2026-12-21 起必填的理由，也是它不许由帧形反推的理由。
+  仍然不等价的是**证据形状**（工具轨迹、`facts` 段、`degraded_codes` 的组成），那正是要拿来比的
+  东西，不是要抹平的东西。
 
 `def` 而不是 `async def`：与 `/readyz`、`/v1/search` 同一条理由——同步 driver 与同步模型客户端
 会阻塞事件循环，`def` 端点由 starlette 丢进线程池。
@@ -353,6 +360,9 @@ def chat_stream(
             # 同一个输入，所以首帧说的「你以为在用谁」与终帧的 `requested_model` 恒等
             model=model_chain(profile)[0],
             acl_version=acl_version_of(turn.principal_view.refs),
+            # 交的是**本轮实际走的那条链**，取自端点入参而不是 `_generate` 里再判一次：
+            # 后者会把档位写成第二处真值（`tests/test_api_agent.py` 那条按 AST 数档位字面串的锚）。
+            chain=turn.mode,
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_RESPONSE_HEADERS,
@@ -377,7 +387,9 @@ def _await_head(relay: DeltaRelay) -> RelayHead:
     return event
 
 
-def _frames(relay: DeltaRelay, head: RelayHead, *, model: str, acl_version: int) -> Iterator[str]:
+def _frames(
+    relay: DeltaRelay, head: RelayHead, *, model: str, acl_version: int, chain: str
+) -> Iterator[str]:
     """把通道里的事件渲染成帧。**除了 `finally` 那句 `stop()`，这里不做任何业务判断。**
 
     `finally` 在客户端断开时由 starlette 关生成器触发（`GeneratorExit`），它**只**封口：
@@ -392,6 +404,7 @@ def _frames(relay: DeltaRelay, head: RelayHead, *, model: str, acl_version: int)
             message_id=head.message_id,
             model=model,
             acl_version=acl_version,
+            chain=chain,
         )
         while True:
             event = relay.take()
@@ -448,8 +461,11 @@ def _run_turn(turn: _Turn) -> None:
 def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
     """会话行 → 取号 → 问题行 → 首帧 → 生成（两条链之一）→ 答案行 → 提交 → 终帧。
 
-    中间那一格换掉了名字（原是「历史 → 生成」）：**历史只属于固定管线那一条**，把它留在
-    这条总流程的次序里读，就像两条链都吃历史（模块 docstring 第五节第二条）。
+    中间那一格的名字**在 2026-12-21 换回来**：原是「历史 → 生成」，任务 2 之前那一段时间里
+    历史只属于固定管线那一条，于是改名成「生成（两条链之一）」以免读成两条都吃历史；
+    现在两条都吃，而**读历史这一句在两个分支里各写一次**（不在本函数里——它需要 `session_id`
+    与 `ordinal`，而这两格是 `_generate` 往下递的坐标）。所以次序里仍不该出现「历史」这一格：
+    它在分叉的**内侧**，不在共用的这一段上。
     前后六步两条链共用，一格都没有分叉——这正是 `_COMMIT_QUOTA` 给本文件的配额仍是 1 的原因。
     """
     session_id = (
@@ -504,7 +520,7 @@ def _generate(
             # 端点体里两格成对写，所以这里不可达；不可达不等于可以写成静默兜底（规矩 21）。
             msg = "mode 是 agent 而装配件缺席"
             raise RuntimeError(msg)
-        return _run_agent(turn, turn.agent, session, index)
+        return _run_agent(turn, turn.agent, session, index, session_id=session_id, ordinal=ordinal)
     return _run_fixed(turn, session, index, session_id=session_id, ordinal=ordinal)
 
 
@@ -548,16 +564,28 @@ def _run_fixed(
     )
 
 
-def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) -> AnswerOutcome:
+def _run_agent(
+    turn: _Turn,
+    agent: _AgentTurn,
+    session: Session,
+    index: object,
+    *,
+    session_id: int,
+    ordinal: int,
+) -> AnswerOutcome:
     """Agentic 那张图：装配（`assembly.build_agent_nodes`）→ 建图 → 跑 → 取它交回的那一个答案。
 
-    **两处差异是既有实现的事实，不是这里漏接**（模块 docstring 第五节第三条，两处都由
-    `tests/test_api_agent.py` 钉成断言）：
+    **两条链在「历史」与「流式」两格上从此同形**（2026-12-21 任务 2，此前那两格是 agent 侧的
+    既有差异，两处都由 `tests/test_api_agent.py` 钉成断言——断言从那天起翻了向）：
 
-    - **不喂历史**：runner 的 `run` 只吃问句（`services/agent/graph.py` 的签名里没有 `history`
-      这一格）。补它要动 `AgentNodes` 的字段表，属能力扩展——阶段 1 只做接线与测量。
-    - **不发 delta**：图里的 `complete()` 拿不到 `on_delta`，所以帧序是 `meta → done`，
-      客户端在整段生成期间看不到一个字。这也是 `turn.relay` 在本函数里一次都不出现的原因。
+    - **历史读在这里，不在图里**：取数仍走 `services/qanswer/records.py:recent_turns`——
+      **不给 agent 侧造第二个历史真值源**。坐标由分派点按关键字递进来（`session_id` / `ordinal`），
+      于是 `AgentRunner.run(question)` 的签名不必动（住 runner 的是问句，住装配点的是上下文）。
+      次序前提与 `_run_fixed` 那一段逐字相同：必须排在 `next_ordinal` 与 `RelayHead` 之后。
+    - **delta 走同一枚 `_delta_sink`**：把 relay 投出去的唯一缝还是那一处，只是 agent 档现在也
+      递它。它接的是**生成那一跳**（`complete()` 里的 `on_delta`），**不是决策那一跳**——
+      模型自述的中间文本不是正文，把它外吐会让客户端先看到一段后来被引用装配推翻的话
+      （口径在 `services/agent/nodes.py` 的 `on_delta` 字段注释）。
 
     `retry` 只有一枚（固定管线那两枚 `retry` / `embed_retry` 在这里合成一枚）：`assembly` 的
     docstring 明写「`retry` 一条给两链，并同样给检索工具」，理由是一次问答里工具内的 RPC 与图内的
@@ -576,6 +604,13 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
     `except BaseException: session.rollback()` 一起回滚。决定是「随答案同批」，
     理由与代价写在模块 docstring 第五节第二条。
     """
+    # 与 `_run_fixed` 同一枚读端、同一组坐标、同一条次序前提（排在取号与首帧之后）。
+    history = recent_turns(
+        session,
+        tenant_id=turn.tenant_id,
+        session_id=session_id,
+        before_ordinal=ordinal,
+    )
     nodes = build_agent_nodes(
         session=session,
         tenant_id=turn.tenant_id,
@@ -588,6 +623,7 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
         config=RetrievalConfig.from_settings(turn.settings),
         profile=turn.profile,
         chat=turn.chat,
+        history=history,
         decision_client=agent.decision_client,
         retry=read_retry_policy_from_settings(turn.settings),
         tool_retry=retry_policy_from_settings(turn.settings),
@@ -603,6 +639,10 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
         on_trace=agent.on_trace,
         on_drop=turn.sinks.on_drop,
         on_embed=turn.sinks.on_embed,
+        # `on_delta` 与上面五枚不是一族：那五格是**观测**（只落事件账，不影响响应），
+        # 这一格是**对外正文通道**。它复用固定管线那同一个绑定，于是「发射点全仓一处」
+        # 这句话在两条链上共享一个构造函数，而不是各写一份（`rules/generation.md` 口径）。
+        on_delta=_delta_sink(turn.relay),
     )
     return build_runner(nodes).run(turn.question).answer
 

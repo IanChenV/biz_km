@@ -238,7 +238,14 @@ class AgentRunner:
             raise ValueError(f"recursion_limit 须是正整数，收到 {self.limit}")
 
     def run(self, question: str) -> AgentOutcome:
-        """跑完一次问答。**出口形状是「跑完返回 `AgentOutcome`」**，逐块外吐的面留给 P6。
+        """跑完一次问答。**出口形状是「跑完返回 `AgentOutcome`」**。
+
+        签名里只有 `question` 一格，而这句话今天比它写下时更承重：会话历史与逐块外吐**都已经在这张
+        图里发生**（2026-12-21，走 `AgentNodes.history` / `AgentNodes.on_delta` 两枚字段），但它们
+        **不进这里的参数**——历史是装配期的事实，住在节点上而不是住在一次 `run` 的入参里。
+        原句「逐块外吐的面留给 P6」从那天起为假：面已经在了，只是它由 `on_delta` 回调往外走，
+        不从 `run` 的返回值里走。把它读成「所以 agent 档不发 delta」是本仓最怕的那种过期推论
+        （帧形两档从此同形，能分「谁答的」的只剩 `meta` 的 `chain` 一格）。
 
         `stream_mode="values"` 而不是 `.invoke()`：两者对我们唯一有区别的地方是超限那一刻——
         `.invoke()` 抛异常时我们手里什么都没留下，values 模式下循环已经攒到最后一次完整快照，
