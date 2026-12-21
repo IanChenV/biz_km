@@ -142,6 +142,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
 
     from ..domain.model_profile import ModelProfile
+    from ..llm.breaker import CircuitBreaker
     from ..llm.chat import ChatClient
     from ..llm.embeddings import Embedder
     from ..llm.toolcall import ToolDecisionClient
@@ -193,6 +194,13 @@ class _AgentTurn:
     `on_trace` 与 `sinks` 里那四格不同源，是刻意的：`QaSinks` 的字段名与 `answer()` 的关键字名
     逐字相同是一条契约（`services/qanswer/records.py` 模块头），agent 独有的第五格挤进去就把那条
     契约改成了「四格跟 answer 同名、第五格跟谁同名」。它只由 `core/observability.sink_for` 造。
+
+    `breaker` 是这一格里**唯一不由本请求构造、也不随请求作废**的一枚：它取
+    `request.app.state.breaker`，即 `main.create_app` 装配期挂上的那一张进程级熔断器。
+    写在这里而不是在装配点现造，是 `services/agent/assembly.py` 口径 3 的兑现方——每请求一枚
+    熔断器永远跳不了闸，而它读起来像有保护。取对象而不是取 `Request`：`app.state` 的寿命归进程，
+    同 `factory=request.app.state.session_factory` 是一族（`_Turn` 那条「不把 Request 递进线程」
+    挡的是请求作用域，不是进程作用域）。
     """
 
     decision_client: ToolDecisionClient
@@ -201,6 +209,7 @@ class _AgentTurn:
     facts_max_chars: int
     budget_seconds: float
     tool_timeout_seconds: float
+    breaker: CircuitBreaker
     on_trace: Callable[[ToolTrace], None]
 
 
@@ -303,6 +312,8 @@ def chat_stream(
             facts_max_chars=settings.agent_facts_max_chars,
             budget_seconds=settings.agent_total_budget_seconds,
             tool_timeout_seconds=settings.agent_tool_timeout_seconds,
+            # 进程级那一枚，不是本请求现造的（`assembly.py` 口径 3 的唯一兑现方）
+            breaker=request.app.state.breaker,
             on_trace=sink_for(EventName.TOOL_CALL),
         )
     turn = _Turn(
@@ -586,6 +597,7 @@ def _run_agent(turn: _Turn, agent: _AgentTurn, session: Session, index: object) 
         facts_max_chars=agent.facts_max_chars,
         budget_seconds=agent.budget_seconds,
         tool_timeout_seconds=agent.tool_timeout_seconds,
+        breaker=agent.breaker,
         on_call=turn.sinks.on_call,
         on_answer=turn.sinks.on_answer,
         on_trace=agent.on_trace,

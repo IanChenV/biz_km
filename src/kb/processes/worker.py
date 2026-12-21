@@ -282,8 +282,10 @@ def build_handlers(
     就等于让声明与校验分叉成两处。CHUNK 那一格也拿 `spec.model`：它写进 `chunk.embedding_model`
     列，与 EMBED 声明的不是一个来源时对账会在烧完 embedding 之后才 409。
 
-    `breaker` 只给 EMBED：熔断是**进程内**状态（`CircuitBreaker` 非分布式），而常驻 worker
-    正是它唯一有意义的生命期——一次导入会连着跑几十条 EMBED，没有它每条都重新捶一遍上游。
+    `breaker` 只给 EMBED：熔断是**进程内**状态（`CircuitBreaker` 非分布式），而任何**常驻进程**
+    才是它有意义的生命期（HTTP 应用进程 2026-12-21 起也装了一张，见 `main.create_app`；
+    一次性通路上一枚 breaker 与没有等价）——一次导入会连着跑几十条 EMBED，
+    没有它每条都重新捶一遍上游。
     构造点只能在入口，因为 `workers/` 不得 import `Settings`，而策略全在 `Settings` 里。
 
     ACL_RECOMPUTE 侧不传 `breaker` / `retry`：那条通路是索引写与 MySQL 对齐写，

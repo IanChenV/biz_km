@@ -15,12 +15,17 @@ r"""运维出口的 HTTP 面：一枚只读端点，把五区快照渲染成统�
 不夹取的理由与 `api/audit.py` 第一条同源：夹取会让「窗口」这一格在客户端与响应里是两套数，
 而本端点唯一的入参就是它。
 
-**二、不传 `breaker`，因此第⑤区恒 `instrumented is False`——这不是漏接而是既有裁决。**
-`reads.py` 的 `breaker` 是注入缝而不是默认装配，而本模块**没有**任何一枚注入源：
-`create_app` 的八个缝里没有熔断器那一张（`tests/test_api_wiring.py` 按参数名集合钉住不扩），
-`services/agent/assembly.py` 明写 `breaker` 默认 `None` 且本模块不构造它。给 HTTP 进程装一枚熔断器是
-**一次独立的行为改动**（会让「上游健康吗」变成每副本各一份的读数），所以今天这一格交的是
-「本进程未装配熔断器」这句话，界面必须渲染它而不是渲染一串 `closed` 冒充事实（规矩 10）。
+**二、第⑤区读的是 `app.state.breaker`，而 `snapshot()` 必须是只读的。**
+`create_app` 装配期挂的那一张进程级熔断器（`app.state.breaker`，与 `LLMClient` 同生命周期）
+从这里交出去，于是第⑤区从此是真读数而不是 `instrumented is False`。这条口径的**承重部分在
+`llm/breaker.py:snapshot()` 那句「一条副作用都不许有」**：它只走 `_view` 不走 `allow()`，
+所以一次运维页刷新不会把半开探测额度吃光。拿 `allow()` 逐桶探一遍来实现快照是这一格最省字的
+写法，也是错的——**读端把线上行为改了**，而日志里看不见（规矩 10）。它由
+`tests/test_api_ops_metrics.py` 里那发「冷却到点后反复刷运维页」的用例钉住。
+`reads.py` 的 `breaker` 仍是注入缝（直调方不传就是 `instrumented is False`），缝留在那儿的理由
+没变：让「读哪一枚熔断器」这个决定落在调用点而不是落在读端。
+另一句仍然成立且更要紧：**这是每副本各一份的读数**，不是集群健康度——`CircuitBreaker`
+的注释自己就写着「非分布式」。界面不许把它渲染成「上游整体状态」。
 
 **三、`actor` 的两枚坐标翻成关键字往下传，端点侧不写角色闸。**
 `require_ops_reader` 调在服务层第一句（`.claude/rules/acl.md`「角色闸住服务层，不住端点」）。
@@ -49,7 +54,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 
 from ..core.db_sync import SessionDep
 from ..services.ops import (
@@ -75,6 +80,7 @@ _WindowHoursQuery = Annotated[int, Query(ge=1, le=MAX_OPS_WINDOW_HOURS)]
 
 @router.get("/v1/ops/metrics")
 def read_ops_metrics(
+    request: Request,
     actor: ActorDep,
     session: SessionDep,
     window_hours: _WindowHoursQuery = DEFAULT_OPS_WINDOW_HOURS,
@@ -102,6 +108,8 @@ def read_ops_metrics(
         tenant_id=actor.tenant_id,
         operator_id=actor.actor_user_id,
         window_hours=window_hours,
+        # 口径二：只读那一枚（`snapshot()` 走 `_view` 不走 `allow()`），刷页面不烧探测额度
+        breaker=request.app.state.breaker,
     )
     return {"success": True, "data": _snapshot_body(snapshot)}
 

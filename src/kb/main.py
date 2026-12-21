@@ -14,6 +14,11 @@ Milvus / 百炼（凭据为空时
 `uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose，
 外加按 `KB_WEB_DIST` 决定挂不挂同源静态面（未设即不挂）。
 
+**`app.state` 上还多出一枚把手，而它不是缝**（缝的枚数由 `tests/test_api_wiring.py` 钉的参数名集合
+管着，本格一字未改）：`app.state.breaker` 是本进程唯一那张熔断器，
+由 `Settings` 的 `BREAKER_*` 四枚翻译出来，装配期直接构造（纯对象，不碰凭据也不碰网络，
+所以不适用上面那套「装配期不碰」）。它没有注入位，理由与逐格后果写在构造点旁边。
+
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
 
 1. **`x-request-id` 先验形再用作关联键**（`_resolve_request_id`）。不合格的**丢弃并自生成**，
@@ -53,8 +58,10 @@ from .core.config import Settings, get_settings
 from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
 from .core.logging import bind_request_context, clear_request_context, get_logger, setup_logging
+from .llm.breaker import CircuitBreaker
 from .llm.chat import ChatClient
 from .llm.embeddings import Embedder
+from .llm.wiring import breaker_policy_from_settings
 from .services.agent.context import REQUEST_ID_MAX_CHARS
 from .services.retrieval.rerank import Reranker
 from .services.storage.s3 import ObjectStorage
@@ -183,6 +190,12 @@ def create_app(
     # 挂的是**替身客户端**，不是工厂——档位每请求才算得出来，所以造它的函数留在
     # `api/wiring.py:make_chat`，那里先读这一格再决定要不要现造（同 `make_reranker`）。
     app.state.chat = chat
+    # 进程级熔断器，与 `LLMClient` 同生命周期而**不挂 Session**（`api/chat.py` 把它递给 agent 档，
+    # `api/ops.py` 从第⑤区读它）。它不是第九枚注入缝：构造它是纯函数（一枚策略 + 一张空表 +
+    # 一把锁），不碰凭据也不碰网络，所以装配期就挂得起——与上面那几格「装配期不碰」的上游客户端
+    # 正相反。**不给注入位**是有意的：测试世界要的就是「本进程这一张」，换掉它等于换掉被验对象，
+    # 而阈值那一路已经由 `Settings` 的 `BREAKER_*` 四枚通着（`llm/wiring.py`）。
+    app.state.breaker = CircuitBreaker(breaker_policy_from_settings(resolved))
     if session_factory is not None:
         # 注入方仍持有 engine，lifespan 据此跳过 dispose（谁开的谁关）
         app.state.db_engine = None

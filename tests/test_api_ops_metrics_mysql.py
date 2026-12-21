@@ -350,8 +350,9 @@ def _snapshot(book: SessionBook, world: _World) -> Any:
 
     「新 Session」这一格在 S8 里是断言对象而不是方便写法：界面「刷新一次」拿到新数的前提是
     新事务，不是新请求。
-    刻意不传 `breaker`：第⑤区在 HTTP 通路上恒 `instrumented is False`，而那一格与库无关——
-    本档一发都不验它（`tests/test_llm_breaker.py` 与 `tests/test_api_ops_metrics.py` 各自管）。
+    刻意不传 `breaker`：那一格**与库无关**——熔断状态活在进程内存的锁内字典里，不落任何一张表，
+    所以真库档一律走「不装配」那一支（`instrumented is False`）。装配了会交出什么，由
+    `tests/test_api_ops_metrics.py` 验 HTTP 通路、`tests/test_llm_breaker.py` 验投影本身。
     """
     return read_ops_snapshot(
         book.make(),

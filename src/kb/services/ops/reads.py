@@ -43,7 +43,9 @@ ENUM 列（`ingest_job.status` / `kind`、`knowledge_base.status`、`document.st
 自由串列（`audit_log.action`、`qa_message.refusal_reason`）没有枚举基线，`Tally.unrecognized`
 交 `None` 而不是 0——「这一集不适用」与「一条脏值都没有」是两件事。
 缺证据显式成格：`latency_missing`（窗口内答案里 `latency_ms` 为 NULL 的条数）、
-`tokens_unaccounted`、`degraded_codes_unreadable`、`UpstreamZone.instrumented is False`。
+`tokens_unaccounted`、`degraded_codes_unreadable`，以及 `UpstreamZone.instrumented`
+**那一枚旗标本身**——它把「这里压根没有证据」做成响应里的一个字段，
+而不是让空 `buckets` 去同时说两件事。
 **`SUM()` 在空集上返回 NULL 而不是 0**，本层显式翻译（`_summed`），否则 `null` 会被界面读成
 「这一格坏了」而它说的是「一条都没有」。
 
@@ -80,9 +82,10 @@ ENUM 列（`ingest_job.status` / `kind`、`knowledge_base.status`、`document.st
 `utc_timestamp(6)` 三格全部正常。对照那一发还量到一条**比读端更坏的连带**：worker 回收滞留作业的
 谓词同形，所以那行**也不会被重领**。所以这不是「界面显示不准」而是「一行作业永久卡住」。
 
-今天没交付的格子，逐格给归属（别读成已做）：**跨进程熔断视图**（`CircuitBreaker` 是进程内的，
-HTTP 进程今天压根没装它——`api/chat.py` 不传 breaker，`services/agent/assembly.py` 明写默认 `None`
-且不构造，所以第⑤区在生产 HTTP 通路上恒 `instrumented is False`）；**按小时的时序曲线**
+今天没交付的格子，逐格给归属（别读成已做）：**跨进程熔断视图**（`CircuitBreaker` 是进程内的
+锁内字典，非分布式。HTTP 进程从 2026-12-21 起装配了**自己那一份**——构造点在 `main.create_app`，
+经 `app.state.breaker` 由 `api/ops.py` 交出，所以第⑤区经 HTTP 是本副本的真读数；
+而「几个副本合起来什么状况」仍然零实现，**不许把一份渲染成集群健康**）；**按小时的时序曲线**
 （要 `date_format` 表达式，两方言不同形，且 `qa_message.created_at` 无索引）；**块与向量的对账**
 （MySQL 里没有「这行有没有向量」的列，`chunk.embedding_model` 记的是语义空间而不是某行是否落进
 Milvus，那是 reconcile 探针的活）；**保留期与清理**、**告警**、**Prometheus 文本出口**一律不做
@@ -274,7 +277,9 @@ class UpstreamZone:
     instrumented: bool
     """本次调用有没有拿到一枚 `CircuitBreaker`。`False` 时 `buckets` 恒空，
     而它说的是「本进程没装配」，**不是**「上游都没问题」——界面必须渲染成前者（口径五的延伸：
-    不许把没有证据渲染成坏消息的反面）。今天生产 HTTP 通路上恒 `False`，见模块头未交付清单。"""
+    不许把没有证据渲染成坏消息的反面）。同一句否定反过来也成立：**`True` 加空 `buckets` 说的是
+    「装配了，一次都没失败过」**。经 HTTP 恒 `True`（2026-12-21 起交的是 `app.state.breaker`），
+    `False` 那一支从此只留给**直调而不传**的调用方，见模块头未交付清单。"""
 
     buckets: tuple[BreakerBucket, ...]
 
@@ -618,11 +623,11 @@ def read_ops_snapshot(
 ) -> OpsSnapshot:
     """一次五区运维快照。只读、零提交，闸在服务层第一句。
 
-    `breaker` 是**注入缝而不是默认装配**：生产 HTTP 通路的调用方（`api/ops.py`）不传它，
-    所以第⑤区恒 `instrumented is False`。这不是漏接而是既有裁决——`api/chat.py` 不构造熔断器，
-    `services/agent/assembly.py` 明写 `breaker` 默认 `None` 且本模块不构造它，给 HTTP 进程装一枚是
-    **一次独立的行为改动**（会让「本进程的熔断状态」变成每副本各一份的读数）。
-    缝留在这里，是为了让「装不装」这个决定落在调用点而不是落在读端。
+    `breaker` 是**注入缝而不是默认装配**：本层不造熔断器，也不从别处摸一枚过来。生产 HTTP 通路的
+    调用方（`api/ops.py`）交的是 `app.state.breaker`（2026-12-21 起），所以第⑤区经 HTTP 是
+    **本副本**的真读数；不传的直调方照旧拿到 `instrumented is False`。缝留在这里，是为了让
+    「装不装」这个决定落在调用点而不是落在读端。而它交出的永远是**本进程那一份**状态：
+    多副本部署下每个副本各一份，跨副本聚合零实现（模块头未交付清单第一条）。
 
     签名不吃 `ActorContext` 而是两个坐标，与 `services/audit/reads.py` 同形：
     本层要知道的是「哪个租户、谁来读」，不是「请求长什么样」。

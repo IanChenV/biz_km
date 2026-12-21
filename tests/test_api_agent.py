@@ -31,7 +31,7 @@ import dataclasses
 import inspect
 import json
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, get_args
@@ -112,6 +112,7 @@ def agent_world(
     decisions: Sequence[Any] = _DEFAULT_DECISIONS,
     *,
     pages: Sequence[object] | None = None,
+    settings_kwargs: Mapping[str, Any] | None = None,
 ) -> Iterator[World]:
     """把 `build_world` 的注入件换成**同时有 `stream` 与 `invoke`** 的那一枚。
 
@@ -119,6 +120,9 @@ def agent_world(
     `make_decision_client` 取 `invoke`），所以替身只能占那一格——注入两个对象反而测不到真形状。
     `decisions` 与生成剧本因此由这一格**共同**决定，两者的观测面各自独立可读
     （`world.chat.decisions` / `world.chat.chat`）。
+
+    `settings_kwargs` 原样透传给 `build_world`：这一格不替它加任何默认值——在这层落一份默认
+    就是第二份出厂默认（与 `assembly.py` 第一条口径同族，Settings 改默认后静默不跟）。
     """
 
     def factory(settings: Any, script: list[Any]) -> AgenticChatStub:
@@ -126,7 +130,12 @@ def agent_world(
         models = model_chain(profile)
         return AgenticChatStub(list(decisions), {name: [list(script)] for name in models})
 
-    with build_world(tmp_path, pages=pages, chat_factory=factory) as world:
+    with build_world(
+        tmp_path,
+        pages=pages,
+        chat_factory=factory,
+        settings_kwargs=settings_kwargs,
+    ) as world:
         yield world
 
 
@@ -220,9 +229,11 @@ def test_the_agent_parts_call_site_matches_its_fields_and_reads_the_gates_from_s
 
     三件一起钉，因为三件的坏法各不相同：
 
-    - **漏一枚关键字**：`_AgentTurn` 那五枚闸值没有默认值（刻意，见 `assembly.py` 第一条口径），
-      漏了就 `TypeError`，那是响的；但**漏 `on_trace`** 不响——它默认 `None`，
-      于是「一次问答零条工具账」是唯一的症状（规矩 10 那一族）。
+    - **漏一枚关键字**：`_AgentTurn` 的字段表里**一枚默认值都没有**（2026-12-21 现量八枚字段，
+      含 `breaker` 与 `on_trace`；那句「漏 `on_trace` 不响——它默认 `None`」把下一跳的事实
+      安到了这一跳上，已剥）。所以这一跳漏任何一枚都是响的，且响两次：本发的
+      `keywords == fields` 当场红，运行期是 `TypeError`。**不响的是下一跳**——
+      `build_agent_nodes` 的入参表里 `breaker` 与观测五格都有默认值，那是下一发用例的射程。
     - **闸值写成字面量**：`settings.agent_*` 改成 8 而生产仍按 3 跑，替身级全绿。
     - **`decision_client` 不是 `make_decision_client(...)` 的产物**：那一格的义务是「从
       `app.state.chat` 取 `invoke`」，换掉它就换掉了「一格两读」这条被钉住的形状。
@@ -274,6 +285,12 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
     漏传会落到 `assembly` 那侧的出厂默认，`settings.agent_max_tool_calls` 改了而图不跟。
 
     不按数量断言（入参表会随格增删），只按名字断「这几枚的值就是装配件里那一枚」。
+
+    `breaker` 从 2026-12-21 起在这份名单里，而它在这一格**比 `on_trace` 更响**：写成
+    `breaker=CircuitBreaker(...)`（在本跳现造一枚）不是漏传而是接错，
+    `isinstance(node, ast.Attribute)` 当场红——那是这一族最像合法 Python 的坏法
+    （`assembly.py` 口径 3 论证过「每请求一枚永远跳不了闸」）。
+    它挡不住的是「递进来的是另一枚」，那一格由 `tests/test_api_agent_breaker.py` 按行为钉。
     """
     tree = _module_tree()
     call = next(
@@ -290,6 +307,7 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         "facts_max_chars",
         "budget_seconds",
         "tool_timeout_seconds",
+        "breaker",
         "on_trace",
     )
     for field in forwarded:
