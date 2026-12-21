@@ -721,7 +721,9 @@ frontend/
 ```
 
 `frontend/dist` 与 `node_modules` 不入库（`.gitignore` 里含 `frontend/.vite/`）。
-**前端自己的门只有 `make frontend-build`，而它不在 `make test` 里也没有 CI**，所以「绿」不等于通路上线：
+**前端自己的门只有 `make frontend-build`，而它不在 `make test` 里**（CI 定义自 2026-12-21 在场：
+`.github/workflows/ci.yml` 有一枚 frontend job 跑 `npm ci` + 这道门，**但它从未在 runner 上跑过一次**，
+所以这句在通路上线这一格上效力不变），所以「绿」不等于通路上线：
 `vue-tsc` 按项目文件类型检查、不看导入图，`AntDesignVueResolver` 对认不出的 `a-xxx` 标签既不登记也不报错
 （两条都是 2026-12-18 实测）。四道对拍闸与「产物 `sources` 差集」那族判据在 `.claude/rules/web.md`。
 
@@ -765,7 +767,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认源指向国内镜像，代价写在 `pyproject.toml` 注释与下面「已知坑」 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}`；`python-multipart` 是直接依赖 |
-| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`，且没有 CI。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
+| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`；CI 定义 2026-12-21 起在场而 runner 零读数。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
 | 关系库 | MySQL 8.4 + SQLAlchemy 2 + Alembic | 唯一真相源；排序规则全库 `utf8mb4_0900_ai_ci`（折叠大小写与重音）；容器显式钉 `--default-time-zone=+00:00` |
 | 向量库 | Milvus 服务端 / 本机 Milvus Lite | 派生索引；服务端 tag 需 ≥2.6；写后立读有约 0.2s 窗口（实测区间在 `.claude/rules/vectorstore.md`），所以每次 `query` 显式 `Strong`；Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
@@ -852,6 +854,19 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 口径写的是「覆盖率下限 80%，解析 / 分块 / 入库路径 90%」——**这一条没有闸**：
 `make test-cov` 不带 `--cov-fail-under`，`pyproject.toml` 也没有覆盖率门禁，所以它是人审口径，
 别让读它的人以为有个开关在兜。
+
+**这五道与 CI 上那四道不重合**（`.github/workflows/ci.yml`，2026-12-21 落）：CI 跑
+`lint` / `type` / `test` / **`frontend-build`**（后者**不在**上面那五道里，它是前端唯一的门），
+没搬 `fmt`（它是就地改写文件的；其只读形态本机现量 `uv run ruff format --check src tests`
+→ 退 1、**17 份文件会被重排**，而 `uv.lock` 钉 ruff 0.17.6 而 `pyproject.toml` 只写 `>=0.8`——
+所以那 17 份里有几份是版本漂移新判的**今天没量**）与 `test-cov`（没有判据的数字不上闸）。
+**CI 另有一枚 `gate-teeth`**：常驻注入三处各属一闸的契约漂移，逐处断「退出码**恰为 1** 且
+`FAILED` 行点名那枚用例」——不是「非零」，因为收集错误也非零而那条路径压根没跑到断言。
+真库那一族（`*_mysql.py`，判据 `ls tests/test_*_mysql.py | wc -l`）走**定时 + 手动**，
+`*_server.py` 那一族**刻意不跑**（它的前置是四样齐，造假前置会让闸红得没有信息量）。
+**而 CI 自己今天零读数**：它从未在 runner 上跑过一次（推送是用户动作），
+且没有任何闸读 workflow 文件（判据 `grep -rn "\.github" tests/` → 0），
+所以「CI 与 Makefile 目标脱钩」只会红在 runner 上，不会红在 `make test` 上。
 
 默认路径里有**三层**证据，别混成一层：纯 SQLite + 假替身（全跑）、本机 Milvus Lite
 （缺包则整组 skip，不需要容器也不需要凭据）、`@pytest.mark.integration`（默认 skip，

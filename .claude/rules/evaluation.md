@@ -19,6 +19,7 @@ paths:
   - "src/kb/tools/retrieval_baseline_read.py"
   - "tests/test_tools_probe_retrieval_baseline.py"
   - "tests/documents_flow_*.py"
+  - ".github/workflows/**"
 ---
 
 # 评测、可观测与门控的跨层规矩
@@ -96,6 +97,34 @@ P3/P4/Agentic 攒下的六条欠账（对账探针、断裂判定、token 标定
   （agent 档压根没有 delta 帧，`meta → done`），把墙钟写成断言就是让契约依赖整链时序（见该模块 docstring）。
   **表与 `EXPECTED_SERVER_MODULES` 那个字面量是同一个口径的两半**：表说「哪些欠账在册」，
   字面量说「被删掉要看得见」，改一处必须改另一处——**两处都点名、都不写条数**。
+
+- **CI 的射程与上面这张门控表是两把尺子，别互相顶替**（2026-12-21 P8 第三轮 格 8 落
+  `.github/workflows/ci.yml`）：CI 跑的是 `lint` / `type` / `test` / **`frontend-build`** 四道，
+  **不是 README「测试与门禁」那节的五道**——`make fmt` 是就地改写文件的（其只读形态本机现量
+  `uv run ruff format --check src tests` → 退 1、17 份文件会被重排，钉版 ruff 0.17.6 而
+  `pyproject.toml` 只写 `>=0.8`，故「17 份里有几份是版本漂移新判的」今天没量），
+  `make test-cov` 的覆盖率从来没有判据。**所以「CI 绿」这四个字在这仓里不等于「五道绿」**。
+  这张表那一族在 CI 上只有一格：`*_mysql.py` 走**定时 + 手动**（`if:` 把它挡在 PR 之外），
+  且跑在 `alembic upgrade head` 之后的**空库**上，而本机那三通跑在**有历史状态**的 scratch 库上
+  ——**前置不同则读数不可互顶**（规矩 24 同族），首通若红按「红即读数」记台账，**不改断言换绿**。
+  `*_server.py` 那一族在 CI 上**刻意不跑**：它的前置是四样齐，CI 里没有，造假前置会让闸红得没信息量。
+  **`.github/**` 此前不命中任何一份 rules**（与 `services/ops/**` 同一条形状），所以这条口径
+  过去只活在 workflow 文件的注释里；本条 `paths:` 已把它纳入。
+- **写 CI 侧的任何「正对照 / 注入漂移」都得照抄 teeth 档那四条纪律**（每条都是本机预音量出来的，
+  不是通用洁癖）：① **锚点必须恰好命中一次**——按小节名写的散文指针与真标题同形，
+  命中多次时 `replace` 会改到不该改的那格（现量：`docs/api.md` 里那枚标题串命中 3 次），
+  所以锚点要带换行界定，而判定「注入失败」必须**算红**而不是短路跳过；
+  ② `cmd && { check || failed=1; }` 是**假绿形状**——注入没成功时那一处既没跑也不计数，
+  「牙齿没咬到」与「咬住了」在退出码上同形，写成 if/else；
+  ③ 断的是「退出码**恰为 1** 且 `FAILED` 行点名那枚用例」，**不是「非零」**——收集错误也非零，
+  而那条路径上压根没跑到断言（与 `tests/test_server_gate.py` 把 1 与 2 钉成事实同族）；
+  ④ 每处跑完 `git checkout --`，末段用 `git diff --quiet` 把「还原干净」**证**出来，
+  且**通前通后各打一次 `git status --short`**：上一通崩在中间会让下一通的「通过」
+  建立在一个完全不相干的原因上（本格现量过一次，那通报的「锚点命中 0 次」是上一通的脏树）。
+  **同族一条 shell 侧事实**：bash 3.2 在 **UTF-8 locale** 下把 `$var` 紧跟全角标点并进变量名
+  （`LC_ALL=en_US.UTF-8 bash -c 'set -u; code=1; echo "$code，ok"'` → unbound variable，
+  而 `C` / `POSIX` 正常——**方向与「非 UTF-8 才会炸」的直觉相反**），配 `set -u` 会直接终止脚本
+  并漏跑后面的还原。所以 workflow 里的变量插值一律带花括号。
 - **`*_server.py` 这个后缀是判据，所以夹具程序不得占用它**（2026-12-20 P8 第二轮格 3 撞出来）：
   `test_every_server_module_routes_through_the_shared_gate` 按 `*_server.py` glob **在册欠账**并要求
   每个命中者调 `module_gate`；而 MCP 那条真通路的对手件是**被子进程执行的夹具程序**

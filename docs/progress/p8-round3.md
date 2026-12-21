@@ -1,4 +1,8 @@
-# P8 第三轮 · 2026-12-20 版路线图的阶段 1（同日开册；**格 1 交付候选窗覆盖率的判定分支，它把上一组「四指标全 1.0」当场判成无结论；格 2（2026-12-21）交消融四列与三枚旗标，代价是量到那条反饱和锚在没有新语料时就已经绿了；格 3 把语料扩到 51 篇 / 849 块并交出 `distractors` 十六格；格 4 拿到第一组有分辨力的真读数；格 5 把身份档从两档补到三档（`partial`）；格 6 是文档闭环——任务 1 的七步到本格全部落位**）
+# P8 第三轮 · 2026-12-20 版路线图的阶段 1（同日开册；**格 1 交付候选窗覆盖率的判定分支，它把上一组「四指标全 1.0」当场判成无结论；格 2（2026-12-21）交消融四列与三枚旗标，代价是量到那条反饱和锚在没有新语料时就已经绿了；格 3 把语料扩到 51 篇 / 849 块并交出 `distractors` 十六格；格 4 拿到第一组有分辨力的真读数；格 5 把身份档从两档补到三档（`partial`）；格 6 是文档闭环——任务 1 的七步到本格全部落位；格 7 交整轮收口（真重排补到三档、
+覆盖率基线三通、一枚读 markdown 的索引闸，并量出一处替身测试偷读宿主凭据）；
+**格 8（2026-12-21）主语换了一本账**：
+用户裁定先收任务 3，于是本格交 CI（四发提交，含 ops 那一格第一次进 git），
+代价是量到「牙齿档自己会红在一行日志文案上」与「对的结果来自上一通留下的脏树」**）
 
 > **指针（dated 2026-12-20）**
 >
@@ -1098,3 +1102,133 @@ HEAD 树里就带着它**（`gh repo view` 回 `isPrivate: false`）。
   push 的通路是「`feat/retrieval-discriminative-eval` 快进 `main` 后推 `main`」（见 §3 末条）。
 - **主树另有未提交改动**（`src/kb/api/ops.py`、`src/kb/services/ops/`、`docs/api.md`、`router.py`、
   `breaker.py`、`guards.py` 及两份测试）：它们**不属本轮**，本格提交只 `git add` 自己那些路径。
+
+## 格 8 · 任务 3 插队：把四道既有门禁搬上 runner，代价是量到「牙齿档自己会红在一行日志文案上」（2026-12-21，**不是任务 1 的步骤**）
+
+**本格的主语换了一本账。** 册头那句「开册时不排后续格的顺序：任务 1 的后半与任务 2/3 的前置
+今天没有裁定」预留的就是这一格：用户裁定先收任务 3 再开任务 2，所以本册从格 8 起
+记的是 `resume/project-roadmap.md` 四·**任务 3**（工作树修回绿 + 门禁可复现），
+**与 `docs/progress/p8-round2.md` 的格 8 不是同一格**——那一格是运维快照读端的实现，
+本格是把它和其余四道门禁一起搬到他人能读到的地方，外加它连带的那三发提交。
+引用时按「册名 + 格号」点，别按「格 8」这个词点。
+
+### 1. 交付清单（文件级，四发提交）
+
+| 提交 | 落点 |
+|---|---|
+| `8c89a12` feat | `src/kb/api/ops.py`、`src/kb/services/ops/`（整格第一次进 git——此前它 untracked，所谓「工作树绿」只对这台机器成立）+ `router.py` / `guards.py` / `breaker.py` / `docs/api.md` 的在飞改动 |
+| `1068fcc` test | `tests/test_api_ops_metrics.py`（新建，含那枚承重锚：不够格角色打端点时 ops 读端八张表**一次都没被读**）、`tests/test_api_ops_metrics_mysql.py`（新建 + 当场真跑）、`tests/test_llm_breaker.py` 补 `snapshot()` 的纯度锚 |
+| `7fc730a` docs | 格 8（p8-round2 那一格）的文档闭环七份，逐处清单见 `docs/progress/p8-round2.md` 格 8 §6 |
+| `3f51e8c` ci | `.github/workflows/ci.yml`（**新建，本仓第一枚 CI 定义**，非空行 294）；**该发提交后被 amend 过一次**——只加注释（把「CI 跑四道而不是 README 那五道」的原因写进文件顶部），`gate-teeth` 的 `run` 块**字节级未变**（判据：`yaml.safe_load` 抽出后与预演那份 `==` 为真），故下面 §2 的读数对它仍然成立 |
+| 本提交 docs | §5 那张表列的六处（含 `.claude/rules/evaluation.md` 的 `paths:` 纳入 `.github/workflows/**`）；**零 `src/` 零 `tests/` 改动** |
+
+**CI 不新增任何门禁**——`make lint` / `make type` / `make test` / `make frontend-build`
+四道早已存在且被 `CLAUDE.md` 与 `docs/progress.md` 的口径引用；在这里加一道新闸等于把
+「本机主张」换成「CI 主张」而没人复核过新那道闸的判据。第五道（`RUN_INTEGRATION=1`
+那一族真库档）**不在 push / PR 上跑**，三条理由写在 workflow 自己的注释里。
+
+### 2. 判据与现量（每条都跑过）
+
+**牙齿档的形状**（这是本格唯一的新东西，所以它自己是首个被量的对象）：
+注入三处漂移，逐处断「退出码**恰为 1** 且 `FAILED` 行点名那枚用例」。不是「非零」——
+收集错误也非零，而那条路径上压根没跑到断言。三处分属三闸：
+
+| 漂移 | 点名的用例 |
+|---|---|
+| `docs/api.md` 那一枚端点小节标题改名 | `test_every_registered_endpoint_is_documented_and_no_doc_is_orphaned` |
+| `frontend/src/shared/labels.ts` 一枚**成员键**改名（不是改译名） | `test_each_label_pool_equals_the_backend_value_set[JOB_STATUS_LABELS]` |
+| `guards.py` 里 `_NOT_OPS_READER_MESSAGE` 尾部加一个句号 | `test_the_frozen_literals_still_match_the_source` |
+
+- **两遍连跑（验还原与幂等）**：脚本抽出方式是 `yaml.safe_load` 从 workflow 里**字节级取出**
+  `run` 字段再落盘跑，不是复制粘贴的副本（副本会漂，而这一档的判据就是「字面对得上」）。
+  两遍都是三处齐「退 1 + 点名」、脚本退 0、跑完 `git status --short` 只剩未跟踪的 `.github/`。
+- **两枚反向对照证明牙齿档自己有牙齿**：① 只改中文话术不改键名 → 那闸**照绿**（退 0），
+  `probe` 返回 1；② 锚点命中 0 次 → `probe` 返回 1。前者顺带坐实了注释里那句话：
+  `test_frontend_values_contract.py` 比的是**键集与后端枚举成员**，改译名它看不见——
+  而 `tests/test_acl_role_gates.py` **import** 那枚话术常量，所以改话术它也照绿，
+  真正有牙齿的是逐字重抄那一发。**计划里曾把第三处点名到 `test_acl_role_gates.py`，是本格现量否证的。**
+- **预演抓到两处「计划里的假绿形状」**（都已改，且都是本册反复说的那一族）：
+  ① 第一处的锚点 `### GET /v1/ops/metrics` 在 `docs/api.md` 里命中 **3 次**
+  （另两处是散文里按规矩 25 写的「小节名」指针），`drift` 按「恰好一次」当场抛错；
+  改成带换行的锚点——门禁只把**行首** `### ` 当标题（判据读 `tests/test_api_docs.py` 的
+  `startswith("### ")` 那一处）。② 原写法是 `drift … && { assert_red … || failed=1; }`，
+  注入失败时 `&&` 短路，那一处**既没注入也没跑，而 `failed` 仍是 0**——「牙齿没咬到」与
+  「牙齿咬住了」在退出码上同形。改成一枚 `probe` 函数走 if/else。
+  **这是本册第三次中「链式短路把缺席读成通过」这一族**（前两族叫「旧闸读新树」与
+  「grep 的过滤条件把要抓的东西转义掉了」）。
+- **`uv.lock` 只有一台源**：判据 `grep -o 'https://[A-Za-z0-9.-]\+/' uv.lock | sort | uniq -c`
+  → 单行 `1083 https://mirrors.aliyun.com/`。按 `grep -c 'url = "https://'` 是另一个数（939），
+  两种过滤器两个数，本格**不作结论**只登记「全库只指这一台」这件事（规矩 24 的 warnings 三件事同族）。
+  runner 在美西，所以 workflow 第一步是一发 `continue-on-error` 的可达性预检——**它是读数不是门禁**。
+- **CI 那四道此刻在本机是绿的**（锚，2026-12-21 改 workflow 之前）：`uv run pytest -q --no-cov`
+  → `6832 passed / 32 skipped / 111 warnings / 411.04s / 退 0`；
+  真库那一族 21 枚（判据 `ls tests/test_*_mysql.py | wc -l`）跑在 scratch 库 `kb_p7r3` 上
+  → `160 passed / 1 skipped / 84.50s / 退 0`。**最终那通跑在「ci 提交 + 本格六处文档改动」的树上**
+  （markdown 改动落定后起跑，非 cov）：**6832 passed / 32 skipped / 111 warnings / 295.05s / 退 0**
+  ——passed 与 skipped 与前一通**逐字相同**，因为本格的改动零 Python；秒数按规矩 24 不作结论。
+- **README 那句「五道门禁」与 CI 上的四道不重合，本机量出原因**：
+  `uv run ruff format --check src tests` → **退 1**，按 `grep -oE '^\s+--> [^:]+' | sort -u | wc -l`
+  统计是 **17 份文件会被重排**；`uv.lock` 钉 ruff **0.17.6** 而 `pyproject.toml` 只写 `ruff>=0.8`
+  （行宽 100）。17 份里**一枚是本轮新建的**（`tests/test_api_ops_metrics_mysql.py`，判据是对照名单，
+  不是按「我刚写的应该合格」说），另 16 份早于本轮。所以 `make fmt` 没搬上 CI **不是遗漏**：
+  把它当门搬上去等于让流水线红在一件与本轮无关的事上，而整树 `make fmt` 会 churn 十七份文件的 diff，
+  属独立裁决（「17 份里有几份是 ruff 版本漂移新判的」今天没量，登记为未验）。
+  `make test-cov` 同理不搬——**没有判据的数字不上闸**（仓内既无 `--cov-fail-under` 也无覆盖率门禁）。
+
+### 3. 被本格现量否证的句子
+
+- **「`$code，` 那种写法在非 UTF-8 locale 下才会炸」为假，方向相反**：炸的是 **UTF-8 locale**。
+  量具 `LC_ALL=<值> bash -c 'set -u; code=1; echo "$code，ok"'`，bash 是 macOS 自带的
+  3.2.57：`en_US.UTF-8` / `zh_CN.UTF-8` / **两枚都不设** 三种下报
+  `code\xef: unbound variable`，而 `C` 与 `POSIX` 下正常。原因是 UTF-8 模式下 bash 把多字节
+  字符的首字节并进了变量名。后果不是文案难看而是**牙齿档自己红在第 11 行**：`set -u` 直接
+  终止脚本，于是那一通**后面的 `git checkout --` 没跑到**，`labels.ts` 留在被改过的状态。
+- **「下一通预演的通过读数仍然有效」为假，且是本格自己中的**：正因为上面那半条，
+  紧接的那一通里反向对照 A 报的是「锚点命中 0 次」——**它返回了期望的非 0，但原因是上一通
+  留下的脏树，不是这一通想验的那件事**。假绿不必是绿的，**「对的结果来自错的原因」也是同一族**。
+  修法不是重跑而是**每通前后各打一次 `git status --short`**（本格的判据形状从此带上这一条）。
+  花括号 `${code}` 让它在任何 bash 版本与任何 locale 下都不成立——那是**规避不是结论**：
+  runner 上的 bash 5.x 本机没有第二枚可对照。
+- **格 7 §5 末条「主树另有未提交改动（`src/kb/api/ops.py`…）」从本格起过期**：那批已随
+  `8c89a12` / `1068fcc` / `7fc730a` 落进 git，`git status --short` 现量干净。
+  同格 §4 那句「『他人可复现的那通绿』这一格从今天起有读数」当时说的是替身档不偷读宿主凭据，
+  而**「可复现」的另一半（有一条他人点得开的绿链接）到今天才有载体**——那半句此前一直是空头。
+- **「路线图那句 ops 那格当前把工作树弄红了」在格 8（p8-round2）已否证**，本格把它连带的
+  另一半兑现了：整格此前**从未进过 git**，所以路线图真正的风险不是红，是「绿只对一台机器成立」。
+
+### 4. 未验 / 在册（别读成已验）
+
+- **镜像从美西 runner 的可达性与速度从未量过**。本机 range GET（206 / 2048 B / 0.28s）
+  不构成证据——它在境内。预检那发是把这个未知**写在第一步**而不是解决它。
+- **`integration-mysql` 首通零读数**：CI 跑在 `alembic upgrade head` 之后的**空库**，
+  本机那通跑在**有历史状态**的 `kb_p7r3` 上（含此前若干轮留下的行与 tenant 号段）。
+  前置不同，所以本机那通**不是** CI 那通的证据。首通若红按「红即读数」记台账，
+  **不改任何断言换绿**——这一条在 workflow 注释里也写着，防的就是「CI 红了所以先放宽」。
+- **workflow 文件没有被任何 schema 闸读过**：本机无 `actionlint` / `yamllint`（判据
+  `command -v actionlint yamllint` → 空），只过了 `yaml.safe_load` 解析 + 抽出脚本 `bash -n` +
+  引用的七枚 make 目标与 `.python-version` 逐枚核实在场。`${{ }}` 表达式、`if:`、`hashFiles`
+  的求值零读数。
+- **`actions/cache` 复用 `.venv` 的可移植性未验**：venv 里落的是绝对路径，命中缓存后
+  `uv run` 是否真用那份 venv、还是静默重建，本机无从对照。
+- **CI 本身没有闸**：`tests/` 里没有任何一发读 `.github/**`（判据
+  `grep -rn "\.github" tests/` → 0）。所以「workflow 与 Makefile 目标脱钩」这件事今天
+  只会红在 runner 上，不会红在 `make test` 上——这与「活文档零闸读」是同一族在册债。
+  **本格只做了一半**：`.claude/rules/evaluation.md` 的 `paths:` 已纳入 `.github/workflows/**`
+  （改 workflow 会带回口径），但**口径不等于强制力**——那一族仍零执行闸。
+- **路线图 §8 那句「CI 首通必须包含一发正对照」今天只到本机预演级**：三处漂移 + 两枚反向对照
+  都有读数，但跑的是 macOS 的 bash 3.2 与本机依赖树，不是 runner。**别把它写成「首通已过」**。
+- **§9 的「可分享的绿链接」仍未兑现**，等的是 push（用户动作，本分支无 upstream）；
+  本分支现比 `main` 领先四发（判据 `git log --oneline main..HEAD | wc -l`）。
+- **`make fmt` 那 17 份未处置**，且「其中几份属 ruff 版本漂移新判」这个分解没量过——
+  想清这格要先回答的是**钉版还是整树格式化**，两者都是一次性裁决，不在本格射程。
+
+### 5. 回填与同步（六处，随本提交）
+
+| 落点 | 改了什么 | 为什么必须动 |
+|---|---|---|
+| `CLAUDE.md` | 「界面只到替身级」那条把「**也没有 CI**」改口（定义在场 / runner 零读数 / workflow 零闸读）；现状段增格 8 一段并把「当前轮主语」从「任务 1」改成「格 1~7 任务 1、格 8 起任务 3」；「仍在后面」新增一枚 CI bullet 与一条真 MySQL 第五种前置的连带 | 那句「没有 CI」从本提交起是**假话**，而它是「界面只到替身级」这条约束的论据之一——论据假了结论仍然真，但读者会去找那把不存在的闸 |
+| `README.md` | 两处「没有 CI」（前端门那一行、技术栈表前端那格）改口；「测试与门禁」一节增一段写清 CI 的四道与本文的五道为什么不重合 | 对外面第一份文件，且「五道」是它说的——不改就是让读者拿五道去 runner 上找第五道 |
+| `.claude/rules/evaluation.md` | `paths:` 纳入 `.github/workflows/**`；新增两条口径（CI 射程 ↔ 门控表两把尺子；teeth 档四条纪律 + bash 3.2 的 UTF-8 locale 事实） | 改 workflow 此前**不命中任何一份 rules**（与 `services/ops/**` 同一条形状） |
+| `resume/project-roadmap.md` | 状态表那行改「定义已落 / runner 零读数」；§1 追加**第二次修正**（第四件才是主活）；§9 追加三档对账；优先级表那句「且今天红着」改口；依赖图那句「任务 2 → 任务 3 的 CI 才有内容可跑」**否证** | 那三句都是本任务的立项文书，不改下一位就读到过期支票 |
+| `docs/progress.md` | 索引行补格 8；历史轮那段把 p8-round2 的「格 1~7」改成「格 1~8」并写明本册格号是登记序 | 索引行与「格 1~7 已交」这类计数没有闸读，会自己变旧 |
+| 本册 | 格 8 一节（含标题行的格 7 / 格 8 补记） | 一轮一份 |

@@ -246,10 +246,11 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     最近一次收口复扫的读数与分解在 `docs/progress/p7-round2.md`「步 F' 的读数」。
 
 ## 现状
-
-**当前轮：P8 第三轮（进行中，2026-12-20 开册）**，主语是 **2026-12-20 版**路线图
-`resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」
-（它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个**不是同一个东西**，引用按册名点）。
+**当前轮：P8 第三轮（进行中，2026-12-20 开册）**，格 1~7 的主语是 **2026-12-20 版**路线图
+`resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」，
+**格 8 起主语换成任务 3**（2026-12-21 用户裁定先收任务 3 再开任务 2，故本册格号是登记序
+而非某一任务的步骤序）。（它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个
+**不是同一个东西**，引用按「册名 + 格号」点。）
 格 1~7 交完任务 1 的实现步骤 1~7 与整轮收口：覆盖率字段与 `INCONCLUSIVE` 那一支（**它把 2026-12-19 那组
 「四指标全 1.0」当场判成无结论**——那是窗口盖过 56 行库容的算术，不是链路强）；消融四列与三枚旗标
 （`services/retrieval/pipeline.py:retrieve_staged` 让消融档与生产**共用同一个函数体**，
@@ -271,6 +272,26 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 从未覆盖分辨力表（前置是另一族四样齐，且它要验的恰是服务端过滤表达式）。
 口径在 `.claude/rules/evaluation.md`「三档身份是从蓝图表派生的」「第三档（`partial`）」
 与「替身档世界不读宿主凭据」三条。
+
+**格 8（2026-12-21，任务 3）交 CI 与「他人可复现的绿」，连带四发提交**：ops 那一格整格
+**第一次进 git**（`feat:`）→ 兑掉它对自己许的两张测试空头（`test:`，含当场真跑的真 MySQL 档）
+→ 它自己的文档闭环（`docs:`）→ `.github/workflows/ci.yml`（`ci:`）。
+**CI 不新增任何门禁**，只把 `make lint` / `make type` / `make test` / `make frontend-build`
+四道既有门禁搬上 runner；真库那一族（21 枚 `tests/test_*_mysql.py`，判据
+`ls tests/test_*_mysql.py | wc -l`）按裁定走**定时 + 手动**而不在 PR 上阻断。
+**本格唯一的新东西是那枚常驻 `gate-teeth`**：注入三处各属一闸的漂移，逐处断「退出码
+**恰为 1** 且 `FAILED` 行点名那枚用例」——不是「非零」，因为收集错误也非零而那条路径上
+压根没跑到断言。它本机预演就抓到两处「计划里的假绿形状」：**锚点命中三次**（`docs/api.md`
+里那枚小节标题另有两处是散文里的小节名指针，故锚点必须带换行——门禁只把**行首** `### ` 当标题）
+与 **`drift && assert_red` 的短路**（注入失败时那一处既没注入也没跑而计数仍为 0，
+即「牙齿没咬到」与「咬住了」同形）；另有两枚反向对照证明牙齿档自己有牙齿
+（只改中文译名不改键名 → 那闸照绿，`probe` 必须返回非 0）。
+**一条方向与猜测相反的壳侧事实进了本格**：`$code，`（变量紧跟全角逗号）炸的是 **UTF-8 locale**
+而**不是** C/POSIX（bash 3.2.57 现量），于是牙齿档自己红在日志文案上、`set -u` 终止脚本、
+`git checkout --` 漏跑、树留在脏状态——**下一通的「通过」于是建立在一个不相干的原因上**。
+判据形状从此带上「每通前后各打一次 `git status --short`」。六条未验项在册
+（美西镜像可达性、CI 空库首通 ≠ 本机有历史状态的 `kb_p7r3`、runner 的 bash 版本、
+本机无 `actionlint`、workflow 零闸读、不 push），逐条在 `docs/progress/p8-round3.md` 格 8 §4。
 
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制
@@ -374,7 +395,20 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   传输超时兜——别把这一格读成「工具挂起已治好」。口径在 `rules/agent.md`（「不用 `ToolNode`」那条之后）
   与 `rules/model-access.md`（「模型失败控制只有一个入口」一节）。
 
+- **CI：定义在场，而 runner 至今零读数**（2026-12-21 P8 第三轮 格 8 落 `.github/workflows/ci.yml`）。
+  它跑的是四道既有门禁（lint / type / test / **frontend-build**）——**不是 README「测试与门禁」
+  那五道**：`make fmt` 是就地改写文件的（其只读形态本机量出 17 份文件会被重排，整树格式化属
+  独立裁决），`make test-cov` 的覆盖率从来没有判据。**别把「CI 绿」读成「五道绿」**。
+  另有一枚常驻 `gate-teeth` 注入契约漂移断「某道闸必须红」（形状与四条纪律在 `rules/evaluation.md`
+  「写 CI 侧的任何正对照都得照抄 teeth 档那四条纪律」那条）。路线图那句验收**「CI 上有一个可分享的
+  绿链接」今天未兑现**——它等的是 push（用户动作），不是代码。**且 workflow 文件本身不在任何闸的
+  射程内**（判据 `grep -rn "\.github" tests/` → 0），所以「CI 与 Makefile 目标脱钩」只会红在
+  runner 上而不会红在 `make test` 上。口径在 `rules/evaluation.md`（「CI 的射程与门控表是两把尺子」）
+  与 `docs/progress/p8-round3.md` 格 8。
+
 - **真 MySQL 一档：问答历史、知识库、审计账读端、运维快照读端四格已跑，`*_server.py` 那档另说**。
+  **CI 那一档是第五种前置而不是这四通的重跑**：它跑在一次性容器里 `alembic upgrade head` 之后的
+  **空库**上，而这四通跑在**有历史状态**的 scratch 库上——前置不同则读数不可互顶（规矩 24 同族）。
   四通都跑在主栈 scratch 库
   `kb_p7r3`（现量 `alembic_version` = head `0007_auth_session`、服务端 8.4.13）：
   `tests/test_api_qa_sessions_mysql.py` 十六发、`tests/test_knowledge_bases_mysql.py` 十发、
@@ -403,7 +437,12 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   `docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
   "select version_num from kb_p7r3.alembic_version"'`（只回版本行，不打印口令）。
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
-  既不在 `make test` 里也没有 CI。判据住在 `rules/web.md`（产物 `sources` 差集那一族），
+  不在 `make test` 里。**「也没有 CI」那句从 2026-12-21 起要改口**：`.github/workflows/ci.yml`
+  已在场（四枚 job，含一枚常驻注入漂移的 `gate-teeth`），但它**从未在 runner 上跑过一次**
+  （本分支无 upstream、零 push）——所以对本条而言效力不变，只是从「没有 CI」变成「有 CI 而零读数」。
+  **另有一层比「没跑」更硬**：没有任何闸读 workflow 文件本身（判据 `grep -rn "\.github" tests/` → 0），
+  所以「CI 与 Makefile 目标脱钩」只会红在 runner 上而不会红在 `make test` 上。
+  判据住在 `rules/web.md`（产物 `sources` 差集那一族），
   真栈那一档欠的是同一组用户动作（起 Docker、写 `.env`、授权升库、跑 `make bootstrap`）。
   **另有一层比「没跑真浏览器」更硬**：前端那四道对拍闸**全是「读源码文本」型**——不执行替身、
   不起页面，所以 `dev/fixtures.ts` 各 handler 的分支与两面页的模板表达式**连替身级执行覆盖都没有**；
