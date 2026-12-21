@@ -10,9 +10,10 @@
 六条会写错的口径：
 
 1. **一次只换掉一个变量**。默认档下本探针与金标闸的差只有两处：embedder 换成 `BailianEmbedder`、
-   语料换成 `evaluation/policies/` 那十篇真文档。数据库仍是 SQLite、索引仍是 Milvus Lite、
-   四个算法常数仍留模块默认、`profile` 仍传 `None`。多换一样，
-   「基线低」就有第二种解释，而那正是这一格最不该产出的东西。真 MySQL / 真 RustFS /
+   语料换成 `evaluation/policies/` 那批政策文档（现量 51 篇：最初 10 篇抄自外部，其余 41 篇是
+   2026-12-21 分辨力那一轮自写的——「真」在这里只读作「外部执笔」那一半）。
+   数据库仍是 SQLite、索引仍是 Milvus Lite、四个算法常数仍留模块默认、`profile` 仍传 `None`。
+   多换一样，「基线低」就有第二种解释，而那正是这一格最不该产出的东西。真 MySQL / 真 RustFS /
    真 Milvus standalone 那一档**不在这里**（整链的前置是另一族，见 `rules/evaluation.md`）。
 
    **今天有四处是可以动的，每一处都必须在报告里自报**：候选窗（`--candidate-width`）、
@@ -35,10 +36,13 @@
    同一口径）。报告里只有坐标、计数、指标、指纹——没有正文、没有上游原文、没有 key。
    逐用例的失败只记 `type(exc).__name__` 与 `FailureKind`：`str(exc)` 在 SDK 客户端 repr 里
    可能带 key，而这份报告是要贴进台账的。代价是偶尔得再跑一发才看清原文，这是刻意的那一侧。
-4. **两档身份，不是三档**。`policy_corpus` 那十篇的适用范围全是「全体员工」，造不出
-   「staff 看得到而 staff-b 看不到」的格，所以这里只有 `staff`（有权）与 `blind`（无权）两档。
-   `_identity_tiers()` 在语料一侧冒出第三个 `asks_as` 时**当场抛**而不是把它塞进某一档——
-   第三档需要的是**另一批语料**，理由记在 `docs/progress/p8-round1.md` 的格 4。
+4. **两档身份，不是三档**。这里只有 `staff`（有权）与 `blind`（无权）两档，卡点在**种世界那一侧**
+   而不是标注那一侧：`seed_world` 给每一篇文档同一个 `owner_dept_id` 与同一个
+   `AclLevel.DEPARTMENT`，于是任何两个部门的成员在这套语料上的可见集完全相同
+   ——正文里写了不同适用范围也没用。
+   `_identity_tiers()` 在语料一侧冒出第三个 `asks_as` 时**当场抛**而不是把它塞进某一档。
+   补第三档要改的是按文档键分派归口部门 + 只属于第二个部门的 asker + 逐用例隐身，
+   理由的沿革记在 `policy_corpus.py` 的 `BLIND_SUFFIX` 与 `docs/progress/p8-round1.md` 的格 4。
 5. **降级码逐格记账，不并进 `error`**。`retrieve_by_text` 交回的 `DegradedReason` 说的是
    「这一格换了一把尺子」，与「这一格压根没跑」是两个动作；两者在报告里也各成一截尾巴。
 6. **消融四列共用同一次 embedding，且末列就是主表那一格**。`--ablate` 时每条 staff 用例走
@@ -741,12 +745,14 @@ def _asker_view(session: Session, world: SeededWorld, identity: str) -> Any:
     )
 
 
-def _common(
-    case: EvalCase, identity: str, distractors: Sequence[tuple[int, int]] = ()
-) -> dict[str, Any]:
+def _common(case: EvalCase, identity: str) -> dict[str, Any]:
     """一格里**与链路无关**的部分：坐标、档位、期望集、硬负例集。四列共享的就是这几样。
 
     `tier_for(identity)` 排在这里，于是「没登记的身份」在发任何 RPC 之前就抛（口径 4）。
+
+    硬负例集从 `case.distractors` 读，**不是调用方另塞一份**：这一列一旦有第二个真值来源，
+    「用例上标了一套、读数按另一套算」就是规矩 10 禁的那一格（两个数都动不了，而表上看不出串了）。
+    四列共享的正是这几样，所以它只能有一个来源。
     """
     return {
         "case_id": case.case_id,
@@ -754,7 +760,7 @@ def _common(
         "k": case.k,
         "expected": case.expected,
         "forbidden": case.forbidden,
-        "distractors": tuple(distractors),
+        "distractors": case.distractors,
         "control": case.positive_control,
     }
 
@@ -783,7 +789,6 @@ def read_case(
     identity: str,
     reranker: Any,
     config: RetrievalConfig | None = None,
-    distractors: Sequence[tuple[int, int]] = (),
 ) -> CaseReading:
     """一条用例一次**完整链路**检索，折成 `CaseReading`。异常进 `error` 而不外抛。
 
@@ -797,7 +802,7 @@ def read_case(
     `reranker` 是**必填**的：没有它，报告头那句「这一轮挂的是恒等替身」就没有来源，
     而那一行与真正跑的那次重排必须是同一个东西。
     """
-    common = _common(case, identity, distractors)
+    common = _common(case, identity)
     cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     try:
         result = retrieve_by_text(
@@ -829,7 +834,6 @@ def read_case_stages(
     identity: str,
     reranker: Any,
     config: RetrievalConfig | None = None,
-    distractors: Sequence[tuple[int, int]] = (),
 ) -> Mapping[str, CaseReading]:
     """一条用例 → 四列读数，**只 embed 一次**。`--ablate` 的那张表从这里出。
 
@@ -842,7 +846,7 @@ def read_case_stages(
     `judge` 折成「消融表与名单不符」，而真实原因是这一格压根量不了。把装配错误写成缺列
     会把人指向语料，写成四列同挂才说得出「先修装配」。
     """
-    common = _common(case, identity, distractors)
+    common = _common(case, identity)
     cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     try:
         query, resolved = build_text_query(

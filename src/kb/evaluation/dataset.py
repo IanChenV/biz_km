@@ -152,6 +152,10 @@ class EvalCase:
     k: int
     expected: tuple[tuple[int, int], ...]
     forbidden: tuple[tuple[int, int], ...] = ()
+    # 干扰项：「会召回、但不算证据」的那些版本。**不是负断言**——它不要求召不回，只要求召回了
+    # 也别把它数进命中。它存在的唯一理由是把 `recall` 掉下来分成两种读数：检索坏了，
+    # 还是硬负例变多了。少这一列，分辨力表就只能说「掉了」而不能说为什么掉。
+    distractors: tuple[tuple[int, int], ...] = ()
     key_points: tuple[str, ...] = ()
     expected_codes: tuple[str, ...] = ()
     expected_refusal: RefusalReason | None = None
@@ -169,6 +173,9 @@ class EvalCase:
         object.__setattr__(self, "expected", _normalized_pairs(self.expected, side="expected"))
         object.__setattr__(self, "forbidden", _normalized_pairs(self.forbidden, side="forbidden"))
         object.__setattr__(
+            self, "distractors", _normalized_pairs(self.distractors, side="distractors")
+        )
+        object.__setattr__(
             self, "key_points", _normalized_texts(self.key_points, side="key_points")
         )
         object.__setattr__(self, "expected_codes", _normalized_codes(self.expected_codes))
@@ -178,6 +185,22 @@ class EvalCase:
             raise ValueError(
                 f"{self.case_id}：同一对坐标既在 expected 又在 forbidden，"
                 "这条用例的两个判据永远互相矛盾"
+            )
+
+        # 干扰项与另两列的交集各挡一次。挡的理由不同，所以不合成一条：
+        # 「既期望又当干扰项」让 `recall` 与 `hard_negative_hits` 抢同一个分子（规矩 10 禁的
+        # 那种合并计数）；「既禁召回又是干扰项」直接自相矛盾——禁召回要求它不出现，
+        # 干扰项预设它会出现。放过去都不报错，产物是一张看起来正常的分辨力表。
+        distractor_set = set(self.distractors)
+        if distractor_set & set(self.expected):
+            raise ValueError(
+                f"{self.case_id}：同一对坐标既在 expected 又在 distractors，"
+                "它到底算命中还是只算噪声没有答案"
+            )
+        if distractor_set & set(self.forbidden):
+            raise ValueError(
+                f"{self.case_id}：同一对坐标既在 forbidden 又在 distractors，"
+                "「不该召回」与「会召回但不算证据」不能同时成立"
             )
 
         if self.expected_refusal is None:
@@ -192,6 +215,12 @@ class EvalCase:
             raise ValueError(
                 f"{self.case_id}：空期望只允许配 no_relevant_sources；"
                 "all_citations_dropped 的期望必须非空，否则与「库里没有」不可区分"
+            )
+
+        if not self.expected and self.distractors:
+            raise ValueError(
+                f"{self.case_id}：空期望的用例不得带 distractors——拒答档的正确读数是"
+                "「什么都没召回」，命中干扰项既不算错也不算对，那一格从此没有定义"
             )
 
         # 负断言 = 「召不回」或「不该出现」。它们都需要一个正对照在同一条用例里成立，
@@ -271,7 +300,7 @@ class EvalDataset:
         ——那正是本仓为 `acl_version` 定下长度前缀的同一条理由，且这里的输入是**人写的正文**，
         撞车概率比主体 ref 更高。
 
-        集合类字段（期望、禁召回、要点、码）编码前**先排序**：重排一份期望集是零语义改动，
+        集合类字段（期望、禁召回、干扰项、要点、码）编码前**先排序**：重排一份期望集是零语义改动，
         不该抬哨件——否则一次纯整理性的重排会让 ⑤ 的基线表看起来「语料变了，全部重抄」。
         用例**列表**同样按 id 排序后拼接：`cases` 的次序不影响任何一格的判据。
 
@@ -308,6 +337,8 @@ def _case_text(case: EvalCase) -> str:
             _field("k", str(case.k)),
             _field("want", _pairs_text(case.expected)),
             _field("ban", _pairs_text(case.forbidden)),
+            # 有意抬哨件的一格：加一列标注就等于换一组读数来源，基线表要一起重抄。
+            _field("dist", _pairs_text(case.distractors)),
             _field("points", _texts_text(case.key_points)),
             _field("codes", _texts_text(case.expected_codes)),
             _field("refusal", "" if case.expected_refusal is None else case.expected_refusal.value),

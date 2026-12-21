@@ -59,17 +59,39 @@ from stubs import EmbeddingsClientStub
 #: 泄漏哨兵：任何报告行、任何 `error` 尾巴里出现它，就说明有人把 `str(exc)` 抄进了结论。
 _SENTINEL = "sk-SHOULD-NEVER-APPEAR-0123456789"
 
-#: 分辨力带内的一档窗口（真跑通是 56 行 ⇒ 覆盖 10.7%）。只动宽度，**不动 `hnsw_ef_search`**：
+#: 分辨力带内的一档窗口（现量 849 行 ⇒ 覆盖 0.7%）。只动宽度，**不动 `hnsw_ef_search`**：
 #: 索引扫 64 拿 6 是「窗口收窄」的本意，把 ef 一起砍到 8 会连稠密召回的质量一起换掉，
 #: 那就不再是分辨力表而是另一件事。裸构造只给只读宽度的用例用；真跑必须走
 #: `_narrow_config`，否则集合名与 embedding 钉选会被默认值悄悄盖掉。
 _NARROW_CONFIG = RetrievalConfig(candidate_width=6, rerank_top_n=5, hnsw_ef_search=8)
+
+#: 饱和那一档的窗口宽度。**它抬的是「盖过库容的 25%」这一件事，不再抬「默认值刚好饱和」**：
+#: 格 C 把语料从 56 块扩到 849 块之后，默认窗 50 的覆盖只剩 5.9%，翻档锚若继续建在默认窗上，
+#: 它测的就是库容量而不是判据。`hnsw_ef_search` 必须跟着一起抬——`ef >= candidate_width`
+#: 是 `RetrievalConfig` 的构造期约束，只改宽度会在配置那一步就抛，压根走不到判定表。
+#: 400 对 849 行是 47.1%；库要是长到 1600 行以上这一发会**红**（不是静默放行），届时按现量抬它。
+_SATURATING_WIDTH = 400
 
 
 def _narrow_config(settings: Any) -> RetrievalConfig:
     """从 settings 派生再收窄。这一层不是样板：`from_settings` 交的是集合名 + 语义空间钉选。"""
     return dataclasses.replace(
         RetrievalConfig.from_settings(settings), candidate_width=6, rerank_top_n=5
+    )
+
+
+def _saturating_config(settings: Any) -> RetrievalConfig:
+    """只把窗口放到饱和那一档，其余照 `_narrow_config` 的口径从 settings 派生。
+
+    与 `_narrow_config` 一样**不能裸构造**：裸的 `RetrievalConfig(candidate_width=400)` 会丢集合名
+    与 embedding 钉选，症状是「每条用例都跑挂」而不是「你换了集合」。ef 这一处**必须**跟着抬，
+    与 `_NARROW_CONFIG` 那句「不动 ef」不矛盾：那里 ef 比宽度大，是「索引愿意找多远」不该被
+    收窄牵连；这里宽度反超 ef，是构造期不允许的形状。
+    """
+    return dataclasses.replace(
+        RetrievalConfig.from_settings(settings),
+        candidate_width=_SATURATING_WIDTH,
+        hnsw_ef_search=_SATURATING_WIDTH,
     )
 
 
@@ -1192,14 +1214,20 @@ def test_run_probe_end_to_end_against_a_stubbed_transport(lite_client: Any, tmp_
     assert all("降级：" not in line for line in staff_lines + blind_lines)
 
 
-def test_the_default_window_flips_that_same_world_to_inconclusive(
+def test_a_saturating_window_flips_that_same_world_to_inconclusive(
     lite_client: Any, tmp_path: Path
 ) -> None:
-    """同一棵交付树、同一份语料、同一套替身，只把窗口换回默认的宽那一档 ⇒ 翻成 INCONCLUSIVE。
+    """同一棵交付树、同一份语料、同一套替身，只把窗口放到饱和那一档 ⇒ 翻成 INCONCLUSIVE。
 
     这一发与上一发合起来才是牙齿：差别只在 `config`，所以翻档不是「世界种坏了」也不是
     「链子换了」，而是判据真的在读窗口占库容的比例。它是路线图第 1 步那句「预期当场从 OK 翻成
     INCONCLUSIVE」在离线侧的等价物——真上游那一通另写进台账。
+
+    **翻档的方向从 2026-12-21 起不再是「换回默认窗」**：那一句原本同时钉着两件事——窗口够宽、
+    以及「51 篇之前只有 56 块」。格 C 把语料扩到 849 块之后，默认窗 50 的覆盖掉到 5.9%，
+    默认档自己就落回分辨力带内了，于是那一发当场从 INCONCLUSIVE 变 OK（这条现量写进台账）。
+    饱和那一档改成**显式的宽窗**：它只承诺「盖过库容的 25%」，不承诺与任何全局常数有关，
+    所以它不再随库容量涨跌而静默失去牙齿。
     """
     settings, client = lite_client
     wide = probe.build_context(
@@ -1209,13 +1237,19 @@ def test_the_default_window_flips_that_same_world_to_inconclusive(
     )
     stub = EmbeddingsClientStub(dim=settings.embedding_dim)
 
-    lines, verdict = probe.run_probe(wide, scratch_root=tmp_path, client=client, transport=stub)
+    lines, verdict = probe.run_probe(
+        wide,
+        scratch_root=tmp_path,
+        client=client,
+        transport=stub,
+        config=_saturating_config(wide),
+    )
 
     assert verdict.outcome is Outcome.INCONCLUSIVE, verdict.reasons
     assert any("候选窗" in reason for reason in verdict.reasons)
     body = "\n".join(lines)
     assert "## VERDICT：INCONCLUSIVE" in body
-    assert f"候选窗 {CANDIDATE_WIDTH}" in body
+    assert f"候选窗 {_SATURATING_WIDTH}" in body
 
 
 def test_ablation_splits_that_world_into_four_discriminating_columns(
@@ -1224,9 +1258,11 @@ def test_ablation_splits_that_world_into_four_discriminating_columns(
     """同一棵交付树、同一份语料、同一套替身，加 `ablate=True` ⇒ 四列**不全为满分**。
 
     这一发是路线图第 1 步那句反饱和锚在离线侧的落点：如果窄窗下四列仍然全 1.0，那说明
-    语料造得不够难，不是链路强。现量（2026-12-21，窗 6 / 索引 56 行 = 覆盖 10.7%）是
-    dense recall 0.375、sparse 1.0、fused 0.9583、reranked 0.9583——**锚已经咬到了**，
-    且不必等格 C 的新语料。字面值不进断言（整链时序与替身向量都会动它），断的是性质。
+    语料造得不够难，不是链路强。现量两通（都是替身级，窗 6）：格 2 当天在十篇 / 56 行上是
+    dense 0.375、sparse 1.0、fused 0.9583、reranked 0.9583；格 C 扩到 51 篇 / 849 行
+    （覆盖 0.7%）之后是 **dense 0.0938、sparse 0.8854、fused 0.8542、reranked 0.8542**，
+    逐用例硬负例命中 dense 3 / sparse 26 / fused 13。字面值不进断言（整链时序与替身向量都会
+    动它），断的是性质；两通读数的方向一致而**数不可互抄**——库容量换了就是换了一把尺子。
 
     三条一起钉才说明这一格是分辨力表而不是四个数：四列共用一次 embedding（否则量到的
     列间差里混着向量差）；末列与融合列同数时报告**自己说出**那是恒等替身的算术必然；

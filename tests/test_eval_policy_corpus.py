@@ -40,24 +40,65 @@ from kb.evaluation.policy_corpus import (
     default_policy_root,
     load_policy_docs,
     policy_case_by_id,
+    referenced_doc_keys,
     unasked_doc_keys,
 )
 from kb.services.generation.outcome import RefusalReason
 
-#: 2026-12-19 现量。抬它的唯一正当理由是「有人改了这十份正文或这张标注表，且人复核过方向」
+#: 抬它的唯一正当理由是「有人改了这些正文或这张标注表，且人复核过方向」
 #: ——同 `EVAL_GOLDEN_REVISION` 那段两档钉法，不要把红字改成实际值。
-PINNED_FINGERPRINT = "94927eb667c6fbcb88ed86646133b99f10a6c2380eb55ffdd17864ae5091d0cf"
+#: **沿革两次**：2026-12-19 现量（十份抄录件）；2026-12-21 因新增四十一份自写正文而 bump。
+#: bump 时依的不是「我相信新格式没错」而是下面那枚旧值的**可重算性**——见
+#: `test_the_original_ten_still_hash_to_the_inherited_literal`。
+PINNED_FINGERPRINT = "3337904fe9d4d0e94b9362c3c6b7571b6addcf6d9cfb9f5a39d4dd6601899b46"
 
-#: 标注表的规模：十二条正档 + 十二条派生负档。写成算式，删一条与漏派生一条是两种坏法。
-EXPECTED_DOC_COUNT = 10
-EXPECTED_STAFF_CASES = 12
+#: 2026-12-19 那一次现量的**抄录十篇自己的**指纹，留着不是为了怀旧：上面那枚 bump 的方向证据
+#: 是「新值与旧值的差额全部来自新增」，而这句话可以就地重算——取 ordinal ≤ 10 那十篇单独求指纹，
+#: 必须逐字等于下面这枚。谁改了 01-10 的正文，这一发就红，且红话说的是「抄录件被动过」
+#: 而不是「语料变宽了」。**这两枚不是同一个数的两个版本**，别把它们互相替换。
+PINNED_ORIGINAL_TEN_FINGERPRINT = "94927eb667c6fbcb88ed86646133b99f10a6c2380eb55ffdd17864ae5091d0cf"
+
+#: 标注表的规模：十六条正档 + 十六条派生负档。写成算式，删一条与漏派生一条是两种坏法。
+#: 篇数是**磁盘事实**而不是标注规模：2026-12-21 从 10 涨到 51，用例数同日从 12 涨到 16
+#: （涨的那四格各有各的立项理由，见 `POLICY_CASES` 表尾那段注释——**不是**「补题凑数」）。
+EXPECTED_DOC_COUNT = 51
+
+#: 归口部门有两枚及以上的篇数（2026-12-21 现量）。
+EXPECTED_MULTI_DEPT_DOCS = 16
+
+#: 语料里出现过的部门名全集。**闭集而不是注脚**：部门名是身份档那一格的输入
+#: （`tools/probe_retrieval_baseline.py:seed_world` 按归口部门建主体），
+#: 一篇把「信息安全部」写成「信息部」的文档不会报错，它会**凭空多出一个主体**。
+#: 新增部门要同时改这里与那侧的档位映射，两处都改才叫扩档，只改一处叫打错字。
+KNOWN_DEPARTMENTS = frozenset(
+    {
+        "人力资源部",
+        "信息安全部",
+        "信息技术部",
+        "合规部",
+        "客户成功部",
+        "市场部",
+        "数据智能部",
+        "法务部",
+        "行政部",
+        "财务部",
+        "质量部",
+        "运营部",
+        "采购部",
+    }
+)
+EXPECTED_STAFF_CASES = 16
 EXPECTED_TOTAL_CASES = EXPECTED_STAFF_CASES * 2
+
+#: 唯一一枚**任何一列都不点名**的文档：抄录集留下的 07（入职与试用期）。
+#: 它是闭集不是豁免名单——见 `test_only_the_declared_document_is_left_out_of_every_annotation`。
+DECLARED_NOISE_DOCS = frozenset({"onboarding"})
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _resolver() -> dict[tuple[str, int], tuple[int, int]]:
-    """十篇各一版的最小 resolver：坐标是假整数，只有键形状要紧。
+    """清单里每篇各一版的最小 resolver：坐标是假整数，只有键形状要紧。
 
     按**键的码位序**编号而不是按 ordinal：resolver 里那对整数后来会被写进 `EvalCase.expected`，
     进 `dataset_sha256`。用插入序的话，重排 `POLICY_MANIFEST` 会让指纹漂移，而那读起来像语料变了。
@@ -97,10 +138,12 @@ def test_an_unlisted_extra_file_is_named_as_surplus(tmp_path: Path) -> None:
     root = _copy_corpus_into(tmp_path)
     # 拿一份真文件的正文改名，而不是手搓一段：手搓的那份只在测「我造的字符串能被解析」。
     donor = (root / POLICY_MANIFEST["attendance"]).read_text("utf-8")
-    (root / "11_没进清单的制度.md").write_text(donor, encoding="utf-8")
+    # 序号取 90 而不是 11：11 起全是真文件的号，撞上一个真序号会让「多余」与「序号重复」
+    # 两件事挤在同一发里，红话就说不清是哪一件（扩容后的语料从此有这个风险，别再靠它）。
+    (root / "90_没进清单的制度.md").write_text(donor, encoding="utf-8")
     with pytest.raises(ValueError, match="清单里没有") as caught:
         load_policy_docs(root)
-    assert "11_没进清单的制度.md" in str(caught.value)
+    assert "90_没进清单的制度.md" in str(caught.value)
 
 
 def test_a_missing_file_is_named_as_missing(tmp_path: Path) -> None:
@@ -156,11 +199,24 @@ def test_metadata_parses_for_every_document() -> None:
 
 
 def test_the_two_owner_departments_case_survives_parsing() -> None:
-    """09 的归口部门有两枚。当单值读会静默丢第二枚，而部门是权限侧的输入。"""
+    """09 的归口部门有两枚。当单值读会静默丢第二枚，而部门是权限侧的输入。
+
+    **原来这条拍的是「全库只有 09 是双部门」**（`len(singles) == len(POLICY_MANIFEST) - 1`），
+    2026-12-21 扩容后那个「只剩一枚」的事实就没了——自写件里有十六枚是跨部门联合发文。
+    改成拍**枚数**而不是拍「差一」：新增一篇双部门发文会让它红，而那正是要人看一眼的时刻
+    （部门集合是第三档身份的输入，见 `policy_corpus.py` 里 `BLIND_SUFFIX` 那条注释）。
+    """
     by_key = {doc.key: doc for doc in load_policy_docs()}
     assert by_key["customer-data"].owner_departments == ("信息安全部", "法务部")
-    singles = [doc.key for doc in by_key.values() if len(doc.owner_departments) == 1]
-    assert len(singles) == len(POLICY_MANIFEST) - 1
+    multiples = [doc.key for doc in by_key.values() if len(doc.owner_departments) > 1]
+    assert len(multiples) == EXPECTED_MULTI_DEPT_DOCS
+    assert len(by_key) - len(multiples) == len(POLICY_MANIFEST) - EXPECTED_MULTI_DEPT_DOCS
+    # 部门名的**词表**也闭一次，且按全库扫而不按双部门那批扫：单部门篇写错一个部门名
+    # 同样会凭空多出一个主体，而它在这条锚上比双部门那批更容易漏。
+    named = {name for doc in by_key.values() for name in doc.owner_departments}
+    off_roster = "、".join(sorted(named - KNOWN_DEPARTMENTS))
+    assert named <= KNOWN_DEPARTMENTS, f"这些部门名不在册：{off_roster}"
+    assert named == KNOWN_DEPARTMENTS, "词表里有一枚不再被任何一篇归口——那要么是该删，要么是改名了"
 
 
 def test_titles_come_from_the_body_not_the_filename() -> None:
@@ -198,18 +254,63 @@ def test_every_golden_document_key_exists_in_the_manifest() -> None:
     于是「标注写错一个键名」的红话出现在 `make test` 而不是出现在建库脚本里。
     """
     for case in POLICY_CASES:
-        for side in ("expects", "forbids"):
+        # 三列一起过：干扰项走的是同一条解析，也就会撞同一个「键名打错」的形状。
+        # 漏这一列的后果不是红，是「那篇硬负例压根不在语料里」——分辨力表照跑，虚高的
+        # 命中数读起来像检索变好了。
+        for side in ("expects", "forbids", "distractors"):
             pairs = getattr(case.blueprint, side)
             for key, version in pairs:
                 assert key in POLICY_DOC_KEYS, f"{case.blueprint.case_id}.{side}: {key}"
                 assert version == POLICY_DOC_VERSIONS[key]
 
 
-def test_the_cross_document_cases_are_exactly_the_annotated_two() -> None:
-    multi = [case.blueprint.case_id for case in POLICY_CASES if len(case.blueprint.expects) > 1]
-    assert multi == ["qa-04", "qa-07"]
-    total = sum(len(case.blueprint.expects) for case in POLICY_CASES)
-    assert total == EXPECTED_STAFF_CASES + 2, "两份预期文档各多出一格"
+def test_the_multi_document_cases_are_pinned() -> None:
+    """期望列的形状。**抄录表说只有两格跨文档，这句话在 51 篇世界上不再成立。**
+
+    原先这发拍的是 `multi == ["qa-04", "qa-07"]`，并配一句「跨文档那一格是这套语料唯一一处
+    单篇答不完整，所以 `DEFAULT_K = 5` 只对它有意义」。扩容之后多出来的是 qa-03、qa-06、qa-08、
+    qa-12、qa-16 五格，成因各不相同：qa-03/qa-08/qa-12 是**新增了一篇同样能答对的文档**
+    （一致或补充，不是覆盖），qa-06/qa-16 是本轮自标。**没有一格是我们主动改难的**——
+    它们全部来自「语料变宽之后，原来那一份依据不够了」。
+    这一条读法要留在这里，否则下一轮看见七格会以为是标注在通胀。
+    """
+    shape = [(case.blueprint.case_id, len(case.blueprint.expects)) for case in POLICY_CASES]
+    multi = [case_id for case_id, count in shape if count > 1]
+    assert multi == ["qa-03", "qa-04", "qa-06", "qa-07", "qa-08", "qa-12", "qa-16"]
+    total = sum(count for _, count in shape)
+    assert total == EXPECTED_STAFF_CASES + 10, "多出来的十格全部来自上面那七格，别处不许再涨"
+
+
+def test_the_per_case_hard_negative_budget_is_pinned() -> None:
+    """逐用例的干扰项枚数——路线图那句「逐用例硬负例计数」的**标注侧**锚。
+
+    拍枚数而不是拍内容：内容有三列的交集闸在 `tests/test_eval_distractors.py` 管，
+    而这里管的是「这一格到底有几枚噪声」进了报告没有。两个方向都要挡：
+    **删空**一列会让那一格的 `hard_negative_hits` 恒零，读起来像「检索很干净」；
+    **无脑加宽**（比如把 qa-06 那八枚摊到每一格）会让所有格共用同一份噪声，
+    于是「哪一格的噪声被召回了」这个问题失去答案——那是规矩 10 禁的合并计数。
+    qa-06 的八枚与 qa-11 的一枚都是现量，不是配额。
+    """
+    budget = [(case.blueprint.case_id, len(case.blueprint.distractors)) for case in POLICY_CASES]
+    assert budget == [
+        ("qa-01", 2),
+        ("qa-02", 3),
+        ("qa-03", 2),
+        ("qa-04", 3),
+        ("qa-05", 3),
+        ("qa-06", 8),
+        ("qa-07", 3),
+        ("qa-08", 4),
+        ("qa-09", 4),
+        ("qa-10", 2),
+        ("qa-11", 1),
+        ("qa-12", 3),
+        ("qa-13", 4),
+        ("qa-14", 3),
+        ("qa-15", 3),
+        ("qa-16", 2),
+    ]
+    assert sum(count for _, count in budget) == 50
 
 
 def test_the_annotation_table_is_complete_and_deduplicated() -> None:
@@ -223,20 +324,41 @@ def test_the_annotation_table_is_complete_and_deduplicated() -> None:
         assert case.blueprint.key_points, case.blueprint.case_id
 
 
-def test_qa_11_is_a_key_point_case_flagged_as_a_refusal_probe() -> None:
-    """第 11 条的建模：`RefusalReason` 没有「相关但没写这件事」那一档，所以不硬套。
+def test_the_fabrication_probe_moved_from_qa_11_to_qa_16() -> None:
+    """抗编造那一维仍在，但它搬了格子——因为原格子被新语料**答出来了**。
 
-    断的是**它没被伪装成拒答用例**——若有人顺手填 `expected_refusal`，`EvalCase` 会要求
+    这发同时钉三件事，缺一件就看不见本轮最想要的读数：
+
+    1. `refusal_probe` 现在指向 qa-16。它原来指向 qa-11，而 qa-11 的金标（「现行制度未规定
+       额外的家庭照护假天数」）在 36 §11 规定带薪照护假、§15 宣布「假期种类与天数以本细则为准」
+       之后是**假话**。留着的后果不是红，是 ⑤ 把「正确引用了 36」判成失败——一个反向的假绿。
+    2. qa-11 转成了覆盖识别题，且被覆盖的那份（考勤制度）**留在 distractors 而不是 forbidden**：
+       召回它是正常的，照它答才是错的。这一格从此是全套标注里唯一一枚「噪声 = 被覆盖的一般法」。
+    3. qa-16 比 qa-11 的原形态更可证：它问搬家假（全库零命中），而 36 §4 有一张穷举的假期种类
+       总览表，所以正确答案是「枚举里没有这一行」而不是「赌检索返回空」。
+
+    建模口径未变（见 `POLICY_CASES` 模块头）：`RefusalReason` 没有「相关但没写这件事」那一档，
+    所以两格都建模为要点题、不填 `expected_refusal`。若有人顺手填上，`EvalCase` 会要求
     `key_points` 为空，那格「该说到哪几点」就消失了，而它正是这道题唯一的信息量。
     """
     probes = [case.blueprint.case_id for case in POLICY_CASES if case.refusal_probe]
-    assert probes == ["qa-11"]
-    case = policy_case_by_id("qa-11")
-    assert case.blueprint.expected_refusal is None
-    assert case.blueprint.expects == (("attendance", 1),)
-    assert any("未规定" in point for point in case.blueprint.key_points)
-    with pytest.raises(KeyError, match="qa-11-blind"):
-        policy_case_by_id(f"qa-11{BLIND_SUFFIX}")
+    assert probes == ["qa-16"]
+
+    probe = policy_case_by_id("qa-16")
+    assert probe.blueprint.expected_refusal is None
+    assert probe.blueprint.key_points, "拒答探针的信息量全在要点上，清空它等于删掉这一格"
+    assert any("搬家假" in point for point in probe.blueprint.key_points)
+
+    covered = policy_case_by_id("qa-11")
+    assert covered.refusal_probe is False
+    assert covered.blueprint.expects == (("leave-allowance", 1),)
+    assert covered.blueprint.distractors == (("attendance", 1),)
+    assert not any("未规定" in point for point in covered.blueprint.key_points), (
+        "qa-11 的旧金标已被 36 否证，别把它抄回来"
+    )
+    for case_id in ("qa-11", "qa-16"):
+        with pytest.raises(KeyError, match=f"{case_id}{BLIND_SUFFIX}"):
+            policy_case_by_id(f"{case_id}{BLIND_SUFFIX}")
 
 
 def test_blind_cases_are_derived_from_every_staff_case() -> None:
@@ -265,23 +387,81 @@ def test_the_dataset_builds_and_keeps_declaration_order() -> None:
     )
 
 
-def test_the_unasked_document_is_exactly_the_onboarding_key() -> None:
-    """07 有正文、会进索引，但没有任何一条标注考它。钉字面值而不是只信派生函数。"""
-    assert unasked_doc_keys() == frozenset({"onboarding"})
+def test_07_is_a_document_no_case_asks_about() -> None:
+    """07 有正文、会进索引，但没有任何一条标注**拿它当答案**。
+
+    原来这条拍的是 `unasked_doc_keys() == {"onboarding"}`——那是十篇时代的读数，
+    扩容到五十一篇之后「没考」的一大批是新增件，集合不再是单元素。所以这里改拍
+    **07 这一格本身的两个方向**（它在未考集里、且不在任何一条的 expects 里），
+    全库规模交给下面两发分别管：`test_only_the_declared_document_is_left_out_of_every_annotation`
+    管「压根没人点名」，
+    `test_the_unasked_set_is_pinned` 管「只当噪声不当答案」的那批。三发各挡一种坏法。
+    """
+    unasked = unasked_doc_keys()
+    assert "onboarding" in unasked
+    asked = {key for case in POLICY_CASES for key, _ in case.blueprint.expects}
+    assert "onboarding" not in asked, "未考集与 expects 列互相指认，其中一张表已经失真"
 
 
-def test_the_unasked_set_shrinks_when_a_case_references_it() -> None:
-    """派生侧的另一半：补了题，那句「这篇没考」要跟着变，否则函数就只是注释的别名。"""
+def test_only_the_declared_document_is_left_out_of_every_annotation() -> None:
+    """每一篇都要在标注里被点名至少一次——当答案、当禁召回、或当干扰项——**除了一枚已登记的**。
+
+    这一条钉的是**「扩语料」这件事到底做没做**：41 篇新正文如果谁都不引用，它们仍然会进索引、
+    仍然会把候选窗挤满、`coverage_ratio` 仍然会掉，于是「分辨力表不再是全 1.0」这一格
+    **在只加了噪声、没加任何硬负例判据的世界上也能达成**。那种做法交出的数与真做了标注的数
+    在报告里逐字同形。所以这里挡的是「装饰性扩容」，而不是格式问题。
+
+    豁免名单是**字面值闭集**而不是「允许若干未点名」：07（入职与试用期）是抄录集留下的既有格子，
+    它有正文、会进索引、没有任何一列点它的名，而装配侧靠 `declared_unreferenced` 放行它。
+    把它写成「未点名数 ≤ N」会让下一轮扩容把整批新文档塞进这个口子——那正是本发要挡的形状。
+    """
+    forgotten = POLICY_DOC_KEYS - referenced_doc_keys()
+    unexpected = "、".join(sorted(forgotten - DECLARED_NOISE_DOCS))
+    assert forgotten == DECLARED_NOISE_DOCS, (
+        f"这些文档进了语料却没进任何一列标注：{unexpected}；"
+        "若确属刻意保留的纯噪声，要连 `build_policy_dataset` 的声明与这一枚字面值一起改"
+    )
+
+
+def test_the_unasked_set_is_pinned() -> None:
+    """「被引用」与「被当作答案考过」是两个数，这里钉后者的规模。
+
+    51 篇里只有 19 篇出现在某一格的 `expects` 列；其余 32 篇有 31 篇**只在噪声列出现**，
+    最后那篇（07 入职与试用期）两列都不出现——它是 `DECLARED_NOISE_DOCS` 登记在册的那一枚。
+    这句话必须写在测试里而不是只在报告里，因为它限定了本轮分辨力读数的射程：
+    那 32 篇没有一道题在考「能不能把它们召回」，它们只参与「召回了别当证据」。
+    所以「四列不再全 1.0」里 recall 的下降读作**旧题在更宽的库上变难**，
+    不读作「新语料上的检索质量已验」。补题即红——那是要的：红话说的是「这篇从噪声升级成考题」，
+    而不是「数字对不上」。
+    """
+    unasked = unasked_doc_keys()
+    assert len(unasked) == 32
+    assert len(unasked) == EXPECTED_DOC_COUNT - 19
+    assert "onboarding" in unasked
+    asked = {key for case in POLICY_CASES for key, _ in case.blueprint.expects}
+    assert asked | unasked == set(POLICY_DOC_KEYS)
+    assert not (asked & unasked)
+
+
+def test_the_unasked_set_shrinks_when_a_case_asks_it() -> None:
+    """派生侧的另一半：补了题，那句「这篇没考」要跟着变，否则函数就只是注释的别名。
+
+    拍的是**单元素的进出**而不是整张集合为空（十篇时代那么写是对的，五十一篇时它永远红）：
+    给 07 补一条以它为答案的用例，它就从未考集消失，同时仍在被引用集里。
+    """
     extra = PolicyCase(
         blueprint=dataclasses.replace(
             POLICY_CASES[0].blueprint,
-            case_id="qa-13",
+            case_id="qa-99",
             expects=(("onboarding", 1),),
+            distractors=(),
         ),
         kind="补测",
         focus="入职与试用期",
     )
-    assert unasked_doc_keys([*POLICY_CASES, extra]) == frozenset()
+    cases = [*POLICY_CASES, extra]
+    assert "onboarding" not in unasked_doc_keys(cases)
+    assert "onboarding" in referenced_doc_keys(cases)
 
 
 def test_an_undeclared_surplus_key_still_bites() -> None:
@@ -328,6 +508,22 @@ def test_the_fingerprint_literal_is_pinned() -> None:
     assert corpus_fingerprint(load_policy_docs()) == PINNED_FINGERPRINT
 
 
+def test_the_original_ten_still_hash_to_the_inherited_literal() -> None:
+    """bump 指纹那一次的**方向证据本身**，而不是一句「我当时核对过」。
+
+    取 ordinal ≤ 10 那十篇单独求指纹必须逐字等于 2026-12-19 那枚。成立就意味着：整套指纹
+    从旧值涨到新值的差额全部来自新增的四十一份，抄录件一字未动。于是「语料变宽」与
+    「抄录件被改写」这两件事在这里是分开的两个数——合并成一枚的话，改坏 03 篇正文也会
+    读起来像「只是多了几篇」。
+
+    断的是这个**子集算式**而不是「旧十篇文件内容等于某天」：后者要往仓里塞十份正文副本，
+    那才是真的会烂掉的东西。
+    """
+    original = tuple(doc for doc in load_policy_docs() if doc.ordinal <= 10)
+    assert len(original) == 10, "抄录件的序号边界就是 10，越过它这个锚就失去指向"
+    assert corpus_fingerprint(original) == PINNED_ORIGINAL_TEN_FINGERPRINT
+
+
 def test_loading_twice_yields_the_same_projection() -> None:
     """确定性：同一份磁盘状态两次加载逐字段相等。不等就是有人在加载里塞了时序或集合迭代序。"""
     first, second = load_policy_docs(), load_policy_docs()
@@ -336,7 +532,7 @@ def test_loading_twice_yields_the_same_projection() -> None:
 
 
 def test_the_corpus_directory_is_not_gitignored() -> None:
-    """这十份文件的价值是跨机器可比，而 `.gitignore` 里恰好有一条 `data/`（匹配任意层级）。
+    """这批正文文件的价值是跨机器可比，而 `.gitignore` 里恰好有一条 `data/`（匹配任意层级）。
 
     判据只覆盖**目录名形式**的规则（`foo/` 与裸 `foo`），那正是最容易撞上的那一族——把语料
     目录改名成 `data` 就是它。完整实现 gitignore 语义不是一发用例该付的代价，所以真判据另有

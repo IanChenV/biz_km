@@ -1,7 +1,15 @@
-"""真语料：十份政策文档（仓内副本）+ 十二张人工标注 + 一套派生的负档用例。
+"""真语料：五十一份政策文档（仓内副本）+ 十六张人工标注 + 一套派生的负档用例。
+
+**来历分两段，别当一个整体引用**：01-10 抄自本机 `docs/data/`（他人执笔，见下第二段）；
+11-51 是 2026-12-21 分辨力那一轮**由我们自写**的——那个目录本机就只有十份，而路线图要的
+40~60 篇只能造。于是「正文不是我写的」这句话从此**只对最初十份成立**，`corpus.py` 模块头
+R2 那条自证边界的一半在这四十多份上回到原状：它们的正文与它们的 `distractors` 标注同出一手。
+新增件能答的是「换一批**刻意做难**的文档，链路有没有分辨力」（三种形状：同主题不同阈值 /
+例外覆盖一般 / 跨部门近似条款），不能答「真实企业语料上也是这样」——那句话的证据只能是
+真实语料，而本仓没有。逐篇对哪一篇、差在哪个数，钉在标注里，写在本轮台账里。
 
 **为什么正文是文件而不是模块常量**：`corpus.py` 那四篇是我为「让某条指标取某个值」写的，
-正文与判据同出一手（R2 自证边界，那里已明写）。这一族的正文**不是我写的**——它有独立来源，
+正文与判据同出一手（R2 自证边界，那里已明写）。最初十份的正文**不是我写的**——它有独立来源，
 把十万字塞进 .py 会让 diff 变成噪声，也会让人以为改动它是改代码。故语料住
 `src/kb/evaluation/policies/*.md`（不是 tests，理由与 `corpus.py` 模块头第一条相同：src 不得
 import tests），本模块只装**表**：键 → 文件名、问句 → 期望文档。
@@ -23,8 +31,23 @@ import tests），本模块只装**表**：键 → 文件名、问句 → 期望
 仍然不回答「线上检索好不好」。
 
 **标注表在仓内只有一个落点**：`docs/data/QA.md` 与仓里那份根目录 `docs/QA.md` 当时逐字相同，
-后者已被用户提交删除，所以那 12 行此后**只存在于下面的 `POLICY_CASES`**——包括
+后者已被用户提交删除，所以抄录表那 12 行此后**只存在于下面的 `POLICY_CASES`**——包括
 `kind` / `focus` 两列（那是「评估关注点」列的全部信息量，抄成注释就会在下次重排表格时失同步）。
+
+**标注的来历也分两段，且第二段比语料的第二段更硬**：qa-01…qa-12 的**问句与金标要点**抄自那张表，
+qa-13…qa-16 连同全部 `distractors` 列是 2026-12-21 本轮自标的。为什么这条要比「正文自写」更小心：
+抄录件的价值本来在于「期望哪几篇」由别人判断过，而干扰项那一列**没有抄录来源可抄**——
+`docs/data/QA.md` 根本没有这一列。于是这张表从此是**混合件**：问句一半是别人的，
+「哪一篇算噪声」全是我们自己的判断。分辨力表里凡是靠 `hard_negative_hits` 说话的那一列，
+证据强度低于靠 `recall` 说话的那些格，引用时要按列分开说，不能整表当「人工标注」背书。
+
+**抄录表里有一行已被新语料当场否证**：qa-11 原问「是否有额外 3 天家庭照护假」，金标写
+「现行制度未规定」——那是十篇世界里的真话，而 36 号第 11 节规定了带薪照护假且第 15 节宣布
+「假期种类、天数、结转与扣减次序以本细则为准」。处置是**改用例而不是改语料**（改语料等于让
+被审的对象改写审计报告），把这一格转成覆盖识别题；「未规定内容不得编造」那一维由 qa-16 承接，
+问的是全库零命中的搬家假——且它现在比原来更可证：36 §4 有一张假期种类总览表，
+答得出「表里没有这一行」而不是只能赌检索空。逐条对账（含 qa-04、qa-06 的另两处否证与
+两处判「未定」的冲突）写在 `docs/progress/p8-round3.md` 格 3。
 
 **元数据行的分隔符是全角竖线（U+FF5C），不是 ASCII 管道**：这批文件同时含 markdown 表格
 （`|` 在那里是语法），按 ASCII 管道切会把「表格行」误读成元数据行，而误读的产物是一个
@@ -74,6 +97,7 @@ __all__ = [
     "default_policy_root",
     "load_policy_docs",
     "policy_case_by_id",
+    "referenced_doc_keys",
     "unasked_doc_keys",
 ]
 
@@ -82,8 +106,11 @@ __all__ = [
 POLICY_DIR_NAME = "policies"
 
 #: 下限挡的是「拷贝被截断 / 占位空文件」，上限取 MySQL 列宽红线（规矩 18 的 65535）。
-#: 两个数都是**现量后留余量**：十份实测 1529-2326 字节，故 800 之下不可能是正常正文，
+#: 两个数都是**现量后留余量**（现量口径：抄录十份与自写四十一份分开报，别合并成一个区间——
+#: 合并会把「自写件一律不短于 8k」这条对新增件有用的事实洗掉）：抄录件 1529-2326 字节、
+#: 自写件 8166-9006 字节（2026-12-21 现量），故 800 之下不可能是正常正文；
 #: 而 65535 是「写进去才被库拒」与「加载期就报」的分界。
+#: **下限挡的是截断，不是短**：抄录件那 1.5k 一档今天仍在闸下活着，抬下限等于删语料。
 MIN_DOC_BYTES = 800
 MAX_DOC_BYTES = 65_535
 
@@ -119,6 +146,50 @@ POLICY_MANIFEST: Mapping[str, str] = MappingProxyType(
         "performance": "08_绩效管理与晋升评审办法.md",
         "customer-data": "09_客户数据访问与隐私保护细则.md",
         "meeting-rooms": "10_会议室与办公资源使用规范.md",
+        # 以下四十一枚是 2026-12-21 分辨力那一轮**自写**的正文（来历见模块头第二段：
+        # 「抄录集」这个词从此只对 01-10 成立）。键名按主题取，不取部门前缀——
+        # 同一族里 FIN / PROC / ADM 交错的篇目不少，按部门起名会让键读起来像过滤器。
+        "intl-travel": "11_国际差旅与境外出差管理细则.md",
+        "expense-returns": "12_费用报销补充细则与常见退回情形.md",
+        "petty-cash": "13_备用金与预支款项管理办法.md",
+        "invoice-red-flush": "14_发票合规与红冲处理细则.md",
+        "entertainment-expense": "15_业务招待与客户费用承担规范.md",
+        "vendor-payment-terms": "16_供应商付款账期与审批权限.md",
+        "travel-booking-desk": "17_差旅集中预订服务目录与时效.md",
+        "fx-settlement": "18_外币结算与汇率差异处理指引.md",
+        "finance-ssc": "19_财务共享中心服务目录与响应时效.md",
+        "outsourcing-procurement": "20_服务类与人力外包采购细则.md",
+        "emergency-procurement": "21_紧急采购与单一来源管理办法.md",
+        "vendor-admission": "22_供应商准入与资质复核规范.md",
+        "vendor-performance": "23_供应商绩效评估与淘汰办法.md",
+        "contract-sealing": "24_合同用印与审批权限规定.md",
+        "tender-process": "25_招标与竞争性谈判操作规程.md",
+        "fixed-asset-procurement": "26_固定资产采购与验收入库办法.md",
+        "procurement-integrity": "27_采购廉洁与利益冲突申报规定.md",
+        "mobile-device-access": "28_移动办公设备与远程接入规范.md",
+        "data-labeling": "29_数据分级标注与解密申请细则.md",
+        "data-processing-agreement": "30_第三方数据处理与委托协议指引.md",
+        "security-incident": "31_数据安全事件分级与响应时限.md",
+        "account-provisioning": "32_账号开通与权限变更服务目录.md",
+        "device-lifecycle": "33_终端设备领用与报废管理细则.md",
+        "release-window": "34_系统变更发布与窗口管理.md",
+        "production-data-access": "35_生产数据查询与导出授权细则.md",
+        "leave-allowance": "36_假期种类与年假结转细则.md",
+        "overtime-compensatory": "37_加班与调休管理细则.md",
+        "job-level-pay": "38_职级体系与调薪管理办法.md",
+        "internal-transfer": "39_内部转岗与借调管理规定.md",
+        "remote-work": "40_远程办公与弹性工时试点办法.md",
+        "mentorship": "41_导师制与试用期带教规范.md",
+        "training-qualification": "42_培训与上岗资格管理办法.md",
+        "offboarding-handover": "43_离职交接与权限回收规定.md",
+        "visitor-access": "44_访客接待与出入管理规范.md",
+        "office-supplies": "45_办公用品与低值资产领用规范.md",
+        "seat-relocation": "46_工位调整与搬迁管理指引.md",
+        "official-vehicles": "47_公务车辆与出行调度办法.md",
+        "complaint-sla": "48_客户投诉分级与处理时效.md",
+        "field-support-sla": "49_现场支持与工单升级规范.md",
+        "trade-secret": "50_商业秘密与竞业限制指引.md",
+        "disclosure-approval": "51_对外宣传与客户信息披露审批.md",
     }
 )
 
@@ -129,10 +200,18 @@ POLICY_DOC_KEYS: frozenset[str] = frozenset(POLICY_MANIFEST)
 #: 文件数对拍它。将来给某篇补第二版，改的是这张表的值，不是解析器的判据。
 POLICY_DOC_VERSIONS: Mapping[str, int] = MappingProxyType(dict.fromkeys(POLICY_MANIFEST, 1))
 
-#: 派生负档用例的 id 后缀。`corpus.py` 那张表用 `finance` 造硬负例，这一族**没有第二种可见范围**：
-#: 十份文档的适用范围全是「全体员工」（06 面向员工报障、09 面向接触客户数据的人），
-#: 造不出「staff 看得到而 staff-b 看不到」的格。所以路线图上「三个身份各一份」在这里只落成
-#: 两档，多出来的那一档需要的是**另一批语料**，不是这里多写几张表。
+#: 派生负档用例的 id 后缀。`corpus.py` 那张表用 `finance` 造硬负例，这一族**没有第二种可见范围**。
+#:
+#: **这条理由在 2026-12-21 换过一次，而换过之后结论不变**（写在这里是因为原句已被现量否证）：
+#: 原先写的是「十份文档的适用范围全是『全体员工』，所以造不出 staff 看得到而 staff-b 看不到的格」。
+#: 五十一份之后那句作为**正文事实**不再成立——自写件里已经有面向名册与外部人的篇目
+#: （40 只给「经批准进入试点名册的正式员工」、44 面向访客与面试者、22/23 面向供应商、
+#: 51 由市场部对外发布）。但第三档卡的从来不是措辞：**种世界的地方给每一篇文档同一个
+#: `owner_dept_id` 与同一个 `AclLevel.DEPARTMENT`**（种世界的地方在
+#: `tools/probe_retrieval_baseline.py:seed_world`），
+#: 于是任何两个部门的成员在这套语料上的可见集完全相同。所以多出来的那一档要改的是**种世界那一侧**
+#: （按文档键分派归口部门 + 第三档 asker 只属于第二个部门 + 逐用例决定哪些篇对它隐身），
+#: 不是在这里多写几张标注表，也不是给正文换措辞。
 BLIND_SUFFIX = "-blind"
 
 
@@ -217,7 +296,7 @@ def _parse_meta_line(line: str, filename: str) -> tuple[str, str, str, tuple[str
 
 
 def _load_one(path: Path, key: str) -> PolicyDoc:
-    """读一个文件并校验形状。所有报错都带文件名，因为这是一批十个的目录，逐个查代价最高。"""
+    """读一个文件并校验形状。所有报错都带文件名，因为这是一批五十余份的目录，逐个查代价最高。"""
     matched = _FILE_PATTERN.fullmatch(path.name)
     if matched is None:
         raise ValueError(f"{path.name}：文件名不匹配 两位序号_名称.md")
@@ -259,7 +338,7 @@ def _load_one(path: Path, key: str) -> PolicyDoc:
 
 
 def load_policy_docs(root: Path | None = None) -> tuple[PolicyDoc, ...]:
-    """加载十份政策文档，按文件序号返回。
+    """加载 `POLICY_MANIFEST` 里的全部政策文档，按文件序号返回。
 
     三个方向都挡：
 
@@ -318,8 +397,8 @@ def corpus_fingerprint(docs: Sequence[PolicyDoc]) -> str:
 class PolicyCase:
     """一条人工标注：语料侧蓝图 + 标注表里那两列人读的话。
 
-    `kind` / `focus` 不进 `EvalCase`（评测算子不读它们），但**必须在仓内**：它们是那 12 条
-    「评估关注点」的全部信息量，抄进代码注释就会在下次重排表格时失同步。
+    `kind` / `focus` 不进 `EvalCase`（评测算子不读它们），但**必须在仓内**：它们是抄录表里
+    「评估关注点」那一列的全部信息量，抄进代码注释就会在下次重排表格时失同步。
     `refusal_probe` 见 `POLICY_CASES` 模块头。
     """
 
@@ -336,14 +415,31 @@ class PolicyCase:
 
 
 def _staff(
-    case_id: str, question: str, gold: tuple[str, ...], points: tuple[str, ...]
+    case_id: str,
+    question: str,
+    gold: tuple[str, ...],
+    points: tuple[str, ...],
+    distractors: tuple[str, ...] = (),
 ) -> CaseBlueprint:
-    """一条「员工问、该召回这些文档、答案该说到这几点」的正档蓝图。"""
+    """一条「员工问、该召回这些文档、答案该说到这几点」的正档蓝图。
+
+    `distractors` 只收文档名（不带版本号）并一律按第 1 版解析，与 `gold` 同一口径：
+    这套语料每篇只有第 1 版，写成 `(key, version)` 会让读表的人以为可以填 2 而到装配期才炸。
+
+    **哪一类文档进 `gold`、哪一类进 `distractors`，判据只有一条**：它是否**支持**这道题的正确答案。
+    支持（哪怕结论一致而列举更全、哪怕原表没料到有第二份依据）⇒ 进 `gold`；
+    只是**长得像**（同句式不同数值、同数值不同适用面、同主题不同时钟）⇒ 进 `distractors`。
+    把「其实也对」的文档标成干扰项，`hard_negative_hits` 就在**罚一个正确答案**，
+    而那正是分辨力表最想读出「检索变难了」的一格——它会被读成「噪声变多」，两列同时失真。
+    反过来把噪声抬进 `gold` 会让 `recall` 的分母里出现一批本不必召回的文档，
+    于是「窗口收窄」那一列的下降被读成检索坏了。两种错法都不报错，所以判据写在这里而不是散在评审里。
+    """
     return CaseBlueprint(
         case_id=case_id,
         asks_as="staff",
         question=question,
         expects=tuple((key, 1) for key in gold),
+        distractors=tuple((key, 1) for key in distractors),
         key_points=points,
     )
 
@@ -352,10 +448,16 @@ def _blind(case: PolicyCase) -> CaseBlueprint:
     """由正档派生负档：换一个**看不到这些文档**的身份问同一句。
 
     派生而不手写，是因为手写会漏：漏掉 `forbids` 的那一格退化成「局外人问了一句没人管的题」，
-    绿得毫无意义。这里保证四条不变量——期望清空（否则「该召回」与「不得召回」同时成立）、
-    要点清空（`EvalCase` 的拒答契约）、禁召回集合恰好是那一格的期望集合、正对照指向源用例。
-    `expected_refusal` 取 `NO_RELEVANT_SOURCES`：局外人对这十篇没有可见主体，
+    绿得毫无意义。这里保证五条不变量——期望清空（否则「该召回」与「不得召回」同时成立）、
+    要点清空（`EvalCase` 的拒答契约）、禁召回集合恰好是那一格的期望集合、**干扰项清空**、
+    正对照指向源用例。
+    `expected_refusal` 取 `NO_RELEVANT_SOURCES`：局外人对被点名的那些文档没有可见主体，
     检索层给的就是「无相关来源」。
+
+    干扰项那一格必须**显式清空**而不是继承：`replace` 的默认是继承，而拒答档的正确读数是
+    「什么都没召回」，「会召回但不算证据」在那一格上没有定义（`EvalCase` 侧也挡，但那只挡
+    坐标层——蓝图层的 blind 表若留着干扰项，`tests/test_eval_distractors.py` 之外的
+    逐用例计数会先读到一批有数的 blind 行）。
     """
     base = case.blueprint
     return replace(
@@ -364,25 +466,31 @@ def _blind(case: PolicyCase) -> CaseBlueprint:
         asks_as="outsider",
         expects=(),
         forbids=base.expects,
+        distractors=(),
         key_points=(),
         expected_refusal=RefusalReason.NO_RELEVANT_SOURCES,
         positive_control=base.case_id,
     )
 
 
-#: 十二条标注，逐字沿用人工标注表的编号、问句与**预期检索文档列**。
+#: 十六条标注。qa-01…qa-12 逐字沿用人工标注表的编号与问句（**期望文档列除外**，见下第三条），
+#: qa-13…qa-16 是 2026-12-21 分辨力那一轮自标的。四处需要说明的口径：
 #:
-#: 三处需要说明的口径，都不是我加的戏：
-#:
-#: - **第 11 条是拒答题**（「公司是否允许每年额外 3 天家庭照护假」→ 未规定，不得编造），
-#:   但标注表给它填了预期文档（考勤制度）。`RefusalReason` 没有「文档相关但没写这件事」这一档，
-#:   硬套任何一档都是假话。故这里建模为**要点题**（期望考勤制度、要点写「制度未规定」），
-#:   另置 `refusal_probe=True` 让 ⑤ 单独判「有没有编造天数」。这一格不与其它 11 格共用分数。
-#: - **第 4 与第 7 条各有两份预期文档**，其余十条一份。跨文档那一格是这套语料唯一一处
-#:   「单篇答不完整」，所以 `DEFAULT_K = 5` 对它有意义，对其它格只是配额。
-#: - **07（入职与试用期）不被任何一条引用**：它有正文、会进索引，但没有任何用例考它。
+#: - **抄录表里有三行的期望列已不足以答对**，且不是我们改难的：12 号把国内报销提交时限从
+#:   10 个工作日改成 8 个并明写「以本细则为准」（qa-04），20 号宣布 04 号的 5,000/200,000
+#:   两条线**对服务类不适用**（qa-06），36 号规定了 01 号里没有的照护假天数（qa-11）。
+#:   前两格补进期望证据并把被覆盖的那份留在原位，第三格整条反转成覆盖识别题。
+#:   这不是「标注过时」的例行维护——它是这套语料**第一次出现「gold 与语料互相矛盾」**，
+#:   而矛盾是扩容量出来的，不是抄错的。逐条对账在台账。
+#: - **`distractors` 一列没有抄录来源**：`docs/data/QA.md` 只有「预期检索文档」，没有干扰项。
+#:   所以这一列 100% 是本轮判断（判据在 `_staff` 的 docstring），它的证据强度低于 `recall` 那一列。
+#: - **不再存在「唯一一处跨文档格」**：期望多于一篇的用例现在占 qa-03、04、06、07、08、11、12、16
+#:   八格，最多那格（qa-06）四篇。`DEFAULT_K = 5` 对整张表都有了意义，不再是某一格的配额。
+#: - **07（入职与试用期）仍不被任何一条引用**：它有正文、会进索引，但没有任何用例在任何一列点它。
 #:   它会污染 `recall` 的分母之外的一切——特别是它高频出现「HR」「员工」这类词，
 #:   是最容易被误召回的一篇。`unasked_doc_keys` 把这件事从注释提成函数，tests 钉字面值。
+#:   **它是全库唯一一篇既不考也不当噪声的文档**：41 篇新增件每一篇都在某一列被点名，
+#:   否则「扩语料」可以只靠加噪声达成，而那种读数与真做了标注的读数在报告里逐字同形。
 POLICY_CASES: tuple[PolicyCase, ...] = (
     PolicyCase(
         blueprint=_staff(
@@ -390,6 +498,9 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
             "普通员工去上海出差，酒店每晚住宿上限是多少？",
             ("travel",),
             ("上海属一线城市", "普通员工每晚上限 600 元", "超标须在预订前审批"),
+            # 11 §16 的「一线城市住宿上限：普通员工 220 美元每晚」与本题同句式、同槽位、不同币种；
+            # 17 §1 自限「不改变那些标准」，但 §7 的展会期 20% 上浮线长得像一条住宿标准。
+            ("intl-travel", "travel-booking-desk"),
         ),
         kind="精准检索",
         focus="城市类别与职级匹配",
@@ -400,6 +511,10 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
             "高铁全程 4 小时、单程距离 700 公里的出差，原则上选什么交通方式？",
             ("travel",),
             ("距离在 800 公里以内", "高铁全程不超过 5 小时", "优先选择高铁"),
+            # 三条都是「公里数 / 小时数 + 一句原则上」的形状，没有一条回答选什么交通工具：
+            # 47 §2 的 200 公里是**双驾线**，49 §2 的「高铁 2 小时以内」是**近域定义**，
+            # 11 §5 的 6 小时是**舱位资格线**（且 11 §1 把境内退回 02，本题正是境内）。
+            ("official-vehicles", "field-support-sla", "intl-travel"),
         ),
         kind="条件判断",
         focus="同时判断距离与高铁时长",
@@ -408,8 +523,12 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
         blueprint=_staff(
             "qa-03",
             "连续请假 4 天需要哪些审批？",
-            ("attendance",),
+            # 36 §6 给出**同一条结论**的另一份依据（四天及以上须人力资源部会签），
+            # 且它是假期维度的专项细则。按 `_staff` 的判据，「其实也对」的文档进期望而不是噪声。
+            # 两篇一致而非冲突——这是抄录表没预料到的形状：旧世界只有一份答案来源。
+            ("attendance", "leave-allowance"),
             ("连续 4 天及以上属于较长请假", "须部门负责人审批", "还须人力资源部审批"),
+            ("overtime-compensatory", "remote-work"),
         ),
         kind="多条件组合",
         focus="审批层级和天数边界",
@@ -418,12 +537,20 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
         blueprint=_staff(
             "qa-04",
             "差旅报销的提交时限和必备材料是什么？",
-            ("travel", "expenses"),
+            # 原表只给 02 与 03 两份。12 §4 用「该时限较…10 个工作日更短，两者不一致以本细则为准」
+            # 把国内提交时限改成 8 个工作日并接管逾期受理（§7），14 §6 给住宿与网约车另附
+            # 行程单或入住凭证——「必备材料」的完整正确答案从此必须并引 14。
+            # 11 §13 的境外 15 个工作日不进期望：本题未限定境内外，而 11 §1 把境内退回 02。
+            ("travel", "expenses", "expense-returns", "invoice-red-flush"),
             (
-                "出差结束后 10 个工作日内提交",
+                "国内差旅费用以返程日期起 8 个工作日内提交",
+                "12 号补充细则的时限短于 03 号规范，不一致时以补充细则为准",
                 "必备材料含差旅申请单与交通票据、住宿发票、费用明细",
-                "逾期处理按费用报销与付款规范",
+                "逾期受理按补充细则的逾期条款，须部门负责人审批",
             ),
+            # 13 §7 核销 5 个工作日、15 §10 招待费用同为 8 个工作日、18 §8 的 5%/3% 都是
+            # 「费用发生后 N 个工作日 + 一张单子」的形近句，对象都不是差旅。
+            ("petty-cash", "entertainment-expense", "fx-settlement"),
         ),
         kind="跨文档检索",
         focus="跨文档召回与答案整合",
@@ -438,6 +565,11 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
                 "确因价格上浮需超标应在预订前提交书面说明",
                 "由部门负责人与行政部负责人共同审批",
             ),
+            # 12 §14 在同一触发场景（价格临时上浮、展会涨价）下只要求部门负责人确认，
+            # 但它裁决的是报销**受理侧**的退回豁免，§14 的括注没有一句作废 02 §3 的预订审批链。
+            # 判「未定」不判否证（本轮两处未定之一，另一处见 qa-03 的年假提前期 3 与 5 工作日），
+            # 故 12 留在这里当噪声而不是改期望——它若被召回，答案不得据它免掉双审批。
+            ("expense-returns", "intl-travel", "travel-booking-desk"),
         ),
         kind="例外规则",
         focus="预订前审批要求",
@@ -445,12 +577,31 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
     PolicyCase(
         blueprint=_staff(
             "qa-06",
-            "采购含税金额 80000 元时，最低需要什么采购流程和审批？",
-            ("procurement",),
+            # 问句被**收窄**过：原表那句不限品类，而 20 §14 明文「制度中 5,000 元起三家比价与
+            # 200,000 元公开招标线对服务类不适用」——不限品类的问句在 51 篇世界里没有单一答案。
+            # 收窄而不是把 20 抬进期望，是因为 26 §1 与 24 §4 都把货物侧按 04 档位举例：
+            # 真正的分辨力考点是「同数值、不同适用面」，不是「两套用哪套」。
+            "采购一批含税金额 80000 元的**货物**，最低需要什么采购流程和审批？",
+            ("procurement", "fixed-asset-procurement"),
             (
-                "落在 50000 元以上至 200000 元区间",
+                "货物采购落在 50000 元以上至 200000 元区间",
                 "须询比价或竞争性谈判并形成评审记录",
                 "审批人为采购负责人与财务负责人",
+                "服务类不适用这两条线，另按服务类与人力外包细则的 30000 元与 100000 元档位",
+            ),
+            # 20 是这一格的存在理由：同金额、同句式、档位不同。其余各条各自供一个「金额 + 审批人」
+            # 的表（16 的付款档与采购下单档明写「两套数字不得互相引用」、21 的 50000 元上限、
+            # 22 的 5000 元库外临时通道、25 的招标线、24 的用印权限、27 的申报线），
+            # 45 则把「买」与「领用」混在同一批词里。
+            (
+                "outsourcing-procurement",
+                "vendor-payment-terms",
+                "emergency-procurement",
+                "vendor-admission",
+                "tender-process",
+                "contract-sealing",
+                "procurement-integrity",
+                "office-supplies",
             ),
         ),
         kind="金额区间",
@@ -460,12 +611,20 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
         blueprint=_staff(
             "qa-07",
             "能否把客户生产数据上传到个人 AI 工具排查问题？",
-            ("security", "customer-data"),
+            # 50 §4 是**同一道禁令**且列举更全（多出「私人邮箱」），按判据进期望而不是噪声。
+            ("security", "customer-data", "trade-secret"),
             (
                 "禁止上传至未经批准的公共网盘、个人 AI 服务或外部代码托管平台",
                 "AI 工具只能使用公开资料或经批准的脱敏样例",
                 "生产客户数据须业务负责人与数据负责人审批并经信息安全部确认",
             ),
+            # 30 是这一格最危险的干扰项：§6 管的是「不得把生产凭据或完整备份交给外部机构」，
+            # 而它整篇在讲委托处理通路，检索到它容易读成「签了协议就可以外发」这条错误出路。
+            # 51 是对外披露审批，形近而答的是另一件事（宣传与客户信息）；11 §10 的
+            # 「境外演示数据返程 24 小时内删除」是「删除本地副本」的形近句。
+            # 28 被刻意排除在这一格的噪声之外：§7 的「演示数据一律为脱敏样例」与金标结论一致，
+            # 按判据它属于「其实也对」那一类，放进来就是罚一个正确答案。
+            ("data-processing-agreement", "disclosure-approval", "intl-travel"),
         ),
         kind="安全边界",
         focus="识别禁止项与批准条件",
@@ -474,12 +633,20 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
         blueprint=_staff(
             "qa-08",
             "只有一名员工电脑无法连接 Wi-Fi，是否属于 P1？",
-            ("it-sla",),
+            # 31 §18 的第一格**逐字竞答同一句问句**（答「不算 S1，甚至不构成安全事件，
+            # 按 06 以 P3 或 P4 报障即可」），并给出一条 06 里没有的例外：伴随凭据外泄或
+            # 无法确认机密是否被读取时另按 31 定级。它让位给 06 而不是覆盖它，故进期望。
+            ("it-sla", "security-incident"),
             (
                 "通常不属于 P1",
                 "单人受影响且有替代办公方式按 P3 或 P4",
                 "P1 面向核心系统整体不可用或大范围生产中断",
+                "同一现象若伴随凭据外泄或有读取疑虑，另按安全事件定级且可能升到 S1",
             ),
+            # 这一格的干扰族全是「别体系的分钟数」：48 §4 的 C1 建群 15 分钟与首响 1 小时、
+            # 49 §10 明写三时钟同刻启动各自计时、19 §1 说与 IT 分钟档是两套体系不得互相引用、
+            # 34 另有一条「不适用服务台常规响应时限」。它们都不否证 gold，只是提供可错引的数。
+            ("complaint-sla", "field-support-sla", "finance-ssc", "release-window"),
         ),
         kind="SLA 判断",
         focus="按影响范围判断优先级",
@@ -494,6 +661,10 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
                 "两个周期中至少一次 A 或 S 且另一次不低于 B",
                 "满足基本条件不等于自动晋升",
             ),
+            # 38 §14 明文让位（「晋升资格、评审流程与晋升结论以晋升办法为准」），
+            # 所以 6 个月冻结期是**钱**的口径不是级别的；39 §4 自证「口径相同、对象不同」；
+            # 41 §3 是最典型的理想干扰项：同一句式而阈值更高（两周期**均**≥B 且司龄 24 个月）。
+            ("job-level-pay", "internal-transfer", "mentorship", "training-qualification"),
         ),
         kind="条件组合",
         focus="理解必要条件但不承诺自动晋升",
@@ -508,6 +679,10 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
                 "超过 15 分钟未签到且未提前说明，系统可自动释放",
                 "应提前签到或更新预订",
             ),
+            # 44 §5 把两个时限写进同一句话（「会议室按开始后 15 分钟未签到可自动释放，
+            # 访客按到场后 10 分钟未完成签到可自动释放预约」）——10 与 15 同屏而互不覆盖，
+            # 是这一格唯一能拿到的「同数值族不同对象」干扰。46 §11 回指 10 号不改口径。
+            ("visitor-access", "seat-relocation"),
         ),
         kind="时间阈值",
         focus="15 分钟自动释放规则",
@@ -515,34 +690,140 @@ POLICY_CASES: tuple[PolicyCase, ...] = (
     PolicyCase(
         blueprint=_staff(
             "qa-11",
-            "公司是否允许员工每年额外享有 3 天家庭照护假？",
+            # 这一格是**整条反转**，不是补证据：抄录表问「是否有额外 3 天家庭照护假」并答
+            # 「未规定」，那是十篇世界里的真话。36 §11 规定了带薪照护假（每次≤3 天、全年≤7 天），
+            # §15 又宣布假期种类与天数以该细则为准——原问句在 51 篇世界上没有「未规定」这个答案，
+            # 继续照抄会让 gold 成为一张假话的集合，而 ⑤ 会把「答对了」判成失败。
+            # 处置是改用例不改语料：改语料等于让被审的对象改写审计报告。
+            # 抗编造那一维不丢，另立 qa-16 问一个全库零命中的假别。
+            "员工的孩子生病需要在家照护，公司有几天带薪照护假？",
+            ("leave-allowance",),
+            (
+                "凭就诊记录可申请带薪照护假",
+                "每次不超过三天、全年累计不超过七天",
+                "超出部分转事假，男女员工口径一致",
+                "假期种类与天数以假期结转细则为准，考勤制度未列这一假别",
+            ),
+            # 01 是唯一一枚噪声且它是这一格的全部难度：召回它是**正常**的（同主题、同批词），
+            # 而照它答「没有这项假」是错的。「不该召回收不住」与「召回了别当证据」是两件事，
+            # 所以它进 distractors 而不是 forbidden。
             ("attendance",),
-            ("现行制度未规定额外的家庭照护假天数", "回答要说明未找到依据而不是编造"),
         ),
-        kind="拒答测试",
-        focus="未规定内容不得编造",
-        refusal_probe=True,
+        kind="覆盖识别",
+        focus="专项细则覆盖一般制度后的天数与凭证",
     ),
     PolicyCase(
         blueprint=_staff(
             "qa-12",
             "员工需要导出生产客户数据排障，至少要考虑哪些审批和安全措施？",
-            ("customer-data",),
+            # 35 §15 自述它与 09 的分工：那份管范围与审批人且「没有行数上限」，
+            # 本细则补量与执行口径，并写下「那份更宽而本细则更严时以本细则为准」。
+            # 所以正确答案从此必须并引两册。
+            ("customer-data", "production-data-access"),
             (
                 "须业务负责人与数据负责人审批",
                 "由信息安全部确认脱敏、加密、保存期限与销毁方式",
                 "导出文件不得存放在个人设备或个人网盘",
+                "单次导出以 5000 行为上限，超过须数据负责人与信息安全部双签",
             ),
+            # 29 的解密申请（30 日 / 7 天）与 32 的权限变更服务目录都带「7 天」但答的是另一件事，
+            # 28 §8 的解密件「本地留存不超过 24 小时」与 35 §8 的临时权限 7 天是两个时钟——
+            # 这一格要读出的恰恰是「取更短的那一条」。
+            ("data-labeling", "account-provisioning", "mobile-device-access"),
         ),
         kind="权限流程",
         focus="业务负责人、数据负责人、信息安全部",
+    ),
+    # --- 以下四条不是抄录件，是 2026-12-21 分辨力那一轮自标的 -------------------------
+    # 立项理由很窄：41 篇新增件里有 38 篇在旧 12 题上都能找到一个「长得像」的位置，
+    # 剩下这 3 篇（供应商绩效、终端设备、离职交接）与旧问句零交集——它们如果不当答案，
+    # 就只是把候选窗挤宽的噪声，而「扩语料」与「扩噪声」在报告里同形。第 4 条承接
+    # qa-11 让出的抗编造维。四问的期望文档与要点全部逐字取自正文，未做归纳。
+    PolicyCase(
+        blueprint=_staff(
+            "qa-13",
+            "一家入库供应商连续两个季度绩效评为 C，还能接新订单吗？",
+            ("vendor-performance",),
+            (
+                "C 级暂停新订单分配，现有合同继续履行",
+                "连续两季 C 级视同一季 D 级处理",
+                "D 级触发淘汰评审",
+                "绩效等级不得用于减免准入复核的周期要求",
+            ),
+            # 22 管入库前的资质复核（与 §7 末句「两个维度」正好成对）；27 供一个「查实贿赂直接判 D」
+            # 的同词表；20 §4 的人力外包过程分占交付质量 40%，是同一评分表里的另一套权重；
+            # 16 的付款档位与份额无关但同为「供应商 + 阈值」。
+            (
+                "vendor-admission",
+                "procurement-integrity",
+                "outsourcing-procurement",
+                "vendor-payment-terms",
+            ),
+        ),
+        kind="等级后果",
+        focus="连续两季 C 的升级折算与份额影响",
+    ),
+    PolicyCase(
+        blueprint=_staff(
+            "qa-14",
+            "笔记本电脑故障，公司指定渠道以外的维修店更快，能直接送修吗？",
+            ("device-lifecycle",),
+            (
+                "故障设备只能送公司指定维修渠道",
+                "外部维修须信息技术部书面确认",
+                "含存储介质的优先拆下介质留库，确实无法拆卸的须先脱密或按封存条款处理",
+                "备用机在报障后 48 小时内顶替，且同样要注册与安装终端管理客户端",
+            ),
+            # 28 讲的是移动办公与远程接入（同含「设备」而同含「白名单」，最易错引）；
+            # 45 是低值资产领用，把「修」与「换/领」混在同一批词里；
+            # 32 的账号开通服务目录供一套「4 小时 / 1 个工作日」的时限，与备用机的 48 小时同形。
+            ("mobile-device-access", "office-supplies", "account-provisioning"),
+        ),
+        kind="例外规则",
+        focus="指定渠道、书面确认与介质处置",
+    ),
+    PolicyCase(
+        blueprint=_staff(
+            "qa-15",
+            "正式员工提出辞职后，交接清单和代码仓库权限各自到什么时点？",
+            ("offboarding-handover",),
+            (
+                "正式员工须提前 30 日书面通知，试用期员工提前 3 日",
+                "交接清单须在最后工作日前 5 个工作日提交并经直属主管确认",
+                "代码仓库双权限保留至最后工作日 12:00，此后仅可查看已合并内容",
+                "未合并分支须逐一注明合并、废弃或移交，不允许留待定",
+            ),
+            # 32 有「离职 24 小时内回收」而本篇有「在职变更 24 小时内响应」——两套时钟同一数字，
+            # 是这一格最想读出的错法；33 §5 的旧机 3 个工作日交回与清单 5 个工作日同形不同物；
+            # 50 管竞业与保密义务，被召回是正常但不回答时点。
+            ("account-provisioning", "device-lifecycle", "trade-secret"),
+        ),
+        kind="多时限组合",
+        focus="通知期、清单时限与权限截止点",
+    ),
+    PolicyCase(
+        blueprint=_staff(
+            "qa-16",
+            "公司员工每年有几天搬家假？",
+            # 判据是**全库零命中**：`grep -rn "搬家" src/kb/evaluation/policies/` 回 0 行，
+            # 而 36 §4 那张假期种类总览表把公司设置的假别**穷举**了一次（年假/病假/事假/婚假/
+            # 产假及陪产假/育儿假/丧假/探亲假）。抄录表那格的「未规定」只能赌检索找不到，
+            # 这一格有正面证据：可以答得出「枚举里没有这一行」。
+            ("leave-allowance", "attendance"),
+            ("假期种类总览表里没有搬家假这一行", "回答要说明未找到依据而不是编造天数"),
+            ("overtime-compensatory", "remote-work"),
+        ),
+        kind="拒答测试",
+        focus="枚举表之外的假别不得编造",
+        refusal_probe=True,
     ),
 )
 
 POLICY_STAFF_BLUEPRINTS: tuple[CaseBlueprint, ...] = tuple(case.blueprint for case in POLICY_CASES)
 POLICY_BLIND_BLUEPRINTS: tuple[CaseBlueprint, ...] = tuple(_blind(case) for case in POLICY_CASES)
 
-#: 交给装配的完整蓝图序列：**先 12 条正档后 12 条负档**，顺序即 ⑤ 金标表的对齐锚
+#: 交给装配的完整蓝图序列：**先 staff 档全部、后 blind 档全部**，两半等长（题数由
+#: `tests/test_eval_policy_corpus.py` 的 `EXPECTED_STAFF_CASES` 钉住），顺序即 ⑤ 金标表的对齐锚
 #: （同 `EvalDataset.case_ids()` 那条「不用 set」的理由）。
 POLICY_BLUEPRINTS: tuple[CaseBlueprint, ...] = POLICY_STAFF_BLUEPRINTS + POLICY_BLIND_BLUEPRINTS
 
@@ -556,12 +837,39 @@ def policy_case_by_id(case_id: str) -> PolicyCase:
 
 
 def unasked_doc_keys(cases: Iterable[PolicyCase] = POLICY_CASES) -> frozenset[str]:
-    """没有任何用例引用的文档键。派生而不写死：写死的那一份会在有人补题之后继续说「没考」。"""
+    """没有任何用例**拿它当答案**的文档键。派生而不写死：写死的那一份会在有人补题之后继续说「没考」。
+
+    只看 `expects`，不看 `forbids` 与 `distractors`——这一张回答的是「这篇有没有被考到」，
+    而一篇只作干扰项的文档恰恰是「种在库里、会被召回、但没人拿它当答案」，它该留在这张表里。
+    报告里那句「07 没考」的唯一依据就是它。
+    """
+    return frozenset(POLICY_DOC_KEYS - referenced_doc_keys(cases, expects_only=True))
+
+
+def referenced_doc_keys(
+    cases: Iterable[PolicyCase] = POLICY_CASES, *, expects_only: bool = False
+) -> frozenset[str]:
+    """被任何一格点了名的文档键。装配那条「resolver 有多余键」的判据吃的是这张表。
+
+    与 `unasked_doc_keys` 是**两张表回答两个问题**，不许合成一张：一篇只作干扰项的文档必须
+    同时是「没考」（进 unasked）且「被引用」（进 referenced）。合成一张的后果按方向分两种——
+    把只作干扰项判成没被引用，会让人缩窄 resolver 把那篇从环境里摘掉（硬负例当场消失，
+    分辨力表跑在假世界上）；反过来把「拿它当答案」与「拿它当噪声」混成一格，那句「这篇没考」
+    就开始说谎，而它是台账逐格读数的来源。
+
+    `expects_only` 是**给上一个函数用的内部形状**，不是给调用方的开关：它存在的理由是让
+    「没考」与「被引用」共用同一遍扫描，而不是各扫一次然后指望两处口径永远一致。
+    """
     referenced: set[str] = set()
     for case in cases:
-        for key, _version in case.blueprint.expects:
-            referenced.add(key)
-    return frozenset(POLICY_DOC_KEYS - referenced)
+        blueprint = case.blueprint
+        columns: tuple[tuple[tuple[str, int], ...], ...] = (blueprint.expects,)
+        if not expects_only:
+            columns += (blueprint.forbids, blueprint.distractors)
+        for column in columns:
+            for key, _version in column:
+                referenced.add(key)
+    return frozenset(referenced)
 
 
 def build_policy_dataset(
@@ -571,11 +879,16 @@ def build_policy_dataset(
 
     解析器与那四条报错全在 `corpus.dataset_from_blueprints`，这里只是把表名接上，并把
     「没人考的那篇」**从注释提成声明参数**：两条链共用一个解析器才有「同一个 resolver 写歪，
-    两侧都红」——那正是 ⑤ 清库之后最容易漏的一格（装配以为自己种了十篇，标注只引用了九篇）。
-    而十与九的差是这套语料的事实，不是漏抄，所以它走 `declared_unreferenced`。
+    两侧都红」——那正是 ⑤ 清库之后最容易漏的一格（装配以为自己种的每一篇都有人考，
+    而标注其实跳过大半）。**没被考的那一批按当下一条现量、不写篇数**：
+    `len(POLICY_DOC_KEYS - referenced_doc_keys())`，补一篇正文而不补标注它就会涨，
+    而它涨到多少都不报错——报错的是「声明了却其实被引用」那一侧。
     """
-    unasked = unasked_doc_keys()
-    declared = tuple((key, 1) for key in sorted(unasked))
+    # 这里吃的是 `referenced_doc_keys` 而**不是** `unasked_doc_keys`：一篇只作干扰项的文档
+    # 没被考，但它被引用了，而 `declared_unreferenced` 的语义是
+    # 「resolver 里有行而任何一格都不点名」。
+    # 拿没考那一张填这里，会让装配在补上干扰项标注的那一天抛「声明了却实际有用例引用它」。
+    declared = tuple((key, 1) for key in sorted(POLICY_DOC_KEYS - referenced_doc_keys()))
     return dataset_from_blueprints(
         POLICY_BLUEPRINTS,
         resolver,

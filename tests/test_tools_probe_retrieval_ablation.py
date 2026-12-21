@@ -638,10 +638,16 @@ def test_the_four_columns_share_one_query_vector(
     assert all(readings[stage].error == "" for stage in ABLATION_STAGES)
 
 
-def test_every_column_keeps_the_same_coordinates(
+def test_the_distractor_set_comes_from_the_case_not_the_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """期望集与硬负例集是**用例的属性**，四列共享；漏一份就会有一列没有分母。"""
+    """硬负例集的唯一来源是 `EvalCase.distractors`，**不是**调用方另塞一份。
+
+    原先这一格从入参走（那时语料还没标过硬负例，入参是唯一通路）。标注落地之后，
+    「用例上标了一套、读数按另一套算」就成了规矩 10 禁的那一格：`recall` 与
+    `hard_negative_hits` 会各自吃一个集合，而两个数都动不了、表上看不出串了。
+    所以这一发断的是**来源**，改法是把它挂到用例上再读回来。
+    """
     monkeypatch.setattr(probe, "principals_for_user", lambda *_a, **_k: object())
     monkeypatch.setattr(
         probe,
@@ -655,13 +661,32 @@ def test_every_column_keeps_the_same_coordinates(
         None,
         None,
         _world(),
-        _case(),
+        _case(distractors=((9, 1),)),
         identity="staff",
         reranker=probe._IdentityReranker(),
-        distractors=((9, 1),),
     )
     assert all(row.distractors == ((9, 1),) for row in readings.values())
     assert all(row.expected == ((1, 1),) and row.tier == TIER_STAFF for row in readings.values())
+
+
+def test_the_read_layer_takes_no_distractor_override_anymore() -> None:
+    """入参那一支已经**删掉**，不是留着不用：留着就有两个来源，而第二个悄悄赢。
+
+    这一发钉的是形状而不是行为——它挡的是「有人为了省事把 kwarg 加回来」，那一步不报错，
+    只会让上面那一发变成唯一还指着真值的断言。
+    """
+    with pytest.raises(TypeError):
+        probe.read_case(
+            probe.build_context(),
+            None,
+            None,
+            None,
+            _world(),
+            _case(),
+            identity="staff",
+            reranker=probe._IdentityReranker(),
+            distractors=((9, 1),),
+        )
 
 
 def test_an_assembly_failure_lands_on_all_four_columns(

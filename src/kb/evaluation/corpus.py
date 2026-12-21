@@ -135,6 +135,9 @@ class CaseBlueprint:
     question: str
     expects: tuple[tuple[str, int], ...] = ()
     forbids: tuple[tuple[str, int], ...] = ()
+    #: 干扰项：语料侧的「会召回但不算证据」，解析后落在 `EvalCase.distractors` 上。
+    #: 写成键而不是坐标的理由与 `expects` 完全一样——库内 id 只有装配知道。
+    distractors: tuple[tuple[str, int], ...] = ()
     key_points: tuple[str, ...] = ()
     expected_codes: tuple[str, ...] = ()
     expected_refusal: RefusalReason | None = None
@@ -148,7 +151,7 @@ class CaseBlueprint:
                 f"{self.case_id}：asks_as 只能是 {sorted(CORPUS_IDENTITIES)} 之一"
                 f"（收到 {self.asks_as!r}）"
             )
-        for side in ("expects", "forbids"):
+        for side in ("expects", "forbids", "distractors"):
             pairs = getattr(self, side)
             if isinstance(pairs, (str, bytes)) or not isinstance(pairs, Sequence):
                 raise ValueError(f"{self.case_id}：{side} 必须是 (doc_key, 版本号) 的序列")
@@ -176,6 +179,22 @@ class CaseBlueprint:
                     )
                 normalized.append((pair[0], pair[1]))
             object.__setattr__(self, side, tuple(normalized))
+
+        # 交集挡在**键 + 版本号**这一对上，不挡到文档名那一层：同一篇的第 1 版当干扰项、
+        # 第 2 版当期望证据是这张表最有用的形状（旧版仍在索引里、会被召回、但不该当现行口径）。
+        # 只在一对上挡就够——`EvalCase` 那侧按坐标再挡一次，两处报错分别点名「该修语料」与
+        # 「该修装配」。
+        distractors = set(self.distractors)
+        if distractors & set(self.expects):
+            raise ValueError(
+                f"{self.case_id}：同一对 (文档名, 版本号) 既在 expects 又在 distractors，"
+                "它到底算命中还是只算噪声没有答案"
+            )
+        if distractors & set(self.forbids):
+            raise ValueError(
+                f"{self.case_id}：同一对 (文档名, 版本号) 既在 forbids 又在 distractors，"
+                "「不该召回」与「会召回但不算证据」不能同时成立"
+            )
 
 
 _TRAVEL_POLICY_V1 = f"""# 差旅报销制度
@@ -513,6 +532,15 @@ def dataset_from_blueprints(
                 forbidden=tuple(
                     _resolve_pair(blueprint.case_id, "forbids", pair, resolver, used, doc_versions)
                     for pair in blueprint.forbids
+                ),
+                # 干扰项走同一条解析、同一张 `used` 账：一篇**只**作干扰项的文档仍然算「被引用」，
+                # 于是它不会被那条「resolver 有多余键」的闸判成残留。这不是顺带——若把它判成多余键，
+                # 唯一的修法就是把它从 resolver 里摘掉，而那正好把硬负例从环境里删了。
+                distractors=tuple(
+                    _resolve_pair(
+                        blueprint.case_id, "distractors", pair, resolver, used, doc_versions
+                    )
+                    for pair in blueprint.distractors
                 ),
                 key_points=blueprint.key_points,
                 expected_codes=blueprint.expected_codes,
