@@ -231,7 +231,24 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 ## 现状
 
-**当前轮：P8 第二轮（进行中，2026-12-19 开册）**，主语是路线图**阶段 2**；格 1 交工具尝试段的失败控制
+**当前轮：P8 第三轮（进行中，2026-12-20 开册）**，主语是 **2026-12-20 版**路线图
+`resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」
+（它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个**不是同一个东西**，引用按册名点）。
+格 1~6 交完任务 1 的实现步骤 1~7：覆盖率字段与 `INCONCLUSIVE` 那一支（**它把 2026-12-19 那组
+「四指标全 1.0」当场判成无结论**——那是窗口盖过 56 行库容的算术，不是链路强）；消融四列与三枚旗标
+（`services/retrieval/pipeline.py:retrieve_staged` 让消融档与生产**共用同一个函数体**，
+`ask.py:build_text_query` 因此从私有升为公开）；语料 10 篇 / 56 块 → **51 篇 / 849 块** +
+16 道 staff 题逐题 `distractors`；第一组有分辨力的真读数（窗 50 / 覆盖 5.9%，恒等档与真重排档各一通，
+`--reranker bailian` 那通 recall 0.8698 → 0.9323）；**身份档从两档补到三档**（新增 `partial` =
+部分有权，`PARTIAL_IDENTITY = "clerk"` 只在探针侧，隐身住**世界**的 `SeededWorld.pair_groups`
+而不是标注的第二份真值源）。设计推理、判据读数与逐格被现量否证的句子在 `docs/progress/p8-round3.md`。
+**任务 1 的验收句今天兑现**（带日期、四列不全为 1.0、报告头写覆盖率、且覆盖三档而不是原要求的两档），
+而**它的档位仍欠三格**：`--reranker bailian` 那一通跑在第三档落地之前（真重排 × `partial` 零读数）、
+真 Milvus standalone 从未覆盖分辨力表、coverage 基线那一通未跑（要独占工作树）。
+口径在 `.claude/rules/evaluation.md`「三档身份是从蓝图表派生的」「第三档（`partial`）」两条。
+
+**上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
+格 1 交工具尝试段的失败控制
 （新模块 `llm/tool_attempt.py` + `policy.KindedFailureError` 基类 + `ToolTimeoutError` 借既有 kind），
 格 2 把它接进链路（`reflow.py` 的第五道「墙钟」闸 + `GenerationCode.TOOL_TIMED_OUT` 折码 +
 `nodes.py:AgentNodes.attempt_budget` + `core/config.py` 的 `agent_tool_timeout_seconds` +
@@ -272,7 +289,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 故等它 = 拍不到中间态）。设计推理与被现量否证的句子逐条在 `docs/progress/p8-round2.md` 格 7 §4
 （其中一枚是**图注按代码写、不按像素写**：五格与实拍不符，含授权那一格拍的是**空账面**；
 另两枚收在「只能靠访问外部页面拿的读数在本仓不可复现」与「嵌什么要先问在哪个平台上被读」）。
-**上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
+**再上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
 后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
 （`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
 2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）；**同日交付路线图阶段 1 的三格**：agent 图接进 HTTP 问答（生产装配点在 `services/agent/` 一侧，CLI 与 HTTP 两个入口共用）、真嵌入 + 真语料的第一组检索数字（探针 `tools/probe_retrieval_baseline.py`，报告只落 stdout）、agent 链的真环境档两族（`tests/test_api_agent_mysql.py` 换真库、`tests/test_agent_flow_server.py` 四样齐真栈六发并与固定管线对跑），收尾是同一天的文档闭环与全库基线两通。**那两组带日期的数字抄在 `README.md`「阶段 1 的两组带日期真读数」一节，本体住台账**。

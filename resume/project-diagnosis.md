@@ -94,7 +94,7 @@
 | 稳定性与安全 | 7.0 | `llm/{classify,policy,call,breaker}` 单点失败治理，分桶熔断 + 半开；`stream_started=True` 后整表关重试；身份三档且只有 `api/identity.py` 一个接缝——`disabled` 走 `else` 分支（将来加第五档默认仍是关的）、`trusted_headers` 在任何 SELECT 之前做形状闸（`getlist` 拒复数、用 `_ASCII_DIGITS` 而非 `str.isdigit()` 因为后者认全角）、`session` 档带身份头只打一条 `identity_header_ignored` warning 然后**忽略**；租户隔离**双层**（`vectorstore/filters.py:visibility_expression` 无条件给三条 + Python 侧 `enforce_visibility` 复筛，缺 principals 判**不可见** fail-closed）；库里只存令牌摘要，明文票只在签发那一发的 `Set-Cookie` 出现一次；cookie `httponly + samesite=lax + secure` 默认开；**无 JWT 是可撤销性的裁定**；`readyz` 刻意写成 `def` 而非协程（探测走同步 driver），且 `_failure` 只交异常类名——因为 pymysql/milvus 原文带 `'kbadmin'@'10.0.0.3' (using password: YES)` | 限流零机制，且**这不是「没做」而是「看着像做了」**：`core/errors.py:RateLimitedError`（429 / `rate_limited`）定义在案而 `src/` 内**零 raise 站点**，读代码的人会以为限流已存在；CSRF 只覆盖**登出这一条链**（`api/auth.py:_require_csrf` 三处命中全在那儿），五枚名册写端 + 文档上传删除 + 三枚授权端 + 知识库写端都不查。这里要说准：`samesite=lax` 兜的是「带着已有会话 cookie 的跨站写」，而**登录 CSRF 恰好不需要已有 cookie**（票是被那发 POST 的响应签出去的），所以 lax 对登录这一发不成立——今天兜住它的是「界面与进程不得直接暴露公网」这句部署约束，**不是机制**；by-id 读全部只到租户粒度（`grep -rn "Document.owner_id\|Document.created_by ==" src/kb` **返回空**，归属列被写却从不作读谓词）；口令只有长度策略，复杂度/字典/复用零检查；`require_role_admin` 只放 `super_admin` 且无降级/再提权通路——最后一个超管停用后**名册写侧结构性不可达**，只能回 `make bootstrap`；死锁整族只写判据未量交错 |
 | 可观测性 | 6.5 | `core/observability.py:EventName` 六枚（`model_call`/`embed_batch`/`acl_sync`/`answer`/`citation_drop`/`tool_call`）**全部有真发射点**——`processes/worker.py:build_sinks`、`api/search.py` 模块级两枚 sink、`api/chat.py` 的 `on_trace`、`services/qanswer/records.py` 的 `on_call`/`on_answer`/`on_drop`，不是声明件；`emit` 遇非法字段**整体拒收**且警告只带字段名不带值；structlog JSON 渲染器单例 + `ensure_ascii=False`；`citation_drop` 逐条成行不折计数；`audit_log` 从 2026-12-20 起**有 HTTP 读端与界面两面** | **`request_id` 不跨进程**：`grep -rn "request_id" src/kb/workers src/kb/processes` 现量**零命中**，作业 payload 不带它、`processes/worker.py` 从不调 `bind_request_context`——于是「谁上传的这篇 → 那批作业跑得怎么样」这条链在日志层是断的，只能靠 `ingest_job.document_id` 反查；trace 只到 HTTP 边界为止；无 Prometheus 端点（ops 那枚吐的是统一信封 JSON，**采集器不能直接 scrape**），且其第⑤区恒 `instrumented is False`；无告警；无 OpenTelemetry |
 | 测试 | 9.0 | 约 6,645 collected / 98% 覆盖（继承读数）；`tests/stubs.py` 是 RPC 契约桩而非返回值桩；AST 分层闸群；`tests/server_gate.py` 门控本身受审 + `EXPECTED_SERVER_MODULES` 防「删了真栈用例还写已跑」；skip 被当静默错误对待 | 无 `--cov-fail-under`——80% 是人审散文不是闸；`make frontend-build` 不在 `make test` 也不在 CI；四道前端对拍闸全是「读源码文本」型、不执行替身 ⇒ 分支级连替身执行覆盖都没有；**没有一处证据表明这棵测试树在别的机器上绿过** |
-| 效果评估 | 5.0 | 两条链并存且不许互抄：替身级金标闸（`EVAL_GOLDEN_REVISION=1` 两段式钉法，字面值红必须人判方向后整表重抄）+ 真嵌入基线探针（`tools/probe_retrieval_baseline.py`，真百炼 embedder、24 格、退 0 三通带日期）；`metrics.py` 五判据 + RankMovement；`judge_spec.py` 三轴判据单一源 | **两组数都被自己的结构否证**：真嵌入基线四指标全 1.0 是因为 `CANDIDATE_WIDTH=50` 对 56 行索引约 89% 覆盖（台账原话「这组数是回归哨兵，不是分辨力证据」）；金标 8 发跑在 `StubEmbedder` 上（向量共线 ⇒ `recall` 恒 1.0、`structural` 恒 0）；身份只有两档不是三档（语料无可见范围维）；基线跑在 Lite + SQLite 而非 standalone/真 MySQL；judge 判据零真读数；`sweep.py` 量具在位从未产出敏感性读数 |
+| 效果评估 | 5.0 | 两条链并存且不许互抄：替身级金标闸（`EVAL_GOLDEN_REVISION=1` 两段式钉法，字面值红必须人判方向后整表重抄）+ 真嵌入基线探针（`tools/probe_retrieval_baseline.py`，真百炼 embedder、24 格、退 0 三通带日期）；`metrics.py` 五判据 + RankMovement；`judge_spec.py` 三轴判据单一源 | **两组数都被自己的结构否证**（这一列是 2026-12-20 版的账，其中头一条已被下面那格的「追加」处理）：真嵌入基线四指标全 1.0 是因为 `CANDIDATE_WIDTH=50` 对 56 行索引约 89% 覆盖（台账原话「这组数是回归哨兵，不是分辨力证据」）——**2026-12-21 换成分辨力档**：51 篇 / 849 块、窗覆盖 5.9%，消融四列 recall 0.8854 / 0.8854 / 0.8698 / **0.9323**；那枚 `24 格` 是 2026-12-19 那通的读数行数，分辨力档是 **48 行**（16 题 × 三档）；金标 8 发跑在 `StubEmbedder` 上（向量共线 ⇒ `recall` 恒 1.0、`structural` 恒 0）；身份**已从两档补到三档**（2026-12-21 的 `partial`，而原先登记的卡点「语料无可见范围维」是假的——`PolicyDoc.owner_departments` 一直在，缺的是 `seed_world` 不读它）；基线跑在 Lite + SQLite 而非 standalone/真 MySQL；judge 判据零真读数；`sweep.py` 量具在位从未产出敏感性读数 |
 
 两格必须单列，因为它们最容易被简历写歪：
 
@@ -270,7 +270,7 @@ C-3 是清依赖。**最危险的是 C-2**：那些分支看起来是功能，�
 
 ## 五、最重要的技术短板（按「面试一枪打穿」的概率排序）
 
-### 短板 1（唯一致命，且换了形态）——评测有数，而数不分辨
+### 短板 1（2026-12-21 起不再致命；本节标题那句「唯一致命」是 2026-12-20 版的账，处置见本节末「追加」）——评测有数，而数不分辨
 
 上一版写的是「给不出数」。**今天不是了**：2026-12-19 三通退 0，staff 档 recall / hit / MRR / nDCG
 **四个全 1.0**，末节「没召回到哪些期望证据 = 无」。
@@ -285,6 +285,23 @@ C-3 是清依赖。**最危险的是 C-2**：那些分支看起来是功能，�
 **唯一的正解是把这张表换成一张分辨力表**：语料扩到千级块、加硬负例（同部门近似条款）、
 把 `CANDIDATE_WIDTH` 收到远小于库容、按 dense / sparse / +RRF / +rerank 四列消融。
 这一格不补，第三节的 L4 治理分一分都换算不成 AI 岗的 offer。
+
+**追加（2026-12-21，P8 第三轮 格 3~6）——这一格不再致命，欠的换成档位**：上面那四件事全部落地。
+语料 10 篇 / 56 块 → **51 篇 / 849 块**（新增的是同主题不同阈值的硬负例，16 道 staff 题逐题标
+`distractors`）；`CANDIDATE_WIDTH` 收到库容的 **5.9%**，且「覆盖率超过 25% 即判 `INCONCLUSIVE`」
+不再是一句「读之前记得看一眼」而是 `judge` 的分支——**它把本节上面那组全 1.0 当场判成无结论**；
+消融四列吃同一条查询向量、同一个窗口、同一个截断；身份从两档补到**三档**。第一组有分辨力的数：
+dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / **+真重排 0.9323**，硬负例命中 23 / 26 / 28 / 24。
+
+所以「面试官问 recall 多少」今天有第三句可答：不是 1.0（那是自爆），不是「给不出」（那与 README 冲突），
+而是「**在 51 篇制度语料、人工标注 16 题（含硬负例与拒答档）、候选窗覆盖库容 5.9% 的条件下**，
+四段链路各是多少——并且我知道同一组题在窗口盖过全库时四个数会同时变成 1.0」。
+最后那半句是这一格真正的证据：它证的是**知道指标什么时候不成立**，而不是分数本身。
+
+仍欠的三格要说清（都不是「数不好看」，是**档位**）：索引仍是 Milvus Lite + SQLite，真 standalone
+从未覆盖这张表；`--reranker bailian` 那一通跑在三档落地之前，所以「真重排 × 部分有权」零读数；
+带 coverage 的基线那一通未跑（要独占工作树）。逐格判据与被现量否证的句子在
+`docs/progress/p8-round3.md` 格 3~6，口径在 `.claude/rules/evaluation.md`。
 
 ### 短板 2——agent 档在产品面上是「可选但更差」
 
@@ -380,6 +397,8 @@ JD 原话点名「短期会话、长期记忆、摘要压缩」。近 6 轮回�
 | `resume/jd-match.md` 2.2 / 2.5 | 「`docs/QA.md` 那 12 条真实业务标注**一条都没接进评测**」 | **已假**。12 问现在是 `evaluation/policy_corpus.py:POLICY_CASES` 并驱动了那次真跑的 24 格。**连带**：根目录 `docs/QA.md` 已被用户删除、整个 `docs/data/` 被 `.gitignore` 排除，那句现在指向一个不存在的文件 |
 | `resume/interview-questions.md` 第 4 组 |  scripted 的答法是「给不出数」 | 已过期，要换成「有一组数，而它是回归哨兵不是分辨力证据，这是我登记的未在册债」——**这个答法比原答案更强**，但第 4 组今天还没改 |
 | `resume/project-roadmap.md` 阶段 1 任务 1 验收 | 「三个身份各一份」 | 只有两档（`staff` / `blind`），原因在册：那十篇语料没有可见范围这一维 |
+| ↑ 同上一条（2026-12-21 追加） | 「只有两档……原因在册：那十篇语料没有可见范围这一维」 | **两半都换形**：档位补齐（恒等那一通 `staff` / `partial` / `blind` 各 16 发，报告 VERDICT 明写「三档结构判据齐备」）；而**那句原因从一开始就是假的**——`PolicyDoc.owner_departments` 与 41 份自写正文都带那一维，真卡点是 `seed_world` 给每篇同一个 `owner_dept_id` 与同一个 `AclLevel.DEPARTMENT`。判据 `grep -c clerk src/kb/evaluation/policy_corpus.py` → **0**（第三档有意不进标注） |
+| 本文 2026-12-20 版 短板 1 | 「唯一的正解是把这张表换成一张分辨力表」 | **已照做**（2026-12-21，见短板 1 末「追加」）：51 篇 / 849 块 + `distractors` 十六格 + 覆盖率进 `judge` + 消融四列 + 三档身份。**但这一格换了形态而不是消失了**：欠的从「没有分辨力」变成「分辨力只在 Milvus Lite 上、真重排那一通只有两档、带 coverage 的基线未跑」——那是档位账不是构造账 |
 | `resume/project-roadmap.md` 任务 1 风险段 | 「当前约 20,281 字节 / 11 份」 | 现量：`docs/data` 12 份 / 23,024 字节；仓内可复现那份 `src/kb/evaluation/policies` 10 份 / 18,711 字节 |
 | 本文 2026-12-19 版 第一节 | 「28 枚端点 / 188 commits / 21 `.vue` + 40 `.ts` / 七面」 | 现量：31 枚（含在飞那枚）/ 232 commits / 23 `.vue` + 46 `.ts` / 八面 |
 | `docs/progress/p8-round1.md` 第 5 槽 | 「不含真重排（`reranker=None` ⇒ 恒等）」 | **代码是 `reranker=_IdentityReranker()`，不是 `None`**，且该类 docstring 明写不能传 `None`（会让 `rerank_unavailable` 渗进读数，把「重排坏了」读成基线特征）。三通退 0 这件事本身就否证了 `reranker=None` |

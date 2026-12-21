@@ -257,7 +257,8 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
 | CLI 冷启动（库里第一个 `super_admin` 从哪来） | 已真跑 | 替身级 collected **+69**：55 发在两份新文件（`tests/test_process_bootstrap.py` 30 + `tests/test_roster_seed.py` 25，判据 `grep -c '^def test_'` 两份相加），另 14 发加在存量两份（`test_roster_users.py` +7 / `test_roster_departments.py` +7）+ 真 MySQL 8.4 六发（含「引导完真登进来、再建出一枚 `kb_admin`」与并发停权那一格）；**非交互通路结构性跑不了**（口令只走 tty），所以那一格是人工核过两次而不是被闸覆盖 | `docs/progress/p7-round2.md`（步 D'） |
 | 知识库读写四枚（`POST\|GET /v1/knowledge-bases` 等） | 已真跑 | 替身级 + 真 MySQL 8.4 十发（**不经 HTTP**：真库那一档直调服务层与 ORM）；那一通把「撞键复核」一格读成产品发现，见台账「R9」那一组 | `docs/progress/p8-round1.md`（步 A、步 A-4，「知识库建档那十发的真 MySQL 读数」一节） |
 | 问答历史两枚读端（`GET /v1/qa-sessions` / `.../{id}/messages`） | 已真跑 | 替身级 + 真 MySQL 8.4（**不经 HTTP**：真库那一档直调服务层） | `docs/progress/p8-round1.md`（「问答历史读端的真 MySQL 读数」一节） |
-| 真嵌入 + 真语料的检索基线（第一组数字） | 已真跑 | 真百炼 embedding + 抄录集十篇，三通退 0 且后两通逐字相同；**索引仍是 Lite、重排仍是恒等的**（一次只换一个变量） | `docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」一节） |
+| 真嵌入 + 真语料的检索基线（第一组数字） | 已真跑 | **本行的读数自 2026-12-21 起是被取代的一侧**，读它必须连下面那行一起读。真百炼 embedding + 抄录集十篇，三通退 0 且后两通逐字相同；**索引仍是 Lite、重排仍是恒等的**（一次只换一个变量） | `docs/progress/p8-round1.md`（「真嵌入基线探针与第一组数字」一节） |
+| 分辨力表：真嵌入 + 51 篇 / 849 块 + 消融四列 + **三档身份** | 已真跑 | **取代上面那行**。「四指标全 1.0」被现量否证——那测的是窗口盖过 56 行库容（覆盖 89%），不是链路强。本组窗 50 / 索引 849 行 = **覆盖 5.9%**（超过 25% 即判 `INCONCLUSIVE`，这一格现在是 `judge` 的分支而不是「读之前看一眼」）。`--reranker bailian` 那一通：消融 recall dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / **+真重排 0.9323**，硬负例命中 23 / 26 / 28 / 24——**第一组四列不全为 1.0 的数**。恒等档另有一通并补出第三档：staff recall 0.8698、partial（部分有权，16 题里 12 题有可见期望）0.9583、blind 16 发仍恒 0 行。**两侧同限制**：索引仍是 Milvus Lite、真 standalone 那一档从未覆盖本表 | `docs/progress/p8-round3.md`（格 4、格 5） |
 | Agent 图在四样齐真栈上端到端 | 已真跑 | 真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策与生成同一把 key），六发全绿并与固定管线对跑 | `docs/progress/p8-round1.md`（「agent 链的真环境档」一节） |
 | 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已真跑 | 替身级 HTTP 档（同进程 ASGI + 内存库，75 格）**+ 真 MySQL 8.4 十七发**（不经 HTTP：服务层与 ORM 直调）。立项那条靶子量实了而且**更宽**——`utf8mb4_0900_ai_ci` 的折叠不止打在 `request_id` 的等值过滤上，也打在 `action` 过滤器上；同通另交出规矩 11 与 12 各一条库侧事实 | `docs/progress/p8-round2.md`（格 4-B、格 5-A、格 6） |
 | 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器 + 真进程栈那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7） |
@@ -291,6 +292,14 @@ P8 阶段 1 的验收不写「做完了」，写的是**别处能复跑的数**�
 每题期望哪几篇」仍是人手填的。**它证的是**：真向量通路翻得对、两档身份在同一座库上给出相反的下场
 （库侧独立核对：`acl_grant` 0 行而 `document_acl` 20 行 ⇒ 空集来自文档级物化而非任何一条显式授权）、
 以及这组数可复跑。口径在 `.claude/rules/evaluation.md`「真嵌入基线与替身级金标是两条链、两套数」。
+
+**而上面那张表从今天起是被否证的一侧**（`docs/progress/p8-round3.md` 格 4，2026-12-21）。
+它的四指标全 1.0 是**算术**：同一枚默认窗 `candidate_width=50` 打在 56 行索引上，等于把全库交回去
+再排一次。把语料扩到 51 篇 / 849 块之后，同一扇窗只覆盖 **5.9%**，第一组有分辨力的数是
+dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / **+真重排 0.9323**，身份档也从两档补到三档。
+原表**留着不删**——「一张曾经全满分的表在换窗口后塌下来」是本项目最该拿得出手的那类证据，
+而不是需要抹掉的记录。**取代它的那张表的口径、判据与逐格归因在 `docs/progress/p8-round3.md`
+格 4 与格 5**，一句话版住在上面「当前交付状态」那张表的「分辨力表」那一行。
 
 **二、Agent 图在真环境上跑通**（量具 `tests/test_agent_flow_server.py` 六发，四样前置齐备，`6 passed`）
 
