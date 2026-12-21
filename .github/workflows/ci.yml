@@ -1,0 +1,333 @@
+# 把已有的四道门禁搬到他人能读到的地方（P8 第二轮 格 8 之后的任务 3 后半）。
+#
+# **CI 不新增任何门禁**——这四道在本仓早已存在且由 `CLAUDE.md` / `docs/progress.md` 的口径引用：
+# `make lint` / `make type` / `make test` / `make frontend-build`。在这里加一道新闸等于把
+# 「本机主张」换成「CI 主张」而没人复核过新那道闸的判据；要加就另开一格先本机量。
+#
+# **README「测试与门禁」那节说的是五道，这里搬的是四道**，缺的两道不是漏了而是各有原因：
+# - `make fmt` 是 `ruff format`（**就地改写文件**），CI 里没有可提交的分支，跑它等于让流水线改代码；
+#   而它的只读形态今天没有 make 目标。本机预演的读数（2026-12-21）：
+#   `uv run ruff format --check src tests` → **退 1，17 份文件会被重排**（判据
+#   `grep -oE '^\s+--> [^:]+' | sort -u | wc -l`），而 `uv.lock` 钉的是 ruff **0.17.6**
+#   （`pyproject.toml` 只写 `ruff>=0.8`）——所以这 17 份里有多少是「版本漂移新判的」今天没量。
+#   把它当门搬上去 = 流水线红在一件与本轮无关的事上；整树 `make fmt` 又是一次独立裁决（会 churn
+#   十七份文件的 diff，且其中一份是本轮新建的）。两条都不在本格射程，登记在台账。
+# - `make test-cov` 的覆盖率**从来没有闸**（不带 `--cov-fail-under`，`pyproject.toml` 也没有
+#   覆盖率门禁），搬一个没有判据的数字上门禁，就是给「98%」发一个它没有的强制力。
+#
+# 第五道（`RUN_INTEGRATION=1` 那一族真库档）**不在 push / PR 上跑**，理由写在它自己的注释里。
+#
+# 为什么需要 `gate-teeth`：一条全绿的 workflow 只证明「跑通了」，不证明「跑红了会被发现」。
+# 那两者之间的差别就是「门禁」与「装饰」的差别——本仓有过一次实例：四道前端对拍闸全绿的同时，
+# `ChatPage.vue` 里那句「本界面没有历史读端」已经假了两天（文案不在任何闸的射程内）。
+# 所以这里常驻注入三处漂移，逐处断**它必须红**，且断的是「退出码恰为 1 且 `FAILED` 行点名那枚用例」
+# ——不是「非零」：收集错误也非零，而那条路径上压根没跑到断言（`tests/test_server_gate.py`
+# 的注释把 1 与 2 的区别钉成了事实）。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # 定时只为最后那道真库档（见它的 `if:`）：每周一次。挑一个非整点的分钟，
+  # 是为了不把本仓的读数挤在全网 `0 * * * *` 那一族里排队。
+  schedule:
+    - cron: '37 3 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  backend:
+    name: backend · lint + type + test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+
+      # 不用第三方 setup-uv action：本仓对「引入一个不受任何闸管的执行体」这一族是谨慎的
+      # （规矩 6 的「不得引入第二条 vendor 客户端」同一条理由，只是这里换成了 CI 侧）。
+      # pip 装的是同一个发行版，代价是没有上游那份缓存层，于是缓存自己写（下面那步）。
+      - name: 装 uv
+        run: python -m pip install --quiet --upgrade pip uv
+
+      - name: 依赖缓存
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/uv
+            .venv
+          key: uv-${{ runner.os }}-py3.13-${{ hashFiles('uv.lock') }}
+          restore-keys: uv-${{ runner.os }}-py3.13-
+
+      # **不是门禁而是读数**：`uv.lock` 里所有 wheel 的 URL 都指 mirrors.aliyun.com（判据
+      # `grep -o 'https://[A-Za-z0-9.-]\+/' uv.lock | sort | uniq -c` → 只有这一族），
+      # 而 runner 在美西。这一发把「拉不到 / 慢」这件事在**第一步**摊开，而不是让它长成
+      # `uv sync` 里一次 30 分钟的超时。它 `continue-on-error`：预检本身失败不该红掉一条流水线，
+      # 真判据是下面那发 `make sync`。
+      - name: 镜像可达性预检（读数，不判成败）
+        continue-on-error: true
+        run: |
+          url=$(grep -o 'https://mirrors\.aliyun\.com/pypi/[^"]*' uv.lock | head -1)
+          echo "探针 URL: ${url:0:80}…"
+          curl -sS -o /dev/null -r 0-2047 --max-time 20 \
+            -w 'range GET http=%{http_code} bytes=%{size_download} time=%{time_total}s\n' "$url" \
+            || echo "::warning::镜像在 runner 上不可达——uv sync 会走默认源或直接失败，看下一发的读数"
+
+      - name: 同步依赖（与本机同一条 make 目标）
+        run: make sync
+
+      - name: 读数：实际落地的包来自哪台源
+        # 环境改写 lock 的入库事实这件事必须留痕（规矩 10 的「不许静默」在 CI 侧的同族）：
+        # 若 `make sync` 因为镜像不通而走了别的源，这一发把源打出来，台账与日志都看得见。
+        run: uv pip list --format json | python3 -c "import sys,json;print('已装', len(json.load(sys.stdin)), '份')"
+
+      - run: make lint
+      - run: make type
+      - run: make test
+
+  frontend:
+    name: frontend · vue-tsc + vite build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      # 两条都是既有的 make 目标：`frontend-install` 走 package-lock.json，
+      # `frontend-build` 内含 vue-tsc 类型门（红即不出 dist）。
+      # 注意这道门禁**不在 `make test` 里**——这正是它过去只在单机上绿过的原因。
+      - run: make frontend-install
+      - run: make frontend-build
+
+  gate-teeth:
+    name: gate-teeth · 注入漂移，断它必须红
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # 只在别的门都绿时跑：红树上注入漂移量不出任何新东西（那发本来就红）。
+    needs: [backend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+
+      - name: 装 uv
+        run: python -m pip install --quiet --upgrade pip uv
+
+      - name: 同步依赖（只跑对拍那三份，无需前端产物）
+        run: make sync
+
+      - name: 三处漂移逐处验牙齿
+        run: |
+          set -uo pipefail
+
+          # 断言的形状：退出码**恰为 1**（0 = 没拦住，2 = 用法/收集错，5 = 没收集到用例）
+          # 且短摘要里出现点名的那枚用例。两件事缺一件都算这道闸没有牙齿。
+          assert_red () {
+            local target="$1" named="$2" label="$3"
+            local log=/tmp/teeth.log code
+            uv run pytest "$target" -q --no-cov >"$log" 2>&1
+            code=$?
+            if [ "$code" -ne 1 ]; then
+              # `${code}` 的花括号不是风格而是**可复现的坑**：本机预演第一通里，`$code，`
+              # （变量紧跟全角逗号）被整串当成变量名，配 `set -u` 直接 unbound variable 退出——
+              # 于是牙齿档自己红在一行日志文案上，而不是红在闸上。2026-12-21 现量到方向与我
+              # 原先的猜测**相反**：炸的是 **UTF-8 locale**（`LC_ALL=en_US.UTF-8` / `zh_CN.UTF-8` /
+              # 两枚都不设）而**不是** C/POSIX，量具是 macOS 自带的 `/bin/bash` 3.2.57：
+              # `LC_ALL=en_US.UTF-8 bash -c 'set -u; code=1; echo "$code，ok"'` → unbound，
+              # 同一句在 `LC_ALL=C` 下正常。runner 上是 bash 5.x，本机没有第二枚 bash 可对照，
+              # 所以「CI 会不会炸」这一格是未验项——而花括号让它在任何版本与任何 locale 下都不成立。
+              echo "::error::[$label] 注入漂移后退出码是 ${code}，期望恰为 1"
+              tail -40 "$log"
+              return 1
+            fi
+            if ! grep -q "FAILED .*${named}" "$log"; then
+              echo "::error::[$label] 红了，但 FAILED 行没点名 ${named}——拦下它的不是我们以为的那发"
+              grep '^FAILED' "$log" || tail -40 "$log"
+              return 1
+            fi
+            echo "[${label}] 退出码 1 且 FAILED 点名 ${named}"
+            return 0
+          }
+
+          drift () {
+            python3 - "$@" <<'PY'
+          import sys, pathlib
+          path, old, new = sys.argv[1], sys.argv[2], sys.argv[3]
+          p = pathlib.Path(path)
+          s = p.read_text(encoding="utf-8")
+          n = s.count(old)
+          # 锚点必须**恰好命中一次**：命中 0 次=漂移根本没注入（假绿），命中多次=改到了不该改的那格
+          # （假红）。两种都当场抛错，而不是让 assert_red 去解释一个没按计划变过的树。
+          if n != 1:
+              raise SystemExit(f"锚点在 {path} 里出现 {n} 次（期望 1）：{old!r}")
+          p.write_text(s.replace(old, new), encoding="utf-8")
+          PY
+          }
+
+          # 注入失败**必须算红**。本机预演量到的第一处缺陷就是这个形状：`drift … && { assert_red … }`
+          # 在锚点不唯一时短路，那一处既没注入也没跑，而 `failed` 仍是 0——「牙齿没咬到」与
+          # 「牙齿咬住了」在退出码上同形，正是这一档要防的假绿。写成 if/else 而不是链式。
+          probe () {
+            local file="$1" old="$2" new="$3" target="$4" named="$5" label="$6"
+            if ! drift "$file" "$old" "$new"; then
+              echo "::error::[$label] 漂移没注入成功，这一处压根没跑到断言"
+              return 1
+            fi
+            assert_red "$target" "$named" "$label"
+          }
+
+          failed=0
+
+          # ① 文档↔路由树：把运维快照那一枚端点的小节标题改名。锚点**带换行**是因为
+          # 不带时命中有 3 处（另有两处是散文里按规矩 25 的「小节名」指针写的同一串）——
+          # 门禁只把**行首** `### ` 当标题，所以换行界定才是标题。
+          probe docs/api.md $'\n### GET /v1/ops/metrics\n' $'\n### GET /v1/ops/metrics-removed\n' \
+            tests/test_api_docs.py::test_every_registered_endpoint_is_documented_and_no_doc_is_orphaned \
+            'test_every_registered_endpoint_is_documented_and_no_doc_is_orphaned' \
+            'docs/api.md 少了那一节' || failed=1
+          git checkout -- docs/api.md
+
+          # ② 前端↔后端值集：把一枚成员键改名（**改键而不是改中文话术**——那一闸比的是键集与
+          # 后端枚举成员，改话术它照绿；这正是「闸的射程」与「人以为的射程」最容易分叉的一格）。
+          probe frontend/src/shared/labels.ts "  rejected: '被拒绝'," "  rejectedRenamed: '被拒绝'," \
+            "tests/test_frontend_values_contract.py::test_each_label_pool_equals_the_backend_value_set[JOB_STATUS_LABELS]" \
+            'test_each_label_pool_equals_the_backend_value_set\[JOB_STATUS_LABELS\]' \
+            'labels.ts 少一档成员' || failed=1
+          git checkout -- frontend/src/shared/labels.ts
+
+          # ③ 403 话术：逐字重抄是约定，那发对拍是它的闸。改源码里那句话，测试侧的抄本必须追不上。
+          probe src/kb/services/acl/guards.py \
+            '_NOT_OPS_READER_MESSAGE = "该用户无权查看运维指标"' \
+            '_NOT_OPS_READER_MESSAGE = "该用户无权查看运维指标。"' \
+            tests/test_api_ops_metrics.py::test_the_frozen_literals_still_match_the_source \
+            'test_the_frozen_literals_still_match_the_source' \
+            '拒人话术被改了一个字符' || failed=1
+          git checkout -- src/kb/services/acl/guards.py
+
+          # 还原必须可证：任何一处没回到 HEAD，后面那发就是在改过的树上跑。
+          git diff --quiet || { echo "::error::还原后工作树仍不干净"; git status --short; exit 1; }
+
+          exit "$failed"
+
+  # **不在 push / PR 上跑**（用户裁定：定时 + 手动）。三个理由，逐条都是本仓的形状而不是通用洁癖：
+  # 1. 它要**建库**（`kb_ci`），而「新建库要用户明说」是 `CLAUDE.md` 在册那条——在 GitHub 托管的
+  #    一次性容器里建是安全的（跑完即弃、碰不到任何人的主栈），但把它挂到每个 PR 上
+  #    就等于把「谁都能建库」变成默认动作，而那条规矩的兑现方是用户而不是流水线。
+  # 2. 21 枚 `*_mysql.py` 历史上是**对着本机那台库、某个具体版本、某个 tenant 号段**写的，
+  #    任何一处环境差都会红在前提上；让它阻断 PR，代价是「CI 红了所以先放宽断言」这种压力。
+  #    **放宽断言不在选项里**，所以这一档先只做定时读数。
+  # 3. 它**显式不传** `MILVUS_URI` / RustFS / 百炼 key，且**不跑** `*_server.py` 那一族——
+  #    那四样凑齐才是整链前置（`tests/server_gate.py` 的名单），造假前置会让那道闸红得没有信息量。
+  #
+  # 本机预跑的读数（2026-12-21）：同一族 21 枚 `tests/test_*_mysql.py` 跑在主栈既有 scratch 库
+  # `kb_p7r3` 上是 **160 passed / 1 skipped / 84.50s / 退 0**。**但那一通跑在一枚有历史状态的库上**，
+  # 而这一档跑在 `alembic upgrade head` 之后的**空库**上——前置不同，所以本机那通**不构成** CI 这通的
+  # 证据。空库那一档今天零读数（本地不建库是硬约束），首通若红就按「红即读数」记进台账，
+  # **不改断言换绿**。
+  integration-mysql:
+    name: integration · 真 MySQL 8.4 档（定时 / 手动）
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # 只给 MySQL 那一族。`MILVUS_URI` / RustFS / 百炼 key **刻意不出现**在这里：
+      # 那些用例的前置是「四样齐」，缺一样它们自己会 skip——skip 会被 `-rs` 打出来，
+      # 而不是被一个假的 `MILVUS_URI` 换成一次真失败。
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: kb
+      MYSQL_DATABASE: kb_ci
+      RUN_INTEGRATION: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      # 不用 `services:` 块：那要求 `secrets.` 里预先配好两枚口令，而「面试官 clone 后能否复现」
+      # 这一格上，需要去仓库设置里填密钥就等于没填。这里改成 job 内起一次性容器 + 现生成口令：
+      # 仓内不出现任何口令字面值（规矩「不在源代码硬编码密钥」的形状，即使它保护的是跑完即弃的库），
+      # 且服务端参数是**我们自己写的**——`utf8mb4_0900_ai_ci` 是那一族用例的前提断言之一，
+      # 交给 services 块的默认值去赌，就是在赌 CI 那台库和本机那台同名同序。
+      - name: 起一次性 MySQL 8.4（口令现生成，不落仓）
+        run: |
+          pw=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+          echo "MYSQL_PASSWORD=${pw}" >> "$GITHUB_ENV"
+          docker run -d --name ci-mysql \
+            -e MYSQL_ROOT_PASSWORD="${pw}" \
+            -e MYSQL_DATABASE=kb_ci -e MYSQL_USER=kb -e MYSQL_PASSWORD="${pw}" \
+            -p 3306:3306 mysql:8.4 \
+            --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+          for i in $(seq 1 60); do
+            if docker exec ci-mysql mysqladmin ping -h 127.0.0.1 -uroot -p"${pw}" --silent; then
+              echo "第 ${i} 次探测通过"; exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::MySQL 60 次探测内没起来"
+          docker logs --tail 60 ci-mysql
+          exit 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+
+      - name: 装 uv
+        run: python -m pip install --quiet --upgrade pip uv
+
+      - name: 同步依赖
+        run: make sync
+
+      - name: 读数：这座库真的是什么形状
+        # 那一族用例把四条会话前提钉成了断言（`tests/test_api_ops_metrics_mysql.py` 的 S1），
+        # 所以真不成立会红在用例上。这一发只是让**红之前**日志里就有一行可读的形状。
+        run: |
+          docker exec ci-mysql mysql -uroot -p"${MYSQL_PASSWORD}" -N -e \
+            "select version(), @@collation_database, @@transaction_isolation, @@sql_mode"
+
+      - name: 升到 head 并核对版本（读的是 alembic_version 那一列，不是「落后 N 枚」）
+        run: |
+          make migrate
+          uv run python -c "
+          from sqlalchemy import create_engine, text
+          from kb.core.config import get_settings
+          with create_engine(get_settings().mysql_sync_dsn).connect() as c:
+              print('alembic_version =', c.execute(text('select version_num from alembic_version')).scalar())
+              print('server =', c.execute(text('select version()')).scalar())
+              print('isolation =', c.execute(text('select @@transaction_isolation')).scalar())
+              print('collation =', c.execute(text('select @@collation_database')).scalar())
+          "
+
+      # `-rs` 是这条 job 的**正文**：skip 在本仓是静默的（规矩 24），不带它一通「全绿」
+      # 可能只是「全跳过」——passed 数才是结论，而这一档第一次跑时尤其要看清 skip 落在哪。
+      - name: 真 MySQL 档
+        run: uv run pytest tests/test_*_mysql.py -q --no-cov -rs
+
+      - name: 拆掉一次性容器
+        # 托管 runner 本身就是跑完即弃的，这一发不是防泄漏而是**让失败可查**：
+        # 用例红的时候把库里的残留行数打出来（本仓那一族「不信 rowcount、回读再判定」的同族纪律），
+        # 顺手证明 teardown 之后没有留下没清理的租户号段。
+        if: always()
+        run: |
+          docker exec ci-mysql mysql -uroot -p"${MYSQL_PASSWORD}" -N -e \
+            "select table_name, table_rows from information_schema.tables where table_schema='kb_ci' order by table_name" \
+            | head -30 || true
+          docker rm -f ci-mysql >/dev/null
