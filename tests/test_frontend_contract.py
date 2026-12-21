@@ -20,11 +20,11 @@ import ast
 import re
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Final, get_args
 
 import pytest
 
-from kb.api import stream
+from kb.api import chat, stream
 from kb.db.models import enums as db_enums
 from kb.services.acl import grants
 from kb.services.generation import outcome
@@ -119,6 +119,11 @@ PYTHON_TRUTH: Final[dict[str, frozenset[str]]] = {
     "SEARCH_DEGRADED_REASONS": _values(query.DegradedReason),
     "RANK_SOURCES": _values(query.RankSource),
     "SSE_FRAME_NAMES": stream.FRAME_NAMES,
+    # 问答档位。真值源是 `api/chat.py:ChatMode`，一枚 `Literal` 而不是枚举——它与上一条同属
+    # 「非 Enum 真值源」，因此**不进** `_truth_classes()`：那张表只服务
+    # 「`db/models/enums.py` 每族要么镜像要么声明不消费」，而 `ChatMode` 根本不住在那份文件里。
+    # 用 `get_args` 现量而不抄 `('fixed', 'agent')`：抄一份就是把本闸要挡的第二真值源写进判据。
+    "CHAT_MODES": frozenset(get_args(chat.ChatMode)),
 }
 
 #: 后端有、界面今天**不消费**的枚举族。空着的含义是「界面无需认识这些值」，

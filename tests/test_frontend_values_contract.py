@@ -3,10 +3,14 @@
 `tests/test_frontend_contract.py` 读的是 `api/enums.ts` 的枚举契约块，因此它只证「镜像抄对了」。
 界面里还有第二族抄件，它们不在那份文件里，对第一道闸完全隐形：
 
-- `shared/labels.ts` 的十四张译名表（键是后端 value，值是中文话术）；
-- `features/jobs/jobTone.ts` 的四枚状态集合（配色分档）；
-- `shared/guards.ts`、`api/jobs.ts`、`main.ts` 里的三枚放行集 / 终态集 / 会话失效码集；
-- 三处 `switch` 与几处 `code === '...'` 的分派字面量。
+- `shared/labels.ts` 的译名表（键是后端 value，值是中文话术）；
+- `features/jobs/jobTone.ts` 的状态集合（配色分档）；
+- `shared/guards.ts`、`api/jobs.ts`、`main.ts` 里的放行集 / 终态集 / 会话失效码集；
+- 三处 `switch` 与几处 `code === '...'` 的分派字面量；
+- `sse/frameParser.ts` 声明的帧载荷 interface（每格键名都是后端字段的手抄）。
+
+**这些清单都不写枚数**：本文件第一版在第一条上写死过一个数，而它当天就已经比 `POOL_TRUTH`
+少几条——计数句没有任何闸读，加一张表就静默变旧（`CLAUDE.md` 规矩 25 的自指计数那一族）。
 
 **为什么这一族必须有一发闸**：`labels.ts` 的表声明成 `Readonly<Record<string, string>>` 而不是
 `Record<JobStatus, string>`，所以 TS **没有**穷尽性检查——少抄一档、多抄一档、键名打错一个字母，
@@ -28,19 +32,21 @@
 「键集对、值也合法，但某一档的中文话术写反了」不在射程内（那是 review 与真跑的事）；
 分派字面量按文件登记（见 `DISPATCH_TRUTH`），跨族顶替（把帧名写进错误码 `switch`）能过的
 只有恰好同名的那一格——`stream_aborted` 同时是 `RefusalReason` 的一档，这是已知重叠，不掩盖。
+帧载荷那一族（见 `FRAME_TRUTH`）只比对**键名集合**，不比对每格的类型与可空性，理由写在那张表下方。
 """
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
-from typing import Final
+from typing import Final, get_args
 
 import pytest
 
-from kb.api import stream
+from kb.api import chat, stream
 from kb.db.models import enums as db_enums
 from kb.services.acl import guards as acl_guards
 from kb.services.agent import outcome as agent_outcome
@@ -130,6 +136,9 @@ POOL_TRUTH: Final[dict[str, frozenset[str]]] = {
     "DEGRADED_CODE_LABELS": _values(outcome.GenerationCode),
     "DROP_REASON_LABELS": _values(citations.DropReason),
     "SEARCH_DEGRADED_LABELS": _values(query.DegradedReason),
+    # 问答档位的中文话术。真值源同样是 `api/chat.py:ChatMode`（一枚 `Literal`），
+    # 与枚举族不同源但同判据：表键集必须**等于**后端能下发的档位集。
+    "CHAT_MODE_LABELS": frozenset(get_args(chat.ChatMode)),
 }
 
 _POOL = re.compile(
@@ -403,7 +412,157 @@ def test_the_dispatch_registration_covers_every_dispatch_site() -> None:
         assert relative in found, f"{relative} 登记了分派，源里却已没有分派点"
 
 
+# --- 帧载荷 interface ----------------------------------------------------------
+
 _FRAMES = "sse/frameParser.ts"
+
+#: 载荷 interface 所在的文件就是上面那份。它们与 `KNOWN_FRAMES` 白名单不同族：帧名对不对由
+#: `_check_frames` 管，这里管的是**每一格字段名抄没抄对**。
+_INTERFACE = re.compile(
+    r"export interface (?P<name>[A-Za-z][A-Za-z0-9_]*) \{\n(?P<body>.*?)\n\}",
+    re.DOTALL,
+)
+#: 成员行：两空格缩进 + 名 + 可选的 `?` + 冒号 + 空格。注释行以 `/` 起、方法行名后是 `(`，
+#: 两者都进不来（`FrameSink` 因此即使被点名也只会读出零成员，见 `FRAME_TRUTH` 下方）。
+#: 那枚可空标记的写法是 `\?` **再跟一个量词**（`(?P<optional>\?)?`）——漏掉外层那个 `?` 就成了
+#: 「必须有一个字面问号」，于是一整族静默读出空集。`test_the_probe_reads_what_it_claims_to_read`
+#: 的「每一枚点名项都有成员」正是挡这一发的：本闸第一版就写丢了它。
+_IFACE_MEMBER = re.compile(r"^  (?P<key>[A-Za-z_][A-Za-z0-9_]*)(?P<optional>\?)?: ", re.MULTILINE)
+
+
+def _emitted_payload(frame: str) -> dict[str, object]:
+    """把 `encode_sse` 交回的那一帧拆成 dict——**读客户端真收到的键集**，不读函数签名。
+
+    为什么不按 `inspect.signature(stream.meta_frame)` 取形参名：那五枚形参恰好与函数体里
+    那五枚字典键同名，于是「签名对而拼装错」这一发会被判成绿。真值只能是发射器的产物。
+    拆法与 `frameParser.ts:parseBlock` 同一条规矩（取 `data:` 冒号后的内容，整行是一条 JSON）。
+    """
+    data_lines = [
+        line.removeprefix("data:") for line in frame.split("\n") if line.startswith("data:")
+    ]
+    assert len(data_lines) == 1, f"探针帧的 data 行不是一行：{data_lines}"
+    payload = json.loads(data_lines[0].lstrip())
+    assert isinstance(payload, dict), f"探针帧的 data 不是对象：{payload!r}"
+    return payload
+
+
+def _probe_done_frame() -> dict[str, object]:
+    """一发真的终帧。`role` 取 `MessageRole.ASSISTANT.value` 而不抄 `"assistant"`——
+    发射点的两枚身份列就叫这两个名字，抄字面量等于在本闸里放第二份真值（规矩 16 的同族）。
+    """
+    probe = outcome.AnswerOutcome(
+        content="探针正文",
+        citations=(
+            outcome.AnswerCitation(
+                number=1,
+                chunk_id=2,
+                document_id=3,
+                version_id=4,
+                ordinal=0,
+                title="探针来源",
+                kind="text",
+            ),
+        ),
+    )
+    return _emitted_payload(
+        stream.done_frame(
+            outcome=probe,
+            role=db_enums.MessageRole.ASSISTANT.value,
+            ordinal=0,
+        )
+    )
+
+
+def _frame_truths() -> dict[str, frozenset[str]]:
+    done = _probe_done_frame()
+    citations = done["citations"]
+    assert isinstance(citations, list) and citations, "探针终帧没有引用行：Citation 那一族没得比对"
+    first = citations[0]
+    assert isinstance(first, dict), "探针终帧的引用项不是对象"
+    meta = _emitted_payload(
+        stream.meta_frame(
+            session_id=1,
+            message_id=2,
+            model="probe-model",
+            acl_version=3,
+            # 档位串取自后端常量而不是字面量：它同时是本闸 `CHAT_MODES` 那一条的真值源。
+            chain=chat.CHAT_MODE_FIXED,
+        )
+    )
+    error = _emitted_payload(stream.error_frame(ValueError("探针")))
+    return {
+        "MetaFrame": frozenset(meta),
+        "DoneFrame": frozenset(done),
+        "Citation": frozenset(first),
+        "StreamErrorFrame": frozenset(error),
+    }
+
+
+#: 界面声明的帧载荷 → 发射器此刻真正交出的键集（**导入期现量**，不抄清单）。
+#: 为什么这一族必须钉：`vue-tsc` 只按 interface 校验**读写点**，而界面读
+#: `answer.meta.chain` 之前先要有人把它写进 interface——少抄一格时 TS 侧的症状是
+#: 「那个属性不存在」，可**多一格、错一格**（后端换名而界面留旧名）在界面不读它时全绿，
+#: 读了它则恒 `undefined`，画出来是一格空白而不是错误。
+#: 已知盲区（明登记）：本族只比对**键名集合**，不比对每格的类型与可空性。现量到一处这类差异：
+#: `AnswerOutcome.requested_model` 与 `model` 在默认值上是空串 / `None`，`column_values()`
+#: 因此**可能**交出 `null`，而 `frameParser.ts` 把两格都声明成非空的 `string`。
+#: 生产路径今天到底会不会交出 `null` 没量过（那要看 `answer()` 有没有把链首填上），
+#: 故登记不修；把可空性一起钉进本族属独立一格。
+FRAME_TRUTH: Final[dict[str, frozenset[str]]] = _frame_truths()
+
+#: 载荷之外、界面上仍然声明的 interface。`FrameSink` 是**我们自己的回调面**，
+#: 后端没有任何东西与它对拍，所以它不进 `FRAME_TRUTH` 而不是漏了。
+FRAME_INTERFACES_NOT_PINNED: Final[frozenset[str]] = frozenset({"FrameSink"})
+
+
+def _frame_interfaces(source: str) -> dict[str, list[str]]:
+    """interface 名 → 成员键序列（保留次序，重复由另一发判）。"""
+    return {
+        match.group("name"): [key for key, _optional in _IFACE_MEMBER.findall(match.group("body"))]
+        for match in _INTERFACE.finditer(source)
+    }
+
+
+def _check_frame_keys(source: str, name: str) -> None:
+    """界面声明的键集**等于**发射器交出的键集。"""
+    interfaces = _frame_interfaces(source)
+    assert name in interfaces, f"分帧器里已没有 `export interface {name}`——改名就同批改登记表"
+    keys = set(interfaces[name])
+    truth = FRAME_TRUTH[name]
+
+    assert keys == truth, (
+        f"{name} 与后端帧形不再同集：界面独有 {sorted(keys - truth)}，"
+        f"后端独有 {sorted(truth - keys)}"
+    )
+
+
+@pytest.mark.parametrize("name", sorted(FRAME_TRUTH))
+def test_each_declared_frame_interface_is_the_emitted_key_set(name: str) -> None:
+    _check_frame_keys(_read(_FRAMES), name)
+
+
+def _check_frame_registration(source: str) -> None:
+    """双向完整性（与译名表、状态集合同判据）：新声明一枚 interface 而未点名，当场红。"""
+    found = set(_frame_interfaces(source))
+
+    assert found == set(FRAME_TRUTH) | FRAME_INTERFACES_NOT_PINNED, (
+        f"未登记：{sorted(found - set(FRAME_TRUTH) - FRAME_INTERFACES_NOT_PINNED)}；"
+        f"已消失：{sorted((set(FRAME_TRUTH) | FRAME_INTERFACES_NOT_PINNED) - found)}"
+    )
+
+
+def test_the_frame_registration_covers_every_declared_interface() -> None:
+    _check_frame_registration(_read(_FRAMES))
+
+
+def test_no_frame_interface_declares_the_same_key_twice() -> None:
+    """同名两格不报错，只让后一份静默顶掉前一份（与译名表那发同判据）。"""
+    for name, keys in _frame_interfaces(_read(_FRAMES)).items():
+        duplicates = {key for key in keys if keys.count(key) > 1}
+        assert not duplicates, f"{name} 里 {sorted(duplicates)} 出现了不止一次"
+
+
+# --- 分帧器管了几种帧 ----------------------------------------------------------
 
 
 def _handled_frames(source: str) -> set[str]:
@@ -454,10 +613,15 @@ def test_the_named_handler_codes_are_still_literals_in_src() -> None:
 
 
 def test_the_probe_reads_what_it_claims_to_read() -> None:
-    """防「判据自己坏掉」：本闸的三族解析器都必须在现树上读到非空结果。
+    """防「判据自己坏掉」：本闸的解析器都必须在现树上读到非空结果。
 
     空集会让上面每一条**恒真**（`⊆` 对空集成立、集合相等对两个空集成立），
     于是整道闸从对拍退化成什么都不断言，而摘要照旧全绿。
+
+    **帧载荷那一族另立一发**（`test_the_frame_probe_reads_what_it_claims_to_read`）：
+    本发是「第一个失败的 assert 就终止」的形状，而 RED 期译名表那一条必然先红——
+    把帧族的非空判定并进来，它会在整段实现落地前**永远读不到**，
+    于是这一格在最需要它的时候（判据刚写完、还没人验过）恰好是瞎的。
     """
     pools = _pools(_read(_LABELS))
     # 这里**不钉枚数**：写死一个「14」会让下一次正常加表变成修一个不相关的常数，
@@ -478,6 +642,24 @@ def test_the_probe_reads_what_it_claims_to_read() -> None:
         if values
     }
     assert seen == {"case", "code"}, f"分派形状读不到预期的两族：{sorted(seen)}"
+
+
+def test_the_frame_probe_reads_what_it_claims_to_read() -> None:
+    """帧载荷那一族同样不能是瞎的，且它必须**独立成发**。
+
+    `_INTERFACE` 若因缩进或大括号换行而一格读不到，
+    `test_each_declared_frame_interface_is_the_emitted_key_set` 会红在「interface 不在场」上，
+    但 `_check_frame_registration` 的「已消失」那一半会把它误读成「前端删了载荷」——
+    所以这里先证「读到的是全部声明，且每一枚点名项都有成员」。
+    """
+    interfaces = _frame_interfaces(_read(_FRAMES))
+    assert len(interfaces) == len(FRAME_TRUTH) + len(FRAME_INTERFACES_NOT_PINNED), (
+        f"分帧器里解析出的 interface 与两张名单的并不上：{sorted(interfaces)}"
+    )
+    for name in sorted(FRAME_TRUTH):
+        assert interfaces[name], f"{name} 一个成员都没读到：`_IFACE_MEMBER` 的缩进判据坏了"
+    # 真值侧也不能是空集——它由发射器现量，空集意味着 `encode_sse` 交回了空对象。
+    assert all(len(keys) > 0 for keys in FRAME_TRUTH.values()), "后端帧形读出空集"
 
 
 # --- 变异：证明这些断言有牙齿 ---------------------------------------------------
@@ -533,6 +715,21 @@ _MUTATIONS: Final[dict[str, tuple[str, str, str, Callable[[str], None]]]] = {
         "case 'ping':",
         "case 'pong':",
         lambda mutated: _check_frames(mutated),
+    ),
+    # 帧里摘掉一格：界面从此读 `undefined`，画出来是一格空白而不是一句报错。
+    # 这一枚锚点选的是**后端在发而界面没抄**那一族的原型（`MetaFrame` 曾整格漏掉 `chain`）。
+    "drop_a_frame_key": (
+        _FRAMES,
+        "  acl_version: number;\n",
+        "",
+        lambda mutated: _check_frame_keys(mutated, "MetaFrame"),
+    ),
+    # 新声明一枚载荷而不点名：完整性判定必须红（与 `unregistered_set` 同判据、不同族）。
+    "unregistered_frame": (
+        _FRAMES,
+        "export interface MetaFrame {",
+        "export interface BogusFrame {\n  zzz: string;\n}\n\nexport interface MetaFrame {",
+        lambda mutated: _check_frame_registration(mutated),
     ),
 }
 
