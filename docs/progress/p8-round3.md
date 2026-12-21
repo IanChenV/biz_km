@@ -1734,3 +1734,124 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
   **本册格 8 §4 那条「§9 的「可分享的绿链接」已兑现」**（一处真值，别在本格重抄一遍数字）。
   要拿到覆盖本批改动的 runner 读数，出路是开 PR（`pull_request` 那一支）或手动
   `workflow_dispatch`，两者都是用户动作。
+
+## 格 11 · 任务 2 的替身级半边：把三枚「钉住坏行为」的锚翻向，代价是量到「`meta` 的键集全仓没有任何闸在守」（2026-12-21，任务 2 实现步骤第 1 步的 RED 档・替身级）
+
+格 9 在**真栈**上把两处不对称量成 RED 而 `src/` 一字未动；本格把同一件事在**替身级**钉齐，
+所以本提交**仍然零 `src/`**。它兑现的正是格 9 §4 那条在册：「替身级三枚锚尚未翻向
+（`tests/test_api_agent.py` 的帧序格、历史缺席格、图无历史槽那格的结构锚）」。
+
+### 1. 交付清单（文件级，本提交一枚）
+
+- `tests/test_api_agent.py`（主战场，五枚 + 两处改口）：
+  - 模块 docstring 那句「**三处差异**」改成「**只剩一处**」，并写下为什么是翻向而不是删除
+    （删掉之后「做到」只剩行为用例的间接证据，行为用例红时红话指向「没收到 delta」，指不回字段表）。
+  - 翻向三枚：`test_the_agent_tier_emits_meta_and_done_with_zero_delta_frames` →
+    `test_the_agent_tier_streams_deltas_that_concatenate_to_the_answer_row`；
+    `test_the_agent_chain_never_sees_the_previous_turn` →
+    `test_the_agent_turn_carries_the_previous_turn_into_both_hops`；
+    `test_the_graph_has_no_history_slot_so_the_claim_is_structural_not_a_choice` →
+    `test_the_graph_now_carries_a_history_slot_and_a_delta_slot`。
+  - 新增两枚：`test_the_meta_frame_names_the_chain_that_actually_ran`（两档各一通、
+    键集**恰等于**五枚、取值取常量 `CHAT_MODE_FIXED` / `CHAT_MODE_AGENT` 而非字面串）与
+    `test_the_agent_run_reads_history_with_the_existing_reader_and_the_existing_delta_sink`
+    （AST：`_run_agent` 体内 `recent_turns` 与 `_delta_sink` **各恰好一处** + `_run_agent` 收
+    `session_id`/`ordinal` 且分派点按关键字递入）。
+  - `test_a_failure_on_the_answer_row_takes_the_audit_rows_with_it` 的帧序从「恰等于
+    `["meta","error"]`」改成「首 `meta`、末 `error`、delta ≥1」，顺带把**已吐出的正文收不回去**
+    钉进去（固定档一直如此，agent 档从今天起也是）。
+  - `test_the_default_mode_never_reaches_the_decision_client` 的对照话术改口：分岔维度从**帧形**
+    换成 `hop_count` 与 `meta.chain`（与格 9 §3 第 5 条同向，那是它第二次在同一批文件里现量）。
+  - 新增私有量具 `_function_def`（按名字找函数体，不按位置——否则「在 `_generate` 前插一枚私有
+    函数」会让锚点读到不相干的身体）。
+- `tests/test_api_stream.py`：`test_meta_frame_carries_the_four_identity_keys` →
+  `..._five_keys_a_broken_stream_still_needs`，并写清 `chain` 为什么是**必填**而不是带默认值的
+  可选键（给默认值 ⇒ 漏传的调用点静默发一枚写死的链名，症状是把 agent 的读数归到固定管线上）。
+- `tests/test_api_chat.py`：`test_the_stream_starts_with_meta_carrying_both_ids` 的键集加第五枚；
+  **取值不在这里钉**，按「路径 + 测试函数名」指回 agent 那一发，避免同一个事实两处真值源；
+  模块 docstring 那句「`meta` 的四键」改五键。
+- `tests/test_api_agent_breaker.py`：两处 `names(...) == ["meta", "done"]` 换成新增的
+  `_assert_ran_to_completion`（只判首尾与「无 `error`」）。
+- `tests/test_api_agent_mysql.py`：两处同族帧序断言放宽成首尾（真库那一族的承重格是「另一根连接
+  读得到那五行」与「审计随答案回滚」，不是 delta 枚数）。
+- **明确不动**：`tests/test_agent_flow_server.py`（格 9 已在真栈侧翻过；它第 687 行那枚
+  `("meta", "done")` 钉的是**话术类拒答**那一发，恒零 delta 是 `rules/generation.md` 那条不变式，
+  接线后仍为真——留着它比翻向更有价值，它是两档共同成立的那条锚）；`src/` 全体；`frontend/` 全体。
+
+### 2. 判据与现量（每条都跑过）
+
+**树 = `f571270` + 未提交的五份 `tests/`**（规矩 24 最后一段：带日期的读数必须带上它跑在哪棵树上）。
+
+- 四文件范围，`uv run pytest tests/test_api_agent.py tests/test_api_stream.py \
+  tests/test_api_chat.py tests/test_api_agent_breaker.py -q --no-cov` →
+  **8 failed / 68 passed / 7.64s**（不带 `--cov`、四文件范围）。
+- 全库，`uv run pytest -q --no-cov` → **8 failed / 6831 passed / 32 skipped / 111 warnings / 296.17s**。
+  对账格 10 §4 那通基线（同一命令、不带 `--cov`、全库，跑在 `60ba867` 上 →
+  6837 passed / 32 skipped / 111 warnings）：本通总数 6831 + 8 = **6839 = 6837 + 2**，
+  差额逐字是「本格新增两枚用例」；**skipped 与 warnings 一字未动**；
+  **没有一枚既有用例被这次改动带红**（8 枚全是本提交新写或改写的）。
+- 八发红话逐条（全部落在被测物上，不在量具上）：
+  1. `agent 档整段答案只出现在 done 帧：['meta', 'done']`
+  2. `Extra items in the right set: 'chain'`（agent 文件那一发，固定在 `fixed_meta` 那一步）
+  3. `注入点没排在生成之后，「吐出去收不回」没证到：['meta', 'error']`
+  4. `assert ['system', 'human'] == ['system', 'human', 'ai', 'human']`
+  5. `assert 'history' in {AgentNodes 的字段表}`
+  6. `Counter({'build_agent_nodes': 1, ...})`，即 `calls["recent_turns"]` 得 **0**
+  7. `TypeError: meta_frame() got an unexpected keyword argument 'chain'`
+  8. 同 2，跑在固定档那一发上
+- 一条次序读数（第 4 发）：首轮那两枚**负对照**（决策侧 `["system","human"]`、生成侧
+  `["system","user"]`）排在红点**之前**且当场通过，所以「凭空造出一轮」那一族已被单独挡住，
+  红的是「第二轮没带历史」而不是「第一轮多带了东西」。两档消息类型不同（`.type` vs
+  `.role.value`）这件事在 RED 阶段就得写对，否则负对照会恒真。
+
+### 3. 本格写下又被现量否证 / 新量到的句子
+
+1. **「`meta` 的键集有 `test_api_docs.py` 在守」——没有。** 判据
+   `grep -n "stream\." tests/test_frontend_*.py` → 三处命中**全是 `stream.FRAME_NAMES`**；
+   `tests/test_api_docs.py` 的流式分支按它自己的注释明写「键集来源是 `event: done` 那一帧」。
+   所以 `meta` 帧加键改键**六道闸全绿**，本格那两枚「恰等于五枚」是全仓唯一守卫——
+   而它在今天之前压根不存在（原锚只有固定档那一发断过四键）。写成在册欠账而不是顺手补完：
+   `meta` 的对外形状不进机器对拍，属独立一格。
+2. **「前端那四道对拍闸会抓到 `MetaFrame` 少一个键」——不抓。** 本提交没动 `frontend/`，
+   全库仍 6831 passed。这是 `rules/web.md` 那句「四道闸全是读源码文本型」第一次在同一批改动上
+   给出**正对照**：它们拍帧名五只，不拍任何一帧的键集。
+3. **「三枚不对称锚翻完就齐了」——翻完是 5 枚改动 + 2 枚新增。** 路线图那句只点名三枚，
+   实际连带两处同族帧序断言（breaker 与 mysql 各两处）与两处键集断言（`test_api_stream.py`、
+   `test_api_chat.py`）。**判据**：`grep -rn '"meta", "done"' tests/` 翻向前列 6 处、翻完剩 **3 处**
+   （其中一处是本格新写的散文；真断言只剩 `test_api_chat.py` 与 `test_agent_flow_server.py`
+   各一枚拒答，两处都不该动）。
+4. **「把 delta 枚数留在 breaker 那一族更保险」——恰恰相反。** 那一族的承重判据是**网关计数**；
+   把帧序恰等于抄过去，就是给「agent 不发 delta」这个 bug 写第二处真值源（规矩 10 同族）。
+   处置是抽 `_assert_ran_to_completion` 只判首尾，理由写进它自己的 docstring。
+5. **「历史该在 `_generate` 里读一次、递给两条链」——本格刻意不钉这一格。** 那样会把
+   `_run_fixed` 的签名拖进射程（`test_the_dispatch_follows_the_mode_and_not_the_presence_of_the_parts`
+   里那枚假件 `fixed_only` 要跟着改），而 RED 阶段需要的只是「agent 侧用同一个 reader」。
+   所以 AST 锚写成「`_run_agent` 体内恰好一处」而**不是**「全模块恰好一处」——
+   两种接线都过，选哪种留给 GREEN，那是一格真裁决不是笔误。
+6. **「`_delta_sink` 只是固定管线那一格的本地便利件」——它同时是「回调永不抛」这条不变式的唯一
+   论证处。** 于是 agent 侧就地写 `lambda text: relay.offer(RelayDelta(text))` 是一格**行为断言全绿
+   而不变式射程被扩大**的坏法；本格把它钉成「`_run_agent` 体内 `_delta_sink` 恰好一处」。
+
+### 4. 未验 / 在册（别读成已验）
+
+- **八发全是替身级**：SQLite 文件库 + `SearchStub` + `StubEmbedder` + `AgenticChatStub`。
+  真 Milvus standalone、真上游、真浏览器三档零读数（规矩 24）。
+- **GREEN 未跑，真栈那一档本轮仍受阻**（逐字继承格 9 §4 第一条）：8010 与演示环境用户明令不碰，
+  且第五样前置（这条库上没有第二个常驻 worker）仍未收口。
+- **剥角标这一格刻意只钉生成侧**：`prompt.py` 的 `_strip_markers` 是私有件，剥离发生在
+  `build_prompt` 内部；决策侧要不要也剥是 GREEN 的一格裁决。本格**不**在决策侧断
+  「`[1]` 不在历史正文里」——那会强迫 `prompt.py` 导出第二枚公开件，而「决策那一跳看见旧角标」
+  的代价面今天零读数（决策侧的文本从不直接成为用户看到的正文：`complete()` 重新生成）。
+  反过来说：如果 GREEN 顺手剥了，本锚也不会红（那里断的是「发票原件」在其中）。
+- **种子历史进 `AgentState.messages` 的预算后果零读数**：`remove_oldest_round` 只摘工具往返，
+  摘不动种子历史，所以「喂历史之后 R7 那条超长 502 会不会重开」今天既没证也没否证。
+  它是 GREEN 要量的第一件事，且**不得为此新增 Settings 字段**（规矩 22，`.env.example` 对用户禁写）。
+- **一条本格新查出的 stale 散文，登记未改**：`tests/test_api_docs.py` 里那段解释「为什么流式
+  端点要单独一个 `stream` 旗标」的注释写着「把 `event: meta` 的**四个键**当成契约字段表」——
+  GREEN 落地后这句话为假。它不是断言（不影响任何红绿），按「假话句当场改」应随 GREEN 同批改，
+  不在 RED 提交里动（此刻它仍为真）。
+- **「`meta.chain` 的取值来源」刻意没有 AST 锚**：只钉行为（值等于档位常量）+ 键集恰等于五枚。
+  钉「它必须读 `turn.mode`」会过约束 GREEN——`_frames` 拿 `mode` 有两条合法通路（分派点递下来 /
+  在 `_frames` 里判），而这两条的区别不属于任务 2。
+- 296.17s 与 7.64s 都是现量，不是常数也不是身份（规矩 24）；两通的**范围**不同（全库 / 四文件），
+  所以 68 passed 与 6831 passed 不可互顶。

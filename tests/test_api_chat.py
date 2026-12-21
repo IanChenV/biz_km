@@ -494,7 +494,7 @@ def _status_error(cls: type[openai.APIStatusError], status: int) -> openai.APISt
 
 
 def test_the_stream_starts_with_meta_carrying_both_ids(tmp_path: Path) -> None:
-    """首帧是 `meta`，四键齐备，且 `session_id` 对得上库里那一行。
+    """首帧是 `meta`，五键齐备，且 `session_id` 对得上库里那一行。
 
     `message_id` 是**问题行**而不是答案行——这两行在断流之前只有前者存在，而这一帧的全部理由
     就是「断流的客户端还能把已收到的 delta 归上账」。按 role 取 id 而不是按位置取：位置假设
@@ -506,7 +506,11 @@ def test_the_stream_starts_with_meta_carrying_both_ids(tmp_path: Path) -> None:
 
         assert names(frames)[0] == "meta"
         meta = frame_of(frames, "meta")
-        assert set(meta) == {"session_id", "message_id", "model", "acl_version"}
+        # 第五键 `chain` 自 2026-12-21 起在场（`resume/project-roadmap.md` 四·任务 2 第 ③ 格）。
+        # 它的**取值**不在这里钉——那是「两档分得开」这件事，归
+        # `tests/test_api_agent.py::test_the_meta_frame_names_the_chain_that_actually_ran`
+        # （那里两档各跑一通）。这一发只管固定档的键集与两枚 id 的对账。
+        assert set(meta) == {"session_id", "message_id", "model", "acl_version", "chain"}
         assert meta["model"] == world.chain[0]
         assert isinstance(meta["acl_version"], int)
 

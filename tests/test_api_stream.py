@@ -123,14 +123,23 @@ def test_the_media_type_carries_no_charset_and_the_headers_turn_buffering_off() 
 # --- 2. 载荷契约 -------------------------------------------------------------
 
 
-def test_meta_frame_carries_the_four_identity_keys() -> None:
-    """首帧是断流之后唯一还能把已收到的 delta 归上账的东西，所以四个键一个都不能缺。"""
-    frame = meta_frame(session_id=7, message_id=8, model="qwen-plus", acl_version=12345)
+def test_meta_frame_carries_the_five_keys_a_broken_stream_still_needs() -> None:
+    """首帧是断流之后唯一还能把已收到的 delta 归上账的东西，所以五个键一个都不能缺。
+
+    第五键 `chain` 自 2026-12-21 起在场（`resume/project-roadmap.md` 四·任务 2 第 ③ 格）：
+    两档的**帧形不再分岔**（agent 档也发 delta），于是「这一段是谁答的」从此只由这一枚键说。
+    它是**必填**而不是带默认值的可选键：给了默认值，漏传的调用点会静默发出一枚写死的链名，
+    而链名错的症状是界面把 agent 的读数归到固定管线上——正是本仓最怕的那种假读数。
+    """
+    frame = meta_frame(
+        session_id=7, message_id=8, model="qwen-plus", acl_version=12345, chain="agent"
+    )
     assert _data_of(frame) == {
         "session_id": 7,
         "message_id": 8,
         "model": "qwen-plus",
         "acl_version": 12345,
+        "chain": "agent",
     }
 
 

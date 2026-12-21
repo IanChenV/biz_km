@@ -112,6 +112,20 @@ def _open_buckets(world: World) -> list[tuple[str, str]]:
     ]
 
 
+def _assert_ran_to_completion(frames: list[tuple[str, dict[str, Any]]]) -> None:
+    """只判「首帧是 `meta`、末帧是 `done`、全程没有 `error`」，**不判 delta 枚数**。
+
+    本格承重的是网关计数，帧形只是前置守卫（一次失败的问答会让计数看起来像「拦住了」）。
+    原先这里写的是 `names(frames) == ["meta", "done"]`——那是把「agent 档不发 delta」
+    当成事实抄了第二遍，而那条口径 2026-12-21 起已由 `tests/test_api_agent.py` 翻向。
+    枚数的真值源只能有一处：抄在这里，它只会随上游剧本的分块漂。
+    """
+    order = names(frames)
+    assert order[0] == "meta", order
+    assert order[-1] == "done", order
+    assert "error" not in order, order
+
+
 def _tool_codes_of(world: World, request_id: str, tool: str) -> tuple[list[str], int]:
     """那一发里该工具的审计行：`detail["codes"]` 与 `detail["elapsed_ms"]`。"""
     with world.factory() as session:
@@ -162,7 +176,7 @@ def test_a_tool_that_failed_in_an_earlier_request_is_refused_without_a_second_rp
         world.arm(0, 1)
 
         first = world.post(mode=CHAT_MODE_AGENT)
-        assert names(frames_of(first)) == ["meta", "done"]
+        _assert_ran_to_completion(frames_of(first))
         assert len(hits) == 1, "第一发没真打那次网关——跳闸的前提压根没建立"
         assert _open_buckets(world) == [(tool_target(_ORDER_TOOL), FAILURE_GROUP_TRANSPORT)]
 
@@ -170,7 +184,7 @@ def test_a_tool_that_failed_in_an_earlier_request_is_refused_without_a_second_rp
         hops = world.chat.decisions.hop_count
 
         second = world.post(mode=CHAT_MODE_AGENT)
-        assert names(frames_of(second)) == ["meta", "done"]
+        _assert_ran_to_completion(frames_of(second))
         assert len(hits) == 1, "第二发又捶了一次订单网关——breaker 没接上，或桶没跳闸"
         assert world.chat.decisions.hop_count > hops, "第二发没再走决策——那不是熔断而是提前收尾"
         assert len(world.index.calls) > index_calls, "同一发里 kb_search 也没发——那是短路不是熔断"
