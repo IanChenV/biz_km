@@ -243,7 +243,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 部分有权，`PARTIAL_IDENTITY = "clerk"` 只在探针侧，隐身住**世界**的 `SeededWorld.pair_groups`
 而不是标注的第二份真值源）。设计推理、判据读数与逐格被现量否证的句子在 `docs/progress/p8-round3.md`。
 **任务 1 的验收句今天兑现**（带日期、四列不全为 1.0、报告头写覆盖率、且覆盖三档而不是原要求的两档），
-**格 7（同日）交整轮收口**：真重排那一通补到三档（staff recall 0.9323 不变、`partial` 有证据 12 格、
+**格 7（2026-12-21）交整轮收口**：真重排那一通补到三档（staff recall 0.9323 不变、`partial` 有证据 12 格、
 隐身合计 12 而 `漏回` 与 `收权丢` 全 0，`## 消融四列` 与 staff 段与补档前**逐字相同**——对拍用的是
 同一把 awk，不是「看着一样」）；覆盖率基线三通跑在隔离工作树上（**首通带 4 发 RED，那个 97% 不是
 基线**；交付树上的数是 `6769 passed / 31 skipped / 167 warnings / TOTAL 17555 · 399 · 98%`）；
@@ -389,6 +389,12 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   含 `resume/` 那个飞猪设想）；③ **新包不在 agent 层 import 禁线的射程内**（那条 AST 闸按
   `_agent_modules()` 只 glob `services/agent/**`），所以「别在 MCP 层造第二套上游客户端」
   今天没有结构闸。口径与读数在 `rules/agent.md`「MCP 的 stdio 层」与 `docs/progress/p8-round2.md` 格 3。
+- **一枚现役凭据形状的文件曾在公开仓**：`docs/progress/测试用户.md`（`e71f0ff`，2026-12-19）自 P8 第一轮
+  起在册三轮未处置，2026-12-21 裁定「轮换 + `git rm`，不重写历史」后由本分支从树里摘掉。**代价写在明处**：
+  不重写历史 ⇒ 那串值在公开历史里**永久可读**，所以真正止血的只有**轮换**那一半，而它是用户动作、
+  **本仓至今没有任何读数证明它做过**。推公开仓的改动前先按判据现量那枚账号还在不在役（判据与三条
+  tracked 证据在 `docs/progress/p8-round3.md` 格 7 §2；同族第一次现量到「`git ls-files | grep` 对非 ASCII
+  路径是假阴性」——`core.quotepath` 会把它转义掉，加 `-c core.quotepath=false`）。
 - **死锁整族只写判据未量交错**——**别读成「死锁已排除」**。
 
 容器在册：主栈 `kb-mysql` 现有四枚业务库 `kb`（停在 `0001_initial`）/ `kb_p7r2` /
