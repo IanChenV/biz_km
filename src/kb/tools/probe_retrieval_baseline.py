@@ -14,6 +14,10 @@
    重排器仍是恒等的、四个算法常数仍留模块默认、`profile` 仍传 `None`。多换一样，
    「基线低」就有第二种解释，而那正是这一格最不该产出的东西。真 MySQL / 真 RustFS /
    真 Milvus standalone 那一档**不在这里**（整链的前置是另一族，见 `rules/evaluation.md`）。
+   **唯一被允许动的常数是候选窗**（`run_probe(config=…)`）：动它就是换了第二个变量，
+   所以它必须由 `dataclasses.replace(from_settings(settings), …)` 派生而不是裸构造
+   （裸的会把集合名与语义空间钉选一起换成默认值，症状是「每条用例都跑挂」而不是「你换了集合」），
+   且报告头要印出那一轮实际用掉的宽度——判定吃的那个数与那几十次 RPC 发的必须是同一个。
 2. **世界是一次性的，不碰任何既有库与既有集合**。SQLite 与 Lite 文件都落在临时目录里，
    探针因此永远碰不到 `./data/milvus_kb.db`；只有 `MILVUS_URI` 非空（真服务端）时才复用后端，
    且那时**必须**显式给一个集合名，并且那个集合**必须是空的**，否则拒绝启动（退 2）。
@@ -626,11 +630,16 @@ def read_case(
     case: EvalCase,
     *,
     identity: str,
+    config: RetrievalConfig | None = None,
 ) -> CaseReading:
     """一条用例一次检索，折成 `CaseReading`。异常进 `error` 而不外抛。
 
     外抛会让一条问句决定整轮的存亡；而「这一格跑挂了」与「这一格召不回」是两种读数，
     前者作废结论、后者是数据（判定表分开看它们）。
+
+    `config` 是**候选窗的显式覆盖**：留空走 `RetrievalConfig.from_settings`，即生产的默认排序口径。
+    评测收窄窗口时它必须一路传到这一次 RPC，而不是只改报告头上那个数——那两者相差一整档，
+    只有前者才是读数（`retrieval_baseline_read` 口径 6）。
     """
     common: dict[str, Any] = {
         "case_id": case.case_id,
@@ -640,6 +649,7 @@ def read_case(
         "forbidden": case.forbidden,
         "control": case.positive_control,
     }
+    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     try:
         result = retrieve_by_text(
             client,
@@ -650,7 +660,7 @@ def read_case(
             principal_view=principals_for_user(
                 session, tenant_id=world.tenant_id, user_id=world.asker_ids[identity]
             ),
-            config=RetrievalConfig.from_settings(settings),
+            config=cfg,
             # 档位不传 ⇒ 按全局默认发 RPC，与金标同一契约：评测口径不该由探针替每个库决定
             profile=None,
             reranker=_IdentityReranker(),
@@ -713,6 +723,7 @@ def run_probe(
     client: Any,
     transport: Any | None = None,
     docs: Sequence[PolicyDoc] | None = None,
+    config: RetrievalConfig | None = None,
 ) -> tuple[tuple[str, ...], Verdict]:
     """跑一整轮，交（报告行, 判定）。退出码由调用方从判定折出来。
 
@@ -720,10 +731,13 @@ def run_probe(
     开并传进来，**不在这里开第二个 Lite 客户端**——同一个进程里对同一个 Lite 文件建两个
     `MilvusClient` 的行为没有验过，而这一轮的结论要建在它上面。
     `docs` 让离线用例能喂一份自造语料跑判定表，不是给运维的后门。
+    `config` 是**候选窗那一档**：留空走全局口径，传值即评测档收窄。它同时喂给每一次检索与
+    `WorldFacts`，所以报告头上那个覆盖率与那几十次 RPC 用的是同一个数。
     """
     corpus = tuple(load_policy_docs() if docs is None else docs)
     if not corpus:
         raise ProbePrerequisiteError("语料为空——没有文档的世界测不了检索")
+    cfg = config if config is not None else RetrievalConfig.from_settings(settings)
     fingerprint = corpus_fingerprint(corpus)
     clock = datetime.now(UTC).replace(tzinfo=None)
 
@@ -755,6 +769,7 @@ def run_probe(
                         world,
                         case,
                         identity=identity_for_case(case.case_id),
+                        config=cfg,
                     )
                 )
         facts = _facts(
@@ -765,6 +780,7 @@ def run_probe(
             world=world,
             notes=notes,
             fingerprint=fingerprint,
+            candidate_width=cfg.candidate_width,
         )
         verdict = judge(rows, facts)
         labels = dict(world.pair_labels) if world is not None else {}
@@ -783,12 +799,17 @@ def _facts(
     world: SeededWorld | None,
     notes: Sequence[str],
     fingerprint: str,
+    candidate_width: int,
 ) -> WorldFacts:
     """把世界的账目折成 `WorldFacts`。
 
     `docs` 取**加载到的语料篇数**而不是种成功的版本数：世界没种成时 `WorldFacts` 仍然要能
     构造（它的 `docs >= 1` 说的是「这份报告在量哪套东西」），而 notes 已经会把这一轮判成
     `rejected`。把两件事混成一格会让「没种成」变成构造期异常，交不出一份能贴进台账的报告。
+
+    `candidate_width` 由调用方从**这一轮真的传下去的那份 config** 里取，不在这里重算
+    `RetrievalConfig.from_settings`：评测档收窄窗口时，报告头上那个数必须是检索实际吃掉的宽度，
+    重新从 settings 推一遍会让「覆盖 6%」这行字与那次 RPC 无关——而它是唯一的分辨力前置判据。
     """
     backend = BACKEND_LITE if settings.use_milvus_lite else BACKEND_SERVER
     return WorldFacts(
@@ -800,6 +821,7 @@ def _facts(
         docs=len(corpus),
         chunks=0 if world is None else world.db_chunks,
         indexed_rows=0 if world is None else world.indexed_rows,
+        candidate_width=candidate_width,
         declared_cases=len(dataset.cases) if dataset is not None else len(POLICY_BLUEPRINTS),
         indexable_pairs=frozenset() if world is None else frozenset(world.resolver.values()),
         corpus_sha=fingerprint,

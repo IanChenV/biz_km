@@ -5,7 +5,7 @@
 出去」，而在「把这次拿到的数读成了什么」。所以判据必须能在离线状态下逐格钉死——一个只有触网路径
 才走到、因此一辈子没有测试覆盖的判定表，等于把结论建立在没测过的水泥上。
 
-五条会写错的口径：
+六条会写错的口径：
 
 1. **指标在**本模块**算，不在入口算**。入口交的是 `(document_id, version_id)` 序列与期望集，
    四个数在这里出。若指标在入口算完再传进来，本模块的测试就只是在断言「入口传来的数被原样打印」，
@@ -22,6 +22,11 @@
    正是这一格要产出的句子，把它读成失败就会诱导人把断言改成实际值。
 5. **报告里不出现凭据、不出现正文**。只出坐标、计数、指标、指纹。上游原文与 key 一律不进
    （拒绝理由由入口拼成短串再传进来，本模块只负责排版）。
+6. **窗口盖住库时这张表不再是证据**（`INCONCLUSIVE_COVERAGE_MAX`）。候选窗宽到接近库容，
+   「期望证据进不了候选集」这件事在算术上就不可能发生了，于是 recall 与 hit 恒为满分——那四个
+   1.0 是**窗口的读数而不是链子的读数**。这一支排在逐用例各支之前：它决定的不是哪一格低，
+   而是整张表还算不算数。而它只看窗口占库容的比例，不看那四个数本身——「数很漂亮」与
+   「数是怎么来的」是两件事，只报前者就会让后者永远没有读数。
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from types import MappingProxyType
 from ..evaluation import hit_at_k, ndcg_at_k, recall_at_k, reciprocal_rank
 
 __all__ = [
+    "INCONCLUSIVE_COVERAGE_MAX",
     "METRIC_KEYS",
     "ROUND_DIGITS",
     "TIERS",
@@ -64,6 +70,15 @@ METRIC_KEYS: tuple[str, ...] = ("recall", "hit", "mrr", "ndcg")
 #: 与替身级金标同一截位：nDCG 是浮点求和，末位随索引返回次序抖动；截四位既能区分
 #: 「少命中一块」（量级 0.1），又不会让基线每天漂一次。
 ROUND_DIGITS = 4
+
+#: 候选窗占库容的比例超过它，这一轮就判 `inconclusive`（口径 6）。
+#:
+#: **它刻意不等于「目标带宽」**：想跑的窗口是库容的 5%~10%（路线图那条），而闸设在 25%。
+#: 两者合成一个数会让这条闸变成目标的重述——它只能回答「跑没跑在计划上」，回答不了
+#: 「这组数还构不构成证据」。25% 的含义是「四分之一的库每次都能被拿到」：到那一步，
+#: 期望证据进不了候选集的机会已经薄到分不出链子好坏。10% 与 25% 之间那些轮次仍然交数，
+#: 只是报告会写明它没跑在最紧的那一档上。
+INCONCLUSIVE_COVERAGE_MAX = 0.25
 
 
 class Outcome(StrEnum):
@@ -239,6 +254,9 @@ class WorldFacts:
     docs: int
     chunks: int
     indexed_rows: int
+    #: 这一轮**实际用掉的**候选窗宽度，不是模块常量：评测档可以显式收窄它，而判定要读的是
+    #: 跑出来的那一档。必填没有默认值——有默认就等于「忘了传」能悄悄算出一个漂亮的覆盖率。
+    candidate_width: int
     declared_cases: int
     indexable_pairs: frozenset[tuple[int, int]]
     corpus_sha: str
@@ -255,6 +273,7 @@ class WorldFacts:
         )
         for name in ("docs", "chunks", "indexed_rows", "declared_cases"):
             _counts(name, getattr(self, name))
+        _counts("candidate_width", self.candidate_width, minimum=1)
         if self.docs < 1:
             raise ValueError("docs 至少为 1：没有文档的世界测不了检索")
         object.__setattr__(
@@ -265,6 +284,16 @@ class WorldFacts:
             "rejections",
             tuple(str(item).strip() for item in self.rejections if str(item).strip()),
         )
+
+    @property
+    def coverage_ratio(self) -> float:
+        """这一轮的候选窗占库容多少——**分辨力前置的输入**，也是报告头的字段（口径 6）。
+
+        分母取 `indexed_rows` 而不是 `chunks`：窗口是从**索引**里捞行的，两侧不等时（那另有
+        一支）拿块数算会把「索引缺行」洗成「窗口收得够窄」。上限封在 1.0：窗比库宽的时候
+        每次都是整库在手，166% 这种数没有可读的含义，而它要翻的那一档与 100% 是同一档。
+        """
+        return min(self.candidate_width / max(self.indexed_rows, 1), 1.0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +417,16 @@ def judge(rows: Sequence[CaseReading], facts: WorldFacts) -> Verdict:
             "两侧不同，任何一格的读数都可能建立在缺行上"
         )
 
+    # 分辨力前置（口径 6）。排在世界自洽之后：先确认库是那个库，再确认量具够不够窄。
+    # 用「严格大于」而不是「大于等于」：边界本身要能被钉住，两边含住会让阈值一动就双红。
+    if facts.coverage_ratio > INCONCLUSIVE_COVERAGE_MAX:
+        reasons.append(
+            f"候选窗 {facts.candidate_width} / 索引 {facts.indexed_rows} 行 = 覆盖 "
+            f"{facts.coverage_ratio:.1%}，超过分辨力上限 {INCONCLUSIVE_COVERAGE_MAX:.0%}——"
+            "窗口几乎每次都能把期望证据捞进来，这组的 recall 与 hit 是窗口的读数而不是链子的读数，"
+            "要它构成证据得先把宽度收窄到库容的 5%~10%"
+        )
+
     staff = [row for row in rows if row.tier == TIER_STAFF and not row.error]
     blind = [row for row in rows if row.tier == TIER_BLIND and not row.error]
     if not staff:
@@ -478,6 +517,10 @@ def report_lines(
         f"- 后端：{facts.backend}，集合 `{facts.collection}`",
         f"- 嵌入：模型 `{facts.embedding_model}`，维度 {facts.embedding_dim}",
         f"- 语料：{facts.docs} 篇 / 落库 {facts.chunks} 块 / 索引回读 {facts.indexed_rows} 行",
+        (
+            f"- 分辨力：候选窗 {facts.candidate_width} / 索引 {facts.indexed_rows} 行 = "
+            f"覆盖 {facts.coverage_ratio:.1%}（判据上限 {INCONCLUSIVE_COVERAGE_MAX:.0%}）"
+        ),
         f"- 指纹：语料 `{facts.corpus_sha[:12]}`，数据集 `{facts.dataset_sha[:12]}`",
         "",
         f"## VERDICT：{verdict.outcome.value.upper()}",

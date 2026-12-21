@@ -32,11 +32,13 @@ from kb.evaluation.policy_corpus import (
     POLICY_STAFF_BLUEPRINTS,
 )
 from kb.services.retrieval import RetrievalResult
+from kb.services.retrieval.config import CANDIDATE_WIDTH, HNSW_EF_SEARCH, RetrievalConfig
 from kb.services.retrieval.query import DegradedReason, RetrievedChunk
 from kb.services.storage import ObjectNotFoundError
 from kb.services.storage.s3 import ObjectStorage
 from kb.tools.probe_retrieval_baseline import ProbePrerequisiteError, failure_note, status_of
 from kb.tools.retrieval_baseline_read import (
+    INCONCLUSIVE_COVERAGE_MAX,
     TIER_BLIND,
     TIER_STAFF,
     CaseReading,
@@ -55,6 +57,35 @@ from stubs import EmbeddingsClientStub
 #: 泄漏哨兵：任何报告行、任何 `error` 尾巴里出现它，就说明有人把 `str(exc)` 抄进了结论。
 _SENTINEL = "sk-SHOULD-NEVER-APPEAR-0123456789"
 
+#: 分辨力带内的一档窗口（真跑通是 56 行 ⇒ 覆盖 10.7%）。只动宽度，**不动 `hnsw_ef_search`**：
+#: 索引扫 64 拿 6 是「窗口收窄」的本意，把 ef 一起砍到 8 会连稠密召回的质量一起换掉，
+#: 那就不再是分辨力表而是另一件事。裸构造只给只读宽度的用例用；真跑必须走
+#: `_narrow_config`，否则集合名与 embedding 钉选会被默认值悄悄盖掉。
+_NARROW_CONFIG = RetrievalConfig(candidate_width=6, rerank_top_n=5, hnsw_ef_search=8)
+
+
+def _narrow_config(settings: Any) -> RetrievalConfig:
+    """从 settings 派生再收窄。这一层不是样板：`from_settings` 交的是集合名 + 语义空间钉选。"""
+    return dataclasses.replace(
+        RetrievalConfig.from_settings(settings), candidate_width=6, rerank_top_n=5
+    )
+
+
+def test_narrowing_the_window_keeps_the_rest_of_the_config() -> None:
+    """收窄只动宽度：集合名、语义空间钉选、维度校验三样必须原样留下。
+
+    这一发挡的是最省事的那种写法——`RetrievalConfig(candidate_width=6)`。它构造得出来，
+    然后打到一个不存在的集合上，症状是「每条用例都跑挂」而不是「你换了集合」。
+    """
+    settings = probe.build_context(milvus_collection="kb_narrow_probe")
+    cfg = _narrow_config(settings)
+    assert cfg.collection == "kb_narrow_probe"
+    assert cfg.embedding_model == settings.embedding_model
+    assert cfg.expected_vector_dim == settings.embedding_dim
+    assert (cfg.candidate_width, cfg.rerank_top_n) == (6, 5)
+    # ef 不参与收窄：那是索引自己的扫描深度，与「交给融合几行」是两件事
+    assert cfg.hnsw_ef_search == HNSW_EF_SEARCH
+
 
 # ---------------------------------------------------------------------------
 # 构造助手
@@ -62,7 +93,12 @@ _SENTINEL = "sk-SHOULD-NEVER-APPEAR-0123456789"
 
 
 def _facts(**overrides: Any) -> WorldFacts:
-    """一份「世界自洽」的账目：4 块 = 4 行、两档各一条、坐标都在世界里。"""
+    """一份「世界自洽」的账目：40 块 = 40 行、两档各一条、坐标都在世界里。
+
+    世界刻意有 40 行而窗口只有 4（覆盖 10%）：默认值必须落在**分辨力带内**，否则每一份
+    「其它分支各自红一次」的用例都会先被覆盖率那一支淹掉。40 与 4 也刻意不在判据的边界上
+    （25% 那一格另有锚），免得日后挪阈值时静默改写出几十条断言。
+    """
     base: dict[str, Any] = {
         "stamp": "2026-12-19 00:00:00 UTC",
         "backend": probe.BACKEND_LITE,
@@ -70,8 +106,9 @@ def _facts(**overrides: Any) -> WorldFacts:
         "embedding_model": "qwen3.7-text-embedding",
         "embedding_dim": 8,
         "docs": 2,
-        "chunks": 4,
-        "indexed_rows": 4,
+        "chunks": 40,
+        "indexed_rows": 40,
+        "candidate_width": 4,
         "declared_cases": 2,
         "indexable_pairs": frozenset({(1, 1), (2, 1)}),
         "corpus_sha": "a" * 12,
@@ -232,6 +269,28 @@ def test_facts_drop_blank_rejections() -> None:
     )
 
 
+def test_facts_reject_a_non_positive_candidate_width() -> None:
+    """宽度 0 会让覆盖率恒 0，把「这一轮压根没有窗口」读成「窗口收得最紧的一轮」。"""
+    for bad in (0, -3):
+        with pytest.raises(ValueError, match="candidate_width"):
+            _facts(candidate_width=bad)
+
+
+def test_coverage_ratio_is_the_window_over_the_rows_it_draws_from() -> None:
+    narrow = _facts(chunks=80, indexed_rows=80, candidate_width=4)
+    assert narrow.coverage_ratio == pytest.approx(0.05)
+
+
+def test_coverage_ratio_never_reads_above_the_whole_library() -> None:
+    """盖过全库就是 100%，不是 625%：这枚数的语义是「窗口能碰到多少库」。
+
+    空库那一格同向上限——分母兜到 1 之后仍然 capped，而一个零行的世界本来就该走无结论
+    （`indexed_rows != chunks` 那一支与它同向，两支各说一件事，不互相顶替）。
+    """
+    assert _facts(chunks=8, indexed_rows=8, candidate_width=50).coverage_ratio == 1.0
+    assert _facts(chunks=0, indexed_rows=0, candidate_width=50).coverage_ratio == 1.0
+
+
 def test_ok_verdict_must_not_carry_reasons() -> None:
     """每条 reason 都该在判定表里有一个分支——「绿但有一句提醒」是漏分支的形状。"""
     with pytest.raises(ValueError, match="不得带 reasons"):
@@ -340,8 +399,54 @@ def test_annotation_outside_the_world_is_an_assembly_split() -> None:
 
 
 def test_index_row_count_must_equal_the_chunk_count() -> None:
-    verdict = judge(_clean_rows(), _facts(indexed_rows=3))
-    assert "索引回读 3 行，落库分块 4 行" in verdict.reasons[0]
+    """39 对 40 而不是 3 对 40：窗口摊到 3 行上会顺带踩响覆盖率那一支，这里要孤立的只有计数。"""
+    verdict = judge(_clean_rows(), _facts(indexed_rows=39))
+    assert "索引回读 39 行，落库分块 40 行" in verdict.reasons[0]
+
+
+# --- 分辨力前置：窗口盖住库时，这张表不再是证据 -------------------------------------
+
+
+def test_a_window_covering_the_library_is_not_discriminating_evidence() -> None:
+    """正对照：把宽窗喂进去必须翻档——这一发就是「四指标全 1.0」那组数的判据。
+
+    50 / 56 是 2026-12-19 三通真跑用的形状。它翻红不是链子坏了，而是那组数**本来就不构成
+    分辨力证据**：期望证据进不了候选集这件事在算术上不可能发生，于是 recall 恒 1.0。
+    """
+    wide = _facts(chunks=56, indexed_rows=56, candidate_width=50)
+    assert wide.coverage_ratio == pytest.approx(50 / 56)
+    verdict = judge(_clean_rows(), wide)
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    assert any("候选窗" in reason for reason in verdict.reasons)
+
+
+def test_the_coverage_gate_does_not_swallow_the_other_branches() -> None:
+    """饱和窗 + 另一处坏 ⇒ 两条理由都在。规矩 10：码之间不许互相顶替。"""
+    verdict = judge(_clean_rows(), _facts(indexed_rows=3, candidate_width=50))
+    joined = " ".join(verdict.reasons)
+    assert "候选窗" in joined
+    assert "索引回读 3 行" in joined
+
+
+def test_the_coverage_reason_carries_both_numbers_so_the_knob_is_visible() -> None:
+    """理由要能指着「该动哪个旋钮」：宽度、行数、算出来的百分比三样都在句子里。"""
+    saturated = _facts(chunks=56, indexed_rows=56, candidate_width=50)
+    reason = next(item for item in judge(_clean_rows(), saturated).reasons if "候选窗" in item)
+    assert "50" in reason and "56" in reason and "89" in reason
+
+
+def test_coverage_exactly_at_the_limit_is_still_evidence() -> None:
+    """闸是「严格大于」：等于上限不翻档，免得阈值与判据互相含住对方、日后挪一格就双红。"""
+    on_limit = int(40 * INCONCLUSIVE_COVERAGE_MAX)
+    assert judge(_clean_rows(), _facts(candidate_width=on_limit)).outcome is Outcome.OK
+    over = judge(_clean_rows(), _facts(candidate_width=on_limit + 1))
+    assert over.outcome is Outcome.INCONCLUSIVE
+
+
+def test_a_narrow_window_keeps_a_self_consistent_world_green() -> None:
+    """反方向的锚：收窄到带内就把结论交回来——否则这一支只是把整张表恒判无结论。"""
+    narrow = _facts(chunks=56, indexed_rows=56, candidate_width=4)
+    assert judge(_clean_rows(), narrow).outcome is Outcome.OK
 
 
 def test_a_missing_blind_tier_fails_the_acceptance_line() -> None:
@@ -413,8 +518,16 @@ def test_report_header_names_the_world_the_numbers_came_from() -> None:
     head = "\n".join(report_lines(rows, facts, judge(rows, facts))[:10])
     assert "milvus-lite" in head
     assert "`kb_baseline`" in head
-    assert "4 块 / 索引回读 4 行" in head
+    assert "40 块 / 索引回读 40 行" in head
     assert "a" * 12 in head
+
+
+def test_report_header_prints_the_coverage_of_the_window() -> None:
+    """覆盖率是**报告头字段**而不是脚注：贴进台账时它必须与那四个数同样显眼。"""
+    rows, facts = _clean_rows(), _facts(chunks=56, indexed_rows=56, candidate_width=50)
+    head = "\n".join(report_lines(rows, facts, judge(rows, facts))[:10])
+    assert "候选窗 50" in head
+    assert "覆盖 89.3%" in head
 
 
 def test_report_renders_both_tiers_and_both_case_tables() -> None:
@@ -766,6 +879,41 @@ def test_read_case_maps_degraded_enums_to_values(
     assert reading.tier == TIER_STAFF
 
 
+def test_read_case_passes_the_requested_window_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """探针给的窗口必须真的落到那一次检索调用上，否则「收窄候选窗」只是报告头上的一行字。
+
+    缺省那一档也钉住：不传 config 时吃的仍是 `RetrievalConfig.from_settings` 的全局口径——
+    消融表里「恒等档」与「默认档」必须是可区分的两件事。
+    """
+    result = RetrievalResult(
+        visibility=ChunkVisibility(tenant_id=1, principal_refs=()),
+        chunks=(RetrievedChunk(chunk_id=7, text="t", document_id=3, version_id=4),),
+    )
+    seen: list[RetrievalConfig] = []
+    monkeypatch.setattr(probe, "principals_for_user", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(
+        probe,
+        "retrieve_by_text",
+        lambda *_args, **kwargs: seen.append(kwargs["config"]) or result,
+    )
+
+    probe.read_case(
+        probe.build_context(),
+        None,
+        None,
+        None,
+        _world(),
+        _case(),
+        identity="staff",
+        config=_NARROW_CONFIG,
+    )
+    probe.read_case(probe.build_context(), None, None, None, _world(), _case(), identity="staff")
+
+    assert [cfg.candidate_width for cfg in seen] == [6, CANDIDATE_WIDTH]
+
+
 def test_read_case_records_a_failure_without_echoing_the_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -971,7 +1119,13 @@ def test_run_probe_end_to_end_against_a_stubbed_transport(lite_client: Any, tmp_
     settings, client = lite_client
     stub = EmbeddingsClientStub(dim=settings.embedding_dim)
 
-    lines, verdict = probe.run_probe(settings, scratch_root=tmp_path, client=client, transport=stub)
+    lines, verdict = probe.run_probe(
+        settings,
+        scratch_root=tmp_path,
+        client=client,
+        transport=stub,
+        config=_narrow_config(settings),
+    )
 
     assert verdict.outcome is Outcome.OK, verdict.reasons
     body = "\n".join(lines)
@@ -991,6 +1145,32 @@ def test_run_probe_end_to_end_against_a_stubbed_transport(lite_client: Any, tmp_
     assert len(blind_lines) == len(POLICY_BLIND_BLUEPRINTS)
     assert all("召回 0 行" in line for line in blind_lines)
     assert all("降级：" not in line for line in staff_lines + blind_lines)
+
+
+def test_the_default_window_flips_that_same_world_to_inconclusive(
+    lite_client: Any, tmp_path: Path
+) -> None:
+    """同一棵交付树、同一份语料、同一套替身，只把窗口换回默认的宽那一档 ⇒ 翻成 INCONCLUSIVE。
+
+    这一发与上一发合起来才是牙齿：差别只在 `config`，所以翻档不是「世界种坏了」也不是
+    「链子换了」，而是判据真的在读窗口占库容的比例。它是路线图第 1 步那句「预期当场从 OK 翻成
+    INCONCLUSIVE」在离线侧的等价物——真上游那一通另写进台账。
+    """
+    settings, client = lite_client
+    wide = probe.build_context(
+        milvus_uri="",
+        milvus_lite_path=settings.milvus_lite_path,
+        milvus_collection="kb_baseline_wide_window",
+    )
+    stub = EmbeddingsClientStub(dim=settings.embedding_dim)
+
+    lines, verdict = probe.run_probe(wide, scratch_root=tmp_path, client=client, transport=stub)
+
+    assert verdict.outcome is Outcome.INCONCLUSIVE, verdict.reasons
+    assert any("候选窗" in reason for reason in verdict.reasons)
+    body = "\n".join(lines)
+    assert "## VERDICT：INCONCLUSIVE" in body
+    assert f"候选窗 {CANDIDATE_WIDTH}" in body
 
 
 def test_a_seed_failure_yields_a_rejected_report_not_a_baseline(
