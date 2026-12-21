@@ -2,7 +2,7 @@
   问答面。消费的端点：`POST /v1/chat/stream`、`GET /v1/knowledge-bases`
   （契约见 `docs/api.md`「流式问答」「知识库列表」两节）。
 
-  三条界面侧的判定，都写在页面上而不是只写在代码注释里，因为它们是用户会问的：
+  四条界面侧的判定，都写在页面上而不是只写在代码注释里，因为它们是用户会问的：
   1. **本页不跨刷新续会话**——`sessionId` 是组件态，刷新即从新会话开始。
      但**「服务端读不到历史」这句已经不成立**：`GET /v1/qa-sessions` 与
      `GET /v1/qa-sessions/{session_id}/messages` 自 2026-12-18 在场，历史在「历史会话」那一面读回。
@@ -11,6 +11,10 @@
      所以「清空选择」是一个有语义的动作，不是「还没选」；
   3. **空白提问不发**：后端刻意不挡 `question=" "`（它要让两个入口对同一服务层给同一句话），
      这里只是不给一个没有意义的按钮，不改写任何话术。
+  4. **链路档位是逐请求的，不是页面开关**：`mode` 随每一次发送现取（见 `useChatRun`），
+     所以发送过程中改它不动正在流的那一轮，只决定下一问。页面上这一格说的是「**要**哪条链」，
+     而「**走了**哪条链」只在回答的元信息里由服务端回（`AnswerDoneBlock.vue` 读 `meta.chain`）——
+     两者分开画，是因为把它们画成同一个就是把客户端自报当成服务端事实。
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
@@ -18,14 +22,24 @@ import MessageList from './MessageList.vue';
 import KbPicker from './KbPicker.vue';
 import { useChatRun } from './useChatRun';
 import PageHeader from '../../layout/PageHeader.vue';
+import { CHAT_MODES, type ChatMode } from '../../api/enums';
+import { chatModeLabel } from '../../shared/labels';
 
 const question = ref('');
 const selectedKbIds = ref<number[]>([]);
+/**
+ * 本轮**请求**走的链路。选项直接由 `CHAT_MODES` 映射，不在这里再抄一份档位串——
+ * 那会变成第三真值源（后端 `api/chat.py:ChatMode`、镜像 `api/enums.ts`，界面这一份只该派生）。
+ * 默认 `fixed` 与后端那一格的默认值同义，而不是「界面替后端选了个保守档」。
+ */
+const mode = ref<ChatMode>('fixed');
 
 // 解构而不是留一个 `run` 对象：模板只对**顶层** ref 自动取值，
 // 包在普通对象的属性里的 ref 要写 `run.turns.value` 才动，那种写法迟早有一处漏掉 `.value`。
 const { turns, draft, running, sessionId, lastQuestion, ask, stop, reset } = useChatRun({
   selectedKbIds: () => [...selectedKbIds.value],
+  // 取值函数而不是快照：档位随时会切，发出去的必须是按下发送那一刻的那一枚。
+  mode: () => mode.value,
 });
 
 const canSend = computed(() => question.value.trim() !== '' && !running.value);
@@ -75,6 +89,19 @@ function refill(): void {
           <template v-if="sessionId !== null">
             当前会话 {{ sessionId }}（刷新后本页不续，历史在「历史会话」里读回）。
           </template>
+        </div>
+      </div>
+
+      <div class="chat__scope">
+        <div class="chat__scope-label">本轮链路</div>
+        <a-select
+          v-model:value="mode"
+          :options="CHAT_MODES.map((value) => ({ value, label: chatModeLabel(value) }))"
+          class="chat__mode"
+        />
+        <div class="chat__scope-hint">
+          这里选的是「这一轮要哪条链」；实际走了哪条由服务端在回答的元信息里回，两者可以不同。
+          发送之后再改它不影响正在流的这一轮，只决定下一问。
         </div>
       </div>
 
@@ -131,6 +158,10 @@ function refill(): void {
 .chat__scope-label {
   font-weight: 500;
   margin-bottom: 8px;
+}
+
+.chat__mode {
+  width: 160px;
 }
 
 .chat__scope-hint {

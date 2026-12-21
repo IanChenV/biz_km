@@ -1,7 +1,11 @@
 // `POST /v1/chat/stream` 的 IO 半边。分帧与协议判定在 `frameParser.ts`，这里只管收发。
 //
-// 真值源：`src/kb/api/chat.py`（请求三格 `question` / `session_id` / `kb_ids`）、
+// 真值源：`src/kb/api/chat.py`（请求四格 `question` / `session_id` / `kb_ids` / `mode`）、
 // `src/kb/api/stream.py`（五帧）。契约记录在 `docs/api.md` 的「流式问答」小节。
+//
+// `mode` 与 `meta.chain` 是一对，但**不是同一件事**：前者是「我要哪条链」，后者是服务端回
+// 「这一轮实际走了哪条」。界面上显示的是后者（见 `AnswerDoneBlock.vue`），回显前者就是把
+// 客户端自报当成服务端事实。
 //
 // 为什么不用 `EventSource`：它只支持 GET，而这一枚是 POST + JSON 体，且需要
 // `credentials` 与 `x-csrf-token`。所以只能手写 `fetch` + `ReadableStream`——
@@ -21,6 +25,7 @@ import {
   unsafeMethodHeaders,
 } from '../api/client';
 import { ApiError } from '../api/envelope';
+import type { ChatMode } from '../api/enums';
 import {
   createStreamDecoder,
   SseStreamViolation,
@@ -37,6 +42,12 @@ export interface ChatRunPayload {
   /** 缺省即开新会话；新会话 id 只在 `meta` 帧里出现，所以断流也至少拿到一次。 */
   sessionId?: number | null;
   kbIds?: number[] | null;
+  /**
+   * 本轮**请求**走哪条链。必填而不是可选：后端那一格有默认值（`fixed`），界面再留一个
+   * 「没传」就等于留一条「发出去时到底选中了哪档」读不出来的通路——档位切换是要让人看见的
+   * 功能，不是可以漏填的参数。值域只有 `enums.ts:CHAT_MODES` 那一族，不许在这里拼字面串。
+   */
+  mode: ChatMode;
 }
 
 export interface ChatStreamHandlers {
@@ -97,6 +108,8 @@ export function streamChat(
           question: payload.question,
           session_id: payload.sessionId ?? null,
           kb_ids: payload.kbIds ?? null,
+          // 逐请求选链，不是进程开关（`api/chat.py` 模块头第五节）；次序与端点形参一致。
+          mode: payload.mode,
         }),
       });
     } catch (error) {

@@ -1,4 +1,7 @@
-// 后端枚举 value 的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
+// 后端下发取值的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
+//
+// 「取值」而不止「枚举 value」：`SSE_FRAME_NAMES` 与 `CHAT_MODES` 的真值源分别是模块级常量与
+// 一枚 `Literal`，都不在 `db/models/enums.py` 里，但对拍判据完全一样（值集双向相等）。
 //
 // 为什么手抄而不接 openapi codegen：本轮最承重的契约恰好不在 openapi 里（五帧、`done` 的 12 键、
 // `citations` 的 11 键、拒答六档、降级码十五档，schema 侧全是空白），codegen 只覆盖半张，
@@ -95,6 +98,16 @@ export const RANK_SOURCES = ['fused', 'reranked'] as const;
 export const SSE_FRAME_NAMES = ['meta', 'delta', 'done', 'error', 'ping'] as const;
 
 /**
+ * `src/kb/api/chat.py:ChatMode`。
+ *
+ * 真值源是一枚 `Literal`，不是 `Enum`——它与上一条同属「非枚举的真值源」，闸侧因此按
+ * `get_args()` 现量而不抄字面量。两个用途共用这一族：发请求时选哪条链，以及读
+ * `meta.chain` 时判服务端说的是不是认识的档位。**界面不许自己拼第三份档位串**
+ * （`api/chat.py` 里 `"fixed"` / `"agent"` 的裸字面串配额已用满，前端再造一处就是第二真值源）。
+ */
+export const CHAT_MODES = ['fixed', 'agent'] as const;
+
+/**
  * 全仓 `AppError.code`（按 `code = "..."` 抽取，闸扫 `src/kb` 下的全部 .py）。
  * 前端按它分派修复动作。
  *
@@ -117,6 +130,7 @@ export type KbStatus = (typeof KB_STATUSES)[number];
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 export type RankSource = (typeof RANK_SOURCES)[number];
 export type SseFrameName = (typeof SSE_FRAME_NAMES)[number];
+export type ChatMode = (typeof CHAT_MODES)[number];
 export type BackendErrorCode = (typeof BACKEND_ERROR_CODES)[number];
 
 /**

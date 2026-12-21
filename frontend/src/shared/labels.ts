@@ -161,12 +161,26 @@ const MESSAGE_ROLE_LABELS: Readonly<Record<string, string>> = {
   assistant: '答',
 };
 
+// 问答链路两档。这里的话术说的是「这一轮由哪条链答的」，所以它必须配 `meta.chain`（服务端事实）
+// 而不是客户端发出的那一枚 `mode`——回显自己的选择等于把「要什么」画成「给了什么」。
+// 两档不合并成「普通 / 高级」一类：用户据此判断该不该等更久、该找谁查工具轨迹，
+// 而这两件事的处置人不同（规矩 10）。
+const CHAT_MODE_LABELS: Readonly<Record<string, string>> = {
+  fixed: '固定管线',
+  agent: '智能体链',
+};
+
 export function channelLabel(value: string | null | undefined): string {
   return render(CHANNEL_LABELS, value);
 }
 
 export function messageRoleLabel(value: string | null | undefined): string {
   return render(MESSAGE_ROLE_LABELS, value);
+}
+
+/** 问答链路的话术。入参是 `meta.chain`（服务端写下），不是请求里发出的档位。 */
+export function chatModeLabel(value: string): string {
+  return render(CHAT_MODE_LABELS, value);
 }
 
 export function versionStatusLabel(value: string | null | undefined): string {

@@ -19,7 +19,7 @@
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { refusalLabel } from '../../shared/labels';
+import { chatModeLabel, refusalLabel } from '../../shared/labels';
 import { renderAnswerHtml } from '../../shared/markdown';
 import type { AnswerView } from './useChatRun';
 import AnswerMetaBlock from './AnswerMetaBlock.vue';
@@ -63,7 +63,14 @@ const streamErrorHint = computed(() => {
 
 <template>
   <article class="answer">
+    <!--
+      第一格是本轮**实际走过的链路**，读的是服务端写下的 `meta.chain`——不是页面选择的那一枚 `mode`。
+      两者可以不同（选了 agent 而该请求最终由固定管线答，是契约允许的形状），把它们画成同一件事
+      就等于用客户端自报替换服务端事实，而这一格存在的全部理由是让人能看出「我没拿到我要的那条链」。
+      认不出的档位原样显示（`shared/labels.ts` 的宽进兜底），不折进最近的一档。
+    -->
     <div v-if="answer.meta" class="answer__meta">
+      链路 {{ chatModeLabel(answer.meta.chain) }} ·
       会话 {{ answer.meta.session_id }} · 问题行 {{ answer.meta.message_id }} ·
       档位版本 {{ answer.meta.acl_version }}
     </div>

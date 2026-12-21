@@ -2,8 +2,9 @@
 //
 // 形状由三条事实决定，它们都不是风格偏好：
 //
-// 1. **没有会话读端**。路由树里没有任何「列会话 / 读会话消息」的端点，所以刷新即失忆是
-//    **服务端现状**而不是界面漏做。界面因此显示「本轮会话」而不是伪装成有历史。
+// 1. **本状态机不接会话读端**。`GET /v1/qa-sessions` 与它那枚消息读端自 2026-12-18 就在路由树里
+//    （问答历史那一面），所以「刷新后这一页是空的」从今天起是**本界面的取舍**而不是服务端现状：
+//    它只攒本轮的 `turns`，不从那两枚读端回填。要说「读不到历史」得指向这一页，不能指向后端。
 // 2. **失败有两支**：首字之前是信封（`transportError`），首字之后是 `error` 帧
 //    （`streamError`）。两支的话术、处置人、甚至「半截正文要不要留」都不一样，
 //    合成一格就再也答不出「这半截是哪一次失败留下的」。
@@ -15,6 +16,7 @@
 
 import { computed, reactive, ref, shallowRef, type ComputedRef, type Ref } from 'vue';
 import { ApiError } from '../../api/envelope';
+import type { ChatMode } from '../../api/enums';
 import { streamChat, type ChatRunHandle } from '../../sse/chatStream';
 import type {
   DoneFrame,
@@ -59,6 +61,12 @@ export type Turn = QuestionTurn | AnswerTurn;
 export interface ChatRunOptions {
   /** 送进 `kb_ids` 的选中库。空数组按「不筛」处理，与后端 `tuple(kb_ids or ())` 同义。 */
   selectedKbIds(): number[];
+  /**
+   * 送进 `mode` 的档位。写成取值函数而不是快照：本 composable 在页面装配时就建好，而档位是
+   * 用户随时会切的——传死值等于「发出去的是装配那一刻的档」，与界面上显示的选择不是同一件事。
+   * 与 `selectedKbIds` 同一个理由。
+   */
+  mode(): ChatMode;
 }
 
 export interface ChatRun {
@@ -142,7 +150,13 @@ export function useChatRun(options: ChatRunOptions): ChatRun {
     const draft = newDraft();
     const kbIds = options.selectedKbIds();
     handle = streamChat(
-      { question: trimmed, sessionId: sessionId.value, kbIds: kbIds.length === 0 ? null : kbIds },
+      {
+        question: trimmed,
+        sessionId: sessionId.value,
+        kbIds: kbIds.length === 0 ? null : kbIds,
+        // 每问现取：这一轮发出去的档位以按下发送那一刻的选择为准，不是页面打开时的。
+        mode: options.mode(),
+      },
       {
         onMeta(frame) {
           draft.meta = frame;
