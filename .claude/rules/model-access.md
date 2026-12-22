@@ -36,7 +36,7 @@ paths:
   → 生成侧的量具：`probe_chat_model`（2026-12-13 步 N 落，**六格读数已取**） / 格 1 通路 / 格 2 延迟（结论与计划原文相反，要按这一条读） / 格 3 raw 对照 / 格 4 usage-only / 格 5 keepalive
 - `model-access-05.md`（5430 字节，命中 `src/kb/core/config.py`, `src/kb/llm/tool_attempt.py`, `tests/test_agent_flow_server.py`）
   → 格 6 对照名 / 403 不是「名字不可用」 / 我方预算判死绝不落进 REJECTED / 宽预算测量 ≠ 生产预算判定 / 两通道的答案不能互相顶替 / 不换环境
-- `model-access-06.md`（5959 字节，命中 `src/kb/llm/call.py`, `src/kb/llm/wiring.py`, `src/kb/api/search.py`，另 6 枚见片内）
+- `model-access-06.md`（5959 字节，命中 `src/kb/llm/call.py`, `src/kb/api/wiring.py`, `src/kb/api/search.py`，另 6 枚见片内）
   → 失败那三列都沿 `__cause__` 取，且三列不合并 / `status` 有两个来源 / 裸通道只报线上真回来的状态，且「没读到帧」不当读数 / `main` 的退 2 有三种，不是两种 / 读侧两个消费点已落地（P6 第三轮 步 O，2026-12-13 真栈读数） / 重排的 base_url 只许走 `rerank_base_url_from_settings` / 读侧单次尝试 / 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「步 / 问答首字的量具：`probe_first_token`（2026-12-14 步 X 落，三态退码各一发真读数）
 - `model-access-07.md`（5470 字节，命中 `src/kb/api/chat.py`, `src/kb/api/stream.py`, `src/kb/services/agent/ledger.py`）
   → 它与 meta 帧逐字相同 / 退 0 那一通 / `meta→正文` 是检索 + 生成首字的合计 / 首字节不能按 INSERT 次数归因 / 不是容量结论也不是 P50 / 不是只写过没跑过 / 拒答仍拿到 430 字节 / 它多出来的两维：档位与工具跳数（2026-12-22 P8 第三轮 格 14） / 只有一处 / 每次读新开短

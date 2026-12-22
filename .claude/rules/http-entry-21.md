@@ -2,8 +2,8 @@
 paths:
   - "src/kb/api/**"
   - "src/kb/api/acl.py"
-  - "src/kb/api/jobs.py"
   - "src/kb/api/auth.py"
+  - "src/kb/api/jobs.py"
   - "src/kb/api/roster.py"
   - "src/kb/api/search.py"
   - "tests/test_acl_role_gates.py"

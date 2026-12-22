@@ -28,10 +28,10 @@ paths:
 - `generation-01.md`（5181 字节，命中 `src/kb/llm/chat.py`, `src/kb/llm/rerank.py`, `src/kb/llm/streaming.py`，另 3 枚见片内）
   → 检索与生成半边的跨层规矩 / 生成半边的跨层规矩（P4 第二轮：`llm/{streaming,chat,rerank}.py` + `services/generation/`） / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/generation.md`「P / 四段流式预算传输层结构上表达不了，只能我们自己判 / `stream_chat` 的 `finally` 只发停止旗标、不 join 泵线程 / ，绕过 openai
   自己的 `DEFAULT_TIMEOUT(600s / connect=5s)` 落到 / `call(model)` 必须把「开流 + 首拉」都包在重试保护区内 / 成功用的模型与尝试次数只能从 `on_report` 的最后一条 success 账里取 / `judge_deadline` 不收 `seen_content` / SDK 自己那层重试必须关成 0，且两处一起关
-- `generation-02.md`（4885 字节，命中 `src/kb/llm/rerank.py`, `tests/test_api_chat_server.py`, `tests/test_qanswer_records.py`，另 2 枚见片内）
+- `generation-02.md`（4885 字节，命中 `src/kb/llm/rerank.py`, `tests/test_qanswer_records.py`, `tests/test_api_chat_server.py`，另 2 枚见片内）
   → 两个 base 不是一回事，必须显式分键 / rerank 的裸 `ValueError`（空 query / 空 documents）不折进失败族 / `RerankHit` 的所有权在 `llm/rerank.py` / 它
   （`test_llm_call.py` 钉着）。缩的是 / 引用编号稠密 1..k 由装配循环保证，越界角标只发降级码、不静默 / `profile` 必须显式传到检索入口 / 失败分派表只有一处 / P4 认下的两条有损项，2026-12-13 步 P 各落了一半
-- `generation-03.md`（5708 字节，命中 `src/kb/llm/chat.py`, `src/kb/api/chat.py`, `src/kb/api/stream.py`，另 6 枚见片内）
+- `generation-03.md`（5708 字节，命中 `src/kb/llm/chat.py`, `src/kb/api/chat.py`, `src/kb/llm/rerank.py`，另 6 枚见片内）
   → `on_delta` 的四条不变式在 2026-12-13 步 P 变成有牙的 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/generation.md`「2 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/generation.md`「S / 仍未实测 / 会话序号在真 InnoDB 上的读数（P6 第四轮 步 V：`tests/test_qanswer_records_mysql.py`） / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/generation.md`「步
 - `generation-04.md`（5753 字节，命中 `src/kb/api/chat.py`, `tests/test_api_chat.py`, `src/kb/services/qanswer/records.py`，另 1 枚见片内）
   → 序列化不等于回读拿到新值 / 那笔账挂在隔离级别上而不是锁上 / 会话历史回灌与两枚历史降级码（P8 第一轮，2026-12-18） / 接线那一格只有 HTTP 档能证 / 两枚降级码不合并 / 剥旧答案的角标必须排在截尾之前 / `reserve` 为什么算在 `history_room` 里 / 等式预算杀不掉变异，只有顺序能 / `recent_turns` 的 R2 变异今天是等价的，别把「绿」读成「有锚」

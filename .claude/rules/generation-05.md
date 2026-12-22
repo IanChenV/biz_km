@@ -3,8 +3,8 @@ paths:
   - "src/kb/api/stream.py"
   - "src/kb/core/errors.py"
   - "tests/test_api_chat.py"
-  - "tests/test_api_chat_server.py"
   - "tests/test_qanswer_records.py"
+  - "tests/test_api_chat_server.py"
 ---
 # generation · 第 05 片（自动分片，内容逐字搬自 `generation.md`）
 

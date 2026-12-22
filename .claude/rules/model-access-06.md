@@ -1,9 +1,9 @@
 ---
 paths:
   - "src/kb/llm/call.py"
-  - "src/kb/llm/wiring.py"
-  - "src/kb/api/search.py"
   - "src/kb/api/wiring.py"
+  - "src/kb/api/search.py"
+  - "src/kb/llm/wiring.py"
   - "src/kb/llm/classify.py"
   - "tests/test_api_search_server.py"
   - "src/kb/tools/probe_first_token.py"

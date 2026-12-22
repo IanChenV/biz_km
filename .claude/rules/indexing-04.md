@@ -1,8 +1,8 @@
 ---
 paths:
   - "src/kb/workers/*.py"
-  - "src/kb/llm/wiring.py"
   - "src/kb/api/wiring.py"
+  - "src/kb/llm/wiring.py"
   - "src/kb/workers/hop_embed.py"
   - "src/kb/services/retrieval/ask.py"
 ---

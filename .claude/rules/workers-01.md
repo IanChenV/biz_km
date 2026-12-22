@@ -1,8 +1,8 @@
 ---
 paths:
   - "tests/test_db_ops.py"
-  - "src/kb/db/models/job.py"
   - "src/kb/workers/queue.py"
+  - "src/kb/db/models/job.py"
   - "tests/test_migrations.py"
   - "tests/test_workers_claim.py"
 ---

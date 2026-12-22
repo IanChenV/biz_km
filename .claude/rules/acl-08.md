@@ -3,9 +3,9 @@ paths:
   - "src/kb/api/acl.py"
   - "src/kb/api/chat.py"
   - "tests/test_acl_role_gates.py"
-  - "src/kb/services/acl/grants.py"
-  - "src/kb/services/acl/guards.py"
   - "src/kb/processes/bootstrap.py"
+  - "src/kb/services/acl/guards.py"
+  - "src/kb/services/acl/grants.py"
   - "src/kb/services/roster/seed.py"
   - "src/kb/services/roster/users.py"
 ---

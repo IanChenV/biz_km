@@ -35,7 +35,7 @@ paths:
 > 所以按小节名引用本模块的指针仍指得到这里；正文在箭头指到的那片，没有一句被删。
 > 路径只列前 3 枚（那是该片最贴的几枚），全量以片内 `paths:` 为准。
 
-- `evaluation-01.md`（5859 字节，命中 `tests/server_gate.py`, `src/kb/evaluation/**`, `src/kb/vectorstore/client.py`，另 6 枚见片内）
+- `evaluation-01.md`（5859 字节，命中 `tests/server_gate.py`, `src/kb/evaluation/**`, `src/kb/core/observability.py`，另 6 枚见片内）
   → 评测、可观测与门控的跨层规矩 / 评测与可观测的跨层规矩（P5 第一轮：`core/observability.py` + `services/indexing/inventory.py` + `evaluation/**` + `tools/{reconcile_index,probe_llm_judge,probe_token_calibration}.py` + `vectorstore/client.py` 的一致性档） / ：
   真服务端默认档（Bounded） / 解析后的值 / 门控泛化到四样前置，且它只判「配了没有」不判「连得上没有」（2026-12-13，L2）
 - `evaluation-02.md`（5179 字节，命中 `tests/roster_support.py`, `tests/test_server_gate.py`, `tests/test_documents_flow.py`，另 2 枚见片内）
@@ -46,7 +46,7 @@ paths:
   → 夹具搬进共用件之后，测试文件必须 import 整条依赖链而不是只 import 自己用到的名字 / 共用件只清库不清桶，而「删了」在这一族里能假成功 / 级联掩盖：清理件漏一张表，在真库上只有一半会红；两档不能互为见证 / 级联图本身必须现量，不能按表名猜 / 两档的 FK 语义不是同一套，别把「替身级也拦住了」写进结论 / 反证必须停容器，不能置空变量
 - `evaluation-05.md`（4246 字节，命中 `src/kb/processes/worker.py`, `tests/test_eval_layering.py`）
   → 评测库不引入，依据是四条 dry-run 事实而不是偏好 / 事件名是六类，第六类是接线那一刻才补的 / 发射器住 `core/` 且 core 仍是叶子 / 事件字段名按「等于未来列名」设计，正文列除外
-- `evaluation-06.md`（3783 字节，命中 `src/kb/processes/worker.py`, `src/kb/workers/handlers.py`, `src/kb/evaluation/corpus.py`，另 2 枚见片内）
+- `evaluation-06.md`（3783 字节，命中 `src/kb/workers/handlers.py`, `src/kb/processes/worker.py`, `src/kb/evaluation/corpus.py`，另 2 枚见片内）
   → 接线的新参一律默认 `None` / 评测内核只向下依赖，读库的那一步不在 `evaluation/` / 语料住 `src/kb/evaluation/corpus.py`，基线数字住 tests
 - `evaluation-07.md`（5770 字节，命中 `src/kb/evaluation/**`, `src/kb/core/observability.py`, `src/kb/services/indexing/inventory.py`，另 17 枚见片内）
   → 今天有两族语料，共用一个解析器 / 抄录集不是「真实语料」，它自称虚构 / 同一句「外部执笔」在 2026-12-21 之后要按子族打折 / `hard_negative_hits` 的证据强度低于 `recall` / 两族指纹是两个不同的数，都要写进台账

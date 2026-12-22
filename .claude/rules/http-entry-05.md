@@ -1,8 +1,8 @@
 ---
 paths:
   - "tests/test_app.py"
-  - "tests/test_process_worker.py"
   - "src/kb/processes/__init__.py"
+  - "tests/test_process_worker.py"
   - "tests/test_job_chain_closed.py"
   - "src/kb/tools/reconcile_index.py"
 ---

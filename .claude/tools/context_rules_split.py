@@ -78,9 +78,10 @@ def repo_files():
     for p in root.rglob("*"):
         if not p.is_file() or (set(p.relative_to(root).parts) & skip):
             continue
-        if ".claude/worktrees" in str(p):
+        s = str(p.relative_to(root))
+        if ".claude/worktrees" in s or ".claude/_backup_" in s:
             continue
-        out.append(str(p.relative_to(root)))
+        out.append(s)
     return out
 
 
@@ -221,6 +222,7 @@ POINTER_SRC = (
     (".claude/skills", "*/SKILL.md"),
     ("docs/progress", "*.md"),
     ("docs/progress/rules-readings", "*.md"),
+    ("docs/handoff", "*.md"),
 )
 
 

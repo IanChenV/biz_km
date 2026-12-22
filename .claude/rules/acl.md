@@ -26,7 +26,7 @@ paths:
 
 - `acl-01.md`（4631 字节，命中 `tests/factories.py`, `tests/test_db_acl.py`）
   → ACL 物化的跨层规矩 / ACL 判定只有一处（口径与范围） / 本项目自己维护的自建组织树 / Core `insert()` / 从来没有过写端 / 这段沿革与逐格读数在 `docs/progress/rules-readings/acl.md`「2026-12-15 / 2026-12-16 步 C' 复跑 / 复跑时逐条点名命中在哪个函数，别只报数——`DepartmentClosure(` 那个 2 是同一函数里的
-- `acl-02.md`（5306 字节，命中 `src/kb/api/identity.py`, `src/kb/db/models/acl.py`, `src/kb/workers/dispatch.py`，另 8 枚见片内）
+- `acl-02.md`（5306 字节，命中 `src/kb/api/identity.py`, `src/kb/db/models/acl.py`, `src/kb/workers/handlers.py`，另 8 枚见片内）
   → 一条否定读数值得记 / ACL 物化的跨层规矩（P3-3 第一轮：`services/acl/{principals,materialize,index_state}.py` + `services/indexing/acl_sync.py` + `workers/{dispatch,handlers}.py` + `vectorstore/client.py`） / 主体标识只收规范化十进制正整数（定案 2） / `document_acl` 是投影不是真相（定案 4）
 - `acl-03.md`（5055 字节，命中 `tests/test_mainline_lite.py`, `src/kb/evaluation/reconcile.py`, `src/kb/tools/reconcile_index.py`）
   → 空主体集是裁决不是错误（定案 5） / 索引重写覆盖该文档全部版本的行（定案 3） / 「已是目标版本就跳过」只在指纹语义下成立 / 主体集以索引写入那一刻为准，不以作业开始那一刻为准（`vectorize.py` 口径 9） / 角色不进主体集（定案 6）
@@ -36,7 +36,7 @@ paths:
   → handler 是一条自愈合投影，不看 trigger / 主链路端到端（本轮第一验收项） / 本轮仍没有的（不是遗漏，是范围） / 名册写端不派发（P7 第二轮 步 C'：`services/roster/` + `api/roster.py`） / 判定与理由
 - `acl-06.md`（4435 字节，命中 `src/kb/workers/hop_index.py`, `src/kb/services/acl/grants.py`, `src/kb/services/roster/users.py`，另 2 枚见片内）
   → 派发点在步 C' 之后仍是四处三文件 / 抄错方向的两种下场 / 两档停用与「同批撤票」是这一节唯一的 fail-closed 写侧动作 / `dept_admin` 那笔债不因名册落地而减少
-- `acl-07.md`（10559 字节，命中 `src/kb/core/crypto.py`, `tests/test_api_roster.py`, `src/kb/db/models/auth.py`，另 7 枚见片内）
+- `acl-07.md`（10559 字节，命中 `src/kb/core/crypto.py`, `src/kb/db/models/auth.py`, `tests/test_api_roster.py`，另 7 枚见片内）
   → 未收口 / 在册（步 C' 交付时成立，别读成已做）
 - `acl-08.md`（5971 字节，命中 `src/kb/api/acl.py`, `src/kb/api/chat.py`, `tests/test_acl_role_gates.py`，另 5 枚见片内）
   → 文档授权的写侧（P6 第三轮 步 Q：`services/acl/{grants,guards}.py` + `api/acl.py`） / 角色闸住服务层，不住端点 / 全仓第一次读 `user.role`，因此必须走窄列 / 闸内三种失败共用一句话，但不与身份层同句——承重的是次序 / 写侧不看 `principal_type`，读侧看

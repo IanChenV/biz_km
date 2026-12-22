@@ -1,8 +1,8 @@
 ---
 paths:
   - "src/kb/llm/rerank.py"
-  - "tests/test_api_chat_server.py"
   - "tests/test_qanswer_records.py"
+  - "tests/test_api_chat_server.py"
   - "src/kb/services/retrieval/ask.py"
   - "src/kb/services/qanswer/records.py"
 ---

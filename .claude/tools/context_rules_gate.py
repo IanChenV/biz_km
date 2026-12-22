@@ -4,7 +4,7 @@
 **「一份 rules = 一个文件」**（`heading_check.heads_of_disk(name)` 读 `RULES/name` 一个文件，
 `noloss_check.in_rules` 同理），而分片把正文搬进了 `X-NN.md`。直接跑它们会报出**满屏假丢失**
 ——那比不跑更坏，因为它会把人推向「把正文抄回母文件」从而撤销这次优化。本件把同一套判据
-换成 **「母 + 同前缀全部片」的并集**，基线取 `HEAD`（分片前的树在工作树里，未提交）。
+换成 **「母 + 同前缀全部片」的并集**，基线取**分片前那一棵**（写就时是 HEAD=`3858b68`；分片入库后要显式传该 SHA）。
 
 四道闸，各自能抓什么、抓不到什么都写明：
   A 母 paths 不变：母桩的 `paths:` 必须与 HEAD 逐字相同。**抓得住**「顺手收窄母命中面」——
@@ -23,10 +23,14 @@
 import pathlib
 import re
 import subprocess
+import sys
 
 ROOT = pathlib.Path.cwd()
 RULES = ROOT / ".claude/rules"
-BASE = "HEAD"
+#: 基线树 = **分片前**那一棵。本件写就时分片还在工作树，故取 HEAD；
+# 分片一旦入库（`6917587`），HEAD 就是桩本身而不是原文，必须显式传分片前的 SHA。
+# 判据：`git log --oneline -- .claude/rules/acl.md` 倒数第二枚即分片前。
+BASE = sys.argv[1] if sys.argv[1:] and not sys.argv[1].startswith("-") else "HEAD"
 
 POINTER = re.compile(r"`([\w./\-~]+\.md)`[^「」。；]{0,8}「([^」…\n]+)」[^「」。；]{0,10}节")
 HEAD_RE = re.compile(r"^#{2,4} (.+)$", re.M)
@@ -112,8 +116,11 @@ def main() -> int:
 
     # D 指针落点：注入路径 = CLAUDE.md + 全部 rules 族 + skills 主件
     scanned = 0
-    srcs = [ROOT / "CLAUDE.md"] + sorted(RULES.glob("*.md")) + sorted(
-        (ROOT / ".claude/skills").glob("*/SKILL.md")
+    srcs = (
+        [ROOT / "CLAUDE.md"]
+        + sorted(RULES.glob("*.md"))
+        + sorted((ROOT / ".claude/skills").glob("*/SKILL.md"))
+        + sorted((ROOT / "docs/handoff").glob("*.md"))
     )
     for f in srcs:
         for m in POINTER.finditer(f.read_text(encoding="utf-8")):

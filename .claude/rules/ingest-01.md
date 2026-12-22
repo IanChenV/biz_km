@@ -5,8 +5,8 @@ paths:
   - "tests/test_ingest_states.py"
   - "tests/test_api_jobs_mysql.py"
   - "src/kb/services/ingest/keys.py"
-  - "src/kb/services/acl/recompute.py"
   - "src/kb/services/ingest/states.py"
+  - "src/kb/services/acl/recompute.py"
 ---
 # ingest · 第 01 片（自动分片，内容逐字搬自 `ingest.md`）
 

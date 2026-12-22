@@ -3,8 +3,8 @@ paths:
   - "src/kb/services/ops/reads.py"
   - "tests/test_api_ops_metrics.py"
   - "tests/test_api_ops_metrics*.py"
-  - "tests/test_knowledge_bases_mysql.py"
   - "tests/test_api_ops_metrics_mysql.py"
+  - "tests/test_knowledge_bases_mysql.py"
   - "src/kb/services/knowledge_bases/writes.py"
 ---
 # http-entry · 第 27 片（自动分片，内容逐字搬自 `http-entry.md`）

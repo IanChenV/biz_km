@@ -3,8 +3,8 @@ paths:
   - "src/kb/workers/hop_index.py"
   - "src/kb/services/acl/grants.py"
   - "src/kb/services/roster/users.py"
-  - "tests/test_roster_departments.py"
   - "src/kb/services/ingest/intake.py"
+  - "tests/test_roster_departments.py"
 ---
 # acl · 第 06 片（自动分片，内容逐字搬自 `acl.md`）
 

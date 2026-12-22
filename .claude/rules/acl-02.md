@@ -2,10 +2,10 @@
 paths:
   - "src/kb/api/identity.py"
   - "src/kb/db/models/acl.py"
-  - "src/kb/workers/dispatch.py"
   - "src/kb/workers/handlers.py"
-  - "src/kb/vectorstore/client.py"
+  - "src/kb/workers/dispatch.py"
   - "src/kb/db/models/identity.py"
+  - "src/kb/vectorstore/client.py"
   - "src/kb/vectorstore/filters.py"
   - "src/kb/services/acl/principals.py"
   - "src/kb/services/acl/materialize.py"

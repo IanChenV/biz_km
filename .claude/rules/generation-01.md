@@ -4,8 +4,8 @@ paths:
   - "src/kb/llm/rerank.py"
   - "src/kb/llm/streaming.py"
   - "src/kb/llm/embeddings.py"
-  - "src/kb/workers/heartbeat.py"
   - "tests/test_llm_streaming.py"
+  - "src/kb/workers/heartbeat.py"
 ---
 # generation · 第 01 片（自动分片，内容逐字搬自 `generation.md`）
 

@@ -1,16 +1,16 @@
 ---
 paths:
   - "tests/eval_seed.py"
-  - "src/kb/api/wiring.py"
   - "src/kb/llm/rerank.py"
+  - "src/kb/api/wiring.py"
   - "src/kb/workers/handlers.py"
   - "src/kb/workers/hop_embed.py"
   - "src/kb/workers/hop_index.py"
   - "src/kb/services/ingest/intake.py"
   - "src/kb/services/retrieval/ask.py"
   - "src/kb/services/acl/principals.py"
-  - "src/kb/services/acl/index_state.py"
   - "src/kb/services/acl/materialize.py"
+  - "src/kb/services/acl/index_state.py"
   - "src/kb/services/indexing/vectorize.py"
 ---
 # indexing · 第 03 片（自动分片，内容逐字搬自 `indexing.md`）

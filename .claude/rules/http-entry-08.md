@@ -1,8 +1,8 @@
 ---
 paths:
-  - "src/kb/api/deps.py"
-  - "src/kb/api/chat.py"
   - "src/kb/api/auth.py"
+  - "src/kb/api/chat.py"
+  - "src/kb/api/deps.py"
   - "src/kb/api/storage.py"
   - "src/kb/api/documents.py"
   - "tests/test_api_agent.py"

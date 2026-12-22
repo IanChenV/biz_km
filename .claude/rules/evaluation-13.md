@@ -3,8 +3,8 @@ paths:
   - "tests/test_api_audit.py"
   - "src/kb/llm/embeddings.py"
   - "src/kb/workers/hop_index.py"
-  - "tests/test_api_chat_server.py"
   - "tests/test_api_audit_mysql.py"
+  - "tests/test_api_chat_server.py"
   - "tests/test_index_reconcile_server.py"
   - "tests/test_consistency_window_server.py"
 ---

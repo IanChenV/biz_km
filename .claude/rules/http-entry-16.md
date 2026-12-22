@@ -2,8 +2,8 @@
 paths:
   - "src/kb/api/acl.py"
   - "src/kb/api/fields.py"
-  - "src/kb/services/acl/grants.py"
   - "src/kb/processes/bootstrap.py"
+  - "src/kb/services/acl/grants.py"
   - "tests/test_job_chain_closed.py"
   - "src/kb/services/roster/users.py"
   - "src/kb/services/ingest/intake.py"

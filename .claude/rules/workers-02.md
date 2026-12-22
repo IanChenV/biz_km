@@ -1,7 +1,7 @@
 ---
 paths:
-  - "tests/test_workers_claim.py"
   - "src/kb/workers/heartbeat.py"
+  - "tests/test_workers_claim.py"
   - "tests/test_worker_processes_mysql.py"
 ---
 # workers · 第 02 片（自动分片，内容逐字搬自 `workers.md`）

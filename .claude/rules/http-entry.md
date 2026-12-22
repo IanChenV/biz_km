@@ -31,7 +31,7 @@ paths:
 > 所以按小节名引用本模块的指针仍指得到这里；正文在箭头指到的那片，没有一句被删。
 > 路径只列前 3 枚（那是该片最贴的几枚），全量以片内 `paths:` 为准。
 
-- `http-entry-01.md`（5398 字节，命中 `tests/test_app.py`, `src/kb/core/errors.py`, `src/kb/core/logging.py`，另 6 枚见片内）
+- `http-entry-01.md`（5398 字节，命中 `tests/test_app.py`, `src/kb/core/errors.py`, `tests/test_api_docs.py`，另 6 枚见片内）
   → REST 入口、身份接缝与进程入口 / HTTP 层约定 / 每个对外端点都要写进 `docs/api.md`，且新增端点必须同时改那份文档 / 成功状态码要拍真响应 / 两张错误码表不得共用一个码 / 请求形状表的键集与运行时路由树同集
 - `http-entry-02.md`（5852 字节，命中 `src/kb/api/whoami.py`, `src/kb/api/health.py`, `src/kb/core/db_sync.py`，另 6 枚见片内）
   → 两类判据不能互相顶替 / fixture 必须是文件库 SQLite / 负断言要有同用例内的正对照，且别用排除串 / 进程入口与身份接缝的跨层规矩（P6 第一轮：`core/db_sync.py` + `api/{identity,whoami}.py` + `processes/worker.py` + `main.py` + `api/health.py`）
@@ -40,19 +40,19 @@ paths:
 - `http-entry-04.md`（5916 字节，命中 `tests/test_app.py`, `src/kb/api/identity.py`, `tests/test_api_identity.py`）
   → 。
   登记那一天这份 Settings 只有两档——`disabled`（默认， / 身份接缝的唯一性靠类型兑现 / 身份头出现多次一律 422，不当「取第一条」处理
-- `http-entry-05.md`（4946 字节，命中 `tests/test_app.py`, `tests/test_process_worker.py`, `src/kb/processes/__init__.py`，另 2 枚见片内）
+- `http-entry-05.md`（4946 字节，命中 `tests/test_app.py`, `src/kb/processes/__init__.py`, `tests/test_process_worker.py`，另 2 枚见片内）
   → 401 与 403 不合并 / `ValueError` 不是 API 面 / 入口不住 `workers/`，也不住 `tools/` / worker 退出码三态 0/1/2，且 1 与 2 不合并
 - `http-entry-06.md`（5847 字节，命中 `src/kb/processes/worker.py`, `tests/test_process_worker.py`, `src/kb/services/storage/s3.py`）
   → 注册表现在五格，而入口是 Settings 的唯一翻译点 / 退 2 兜不住「数据库连不上」，这条是真跑炸出来的（2026-12-11） / readiness 的 critical 集是两个，且 `absent ≠ degraded` / `/readyz` 不走 `get_session`
 - `http-entry-07.md`（2614 字节，命中 `tests/test_api_docs.py`, `tests/test_api_identity.py`, `src/kb/services/roster/users.py`）
   → `whoami` 不回主体串
-- `http-entry-08.md`（5858 字节，命中 `src/kb/api/deps.py`, `src/kb/api/chat.py`, `src/kb/api/auth.py`，另 4 枚见片内）
+- `http-entry-08.md`（5858 字节，命中 `src/kb/api/auth.py`, `src/kb/api/chat.py`, `src/kb/api/deps.py`，另 4 枚见片内）
   → 本轮仍零生产消费者的（不是遗漏，是范围） / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「本 / 第一个带请求体的写端点（P6 第二轮步 E：`api/{documents,deps,storage}.py`）
 - `http-entry-09.md`（5997 字节，命中 `tests/test_app.py`, `src/kb/api/deps.py`, `src/kb/api/health.py`，另 3 枚见片内）
   → 测试与多实例 / 上传上限只有一个来源 / 三道闸职责不重叠，缺任何一层留下的都是一个静默的放大面 / 两道大小闸都不挡「体被写到磁盘」 / 413 的判据与文案只有一处，两道闸共用 / `api/deps.py` 余下四条口径的坏法全是「不报错」 / `MULTIPART_FRAMING_ALLOWANCE_BYTES = 1MiB` 按字面值钉住 / 注入缝在请求期，不在装配期
 - `http-entry-10.md`（5567 字节，命中 `src/kb/api/chat.py`, `src/kb/api/identity.py`, `src/kb/api/documents.py`，另 2 枚见片内）
   → `BIGINT_SIGNED_MAX` 是单一真值 / 成功码恒 200，新建与去重命中同形 / 端点只做翻译 / `kb_id` 不给默认值 / multipart 解析器现在是直接依赖
-- `http-entry-11.md`（5413 字节，命中 `tests/test_health.py`, `src/kb/llm/wiring.py`, `src/kb/api/search.py`，另 3 枚见片内）
+- `http-entry-11.md`（5413 字节，命中 `src/kb/api/wiring.py`, `src/kb/api/search.py`, `tests/test_health.py`，另 3 枚见片内）
   → multipart 的部件头有上界，且不在我方 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步 / 仍然未验的（别读成服务端已验） / ：并发上传同一份文件时 / 第一个查询侧端点（P6 第三轮 步 O：`api/{search,wiring}.py` + `llm/wiring.py`） / 六个缝都读作「没注入 = 用真默认实现」，且装配期一个都不开 / 没有第四个 `chat` / `resolve_profile` 排在任何 RPC 之前 / 四条对外口径
 - `http-entry-12.md`（4172 字节，命中 `src/kb/api/chat.py`, `src/kb/api/stream.py`, `src/kb/api/storage.py`，另 2 枚见片内）
   → `strict=True` 与可空写法都是承重的 / 缺凭据不翻译成业务码 / 带 teardown 的模块级夹具必须是生成器 / `POST /v1/search` 的可达码集里，「空结果」不是其中一个 / 这条不是主张撤销可见性等价 / 问答流式端点（P6 第三轮 步 P：`api/{chat,stream}.py` + `services/qanswer/`）
@@ -62,7 +62,7 @@ paths:
   → 首字之前的失败不进帧 / 帧的拼装点全仓唯一
 - `http-entry-15.md`（5424 字节，命中 `tests/test_app.py`, `src/kb/api/acl.py`, `src/kb/api/chat.py`，另 6 枚见片内）
   → 门禁对 SSE 的四条实测形状 / SQLAlchemy 2.1 删了 `is_false()` / `question=" "`（纯空白）过得了 `min_length=1` / 观测四格第一次有生产绑定 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步 / 本轮不主张的（范围，不是遗漏） / 授权写端（P6 第三轮 步 Q：`api/acl.py`） / 成功体是裸 dict `{success, data}`，不经 `error_envelope` / GET 也在角色闸后面
-- `http-entry-16.md`（5712 字节，命中 `src/kb/api/acl.py`, `src/kb/api/fields.py`, `src/kb/services/acl/grants.py`，另 4 枚见片内）
+- `http-entry-16.md`（5712 字节，命中 `src/kb/api/acl.py`, `src/kb/api/fields.py`, `src/kb/processes/bootstrap.py`，另 4 枚见片内）
   → 路径参数不带 `strict=True`，但双界照给 / `everyone` 走 pydantic 放行、走服务层 422 / 四种 `result` 全 200，`absent` 不是 404 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步
 - `http-entry-17.md`（3886 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
   → 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`） / 这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。 / 授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。 / 四种读不到的下场逐字同句 `作业不存在` / 静默返回空串 / 本端点不给 `get_session` 添第三处提交点
@@ -72,9 +72,9 @@ paths:
   → 那四处没有闸的改动，分两种处置，分界不是「会不会红」而是「是否此刻就在误导读者」 / 引用别处的句子要嘛逐字抄、要嘛写句面，不写行号 / 新增错误码时 `tests/test_core_error_permanence.py` 那个闭合集合要同步 / 读端与写端的角色闸刻意不对称，这是判定不是遗漏 / 随句给的那条理由里有一格是假的
 - `http-entry-20.md`（5456 字节，命中 `src/kb/api/fields.py`, `src/kb/core/errors.py`, `tests/test_api_docs.py`，另 6 枚见片内）
   → 仍未收口（范围，不是遗漏） / 文档读端一族与软删（P6 第五轮 步 AA / AB / AC：`api/{documents,fields}.py` + `services/documents/{reads,removal}.py`） / 列表是全仓第一枚带查询参数的端点，分页的六条口径是它立下来的，别在下一枚上重写一遍
-- `http-entry-21.md`（5877 字节，命中 `src/kb/api/**`, `src/kb/api/acl.py`, `src/kb/api/jobs.py`，另 6 枚见片内）
+- `http-entry-21.md`（5877 字节，命中 `src/kb/api/**`, `src/kb/api/acl.py`, `src/kb/api/auth.py`，另 6 枚见片内）
   → 第六件是本轮唯一一条「变异复验否证了计划预期」的样本，判据要连着它的否证一起读 / 详情窄读自判，列表根本不读枚举列——一条刻意不对称，别「顺手统一」 / `require_document_admin` 与 `require_grant_admin` 共用同一枚内部角色读 / 软删与不存在：详情合并，删除分叉，这个反差是设计。 / 一次删除是两个主体两次写，次序是硬的：先落墓碑，再冻作业。 / `job_document_deleted` 必须与可重试的 `JobStateError` 分码，两枚都是 409 / 仍未收口（范围，不是遗漏） / 身份与名册那两节的位置（2026-12-20 整节切出）
-- `http-entry-22.md`（5791 字节，命中 `tests/test_app.py`, `tests/conftest.py`, `src/kb/api/static.py`，另 4 枚见片内）
+- `http-entry-22.md`（5791 字节，命中 `tests/test_app.py`, `tests/conftest.py`, `tests/test_static.py`，另 4 枚见片内）
   → 静态挂载与 SPA fallback（P8 第一轮：`api/static.py` + `main.py` 的第八格） / `create_app(web_dist=…)` 是八个缝里唯一「`None` ≠ 用真默认实现」的那一个 / 挂载时机是承重的，且今天没有任何机制能事后修正 / 保留首段必须从路由树「递归」现算——这一格本轮真炸过一次 / 两个从 starlette 交下来的形状是现量，不是防御性写法 / 404 三分的承重点是「不手拼响应」
 - `http-entry-23.md`（5359 字节，命中 `tests/test_static.py`, `src/kb/api/identity.py`, `src/kb/api/qa_sessions.py`，另 2 枚见片内）
   → 缓存头这对是运营坑不是优化 / 两个形状登记为已知、不特修 / 路径穿越的判据是响应体不含哨兵串，不是状态码 / 未验 / 在册（别读成已验） / 问答历史读端一族（P8 第一轮 2026-12-18：`api/qa_sessions.py` + `services/qanswer/reads.py`） / 归属谓词只有一份，且 `owner_id` 不开查询串 / 读不到的四种事实并成同一句 404「会话不存在」，但其中一支经 HTTP 不可达 / 判定读与回显读是两种读，本族是后者，因此零 409 / 服务层那四枚 `ValueError` 走不到 HTTP

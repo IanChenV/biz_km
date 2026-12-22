@@ -1,9 +1,9 @@
 ---
 paths:
+  - "src/kb/api/wiring.py"
+  - "src/kb/api/search.py"
   - "tests/test_health.py"
   - "src/kb/llm/wiring.py"
-  - "src/kb/api/search.py"
-  - "src/kb/api/wiring.py"
   - "tests/test_api_search.py"
   - "tests/test_api_documents_race_rustfs.py"
 ---

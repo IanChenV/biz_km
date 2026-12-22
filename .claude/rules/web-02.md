@@ -3,8 +3,8 @@ paths:
   - "src/kb/core/errors.py"
   - "src/kb/db/models/enums.py"
   - "frontend/src/api/envelope.ts"
-  - "src/kb/services/acl/grants.py"
   - "src/kb/services/acl/guards.py"
+  - "src/kb/services/acl/grants.py"
   - "src/kb/services/qanswer/reads.py"
   - "tests/test_frontend_stub_values.py"
 ---

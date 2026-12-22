@@ -1,7 +1,7 @@
 ---
 paths:
-  - "src/kb/processes/worker.py"
   - "src/kb/workers/handlers.py"
+  - "src/kb/processes/worker.py"
   - "src/kb/evaluation/corpus.py"
   - "src/kb/evaluation/reconcile.py"
   - "src/kb/services/indexing/inventory.py"

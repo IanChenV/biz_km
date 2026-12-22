@@ -4,8 +4,8 @@ paths:
   - "src/kb/workers/hop_index.py"
   - "src/kb/services/acl/grants.py"
   - "tests/test_job_chain_closed.py"
-  - "src/kb/services/acl/recompute.py"
   - "src/kb/services/ingest/intake.py"
+  - "src/kb/services/acl/recompute.py"
   - "src/kb/services/roster/departments.py"
 ---
 # acl · 第 04 片（自动分片，内容逐字搬自 `acl.md`）

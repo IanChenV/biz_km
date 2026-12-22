@@ -1,8 +1,8 @@
 ---
 paths:
   - "tests/test_static.py"
-  - "tests/test_frontend_contract.py"
   - "tests/test_frontend_dev_seam.py"
+  - "tests/test_frontend_contract.py"
   - "tests/test_frontend_stream_stub.py"
   - "tests/test_frontend_stub_values.py"
   - "tests/test_frontend_markdown_gate.py"

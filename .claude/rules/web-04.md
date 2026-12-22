@@ -1,8 +1,8 @@
 ---
 paths:
   - "src/kb/db/models/audit.py"
-  - "tests/test_frontend_form_gate.py"
   - "src/kb/services/agent/context.py"
+  - "tests/test_frontend_form_gate.py"
 ---
 # web · 第 04 片（自动分片，内容逐字搬自 `web.md`）
 

@@ -4,8 +4,8 @@ paths:
   - "src/kb/llm/breaker.py"
   - "src/kb/core/config.py"
   - "tests/test_agent_nodes.py"
-  - "src/kb/processes/worker.py"
   - "tests/test_agent_reflow.py"
+  - "src/kb/processes/worker.py"
   - "src/kb/llm/tool_attempt.py"
   - "tests/test_api_agent_breaker.py"
 ---

@@ -2,8 +2,8 @@
 paths:
   - "tests/server_gate.py"
   - "src/kb/evaluation/**"
-  - "src/kb/vectorstore/client.py"
   - "src/kb/core/observability.py"
+  - "src/kb/vectorstore/client.py"
   - "src/kb/tools/probe_llm_judge.py"
   - "src/kb/tools/reconcile_index.py"
   - "src/kb/services/retrieval/config.py"

@@ -4,8 +4,8 @@ paths:
   - "src/kb/workers/errors.py"
   - "tests/test_workers_claim_mysql.py"
   - "src/kb/services/indexing/errors.py"
-  - "tests/test_mainline_stack_server.py"
   - "tests/test_core_error_permanence.py"
+  - "tests/test_mainline_stack_server.py"
 ---
 # workers · 第 05 片（自动分片，内容逐字搬自 `workers.md`）
 

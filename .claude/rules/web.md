@@ -30,11 +30,11 @@ paths:
   → 契约里挑出来的、界面最容易写歪的九格
 - `web-03.md`（5006 字节，命中 `tests/test_frontend_form_gate.py`）
   → 模板吃到的可能是 ref 对象，而不是布尔值 / `v-if="kb.hasMore"` 永远成立，那句话从此常驻，与数据无关； / 结构性不可能命中 / 两边同一个规矩 / 必须剥注释 / 源码里根本不存在的名字 / 不是文件行号 / 必须剥注释 / 别用 `perl -0pi` / 控件层的边界（枚数不进小节名，加一条不必改标题） / antd 控件的值域不含 null，而本仓「没填」的内部表示恒为 null / `ButtonProps` 声明里没有 `style` 格
-- `web-04.md`（2963 字节，命中 `src/kb/db/models/audit.py`, `tests/test_frontend_form_gate.py`, `src/kb/services/agent/context.py`）
+- `web-04.md`（2963 字节，命中 `src/kb/db/models/audit.py`, `src/kb/services/agent/context.py`, `tests/test_frontend_form_gate.py`）
   → 「可选 prop」不等于「可以省略」 / 上限一类数字要按「谁抄」分三档，别混成一条禁令
 - `web-05.md`（5925 字节，命中 `src/kb/services/acl/index_state.py`）
   → 真浏览器脚本会先撞上的三枚 DOM 事实 / 一枚 int64 在界面上显示成 double（2026-12-22 格 18） / 界面上那一格**不能**拿去与 `chunk.acl_version` 或对账读数做等值比较（`2^53` 之上已被抹平
-- `web-06.md`（5444 字节，命中 `tests/test_static.py`, `tests/test_frontend_contract.py`, `tests/test_frontend_dev_seam.py`，另 5 枚见片内）
+- `web-06.md`（5444 字节，命中 `tests/test_static.py`, `tests/test_frontend_dev_seam.py`, `tests/test_frontend_contract.py`，另 5 枚见片内）
   → 账面坐标 / ：本通没取到服务端那一发的原值（要重起服务或读审计账），故只登记「显示值落在 `2^53`
   之上，因此不精确」， / 静态挂载与部署形状的两个假象 / dev proxy 下的「同源」是假的 / 每个 asset 一条 `request` 结构化日志是已登记的观测噪音 / 替身层（`frontend/src/dev/`） / 动态 import / 已登记的路径 / CSRF 令牌走 `localStorage` 是「绕开」不是「修好」 / 调用点字面量 / TS 结构上看不见 / 同一族「读源码文本」的闸会把注释里的名字数成使用点 / 替身层演的是哪几种档位（流式那一发 2026-12-22 起有了替身） / 两枚缝而不是一枚
 - `web-07.md`（5775 字节，命中 `src/kb/api/chat.py`, `src/kb/api/stream.py`, `src/kb/db/models/qa.py`，另 1 枚见片内）

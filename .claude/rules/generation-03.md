@@ -2,11 +2,11 @@
 paths:
   - "src/kb/llm/chat.py"
   - "src/kb/api/chat.py"
-  - "src/kb/api/stream.py"
   - "src/kb/llm/rerank.py"
+  - "src/kb/api/stream.py"
   - "tests/test_agent_flow_server.py"
-  - "src/kb/tools/probe_embeddings.py"
   - "src/kb/tools/probe_chat_model.py"
+  - "src/kb/tools/probe_embeddings.py"
   - "tests/test_qanswer_records_mysql.py"
   - "src/kb/services/generation/complete.py"
 ---

@@ -27,9 +27,9 @@ paths:
   → 入库写路径与向量半边 / 入库写路径（`services/indexing`，P3-2 第一轮） / （`services/ / 同步 `Session`，不是 `AsyncSession`
 - `indexing-02.md`（5743 字节，命中 `src/kb/core/errors.py`, `src/kb/vectorstore/schema.py`）
   → `config_digest` 由调用方显式传入
-- `indexing-03.md`（5181 字节，命中 `tests/eval_seed.py`, `src/kb/api/wiring.py`, `src/kb/llm/rerank.py`，另 9 枚见片内）
+- `indexing-03.md`（5181 字节，命中 `tests/eval_seed.py`, `src/kb/llm/rerank.py`, `src/kb/api/wiring.py`，另 9 枚见片内）
   → 向量半边的跨层规矩（P3-2 第二轮：`llm/` + `services/acl/index_state.py` + `services/indexing/vectorize.py` + `workers/hop_embed.py`） / 判「向量可复用」只能读索引，不能读 `chunk.embedding_model` / `acl_version` 是物化主体集的指纹，不是时间序版本 / `document_acl` 的生产者是 P3-3 第一轮的 `services/acl/materialize.py` / 顺序是硬的
-- `indexing-04.md`（5863 字节，命中 `src/kb/workers/*.py`, `src/kb/llm/wiring.py`, `src/kb/api/wiring.py`，另 2 枚见片内）
+- `indexing-04.md`（5863 字节，命中 `src/kb/workers/*.py`, `src/kb/api/wiring.py`, `src/kb/llm/wiring.py`，另 2 枚见片内）
   → 结算不信任 rowcount / **`read_indexed_rows` 的 `DEFAULT_QUERY_PAGE_LIMIT = 16_384` / 409 一族走哪条结算通道不由本模块决定 / 业务事实取自库
   不取自 payload / 读侧的预算与档位（P6 第三轮 步 O：`llm/wiring.py:read_retry_policy_from_settings` + `api/wiring.py`） / 。
   后者是 `max_attempts=3`，读侧现值钉 / 重排也走这一条 / 只选 `profile_id` 一列 / `resolve_profile` 住 `api/` 不住 `services/`

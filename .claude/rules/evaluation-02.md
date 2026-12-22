@@ -3,8 +3,8 @@ paths:
   - "tests/roster_support.py"
   - "tests/test_server_gate.py"
   - "tests/test_documents_flow.py"
-  - "tests/documents_flow_support.py"
   - "tests/mainline_stack_support.py"
+  - "tests/documents_flow_support.py"
 ---
 # evaluation · 第 02 片（自动分片，内容逐字搬自 `evaluation.md`）
 

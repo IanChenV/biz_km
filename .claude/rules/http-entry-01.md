@@ -2,8 +2,8 @@
 paths:
   - "tests/test_app.py"
   - "src/kb/core/errors.py"
-  - "src/kb/core/logging.py"
   - "tests/test_api_docs.py"
+  - "src/kb/core/logging.py"
   - "src/kb/workers/runner.py"
   - "tests/test_api_acl_server.py"
   - "src/kb/core/observability.py"

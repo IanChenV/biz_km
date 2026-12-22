@@ -1,12 +1,12 @@
 ---
 paths:
   - "src/kb/core/crypto.py"
-  - "tests/test_api_roster.py"
   - "src/kb/db/models/auth.py"
+  - "tests/test_api_roster.py"
   - "src/kb/core/credentials.py"
-  - "src/kb/services/acl/grants.py"
-  - "src/kb/services/acl/guards.py"
   - "src/kb/processes/bootstrap.py"
+  - "src/kb/services/acl/guards.py"
+  - "src/kb/services/acl/grants.py"
   - "src/kb/services/roster/seed.py"
   - "src/kb/services/roster/users.py"
   - "src/kb/services/auth/sessions.py"

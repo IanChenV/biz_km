@@ -1,8 +1,8 @@
 ---
 paths:
   - "src/kb/workers/claim.py"
-  - "src/kb/processes/worker.py"
   - "src/kb/workers/handlers.py"
+  - "src/kb/processes/worker.py"
   - "tests/test_documents_flow.py"
   - "tests/test_workers_tombstone.py"
   - "tests/test_worker_lease_mysql.py"
