@@ -12,9 +12,9 @@
 3. **无读数的列整列消失**：`aggregate_of` 填 0 就把「没量到」说成「0 秒到」。
 4. **argv 里只有头名没有凭据值**：探针把身份头与 `--no-buffer` 交给 curl，
    但绝不把 `dashscope_api_key` 一类拼进命令行（`ps` 里看得见，口径 5）。
-5. **档位与它的实测链是两格事实**（2026-12-22 加，任务 2 的 §9 分解要用）：`mode_requested` 是
-   请求里写的，`chain_observed` 只从 `meta.chain` 读、**绝不拿请求值顶替**；两档的读数**不许进同一行
-   聚合**（那会把两条链的 TTFB 平均成一个两边都不是的数），而「跳数没读到」与「跳数为 0」也不许互顶。
+5. **档位与它的实测链是两格事实**（2026-12-22 加，任务 2 的 §9 分解要用）：`mode_requested` 是请求
+   里写的，`chain_observed` 只从 `meta.chain` 读、**绝不拿请求值顶替**；两档的读数**不许进同一行
+   聚合**（那会把两条链的 TTFB 平均成一个两边都不是的数）；「跳数没读到」与「跳数为 0」也不许互顶。
 """
 
 from __future__ import annotations
@@ -703,10 +703,10 @@ def _turn_sample(
 
 def test_the_request_body_always_names_the_tier_it_asks_for():
     """不发 `mode` 就把档位交给了服务端的缺省值，而那不是「我要 fixed」。"""
-    payload = json.loads(read_module.chat_body(question="q", kb_id=3, session_id=None, mode="agent"))
-    assert payload["mode"] == "agent"
-    fixed = json.loads(read_module.chat_body(question="q", kb_id=3, session_id=None, mode="fixed"))
-    assert fixed["mode"] == "fixed"
+    asked = read_module.chat_body(question="q", kb_id=3, session_id=None, mode="agent")
+    assert json.loads(asked)["mode"] == "agent"
+    quiet = read_module.chat_body(question="q", kb_id=3, session_id=None, mode="fixed")
+    assert json.loads(quiet)["mode"] == "fixed"
 
 
 def test_leaving_out_the_tier_is_a_type_error_not_a_silent_default():
@@ -727,8 +727,11 @@ def test_the_cli_accepts_exactly_the_tiers_the_endpoint_declares():
     另钉三件事：`--mode` 可重复以一次跑两档；`"both"` 这种**探针侧伪档位**必须被 argparse 拒——
     把「跑两档」做成 mode 的一个取值，就等于在这个端点枚举之外再造一个成员（正是 `api/chat.py`
     注释禁止的那一格形状）；不传时入口把「没指定」交给 `tiers_of` 而不是在 argparse 的 `default`
-    上写死一档。**argparse 的 `append` 会把值追加进 `default` 那个列表本身**（同一进程里
-    第二次 parse 就能看到上一轮的残留），所以缺省值不许由它持有——那一格正是本文件要挡的形状。"""
+    上写死一档。**`--mode` 的缺省写 `None` 不写 `[]`**：实测（Python 3.13.3）`default=[]` 时
+    argparse 把 default 那个列表**对象本身**交回（`parsed.mode is default` 为真），就地 append
+    于是漏进同一个 parser 的下一次 parse——本用例正是「同一个 parser 连 parse 四次」的形状。
+    同文件的 `--seed` 仍是 `default=[]`：它只被读、没人往它身上 append，所以那格成立的是
+    「不触发」而不是「已挡住」，别拿本用例当成「全文件的 append 旗标都无此患」的证明。"""
     argv = ["--tenant-id", "1", "--user-id", "1", "--kb-id", "1"]
     parser = entry_module.build_parser()
     assert parser.parse_args(argv).mode is None
@@ -749,27 +752,34 @@ def test_the_cli_accepts_exactly_the_tiers_the_endpoint_declares():
         parser.parse_args([*argv, "--mode", "both"])
 
 
-def test_no_tiers_means_the_fixed_one_and_repeats_collapse():
-    """把「没传旗标」折成档位的只有一处，而它在这里而不是 argparse 的 default 上。
+def test_no_tiers_falls_back_to_the_one_the_caller_names_and_repeats_collapse():
+    """把「没传旗标」折成档位的只有一处，且**兜底值由调用方递进来**：判定层写死 `"fixed"`
+    就成了端点枚举之外的第二份名单（`ChatMode` 改值那天只有那里不红）。
 
     重复的 `--mode agent --mode agent` 折成一档：同一 repeat 里两枚同名档位会各自拿到会话分组、
     却共用同一个聚合标签，于是 `test_two_tiers_never_share_one_aggregate_row` 挡的正是那种混算。"""
-    assert tuple(read_module.tiers_of(None)) == ("fixed",)
-    assert tuple(read_module.tiers_of([])) == ("fixed",)
-    assert tuple(read_module.tiers_of(["agent", "fixed"])) == ("agent", "fixed")
-    assert tuple(read_module.tiers_of(["agent", "agent"])) == ("agent",)
+    assert tuple(read_module.tiers_of(None, fallback="fixed")) == ("fixed",)
+    assert tuple(read_module.tiers_of([], fallback="agent")) == ("agent",)
+    assert tuple(read_module.tiers_of(["agent", "fixed"], fallback="fixed")) == ("agent", "fixed")
+    assert tuple(read_module.tiers_of(["agent", "agent"], fallback="fixed")) == ("agent",)
 
 
 def test_the_observed_tier_never_borrows_the_requested_one():
     """`meta.chain` 缺席就报空串，**不许拿请求值顶替**：顶了就把「服务端没说」读成「服务端说了」，
     而这两件事在本仓是分头钉的（格 9 的 `Run.chain` 用空串而不是 KeyError，同一判例）。"""
-    with_chain = _surface((_frame(DELTA_META, {"chain": "agent"}, 0.1), _frame(DELTA_DONE, {}, 0.2)))
+    with_chain = _surface(
+        (_frame(DELTA_META, {"chain": "agent"}, 0.1), _frame(DELTA_DONE, {}, 0.2))
+    )
     without = _surface((_frame(DELTA_META, {"session_id": 4}, 0.1), _frame(DELTA_DONE, {}, 0.2)))
     unparsable = _surface((_frame(DELTA_META, None, 0.1),))
     assert read_module.chain_of(with_chain) == "agent"
     assert read_module.chain_of(without) == ""
     assert read_module.chain_of(unparsable) == ""
     assert read_module.chain_of(_surface(())) == ""
+    # 顶替真正的落点在**回填处**而不是在 `chain_of` 里：变异复验首通把
+    # `chain_observed=chain_of(surface)` 改成 `... or mode` 时，只有上面四行是绿的
+    # （杀它的是别处的时刻用例）。故这一发自己也走一遍 to_sample。
+    assert read_module.to_sample(without, mode="agent", turn=1).chain_observed == ""
 
 
 def test_an_unreported_tier_is_grouped_as_unreported_instead_of_under_the_request():
@@ -782,12 +792,12 @@ def test_two_tiers_never_share_one_aggregate_row():
     """混档聚合会把两条链的 TTFB 平均成一个**两边都不是**的数——那是本文件 docstring 点名的
     「报告看起来合理但数字是错的」那一族，也是本次加档位维度唯一真正要挡的坏法。"""
     fixed = (
-        _turn_sample(first_delta_at=1.0),
-        _turn_sample(first_delta_at=1.2),
+        _turn_sample(first_delta_at=1.0, last_frame_at=1.3),
+        _turn_sample(first_delta_at=1.2, last_frame_at=1.5),
     )
     agent = (
-        _turn_sample(mode="agent", chain="agent", first_delta_at=3.0),
-        _turn_sample(mode="agent", chain="agent", first_delta_at=3.2),
+        _turn_sample(mode="agent", chain="agent", first_delta_at=3.0, last_frame_at=3.3),
+        _turn_sample(mode="agent", chain="agent", first_delta_at=3.2, last_frame_at=3.5),
     )
     groups = dict(read_module.groups_of(fixed + agent))
     assert set(groups) == {"fixed", "agent"}
@@ -813,7 +823,7 @@ def test_the_comparison_block_splits_the_wall_clock_into_the_three_named_segment
         _turn_sample(mode="agent", chain="agent", first_delta_at=3.2, last_frame_at=3.9, hops=3),
     )
     rows = {
-        line.split("：", 1)[0].removeprefix("对照"): line.split("：", 1)[1]
+        line.split("：", 1)[0].removeprefix("对照").strip(): line.split("：", 1)[1]
         for line in _report(fixed + agent).splitlines()
         if line.startswith("对照")
     }
@@ -826,6 +836,22 @@ def test_the_comparison_block_splits_the_wall_clock_into_the_three_named_segment
     # 对照行的「等」必须就是聚合列的那个数（同一口径，不是第二处测量）。
     aggregate = next(line for line in _report(fixed + agent).splitlines() if "首个带正文" in line)
     assert "1.100s" in aggregate
+
+    # 对照行的**跳数段**自己也得有证人：变异复验首通把 `_tier_hops` 的「未读到」改成「0 跳」，
+    # 上面全是绿——那一支只在「两档都没读到跳数」时才走到，而本用例原本两档都给了 hops。
+    # `_turn_sample` 的 hops 缺省是 0（不是 None），所以这里必须显式给 None——
+    # 「没读到」这一支只有把归属键拿掉才走到。
+    blind_fixed = (_turn_sample(first_delta_at=1.0, last_frame_at=1.3, hops=None),)
+    blind_agent = (
+        _turn_sample(mode="agent", chain="agent", first_delta_at=3.0, last_frame_at=3.6, hops=None),
+    )
+    blind = {
+        line.split("：", 1)[0].removeprefix("对照").strip(): line.split("：", 1)[1]
+        for line in _report(blind_fixed + blind_agent).splitlines()
+        if line.startswith("对照")
+    }
+    assert "未读到" in blind["工具跳数"], blind["工具跳数"]
+    assert "0 跳" not in blind["工具跳数"], blind["工具跳数"]
 
 
 def test_run_lines_keep_request_order_while_aggregates_group_by_tier():
@@ -869,7 +895,11 @@ def test_a_group_whose_hops_never_arrived_says_so_instead_of_dropping_the_line()
     """时间列没读数时**整列消失**（`aggregate_of` 那条），但跳数不行：两档对照里
     「没有跳数那一行」会被读成「跳数为 0」，所以它恒在场、缺席要说出来。"""
     text = _report((_turn_sample(hops=None), _turn_sample(hops=None)))
-    assert "未读到" in text
+    hop_lines = [line for line in text.splitlines() if line.startswith("跳数 ")]
+    assert hop_lines, "跳数行必须恒在场"
+    # 断言要**按行**下：首通写的是 `"未读到" in text`，而报告里另有一处（对照行那支）也印
+    # 「未读到」，于是把聚合那行的措辞改成「0 跳」时这一发照绿——变异复验当场量到它没牙齿。
+    assert all("未读到" in line for line in hop_lines), hop_lines
     assert "合计 0" not in text
 
 
@@ -889,7 +919,11 @@ def test_the_generation_segment_runs_from_the_first_content_delta():
     [
         (b"HTTP/1.1 200 OK\r\nx-request-id: 7c1f\r\n", "7c1f"),
         (b"HTTP/1.1 200 OK\r\nX-Request-Id: Upper\r\n", "Upper"),
-        (b"HTTP/1.1 100 Continue\r\nx-request-id: first\r\n\r\nHTTP/1.1 200\r\nx-request-id: last\r\n", "last"),
+        (
+            b"HTTP/1.1 100 Continue\r\nx-request-id: first\r\n\r\n"
+            b"HTTP/1.1 200\r\nx-request-id: last\r\n",
+            "last",
+        ),
         (b"HTTP/1.1 200 OK\r\n", ""),
         (b"", ""),
     ],
@@ -940,18 +974,25 @@ def test_the_repeat_loop_re_runs_every_tier_before_moving_on():
 
 
 def test_the_hop_count_predicate_is_tenant_scoped_and_action_scoped(db_session):
-    """按 `(租户, 请求)` 数工具账：**漏 tenant** 会把别人的跳数算进这一发，
-    漏 action 会把同请求里的非工具审计行（如答案行）也数成跳。两种漏法在报告里都读得出，
-    而这一发是唯一能离线挡住它们的地方（真跑时没人知道 agent 档「应该」是几跳）。"""
-    from kb.db.models import AuditLog
-    from kb.services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
+    """按 `(租户, 请求)` 数工具账：**漏 tenant** 会把别人的跳数算进这一发，漏 action 会把同请求
+    里的答案行也数成跳，漏 target_type 会把「同名 action 而形状不是工具」的漂移行数成跳。
+    三种漏法在报告里都读得出，而这一发是唯一能离线挡住它们的地方（真跑时没人知道 agent 档
+    「应该」是几跳）。
 
-    def row(tenant: int, request: str, action: str) -> AuditLog:
+    第三枚行（`req-drift`）是**变异复验补进来的**：首通只放答案行时，摘掉 `target_type` 谓词
+    111 发全绿——因为 `action == AUDIT_ACTION` 单独已经把答案行挡掉了，那一格的谓词是冗余的、
+    没有证人。答案行与漂移行是两件事，分开各钉一行；`target` 参数就是为后者开的。"""
+    from kb.db.models import AuditLog
+    from kb.services.agent.ledger import AUDIT_ACTION
+
+    def row(tenant: int, request: str, action: str, *, target: str | None = None) -> AuditLog:
         return AuditLog(
             tenant_id=tenant,
             request_id=request,
             action=action,
-            target_type="tool" if action == AUDIT_ACTION else "message",
+            target_type=target
+            if target is not None
+            else ("tool" if action == AUDIT_ACTION else "message"),
             target_id="kb_search" if action == AUDIT_ACTION else "1",
             detail={},
         )
@@ -961,6 +1002,7 @@ def test_the_hop_count_predicate_is_tenant_scoped_and_action_scoped(db_session):
             row(1, "req-a", AUDIT_ACTION),
             row(1, "req-a", AUDIT_ACTION),
             row(1, "req-a", "qa_answer"),
+            row(1, "req-drift", AUDIT_ACTION, target="message"),
             row(1, "req-b", AUDIT_ACTION),
             row(2, "req-a", AUDIT_ACTION),
         ]
@@ -969,6 +1011,9 @@ def test_the_hop_count_predicate_is_tenant_scoped_and_action_scoped(db_session):
     assert entry_module.count_tool_hops(db_session, tenant_id=1, request_id="req-a") == 2
     assert entry_module.count_tool_hops(db_session, tenant_id=2, request_id="req-a") == 1
     assert entry_module.count_tool_hops(db_session, tenant_id=1, request_id="nope") == 0
+    # 同名 action 而 target_type 不是 tool 的漂移行不算跳。这里的 0 是「这一发确实没发工具」
+    # 的真读数，与上面那发没有归属键时的 None 分属两格（规矩 10：「没读到」不许顶替「读到是 0」）。
+    assert entry_module.count_tool_hops(db_session, tenant_id=1, request_id="req-drift") == 0
 
 
 def test_a_missing_attribution_key_reads_as_unknown_and_not_as_zero(db_session):
@@ -1066,7 +1111,7 @@ def test_the_tier_names_are_imported_from_the_endpoint_and_not_copied():
     }
     from_chat = {name for module, name in imported if module.endswith("api.chat")}
     assert {"CHAT_MODE_FIXED", "CHAT_MODE_AGENT"} <= from_chat, from_chat
-    assert ("CHAT_MODE_AGENT" in {n for m, n in imported if m.endswith("api.chat")}), imported
+    assert "CHAT_MODE_AGENT" in {n for m, n in imported if m.endswith("api.chat")}, imported
     reading = ast.parse(Path(read_module.__file__).read_text(encoding="utf-8"))
     assert not [
         node

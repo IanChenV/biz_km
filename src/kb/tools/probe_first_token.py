@@ -1,6 +1,6 @@
 r"""SSE 问答端点的**表面首字**量具：真起 uvicorn + `curl -N`，量两个时刻（触网层 + CLI）。
 
-它回答三问，第三问只是前两问的减法——**首字节不含上游**是这把尺子的全部要害：
+它回答四问，第三问只是前两问的减法——**首字节不含上游**是这把尺子的全部要害：
 
 1. 首个字节什么时候到（`first_byte_at`）——`_run_turn` 在写会话行与问题行**之后**才投
    `RelayHead`（`api/chat.py:352`），所以它**包含**「两行 INSERT + 线程调度 + 帧装配」，
@@ -11,13 +11,16 @@ r"""SSE 问答端点的**表面首字**量具：真起 uvicorn + `curl -N`，量
    加生成首字」的成本。空串 delta 不算（`api/stream.py:delta_frame` 允许空块落地，判空在发射点）。
 3. 两问的差值 = 检索 + 生成的时间。**首字节本身不是 TTFB 的业务含义**，把 1 当成「上游答得多慢」
    是本量具最容易写错的读法。
+4. 那一发**发了几次工具**（按 `(tenant_id, x-request-id)` 数 `audit_log` 的行）——它不在帧表里，
+   是回读库拿到的第四格。前两问问「等了多久」，这一问问「那段时间里 agent 有没有在动」：
+   把两档的 TTFB 差直接读成「agent 更慢」会漏掉这一格，而 §9 要的正是分开。
 
 为什么必须真起进程：`TestClient` 的传输层在 portal 跑完后一次性交整个响应体（在册
 `rules/http-entry.md` 的「门禁对 SSE 的四条实测形状」第 1 条），逐行读回的「第一个 delta 在第几秒」
 不是首字时刻。为什么观察点用 curl 而不是 httpx：httpx 是我们自己写的代码链路的一部分，
 量到的可能是客户端缓冲；curl 与终端之间没有任何我方代码。
 
-六条口径，编号被两个文件的注释引用，改要一起改：
+七条口径，编号被两个文件的注释引用，改要一起改：
 
 1. **同源**。探针进程与它拉起的 uvicorn / worker 子进程共用一份环境（`env=os.environ` 原样透传），
    于是父进程 `Settings()` 与子进程 `Settings()` 解析出同一批真值。**不在测试里抄第二份地址**——
@@ -37,6 +40,17 @@ r"""SSE 问答端点的**表面首字**量具：真起 uvicorn + `curl -N`，量
 6. **不进 `make test`**。这把探针没有离线用例覆盖触网那四段（`spawn_server` / `run_streamed` /
    `upload_seed` / `run_worker_drain`）——覆盖得住的部分全在 `probe_first_token_read.py`，
    那些才有 `tests/test_tools_probe_first_token.py`。要人手工跑，且要先有一套真依赖。
+   2026-12-22 新增的**库侧**那一读（`count_tool_hops`）不在那句「四段」里：它是纯 SQL，
+   SQLite 上能离线钉，所以它的谓词（tenant / request_id / action / target_type 四件）有断言。
+7. **档位是请求里点名的，不是探针猜的**。`--mode` 的值域直接取 `api/chat.py` 的两枚常量
+   （抄一份字面值就是第二真值源，`ChatMode` 改值那天只有探针不红），可重复以一次跑两档；
+   不传时由判定层的 `tiers_of` 折成单档，兜底值仍是 `api/chat.py` 的 `CHAT_MODE_FIXED`——
+   **缺省写 `None` 而不是 `[]`**：实测（Python 3.13.3）argparse 在 `default=[]` 时把 **default
+   那个列表对象本身**交回（`parsed.mode is default` 为真），于是就地 append 会漏进同一个 parser
+   的下一次 parse。`None` 另有一格好处：「没传旗标」与「传了但折成空」分得开，折叠只住一处。
+   实测链只从 `meta.chain` 读（读不到就另立一档
+   「未报链」），而工具跳数按响应头 `x-request-id` 回读 `audit_log`——**读不到回 None 不回 0**，
+   「探针没连上库」与「这条链一跳没发」是两件事（规矩 10）。
 
 退码三态（`exit_code_for`）：`0` = 至少一发量到两个时刻；
 `1` = 跑通了但没量到（拒答 / 信封 / 断流）；
@@ -47,7 +61,13 @@ r"""SSE 问答端点的**表面首字**量具：真起 uvicorn + `curl -N`，量
 ```bash
 uv run python -m kb.tools.probe_first_token --tenant-id 1 --user-id 1 --kb-id 1 \
     --seed /path/to/corpus.md --repeat 3
+
+# 两档对照（§9：墙钟差要按 工具跳数 / 首字 TTFB / 生成段 分解，只报总秒数不接受）
+uv run python -m kb.tools.probe_first_token --tenant-id 1 --user-id 1 --kb-id 1 \
+    --mode fixed --mode agent --followup "那第二条呢？" --repeat 2
 ```
+
+「有历史 vs 无历史」不再加旗标：带 `--followup` 跑一次，再把指代句当 `--question` 冷发一次。
 
 零 `.commit()`：提交点配额表（`tests/test_app.py::_COMMIT_QUOTA`）按 AST 扫 `src/` 全体，
 `tools/` 也在射程内。前置核对走窄 SELECT 只取 `id`，不加载实体——`KnowledgeBase.status` 与
@@ -68,24 +88,34 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
+from sqlalchemy import func
 from sqlalchemy import select as sa_select
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
+# 档位字面值的唯一真值源是端点那两枚常量（口径 7）：探针自己抄一份 "fixed" / "agent"，
+# `ChatMode` 改值那天就只剩探针不红，而报告已经按旧档名印了好几通。
+from ..api.chat import CHAT_MODE_AGENT, CHAT_MODE_FIXED
 from ..api.identity import TENANT_HEADER, USER_HEADER
 from ..core.config import Settings
 from ..core.db_sync import build_session_factory, build_sync_engine
-from ..db.models import KnowledgeBase, Tenant, User
+from ..db.models import AuditLog, KnowledgeBase, Tenant, User
+
+# 跳数那一读的 action / target_type 字面值同族：唯一真值源是写账的那份 ledger。
+from ..services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
 
 # 下面这一段是**再导出**：本文件是探针的入口名（`python -m kb.tools.probe_first_token`），
 # 判定层住在 `probe_first_token_read.py`。纯为再导出而 import 的名字（`Frame` / `classify` /
-# `aggregate_of` / `first_delta_frame_of` / `OUTCOME_NOTE` / `tail_text`）在本文件里没有引用点，
+# `aggregate_of` / `first_delta_frame_of` / `OUTCOME_NOTE` / `tail_text` / `tiers_of` /
+# `groups_of` / `plan_turns` 一族，**这份列举是形状举例不是清单**）在本文件里没有引用点，
 # 它们出现在下面的 `__all__` 里——那是这个形状唯一的合法证明方式，删一项就少一个对外承诺。
 from .probe_first_token_read import (
     CHAT_PATH,
@@ -104,21 +134,30 @@ from .probe_first_token_read import (
     SERVER_READY_TIMEOUT_SECONDS,
     Frame,
     Outcome,
+    PlannedTurn,
     Sample,
     Surface,
     aggregate_of,
+    answer_seconds_of,
     build_request_argv,
     build_stream_argv,
+    chain_of,
     chat_body,
     classify,
+    comparison_lines,
     content_type_of_headers,
     exit_code_for,
     first_delta_frame_of,
+    group_label_of,
+    groups_of,
     head_frame_of,
     parse_frames,
+    plan_turns,
     report_lines,
+    request_id_of_headers,
     status_code_of_headers,
     tail_text,
+    tiers_of,
     to_sample,
     wait_until_ready,
 )
@@ -255,7 +294,9 @@ def run_streamed(url: str, *, headers: Mapping[str, str], body: str, timeout: fl
         )
         if exit_code != 0 and stderr_tail:
             print(f"curl 尾巴：{stderr_tail}", file=sys.stderr)
-        return surface
+        # 归属键挂在 Surface 上而不是另开一条返回值：`x-request-id` 与状态码、content-type
+        # 同源于那份 header dump，拆开传就会有两处「读了头但忘了带出去」。
+        return replace(surface, request_id=request_id_of_headers(raw_headers))
 
 
 def upload_seed(
@@ -397,6 +438,63 @@ def check_coordinates(settings: Settings, coords: Coordinates) -> tuple[str, ...
         engine.dispose()
 
 
+# ------------------------------------------------------------- 工具跳数那一读（口径 7）
+
+
+def count_tool_hops(session: Session, *, tenant_id: int, request_id: str) -> int | None:
+    """那一发在 `audit_log` 里的工具跳数。**读不到回 None，不回 0**。
+
+    谓词四件，漏一件的坏法各不相同（规矩 14）：漏 `tenant_id` 会把别人的跳数算进这一发；漏
+    `action` 会把同一个 `request_id` 下的非工具审计行（答案行那一族）也数成跳；`target_type`
+    是另一半契约——`agent_tool_call` 只由 ledger 一处写，但「action 名没变」不等于「形状没变」，
+    所以按 ledger 自己那两枚常量一起判。归属键缺席时**连库都不读**：没有 `request_id`
+    就没有那一发的身份，数出来的是「库里所有工具账」而不是「这一发的」。
+
+    窄 `count()`，不加载实体：`audit_log.detail` 是 JSON 列，为个数把整行拉回来是白付的往返。
+    零 `.commit()`（口径 6）。
+    """
+    if not request_id:
+        return None
+    counted = session.scalar(
+        sa_select(func.count())
+        .select_from(AuditLog)
+        .where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.request_id == request_id,
+            AuditLog.action == AUDIT_ACTION,
+            AuditLog.target_type == AUDIT_TARGET_TYPE,
+        )
+    )
+    return int(counted) if counted is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class HopReader:
+    """回数工具账的那根管子。引擎与租户绑死，**每次读开一根短会话**。
+
+    为什么每次读都新开：那几行 `audit_log` 是问答线程在响应流里写的，而拿一根从探针启动就开着的
+    会话去数，读视图冻在它的第一句一致读上（规矩 15 那条：一致读视图冻在第一句**触表**读上）——
+    于是两档对照里后跑的那些发全读到同一份旧账，报告却把跳数印成 0。
+    """
+
+    engine: Engine
+    tenant_id: int
+
+    def count(self, request_id: str) -> int | None:
+        """一跳的读数。`count_hops` 是本探针第四格那一道注入缝。"""
+        try:
+            with build_session_factory(self.engine)() as session:
+                return count_tool_hops(session, tenant_id=self.tenant_id, request_id=request_id)
+        except SQLAlchemyError as exc:
+            # 跳数读不到**不许让整通探针失败**（它只是第四格，其余三列照量），
+            # 也**不许静默**（报告那一行会渲染成「未读到」）。只报类型名：原文里带 host 与 user。
+            print(f"工具跳数没读到（其余列不受影响）-> {type(exc).__name__}", file=sys.stderr)
+            return None
+
+    def close(self) -> None:
+        self.engine.dispose()
+
+
 # ------------------------------------------------------------------------------ CLI
 
 
@@ -416,17 +514,38 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--kb-id", type=int, required=True)
     parser.add_argument("--question", default=PROBE_QUESTION)
     parser.add_argument(
+        "--followup",
+        default=None,
+        help="给定就跑两轮（第二轮续用同一会话）；不给只跑一轮。「有历史 vs 无历史」跑两次对照",
+    )
+    parser.add_argument(
+        "--mode",
+        action="append",
+        # 缺省是 None 而**不是** []：`default=[]` 时 argparse 把 default 那个列表对象本身交回
+        # （实测 `parsed.mode is default` 为真），就地 append 会漏进同一个 parser 的下一次 parse。
+        # 「没传」的折叠只住 `tiers_of` 一处（口径 7）。
+        default=None,
+        choices=[CHAT_MODE_FIXED, CHAT_MODE_AGENT],
+        help="可重复：一次跑两档对照。值域取自 api/chat.py，不设「both」这类探针侧伪档位",
+    )
+    parser.add_argument(
         "--seed",
         action="append",
         default=[],
         help="可重复：经 POST /v1/documents 灌进 --kb-id 的文件",
     )
-    parser.add_argument("--repeat", type=int, default=3, help="问答跑几发（一发不是容量结论）")
+    parser.add_argument(
+        "--repeat",
+        type=int,
+        default=3,
+        help="跑几遍；请求数 = repeat * 档数 *（带 --followup 则 2）（一发不是容量结论）",
+    )
     parser.add_argument("--timeout", type=float, default=REQUEST_TIMEOUT_SECONDS)
     parser.add_argument(
         "--reuse-session",
         action="store_true",
-        help="后续各发复用首帧的 session_id（续聊少一次会话行 INSERT，与首问不是同一形状）",
+        help="同档各发（跨 repeat）复用同一会话：续聊少一次会话行 INSERT，与首问不是同一形状。"
+        "**代价**是把不同 repeat 的读数并进了同一段历史，两档差值就不再只由链解释",
     )
     return parser
 
@@ -446,6 +565,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"前置不齐：{preflight}", file=sys.stderr)
         return 2
     coords = Coordinates(tenant_id=args.tenant_id, user_id=args.user_id, kb_id=args.kb_id)
+    modes = tiers_of(args.mode, fallback=CHAT_MODE_FIXED)
     try:
         missing = check_coordinates(settings, coords)
     except SQLAlchemyError as exc:
@@ -466,6 +586,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     port = pick_port(args.port)
     handle: ServerHandle | None = None
     boot_seconds: float | None = None
+    # 引擎在这里建一次、`finally` 里 dispose；会话**不在这里建**（口径见 HopReader 的类文档）。
+    hops = HopReader(engine=build_sync_engine(settings), tenant_id=coords.tenant_id)
     try:
         if spawned:
             handle = spawn_server(port, env=child_env)
@@ -481,7 +603,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             boot_seconds = time.perf_counter() - handle.boot_start
         base_url = handle.base_url if handle is not None else f"http://{HOST}:{port}"
         identity = {TENANT_HEADER: str(coords.tenant_id), USER_HEADER: str(coords.user_id)}
-        notes: list[str] = []
+        plan = plan_turns(
+            modes=modes,
+            question=args.question,
+            followup=args.followup,
+            repeat=args.repeat,
+        )
+        # 这一行不进 `run N` 而是进前言：两档乘两轮乘 repeat 之后「跑了几发」不再显然，
+        # 而把 12 发读成 3 发是最便宜的一种错。
+        notes: list[str] = [f"档位：{' + '.join(modes)} · 计划 {len(plan)} 发"]
         if args.seed:
             notes.extend(
                 _seed_all(
@@ -497,10 +627,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             base_url,
             identity=identity,
             kb_id=coords.kb_id,
-            question=args.question,
-            repeat=args.repeat,
+            plan=plan,
             timeout=args.timeout,
             reuse_session=args.reuse_session,
+            count_hops=hops.count,
         )
         for line in report_lines(
             samples,
@@ -512,6 +642,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(line)
         return exit_code_for(tuple(sample.outcome for sample in samples))
     finally:
+        hops.close()
         if handle is not None:
             _shutdown(handle)
 
@@ -536,28 +667,41 @@ def _measure(
     *,
     identity: Mapping[str, str],
     kb_id: int,
-    question: str,
-    repeat: int,
+    plan: Sequence[PlannedTurn],
     timeout: float,
     reuse_session: bool,
+    count_hops: Callable[[str], int | None],
 ) -> tuple[Sample, ...]:
+    """照 `plan_turns` 给出的次序跑。跑次序本身是判定层的决定，这里只兑现它。
+
+    会话续用的键有两档形状：**默认按分组**（同组第一轮 → 第二轮，跨组一律新开——两档共用一个
+    会话就等于让一条链抄另一条链的答案）；`--reuse-session` 时**按档位**（把该档所有发并成一个
+    会话，那是 2026-12-14 量「续聊少一行会话行」时用的形状，代价是不同 repeat 的历史互相看见）。
+    键写成带前缀的串而不是 `str | int` 的混合：两档形状一旦同时在场就会互相撞键，而撞了不报错。
+    """
     headers = {**identity, "content-type": "application/json"}
     samples: list[Sample] = []
-    session_id: int | None = None
-    for _ in range(repeat):
-        body = chat_body(question=question, kb_id=kb_id, session_id=session_id)
+    sessions: dict[str, int] = {}
+    for step in plan:
+        chain_key = f"mode:{step.mode}" if reuse_session else f"group:{step.group}"
+        body = chat_body(
+            question=step.question,
+            kb_id=kb_id,
+            session_id=sessions.get(chain_key),
+            mode=step.mode,
+        )
         surface = run_streamed(
             f"{base_url}{CHAT_PATH}", headers=headers, body=body, timeout=timeout
         )
-        samples.append(to_sample(surface))
-        if not reuse_session:
-            session_id = None
-            continue
+        samples.append(
+            to_sample(surface, mode=step.mode, turn=step.turn, hops=count_hops(surface.request_id))
+        )
         head = head_frame_of(surface)
-        if head is not None and head.parses:
-            raw = head.payload.get("session_id")
-            if isinstance(raw, int):
-                session_id = raw
+        if head is None or not head.parses:
+            continue
+        raw = head.payload.get("session_id")
+        if isinstance(raw, int):
+            sessions[chain_key] = raw
     return tuple(samples)
 
 
@@ -615,25 +759,36 @@ __all__ = [
     "READY_PATH",
     "Coordinates",
     "Frame",
+    "HopReader",
     "Outcome",
+    "PlannedTurn",
     "Sample",
     "Surface",
     "aggregate_of",
+    "answer_seconds_of",
     "build_parser",
     "build_request_argv",
     "build_stream_argv",
+    "chain_of",
     "chat_body",
     "check_coordinates",
     "classify",
+    "comparison_lines",
     "content_type_of_headers",
+    "count_tool_hops",
     "exit_code_for",
     "first_delta_frame_of",
+    "group_label_of",
+    "groups_of",
     "head_frame_of",
     "main",
     "parse_frames",
+    "plan_turns",
     "report_lines",
+    "request_id_of_headers",
     "status_code_of_headers",
     "tail_text",
+    "tiers_of",
     "to_sample",
     "wait_until_ready",
 ]
