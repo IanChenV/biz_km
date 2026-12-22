@@ -2259,3 +2259,121 @@ docs 半边（末发提交）：本册格 10 + 册抬头补登格 9/格 10、`do
 - **`isKnown` 那枚未接的通路**（MEDIUM 2 选了删用途而不是接上）：服务端若真下发名单外档位，
   界面上的行为是「原样显示」，没有任何 anomaly 声音。按规矩 10 这是一个已登记的静默，
   登记而未修。
+
+## 格 14 · 任务 2 的量具前置：给首字探针开出厂档位与工具跳数，代价是量到自己写的「合计」把没读到印成 0 跳（2026-12-22，任务 2 实现步骤的 §9 分档量具）
+
+### 0. 立项与本格的射程
+
+用户 2026-12-22 裁定先不动 Docker，补两格不依赖真栈的前置：① 首字量具补 `--mode` 档位；
+② 替身层演流式档位。本格是①，②在册（见 §4）。
+
+任务 2 的验收句第 9 节要求「一次带日期的 agent vs 固定管线对照，墙钟差按 工具跳数 / 首字
+TTFB / 生成段 分解，不接受只报一个总秒数」。而 2026-12-22 之前的 `probe_first_token` **只发不带
+`mode` 的请求**——所有读数都落在服务端缺省档上，那三分量压根没有分档量具。本格交的是量具，
+不是读数：**§9 今天从「没有尺子」变成「有尺子、没人跑」**，这两句话不是同一格进度。
+
+### 1. 交付清单（文件级，两枚提交：RED = `a2d8b9a`，实现 = `80cc0fd`）
+
+- `src/kb/tools/probe_first_token_read.py`（判定层，纯函数）：`Sample` 补三格
+  （`mode_requested` / `chain_observed` / `hops`）；`chat_body` 与 `to_sample` 的档位**不持有
+  缺省值**——漏递当场 `TypeError`，同 `api/stream.py:meta_frame` 的 `chain` 必填一条判例（给了
+  默认值，漏递的调用点就会静默量到另一条链，而症状是把 agent 的读数记在固定管线账上）；
+  `chain_of` 只从 `meta.chain` 读，无 meta / 不可解 / 缺键一律空串；`tiers_of` 是「没传旗标」
+  折成档位的**唯一**一处，兜底值由调用方递入（判定层写死 `"fixed"` 就成了端点枚举之外的第二份
+  名单）；`plan_turns` 走 repeat-major → mode → turn；`groups_of` / `comparison_lines` 交 §9
+  三分量；`_hop_summary` 与 `_tier_hops` 负责「跳数未读到」那一行恒在场。
+- `src/kb/tools/probe_first_token.py`（通路层 + CLI）：`--mode`（可重复，值域 import 自
+  `api/chat.py` 的两枚常量）与 `--followup`；`run_streamed` 用 `replace` 把 `x-request-id`
+  挂回 `Surface`（不另开一条返回值——头名、状态码、content-type 同源，拆开传就会有多处「读了
+  头但忘了带出去」）；`count_tool_hops` 窄 `count()`，谓词四件（tenant / request_id / action /
+  target_type，后两枚常量 import 自 `services/agent/ledger.py`）；`HopReader` **每次读新开短
+  会话**；`_measure` 改收 `plan` 与 `count_hops`；模块 docstring 从「回答三问 / 六条口径」升成
+  「四问 / 七条口径」。两文件零 `.commit()`（`tests/test_app.py` 那张 AST 配额表当场看着）。
+- `tests/test_tools_probe_first_token.py`：`45 failed / 66 passed` 的 RED → `111 passed`。
+  五族断言 + 两枚结构闸（`--mode` 值域按 `typing.get_args(ChatMode)` 现量；档位常量只许入口层
+  从 `api.chat` import，按 AST 筛模块名）。
+
+### 2. 判据与现量（每通前后各打一次 `git status --short`，全部跑在含未提交改动的当批树上）
+
+八通变异复验。判据形状是「退出码**恰为 1** 且 `FAILED` 行点名该用例」——收集错误也非零，
+而那条路径上压根没跑到断言。
+
+| 变异 | 注入 | 首通读数 | 补牙齿后 |
+|---|---|---|---|
+| 1 | 摘 `count_tool_hops` 的 tenant 谓词 | `1 failed`，红在 `test_the_hop_count_predicate_is_tenant_scoped_and_action_scoped` | 原样 |
+| 2 | 摘 target_type 谓词 | **`111 passed`——没牙齿** | 补一行「同名 action 而 target_type 不是 tool」的漂移行 → `1 failed` |
+| 3 | `chain_observed=chain_of(surface) or mode` | `1 failed`，但杀它的是 `test_to_sample_reads_two_moments_out_of_the_frames`（**不是**名字最像的那发） | 给 `test_the_observed_tier_never_borrows_the_requested_one` 补 `to_sample` 级断言 → 两枚同红 |
+| 4 | `--mode` 的 `default=None` → `[]` | `1 failed`，红在 `parser.parse_args(argv).mode is None` | 原样（见 §3 第五条：这杀的是身份不是泄漏） |
+| 5 | 同一 repeat 内两档共用会话分组 | `2 failed`（`test_the_two_tiers_of_one_repeat_never_share_a_session_group` + 次序那发） | 原样 |
+| 6 | 聚合跳数行「未读到」→「0 跳」 | **`111 passed`——没牙齿** | 把 `assert "未读到" in text` 改成按 `跳数 ` 前缀逐行断 → `1 failed` |
+| 7 | 对照行跳数段「未读到」→「0 跳」 | **`111 passed`——没牙齿** | 补「两档都没读到跳数」的对照块 → **当场红在实现上**（见 §3 第一条） |
+| 8 | 把 `hops_total` 的守卫退回 `sum(())` | — | `1 failed`，红在同一发对照用例 |
+
+三通门禁（2026-12-22，树 = `80cc0fd` 之前含本批全部改动）：
+`uv run pytest tests/test_tools_probe_first_token.py -q --no-cov` → `111 passed`；
+`make lint` 全绿、`make type` → 215 份无问题；`make test`（**不带 `--cov`、全库**）→
+`6897 passed / 32 skipped / 111 warnings / 235.80s`。跑期间零编辑，故计数可信；但**它不是
+覆盖率基线**（独占树那一通另跑，见 §4）。格 7 那个 `6769 / 31` 是另一棵树，差额含格 8~13，
+按规矩 24 不许直接比。
+
+### 3. 本格写下又被现量否证 / 新量到的句子
+
+1. **一条实现缺陷，由第 7 通变异量到**：`comparison_lines` 原先写 `float(sum(values))`，
+   而 `sum(())` 是 `0.0` ⇒ 整档都没读到跳数时，对照行印「合计 fixed 0 跳 / agent 0 跳」。
+   这正是规矩 10 禁止的那件事（「没读到」顶替「读到是 0」），而它写在**上一通我自己刚写下的
+   那一行**上，且中位数那一支有守卫、合计那一支没有——同一件事在同一函数里两处写法不同。
+   已改为空表回 `None`。**这条不是「测试没写好」**：断言补上后它红的是产品代码，而那三行
+   文案此前会进报告被人抄成结论。
+2. **「漏 target_type 挡不住」是首通量出来的，不是设计时想到的**：fixture 里只有答案行时，
+   `action == AUDIT_ACTION` 单独已经把它挡掉，于是那枚谓词在测试眼里是冗余的。补的漂移行是
+   「同名 action、不同 target_type」这一假想形状（今天 ledger 一处写两枚常量，库里不存在这种行），
+   它挡的是「将来有一处只改了 action 名没改形状」那天。
+3. **`"未读到" in text` 这种整篇断言会静默读空**：报告里有两处印「未读到」，改一处措辞时
+   断言照绿。第 6 通量到的就是这个。判据从此按行下（`line.startswith("跳数 ")`）。
+4. **上一通写下的 argparse 主张在 Python 3.13.3 上是假的**：原句是「`action="append"` 会把值
+   写进 `default` 那个列表」。现量两发：`parsed.mode is default` 为 **True**（argparse 交回
+   default 对象本身），而 `argparse` 自己**不**往里追加（`_copy_items` 会复制）——坏法是
+   **调用方就地 append** 才会漏进同一个 parser 的下一次 parse。三处文案按此改口。
+5. **同文件两枚 `append` 旗标不对称**：`--mode` 用 `default=None`，`--seed` 仍是 `default=[]`。
+   区别不是纪律而是**有没有人就地改它**——`--seed` 只被读。这一点写进 `tiers_of` 与本用例的
+   docstring，否则下一位会把本格的证明读成「全文件的 append 旗标都无此患」。
+6. **我自己写歪的一发判据**：对照行的键提取写的是 `removeprefix("对照")` 而没 `.strip()`，
+   于是键集里多出前导空格——「判据自己读歪」那一族在本格又出现一次。
+7. **`--mode both` 必须被 argparse 拒**：把「跑两档」做成一个取值，等于在 `api/chat.py` 的枚举
+   之外再造一个成员。这一格钉的是结构（值域现量），不是文案。
+
+### 3'. 一通恢复：`git checkout --` 冲掉了未提交的实现
+
+变异脚本的还原步骤写的是 `git checkout -- <文件>`，而该文件带着本轮**未提交**的实现——
+第一通跑完，`src/kb/tools/probe_first_token.py` 就退回 `c1186c2`（该文件最后一次被提交的
+状态）。格 8 记过同族的反方向事故（那通是 `checkout` **漏跑**、树留在脏状态），这通是
+**多跑**。
+
+恢复办法：把本会话转录里对该文件的 30 次 `Edit` 按序重放到 `git show HEAD:<路径>` 上
+（锚点 **30/30 恰好命中一次**），再跑 `ruff check --fix` + `ruff format`。判据：
+`111 passed`、`make lint`、`make type`、`make test` 四道全绿。脚本已改成 `cp` 备份制，
+且注入失败也回滚到备份。
+
+**这条的教训不进代码，进纪律**：任何「跑完还原」的批处理，还原手段必须与**工作树的未提交
+改动**兼容。本仓此前的写法默认了「被变异的文件是干净的」，而格 14 之后这个前提不成立——
+RED 提交与实现提交之间，实现文件就一直是脏的。
+
+### 4. 未验在册（逐条写它欠哪一档）
+
+- **真栈从未跑过 `--mode agent`**：Docker daemon 未起，且 8010 演示栈按 2026-12-21 裁定不动。
+  所以 §9 那句验收今天只有量具，**没有一次带日期的对照读数**。跑它的前置就是 `*_server.py`
+  那一族的五样（第五样「这条库上没有第二个常驻 worker」至今只有一枚注释加一条断言，没有闸）。
+- **`count_tool_hops` 只跑在 SQLite 上**：真 MySQL 8.4 那一档未复核。它计的是整数行、谓词是
+  等值，ENUM 与排序规则那一族在这里不涉及，但「`audit_log.request_id` 在真库上确实被中间件
+  签发且与响应头同值」这件事只有真栈能证。
+- **`--followup` 的两轮只到替身级**：会话 id 从 head 帧回读。§6①「历史注入」的对照读数仍未取
+  ——量具已备好（跑一次带 `--followup`、再把指代句当 `--question` 冷发），差的是有人跑。
+- **`x-request-id` 缺席那一支只有单元断言**（`count_tool_hops(request_id="")` 回 `None`）：
+  真栈上「中间件没签发」那种形状从未造过。
+- **恢复出来的实现与丢失前是否逐字相同未证**：锚点全命中加四道门禁只到**行为等价**；
+  `ruff format` 重排过一处 `count_tool_hops(...)` 的换行，说明丢失前的树至少在那一格上与现在
+  不同形。要复核只能等下一通重读该文件。
+- **独占树的 `make test-cov` 基线仍未跑**（格 13 §4 第一条的欠账本格没兑）：本批改了 `src/`
+  两份探针模块，「覆盖率不降」至今是预测不是读数。
+- **替身层不演流式档位**（用户裁定的第②格，即 Task 未开）：`dev/fixtures.ts` 连 `mode` 都不读，
+  切到 agent 那一发会放行进真 fetch。本格不动它。
