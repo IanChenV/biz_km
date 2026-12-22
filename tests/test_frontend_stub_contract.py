@@ -52,7 +52,7 @@ import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _PROJECTIONS = _REPO_ROOT / "frontend" / "src" / "dev" / "projections.ts"
-_FIXTURES = _REPO_ROOT / "frontend" / "src" / "dev" / "fixtures.ts"
+_DEV_DIR = _REPO_ROOT / "frontend" / "src" / "dev"
 _ENVELOPE = _REPO_ROOT / "frontend" / "src" / "api" / "envelope.ts"
 _API_ROOT = _REPO_ROOT / "src" / "kb" / "api"
 _ERRORS_FILE = _REPO_ROOT / "src" / "kb" / "core" / "errors.py"
@@ -460,6 +460,14 @@ _STUB_TABLES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     # 审计两枚端点**共用同一份元素形状**（同一枚 `_audit_row`），而文档只在列表那一节列了元素表
     # ——轨迹那一节写的是「与上一节逐字相同」的散文，没有第二张可比。所以元素侧只登记一次，
     # **不给轨迹节造一张元素表**：造了就是把散文抄成第二份真值源，改列时会只改一处。
+    # MCP 两枚端点**共用同一份元素形状**（同一个渲染器，八键逐字同集），所以一枚构造器对两张表。
+    # 登记两侧不是冗余：文档里那句「那张表就是本节的字段表」是散文，只有两次对拍能把它钉住。
+    "mcpServerRow": (
+        ("GET /v1/mcp/servers", "element"),
+        ("POST /v1/mcp/servers/{server}/probe", "data"),
+    ),
+    "mcpServersBody": (("GET /v1/mcp/servers", "data"),),
+    # 两枚端点都**没有 meta**，因此这里没有 MCP 的 meta 登记行。
     "auditRow": (("GET /v1/audit", "element"),),
     # `data` 顶层键则两节都有表且都只有一张（`entries`），所以两侧都登记——
     # 共用一枚构造器正是为了「只改一节就红」。
@@ -571,16 +579,50 @@ def _unregistered_emissions(source: str) -> list[str]:
     return offenders
 
 
+#: 承载应答的模块**下限**（全集按 glob 现量）。三枚是 2026-12-22 拆出来的形状：
+#: 主应答表、MCP 那一支、以及信封出口（`ok` / `fail` 的声明处；调用点判据对它也有意义，
+#: 因为 `invalid(...)` 那一发就住在这里）。
+_ANSWER_TABLE_FLOOR: Final[frozenset[str]] = frozenset(
+    {"fixtures.ts", "mcpResponses.ts", "envelopes.ts"}
+)
+
+
+def _answer_tables() -> dict[str, str]:
+    """替身目录里每一枚 `.ts` → 剥注释与字符串后的源码（文件名 → 内容）。
+
+    **按 glob 派生而不点名单个文件**：应答表会因为行数上限被拆成几份（本仓的 800 行偏好），
+    点名「只扫 fixtures.ts」意味着拆出去的那一支从此无闸——而「无闸」在文本层看不出来，
+    读起来和「扫过且干净」逐字同形。同族判例是 `tests/test_frontend_dev_seam.py` 对取钟禁令
+    的处理：它扫 `dev/*.ts` 整目录，新文件自动在射程内。
+    """
+    files = sorted(_DEV_DIR.glob("*.ts"))
+    names = {path.name for path in files}
+    # 空集与「全绿」在这里同形，所以 glob 落空必须响而不是返回空表。
+    if not files:
+        msg = f"替身目录枚不到文件：{_DEV_DIR.relative_to(_REPO_ROOT)}（glob 写错会静默空转）"
+        raise AssertionError(msg)
+    # 点名的下限，与 `tests/test_frontend_dev_seam.py:_CLOCK_FLOOR` 同一手法：
+    # glob 在目录改名或模块被挪走时会静默少扫，而「少扫一份」读起来和「全绿」逐字同形。
+    missing = sorted(_ANSWER_TABLE_FLOOR - names)
+    if missing:
+        msg = f"承载应答的模块少了 {missing}（改名或搬家要同改下限名单，别把它改成跳过）"
+        raise AssertionError(msg)
+    return {
+        path.name: _strip_comments_and_strings(path.read_text(encoding="utf-8")) for path in files
+    }
+
+
 def test_the_answer_table_emits_nothing_but_registered_projections() -> None:
-    """`fixtures.ts` 里每一处 `ok(...)` 的第一参必须是已登记的投影，第二参只能是 meta 投影。
+    """替身目录里每一处 `ok(...)` 的第一参必须是已登记的投影，第二参只能是 meta 投影。
 
     这一发把「键集只住在 `projections.ts`」从愿望变成结构：应答表里没有能**产出**键的地方，
     于是上一发的对拍就等于钉住了替身发出的每一格。`fail(...)` 的第四参同理只允许 `problemsMeta`。
     """
-    if not _FIXTURES.is_file():
-        pytest.fail(f"应答表不在场：{_FIXTURES.relative_to(_REPO_ROOT)}（本闸不 skip）")
-    raw = _FIXTURES.read_text(encoding="utf-8")
-    offenders = _unregistered_emissions(_strip_comments_and_strings(raw))
+    offenders = [
+        f"{name}：{issue}"
+        for name, source in _answer_tables().items()
+        for issue in _unregistered_emissions(source)
+    ]
 
     assert not offenders, "；".join(offenders)
 

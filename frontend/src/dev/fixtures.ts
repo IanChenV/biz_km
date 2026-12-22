@@ -1,21 +1,27 @@
 // 替身世界的**应答表**：把 `client.ts` 的缝翻译成一条条假信封。
 //
-// 键集不住在这里，住在 `projections.ts`。本文件只做三件事：判定（哪个路径哪个方法走哪一支）、
+// 键集不住在这里，住在 `projections.ts`。本文件做的事：判定（哪个路径哪个方法走哪一支）、
 // 状态推进（写端改 `world`）、以及把投影塞进信封。分开是有闸读的形状——
 // `tests/test_frontend_stub_contract.py` 逐枚构造器对拍 `docs/api.md` 的字段表，
-// 并钉「本文件里每一处 `ok(...)` 的第一参必须是一枚已登记的投影构造器」。
+// 并钉「替身目录里每一处 `ok(...)` 的第一参必须是一枚已登记的投影构造器」。
 // 于是「替身多给一格」这件事在文本层就不可能：这里压根没有能给出键的地方。
+//
+// **那道扫描按 `dev/*.ts` 的 glob 派生，不点本文件的名字**（2026-12-22 起，同族的先例是
+// 取钟禁令）。所以应答表可以拆（`mcpResponses.ts` / `envelopes.ts` 就是这么来的）而覆盖不减；
+// 反过来，谁把扫描改回单文件，就是在给拆出去的每一份模块脱闸。
 //
 // 未命中的路径回 `null`（放行到真 fetch）并登记进 `devModeState.gaps`：
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
 // 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、鉴权两枚、知识库四枚、文档四枚、
-// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚、审计读端两枚。
+// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚、审计读端两枚、
+// MCP 管理端两枚。
 // 小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
-import type { Meta } from '../api/envelope';
 import { declareDevGap } from '../shared/devMode';
+import { fail, invalid, ok } from './envelopes';
+import { respondMcp } from './mcpResponses';
 import {
   aclListBody,
   aclGrantRow,
@@ -39,7 +45,6 @@ import {
   logoutBody,
   ordinalPageMeta,
   problemEntry,
-  problemsMeta,
   qaMessageListBody,
   qaMessageRow,
   qaSessionListBody,
@@ -89,22 +94,6 @@ const AUDIT_PAGE_SIZE_DEFAULT = 100;
 const AUDIT_PAGE_SIZE_MAX = 500;
 const AUDIT_FILTER_MAX = 64;
 const AUDIT_REQUEST_ID_MAX = 64;
-
-function ok(data: unknown, meta?: Meta): DevResponse {
-  return {
-    status: 200,
-    envelope: meta === undefined ? { success: true, data } : { success: true, data, meta },
-  };
-}
-
-function fail(status: number, code: string, message: string, meta?: Meta): DevResponse {
-  return { status, envelope: { success: false, error: { code, message }, meta } };
-}
-
-/** 422 的统一出口：话术恒「提交的内容未通过校验」，逐字段原因只在 `meta.problems` 里。 */
-function invalid(problems: ReturnType<typeof problemEntry>[]): DevResponse {
-  return fail(422, 'validation_failed', '提交的内容未通过校验', problemsMeta(problems));
-}
 
 function num(value: unknown, fallback: number): number {
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -730,6 +719,7 @@ export const devSeam: DevSeam = {
       respondRoster,
       respondQaHistory,
       respondAudit,
+      respondMcp,
     ];
     for (const handler of handlers) {
       const answer = handler(method, path, request);

@@ -9,7 +9,8 @@
      静默折成空串（规矩 11），于是 `role` 既不是合法值也不是 `null`；按后者写，脏值那一档
      显示成什么全凭运气。**隐藏是 UX，不是安全**——服务端 403 才是裁决，深链仍然可达。
      2026-12-20 起放行集**不止一枚**（管理面与审计读端互不包含），所以这一格从布尔改成了档位，
-     理由与「不许取并集」都写在下面 `NavGate` 那一段。
+     理由与「不许取并集」都写在下面 `NavGate` 那一段。2026-12-22 起第四档 `mcp` 进来，
+     它与前两档**不是**互不包含而是真子集——那条区别的理由也在同一段。
   2. **退出按钮的话术由服务端回执决定**。`signOut()` 三档（`revoked` / `already_gone` /
      `local_only`）各自写进 `shared/session.ts` 再由登录页渲染，这里不写「已退出」。
   3. **到期时刻走 `api/time.ts`**。后端回 naive UTC，直接 `new Date()` 会按本地时间解析，
@@ -22,7 +23,7 @@ import { useRouter } from 'vue-router';
 import { signOut } from '../api/auth';
 import { formatDateTime } from '../api/time';
 import { DEFAULT_PATH, LOGIN_PATH } from '../router';
-import { canManage, canReadAudit, displayIdentity, knownRole } from '../shared/guards';
+import { canManage, canManageMcp, canReadAudit, displayIdentity, knownRole } from '../shared/guards';
 import { devModeState } from '../shared/devMode';
 import { sessionState } from '../shared/session';
 import { roleLabel } from '../shared/labels';
@@ -39,8 +40,13 @@ import { roleLabel } from '../shared/labels';
  *   写成档位则那一格不可表示。判定表声明成 `Record<NavGate, …>`，
  *   新增一档而忘了给判定，是 `vue-tsc` 当场红而不是菜单静默放行——
  *   这里没有现成的红可依赖（与 `tests/test_frontend_form_gate.py` 那种黑名单式纪律不同）。
+ * - 第四档 `mcp` 与上面两档**不是同一种关系**：它的放行集 `{super_admin}` 是那两枚的**真子集**
+ *   （成员今天恰好等于两枚的交集）。所以「互不包含」那条理由在这里不成立，成立的是另一条：
+ *   **成员相同不等于同一枚常量**——复用 `canManage` 会让 `kb_admin` 看见一个必吃 403 的入口，
+ *   复用 `canReadAudit` 会让 `auditor` 获得一个能起子进程的入口。展开在 `shared/guards.ts`。
+ *   档位这一族因此不是「按集合关系分档」而是「按端点族分档」，别拿包含关系去合并它。
  */
-type NavGate = 'open' | 'manage' | 'audit';
+type NavGate = 'open' | 'manage' | 'audit' | 'mcp';
 
 interface NavItem {
   path: string;
@@ -69,6 +75,9 @@ const NAV_ITEMS: readonly NavItem[] = [
   // 审计账。第三档，与管理面互不包含——`kb_admin` 在侧栏看不见它，`auditor` 看得见却改不动任何东西。
   // `selectedKeys` 同样按前缀匹配，`/audit/requests/<串>` 仍点亮这一枚入口。
   { path: '/audit', label: '审计账', gate: 'audit', delivered: true },
+  // MCP 管理面。第四档，与管理面同成员而**不同常量**（`super_admin` 独占，见上面 `NavGate`）。
+  // 它排在最后是有用的：这一档的成员是另外两档的子集，放在末尾最容易被人「顺手并进 manage」。
+  { path: '/mcp', label: 'MCP 服务', gate: 'mcp', delivered: true },
 ];
 
 /** 档位 → 判定。每档都点名一枚 `shared/guards.ts` 的谓词，不在这里再拼一次角色。 */
@@ -76,6 +85,7 @@ const GATE_TESTS: Readonly<Record<NavGate, (role: string | null | undefined) => 
   open: () => true,
   manage: canManage,
   audit: canReadAudit,
+  mcp: canManageMcp,
 };
 
 const router = useRouter();

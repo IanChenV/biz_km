@@ -52,6 +52,7 @@ from kb.services.acl import guards as acl_guards
 from kb.services.agent import outcome as agent_outcome
 from kb.services.generation import outcome
 from kb.services.knowledge_bases import writes as kb_writes
+from kb.services.mcp import ledger as mcp_ledger
 from kb.services.retrieval import citations, query
 
 # 单一真值源的复用：错误码全集那套 AST 扫描住在第一道闸里。这里 import 而不是抄一遍——
@@ -139,6 +140,13 @@ POOL_TRUTH: Final[dict[str, frozenset[str]]] = {
     # 问答档位的中文话术。真值源同样是 `api/chat.py:ChatMode`（一枚 `Literal`），
     # 与枚举族不同源但同判据：表键集必须**等于**后端能下发的档位集。
     "CHAT_MODE_LABELS": frozenset(get_args(chat.ChatMode)),
+    # MCP 一台的结论四档。真值源是 `services/mcp/ledger.py:McpVerdict`（也是 `Literal`，
+    # 且**不在** `db/models/enums.py`——账在进程内存里，没有一列携带它）。
+    # 判据仍是「相等」而不是「子集」，为的是第四档：`never_probed` 只由读端渲染、
+    # 写入方一次都不发它，所以「账里没有这一台」这一档最容易在译名表里被省掉——
+    # 省掉不会崩，只会让管理端那一格显示一枚英文原样串，而读者无从判断那是错误还是状态。
+    # 四枚常量与该 `Literal` 的逐字相等另由 `tests/test_mcp_ledger.py` 钉（两闸各拍一段）。
+    "MCP_VERDICT_LABELS": frozenset(get_args(mcp_ledger.McpVerdict)),
 }
 
 _POOL = re.compile(
@@ -230,6 +238,13 @@ SET_TRUTH: Final[dict[str, frozenset[str]]] = {
     # 「能改东西」与「能看每个人的操作记录」在服务端是两个判定，界面无权取并集也无权取交集。
     "shared/guards.ts:AUDIT_READER_ROLES": frozenset(
         str(member.value) for member in acl_guards._AUDIT_READER_ROLES
+    ),
+    # 第三枚放行集：MCP 管理面。它与上面两枚**同时是真子集**，因此子集判据在这一枚上
+    # 只挡「界面多写一枚后端不认的角色」（那会画出一个必吃 403 的入口），挡不住
+    # 「服务端把那枚常量放宽而界面没跟」——那一向要等 `test_the_status_buckets...` 之外的
+    # 真栈读数，登记在此是为了让「三枚独立常量」这件事在闸里有三个载体而不是一句散文。
+    "shared/guards.ts:MCP_ADMIN_ROLES": frozenset(
+        str(member.value) for member in acl_guards._MCP_ADMIN_ROLES
     ),
     "api/jobs.ts:TERMINAL_JOB_STATUSES": _values(db_enums.JobStatus),
     "main.ts:SESSION_GONE_CODES": _backend_error_codes(),
@@ -351,6 +366,18 @@ DISPATCH_TRUTH: Final[dict[str, dict[str, frozenset[str]]]] = {
     # 判据仍是子集（本闸统一口径），于是它挡的是「界面多要求一格后端不发的键」，
     # 那会让每一行真账都被读成「轨迹缺格」而不是「这不是工具账」。
     "features/audit/toolTrace.ts": {"case": _tool_trace_detail_keys()},
+    # 结论配色：真值源是 `services/mcp/ledger.py:McpVerdict`（一枚 `Literal`，不是枚举类——
+    # 没有一行库表携带它）。按 `get_args()` 现量而不抄字面串，理由与 `CHAT_MODE_LABELS` 同。
+    # 这一族特别值得钉：`never_probed` **只由读端渲染、写入方一次都不发**，所以它不在任何
+    # 枚举里，抄一份「后端可能下发的三档」就会恰好漏掉它——而漏掉的症状是分支永不命中，
+    # 不是编译错。
+    "features/mcp/verdictTone.ts": {"case": frozenset(get_args(mcp_ledger.McpVerdict))},
+    # 探针在 HTTP 层没走通时的三句话：分派的是**错误码**，真值源因此是后端码表而不是 MCP 那枚
+    # `Literal`。这一格值得点名登记的理由与 `KbForm.vue` 同族：写错一枚码的症状不是崩溃而是
+    # 「永远走 default 那句兜底」，于是 409（等一下再点）与 404（声明已过期）被并成同一句话。
+    "features/mcp/McpServersPage.vue": {
+        "case": _backend_error_codes() | _HANDLER_CODES | _LOCAL_CODES
+    },
 }
 
 

@@ -27,6 +27,7 @@ import QaHistoryPage from './features/qa/QaHistoryPage.vue';
 import QaSessionPage from './features/qa/QaSessionPage.vue';
 import AuditListPage from './features/audit/AuditListPage.vue';
 import AuditTrailPage from './features/audit/AuditTrailPage.vue';
+import McpServersPage from './features/mcp/McpServersPage.vue';
 
 export const LOGIN_PATH = '/login';
 /** 登录后的落点。先问答面是本轮裁定的界面次序。 */
@@ -98,6 +99,10 @@ const routes: readonly RouteRecordRaw[] = [
         component: AuditTrailPage,
         meta: { title: '审计轨迹' },
       },
+      // MCP 管理面。菜单那格是**第四档** `gate: 'mcp'`，与 `AppShell.vue` 的 `NAV_ITEMS` /
+      // `GATE_TESTS`、以及 `shared/guards.ts` 的 `canManageMcp` 四件事同批（判据 4）。
+      // 只有一枚端点级读页，没有明细路由：账每台每栏只留最近一次，「上周三也连不上」问不出来。
+      { path: 'mcp', name: 'mcp', component: McpServersPage, meta: { title: 'MCP 服务' } },
       // 兜底必须挂在 `AppShell` **之内**而不是顶层：挂外面会把外壳一起丢掉（侧栏与顶栏都没），
       // 而那正是「空白页」这一症状的另一种写法——兜底页的意义就是说清「差的是这一格功能」，
       // 不是让人以为整个界面坏了。排在最后因此只吃前面谁都不认的路径。

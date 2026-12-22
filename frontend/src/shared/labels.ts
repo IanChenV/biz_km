@@ -125,6 +125,22 @@ const DROP_REASON_LABELS: Readonly<Record<string, string>> = {
   row_unreadable: '行不可读',
 };
 
+// MCP 一台的结论四档。真值源是 `services/mcp/ledger.py:McpVerdict`（一枚 `Literal`，
+// 与 `CHAT_MODE_LABELS` 同一写法：不走枚举类，因为**没有一行库表携带它**——账在进程内存里）。
+// 四档不合并成「通 / 不通」两档：`unreachable` 的处置人是「那台进程还活着吗」，
+// `gate_rejected` 的处置人是「`AGENT_MCP_ALLOWED_TOOLS` 里那一行写错了」，`never_probed`
+// 压根没有处置动作（它说的是「这一栏还没发生过」）。三者混成一档，管理端就退化成
+// 一个只会说「不行」的面板（全局硬规矩 10）。
+// 第四档只由读端渲染、不由写入方发射，所以「账里只有前三档」这件事在界面上不可见——
+// 也正因为它不可见，这一档**必须**有一句中文，否则后端发来的是原样串而读者无从知道
+// 「never_probed」是不是一个错误。
+const MCP_VERDICT_LABELS: Readonly<Record<string, string>> = {
+  connected: '已接通',
+  unreachable: '连不上',
+  gate_rejected: '被工具闸挡下',
+  never_probed: '还没测过',
+};
+
 /** 分块类型。引用列表标这一格，管理员据此判断「这段是从表格里来的还是正文里来的」。 */
 const CHUNK_KIND_LABELS: Readonly<Record<string, string>> = {
   text: '正文',
@@ -253,4 +269,13 @@ export function roleLabel(value: string | null | undefined): string {
 
 export function userStatusLabel(value: string | null | undefined): string {
   return render(USER_STATUS_LABELS, value);
+}
+
+/**
+ * 一台 MCP 的结论话术。入参收可空是因为 `verdict` 在替身之外还有一条缺席通路：
+ * 空串那一句**不能**说成「没测过」——那是真 MySQL 把 ENUM 外的值静默折成空串的现量形状
+ * （全局硬规矩 11），`render()` 因此把它单独渲染成「（空值）」。
+ */
+export function mcpVerdictLabel(value: string | null | undefined): string {
+  return render(MCP_VERDICT_LABELS, value);
 }

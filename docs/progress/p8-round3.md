@@ -3560,7 +3560,7 @@ A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半
 | `3858b68` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 已落（那一行的「本笔」在 D 通里已过期，就地换成 SHA——**它是一格会自己变旧的表格**，`rules/http-entry.md` 那句「清单没有闸读」在本格第二次现量，落点见 §4c 那张七件表的第 3 行与 §5 第 13 / 16 条） |
 | 本 `feat:` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条（**第 17 条不在那笔里**，它属下面那行） | 已落（`e481bf6`） |
 | `ce9c0f9` → 本 `revert:` | 一笔格外的 `chore:` 加它的改口：前者给 `.gitignore` 加了 `resume/` 一行并在提交信息里写了一条**未跑过的实测**，后者删掉那行并把两层错登记进 §5 第 17 条 | 已落 → 本笔（`ce9c0f9` 未被 amend，错留在历史里） |
-| F | 第 9 面 Vue（`features/mcp/McpServersPage.vue` 一族） | 未开 |
+| F | 第 9 面 Vue（`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线），连同下面**格 23** 的 §0–§8 | 本笔 |
 | G | 本格 §6–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
 
 **次序是裁决不是巧合**：A + C 先落，是因为 B 的 RED 需要两个前提——`mcp_turn` 要往一枚**已经存在**的账上
@@ -4057,3 +4057,170 @@ passed **+66**，其中**新文件 41 发是量过的**（`tests/test_mcp_reads.
     **处置**：不 amend（不重写历史，即便 `ce9c0f9` 未推送）；本笔删掉那行并以这条为证。
     **仍开着的判断不在我手里**：这 7 份求职面文书**已在公开仓的远端主干上**，是否要真从版本控制里
     撤出（`git rm --cached` 一笔 + 后续每次都要防它被重新 add）**属用户裁定**，本段不代决。
+
+## 格 23 · 任务 6 的 F：把管理端五问画到第 9 面上，代价是量到「替身越 800 行要拆，而拆的那一刀会切断闸的射程」（2026-12-22，`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线）
+
+### 0. 立项与射程
+
+主语仍是 `resume/project-roadmap.md` 四·**任务 6** 的第二件（管理端五问）。D 格交的是**读端**——
+两枚只读端点与它们的口径；本格交的是**界面**：那一族读数有没有一格里真的看得见。
+用户在格 22 §0 的裁定原文是「管理端**含 Vue 第 9 面**」，所以本格的射程不是「做一个页面」而是
+「让 D 格写下的每条口径在界面上有对应的可见形状，且看不见的那几档被点名」。
+
+三件事从一开始就定死了形状：
+
+1. **两栏不许合并**。「上一轮问答」与「手点探针」是两句不同的话（`docs/api.md` 口径二），
+   合并成一栏「最近状态」会让一次管理员手点把一次真问答的故障洗成绿色。界面侧的兑现是
+   **两张 `McpTurnCell`**，而不是同一枚组件挂两次——它挂两次是结构，两张是措辞。
+2. **列表一次都不起子进程**。所以 `useMcpServers.reload()` 里没有任何探针调用，探针只长在按钮上。
+3. **`env` 只有键名**。所以页面上没有「一键复制启动命令」这种按钮——拼出来那一行会缺 env 值，
+   而缺值的命令行比没有更坏（它是运维会真去跑的东西）。
+
+射程边界（不做的，且都记在下面 §5 而不是留白）：真浏览器那一档、真栈那一档、写端（改配置仍是
+改 env 重启，D 格的口径六）。
+
+### 1. 交付清单（11 件，逐件一句）
+
+| 件 | 内容 |
+|---|---|
+| `frontend/src/api/mcp.ts` | 两枚端点的类型与调用。**只声明一份 `McpServerRow`**：两枚端点共用同一个渲染器，抄两份的那一刻起「探针回执与列表不一致」在类型层就看不见了 |
+| `frontend/src/features/mcp/verdictTone.ts` | 四档 → 四枚语义色。**颜色只答「该找谁」不答「是什么」**，且脏值与 `never_probed` 同色而不同标签（合并计数才是损失，标签没合） |
+| `frontend/src/features/mcp/useMcpServers.ts` | 读取编排。`error` 与 `probeFailure` 是**分开的两格**（整页不可信 vs 某一台没测成），`turnAgeMs` 用服务端钟而不是 `Date.now()` |
+| `frontend/src/features/mcp/McpTurnCell.vue` | 一栏账的八格渲染，含三态分派（`unused` 的 `null` / `[]` / 非空；`stage` 的 `null` / 空串 / 名字） |
+| `frontend/src/features/mcp/McpServersPage.vue` | 第 9 面本体：七列、两栏、四条 alert、探针在 HTTP 层的三句分派话术 |
+| `frontend/src/shared/guards.ts` | 第三枚独立常量 `MCP_ADMIN_ROLES` 与 `canManageMcp` |
+| `frontend/src/dev/mcpWorld.ts` | 三台种子（四种 verdict 各在场）+ 探针结果表 + 无人认领的 allowlist 行。**从 `world.ts` 拆出**，见 §2 |
+| `frontend/src/dev/envelopes.ts` | `ok` / `fail` / `invalid` 三枚出口。**从 `fixtures.ts` 拆出**，见 §3 |
+| `frontend/src/dev/mcpResponses.ts` | `respondMcp` 一支 handler。**从 `fixtures.ts` 拆出**，见 §3 |
+| `frontend/src/dev/projections.ts` | 两枚登记构造器 `mcpServerRow` / `mcpServersBody`，加一枚**不导出**的 `mcpTurn`，见 §4 |
+| `tests/test_frontend_stub_contract.py` | 应答扫描从单文件改成 `dev/*.ts` 的 glob + 下限名单，见 §3 |
+
+接线四处同批（`rules/web-01.md` 判据 4）：`router.ts` 的 `/mcp` 子路由、`AppShell.vue` 的
+`NavGate` 第四档、`GATE_TESTS.mcp`、`NAV_ITEMS` 那一行。**面数的活文档改口不在本批**，见 §5 末条。
+
+### 2. 第一次撞墙不是代码写错而是文件越长越没人读
+
+`guards.ts` 与两张真值表落完之后，把 MCP 种子直接写进 `dev/world.ts`，该文件涨到 **869 行**——
+越过本仓的 800 行上限（用户级偏好「典型 200-400，上限 800」）。处置是逐字搬到 `dev/mcpWorld.ts`
+（现量 **197 行**，`world.ts` 回到 **701 行**），新文件头注写明「消费的端点：无」与拆出理由。
+
+**一条被拆出来的连带**：`mcpWorld.ts` 要复用 `world.ts` 的三枚时间常数，所以它反向 import 那一份。
+于是 `mcpWorld` 这枚可变持有者**不能并进 `world`**——并进去就是 `world.ts` import 自己包内的
+另一份而那份又 import `world.ts`。这条不是技巧，是拆文件逼出来的形状，写在文件里而不只写在这里。
+
+取钟禁令（`tests/test_frontend_dev_seam.py`）对 `dev/*.ts` 是**整目录 glob**，所以新文件自动在射程内；
+本批没有为此改那发闸，是一次「判据绑目录而不是绑名单」的既有裁决兑现。
+
+### 3. 第二次撞墙才是真问题：拆文件会把应答表拆出闸的射程
+
+`fixtures.ts` 加了 `respondMcp` 之后到 **811 行**，同样越限。而它不能照 `world.ts` 的办法拆——
+`tests/test_frontend_stub_contract.py` 的 `test_the_answer_table_emits_nothing_but_registered_projections`
+原先**按文件名点** `dev/fixtures.ts`。拆出去的那一支从此无闸，而「无闸」与「扫过且干净」在
+文本层逐字同形：读的人只会看到一发 pass。
+
+**所以顺序是先修闸再拆文件**：把扫描改成 `dev/*.ts` 的 glob，红话按 `文件名：问题` 前缀，
+另加 `_ANSWER_TABLE_FLOOR` 下限名单（同一手法抄 `tests/test_frontend_dev_seam.py:_CLOCK_FLOOR`——
+**glob 落空会静默读到更少的文件，下限不满足才响**）。改完才拆出 `envelopes.ts` 与
+`mcpResponses.ts`，`fixtures.ts` 回到 **733 行**。
+
+两次对照（都不是门禁里的用例，是当下的手工复验，读数只作本批证据）：
+
+1. **正向（扫描真的覆盖拆出去的那份）**：往 `mcpResponses.ts` 里塞一枚
+   `ok({ nope: 1 }, { page_size: 3 })` → 红话
+   `['mcpResponses.ts：成功体不是已登记的投影：{ nope: 1 }', 'mcpResponses.ts：meta 不是 meta 投影：{ page_size: 3 }']`，
+   删掉即复绿。这一发同时证明**文件名前缀在场**——不带前缀的紅话会让人去改错的那份文件。
+2. **下限守卫真的会响**：把 `_DEV_DIR` 临时指到一个不含这三枚名字的目录 →
+   `AssertionError: 承载应答的模块少了 ['envelopes.ts', 'fixtures.ts', 'mcpResponses.ts']`。
+   没有这一发，「下限名单写歪」与「glob 写歪」都会读成全绿。
+
+`tests/test_frontend_stub_values.py` 仍点 `fixtures.ts` 一个文件——它的判据主语是 `grantWriteBody`
+一族（住在主应答表里），本格没动它。**但它与本闸同姓不同源**：将来谁给 MCP 的值域补一发，
+要记得同批改它的读文件方式，否则又是一次拆出去即脱闸。这一条不在本批射程，登记在 §5。
+
+### 4. 结构盲区：一张嵌套表在登记表里没有位置
+
+`_STUB_TABLES` 的三张表种按**锚点前缀 / 表头首格 / 「元素」二字**分类，而 `docs/api.md` 的 MCP
+小节里那张八字段的 `turn` / `probe` 表三种都不命中：表头首格是 `字段`（不是 `元素字段`），
+紧邻上一句是「`turn` 与 `probe` 的字段……」（不以 `data` / `meta` 开头），而含「元素」的那一句
+已经分给了上面那张 `servers[]` 元素表。**硬登记就得给它造第四种表种，而第四种会连带放宽本文件
+全部构造器的判据**（`_is_the_table_for` 是三选一，加一支等于让既有每一枚构造器多一种可能被读到）。
+
+处置：`mcpServerRow` 双登记（`GET /v1/mcp/servers` 的 element ↔ `POST /v1/mcp/servers/{server}/probe`
+的 data——一枚构造器对两张表本来就是那张表的既有形状），嵌套八格改由一枚**不导出**的 `mcpTurn`
+投影，返回类型标注到 `api/mcp.ts:McpTurnRead`，穷尽性交给 `vue-tsc`。
+
+**代价要点名，否则这条就是自我安慰**：
+- `_FUNCTION_HEAD` 只匹配 `^export function`，所以那八格**不在键集对拍的射程内**，这是事实不是取舍；
+- 兜它的是 `make frontend-build`，而那条命令**不在 `make test` 里、也不在 CI 里**（`rules/web-01.md`
+  末句）。所以「少写一格会红」这句话的完整形式是「**有人跑过前端构建**才红」；
+- 文档里那张嵌套表仍然存在、仍然被人读，只是没有机器把它的列与替身的列对上。
+
+这是五道对拍闸共同天花板（读源码文本，读不出**嵌套层级**）的第一次落到具体一格上：此前那句
+只在 `rules/web-06.md` 里作为一般性天花板存在，本批给它一个有名有姓的实例。
+
+### 5. RED 读数（四处，跑在含本批未提交改动的树上）
+
+按规矩 24，每处先写预期红位置再对照实测。**四处的红都是「新代码没登记」，没有一处是判据写歪**——
+这是好消息，也是本批最没有信息量的一句话：它只说明这四次 RED 的红位置与预告一致。
+
+| 通 | 落下的动件 | 预期红位置 | 实测 |
+|---|---|---|---|
+| 一 | `guards.ts` 新增 `MCP_ADMIN_ROLES` | `test_the_registration_table_covers_every_literal_set` 的「未登记」那一半 | **3 failed, 55 passed**，红话 `未登记：['shared/guards.ts:MCP_ADMIN_ROLES']；已消失：[]` |
+| 二 | `verdictTone.ts` 的 switch | `DISPATCH_TRUTH` 的文件粒度那一发 | **1 failed, 58 passed**，红话 `features/mcp/verdictTone.ts 有 case 分派但未登记真值源` |
+| 三 | `McpServersPage.vue` 的 probeAdvice switch | 同上 | 同一发，同一红话形状（文件名换掉） |
+| 四 | `projections.ts` 两枚构造器 | `test_every_projection_builder_is_registered` 的「只在投影里」那一半 | **1 failed, 45 passed**，红话 `只在投影里：['mcpServerRow', 'mcpServersBody']；只在登记表里：[]` |
+
+**第一通那发未预判的第三红要单独记**：`test_the_mutations_are_not_no_ops` 也红了。它的前置之一是
+「当前树上的真判定是绿的」，而同一处未登记把那条前置一起带红。**三道红里两道是同一件事**——
+这不是闸坏了，恰恰是它自证有牙；但对写台账的人来说，症状是「我改了一处而响了三发」，
+如果不去读每一条红话，很容易去改第二处、第三处，把一处修成三处。**处置**：登记后
+`tests/test_frontend_values_contract.py` **59 passed**，未再动任何断言。
+
+第四通另有一条**否证**：`_FUNCTION_HEAD` 只认 `export function`，所以那通 **45 passed** 里没有
+任何一发在数 `mcpTurn`——「48 passed」这个数在 §4 的语境下**不是**「八格被对拍了」的证据。
+这是本批自己量到自己的一句会误读的话，按规矩 24 写在明处。
+
+### 6. 门禁与判据读数（同一棵树）
+
+| 跑什么 | 读数 |
+|---|---|
+| `make frontend-build`（vue-tsc + vite） | 绿。首通**红在残留导入**：`src/dev/fixtures.ts(46,3): error TS6133: 'mcpServerRow' is declared but its value is never read`（拆文件时把导入留在了旧家）——`noUnusedLocals` 在场，这一族不会静默 |
+| `tests/test_frontend_stub_contract.py` | **48 passed** |
+| `tests/test_frontend_values_contract.py` + `tests/test_frontend_contract.py` | **95 passed** |
+| 八份 `tests/test_frontend_*.py` + `tests/test_static.py` | **241 passed** |
+| `make lint` / `make type` | 全绿（221 份源文件） |
+| 判据 1（接线，`npx vite build --sourcemap` 后读 `sources`） | 磁盘自有模块 **77** / 产物 **68**；差集 **9** 枚且**逐字只有** `api/search.ts` 与 `dev/` 全部 **8** 枚（现量 `ls frontend/src/dev/*.ts | wc -l`）。第 9 面的四件**都在产物里**——这条是本格唯一的「页面真的被编进去了」证据，`vue-tsc` 给不了它 |
+| 判据 2（组件登记） | **25 / 25**，双向差集皆空；`frontend/components.d.ts` **一字未改**（`git status --porcelain` 空）。复用在册标签是刻意的，那句「少一枚新标签就少一处只能靠本判据看见的地方」在本批第一次量到负读数 |
+| 判据 2 的自纠 | 归一时**先摘 `a-` 前缀再分词**，写成「首段也参与归一」会得到 `AAAlert` 一类 25 枚且两差集全满——`rules/web-01.md` 那句「第二种坏法」在本批现场重现一次，差别只在差集内容不在枚数 |
+
+### 7. DEV 演不到的三档，以及为什么不是「补一下就完事」
+
+种子注释在 `mcpWorld.ts` 里逐样点名，这里给理由：
+
+- **404**：页面上没有入口（探针按钮只长在列表行上），要拿到它只能手发一发
+  `POST /v1/mcp/servers/<没声明的名字>/probe`。给页面造一个「测一台不存在的」输入框
+  等于把 DEV 演成一个真服务端没有的功能面。
+- **403**：`DEV_WHOAMI.role` 恒 `super_admin`，改它会**连带**藏掉管理面与审计面（同一枚 whoami
+  喂三面），不是「换个角色」这么便宜。这一档只能等真栈——也正是 `*_server.py` 那一档在册未做的原因之一。
+- **空声明**（`servers: []`）：种子里就有三台。要演它得让替身支持「配置为空」这一档，
+  而那是部署事实，在 DEV 里没有一个合法的切换入口。
+
+**替身按台点名推进而不是造通用推进器**（`DEV_MCP_PROBE_OUTCOME` 只列两台，`dev-ops` 走 409）：
+同一次演示两次跑出不同结论是替身最不该有的性质——那正是「执行级读数」与「绿灯」分家那条
+（`rules/web-06.md`）要防的形状。代价也点名：新增一台就得同时新增一条结果表条目，否则它演的是
+「探针必回 409」，而那不是意图。
+
+### 8. 未验与在册
+
+- **真浏览器那一档零读数**：本格只到替身级 + 构建级。八面当初是「人看一眼」的十一张截图换来的
+  读数（`docs/demo/`），第 9 面同档欠着 → 归 **H 格**（演示资产写入 README）。
+- **真栈那一档零读数**：`IDENTITY_SOURCE=session` 下的 403 两支、并发两发的真 409、
+  真 `AGENT_MCP_SERVERS` 下的空声明，全部未跑。
+- **面数没改口**：`CLAUDE.md` 现状段仍写「八面已交付到替身级」，`README.md` 的面表同。
+  这是一份会自己变旧的债，按格 22 的规划随 **G 格**一起改（含 `rules/web-NN` 的第 9 面回填与
+  `rules/http-entry-NN` 的 MCP 管理端一族）。**在这一批改口之前，任何读 CLAUDE.md 的人拿到的
+  面数偏小一枚。**
+- **§4 的嵌套盲区未修**：本批只登记不修。修它要么给 `_is_the_table_for` 加第四种表种
+  （放宽全族判据），要么在 `docs/api.md` 里把那张嵌套表改成**可被现有三种命中**的形状
+  （改写文档迁就闸）。两条都不是本批成本，需单列一格。
+- **`test_frontend_stub_values.py` 仍点单文件**（§3 末），未同批改。
