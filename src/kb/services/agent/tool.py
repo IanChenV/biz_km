@@ -436,7 +436,24 @@ class Tool(Protocol):
     `handle_tool_errors=True`，反对的正是那个把错误类别洗掉的默认值。
     """
 
-    spec: ToolSpec
+    @property
+    def spec(self) -> ToolSpec:
+        """**只读**成员，这是承重的而不是风格（2026-12-22 起）。
+
+        写成可写变量 `spec: ToolSpec` 时，mypy 只接受「可赋值的 `spec`」的实现，而
+        `frozen=True` 的 dataclass 交出来的是**只读属性**，于是 `McpTool` 在本协议眼里
+        不合规：`build_agent_nodes` 把桥来的工具拼进列表那一刻报
+        `Protocol member Tool.spec expected settable variable, got read-only attribute`
+        ——红在我方装配点上，看着像桥交错了类型，实际是协议要得比用法多。
+
+        收窄成只读不丢任何保障：全仓没有一处经 `Tool` 类型的变量写过 `spec`（按「给 spec
+        赋值」那个写法扫 `src/` 与 `tests/`，命中全在各实现自己的 `__init__` 里，那是
+        `ExpenseTool.spec` 而不是 `Tool.spec`），而注册表第一件事就是把这份声明**抄进
+        `ResolvedTool`**（见 `ToolRegistry.__init__`），所以「声明只在注册期读一次」本来
+        就是这个协议的用法。改回可写变量会把 `McpTool` 逼成非 frozen——那是为了让类型
+        检查看着舒服而放弃一个不变量，方向反了。
+        """
+        ...
 
     def run(self, arguments: dict[str, Any], actor: ActorContext) -> ToolResult: ...
 

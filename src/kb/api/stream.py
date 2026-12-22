@@ -108,10 +108,17 @@ def encode_sse(event: str, data: Mapping[str, Any]) -> str:
     return f"event: {event}\ndata: {payload}\n\n"
 
 
-def meta_frame(*, session_id: int, message_id: int, model: str, acl_version: int) -> str:
-    """首帧：把「这一段流属于哪次会话」交给客户端。
+def meta_frame(
+    *,
+    session_id: int,
+    message_id: int,
+    model: str,
+    acl_version: int,
+    chain: str,
+) -> str:
+    """首帧：把「这一段流属于哪次会话、走的是哪条链」交给客户端。
 
-    四个键各自是什么，以及为什么不能是别的东西：
+    五个键各自是什么，以及为什么不能是别的东西：
 
     - `session_id` / `message_id` 来自**已经 flush 的问答两行**，其中 `message_id` 是
       **问题行**的 id——答案行此刻还不存在。把它们留到 `done` 里就等于让断流的客户端
@@ -123,6 +130,10 @@ def meta_frame(*, session_id: int, message_id: int, model: str, acl_version: int
       （`services/acl/index_state.py:acl_version_of`）。它的含义是「这批 delta 是在哪一份
       权限快照下算出来的」，与索引行上那个「文档主体集的指纹」**不是同一件事**，
       拿它去比对 `chunk.acl_version` 会得到一个永远不相等的结论。
+    - `chain` 是**本轮实际走的那条链**（`api/chat.py` 的档位常量），2026-12-21 起在场。它是
+      **必填而无默认值**：给了默认值，漏传的调用点会静默发出一枚写死的链名。自同一日起两档的
+      帧形不再分岔（agent 档也发 delta），于是「这一段是谁答的」在响应里只剩这一格说得出——
+      它错的症状不是报错，而是界面把 agent 的读数归到固定管线上，正是本仓最怕的那类假读数。
     """
     return encode_sse(
         DELTA_META,
@@ -131,6 +142,7 @@ def meta_frame(*, session_id: int, message_id: int, model: str, acl_version: int
             "message_id": message_id,
             "model": model,
             "acl_version": acl_version,
+            "chain": chain,
         },
     )
 

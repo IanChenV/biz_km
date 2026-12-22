@@ -1,4 +1,7 @@
-// 后端枚举 value 的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
+// 后端下发取值的手抄镜像。对拍闸：`tests/test_frontend_contract.py`。
+//
+// 「取值」而不止「枚举 value」：`SSE_FRAME_NAMES` 与 `CHAT_MODES` 的真值源分别是模块级常量与
+// 一枚 `Literal`，都不在 `db/models/enums.py` 里，但对拍判据完全一样（值集双向相等）。
 //
 // 为什么手抄而不接 openapi codegen：本轮最承重的契约恰好不在 openapi 里（五帧、`done` 的 12 键、
 // `citations` 的 11 键、拒答六档、降级码十五档，schema 侧全是空白），codegen 只覆盖半张，
@@ -6,7 +9,9 @@
 //
 // 模板纪律（闸按此抽取，改格式等于让闸失明）：
 // 1. 每族一行 `export const <大写下划线名> = [...] as const;`；
-// 2. 成员一律单引号、不带转义；
+// 1b. **标量族**一行 `export const <大写下划线名> = '原样串' as const;`——只有「后端某个入参的
+//     缺省值」用它（值域对拍不覆盖缺省值），所以这类行数是个位数；
+// 2. 成员一律单引号、不带转义（标量就是只有一个成员的同一件事）；
 // 3. 值写后端下发的**原样串**，不做大小写或命名风格转换。
 // 界面文案不住这里（见 `shared/labels.ts`），本文件只放能和对拍的事实。
 
@@ -80,7 +85,7 @@ export const SESSION_CHANNELS = ['web', 'robot', 'api'] as const;
 export const REFUSAL_REASONS = ['no_relevant_sources', 'all_citations_dropped', 'context_overflow', 'model_exhausted', 'stream_aborted', 'tool_queries_unresolved'] as const;
 
 /** `src/kb/services/generation/outcome.py:GenerationCode`，喂 `done` 帧的 `degraded_codes`。 */
-export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_timed_out', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped', 'history_dropped', 'history_truncated'] as const;
+export const DEGRADED_CODES = ['model_fallback', 'context_shrunk', 'citation_marker_dangling', 'tool_unavailable', 'tool_timed_out', 'tool_arguments_rejected', 'tool_output_truncated', 'duplicate_tool_call', 'steps_exhausted', 'business_data_simulated', 'facts_truncated', 'facts_dropped', 'kb_no_hits', 'kb_citations_dropped', 'history_dropped', 'history_truncated', 'mcp_server_unavailable'] as const;
 
 /** `src/kb/services/retrieval/citations.py:DropReason`，喂 `POST /v1/search` 的 `data.dropped` 键。 */
 export const DROP_REASONS = ['missing', 'tenant_mismatch', 'chunk_inactive', 'version_inactive', 'document_deleted', 'acl_revoked', 'text_drift', 'row_unreadable'] as const;
@@ -93,6 +98,26 @@ export const RANK_SOURCES = ['fused', 'reranked'] as const;
 
 /** `src/kb/api/stream.py:FRAME_NAMES`。帧名改名是双侧静默，所以预先登记 + 未知帧必须有声音。 */
 export const SSE_FRAME_NAMES = ['meta', 'delta', 'done', 'error', 'ping'] as const;
+
+/**
+ * `src/kb/api/chat.py:ChatMode`（值域）。
+ *
+ * 真值源是一枚 `Literal`，不是 `Enum`——它与上一条同属「非枚举的真值源」，闸侧因此按
+ * `get_args()` 现量而不抄字面量。用途只有一个：**发请求时能填哪几档**（控件选项由它派生）。
+ * 「服务端下发的档位我认不认识」今天不走这里——`meta.chain` 的显示走 `shared/labels.ts`
+ * 的宽进兜底（认不出就原样显示），那是另一条通路，别把两件事读成一件事。
+ * **界面不许自己拼第三份档位串**（`api/chat.py` 里 `"fixed"` / `"agent"` 的裸字面串配额已用满）。
+ */
+export const CHAT_MODES = ['fixed', 'agent'] as const;
+
+/**
+ * `src/kb/api/chat.py:chat_stream` 形参 `mode` 的缺省值，与 `PYTHON_SCALARS["DEFAULT_CHAT_MODE"]`
+ * 对拍（那张表读的是**函数签名**，不是 `chat.CHAT_MODE_FIXED` 常量）。
+ *
+ * 它必须待在这份文件里而不是页面里：控件总要一个初始值，写在页面里就是一枚没人对拍的档位字面串。
+ * 值域对拍**不覆盖缺省值**——后端把默认翻向时，只有这一枚标量闸会红。
+ */
+export const DEFAULT_CHAT_MODE = 'fixed' as const;
 
 /**
  * 全仓 `AppError.code`（按 `code = "..."` 抽取，闸扫 `src/kb` 下的全部 .py）。
@@ -117,6 +142,7 @@ export type KbStatus = (typeof KB_STATUSES)[number];
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];
 export type RankSource = (typeof RANK_SOURCES)[number];
 export type SseFrameName = (typeof SSE_FRAME_NAMES)[number];
+export type ChatMode = (typeof CHAT_MODES)[number];
 export type BackendErrorCode = (typeof BACKEND_ERROR_CODES)[number];
 
 /**

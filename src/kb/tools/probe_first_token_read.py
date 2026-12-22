@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
@@ -111,6 +111,10 @@ class Surface:
     #: curl 自己超时或被杀。为真时 frames 是**截断到那一刻**的读数。
     timed_out: bool
     curl_exit: int
+    #: 响应头里的 `x-request-id`：那一发工具账（`audit_log`）的归属键。空串 = 没读到，
+    #: 与「读到了但那一发确实一跳没发」是两件事（跳数会跟着报「未读到」而不是 0）。
+    #: **只能挂在末尾**：dataclass 不许「有缺省的字段后面还跟着没缺省的」。
+    request_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +129,18 @@ class Sample:
     delta_frames: int
     content_chars: int
     bytes_total: int
+    #: 请求里点名的档位。**必填无缺省**：给了缺省值，漏递的调用点就会静默把 agent 的读数
+    #: 记到固定管线账上（同 `api/stream.py:meta_frame` 的 `chain` 一条判例）。
+    mode_requested: str
+    #: `meta.chain` 交回的实测链。空串 = 服务端没说，**绝不用 `mode_requested` 顶替**。
+    chain_observed: str
+    #: 第几轮（1 起）。两轮用例是 §9 的硬要求，而分组与会话续用都按它排。
+    turn: int
+    #: 那一发在 `audit_log` 里的工具跳数。`None` = 没读到（缺归属键或没连上库），
+    #: 与 `0` = 读到且确实一跳没发——两者不许互顶（规矩 10）。
+    hops: int | None = None
+    #: 归属键本身，报告里点名用；空串同上。
+    request_id: str = ""
 
 
 def parse_frames(
@@ -231,8 +247,14 @@ def _has_terminal(surface: Surface) -> bool:
     return any(frame.event == DELTA_DONE for frame in surface.frames)
 
 
-def to_sample(surface: Surface) -> Sample:
-    """从帧表算出报告要的那几个时刻。"""
+def to_sample(surface: Surface, *, mode: str, turn: int, hops: int | None = None) -> Sample:
+    """从帧表算出报告要的那几个时刻。
+
+    `mode`（请求的档位）与 `turn`（第几轮）**必填**：这道签名就是「漏递就当没这一格」的防线。
+    实测链另算——它从帧里读，读不到就是空串，绝不拿 `mode` 顶。
+
+    `hops` 反过来：**缺省就是「没读到」**（`None`），因为跳数不在帧表里、只有通路层回数库才有。
+    这一格的缺省值是安全的——它渲染成 `跳数 ——`，不是 `跳数 0`（规矩 10）。"""
     head = head_frame_of(surface)
     first_delta = first_delta_frame_of(surface)
     deltas = tuple(frame for frame in surface.frames if frame.delta_text)
@@ -245,6 +267,11 @@ def to_sample(surface: Surface) -> Sample:
         delta_frames=len(deltas),
         content_chars=sum(len(frame.delta_text) for frame in deltas),
         bytes_total=surface.bytes_total,
+        mode_requested=mode,
+        chain_observed=chain_of(surface),
+        turn=turn,
+        hops=hops,
+        request_id=surface.request_id,
     )
 
 
@@ -256,6 +283,9 @@ def aggregate_of(samples: Sequence[Sample]) -> dict[str, tuple[float, float, flo
         "meta 帧": tuple(sample.head_at for sample in samples),
         "首个带正文 delta": tuple(sample.first_delta_at for sample in samples),
         "末帧": tuple(sample.last_frame_at for sample in samples),
+        # 生成段与那三个「绝对时刻」不同，是**差值**；它进聚合是因为 §9 要的就是这一列的分布，
+        # 而对照行必须复用同一个中位数（别处再算一次就是第二口径）。
+        "生成段": tuple(answer_seconds_of(sample) for sample in samples),
     }
     out: dict[str, tuple[float, float, float]] = {}
     for label, values in columns.items():
@@ -293,6 +323,84 @@ OUTCOME_NOTE: Final[Mapping[Outcome, str]] = {
 }
 
 
+def comparison_lines(groups: Sequence[tuple[str, Sequence[Sample]]]) -> tuple[str, ...]:
+    """§9 要的三分量对照：工具跳数 / 首字 TTFB / 生成段，每行带各档中位数与差值。
+
+    **对照行不起第二套口径**：`首字 TTFB` 就是 `aggregate_of` 里「首个带正文 delta」那列的中位数，
+    `生成段` 就是「生成段」那列的中位数。两半各算一次就是第二真值源——漂移时报告内部自相矛盾，
+    而没人会去比它。差值只在**恰好两档**时印：一档印「无差值」，三档以上不猜哪两档相减。"""
+    labels = tuple(label for label, _ in groups)
+    rows: list[str] = []
+    ttfb = _medians(groups, lambda sample: sample.first_delta_at)
+    answer = _medians(groups, answer_seconds_of)
+    hop_values = {label: _hops_of(group) for label, group in groups}
+    hops = {label: _mid_of(values) for label, values in hop_values.items()}
+    # 空表回 None 而**不是** 0：`sum(())` 是 0.0，于是「整档都没读到跳数」会被印成「合计 0 跳」——
+    # 那正是本量具要答的那一格，把没测到说成测到是 0（规矩 10）。变异复验量到的，见用例注释。
+    hops_total = {
+        label: float(sum(values)) if values else None for label, values in hop_values.items()
+    }
+    rows.append(f"对照 首字 TTFB：{_tier_seconds(ttfb, labels)}{_seconds_diff(ttfb, labels)}")
+    rows.append(f"对照 生成段：{_tier_seconds(answer, labels)}{_seconds_diff(answer, labels)}")
+    rows.append(
+        f"对照 工具跳数：{_tier_hops(hops, labels)}"
+        f" · {_tier_hops(hops_total, labels, prefix='合计 ')}{_hops_diff(hops, labels)}"
+    )
+    return tuple(rows)
+
+
+def _medians(
+    groups: Sequence[tuple[str, Sequence[Sample]]],
+    column: Callable[[Sample], float | None],
+) -> dict[str, float | None]:
+    """逐档取同一列的中位数。两个时间对照列**都走这里**：同一列在对照行与聚合行各算一次
+    就是第二真值源，而报告里那两处印的是同一个数——它们必须本来就是同一个调用。"""
+    return {label: _mid_of(column(sample) for sample in group) for label, group in groups}
+
+
+def _hops_of(group: Sequence[Sample]) -> tuple[float, ...]:
+    """只取**读到**的跳数。整组都没读到时会回空表，由 `_tier_hops` 报「未读到」而不是 0。"""
+    return tuple(float(hop) for hop in (sample.hops for sample in group) if hop is not None)
+
+
+def _mid_of(values: Iterable[float | None]) -> float | None:
+    picked = sorted(value for value in values if value is not None)
+    return _median(picked) if picked else None
+
+
+def _tier_seconds(by_label: Mapping[str, float | None], labels: Sequence[str]) -> str:
+    parts = [f"{label} {by_label[label]:.3f}s" for label in labels if by_label[label] is not None]
+    return "中位 " + " / ".join(parts) if parts else "无读数"
+
+
+def _tier_hops(
+    by_label: Mapping[str, float | None],
+    labels: Sequence[str],
+    *,
+    prefix: str = "中位 ",
+) -> str:
+    parts = [f"{label} {by_label[label]:g} 跳" for label in labels if by_label[label] is not None]
+    return prefix + " / ".join(parts) if parts else "未读到"
+
+
+def _seconds_diff(by_label: Mapping[str, float | None], labels: Sequence[str]) -> str:
+    if len(labels) != 2:
+        return f" · {'单档，无差值' if len(labels) == 1 else f'{len(labels)} 档，未定义差值'}"
+    first, second = by_label.get(labels[0]), by_label.get(labels[1])
+    if first is None or second is None:
+        return " · 一档无读数，差值未定义"
+    return f" · 差 {second - first:+.3f}s"
+
+
+def _hops_diff(by_label: Mapping[str, float | None], labels: Sequence[str]) -> str:
+    if len(labels) != 2:
+        return ""
+    first, second = by_label.get(labels[0]), by_label.get(labels[1])
+    if first is None or second is None:
+        return ""
+    return f" · 差 {second - first:+g} 跳"
+
+
 def report_lines(
     samples: Sequence[Sample],
     *,
@@ -301,7 +409,10 @@ def report_lines(
     boot_seconds: float | None,
     drain_notes: Sequence[str],
 ) -> tuple[str, ...]:
-    """人抄回 rules 的那几行。**每行都自带它的边界**，不留「显然」给下一个读者。"""
+    """人抄回 rules 的那几行。**每行都自带它的边界**，不留「显然」给下一个读者。
+
+    分组只动**聚合与对照**那几段；`run N:` 仍按跑的次序排——跨档时重排会让「run 2 比 run 1 慢」
+    失去所指。"""
     lines = [
         f"目标：{base_url}（{'本探针自起的服务' if spawned else '外部现成服务'}）",
         "身份来源：IDENTITY_SOURCE=trusted_headers（注入头，非 P7 登录态）",
@@ -311,13 +422,17 @@ def report_lines(
     lines.extend(drain_notes)
     for index, sample in enumerate(samples, start=1):
         gap = _gap(sample.head_at, sample.first_delta_at)
+        hops = "——" if sample.hops is None else f"{sample.hops}"
         parts = [
             f"run {index}: {sample.outcome.value}",
+            f"档 {sample.mode_requested}→{sample.chain_observed or '未报'}·第{sample.turn}轮",
             _fmt("首字节", sample.first_byte_at),
             _fmt("meta", sample.head_at),
             _fmt("首个正文 delta", sample.first_delta_at),
             _fmt("末帧", sample.last_frame_at),
             f"meta→正文 {gap or '——'}",
+            _fmt("正文→末帧", answer_seconds_of(sample)),
+            f"跳数 {hops}",
             f"delta 帧 {sample.delta_frames}",
             f"正文字符 {sample.content_chars}",
             f"字节 {sample.bytes_total}",
@@ -325,11 +440,45 @@ def report_lines(
         lines.append(" | ".join(parts))
         if sample.outcome is not Outcome.OK:
             lines.append(f"  注：{OUTCOME_NOTE[sample.outcome]}")
-    for label, (low, mid, high) in aggregate_of(samples).items():
-        lines.append(f"聚合 {label}：min {low:.3f}s / median {mid:.3f}s / max {high:.3f}s")
+    groups = groups_of(samples)
+    for label, group in groups:
+        for column, (low, mid, high) in aggregate_of(group).items():
+            spread = f"min {low:.3f}s / median {mid:.3f}s / max {high:.3f}s"
+            lines.append(f"聚合 [{label}] {column}：{spread}")
+        lines.append(_hop_summary(label, group))
+    lines.extend(comparison_lines(groups))
+    for note in _tier_mismatch_notes(samples):
+        lines.append(f"注：{note}")
     lines.append(f"VERDICT: {_verdict(samples).value}")
     lines.append("边界：本机回环 + 真上游的一次观测，不是容量结论；正文未回显（口径 5）")
     return tuple(lines)
+
+
+def _hop_summary(label: str, group: Sequence[Sample]) -> str:
+    """跳数行**恒在场**，没读到要说出来。
+
+    这与「无读数的时间列整列消失」是**相反**的规则，理由是两档对照里丢掉跳数那一行会被读成
+    「0 跳」——而「agent 档到底发没发工具」正是本量具要答的那一格，静默它等于把结论造出来。"""
+    known = tuple(hop for hop in (sample.hops for sample in group) if hop is not None)
+    if not known:
+        return f"跳数 [{label}]：未读到（{len(tuple(group))} 发，缺 x-request-id 或没连上库）"
+    return f"跳数 [{label}]：逐发 {'/'.join(str(hop) for hop in known)} · 合计 {sum(known)} 跳"
+
+
+def _tier_mismatch_notes(samples: Sequence[Sample]) -> tuple[str, ...]:
+    """请求的档位与实测链不符 ⇒ 逐对点名。
+
+    今天这一格**结构上不可达**（`api/chat.py` 的分派与签发读同一个值，且没有回落），
+    正因为不可达，量具一旦看见它就必须说：那意味着有人改了分派而报告还在按「两档各测各的」读。"""
+    counts: dict[tuple[str, str], int] = {}
+    for sample in samples:
+        if sample.chain_observed and sample.chain_observed != sample.mode_requested:
+            key = (sample.mode_requested, sample.chain_observed)
+            counts[key] = counts.get(key, 0) + 1
+    return tuple(
+        f"档位不符 {count} 发 —— 请求 {asked} 而 meta 报 {ran}（查 `api/chat.py` 的分派与装配）"
+        for (asked, ran), count in counts.items()
+    )
 
 
 def _fmt(label: str, value: float | None) -> str:
@@ -468,12 +617,137 @@ def wait_until_ready(
         sleep(poll_seconds)
 
 
-def chat_body(*, question: str, kb_id: int, session_id: int | None) -> str:
-    """请求体。`session_id` 为 None 时**整键不出现**，而不是出现一个 null——那是对外契约的形状。"""
-    payload: dict[str, Any] = {"question": question, "kb_ids": [kb_id]}
+def chat_body(*, question: str, kb_id: int, session_id: int | None, mode: str) -> str:
+    """请求体。`session_id` 为 None 时**整键不出现**，而不是出现一个 null——那是对外契约的形状。
+
+    `mode` 必填而**本层不给缺省值**：不点名档位就等于把「我要量哪条链」交给了服务端的缺省，
+    而那格缺省值今天叫 `fixed`、明天可以改，量具不该跟着它漂。取值由入口层从
+    `api.chat` 的常量带来，本层只见 `str`（判定层不 import 那个模块，别在两端各抄一份名单）。"""
+    payload: dict[str, Any] = {"question": question, "kb_ids": [kb_id], "mode": mode}
     if session_id is not None:
         payload["session_id"] = session_id
     return json.dumps(payload, ensure_ascii=False)
+
+
+# ------------------------------------------------------------- 档位：实测、分组、对照
+
+
+def chain_of(surface: Surface) -> str:
+    """`meta` 帧里服务端自报的链名；没 meta、解不开、缺键一律空串。
+
+    **空串不等于请求那一档**：拿 `mode_requested` 顶替就把「服务端没说」读成「服务端说了」，
+    而这句报告唯一要防的就是「两档读数其实来自同一条链」。同 `tests/test_agent_flow_server.py`
+    那族 `Run.chain` 的取法——用空串而不是 KeyError。"""
+    head = head_frame_of(surface)
+    if head is None or not head.parses:
+        return ""
+    chain = head.payload.get("chain")
+    return chain if isinstance(chain, str) else ""
+
+
+def request_id_of_headers(raw: bytes) -> str:
+    """响应头里的 `x-request-id`：那一发工具账的归属键。取**最后一个**（重定向链以最终那次为准，
+    与 `status_code_of_headers` 同一条理由），头名大小写不敏感。缺席回空串。
+
+    它来自 `main.py` 的中间件而不是探针自造：两档共用同一签发点，所以工具账分得开。"""
+    found = ""
+    for line in _header_text(raw).splitlines():
+        name, _, value = line.partition(":")
+        if name.strip().lower() == "x-request-id":
+            found = value.strip()
+    return found
+
+
+def answer_seconds_of(sample: Sample) -> float | None:
+    """生成段 = 末帧 - 首个带正文 delta。§9 要的是把墙钟差拆开看，只报总秒数不接受。
+
+    缺任一格回 None（拒答那一发压根没有正文）：**不许退化成整段耗时**，那会把「等」算进「生成」。"""
+    if sample.first_delta_at is None or sample.last_frame_at is None:
+        return None
+    return sample.last_frame_at - sample.first_delta_at
+
+
+def group_label_of(sample: Sample) -> str:
+    """聚合分组的键 = **实测链**，不是请求的那一档。请求而服务端没说时另立一档，
+    让「服务端没报链」在报告里显形，而不是被并入它以为走了的那档。"""
+    if sample.chain_observed:
+        return sample.chain_observed
+    return f"未报链（请求 {sample.mode_requested}）"
+
+
+def groups_of(samples: Sequence[Sample]) -> tuple[tuple[str, tuple[Sample, ...]], ...]:
+    """按实测链分组，组间次序 = 该档首次出现的次序（稳定，不按字符串排，免得两档并排时读反）。
+
+    两档进**同一行**聚合是这格唯一真正要挡的坏法：混算出来的中位数两边都不是，
+    而报告看起来完全正常。"""
+    order: list[str] = []
+    buckets: dict[str, list[Sample]] = {}
+    for sample in samples:
+        label = group_label_of(sample)
+        if label not in buckets:
+            buckets[label] = []
+            order.append(label)
+        buckets[label].append(sample)
+    return tuple((label, tuple(buckets[label])) for label in order)
+
+
+def tiers_of(modes: Sequence[str] | None, *, fallback: str) -> tuple[str, ...]:
+    """把「没传 `--mode`」折成档位列表的**唯一**一处，并按出现次序去重。
+
+    两件事决定了它的形状：**(a)** 入口层把 `--mode` 的 `default` 写成 `None` 而不是 `[]`——实测
+    （Python 3.13.3）`default=[]` 时 argparse 把 default 那个列表**对象本身**交回，
+    就地 append 会漏进同一个 parser 的下一次 parse（同文件的 `--seed` 仍是 `default=[]`，
+    它只被读、没人往它身上 append，所以那格成立的是「不触发」而不是「已挡住」）；
+    **(b)** 兜底值由调用方递进来
+    （入口层给 `api.chat` 的常量），本层**不写档位字面值**，
+    否则端点改档名时就多一处会跟着漂移的副本。重复档折成一档：同一 repeat 里两枚同名档位
+    会各拿一个会话分组却共用聚合标签，那正是分组要挡的混算。"""
+    picked: list[str] = []
+    for mode in modes or ():
+        if mode not in picked:
+            picked.append(mode)
+    return tuple(picked) if picked else (fallback,)
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedTurn:
+    """计划里的一发。`group` 是**会话分组键**：同组内续用 session，跨组一律新开。"""
+
+    mode: str
+    turn: int
+    question: str
+    group: int
+
+
+def plan_turns(
+    *,
+    modes: Sequence[str],
+    question: str,
+    followup: str | None,
+    repeat: int,
+) -> tuple[PlannedTurn, ...]:
+    """跑次序是 repeat → mode → turn（**同一 repeat 内两档相邻**）。
+
+    按档分块会把先跑那一档整段占住上游状态（冷启动、限流、配额回收），两档的差值就分不清
+    是链的差别还是时刻的差别。而**同一 repeat 内不同档位的 `group` 必须不同**：否则固定档
+    那一问的历史里躺着 agent 档的答案，那不是「两条链对照」，是一条链抄另一条链。
+    `followup` 缺席时只有一轮——「有历史 vs 无历史」的对照不加新旗标，跑两次即可
+    （一次带 `--followup`，一次把指代句当 `--question` 冷发）。"""
+    turns = (question,) if followup is None else (question, followup)
+    plan: list[PlannedTurn] = []
+    for repetition in range(repeat):
+        for mode in modes:
+            group = repetition * len(modes) + _index_of(modes, mode)
+            for turn, text in enumerate(turns, start=1):
+                plan.append(PlannedTurn(mode=mode, turn=turn, question=text, group=group))
+    return tuple(plan)
+
+
+def _index_of(modes: Sequence[str], mode: str) -> int:
+    for index, candidate in enumerate(modes):
+        if candidate == mode:
+            return index
+    return 0
 
 
 __all__ = [
@@ -495,21 +769,30 @@ __all__ = [
     "TAIL_CHARS",
     "Frame",
     "Outcome",
+    "PlannedTurn",
     "Sample",
     "Surface",
     "aggregate_of",
+    "answer_seconds_of",
     "build_request_argv",
     "build_stream_argv",
+    "chain_of",
     "chat_body",
     "classify",
+    "comparison_lines",
     "content_type_of_headers",
     "exit_code_for",
     "first_delta_frame_of",
+    "group_label_of",
+    "groups_of",
     "head_frame_of",
     "parse_frames",
+    "plan_turns",
     "report_lines",
+    "request_id_of_headers",
     "status_code_of_headers",
     "tail_text",
+    "tiers_of",
     "to_sample",
     "wait_until_ready",
 ]

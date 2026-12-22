@@ -33,6 +33,13 @@ RustFS 1.0.7（2026-12-08 本机真跑，`docker-compose.yml` 的 kb-rustfs 与 
   **remove 不存在的 key 不报错**（幂等），因此「删除成功」证明不了对象曾经存在。
   用户 metadata（`x-amz-meta-*`）与 0 字节对象都能往返；缺 key 抛 `S3Error`（`NoSuchKey`）；
   未开版本控制，`version_id` 恒为 `None`。
+- **「无异常」不等于「删掉了」——清桶时第三种静默载体**（2026-12-22 现量，
+  `docs/progress/p8-round3.md` 格 16 §5；本条 2026-12-22 自 `CLAUDE.md` 规矩 12 的同族附录搬入，
+  搬时选本文件而非 `evaluation.md` 的理由：**本文件的 `paths:` 覆盖 `services/storage/`，而清桶这段
+  代码正住那里**——`evaluation.md` 虽已有同一事实的副本，但它的 paths 只命中评测层，改 storage 的人读不到）：
+  非递归 `list_objects(prefix=…)` 交回的是**前缀条目**而不是对象键，对那串前缀调 `remove_object`
+  **静默通过**，于是「删了一个」与「什么都没删」在返回值上逐字同形。回读才分得开，**而回读也得用
+  递归口径**，否则回读与删除犯同一个错。同族的共用件是 `sp.wipe`——它只清库不清桶。
 
 Milvus 服务端（2.6.8 + pymilvus 3.0.4，对象存储换成 RustFS 后跑项目自己的 vectorstore 代码）：
 

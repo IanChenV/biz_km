@@ -21,6 +21,18 @@ export interface MetaFrame {
   message_id: number;
   model: string;
   acl_version: number;
+  /**
+   * 本轮**实际**走的链路（`fixed` / `agent`），由服务端写下，不是客户端发出的那一枚 `mode`。
+   * 分工是「请求里那枚是要什么，这一格是给了什么」——把它画成回显客户端选择，就等于用客户端
+   * 自报替换服务端事实（`api/chat.py` 的 `CHAT_MODE_*` 是唯一产地）。
+   * **但今天两者恒等**（2026-12-22 现量）：分派与签发读的是同一个值，且「说 agent 而装配件缺席」
+   * 是 raise 而不是回落，所以这条分工目前是**权威来源**的区别，不是两条已观测到的不同读数。
+   *
+   * 类型标 `string` 而不是 `ChatMode` 联合，与 `DoneFrame.role` 同一条纪律：**帧里的枚举值按
+   * 原样收**，认出是哪一档是渲染侧的事（`shared/labels.ts` 宽进兜底）。在这里收窄等于假设
+   * 后端永不下发名单外的档位，而那个假设一旦破了，症状是 TS 编译期炸而不是界面上说错话。
+   */
+  chain: string;
 }
 
 export interface Citation {

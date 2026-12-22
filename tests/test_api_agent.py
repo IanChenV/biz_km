@@ -1,4 +1,4 @@
-r"""`POST /v1/chat/stream` 的 **agent 档**：`mode` 字段、唯一分派点、两条链的三处差异。
+r"""`POST /v1/chat/stream` 的 **agent 档**：`mode` 字段、唯一分派点、两条链还剩的那一处差异。
 
 **证明范围**：SQLite 文件库 + `SearchStub` + `StubEmbedder` + `AgenticChatStub`（决策与生成两半都是
 替身）。所以这一族证的是**接线**而不是「agent 答得好」——图内部的五道闸、审计形状、收缩与预算
@@ -10,13 +10,18 @@ r"""`POST /v1/chat/stream` 的 **agent 档**：`mode` 字段、唯一分派点�
 用例上。共享的是**现场**而不是断言——`build_world(..., chat_factory=…)` 那一格是本文件唯一的借用，
 代价登记在对面模块 docstring 里（改夹具会同时红在两族）。
 
-三处差异是**既有实现的事实**，本文件把它们从注释升成断言（`api/chat.py` 模块 docstring 第五节点名
-要求由这里钉）：
+两条链的差异**从 2026-12-21 起只剩一条**（此前是三条）。另两条由 `resume/project-roadmap.md`
+四·任务 2 收口，本文件把它们从「钉住不做」翻成「钉住做到」——翻向而不是删除，因为删掉之后
+「做到」这件事只剩行为用例的间接证据，而行为用例红的时候红话指向「没收到 delta」，指不回字段表：
 
-1. **不发流式 delta**：图里的 `complete()` 拿不到 `on_delta`，帧序是 `meta → done`。
-2. **不消费会话历史**：`AgentRunner.run` 只吃问句，`AgentNodes` 的字段表里没有 `history` 这一格。
-3. **审计行随答案同批提交**：`record_tool_traces` 只 flush，所以答案行 INSERT 失败时
+1. **审计行随答案同批提交**：`record_tool_traces` 只 flush，所以答案行 INSERT 失败时
    `audit_log` 一起回滚——这是取舍（孤儿行会让合规查询说假话），不是遗漏。
+
+曾经的另两条今天都是**反向断言**（写回去会红）：agent 档**也发流式 delta**（图里的 `complete()`
+拿到 `on_delta`），**也消费会话历史**（`_run_agent` 自己调 `recent_turns`，与固定管线共用同一个
+reader，不在 agent 侧另起第二个历史真值源）。连带一条对外形状：`meta` 帧从四键长成**五键**，
+第五键 `chain` 交的是「实际走了哪条链」。**两档在帧形上从此不再分岔**（都发 delta），
+判别依据换成了这一枚键与决策 hop 数——与格 9 把对跑证据从帧形换成 `chain` 与工具账同向。
 
 以及本格新增的一条口径：**分派按 `mode` 而不按 `turn.agent` 在不在**。按后者写，一次装配错误
 （说 agent 而没带零件）会静默退化成「固定管线答了一遍」，症状是一条**看起来像读数**的假读数。
@@ -31,7 +36,7 @@ import dataclasses
 import inspect
 import json
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, get_args
@@ -49,7 +54,7 @@ from kb.services.agent.ledger import AUDIT_ACTION, AUDIT_TARGET_TYPE
 from kb.services.agent.nodes import AgentNodes
 from kb.services.agent.tools.mock import MOCK_SEEDED_MONTH
 from kb.services.generation.outcome import PRODUCED_COLUMNS, GenerationCode
-from stubs import AgenticChatStub, assistant_with_calls
+from stubs import AgenticChatStub, ChatChunk, assistant_with_calls
 from test_api_chat import (
     ANSWER,
     QUESTION,
@@ -112,6 +117,7 @@ def agent_world(
     decisions: Sequence[Any] = _DEFAULT_DECISIONS,
     *,
     pages: Sequence[object] | None = None,
+    settings_kwargs: Mapping[str, Any] | None = None,
 ) -> Iterator[World]:
     """把 `build_world` 的注入件换成**同时有 `stream` 与 `invoke`** 的那一枚。
 
@@ -119,6 +125,9 @@ def agent_world(
     `make_decision_client` 取 `invoke`），所以替身只能占那一格——注入两个对象反而测不到真形状。
     `decisions` 与生成剧本因此由这一格**共同**决定，两者的观测面各自独立可读
     （`world.chat.decisions` / `world.chat.chat`）。
+
+    `settings_kwargs` 原样透传给 `build_world`：这一格不替它加任何默认值——在这层落一份默认
+    就是第二份出厂默认（与 `assembly.py` 第一条口径同族，Settings 改默认后静默不跟）。
     """
 
     def factory(settings: Any, script: list[Any]) -> AgenticChatStub:
@@ -126,7 +135,12 @@ def agent_world(
         models = model_chain(profile)
         return AgenticChatStub(list(decisions), {name: [list(script)] for name in models})
 
-    with build_world(tmp_path, pages=pages, chat_factory=factory) as world:
+    with build_world(
+        tmp_path,
+        pages=pages,
+        chat_factory=factory,
+        settings_kwargs=settings_kwargs,
+    ) as world:
         yield world
 
 
@@ -187,6 +201,16 @@ def _assignment(tree: ast.Module, name: str) -> ast.stmt:
     raise AssertionError(msg)
 
 
+def _function_def(tree: ast.Module, name: str) -> ast.FunctionDef:
+    """模块级那个名为 `name` 的函数定义。找不到即红——按名字找而不是按位置找，
+    否则「在 `_generate` 前面插一个私有函数」会让锚点读到一个不相干的身体。"""
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    msg = f"模块级没有名为 {name} 的函数"
+    raise AssertionError(msg)
+
+
 def test_the_dispatch_compares_against_the_named_constant_and_never_a_bare_literal() -> None:
     """`_generate` 的比较对象是 `Name`（常量）而不是 `Constant`（字面串），且函数体内零裸档位串。
 
@@ -220,9 +244,11 @@ def test_the_agent_parts_call_site_matches_its_fields_and_reads_the_gates_from_s
 
     三件一起钉，因为三件的坏法各不相同：
 
-    - **漏一枚关键字**：`_AgentTurn` 那五枚闸值没有默认值（刻意，见 `assembly.py` 第一条口径），
-      漏了就 `TypeError`，那是响的；但**漏 `on_trace`** 不响——它默认 `None`，
-      于是「一次问答零条工具账」是唯一的症状（规矩 10 那一族）。
+    - **漏一枚关键字**：`_AgentTurn` 的字段表里**一枚默认值都没有**（2026-12-21 现量八枚字段，
+      含 `breaker` 与 `on_trace`；那句「漏 `on_trace` 不响——它默认 `None`」把下一跳的事实
+      安到了这一跳上，已剥）。所以这一跳漏任何一枚都是响的，且响两次：本发的
+      `keywords == fields` 当场红，运行期是 `TypeError`。**不响的是下一跳**——
+      `build_agent_nodes` 的入参表里 `breaker` 与观测五格都有默认值，那是下一发用例的射程。
     - **闸值写成字面量**：`settings.agent_*` 改成 8 而生产仍按 3 跑，替身级全绿。
     - **`decision_client` 不是 `make_decision_client(...)` 的产物**：那一格的义务是「从
       `app.state.chat` 取 `invoke`」，换掉它就换掉了「一格两读」这条被钉住的形状。
@@ -274,6 +300,12 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
     漏传会落到 `assembly` 那侧的出厂默认，`settings.agent_max_tool_calls` 改了而图不跟。
 
     不按数量断言（入参表会随格增删），只按名字断「这几枚的值就是装配件里那一枚」。
+
+    `breaker` 从 2026-12-21 起在这份名单里，而它在这一格**比 `on_trace` 更响**：写成
+    `breaker=CircuitBreaker(...)`（在本跳现造一枚）不是漏传而是接错，
+    `isinstance(node, ast.Attribute)` 当场红——那是这一族最像合法 Python 的坏法
+    （`assembly.py` 口径 3 论证过「每请求一枚永远跳不了闸」）。
+    它挡不住的是「递进来的是另一枚」，那一格由 `tests/test_api_agent_breaker.py` 按行为钉。
     """
     tree = _module_tree()
     call = next(
@@ -290,6 +322,7 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         "facts_max_chars",
         "budget_seconds",
         "tool_timeout_seconds",
+        "breaker",
         "on_trace",
     )
     for field in forwarded:
@@ -299,6 +332,90 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         )
         assert isinstance(node.value, ast.Name) and node.value.id == "agent", field
         assert node.attr == field, f"{field} 那格接的不是装配件里同名的那一枚"
+
+
+def test_the_mcp_tools_come_from_one_turn_scope_that_wraps_the_graph_run() -> None:
+    """`mcp_tools` / `mcp_codes` 取自**同一个 `mcp_turn` 产出**，且那个 `with` 罩到图跑完。
+
+    上面那发行级锚在这里够不着：那批断言的前提是「值来自装配件 `agent`」，而这两枚**恰恰不来自
+    装配件**——它们来自本轮那条会话。所以「接了却没从 `mcp_turn` 取」在这一族里是静默的：
+    在 `chat.py` 里现造 `bridge_mcp_tools(...)` 类型合法、`assembly.py` 照收、替身级全绿，
+    而代价是三件同时变假——「一轮问答开几条会话」从一处变成两处、allowlist 与 `max_chars`
+    各有第二份真值、`mcp_turn` 的 ledger 那一栏不再被写（管理端永远读不到问答那一档）。
+    `assembly.py` 口径 6 论证过这一格，它的强制力只能落在这里。
+
+    作用域那一半挡的是另一件更贵的事：`with` 只罩到 `build_agent_nodes(` 而没罩到 `run(`
+    时，注册表里那几枚工具的 `call` 会回到**已拆的子进程**上，交回 `tool_unavailable`——
+    把一次我方作用域错误说成一次远端故障（规矩 10），且它只在「模型真挑中远端工具」时现形。
+
+    四格一起钉：来源同一（`mcp_tools` 与 `mcp_codes` 的 `value` 必须是**同一个 `as` 名字**）、
+    装配调用在该 `with` 的 body 内、`build_runner(...).run(` 也在同一 body 内、
+    `mcp_turn` 那一发调用的四个入参各有归属（声明与账来自 `agent`，`allowed` 与 `max_chars`
+    来自配置，**不许是字面量**）。
+    """
+    tree = _module_tree()
+    with_node = next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.With)
+            and isinstance(node.items[0].context_expr, ast.Call)
+            and isinstance(node.items[0].context_expr.func, ast.Name)
+            and node.items[0].context_expr.func.id == "mcp_turn"
+        ),
+        None,
+    )
+    assert with_node is not None, "没有一处 `with mcp_turn(...)：MCP 压根没接进本轮作用域"
+    assert len(with_node.items) == 1
+    item = with_node.items[0]
+    assert isinstance(item.optional_vars, ast.Name), "mcp_turn 的产出没有绑定名，两枚入参无从取用"
+    turn_name = item.optional_vars.id
+
+    assembly = next(
+        node
+        for node in ast.walk(with_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "build_agent_nodes"
+    )
+    by_name = {keyword.arg: keyword.value for keyword in assembly.keywords}
+    for field, attr in (("mcp_tools", "tools"), ("mcp_codes", "degraded_codes")):
+        node = by_name.get(field)
+        assert isinstance(node, ast.Attribute), f"build_agent_nodes 漏传了 {field}"
+        assert isinstance(node.value, ast.Name) and node.value.id == turn_name, (
+            f"{field} 不来自本轮 mcp_turn 的产出——那一格是在调用点现造会话产物"
+        )
+        assert node.attr == attr, f"{field} 取的不是 mcp_turn 结果里的 {attr} 那一格"
+
+    run_calls = [
+        node
+        for node in ast.walk(with_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "run"
+    ]
+    assert len(run_calls) == 1, "图执行那一跳不在 with mcp_turn 的块内（或不止一处）"
+
+    call = item.context_expr
+    assert len(call.args) == 1, "mcp_turn 的声明位应当只有一枚位置参数（servers）"
+    servers = call.args[0]
+    assert isinstance(servers, ast.Attribute) and servers.attr == "mcp_servers"
+    assert isinstance(servers.value, ast.Name) and servers.value.id == "agent"
+    turn_kwargs = {keyword.arg: keyword.value for keyword in call.keywords}
+    assert set(turn_kwargs) == {"allowed", "max_chars", "ledger"}
+    ledger = turn_kwargs["ledger"]
+    assert isinstance(ledger, ast.Attribute) and ledger.attr == "mcp_ledger"
+    assert isinstance(ledger.value, ast.Name) and ledger.value.id == "agent"
+    allowed = turn_kwargs["allowed"]
+    assert isinstance(allowed, ast.Call) and isinstance(allowed.func, ast.Name)
+    assert allowed.func.id == "agent_mcp_allowed_tools_from_settings", (
+        "allowlist 没有走 llm/wiring 那唯一一处翻译点"
+    )
+    max_chars = turn_kwargs["max_chars"]
+    assert isinstance(max_chars, ast.Attribute) and max_chars.attr == "tool_result_max_chars"
+    assert isinstance(max_chars.value, ast.Name) and max_chars.value.id == "agent", (
+        "max_chars 没取配置而是字面量——桥的裁短与本地工具的裁短会漂成两个额度"
+    )
 
 
 def test_the_two_retry_slots_are_filled_by_two_different_factories() -> None:
@@ -402,8 +519,12 @@ def test_a_mode_outside_the_declared_set_is_refused_before_any_upstream_call(
 def test_the_default_mode_never_reaches_the_decision_client(tmp_path: Path) -> None:
     """不传 `mode` 走固定管线：**delta 帧在场**，决策客户端一次都没被碰。
 
-    这条与下面那条互为正反对照：这里断「默认档没有 delta 缺席」，那里断「agent 档没有 delta」。
-    单独跑任何一条都不足以说明「两档真的分开了」——固定管线坏了也能让 agent 档没有 delta。
+    这条与下面那发互为对照，但对照的**维度从 2026-12-21 起换了**：此前比的是帧形
+    （「默认档有 delta 而 agent 档没有」），现在两档都发 delta，帧形分不开它们。
+    剩下的分岔是 `hop_count`（0 对 ≥1）与 `meta.chain`。所以这里承重的是后半句
+    「决策客户端一次都没被碰」，而 `test_the_meta_frame_names_the_chain_that_actually_ran`
+    把两档各跑一通比的是那一枚键。单独跑任何一条都不足以说明「两档真的分开了」——
+    固定管线坏了也能让两档都没有 delta。
     """
     with agent_world(tmp_path) as world:
         world.arm(0, 1)
@@ -443,23 +564,74 @@ def test_an_explicit_fixed_mode_reproduces_the_implicit_one_frame_for_frame(tmp_
 
 
 # --------------------------------------------------------------------------------------
-# agent 档的行为面：帧序、落账、审计、以及历史不进图
+# agent 档的行为面：流式恒等、链名、落账、审计、以及历史进图
 # --------------------------------------------------------------------------------------
 
 
-def test_the_agent_tier_emits_meta_and_done_with_zero_delta_frames(tmp_path: Path) -> None:
-    """agent 档的帧序**恰好**是 `["meta", "done"]`：零 delta、零 ping、零 error。
+def test_the_agent_tier_streams_deltas_that_concatenate_to_the_answer_row(tmp_path: Path) -> None:
+    """agent 档**也发 delta**，且拼接串 == 落库正文 == `done` 帧那一列。
 
-    这是差异 1 的断言形态。写成「没有 delta」不够——帧序里多出一枚 `ping` 或多出一枚 `error`
-    都是接线错了，而那两种在「不含 delta」这条判据下全绿。
-    **代价要点名**：客户端在整段生成期间看不到一个字，界面那一侧的流式体验因此只属于固定档
-    （`rules/web.md` 的契约里这一格今天没有开关，属未收口）。
+    三处相等各挡一种坏法：只断「有 delta」挡不住「delta 与落库正文分叉」
+    （`rules/generation.md` 那条恒等不变式，`stream_aborted` 的半截也算相等）；只断「delta == done」
+    挡不住「终帧与库里那行不同源」。量具逐字沿用固定档那一发
+    （`test_api_chat.py::test_deltas_concatenate_to_exactly_the_stored_answer`），
+    于是两档的恒等关系是**同一把尺子**量出来的，不是两套断言各说各话。
+
+    帧序刻意**不写成恰等于**：delta 的枚数由上游剧本的分块决定，钉枚数会让「改夹具的分块」
+    红在一条与接线无关的断言上。钉的是首尾两枚、「delta 至少一发」与「没有第六个名字」。
+    `ping` 仍不在场——它的条件是「没量到就不发」，本档与固定档同判据。
     """
     with agent_world(tmp_path) as world:
         world.arm(0, 1)
         frames = frames_of(world.post(mode=CHAT_MODE_AGENT))
-        assert names(frames) == ["meta", "done"]
+        order = names(frames)
+
+        assert order[0] == "meta", order
+        assert order[-1] == "done", order
+        assert order.count("delta") >= 1, f"agent 档整段答案只出现在 done 帧：{order}"
+        assert set(order) == {"meta", "delta", "done"}, order
+
+        streamed = "".join(str(data["text"]) for name, data in frames if name == "delta")
+        assert streamed == ANSWER
+        assert frame_of(frames, "done")["content"] == streamed
+        assert world.rows()[-1][3] == streamed, "客户端看到的与库里存的那行不是一回事"
         assert world.chat.decisions.hop_count >= 1
+
+
+def test_the_meta_frame_names_the_chain_that_actually_ran(tmp_path: Path) -> None:
+    """`meta` 的第五键 `chain` == **实际走了哪条链**，两档各一通。
+
+    路线图 四·任务 2 第 ③ 格的后端那一半：界面要能在元信息格里看见链路，于是 `docs/api.md`
+    那句「两档逐字同形——它不含『走了哪条链』这个事实，要区分得看请求里发的 `mode`」当场为假。
+    取**常量**而不是字面串，否则「端点认 `mode` 而帧发的是另一个词」这种最像合法的坏法就过去了。
+
+    两通各带一枚 `hop_count` 守卫：没有它，`chain` 写死成 `"fixed"` 会在固定档那通全绿，
+    于是这一发的红话指向不上「两档真的分开了」。两个世界建在两棵子目录里（与
+    `test_an_explicit_fixed_mode_reproduces_the_implicit_one_frame_for_frame` 同一理由）。
+
+    键集写成**恰等于**：`test_api_docs.py` 的流式分支只取 `event: done` 的键集，
+    所以 `meta` 的键集全仓没有第二道闸在守——它漂了不会有任何东西响。
+    """
+    fixed_dir = tmp_path / "fixed"
+    agent_dir = tmp_path / "agent"
+    fixed_dir.mkdir()
+    agent_dir.mkdir()
+
+    with agent_world(fixed_dir) as fixed:
+        fixed.arm(0, 1)
+        fixed_meta = frame_of(frames_of(fixed.post()), "meta")
+        assert fixed.chat.decisions.hop_count == 0, "这一通本该走固定管线"
+
+    with agent_world(agent_dir) as agent:
+        agent.arm(0, 1)
+        agent_meta = frame_of(frames_of(agent.post(mode=CHAT_MODE_AGENT)), "meta")
+        assert agent.chat.decisions.hop_count >= 1, "这一通本该走 agent 图"
+
+    expected = {"session_id", "message_id", "model", "acl_version", "chain"}
+    assert set(fixed_meta) == expected, fixed_meta
+    assert set(agent_meta) == expected, agent_meta
+    assert fixed_meta["chain"] == CHAT_MODE_FIXED
+    assert agent_meta["chain"] == CHAT_MODE_AGENT
 
 
 def test_the_agent_turn_books_the_same_two_rows_and_the_same_done_contract(tmp_path: Path) -> None:
@@ -530,7 +702,13 @@ def test_the_agent_tier_writes_its_audit_rows_under_the_request_id(tmp_path: Pat
 def test_a_failure_on_the_answer_row_takes_the_audit_rows_with_it(tmp_path: Path) -> None:
     """答案行 INSERT 失败 ⇒ `error` 帧 + 账上零行 + **审计行也零行**。
 
-    差异 3 的断言形态。注入点是**第二条** `INSERT INTO QA_MESSAGE`（第一条是问题行，
+    两档仅剩的那一处差异的断言形态。而 agent 档接上 delta 之后这一发顺手多证一件事：
+    **已经吐出去的正文收不回去**——注入点排在整段生成之后，所以 `error` 帧之前有一串 delta，
+    客户端手里握着整段答案而账上零行。这是那个取舍的代价面，从 2026-12-21 起对两档都成立
+    （固定档一直如此），所以这里也钉「delta 至少一发」：它归零说明本发的注入点挪了位置，
+    于是「收不回去」这一半不再被证到。
+
+    注入点是**第二条** `INSERT INTO QA_MESSAGE`（第一条是问题行，
     它排在首帧之前，打断它会走 peek 那一支而测不到这里），而审计行的 flush 发生在两条之间，
     所以「flush 过但没提交」这个状态被真实造出来了。
 
@@ -565,7 +743,10 @@ def test_a_failure_on_the_answer_row_takes_the_audit_rows_with_it(tmp_path: Path
         finally:
             event.remove(world.engine, "before_cursor_execute", trip_on_second)
 
-        assert names(frames) == ["meta", "error"]
+        order = names(frames)
+        assert order[0] == "meta", order
+        assert order[-1] == "error", order
+        assert order.count("delta") >= 1, f"注入点没排在生成之后，「吐出去收不回」没证到：{order}"
         error = frame_of(frames, "error")
         assert error["code"] == "internal_error"
         assert error["message"] == _INTERNAL_MESSAGE
@@ -576,14 +757,22 @@ def test_a_failure_on_the_answer_row_takes_the_audit_rows_with_it(tmp_path: Path
             assert int(session.scalar(select(func.count()).select_from(AuditLog)) or 0) == 0
 
 
-def test_the_agent_chain_never_sees_the_previous_turn(tmp_path: Path) -> None:
-    """同一会话的第二发 agent 请求，**决策与生成两半都看不见第一发的问句**。
+def test_the_agent_turn_carries_the_previous_turn_into_both_hops(tmp_path: Path) -> None:
+    """同一会话的第二发 agent 请求：**决策与生成两半都看得见第一发的一问一答**。
 
-    差异 2 的断言形态，而它必须断在**替身收到的消息**上而不是断在源码里有没有 `history=`：
-    后者的坏法是「参数名换了但历史照样进了 prompt」，那种改法在源码断言下全绿。
-    两半分开断是因为它们是两条不同的通路——决策走 `decide_turn`，生成走 `build_prompt`，
-    将来给 agent 补历史时**很可能只补一半**（补决策那一半最容易，因为它就在图的 state 里），
-    而只补一半的症状是「模型知道上一轮问过什么、答案里却引不到上一轮的来源」。
+    原 `test_the_agent_chain_never_sees_the_previous_turn` 的翻向（路线图 四·任务 2 第 ② 格）。
+    它必须断在**替身收到的消息**上而不是断在源码里有没有 `history=`：后者的坏法是「参数名换了
+    但历史照样进了 prompt」，那种改法在源码断言下全绿。两半分开断，因为它们是两条不同的通路
+    （决策走 `decide_turn`，生成走 `build_prompt`），而**只补一半**是最省事的写法——补决策那一半
+    最容易，它就在图的 state 里；只补一半的症状是「模型知道上一轮问过什么、答案里却引不到来源」。
+
+    两侧的消息**类型不同**，所以角色取法也不同：决策侧是 langchain 的消息（`.type` 取
+    `system/human/ai/tool`），生成侧是我们自己的值对象（`.role.value` 取 `system/user/assistant`）。
+    写成同一个访问器会在其中一侧静默取到 `None`，于是「历史没进」与「取法写歪」同形。
+
+    历史那一对只取**每侧第一拍**：决策侧第二拍起混着工具往返（`ai` + `tool`），取整串会让
+    「历史到底进在哪一拍」说不清。首轮那两拍是负对照——**不许凭空造出一轮**（把本轮自己的
+    问答当成历史回灌，第二种写法在第二拍上也能让「第二轮看得见第一轮」的断言成立）。
     """
     first_question = "第一轮哨件问句：国际差旅的额度"
     with agent_world(tmp_path) as world:
@@ -592,33 +781,42 @@ def test_the_agent_chain_never_sees_the_previous_turn(tmp_path: Path) -> None:
         session_id = frame_of(first, "meta")["session_id"]
         assert first_question in world.rows()[0][3]
 
-        # 两半都要按**下标切**再判：替身的 `calls` 是跨请求累积的，第一发自己的问句当然在其中
-        # （第一版没切生成那一半，于是负断言恒红——红得对，但红在量具上而不是被测物上）。
+        assert [message.type for message in world.chat.decisions.calls[0][1]] == [
+            "system",
+            "human",
+        ]
+        assert [message.role.value for message in world.chat.chat.calls[0][1]] == ["system", "user"]
+
+        # 替身的 `calls` 跨请求累积，第一发自己的问句当然在其中，所以要按下标切再判。
         decisions_before = len(world.chat.decisions.calls)
         generations_before = len(world.chat.chat.calls)
         second = frames_of(
             world.post(mode=CHAT_MODE_AGENT, question=QUESTION, session_id=session_id)
         )
-        assert names(second) == ["meta", "done"]
+        assert frame_of(second, "done")["ordinal"] == 3, "第二发没续在同一个会话的序号上"
 
         fresh = world.chat.decisions.calls[decisions_before:]
         assert fresh, "第二发压根没走到决策，这条用例是空转"
-        decision_text = json.dumps(
-            [[_content_of(message) for message in history] for _, history, _, _ in fresh],
-            ensure_ascii=False,
-        )
-        assert first_question not in decision_text
+        carried = fresh[0][1]
+        assert [message.type for message in carried] == ["system", "human", "ai", "human"]
+        assert _content_of(carried[1]) == first_question
+        assert "发票原件" in _content_of(carried[2])
+        assert QUESTION in _content_of(carried[-1])
 
         fresh_generations = world.chat.chat.calls[generations_before:]
         assert fresh_generations, "第二发压根没走到生成，这条用例是空转"
-        generation_text = json.dumps(
-            [[_content_of(message) for message in messages] for _, messages in fresh_generations],
-            ensure_ascii=False,
-        )
-        assert first_question not in generation_text
-        # 正对照：第二发自己的问句**在**两侧都出现，否则上面两条负断言是恒真的。
-        assert QUESTION in decision_text
-        assert QUESTION in generation_text
+        prompt = fresh_generations[0][1]
+        assert [message.role.value for message in prompt] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert prompt[1].content == first_question
+        # 上一轮的角标在归一化时被剥掉（`prompt.py` 口径 6）——那些编号在本轮没有指代对象，
+        # 留着就是让模型照着不存在的来源抄，而 `citation_marker_dangling` 会把人指向模型幻觉。
+        assert "[1]" not in prompt[2].content
+        assert QUESTION in prompt[3].content
 
 
 def _content_of(message: Any) -> str:
@@ -632,17 +830,120 @@ def _content_of(message: Any) -> str:
     return content if isinstance(content, str) else ""
 
 
-def test_the_graph_has_no_history_slot_so_the_claim_is_structural_not_a_choice() -> None:
-    """「agent 档不喂历史」是**图那一侧的签名事实**，不是本文件忘了传。
+#: 一条「旧答案长到本轮装不下」的正文。倍数与 `tests/test_generation_answer.py` 那两发同族而
+#: **各写一份**：那一族的字面量住在服务层用例里，提成共享常量就等于让 HTTP 档的红去指一份
+#: 服务层的数（改哪一边都会把另一边的读数一起挪位）。尾部那枚角标是「这轮引用过来源」的形状，
+#: 不带它，历史那一行会被引用层当成另一种正文处理。
+_OVERLONG_PRIOR_ANSWER = "很长的旧答案。" * 900 + " [1]。"
 
-    两条读数各自独立：`AgentRunner.run` 只收问句；`AgentNodes` 的字段表里没有任何名字含 `history`。
-    补历史是一次**能力扩展**（要动字段表、要判「历史里带不带工具往返」），属阶段 1 之外——
-    所以这条断言的意义是把「不做」写成一个**会红的登记**：将来真补上了，这条会红，
-    而红话直接指向「上面那条行为断言的射程要重判」，不是静默地多了一个能力。
+
+def test_a_squeezed_history_on_the_agent_lane_is_booked_not_lost_silently(
+    tmp_path: Path,
+) -> None:
+    """路线图 四·任务 2 第 ② 格的后半句：**被预算挤掉时同样记历史留痕**（规矩 10）。
+
+    上一发只证「历史进了两半」，它没说「历史进不去时发生什么」。那正是这一格的全部价值：
+    接线做完后最坏的形状不是「报错」，而是**旧答案一个字没进提示而响应里没有任何一句话说明
+    这件事**——替身级与线上看起来完全一样。所以断的是 `degraded_codes`，不是断 `build_prompt`
+    被调过。
+
+    两枚历史码**逐字不许互顶**（`history_dropped` 指向 `HISTORY_MAX_TURNS` / `_HISTORY_TOKEN_CAP`，
+    `history_truncated` 指向 `_HISTORY_CLIP_TOKENS`，该动的旋钮不同），因此这一发同时断
+    「在场的那枚在」与「不在场的那枚不在」——服务层那两发（`tests/test_generation_answer.py`）
+    是逐码各一发，这里按 HTTP 档实际走到的那一支钉，另一支的在册状态写在 `docs/progress/`
+    对应轮次台账（`resume/project-roadmap.md` 那句话没点名是哪一枚）。
+
+    取「第二轮」而不是「第一轮带历史」：这一族的真值源是库里的上一行（`recent_turns`），
+    手搓历史会绕开读侧，而绕开读侧的锚证不到接线。
     """
+    with agent_world(tmp_path, pages=[ChatChunk(_OVERLONG_PRIOR_ANSWER)]) as world:
+        first = frames_of(world.post(mode=CHAT_MODE_AGENT, question="第一轮哨件问句"))
+        session_id = frame_of(first, "meta")["session_id"]
+        # 负对照：第一轮自己没有历史，因此也不许凭空有历史留痕码。**不判整个码集为空**——
+        # agent 档恒带 `business_data_simulated`（演示网关的运行时读数，定案 11），那是另一件事。
+        first_codes = frame_of(first, "done")["degraded_codes"]
+        assert "history_truncated" not in first_codes, first_codes
+        assert "history_dropped" not in first_codes, first_codes
+
+        generations_before = len(world.chat.chat.calls)
+        second = frames_of(
+            world.post(mode=CHAT_MODE_AGENT, question=QUESTION, session_id=session_id)
+        )
+        codes = frame_of(second, "done")["degraded_codes"]
+        assert "history_truncated" in codes, codes
+        assert "history_dropped" not in codes, codes
+
+        # 码说了「截过半」，就得同时看得见那半截真进了提示——否则「截半」实为「截成空」，
+        # 而那与上一支在码上只有一个字的差别（服务层那发同族的截半锚同法）。
+        fresh = world.chat.chat.calls[generations_before:]
+        assert fresh, "第二发压根没走到生成，这条用例是空转"
+        carried = [m for m in fresh[0][1] if m.role.value == "assistant"]
+        assert len(carried) == 1, [m.role.value for m in fresh[0][1]]
+        assert carried[0].content.startswith("很长的旧答案。")
+        assert len(carried[0].content) < len(_OVERLONG_PRIOR_ANSWER)
+
+
+def test_the_graph_now_carries_a_history_slot_and_a_delta_slot() -> None:
+    """「agent 档吃历史、也发 delta」是**图那一侧的签名事实**，不只是本文件的行为断言碰巧成立。
+
+    上一发原名叫 `test_the_graph_has_no_history_slot_so_the_claim_is_structural_not_a_choice`，
+    它把「不做」登记成一枚会红的断言；2026-12-21 路线图 四·任务 2 收口那两格，于是**翻向**：
+    字段表里必须有这两枚，红话直接指向「谁把它们摘了」。留着旧名会让本文件读起来仍在论证「不做」。
+
+    两枚分开点名，因为漏传的症状不同也不在同一个射程里：漏 `on_delta` ⇒ agent 档整段答案只出现在
+    `done` 帧（界面表现为「卡住然后一次出全」）；漏 `history` ⇒ 第二轮的指代接不住（用户报的
+    那件缺陷），而它在帧形上**一个字都不变**——只有这一发与上面那发行为断言合起来才看得见。
+
+    `AgentRunner.run` 的签名**仍然只是 `(self, question)`**，这是刻意保留的一半旧断言：
+    历史住装配点（`api/chat.py:_run_agent` 自己调 `recent_turns`）而**不住 runner**——
+    runner 要收历史就得收 `Session`，而 `services/agent/**` 的 import 禁线与规矩 4 挡的就是这件事。
+    给 `run` 加任何位置参数，本发当场红。
+    """
+    fields = {field.name for field in dataclasses.fields(AgentNodes)}
+    assert "history" in fields, sorted(fields)
+    assert "on_delta" in fields, sorted(fields)
     assert list(inspect.signature(AgentRunner.run).parameters) == ["self", "question"]
-    fields = [field.name for field in dataclasses.fields(AgentNodes)]
-    assert not any("history" in name for name in fields), fields
+
+
+def test_the_agent_run_reads_history_with_the_existing_reader_and_the_existing_delta_sink() -> None:
+    """`_run_agent` 经 `recent_turns` 读历史、经 `_delta_sink` 绑回调。
+
+    两个坐标由分派点按关键字递入。三条各挡一种**不报错**的写法：
+
+    - **`recent_turns` 恰好一处**：agent 侧另写一个历史 reader（直接 `select(QaMessage)`）在类型上
+      完全合法，症状是「轮数上界、配对规矩与角标剥离各有一套」——`rules/generation.md` 那一族
+      的判据从此对 agent 档不成立，而两档的对比读数不再可比。
+    - **`_delta_sink` 恰好一处**：就地写 `lambda text: relay.offer(RelayDelta(text))` 也能让 delta
+      到位，于是行为断言全绿。但 `_delta_sink` 那句「这里没有任何 try/except」是**回调永不抛**
+      这条不变式在全仓的唯一论证处（`rules/generation.md`）——绕开它就是新增一个发射绑定点。
+    - **`session_id` / `ordinal` 按关键字递进 `_run_agent`**：历史读的窗口谓词是
+      `before_ordinal=ordinal`（不含本轮那一问）。漏一枚就只能在该函数里现取，而「现取」最省事的
+      写法是回到 `next_ordinal` **之前**读——那会在真 InnoDB 上撞
+      `uq_qa_message_session_ordinal`（`rules/generation.md` 步 V 那条未写出的前提）。
+    """
+    tree = _module_tree()
+    run_agent = _function_def(tree, "_run_agent")
+    calls = Counter(
+        node.func.id
+        for node in ast.walk(run_agent)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    )
+    assert calls["recent_turns"] == 1, calls
+    assert calls["_delta_sink"] == 1, calls
+
+    parameters = set(inspect.signature(chat_api._run_agent).parameters)
+    assert {"session_id", "ordinal"} <= parameters, sorted(parameters)
+
+    dispatch = _function_def(tree, "_generate")
+    agent_call = next(
+        node
+        for node in ast.walk(dispatch)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_run_agent"
+    )
+    forwarded = {keyword.arg for keyword in agent_call.keywords}
+    assert {"session_id", "ordinal"} <= forwarded, sorted(forwarded)
 
 
 def test_the_dispatch_follows_the_mode_and_not_the_presence_of_the_parts(

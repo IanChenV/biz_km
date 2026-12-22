@@ -6,7 +6,7 @@
 全仓因此有两种「取身份」的写法，而它们不是同一件事的两种实现：接缝取的是**已建立的**身份，
 本文件取的是**正在建立的**身份。
 
-五处会静默出错的形状。
+六处会静默出错的形状。
 
 **一、`Set-Cookie` 只能靠 `response` 形参写。** 端点返回的是字典（错误信封由
 `core/errors.py` 的 handler 统一构造，规矩 20），而 FastAPI 会把声明为 `Response` 的那个形参上
@@ -49,23 +49,54 @@
 （规矩 5，`tests/test_app.py` 按 AST 钉数量）；会话点查走全表唯一键 + 状态谓词，
 不需要 `FOR UPDATE`。登录写的是**新行**，不是「改一行」——没有并发对手，也就没有该锁的东西。
 
-限流**不在这一格**（2026-12-16 用户裁决）：登录端点约 13 QPS 就能吃满一核
-（`core/credentials.py` 模块头第 4 条），代价改写成部署面的一句硬要求——**进程与界面都不得
-直接暴露公网**。这句话今天在代码里只有一处载体：装配期那条
-`identity_source_session` warning（`api/identity.py:warn_identity_source`）。
-这笔债点名在 `CLAUDE.md`「仍在后面」，写成未验项而不是「已缓解」。
+**六、429 必须排在 `authenticate` 之前，而键的归一化必须住在本文件。**
+（2026-12-22 P8 第三轮 任务 5 落地；本节替掉原句「限流**不在这一格**（2026-12-16 用户裁决）」，
+沿革在 `docs/progress/p8-round3.md` 格 21。）
+机制在 `core/rate_limit.py`（进程内滑动窗，**不认识** `llm/`——`FailureKind.RATE_LIMITED` 与
+`RateLimitedError.code` 恰好是同一枚串 `"rate_limited"` 而方向相反，规矩 6），把手挂在
+`app.state.login_rate_limits`——**不给注入位**，理由写在 `main.py` 的装配点旁边。本文件只有那一跳，
+而它的**位置**和**键**各自是一种静默坏法：
+
+- **位置**：省下的东西就是那 0.074s 的 scrypt（`core/credentials.py` 模块头第 4 条，约 13 QPS
+  吃满一核），所以闸门若排在 `authenticate` 之后，本端点仍然满载而限流只是**多回一个码**。
+  钉它的不是状态码而是 `verify_password` 的调用次数（`tests/test_api_auth.py`）。
+  同一条理由决定它**不在 pydantic 之前**：形状不对的请求（422）连口令都没填，
+  给它扣额度等于让一发空 body 把真人按在门外一分钟。次序因此是**形状 → 限流 → scrypt**。
+- **键**：机制层按字节判定（故意的，见那份模块头第三条），而库上的 `utf8mb4_0900_ai_ci`
+  折叠大小写与重音、且是 **NO PAD**（`rules/auth-roster.md`「用户名大小写折叠」那节的真库读数）。
+  两侧不显式对齐的结果是「`ÁLICE` / `  alice  ` / `alice` 各拿一份额度」，
+  限流形同虚设而**两种引擎上全绿**——只有 `_principal_key` 这一处与它的用例能看见。
+  归一化住在调用方而不是机制层，是因为机制层不知道键的字母表（同规矩 11/12
+  「同一件事在两根管子上两个答案」那一族）。
+- **留痕不许静默，也不许交出提交串**（规矩 10）：被拦的一发写一条 `auth_login_rate_limited`
+  （租户、还差几秒、窗内几笔），但**不写用户名**——集中日志通常是全公司可读的，
+  那里躺着的就是攻击者的用户名遍历表，与 `services/auth/login.py` 的 `auth_login_denied`
+  只写 `user_id` 不写提交串是同一条纪律（这一发没有 `user_id` 可写，它根本没查到行）。
+- **`retry_after_seconds` 今天不进响应也不进响应头**。加 `Retry-After` 要动
+  `core/errors.py:error_envelope` 那**全仓唯一**的构造点（规矩 20），或给 `RateLimitedError`
+  另开一条带自定义头的通路——为一句「请稍后重试」不值得付那个代价。代价如实说：客户端只能自己退避，
+  窗长写在 `docs/api.md` 的散文里。
+
+**而那句部署硬要求没有撤销，它换了分工。** 进程内限流挡不住三件事：多副本上 n 枚副本就是 n 倍
+额度、重启清空所有窗、以及按**用户名喷洒**（键由客户端可控的写法派生，`max_principals` 一到就
+淘汰最旧的桶——那是失败开，不是失败闭）。所以**「不得直接暴露公网」从「唯一的兜法」变成
+「第二层兜法」**，它现在兜的是这一枚窗兜不住的那一段，仍然未验（本仓没有任何读数证明某个部署
+配了它）。装配期那条 `identity_source_session` warning 仍在说这句话。
 """
 
 from __future__ import annotations
 
 import hmac
+import unicodedata
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Request, Response
 
 from ..core.credentials import PASSWORD_MAX_CHARS
 from ..core.db_sync import SessionDep
-from ..core.errors import CsrfCheckFailedError, ValidationError
+from ..core.errors import CsrfCheckFailedError, RateLimitedError, ValidationError
+from ..core.logging import get_logger
+from ..core.rate_limit import SlidingWindowLimiter
 from ..db.models.auth import REVOKE_LOGOUT
 from ..db.models.identity import TENANT_SLUG_MAX_LENGTH, USERNAME_MAX_LENGTH
 from ..services.auth import (
@@ -81,6 +112,8 @@ from ..services.auth import (
 from .identity import request_id_of, request_meta, session_cookie_of
 
 router = APIRouter(tags=["auth"])
+
+logger = get_logger(__name__)
 
 # 口令的上界从 `core/credentials.py` import 并在 `__all__` 里 re-export。
 #
@@ -109,6 +142,63 @@ _USERNAME_MAX_CHARS = USERNAME_MAX_LENGTH
 #: 它与「票无效」那句分开是有名字的——`core/errors.py:CsrfCheckFailedError`。
 _CSRF_HINT = "缺少或不是本次会话的 CSRF 令牌，请刷新界面后重试"
 
+#: 桶键的分隔符。选 `chr(0x1f)`（单元分隔符）而不是 `:` 或 `|`：租户 slug 与用户名都**没有**
+#: 禁止后者的规则，用一个可打印字符拼键就能让 `(tenant="a:b", user="c")` 与
+#: `(tenant="a", user="b:c")` 落进同一个桶——那是「A 被 B 的登录失败锁在门外」的跨租户形状。
+#: 机制层不认识这枚分隔符（它只看不透明串），所以它只需要**不可能出现在两侧的值里**。
+_KEY_SEP = "\x1f"
+
+#: 429 那句话术**不含窗长**：窗长是配置（`LOGIN_RATE_WINDOW_SECONDS`），写死进文案就是
+#: 第三处真值（前两处是 `Settings` 与 `docs/api.md`）。理由与「六支凭据拒登逐字同句」同族。
+_RATE_LIMITED_MESSAGE = "登录尝试过于频繁，请稍后重试"
+
+
+def _fold(value: str) -> str:
+    """把一种写法折成「库会当成同一个人的那种写法」。
+
+    三步各挡一种旁路，缺任何一步限流就形同虚设。**「各有一发」是原句，被变异复验改口**
+    （2026-12-22 任务 5）：只摘 `strip()` 与摘掉「重音 + 大小写」两刀，红的都是**同一发**
+    `test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket`——是一发钉三步，
+    不是三步各有一发；而「只摘重音那一半」今天没单独量过（那一通是两步一起摘的）。逐条：
+    `strip()` 挡尾随空白——真库现量 `_read_user("alice   ")` 回 None，因为
+    `utf8mb4_0900_ai_ci` 是 **NO PAD**（`rules/auth-roster.md`「用户名大小写折叠」），
+    所以登录查的是 strip 之后那串，键必须是同一串；`NFD` + 去 combining 挡重音写法
+    （`ÁLICE` 与 `ALICE` 在该排序规则下等值，登录会真查到同一个人）；`casefold()` 挡大小写。
+
+    **过并的方向是保守的**：SQLite 的 `LOWER()` 不做重音折叠，所以在替身引擎上
+    `ÁLICE` 与 `alice` 是两个账号（登录各自成功），而限流把她们并成一桶。
+    代价是「同名不同重音的两个人互相顶额度」，概率极低；反过来（键比库更细）则会
+    让攻击者用写法变化绕过限流——**两种坏法里选伤合法用户的那个**。
+    """
+    stripped = unicodedata.normalize("NFD", value.strip())
+    return "".join(ch for ch in stripped if not unicodedata.combining(ch)).casefold()
+
+
+def _principal_key(tenant: str, username: str) -> str:
+    """`(租户, 用户名)` 的桶名。**归一化住在这一层**，理由见模块头第六条第二项。"""
+    return f"{_fold(tenant)}{_KEY_SEP}{_fold(username)}"
+
+
+def _refuse_if_rate_limited(request: Request, tenant: str, username: str) -> None:
+    """消耗一格额度，满了就 429。**必须在 `authenticate` 之前**（模块头第六条）。
+
+    它同时做「记」与「判」——`core/rate_limit.py` 只交出 `consume` 一个写入口，
+    就是为了不让「只记不拦」与「只拦不记」两种半件在生产里成立。
+    """
+    limiter: SlidingWindowLimiter = request.app.state.login_rate_limits
+    verdict = limiter.consume(_principal_key(tenant, username))
+    if verdict.allowed:
+        return
+
+    # 只写租户 slug：它与 `auth_login_denied` 那句一样，不交提交串（模块头第六条第三项）。
+    logger.warning(
+        "auth_login_rate_limited",
+        tenant=tenant,
+        retry_after_seconds=verdict.retry_after_seconds,
+        attempts_in_window=verdict.attempts_in_window,
+    )
+    raise RateLimitedError(_RATE_LIMITED_MESSAGE)
+
 
 @router.post("/v1/auth/login")
 def login(
@@ -135,6 +225,10 @@ def login(
     settings = request.app.state.settings
     meta = request_meta(request)
     ttl = int(settings.auth_session_ttl_seconds)
+
+    # 次序是承重的：形状（pydantic 422）→ 限流（429）→ scrypt（401）。挪到 `authenticate`
+    # 之后本端点仍然满载，限流只是多回一个码；挪到装饰器之前则让一发空 body 扣掉真人一分钟。
+    _refuse_if_rate_limited(request, tenant, username)
 
     principal = authenticate(
         session,

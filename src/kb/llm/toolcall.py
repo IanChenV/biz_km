@@ -459,6 +459,64 @@ def assistant_message(turn: AssistantTurn) -> AIMessage:
     )
 
 
+class HistoryTurn(Protocol):
+    """「上一轮问过什么、答过什么」——只读那两段文本，不认实现者是谁。
+
+    为什么不直接吃 `services/qanswer/records.py:PriorTurn`：`llm/` 对 `services/` 零 import
+    （本模块要能同时服务 CLI 与 HTTP 两个入口，反指业务层就把自己焊到其中一个上）。
+    历史对在 `records.py` 里配对，到这一层只剩两段字符串，所以**读结构而不读类型名**。
+
+    成员声明成**只读 property** 而不是变量：变量成员要求实现侧也是可写属性，而 `PriorTurn`
+    是 frozen dataclass；property 那一侧同时吃「普通属性」与「property」两种实现，且它说的是
+    真话——这一层不写历史，只读它。
+    """
+
+    @property
+    def question(self) -> str: ...
+
+    @property
+    def answer(self) -> str: ...
+
+
+def history_messages(turns: Sequence[HistoryTurn]) -> tuple[HumanMessage | AIMessage, ...]:
+    """历史轮 → 决策侧的 user / assistant 消息对（`resume/project-roadmap.md` 四·任务 2 第 ② 格）。
+
+    **为什么这里不借 `assistant_message`**：它吃 `AssistantTurn`，而那枚值对象的 `model` 与
+    `attempt` 必填且无默认值——口径 6 明写「留默认值就是允许链首冒充实际跑通的」。历史轮
+    **没有**对应的调用账（那是上一轮的事），复用就必然要为它编一个模型名和一次尝试数。
+    所以本模块造 `AIMessage` 有**两处**：带调用账的那条走 `assistant_message`，没有账的历史
+    那条走这里。**别「顺手统一」成前者**——那是在口径 6 上开门。
+
+    **不剥角标**（与 `services/generation/prompt.py` 的历史归一化方向相反，是判定不是漏做）：
+    那一步剥 `[n]` 的理由是「编号进了**答案提示词**，模型会仿写一个越界编号，于是
+    `citation_marker_dangling` 指错人」。决策侧这些消息**从不进那一发答案调用的 body**
+    （`services/agent/nodes.py` 的 `complete(...)` 只递问句、引用与业务事实），所以这条通路上
+    没有那个成因。代价说清：模型在决策历史里看得见上一轮的 `[1]`，可能照抄进工具参数——
+    那是检索词质量而不是留痕正确性问题，本轮不为此导出第二枚公开件。
+
+    空白半轮抛 `ValueError` 而不是跳过，与固定管线同一条判定（规矩 10）：静默丢一轮会让
+    「历史里其实有三问没答」被读成「历史有四问且都答完了」，而轮数是审计要用的数。
+    它越过 pydantic 就是规矩 21 那一格（生产侧 500 + 日志）——历史全部由我们自己落库，
+    所以这一发是我方写坏了，不是客户端能造成的形状。
+
+    **返回类型收窄到 `HumanMessage | AIMessage` 而不是 `BaseMessage`**：状态里那个通道的声明是
+    `AgentMessage`（= langchain 的 `AnyMessage`，一枚具体类的联合，不是基类），传基串会被 mypy
+    判不兼容。这不是装饰——它同时说出本函数只产对话两侧、**从不产 tool 或 system**，
+    而后者正是 `tool_message` 与 `system_message` 各自的射程。
+    """
+    messages: list[HumanMessage | AIMessage] = []
+    for index, turn in enumerate(tuple(turns)):
+        question = turn.question
+        answer = turn.answer
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError(f"第 {index} 轮历史的问句是空白串：跳过它会让轮数说谎")
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError(f"第 {index} 轮历史的答案是空白串：跳过它会让轮数说谎")
+        messages.append(human_message(question))
+        messages.append(AIMessage(content=answer))
+    return tuple(messages)
+
+
 def tool_message(turn: ToolTurn) -> ToolMessage:
     """我们的回灌项 → 状态里的 tool 消息。
 
@@ -597,6 +655,7 @@ __all__ = [
     "FINISH_TOOL_CALLS",
     "AgentMessage",
     "AssistantTurn",
+    "HistoryTurn",
     "MessageRemoval",
     "ToolCall",
     "ToolDecisionClient",
@@ -604,6 +663,7 @@ __all__ = [
     "ToolTurn",
     "assistant_message",
     "decide_turn",
+    "history_messages",
     "human_message",
     "message_finish_reason",
     "message_text",

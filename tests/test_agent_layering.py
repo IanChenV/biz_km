@@ -1,4 +1,4 @@
-"""Agentic 层的四条边界，按 AST 查而不是按文本查。
+"""Agentic 层的四条边界 + MCP 层的同一族边界，按 AST 查而不是按文本查。
 
 这一层的失效形态全是**不报错**的那一类，四条各挡一种：
 
@@ -21,6 +21,13 @@
 与 `test_acl_layer_boundaries.py` 同样按 **AST 节点**数，不按子串：本仓这一层为了说清口径来源，
 docstring 里成段写着 `langchain_openai`、`ChatOpenAI`、`Settings` 这些名字，
 按子串判定会把解释本身数成违规。
+
+**本文件的射程自 2026-12-22 起是两层而不是一层**（任务 6 的 E）：第 5 节把同一族边界套到
+`src/kb/services/mcp/**` 上。它**不复用** `_BANNED_PREFIXES` 与 `_ALLOWED_NON_STDLIB`，
+理由写在那一节的注释里——一句话版是：`langchain_mcp_adapters` 与 `mcp` 是这一层存在的理由，
+而它们在 agent 那一侧恰好是「不在名单里的第三方」探针的样本，两份名单共用一条都判不对。
+**因此「agent 层的 import 禁线」这个说法从此要按族点名**：说「agent 层」就只覆盖第 1~4 节，
+说 MCP 层要指名第 5 节，别说「src 全树」（`services/retrieval/**` 等仍不在本文件射程内）。
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ import sys
 from pathlib import Path
 
 from kb.services import agent as agent_pkg
+from kb.services import mcp as mcp_pkg
 from kb.services.agent import tools as tools_pkg
 
 #: `services/agent/**` 不得 import 的上游。
@@ -70,7 +78,8 @@ _MESSAGE_CONSTRUCTORS: frozenset[str] = frozenset({"AIMessage", "ToolMessage", "
 #:   `services/mcp/stdio.py`（2026-12-20 落地，这是 `src/` 第一次真 import 这两个包），
 #:   agent 层只定义契约。**由此得出一条射程事实**：那条「不得 import 供应商 SDK」的 AST 闸按
 #:   `_agent_modules()` 只覆盖 `services/agent/**`，**新包不在它的射程里**——所以「别在 MCP 层造
-#:   第二套上游客户端」今天只有模块头口径 + review，没有结构闸（在册，补它属独立一格）。
+#:   第二套上游客户端」在 2026-12-22 之前只有模块头口径 + review。**该格已补**（同文件第 5 节，
+#:   任务 6 的 E）：MCP 层有自己一份禁线，且它**不是**本表的一份副本，差异逐条写在第 5 节开头。
 #:   它是下面那条「不在名单里的第三方」用例的探针——**拿它而不是拿一个假包名**
 #:   来验判据，是因为它正是那条边界上唯一有人会因为「反正 MCP 要接」而顺手加进来的名字。
 #:
@@ -97,20 +106,45 @@ def _service_modules() -> list[Path]:
     return sorted(root.rglob("*.py"))
 
 
-def _anchor(level: int) -> str:
-    """把 `level` 个点折成它指向的包名（一个点 = `kb.services.agent`，依此类推）。"""
+def _mcp_modules() -> list[Path]:
+    """`services/mcp/**` 的全部模块。
+
+    包名从 `mcp_pkg.__file__` 取而不是写死 `"src/kb/services/mcp"`：本文件其余几发都是这个写法，
+    而写死的相对路径在从别的工作目录跑 pytest 时会静默扫到空集合——空 offenders 于是恒成立。
+    """
+    root = Path(mcp_pkg.__file__).resolve().parent
+    return sorted(root.rglob("*.py"))
+
+
+def _anchor(level: int, *, pkg_name: str = agent_pkg.__name__) -> str:
+    """把 `level` 个点折成它指向的包名（一个点 = 当前包，依此类推）。
+
+    `pkg_name` 默认是 `kb.services.agent`——本文件前四节全部围绕它。第 5 节扫 `services/mcp/**`
+    时必须显式换过去：两个包名**段数相同**（都是 `kb.services.X`），所以只有**单点**相对 import
+    会折错，`from ..` 与 `from ...` 两支折出来一模一样（这一句由
+    `test_the_mcp_anchor_folds_a_single_dot_to_the_mcp_package` 钉住，不靠推理）。
+
+    这个参数不是「更严谨」，它挡的是一类具体的静默，而且比「撞空」更难查：
+    `from .ledger import McpLedger` 写在 MCP 层里，用 agent 的锚点折出来是
+    `kb.services.agent.ledger`——**那个模块真存在**（agent 的审计轨迹账，与 MCP 的会话账毫无关系）。
+    于是两件事同时成立：禁线若将来指向 `kb.services.mcp` 下面的某一格，它永远不命中；
+    而反向若指向 `kb.services.agent`，一次纯包内 import 会被报成「MCP 依赖 agent 的账」，
+    把人支到另一个包去改。折错锚点的代价因此是**两个方向都错**，不是一个方向漏判。
+    """
     if level <= 0:
         return ""
-    parts = agent_pkg.__name__.split(".")
+    parts = pkg_name.split(".")
     return ".".join(parts[: max(1, len(parts) - (level - 1))])
 
 
-def _imported_modules(path: Path) -> set[str]:
+def _imported_modules(path: Path, *, pkg_name: str = agent_pkg.__name__) -> set[str]:
     """一个文件里出现的全部**绝对**模块名，相对 import 先折算。
 
     折算是为了让 `from ...llm import chat` 与 `from kb.llm import chat` 走到同一个判定上。
     第三方包写不出相对 import，所以第 1、3 条禁线其实折不到；但 `kb.core.config` 折得到
     （`from ...core.config import Settings`），不折就是给禁线留一个写法绕法。
+
+    `pkg_name` 的取舍见 `_anchor`：MCP 层那一族要换锚点，**换的是锚而不是判据**。
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: set[str] = set()
@@ -118,7 +152,7 @@ def _imported_modules(path: Path) -> set[str]:
         if isinstance(node, ast.Import):
             found.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            base = _anchor(node.level)
+            base = _anchor(node.level, pkg_name=pkg_name)
             if node.module:
                 found.add(f"{base}.{node.module}" if base else node.module)
             elif base:
@@ -404,3 +438,219 @@ def test_a_reexport_would_be_detected(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert _exported_names(probe) == ("MockExpenseGateway", "_OrderTool", "__all__")
+
+
+# ------------------------------------------------------- 5. MCP 层的同一族边界（任务 6 的 E）
+
+#: `services/mcp/**` 不得 import 的上游。**这不是 `_BANNED_PREFIXES` 的一份副本**，
+#: 两处的差异每一条都有原因，共用一份则两处都判不对：
+#:
+#: - **少了 `langchain_core`**：消息词汇那条边界扫的是**构造名**而不是模块前缀，且它的 root 就是
+#:   `services/`（`test_no_service_module_constructs_langchain_messages` 从上面第 2 节起一直覆盖
+#:   整个服务层）。MCP 层今天已在它的射程里，在这里再列一次前缀等于把一件事写成两处——
+#:   而两处的失效半径并不相同（前缀禁的是「拿到那套类型」，构造禁的是「造那条消息」）。
+#: - **不能反向共用**：`langchain_mcp_adapters` 与 `mcp` 是这一层存在的理由，而它们在 agent 侧
+#:   恰好是「不在名单里的第三方」探针的**靶子**（第 3 节那条用例拿 `langchain_mcp_adapters`
+#:   验判据）。加进 `_ALLOWED_NON_STDLIB` 就拆掉那枚靶子；不加则这一层每 import 一次自己的
+#:   传输层就红一次。两份名单各自独立，才各自答得上各自的问题。
+#:
+#: 留下的六枚全是「第二套上游客户端」那一族：前三枚是供应商 SDK，`httpx` / `httpx2` 是它们的
+#: 传输层（**`httpx2` 是本仓 openai 客户端实际走的传输，不是凑数**——多处测试按名字点名它），
+#: `kb.core.config` 与 agent 侧同一条边界（定案 8：配置只能由装配点翻译成标量交进来）。
+_MCP_BANNED_PREFIXES: tuple[str, ...] = (
+    "langchain_openai",
+    "openai",
+    "dashscope",
+    "httpx",
+    "httpx2",
+    "kb.core.config",
+)
+
+#: MCP 层够不到的**上层**包。这一层是服务层：它只交「一条活会话 + 一轮会话账」，
+#: 谁在 HTTP 上读它、探针的 409 怎么折成信封，都不许反过来被它知道。
+#: 写窄到只挡 `kb.api` 会漏掉另一件事：`workers/` 与 `processes/` 才是持有 `Session`
+#: 与提交点的那一族，服务层 import 它们就是拿依赖方向给自己开环。
+_MCP_UPWARD_PREFIXES: tuple[str, ...] = (
+    "kb.api",
+    "kb.workers",
+    "kb.processes",
+    "kb.evaluation",
+    "kb.main",
+)
+
+
+def test_the_mcp_layer_never_touches_a_vendor_sdk_or_settings() -> None:
+    """MCP 层拿不到第二套模型客户端，也拿不到 `Settings`。
+
+    立项理由写在 `services/mcp/stdio.py` 的模块头：MCP server 不是模型通路，它的失败已由
+    `llm/tool_attempt.py` 在工具那一跳统一记账，本层再造一套重试 / 熔断就是规矩 6 要挡的第二入口。
+    那句话此前**只有模块头口径 + review**——本发是它的结构闸（任务 6 的前置提醒那一格）。
+
+    反假绿那一句照第 1 节同形：探测器和名单是两份代码，名单写坏或折叠漏一支时，
+    承重的断言是「看见了 import」而不是「offenders 恰好为空」。
+    """
+    offenders: list[str] = []
+    for path in _mcp_modules():
+        modules = _imported_modules(path, pkg_name=mcp_pkg.__name__)
+        for module in sorted(modules):
+            if module.startswith(_MCP_BANNED_PREFIXES):
+                offenders.append(f"{path.name} imports {module}")
+
+    seen = {
+        module
+        for path in _mcp_modules()
+        for module in _imported_modules(path, pkg_name=mcp_pkg.__name__)
+    }
+    assert seen, "探测器没认出任何 import"
+    assert offenders == []
+
+
+def test_the_mcp_layer_has_exactly_three_third_party_dependencies() -> None:
+    """`{langchain_mcp_adapters, mcp, sqlalchemy}`，写死成集合。
+
+    上一条按前缀挡，挡不住「有人顺手接了第三家 MCP 传输（比如 streamable_http 那族新依赖）」——
+    那个名字不在禁线里，因为它既不是模型 SDK 也不是 `Settings`。这一条把它变成一次显式的加名单：
+    红的人必须先回答「这一层为什么要多一个第三方」。
+
+    两枚 MCP 生态包的分工是**契约与传输**：`mcp` 提供类型与客户端会话，`langchain_mcp_adapters`
+    提供 `create_session` 与工具转换。真包 import **只住这一层**——`agent/mcp.py` 那枚桥吃的是
+    已归一化的发现清单，所以它至今不认识这两个名字（第 2 节那条用例正是靠这一点成立）。
+
+    **第三枚是 2026-12-22 的 D 格加进来的，且它不是放宽**：`services/mcp/reads.py` 的角色闸要
+    一条 `Session`，于是 `Session` 出现在标注里（写的是 `if TYPE_CHECKING`，但本探测器**不分型别
+    与标注**——那是刻意的：这一层确实读库，那一句窄读发生在运行时，只是 import 语句本身是标注）。
+    把它列进来的代价是这条闸从此不再等于「本层不碰数据库」——那句话本来也不成立，且它从来不是
+    这条闸的靶子（靶子是**第二套上游客户端**）。收益留在原处：多来**第四枚**名字照样当场红。
+    与 `sqlalchemy` 同族而不同轴的是「本层不新增提交点」，那一格由
+    `tests/test_app.py::_COMMIT_QUOTA` 的默认零配额钉，不由本发钉。
+    """
+    third_party: set[str] = set()
+    for path in _mcp_modules():
+        for module in _imported_modules(path, pkg_name=mcp_pkg.__name__):
+            top = module.split(".")[0]
+            if top not in sys.stdlib_module_names and not top.startswith("kb"):
+                third_party.add(top)
+    assert third_party == {"langchain_mcp_adapters", "mcp", "sqlalchemy"}
+
+
+def test_the_mcp_layer_does_not_reach_up_into_the_entry_layers() -> None:
+    """MCP 层不得 import `api/` `workers/` `processes/` `evaluation/` `main`。
+
+    **与上一条分成两条，不合并计数**（规矩 10 在本文件里的落点）：一条报「多了一个第三方」，
+    一条报「依赖方向倒了」，处置人是两批人；并成一条就会让「有人把探针端点写进服务层」
+    读起来像「加了一枚依赖，去加名单」。
+
+    这一格最容易被顺手写坏的形状是具体的：`POST /v1/mcp/servers/{server}/probe` 撞锁回 409，
+    那把锁在本层（`ledger.probe_slot()` 抛 `ConflictError`），而「409」这个事实住在 HTTP 那侧的
+    异常映射里。把映射搬进本层就是一次向上依赖，且让 `workers/` 复用探针时也得连带拖进 api。
+    """
+    offenders: list[str] = []
+    for path in _mcp_modules():
+        for module in sorted(_imported_modules(path, pkg_name=mcp_pkg.__name__)):
+            if module.startswith(_MCP_UPWARD_PREFIXES):
+                offenders.append(f"{path.name} imports {module}")
+    assert offenders == []
+
+
+def test_the_agent_layer_does_not_import_back_from_the_mcp_layer() -> None:
+    """包级方向只有一条边：`services.mcp → services.agent`，反向为零。
+
+    断两个方向而不是只断一个，是因为「单向」这件事有两种坏法而只有一种会被空名单测出来：
+    agent 反过来 import MCP（造环，`api/chat.py` 同时装配两侧时当场炸），以及**两侧其实谁都不
+    import 谁**（接线被撤掉，`assembly.py` 的 `mcp_tools` 形参退成恒空）。后者在只断反向的写法下
+    是绿的，而它正是本格要挡的那个静默——所以正向那一支 `assert forward` 与反向的
+    `assert reverse == []` 承重相同。
+
+    **按 AST 而不是按子串，在这一格是必要的而不是风格**：`assembly.py` 的 docstring 里逐字写着
+    `services/mcp/`（那是在解释「为什么不许 import 它」）。按子串扫，这条守卫会红在一段说明文本上，
+    而修法是把说明改写——那是本文件第 4 条边界一开始就撞过的同一个坑。下面那句
+    `prose_hits` 把这件事钉成事实：文本命中**恰有一处且正是 prose**，所以「零 import」与「有 prose」
+    是两个不同的读数，只有前一个是依赖。
+    """
+    reverse: list[str] = []
+    for path in _agent_modules():
+        for module in _imported_modules(path):
+            if module == mcp_pkg.__name__ or module.startswith(mcp_pkg.__name__ + "."):
+                reverse.append(f"{path.name} imports {module}")
+
+    agent_name = agent_pkg.__name__
+    forward: list[str] = []
+    for path in _mcp_modules():
+        for module in _imported_modules(path, pkg_name=mcp_pkg.__name__):
+            if module == agent_name or module.startswith(agent_name + "."):
+                forward.append(f"{path.name} imports {module}")
+
+    prose_hits = sorted(
+        path.name for path in _agent_modules() if "services.mcp" in path.read_text(encoding="utf-8")
+    )
+
+    assert reverse == []
+    # 四行逐格点名而不是断枚数：这一族「谁 import 了契约的哪一枚」就是包级方向的内容本身，
+    # 断成 `len(forward) == 4` 会让「stdio 不再用 gate 而 wiring 多拿一枚 tool」互相顶替掉。
+    # 首稿这里写的是两行（只有 `wiring.py`）——现量否证：`stdio.py` 早就吃 agent 的契约三枚，
+    # 读数与它为什么不是两行写在 `docs/progress/p8-round3.md` 格 22 §5。
+    assert sorted(forward) == [
+        # D 格新增的一行：读端复用桥的 allowlist 判据（`allowlist_row_matches`）而不是自己
+        # 再写一次 `startswith`。加它是一次**显式裁决**——两份名单合并的代价写在
+        # `services/mcp/reads.py` 口径五：桥与账面会在「`dem` 能不能认领 `demo_ping`」上分家。
+        "reads.py imports kb.services.agent.mcp",
+        "stdio.py imports kb.services.agent.gate",
+        "stdio.py imports kb.services.agent.mcp",
+        "stdio.py imports kb.services.agent.tool",
+        "wiring.py imports kb.services.agent.mcp",
+    ], forward
+    assert prose_hits == ["assembly.py"], prose_hits
+
+
+def test_the_mcp_anchor_folds_a_single_dot_to_the_mcp_package(tmp_path: Path) -> None:
+    """换锚点这一件事本身要测，而且要测出它的**射程**。
+
+    三个 level 各喂一发：`from .` 折到 MCP 包，`from ..` 与 `from ...` 在两个锚点下**逐字相同**
+    （两个包名段数一样）。这就是为什么这一族边界以前没人发现写错了锚点——它是三类里只有
+    三分之一会出错的那种，而恰好是包内 import（最常见的那一支）落在那三分之一上。
+
+    下面那两条差集断的是「只有单点那一支折错」这件事，而不是笼统断「两个视图不同」：
+    后者在有人把 `_anchor` 改成完全不折叠时也会绿（那时两支都错，差集反而更大）。
+    """
+    probe = tmp_path / "anchor_probe.py"
+    probe.write_text(
+        "from .ledger import McpLedger\n"
+        "from ..generation import outcome\n"
+        "from ...db.models import common\n",
+        encoding="utf-8",
+    )
+    mcp_view = _imported_modules(probe, pkg_name=mcp_pkg.__name__)
+    agent_view = _imported_modules(probe)
+
+    assert mcp_view == {
+        "kb.services.mcp.ledger",
+        "kb.services.generation",
+        "kb.db.models",
+    }, mcp_view
+    assert (mcp_view - agent_view) == {"kb.services.mcp.ledger"}
+    assert (agent_view - mcp_view) == {"kb.services.agent.ledger"}
+
+
+def test_the_mcp_ban_list_still_blocks_a_second_vendor_client(tmp_path: Path) -> None:
+    """判据本身要测：现网那五个文件全合规，因此把名单写成空元组上面三条**照样绿**。
+
+    同第 3 节那发探针的形状：三枚该挡的一起喂，两枚该放行的一起喂——缺放行侧的话，
+    「判据永远判违规」也能通过这条，而那条判据已经不再是它声称的东西。
+    放行侧特意放了一枚**包内相对 import**：它同时验「锚点换过去了」与「禁线不拦自己人」。
+    """
+    probe = tmp_path / "mcp_ban_probe.py"
+    probe.write_text(
+        "import openai\n"
+        "from httpx2 import AsyncClient\n"
+        "from kb.core.config import Settings\n"
+        "import mcp\n"
+        "from .ledger import McpLedger\n"
+        "from kb.core.errors import ConflictError\n",
+        encoding="utf-8",
+    )
+    modules = _imported_modules(probe, pkg_name=mcp_pkg.__name__)
+    flagged = sorted(m for m in modules if m.startswith(_MCP_BANNED_PREFIXES))
+    allowed = sorted(m for m in modules if not m.startswith(_MCP_BANNED_PREFIXES))
+
+    assert flagged == ["httpx2", "kb.core.config", "openai"], flagged
+    assert allowed == ["kb.core.errors", "kb.services.mcp.ledger", "mcp"], allowed

@@ -99,6 +99,9 @@ const DEGRADED_CODE_LABELS: Readonly<Record<string, string>> = {
   // 后者说「带了一半」，前者该加轮数/预算，后者该改截半额度——处置动作相反。
   history_dropped: '上文一轮都没带入',
   history_truncated: '上文被截了一半',
+  // 与 tool_unavailable 不合并的理由在 `src/kb/services/generation/outcome.py`：
+  // 那说的是「接上了而上游报错」，这说的是「压根没接上」——处置人一个查网关、一个查配置。
+  mcp_server_unavailable: 'MCP 服务未接入',
 };
 
 const SEARCH_DEGRADED_LABELS: Readonly<Record<string, string>> = {
@@ -120,6 +123,22 @@ const DROP_REASON_LABELS: Readonly<Record<string, string>> = {
   acl_revoked: '权限已收回',
   text_drift: '正文与索引不一致',
   row_unreadable: '行不可读',
+};
+
+// MCP 一台的结论四档。真值源是 `services/mcp/ledger.py:McpVerdict`（一枚 `Literal`，
+// 与 `CHAT_MODE_LABELS` 同一写法：不走枚举类，因为**没有一行库表携带它**——账在进程内存里）。
+// 四档不合并成「通 / 不通」两档：`unreachable` 的处置人是「那台进程还活着吗」，
+// `gate_rejected` 的处置人是「`AGENT_MCP_ALLOWED_TOOLS` 里那一行写错了」，`never_probed`
+// 压根没有处置动作（它说的是「这一栏还没发生过」）。三者混成一档，管理端就退化成
+// 一个只会说「不行」的面板（全局硬规矩 10）。
+// 第四档只由读端渲染、不由写入方发射，所以「账里只有前三档」这件事在界面上不可见——
+// 也正因为它不可见，这一档**必须**有一句中文，否则后端发来的是原样串而读者无从知道
+// 「never_probed」是不是一个错误。
+const MCP_VERDICT_LABELS: Readonly<Record<string, string>> = {
+  connected: '已接通',
+  unreachable: '连不上',
+  gate_rejected: '被工具闸挡下',
+  never_probed: '还没测过',
 };
 
 /** 分块类型。引用列表标这一格，管理员据此判断「这段是从表格里来的还是正文里来的」。 */
@@ -161,12 +180,39 @@ const MESSAGE_ROLE_LABELS: Readonly<Record<string, string>> = {
   assistant: '答',
 };
 
+// 问答链路两档。同一份话术被**两处**用，那两处说的是两件事：
+// 控件选项（`features/chat/ChatPage.vue`）是「这一轮**要**哪条链」，
+// 回答的元信息格（`features/chat/AnswerDoneBlock.vue`）是「服务端回了**走了**哪条链」。
+// 两处的中文词相同，因为它们指同一个东西的两种视角；**不许把它们合成一格**——
+// 元信息那一格只许读 `meta.chain`，那一发不变量由
+// `tests/test_frontend_values_contract.py:CHAIN_READ_SITES` 钉（回显客户端选择会让它红）。
+// 两档不合并成「普通 / 高级」一类：用户据此判断该不该等更久、该找谁查工具轨迹，
+// 而这两件事的处置人不同（规矩 10）。
+const CHAT_MODE_LABELS: Readonly<Record<string, string>> = {
+  fixed: '固定管线',
+  agent: '智能体链',
+};
+
 export function channelLabel(value: string | null | undefined): string {
   return render(CHANNEL_LABELS, value);
 }
 
 export function messageRoleLabel(value: string | null | undefined): string {
   return render(MESSAGE_ROLE_LABELS, value);
+}
+
+/**
+ * 问答链路的话术。入参可以是服务端写下的 `meta.chain`，也可以是控件里那一档
+ * （两处同词，见上方表注）。
+ *
+ * **签名比同族其余八枚窄是刻意的**：其余几枚收 `string | null | undefined` 是因为它们读的
+ * 那一格真可能缺席（详情行的可选列），而 `meta.chain` 在 `frameParser.ts` 里是非空 `string`——
+ * 这里留可空就等于留一条「服务端没写也照样说得出口」的通路。写成 `string` 后，
+ * 谁把 `answer.meta?.chain` 传进来会撞 `vue-tsc`，而那正是该撞的（缺席要在**调用处**判，
+ * 不是在这枚译名函数里静默兜底）。
+ */
+export function chatModeLabel(value: string): string {
+  return render(CHAT_MODE_LABELS, value);
 }
 
 export function versionStatusLabel(value: string | null | undefined): string {
@@ -223,4 +269,13 @@ export function roleLabel(value: string | null | undefined): string {
 
 export function userStatusLabel(value: string | null | undefined): string {
   return render(USER_STATUS_LABELS, value);
+}
+
+/**
+ * 一台 MCP 的结论话术。入参收可空是因为 `verdict` 在替身之外还有一条缺席通路：
+ * 空串那一句**不能**说成「没测过」——那是真 MySQL 把 ENUM 外的值静默折成空串的现量形状
+ * （全局硬规矩 11），`render()` 因此把它单独渲染成「（空值）」。
+ */
+export function mcpVerdictLabel(value: string | null | undefined): string {
+  return render(MCP_VERDICT_LABELS, value);
 }

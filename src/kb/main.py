@@ -14,6 +14,21 @@ Milvus / 百炼（凭据为空时
 `uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose，
 外加按 `KB_WEB_DIST` 决定挂不挂同源静态面（未设即不挂）。
 
+**`app.state` 上还多出四枚把手，而它们都不是缝**（缝的枚数由 `tests/test_api_wiring.py` 钉的参数名
+集合管着，每一批改动都一字未改）：`app.state.breaker` 是本进程唯一那张熔断器，
+由 `Settings` 的 `BREAKER_*` 四枚翻译出来，装配期直接构造（纯对象，不碰凭据也不碰网络，
+所以不适用上面那套「装配期不碰」）。它没有注入位，理由与逐格后果写在构造点旁边。
+`app.state.login_rate_limits`（2026-12-22 任务 5）与它同形：本进程唯一那张滑动窗，
+由 `LOGIN_RATE_*` 三枚翻译出来，同样不给注入位——**它的「本进程这一张」就是被验对象**，
+能换掉它的那些用例不再证的是接线形状。
+`app.state.mcp_servers`（2026-12-22 任务 6）与那两枚同族但**构造方式不同**：它不是策略对象，
+而是 `AGENT_MCP_SERVERS` 那一行配置在装配期解析出的**声明序列**，解析一次、两个消费点共读
+（`api/chat.py` 的 agent 档与 `api/mcp.py` 的管理端）。它的「不给注入位」多一层理由：换掉它
+等于换掉被解析的那份配置，而「坏配置起不来」这一格只能由构造点证（判据在
+`tests/test_mcp_servers.py` 的 `test_a_malformed_declaration_stops_the_process_from_starting`）。
+`app.state.mcp_ledger` 与它同批装配、读同一份解析结果的名字：那台「配了但没有账」与「有账但没配」
+两种形状都不存在，代价是它同样是**本进程一份**——跨副本不可聚合，界面不许把它画成集群健康度。
+
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
 
 1. **`x-request-id` 先验形再用作关联键**（`_resolve_request_id`）。不合格的**丢弃并自生成**，
@@ -53,9 +68,14 @@ from .core.config import Settings, get_settings
 from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
 from .core.logging import bind_request_context, clear_request_context, get_logger, setup_logging
+from .core.rate_limit import SlidingWindowLimiter, rate_limit_policy_from_settings
+from .llm.breaker import CircuitBreaker
 from .llm.chat import ChatClient
 from .llm.embeddings import Embedder
+from .llm.wiring import breaker_policy_from_settings
 from .services.agent.context import REQUEST_ID_MAX_CHARS
+from .services.mcp.ledger import McpLedger
+from .services.mcp.servers import declared_server_names, parse_agent_mcp_servers
 from .services.retrieval.rerank import Reranker
 from .services.storage.s3 import ObjectStorage
 
@@ -158,6 +178,10 @@ def create_app(
     resolved = settings or get_settings()
     # 不依赖 lifespan 也要有结构化日志：启动期报错与未经 lifespan 的测试都走这里
     setup_logging(resolved.log_level)
+    # MCP 声明**在装配期解析且只解析一次**（`services/mcp/servers.py` 是唯一住所）：坏配置的症状
+    # 必须是「进程起不来并点名第几项」，不能活到某一次问答里才失败（规矩 23——worker 与请求路径的
+    # 失败没有「这是运维配错」的形状）。放在建 app 之前，是为了让失败不留下半截引擎。
+    mcp_servers = parse_agent_mcp_servers(resolved.agent_mcp_servers)
 
     app = FastAPI(
         title="biz-km",
@@ -183,6 +207,28 @@ def create_app(
     # 挂的是**替身客户端**，不是工厂——档位每请求才算得出来，所以造它的函数留在
     # `api/wiring.py:make_chat`，那里先读这一格再决定要不要现造（同 `make_reranker`）。
     app.state.chat = chat
+    # 进程级熔断器，与 `LLMClient` 同生命周期而**不挂 Session**（`api/chat.py` 把它递给 agent 档，
+    # `api/ops.py` 从第⑤区读它）。它不是第九枚注入缝：构造它是纯函数（一枚策略 + 一张空表 +
+    # 一把锁），不碰凭据也不碰网络，所以装配期就挂得起——与上面那几格「装配期不碰」的上游客户端
+    # 正相反。**不给注入位**是有意的：测试世界要的就是「本进程这一张」，换掉它等于换掉被验对象，
+    # 而阈值那一路已经由 `Settings` 的 `BREAKER_*` 四枚通着（`llm/wiring.py`）。
+    app.state.breaker = CircuitBreaker(breaker_policy_from_settings(resolved))
+    # 登录面的入站限流（2026-12-22 P8 第三轮 任务 5），**又一枚进程把手而不是注入缝**，
+    # 与 `breaker` 同一套取舍：构造是纯函数（一枚策略 + 一张空表 + 一把锁），装配期挂得起，
+    # 而给它开注入位等于让测试能换掉「本进程这一张」——那正是被验对象本身。
+    # 为什么不是中间件：限流的条件是「这一枚端点付 0.074s CPU」，中间件按路径前缀判条件就把
+    # 业务事实搬进了传输层；`api/auth.py` 里那一跳与它的 scrypt 相邻，位置本身是口径。
+    app.state.login_rate_limits = SlidingWindowLimiter(rate_limit_policy_from_settings(resolved))
+    # 又一枚进程把手而不是注入缝：`api/chat.py` 的 agent 档与 `api/mcp.py` 的两枚端点共读这一份。
+    # 各解析一遍就会漂移成「管理界面列出了这台，而工具注册表里没有它的工具」——那恰好是这一格
+    # 存在的理由（「哪行 allowlist 没生效」）反过来骗人的形状。空声明挂的是空 tuple，不是 None，
+    # 于是「一台都没配」与「配了但都没连上」在读端是两个结果而不是一个。
+    app.state.mcp_servers = mcp_servers
+    # 同一份解析结果的第二个消费点：账的键集就是声明表，因此「配了哪台」与「账里有哪台」结构上
+    # 不可能分叉（分叉的形状是界面列出一台而它永远读不出结果，或反之）。它也不是注入缝——
+    # 与 `login_rate_limits` 同一条理由：**「本进程这一张」就是被验对象**，跨副本不可聚合那句
+    # 是口径而非缺陷（`rules/http-entry.md` 第⑤区同族），界面不许把它画成集群健康度。
+    app.state.mcp_ledger = McpLedger(declared_server_names(mcp_servers))
     if session_factory is not None:
         # 注入方仍持有 engine，lifespan 据此跳过 dispose（谁开的谁关）
         app.state.db_engine = None

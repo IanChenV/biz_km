@@ -193,6 +193,16 @@ class _Live:
     本文件比的是「文档写的形状 == 真响应」，而真响应的十列由写者决定——自己构造实体就等于
     拿夹具编的前态去对拍生产交出的列，那正是本文件一路在挡的「门禁看着在跑、比的是猜出来的形状」。
 
+    `mcp_admin_id`（2026-12-22 格 22 的 D 起）是**第三枚身份**，与 `audit_user_id` 同一条理由而不同
+    一档角色：MCP 那两枚端点的放行集**只有 `super_admin`**（`guards._MCP_ADMIN_ROLES`），主身份
+    `kb_admin` 打它必然 403，字段表与成功码两条断言都会停在 403 上。同样**不顺手把 `alice` 升档**
+    ——那会让上面 `roster_user_id` 那一段（整段依赖「`kb_admin` 过得了 `require_roster_admin`
+    却过不了只认 `super_admin` 的那枚」）与三枚授权端点的角色闸前态一起变假。
+    也**不顶用 `audit_user_id` 那个人**：`auditor` 过不了 MCP 闸（`_MCP_ADMIN_ROLES` 只放行
+    `super_admin`，它是 `_AUDIT_READER_ROLES` 的真子集），拿不够格的人凑数会得到 403 而不是可比对的
+    字段表。**只为人 seed，不为行为断言**——403、账没被读、
+    子进程没起那三件在 `tests/test_api_mcp.py`，本文件只管「够格的人打出去的形状与文档同源」。
+
     `raw_token` / `csrf_token`（步 B' 起）是**夹具自己签的一张现役会话票**，不是登录端点的回执。
     为什么不「先打一发 login、拿它的 Set-Cookie 去打 logout」：那会让 `_CALLS` 里的一个条目依赖
     另一个条目的**执行结果**，而这张表的前提是「每发各自独立可打」——两条断言按同一序各跑一遍，
@@ -213,6 +223,7 @@ class _Live:
     roster_user_id: int
     qa_session_id: int
     audit_user_id: int
+    mcp_admin_id: int
     raw_token: str
     csrf_token: str
 
@@ -275,6 +286,9 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         f.make_qa_message(session, tenant, qa, ordinal=0, role=MessageRole.USER.value)
         # 审计两枚读端的操作者。**只为人 seed，不为角色升档**（理由见 `_Live.audit_user_id`）。
         auditor = f.make_user(session, tenant, "watcher", role=UserRole.AUDITOR)
+        # MCP 两枚端点的操作者，同样是**只为人 seed**（理由见 `_Live.mcp_admin_id`）。它不改任何人
+        # 的档位，所以上面那两段依赖「`kb_admin` 过不了只认 `super_admin` 的那枚」的取舍一字未动。
+        mcp_admin = f.make_user(session, tenant, "keeper", role=UserRole.SUPER_ADMIN)
         # 两族账共用一枚 `request_id`，于是轨迹那一发的元素里同时出现登录行与工具行——
         # 这正是本格要对外说的那句话（一次请求的两面），也是文档那张十列表最的一份真样本。
         # 坐标是常量而非夹具派生（`_AUDIT_REQUEST_ID`）：与 `_ABSENT_GRANT_ID` 同一先例，
@@ -327,9 +341,21 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         roster_user_id = int(target.id)
         qa_session_id = int(qa.id)
         audit_user_id = int(auditor.id)
+        mcp_admin_id = int(mcp_admin.id)
 
     # 开身份：文档门禁要真跑到 200，`disabled` 下只有 /healthz 与 /readyz 两枚探针可达
-    settings = Settings(_env_file=None, identity_source="trusted_headers")
+    #
+    # 那两行 MCP 配置是格 22 的 D 加的：`app.state.mcp_servers` 与 `app.state.mcp_ledger` 恒装配
+    # （`main.py` 里两侧读同一份解析结果，所以键集自洽，读端那句「声明表与账不一致」的
+    # `RuntimeError` 不会因为这里加声明而被走到）。它只影响两枚 MCP 端点：问答那一发默认走
+    # `fixed` 档，`api/chat.py` 只在 `mode=agent` 分支里 `with mcp_turn(...)`，所以给夹具加声明
+    # 不会让问答那一枚多起子进程，也不会改它的终帧键集。
+    settings = Settings(
+        _env_file=None,
+        identity_source="trusted_headers",
+        agent_mcp_servers=_MCP_SERVERS_JSON,
+        agent_mcp_allowed_tools=_MCP_ALLOWED_ROWS,
+    )
     # 问答那一发必须真走到终帧：字段表比的是 `done` 帧的键集，而终帧在 `answer()` 返回之后才投。
     # 剧本按**档位模型链**逐名给（不是只给链首）：整链的名字只有 `model_chain(profile)` 知道，
     # 只写链首的话，一旦降级分支被走到就是 `ChatStub.stream` 里的 KeyError——红话指向夹具而不是文档。
@@ -373,6 +399,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             roster_user_id=roster_user_id,
             qa_session_id=qa_session_id,
             audit_user_id=audit_user_id,
+            mcp_admin_id=mcp_admin_id,
             raw_token=issued.raw_token,
             csrf_token=issued.csrf_token,
         )
@@ -774,6 +801,25 @@ _ROSTER_PASSWORD = "kb-apidocs-roster-pw"
 #: 同一先例）。长度在 `REQUEST_ID_MAX_CHARS` 内，越界会停在 422 而字段表那条会红在夹具上。
 _AUDIT_REQUEST_ID = "req-apidocs-audit"
 
+#: 夹具声明的那一台 MCP 服务名。**它同时是 `agent_mcp_servers` 里的名字与探针那一发的路径参数**，
+#: 所以从一处声明而不是写两遍（`_AUDIT_REQUEST_ID` / `_ABSENT_GRANT_ID` 同一先例）：写两遍的那一份
+#: 会在改声明时悄悄落后，而落后的一侧表现为「404 而不是 200」——红话指向夹具，指向不了文档。
+#: 形状过 `services/agent/gate.py:check_identifier`（小写字母开头，只含小写字母、数字与下划线）。
+_MCP_SERVER = "apidocs"
+#: 探针那一枚**真的会起一条子进程**（`docs/api.md` 那条口径一说的就是这件事），所以这一格必须是
+#: 一个**找不到的可执行文件**：`_hop` 把它折成 `unreachable` + `stage="initialize"`，端点仍回 200
+#: （口径二：连不上不是 502）。换成真靶子（`tests/mcp_demo_child.py`）换不到任何闸的牙齿——字段表
+#: 比的是 `data` 顶层键集，而 `connected` 与 `unreachable` 的顶层键集逐字相同；代价倒是多两笔：
+#: 门禁会依赖适配包与一次真握手（那一族属 `test_mcp_stdio.py`，2026-12-20 现量它已让 `make test`
+#: 多约 22s），且这两发各跑两遍（字段表 + 成功码）。
+_MCP_COMMAND = "kb-apidocs-no-such-binary"
+_MCP_SERVERS_JSON = json.dumps(
+    [{"server": _MCP_SERVER, "command": _MCP_COMMAND, "args": ["--gate"]}]
+)
+#: allowlist 那两行是**有意一分为二**的：一行归属上面那台（`allowed_rows` 因此非空），一行不属于
+#: 任何一台（`unassigned_rows` 因此非空）。两格都空会让「文档那两列从来没被真响应喂过」藏在绿里。
+_MCP_ALLOWED_ROWS = f"{_MCP_SERVER}_ping,crm_lookup"
+
 
 @dataclass(frozen=True, slots=True)
 class _Call:
@@ -809,7 +855,11 @@ class _Call:
     #: 它存在的理由不是「SSE 很特别」，而是**键集的来源不同**——普通端点的键集是响应体顶层
     #: `data` 那一个对象的键，流式端点的键集是若干帧里 `event: done` 那一帧的 `data` 键。
     #: 不分开就得在 `_live_data_fields` 里猜「这发是不是流」，而猜错的表现是把 `event: meta`
-    #: 的四个键当成契约字段表——文档立刻红，且红话看着像「文档写错了」。
+    #: 的键当成契约字段表——文档立刻红，且红话看着像「文档写错了」。
+    #:
+    #: **反过来说就是一笔射程缺口，2026-12-21 现量**：本文件从不比对 `meta` 帧的键集，所以首帧
+    #: 加一枚键（当天加的 `chain`）在文档与代码**两侧都不红**，只能靠人同步。别把「本文件全绿」
+    #: 读成「SSE 帧契约都对得上」——它只对得上 `done` 那一帧。
     #:
     #: **它不改变传输方式**：请求仍走缓冲读（`response.text` 一次拿全）。两个理由。一是
     #: 缓冲读不影响被测对象——`StreamingResponse` 的生成器照样逐帧产出，只是没人边到边处理。
@@ -1015,7 +1065,26 @@ _CALLS: dict[str, _Call] = {
         # `description` 交 null 是**显式清空**，与省略是两件事——见 `api/knowledge_bases.py` 口径四。
         body=lambda _live: {"name": "门禁改过的知识库", "description": None, "status": "active"},
     ),
-    # 运维快照那一发排在知识库之后、问答历史之前：按路径字典序（文档小节序与表内序在这一格
+    # MCP 那两发排在知识库之后、运维快照之前：按路径字典序，与上面那条「表内序 = 文档小节序」
+    # 同源。身份取夹具里那个 `super_admin` 而**不是**升 `alice` 的档——理由与审计/运维那三发逐字
+    # 同族（见 `_Live.mcp_admin_id`）：主身份 `kb_admin` 过不了第八枚闸，两发都会停在 403 上。
+    # 探针那一发的路径参数用常量 `_MCP_SERVER` 而不是夹具派生值：它是配置事实不是库里的坐标，
+    # 从夹具取会把一枚声明钉进一个人的身份。这一发**真起一条子进程**，是本表里唯一有外部副作用的
+    # 一发；为什么靶子是「一个找不到的可执行文件」而不是真 server，代价对比写在 `_MCP_COMMAND` 上。
+    "GET /v1/mcp/servers": _Call(
+        method="GET",
+        path="/v1/mcp/servers",
+        identity=True,
+        extra_headers=lambda live: {"x-user-id": str(live.mcp_admin_id)},
+    ),
+    "POST /v1/mcp/servers/{server}/probe": _Call(
+        method="POST",
+        path="/v1/mcp/servers/{server}/probe",
+        identity=True,
+        path_args=lambda _live: {"server": _MCP_SERVER},
+        extra_headers=lambda live: {"x-user-id": str(live.mcp_admin_id)},
+    ),
+    # 运维快照那一发排在 MCP 那两发之后、问答历史之前：按路径字典序（文档小节序与表内序在这一格
     # 恰好同源）。身份取夹具里那个 `auditor` 而**不是**升 `alice` 的档——与上面两枚审计读端
     # 同一条理由、同一个seed（`_OPS_READER_ROLES` 的成员今天与 `_AUDIT_READER_ROLES` 逐字相同，
     # 但它们是两枚独立常量，两族放行集会不会继续重合属判定而不是巧合，见 `rules/acl.md`）。

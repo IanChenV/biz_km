@@ -19,21 +19,44 @@
 它们拍自真进程，不是替身层的渲染稿——真 headless Chrome、真 uvicorn、真 MySQL 8.4、
 真 Milvus standalone、真百炼。
 
-**出处（provenance，2026-12-20 一批）**：P8 的隔离栈世界——租户 `p8web`、知识库 14「测试企业」
+**出处（provenance，两批）**：两批共用同一个隔离栈世界——租户 `p8web`、知识库 14「测试企业」
 （星河十份制度文档、135 块）、生成 `qwen3.8-flash` + 嵌入 `qwen3.7-text-embedding`、
-向量集合 `MILVUS_COLLECTION=kb_p8w_chunks`、服务端口 8010、身份档 `IDENTITY_SOURCE=session`。
+向量集合 `MILVUS_COLLECTION=kb_p8w_chunks`、身份档 `IDENTITY_SOURCE=session`。
+- **2026-12-20 那一批（前八面 + 录屏）**：服务端口 8010。
+- **2026-12-22 那一批（第九面 MCP 服务，四张）**：服务端口 **8020**，是当前树自起的进程
+  （8010 那个进程早于 MCP 那一族路由，在它上面根本看不到这一面）；
+  依赖（MySQL / Milvus / RustFS / 百炼）仍复用 8010 那套容器。
+  声明是进程 env 而非库里的行，所以这一批的「配置」住在启动它的那条命令里：
+  三台 `demo` / `vault` / `ghost`（前两台是真 stdio 子进程，第三台故意指一枚不存在的可执行文件），
+  放行集 `demo_ping, demo_echo_text,vault_ping,crm_search`——`crm_search` 也故意不属于任何一台，
+  于是页面上那条黄色告警与「落空的放行行」两格都有真读数。
+  **这一批含一笔写库动作**：为拍 403 那一档，在租户 `p8web` 下建了成员 `webmember`
+  （`POST /v1/users`，`user_id` 62）——口令是量具现生成的随机串、只活在 `/tmp` 的临时文件里，
+  不进仓也不进画面；它此后常驻在那个演示世界里，删它要单独一笔。
 **这批资产不在 `make test` 里，也没有任何门禁钉着它**：它是给人看的样子，不是判据；
 下面「这一节不证明什么」那一格列出它挡不住的结论。
 入库前逐帧复核过脱敏——录屏里登录那一段口令是**掩码点**，登录页截图是空表单，
 画面上的明文只有租户标识与用户名（不是凭据），零 cookie / 零 token / 零上游 key。
+**但第九面那两张主画面另带一枚位置信息**：`AGENT_MCP_SERVERS` 的 `command` 与 `cwd` 就是本机仓目录，
+于是画面上出现一个含用户名的绝对路径。它不是凭据，**而「零凭据」不等于「零个人信息」**——
+要把这份资产推到公开位置，先把那两台的声明换成 `command: python3` 且不设 `cwd`（页面会改画
+「工作目录：继承本进程」）重拍，别拿现在这两张当对外版本（登记在 `docs/progress/p8-round3.md` 格 24 §7）。
+**第九面那四张额外过了一道哨兵**：`vault` 的 `env` 里塞了一枚随机哨兵值（`${KB_DEMO_SECRET}` 形状，
+由上游在 spawn 期展开），事后扫 30 份落盘件（应答 JSON、SSE、服务端日志、浏览器快照）
+**零命中**——页面上出场的只有键名 `KB_VAULT_TOKEN`，那正是这一面要演示的形状。
 **站外那一发是副本不是出处**：录屏的正本随仓库走（`docs/demo/walkthrough.mp4`），B 站那份由仓外账号托管，
-封面图复用下面「八个面」表里问答·落定那一行的截图、**仓内没有新增任何二进制**。本节所有结论都不靠访问外部页面取证——
+封面图复用下面「九个面，十五张」表里问答·落定那一行的截图、**仓内没有新增任何二进制**。本节所有结论都不靠访问外部页面取证——
 那页上的元数据此后未复验，所以这里不引它。
 
-### 八个面
+### 九个面，十五张
 
-八面 = 登录 / 外壳 / 问答 / 问答历史 / 知识库 / 文档 / 授权 / 审计账。问答面给了三张
-（流式中、落定、展开引用），审计面给了两张（列表、一次请求的轨迹），所以一共十一张。
+九面 = 登录 / 外壳 / 问答 / 问答历史 / 知识库 / 文档 / 授权 / 审计账 / **MCP 服务**。
+问答面给了三张（流式中、落定、展开引用），审计面给了两张（列表、一次请求的轨迹），
+MCP 面给了四张（主画面 / 403 / 过期列表上的 404 / 空声明），所以一共**十五张，九面齐**
+（张数是计数债，现量判据 `ls docs/demo/*.png | wc -l`）。
+**但「齐」只到画面这一层**：前十一张拍于 2026-12-20 的 8010，后四张拍于 2026-12-22 的 8020，
+两批之间隔着限流、agent 逐块流式、第 9 面接线三批改动的回执，**没有一批是另一批的复跑**；
+而九面在**真进程栈那一档**（`*_server.py` 那一族）仍零读数——那是一档门禁，不是画面。
 
 | 面 | 图 | 这一张在看什么 |
 |---|---|---|
@@ -48,6 +71,14 @@
 | 授权 | ![文档授权](docs/demo/09-acl.png) | 空账面：「这篇没有显式授权。这不等于谁都不可以读」+「这一张表是账面，不是生效集」；撤销只按编号，没有按主体的入口 |
 | 审计账 | ![审计账列表](docs/demo/10-audit.png) | 按条件读；这一族不给总数 |
 | 审计轨迹 | ![一次请求的轨迹](docs/demo/11-audit-trail.png) | agent 档那一发的工具轨迹：`kb_search` · 第 1 步 · 982 ms · `query=<masked:21 chars>` |
+| MCP 服务·主画面 | ![三台声明与两栏账](docs/demo/12-mcp-servers.png) | 同一台在**两栏里两个时刻**：`demo` 的「上一轮问答」是 22:37:10 / 412 ms，「手点探针」是 22:36:54 / 539 ms——两栏合不起来正是这一页存在的理由；`ghost` 那一行两栏都红，且只有它交出「失败跳 `initialize`」；`vault` 的 env 格出场三枚键名标签加一句「只有键名，值一次都不出场」；黄色那条点名 `crm_search` 不属于任何一台声明 |
+| MCP 服务·403 | ![成员看到的这一页](docs/demo/13-mcp-403.png) | 顶栏是「演示成员 / 成员」，侧栏连审计账与 MCP 服务两枚入口都不在场，但直接输地址仍到得了这一页：三条告警叠着（进程级事实 / 不在放行集 / **这一页没读出来** `permission_denied` + 一枚排障码），表体那句是「还没读到数据」而不是「一台都没配」。**注意第二条告警说「探针按钮已禁用」而画面上并没有按钮可禁用**——读端与写端同受一枚放行集，成员连列表都拿不到，所以那一支在真栈上是走不到的防守支（`docs/progress/p8-round3.md` 格 24） |
+| MCP 服务·过期列表上的 404 | ![列表是重启前那一页](docs/demo/14-mcp-stale-404.png) | 页面还挂着重启前的三行，进程已换成空声明——点探针拿到 404，文案是「配置里没有这一台——注意服务端不回显那串名字」；那条 allowlist 告警仍在场，因为它出自上一次成功的读取，不随探针失败清空 |
+| MCP 服务·空声明 | ![这个进程没配 MCP](docs/demo/15-mcp-empty.png) | 只剩一条蓝色告警 + 表体那句「这个进程没有配置任何 MCP 服务（`AGENT_MCP_SERVERS` 是空的，或压根没设）。这是一次成功的读取，不是故障。」——读失败与没配在这一页是两个画面 |
+
+第九面那四张里两张是 **1440×1100** 而不是其余十一张的 1440×900：1440×900 下这张表要纵向滚，
+第三行（`ghost`，连不上那一档）在折线以下只露出 45px——量具读数与列宽的来由在
+`frontend/src/features/mcp/McpServersPage.vue` 的列定义注释与 `docs/progress/p8-round3.md` 格 24。
 
 ### 录屏：一发问答一直走到工具轨迹
 
@@ -69,7 +100,7 @@
 **这三句是按平台行为写的判断，本仓没跑过渲染对拍**（不访问外部页面取证），所以它们是可被推翻的判断、
 不是读数。仓内 `<video>` 那一发不受影响——**正本始终是 `docs/demo/walkthrough.mp4`**。
 
-封面图**不是新拍的资产**，是复用上面「八个面」表里**问答·落定**那一行的图（`docs/demo/04-chat-answer.png`）：
+封面图**不是新拍的资产**，是复用上面「九个面」表里**问答·落定**那一行的图（`docs/demo/04-chat-answer.png`）：
 好处是仓内零新增二进制、封面与内容必然同源；代价是**它不长成一张封面**（没有播放键、没有标题字）。
 
 **README 从此对第三方站点有两条外发依赖**（封面图那一发链接与文字链接，指向同一页），
@@ -152,18 +183,34 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
 而 `done` 的 `content` 是完整的（带 `[2]` 角标）。工具那一跳落在审计账里：
 `x-request-id: 658d7949fe74407fa1c53cee5b965992` 就是上面第 11 张图的关联串。
 
+**但那一句从 2026-12-22 起不再覆盖当下**：它是 2026-12-20 那一拍的读数（保留不删，因为它同时
+是第 11 张图的取证），而 agent 档此后被改成逐块流式——真栈七发在 `tests/test_agent_flow_server.py`
+里翻向钉住「拒答以外每一发都有 `delta`」（台账 格 16），真浏览器那一档量到正文长度取值数
+agent 35 / fixed 46（台账 格 18）。所以这一节现在演示的是**答案落定后的形状**，
+不是流式中间态；中间态的载体在 格 18 与 `docs/progress/p8-round3.md` 对应小节。
+
 ### 这一节不证明什么
 
-- **不证明界面在真浏览器之外还对**：截图与录屏都是 headless Chrome 单视口（1440×900 / 1280×800），
-  没有响应式与无键盘路径。控制台唯一一枚 error 是 favicon 404（在册的既有观测噪音）。
+- **不证明界面在真浏览器之外还对**：截图与录屏都是 headless Chrome 的**定高视口**
+  （1440×900 / 1440×1100 / 1280×800），没有响应式与无键盘路径——第九面那两张 1100 高的图
+  本身就是这条局限的证据：换高度不是为了演示，是因为 900 高装不下那张表。
+  控制台 error 也不止 favicon 那一枚：第九面的 403 与 404 两发各带一枚 `Failed to load resource`
+  （那是被演示的行为本身，不是噪音，但同样不构成判据）。
 - **不证明数字**：`600 元`、`135 块`、`latency_ms:2108` 都是那一个世界在那一刻的读数，
   换一个库、换一个模型通路就变；它们不是基准，也不进任何门禁。
-- **不证明限流与口令强度**：登录端点每次付一发 scrypt，而本仓今天**零限流机制**、
-  **零口令复杂度检查**（长度那一半有，复杂度没有）。见下面的「安全」一节。
+- **不证明限流与口令强度**：前十一张与录屏拍于 2026-12-20，**早于限流落地那天**，
+  所以它们在定义上不可能证明那一格；第九面那四张虽然后于限流落地，演示的却是 MCP 管理面，
+  没有一发打在限流上。限流机制 2026-12-22 起有了，且只到替身级：
+  按 `(租户, 用户名)` 的进程内滑动窗，每副本各一份、重启清空、挡不住轮换用户名的喷洒，
+  所以「不直接暴露公网」仍是硬前置。**零口令复杂度检查**这一半没变（长度那一半有，复杂度没有）。
+  见下面的「安全」一节与 `docs/progress/p8-round3.md` 格 21。
 - **不证明撤销可见性**：撤销语义要在真 Milvus standalone 上才复现得出来（Lite 上复现不出），
   而这一批资产里没有撤销那一格。
-- **agent 档零 `delta` 是现量到的事实，不是设计意图**：固定管线逐 token 流、agent 档整段回，
-  两条通路在流式这一格上**行为不同**。这一句今天只有两发读数撑着，未收口进契约。
+- **「agent 档零 `delta`」是 2026-12-20 的现量读数，2026-12-22 起作废**：当时两条通路在流式这一格上
+  确实行为不同（固定管线逐 token 流、agent 档整段回），而那正是任务 2 立项的三条坏行为之一。
+  现在 agent 档逐块到达，且有真栈断言（`tests/test_agent_flow_server.py`）与真浏览器读数（台账 格 18）
+  两级载体。**但两档的分岔从此只在时刻与元信息格而不在帧形**——`chain` 那一格才是「走了哪条链」的
+  证据，`delta` 的有无已经不是（这条口径在 `rules/web.md`「替身层演的是哪几种档位」一节）。
 - **站外那一格不保证在场**：B 站副本由仓库外的账号托管，封面图与文字链接两发都指向它——
   视频被删、被转码、被地区限制、账号注销，都不会让这里任何测试变红。
   仓内 `docs/demo/walkthrough.mp4` 才是正本，**看演示以它为准**；上面那发封面图只是同一份素材的副本入口。
@@ -261,8 +308,10 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
 | 分辨力表：真嵌入 + 51 篇 / 849 块 + 消融四列 + **三档身份** | 已真跑 | **取代上面那行**。「四指标全 1.0」被现量否证——那测的是窗口盖过 56 行库容（覆盖 89%），不是链路强。本组窗 50 / 索引 849 行 = **覆盖 5.9%**（超过 25% 即判 `INCONCLUSIVE`，这一格现在是 `judge` 的分支而不是「读之前看一眼」）。`--reranker bailian` 那一通：消融 recall dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / **+真重排 0.9323**，硬负例命中 23 / 26 / 28 / 24——**第一组四列不全为 1.0 的数**。恒等档另有一通：staff recall 0.8698、partial（部分有权，16 题里 12 题有可见期望）0.9583、blind 16 发仍恒 0 行。**2026-12-21 把真重排那一通也补到三档**：staff 0.9323 不变、`partial` 有证据 12 格（隐身合计 12、`漏回` 与 `收权丢` 全 0）、blind 仍 16 发零召回，而 `## 消融四列` 与 staff 段与恒等/两档那两通**逐字相同**（对拍方法在台账格 7 §2）。**三档两个档位都有读数，而限制仍是同一条**：索引全部跑在 Milvus Lite 上，真 Milvus standalone 那一档从未覆盖本表 | `docs/progress/p8-round3.md`（格 4、格 5、格 7） |
 | Agent 图在四样齐真栈上端到端 | 已真跑 | 真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼（决策与生成同一把 key），六发全绿并与固定管线对跑 | `docs/progress/p8-round1.md`（「agent 链的真环境档」一节） |
 | 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已真跑 | 替身级 HTTP 档（同进程 ASGI + 内存库，75 格）**+ 真 MySQL 8.4 十七发**（不经 HTTP：服务层与 ORM 直调）。立项那条靶子量实了而且**更宽**——`utf8mb4_0900_ai_ci` 的折叠不止打在 `request_id` 的等值过滤上，也打在 `action` 过滤器上；同通另交出规矩 11 与 12 各一条库侧事实 | `docs/progress/p8-round2.md`（格 4-B、格 5-A、格 6） |
-| 运维快照读端（`GET /v1/ops/metrics` 五区） | 已真跑 | 替身级 HTTP 档 45 发 + **真 MySQL 8.4 八发**（不经 HTTP：服务层直调）。**验到的是后端读端，界面零格**——没有 `/ops` 页面，也没有通向它的入口。真库那一通交出四条本机读不出的事实（ENUM 列带列级排序规则、分组吃大小写折叠、一次快照锚在角色闸那条窄读上、`for update` 经派生表会静默拿回旧账） | `docs/progress/p8-round2.md`（格 8） |
-| 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器 + 真进程栈那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7） |
+| HTTP 通路的工具级熔断（agent 档问答） | 已交付 | **只到替身级**：三发行为锚（第二发不发 RPC / 按桶生效 / 恢复）+ 六通变异复验，跑在真 `CircuitBreaker` 与替身工具上。**真上游从未把它打跳过一次闸**——那一格属 `*_server.py` 档（前置五样，见台账格 9 §3）。固定管线 `mode="fixed"` 至今不接 | `docs/progress/p8-round3.md`（格 10） |
+| 运维快照读端（`GET /v1/ops/metrics` 五区） | 已真跑 | 替身级 HTTP 档 47 发（发数判据 `uv run pytest tests/test_api_ops_metrics.py --collect-only -q --no-cov` 末行；第⑤区经 HTTP 恒 `instrumented is true` 自 2026-12-21 起，此前那句「恒 false 是裁决」已改口）+ **真 MySQL 8.4 八发**（不经 HTTP：服务层直调）。**验到的是后端读端，界面零格**——没有 `/ops` 页面，也没有通向它的入口。真库那一通交出四条本机读不出的事实（ENUM 列带列级排序规则、分组吃大小写折叠、一次快照锚在角色闸那条窄读上、`for update` 经派生表会静默拿回旧账） | `docs/progress/p8-round2.md`（格 8） |
+| agent 档在产品面上可达且不劣于固定管线 | **已交（2026-12-22，二十格）** | 分三级读：**契约**（`meta` 帧四键 → 五键，新增服务端回的 `chain`）、**界面**（问答面可选档位，元信息格读服务端 `chain` 而不是客户端 `mode`；替身层把两档译成真 SSE 字节）、**真栈**（`tests/test_agent_flow_server.py` 七发在隔离栈真 MySQL + RustFS + Milvus standalone + 真百炼上绿）。§9 的分档对照第一次有读数：首字 TTFB 中位 fixed 1.610s / agent 2.417s，生成段 0.290 / 0.305 持平，工具跳数 0 对 1——**所以「不劣于」只能按分解说，不能按墙钟说**；质量那一半既不成立也不被否证（两档引用同为 5 条）。收口基线跑在独占 worktree：`6919 passed / 32 skipped / 191 warnings / TOTAL 17960 · 402 · 98%`（带 `--cov` 全库，与上一通同口径）。仍欠的四样都不是接线：§11「什么请求该走 agent」判据零实现、`acl_version` 在界面被画成丢精度的整数、第五样前置（这条库上没有第二个常驻 worker）至今无闸、agent 侧摘决策历史顶了工具截断那一族的码（`docs/progress/p8-round3.md` 格 20 §7） | `docs/progress/p8-round3.md`（格 9~20） |
+| 自建 Web 界面（九面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数；**那份读数到 2026-12-22 是九面齐**（后四张拍于当前树自起的 8020，第九面的 403 / 过期列表 404 / 空声明三档在 DEV 里根本没有入口） | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7），第九面（MCP 服务）在 `docs/progress/p8-round3.md`（格 23 替身级、格 24 真浏览器） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
   `tests/test_api_docs.py` 按运行时路由树双向对拍。本文不写端点总数——写了它就是一句没有闸、
@@ -431,6 +480,25 @@ CHUNK / INDEX 行（评测种子灌的、隔离栈残留的）从此**可领**�
 `absent`（集合还没建）**算可用**，否则全新部署在第一次导入前永远不放行；但 `absent` 原样出现在
 响应体里，所以「集合名配错」仍然看得见。Redis 无客户端；RustFS **有**客户端但**不进**
 readiness：那一格回答的是「这个实例现在能不能服务查询」，而对象存储只在写路径上。
+
+### 6. 打成镜像（可选）
+
+```bash
+make build-image      # 本机默认叠 mirror 基座；部署侧显式 --build-arg BASE_IMAGE=python:3.13-slim
+make smoke-image      # 起容器 → /healthz 绿 → HEALTHCHECK 转 healthy → 运行期复核 → 拆容器
+```
+
+三件得先知道的事（口径在 `.claude/rules/environment-07.md`，逐格读数在
+`docs/progress/p8-round3.md` 格 25）：
+
+- **镜像跑的是接口，不是那九个面**。`frontend/dist` 不入库，所以这个镜像里同源托管那一缝是关着的。
+- **`HEALTHCHECK` 打 `/healthz` 而**不是**`/readyz`**：依赖栈不在本镜像里，拿 readiness 当存活探针
+  的后果是「进程活着而依赖未接」被编排器反复杀掉。于是 `make smoke-image` 里 `/readyz` → **503**
+  是**预期读数**，不是这通冒烟失败。
+- **入口不跑 alembic**：迁移是显式动作（`make migrate`），不让「起了一个副本」自动改库。
+
+镜像的**内容**由 `tests/test_packaging.py` 钉住（13 格，不需要 Docker，跑在 `make test` 里）；
+镜像的**运行**只在 `make smoke-image` 那一通里有人看过——后者是证据，不是门禁。
 
 ## 系统架构
 
@@ -673,7 +741,8 @@ src/kb/
 │   │                   / tool + gate 注册表与身份闸 / context / outcome / ledger / mcp / tools）
 │   ├── mcp/            外部工具的 stdio 传输层（真子进程会话 + 自有事件循环的同步封套 +
 │   │                   协作式超时与滞留；`mcp` / `langchain_mcp_adapters` 的真 import 只住这里，
-│   │                   agent 层只定义契约。**src 侧零生产调用方**，接线与管理端是下一格）
+│   │                   agent 层只定义契约。装配点、问答链路与两枚只读管理端点自
+│   │                   2026-12-22（第三轮 格 22）起都在，见 `api/mcp.py`）
 │   ├── acl/            权限判定唯一一处（principals / index_state / materialize
 │   │                   / recompute / guards 角色闸 / grants acl_grant 的唯一写者）
 │   ├── auth/           自建登录（login 的次序与话术 / sessions 摘要与撤销 / audit 只留成功）
@@ -722,8 +791,11 @@ frontend/
 
 `frontend/dist` 与 `node_modules` 不入库（`.gitignore` 里含 `frontend/.vite/`）。
 **前端自己的门只有 `make frontend-build`，而它不在 `make test` 里**（CI 定义自 2026-12-21 在场：
-`.github/workflows/ci.yml` 有一枚 frontend job 跑 `npm ci` + 这道门，**但它从未在 runner 上跑过一次**，
-所以这句在通路上线这一格上效力不变），所以「绿」不等于通路上线：
+`.github/workflows/ci.yml` 有一枚 frontend job 跑 `npm ci` + 这道门，且它已在 runner 上 green 过一次
+（判据 `gh run list --workflow ci --limit 10` → 恰一行；那通跑在 `main` 的树上，而 `frontend/`
+与当前交付树逐字相同——判据 `git diff --name-only HEAD origin/main -- frontend/` → 空），
+**但 green 的是类型检查与构建，不是通路**：runner 不执行页面、不起后端，所以这句在通路上线这一格
+上效力不变），所以「绿」不等于通路上线：
 `vue-tsc` 按项目文件类型检查、不看导入图，`AntDesignVueResolver` 对认不出的 `a-xxx` 标签既不登记也不报错
 （两条都是 2026-12-18 实测）。四道对拍闸与「产物 `sources` 差集」那族判据在 `.claude/rules/web.md`。
 
@@ -760,6 +832,14 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 四条容易写错的规则：已向用户吐过 token 就不重试；降级不静默（响应要能看出实际模型与 degraded）；
 没退路时给来源不给编造的答案；**embedding 不参与降级链**（换向量模型等于换语义空间）。
 
+熔断器是**进程内**的，且今天有两枚构造点：`processes/worker.py` 与 `main.create_app` 各装配一份，
+策略都由 `llm/wiring.py:breaker_policy_from_settings` 从同一批 `BREAKER_*` 配置翻出，
+所以「策略只由 `Settings` 决定」仍是一处真值；但两份**互不相知**——跨副本聚合零实现，
+运维快照第⑤区那句「本副本」因此是语义而不是措辞。**有一格要说白而不是藏在配置表里**：
+生产通路只调 `state()` 与 `record_*`，从不调 `allow()`（判据 `grep -rn "\.allow(" src/` → 0），
+所以「半开最多放几枚探测」与「冷却窗口逐次翻倍」这两个配置今天**不起作用**；
+熔断会恢复（冷却后重新放行）这一点不受影响。
+
 ## 技术栈
 
 | 用途 | 选型 | 需要知道的约束 |
@@ -767,7 +847,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 语言 | Python 3.13 | 锁 `>=3.13,<3.14`；3.14 下 `langchain-milvus` 等包不支持 |
 | 依赖管理 | uv（`pyproject.toml` + `uv.lock`） | 默认源指向国内镜像，代价写在 `pyproject.toml` 注释与下面「已知坑」 |
 | Web | FastAPI + uvicorn | 所有响应走统一信封 `{success, data, error{code,message}, meta?}`；`python-multipart` 是直接依赖 |
-| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`；CI 定义 2026-12-21 起在场而 runner 零读数。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
+| 前端 | Vue 3 + Ant Design Vue 4 + Vite + npm（`frontend/`） | 第二套依赖管理，**不在 `make test` 的射程里**（Python 侧没有一行读到 `.vue`）：类型门与构建只住在 `make frontend-build`；CI 定义 2026-12-21 起在场，且那枚 frontend job 同日已在 runner 上 green 过一次（跑的是 `main` 的树）。`dist` 不入库，同源挂载由 `KB_WEB_DIST` opt-in；口径与静默坑在 `.claude/rules/web.md` |
 | 关系库 | MySQL 8.4 + SQLAlchemy 2 + Alembic | 唯一真相源；排序规则全库 `utf8mb4_0900_ai_ci`（折叠大小写与重音）；容器显式钉 `--default-time-zone=+00:00` |
 | 向量库 | Milvus 服务端 / 本机 Milvus Lite | 派生索引；服务端 tag 需 ≥2.6；写后立读有约 0.2s 窗口（实测区间在 `.claude/rules/vectorstore.md`），所以每次 `query` 显式 `Strong`；Lite 复现不出来 |
 | 缓存 / 队列 | Redis 7 | 已起容器，尚无业务使用点 |
@@ -776,7 +856,10 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | 模型（Rerank） | `dashscope` 原生 SDK 的 `Client.rerank.create` | 2026-12-09 改判：不用 `langchain_community.DashScopeRerank`——它包的是 1.x shim 且无条件覆盖模型名，接不上按类分派的分类表 |
 | 模型（上限） | compatible-mode 的 batch 与维度已量过 | 20 可用 / 21 被拒，七个白名单维度全接受；`EMBEDDING_BATCH_SIZE` 默认 10 因此是已知上界的一半。逐条读数在 `.claude/rules/model-access.md` |
 | 编排 | LangGraph 1.3.0，手拼 `StateGraph`（不用 prebuilt、不开 checkpointer） | 四条实测口径会咬人（`recursion_limit` 只认 config 顶层一类），逐条清单在 `.claude/rules/agent.md` |
-| 工具接入 | 原生 function calling；外部工具经 `langchain-mcp-adapters` 转成我们自己的 `ToolSpec`；stdio 传输层自 2026-12-20 起在**真 FastMCP 子进程**上有 38 格往返读数 | MCP 桥没有官方过滤参数，所以 `agent_mcp_allowed_tools` 默认全拒是唯一白名单；`handle_tool_errors` 必须显式传 `False`（默认值会把远端失败渲染成一段正常文本）。**只到进程级且零生产调用方**：对手件是本仓自写的 server |
+| 工具接入 | 原生 function calling；外部工具经 `langchain-mcp-adapters` 转成我们自己的 `ToolSpec`；stdio 传输层自 2026-12-20 起在**真 FastMCP 子进程**上有 38 格往返读数 | MCP 桥没有官方过滤参数，所以 `agent_mcp_allowed_tools` 默认全拒是唯一白名单；`handle_tool_errors` 必须显式传 `False`（默认值会把远端失败渲染成一段正常文本）。**对手件是本仓自写的 server**——所以「进程级」指的是真 stdio 往返，不是连了第三方服务。
+自 2026-12-22 起它**有了生产调用方**（装配点解析声明、问答链路罩进 `mcp_turn`、两枚只读管理端点），
+按调用式现量：`grep -rn "services\.mcp" src/ --include="*.py" | grep -v "^src/kb/services/mcp/"`；
+而**真实第三方 server / 鉴权 / `tools/list_changed` / `streamable_http` 四样仍零实现** |
 | 解析 | `pdfplumber`、`python-docx` + `lxml`、`markdown-it-py`、`openpyxl` | 每格式一个单一职责的小库 + 一个适配器；openpyxl 走非只读模式（只读没有 `merged_cells`），代价已实测并写在 `.claude/rules/parsing.md` |
 | 日志 | structlog | 请求上下文带 `request_id`；账目 → 事件的唯一发射器是 `core/observability.py` |
 
@@ -798,6 +881,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | `make frontend-install` | 装前端依赖（走 `package-lock.json`，与 `make sync` 是两套互不相干的锁） |
 | `make frontend-build` | `vue-tsc --noEmit` + `vite build`，产物只落 `frontend/dist`（不入库）。**它是前端唯一的类型门，且不在 `make test` 里** |
 | `make web-dev` | Vite 开发服务器（5173）经 proxy 打后端；**不构成同源验收**，SSE 时序读数在这一档不作数，见 `.claude/rules/web.md` |
+| `make build-image` / `run-image` / `smoke-image` | 后端镜像三档：建（多阶段、非 root）/ 起（宿主端口 `IMAGE_PORT` 默认 18000）/ 冒烟（四件事断言 + `/readyz` 只作读数打印）。`IMAGE_NAME` / `IMAGE_TAG` / `LOCAL_BASE_IMAGE` 都可盖；**`smoke-image` 是一次性人工通，不在 `make test` 里** |
 | `make worker` | 前台跑常驻 worker，退出码见下面那条 |
 | `make bootstrap` | 冷启动引导：第一个 `tenant` + 根部门 + 第一个 `super_admin`（2026-12-17 步 D'）。**口令只能从 tty 读**，所以管道与非交互 CI 里跑必然退 2 且库里零字节；退出码三态与 `make worker` 那三个**数字相同而语义无关**，别共用一张对照表 |
 | `make migrate` / `make revision m=xxx` | 应用迁移 / 生成迁移 |
@@ -831,11 +915,11 @@ uv run pytest tests/test_health.py::test_liveness_is_green_without_dependencies 
 | P5 | 评测集与可观测 | 第一轮完成（零 metrics 端点、零新依赖） | 同上；口径在 `.claude/rules/evaluation.md` |
 | P6 | 管理后台与 REST API | 五轮整轮收口（2026-12-15） | `docs/progress/p6-round1.md` ~ `p6-round5.md` |
 | P7 | **自建身份、组织与登录**（原名「企微登录与通讯录同步」） | 第一轮作废；第二轮 A'-1 ~ A'-3g、步 B'（自建登录）、步 C'（自建名册）、步 D'（冷启动引导 CLI）与步 E'（两档端到端串链 + 真依赖复跑）已交付，另加一步文档闭环 F'，**整轮于 2026-12-17 收口** | `docs/progress/p7-round2.md` |
-| P8 | **自建 Web 界面**（机器人入口已取消） | **两轮都进行中**：同源静态挂载 + Vue 八面已交付到替身级，真浏览器与真进程栈读数仍欠。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19）；**阶段 2 自 2026-12-19 开册已交到格 8**（判据 `grep -n "^## 格" docs/progress/p8-round2.md`；
-格 1-2 工具尝试段的失败控制与接线，真上游那一档零覆盖；格 3 MCP stdio 通路，只到进程级且零生产调用方；
+| P8 | **自建 Web 界面**（机器人入口已取消） | **三册都在册**（前两轮册内仍有未勾项）：同源静态挂载 + Vue **九面**已交付到替身级（第九面是 2026-12-22 的 MCP 服务管理页），**真进程栈读数仍欠**；真浏览器那一档九面齐——上面「演示」那**十五张**里后四张是 2026-12-22 补的第九面（403 / 过期列表 404 / 空声明三档都在真栈上取到，DEV 演不到它们）。**第三轮 2026-12-20 开册，到 2026-12-22 已交到格 24**（判据 `grep -c "^## 格" docs/progress/p8-round3.md`）：格 1~7 交完路线图四·**任务 1**「把检索评测从回归哨兵升级成分辨力表」并整轮收口（**第一组有分辨力的真读数在这里**，「四指标全 1.0」被当场判成无结论）；格 8 交 CI 定义与常驻的「闸必须红」牙齿档（同日 push 后 `main` 上已有首通 completed/success，但本分支的改动至今未上 runner）；格 9 是任务 2 的开册 RED（在真栈上量出，并量到那一档还有第五种前置）；格 10 交任务 4（工具级熔断接进 HTTP 装配点）；格 11~20 是**任务 2** 的其余半边（替身级 GREEN → 界面档位 → 量具分档 → 真栈读数 → 执行级 → 独占工作树的收口基线）；格 21 交**任务 5**（登录面那枚按 principal 的进程内滑动窗）；格 22~24 交**任务 6**（MCP 管理端：装配点落声明与进程账、一轮会话罩进真问答、结构闸、两枚只读端点 + 第八枚角色闸、第 9 面 Vue、第 9 面的四张真浏览器读数）——**任务 6 占三格而不是一格**。**注意格号是登记序而不是任何一本任务的步骤序**。**阶段 1 三格已交付**（agent 图接进 HTTP 问答 2026-12-19、真嵌入基线探针与第一组数字 2026-12-19、agent 链真环境档两族 2026-12-19）；**阶段 2 自 2026-12-19 开册已交到格 8**（判据 `grep -n "^## 格" docs/progress/p8-round2.md`——**枚数 12 而最后一格叫格 8**——格 4 与格 5 各是一枚父格抬头 + A、B 两格；
+格 1-2 工具尝试段的失败控制与接线，真上游那一档零覆盖；格 3 MCP stdio 通路，只到进程级且**当时**零生产调用方（这句从第三轮格 22 起不再成立，见技术栈表）；
 格 4-5 审计账的读端与界面，从此「今天写了没人看得见」有界面而验收仍只到替身级；格 6 把那两枚读端
 在真 MySQL 8.4 上跑通；格 7 交演示资产（真截图 + 录屏 + 真答案流，零断言无门禁）；
-格 8 交运维快照读端，**只在真库上量到四条事实**） | `docs/progress/p8-round1.md` 与 `docs/progress/p8-round2.md` |
+格 8 交运维快照读端，**只在真库上量到四条事实**） | 三册分别在这三份文件：`docs/progress/p8-round1.md`、`docs/progress/p8-round2.md`、`docs/progress/p8-round3.md`（当前轮） |
 
 P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部署**（仓内零 `CORSMiddleware`，这是裁决
 不是遗漏）；SSE 只能手写 `fetch` + 分帧，因为 `EventSource` 既不能 POST 也不能带自定义头；
@@ -864,8 +948,10 @@ P8 那格为什么不是「前端接一下」：界面与 API 必须**同源部�
 `FAILED` 行点名那枚用例」——不是「非零」，因为收集错误也非零而那条路径压根没跑到断言。
 真库那一族（`*_mysql.py`，判据 `ls tests/test_*_mysql.py | wc -l`）走**定时 + 手动**，
 `*_server.py` 那一族**刻意不跑**（它的前置是四样齐，造假前置会让闸红得没有信息量）。
-**而 CI 自己今天零读数**：它从未在 runner 上跑过一次（推送是用户动作），
-且没有任何闸读 workflow 文件（判据 `grep -rn "\.github" tests/` → 0），
+**CI 自己已有首通 runner 读数**（2026-12-21 现量：run 在 `main` 的 `f219a73` 上 completed/success，
+`frontend` / `backend` / `gate-teeth` 三枚 green、`integration-mysql` 按设计 skipped；判据
+`gh run list --workflow ci --limit 10` → 恰一行。**它是四道门禁 green，不是本文上面说的五道**）。
+**但这条在册债没变**：没有任何闸读 workflow 文件（判据 `grep -rn "\.github" tests/` → 0），
 所以「CI 与 Makefile 目标脱钩」只会红在 runner 上，不会红在 `make test` 上。
 
 默认路径里有**三层**证据，别混成一层：纯 SQLite + 假替身（全跑）、本机 Milvus Lite
@@ -1000,8 +1086,13 @@ TOTAL 16838 句缺 385 / 98%；同树不带 `--cov` 那通是 6467 / 30 / 86。s
   步 C' 那四枚名册写端点、文档与授权那几枚都不查它。这一族在浏览器侧靠的是
   `HttpOnly` + `SameSite=Lax`，代价是「跨站但同站点的 POST」这类形状没有第二道闸。
   口径与在册判断在 `.claude/rules/http-entry.md` 的「名册写端一族」一节。
-  两笔债要说白而不是遮：登录端点**没有速率限制**（一次 scrypt 本机 0.074s，所以它同时是 CPU 放大面，
-  本轮裁决是不落限流、改为写死「界面与进程不得直接暴露公网」），cookie 也**没有** `__Host-` 前缀。
+  两笔债要说白而不是遮：cookie **没有** `__Host-` 前缀（在册待收紧，理由是它在 http 下会被浏览器直接丢掉）。
+  **登录限流已于 2026-12-22 落地，而它挡住的那一段比这句话短**：一次 scrypt 本机 0.074s
+  （生产机从未量过），登录面从此按 `(租户, 用户名)` 有滑动窗（`LOGIN_RATE_*` 三项配置，默认 60s / 10 笔），
+  超了回 429 `rate_limited` 且**不再付那次 scrypt**。它是**进程内**的——每副本各一份、重启清空、
+  键随用户名变，所以轮换用户名的喷洒绕过它，**全局 CPU 上界仍然只有网关那一层挡**：
+  「界面与进程不得直接暴露公网」从唯一的兜法降为第二层兜法，硬前置没撤。
+  口径与三条逃逸段在 `.claude/rules/auth-roster.md`「限流落在登录面」一节。
 - 解析层面对的是用户上传的任意字节：格式判定要三条证据（扩展名、magic bytes、声明的 mime）
   一致才认，冲突直接拒收；XML 一律走关 DTD、关实体展开、关网络的解析器。
 - 编排层面**模型永远拿不到身份**：工具 schema 里出现 `user_id` / `tenant_id` / `role` 一类字段在
@@ -1012,6 +1103,17 @@ TOTAL 16838 句缺 385 / 98%；同树不带 `--cov` 那通是 6467 / 30 / 86。s
   「我们没把不可信内容标成权威」，判官有判别力不等于判得对（无人工标注集背书）。
 - 对外契约只有一份 [`docs/api.md`](docs/api.md)，且由 `tests/test_api_docs.py` 按路由树 + AST 核对；
   文档与代码分叉是红，不是「文档旧了」。
+- 镜像层的接缝三句：最终阶段**非 root**（uid/gid 10001）、`HEALTHCHECK` 打 **liveness** 而不是
+  readiness（理由与那枚 503 读数在「### 6. 打成镜像」）、`.dockerignore` 是**第二道墙**而
+  `COPY .` 由闸单独拦（只查被禁名单会对自己举的坏例子空过）。三句的判据都在
+  `tests/test_packaging.py`，**不需要 Docker**，因此跑在 `make test` 里。
+- **公开件写的是取舍而不是姿态**：[`SECURITY.md`](SECURITY.md) 给报告渠道（私有漏洞上报，
+  不开公开 issue、不贴 `.env` 值）加**已知取舍七条**——含历史里那一次凭据外泄的现量定性
+  （`e71f0ff` 是**本机一次性演示栈**的 tenant / 用户名 / 口令，不是云端 API key）、
+  「产品侧没有口令轮换通路」（`services/roster/users.py` 的 `update_user` 不带 `password` 参数）、
+  以及「**摘除不等于轮换**」那句。这几句存在的理由是不遮：把那次外泄写成「已建立凭据治理」
+  比泄露本身更糟。`LICENSE` 是 MIT，而**它与 `src/kb/evaluation/policies/` 抄录集（外部执笔）
+  并存是否成立未做裁定**——登记在册（`docs/progress/p8-round3.md` 格 25 §7），不当已决。
 
 ## 文档地图
 

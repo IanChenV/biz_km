@@ -15,10 +15,12 @@
 与 `tests/test_api_audit.py` 同族（同为只读端点 + 一枚角色闸 + 同一条 `before_cursor_execute` 量具）
 而**没有**分页、游标与 `meta`：本端点唯一的入参是 `window_hours`。承重发的形状因此逐字同形——
 它必须自带正对照，否则「量具一条语句都没收到」也是绿。**变异复验已量（2026-12-21）**：摘掉服务层
-第一句那句 `require_ops_reader` 后**只有角色那一族五发红**（承重发点名在内），其余四十发**全绿**——
+第一句那句 `require_ops_reader` 后**只有角色那一族五发红**（承重发点名在内），其余各发**全绿**——
 越权恰恰是形状与计数断言看不见的那一半，所以「五发红」不是冗余而是同一道闸的五种取样。
+（那句读数当时记的是「其余四十发」，本文件此后加了发的数**由现量给**而不是抄那句：
+`uv run pytest tests/test_api_ops_metrics.py --collect-only -q --no-cov` 末行。）
 
-十族断言各自挡的都是「看起来更简单的另一种写法」：
+十一族断言各自挡的都是「看起来更简单的另一种写法」：
 
 1. **路由与信封**：只有这一枚 GET；成功体恰两键，响应体里没有 `total` 也没有 `meta`。挡的是
    「顺手把审计那一族的分页抄过来」——`api/ops.py` 口径四说 `meta` 键全集仍由
@@ -44,6 +46,13 @@
 10. **两支不同码与零提交点**：HTTP 侧越界 422 带 `problems`，服务层「类型不对」抛裸 `ValueError`
     （⇒500）而「取值越界」抛 `ValidationError`（⇒422），两支不互相顶替（规矩 10）；端点侧按
     调用式扫零角色闸、整条读路零 `commit`。
+11. **第⑤区读的是本进程那枚熔断器，而读它不许有副作用**：AST 钉端点传下去的值必须是
+    `request.app.state.breaker`——挡「端点里每请求现造一枚」（那条不报错，只是永远数不到桶）；
+    另发把冷却配到 1 毫秒、跳闸后连刷三次页面，断桶渲染成 `half_open` 而半开探测额度一枚没烧——
+    挡「用 `allow()` 实现快照」（那是读端把线上行为改了，而任何日志里都看不见，规矩 10）；
+    再一发打的是**直调 `read_ops_snapshot` 而不传**那一支（`False` + 空桶）——格 10 接线后 HTTP
+    恒传非 `None`，那一支从此只有直调方走得到，所以「`false` 留给直调」这句话必须有执行者，
+    不能只活在 `docs/api.md` 与两份口径里（它当初正是这样漏掉一行覆盖的）。
 
 `window_hours` 两枚边界、行数上界、五区键集、熔断桶键集与那句拒人话术在本文件里**按字面值重写
 一遍**，不引用被测模块的常量——引用它就等于让「常量写错」与「用例跟着一起错」互相印证；
@@ -56,7 +65,8 @@ from __future__ import annotations
 
 import ast
 import json
-from collections.abc import Iterator
+import time
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -97,7 +107,12 @@ from kb.db.models.enums import (
     MessageRole,
     VersionStatus,
 )
-from kb.llm.breaker import FAILURE_GROUP_RATE_LIMIT, BreakerPolicy, CircuitBreaker
+from kb.llm.breaker import (
+    FAILURE_GROUP_RATE_LIMIT,
+    FAILURE_GROUP_SERVER,
+    BreakerPolicy,
+    CircuitBreaker,
+)
 from kb.main import create_app
 from kb.services.acl import guards
 from kb.services.auth.audit import LOGIN_ACTION, record_auth_event
@@ -216,15 +231,24 @@ _DIRTY_KIND = "bogus"
 class _Api:
     """文件库 SQLite + 名册世界 + 关掉的异常上抛 + 一条 SQL 监听。
 
-    前三件事与 `tests/test_api_audit.py::_Api` 逐字同（`def` 端点跑在 starlette 线程池，而
+    前三件事与 `tests/test_api_audit.py::_Api` 同（`def` 端点跑在 starlette 线程池，而
     `sqlite://` 内存库**每条连接是一个独立空库**，建表那次连接的内容线程池里看不到——症状是端点
     500 而不是「夹具选错了」；`raise_server_exceptions=False` 才量得到 500 的生产形状）。
     第四件是本格独有的量具：「不够格的人根本没读那八张表」没有别的数据来源——
     `detail.gate` 只进日志不进响应体，而按日志断言会撞上一条既有事实
     （`core/logging.py` 配的是 `structlog.PrintLoggerFactory`，caplog 在本仓恒空）。
+
+    `settings_kwargs` 是**覆盖口**而不是第二份配置：它在同一枚 `Settings(...)` 调用式里展开，
+    所以构造期那道跨字段闸（规矩 23）照旧生效。它只为「必须经由配置才成立」的行为开
+    （命名与 `test_api_chat.py::chat_settings` 一致，同一个概念在仓里只有一个名字）——
+    第⑤区那发要用的是 `BREAKER_*`，那是生产 `create_app` 读的那几个数，不是替身。
     """
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        settings_kwargs: Mapping[str, Any] | None = None,
+    ) -> None:
         self.engine: Engine = create_engine(f"sqlite:///{tmp_path / 'ops.db'}")
         Base.metadata.create_all(self.engine)
         self.statements: list[str] = []
@@ -232,7 +256,11 @@ class _Api:
         self.factory: sessionmaker[Session] = build_session_factory(self.engine)
         self.world = rs.seed_world(self.factory)
         self.app = create_app(
-            Settings(_env_file=None, identity_source="trusted_headers"),
+            Settings(
+                _env_file=None,
+                identity_source="trusted_headers",
+                **(settings_kwargs or {}),
+            ),
             session_factory=self.factory,
         )
         self.client = TestClient(self.app, raise_server_exceptions=False)
@@ -656,7 +684,10 @@ def test_an_empty_tenant_is_200_and_not_404(api: _Api) -> None:
     assert activity["audit_rows"] == 0
     assert activity["distinct_actors"] == 0
     assert activity["active_sessions"] == 0
-    assert upstream == {"instrumented": False, "buckets": []}
+    # 第⑤区在空库上是 `instrumented: True` + 空桶：前者说「本进程装配了熔断器」，后者说
+    # 「它还没见过一次失败」。**这两件事不许互相顶替**（规矩 10）——把桶写空不等于上游没问题，
+    # 而 `create_app` 装的正是本进程那枚（`api/ops.py` 口径二），所以旗标为真。
+    assert upstream == {"instrumented": True, "buckets": []}
 
 
 def test_the_timestamps_are_naive_utc_iso_strings(api: _Api) -> None:
@@ -1236,7 +1267,7 @@ def test_the_service_refuses_a_non_integer_window_with_a_bare_value_error(
         assert type(caught.value) is ValueError
 
 
-# ================================================== 九、第⑤区的两种成因
+# ================================================== 九、第⑤区的两条通路（注入缝 / 进程级那枚）
 
 
 class _TestClock:
@@ -1258,16 +1289,18 @@ class _TestClock:
 
 
 def test_the_fifth_zone_renders_an_injected_breaker_without_a_hidden_field(api: _Api) -> None:
-    """把熔断器**注入**服务层（HTTP 通路今天不注入）时，第⑤区交出七键且不含 `opened_at`。
+    """经**注入缝**给服务层一枚熔断器时，第⑤区交出七键且不含 `opened_at`。
 
-    这一发是 `api/ops.py:_upstream_zone` 里那个列表推导唯一的覆盖——HTTP 面恒
-    `instrumented is False`，所以「装配了会长什么样」只有从服务层注入才量得到。`opened_at` 不进
-    桶是有理由的：那是 `time.monotonic()` 的浮点，交出去就会有人拿它算「开了多久」，而那个减法
-    跨重启是负的。
+    HTTP 通路现在也注入（注入的是 `app.state.breaker`，那一格由下面两发钉），这一发仍要留着，
+    理由换了：`app.state` 那枚的时钟是 `time.monotonic()` 而 `main.py` 刻意不给它注入位，
+    于是**多枚桶的定序**与**推进冷却到半开**这两件事只能从服务层这枚假时钟量得到——
+    从 HTTP 那枚量就得真等 30 秒。`opened_at` 不进桶是有理由的：那是 `time.monotonic()`
+    的浮点，交出去就会有人拿它算「开了多久」，而那个减法跨重启是负的。
 
     后半段量的是 `_view` 的**渲染而不写回**：冷却已过，快照把 OPEN 说成 half_open（回答的是
-    「现在会不会放行」），而 `probes_in_flight` 仍是 0——烧探测额度的是 `allow()`，
-    刷新一次运维页面不该吃掉第一个真实请求的放行机会。
+    「现在会不会放行」），而 `probes_in_flight` 仍是 0。同一条性质在 HTTP 通路上反复刷的那一发
+    （`test_refreshing_the_ops_page_leaves_the_half_open_probe_budget_untouched`）才是
+    `api/ops.py` 口径二承诺的那道闸——这里只证一次。
     """
     clock = _TestClock()
     breaker = CircuitBreaker(
@@ -1313,12 +1346,33 @@ def _render(api: _Api, breaker: CircuitBreaker | None) -> dict[str, Any]:
     return dict(ops_module._snapshot_body(snapshot))
 
 
-def test_the_http_path_never_instruments_the_fifth_zone(api: _Api) -> None:
-    """端点不传 `breaker`：第⑤区在 HTTP 通路上恒「本进程未装配」，而不是「上游都没问题」。
+def _dotted(node: ast.expr) -> str:
+    """属性链翻成点分串（`request.app.state.breaker`）；翻不动就交节点类型名。
 
-    按 AST 钉关键字实参而不是子串——`api/ops.py` 的 docstring 里成段写着 `breaker` 与
-    `create_app` 那件事，按子串计数会把解释本身数成违规。这一发挡的是「顺手在端点里装一枚」，
-    那是一次独立的行为改动（会让「上游健康吗」变成每副本各一份的读数）。
+    量具要能区分「拿到了那枚进程级熔断器」与「拿到了一枚自己造的」——按子串在源码文本里找
+    `app.state.breaker` 会把 docstring 里那几段解释一起数进来（`api/ops.py` 口径二正是成段写它）。
+    """
+    parts: list[str] = []
+    current: ast.expr | None = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if isinstance(current, ast.Name):
+        parts.append(current.id)
+    return ".".join(reversed(parts)) if len(parts) > 1 else type(node).__name__
+
+
+def test_the_http_path_hands_the_process_breaker_to_the_fifth_zone(api: _Api) -> None:
+    """端点把 `app.state.breaker` 交给第⑤区：那里从此是真读数，而不是恒「本进程未装配」。
+
+    按 AST 钉关键字实参而不是子串（`_dotted` 的理由见它自己）。两件事分开挡：
+    **关键字集合**挡「顺手少传一个参数」（少传就退回 `instrumented is False`，而那句在响应里
+    读起来像「上游没问题」）；**值必须是那枚属性链**挡「端点里每请求现造一枚」——后者不报错，
+    只会让第⑤区永远数不到任何桶，与漏接在同一次响应里同形。属性链含形参名 `request`，
+    改 FastAPI 那个形参会红在这里，那是**提醒**而不是脆弱：它同时会改掉读取点的语义。
+
+    空桶 + `instrumented: True` 这一格是有意留在这发的：它是「装配了而还没见过失败」的形状，
+    与「压根没装配」必须可区分（规矩 10）。
     """
     calls = [
         node
@@ -1329,12 +1383,107 @@ def test_the_http_path_never_instruments_the_fifth_zone(api: _Api) -> None:
     ]
     assert calls, "端点里找不到那次调用，量具在跟空集合比"
     for node in calls:
-        assert {kw.arg for kw in node.keywords if kw.arg} == {
+        keywords = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+        assert set(keywords) == {
             "tenant_id",
             "operator_id",
             "window_hours",
+            "breaker",
         }, node.lineno
-    assert _zone(_send(api), "upstream") == {"instrumented": False, "buckets": []}
+        assert _dotted(keywords["breaker"]) == "request.app.state.breaker", node.lineno
+    assert _zone(_send(api), "upstream") == {"instrumented": True, "buckets": []}
+
+
+def test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact(
+    api: _Api,
+) -> None:
+    """直调方不传 `breaker` 时第⑤区回 `instrumented is False` + 空桶——**而这句话今天有读者了**。
+
+    这一发是 2026-12-21 格 10 补的，起因不是「想到要测」而是**覆盖率基线把它照出来**：
+    `services/ops/reads.py` 那条 `if breaker is None` 分支此前唯一的读者就是 HTTP 档（空库那发），
+    而格 10 把 HTTP 通路接上 `app.state.breaker` 并把那发的期望从 `False` 翻成 `True` 之后，
+    那一行就**再没人走了**。基线读数对上：`reads.py` 同为 188 语句，覆盖率从 100% 掉到 99%，
+    而全库 TOTAL 的 miss 恰好 +1（逐格对账在格 10 §2 末三条，跑法与限定在 §4 首条）。
+    于是「`false` 那一支从此只留给直调不传的调用方」这句写进 `docs/api.md` 与本仓两份口径的话，
+    在写下它的同一刻**没有任何用例走得到**。补一发比把它登记成未验项便宜，且后者会让那句话
+    继续以「已裁口径」的样子流传。
+
+    断的仍是**两件事不许互顶**（规矩 10）：`False` + 空桶 = 「这里没有证据」，
+    `True` + 空桶 = 「装配了而还没见过失败」（后者由上面那发与空库那发钉）。
+    所以本发不复用那两处断言，而是把两个键集并排写出来。
+    """
+    assert _render(api, None)["upstream"] == {"instrumented": False, "buckets": []}
+
+
+#: 让「冷却已过」在这一发里等得起的那组配置。**只改冷却长度，不改判定形状**：阈值 1/1 是
+#: 「一次失败即跳闸」，`breaker_open_seconds` 取 1 毫秒而不是生产的 30 秒——本发要验的性质
+#: （刷新烧不烧探测额度）与等了多久无关。
+#:
+#: 这里**不**给 `CircuitBreaker` 的时钟开注入位，那是 `main.py` 的既有裁决（`app.state.breaker`
+#: 不是第九枚缝，测试世界要的就是「本进程这一张」）。代价就是真等一小段墙钟：20 毫秒，
+#: 是阈值的 20 倍余量。想免掉它得先翻那条裁决，而不是在本用例里换掉被验对象。
+_BREAKER_COOLDOWN: dict[str, Any] = {
+    "breaker_failure_threshold": 1,
+    "breaker_min_calls": 1,
+    "breaker_open_seconds": 0.001,
+}
+_OPS_MODEL = "ops-model"
+_COOLDOWN_WAIT_SECONDS = 0.02
+
+
+def test_refreshing_the_ops_page_leaves_the_half_open_probe_budget_untouched(
+    tmp_path: Path,
+) -> None:
+    """冷却到点后反复刷运维页：桶渲染成 half_open，而半开探测额度一枚没烧。
+
+    这一发兑现 `api/ops.py` 口径二点名承诺的那条用例，也是 `llm/breaker.py:snapshot()` 那句
+    「一条副作用都不许有」在 **HTTP 通路上**唯一的锚（上面那发只从服务层证一次）。
+    挡的坏法是**拿 `allow()` 逐桶探一遍来实现快照**——那是这一格最省字的写法，而且前半段照绿：
+    它同样把 OPEN 渲染成 half_open，而每刷一次吃掉一枚 `half_open_max_probes`（默认 2），
+    第三次刷新之后第一个真实请求就被拒。**读端把线上行为改了，而任何日志里都看不见**（规矩 10）。
+
+    三段各挡一种坏法，缺一就归不了因：
+    1. 逐次刷新都是 `half_open` + `probes_in_flight == 0` —— 挡「快照写回桶」。
+    2. 刷完之后 `allow()` 仍放行 —— 那是「探测额度还在」唯一可直接观测的形态；只断计数
+       渲染会放过「渲染的是另一个字段」。
+    3. **拿到探测额度之后**再刷一次必须显示 1 —— 第 1 段的正对照。少了它，「恒 0」既可能
+       来自只读实现，也可能来自把 0 写死在读端。
+
+    另带一格 `open_for_seconds == 0.001`：它证第⑤区交出的冷却窗口是**本进程 `Settings` 翻译
+    出来的那枚**而不是出厂 30 秒——漏了这一格，「运维改了 `BREAKER_OPEN_SECONDS` 而页面仍写 30」
+    在这一发上是看不见的。
+    """
+    cooldown_dir = tmp_path / "cooldown"
+    cooldown_dir.mkdir()
+    api = _Api(cooldown_dir, settings_kwargs=_BREAKER_COOLDOWN)
+    try:
+        breaker = api.app.state.breaker
+        breaker.record_failure(_OPS_MODEL, FAILURE_GROUP_SERVER)
+        time.sleep(_COOLDOWN_WAIT_SECONDS)
+
+        for attempt in range(1, 4):
+            zone = _zone(_send(api), "upstream")
+            assert zone["instrumented"] is True, f"第 {attempt} 次刷新"
+            assert [
+                (
+                    bucket["model"],
+                    bucket["group"],
+                    bucket["state"],
+                    bucket["probes_in_flight"],
+                    bucket["open_for_seconds"],
+                )
+                for bucket in zone["buckets"]
+            ] == [
+                (_OPS_MODEL, FAILURE_GROUP_SERVER, "half_open", 0, 0.001)
+            ], f"第 {attempt} 次刷新"
+
+        assert breaker.allow(_OPS_MODEL, FAILURE_GROUP_SERVER) is True, (
+            "刷运维页烧掉了半开探测额度——快照走的是 allow() 而不是 _view()"
+        )
+        probes = _zone(_send(api), "upstream")["buckets"][0]["probes_in_flight"]
+        assert probes == 1, "第⑤区的探测数不是读数——那句 0 是写死的"
+    finally:
+        api.close()
 
 
 # ================================================== 十、事务边界与端点侧形状

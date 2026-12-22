@@ -342,7 +342,11 @@ def test_one_agent_turn_lands_five_rows_a_second_connection_reads(world: World) 
     request_id, frames = _ask(world)
     meta = frame_of(frames, "meta")
     done = frame_of(frames, "done")
-    assert names(frames) == ["meta", "done"], "agent 档不发 delta，帧序变了就是接线动了"
+    # 只判首尾：agent 档自 2026-12-21 起也发 delta（`tests/test_api_agent.py` 那发恒等锚管枚数），
+    # 而这一发的承重格是「另一根连接读得到那五行」；把 delta 枚数抄在这里，就是给
+    # 同一个事实开出第二处真值源。
+    order = names(frames)
+    assert order[0] == "meta" and order[-1] == "done", order
 
     with world.engine.connect() as conn:
         sessions = conn.execute(
@@ -469,7 +473,10 @@ def test_the_flushed_audit_rows_never_reach_another_connection_when_the_answer_f
 
     failed_id = str(response.headers.get("x-request-id") or "")
     frames = frames_of(response)
-    assert names(frames) == ["meta", "error"]
+    # 同上：注入点排在整段生成之后，所以 `error` 之前会有一串 delta——「吐出去的收不回去」
+    # 在真库上同样成立，而这一发的承重格是「审计行随答案一起回滚」。
+    order = names(frames)
+    assert order[0] == "meta" and order[-1] == "error", order
     error = frame_of(frames, "error")
     assert error["code"] == "internal_error"
     assert error["message"] == _INTERNAL_MESSAGE

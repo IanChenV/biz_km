@@ -16,6 +16,14 @@ ACL 这一层将来会被后台 REST 直接调（改档位、加授权），「i
 住处（CLAUDE.md 规矩 2），三个写端点各调一次 `require_grant_admin` 就漏不了，而放端点侧则是
 「新增第四个授权端点时忘写那一行」——忘写的形状是 **200 而不是 403**，零报错。
 
+**2026-12-22 格 23 起这里是八枚闸，且第一次有一枚挡的是「让服务端起一个进程」**。
+第八枚 `require_mcp_admin` 的放行集与 `_SUPER_ONLY_ROLES` **成员逐字相同而常量独立**——那是
+上面那对（ops / audit）形状的第二份实例，但分叉的代价更硬：并掉常量之后，
+「把 MCP 管理开给值班」会连带把**设定别人的角色**开给同一批人。逐条口径在 `_MCP_ADMIN_ROLES`。
+本文件那些「与另外 N 枚同源」的句子从今天起改成不数枚数：共**五处**（四处同源句 + 一处
+「比另外三枚窄」）加一枚闸就同时漂五处，而没有任何闸读它们。共享的那件事只需要说清是
+`_require_role`，窄的那件事指认的是**共用 `_ADMIN_ROLES` 的那一组**而不是「其余全部」。
+
 **2026-12-20 格 8 起这里是七枚闸，且第一次有两枚读侧闸**。第七枚 `require_ops_reader` 的放行集
 成员与第六枚**逐字相同**（都是 `{auditor, super_admin}`），而它是**另一枚常量**——本格最容易被
 「顺手合并」的一项，且合并时没有任何机器读数会红。理由与上面那半句对称：
@@ -43,7 +51,8 @@ ACL 这一层将来会被后台 REST 直接调（改档位、加授权），「i
 分界写在 `_require_role` 函数头。
 
 **2026-12-16 步 C' 起这里是四枚闸，角色读仍然只有一份。** 新增的两枚是 `require_roster_admin`
-（名册写端）与 `require_role_admin`（设定角色那一族，放行集**比另外三枚窄**——只有 `super_admin`）。
+（名册写端）与 `require_role_admin`（设定角色那一族，放行集**比共用 `_ADMIN_ROLES`
+的那几枚窄**——只有 `super_admin`）。
 「四枚闸、一份角色读」在这一步比在步 AC 时更承重：名册写端是**第一次有人有资格写 `user.role`**，
 若那里再长出一份自己的判定，就成了「改角色的那处不看脏值、看角色的那处看」这种两引擎分叉的形状
 （规矩 11 的脏值两种坏法在两份判据上会各自坏一次）。下面 `_NOT_*_MESSAGE` 那几枚常量各自说清
@@ -121,8 +130,9 @@ def positive_id(value: object, *, name: str) -> None:
 #: 能改授权的人=能改名册的人，本产品的答案是没有差异，所以共用；有差异那天改这里。
 _ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.KB_ADMIN, UserRole.SUPER_ADMIN})
 
-#: 闸内三种失败共用一句话（本文件今天有**七枚话术**：授权、删除、名册、角色、知识库、审计、运维，
-#: 而三种 `reason` 词汇六枚共用——分开报的是「对客户端说了什么」，不是「我们知道什么」）。
+#: 闸内三种失败共用一句话（本文件今天有**八枚话术**：授权、删除、名册、角色、
+#: 知识库、审计、运维、MCP，而三种 `reason` 词汇八枚共用——分开报的是
+#: 「对客户端说了什么」，不是「我们知道什么」）。
 #: 「查无此人」与「角色不够」与「角色列里躺着读不懂的值」若是三种话术，
 #: 调用方就能拿响应文案**枚举租户内的角色分布**——那与本轮刻意挡住的
 #: 可枚举性同形（`api/identity.py` 定案 5 把「跨租户」与「不存在」并成同句是同一条理由）。
@@ -227,7 +237,7 @@ _NOT_ROLE_ADMIN_MESSAGE = "该用户无权设定角色"
 def require_roster_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格改名册（部门树、用户行、成员关系）。没有则 403。
 
-    判定本体住在 `_require_role`，与另外四枚同源：窄列怎么读、为什么先过 `positive_id`、
+    判定本体住在 `_require_role`，与其余各枚同源：窄列怎么读、为什么先过 `positive_id`、
     闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
 
     **调用点必须排在任何名册读之前**，与 `require_document_admin` 那条「闸排在文档读之前」
@@ -286,7 +296,7 @@ _NOT_KB_ADMIN_MESSAGE = "该用户无权修改知识库"
 def require_knowledge_base_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格建知识库、改名或归档。没有则 403。
 
-    判定本体住在 `_require_role`，与另外四枚同源：窄列怎么读、为什么先过 `positive_id`、
+    判定本体住在 `_require_role`，与其余各枚同源：窄列怎么读、为什么先过 `positive_id`、
     闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
 
     **读端不设闸**，与三枚名册读端同形：`knowledge_base` 行的存在性不构成越权通路，
@@ -344,14 +354,14 @@ _AUDIT_READER_ROLES: frozenset[UserRole] = frozenset({UserRole.AUDITOR, UserRole
 #: 同一个坑在**计数判据**上一模一样，且更阴：数对不上时人倾向改代码而不是改判据。
 #: 换成 AST 锚之后这一格不再有「复跑对不上」的形状——数的是节点，注释写什么都抓不到。
 #:
-#: 七枚闸共用这一套词：**枚数涨而这两个数不动**就是「没造第二个真值来源」的机器读数。
+#: 八枚闸共用这一套词：**枚数涨而这两个数不动**就是「没造第二个真值来源」的机器读数。
 _NOT_AUDIT_READER_MESSAGE = "该用户无权查看审计记录"
 
 
 def require_audit_reader(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格读**全租户**的审计记录。没有则 403。
 
-    判定本体住在 `_require_role`，与另外五枚同源：窄列怎么读、为什么先过 `positive_id`、
+    判定本体住在 `_require_role`，与其余各枚同源：窄列怎么读、为什么先过 `positive_id`、
     闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
 
     **它是本包第一枚「读侧」角色闸**，而这条不对称要连理由一起留：`rules/acl.md` 从步 Q 起
@@ -401,7 +411,7 @@ _OPS_READER_ROLES: frozenset[UserRole] = frozenset({UserRole.AUDITOR, UserRole.S
 #: `logger.warning` **不打 message**（`core/errors.py`），但 message 会进响应体——把
 #: 「该用户无权查看审计记录」回给一个打运维出口的人，他会去翻 `audit_log`，
 #: 而这一发**真的**读过八张表，`audit_log` 只是其中之一（规矩 10 在话术这一面的形状）。
-#: 不新增 `detail.reason` 词汇：三种成因在本枚闸上与其余六枚是同一件事，那两个数由
+#: 不新增 `detail.reason` 词汇：三种成因在本枚闸上与其余各枚是同一件事，那两个数由
 #: `tests/test_acl_role_gates.py` 按 AST 数（本文件不复举判据命令，那条「计数判据自污染」的
 #: 教训写在 `_NOT_AUDIT_READER_MESSAGE` 的注释里）。
 _NOT_OPS_READER_MESSAGE = "该用户无权查看运维指标"
@@ -410,7 +420,7 @@ _NOT_OPS_READER_MESSAGE = "该用户无权查看运维指标"
 def require_ops_reader(session: Session, *, tenant_id: int, user_id: int) -> None:
     """这个人有没有资格读**全租户**的运维指标。没有则 403。
 
-    判定本体住在 `_require_role`，与另外六枚同源：窄列怎么读、为什么先过 `positive_id`、
+    判定本体住在 `_require_role`，与其余各枚同源：窄列怎么读、为什么先过 `positive_id`、
     闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
 
     **它是第二枚读侧角色闸，且挡的是同一类东西**：`rules/acl.md` 从步 Q 起写着「角色闸住服务层
@@ -434,6 +444,68 @@ def require_ops_reader(session: Session, *, tenant_id: int, user_id: int) -> Non
     )
 
 
+#: MCP 管理侧的放行集。**它是第八枚闸的集合，成员与 `_SUPER_ONLY_ROLES` 今天逐字相同**——
+#: 而这是一枚**独立常量**，不是那枚的别名。上面 `_OPS_READER_ROLES` 那一段讲过同一种形状
+#: （「共享判定而不共享裁决」），此处是它的**第二份实例**，而分叉的代价更硬，理由要分三层写：
+#:
+#: - **这一枚挡的东西与前面七枚不同轴**。前七枚挡的是「读别人的数据」或「改本租户的数据」；
+#:   MCP 管理面的第二枚端点（一发探针）会让**服务端按配置里的 `command` 起一个子进程**、
+#:   带着 `env` 那批值去连一条外部通路。那是本包第一次用角色闸挡一件「由配置驱动的进程启动」——
+#:   命令本身来自 `Settings`（运维写、不进请求体、不落库），所以风险不是注入，
+#:   而是**谁能看见并驱动它**。
+#: - **为什么不放 `kb_admin`**：知识库 / 名册 / 授权那几枚面管的都是**本租户内**的数据，
+#:   而 MCP 的 server 声明与 allowlist 是**部署级**配置——一次改动影响该进程服务的
+#:   **全部租户**的问答，
+#:   allowlist 决定「远端工具能不能进模型的上下文」。把「改本租户数据」与「改全体租户查询时会连的
+#:   外部进程」交给同一批人，是本仓第一次让一个租户内的角色拿到租户级开关。
+#: - **为什么成员相同还要独立常量**：并掉之后，「把 MCP 管理开放给值班 SRE」这一次正当的
+#:   放宽会连带把**设定别人的角色**开给同一批人——而 `_SUPER_ONLY_ROLES` 存在的唯一理由
+#:   就是「`kb_admin` 能改角色就能自我升格，这套角色表上没有天花板」。两对同成员常量里，
+#:   这是第一对**合并即开出一条升格通路**的，所以锚 `is not` 而不是锚成员。
+#: `auditor` 不在：它能看证据与运营账，不能驱动进程。`dept_admin` 不在：同前七枚那条
+#: ——它的语义是部门范围内，而这三张面（配置、连通性、allowlist 生效性）根本没有部门维度。
+_MCP_ADMIN_ROLES: frozenset[UserRole] = frozenset({UserRole.SUPER_ADMIN})
+
+#: MCP 侧的话术。**它是第八枚闸**：内部读相同（同一个 `_require_role`）、成员今天与角色那枚相同，
+#: 只有话术与 `gate` 名不同。为什么成员相同还要新造一句：message 会进响应体
+#: （`core/errors.py`），把「该用户无权设定角色」回给一个打 MCP 管理面的人，
+#: 他会去翻 `user.role` 与名册端点，而那一发从未碰过它们（规矩 10 在话术这一面的形状）。
+#: `gate` 串写 `mcp_admin` 而不是 `mcp`：与其余各枚同形（动词/宾语说得清是哪一面），
+#: 且 `knowledge_base_admin` 那课的教训是**闸名不许撞 `UserRole` 的取值**——这里没有那枚角色，
+#: 但留一个短名会让下一枚「MCP 写侧闸」没地方放。
+#: 不新增 `detail.reason` 词汇：三种成因在本枚闸上与其余各枚是同一件事，那两个数由
+#: `tests/test_acl_role_gates.py` 按 AST 数（判据不复举在此，见 `_NOT_AUDIT_READER_MESSAGE`
+#: 那段「计数判据自污染」的教训）。
+_NOT_MCP_ADMIN_MESSAGE = "该用户无权管理 MCP 服务"
+
+
+def require_mcp_admin(session: Session, *, tenant_id: int, user_id: int) -> None:
+    """这个人有没有资格看 MCP 配置与连通性、以及手点一发探针。没有则 403。
+
+    判定本体住在 `_require_role`，与其余各枚同源：窄列怎么读、为什么先过 `positive_id`、
+    闸内三种失败为什么同句，逐条写在那一处，这里只带自己的放行集与话术。
+
+    **它同时罩住两枚端点**（列表读端与探针写端），这是刻意的而不是省事：读端交回的是
+    server 名、`command`、`args`、**env 的键名**（值永不回显，判据在 `services/mcp/servers.py`）
+    与「哪行 allowlist 没生效」——那份账面已经把「这套部署连到哪儿、打算放行什么」说完了，
+    与探针那一发的敏感度是同一档。分开放行集要先把「谁能看见 env 键名」这一格单独裁一次，
+    而它今天没有答案（在册，见 `rules/agent.md`）。
+
+    **调用点必须排在任何账读与任何子进程之前**，与 `require_ops_reader` 那条同形：
+    不够格的人打这两枚端点要得到 403，且**一次会话都没开、一台账都没被读**。
+    漏接线的形状是 200 而不是 403（零痕迹），而那 200 里躺着一条能让服务端起进程的配置摘要。
+    判据在 `tests/test_api_mcp.py`。
+    """
+    _require_role(
+        session,
+        tenant_id=tenant_id,
+        user_id=user_id,
+        allowed=_MCP_ADMIN_ROLES,
+        message=_NOT_MCP_ADMIN_MESSAGE,
+        gate="mcp_admin",
+    )
+
+
 def _require_role(
     session: Session,
     *,
@@ -443,13 +515,15 @@ def _require_role(
     message: str,
     gate: str,
 ) -> None:
-    """七枚角色闸共用的那一次角色读。
+    """八枚角色闸共用的那一次角色读。
 
     枚数沿革：两枚（步 AC 加删除侧）→ 四枚（2026-12-16 步 C' 加名册侧与角色侧）
     → 五枚（2026-12-17 步 A 加知识库侧）→ 六枚（2026-12-20 格 4 加审计读侧，
     **第一次不为管理面**）→ 七枚（2026-12-20 格 8 加运维读侧，
     **第一次有两枚集合成员相同而常量分开**——那正是「本函数只认 `allowed` 不认集合身份」
-    这一形状的第一次兑现：闸与闸之间共享的是**判定**，不是**裁决**）。
+    这一形状的第一次兑现：闸与闸之间共享的是**判定**，不是**裁决**）
+    → 八枚（2026-12-22 格 23 加 MCP 管理侧，那形状的**第二份实例**，
+    而分叉代价换成了一条自我升格通路，理由在 `_MCP_ADMIN_ROLES`）。
 
     **承重的不是枚数，是「本文件只有一条 `select`」**——`tests/test_acl_role_gates.py`
     按 AST 钉的就是这一条，而它的名字说的是「判定读」不是「所有读」。
@@ -514,7 +588,7 @@ def _require_role(
 
 
 def _refused(message: str, gate: str, reason: str, *, user_id: int) -> PermissionDeniedError:
-    """造那条 403。`reason` 七枚闸共用一套词汇，`gate` 说清是谁拒的。
+    """造那条 403。`reason` 八枚闸共用一套词汇，`gate` 说清是谁拒的。
 
     `gate` 那一键不是装饰：HTTP 侧那句日志是
     `logger.warning("app_error", code=exc.code, detail=exc.detail)`
@@ -536,6 +610,7 @@ __all__ = [
     "require_document_admin",
     "require_grant_admin",
     "require_knowledge_base_admin",
+    "require_mcp_admin",
     "require_ops_reader",
     "require_role_admin",
     "require_roster_admin",

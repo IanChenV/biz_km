@@ -100,6 +100,8 @@ __all__ = [
     "DiscoveredMcpTool",
     "McpBridgeResult",
     "McpTool",
+    "allowlist_row_matches",
+    "allowlist_rows",
     "bridge_mcp_tools",
     "mcp_tool_name",
 ]
@@ -141,6 +143,32 @@ REMOTE_HEADER = (
 def mcp_tool_name(server: str, tool: str) -> str:
     """远端工具在我们的注册表里的全名。"""
     return f"{server}{NAME_SEPARATOR}{tool}"
+
+
+def allowlist_rows(allowed: Sequence[str]) -> tuple[str, ...]:
+    """把配置里那一串行收成**可比对**的形态：逐项 strip、丢空、去重、排序。
+
+    这是「什么算一行 allowlist」的唯一判据。`bridge_mcp_tools` 原来在函数体里现写一遍
+    `str(item).strip()` + 丢空——那段逻辑一旦被第二处（`services/mcp/reads.py` 要静态算
+    「哪一行不属于任何一台」）复述，两处就会对同一份配置给出两种行集合，而管理端交回的是
+    「你这行没生效」这种**要人去改配置**的话。
+
+    排序不是装饰：`unused` 进响应体，不排序则同一份配置两次读取的次序可以不同。
+    """
+    return tuple(dict.fromkeys(sorted(str(item).strip() for item in allowed if str(item).strip())))
+
+
+def allowlist_row_matches(row: str, server: str) -> bool:
+    """这一行**属于那一台**吗——判据是「带分隔符的全名前缀」，不是「以那个名字开头」。
+
+    分隔符承重：`allowlist_row_matches("demo_ping", "dem")` 必须是 `False`。少了它，
+    一台叫 `dem` 的部署会把 `demo_*` 那几行认领走，于是「`demo` 那行没生效」这句话
+    会挂在**另一台**的账上——与本模块硬规矩第 2 条要挡的是同一族（前缀拼错不报错，只是没人看得见）。
+
+    整行相等也不算（`row == server`）：那是一枚裸的 server 名而不是任何工具的全名，
+    它不属于任何一台，属于读端那条「这行没有前缀」的静态补位。
+    """
+    return row.startswith(mcp_tool_name(server, ""))
 
 
 def _as_name_tuple(what: str, value: object) -> tuple[str, ...]:
@@ -321,6 +349,11 @@ class McpBridgeResult:
     `unused` 是这张表存在的理由：allowlist 里写裸名 `search`（而不是全名 `crm_search`）匹配不到
     任何东西，图照常跑、模型永远看不到那个工具、配置里那一行却显得已经生效。计数与点名都交
     装配点决定，本层负责把它算出来。
+
+    **它算的是「交进来的那串行里没匹配的」，不是「属于那一台的」**——本层一次只桥接一台，
+    而 `allowed` 是全局配置值，直接喂整份会让别台的行挂在这一行的 `unused` 上（同一台好好的
+    而管理端叫运维去查它）。收窄住在调用方：`services/mcp/wiring.py:_hop` 按
+    `allowlist_row_matches` 逐台过滤后再调本函数。
     """
 
     tools: tuple[McpTool, ...] = ()
@@ -345,9 +378,13 @@ def bridge_mcp_tools(
 ) -> McpBridgeResult:
     """按 allowlist 把发现清单转成工具。默认全拒。
 
-    `allowed` 是已翻译的配置值（定案 8：本层拿不到 `Settings`），逐项 strip——
-    `AGENT_MCP_ALLOWED_TOOLS="crm_search, travel_order"` 这种带空格的写法是运维会写的。
-    空 allowlist **不放行任何工具**（而不是「空表示全放行」）：后者让一次漏配变成全量接入。
+    `allowed` 是已翻译的配置值（定案 8：本层拿不到 `Settings`），归一判据只住
+    `allowlist_rows`——`AGENT_MCP_ALLOWED_TOOLS="crm_search, travel_order"` 这种带空格的写法
+    是运维会写的。空 allowlist **不放行任何工具**（而不是「空表示全放行」）：后者让一次漏配
+    变成全量接入。**一次调用只对应一台**：多台的部署由调用方先按
+    `allowlist_row_matches` 收窄（见 `McpBridgeResult.unused` 那段），本层不按 `item.server`
+    自己筛——那会把「哪一行属于哪一台」做成第二处判据，而 `unused` 的语义正是对着**交进来的
+    那一串**说的。
 
     `max_argument_chars` **给默认值**是有意的：那样 P6 不必为它新增一个 Settings 键就能接线，
     而将来要放开时接的是一条已存在的形参，不是「先改桥再改 wiring」的两笔。
@@ -356,7 +393,7 @@ def bridge_mcp_tools(
     """
     budget = require_model_text_budget(max_chars)
     argument_budget = _require_argument_budget(max_argument_chars)
-    allowlist = frozenset(name for name in (str(item).strip() for item in allowed) if name)
+    allowlist = frozenset(allowlist_rows(allowed))
 
     tools: list[McpTool] = []
     denied: list[str] = []

@@ -45,9 +45,12 @@ _SWITCH_DECLARER: Final[str] = "env.d.ts"
 _DEV_IMPORTERS: Final[set[str]] = {"main.ts"}
 
 #: 装缝与置位动作 → 声明它的那份文件。调用处只允许 `dev/bypass.ts`。
+#: 第三枚 2026-12-22 随流式替身进来（P8 第三轮格 15）：流式问答不经 `api/client.ts` 那枚缝，
+#: 它有自己的「送出去」那一跳，所以「谁能打开旁路」这个问题的答案要连它一起数。
 _SINGLE_CALL_ACTIONS: Final[dict[str, str]] = {
     "setDevSeam": "frontend/src/api/client.ts",
     "markDevBypassActive": "frontend/src/shared/devMode.ts",
+    "setDevStreamFetch": "frontend/src/sse/chatStream.ts",
 }
 
 _BLOCK_COMMENT: Final[re.Pattern[str]] = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -214,16 +217,35 @@ def test_every_seed_display_name_says_it_is_a_stub() -> None:
     assert not naked, f"这些替身展示名不带「替身」字样，会被抄成服务端读数：{naked}"
 
 
+#: 取钟判据点名必须存在的替身模块（**下限而不是全集**：全集按 glob 现量）。
+#: 点名是为了挡一种具体的坏法：目录改名或模块被挪走时 glob 会静默读到更少的文件，
+#: 于是「少扫一份」读起来像「全绿」。
+_CLOCK_FLOOR: Final[frozenset[str]] = frozenset({"world.ts", "fixtures.ts", "bypass.ts"})
+
+
+def _dev_modules() -> list[Path]:
+    return sorted((_FRONTEND_SRC / "dev").glob("*.ts"))
+
+
 def test_no_seed_timestamp_comes_from_a_clock() -> None:
     """替身世界不得调用取钟。
 
     两次刷新之间读数不该跳动——会跳的替身会被读成「数据在变」，而那些变化根本没有服务端来源。
     判据取剥注释后的文本：`dev/world.ts` 的头注释里正写着「常量而不是取钟」那句理由本身。
+
+    **名单从 2026-12-22 起由 glob 派生而不是写死**：此前这里是三份文件的名字排成一行，
+    于是新开一份 `dev/` 模块就结构性落在射程外而零红（本格新进的
+    `dev/streamFixtures.ts` 正是第四份——它演的是帧序列，最容易顺手用取钟造「逐块到达」的观感）。
     """
-    for name in ("world.ts", "fixtures.ts", "bypass.ts"):
-        text = _code_text(_FRONTEND_SRC / "dev" / name)
+    modules = _dev_modules()
+    assert modules, "dev 目录里读不到任何 .ts，glob 本身写歪了"
+    names = {p.name for p in modules}
+    assert names >= _CLOCK_FLOOR, f"替身世界的承重模块少了 {sorted(_CLOCK_FLOOR - names)}"
+
+    for path in modules:
+        text = _code_text(path)
         assert "new Date(" not in text and "Date.now(" not in text, (
-            f"dev/{name} 里出现了取钟调用，读数会随刷新时刻漂移"
+            f"{_rel(path)} 里出现了取钟调用，读数会随刷新时刻漂移"
         )
 
 

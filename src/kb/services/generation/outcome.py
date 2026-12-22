@@ -186,6 +186,20 @@ class GenerationCode(StrEnum):
     #: 一枚省略标记；与上一条**两回事**：那条是没给，这条是给了一半
     HISTORY_TRUNCATED = "history_truncated"
 
+    # ---- MCP 那一跳的「没发生」（P8 第三轮 任务 6）。它与上面三枚工具码**不同轴**，因此不并入
+    # 任何一枚：那三枚说的是「某一跳有结果」（报错 / 到点 / 我们自己收尾），这一枚说的是
+    # 「那一跳根本没发生」——配置里声明了这台 server 而它没连上，于是
+    # `AGENT_MCP_ALLOWED_TOOLS` 里以它开头的那 N 行**全部空转**，模型连「有这枚工具」都不知道。
+    # 处置人也换一个：`tool_unavailable` 查网关日志，这一枚查 `AGENT_MCP_SERVERS` 与那台进程。
+    # 顶替的代价正是规矩 10 反对的形状——把「压根没接上」画进「接上了但上游报错」那条曲线，
+    # 而后者是运维唯一还能从工具账里翻页核对的码（`rules/agent.md`「两闸两码」同族）。
+
+    #: 本轮有一台声明的 MCP server 没交回工具（`verdict` 是 `unreachable` 或 `gate_rejected`，
+    #: 见 `services/mcp/ledger.py`）。**不按「非 connected」判**：`connected` 而一枚工具都没被
+    #: allowlist 放行是一台**正常**的 server 照运维那行配置办事，不是降级——那一格的答案在
+    #: `unused`。它也不说「答案错了」，只说「这一轮的工具集比配置里声明的少」
+    MCP_SERVER_UNAVAILABLE = "mcp_server_unavailable"
+
 
 @dataclass(frozen=True)
 class AnswerCitation:

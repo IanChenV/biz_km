@@ -20,6 +20,8 @@
 
 import type { Problem } from '../api/envelope';
 import { type Whoami } from '../shared/session';
+import type { McpServerRow, McpServersSnapshot, McpTurnRead } from '../api/mcp';
+import type { WorldMcpServer, WorldMcpTurn } from './mcpWorld';
 import {
   type WorldAuditEntry,
   type WorldDepartment,
@@ -365,6 +367,72 @@ export function auditRow(row: WorldAuditEntry) {
 export function auditListBody(rows: readonly ReturnType<typeof auditRow>[]) {
   return {
     entries: rows,
+  };
+}
+
+// --- MCP 管理端两枚 ---
+
+/**
+ * `turn` / `probe` 两栏的投影。**本文件唯一一枚不导出的函数**，这是裁定不是疏漏：
+ *
+ * 构造器表要求「一枚构造器对上一张可比的文档表」，而这八格在 `docs/api.md` 里是
+ * **嵌套表**（`GET /v1/mcp/servers` 那一节的第三张），三种表种一种都不命中——表头首格是
+ * `字段` 而非 `元素字段`，紧邻上一句既不是 `data` 字段也不是 `meta` 字段，而含「元素」
+ * 的那一句已经分给了上面那张表（并进来会让那一节量到两张元素表，闸按「判不出唯一一张
+ * 就红」当场响）。把它 `export` 出去就得登记，登记就得给它造第四种表种，那会连带放宽
+ * 本文件**全部**构造器的判据。所以它留在文件内，**八键的穷尽性改由 `vue-tsc` 兜**：
+ * 返回类型标注到 `api/mcp.ts:McpTurnRead`，少写一格或打错一格都编译不过。
+ *
+ * 代价要点名：这条通路只在有人跑 `make frontend-build` 时生效，它不在 `make test` 里，
+ * 也不在 CI 里。这是五道对拍闸的共同天花板（读源码文本、读不出嵌套层级）在 MCP 这一面
+ * 的具体形状，已作为盲区登记在当前轮台账的 F 格。
+ */
+function mcpTurn(turn: WorldMcpTurn): McpTurnRead {
+  return {
+    verdict: turn.verdict,
+    at: turn.at,
+    elapsed_ms: turn.elapsed_ms,
+    discovered: turn.discovered,
+    bridged: turn.bridged,
+    denied_count: turn.denied_count,
+    unused: turn.unused,
+    stage: turn.stage,
+  };
+}
+
+/**
+ * 一台 MCP 的完整投影。**一枚构造器对两张表是有意**：两枚端点共用同一个渲染器，
+ * 八键逐字同集（`docs/api.md` 那句「那张表就是本节的字段表」）。登记两侧之后，
+ * 只改一节的列就当场红——这枚构造器的存在本身就是那条「探针只写 `probe` 栏而
+ * `turn` 一字未动」的界面对拍载体。
+ */
+export function mcpServerRow(row: WorldMcpServer): McpServerRow {
+  return {
+    server: row.server,
+    command: row.command,
+    args: row.args,
+    cwd: row.cwd,
+    env_keys: row.env_keys,
+    allowed_rows: row.allowed_rows,
+    turn: mcpTurn(row.turn),
+    probe: mcpTurn(row.probe),
+  };
+}
+
+/**
+ * `GET /v1/mcp/servers` 的 `data`：**三键、没有 `meta`**（本端点不分页，两列都有天然上界）。
+ * 所以 `fixtures.ts` 那一发是 `ok(mcpServersBody(...))` 只有一参——给成功体补一枚空 meta
+ * 会让界面写出一段真服务端不发的 `meta` 读取。
+ */
+export function mcpServersBody(
+  rows: McpServerRow[],
+  unassignedRows: string[],
+  generatedAt: string,
+): McpServersSnapshot {
+  return {
+    generated_at: generatedAt,
+    servers: rows,
+    unassigned_rows: unassignedRows,
   };
 }
 

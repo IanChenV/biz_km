@@ -37,7 +37,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -102,17 +102,24 @@ ANSWER = "按制度需提前提交并提供发票原件 [1]。"
 _INTERNAL_MESSAGE = "服务内部错误"
 
 
-def chat_settings(*, with_key: bool = True) -> Settings:
+def chat_settings(*, with_key: bool = True, **settings_kwargs: Any) -> Settings:
     """被注入应用与假 embedder 规格**同一份**配置。
 
     两份会分叉：`retrieve_by_text` 第一步对账「声明维度 == 实际向量长度」，规格若由另一份
     `Settings` 造，红会停在 500 且指向夹具。`with_key=False` 那一族要的就是「没配凭据」：
     此时 `require_dashscope_key()` 在 `make_chat` 里抛裸 `RuntimeError` → 500 信封。
+
+    `settings_kwargs` 是**覆盖口**而不是第二份配置：它在同一枚 `Settings(...)` 调用式里展开，
+    所以构造期那道跨字段闸（规矩 23）照旧生效——写一枚非法组合会在夹具里当场红，而不是
+    活到 worker 或请求里才失败。命名与 `documents_api_support.build_world` 同参数一致，
+    为的是「同一个概念在仓里只有一个名字」。与 `with_key` 撞名会 `TypeError`（重复关键字），
+    那是笔误而不是第三种语义。
     """
     return Settings(
         _env_file=None,
         identity_source="trusted_headers",
         dashscope_api_key=_FAKE_KEY if with_key else "",
+        **settings_kwargs,
     )
 
 
@@ -319,11 +326,18 @@ def build_world(
     pages: Sequence[object] | None = None,
     inject_chat: bool = True,
     chat_factory: Callable[[Settings, list[Any]], Any] | None = None,
+    settings_kwargs: Mapping[str, Any] | None = None,
 ) -> Iterator[World]:
     """装配一个问答面可用的应用。
 
-    三个入参各是一族用例的注入口：`pages` 是生成剧本（默认恒出 `ANSWER` 一块）、
-    `inject_chat=False` 造「没配生成凭据」那发 500、`chat_factory` 换掉**整枚**注入件。
+    四个入参各是一族用例的注入口：`pages` 是生成剧本（默认恒出 `ANSWER` 一块）、
+    `inject_chat=False` 造「没配生成凭据」那发 500、`chat_factory` 换掉**整枚**注入件、
+    `settings_kwargs` 覆盖配置项（走 `chat_settings`，因此仍是一份 `Settings` 而不是第二份）。
+
+    `settings_kwargs` 只为「必须经由配置才成立」的行为开（熔断阈值、重试次数一类）：
+    它不注件、不换实现，改的是**生产判据读的那几个数**。别拿它当通用后门——
+    能被注入件表达的东西一律走 `chat_factory` / `index_client`，否则用例就把「配错」与
+    「代码坏」两族红混在同一枚参数里。
 
     `chat_factory(settings, script)` 收的是解析后的 `Settings` 与已经定好的 `pages`，返回什么
     就原样进 `create_app(chat=…)` 与 `World.chat`。它存在的唯一理由是 agent 档需要一枚
@@ -374,7 +388,7 @@ def build_world(
         )
         session.commit()
 
-    settings = chat_settings(with_key=inject_chat)
+    settings = chat_settings(with_key=inject_chat, **(settings_kwargs or {}))
     spec = embedding_spec_from_settings(settings)
     index = SearchStub()
     embedder = StubEmbedder(spec=spec, log=[])
@@ -480,7 +494,7 @@ def _status_error(cls: type[openai.APIStatusError], status: int) -> openai.APISt
 
 
 def test_the_stream_starts_with_meta_carrying_both_ids(tmp_path: Path) -> None:
-    """首帧是 `meta`，四键齐备，且 `session_id` 对得上库里那一行。
+    """首帧是 `meta`，五键齐备，且 `session_id` 对得上库里那一行。
 
     `message_id` 是**问题行**而不是答案行——这两行在断流之前只有前者存在，而这一帧的全部理由
     就是「断流的客户端还能把已收到的 delta 归上账」。按 role 取 id 而不是按位置取：位置假设
@@ -492,7 +506,11 @@ def test_the_stream_starts_with_meta_carrying_both_ids(tmp_path: Path) -> None:
 
         assert names(frames)[0] == "meta"
         meta = frame_of(frames, "meta")
-        assert set(meta) == {"session_id", "message_id", "model", "acl_version"}
+        # 第五键 `chain` 自 2026-12-21 起在场（`resume/project-roadmap.md` 四·任务 2 第 ③ 格）。
+        # 它的**取值**不在这里钉——那是「两档分得开」这件事，归
+        # `tests/test_api_agent.py::test_the_meta_frame_names_the_chain_that_actually_ran`
+        # （那里两档各跑一通）。这一发只管固定档的键集与两枚 id 的对账。
+        assert set(meta) == {"session_id", "message_id", "model", "acl_version", "chain"}
         assert meta["model"] == world.chain[0]
         assert isinstance(meta["acl_version"], int)
 

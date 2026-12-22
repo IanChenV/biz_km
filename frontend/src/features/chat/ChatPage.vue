@@ -2,7 +2,7 @@
   问答面。消费的端点：`POST /v1/chat/stream`、`GET /v1/knowledge-bases`
   （契约见 `docs/api.md`「流式问答」「知识库列表」两节）。
 
-  三条界面侧的判定，都写在页面上而不是只写在代码注释里，因为它们是用户会问的：
+  四条界面侧的判定，都写在页面上而不是只写在代码注释里，因为它们是用户会问的：
   1. **本页不跨刷新续会话**——`sessionId` 是组件态，刷新即从新会话开始。
      但**「服务端读不到历史」这句已经不成立**：`GET /v1/qa-sessions` 与
      `GET /v1/qa-sessions/{session_id}/messages` 自 2026-12-18 在场，历史在「历史会话」那一面读回。
@@ -11,6 +11,14 @@
      所以「清空选择」是一个有语义的动作，不是「还没选」；
   3. **空白提问不发**：后端刻意不挡 `question=" "`（它要让两个入口对同一服务层给同一句话），
      这里只是不给一个没有意义的按钮，不改写任何话术。
+  4. **链路档位是逐请求的，不是页面开关**：`mode` 随每一次发送现取（见 `useChatRun`），
+     所以发送过程中改它不动正在流的那一轮，只决定下一问。页面上这一格说的是「**要**哪条链」，
+     而「**走了**哪条链」只在回答的元信息里由服务端回（`AnswerDoneBlock.vue` 读 `meta.chain`）。
+     **今天两者恒等**——`api/chat.py:chat_stream` 把同一个值既交给分派又交进 `meta.chain`，
+     而「选了 agent 却没带装配件」那一支是 raise 而不是回落，所以「选了 agent 结果由固定管线答」
+     在当前代码里**不可达**（2026-12-22 现量；本页第一版把它写成「契约允许的形状」是假话，已改口）。
+     两格仍然分开画不为今天的分岔，而为两件事：这一格显示的是**服务端签发**的值而不是客户端自报，
+     以及真出现回落时界面不必改代码就能看出来。
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue';
@@ -18,14 +26,31 @@ import MessageList from './MessageList.vue';
 import KbPicker from './KbPicker.vue';
 import { useChatRun } from './useChatRun';
 import PageHeader from '../../layout/PageHeader.vue';
+import { CHAT_MODES, DEFAULT_CHAT_MODE, type ChatMode } from '../../api/enums';
+import { chatModeLabel } from '../../shared/labels';
 
 const question = ref('');
 const selectedKbIds = ref<number[]>([]);
+/**
+ * 本轮**请求**走的链路。选项与初始值都派生自 `api/enums.ts`，不在这里抄任何档位串——
+ * 那是第三真值源（后端 `api/chat.py:ChatMode`、镜像 `api/enums.ts`，界面这一份只该派生）。
+ * 初始值取 `DEFAULT_CHAT_MODE` 而不是写死 `'fixed'`：那枚镜像与端点形参的缺省由
+ * `tests/test_frontend_contract.py` 的标量族对拍，「界面这一档与后端不填时同一档」
+ * 从此是一条会被读的断言，而不是一句注释。
+ */
+const mode = ref<ChatMode>(DEFAULT_CHAT_MODE);
+/**
+ * 提到顶层算一次：`CHAT_MODES` 是常量，写在模板里每渲染一次就新建一份数组，
+ * antd 的 `Select` 因此每轮都看到一枚新 prop。与 `frameParser.ts:KNOWN_FRAMES` 同一种写法。
+ */
+const MODE_OPTIONS = CHAT_MODES.map((value) => ({ value, label: chatModeLabel(value) }));
 
 // 解构而不是留一个 `run` 对象：模板只对**顶层** ref 自动取值，
 // 包在普通对象的属性里的 ref 要写 `run.turns.value` 才动，那种写法迟早有一处漏掉 `.value`。
 const { turns, draft, running, sessionId, lastQuestion, ask, stop, reset } = useChatRun({
   selectedKbIds: () => [...selectedKbIds.value],
+  // 取值函数而不是快照：档位随时会切，发出去的必须是按下发送那一刻的那一枚。
+  mode: () => mode.value,
 });
 
 const canSend = computed(() => question.value.trim() !== '' && !running.value);
@@ -75,6 +100,15 @@ function refill(): void {
           <template v-if="sessionId !== null">
             当前会话 {{ sessionId }}（刷新后本页不续，历史在「历史会话」里读回）。
           </template>
+        </div>
+      </div>
+
+      <div class="chat__scope">
+        <div class="chat__scope-label">本轮链路</div>
+        <a-select v-model:value="mode" :options="MODE_OPTIONS" class="chat__mode" />
+        <div class="chat__scope-hint">
+          这里选的是「这一轮要哪条链」；回答的元信息里显示的是服务端签发的那一枚，以它为准。
+          发送之后再改它不影响正在流的这一轮，只决定下一问。
         </div>
       </div>
 
@@ -131,6 +165,10 @@ function refill(): void {
 .chat__scope-label {
   font-weight: 500;
   margin-bottom: 8px;
+}
+
+.chat__mode {
+  width: 160px;
 }
 
 .chat__scope-hint {
