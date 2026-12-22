@@ -246,8 +246,21 @@ jobs:
   # 证据。空库那一档今天零读数（本地不建库是硬约束），首通若红就按「红即读数」记进台账，
   # **不改断言换绿**。
   integration-mysql:
-    name: integration · 真 MySQL 8.4 档（定时 / 手动）
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    name: integration · 真 MySQL 8.4 档（定时 / 手动 / PR 打标签）
+    # 第三种入口是 2026-12-22 任务 1 补的。为什么是「`if:` 里加一个标签分支」而不是给
+    # `on.pull_request` 加 `types: [labeled]`：后者会让**整份工作流**（含 backend / frontend /
+    # gate-teeth 三档）在打标签那一刻再跑一遍，而我要的只是这一枚 job 多一个入口。
+    # 「谁能打标签」等于「谁有 PR 的设置权」，所以上面第 1 条那句「别让谁都能触发」仍然成立；
+    # 而 PR 上的这段代码就是待验的那段代码——这一档因此第一次拿到「改动本身被真库跑过」的形状，
+    # 在此之前它只在**整周之前**的某个 main 快照上跑过。
+    # 续行**必须与首行同缩进**：`>-` 只折叠「与首行齐平」的换行，比首行更缩进的行会被当字面量
+    # 保留 `\n`（2026-12-22 实测：对齐 `||` 的写法经 PyYAML 解出的是含三枚换行的串）。
+    # 换行会不会让 Actions 的表达式求值出错，本仓没有量具能证，所以不赌——交出去的就是单行。
+    if: >-
+      ${{ github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'run-integration-mysql')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
