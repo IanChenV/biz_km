@@ -3471,6 +3471,13 @@ skipped 两列逐字不变。`245.36s` 不是常数（规矩 24）。**它仍然
 - **`docs/api.md` 那些散文没有任何闸读**（同格 10 那条在册）：搬表、改「身份来源」、改「失败一发
   不落库」三处全靠人写对。
 - **本批 5 份 `src/` + 2 份测试 + 5 份文档的改动从未上 runner**：workflow 的 `push` 只列 `main`。
+  2026-12-22 用户要求推 `main`，**推送没成**——`git push` 报 `Invalid username or token`，
+  `gh auth status` 同刻回 `HTTP 401: Bad credentials`（keyring 里那枚 token 已失效，而
+  `git fetch` 仍能过，因为这是公开仓的只读通路——**「fetch 得动」今天不构成「推得动」的证据**，
+  这是一条新的形状）。绕行前提是用户动作（`gh auth login` 或换掉 `osxkeychain` 里那枚条目）；
+  `~/.ssh` 无任何公钥，故 ssh-over-443 那条退路也要用户自己建钥。于是领先 `origin/main` 的
+  **35 枚提交全部仍在本地**（判据 `git log --oneline origin/main..HEAD | wc -l`），
+  「零 runner 读数」这一格不变，只是它的成因从「分支不在触发名单里」多出一条「凭据失效」。
 - ~~**`.env.example` 那三行不在场**~~：**已于同日处置**（用户跑 `make env-example`，那一档单独跑
   `43 passed`，全库重跑零失败，读数在 §7 末段）。这条从今天的树上是已结的一格，留在清单里只为说明
   「它曾是一发红」——`CLAUDE.md` 的『仍在后面』没有为它新增条目。
