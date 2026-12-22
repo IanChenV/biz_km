@@ -3524,3 +3524,141 @@ CLAUDE.md / README.md / docs/progress.md / roadmap / auth-roster / 两份 `src/`
 以及 `/tmp/lintcheck/{a,b}.py` 那两行 ruff 原始输出（工具吐出的坐标，是证据本体）。
 **裸 `:NNN` 第三种形状另跑一遍**（本册格 21 段落）：`grep -nE '(^|[^.\w):]):[0-9]{2,}'` 在格 21 全段
 → **0**（那条 awk 式的坑按族登记在册，本通不复举字面量以免判据抓到自己要排除的东西）。
+
+## 格 22 · 任务 6 的 A + C：把 MCP 的声明与进程内账落到装配点（2026-12-22，`AGENT_MCP_SERVERS` 解析 + `McpLedger` + 一枚换了轴的降级码）
+
+### 0. 立项与射程
+
+主语是 `resume/project-roadmap.md` 四·**任务 6**「MCP 接进链路 + 管理端」。原文三件事，本格只动第一件的
+**前半**：
+
+- `bridge_mcp_tools`（`services/agent/mcp.py`）与 `services/mcp/stdio.py` 两侧都活着但没接线——装配期发现
+  （`get_tools()` 是协程）→ 过 allowlist → 进 `ToolRegistry` → 一次真问答里量出「连了几次 MCP」；
+- 管理端要回答五件事（配了哪个 server / 连没连上 / 发现几枚 / 哪枚被拒 / **哪行 allowlist 没生效**），
+  而 roadmap 那句「`unused` 那一格是本仓唯一会说「你那行没生效」的地方，今天只活在 pytest 里」是立项判据；
+- 前置提醒：新建包不在 agent 层 import 禁线的射程内（那枚 AST 闸只 glob `services/agent/**`），
+  「别在 MCP 层造第二套上游客户端」今天没有结构闸，接线时要顺手补。
+
+立项现量到的三条 grep 到本提交**仍成立**：`bridge_mcp_tools` 除定义与 `__all__` 零消费、
+`grep -rn "services\.mcp" src/ --include="*.py"` → 0、`agent_mcp_allowed_tools_from_settings` 只有定义。
+**这三条是本格后面几格要翻向的锚**，翻向时刻与读数另记。
+
+用户三条裁定定射程：管理端**含 Vue 第 9 面**；server 声明走**新增 `Settings` 字段**（零迁移、不落 MySQL——
+配置是部署事实且 `env` 必然含凭据，MySQL 是唯一**业务**真相源而不是密钥仓）；读数跑在**默认门禁 +
+真 stdio 子进程**那一档（不追加 `*_server.py` 真百炼档）。
+
+拆成 A~G 七格后，本提交只含 **A（声明与翻译）+ C（进程内账与降级码）**。本格**零迁移、零新依赖、
+一枚新 `Settings` 字段**。提交形状：
+
+| 提交 | 内容 | 状态 |
+|---|---|---|
+| `154eb7a` | A + C 代码：`core/config.py` 一字段、`services/mcp/{servers,ledger}.py` 两份新模块、`main.py` 两枚把手、`generation/outcome.py` 一枚码、两份新测试（15 + 17 发函数）、前端两张镜像表、`docs/api.md` 降级码散文 | 已落 |
+| 本 `docs:` | 本格 §0–§2 | 本节 |
+| B | `services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 | 未开 |
+| E | `tests/test_mcp_layering.py` 结构闸（那句「前置提醒」的唯一兑现方） | 未开 |
+| D | `services/mcp/reads.py` + `api/mcp.py` 两枚端点 + 第八枚角色闸 | 未开 |
+| F | 第 9 面 Vue（`features/mcp/McpServersPage.vue` 一族） | 未开 |
+| G | 本格 §3–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
+
+**次序是裁决不是巧合**：A + C 先落，是因为 B 的 RED 需要两个前提——`mcp_turn` 要往一枚**已经存在**的账上
+写 verdict，而「server 挂掉时 `degraded_codes` 含新码」那条锚要求码先在枚举与两张前端镜像表里在场。
+否则 B 的 RED 会**同时**红在「新模块不存在」与「断言写歪」上，正是规矩 24 那条同族教训（RED 档不检验
+判据自身的自洽性）要挡的形状。**§3–§10 放到 G 补齐也是同一裁决**：变异复验要跑在接完线的树上才有意义
+（「`with` 只罩到装配而没罩到 `run(`」这一枚变异在本提交之后**根本无处可插**）。
+
+**射程一句话**：本提交之后 `mcp_stdio_session` 在 `src/` 里仍只有定义与 re-export——**没有任何一次真问答
+经过 MCP**，`MCP_SERVER_UNAVAILABLE` 零 raise 站点、零发射点。这不是「半成品」而是刻意的次序，
+但它必须写在明处，否则「任务 6 已交 A + C」会被读成「管理端已经能看到哪行 allowlist 没生效」。
+
+### 1. 本格留下的两通红，以及一处要登记而不是粉饰的流程偏离
+
+按本册口径（格 9 / 格 21），钉 RED 时要把每条锚的**预期红位置**写成可对照的一句话。本格老实说：
+A + C 是**先写模块、再写用例**的一格，没有留下「实现前先红」的那一通读数。这一处偏离登记进 §5
+的逃逸段而不在这里补写一个好看的时刻。**真正留下的两通红都是既有闸替新代码把门**：
+
+1. **前端对拍当场红**：`GenerationCode` 加了 `MCP_SERVER_UNAVAILABLE` 之后，
+   `tests/test_frontend_contract.py::test_each_family_matches_the_backend_value_set[DEGRADED_CODES]`
+   红在 `后端独有 ['mcp_server_unavailable']`。这是计划里预告的那一发（两张镜像表按**相等**判而不是
+   按包含判），处置是 `frontend/src/api/enums.ts` 与 `frontend/src/shared/labels.ts` 各补一行，
+   复跑两枚前端闸 → **93 passed**。
+2. **模板对拍那一发仍然红**（`tests/test_env_example.py::test_the_committed_template_matches_the_generator`）：
+   与格 21 同形状的**登记项**——`AGENT_MCP_SERVERS` 新进了 Settings 而 `.env*` 对我禁写（规矩 22），
+   唯一出路是用户自己跑 `make env-example`。**它不是待修代码**，本格不替用户写模板。
+
+**被现量否证的句子（本格第一条）**：立项时我按「加降级码要同批改三处后端名单」写了一份清单，
+其中把 `tests/test_eval_dataset.py` 的 `EVAL_CODE_VALUES` 点名为必改。现量否证了它——那张表是
+**由枚举派生**的，加成员自动跟上；同族的 `POOL_TRUTH["DEGRADED_CODE_LABELS"]` 与
+`PYTHON_TRUTH["DEGRADED_CODES"]` 也是派生。**真正需要人改的只有四份**：
+`tests/test_generation_outcome.py` 的名单与计数（16 → 17）、`frontend/src/api/enums.ts`、
+`frontend/src/shared/labels.ts`、`docs/api.md` 的散文。口径由此立住一条：**「这张表要不要人改」
+按它是派生式还是字面量式判，不能按名字像不像判**。
+
+### 2. 交回的东西
+
+**声明层**（`src/kb/services/mcp/servers.py`，176 行）：
+
+- `parse_agent_mcp_servers(raw)` 把那一行 JSON 翻成 `tuple[StdioServer, ...]`，**逐条快速失败且点名
+  第几项哪个键**：非数组、项不是对象、缺 `server`、缺 `command`、`command` 全空白、`server` 不是
+  标识符、`args` 给裸串、`args` 元素不是串、`env` 不是对象、`env` 值不是串、`cwd` 全空白、
+  未知键（`workdir` 是拼写错误最常见的那个形状）、重名。16 枚参数化逐格钉住。
+- **`StdioServer.__post_init__` 是第二道而不是第一道**：`server` 的标识符判据由它转述
+  `gate.check_identifier`，本层只补「第几项」这个坐标。在这里重写一遍判据就是两个真值源，
+  而两处漂移的方向是「同一行配置在桥与在解析器里两档宽严」。
+- **报错串里一个 `env` 值都不出现**（`test_no_error_message_carries_an_env_value`）——那一格必然含凭据，
+  「第 N 项的 `env` 值不是字符串」已经足够指得动旋钮。**键名仍可报告**
+  （`test_the_row_key_names_are_still_reportable`）：「配了哪些环境变量」是管理端要答的第五问，
+  「值是什么」不是。这一对（值不回显 / 键可回显）是同一发用例的两半，别拆成两条纪律。
+- 保序不去重（`test_declaration_order_is_kept`）：声明序是部署事实，折叠它就看不出哪一行覆盖哪一行。
+- `server_named` 按**字节精确**判（`"crm "` 与 `""` 都回 `None`）：这枚是后续探针端点唯一的名字入口。
+  真 MySQL 那套 `utf8mb4_0900_ai_ci` 折叠在这里没有对应物，也不该有——折叠会把「配了 `crm`」
+  与「探针打了 `CRM`」说成同一台机器。
+
+**账层**（`src/kb/services/mcp/ledger.py`，156 行）：
+
+- 四档 `verdict`（`connected` / `unreachable` / `gate_rejected` / `never_probed`）+ 两档 `source`
+  （`turn` / `probe`）。**用例里不抄字面串**：两族档位由 `get_args()` 从 `Literal` 现量。这里有一条
+  实测形状值得留——`type X = Literal[...]` 那种别名会让 `get_args(X)` 返回**空 tuple**，
+  所以别名必须是裸赋值 `McpVerdict = Literal[...]`（对齐 `api/chat.py:ChatMode`）。
+  空 tuple 在断言里长成「名单为空」，读起来像后端没档了而不是别名写歪。
+- `McpLedger` 是 `threading.Lock` + **写时替换**（从不原地改字典），`snapshot()` 在锁内交回 tuple 副本。
+  键集在装配期由声明 adopt，于是「账里有一台没配」与「配了而账里没有」两种形状**结构上不存在**——
+  `never_probed` 那一档因此是**读端的补位**而不是本层的发射点（这一点决定了 D 格读端的形状）。
+- **每（来源, 服务名）只留最近一次**：它是「现在连不连得上」的看板，不是审计账。审计那一族已有
+  `audit_log`，在这里再攒一份就是第二个真值源，且没有任何保留期口径能管它。
+- `probe_slot(server)` 按 server 互斥，**非阻塞获取**是刻意的：探针本身已经会阻塞到 `open_timeout`
+  （默认 20s），再让第二个人等一把锁只是把一次超时叠成两次，而那两个请求**都**不会因此拿到更新的读数。
+  拿不到抛 `ConflictError`（409），未声明那台抛 `NotFoundError`（404）——**404 的判据已经落在这里
+  而不是等 D 格再写一遍**，且两句话都不回显那串客户端写进 URL 的任意串（与 `_validation_error`
+  不回显提交值同取舍）。抛异常后槽必须释放，那一发用 `pytest.raises` 包住之后**再抢第二次**。
+- 并发锚只到**同进程多线程**（两线程真抢同一枚槽）。跨副本、跨进程重启那两档结构性没有——本属进程内，
+  同 `app.state.breaker` 那一族的口径。
+
+**装配层**（`src/kb/main.py`）：`app.state` 从两枚把手变成**四枚**（`breaker` / `login_rate_limits` /
+`mcp_servers` / `mcp_ledger`）。两枚新把手各带一发**双半锚**（正半句断 isinstance 且值来自 Settings；
+负半句断 `"mcp_ledger" not in inspect.signature(create_app).parameters`），形状照
+`tests/test_api_auth.py::test_the_limiter_is_mounted_as_process_state_from_settings` 抄。
+**没有负半句就是静默的**：将来有人把它改成注入位，正半句照样绿。另有一发独立锚钉「账的键集与声明的名字
+**同源**」（`test_the_ledger_is_mounted_from_the_same_parse_as_the_declaration`）——两处各解析一遍是这一族
+最可能的坏法，而两个数在健康配置上永远相同，只有坏掉那天才分得开。解析排在建 app **之前**，
+让坏配置不留下半截引擎（`test_a_malformed_declaration_stops_the_process_from_starting`）。
+`chat.py` 与 `api/mcp.py` 共读这一份，不各解析一遍。
+
+**降级码**（`src/kb/services/generation/outcome.py`）：`MCP_SERVER_UNAVAILABLE = "mcp_server_unavailable"`。
+注释写明它与 `tool_unavailable` / `tool_timed_out` / `tool_arguments_rejected` **不同轴**——
+那三枚说「某一跳有结果」，这一枚说「那一跳根本没发生」，处置人也换一个（查 `AGENT_MCP_SERVERS`
+而不是查网关，规矩 10）。**发射判据按 `verdict ∈ {unreachable, gate_rejected}` 判，不按「非
+`connected`」判**：后者会把 `never_probed`（还没有任何一次问答经过它）也算成故障，
+而「配了没测过」与「测了连不上」是两个事实、两个处置人。
+它是本轮唯一一枚**由装配产生、不由模型产生**的降级码——`mode="fixed"` 上出现即 bug。
+
+**文档**：`docs/api.md` 的 agent 档降级码散文里那一段**插在 `facts_dropped` 与 `kb_no_hits` 之间**
+而不是末尾（末尾那两句指称的是另两档，插错位置就是让一句话指错东西）。逐台成因的前向指针指向
+`GET /v1/mcp/servers` 的 `verdict`——**那一格要等 D 格才存在**，所以这段散文今天是一句有指向而
+指针暂时落空的话，登记在 §8。
+
+**测试与门禁**：`tests/test_mcp_servers.py` 15 发函数 / 30 项、`tests/test_mcp_ledger.py` 17 发，
+合计 32 发函数 / 47 项（判据 `uv run pytest tests/test_mcp_servers.py tests/test_mcp_ledger.py -q
+--collect-only | tail -1` → 47 tests collected）。两份都不叫 `*_server.py`，因此跑在默认门禁里
+（`tests/server_gate.py` 按后缀 glob，这格量具的判据是「起的是本机子进程」而不是「起的是外部服务」）。
+`tests/test_app.py` 的提交点配额表**没有加键**——纯函数解析层与进程内存账都是零 DB 通路，
+加了键就等于承认它该有提交点。
