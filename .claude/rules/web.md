@@ -24,7 +24,7 @@ paths:
 > 所以按小节名引用本模块的指针仍指得到这里；正文在箭头指到的那片，没有一句被删。
 > 路径只列前 3 枚（那是该片最贴的几枚），全量以片内 `paths:` 为准。
 
-- `web-01.md`（5413 字节，命中 `frontend/src/**/*.vue`, `frontend/components.d.ts`）
+- `web-01.md`（5792 字节，命中 `frontend/src/**/*.vue`, `frontend/components.d.ts`）
   → 界面侧：写错会静默出错的那一族 / 为什么界面比后端更需要判据而不是绿灯 / `vue-tsc` 按项目文件类型检查，不看导入图 / `components.d.ts` 是自动引入的产物且自带 `@ts-nocheck`
 - `web-02.md`（7665 字节，命中 `src/kb/core/errors.py`, `src/kb/db/models/enums.py`, `frontend/src/api/envelope.ts`，另 4 枚见片内）
   → 契约里挑出来的、界面最容易写歪的九格
@@ -41,5 +41,7 @@ paths:
   → 流式替身演什么 / 它不演什么 / 两档在替身层不分岔是刻意的 / 执行级读数住在一份手工件里，不在任何闸里 / 手工件第 8 节起演「认不出的值」与「缺终帧」两族 / 「缺终帧」那一支走的是硬失败，不是软提醒，而这条分派只有一枚载体 / 问答面那两格事实，与 2026-12-22 起在场的帧载荷键集闸 / 限定必须跟着写，否则这句话本身是假话 / `chain` 不落库
 - `web-08.md`（3086 字节，命中 `src/kb/api/chat.py`, `src/kb/db/models/enums.py`, `tests/test_frontend_values_contract.py`）
   → 帧里的枚举值标 `string` 而不收窄 / 档位是逐请求的，所以 `useChatRun` 的 `mode()` 是取值函数而不是快照
+- `web-09.md`（4962 字节，命中 `frontend/src/dev/*.ts`, `frontend/src/api/mcp.ts`, `frontend/src/features/mcp/**`，另 1 枚见片内）
+  → 替身层的三件新事实（2026-12-22 P8 第三轮 格 23 的 F：`dev/mcpWorld.ts` + `dev/mcpResponses.ts` + `dev/envelopes.ts`）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-18 四面未登记进 `router.ts`、两道门双双绿而产物缺席的实测」→ `web-01.md`、「2026-12-18 真 Chrome + 真栈 A/B 的 `:model` 实测读数」→ `web-04.md`、「2026-12-19 现量一发（`DocListPage` 的 `kb.hasMore` 未脱壳）」→ `web-03.md`、「2026-12-20 格 5-B 回填时的移前形态」（族内未寻得）、「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」→ `web-02.md`。

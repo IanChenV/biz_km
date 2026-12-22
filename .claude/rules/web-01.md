@@ -31,8 +31,9 @@ paths:
 1. **接线**：`npx vite build --sourcemap` 后读 `dist/assets/*.js.map` 的 `sources`（相对 `dist/assets/`，
    即 `../../src/...`，按 `startswith("../src/")` 抽会得到恒 0 的假读数），
    取「磁盘自有 `.ts`/`.vue` 模块」与「产物自有模块」的**双向差集**。不在产物里又不是刻意的，就是没接线。
-   差集里应当**只剩** `api/search.ts`（零消费方，在册）、`dev/` 全部模块（2026-12-22 现量五枚，
-   刻意被摇掉，见下；枚数按 `ls frontend/src/dev/*.ts | wc -l` 现量，别抄这一句）、
+   差集里应当**只剩** `api/search.ts`（零消费方，在册）、`dev/` 全部模块（**枚数不抄在这里**——
+   2026-12-22 这一句曾写着「现量五枚」而当天就变成八枚，因为替身应答表越 800 行上限要拆文件；
+   按 `ls frontend/src/dev/*.ts | wc -l` 现量，见下；拆出去的每一片仍在闸内，判据见第 06 片），
    以及 `env.d.ts`（环境声明文件，结构上不可能进图，**不是**未接线）。
 2. **组件登记**：抽 `components.d.ts` 的 `^    A\w+:` 与 `frontend/src/**/*.vue` 里的 `<a-[a-z-]+`，
    归一是「`A` 前缀 + 各段首字母大写」（`a-typography-text` → `ATypographyText`）后取双向差。

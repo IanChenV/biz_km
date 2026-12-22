@@ -90,5 +90,9 @@ paths:
   → 第⑤区（上游熔断）经 HTTP 恒 `instrumented is True`，而它不是「一切正常」 / 第⑤区读到的两个字段有一格没有生产者 / 加一枚端点的连带必改七件，本格落点
 - `http-entry-29.md`（3601 字节，命中 `src/kb/api/acl.py`, `tests/test_api_docs.py`）
   → 散文不写端点总数（P6 第五轮 步 Z）
+- `http-entry-30.md`（5554 字节，命中 `src/kb/api/mcp.py`, `src/kb/services/mcp/ledger.py`, `tests/test_api_mcp.py`）
+  → MCP 管理端一族：端点侧（2026-12-22 P8 第三轮 格 22 的 D：`api/mcp.py` + 第八枚角色闸）
+- `http-entry-31.md`（3509 字节，命中 `src/kb/services/mcp/reads.py`, `src/kb/api/mcp.py`, `tests/test_mcp_reads.py`，另 1 枚见片内）
+  → MCP 管理端一族：读端口径（2026-12-22 P8 第三轮 格 22 的 D + 格 23 的 F：`services/mcp/reads.py` + 第 9 面）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「AST 侧与运行时侧各自落在哪几枚码上的两步读数（步 I / 步 H）」→ `http-entry-02.md`、「dispatch_acl_change 派发点的头三次改口（步 I / 步 K / 步 Q）」→ `http-entry-08.md`、「peek 那一支收口的逐格读数与两发变异复验（2026-12-14 步 X）」→ `http-entry-14.md`、「名册写端一族」→ `http-entry-21.md`、「本机真跑清单的逐条读数（2026-12-11 首跑与 2026-12-13 在真 standalone 上重量）」→ `http-entry-08.md`、「步 E 欠的两条已在真栈上销账（2026-12-13 步 L）」→ `http-entry-11.md`、「步 O 的真栈读数（tests/test_api_search_server.py）」→ `http-entry-12.md`、「步 P 的真栈读数（一次性隔离栈 kbstepp，2026-12-13）」→ `http-entry-15.md`、「步 Q 的真栈用例已跑绿、首跑炸出三处与反证（2026-12-14 步 S）」→ `http-entry-16.md`、「登记旗标式第一版的两处自抓（2026-12-17 步 F'）」→ `http-entry-18.md`、「真库档 6 格已跑绿与 MYSQL_PORT=1 反证（2026-12-14）」→ `http-entry-19.md`、「自建登录与服务端会话」→ `http-entry-04.md`、「静态挂载与 SPA fallback（P8 第一轮）」（族内未寻得）。

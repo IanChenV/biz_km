@@ -3558,10 +3558,10 @@ A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半
 | `44bfd21` | 本格 §0–§2（A + C 的台账） | 已落 |
 | `ed98d6c` | B：`services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 + `agent/tool.py` 的协议收窄，连同本格 §3–§5 | 已落 |
 | `3858b68` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 已落（那一行的「本笔」在 D 通里已过期，就地换成 SHA——**它是一格会自己变旧的表格**，`rules/http-entry.md` 那句「清单没有闸读」在本格第二次现量，落点见 §4c 那张七件表的第 3 行与 §5 第 13 / 16 条） |
-| 本 `feat:` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条（**第 17 条不在那笔里**，它属下面那行） | 已落（`e481bf6`） |
+| `e481bf6` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条（**第 17 条不在那笔里**，它属下面那行） | 已落（`e481bf6`） |
 | `ce9c0f9` → 本 `revert:` | 一笔格外的 `chore:` 加它的改口：前者给 `.gitignore` 加了 `resume/` 一行并在提交信息里写了一条**未跑过的实测**，后者删掉那行并把两层错登记进 §5 第 17 条 | 已落 → 本笔（`ce9c0f9` 未被 amend，错留在历史里） |
-| F | 第 9 面 Vue（`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线），连同下面**格 23** 的 §0–§8 | 本笔 |
-| G | 本格 §6–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
+| F | 第 9 面 Vue（`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线），连同下面**格 23** 的 §0–§8 | `c607633`（本表的「本笔」是一格会自己变旧的列——D 通之后 F 已落，故就地换成 SHA，不 amend 历史） |
+| G | 本格 §6–§10（§7 的门禁读数、§9 的 rules 回填、§10 的改口落点都在本格补）：rules 三份**手工**片（`http-entry-30/31` + `web-09`）、`CLAUDE.md` 与 `README.md` 改口、`make test-cov` 基数通 | 本笔 |
 
 **次序是裁决不是巧合**：A + C 先落，是因为 B 的 RED 需要两个前提——`mcp_turn` 要往一枚**已经存在**的账上
 写 verdict，而「server 挂掉时 `degraded_codes` 含新码」那条锚要求码先在枚举与两张前端镜像表里在场。
@@ -4058,6 +4058,242 @@ passed **+66**，其中**新文件 41 发是量过的**（`tests/test_mcp_reads.
     **仍开着的判断不在我手里**：这 7 份求职面文书**已在公开仓的远端主干上**，是否要真从版本控制里
     撤出（`git rm --cached` 一笔 + 后续每次都要防它被重新 add）**属用户裁定**，本段不代决。
 
+### 6. 流程偏离（登记而不是粉饰）：本任务六格里有三格没有「实现前先红」那一档
+
+按 §1 与格 9 / 格 21 的口径说清每一格缺的是哪一档，以及**缺的那一档在这里到底有没有信息**——
+把「没跑 RED」一律写成「偏离」和一律写成「不适用」都是偷懒，两种都会让下一格照着抄。
+
+| 半格 | 有没有实现前的 RED | 判定 | 理由 |
+|---|---|---|---|
+| A + C | **没有** | 偏离 | 先写 `servers.py` / `ledger.py` 再写用例。留下的是两通「既有闸替新代码把门」的红（§1 第 1、2 条），它们证的是**连带面覆盖到了**，不证**新逻辑被反证过** |
+| B | **有**，三通且先写预期红位置 | 合规 | §3。这是本任务里唯一一次「RED 的先写位置」与实测逐条对照过，且对照本身量出一处不符 |
+| E | **没有，也不该有** | 不适用 | 交付物**就是闸**，`src/` 一字未动、树今天已合规——「实现前先红」在这里没有对象可红。它的 RED 档换成**注入**（§4b 的 M5–M8）：闸类交付物的自洽性只有这一种证法 |
+| D | 有（红→绿三个补点，见 §5 第 14 条）+ 一枚变异 M9 | 合规 | 但计划预告的三枚变异**没落**，见 §7 末表 |
+| F | **有**，四通且四处红位置与预告一致 | 合规 | 格 23 §5。另量到一发未预判的连带红（同一处未登记把 `test_the_mutations_are_not_no_ops` 的前置一起带崩） |
+| G（本格） | 不适用 | — | 交付物是文档与闸的读数，零 `src/` 改动 |
+
+**一条更一般的口径（本任务六格合起来才看得见的）**：「先写测试」在这仓里实际是三种不同的东西——
+**行为的新逻辑**（A/B/D/F，走 RED→GREEN）、**新增的闸**（E/G，走注入对照）、
+**新页面**（F 的前端半边，走字面量真值表登记 + `vue-tsc`）。三者混用同一个词，
+就会有人拿「E 没有 RED 所以不合格」否证一次正确的做法，也会有人拿「F 有 48 passed」
+当成「八格都被对拍了」（格 23 §5 末那条否证正是这件事）。**该分开写的是「这一档缺了会漏掉哪种坏法」**，
+而不是「跑没跑过 RED」。
+
+**A + C 那一处偏离的代价具体是什么**：`parse_agent_mcp_servers` 的逐条快速失败、`McpLedger` 的
+按台收窄，都是**先有实现形状再有断言**，所以断言继承的是实现的想象而不是需求的想象。
+本批真的付了一次账——§5 第一条那句「含空白的串」是脱敏判据的错，**它错在实现里而用例是照着实现写的**，
+所以三处错在 RED→GREEN 的循环里一次都不会暴露；暴露它的是对着 `utf8mb4_0900_ai_ci` 的现量，
+也就是**外部事实**而不是自写断言。这条决定了下一格遇到「判据的正确性」时该去读库/读上游，
+而不是再补一发单元测试。
+
+### 7. 门禁与判据读数总表（G 格补，2026-12-22 同日）
+
+**先说这通跑在哪棵树上**（规矩 24「带日期的读数必须带上它跑在哪棵树上」）：基数通起于 `c607633`
+（格 23 那一笔）的**干净树**，测量中途只动 markdown（`README.md` / `CLAUDE.md` / 本册 /
+`.claude/rules/*` / 交接件），`src/` 与 `tests/` 一字未改。
+
+**它不是另起的独占工作树**（格 21 那通用的是 `eb47173` 的 `/tmp/biz_km_cov_r3g21` 快照）。
+独占要挡的是「改动落在测量中途把 coverage 行表错位并伪造出一笔回归」，而 markdown 不进
+`--cov=src/kb` 的行表——所以对本表前四行，「只动 markdown」与「独占」等价。
+**但这个等价有一个已知缺口，必须写在明处**：本仓有**运行期读 markdown 的用例**
+（`tests/test_parsing_markdown.py` 读 `CLAUDE.md`、`tests/test_progress_index.py` 读本册、
+`tests/test_api_docs.py` 读 `docs/api.md`、`tests/test_frontend_stub_contract.py` 也读它），
+它们在测量中途读到的是**半写的文件**，颜色不可信。故本表最后一行是收尾后对那一族的单独复跑，
+**不是**沿用基数通里它们的色。
+
+| 档 | 命令 | 读数 |
+|---|---|---|
+| lint | `make lint` | 全绿 |
+| type | `make type` | 全绿 |
+| **基数** | `make test-cov` | **1 failed / 7080 passed / 32 skipped / 213 warnings in 313.33s** |
+| 覆盖率 | 同上一通 | **TOTAL 18400 stmts · 405 miss · 98%** |
+| MCP 本族逐文件 | 同上一通的行表 | `api/mcp.py` 25 语句 / 0 miss、`services/mcp/__init__.py` 6/0、`ledger.py` 60/0、`reads.py` 77/0、`wiring.py` 66/0、`services/agent/mcp.py` 115/0 —— **六份全 100%**；`services/mcp/servers.py` 96/**2** → 98%、`stdio.py` 205/**2** → 99% |
+| 读 markdown 的那族复跑 | `uv run pytest -q tests/test_parsing_markdown.py tests/test_progress_index.py tests/test_api_docs.py tests/test_frontend_stub_contract.py` | **118 passed / 2 warnings**（不带 `--cov`，四份文件合跑，5.47s；`5.47s` 不作结论）。另复跑前端一族八份 + `tests/test_static.py` → **241 passed**，与格 23 §6 那通**逐字同数**（本格对 `frontend/**` 零改动，这一致性是反向对账：真动过界面就会变） |
+
+**唯一那发红不是本任务的**：`tests/test_env_example.py::test_the_committed_template_matches_the_generator`，
+摘要里的 diff 就一行 `AGENT_MCP_SERVERS=`——`.env*` 对代理禁写（规矩 22），它等的是用户跑
+`make env-example`。它是本册自格 2 起反复出现的那枚「等用户动作」的红，**不是回归**，登记见 §10 第一条。
+
+**与上一枚基线（格 21 那通，同命令同口径）对账**：`passed 6944 → 7080`（+136）、
+`skipped 32 → 32`、`warnings 189 → 213`（+24）、`TOTAL 18049 → 18400`（+351 语句）、
+`miss 403 → 405`（+2）。三条限定（规矩 24）：**+136 是读数差不是归因**——它横跨格 22 的 D 与
+格 23 的 F 两笔的全部新增用例，逐发对账要重跑中间树，本格不跑；**313.33s 不是常数**，不作判据；
+warnings 两列可比**仅因为**两通都是「`make test-cov` / 带 `--cov` / 全库」，换任一维就换一把尺。
+
+**`+2 miss` 落在哪两行不可从两通相减得出**（格 20 那条教训的现行实例）：格 21 只抄了 TOTAL 加一句
+归因，没抄逐文件行。本通能说的只有两件事——**新落的六份 MCP 件里四份 0 miss**（上表），
+以及 `servers.py` / `stdio.py` 那四格 miss 是**本册之前就在的族**（`stdio.py` 那两格是格 3 登记的
+`close()` 两条 warning 分支未跑）。至于 +2 是否来自 `servers.py` 那两格，**未验**，登记进 §10。
+
+**§4 末那句「登记的口径是『未落』而不是『已覆盖』」在本节兑现**：预告里靶子在 D 格的那三枚（`env_keys` 改回显值、探针锁换成无锁、`unused` 只看前缀不查分隔符）跑在**终树**上。逐发名单如下——「七枚」那个数不在这里复述，它的分解在 §4 与 §4b。
+
+| 枚 | 靶 | 注成哪种坏法 | 实测 |
+|---|---|---|---|
+| M1–M4 | B 段（`api/chat.py` 的 `with` 罩法、`wiring.py` 的收窄） | 见 §4 逐通 | §4：四枚各咬一发，含 M2 那通量具自己的假读数 |
+| M5–M8 | E 段（结构闸） | 见 §4b | §4b：三发各咬一种坏法 |
+| M9 | D 段（`tests/test_api_docs.py` 的 `_CALLS` 两发） | 撤掉两发 | §4c：**只红一发**——另一发因 `_CALLS.items()` 是循环驱动侧，少了行是**少跑**而不是失败 |
+| **M10** | `services/mcp/reads.py` 的 `env_keys=() if env is None else tuple(sorted(env)),` | 键名换成**值**（`env.values()`） | **4 failed / 37 passed**（点名 `tests/test_api_mcp.py` + `tests/test_mcp_reads.py`，合跑 41 格）：`test_env_values_never_appear_in_the_response_text`、`test_env_values_never_leave_the_read_end`、`test_env_keys_are_sorted_while_args_keep_their_order`，加一发**未预判的连带** `test_a_successful_probe_writes_only_the_probe_column` |
+| **M11** | `services/mcp/ledger.py:probe_slot` 的 `slot = self._probe_locks.get(server)` | 每人都拿到**自己那把一次性新锁**（409 消失、404 判存仍在） | **1 failed / 21 passed**（`tests/test_api_mcp.py` 22 格），红在 `test_a_held_probe_slot_is_409_and_costs_nothing`，且**没有挂死** |
+| **M12** | `services/agent/mcp.py:allowlist_row_matches` 的 `row.startswith(mcp_tool_name(server, ""))` | 只比服务名**不比分隔符**（于是 `dem` 认领 `demo_ping`） | **2 failed / 49 passed**（点名 `tests/test_agent_mcp.py` + `tests/test_mcp_reads.py`，合跑 51 格）：`test_a_row_is_claimed_only_by_a_server_whose_full_name_prefix_it_has`、`test_a_row_no_server_claims_is_reported_exactly_once` |
+
+**M10 那发连带红的原因（读了断言才写，不是猜）**：它红在最后一句
+`assert SENTINEL_VALUE not in _rendered(row)`——「口令值不许出现在交出去的任何一格」这条不变量
+在**探针成功那一发**也被整枚渲染串守了一遍。所以那族守卫不是三发而是四发，**三种载体**：
+HTTP 响应文本、读端渲染串、键名排序断言、整枚 row 的渲染。**这一发是本格前未登记的**，
+写在这里是为了让下一位不必重新撞。
+
+**M11 为什么不用「`acquire()` 去掉 blocking 参数」那一版**（量具设计里最该抄的一句）：
+那版会让第二个人**等锁**而不是拿 409，于是承重用例永不返回——那不是「测到了坏法」而是
+「测挂了整通」，读者拿到的是一个 timeout 而不是一个红。**变异要挑跑得完的那一种坏法**，
+且要挑**不产生新假红**的那一种：一次性新锁每人 release 的都是自己那把，不会露出
+release-unlocked 那种与本靶无关的红。
+
+**三枚都跑了两遍**：第一遍用 `/tmp/mut.py`（会话内的临时件），第二遍用落仓件
+`docs/progress/tools/mutation_probe.py` 复验——逐发名单与格数一致（41 / 22 / 51 三组
+`passed + failed` 与点名文件的格数**对得上**），秒数不同（3.04–5.08s 区间，不作结论）。
+`src/` 在复验后 `git status --porcelain src/` 为空。**这笔债因此当场清掉**：
+§4 那一族的量具此前只活在 `/tmp`（本册第三次犯「唯一载体是别人跑不出的 /tmp 件」），
+现在 M10–M12 的靶点、还原自检、格数对账都在仓内；**B / E / D 段那九枚未回收**——
+它们的靶点已随还原失效，件里的抬头注释明写了这一格缺口，属 §10。
+
+### 8. 前向指针的一次完整生命周期：从写下到落地（`docs/api.md` 的那句降级码散文）
+
+A + C 那笔在 `docs/api.md` 的 agent 档降级码散文里写了一句「逐台成因要回看
+`GET /v1/mcp/servers` 的 `verdict`」——**当时那枚端点不存在**。§2 末把它登记成
+「一句有指向而指针暂时落空的话」，现在它落地了，生命周期可以整条抄下来：
+
+- **写下时**（A + C）：指针指向一个只有 `docs/api.md` 里没小节、`src/` 里没端点的锚。
+  它没有骗人，因为句子是将来时且登记在 §2；但**它不红**——`tests/test_api_docs.py`
+  对拍的是「文档里的小节 ↔ 运行时路由树」，而一个还没写出的锚点
+  既不是小节也不是路由，**任何闸都不读它**。
+- **兑现时**（D）：`### GET /v1/mcp/servers` 小节进文档、两枚端点进路由树。
+- **现量（同树同日同命令）**：`grep -c "GET /v1/mcp/servers" docs/api.md` → **5**、
+  `grep -c '^### GET /v1/mcp/servers' docs/api.md` → **1**。
+  五个命中里一处是小节锚、一处是文首「已交付」清单、一处是 §3 那句口径指路、
+  **一处就是当年那句前向散文**、余一处在 probe 小节的互指里。
+- **口径由此定的不是「不要写前向指针」，而是两件事**：
+  ① 前向指针**必须**当场登记（写进台账的某一节），因为它没有任何机器信号——
+  不登记的后果不是红，是下一位把那句当成既成事实去查一个不存在的端点；
+  ② 兑现时要**回来改写成现在时**，否则文档里同时躺着「将要有的」与「已经有的」两种措辞而读者分不出。
+  本批第②件**未做**：那句散文今天仍写成「要回看」，与它下面一句「见该小节」矛盾。
+  登记为 §10 的第一条，属一句话的改动，不在本格射程（改 `docs/api.md` 要连同
+  `tests/test_api_docs.py` 的错误码 AST 对拍一起重跑）。
+
+**同族另一例（已在 D 段当场处理）**：§4c 那张七件表的第 3 行——「本轮未交付」那条改口
+**经现量没有对象**（`awk '/^## 本轮未交付/{f=1;next} /^## /{f=0}' docs/api.md | grep -ic mcp` → **0**，
+而锚本身 `grep -c '^## 本轮未交付' docs/api.md` → **1**）。那一格选择**不为了让清单好看而先写一行再划掉它**，
+与本节这条正好是一枚硬币的两面：**清单里没有的项，要么是漏了要么是不该有，必须量出来才能分清**。
+
+**§8 的自查（G 格重读本节时发现，就地改口而不是删）**：本节末那句「本批第②件**未做**：那句散文
+今天仍写成『要回看』」——**那三个字的引述在仓内零命中**。判据两条：
+`git log -S"要回看" --oneline -- docs/api.md` → **空**；而现文逐字是
+「在 `GET /v1/mcp/servers` 的 `verdict`——那才是「哪台、哪一行没生效」的答案本体（见该小节）」，
+**`154eb7a` 写下当天就是现在时**，`e481bf6`（D 段）只是把那两枚小节补出来让指针落活。
+所以第②件不是「还欠一句话」，是**我对一句已完成改口的误记**，本格无需再动 `docs/api.md`
+（复扫 `grep -n "回看" docs/api.md` → 只剩一处与 MCP 无关的合规回看散文）。
+
+**这条比它原本要说的那件事更该抄下来**：本节讲的是「前向指针没有机器信号」，而我自己在这里犯的
+是**凭记忆引述别处的原话**。引述要贴 grep 结果而不是复述——否则下一位会去找一句并不存在的句子，
+并把它当成上一位留下的暗账。**规矩 25「写计数债必须同时写判据命令」的同族是「写引述债也要同时写
+判据命令」**，本册第一次把这条用在自己写的节上。
+
+### 9. rules 回填：三份新片**全是手工件**，以及为什么只能手工
+
+| 件 | 字节（`wc -c` 现量） | `paths:` | 收的是哪族 |
+|---|---|---|---|
+| `.claude/rules/http-entry-30.md` | 5554 | `src/kb/api/mcp.py`、`src/kb/services/mcp/ledger.py`、`tests/test_api_mcp.py` | **端点侧 + 交出去的形状**：配额表没加键、`envelope.ts` 一字不改而由 meta 闸反向守、M9 只红一发、第八枚闸的集合关系（带现量命令）、闸排在建会话与任何账读之前、列表一次都不起子进程、连不上是 200、`never_probed` 非账里成员（规矩 11 在本面不可达而窄读换理由仍成立）、`env` 只交键名 |
+| `.claude/rules/http-entry-31.md` | 3509 | `src/kb/services/mcp/reads.py`、`src/kb/api/mcp.py`、`tests/test_mcp_reads.py` | **拼账的口径**：两栏不许合并、`unused` 只在 `connected` 时是证据而 `discovered` 仍交 0、`unassigned_rows` 与测没测过无关、归属只走 `allowlist_row_matches`（分隔符承重）、进程级事实不是租户事实、「加一枚端点的连带必改七件」在本族有一件**没有对象** |
+| `.claude/rules/web-09.md` | 4962 | `frontend/src/dev/*.ts`、`frontend/src/api/mcp.ts`、`frontend/src/features/mcp/**`、`tests/test_frontend_stub_contract.py` | **替身层的三件新事实**：先修闸再拆文件（glob + 下限名单 + 两枚对照）、嵌套表盲区有了有名有姓的实例、DEV 演不到的三档逐样给理由、拆文件逼出的反向 import 与 `McpServerRow` 只声明一份 |
+
+母桩各加一行索引：`wc -c .claude/rules/http-entry.md` → **16115**、`web.md` → **5388**。
+另外 `web-01.md` 那句「现量五枚」改成判据（`ls frontend/src/dev/*.ts | wc -l`）并同步母桩字节列。
+
+**为什么是手写而不是重跑工具——这句是本节对下一位最有用的一条**：分片工具
+`.claude/tools/context_rules_split.py` 的 `MIN_SPLIT=18000`，而两份母桩在 2026-12-22 那次分片后
+**已经远低于**它（16115 / 5388）。所以「新增一条口径」在现行工具上是 **no-op**：
+它既不建片，也不动索引。**结论：分片之后的新口径只能手写片 + 手改母桩索引行**，
+而手工片的代价必须写在片首——下次真有人重跑分片，30 / 31 / 09 **不会被工具重建**。
+编号是接续号（29 / 08 为止是自动片的最后一枚），三片的抬头各自点名了这件事。
+
+**索引行里的小节名必须与片内标题逐字一致**：`docs/progress/tools/rules-slim/` 那三件
+（`pointer_check.py` / `heading_check.py` / `noloss_check.py`）的解析点是**母文件**，
+而别处按小节名引用本模块的指针也走母文件——分岔了就是一条指空的指针且不红。
+
+**`paths:` 里多塞一枚承重文件不是「更保险」，是有价格量的**（现量一次，含改前改后）：
+`http-entry-30.md` 初版把 `src/kb/services/acl/guards.py` 写进 `paths:`，
+`.claude/tools/context_rules_check.py` 的「改 `guards.py`（角色闸）」那一档从
+**48700 字节涨到 54290**（+5590，正好一整片）；摘掉该 glob 后回到 **48700**。
+所以「谁改角色闸该读到第八枚闸」这句话，今天的载体是 `rules/acl.md` 族的互指与本片抬头，
+**不是 glob**——多一条 glob 是让**每一次**改 guards 都多注入一整片，而不是多一个读者。
+同树同命令的其余读数：**死 glob 0 / 总件数 149**；
+`改 src/kb/services/mcp/wiring.py（MCP 接线）` → **15963 字节 / 3 份**（`agent-07`、`agent`、`indexing-01`）。
+**最后一枚是一句要说清的射程**：MCP 两片都**不覆盖** `wiring.py`——接线那半族的口径在
+`rules/agent.md`（桥、五道闸、审计），管理端口径在 http-entry 族，按文件分派是刻意的；
+代价是改接线那个人不会自动读到「连不上是 200」那两条。
+
+**§5 第 16 条那条在册在本格兑现**（「其余册的分片是否也带走了它自带的判据命令」未逐册复扫）：
+判据落成 `docs/progress/tools/rules-slim/mother_file_scan.py`，两种模式**都要跑**——
+严（反引号内以命令头起头 **且** 指向被分片母文件）命中 **0 / 133 份分片册**；
+宽（反引号内提到母文件，不筛命令头）命中 **30**。
+**宽的 30 是严的 0 的正对照**：它证明匹配器不是瞎的，那 30 处全是散文互指（指向母文件是对的，
+小节名逐字留在母桩索引里，见上）。
+**本件首跑量到一次自打，值得与 §4 那族并列**：仓根写成 `parents[3]`（= `docs/`）时它回的是
+「命中 **0** / 扫描 **0** 份」——命中列与「真的干净」逐字同形，**只有 `total` 那一列泄露了**。
+这是本册「判据自己写歪」的又一次现场，修法不是重跑一个数，而是把「别只看命中数」写进件里。
+
+### 10. 交出去的东西，与仍开着的（G 格末）
+
+**一句话交出去**：任务 6 的 A / C / B / E / D / F 六格到此**文档闭环完成**——口径住在
+`src/` 的模块 docstring 与三份新 rules 片里，对外契约住在 `docs/api.md` 的两小节里，
+读数住在格 22 §1–§10 与格 23 §0–§8 里，`CLAUDE.md` 与 `README.md` 的**面数**与**格数**改到与代码一致。
+
+**改口的落点（逐件点名，各带复扫判据）**：
+
+| 处 | 改了什么 | 复扫判据 |
+|---|---|---|
+| `CLAUDE.md` | 面数八→九并限定「`docs/demo/` 只覆盖前八面」、加「第九面在格 23」那行、把「两条易读错」补成**三条**并点名「任务 6 占两格而不是一格」、一句话记法补任务 6 的交付层（只到替身级与真 stdio 子进程档） | `grep -c "第九面" CLAUDE.md` |
+| `README.md` 演示节 | 小节名「八个面」→「九个面，而截图只覆盖前八面」；表里补第九面那一行且图注写「（无图）」并给理由（**拍它等于凭空造一张不存在的图**）；文内两处指向该表的锚同步 | `grep -n "八个面" README.md` → **0** |
+| `README.md` 交付表 | 面数改九、加「那份读数按八面计，第九面同档而零张图」、指针列补第九面在格 23 | `grep -c "九面 + 同源静态挂载" README.md` |
+| `README.md` 概览表 | 「Vue 八面」→「九面」；stale 的「到 2026-12-21 已交到格 10（判据 … → 10）」改成「到 2026-12-22 已交到格 23」并**摘掉那个会自己变旧的 `→ 10`**（只留判据命令本身）；补格 11~23 的任务归属一句话 | `grep -c "^## 格" docs/progress/p8-round3.md` |
+| `README.md` 技术栈 + 目录树 | 「只到进程级且**零生产调用方**」从这两处删除——它是格 3 的当时读数，被格 22 整句否证，而此前**只在 `docs/api.md` 改过口**；改成「自 2026-12-22 起有了生产调用方」+ 现量命令 + 「四样仍零实现」；概览里那句补「**当时**」 | `grep -rn "零生产调用方" README.md docs/api.md` → **2 处，均为改口叙述本身**（概览那行带「**当时**」，`docs/api.md` 那句写的是「从格 22 起作废」） |
+| `docs/handoff/2026-12-22-在册未收口项.md` | 「界面只到替身级」末尾补 F 两件（第 9 面同档 + 嵌套盲区实例 + 应答扫描 glob 化的连带）；MCP 节第 ② 条改成「第 9 面已接线并编进产物，而真进程栈与真浏览器两档零读数；DEV 演不到的是 404 / 403 / 空声明」 | 文件内按小节名点 |
+
+**这一族最该抄的一句**：那句「零生产调用方」在 `docs/api.md` 已当场改口（D 段），
+却在 `README.md` 里躺着**两处**没人动。扫它的办法是按**断言的措辞**扫全仓而不是按
+**本轮改动的关键词**扫——`grep -rn "零生产调用方" README.md docs .claude CLAUDE.md` 一次就全暴露。
+§5 第 13 条讲的正是这件事，**这是它的第二次落地，且第一次是我自己在 D 段写下那条纪律又没执行**。
+
+**仍开着的（未验与在册，逐条带归属）**：
+
+1. `make env-example` 未跑 ⇒ 基数通唯一那发红（规矩 22 的用户动作，`AGENT_MCP_SERVERS=` 一行）。
+2. 真实第三方 server / 鉴权 / `tools/list_changed` / `streamable_http` 四样零实现。
+   「只到进程级」从今天起**只修饰传输**，不再修饰接线与管理端——把它当整族的现况读会读成假话。
+3. 第 9 面的**真浏览器**与**真进程栈**（`*_server.py` 那一族）两档零读数；演示资产属 **H 格**。
+4. `tests/test_frontend_stub_values.py` 仍按单文件名点 `dev/fixtures.ts`（`web-09.md` 已登记为在册未做）。
+5. `mcpTurn` 那八格的穷尽性只由 `vue-tsc` 兜，而它既不在 `make test` 也不在 CI ⇒
+   完整说法是「**有人跑过前端构建**才红」。
+6. `+2 miss` 的逐行归因未做（要么重跑上一棵基线树，要么读 annot）；`servers.py` 那两格 miss
+   落在哪两行**未逐行核**——别把「四份新件 0 miss」读成「本族欠款已清」。
+7. **基数通不是独占工作树**：读 markdown 那族用例的颜色由 §7 末行那通单独复跑交代，
+   不沿用基数通里的色（口径全在 §7 首段）。
+8. **九枚变异靶点未回收**（M1–M4 属 B、M5–M8 属 E、M9 属 D）：它们跑完即还原，
+   靶点没落进 `docs/progress/tools/mutation_probe.py`。回收要逐枚重新对锚，属下一格；
+   件里的 `CASES` 抬头注释已明写这一格缺口，**别让下一位以为那三枚就是全部**。
+9. `resume/` 七份文书仍在公开远端主干（§5 第 17 条）：是否撤出版本控制、是否轮换那枚现役凭据
+   **属用户裁定**，本段不代决。
+10. **面数那枚数没有任何闸读**（`rules/web.md` 判据 4 的在册话原样成立）：本次「九面」的改口
+    全靠人跑上面那几条 grep，漏一处不会有任何测试变红——这正是 §10 要把落点逐件列出的原因。
+
+**收尾复扫（规矩 25 三形状，跑在本笔全部改动上）**：本笔动 12 份文件（7 改 5 新）。
+`.py:NN` / `.md:NN` / 裸 `:NNN` 三形状在 `CLAUDE.md`、交接件、`web.md` 母桩与三份新片、
+两份新工具件上**全 0**；`README.md` 的裸冒号 18 处**逐条读下来无一是行号指针**（17 处是端口与 URL，1 处是读数散文里的 `latency_ms:2108` 键值对），
+本册的 `.py:NN` 4 处全是「关于行号的行号」或命令输出原文（`migrations/env.py:24` 作为**被改掉的坏例子**
+出现两次、`/tmp/lintcheck/a.py:422:101` 是 ruff 摘要照抄两次），**没有一处是本格写下的指针**。
+
+**两份新工具件在门禁射程外**（判据 `grep -n "lint:" -A1 Makefile` → `ruff check src tests`），
+`docs/**` 既不被 lint 也不被 type。本格仍把它们整成 `ruff check` + `ruff format --check` 双绿——
+理由是它们是**要被人跑**的件，而不是散文；代价也点名：这份整洁没有任何闸守，
+下一次有人改歪 `docs/progress/tools/` 不会红。
 ## 格 23 · 任务 6 的 F：把管理端五问画到第 9 面上，代价是量到「替身越 800 行要拆，而拆的那一刀会切断闸的射程」（2026-12-22，`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线）
 
 ### 0. 立项与射程
