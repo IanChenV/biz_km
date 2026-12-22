@@ -38,9 +38,11 @@ InnoDB**（跨连接的提交与回滚、`detail` 的嵌套 JSON 列、`actor_id
    替身级那一格是 AST 数 commit 调用点（`tests/test_app.py::_COMMIT_QUOTA`），证的是「只有一处」；
    这一格证「那一处对两条链都真的落住了」。
 7. **同会话纯指代追问的对照**：有历史与无历史两发各取一次读数（工具跳数 / 引用 / tokens / 墙钟 /
-   答案里出没出现只有上一轮才锚得到的那个词），并断确定性的那三格（发 delta、`meta.chain`、
-   序号 0..3）。对照表**不判**：接线前两发**逐字同形**（零跳、零引用、等长拒答话术），
-   接线后差额又不可归因——`kb_search` 发几次本身就改引用数与 tokens。于是「引用差」在两头
+   答案里出没出现只有上一轮才锚得到的那个词），并断确定性的那三格（帧形按拒答与否分派、
+   `meta.chain`、序号 0..3）。对照表**不判**：接线前两发**逐字同形**（零跳、零引用、等长拒答话术，
+   2026-12-21 的 RED 读数），接线后两发已分岔（2026-12-22 现量：续发 1 跳 / 5 引用 / 含锚点词，
+   冷发 0 跳 / 0 引用 / 落 `no_relevant_sources`）——但它仍**不进断言**，因为差额同时可由
+   「这一发模型多调了几次 `kb_search`」解释。于是「引用差」在两头
    都不是「历史进没进 wire」的判据。那件事由替身级钉（那里模型是脚本），见下面那句量具限制。
 
 **对比读数**（验收要的那一格）在第 1 格末尾、第 7 格**断言之前**由 `sp.report` 交回：
@@ -772,7 +774,9 @@ def test_a_followup_that_only_makes_sense_with_the_prior_turn_streams(
 
     **断言只落在确定性的那三格**，因为真模型不是常量：
 
-    - agent 档**发 delta**（接线缺席时这一格就是本轮要修的坏行为本身——用户盯着整段生成时间的空白）；
+    - agent 档**按两分支发帧**：非拒答那几发必须 ≥1 枚 delta（接线缺席时这一格就是本轮要修的坏
+      行为本身——用户盯着整段生成时间的空白），拒答那一发恒 `meta → done`（第 5 格那条口径，
+      **不跟着翻向**）；
     - `meta.chain` 报 `agent`，且**冷发与续发同值**——它是服务端事实而不是请求回显；
     - 序号照走 0..3 且两问同会话（历史进了图不许动提交点，那是第 6 格已钉的那一处）。
 
@@ -819,10 +823,19 @@ def test_a_followup_that_only_makes_sense_with_the_prior_turn_streams(
 
     assert follow.session_id == first.session_id, "续聊换了会话，对照的自变量就不再是历史"
     assert cold.session_id != first.session_id, "冷发撞进了同一个会话，它就不再是「无历史」那一档"
+    # 帧形按**两分支**钉而不是点名哪一发：拒答那一支恒 `meta → done` 是两条链共同的口径（第 5 格
+    # 那条）——发射点在 `generation/complete.py:_generate` 的流式循环里，而拒答走 `settled()`
+    # 压根不进那个循环。2026-12-21 的翻向把「≥1 枚 delta」无条件套到三发上，等于**把第 5 格自己
+    # 写的漏在了第 7 格里**，真栈复跑当场红在冷发（读数见台账 格 16 §1）。写成按 `refusal_reason`
+    # 分派而不是点名 `cold`：冷发哪天不拒答了，它就必须照非拒答那一档发 delta，判据不许静默消失。
     for run in (first, follow, cold):
         assert run.chain == CHAT_MODE_AGENT, f"`meta` 帧没交出链路事实：{run.chain!r}"
-        assert run.names.count("delta") >= 1 and run.names[-1] == "done", run.names
+        assert run.names[-1] == "done", run.names
         assert "error" not in run.names, run.names
+        if run.done["refusal_reason"] is not None:
+            assert run.names == ("meta", "done"), f"拒答那一支今天发了 delta：{run.names}"
+        else:
+            assert run.names.count("delta") >= 1, f"非拒答的 agent 那一发没发 delta：{run.names}"
     assert first.done["ordinal"] == 1 and follow.done["ordinal"] == 3, (
         f"两问同档续聊的序号不是 1 / 3：{first.done['ordinal']} / {follow.done['ordinal']}"
     )
