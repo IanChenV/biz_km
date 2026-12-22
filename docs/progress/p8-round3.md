@@ -3559,9 +3559,10 @@ A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半
 | `ed98d6c` | B：`services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 + `agent/tool.py` 的协议收窄，连同本格 §3–§5 | 已落 |
 | `3858b68` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 已落（那一行的「本笔」在 D 通里已过期，就地换成 SHA——**它是一格会自己变旧的表格**，`rules/http-entry.md` 那句「清单没有闸读」在本格第二次现量，落点见 §4c 那张七件表的第 3 行与 §5 第 13 / 16 条） |
 | `e481bf6` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条（**第 17 条不在那笔里**，它属下面那行） | 已落（`e481bf6`） |
-| `ce9c0f9` → 本 `revert:` | 一笔格外的 `chore:` 加它的改口：前者给 `.gitignore` 加了 `resume/` 一行并在提交信息里写了一条**未跑过的实测**，后者删掉那行并把两层错登记进 §5 第 17 条 | 已落 → 本笔（`ce9c0f9` 未被 amend，错留在历史里） |
+| `ce9c0f9` → 本 `revert:` | 一笔格外的 `chore:` 加它的改口：前者给 `.gitignore` 加了 `resume/` 一行并在提交信息里写了一条**未跑过的实测**，后者删掉那行并把两层错登记进 §5 第 17 条 | 已落 → `f823a4a`（`ce9c0f9` 未被 amend，错留在历史里） |
 | F | 第 9 面 Vue（`features/mcp/` 四件 + `api/mcp.ts` + 替身三件 + 四处接线），连同下面**格 23** 的 §0–§8 | `c607633`（本表的「本笔」是一格会自己变旧的列——D 通之后 F 已落，故就地换成 SHA，不 amend 历史） |
-| G | 本格 §6–§10（§7 的门禁读数、§9 的 rules 回填、§10 的改口落点都在本格补）：rules 三份**手工**片（`http-entry-30/31` + `web-09`）、`CLAUDE.md` 与 `README.md` 改口、`make test-cov` 基数通 | 本笔 |
+| G | 本格 §6–§10（§7 的门禁读数、§9 的 rules 回填、§10 的改口落点都在本格补）：rules 三份**手工**片（`http-entry-30/31` + `web-09`）、`CLAUDE.md` 与 `README.md` 改口、`make test-cov` 基数通 | `2386972`（同上一行，就地换 SHA） |
+| H | **格 24**：第 9 面的真浏览器那一档——四张 PNG 入 `docs/demo/`、`McpServersPage.vue` 的列宽、五份活文档改口、`.env.example` 那发已知红的收口 | `004d9f5` |
 
 **次序是裁决不是巧合**：A + C 先落，是因为 B 的 RED 需要两个前提——`mcp_turn` 要往一枚**已经存在**的账上
 写 verdict，而「server 挂掉时 `degraded_codes` 含新码」那条锚要求码先在枚举与两张前端镜像表里在场。
@@ -4450,6 +4451,8 @@ A + C 那笔在 `docs/api.md` 的 agent 档降级码散文里写了一句「逐�
 
 - **真浏览器那一档零读数**：本格只到替身级 + 构建级。八面当初是「人看一眼」的十一张截图换来的
   读数（`docs/demo/`），第 9 面同档欠着 → 归 **H 格**（演示资产写入 README）。
+  （**H 格同日即交，见 格 24**：四张图入 `docs/demo/`，十五张 / 九面齐。这一条保留而不删，
+  因为它记的是「F 通只到替身级 + 构建级」那个射程，而那句话到今天仍成立。）
 - **真栈那一档零读数**：`IDENTITY_SOURCE=session` 下的 403 两支、并发两发的真 409、
   真 `AGENT_MCP_SERVERS` 下的空声明，全部未跑。
 - **面数没改口**：`CLAUDE.md` 现状段仍写「八面已交付到替身级」，`README.md` 的面表同。
