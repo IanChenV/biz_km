@@ -262,7 +262,8 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     `rg -g '!...'` 一族，两者不等价要按工具写）。**读数与子代理不回灌上下文**：子代理只回结论 +
     三种指针（按规矩 25），超过 ~200 行的读数先落盘再引。**钩子不是闸**：机器级八枚全 warn-only，
     且「有钩子」不等于「有信号」——2026-12-22 现量一枚对必错文件返回 0 字节静默绿的件，
-    改法与四档牙齿读数在 `docs/progress/context-optimization-2026-12-22.md`「§8 L4：纪律件与钩子」。
+    改法与四档牙齿读数在 `docs/progress/context-optimization-2026-12-22.md`「§8 L4：纪律件与钩子」，
+    本轮前后的体积对照与未验清单在 `docs/CONTEXT_OPTIMIZATION_REPORT.md`。
 
 ## 现状
 **当前轮：P8 第三轮（进行中，2026-12-20 开册）**，台账在 `docs/progress/p8-round3.md`。
