@@ -31,6 +31,8 @@
 
 import type { ApiError } from '../src/api/envelope';
 import type { ChatMode } from '../src/api/enums';
+import { CHAT_MODES } from '../src/api/enums';
+import { chatModeLabel } from '../src/shared/labels';
 import type { DoneFrame, MetaFrame, StreamErrorFrame } from '../src/sse/frameParser';
 
 /** 一轮读流的全部读数（界面拿到的就是这些，别的东西在界面上不存在）。 */
@@ -88,7 +90,7 @@ function installDomShim(): void {
 
 installDomShim();
 
-const { setDevStreamFetch, streamChat } = await import('../src/sse/chatStream');
+const { setDevStreamFetch, streamChat, SSE_MEDIA_TYPE } = await import('../src/sse/chatStream');
 const { devStreamFetch } = await import('../src/dev/streamFixtures');
 setDevStreamFetch(devStreamFetch);
 
@@ -369,6 +371,84 @@ check(
   '卸载缝之后不再由替身应答',
   unloaded.deltas.length === 0 && unloaded.meta === null && unloaded.transportError?.code === 'network_error',
   `code=${unloaded.transportError?.code ?? '无'} status=${unloaded.transportError?.status ?? 'n/a'}`,
+);
+
+// --- 8. 服务端回一枚界面**认不出**的链路值：原样交回而不折档 ---
+
+// 立项理由：`rules/web.md` 第 9 格那条纪律（认不出的枚举值原样显示，不许折进最近的一档）
+// 此前在流式这一族**一个载体都没有**——译名表 `CHAT_MODE_LABELS` 声明成
+// `Readonly<Record<string, string>>`，少一档 / 多一档 / 键名打错，`vue-tsc` 与 `vite build`
+// 双双绿，而 `render()` 的宽进兜底会把它们全演成「原样显示」。「原样显示」是一句**行为主张**，
+// 读源文本的闸证不了它，只有把一帧 `chain: 'hybrid'` 真喂进生产读流才证得到。
+// 这一发钉的是三件事：分帧器不收窄（`MetaFrame.chain` 标 `string` 而非 `ChatMode`）、
+// 译名函数对认不出的值交回原串、控件值域仍只两档（认得出≠选得出，两件事不许并成一格）。
+const foreign = fresh();
+const foreignQuestion = '替身：服务端回了一枚没登记的档位';
+setDevStreamFetch(async (): Promise<Response> => {
+  const meta = {
+    session_id: 91,
+    message_id: 402,
+    model: 'qwen3.8-flash',
+    acl_version: 1,
+    chain: 'hybrid',
+  };
+  const wire =
+    `event: meta\ndata: ${JSON.stringify(meta)}\n\n` +
+    `event: delta\ndata: ${JSON.stringify({ text: foreignQuestion.slice(0, 4) })}\n\n` +
+    `event: delta\ndata: ${JSON.stringify({ text: foreignQuestion.slice(4) })}\n\n`;
+  return new Response(new Blob([wire]).stream(), {
+    status: 200,
+    headers: { 'Content-Type': SSE_MEDIA_TYPE },
+  });
+});
+const foreignHandle = streamChat(
+  { question: foreignQuestion, sessionId: null, kbIds: null, mode: 'agent' },
+  sink(foreign),
+);
+await foreignHandle.settled;
+// 交回缝，免得这一发的世界漏进后面任何一发。
+setDevStreamFetch(devStreamFetch);
+check(
+  '认不出的 `chain` 原样交回分帧器（不折档、不丢帧）',
+  foreign.meta?.chain === 'hybrid' && foreign.deltas.length === 2,
+  `meta.chain=${foreign.meta?.chain ?? '缺席'}，delta ${foreign.deltas.length} 块，` +
+    `终帧在场=${foreign.done !== null}`,
+);
+// **这一发原本要钉的主张是假的，而它是本通自己写下又当场否证的**（同 格 13 那一课：
+// 「读到没有用例覆盖」不等于「读到静默通路」）。我先按「缺终帧会被演成答完了」立项，
+// 跑出来是「零异常」——真因不是漏判，而是 `frameParser.ts:finish` 早已
+// `throw SseStreamViolation('流结束但没有终帧…')`，`chatStream.ts` 把它收成
+// `stream_protocol_error`。所以**这一族缺的从来不是判定，是载体**：
+// 读源文本的闸只把 `stream_protocol_error` 记进码表，没有任何一件东西跑过这一支。
+// 于是断言翻向，钉三样：它**出声**、出声在 **transportError 而不是 anomaly**（两支话术与
+// 处置人不同，并成一支就丢了「该查上游还是该查我方拼装」）、且**半截正文不被撤掉**。
+check(
+  '缺终帧出声：走 transportError 且错误码是前端自造的帧序列违例',
+  foreign.transportError?.code === 'stream_protocol_error' &&
+    (foreign.transportError?.message ?? '').includes('终帧'),
+  `code=${foreign.transportError?.code ?? '无'} message=${foreign.transportError?.message ?? '无'}`,
+);
+check(
+  '缺终帧那一轮正文仍在而不被整段撤掉',
+  foreign.deltas.join('').length > 0 && foreign.meta !== null,
+  `已渲染 ${foreign.deltas.join('').length} 字，meta=${foreign.meta !== null}`,
+);
+// 反向钉分派：缺终帧**不进** anomalies。它今天不进，而这条不钉的话，
+// 下一次有人把违例改判成「软提醒」就会同时改掉界面话术而零红。
+check(
+  '缺终帧走的是硬失败而不是软提醒（分派只有一支）',
+  foreign.anomalies.length === 0,
+  `anomalies=${JSON.stringify(foreign.anomalies)}`,
+);
+check(
+  '译名函数对认不出的值交回原串，对空串交回空值话术',
+  chatModeLabel('hybrid') === 'hybrid' && chatModeLabel('') === '（空值）',
+  `hybrid -> ${chatModeLabel('hybrid')}；空串 -> ${chatModeLabel('')}`,
+);
+check(
+  '控件值域仍只两档：认得出不等于选得出',
+  CHAT_MODES.length === 2 && !(CHAT_MODES as readonly string[]).includes('hybrid'),
+  `CHAT_MODES=${CHAT_MODES.join('/')}，hybrid 在值域内=${(CHAT_MODES as readonly string[]).includes('hybrid')}`,
 );
 
 console.log(notes.join('\n'));
