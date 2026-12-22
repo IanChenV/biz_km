@@ -975,6 +975,15 @@ curl -sN -X POST localhost:8000/v1/chat/stream \
 `facts_truncated`（事实段在**工具侧**被 `agent_facts_max_chars` 截过）、
 `facts_dropped`（事实段在 **prompt 预算**下被挤掉——与上一条是两个闸、两个旋钮，合成一档等于
 告诉运维「有个地方被截了，你自己猜哪个」）、
+`mcp_server_unavailable`（本轮配置里声明的某台 MCP server 没交回工具——连不上，或连上了而那一台
+的转换没过注册期闸门。**不含**「连上了而 allowlist 一枚都没放行」：那是运维自己那行的效果，
+不是一次降级，它的答案在 `unused` 那一格）。它与 `tool_unavailable` **不同轴因此不合并**：后者说「有一枚工具被
+调了而没成」，能在工具账里翻到那一行；这一档说「那一跳根本没发生」——模型连「有这枚工具」都不知道，
+于是 `agent_mcp_allowed_tools` 里以它开头的那几行**全部空转**，而库里一行工具账都不会有。
+处置人也换一个：`tool_unavailable` 查网关，这一档查 `agent_mcp_servers` 与那台进程还活着吗。
+**它是本轮唯一一枚「由装配产生、不由模型产生」的降级码**——固定管线没有 MCP 这一步，
+所以在 `mode="fixed"` 的响应里出现它就是 bug。逐台的成因（连不上 / 被闸拒 / 从没测过）不在这个字段里，
+在 `GET /v1/mcp/servers` 的 `verdict`——那才是「哪台、哪一行没生效」的答案本体（见该小节））、
 `kb_no_hits`（`kb_search` 一次查询零命中——索引好好的，是内容对不上）、
 `kb_citations_dropped`（召回了但引用回查把每一条都摘掉——索引与库不一致的形状）。
 后两档与 `no_relevant_sources` / `all_citations_dropped` **同字不同列**：那两个是整条答案的裁决

@@ -172,6 +172,17 @@ class Settings(BaseSettings):
     # `["crm_search"]` 而不是 `crm_search`——一个「照别的清单格式写就静默不生效」的格式陷阱。
     # 空串 = **一个都不接**（默认全拒，`agent/mcp.py` 口径 1）；拆分与 strip 归 wiring。
     agent_mcp_allowed_tools: str = ""
+    # 要接哪几台 MCP server：**JSON 数组串**，每项
+    # `{"server": "crm", "command": "python", "args": [...], "env": {...}, "cwd": "/srv"}`。
+    # 与上面那行同样是 `str` 而不是 `list[...]`，理由同族但更硬：复杂类型会让 pydantic-settings
+    # 走 `json.loads`，于是「照别的清单格式写」直接变成一个解析错误而不是一次可点名的漏配。
+    # **解析不在这里做**（`services/mcp/servers.py` 是唯一住所，`main.create_app` 是唯一调用点）：
+    # `core/` 不得 import `services/`，而坏配置必须让进程起不来而不是活到问答里才失败（规矩 23）。
+    # 空串 = 一台都不接 = 零子进程，与默认全拒同侧。
+    # 名字不含 `SECRET_MARKERS` 任一枚（`tools/env_example.py` 按子串命中）：默认值是空串，
+    # 所以「被当成凭据清空」与「保留默认值」在这一格上恰好同形——**但这不是它可以叫 `servers`
+    # 的理由**，而是因为它的默认值本来就没什么可清。真值只出现在部署机的 `.env` 里，永不入库。
+    agent_mcp_servers: str = ""
 
     # --- 身份来源：谁是「这个人是谁」的唯一决定者 ---
     # 默认 `disabled` 是**安全默认**而不是占位：开成 `trusted_headers` 等价于把身份交给网络边界

@@ -149,7 +149,7 @@ def test_refusal_codes_do_not_collide_with_the_other_two_code_sets() -> None:
     assert generation & (degraded | dropped) == set()
     assert refusal & generation == set()
     # 反向对照：四套码都非空，否则上面三条断言会因空集而恒真
-    assert len(refusal) == 6 and len(generation) == 16 and degraded and dropped
+    assert len(refusal) == 6 and len(generation) == 17 and degraded and dropped
 
 
 def test_the_generation_code_roster_is_an_explicit_list() -> None:
@@ -183,6 +183,14 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
     「一次挂起」与「一次报错」折成同一条曲线，而这两件事的修复动作毫无交集。
     `steps_exhausted` 是第三个近邻也不并进来——那一格是我们自己收尾的，旋钮在
     `agent_max_tool_calls`（`nodes.py` 的 `_TOOL_CODES` 那节写的正是这条分界）。
+
+    `mcp_server_unavailable`（P8 第三轮 任务 6）是**第四个近邻，同样不并进来**，而且它和上面三枚
+    不同轴：那三枚说的都是「某一跳的结果」，这一枚说的是「那一跳根本没发生」——
+    配置里声明了这台 server 而它没连上，于是 `AGENT_MCP_ALLOWED_TOOLS` 里以它开头的那 N 行
+    **全部空转**，模型连「有这枚工具」都不知道，因此永远不会产 `tool_unavailable`。
+    处置人也换一个：`tool_unavailable` 查网关，这一枚查 `AGENT_MCP_SERVERS` 与那台进程还活着吗。
+    顶替成 `tool_unavailable` 的代价是把「压根没接上」画进「接上了但上游报错」那条曲线，
+    而后者是运维唯一还能从工具账里翻页核对的码（`rules/agent.md`「两闸两码」同一族）。
     """
     assert {code.value for code in GenerationCode} == {
         "model_fallback",
@@ -201,6 +209,7 @@ def test_the_generation_code_roster_is_an_explicit_list() -> None:
         "kb_citations_dropped",
         "history_dropped",
         "history_truncated",
+        "mcp_server_unavailable",
     }
 
 

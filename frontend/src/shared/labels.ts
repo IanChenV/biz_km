@@ -99,6 +99,9 @@ const DEGRADED_CODE_LABELS: Readonly<Record<string, string>> = {
   // 后者说「带了一半」，前者该加轮数/预算，后者该改截半额度——处置动作相反。
   history_dropped: '上文一轮都没带入',
   history_truncated: '上文被截了一半',
+  // 与 tool_unavailable 不合并的理由在 `src/kb/services/generation/outcome.py`：
+  // 那说的是「接上了而上游报错」，这说的是「压根没接上」——处置人一个查网关、一个查配置。
+  mcp_server_unavailable: 'MCP 服务未接入',
 };
 
 const SEARCH_DEGRADED_LABELS: Readonly<Record<string, string>> = {

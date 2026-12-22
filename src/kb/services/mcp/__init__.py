@@ -6,6 +6,10 @@
   注册期闸门、远端正文的去毒与限量。它是纯函数层，不 import 任何 MCP 生态的包。
 - **本包管「怎么真的连上」**：子进程、`initialize` 握手、`tools/list`、协程化调用的同步封套、
   会话生命周期与超时。真包 `langchain_mcp_adapters` 的 import **只住在这里**。
+- 本包另外两格是接线的产物而非传输：**`servers.py`** 把 `AGENT_MCP_SERVERS` 那一行配置翻成
+  `StdioServer` 声明（唯一住所，调用点唯一在 `main.create_app`），**`ledger.py`** 是「那台接没接上」
+  这类结论的进程内存放点（每台每来源只留最近一次）。两者都不碰模型通路——
+  下面那句「不住 `llm/`」的理由对它们同样成立。
 
 为什么不是 `services/agent/` 里多一个文件：`tests/test_agent_layering.py` 的放行名单刻意不含
 `langchain_mcp_adapters`（④ 的裁定，那条用例拿它当「不在名单里的第三方」的探针）。把真包 import
@@ -18,6 +22,23 @@
 以及「到点没回」这一事实。
 """
 
+from .ledger import (
+    SOURCE_PROBE,
+    SOURCE_TURN,
+    VERDICT_CONNECTED,
+    VERDICT_GATE_REJECTED,
+    VERDICT_NEVER_PROBED,
+    VERDICT_UNREACHABLE,
+    McpAttempt,
+    McpLedger,
+    McpSource,
+    McpVerdict,
+)
+from .servers import (
+    declared_server_names,
+    parse_agent_mcp_servers,
+    server_named,
+)
 from .stdio import (
     DEFAULT_CALL_TIMEOUT_SECONDS,
     DEFAULT_OPEN_TIMEOUT_SECONDS,
@@ -33,11 +54,24 @@ from .stdio import (
 __all__ = [
     "DEFAULT_CALL_TIMEOUT_SECONDS",
     "DEFAULT_OPEN_TIMEOUT_SECONDS",
+    "SOURCE_PROBE",
+    "SOURCE_TURN",
+    "VERDICT_CONNECTED",
+    "VERDICT_GATE_REJECTED",
+    "VERDICT_NEVER_PROBED",
+    "VERDICT_UNREACHABLE",
+    "McpAttempt",
+    "McpLedger",
     "McpSessionClosedError",
+    "McpSource",
     "McpStaleSessionError",
     "McpStdioSession",
     "McpTransportError",
     "McpUnsupportedContentError",
+    "McpVerdict",
     "StdioServer",
+    "declared_server_names",
     "mcp_stdio_session",
+    "parse_agent_mcp_servers",
+    "server_named",
 ]
