@@ -152,6 +152,12 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
 而 `done` 的 `content` 是完整的（带 `[2]` 角标）。工具那一跳落在审计账里：
 `x-request-id: 658d7949fe74407fa1c53cee5b965992` 就是上面第 11 张图的关联串。
 
+**但那一句从 2026-12-22 起不再覆盖当下**：它是 2026-12-20 那一拍的读数（保留不删，因为它同时
+是第 11 张图的取证），而 agent 档此后被改成逐块流式——真栈七发在 `tests/test_agent_flow_server.py`
+里翻向钉住「拒答以外每一发都有 `delta`」（台账 格 16），真浏览器那一档量到正文长度取值数
+agent 35 / fixed 46（台账 格 18）。所以这一节现在演示的是**答案落定后的形状**，
+不是流式中间态；中间态的载体在 格 18 与 `docs/progress/p8-round3.md` 对应小节。
+
 ### 这一节不证明什么
 
 - **不证明界面在真浏览器之外还对**：截图与录屏都是 headless Chrome 单视口（1440×900 / 1280×800），
@@ -162,8 +168,11 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
   **零口令复杂度检查**（长度那一半有，复杂度没有）。见下面的「安全」一节。
 - **不证明撤销可见性**：撤销语义要在真 Milvus standalone 上才复现得出来（Lite 上复现不出），
   而这一批资产里没有撤销那一格。
-- **agent 档零 `delta` 是现量到的事实，不是设计意图**：固定管线逐 token 流、agent 档整段回，
-  两条通路在流式这一格上**行为不同**。这一句今天只有两发读数撑着，未收口进契约。
+- **「agent 档零 `delta`」是 2026-12-20 的现量读数，2026-12-22 起作废**：当时两条通路在流式这一格上
+  确实行为不同（固定管线逐 token 流、agent 档整段回），而那正是任务 2 立项的三条坏行为之一。
+  现在 agent 档逐块到达，且有真栈断言（`tests/test_agent_flow_server.py`）与真浏览器读数（台账 格 18）
+  两级载体。**但两档的分岔从此只在时刻与元信息格而不在帧形**——`chain` 那一格才是「走了哪条链」的
+  证据，`delta` 的有无已经不是（这条口径在 `rules/web.md`「替身层演的是哪几种档位」一节）。
 - **站外那一格不保证在场**：B 站副本由仓库外的账号托管，封面图与文字链接两发都指向它——
   视频被删、被转码、被地区限制、账号注销，都不会让这里任何测试变红。
   仓内 `docs/demo/walkthrough.mp4` 才是正本，**看演示以它为准**；上面那发封面图只是同一份素材的副本入口。
@@ -263,6 +272,7 @@ curl -sN -b /tmp/kb-jar.txt -X POST localhost:8010/v1/chat/stream \
 | 审计账两枚只读端点（`GET /v1/audit` / `GET /v1/audit/requests/{request_id}`） | 已真跑 | 替身级 HTTP 档（同进程 ASGI + 内存库，75 格）**+ 真 MySQL 8.4 十七发**（不经 HTTP：服务层与 ORM 直调）。立项那条靶子量实了而且**更宽**——`utf8mb4_0900_ai_ci` 的折叠不止打在 `request_id` 的等值过滤上，也打在 `action` 过滤器上；同通另交出规矩 11 与 12 各一条库侧事实 | `docs/progress/p8-round2.md`（格 4-B、格 5-A、格 6） |
 | HTTP 通路的工具级熔断（agent 档问答） | 已交付 | **只到替身级**：三发行为锚（第二发不发 RPC / 按桶生效 / 恢复）+ 六通变异复验，跑在真 `CircuitBreaker` 与替身工具上。**真上游从未把它打跳过一次闸**——那一格属 `*_server.py` 档（前置五样，见台账格 9 §3）。固定管线 `mode="fixed"` 至今不接 | `docs/progress/p8-round3.md`（格 10） |
 | 运维快照读端（`GET /v1/ops/metrics` 五区） | 已真跑 | 替身级 HTTP 档 47 发（发数判据 `uv run pytest tests/test_api_ops_metrics.py --collect-only -q --no-cov` 末行；第⑤区经 HTTP 恒 `instrumented is true` 自 2026-12-21 起，此前那句「恒 false 是裁决」已改口）+ **真 MySQL 8.4 八发**（不经 HTTP：服务层直调）。**验到的是后端读端，界面零格**——没有 `/ops` 页面，也没有通向它的入口。真库那一通交出四条本机读不出的事实（ENUM 列带列级排序规则、分组吃大小写折叠、一次快照锚在角色闸那条窄读上、`for update` 经派生表会静默拿回旧账） | `docs/progress/p8-round2.md`（格 8） |
+| agent 档在产品面上可达且不劣于固定管线 | **已交（2026-12-22，二十格）** | 分三级读：**契约**（`meta` 帧四键 → 五键，新增服务端回的 `chain`）、**界面**（问答面可选档位，元信息格读服务端 `chain` 而不是客户端 `mode`；替身层把两档译成真 SSE 字节）、**真栈**（`tests/test_agent_flow_server.py` 七发在隔离栈真 MySQL + RustFS + Milvus standalone + 真百炼上绿）。§9 的分档对照第一次有读数：首字 TTFB 中位 fixed 1.610s / agent 2.417s，生成段 0.290 / 0.305 持平，工具跳数 0 对 1——**所以「不劣于」只能按分解说，不能按墙钟说**；质量那一半既不成立也不被否证（两档引用同为 5 条）。收口基线跑在独占 worktree：`6919 passed / 32 skipped / 191 warnings / TOTAL 17960 · 402 · 98%`（带 `--cov` 全库，与上一通同口径）。仍欠的三样都不是接线：§11「什么请求该走 agent」判据零实现、`acl_version` 在界面被画成丢精度的整数、第五样前置（这条库上没有第二个常驻 worker）至今无闸 | `docs/progress/p8-round3.md`（格 9~20） |
 | 自建 Web 界面（八面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 四道读源码文本的对拍闸——**而那四道闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器 + 真进程栈那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数 | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
