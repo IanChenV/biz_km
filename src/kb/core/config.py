@@ -219,6 +219,22 @@ class Settings(BaseSettings):
     # 反过来，若将来给会话加「刷新窗口必须小于 TTL」这类配套项，那条**必须**是
     # `model_validator` 而不是服务层 if——worker 侧的失败没有「这是运维配错」的形状。
 
+    # --- 登录面的入站限流（2026-12-22 P8 第三轮 任务 5）---
+    # 立项那句算术：一发登录付约 0.074s scrypt（`core/credentials.py` 模块头第 4 条，
+    # **本机数，生产机未量**）⇒ 约 13 QPS 就能吃满一核。这三枚就是那 13 的上界。
+    # 窗取 60s、额度取 10 笔：一次真人登录（含打错一两次口令）用不满，而一个脚本化客户端
+    # 从 13 QPS 掉到 0.17 QPS。两枚界都是**有意的**：
+    # `le=3600` 挡的是「把窗配成一天」——那枚配错不报错，只是把登录端点变成
+    # 「一分钟之后谁都用不了」，比没有限流更难查。`max_principals` 是内存上界而不是策略，
+    # 理由与「键由客户端可控写法派生」写在 `core/rate_limit.py` 模块头。
+    # 三枚都**没有**跨字段校验：`window` / `attempts` / `principals` 之间没有「必须怎样才自洽」
+    # 的关系（与上面 `auth_*` 那两格同形，界由 `Field` 表达）。
+    # 命名规避 `key/token/secret/access`（`tools/env_example.py:SECRET_MARKERS` 按子串命中）：
+    # 这就是为什么是 `login_rate_window_seconds` 而不是 `login_rate_window_token`。
+    login_rate_window_seconds: float = Field(default=60.0, gt=0, le=3600)
+    login_rate_max_attempts: int = Field(default=10, ge=1, le=10000)
+    login_rate_max_principals: int = Field(default=2048, ge=1, le=100000)
+
     @field_validator("log_level")
     @classmethod
     def _normalize_log_level(cls, value: str) -> str:
