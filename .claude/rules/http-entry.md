@@ -66,7 +66,7 @@ paths:
   → 路径参数不带 `strict=True`，但双界照给 / `everyone` 走 pydantic 放行、走服务层 422 / 四种 `result` 全 200，`absent` 不是 404 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步
 - `http-entry-17.md`（3886 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
   → 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`） / 这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。 / 授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。 / 四种读不到的下场逐字同句 `作业不存在` / 静默返回空串 / 本端点不给 `get_session` 添第三处提交点
-- `http-entry-18.md`（4940 字节，命中 `tests/test_api_docs.py`）
+- `http-entry-18.md`（5700 字节，命中 `tests/test_api_docs.py`）
   → 加一枚端点的连带必改今天走的是七件 / 沿革那笔加法不成立（2026-12-17 步 F' 裁，清单保持七件）
 - `http-entry-19.md`（5810 字节，命中 `src/kb/core/credentials.py`, `tests/test_api_agent_mysql.py`, `src/kb/services/roster/__init__.py`，另 1 枚见片内）
   → 那四处没有闸的改动，分两种处置，分界不是「会不会红」而是「是否此刻就在误导读者」 / 引用别处的句子要嘛逐字抄、要嘛写句面，不写行号 / 新增错误码时 `tests/test_core_error_permanence.py` 那个闭合集合要同步 / 读端与写端的角色闸刻意不对称，这是判定不是遗漏 / 随句给的那条理由里有一格是假的

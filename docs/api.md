@@ -42,7 +42,16 @@
 `user_session` 八张表的账聚成一次五区只读快照，是那些表在全仓 HTTP 面的**第一批聚合读者**
 （此前 `src/` 里一条把它们 group by 的语句都没有，判据 `grep -rn "group_by" src/kb --include="*.py"`
 交付前现量 0）。零迁移、零新依赖、零新配置、**零新提交点**、**零新错误码**（五枚可达码全部复用）。
-它同时是第七枚角色闸与第二枚不为管理面的闸，口径在 `### GET /v1/ops/metrics` 那一节。
+它同时是第七枚角色闸与第二枚不为管理面的闸，口径在 `### GET /v1/ops/metrics` 那一节
++ **2026-12-22 P8 第三轮格 22 的 D 格：MCP 管理端两枚** `GET /v1/mcp/servers` 与
+`POST /v1/mcp/servers/{server}/probe`——它们是 `AGENT_MCP_SERVERS` / `AGENT_MCP_ALLOWED_TOOLS`
+两行配置在全仓 HTTP 面的**第一批读者**（此前只有装配点解析一次、问答那一跳消费一次，所以「配了而
+没生效」这件事在对外面压根读不出来）。第二枚是 MCP 这一族**唯一有副作用的对外端点**（起子进程、
+握手、`tools/list`）。第八枚角色闸，放行集只有 `super_admin`，且**成员与「设定角色」那枚今天相同
+而常量独立**（`_MCP_ADMIN_ROLES` 与 `_SUPER_ONLY_ROLES`）；把它开给值班 SRE 就等于把「设定别人的
+角色」开给同一批人，理由在 `services/acl/guards.py:_MCP_ADMIN_ROLES`。零迁移、零新依赖、
+零新配置、零新提交点、**零新错误码**。口径在 `### GET /v1/mcp/servers` 与
+`### POST /v1/mcp/servers/{server}/probe` 两节。
 
 重解析（以及物理删除、回收站、知识库软删）仍未挂上，见文末「本轮未交付」。
 
@@ -195,8 +204,9 @@
 | `account_stopped` | 401 | `AccountStoppedError` | 仅 `POST /v1/auth/login`，且**排在口令校验之后**。全仓唯一一支**故意不同句**的 401：它说的是「你有账号但被停了」，而这句话在口令过之后才允许说。四档 `deleted_at` / `left_at` / `status=left` / `status=disabled` 加一档「`status` 的值不认识」（真 MySQL 上脏值被 `mysql.ENUM` 折成空串，正落这一支）逐字同句 |
 | `session_expired` | 401 | `SessionExpiredError` | 仅 `IDENTITY_SOURCE=session`。**没带 `kb_session` cookie、票已过期、票已撤销三者逐字同句**——分开报等于交付一台「哪些会话曾经存在」的探针。`POST /v1/auth/logout` **不产它**（没有票在那里是幂等成功，不是错误） |
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
-| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 七句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量七枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数、六枚是同日线上的格 5 到格 8 之间。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，第六枚落地时才连同开头那句一起改口；第七枚于同日格 8 落地，本行随即再 bump 一次），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到这七枚分成两族。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）、**「该用户无权查看运维指标」**（运维快照读端一枚，同日 P8 第二轮格 8；放行集是 `auditor` / `super_admin`——与审计那一枚**成员相同而常量独立**（`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES` 是两个 frozenset，共享的是判定 `_require_role` 而不是裁决本身）。这是**只读那一族第一次有两枚闸**，也因此第一次出现「两枚闸放行集恰好相等」：合并成一枚常量今天的读数一样，而「审计读者自动也是运维读者」这件事就再没人判过一次，日后分叉（给外部审计师开运维账与给他看内部工具参数是两件事）也没有闸会提醒。话术仍各写一句而不是共用「该用户无权查看」——把审计那句回给一个想刷运维页面的人，运维就去翻 `audit_log` 的授权而那里根本没错）。分成七句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments` |
+| `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 八句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量八枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数、六枚是同日线上的格 5 到格 8 之间。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，第六枚落地时才连同开头那句一起改口；第七枚于同日格 8 落地，本行随即再 bump 一次；第八枚于 2026-12-22 格 22 的 D 格落地，本行开头那句同批改口——**那一处偏离是这一族唯一有先例的坏法，所以每次 bump 都要同时读开头那句**），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到那一族闸分成两族（2026-12-22 起又有两枚独立常量落成，
+`_OPS_READER_ROLES` 与 `_MCP_ADMIN_ROLES`，枚数一律按上面那条判据现量而不是抄这里的数）。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）、**「该用户无权查看运维指标」**（运维快照读端一枚，同日 P8 第二轮格 8；放行集是 `auditor` / `super_admin`——与审计那一枚**成员相同而常量独立**（`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES` 是两个 frozenset，共享的是判定 `_require_role` 而不是裁决本身）。这是**只读那一族第一次有两枚闸**，也因此第一次出现「两枚闸放行集恰好相等」：合并成一枚常量今天的读数一样，而「审计读者自动也是运维读者」这件事就再没人判过一次，日后分叉（给外部审计师开运维账与给他看内部工具参数是两件事）也没有闸会提醒。话术仍各写一句而不是共用「该用户无权查看」——把审计那句回给一个想刷运维页面的人，运维就去翻 `audit_log` 的授权而那里根本没错）、**「该用户无权管理 MCP 服务」**（MCP 管理端两枚，2026-12-22 P8 第三轮格 22 的 D 格；放行集**只有 `super_admin`**——它与「设定角色」那一枚**成员今天逐字相同而常量独立**（`_MCP_ADMIN_ROLES` 与 `_SUPER_ONLY_ROLES` 是两个 frozenset，共享的仍是判定 `_require_role`）。这是本族第一次给**带副作用的只读面**设闸：第二枚端点会按配置里的 `command` 起一条子进程，所以「能看 MCP 配置」与「能让这台机器起进程」必须是同一个人；而把 MCP 管理开放给值班 SRE 会连带把「设定别人的角色」开给同一批人——那是两件事，并成一枚常量时分叉不会有任何闸提醒）。分成八句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments`。**MCP 探针那一枚是本族唯一「只有一种成因」的 404**（2026-12-22 P8 第三轮格 22 的 D 格）：配置里没有那台，恒为「配置里没有这台 MCP 服务」而**不回显那串**——它与「服务名是否存在」是同一件事的两半，回显就等于把查存本身变成一台枚举器，而那正是这一族把角色闸排在查存之前的唯一理由 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
@@ -676,7 +686,11 @@ curl -si 'localhost:8000/v1/audit/requests/req-0f2c8a' -H 'x-tenant-id: 1' -H 'x
 
 **一次请求可能同时出现两族账**：登录那一族与工具轨迹那一族共用 `audit_log.request_id` 这一列。
 它们在同页出现是**同一次请求的两面**，不是脏数据——这正是「一次问答里连了几次工具」今天
-唯一有读数的地方（MCP 那一族仍零生产调用方，见 `CLAUDE.md` 现状段）。
+唯一有读数的地方。**那句「MCP 那一族仍零生产调用方」从 2026-12-22 P8 第三轮格 22 的 B 起作废**：
+`api/chat.py` 的 agent 档每轮开一次 `with mcp_turn(...)`，接上的工具与本地工具走同一条轨迹记账，
+所以 MCP 那一跳在**这里**留下的是「调了哪枚工具、成没成」。但它不回答「哪台连不上、哪行 allowlist
+没生效」——那一族事实住在进程账里而不是 `audit_log`，对外只从 `### GET /v1/mcp/servers` 的两栏读数
+出场（本表记的是**一次请求内**的跳，那份记的是**一台跨请求**的最近结论，两本账不互相顶替）。
 
 `meta` 字段：
 
@@ -2032,6 +2046,165 @@ curl -si -X PUT localhost:8000/v1/knowledge-bases/1 \
 也不读 `KnowledgeBase.status`，见上面「归档只挡新上传」那条），与名册写端那一族同判。
 **归档是否该级联撤权因此与「归档是否该级联软删」是同一格**，两笔债一起登记在
 `docs/progress/p8-round1.md`，不在本文预测。
+
+### GET /v1/mcp/servers
+
+MCP 管理端的列表，回答五问里的三问：**配了哪几台、各自最近一次测到什么、哪行 allowlist 没生效**。
+2026-12-22 P8 第三轮 格 22 的 D 格落地，是 `AGENT_MCP_SERVERS` 与 `AGENT_MCP_ALLOWED_TOOLS`
+两行配置在全仓 HTTP 面的**第一批读者**——此前那两串只有装配点读（`main.py` 解析一次）与问答那一跳
+用（`api/chat.py` 的 `with mcp_turn(...)`），于是「配了而没生效」唯一的症状是模型少了一批工具，
+没有人能在不读日志的情况下说出是哪一行写错了。零迁移、零新依赖、零新配置字段、**零新提交点**
+（`api/mcp.py` 与 `services/mcp/reads.py` 都不在 `tests/test_app.py::_COMMIT_QUOTA` 表里，
+因此配额恒 0——**别补表项**，读端不需要批准）、**零新错误码**（六枚可达码全部复用）。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`），且要 `super_admin`
+- 成功状态码：`200`（没配任何 MCP 也是 200 且 `servers` 是 `[]`，见下面口径一）
+
+```bash
+curl -si localhost:8000/v1/mcp/servers -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `generated_at` | string | 本次快照的时刻，naive UTC 的 ISO 串，**不带 `Z` 也不带 `+00:00`**（与库里其余时间列同口径）。界面拿它与下面两栏的 `at` 相减算「多久以前测的」，于是那个「多久」由服务端钟决定而不受客户端时钟影响。界面侧只许走 `frontend/src/api/time.ts` 那一根管子 |
+| `servers` | array | 按**声明序**一台一个元素——不是按名字排序，也不按账的序：运维改的就是配置里那个 JSON 数组，两处必须同源。空声明是 `[]` 而不是缺键。元素键集见下表 |
+| `unassigned_rows` | array | `AGENT_MCP_ALLOWED_TOOLS` 里**不属于任何一台声明**的那些行，已按 `services/agent/mcp.py:allowlist_rows` 归一。它们对桥完全不可见（接线层按台收窄），因此只能在这里出场。**它与有没有测过无关**：一台从没连上的部署，它那行写错的 allowlist 照样在场 |
+
+**成功体没有 `meta`**：两列都有天然上界（配置是运维手写的短数组，账每台每栏只留最近一次），
+本端点不分页，`meta` 键全集因此一字不改（见「统一响应信封」那一节）。
+
+`servers[]` 的元素（八键，与下一节探针的回执**逐字同集**——两枚端点共用同一个渲染器）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `server` | string | 配置里的服务名，同时是工具全名的前缀 |
+| `command` | string | 可执行文件本身。**不拼成完整命令行**：把 `command` 与 `env` 拼成一行可复制的串，等于让键名格重新变成值格，绕掉下面那一格的全部断言。要那一行的人由界面自己按 `command` + `args` 拼 |
+| `args` | array | 参数序列，**保持声明序**（换成字母序就是另一条命令） |
+| `cwd` | string \| null | 工作目录。`null` 说的是「配置里没写、继承本进程」，空串不是它的替身（规矩 10） |
+| `env_keys` | array | 这台注入了哪几枚环境变量，**只有键名，值一次都不出场**（口径三）。键名按字母序：那一格是一集不是一条命令。空数组覆盖「没写 `env` 段」与「写了空段」两种配置——`StdioServer.connection()` 对两者做的是同一件事，这里合并不是顶替 |
+| `allowed_rows` | array | 全局 allowlist 里归属本台的那些行。归属判据只有 `services/agent/mcp.py:allowlist_row_matches` 一处（分隔符承重：`dem` 不认领 `demo_ping`） |
+| `turn` | object | **最近一次真问答**里这台的结论（写者是 `api/chat.py` 那一跳）。键集见再下面那张表 |
+| `probe` | object | **最近一次有人在管理端手点**的结论（写者是下一节那枚端点）。同集 |
+
+`turn` 与 `probe` 的字段（两栏同集；**没测过的那一栏八个字段逐格是 `null` 而不是零值**）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `verdict` | string | 四档之一：`connected` / `unreachable` / `gate_rejected` / `never_probed`。**后一档只在这一层出现**——账里只有前三档，第四档是「账里没有这一台」的渲染，不由写入方发射（否则就造得出「记了一次从未发生的事件」那种行） |
+| `at` | string \| null | 那次结论的时刻，naive UTC 的 ISO 串，口径同 `generated_at` |
+| `elapsed_ms` | int \| null | 那一跳的墙钟毫秒数。**是读数不是断言**——真上游的抖动不在本仓射程 |
+| `discovered` | int \| null | 远端 `tools/list` 报回几枚工具。`0` 说的是「连上了而它一枚都没报」，与 `null`（没测过）是两件事 |
+| `bridged` | int \| null | 过桥后可被调用的枚数，即 `discovered` 减去被 allowlist 挡掉的那几枚 |
+| `denied_count` | int \| null | 远端报回而 allowlist **没放行**的枚数（计数不是名字——远端写的串不出响应体） |
+| `unused` | array \| null | **三态**：`null`（那一档压根没比对过 allowlist）/ `[]`（比对过且一行都没落空）/ `["x"]`（那几行写了而远端没有）。只有 `connected` 真的算过它，`unreachable` 与 `gate_rejected` 账面上那个空数组是「没算」的默认值——照原样交出去就成了「你这行 allowlist 全都生效」那句假话 |
+| `stage` | string \| null | 传输失败那一跳的名字（`initialize` / `tools/list` 两档从本端点可达）。它让「握手就没起来」与「握手起来了而 `tools/list` 没回」分得开——**两档处置人不同**。成功行照账交空串，读端不替它擦成 `null` |
+
+四条只在列表这一枚成立的口径：
+
+- **口径一：空声明是 200 + 空数组，不是 404。** 默认部署压根没配 MCP，那一档要说的是「没配」，
+  而 404 说的是「这枚端点不存在」；两者互顶会让界面把一件配置事实报成一个路由事实。同一族里
+  `unassigned_rows` **不与 `servers` 一起清空**——「全空」看着更整洁，但它抹掉了那一格存在的理由。
+- **口径二：两栏不许合并成「最近状态」。** 一次管理员手点会把一次真问答的故障洗成绿色，
+  而那是两句不同的话（规矩 10）。同理**本端点一次子进程都不起**：它是「刷新一下页面」的后端，
+  任何副作用都会按刷新次数放大，花钱的那一跳由人点名（下一节）。
+- **口径三：`env` 的值一次都不出场。** 键名是有用的（「少给了 `API_TOKEN`」是运维要看的一句话），
+  值是凭据；而 `AGENT_MCP_SERVERS` 里写下的东西会被这份响应原样回显给界面，所以这一格是凭据外流
+  唯一真正可达的路径。`command` / `args` / `cwd` 则照交——它们本身就是配置事实，且 stdio 走 argv
+  数组不经 shell。
+- **口径六：这是进程级事实，不是租户事实。** 那两行配置是进程 env，库里没有一行租户键，所以
+  **另一租户的超管读到的是同一份声明**。本模块不假装按租户过滤（那需要一个不存在的列），也不为
+  省事把不够格的档做成空表——空表会被界面说成「没有配任何 MCP」，那是比越权更糟的一句假话。
+  它不是越权通路（闸只放行 `super_admin`），但它是**部署边界**的一部分，因此「机器不许直接暴露
+  公网」那句在这里同样承重。口径四（两种次序）与口径五（归属判据闭合）在
+  `.claude/rules/agent.md`「MCP 的 stdio 层」与服务层模块头，对外只体现为上表的两列措辞。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | **两道，且话术不同**：身份层那两句；以及 MCP 角色闸——`role` 不是 `super_admin`，**或库里 `role` 的值读不懂**，两档恒为「该用户无权管理 MCP 服务」。`reason` 只进 `detail` 与日志 |
+| `422` | `validation_failed` | 只有 pydantic 侧（带 `meta.problems`，不回显提交值）：身份头形状错或重复出现。**本端点没有任何入参** |
+| `500` | `internal_error` | 未知异常；以及装配点把声明表与账分开装配时那句 `RuntimeError`（`_check_declaration_matches_ledger`）——客户端没有任何输入能走到它，按规矩 21 那是我方 bug 而不是可分支的条件 |
+
+本端点**没有 404 也没有 409**：没有坐标可判存在性，也不写任何一张表。
+
+今天没有的格子，逐格给归属（别读成已做）：**跨副本的 MCP 健康度**（账是进程内的，
+`probe_mcp_server` 只测本进程那一台）；**历史曲线**（账每台每栏只留最近一次，「上周三也连不上」
+在这里问不出来）；**写端**（改配置仍然是改 env 再重启——`AGENT_MCP_SERVERS` 在装配期解析且只解析
+一次，坏配置的症状是进程起不来而不是一个 500，理由在 `services/mcp/servers.py` 模块头第 2 条）；
+**工具级的调用统计**（那一族在审计账里，见 `### GET /v1/audit/requests/{request_id}`）。
+
+### POST /v1/mcp/servers/{server}/probe
+
+管理端的手点探针：**只测这一台**，交回整枚元素（不是只交那一行账）。它是 MCP 这一族
+**唯一有副作用的对外端点**——会起一条子进程、走一次握手、发一次 `tools/list`，
+最坏阻塞到 `services/mcp/stdio.py` 的 20s 默认值。所以它不在列表端点里顺手做，也不做缓存：
+读端交出的是快照，不是结论。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`），且要 `super_admin`（与列表那一枚**同一道闸、同一句话术**）
+- 成功状态码：`200`（**连不上也是 200**，见下面口径二）
+
+```bash
+curl -si -X POST localhost:8000/v1/mcp/servers/crm/probe -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+路径参数（本族唯一一枚）：
+
+| 参数 | 类型 | 边界与语义 |
+| --- | --- | --- |
+| `server` | string | 配置里的服务名，**精确相等**匹配（`services/mcp/servers.py:server_named`：不 strip、不折叠大小写）。所以 `crm` 与 `crm ` 是两台，而这一格没有 pydantic 约束——它是查存的坐标而不是形状可判的输入。**读不到就是 404 且不回显那串**：它是客户端写进 URL 的任意串，而信封的 `message` 原样进响应体，回显等于交一次页面反射（与校验不回显提交值同取舍） |
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `server` | string | 同上一节 `servers[]` 元素，八键**逐字同集**，那张表就是本节的字段表 |
+| `command` | string | 同上 |
+| `args` | array | 同上 |
+| `cwd` | string \| null | 同上 |
+| `env_keys` | array | 同上 |
+| `allowed_rows` | array | 同上 |
+| `turn` | object | 同上。**这一格会出现在探针的回执里是有用处的**：它让「探针只写 `probe` 栏」在同一次响应里可证——`turn` 仍在场且一字未动（用例 `tests/test_mcp_reads.py::test_a_successful_probe_writes_only_the_probe_column`） |
+| `probe` | object | 同上，且**这一格刚被本次请求改过** |
+
+三条只在探针这一枚成立的口径：
+
+- **口径一：四跳的次序是承重件——闸 → 声明查存 → 锁 → 子进程。** 端点侧按调用式扫**零命中**角色闸，
+  所以这一串次序只住在 `services/mcp/reads.py:probe_declared_server` 的第一句起。摘掉「先闸」那一格
+  会造出一台**服务名枚举器**（404 与 403 两个码就能二分出配置里有哪些台），且 403 那一发已经真起了
+  一条子进程——那是「无权访问」的一次副作用。承重的用例因此不是「够格的人测得动」，而是
+  **不够格的人打这两枚端点都得 403、账一次都没被读、一条子进程都没起**（量具
+  `before_cursor_execute` 加一枚**盘上标记文件**——caplog 在本仓恒空，mock 的零调用记录在漏接闸时同样为真）。
+- **口径二：连不上是 200，不是 502。** 探针没有「回答」可以少一批工具，所以
+  `MCP_SERVER_UNAVAILABLE` 那一族的降级码在这里不发（那枚码说的是「这次回答少了东西」，而这里没有
+  任何回答在发生）；失败体现在 `verdict` / `stage` 两格上，响应体已经把坏说清楚了，不构成静默。
+  **反过来 404 与 409 原样穿透**成信封：「配置里没有这台」与「这台正在被测」是两句不同的话，
+  折成 200 + 一行读数就等于让界面去猜。
+- **口径四（`ledger.py` 模块头第 4 条）：同一台并发两发退 409。** 锁按台而不是全局——一台挂住不该
+  让另一台测不了；而同一台同时测两次会互相把对方读成「连不上」，那是**由观测本身制造**的假阴性。
+  取锁是**非阻塞**的：探针已经会阻塞到 `open_timeout`，再让第二个人等一把锁只是把一次超时叠成两次，
+  而那两个请求都不会因此拿到更新的读数。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层那两句；或 MCP 角色闸（不是 `super_admin` / 库里 `role` 读不懂），**恒排在查存之前** |
+| `404` | `not_found` | 配置里没有这台，恒为「配置里没有这台 MCP 服务」且**不含那串名字**。只此一种成因：本端点不读库，因此没有「跨租户」「已软删」那两档 |
+| `409` | `conflict` | 同一台正被另一次探测占用，恒为「这台 MCP 服务正在被另一次探测占用」 |
+| `422` | `validation_failed` | 只有 pydantic 侧（带 `meta.problems`）：身份头形状错或重复出现 |
+| `500` | `internal_error` | 未知异常；以及与列表那一枚同一句 `RuntimeError`（声明表与账的键集不一致 = 装配点错了） |
+
+本格**零新错误码**：七枚可达码全部复用既有类，两张错误码表因此没有新增行（只有
+`permission_denied` 与 `not_found` 两行的**触发条件**随本格补了一句）。**子进程起不来不是 502**
+（口径二），**allowlist 那行没生效也不是错误**（它是配置事实，在列表的 `unused` 与
+`unassigned_rows` 里出场）。
 
 ### GET /v1/ops/metrics
 

@@ -1,5 +1,16 @@
 """角色闸**并列**钉：同一份角色读、各自的话术、同一个失败划分。
 
+**现量八枚闸**（判据 `grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`）。
+**2026-12-22 格 23 起多出 `mcp_admin`**，它把上一格那种「本文件此前没有的形状」**从一次变成一族**：
+`_MCP_ADMIN_ROLES` 与 `_SUPER_ONLY_ROLES` 的成员也逐字相同（只有 `super_admin`），于是本文件
+现在有两对「共享判定而不共享裁决」的常量，`is not` 那一锚从一发变成两发。
+**两对的分叉轴不同，而第二对的代价更硬**：ops / audit 那对若并成一枚常量，将来「运维开放给值班」
+会连带放开审计；role_admin / mcp_admin 这对若并掉，将来「把 MCP 管理开给 `kb_admin`」会连带把
+**设定别人的角色**也开给 `kb_admin`——那是 `_SUPER_ONLY_ROLES` 注释里那条唯一的自我升格通路。
+所以这一对的独立常量不是「两种能力」的抽象主张，是一条具体的越权线。
+另有一格刻意**不做**：不因为「两对形状相同」就把 `is not` 抽成一发参数化——两对要挡的坏法长在
+不同两处代码上，合成一发后红话只说得出「有对常量被并了」而说不出哪一族，修法因此也定不下来。
+
 **2026-12-20 格 8 起本文件收七枚闸**（多出 `ops_reader`）。这一枚带来的是本文件此前没有的一种
 靶子：**两枚闸的放行集成员逐字相同，而它们是两枚独立常量**。那种形状下所有成员断言都会照绿
 （成员确实相同），所以「共享判定而不共享裁决」这句话只能靠**常量身份**钉——
@@ -75,18 +86,22 @@ from kb.db.models.enums import UserRole
 from kb.services.acl.guards import (
     _ADMIN_ROLES,
     _AUDIT_READER_ROLES,
+    _MCP_ADMIN_ROLES,
     _NOT_AUDIT_READER_MESSAGE,
     _NOT_DOCUMENT_ADMIN_MESSAGE,
     _NOT_GRANT_ADMIN_MESSAGE,
     _NOT_KB_ADMIN_MESSAGE,
+    _NOT_MCP_ADMIN_MESSAGE,
     _NOT_OPS_READER_MESSAGE,
     _NOT_ROLE_ADMIN_MESSAGE,
     _NOT_ROSTER_ADMIN_MESSAGE,
     _OPS_READER_ROLES,
+    _SUPER_ONLY_ROLES,
     require_audit_reader,
     require_document_admin,
     require_grant_admin,
     require_knowledge_base_admin,
+    require_mcp_admin,
     require_ops_reader,
     require_role_admin,
     require_roster_admin,
@@ -101,7 +116,10 @@ DIRTY_ROLE = "overlord"
 #: 登记在册的闸与被测的那枚内部件。**按名字取而不是直接 import 那枚私有函数**：AST 那一族断言的
 #: 对象是源码文本，取模块对象才拿得到。
 #:
-#: **2026-12-17 步 A 起这里是五枚，与 `guards.py` 的公开闸齐平；2026-12-20 格 4 起六枚。**
+#: **2026-12-17 步 A 起这里是五枚，与 `guards.py` 的公开闸齐平；2026-12-20 格 4 起六枚，
+#: 同日格 8 起七枚，2026-12-22 格 23 起八枚。**「与公开闸齐平」这句话自步 A 起就不是靠人记得，
+#: 而是由 `test_every_public_gate_is_registered_here` 按 AST 钉着——下面那段「静默族」是它上任前
+#: 唯一的现场证据。
 #: 此前只登记两枚——步 C' 加 `roster_admin` / `role_admin` 时没回来加这里，那两枚因此
 #: 吃不到下面那套「三种失败同句 + `gate` 点名 + 不回显脏值」的电池，**不红，是静默族**
 #: （判据两条：`grep -c "^def require_" src/kb/services/acl/guards.py` 与本 dict 的枚数）。
@@ -122,6 +140,7 @@ GATES: dict[str, Callable[..., None]] = {
     "knowledge_base_admin": require_knowledge_base_admin,
     "audit_reader": require_audit_reader,
     "ops_reader": require_ops_reader,
+    "mcp_admin": require_mcp_admin,
 }
 
 #: 每枚闸自己的话术。**从三元表达式换成表是有原因的**：两枚闸时 `gate_name == "grant_admin"`
@@ -137,6 +156,7 @@ GATE_MESSAGES: dict[str, str] = {
     "knowledge_base_admin": _NOT_KB_ADMIN_MESSAGE,
     "audit_reader": _NOT_AUDIT_READER_MESSAGE,
     "ops_reader": _NOT_OPS_READER_MESSAGE,
+    "mcp_admin": _NOT_MCP_ADMIN_MESSAGE,
 }
 
 
@@ -164,6 +184,13 @@ GATE_MESSAGES: dict[str, str] = {
 #: 钉（常量身份与对管理面的交集），而不是由取样表钉；取样表钉的是「每一枚闸确实拒了某个
 #: 有角色的人」。等有一天两枚集合真分叉（例如运维开放给 `kb_admin` 而审计不开放），
 #: 这张表会跟着分叉，而那一刻正是它该红一次的时候。
+#:
+#: **`mcp_admin` 也取 `kb_admin`，但它的理由与上面那格不是同一条**：上面那格是「两枚读侧闸成员
+#: 恰好相同，所以有内容的拒绝样例今天只能是同一档」；这一格是**按能力挑的**——`kb_admin` 能建库、
+#: 能改名册、能删文档，就是不能配外部服务，也不能设定别人的角色。所以它是「MCP 管理面凭什么不放行
+#: `kb_admin`」这句话唯一有内容的行为读数（取 `member` 只能证「这人到处都不够格」）。
+#: 顺带一格形状：`role_admin` 与 `mcp_admin` 的放行集逐字相同而取样档位不同（前者 `auditor`、
+#: 后者 `kb_admin`）——那正是「这张表按闸说话、不按集合说话」的第一次兑现，别把它读成不一致。
 INSUFFICIENT_ROLE_SAMPLE: dict[str, UserRole] = {
     "grant_admin": UserRole.AUDITOR,
     "document_admin": UserRole.AUDITOR,
@@ -172,6 +199,7 @@ INSUFFICIENT_ROLE_SAMPLE: dict[str, UserRole] = {
     "knowledge_base_admin": UserRole.AUDITOR,
     "audit_reader": UserRole.KB_ADMIN,
     "ops_reader": UserRole.KB_ADMIN,
+    "mcp_admin": UserRole.KB_ADMIN,
 }
 
 #: `positive_id` 认得的四种坏形状。两枚闸各自都要过同一道自查，越界的下场必须是 422
@@ -436,6 +464,53 @@ def test_the_ops_reader_gate_opens_only_for_the_ops_roles(world: World, role: Us
     if refusal is not None:
         assert refusal.detail["reason"] == "insufficient_role"
         assert refusal.detail["gate"] == "ops_reader"
+
+
+def test_the_mcp_admin_set_is_a_separate_constant_with_the_same_members_as_role_admin() -> None:
+    """`_MCP_ADMIN_ROLES` 今天与 `_SUPER_ONLY_ROLES` 成员逐字相同，而它是**另一枚对象**。
+
+    与运维那发同构，但挡的是另一条通路，所以四格各改一处：
+    - **字面值**：挡「顺手把 `kb_admin` 并进 MCP 管理面」。这一格不是抽象的扩权——它是本仓
+      唯一那条自我升格通路的旁支：能配外部服务的人若同时是 `kb_admin`，他手上就凑齐了
+      「改授权 + 建库 + 配一条把远端工具塞进问答的 allowlist」，而拦着他的本来只剩
+      「设定角色」那一档。
+    - **`is not`**：挡 `guards.py` 里最省事的那种写法（`_MCP_ADMIN_ROLES = _SUPER_ONLY_ROLES`）。
+      成员断言在别名上**全部照绿**——成员确实相同，所以这一格是这里唯一读得出「两枚闸共享判定
+      而不共享裁决」的断言。少了它，「放开 MCP 不等于放开设定角色」就只有注释没有牙齿。
+    - **三档 not-in**：`kb_admin` / `dept_admin` / `auditor` 各钉一次。前一个是本闸唯一**有内容**的
+      拒绝样例（其余四枚管理面都放行它），后两个是为了让「只有 `super_admin`」这句不靠枚数说话——
+      只断 `kb_admin` 的那份字面量若被改成 `{kb_admin, super_admin}`，not-in 那一格会跟着失效。
+    - **不断它与 `_SUPER_ONLY_ROLES` 相等**：与运维那发同一条理由。把两枚集合的**相等**钉成断言，
+      就等于把「MCP 开放给值班 SRE 而设定角色不开放」那次正当收窄钉成常红。
+      分叉的代价由上面的 `is not` 与下面那发按成员开合的锚分别承担。
+    """
+    assert frozenset({UserRole.SUPER_ADMIN}) == _MCP_ADMIN_ROLES
+    assert UserRole.KB_ADMIN not in _MCP_ADMIN_ROLES
+    assert UserRole.DEPT_ADMIN not in _MCP_ADMIN_ROLES
+    assert UserRole.AUDITOR not in _MCP_ADMIN_ROLES
+    assert _MCP_ADMIN_ROLES is not _SUPER_ONLY_ROLES, "两枚只放 super 的闸共用了同一枚集合常量"
+
+
+@pytest.mark.parametrize("role", list(UserRole))
+def test_the_mcp_admin_gate_opens_only_for_super_admin(world: World, role: UserRole) -> None:
+    """`mcp_admin` 的开合逐字等于 `role in _MCP_ADMIN_ROLES`。
+
+    **它是本包唯一一枚「按角色逐档钉」的只放 super 的闸**——`role_admin` 自 2026-12-16 起只在
+    取样表里吃一档（`auditor`）。这条不对称是刻意的而不是抄漏：逐档扫在这里只有五发成本，
+    而它挡住的是「给 MCP 管理面加一档放行」这种**没有任何别处会红**的扩权
+    （`role_admin` 那一族的同形状由 `tests/test_roster_users.py` 与 `test_api_roster.py` 从端点侧
+    挡着，落点不同，别拿那边的读数顶这里）。
+
+    不并进 `_SHARED_SET_GATES`：那几枚断的是「同一批人在几枚闸上逐字同形」，而本枚的划分与它们
+    **本来就不同**（`kb_admin` 在管理面放行、在这里被拒），并进去会让下面那发共享集合的锚变成
+    一条错断言——`rules/acl.md` 里 `role_admin` 被排除在同一张表外时写的就是这一句。
+    """
+    refusal = world.refuse(require_mcp_admin, user_id=world.user_of[role])
+    expected_open = role in _MCP_ADMIN_ROLES
+    assert (refusal is None) is expected_open, f"{role} 在 mcp_admin 闸上下场不对"
+    if refusal is not None:
+        assert refusal.detail["reason"] == "insufficient_role"
+        assert refusal.detail["gate"] == "mcp_admin"
 
 
 def test_a_denial_from_the_delete_gate_does_not_borrow_the_grant_sentence(
@@ -744,7 +819,7 @@ def test_the_sampling_table_records_a_real_divergence(world: World) -> None:
 
 
 def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> None:
-    """`detail` 只有一处构造、`reason` 只有三个词。**七枚闸共用，枚数涨而这两个数不动**。
+    """`detail` 只有一处构造、`reason` 只有三个词。**八枚闸共用，枚数涨而这两个数不动**。
 
     为什么是 AST 而不是注释里的一条 grep：本格的初稿给的就是两条文本判据，**两条各自被自己否证**
     ——注释正文写出了被数的那个形状，于是那条 grep 抓到它自己要排除的东西（一次报 2 一次仍报 2，
@@ -756,7 +831,7 @@ def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> N
     - **构造点 > 1**：有人绕过 `_refused` 直接 `raise PermissionDeniedError(detail=…)`，
       那正是「同一件事两个真值来源」——`gate` 键会在其中一处漏掉，而漏的那处的日志与另一枚闸
       逐字节相同（`core/errors.py` 那句不打 message）。
-    - **词 > 3**：新增一档 reason。三种成因在七枚闸上是同一件事，第四种词要新维护一张
+    - **词 > 3**：新增一档 reason。三种成因在八枚闸上是同一件事，第四种词要新维护一张
       「哪个闸报哪种」的对照表，而那张表没有任何一发用例能证它填全了。
     """
     tree = _tree()
@@ -780,7 +855,7 @@ def test_the_refusal_vocabulary_has_one_construction_site_and_three_words() -> N
 
 
 def test_the_registered_messages_are_pairwise_distinct() -> None:
-    """七枚话术两两不同。**规矩 10 在话术这一面的直接判据**。
+    """八枚话术两两不同。**规矩 10 在话术这一面的直接判据**。
 
     单独一发而不是并进上面那发：上一发红时说的是「少一枚」，这一发红说的是「两枚顶了一句」，
     两种坏法的修法方向相反（补登记 vs 改文案）。合成一发的话，红话只有一条能读出来，

@@ -6,11 +6,12 @@
   注册期闸门、远端正文的去毒与限量。它是纯函数层，不 import 任何 MCP 生态的包。
 - **本包管「怎么真的连上」**：子进程、`initialize` 握手、`tools/list`、协程化调用的同步封套、
   会话生命周期与超时。真包 `langchain_mcp_adapters` 的 import **只住在这里**。
-- 本包另外三格是接线的产物而非传输：**`servers.py`** 把 `AGENT_MCP_SERVERS` 那一行配置翻成
+- 本包另外四格是接线的产物而非传输：**`servers.py`** 把 `AGENT_MCP_SERVERS` 那一行配置翻成
   `StdioServer` 声明（唯一住所，调用点唯一在 `main.create_app`），**`ledger.py`** 是「那台接没接上」
   这类结论的进程内存放点（每台每来源只留最近一次），**`wiring.py`** 是把两者与上面那条会话接成
-  「一轮问答手里的一批工具」的那一跳（`mcp_turn`，寿命罩住整轮图执行）。
-  三者都不碰模型通路——下面那句「不住 `llm/`」的理由对它们同样成立。
+  「一轮问答手里的一批工具」的那一跳（`mcp_turn`，寿命罩住整轮图执行），**`reads.py`** 是管理端
+  的只读投影（把声明表与账拼成一份账面，并补上第四档 `never_probed`；它不起子进程，也不写账）。
+  四者都不碰模型通路——下面那句「不住 `llm/`」的理由对它们同样成立。
 
 为什么不是 `services/agent/` 里多一个文件：`tests/test_agent_layering.py` 的放行名单刻意不含
 `langchain_mcp_adapters`（④ 的裁定，那条用例拿它当「不在名单里的第三方」的探针）。把真包 import
@@ -35,6 +36,13 @@ from .ledger import (
     McpSource,
     McpVerdict,
 )
+from .reads import (
+    McpServerRead,
+    McpSourceRead,
+    McpStatusRead,
+    probe_declared_server,
+    read_mcp_status,
+)
 from .servers import (
     declared_server_names,
     parse_agent_mcp_servers,
@@ -51,7 +59,7 @@ from .stdio import (
     StdioServer,
     mcp_stdio_session,
 )
-from .wiring import McpTurnResult, mcp_turn
+from .wiring import McpTurnResult, mcp_turn, probe_mcp_server
 
 __all__ = [
     "DEFAULT_CALL_TIMEOUT_SECONDS",
@@ -64,9 +72,12 @@ __all__ = [
     "VERDICT_UNREACHABLE",
     "McpAttempt",
     "McpLedger",
+    "McpServerRead",
     "McpSessionClosedError",
     "McpSource",
+    "McpSourceRead",
     "McpStaleSessionError",
+    "McpStatusRead",
     "McpStdioSession",
     "McpTransportError",
     "McpTurnResult",
@@ -77,5 +88,8 @@ __all__ = [
     "mcp_stdio_session",
     "mcp_turn",
     "parse_agent_mcp_servers",
+    "probe_declared_server",
+    "probe_mcp_server",
+    "read_mcp_status",
     "server_named",
 ]

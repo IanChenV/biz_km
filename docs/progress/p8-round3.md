@@ -3525,7 +3525,7 @@ CLAUDE.md / README.md / docs/progress.md / roadmap / auth-roster / 两份 `src/`
 **裸 `:NNN` 第三种形状另跑一遍**（本册格 21 段落）：`grep -nE '(^|[^.\w):]):[0-9]{2,}'` 在格 21 全段
 → **0**（那条 awk 式的坑按族登记在册，本通不复举字面量以免判据抓到自己要排除的东西）。
 
-## 格 22 · 任务 6 的 A + C + B + E：把 MCP 的声明与进程内账落到装配点，把一轮会话罩进一次真问答，再给这一层补上结构闸（2026-12-22，`AGENT_MCP_SERVERS` 解析 + `McpLedger` + 一枚换了轴的降级码 + `mcp_turn` + 第 5 节六发）
+## 格 22 · 任务 6 的 A + C + B + E + D：把 MCP 的声明与进程内账落到装配点，把一轮会话罩进一次真问答，给这一层补上结构闸，再把管理端五问接到 HTTP（2026-12-22，`AGENT_MCP_SERVERS` 解析 + `McpLedger` + 一枚换了轴的降级码 + `mcp_turn` + 第 5 节六发 + `reads.py` / `api/mcp.py` / 第八枚角色闸）
 
 ### 0. 立项与射程
 
@@ -3557,8 +3557,8 @@ A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半
 | `154eb7a` | A + C 代码：`core/config.py` 一字段、`services/mcp/{servers,ledger}.py` 两份新模块、`main.py` 两枚把手、`generation/outcome.py` 一枚码、两份新测试（15 + 17 发函数）、前端两张镜像表、`docs/api.md` 降级码散文 | 已落 |
 | `44bfd21` | 本格 §0–§2（A + C 的台账） | 已落 |
 | `ed98d6c` | B：`services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 + `agent/tool.py` 的协议收窄，连同本格 §3–§5 | 已落 |
-| 本 `test:` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 本笔 |
-| D | `services/mcp/reads.py` + `api/mcp.py` 两枚端点 + 第八枚角色闸 | 未开 |
+| `3858b68` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 已落（那一行的「本笔」在 D 通里已过期，就地换成 SHA——**它是一格会自己变旧的表格**，`rules/http-entry.md` 那句「清单没有闸读」在本格第二次现量，落点见 §4c 那张七件表的第 3 行与 §5 第 13 / 16 条） |
+| 本 `feat:` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条 | 本笔 |
 | F | 第 9 面 Vue（`features/mcp/McpServersPage.vue` 一族） | 未开 |
 | G | 本格 §6–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
 
@@ -3863,7 +3863,82 @@ M8 那枚是**本格最该抄下来的一条**：它把一个「听起来更像�
 按「变异要让闸红」这个朴素判据，M8 会被读成「这个参数不重要」；实际的读数是「这个参数错了，
 闸会朝错误的方向报，而报出来的东西还是真的存在的东西」。
 
-### 5. 被现量否证的句子（§1 是本格第一条；1–8 属 B 段，9–11 属 E 段）
+### 4c. D 的读数：七件逐件落点、第八枚闸的集合关系、撤掉 `_CALLS` 两发的复验（2026-12-22 同日）
+
+**「加一枚端点的连带必改七件」在本格的落点**（清单 canonical 在 `rules/http-entry.md`
+「加一枚端点的连带必改今天走的是七件」，正文住在 `http-entry-18.md`；下表第三列是本格现量，
+不是复述那张清单）：
+
+| 件 | 本格的落点 | 有没有闸 | 现量 |
+|---|---|---|---|
+| 1 `docs/api.md` 新小节 + `- 成功状态码：` 行 | 两枚 `###` 小节按路径字典序落在 `### PUT /v1/knowledge-bases/{kb_id}` 与 `### GET /v1/ops/metrics` 之间 | **有**（小节集合对拍、成功码那一行） | 两行都是 `200` 且各带一句限定（列表「没配任何 MCP 也是 200 且 `servers` 是 `[]`」，probe「**连不上也是 200**」）——「200 或 201」那类含糊写法当场红 |
+| 2 文首那句改口 | 「已交付」清单末追加「2026-12-22 P8 第三轮格 22 的 D 格：MCP 管理端两枚」那一句，并写明零新配置、零新提交点、**零新错误码** | 没有 | 七件里四处无闸之一，漏了是静默的 |
+| 3 文末「本轮未交付」那一条改口 | **经现量没有对象** | 没有 | `awk '/^## 本轮未交付/{f=1;next} /^## /{f=0} f' docs/api.md \| grep -ic mcp` → **0**，而 `grep -c '^## 本轮未交付' docs/api.md` → **1**（锚在场、那一格从来不在），与 `http-entry-24.md` 那两件「没有目标」同例。**不为了让清单好看而先写一行再划掉它** |
+| 4 `_CALLS` 补请求形状 | 两发：列表 `GET` 无参、probe 走 `path_args`；两发都 `extra_headers` 取 `live.mcp_admin_id` | **有**（键集同集） | 复验见下面 M9——它只红一发，且红的不是成功码那一发 |
+| 5 `live` 夹具多 seed 一行 | 不 seed 业务行（server 来自 `Settings` 声明而不是表），改 seed **身份 + 声明**：`live.mcp_admin_id`（`keeper` / `SUPER_ADMIN` 一人一档）与夹具 `Settings` 里两枚 MCP 声明 | 没有 | 这一件是「红→绿」的三个补点之二，选型理由见 §5 第 14 条 |
+| 6 删掉那条在册欠账 | `docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节改口（小节标题 + 正文 + 那句「现量 **0**」重写），`CLAUDE.md` 的索引行同批改 | 没有 | 判据 `grep -rn "在册未收口项" tests/*.py` → **0** 命中：这类指针全仓无闸读，所以「同批」只能靠纪律（已在交接件文首写成一条纪律） |
+| 7 两张错误码表不得互顶 | 本格**零新码**（复用 `not_found` / `validation_error` 与角色闸那一族） | 对拍只比集合差，比不出「同一码在两表都在」的语义矛盾 | 无行搬迁 ⇒ 这一件的风险面本格为零，**别读成「已验过搬行」** |
+
+**第八枚角色闸的集合关系**（现量方式是把四枚常量 import 出来直接比，而不是读注释）：
+`_MCP_ADMIN_ROLES` = `{super_admin}`，与 `_SUPER_ONLY_ROLES` **成员逐字相同而常量独立**
+（共享判定不共享裁决，与 `http-entry.md`「第七枚角色闸」那次同形）；而它相对
+`_AUDIT_READER_ROLES` / `_OPS_READER_ROLES`（各 `{auditor, super_admin}`）是**真子集**——
+`==` 与 `<` 两式都回 `True`。判据：
+`uv run python -c "from kb.services.acl.guards import _MCP_ADMIN_ROLES as A, _SUPER_ONLY_ROLES as B, _AUDIT_READER_ROLES as C; print(sorted(r.value for r in A), A==B, A<C)"`。
+**为什么这格要写死**：本仓已经出现「两枚常量成员相同」三例（第六 / 第七 / 第八枚闸），
+它们是**有意分开**而不是没合并；但「分开」挡的是将来某一次改档，今天没有任何一条断言能区分
+「刻意独立」与「忘了合并」——只有把集合关系写在台账与 rules 里，下一次把 `auditor` 加进 MCP 那一族时
+才知道自己是改了判定而不是补了漏。
+
+**M9（唯一一枚变异复验）：撤掉 `_CALLS` 里 MCP 那两发，红在哪一发**。手段同 §4b（`cp` 回拷还原，
+不用 `git checkout --`——工作树带未提交的 D 实现）。RED 位置先写死：预期红在
+`test_the_documented_response_fields_are_the_real_ones` 里那句 `_CALLS` 键集同集，
+而**不预期** `test_the_documented_success_status_is_the_real_one` 红。实测 **1 failed / 13 passed**，
+红话点名缺的两端点（`缺 ['GET /v1/mcp/servers', 'POST /v1/mcp/servers/{server}/probe']，多 []`），
+成功码那一发**照绿**。机制是两张断言共用同一个被裁短的集合：`_CALLS.items()` 是循环驱动侧，
+少了行就是**少跑两发**而不是失败——于是「键集同集」那一发是**唯一**把「忘了补形状」从静默跳过
+变成红的地方。这把 `rules/http-entry-18.md` 那句「会红的三件」里两件的**分工**量了出来：
+小节对拍与成功码那两件在本例里都不响（前者比的是文档小节集合与路由树，路由没动；后者按 `_CALLS` 循环）。
+还原后复跑 `uv run pytest tests/test_api_docs.py -q` → **14 passed**。
+
+**四道门禁的读数**（树锚按规矩 24 写清：跑在 `HEAD = f41ead8` 之上的**未提交工作树**上，
+含 D 的全部改动、本台账自身、以及 `.gitignore` 那行尚未单独提交的 `resume/`；
+现量 `git status --short | awk '{print $1}' | sort | uniq -c` → **20 M + 4 ??**。
+那枚 20 **不是在册清单**——它把这一节正在写的文件也算进去了，别拿它当「本笔动了哪些」用，
+逐枚名单在上面 §1 那张提交表的 D 行里）：
+`uv run ruff check src tests` → All checks passed；`uv run mypy src/kb` → **Success，221 files**
+（B 格那通是 219，多的两枚正是 `services/mcp/reads.py` 与 `api/mcp.py`）；
+全库 `uv run pytest -q --no-header`（**不带 `--cov`、全库范围**）→
+**1 failed / 7076 passed / 32 skipped / 123 warnings in 268.48s**。
+唯一那发红仍是 §1 登记的模板对拍（`tests/test_env_example.py::test_the_committed_template_matches_the_generator`），
+一字未变。与 B 格那通（**1 failed / 7010 passed / 32 skipped / 111 warnings in 256.34s**）比：
+passed **+66**，其中**新文件 41 发是量过的**（`tests/test_mcp_reads.py` 19 + `tests/test_api_mcp.py` 22），
+余下 **25 发落在既有文件**（角色闸、按台收窄、文档闸的参数化展开）——**这 25 发我没逐文件重数，
+别把那句分解当读数用**，它只是说明差额不是凭空。逐文件这一层现量：19 / 22 / 14 / 17 / 23 / 6 / 8
+（`test_mcp_reads` / `test_api_mcp` / `test_api_docs` / `test_agent_layering` / `test_app` /
+`test_api_wiring` / `test_api_agent_mcp`），各自单跑全绿。123 这枚 warnings 数只在
+「本行那套命令 + 不带 `--cov` + 全库范围」下成立，别与其他轮的数比（规矩 24）。
+
+**lint 首通交回 15 errors**——D 的代码此前从未过 lint（E 那笔 `test:` 提交时它们还不存在）。
+分类与处置：`--fix` 可自动的 4 处（F401 未用 import、I001 import 排序、SIM117 嵌套 with ×2），
+必须手工的 11 处（E501 ×5 换行、RUF002 ×6 歧义 Unicode——把 `∪` 写成「之并集」、`×` 写成「各打」）。
+**顺手记一条工具互斥**：`ruff format` 想把 `tests/test_api_mcp.py` 里相邻字符串字面量拼成的那条
+脚本折回一行，折完顶到 E501 的 100 字红线，于是 format 与 check 对同一份代码给出互斥写法。
+**修法不是放宽 E501**，而是改成 `";".join((…))` 这种 format-stable 的形态（已写在该处注释里）。
+全库 `ruff format --check src tests` → **19 files would be reformatted, 502 already formatted**，
+那 19 份**没有一份是 D 的文件**（判据 `... --check | grep -E "mcp|api_docs"` → 0 命中）；
+`make fmt` 不在门禁里，**故不全库跑 format**——那会把 19 份与本轮无关的文件卷进同一笔改动。
+
+**一处被 D 现量否证的既有断言（改断言不改实现）**：
+`tests/test_api_agent_mcp.py::test_an_allowlist_row_that_matches_nothing_is_booked_without_failing_the_turn`
+原先断 `row.unused == ("typo_missing",)`，而 `_hop` 从 D 起只把**属于本台**的 allowlist 行交给桥，
+那一行不属于任何一台，于是在桥眼里根本不存在 ⇒ 账上 `turn.unused` 变成 `()`。
+**不要读成「那一行不再被记账」**：它改由 `services/mcp/reads.py` 静态算成 `unassigned_rows`
+（读端看得见整张声明表，桥看不见）。该发钉的从此是**「账上不虚报」**。用例名**不改**——
+台账 §4 的 M4 那行按这个名字引了一条 dated 读数（与 `rules/http-entry.md` 那条 whoami 名字债同族——
+那一次与这一次都选了**不改**；而 §5 第 15 条那一枚同名族的名字**改了**，两次的取舍差别记在那里）。
+
+### 5. 被现量否证的句子（§1 是本格第一条；1–8 属 B 段，9–11 属 E 段，12–16 属 D 段）
 
 1. **脱敏判据那句「含空白的串」是错的，而且错了三处**。`services/agent/outcome.py:_is_safely_recordable`
    要的是 `[A-Za-z0-9_-]{1,32}` 的 **fullmatch**——只有短 ASCII 标识符形原样进账，
@@ -3922,3 +3997,45 @@ M8 那枚是**本格最该抄下来的一条**：它把一个「听起来更像�
     M7 否掉了省掉它：**名单被写窄时，唯一会红的那发是探针**——现网那两发都不认识一个「不在名单里」的
     坏法。省掉它等于交一条会在最需要它的时候静默的闸。所以本格的三发不是同一件事的三种写法
     （M5/M6/M7 各红其中一到两发，就是这条分工的读数）。
+12. **（D）「两族放行集不重合」是我自己写下的假话，同一段里现量就否证了它**。首稿（写交接件改口段时）
+    说第八枚闸那族与审计 / 运维那两族「面向不同角色、放行集不重合」——实际 `_MCP_ADMIN_ROLES`
+    是 `_AUDIT_READER_ROLES` 的**真子集**（`{super_admin}` ⊂ `{auditor, super_admin}`）。
+    错的形状不是「数错成员」而是**按用途推集合**：我先有「管理面比审计面更严」这个判断，
+    再把它翻译成「两族不重合」，而真实关系恰好是「更严 = 子集」——那句话即使方向对也写反了机制。
+    教训与 §5 第 9 条（否定式事实要 `ls` 一次）同族：**凡「A 与 B 不相交 / 不重合 / 无交集」这类
+    集合关系句，落笔前跑一次 `A == B` / `A < B` / `A & B`**，三行 `python -c` 的成本比一条假话低。
+13. **（D）`docs/api.md` 那句「MCP 那一族仍零生产调用方」从 B 格落地那天起就是假话，本段才扫到**。
+    它是 §5 第 9 条那族的**运行时版本**：一句否定式事实，在**别人**交付的那一刻静默作废，
+    而仓里没有任何闸读它（判据 `grep -rn "在册未收口项" tests/*.py` → 0，同样没有任何闸读
+    「文档里的某句话是否与代码同真」）。本段的处置是**就地改口并保留原句 + 带日期锚**
+    （「那句从 2026-12-22 格 22 的 B 起作废」），不是删掉——删掉等于说「我一开始就知道」。
+    **可复用的处方**：交付一件「否证了别处一句零字句」的改动时，复扫判据要按**那句話的字面**扫
+    （`grep -rn "零生产调用方" docs .claude src`），而不是按**本轮改动的关键词**扫——
+    后者只会扫到自己想改的地方，本段就是按后者扫而漏了一整个通。
+14. **（D）「给夹具补一行 seed 就自然过闸」是弱读，这一件换的是靶子而不是牙齿**。
+    本格两枚端点走的是 `x-user-id` 指向一名 `super_admin`（`live.mcp_admin_id`，用户名 `keeper`），
+    而**不是**把既有的 `alice` 升档。理由不是「升档更麻烦」：升档会让**同一份夹具**里
+    所有排在后面的端点都多一枚身份能力（问答、文档、名册那几族的角色断言据此变宽），
+    于是闸的牙齿从「非超管打 MCP 管理端要 403」退化成「谁都能打通」。
+    多 seed 一行的代价是一行，而它保住的是**负对照仍有一发真的负**（与 `http-entry.md`
+    「软删那一发专用第二篇文档」是同一条夹具纪律的第三次落地）。
+    顺带否证一句：`live` 夹具里那两枚 MCP 声明**不是**为了让端点「有数据可回」——
+    servers 来自 `Settings` 而不是表，所以件 5 那一件在本格落的不是「seed 一行数据」而是
+    「seed 一个能过闸的人 + 一份让口径可读的声明」。清单那句按上一族端点写的，**照抄会去找一个不存在的格**。
+15. **（D）`test_the_mcp_layer_has_exactly_two_third_party_dependencies` 改名为 `..._three_...`，
+    于是 §4b 表里 M5 / M6 / M7 三行引的函数名从今天起是历史名**。这是「按函数名引证据」的代价
+    第二次落地，第一次是 `rules/http-entry.md` 那条 whoami 名字债（那一次的选择是**不改名**，
+    因为台账引了 dated 读数；本段另一发 `..._is_booked_without_failing_the_turn` 也选了不改）。
+    两次的差别在**改名的成本是不是可追**：枚数改名会把「两枚」这个已经作废的事实留在名字里，
+    而不改名会把「恰好两枚」这个断言留在名字之外——**前者骗的是读过旧台账的人，后者骗的是读代码的人**。
+    本段选择前一种并把它登记在这里，是因为 §4b 那三行是**变异复验的读数**，
+    读数比断言更该留住当时的名字；要按今天的名字找它，加 `_three_` 即可推出。
+16. **（D）分片把正文搬走时，会带走一批「指向母文件的判据命令」——它们的坏法是回 0 而不是报错**。
+    `http-entry-18.md` 里那三条数七件清单的命令原先点 `.claude/rules/http-entry.md`，
+    分片后母文件只剩分片索引，三条命令在母文件上各回 **0 / 0 / 0**，读起来像「清单被人删短了」——
+    而这恰是 `CLAUDE.md` 规矩 25「写计数债必须同时写判据命令」那条的**反面代价**：
+    命令写下来了，但它绑的是**文件路径**，路径的内容会随重构搬家。
+    已按片点名改好（改后现量 **1 / 1 / 7**，枚数读数一字未变），并在原处追加一段说明。
+    **一条纪律的连带**：搬正文要连它自带的判据命令一起改指；顺手复扫
+    `grep -rn "\.claude/rules/[a-z-]*\.md\`" .claude/rules/*-[0-9]*.md` 能列出片内点母文件的其他命令
+    （本段只量了这一族，其余册的分片是否也带走了判据**未逐册复扫**，属 G 格）。

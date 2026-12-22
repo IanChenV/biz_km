@@ -12,6 +12,7 @@ from .documents import router as documents_router
 from .health import router as health_router
 from .jobs import router as jobs_router
 from .knowledge_bases import router as knowledge_bases_router
+from .mcp import router as mcp_router
 from .ops import router as ops_router
 from .qa_sessions import router as qa_sessions_router
 from .roster import router as roster_router
@@ -48,6 +49,13 @@ api_router.include_router(audit_router)
 # 第④区聚合的正是审计那一族写下的 `audit_log` 行，所以它排在读那些行的端点之后——
 # 反过来挂会让人以为运维快照是审计读端的前置。路径互不相交，顺序在这里仍是文档而不是匹配。
 api_router.include_router(ops_router)
+# MCP 管理端排在运维出口之后，理由与审计/出口叠出口同一条但多一格：它读的那本账
+# (`app.state.mcp_ledger`) 的**写者是问答那一跳**（`api/chat.py` 里 `with mcp_turn(...)` 记
+# `turn` 栏）。挂在 `chat` 之前会让人以为 MCP 声明是问答的前置——它是，但账不是：
+# 「配了哪台」来自装配期的 `app.state.mcp_servers`，「连没连上」只能等有人问过。
+# 路径互不相交，顺序在这里仍是文档而不是匹配。
+api_router.include_router(mcp_router)
 
 # `knowledge_bases` 已于 2026-12-17 步 A 挂在名册与文档之间；`audit` 与 `ops` 两枚只读出口
-# 已于 2026-12-20 挂在末尾，剩余挂载位是 admin 一族的其余几枚（MCP 管理端在册）。
+# 已于 2026-12-20 挂在末尾，MCP 管理端两枚于 2026-12-22 格 22 的 D 格挂在它们之后。
+# 剩余挂载位是 admin 一族的其余几枚（在册未开）。

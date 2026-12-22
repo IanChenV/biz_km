@@ -505,16 +505,24 @@ def test_the_mcp_layer_never_touches_a_vendor_sdk_or_settings() -> None:
     assert offenders == []
 
 
-def test_the_mcp_layer_has_exactly_two_third_party_dependencies() -> None:
-    """`{langchain_mcp_adapters, mcp}`，写死成集合。
+def test_the_mcp_layer_has_exactly_three_third_party_dependencies() -> None:
+    """`{langchain_mcp_adapters, mcp, sqlalchemy}`，写死成集合。
 
     上一条按前缀挡，挡不住「有人顺手接了第三家 MCP 传输（比如 streamable_http 那族新依赖）」——
     那个名字不在禁线里，因为它既不是模型 SDK 也不是 `Settings`。这一条把它变成一次显式的加名单：
     红的人必须先回答「这一层为什么要多一个第三方」。
 
-    两枚的分工是**契约与传输**：`mcp` 提供类型与客户端会话，`langchain_mcp_adapters` 提供
-    `create_session` 与工具转换。真包 import **只住这一层**——`agent/mcp.py` 那枚桥吃的是已归一化
-    的发现清单，所以它至今不认识这两个名字（第 2 节那条用例正是靠这一点成立）。
+    两枚 MCP 生态包的分工是**契约与传输**：`mcp` 提供类型与客户端会话，`langchain_mcp_adapters`
+    提供 `create_session` 与工具转换。真包 import **只住这一层**——`agent/mcp.py` 那枚桥吃的是
+    已归一化的发现清单，所以它至今不认识这两个名字（第 2 节那条用例正是靠这一点成立）。
+
+    **第三枚是 2026-12-22 的 D 格加进来的，且它不是放宽**：`services/mcp/reads.py` 的角色闸要
+    一条 `Session`，于是 `Session` 出现在标注里（写的是 `if TYPE_CHECKING`，但本探测器**不分型别
+    与标注**——那是刻意的：这一层确实读库，那一句窄读发生在运行时，只是 import 语句本身是标注）。
+    把它列进来的代价是这条闸从此不再等于「本层不碰数据库」——那句话本来也不成立，且它从来不是
+    这条闸的靶子（靶子是**第二套上游客户端**）。收益留在原处：多来**第四枚**名字照样当场红。
+    与 `sqlalchemy` 同族而不同轴的是「本层不新增提交点」，那一格由
+    `tests/test_app.py::_COMMIT_QUOTA` 的默认零配额钉，不由本发钉。
     """
     third_party: set[str] = set()
     for path in _mcp_modules():
@@ -522,7 +530,7 @@ def test_the_mcp_layer_has_exactly_two_third_party_dependencies() -> None:
             top = module.split(".")[0]
             if top not in sys.stdlib_module_names and not top.startswith("kb"):
                 third_party.add(top)
-    assert third_party == {"langchain_mcp_adapters", "mcp"}
+    assert third_party == {"langchain_mcp_adapters", "mcp", "sqlalchemy"}
 
 
 def test_the_mcp_layer_does_not_reach_up_into_the_entry_layers() -> None:
@@ -582,6 +590,10 @@ def test_the_agent_layer_does_not_import_back_from_the_mcp_layer() -> None:
     # 首稿这里写的是两行（只有 `wiring.py`）——现量否证：`stdio.py` 早就吃 agent 的契约三枚，
     # 读数与它为什么不是两行写在 `docs/progress/p8-round3.md` 格 22 §5。
     assert sorted(forward) == [
+        # D 格新增的一行：读端复用桥的 allowlist 判据（`allowlist_row_matches`）而不是自己
+        # 再写一次 `startswith`。加它是一次**显式裁决**——两份名单合并的代价写在
+        # `services/mcp/reads.py` 口径五：桥与账面会在「`dem` 能不能认领 `demo_ping`」上分家。
+        "reads.py imports kb.services.agent.mcp",
         "stdio.py imports kb.services.agent.gate",
         "stdio.py imports kb.services.agent.mcp",
         "stdio.py imports kb.services.agent.tool",

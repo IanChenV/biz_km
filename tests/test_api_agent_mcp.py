@@ -421,14 +421,25 @@ def test_the_bridged_tool_respects_the_configured_character_cap(tmp_path: Path) 
 def test_an_allowlist_row_that_matches_nothing_is_booked_without_failing_the_turn(
     tmp_path: Path,
 ) -> None:
-    """「哪行 allowlist 没生效」第一次在**真链路**上有读数，且它不是故障。
+    """「哪行 allowlist 没生效」在真链路上有读数，且它不是故障。
 
-    `typo_missing` 匹配不到任何一枚全名：图照常跑、远端那枚工具照样接上、本轮**没有**降级码——
+    `typo_missing` 谁都不该挡：图照常跑、远端那枚工具照样接上、本轮**没有**降级码——
     那一码说的是「这台没接上」，而这里这台接上了。没有这一发，管理端第五问就只能靠
     `tests/test_mcp_wiring.py` 里那一发替身级读数撑着，而运维在产线上永远看不到它。
 
     `unused` 交的是**我们**写的名字（不是远端写的），因此它可以进账；被拒的那批只进日志，
     两件事各指向一个旋钮（改 allowlist 那一行 vs 换一台 server），合一个数就丢了线索。
+
+    **2026-12-22 的 D 格把这一格的答案搬了家，本发随之改口（改断言不改实现）**：`_hop` 现在只把
+    **属于本台**的 allowlist 行交给桥，而 `typo_missing` 不属于任何一台，于是它在桥眼里根本不存在，
+    账上的 `turn.unused` 从 `("typo_missing",)` 变成 `()`。**不要把它读成「那一行不再被记账」**——
+    它改由 `services/mcp/reads.py` 按静态事实算成 `unassigned_rows`（同一件事的两半：一台都没认领的
+    行，桥报不出来而读端报得出，因为读端看得见整张声明表）。所以本发钉的从此是**「账上不虚报」**：
+    桥没算过的东西不许出现在账上，否则管理端会对着一行写错的 allowlist 说「全都生效了」。
+    用例名里的 is_booked 因此指的是读端那一栏，不是 `turn` 栏——**不改名**是因为
+    `docs/progress/p8-round3.md` 的 M4 那行按这个名字引了一条 dated 读数（与 `rules/http-entry.md`
+    那条 whoami 名字债同族）。
+    `unassigned_rows` 的逐格断言在 `tests/test_mcp_reads.py`。
     """
     with mcp_world(
         tmp_path,
@@ -442,7 +453,10 @@ def test_an_allowlist_row_that_matches_nothing_is_booked_without_failing_the_tur
 
         row = _turn_row(world, "demo")
         assert row.verdict == VERDICT_CONNECTED
-        assert row.unused == ("typo_missing",)
+        # 收窄到本台之后，桥收到的是 `demo_echo_text` 一行，`typo_missing` 压根没交出去。
+        # 空 tuple 在这里是**证据**而不是缺席：`connected` 那一档的 `unused` 是算过的结果，
+        # 而它算的是「本台认领的行里没生效的那些」——本台只认领了一枚且它接上了，所以为空。
+        assert row.unused == ()
         assert row.bridged == 1
         assert done["content"] == ANSWER
         assert done["degraded_codes"] == []

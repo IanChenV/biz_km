@@ -16,7 +16,7 @@
   而不是拿一个假异常顶替。
 
 预期红位置（规矩 24：RED 档不检验判据自身的自洽性，所以要写成可对照的一句话）：
-**本文件十发全红在收集期的同一处 `ImportError`——
+**2026-12-22 首跑那一通，本文件当时那十发全红在收集期的同一处 `ImportError`——
 `cannot import name 'wiring' from 'kb.services.mcp'`（先撞包级 re-export，
 再撞 `cannot import name 'mcp_turn' from 'kb.services.mcp.wiring'`），
 即那个模块还不存在；不是任何一条断言失败。**翻绿那一通里，红应当逐发迁移到
@@ -34,12 +34,14 @@ from typing import Any
 
 import pytest
 
+from kb.core.errors import ConflictError, NotFoundError
 from kb.db.models.common import utc_now
 from kb.services.agent.context import ActorContext
 from kb.services.agent.mcp import REMOTE_HEADER
 from kb.services.agent.tool import ToolExecutionError
 from kb.services.generation.outcome import GenerationCode
 from kb.services.mcp import (
+    SOURCE_PROBE,
     SOURCE_TURN,
     VERDICT_CONNECTED,
     VERDICT_GATE_REJECTED,
@@ -49,7 +51,7 @@ from kb.services.mcp import (
     declared_server_names,
     wiring,
 )
-from kb.services.mcp.wiring import mcp_turn
+from kb.services.mcp.wiring import mcp_turn, probe_mcp_server
 from kb.services.retrieval.principals import PrincipalView
 
 DEMO_SERVER = Path(__file__).parent / "mcp_demo_child.py"
@@ -269,9 +271,14 @@ def test_the_two_failure_kinds_keep_two_rows_and_one_code() -> None:
 def test_an_allowlist_row_that_matches_nothing_is_carried_on_the_row() -> None:
     """`unused` 是这张表存在的理由，而它**不是故障**。
 
-    写裸名 `search`（不是全名 `demo_search`）匹配不到任何东西：图照常跑、模型永远看不见
+    写 `demo_never_written`（这台没有那枚工具）匹配不到任何东西：图照常跑、模型永远看不见
     那个工具、配置里那一行却显得已生效。本轮的码集因此**不含**降级码——那一档说的是
     「这台没接上」，而这里每台都接上了。
+
+    `typo_echo_text` 那一行**不挂在这一台身上**（2026-12-22 的 D 格改口，原判据见下面那一发）。
+    它连分隔符都不匹配任何一台声明，把它算成「demo 没让它生效」是把两个处置人压进一格：
+    前者要「摘掉 allowlist 那一行」，后者要「补一台声明或改那一行的前缀」（规矩 10）。
+    后者是**静态**事实（不需要一次往返就知道），因此归读端，锚在 `tests/test_api_mcp.py`。
     """
     spec = _spec()
     ledger = _ledger(spec)
@@ -280,7 +287,34 @@ def test_an_allowlist_row_that_matches_nothing_is_carried_on_the_row() -> None:
         assert [tool.spec.name for tool in turn.tools] == ["demo_echo_text"]
         assert turn.degraded_codes == ()
 
-    assert _row(ledger, "demo").unused == ("demo_never_written", "typo_echo_text")
+    assert _row(ledger, "demo").unused == ("demo_never_written",)
+
+
+def test_a_row_written_for_another_server_is_not_charged_to_this_one() -> None:
+    """两台以上时，`unused` 必须按**台**算，不能拿全局 allowlist 减掉本机接上的。
+
+    这一格坏起来的形状不是报错而是**指错人**：`beta_ping` 在 `beta` 上明明生效了，
+    管理端却在 `alpha` 那一行说「你这行没生效」。运维于是去查 `alpha` 起不起来——它好好的，
+    而第五问（哪行 allowlist 没生效）在任何两台以上的部署上整列不可读。
+
+    预期红位置（规矩 24）：改前红在**第一枚** `unused` 断言，等号左边是 `("beta_ping",)`
+    （`alpha` 那一行装着 `beta` 的行）而右边是 `()`。第二枚改前就是空的，
+    **别把它读成有牙齿的那一枚**——它只保证「修正不会把另一台也写坏」。
+    """
+    alpha = _spec("alpha")
+    beta = _spec("beta")
+    ledger = _ledger(alpha, beta)
+    with mcp_turn(
+        (alpha, beta),
+        allowed=["alpha_echo_text", "beta_ping"],
+        max_chars=MAX_CHARS,
+        ledger=ledger,
+    ) as turn:
+        assert [tool.spec.name for tool in turn.tools] == ["alpha_echo_text", "beta_ping"]
+        assert turn.degraded_codes == ()
+
+    assert _row(ledger, "alpha").unused == ()
+    assert _row(ledger, "beta").unused == ()
 
 
 def test_denied_tool_names_reach_the_log_and_never_the_caller(
@@ -344,3 +378,102 @@ def test_the_row_is_stamped_by_the_wiring_layer_itself() -> None:
     assert before <= row.at <= utc_now()
     # 一次真握手必然花到毫秒级：恒 0 说明本层把「没量」写成了「量到 0」。
     assert 0 < row.elapsed_ms <= elapsed + 10
+
+
+# ------------------------------------------------------------------ 探针那一跳
+
+
+def test_a_probe_writes_its_own_column_and_leaves_the_turn_column_alone() -> None:
+    """一发手测只写 `probe` 栏：它**不许顶掉**「最近一次真问答」那一格。
+
+    两栏分家由 `ledger.py` 模块头第 2 条立，而那一格坏起来是**零报错**的——
+    两栏都是合法的行，只是界面上「这台在问答里接上了吗」被一次手点改写成「我刚测过」。
+    所以断言必须同时含「写了哪栏」与「另一栏仍空」，只断前者在**并栏**的实现上照样绿。
+    """
+    spec = _spec()
+    ledger = _ledger(spec)
+    row = probe_mcp_server(spec, allowed=["demo_echo_text"], max_chars=MAX_CHARS, ledger=ledger)
+    assert row.verdict == VERDICT_CONNECTED
+    assert ledger.attempt("demo", source=SOURCE_PROBE) == row
+    assert ledger.attempt("demo", source=SOURCE_TURN) is None
+
+
+def test_a_probed_ghost_comes_back_unreachable_with_a_stage_and_no_exception() -> None:
+    """探针测到一台连不上：交回**那一行**，不抛。
+
+    `stage` 必须带着（`initialize` = 子进程压根没起来）——它是分诊的唯一依据，
+    而在本层把它丢了，界面上「起不来」与「起来了但 `tools/list` 没回」同形。
+    **不抛**同样是结论：端点拿到的是一次 200 + 坏消息，不是 502；「探针失败要变成错误码」
+    那条改的是规格，锚在 `tests/test_api_mcp.py`。
+    """
+    bad = _ghost()
+    ledger = _ledger(bad)
+    row = probe_mcp_server(bad, allowed=["ghost_echo_text"], max_chars=MAX_CHARS, ledger=ledger)
+    assert row.verdict == VERDICT_UNREACHABLE
+    assert row.stage == "initialize"
+    assert (row.discovered, row.bridged, row.denied_count, row.unused) == (0, 0, 0, ())
+
+
+def test_a_probe_narrows_the_allowlist_to_the_server_it_is_testing() -> None:
+    """按台收窄在**探针这一跳同样成立**：别台的行不许挂到这一台头上。
+
+    `mcp_turn` 那一侧有同形的一发（上面那台 `alpha` / `beta`），但它跑不到这里：
+    两个入口共用 `_hop`，而共用的是**函数**不是**断言**——哪一侧的调用点漏传了收窄后的
+    那串，只有各测一次才分得开。坏起来的形状仍是「指错人」，不是报错。
+    """
+    alpha = _spec("alpha")
+    ledger = _ledger(alpha, _spec("beta"))
+    row = probe_mcp_server(
+        alpha,
+        allowed=["beta_ping", "alpha_never_written"],
+        max_chars=MAX_CHARS,
+        ledger=ledger,
+    )
+    assert row.verdict == VERDICT_CONNECTED
+    assert row.unused == ("alpha_never_written",)
+
+
+def test_a_probe_on_a_busy_slot_refuses_without_opening_a_session() -> None:
+    """同一台已有探针在跑 ⇒ 409 原样穿透，**零会话、零账**。
+
+    三件事各有一半要断：① `ConflictError` 不被本层转译成「连不上」（吞掉就等于让
+    「正在被测」长成「压根连不上」，规矩 10）；② 会话工厂一次都没被叫（锁在 `ExitStack`
+    **之外**，反过排会让第二发把第一发的子进程收尾算进自己的读数，造出一次假阴性）；
+    ③ 那一栏没有新增行——「拒了」与「拒了但留了一行」在读端是两句话。
+    """
+    spec = _spec()
+    ledger = _ledger(spec)
+    factory = _RefusingFactory()
+    with ledger.probe_slot("demo"), pytest.raises(ConflictError):
+        probe_mcp_server(
+            spec,
+            allowed=["demo_echo_text"],
+            max_chars=MAX_CHARS,
+            ledger=ledger,
+            session_factory=factory,
+        )
+    assert factory.seen == []
+    assert ledger.attempt("demo", source=SOURCE_PROBE) is None
+
+
+def test_probing_a_server_that_is_not_declared_is_404_and_never_touches_a_child() -> None:
+    """未声明 ⇒ 404，而不是「连不上」。
+
+    它分得开「配置里没有这台」（改配置）与「配置有而它起不来」（查那台），
+    两者在 `unreachable` 上同形——那正是 `_ghost` 那一发要防的并档，只是这一格连**声明**都没有。
+    账也必须仍是空的：`record` 对未声明的名字整条丢弃，所以即便实现忘了先抛 404，
+    那一行也落不进来；但「落不进来」不是本发要证的事，故仍按调用式断「没叫会话工厂」。
+    """
+    spec = _spec("nowhere")
+    ledger = McpLedger(declared_server_names(()))
+    factory = _RefusingFactory()
+    with pytest.raises(NotFoundError):
+        probe_mcp_server(
+            spec,
+            allowed=["nowhere_echo_text"],
+            max_chars=MAX_CHARS,
+            ledger=ledger,
+            session_factory=factory,
+        )
+    assert factory.seen == []
+    assert ledger.attempt("nowhere", source=SOURCE_PROBE) is None

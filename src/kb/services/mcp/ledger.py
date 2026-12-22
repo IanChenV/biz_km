@@ -60,6 +60,12 @@ SOURCE_PROBE: Final = "probe"
 #: 它是「这一格是谁写的」的坐标，读端按它分别渲染「最近一次问答」与「最近一次手测」。
 McpSource = Literal["turn", "probe"]
 
+#: 「配置里没有这台」那句对外文案的唯一住所。放在本模块而不是 `reads.py`，是因为**两个读者**
+#: 都要说它：`probe_slot` 在锁表上查不到时抛 404，读端在声明表里查不到时也要抛 404。
+#: 两处分头写就会长成两句话，而它们是同一个事实（与规矩 10 的「码不许互顶」同族，这里是不许互扩）。
+#: 不回显服务名的理由在 `probe_slot` 里，读端沿用同一取舍。
+NO_SUCH_SERVER_MESSAGE: Final = "配置里没有这台 MCP 服务"
+
 
 @dataclass(frozen=True, slots=True)
 class McpAttempt:
@@ -137,7 +143,7 @@ class McpLedger:
             # 未声明 = 配置里没有这台 = 404，不是「锁被人占着」的 409。
             # 文案里不带那串服务名：它是客户端写进 URL 的任意串，而 `errors.py` 把 message
             # 原样写进响应体——回显等于交一次页面反射（与 `_validation_error` 不回显提交值同取舍）。
-            raise NotFoundError("配置里没有这台 MCP 服务")
+            raise NotFoundError(NO_SUCH_SERVER_MESSAGE)
         if not slot.acquire(blocking=False):
             raise ConflictError("这台 MCP 服务正在被另一次探测占用")
         try:
@@ -147,6 +153,7 @@ class McpLedger:
 
 
 __all__ = [
+    "NO_SUCH_SERVER_MESSAGE",
     "SOURCE_PROBE",
     "SOURCE_TURN",
     "VERDICT_CONNECTED",

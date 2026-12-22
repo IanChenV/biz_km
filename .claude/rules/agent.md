@@ -37,7 +37,7 @@ paths:
   → `audit_log` 的第一个生产者，两个字面值是对外形状 / 两闸两码，别互相顶替 / `period` 的 `current` 是哨件，时钟必填且无默认值
 - `agent-06.md`（4453 字节，命中 `tests/test_mcp_stdio.py`）
   → `complete()` 是失败分派表的唯一入口，且新增了一个 `prefilled_codes` / 最终装配不带工具历史，facts 段不带角标 / 多次 `kb_search` 的 citations 按首见去重拼接后，「进来的次序就是相关性次序」不再成立 / MCP 桥的四条硬规矩
-- `agent-07.md`（8521 字节，命中 `src/kb/services/mcp/**`, `src/kb/services/agent/**`, `tests/server_gate.py`，另 5 枚见片内）
+- `agent-07.md`（9241 字节，命中 `src/kb/services/mcp/**`, `src/kb/services/agent/**`, `tests/server_gate.py`，另 5 枚见片内）
   → MCP 的 stdio 层
 - `agent-08.md`（1968 字节，命中 `src/kb/llm/toolcall.py`, `tests/test_mainline_lite.py`, `src/kb/evaluation/judge_spec.py`，另 1 枚见片内）
   → Evaluator 判不了「答不答得上」
