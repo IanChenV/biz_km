@@ -203,8 +203,14 @@ def warn_identity_source(settings: Settings) -> None:
     elif settings.identity_source == "session":
         # 两枚**部署前提**而不是凭据值：`Secure` cookie 在没有 TLS 的入口上等于把会话票放进
         # 明文 HTTP（`auth_cookie_secure` 的默认值挡的是忘了开，不是忘了部署），
-        # 而登录端点约 13 QPS 就能吃满一核（`core/credentials.py` 模块头第 4 条），
-        # 限流本轮不落——所以「不得直接暴露公网」今天只有这一行日志和一个默认值在守。
+        # 而登录端点约 13 QPS 就能吃满一核（`core/credentials.py` 模块头第 4 条）。
+        #
+        # **这一句从「本轮未落限流」改口（2026-12-22 P8 第三轮 任务 5）**，改的是分工而不是结论：
+        # 那一枚端点从此有进程内滑动窗（`core/rate_limit.py`，按 `(租户, 用户名)` 计），
+        # 于是「不得直接暴露公网」从**唯一的**兜法降成**第二层**兜法——它现在兜的是窗兜不住的
+        # 那一段：多副本各一份窗（n 枚 = n 倍额度）、重启清空所有窗、以及按用户名轮换的喷洒
+        # （`max_principals` 一到就淘汰最旧的桶，失败开）。**这一段仍然只有这一行日志和一个
+        # 默认值在守**：本仓没有任何读数证明某个部署真的配了边界。
         logger.warning(
             "identity_source_session",
             identity_source=settings.identity_source,
@@ -213,7 +219,8 @@ def warn_identity_source(settings: Settings) -> None:
             ttl_seconds=settings.auth_session_ttl_seconds,
             detail="运行期身份来自服务端会话：这要求入口走 https（否则 Secure cookie 不生效，"
             "会话票会随明文 HTTP 出去），且进程不得直接暴露公网——登录是 scrypt 的 CPU 放大面，"
-            "本轮未落限流",
+            "本进程已按 (租户, 用户名) 装了滑动窗，而窗长与额度是 LOGIN_RATE_* 三项配置、"
+            "每副本各一份且重启清空，公网暴露面因此仍归部署层兜",
         )
 
 

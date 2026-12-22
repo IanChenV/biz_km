@@ -34,6 +34,7 @@ import ast
 import hashlib
 import inspect
 import json
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -45,12 +46,15 @@ from sqlalchemy.orm import Session
 
 import factories as f
 import kb.api.identity as identity
+import kb.core.rate_limit as rate_limit_module
 import kb.services.auth.login as login_module
 from kb.api import auth as auth_module
 from kb.api.auth import PASSWORD_MAX_CHARS
 from kb.core.config import Settings
 from kb.core.credentials import DUMMY_PASSWORD_HASH, hash_password
 from kb.core.db_sync import build_session_factory
+from kb.core.errors import RateLimitedError
+from kb.core.rate_limit import SlidingWindowLimiter, rate_limit_policy_from_settings
 from kb.db.models import AuditLog, Tenant, User, UserSession
 from kb.db.models.audit import ACTION_MAX_LENGTH
 from kb.db.models.auth import (
@@ -108,6 +112,9 @@ class _Harness:
         identity_source: str = "session",
         cookie_secure: bool = True,
         name: str = "auth",
+        rate_window_seconds: float | None = None,
+        rate_max_attempts: int | None = None,
+        rate_max_principals: int | None = None,
     ) -> None:
         import kb.db.models  # noqa: F401  # 登记全部模型，否则外键表不存在
         from kb.db.base import Base
@@ -116,10 +123,21 @@ class _Harness:
         Base.metadata.create_all(self.engine)
         self.factory = build_session_factory(self.engine)
         monkeypatch.delenv("IDENTITY_SOURCE", raising=False)
+        # 限流那三枚**默认不传**（`None` = 用 `Settings` 的缺省值），于是本文件既有几十发照旧
+        # 跑在默认策略上。这一格是有意的：缺省策略若小到会让既有用例撞墙，那它就是错的缺省值，
+        # 而不是「既有测试要各传各的参数」。三枚各是什么与为什么在 `core/config.py` 那三个字段上。
+        rate_settings: dict[str, Any] = {}
+        if rate_window_seconds is not None:
+            rate_settings["login_rate_window_seconds"] = rate_window_seconds
+        if rate_max_attempts is not None:
+            rate_settings["login_rate_max_attempts"] = rate_max_attempts
+        if rate_max_principals is not None:
+            rate_settings["login_rate_max_principals"] = rate_max_principals
         self.settings = Settings(
             _env_file=None,
             identity_source=identity_source,
             auth_cookie_secure=cookie_secure,
+            **rate_settings,
         )
         self.app = create_app(self.settings, session_factory=self.factory)
         self.client = TestClient(self.app, raise_server_exceptions=False)
@@ -1383,3 +1401,362 @@ def test_the_revoke_reason_and_action_literals_are_the_ones_the_column_will_answ
     assert LOGOUT_ACTION == "auth_logout"
     assert len(LOGIN_ACTION) <= ACTION_MAX_LENGTH
     assert len(LOGOUT_ACTION) <= ACTION_MAX_LENGTH
+
+
+# 限流：429 排在 scrypt 之前（2026-12-22 任务 5）
+#
+# 本节的**共同**前置是把额度调小（`_Harness(rate_max_attempts=…)`），而**不是**把窗调到零。
+# 后者能让每一发都被拦，于是「机制在场」与「机制配坏了」在本节全部用例上同形——
+# 那是 `rules/auth-roster.md` 那句「配成 0 不许读成关掉限流」的另一面。
+# 窗那一维只在 `test_the_window_expires_on_the_wall_clock…` 一发里动，且它等的是**真**秒。
+#
+# 话术取字面值而不 import 模块私有常量，理由与本文件开头那三句相同：引用实现里的常量，
+# 会让「改那句话」与「改用例」互相印证。
+_RATE_LIMITED_MESSAGE = "登录尝试过于频繁，请稍后重试"
+
+
+def test_the_login_endpoint_cuts_at_the_cap_and_the_cut_pays_no_scrypt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """429 的**全部价值**在它排在 `authenticate` 之前，所以判据是替身的记录而不是状态码。
+
+    预期红位置：本文件这一族第一发跑起来时，第四发**不会**是 429（今天是 401），
+    红在 `assert cut.status_code == 429`。把 `assert len(seen) == 3` 反过来写（断 4）
+    才是「拒在 scrypt 之后」的形状，所以那一行今天也会随 429 一起红——两条红话指的是同一件事
+    的两半：**拦住了**与**拦住之前没花钱**。
+
+    顺带钉信封形状：`error` 只有 `code` 与 `message` 两格，而 `retry_after` 不进体（见
+    `api/auth.py` 模块头第六条的理由），于是这一发同时是「别顺手把秒数塞进对外字段」的守卫——
+    `tests/test_api_docs.py` 那族按响应字段名 keyed 的闸只拍成功响应，拍不到这一格。
+
+    **本发的键集断言初稿是写歪的，且它红在翻向之后**（2026-12-22，规矩 24 那条同族）：初稿写
+    `set(body) == {"success", "error"}`，RED 通里它永远到不了（前一行就红），接线后才红出来——
+    而 `core/errors.py:error_envelope` 交的是三格，失败体也带 `data`（恒 `None`）。
+    改的是这一行而不是实现；`body["data"] is None` 补在原位，因为「少一格」与「多一格」
+    对按 `error.code` 分支的客户端不是同一件事。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=3)
+    try:
+        seen = _spy_verifier(monkeypatch)
+
+        for _ in range(3):
+            response = harness.login(username="alice", password="wrong-password")
+            assert response.status_code == 401, response.text
+        assert len(seen) == 3
+
+        cut = harness.login(username="alice", password="wrong-password")
+
+        assert cut.status_code == 429, cut.text
+        assert _code(cut) == "rate_limited", cut.text
+        assert _message(cut) == _RATE_LIMITED_MESSAGE, cut.text
+        assert len(seen) == 3, "被拦的那一发仍然跑了 scrypt：限流没有省下它该省的东西"
+
+        body = cut.json()
+        assert set(body) == {"success", "data", "error"}, "失败体的格数由 error_envelope 定，不特判"
+        assert body["data"] is None
+        assert set(body["error"]) == {"code", "message"}
+        assert "retry_after_seconds" not in str(body)
+        assert body["success"] is False
+        # 拦下来既不发票也不留库里的行——它发生在服务层之前
+        assert _sessions(harness) == []
+        assert _audit_rows(harness) == []
+    finally:
+        harness.close()
+
+
+def test_the_cut_attempt_is_logged_without_the_submitted_username(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """被拦的一发**必须留痕**，而留痕里不许出现提交进来的用户名。
+
+    预期红位置：**先红在量具的缝上**——`api/auth.py` 今天压根没有 `logger`，
+    所以 `monkeypatch.setattr` 当场 `AttributeError`（2026-12-22 RED 通实测）。这不是判据写歪：
+    「模块里还没有可留痕的地方」就是「没有留痕」的结构形式，接线之后它会挪到
+    `spy.names().count(...) == 1` 那一行。
+    这一发挡的是两种相反的坏法：把 429 做成完全静默的（用户被锁一分钟而日志里查无此事，
+    运维只能从「登录量掉了」反推——`CLAUDE.md` 规矩 10「降级不静默」的同族），
+    以及为了让日志「有用」而把 `username` 写进去（那是**攻击者的用户名遍历表**，
+    集中日志通常是全公司可读的；`services/auth/login.py` 的 `auth_login_denied` 正是为此
+    只写 `user_id` 而不写提交串，本发照的是同一条纪律）。
+
+    按**逐键集合**比而不是子串：`json.dumps` 会把中文转义、小整数 id 到处命中，
+    子串判据在这类日志上既证不了泄漏也证不了没泄漏（本文件第一条判据踩过的那个坑）。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=1)
+    spy = _LogSpy()
+    monkeypatch.setattr(auth_module, "logger", spy)
+    try:
+        assert harness.login(username="alice", password="wrong-password").status_code == 401
+        cut = harness.login(username="alice", password="wrong-password")
+        assert cut.status_code == 429, cut.text
+
+        events = [row for row in spy.events if row[0] == "auth_login_rate_limited"]
+        assert len(events) == 1, spy.names()
+        fields = events[0][1]
+        expected_fields = {"tenant", "retry_after_seconds", "attempts_in_window"}
+        assert expected_fields <= set(fields), sorted(fields)
+        assert fields["tenant"] == "acme"
+        assert fields["retry_after_seconds"] > 0
+        for value in fields.values():
+            assert str(value) != "alice", "把提交进来的用户名写进了集中日志"
+        # 正对照：额度内的第一发**不**产生这条日志，否则它读起来像「每次登录都留痕」
+        assert spy.names().count("auth_login_rate_limited") == 1
+    finally:
+        harness.close()
+
+
+def test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """三种写法必须落进**同一枚桶**，否则限流形同虚设。
+
+    预期红位置：键若按提交串原样取，第三发的用户名是 `alice` 而前两发是
+    `  alice  ` / `ÁLICE`，于是三枚各自成桶、第三发回 401 而不是 429——
+    红在这一行的 `assert cut.status_code == 429`。
+
+    为什么必须折叠，两条库侧事实（`rules/auth-roster.md`「用户名大小写折叠」那节）：
+    `utf8mb4_0900_ai_ci` 既折叠大小写也折叠**重音**（ai = accent insensitive），
+    所以真库上 `ÁLICE` 与 `alice` 命中的是同一行、`services/auth/login.py` 查到的是同一个人；
+    而它是 **NO PAD**，尾部空格参与比较——`login.py` 里那句 `strip()` 因此是承重的，
+    本发的 `  alice  ` 走的是同一条归一化而不是「顺手 strip」。
+    进程内字典的键是**字节精确**的，不显式折一刀的结果就是「换种写法绕过限流」，
+    且它在 SQLite 与 MySQL 上都全绿——只有这一发能看见。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=2)
+    try:
+        _spy_verifier(monkeypatch)
+
+        assert harness.login(username="  alice  ").status_code == 401
+        assert harness.login(username="ÁLICE").status_code == 401
+        cut = harness.login(username="alice")
+
+        assert cut.status_code == 429, cut.text
+        assert _code(cut) == "rate_limited"
+        # 正对照：另一种写法没有另开一桶，所以它**不能**重新拿到额度
+        assert harness.login(username="Alice").status_code == 429
+    finally:
+        harness.close()
+
+
+def test_the_bucket_is_scoped_to_one_principal_and_one_tenant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """打满 `alice` 不许顺带拦住 `bob`，也不许拦住**另一个租户**里的 `alice`。
+
+    预期红位置：今天没有 429，所以第一处红在 `assert cut.status_code == 429`；
+    而这一发真正的分量在后两行——把键写成只用 `username`（漏掉租户）时，前两行照样绿，
+    第三行会红在 `== 401` 上变成 `== 429`。**跨租户互相锁定**比限流缺失更糟：
+    任何拿到一个用户名的人可以按一分钟的节奏把另一家公司的同名员工挡在门外，
+    而本仓的租户边界是一枚整数 id，不是可选维度（规矩 14「幂等键一律带 tenant」同族）。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=2)
+    try:
+        _spy_verifier(monkeypatch)
+        with harness.factory() as session:
+            other = f.make_tenant(session, "other")
+            f.make_user(session, other, "alice", password_hash=_PASSWORD_HASH)
+            session.commit()
+
+        assert harness.login(username="alice").status_code == 401
+        assert harness.login(username="alice").status_code == 401
+        assert harness.login(username="alice").status_code == 429
+
+        assert harness.login(username="bob").status_code == 401, "同租户里另一个人被一起拦下"
+        assert harness.login(tenant="other", username="alice").status_code == 401, (
+            "跨租户的同名用户被一起拦下：限流成了一枚不需要口令的跨租户拒绝服务"
+        )
+    finally:
+        harness.close()
+
+
+def test_the_limit_covers_only_the_login_endpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """被拦住的是**登录**，不是这个人已经握有的那一票。
+
+    预期红位置：今天红在 `== 429` 那一行（现量 401，还没机制）。这一发挡的是
+    「把限流做成全站中间件」那种顺手扩法——它会让一个被拦的用户同时读不到任何东西，
+    症状从「登录慢一点」变成「界面整片 429」，而 `docs/api.md` 里 `rate_limited`
+    那句承诺只指向登录。
+    三样都要验：带票的 `whoami` 仍 200、`logout` 仍 200（撤票是**自救**动作，
+    它被拦住等于被锁的人退不出去）、以及登录端点自己确实还在拦（否则这一发也满足
+    「另外两面没被拦住」，判据就成了空转）。
+
+    替身传 `ok=True`：这一发要的是「已经登进来的一张票」，而 `as_alice()` 断的是 200。
+    于是三行 `== 200` 数的是**额度**而不是凭据——额度用尽后仍回 200 的那一发才是 429 的对照。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=3)
+    try:
+        _spy_verifier(monkeypatch, ok=True)
+        raw, csrf = harness.as_alice()  # 占掉 1 格
+        assert harness.login().status_code == 200
+        assert harness.login().status_code == 200
+        assert harness.login().status_code == 429
+
+        assert harness.whoami(raw).status_code == 200, "限流拦到了已登录的业务读端"
+        assert harness.logout(raw, csrf).status_code == 200, "被拦的人连登出都做不到"
+        assert harness.login().status_code == 429, "登录端点自己不再拦了：本发只剩反面无正面"
+    finally:
+        harness.close()
+
+
+def test_a_shape_rejection_consumes_no_budget_and_pays_no_scrypt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """422 那一支**不占额度**：形状不对的请求不该能把真人锁在门外。
+
+    预期红位置：若闸门排在 pydantic 之前（例如做成 HTTP 中间件），超限之后这一发的
+    超长用户名会回 429 而不是 422，红在 `assert over.status_code == 422`；
+    反过来若 422 也扣额度，最后一行会红在 429 上。**两个方向共用一发**，
+    因为它们钉的是同一处次序：形状 → 限流 → scrypt → 凭据。
+
+    现实形状：一个脚本化客户端把「猜错格式」也算进尝试次数，就能用一发空 body 把
+    某个真人按一分钟按在地上——而它连口令都没填。省额度还有第二层理由：
+    `test_the_shape_gate_runs_before_the_scrypt_gate` 已经钉过 422 不付 scrypt，
+    这里补的是它的**记账**那一半，那一发只看 `seen == []` 看不见桶。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=2)
+    try:
+        seen = _spy_verifier(monkeypatch)
+
+        over = harness.client.post(
+            _LOGIN, json={"tenant": "acme", "username": "u" * 65, "password": _PASSWORD}
+        )
+        assert over.status_code == 422, over.text
+        assert _code(over) == "validation_failed"
+        assert seen == [], "pydantic 拒掉的那一发还是跑了 scrypt"
+
+        assert harness.login(username="alice").status_code == 401
+        assert harness.login(username="alice").status_code == 401
+        assert harness.login(username="alice").status_code == 429, "被 422 拒掉的请求扣了额度"
+    finally:
+        harness.close()
+
+
+def test_the_window_expires_on_the_wall_clock_and_the_principal_gets_budget_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """窗到点之后额度**回来**，而不是变成一个越捶越长的锁。
+
+    预期红位置：今天是 `== 429` 那一行先红（还没机制），落地后若把「被拒的一发也记账」，
+    红话会挪到最后那行——这就是为什么这一行必须断 401 而不是断「非 429」：
+    `sleep` 之后回 200 也满足后者，而它意味着我们把额度还给了一个正在捶的调用方之外的人。
+
+    本文件唯一睡**真**时间的一发（窗 0.3s，睡 0.45s）。机制层的注入时钟已经在那一侧
+    把「滑动而非固定」「被拒不延长窗」钉死了（`tests/test_core_rate_limit.py`），
+    这里要证的恰好是**装配**那一步没把 `time.monotonic` 换成别的东西——
+    替身层全绿而进程里那枚钟接错，是这族改动最省事的一种坏法。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_window_seconds=0.3, rate_max_attempts=1)
+    try:
+        _spy_verifier(monkeypatch)
+
+        assert harness.login(username="alice").status_code == 401
+        assert harness.login(username="alice").status_code == 429
+
+        time.sleep(0.45)
+        after = harness.login(username="alice")
+        assert after.status_code == 401, after.text
+    finally:
+        harness.close()
+
+
+def test_a_second_process_starts_with_an_empty_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """状态是**进程内**的：换一个应用就是换一张桶表。
+
+    预期红位置：前两行今天红（`== 429` 现量 401，还没机制），**最后一行在实现前后都绿**——
+    后一半是**射程**用例而不是坏行为用例（写法同 `rules/web.md` 那族「射程而不是缺陷清单」）。
+    别把「它现在也红」读成「它红在射程上」：RED 通里这两种红在摘要上逐字同形（规矩 24 那条同族），
+    分得开它们的只有接线之后那一通。它钉的是「别把桶挂到
+    `session_factory` 或 engine 上」：那会把一张进程内表伪装成跨进程状态，
+    于是测试世界里的两个应用互相污染，而真多副本部署上它仍然各判各的。
+
+    顺带把这条限制写在这里而不是只写在文档里：多副本部署上，n 枚副本就是 n 倍的额度，
+    重启清空所有窗。兜那一族的是部署面（`docs/api.md` 与 `README.md` 那句「不得直接暴露公网」
+    从「未验项」改成了「有一枚按 principal 的窗，但它不是边界」——见任务 5 的收口）。
+    """
+    first = _Harness(tmp_path, monkeypatch, rate_max_attempts=1, name="first")
+    try:
+        _spy_verifier(monkeypatch)
+        assert first.login(username="alice").status_code == 401
+        assert first.login(username="alice").status_code == 429
+    finally:
+        first.close()
+
+    second = _Harness(tmp_path, monkeypatch, rate_max_attempts=1, name="second")
+    try:
+        _spy_verifier(monkeypatch)
+        assert second.login(username="alice").status_code == 401, "桶表跨应用共用了"
+    finally:
+        second.close()
+
+
+def test_the_limiter_is_mounted_as_process_state_from_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """把手挂在 `app.state` 上、阈值来自 `Settings`、且**不给注入位**。
+
+    三件一起钉的理由与熔断器那一格同形（`main.py` 里 `app.state.breaker` 旁边那段）：
+    测试世界要的就是「本进程这一张」，给它一枚注入缝等于换掉被验对象；而阈值那一路
+    已经由三枚 `LOGIN_RATE_*` 通着，所以「接线正确」在替身级唯一可证的形式就是这一发。
+
+    预期红位置：把手没挂 → 红在 `isinstance`；策略没读 `Settings` → 红在 `attempts == 7`；
+    给 `create_app` 加了参数 → 红在最后那一行（那同时会红在
+    `tests/test_api_wiring.py` 的参数名集合闸上，这里重复一次是因为**本模块**的读者
+    不会先去看那份测试）。缺省的三枚数字在这里钉一次，因为它们是对外承诺的那一句
+    （`docs/api.md` 身份章节写的就是这三个数）。
+    """
+    harness = _Harness(tmp_path, monkeypatch, rate_max_attempts=7, rate_window_seconds=11.0)
+    try:
+        mounted = harness.app.state.login_rate_limits
+        assert isinstance(mounted, SlidingWindowLimiter)
+        assert mounted.policy.max_attempts == 7
+        assert mounted.policy.window_seconds == pytest.approx(11.0)
+        # 冻结 dataclass 的等值即「三枚字段逐字相等」，所以这一行不是 `is`
+        # （`rate_limit_policy_from_settings` 每次现造一枚，`is` 会永远假）
+        assert mounted.policy == rate_limit_policy_from_settings(harness.settings)
+
+        defaults = Settings(_env_file=None)
+        assert defaults.login_rate_window_seconds == 60.0
+        assert defaults.login_rate_max_attempts == 10
+        assert defaults.login_rate_max_principals == 2048
+
+        assert "login_rate_limits" not in inspect.signature(create_app).parameters
+    finally:
+        harness.close()
+
+
+def test_the_limiter_lives_outside_the_upstream_failure_control_module() -> None:
+    """机制住在 `core/`，**不认识** `llm/`，也不认识 `FailureKind.RATE_LIMITED`。
+
+    这是任务 5 立项那句「别顶用」的结构化形式。`FailureKind.RATE_LIMITED` 与
+    `RateLimitedError.code` 的 value **恰好是同一枚串** `"rate_limited"`（现量
+    `kb/llm/policy.py` 与 `kb/core/errors.py`），而它们说的是相反的两件事：
+    前者是**上游**限我们的流（退避、换档、熔断都归它），后者是**我们**限调用方的流。
+    让这一族认识那一族的下场不是报错，是「把入站限流接到了出站失败治理上」——
+    两半各自的分派表都会因此变得不可读（`CLAUDE.md` 规矩 6：失败控制只有一个入口）。
+
+    预期红位置：今天 `core/rate_limit.py` 还不存在，红在 `inspect.getsource` 那一句的
+    `AttributeError`/`TypeError` 之前——所以本发在 RED 档是**收集期就红**的那种，
+    与前面那些「跑到断言才红」的发不同，别把它的红读成判据写歪了。
+    正对照（`threading` 必须在场）挡住「把整段代码删光也满足 not in」那一族空转。
+    """
+    tree = ast.parse(inspect.getsource(rate_limit_module))
+    modules = {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    modules |= {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+
+    assert not [name for name in modules if "llm" in name], sorted(modules)
+    assert "threading" in modules or any("threading" in name for name in modules), sorted(modules)
+
+    # 名字同串而语义相反：这一行钉的是「两枚值相等」这件事**已经发生**，
+    # 所以谁把它们并成一族时必须先看见这一行。
+    assert RateLimitedError.code == "rate_limited"
+    assert RateLimitedError.http_status == 429
+    assert RateLimitedError.is_permanent is False

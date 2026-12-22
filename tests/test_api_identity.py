@@ -280,7 +280,7 @@ def test_the_switch_warns_only_when_opened(monkeypatch: pytest.MonkeyPatch, open
 
     逐档测而不是只测 `trusted_headers`：步 B' 之后「开了某一档」不再只有一种意思。
     两档的话术**不许收敛成一句通用话**——`trusted_headers` 要人去看网关是否覆盖头，
-    `session` 要人去看 TLS 与公网暴露面（以及由此引出的那笔未落地的限流债）。
+    `session` 要人去看 TLS 与公网暴露面（以及进程内那枚滑动窗兜不住的那一段）。
     参数化里不放 `disabled` 是有意的：它单独测「一句都不叫」，混进这一族会把
     「没有 warning」读成「这一档的参数化没跑」。
     """
@@ -300,10 +300,16 @@ def test_the_switch_warns_only_when_opened(monkeypatch: pytest.MonkeyPatch, open
         # 事后看不出这是一次授权还是一次误配
         assert "网络边界" in str(kwargs)
     else:
-        # 这一档最贵的两个静默形状：明文 HTTP 下 Secure 不生效、登录是未落限流的 CPU 放大面。
+        # 这一档最贵的两个静默形状：明文 HTTP 下 Secure 不生效、登录是 scrypt 的 CPU 放大面。
         # 断字样而不是断结构——这句话的受众是读部署日志的人，不是读代码的人。
         assert "https" in str(kwargs)
         assert "公网" in str(kwargs)
+        # 追加（2026-12-22 P8 第三轮 任务 5）：那枚端点**有**机制了，所以这句话术不许再停在
+        # 「不得直接暴露公网」而不说我们这边挡了什么——停在原地就是把「未验项」重写成假话。
+        # 断「提到窗」与「提到每副本」两样，是因为漏掉后者会把「已限流」读成「全局已封顶」，
+        # 而那正是这一格最想让人别误读的方向。
+        assert "限流" in str(kwargs) or "滑动窗" in str(kwargs), str(kwargs)
+        assert "每副本" in str(kwargs) or "副本" in str(kwargs), str(kwargs)
         # 带出去的是**部署事实**（Secure 位、TTL、cookie 名），不是任何凭据值。
         # 键集合钉死是这里唯一有意义的写法：`detail` 写得多长无所谓，多一枚凭据字段才是事故。
         assert set(kwargs) == {

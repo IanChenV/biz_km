@@ -14,10 +14,13 @@ Milvus / 百炼（凭据为空时
 `uvicorn kb.main:app` 走的是缺省那条路，即按 `Settings` 自建 engine，并在 lifespan 结束时 dispose，
 外加按 `KB_WEB_DIST` 决定挂不挂同源静态面（未设即不挂）。
 
-**`app.state` 上还多出一枚把手，而它不是缝**（缝的枚数由 `tests/test_api_wiring.py` 钉的参数名集合
-管着，本格一字未改）：`app.state.breaker` 是本进程唯一那张熔断器，
+**`app.state` 上还多出两枚把手，而它们都不是缝**（缝的枚数由 `tests/test_api_wiring.py` 钉的参数名
+集合管着，两批改动都一字未改）：`app.state.breaker` 是本进程唯一那张熔断器，
 由 `Settings` 的 `BREAKER_*` 四枚翻译出来，装配期直接构造（纯对象，不碰凭据也不碰网络，
 所以不适用上面那套「装配期不碰」）。它没有注入位，理由与逐格后果写在构造点旁边。
+`app.state.login_rate_limits`（2026-12-22 任务 5）与它同形：本进程唯一那张滑动窗，
+由 `LOGIN_RATE_*` 三枚翻译出来，同样不给注入位——**它的「本进程这一张」就是被验对象**，
+能换掉它的那些用例不再证的是接线形状。
 
 两处收口是本轮（P6 第一轮 ③）补的，都长在这个文件里：
 
@@ -58,6 +61,7 @@ from .core.config import Settings, get_settings
 from .core.db_sync import build_session_factory, build_sync_engine
 from .core.errors import error_envelope, register_error_handlers
 from .core.logging import bind_request_context, clear_request_context, get_logger, setup_logging
+from .core.rate_limit import SlidingWindowLimiter, rate_limit_policy_from_settings
 from .llm.breaker import CircuitBreaker
 from .llm.chat import ChatClient
 from .llm.embeddings import Embedder
@@ -196,6 +200,12 @@ def create_app(
     # 正相反。**不给注入位**是有意的：测试世界要的就是「本进程这一张」，换掉它等于换掉被验对象，
     # 而阈值那一路已经由 `Settings` 的 `BREAKER_*` 四枚通着（`llm/wiring.py`）。
     app.state.breaker = CircuitBreaker(breaker_policy_from_settings(resolved))
+    # 登录面的入站限流（2026-12-22 P8 第三轮 任务 5），**又一枚进程把手而不是注入缝**，
+    # 与 `breaker` 同一套取舍：构造是纯函数（一枚策略 + 一张空表 + 一把锁），装配期挂得起，
+    # 而给它开注入位等于让测试能换掉「本进程这一张」——那正是被验对象本身。
+    # 为什么不是中间件：限流的条件是「这一枚端点付 0.074s CPU」，中间件按路径前缀判条件就把
+    # 业务事实搬进了传输层；`api/auth.py` 里那一跳与它的 scrypt 相邻，位置本身是口径。
+    app.state.login_rate_limits = SlidingWindowLimiter(rate_limit_policy_from_settings(resolved))
     if session_factory is not None:
         # 注入方仍持有 engine，lifespan 据此跳过 dispose（谁开的谁关）
         app.state.db_engine = None

@@ -203,6 +203,7 @@
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
 | `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；pydantic 的 `RequestValidationError`；以及服务层自拼的那批形状闸（名册的登录名字符集、口令下界、引用坐标不可用…）。**同一枚 422 有两种形状，且这是判定不是疏漏**：pydantic 侧出 `message`=「请求参数校验失败」+ `meta.problems`（给字段路径与 `reason`，**不回显提交值**）；服务层侧出**具体那一句话**而**不带 `meta`**——`problems` 是 pydantic 的 loc/msg 清单，服务层没有那份结构，硬凑等于把一条策略拆成两处措辞。两侧都**绝不回显口令**；引用类坐标（部门 id / 用户 id）会出现在句子里，因为那正是调用方要改的东西。逐端点谁走哪一侧写在各自的小节 |
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
+| `rate_limited` | 429 | `RateLimitedError` | 仅 `POST /v1/auth/login`（2026-12-22 P8 第三轮 任务 5）。按 `(租户, 用户名)` 的**进程内滑动窗**：窗内攒满 `LOGIN_RATE_MAX_ATTEMPTS` 笔之后，下一发在任何口令校验之前被拒——**被拦的那一发一次 scrypt 都不跑**（钉的是调用次数而不是状态码，见 `tests/test_api_auth.py`）。`message` 恒为「登录尝试过于频繁，请稍后重试」而**不含秒数**；`data` 恒 `null`，响应头里**没有 `Retry-After`**（加它要动全仓唯一的信封构造点，代价写在 `api/auth.py` 模块头第六条），所以客户端只能按 `docs/api.md` 这里的窗长自己退避。**三条是范围不是遗漏**：额度按**写法**归一（大小写 / 首尾空白 / 重音并成一桶，与库上 `utf8mb4_0900_ai_ci` 对齐）而键仍含租户，所以一发被拦不影响别的租户；形状不对的请求（422）**不扣额度**；窗是**每进程各一份**——多副本就是 n 倍额度、重启清空全部窗，而按用户名轮换的喷洒会撞 `LOGIN_RATE_MAX_PRINCIPALS` 的淘汰（失败开，被挤掉的桶重新拿满）。那一族仍由部署面兜，见「身份来源」一节的部署前提 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
 | `retrieval_unavailable` | 502 | `RetrievalUnavailableError` | 索引侧失败（集合未 load、RPC 超时、服务端拒绝）。**不是「没查到」**：召回为空是 200 加空 `chunks` |
 | `embedding_response_invalid` | 502 | `EmbeddingResponseError` | 上游回了**对不上形状**的 embedding 响应。检索一跳刻意不降级它（形状看不懂时降级只会把故障藏得更深，`ask.py` 口径 2），于是它穿过 `/v1/search` 的 200 分支直达信封。同族码在 `POST /v1/chat/stream` 走 `error` 帧 |
@@ -239,9 +240,13 @@
 
 这些 `code` 已经在 `src/kb` 里声明（`AppError` 子类），映射也已在位——只要异常逃出服务层
 就会按表里的 HTTP 与 `code` 原样下发。它们今天**没有可达路径**：还没有端点走到会抛它们的那段
-代码（问答端点 2026-12-13 步 P 已挂上，授权写端同日步 Q 也挂上并把 `conflict` 搬走了，本表剩下的
-因此只有两类：Agentic 那一族、以及 worker 侧那一族（2026-12-15 之前这里写的是「机器人 / Agentic」——
-机器人入口已随三家 IM 整族作废，而这一族码今天的归属是 `services/agent`，与 IM 无关）；
+代码（问答端点 2026-12-13 步 P 已挂上，授权写端同日步 Q 也挂上并把 `conflict` 搬走了；
+2026-12-22 P8 第三轮 任务 5 又搬走一枚 `rate_limited`——它从写下那天起就等的正是那一轮，
+见下一张表。于是本表剩下的只有三类：**基类本身**那一枚 `app_error`（子类不够用时才直接抛，
+今天没有这样的子类）、Agentic 那一族、以及 worker 侧那一族（2026-12-15 之前这里写的是
+「机器人 / Agentic」——机器人入口已随三家 IM 整族作废，而这一族码今天的归属是
+`services/agent`，与 IM 无关。原先这句写的是「只有两类」，那是在数**业务族**而把基类那行
+当成了附注——它同样是一张表上的一行，读者按类别名找不到它，故此处把它点出来）；
 解析 / 分块 / 激活三个 handler 已交付
 **且已接进 worker 注册点**，但那是 worker 进程，不产出 HTTP 响应信封——那一族码的下场是
 `ingest_job.last_error`）。
@@ -254,7 +259,6 @@
 | code | HTTP | 类 | 声明处 |
 | --- | --- | --- | --- |
 | `app_error` | 400 | `AppError` | `kb.core.errors` —— 基类本身，子类不够用时才直接抛 |
-| `rate_limited` | 429 | `RateLimitedError` | `kb.core.errors` —— 全仓零抛出点，留给出入口限流那一轮 |
 | `rerank_response_invalid` | 502 | `RerankResponseError` | `kb.llm.rerank` |
 | `tool_response_invalid` | 502 | `ToolResponseError` | `kb.llm.toolcall` |
 | `tool_failed` | 502 | `ToolExecutionError` | `kb.services.agent.tool` |
@@ -428,9 +432,14 @@ x-user-id: 7
 「不存在 / 跨租户 / 已软删 / 停权」四档逐字同句那道不可枚举防线、既有端点的门禁全部复用。
 **加档不等于放开**——`IDENTITY_SOURCE` 的默认值仍是 `disabled`，不显式配置的部署今天
 与落地前一天逐字相同（一律 401，红在请求上而不是红在配置上）。
-限流**不在这一格**：登录端点约 13 QPS 就能吃满一核（`src/kb/core/credentials.py` 模块头第 4 条），
-因此换用 `session` 档的部署有一条硬前置——**进程与界面都不得直接暴露公网**。这句话今天
-在代码里只有一处载体（装配期那条 warning），是一笔在册债而不是已缓解的事实。
+**登录限流已于 2026-12-22 落地**（`src/kb/core/rate_limit.py` + `api/auth.py` 那一跳）：按
+`(租户, 用户名)` 的**进程内滑动窗**，默认 60s / 10 次，超额度那一发直接 429 且**一次 scrypt 都不跑**。
+原先这里写的是「限流**不在这一格**」，那句从今天起为假。
+但**那句部署硬前置没有撤销，它换了分工**：登录端点约 13 QPS 就能吃满一核
+（`src/kb/core/credentials.py` 模块头第 4 条），而窗兜不住三段——**每副本各一份**（n 个副本就是
+n 倍额度）、**重启清空全部窗**、**按用户名轮换的喷洒根本不撞同一枚键**。所以
+「**进程与界面都不得直接暴露公网**」从「唯一的兜法」降为**第二层兜法**，仍是一条硬前置。
+这句话今天的载体是两处而不是一处：装配期那条 warning（文案已同步改口），以及上面那枚真实的窗。
 
 ## 端点
 
@@ -753,6 +762,7 @@ set-cookie: kb_session=<raw>; HttpOnly; Max-Age=28800; Path=/; SameSite=lax
 | `401` | `invalid_credentials` | **六支同句**：租户不存在 / 租户状态认不出 / 租户已停用 / 此人不存在 / 有账号无凭据 / 口令不对。`message` 逐字相同（「用户名或口令不正确」），且**每支恰好跑一次 scrypt**——少跑任何一半，响应时间就做成了一台账号枚举器（74ms 的差比错误文案好测得多） |
 | `401` | `account_stopped` | 口令**对**而这一行已停：`deleted_at` 非空 / `left_at` 非空 / `status` 为 `left` 或 `disabled` / `status` 落在枚举成员外。这是全仓唯一一支**故意不同句**的 401——修复动作在另一头（找管理员，而不是再试一次）。五种区分只进日志 |
 | `422` | `validation_failed` | 任一格缺失、空串或超长（`meta.problems` 给字段路径，**不回显提交值**，口令尤其不回显） |
+| `429` | `rate_limited` | 同一 `(租户, 用户名)` 在 `LOGIN_RATE_WINDOW_SECONDS`（默认 60s）内已消耗 `LOGIN_RATE_MAX_ATTEMPTS`（默认 10）笔。**它排在上面两支之前跑**：次序是 422 形状 → 429 限流 → 401 scrypt，所以被拦的一发**一次 scrypt 都不跑**、也不落任何库行（钉的是 `verify_password` 的调用次数）。422 那一发**不扣额度**——否则一发空 body 就能把真人按在门外一分钟。`message` 恒为「登录尝试过于频繁，请稍后重试」，**不带秒数、没有 `Retry-After` 头**。机制与三条范围（每进程各一份 / 重启清空 / 用户名轮换会撞淘汰上界）写在上面 `rate_limited` 那一行 |
 | `500` | `internal_error` | 未知异常 |
 
 `account_stopped` 排在口令校验**之后**，这个次序是承重的：把判据提到口令之前等于交付一份
@@ -760,7 +770,12 @@ set-cookie: kb_session=<raw>; HttpOnly; Max-Age=28800; Path=/; SameSite=lax
 
 **成功那一发落两行**（`user_session` + `audit_log`，同一事务、由 `get_session` 收尾提交）；
 **失败一发不落库**，只进结构化日志 `auth_login_denied`（带 `reason`）。这条不对称的理由是
-未认证请求可以无限打，写库等于把 CPU 放大面换成磁盘放大面。
+未认证请求的成本**没有硬上界**：2026-12-22 落地的滑动窗把「同一 `(租户, 用户名)` 在窗内反复试」
+那一维收住了（超额度那几发连 scrypt 都不跑，更不落库），但它**不是这条不对称的理由**，
+也不该被读成理由——窗是每进程各一份、按主体记账，**按用户名轮换的请求仍然一发都不拦**。
+写库会把「拦不住的 CPU 放大面」换成「拦不住的磁盘放大面」，两半都在窗的射程之外。
+被拦那一发另有日志 `auth_login_rate_limited`：它**只带租户 slug 与两个计数**，不带提交的用户名——
+用户名正是攻击者控制的字符串，把它落进日志等于给他一个写我们日志的通道。
 
 本端点**只拒登、不撤销他手上已有的票**——这是 2026-12-16 步 B' 对当天用户裁定的一处实现位置调整
 （裁定是「拒登 + 撤销现役会话」，后半句挪到**写停权的那一刻**），两条理由（一条机制、一条语义）
@@ -2613,7 +2628,11 @@ curl -si -X POST localhost:8000/v1/users \
   拿到了一个人，而紧接着的 `resolve_user` 会对同一个 id 报 404——同一个名字在一发请求里既「已存在」
   又「不存在」是账面自相矛盾；422 则把责任推给客户端，而他没有填错任何东西。
 - **这一发每次付一次 scrypt**（本机读数约 74ms，生产机未量）。它与 `POST /v1/auth/login` 是同一枚
-  成本，所以那条部署硬前置在这里同样成立：**进程与界面都不得直接暴露公网**（见「身份来源」那一节）。
+  成本，但**2026-12-22 落地的滑动窗不覆盖它**——窗只装在登录那一发（键是「登录主体」这个语义，
+  建号的主体是操作人而不是登录者，共用一枚窗会把管理员的正常批量建号算进登录额度）。
+  所以这条通路的 CPU 放大面今天**只有 `require_roster_admin` 排在最前**（不够格的人与「这个名字
+  已在账上」那一支都烧 0 次 scrypt）加部署层，
+  那条硬前置在这里同样成立且没有换词：**进程与界面都不得直接暴露公网**（见「身份来源」那一节）。
 
 可能的失败：
 
@@ -2934,7 +2953,10 @@ IDENTITY_SOURCE=trusted_headers curl -si \
 `/docs`（Swagger UI）、`/redoc`、`/openapi.json` 是 FastAPI 自带的三个页面，
 **它们的 schema 不是本文的来源**：本轮没有为端点声明 `response_model` 与
 `responses={...}`，因此 OpenAPI 里的响应形状是宽的 `object`，也不体现 401/403 的分界。
-收敛 OpenAPI（让 `/openapi.json` 与本文同源）与鉴权、限流、CORS 一起属后续轮。
+收敛 OpenAPI（让 `/openapi.json` 与本文同源）与鉴权、CORS 一起属后续轮。
+限流**换了说法**：今天有一枚进程内滑动窗，但它是**端点内的一跳而不是中间件**（理由写在
+`src/kb/main.py` 挂载 `app.state.login_rate_limits` 那处注释：限流的条件是「这一枚端点付 0.074s CPU」，
+按路径前缀判条件就把业务事实搬进了传输层），且**只覆盖 `POST /v1/auth/login`**——全站性的限流仍属后续轮。
 在那之前，**以本文为准**。
 
 ## 同源静态面
@@ -3049,9 +3071,12 @@ KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
   「把身份交给网络边界」的下场因此是「配错时」才有，不是「今天没有真登录」**：
   `trusted_headers` 仍然是那一档，而它是永久的网关部署契约、没被这一枚端点替掉。
   **这一格没做的**（逐项，别读成已缓解）：
-  **限流**没有——`POST /v1/auth/login` 每次约 74ms CPU（本机读数，生产机未量），
-  约 13 QPS 就能吃满一核，所以换用 `session` 档的部署有一条硬前置：进程与界面都不得直接暴露公网，
-  而这句话今天在代码里只有一处载体（装配期那条 warning）；**改口令**没有通路——
+  **限流这一格 2026-12-22 已落**（`src/kb/core/rate_limit.py`，对外语义见上面「身份来源」与
+  `### POST /v1/auth/login` 两处）：按 `(租户, 用户名)` 的进程内滑动窗，默认 60s / 10 次。
+  它没有把那句部署硬前置换掉——窗兜不住每副本各一份、重启清空、按用户名轮换的喷洒三段，
+  所以「进程与界面都不得直接暴露公网」仍是硬前置，只是从唯一兜法降为第二层兜法；
+  这句话的载体也从一处（装配期那条 warning）变成两处。`POST /v1/users` 那一发**不在窗内**；
+  **改口令**没有通路——
   `POST /v1/users` 建号时写一次 `user.password_hash`（同日步 C' 是该列的第一个写者），此后
   没有任何端点再写它，忘了口令只能由运维直接写库；**建第一个账号**也没有通路——
   那枚端点自己要求 `kb_admin`，而 `super_admin` 只能由**还没交付的步 D' CLI** 落，
