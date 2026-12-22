@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass build-image run-image smoke-image clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -189,6 +189,87 @@ web-dev-bypass: ## 起 Vite 并旁路登录（替身数据，不是服务端读�
 run-web: frontend-build ## 同源单进程起界面（后端 8000 直挂 dist，非反代）
 	KB_WEB_DIST=$(WEB_DIST) IDENTITY_SOURCE=$(IDENTITY_SOURCE) AUTH_COOKIE_SECURE=$(AUTH_COOKIE_SECURE) \
 		$(UV) run uvicorn kb.main:app --host 0.0.0.0 --port 8000
+
+# 镜像一族。三条口径各自挡一种坏法，改之前先读它们：
+# (1) **基座名默认官方、mirror 前缀只在这里注入**——与上面 `LOCAL_MILVUS_IMAGE` 同一族理由：
+#     写进 `Dockerfile` 会让部署侧拉到第三方仓库的副本。所以 `Dockerfile` 里那个
+#     `ARG BASE_IMAGE=python:3.13-slim` 是**部署档**，本机走下面那条 `--build-arg`。
+# (2) **冒烟断言的是 `/healthz` 绿，且刻意把 `/readyz` 的红当预期**。依赖栈（MySQL / RustFS /
+#     Milvus）不在本镜像里，「进程活着但依赖未接」是正确状态；把它当失败会逼人在镜像里塞凭据
+#     去凑绿，那才是事故。探针与这条分工由 `tests/test_packaging.py` 钉住（HEALTHCHECK 打到
+#     readiness 即红）。
+# (3) **不进 `make test`，也不接进 `tests/server_gate.py`**：那套三态门控的四种前置全是
+#     「解析后的 Settings 值」，而一枚镜像引用不是任何一项配置——塞进去会让 `-rs` 摘要里的
+#     skip 话术说谎。因此这一发是**运行时证据**，与 `docs/demo/` 那批截图同档：是台账不是门禁。
+IMAGE_NAME ?= biz-km
+IMAGE_TAG ?= local
+LOCAL_BASE_IMAGE ?= docker.m.daocloud.io/library/python:3.13-slim
+# 冒烟用 18000 而不是 8000：本机 `make run` 常占着 8000，撞了会报「port is already allocated」
+# 那种当场炸的错（比静默好），但一次冒烟没必要先跟人抢端口。
+IMAGE_PORT ?= 18000
+# 容器内建阶段要出网（pip 装 uv、uv 按 lock 拉 wheel）。默认空：直连可达的机器不需要它。
+# 本机 PyPI 镜像直连可达（见 pyproject 的 [[tool.uv.index]] 注释），所以通常也不用传；
+# 真要传就给 `--build-arg HTTPS_PROXY=http://host.docker.internal:<端口>`，127.0.0.1 在容器里
+# 指容器自己，那是本仓 Makefile 里 `-H` 旗标位置同一族坑的另一种写法。
+DOCKER_BUILD_ARGS ?=
+
+build-image: ## 建后端镜像（多阶段、非 root；本机默认叠 mirror 基座）
+	@$(LOCAL_DOCKER_PREP)
+	$(LOCAL_DOCKER_ENV) docker build $(DOCKER_BUILD_ARGS) \
+		--build-arg BASE_IMAGE=$(LOCAL_BASE_IMAGE) \
+		-t $(IMAGE_NAME):$(IMAGE_TAG) .
+
+run-image: ## 起镜像（宿主端口 IMAGE_PORT 默认 18000；前台跑，退出码给编排器）
+	@$(LOCAL_DOCKER_PREP)
+	$(LOCAL_DOCKER_ENV) docker run --rm -p $(IMAGE_PORT):8000 $(IMAGE_NAME):$(IMAGE_TAG)
+
+# 一次性冒烟。四格断言 + 一格读数，各自挡一种坏法：
+# (a) **先按名清一遍再跑**——「上一通的容器没拆干净」会伪装成本通的红
+#     （`container name is already in use` 长得完全不像应用故障）。
+# (b) **等 `/healthz` 绿，再等 Docker 自己的 HEALTHCHECK 转 healthy**。前者只证「进程活着」，
+#     后者才证「镜像里那条探针命令本身跑得通」——探针写错（少了 urllib、端口写歪）时
+#     容器照样 running，而 `depends_on: service_healthy` 会永远等不到。两格不是同一件事。
+# (c) **运行期复核非 root 与镜像内无本地专属件**：`tests/test_packaging.py` 那两条是静态读
+#     Dockerfile 文本，本通给的是**跑起来之后**的读数——两者不能互相顶替（规矩 10）。
+# (d) `/readyz` 只印不判：依赖栈不在镜像里，非 200 是正确状态。
+# 十次 ×3s 对应 uvicorn 冷启动 + `create_app` 的装配；healthy 那格十二次 ×5s 对应
+# `HEALTHCHECK --interval=30s --start-period=15s` 的最坏首次判定时刻。
+smoke-image: ## 冒烟：起容器→/healthz 绿→HEALTHCHECK 转 healthy→运行期复核→拆容器
+	@$(LOCAL_DOCKER_PREP); \
+	name=$(IMAGE_NAME)-$(IMAGE_TAG)-smoke; \
+	$(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1 || true; \
+	$(LOCAL_DOCKER_ENV) docker run -d --name $$name -p $(IMAGE_PORT):8000 \
+		$(IMAGE_NAME):$(IMAGE_TAG) >/dev/null || { echo "容器起不来" >&2; exit 1; }; \
+	ok=0; i=0; \
+	while [ $$i -lt 10 ]; do \
+	  i=$$((i + 1)); \
+	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(IMAGE_PORT)/healthz 2>/dev/null); \
+	  [ -n "$$code" ] || code=000; \
+	  echo "  第 $${i} 次 /healthz -> $${code}"; \
+	  if [ "$${code}" = "200" ]; then ok=1; break; fi; \
+	  sleep 3; \
+	done; \
+	[ $$ok -eq 1 ] || { $(LOCAL_DOCKER_ENV) docker logs --tail 20 $$name 2>&1 | sed 's/^/  日志| /'; \
+	  $(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1; echo "冒烟失败：/healthz 未回 200" >&2; exit 1; }; \
+	h=0; i=0; \
+	while [ $$i -lt 12 ]; do \
+	  i=$$((i + 1)); \
+	  st=$$($(LOCAL_DOCKER_ENV) docker inspect --format '{{.State.Health.Status}}' $$name 2>/dev/null); \
+	  if [ "$${st}" = "healthy" ]; then h=1; break; fi; \
+	  sleep 5; \
+	done; \
+	echo "  HEALTHCHECK 档位：$${st}（第 $${i} 次采样）"; \
+	uid=$$($(LOCAL_DOCKER_ENV) docker exec $$name id -u 2>/dev/null); \
+	echo "  容器内 uid=$${uid}（0 即 root，本通即失败）"; \
+	stray=$$($(LOCAL_DOCKER_ENV) docker exec $$name sh -c 'ls -d /app/resume /app/.env /app/data /app/.git /app/docs 2>/dev/null | wc -l' 2>/dev/null); \
+	echo "  镜像内本地专属件命中数=$${stray}（应为 0）"; \
+	ready=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(IMAGE_PORT)/readyz 2>/dev/null); \
+	echo "  /readyz -> $${ready}（读数，不判成败）"; \
+	$(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1 || true; \
+	[ $$h -eq 1 ] || { echo "冒烟失败：HEALTHCHECK 未在 60s 内转 healthy" >&2; exit 1; }; \
+	[ "$${uid}" != "0" ] || { echo "冒烟失败：容器以 root 运行" >&2; exit 1; }; \
+	[ "$${stray}" = "0" ] || { echo "冒烟失败：镜像里躺着本地专属件" >&2; exit 1; }; \
+	echo "冒烟通过：/healthz 绿、HEALTHCHECK 转 healthy、非 root、镜像内无本地专属件"
 
 clean: ## 清理缓存产物
 	rm -rf .pytest_cache .mypy_cache .ruff_cache htmlcov coverage.xml

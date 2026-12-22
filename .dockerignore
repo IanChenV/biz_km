@@ -1,0 +1,51 @@
+# 镜像的第二道墙。当前的 `Dockerfile` 走**显式 COPY**（只拷清单 / src / migrations / alembic.ini），
+# 所以这里没有一条是「唯一防线」——也正因为如此它更容易在没人看的时候漂：换成 `COPY . .` 那天，
+# 漏一行就等于把真凭据打进层，而 `docker build` 半个字都不会说。
+# 判据在 `tests/test_packaging.py`：`.gitignore` 里「目录形态且此刻在盘上」的每一枚都必须在这里
+# 也在场，理由同一条——我们把它挡在 git 外是因为它是本机状态。
+
+# 凭据与凭据近亲：`.env` 是本仓唯一的真凭据源
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 求职工作集（简历、JD 对照、第三方题解 PDF）与本机数据/嵌入式向量库
+resume/
+data/
+*.db
+*.db.*
+
+# 版本库与工具缓存：build context 里带着它们只会拖慢传输、放大层
+.git/
+.github/
+.idea/
+.vscode/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Agent 的本地态与副本树：`.claude/worktrees/` 下是几份各 624M 的陈旧工作树副本，
+# 整份 `.claude/` 打进镜像没有任何用途（运行时不读它）
+.claude/
+
+# 文档与演示资产：正文对运行无用，`docs/demo/` 那批 PNG 只给 README 用
+docs/
+面试.md
+
+# 前端产物与依赖：dist 不入库，node_modules 只在 `make frontend-build` 那一侧有意义
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+.vite/
+
+# 构建自身的循环与本机回滚件
+Dockerfile*
+.dockerignore
+.claude/_backup_*/
