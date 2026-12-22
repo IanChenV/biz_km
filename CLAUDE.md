@@ -258,8 +258,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 ## 现状
 **当前轮：P8 第三轮（进行中，2026-12-20 开册）**，格 1~7 的主语是 **2026-12-20 版**路线图
 `resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」，
-**格 8 起主语换成任务 3，格 9 换成任务 2（开册即 RED），格 10 换成任务 4，格 11~15 回到任务 2**
-（格 13 是格 12 的审查处置，不是新的一格任务）
+**格 8 起主语换成任务 3，格 9 换成任务 2（开册即 RED），格 10 换成任务 4，格 11~20 回到任务 2**
+（格 13 是格 12 的审查处置，不是新的一格任务；**格 16~20 是任务 2 的真栈半边与收口**，
+格 20 为该任务末格）
 （2026-12-21 用户裁定先收任务 3 再开任务 2，故本册格号是登记序
 而非任何一本任务的步骤序）。（它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个
 **不是同一个东西**，引用按「册名 + 格号」点。）
@@ -306,7 +307,9 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 读数：run 在 `f219a73` 上 completed/success，`frontend` / `backend` / `gate-teeth` 三枚 green、
 `integration-mysql` 按设计 skipped；判据 `gh run list --workflow ci --limit 10` → 恰一行）。
 **它兑现的正是路线图那句「CI 上有一个可分享的绿链接」**，而它 green 的是 `main` 那棵树——
-本分支 14 份 `src/` 与 `tests/` 改动不在上面。其余未验项逐条在册（**不写枚数**——本格刚把一枚划掉，
+本分支改动不在上面。**那句「14 份」是当天的数，今天已旧**：现量
+`git diff --name-only origin/main...HEAD -- src/ tests/ | wc -l` → **30**（两半 13 / 17），
+按规矩 24 它得带日期读——2026-12-21 为 14，2026-12-22 格 20 复量为 30。其余未验项逐条在册（**不写枚数**——本格刚把一枚划掉，
 写枚数就要为一次处置改一次；且没有任何闸读它）于 `docs/progress/p8-round3.md` 格 8 §4：
 美西镜像可达性、CI 空库首通 ≠ 本机有历史状态的 `kb_p7r3`（它今天**根本没跑**，是 skipped）、
 runner 的 bash 版本（首通只取结论层，未取日志）、本机无 `actionlint`、workflow 零闸读。
@@ -395,7 +398,9 @@ UTC 04:02:05–04:05:46，六发零 console error）：**「agent 档逐块到�
 声明 `number`、`AnswerDoneBlock.vue` 直接画，屏幕值 `1011776668731441800` 比
 `Number.MAX_SAFE_INTEGER` 大两个数量级（机制已复现，服务端原值未取，故只登记「不精确」不写「差几」）；
 另两条是量具自己先写歪的（等 `.answer__meta` 当退出、全局 `querySelector` 取到上一发回合），
-凑成 `rules/web.md` DOM 事实的第五、六枚。**格 19** 给「认不出的 `chain` 原样显示」补上第一枚
+凑成 `rules/web.md` 该族的**第四、五枚**——**注意编号口径**：那节小节名的「三枚」只数 DOM 本身，
+这两枚是**量具的坏法**不是 DOM 事实，不并入同一序列（初稿写成「第五、六枚」是把它当成了续号）。
+**格 19** 给「认不出的 `chain` 原样显示」补上第一枚
 执行级载体（手工件第 8 节六发，26 项全绿 + 两道变异各抓到 2 发 / 1 发），代价是**本格自己写下的
 立项主张是假话**：「缺终帧会被界面演成答完了」——`frameParser.ts:finish` 早已抛
 `SseStreamViolation` 而 `streamChat` 把它收成 `stream_protocol_error`（正文与 alert 并列不互撤），
@@ -404,6 +409,28 @@ UTC 04:02:05–04:05:46，六发零 console error）：**「agent 档逐块到�
 处方从此带一条硬判据：**写「静默」之前必须先跑一遍那条通路，读源码不算**。
 口径在 `.claude/rules/web.md`「替身层演的是哪几种档位」与 `.claude/rules/model-access.md`
 「同一族名字会在账号侧被单独关掉」两条；逐格读数与未验项在 `docs/progress/p8-round3.md` 格 17~19。
+
+**格 20（2026-12-22，任务 2 收口格）零 `src/`，交的是基线读数与一条流程事实**：
+`make test-cov` 跑在**独占 worktree**（`5d773ac` 快照，无 `.env` / 无 `.venv` / 无前端依赖）上
+→ **`6919 passed / 32 skipped / 191 warnings / TOTAL 17960 stmts · 402 miss · 98%`，退 0**，
+`322.55s`（**秒数不是常数**，规矩 24）。与格 10 那通同口径（带 `--cov`、全库）可对账：
+passed +83（**读数差不是归因**）、skipped 与 warnings 逐字不变、miss +2。它**关掉了格 10 留的那笔账**
+（`services/ops/reads.py` 从 1 miss 回到 188/0，那句「miss 回落仍属预测」今天不再是预测），
+并照出**一条新债**：`llm/toolcall.py` 里 `history_messages` 的两枚空白轮守卫**零用例执行者**
+（判据 `grep -rn "history_messages" tests/` → 0）——它是格 10「有读者的行失去读者」的反向版本，
+**登记不补**，因为补它要先裁「历史里的空白轮该拒答还是该丢弃」。**同族另一件要分开的**：
+`api/chat.py` 首帧循环里那三行是**注释自证无生产者的防守支（射程）**，与上面那条**债**不许并成一格。
+**本格最硬的一条在方法侧**：格 10 那通只抄了 `TOTAL 17794 · 400` 两列数，于是本通的 `+2 miss`
+**在两通之间不可从相减得出**——基线通要么把逐文件 miss 名单一起抄进台账，要么明写「下一通只能比
+TOTAL」，已回填 `kb-round-closure` 的收尾顺序第 1 步。**而本格当场复刻了自己批评的那件事**
+（逐文件表初稿只落在 `/tmp`，仓里一个字没有），且**赔了一次真实事故**：
+`cd` 进 worktree 之后 **Bash 的工作目录跨调用延续**，此后所有相对路径写入落在那棵树上，
+`git worktree remove --force` 连格 20 台账、`CLAUDE.md` 段落、索引行、roadmap 行一起删了——
+**而当时写在 §0 的「跑前跑后 `git status --short` 都为空」里的「跑后」从未执行**（跑前为空成立，
+那 4 份是我自己的误写，故基线未被污染，因为误写发生在 pytest 结束之后）。处方：**独占 worktree
+里只跑测量、写入一律绝对路径；「跑前跑后各打一次 status」要落成同一通内的两条命令，不能靠记忆**。
+逐条在册于 `docs/progress/p8-round3.md` 格 20 §5。**任务 2 二十格到此收口**：§11 那句
+「什么请求该走 agent、判据是什么」**今天仍零实现**——那是一格产品判断，不是漏接的线。
 
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制
@@ -526,7 +553,8 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   `f219a73` 上 completed/success，四枚 job 里 `gate-teeth` 亦 green、`integration-mysql` 按设计
   skipped）——**但它 green 的是那棵树，不是本分支**：workflow 的 `push` 只列 `main`
   （判据 `grep -rn "branches:" .github/workflows/ci.yml` → 唯一命中），本分支虽已 push 而未开 PR，
-  所以格 9 / 格 10 的改动至今零 runner 读数。**且 workflow 文件本身不在任何闸的
+  所以格 9~20 的改动至今零 runner 读数（当时写的是「格 9 / 格 10」，本册此后又交了十格，
+  按规矩 24 那句话要跟着射程走）。**且 workflow 文件本身不在任何闸的
   射程内**（判据 `grep -rn "\.github" tests/` → 0），所以「CI 与 Makefile 目标脱钩」只会红在
   runner 上而不会红在 `make test` 上。口径在 `rules/evaluation.md`（「CI 的射程与门控表是两把尺子」）
   与 `docs/progress/p8-round3.md` 格 8。
@@ -574,14 +602,16 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   不在 `make test` 里。**「也没有 CI」那句从 2026-12-21 起要改口**：`.github/workflows/ci.yml`
   已在场（四枚 job，含一枚常驻注入漂移的 `gate-teeth`），且 `main` 上已有首通 green——
-  **其中 `frontend` 那一枚 green 覆盖的前端树与本交付树逐字相同**（判据
-  `git diff --name-only origin/main...HEAD` → 24 份里**零份**在 `frontend/` 下），
-  所以「`make frontend-build` 从未在他人机器上跑过」这句从今天起为假。
+  **而「`frontend` 那一枚 green 覆盖的前端树与本交付树逐字相同」这句到 2026-12-22 不再成立**：
+  那是 2026-12-21 的读数（当时判据 `git diff --name-only origin/main...HEAD` → 24 份里零份在
+  `frontend/` 下），格 12/13/15/19 之后现量 `git diff --name-only origin/main...HEAD -- frontend/ | wc -l`
+  → **11 份**，所以「`make frontend-build` 从未在他人机器上跑过」对**本分支的前端改动**重新为真。
   **而它对「界面只到替身级」这条结论一点没动**：runner 上跑的是 `vue-tsc` + `vite build`，
   不执行替身、不起页面，五道对拍闸仍是读源码文本型。首通 green 的另一半仍要限定：
-  `src/` 与 `tests/` 有 14 份差异不在那棵树上（判据
-  `git diff --name-only origin/main...HEAD -- src/ tests/ | wc -l`，两半各 7 份），
-  所以格 9 的 RED 与格 10 的接线从未被 runner 验过。
+  `src/` 与 `tests/` 有 **30 份**差异不在那棵树上（判据
+  `git diff --name-only origin/main...HEAD -- src/ tests/ | wc -l`，两半 13 / 17；
+  2026-12-21 那通记的是 14 份、两半各 7，已按规矩 24 改口为带日期的读数），
+  所以**格 9~20 的 RED、接线与读数从未被 runner 验过**。
   **另有一层比「没跑」更硬**：没有任何闸读 workflow 文件本身（判据 `grep -rn "\.github" tests/` → 0），
   所以「CI 与 Makefile 目标脱钩」只会红在 runner 上而不会红在 `make test` 上。
   判据住在 `rules/web.md`（产物 `sources` 差集那一族），
