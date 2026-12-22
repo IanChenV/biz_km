@@ -66,6 +66,19 @@ DashScope 原生 Embedding 类——与 ChatOpenAI 同源（一个 base_url / �
   不再是「不知道上界在哪的保守占位」，而是**已知上界的一半**；抬到 20 是一次显式改动（改默认值 ⇒
   `.env.example` 要重跑），本轮没有做。探针那句「只覆盖本机这一次观测」仍然成立——它是单次网关
   读数，不是容量结论。
+- **同一族名字会在账号侧被单独关掉，而「换名即通」就是判据（2026-12-22 现量，`docs/progress/p8-round3.md`
+  格 16 §4）**：三通隔离栈的 EMBED 跳在 03:28Z 还全绿，03:31Z 起同一把 key、同一个 base_url、同一条
+  生产链（`BailianEmbedder` + `embed_batch`）当场 400 `bad_request`，原文是
+  `Access denied, please make sure your account is in good standing … overdue-payment`。
+  对照三发把成因判开：`qwen3.7-text-embedding` 与 `qwen3.7-text-embedding-flash` **同一句被拒**，
+  而 `text-embedding-v3` **通**（1024 维）、生成通路 `probe_chat_model` 退 0（首块 0.817s）。
+  所以那是**这一族 embedding 名字的账单/开通状态**——不是 key 失效、不是整账号封死、不是路由坏了。
+  **与上面 2026-12-13 那条「生成链曾被账号模式卡住」同形而不同族**：那条是 403 `AllocationQuota`
+  （免费额度），这条是 400 + 账单状态词；处置人都是账号侧，但两句话不许互相顶替（规矩 10）。
+  一条会坑人的取舍：**「换个名字能取回向量」不等于那条测量可换名继续跑**——既有索引那半边是
+  旧模型写的，换名查询就是拿两个向量空间做点积，读出来的 recall 是噪声而不是分数；且换名要连
+  `EmbeddingSpec` 与集合一起重建（它是「声明维度 vs 实际长度」这条判据的唯一探测器），
+  那是语料重灌而不是一个参数。
 - 重排**两条路由都通**：`/compatible-api/v1/reranks`（OpenAI 兼容形状，回 `results[{index,
   relevance_score}]`，不带文档正文）与 `/api/v1/services/rerank/text-rerank/text-rerank`（原生形状，
   回 `output.results[{document.text, index, relevance_score}]`）**同一批文档给出逐位相同的分值**

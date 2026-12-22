@@ -2578,3 +2578,173 @@ for f in .claude/rules/web.md CLAUDE.md docs/progress.md docs/progress/p8-round3
 
 `tests/` 与 `frontend/` 不在规矩 25 的射程内（它管 rules 活文档、`CLAUDE.md`、`README.md`、
 `docs/api.md`、当前轮台账、`src/` 的 docstring），故本通新落的三份文件未被扫。
+
+## 格 16 · 任务 2 的真栈半边：把 格 9 的 RED 复跑成 GREEN，代价是量到「第 5 格自己写的口径漏在了第 7 格里」（2026-12-22，任务 2 实现步骤第 1 步的 GREEN 档・真栈）
+
+### 0. 立项与射程
+
+用户 2026-12-22 裁定「收完任务二」，同时解除本日上午那句「现在不动 Docker」。剩下的按依赖拆五格：
+本格（真栈复跑 GREEN）、格 17（§9 的分档 TTFB 对照）、格 18（§8 的真浏览器那一档）、
+格 19（`isKnown` 的界面通路）、格 20（独占工作树的 `make test-cov` 基线）。
+
+本格零 `src/` 改动，射程只有两件事：① 把 格 9 钉成 RED 的那组锚在接线之后的树上复跑成绿并取读数；
+② 处理复跑当场暴露的那格**判据自身**的错误。不含 §9 的墙钟分解，不含真浏览器，不含基线数。
+
+跑法沿用 格 9 的定式（凭据只在 `/tmp/kbp8w.env`，不进任何文档与提交）：一次性隔离栈 `kbp8w*`——
+真 MySQL 8.4（宿主 13348，库 `kb` 已升 `0007_auth_session`）+ 真 RustFS（19040）+ 真 Milvus
+standalone（19540）+ 真百炼既做决策也做生成。主栈 `kb-mysql` 与本仓 `./data` 一律不碰。
+
+### 1. 四通读数（按规矩 24 带树锚）
+
+树锚统一是 `3934c8b` + **未提交**的 `tests/test_agent_flow_server.py`（本通唯一改动文件）。
+命令是 格 9 那条原样（`RUN_INTEGRATION=1` 加四个前置覆盖，`uv run pytest tests/test_agent_flow_server.py -q --no-cov -rs -s`）。
+
+| 通 | UTC 起讫 | 摘要 |
+|---|---|---|
+| 翻向后首跑 | 03:25:17–03:25:43 | `1 failed, 6 passed in 27.60s` |
+| 修判据后 | 03:27:43–03:28:08 | **`7 passed in 27.11s`** |
+| 牙齿复跑（`-k` 单挑那一发） | 03:31:52–03:31:59 | `6 deselected, 1 error`——error 在 **setup**，不在锚上 |
+| 整档复跑 | 03:33:05–03:33:12 | `7 errors in 8.54s`，全在 setup |
+
+后两通的成因是第 4 节那条上游事实，**不是**判据问题；它们因此也不构成对锚的任何读数。
+
+第 2 通交回的读数逐字在此（`sp.report`，全部不进断言）：
+
+```
+[stack]   固定管线：引用 5 条，降级码 []，拒答 None，tokens 335/12，墙钟 1693ms，正文 22 字符
+[stack]   agent 环：引用 5 条，降级码 []，拒答 None，tokens 371/12，墙钟 3015ms，正文 22 字符，工具账 1 行
+[stack] agent 引用 5 条 / 固定管线引用 5 条；agent 的 `kb_search` 轨迹 1 行，全部工具轨迹 1 行；本版本在 MySQL 侧共 11 块可引
+[stack] agent 引用 5 枚，全部落在真库 chunk 行与 standalone 的 11 枚活行交集里；标题 `差旅报销制度`；本次工具账 1 行
+[stack] 混档就位：会话 67 四行序号 0..3，第二问走 agent 档（工具账 0 行，引用 0 条，降级码 []，墙钟 1256ms）
+[stack] 同会话追问的对照（唯一自变量是「会话里有没有上一轮」，一律不进断言）：
+[stack]   有历史：工具账 1 行，引用 5 条，拒答 None，tokens 417/18，墙钟 3148ms，答案 35 字符，含 `一线城市`：True
+[stack]   无历史：工具账 0 行，引用 0 条，拒答 no_relevant_sources，tokens None/None，墙钟 1747ms，答案 19 字符，含 `一线城市`：False
+[stack]   第一问（同会话，供锚定）：引用 5 条，工具账 1 行
+```
+
+### 2. 第一条产出：那条锚写歪了，而它歪的方式是「漏了自家第 5 格」
+
+首跑红在 `test_a_followup_that_only_makes_sense_with_the_prior_turn_streams`，红话是
+
+```
+AssertionError: ('meta', 'done')
+assert (0 >= 1)
+```
+
+读起来像「agent 档冷发不流式」——也就是本轮**要修的那个坏行为又回来了**。它不是。
+三发里红的是**冷发**，而冷发那一格 `refusal_reason = no_relevant_sources`：它是一条拒答。
+
+**处置是修判据而不是修实现**，依据两条都在本仓：
+
+1. 同一份文件的模块 docstring 第 5 项早写着「拒答那一支恒 `meta → done`」；
+2. 现量 `services/generation/complete.py`：`on_delta` 的唯一发射点在 `_generate` 的流式循环里，
+   而拒答走 `settled(settle(...))`——**压根不进那个循环**。所以「拒答不发 delta」不是漏接线，
+   是两条链共同的既有口径（固定管线同侧）；
+3. 而且**这条口径在活文档里早就写着**：`.claude/rules/generation.md` 的「`on_delta` 的四条不变式」
+   第二条就是「四类话术拒答恒空」，还配了两枚用例名。**三处一致的说法，第 7 格偏要重写一遍**——
+   于是重写的那一版漏了分支。这不是「没读到」而是**没回看**：本格没有为此加任何闸，
+   因为该被钉的东西已经有锚（那两枚用例名就是），缺的是写判据时去读它。
+
+于是 2026-12-21 那次翻向（把「agent 档恒零 delta」这条坏行为钉成好行为）犯的错，形状是**把第 5 格
+自己写下的口径漏在了第 7 格里**：`run.names.count("delta") >= 1` 被无条件套到三发上，而其中一发
+按第 5 格就不该有 delta。修法是按 `refusal_reason` **分派**两分支，而不是点名 `cold`——
+点名会让「冷发哪天不拒答了」这一格变成静默放行（判据不许因为一次读数恰好落在某发上就长在那一发上）。
+
+**为什么这一格直到今天才暴露**：格 9 那一通是 RED，它**本来就该红**。RED 通里混进判据自己的错，
+两种红在摘要上同形（都是一条 `AssertionError` 点名同一发用例）——只有翻向之后、也就是「不该有红」
+的那一通，才把它分离出来。这是一类可复用的形状：**RED 档不检验判据的自洽性**，它只检验会不会红。
+上一格（格 15）的同族教训是「RED 通只跑目标测试就读不到 lint」，这一格是「RED 通只读会不会红，
+就读不到红的原因是判据」。
+
+### 3. 第二条产出：两档的分岔第一次有了真栈读数，而它仍不进断言
+
+格 9 写的是「接线前两发**逐字同形**（零跳、零引用、等长拒答话术）」，并说「接线后差额不可归因」——
+那句当时是**前瞻**。本格拿到的是接线后的对照：续发 1 跳 / 5 引用 / 含锚点词 `一线城市`，
+冷发 0 跳 / 0 引用 / 落 `no_relevant_sources` / 不含锚点词。这是「历史真的进了 wire」的证据形状。
+
+但**它仍然不进断言**，理由从推测换成读数后成立得更硬：差额同时可由「这一发模型多调了几次 `kb_search`」
+解释（引用数与 tokens 都是工具跳数的函数），而「历史进没进 wire」在替身级已有锚（那里模型是脚本）。
+模块 docstring 第 7 项据此改口：把「接线后差额又不可归因」写成现量描述，并明写它**仍不进断言**。
+
+同通另一条顺带读数：固定管线与 agent 同问句**引用同为 5 条**、正文同为 22 字符，
+tokens 335/12 对 371/12，墙钟 1693ms 对 3015ms。**墙钟那一格不是 TTFB**（`TestClient` 拿的是整截响应体，
+量具限制写在 `rules/evaluation.md` 的对照表下面），且 1256ms 那一发（混档）说明同一枚 agent 档
+在不同会话形状下墙钟能差 2.5 倍——**这条正是 §9 要的「不接受只报一个总秒数」的理由**，
+而本格没有把它当分档读数用（分档量具是格 14 交的，跑它卡在格 17）。
+
+### 4. 第三条产出：embedding 通路在这一通之后被上游挡住
+
+第 2 通（03:28Z）五跳全跑通，第 3 通（03:31Z）同一条写路径当场失败。失败短串两侧一致：
+
+```
+AssertionError: embed 没跑成：ModelCallError('Embedding 第 0 批（2 条）未跑成')
+kind=bad_request，模型 qwen3.7-text-embedding
+上游原文：Error code: 400 - Access denied, please make sure your account is in good standing …
+（后半是一串 help 链接，再后面是 `overdue-payment` 那个账单状态词）
+```
+
+按 `kb-upstream-probe` §5「换一个已知可用的名字做对照再下结论」判因，三通对照（都走生产那条链
+`BailianEmbedder` + `embed_batch`，凭据经 `Settings().require_dashscope_key()`，输出不含凭据）：
+
+| 通路 | 结果 |
+|---|---|
+| 生成（`probe_chat_model`，`qwen3.8-flash`） | **退 0**，首块 0.817s |
+| `qwen3.7-text-embedding` | 400 `bad_request`，`overdue-payment` 那句 |
+| `qwen3.7-text-embedding-flash` | 同一句 400 |
+| `text-embedding-v3` | **通**，1024 维 |
+
+结论按规矩 24 分层：**不是 key 失效，不是整账号封死，也不是 embedding 端点坏了**——同一把 key、
+同一个 base_url 下 `text-embedding-v3` 拿得到向量，而 `qwen3.7-*` 那两枚都被账单状态挡。
+按 `kb-upstream-probe` §3 那条判别链，这落在「名字在名单里、但账号对这一族说了不行」，
+处置人是账号侧而**不是**我方代码。
+
+**「换个名字能通」不构成解法**，两件事要一起说：① 既有语料的索引那半边是
+`qwen3.7-text-embedding` 写的，换名查询等于拿两个向量空间做点积，读出来的 recall 是噪声而不是分数；
+② `EmbeddingSpec` 是「声明维度 vs 实际回来的长度」这条判据的唯一探测器（`llm/wiring.py` 明写它
+不预先清洗），换模型名要连集合一起重建，那是一次**语料重灌**而不是一个参数。
+
+由此 格 17（§9 分档 TTFB 对照）与 格 18（§8 真浏览器）**今天的前置断了**，且断在用户动作上
+（处理这一族 embedding 模型的账单/开通状态）。登记为未验，不写成「已缓解」，也不写成「链路坏了」。
+
+### 5. 第四条产出：清残留世界，并第三次量到「删除成功证明不了对象存在」
+
+失败通之后库里剩：租户 26（`l1agentflow-author`）、document 45、`ingest_job` 293
+`kind=embed` / `status=pending` / `locked_by NULL` / `attempts=1`。**危险要说白**：一枚 pending 的
+embed 作业会被**任何将来起的常驻 worker** 领走，而它现在必然失败——这正是 格 9 那第五样前置
+（「这条库上没有第二个常驻 worker」）的反面：不是我领到，是别人会去领。
+
+清理走生产通路而不是手工 SQL（`worker.open_connections` + `sp.wipe`，只点本文件那两个 slug），
+复核三侧：
+
+- MySQL：`tenant` 只剩 14（`p8web`），tenant 26 的 document / ingest_job 行清零；
+- Milvus：集合 `l1agentflow_main` 已不在场（`index` 夹具的 `finally` 起效，前/后各读一次都是 `False`）；
+- RustFS：**这里第一遍是假清**。`sp.wipe` 不碰对象存储，现量孤儿 `ir/26/45/45/ir.json`；
+  我先用 `list_objects(prefix="ir/26/")` 列出**一串前缀条目**、逐个 `remove_object`、回读仍是「1 个」——
+  非递归列举回的是**前缀**而不是对象，而 `remove_object` 对那串前缀静默成功。
+  改成 `recursive=True` 拿到真键、删、回读为空才算清完。
+  这是 `rules/vectorstore.md` 那句「remove 不存在的 key 不报错，因此删除成功证明不了对象曾经存在」
+  第一次以「我以为删掉了」的形态出现，也是规矩 12 那句**回读再判定**的第三种用法
+  （前两种是 rowcount 与串比较）。
+
+由此登记一条**共用件缺口**（在册未修）：`tests/mainline_stack_support.py:wipe` 清 MySQL 不清 RustFS，
+所以任何**跑到一半失败**的真栈通都会留孤儿 IR 对象（成功通也一样——它 drop 的是集合，对象照留）。
+补它要把 `ObjectStoreConfig` 那一对客户端一起进 `wipe`，属独立一格，本格不做。
+
+### 6. 本格未验项（逐条，不含枚数）
+
+- **`_EXPECTED_HOPS` 的牙齿仍未量到**：那两通分别 03:31 与 03:33 都 error 在 setup（第 4 节那条），
+  压根没跑到那条锚。「第五样前置有闸」今天仍是**有断言、无牙齿**——这条债自 格 9 挂着。
+- **GREEN 只有一通**（03:28Z 那通）：判据修正之后没有再复跑过一次全档，因为再跑就要重新灌语料，
+  而语料通路已断。修后那一通的 7 发是同一份判据跑出来的，不是两通互相印证。
+- **默认门禁跑到两道半**：`make lint` All checks passed、`make type` 215 files no issues、
+  `make test` **`6919 passed / 32 skipped / 111 warnings in 260.56s`**（03:50:47Z 起、03:55:13Z 讫，
+  跑在 `3934c8b` + 本格全部未提交改动上）。三通都不登记为基线：改动落在同一棵树，按规矩 24
+  基线通要独占工作树且带 `--cov`，那一通排在 格 20。**两个数都不能与 格 7 的基线比**：
+  167 warnings 出自 `make test-cov` 而本通不带 `--cov`（同族事实已写在规矩 24），
+  而 31 → 32 skipped 的差额本通**没有逐枚归因**——判据是 `-rs` 的模块级 skip 清单做差集，
+  而那要再跑 4 分钟并占用工作树，留到 格 20 的独占通一并取。
+- **真浏览器零读数**：本格走的是 `TestClient`，它拿不到逐帧到达时刻，所以 §8 那句验收不在本格的
+  射程里（它要的是 格 18，而 格 18 的前置今天断了）。
+- **本分支从未上 runner**：`.github/workflows/ci.yml` 的 `push` 只列 `main`。
+- **隔离栈与本通残留**：`kbp8w*` 四枚容器与 8010 演示栈上的 uvicorn 仍在跑（自 2026-12-20 起由用户
+  保留）；本通只清了自己那个世界，没动容器，也没动主栈 `kb` 库。

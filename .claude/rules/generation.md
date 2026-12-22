@@ -122,6 +122,11 @@ paths:
     终帧带着话术」是合法形状，前端必须能只靠 `done` 渲染。`on_delta` **不参与聚合**：落库与终帧只用
     `on_answer` 交出的 `AnswerOutcome`，让 delta 通道也能结算就开出一个「客户端看到的」与「库里存的」
     分叉的窗口。
+    **这条口径在 2026-12-22 差点被真栈的一枚锚自己推翻**（`tests/test_agent_flow_server.py` 第 7 格，
+    读数在 `docs/progress/p8-round3.md` 格 16 §2）：把「agent 档恒零 delta」翻向好行为时，
+    `names.count("delta") >= 1` 被无条件套到三发上，而其中一发是拒答——当场红在冷发，
+    红话读起来像「接线又坏了」。**翻「某档现在会发 delta」这类锚时，判据要按拒答与否分派而不是
+    按发数点名**：点名某一发会让它哪天不拒答了就静默放行，而套到全部又会把本条口径读成坏行为。
   - **回调永不抛**，注入位只接受 `api/stream.py:DeltaRelay.offer` 或等价产物。理由是 P5 那条 sink 教训的
     翻版：`_generate` 外面那个 `except Exception` 会把回调自己的异常收成假的 `stream_aborted`——
     队列满 / 客户端已走时若 `offer` 抛，表现是「流中断 + 半截正文」，真实原因却是我们自己弃流。
