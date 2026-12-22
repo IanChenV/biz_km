@@ -2377,3 +2377,58 @@ RED 提交与实现提交之间，实现文件就一直是脏的。
   两份探针模块，「覆盖率不降」至今是预测不是读数。
 - **替身层不演流式档位**（用户裁定的第②格，即 Task 未开）：`dev/fixtures.ts` 连 `mode` 都不读，
   切到 agent 那一发会放行进真 fetch。本格不动它。
+
+## 格 15 · 任务 2 的第 ② 格：让替身层演流式档位，代价是量到「取钟判据的名单写死在三份文件名上」（2026-12-22，任务 2 的离线载体）
+
+### 0. 立项与本格的射程
+
+用户 2026-12-22 裁定先不动 Docker，补两格不依赖真栈的前置：① 首字探针补 `--mode`（格 14 已交）；
+② 替身层演流式档位。本格是②，原话「`dev/fixtures.ts` 连 `mode` 都不读。做完后 §9 只差『有人跑』
+这一步」。
+
+开工前的现量（`9a49fd0` 干净树，只读侦察）给出三件承重事实，它们决定了本格的形状：
+
+1. **`streamChat` 不经 `api/client.ts` 的那枚缝**——它直接 `fetch(STREAM_PATH, …)`。所以「装个
+   替身」在这里不是给 `devSeam.respond` 加一条 handler：那枚缝交换的是 `DevResponse`（信封 + 状态码），
+   而流式交换的是一条**还在写的字节流**。硬套就会把本轮最该被演的读流代码留在替身之外。
+2. **两档的帧形自 2026-12-21 起不再分岔**（`api/stream.py:meta_frame` 的头注），而 2026-12-20 那批
+   真栈读数写的是「agent 档恒零 `delta`」。**按旧读数写替身就是写假话**——本格刻意让两档都发 delta，
+   差异只落在 `meta.chain` 与正文那两格上。
+3. **`ping_frame()` 有名字零发射点**、`error` 帧的两支触发都在链路深处（`_await_head` 之前的失败
+   根本不发帧，而是回信封）。所以替身**不演**这两支，并把它们留在 `declareDevGap` 里出声——
+   编一帧后端今天不发的东西，症状是界面多一条永远走不到的分支。
+
+本格交的是**离线载体 + 契约结构闸**，不交任何服务端读数：§8「agent 档逐块到达」今天在替身层
+有载体了，而它的验收句要求的是真栈；§9 仍停在格 14 §4 那句话（有尺子、没人跑）。
+
+### 1. RED（本提交，零 `frontend/`）
+
+新闸一份 + 既有闸两处改口：
+
+- `tests/test_frontend_stream_stub.py`（18 发）：五条承重各配牙齿，含两枚**正对照**
+  （`test_the_endpoint_body_scan_finds_the_four_documented_params` 钉 AST 不是瞎的；
+  `test_the_frame_truth_still_covers_both_frames` 钉「不是拿空集比空集」）与四枚反向对照
+  （空源、重名构造点、改名键集、帧名改没）。真值源全部现量：帧键集 import 自
+  `test_frontend_values_contract.FRAME_TRUTH`（那里是导入期打真 `encode_sse` 拆出来的），
+  档位名单 import 自 `api/chat.py:ChatMode` 按 `get_args()`，线上字段名走 `chat_stream` 签名的 AST。
+- `tests/test_frontend_dev_seam.py`：`_SINGLE_CALL_ACTIONS` 加第三枚
+  `setDevStreamFetch → frontend/src/sse/chatStream.ts`（「谁能打开旁路」必须仍有唯一答案）。
+
+**本格的第一个现量在这份既有闸里**：`test_no_seed_timestamp_comes_from_a_clock` 的扫描对象此前是
+**写死的三份文件名**（`world.ts` / `fixtures.ts` / `bypass.ts`）。新开一份 `dev/` 模块就结构性落在
+射程之外而**零红**——而本格新进的正是第四份（它演帧序列，最容易顺手用取钟造「逐块到达」的观感）。
+改成 `dev/*.ts` 的 glob，并给 glob 自己配一枚下限点名（`_CLOCK_FLOOR`）：目录改名或模块被挪走时
+glob 会静默读到更少文件，「少扫一份」读起来恰图像「全绿」。
+
+RED 读数（跑在 `9a49fd0` + 未提交的 `tests/test_frontend_stream_stub.py` 与
+`tests/test_frontend_dev_seam.py` 上，`uv run pytest tests/test_frontend_stream_stub.py
+tests/test_frontend_dev_seam.py -q`，不带 `--cov`）：
+
+```
+19 failed, 10 passed in 4.43s
+```
+
+红的分布可归因：18 发来自 `dev/streamFixtures.ts` 不在场（本闸按「不在场就是红不是跳」口径办），
+第 19 发是 `test_only_the_bypass_installer_calls_the_seam_writers` 读到 `setDevStreamFetch` 的
+调用方是空集。两枚正对照**在 RED 期就是绿的**，这是刻意的：它们读的是 `src/` 与后端发射器，
+本格没动它们，若它们也红就分不清是谁坏了。
