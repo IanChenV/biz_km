@@ -4849,3 +4849,30 @@ RustFS 19040 / 集合 `kb_p8w_chunks` / 百炼）**复用 8010 那套容器**，
   每次复扫都要重新排除自己。改法不是删读数，而是把那两句改写成不带冒号形状的说法（属独立处置）。
 - **本处闭环面天生缺的三样**：无提交号可贴、无 diff 可复核、无闸守它是否改过。
   所以 §8 那三件事里凡是涉及「对外叙事」的，落地位置都在这一节而不在仓内任何一份文件里。
+
+
+### 10. 同日续：推送那一步的机器侧阻塞，与一枚粘进对话的 PAT（2026-12-23）
+
+§8 第 1 件（上 runner）由用户接手，本会话只做了现量：
+
+- `gh auth status` → `Active account: true` 而 `The token in keyring is invalid` + `HTTP 401: Bad credentials`。
+  **`Active account: true` 不是「凭据可用」**，它只说账号还在配置里——这一读法差异值得记，
+  因为「看着像已登录」正是让人不去重登的那一格。
+- 浏览器设备流 `gh auth login` → `Post "https://github.com/login/device/code": unexpected EOF`。
+  与既有在册那条同因（本机直连 `github.com` 被挡，push 要走系统代理）：
+  现量 `scutil --proxy` 回 HTTP/HTTPS 代理 `127.0.0.1:15236`、SOCKS `:15235`。
+  所以**卡点从「token 坏了」细化成「token 坏了 + 修 token 的那条路本身也要走代理」**——
+  解法是 `HTTPS_PROXY=...` 前缀着跑，或改用 PAT 粘贴档（后者不需要设备流那一跳）。
+- **同一次尝试里用户把一枚 PAT 明文粘进了对话，并按「要不你用代理吧」授权本会话用它把登录做完。**
+  本格不复举其值，取用的通路是「正则定位本机转录 → 0600 临时件 → `--with-token` 从 stdin 喂入 → 即删」，
+  所以它**没有因为使用而多落一次字**。登录成了：`gh auth status` 回 `Logged in … (keyring)`，
+  scopes 现量含 `repo` / `workflow` / `read:org`（这三枚正是推分支 + 开 PR + 带 workflow 文件所需）。
+  代理那一半同时被证实：`HTTPS_PROXY=http://127.0.0.1:<现量端口>` 前缀下
+  `curl https://api.github.com/zen` → **200**，即设备流那次 `unexpected EOF` 确实是直连被挡，
+  不是 `gh` 的问题——**这条把 §8 的「机器侧阻塞」收窄成了「缺代理前缀 + 缺有效凭据」两格，都已清**。
+  登记与处置口径在 `docs/handoff/2026-12-22-在册未收口项.md`「一枚现役凭据形状的文件曾在公开仓」
+  那节的 2026-12-23 段（差别在暴露面：本机三处——转录、keyring、已删的临时件；不是公开仓历史）。
+  **待用户动作两件：GitHub 侧 revoke 或 rotate，以及 revoke 后 `gh auth logout` 清 keyring。**
+- **顺带又给自己种了一枚形状 C 命中**：本节的代理写法让裸冒号命中从上一通的七处变**八处**
+  （新增的是 SOCKS 那一枚五位数端口）——它属格 25 §9 已登记的「为了说明端口而写下一个端口」同族，
+  故只补一句登记不重开处置。HTTP 那一枚这次刻意写成「现量端口」而非字面值，正是为了避免再多一枚。
