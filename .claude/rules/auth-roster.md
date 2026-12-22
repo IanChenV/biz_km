@@ -168,8 +168,12 @@ paths:
   `DeprecationWarning`（`tests/test_api_docs.py` 两发出现）。它现在能用，但**别把它读成产品噪声**，
   也别顺手改成 client 实例级 cookies——那会让同一发请求里的第二发带上上一发的票，
   正好掩盖本节「登出后同一张票立刻召不回」那条验收。改法要连用例一起判。
-- **仍未收口 / 未验（范围，不是遗漏）**：**限流**没有（约 0.074s/次 ⇒ 十几个 QPS 吃满一核，
-  生产机数字未量，这笔债写在 `CLAUDE.md`「仍在后面」）；**登录端点不校 CSRF**（它没有可信上下文可破坏，
+- **仍未收口 / 未验（范围，不是遗漏）**：**限流已于 2026-12-22 落地到替身级**
+  （下一节「限流落在登录面」）。这句原话从今天起为假：它写的是「限流没有，这笔债写在
+  `CLAUDE.md` 的『仍在后面』」。**留下的是它没挡住的那一段**：全局 CPU 上界仍只在部署层，0.074s/次是**本机**数
+  （生产机从未量过，「十几个 QPS 吃满一核」是从它算的而不是读的），真栈与多副本那一档零读数——
+  `test_a_second_process_starts_with_an_empty_window` 只到「同进程内两棵 app」，
+  它既不是真重启也不是副本；**登录端点不校 CSRF**（它没有可信上下文可破坏，
   但这意味着 CSRF 防线只覆盖登出那一族）；`__Host-` 前缀在册待收紧；
   **并发「登录 × 离职撤销」的交错只写判据、未量**——**别读成「竞态已排除」**（同第四/五轮对死锁那族
   的裁决口径，读侧那一句 403 是今天唯一的兜底）；口令策略（长度、复杂度）属建号侧，即步 C' 与 D'——**2026-12-16 步 C' 只兑现长度那半**：
@@ -180,6 +184,97 @@ paths:
   CLI 那一半属步 D'；**复杂度到今天仍未裁**，别把「长度已落」读成「策略已定」；
   一人多端会话列表、refresh token、`whoami` 扩键、整链真依赖串链全部不在本格（串链属本轮收口）。
   真库那八发的逐条读数在 `tests/test_auth_mysql.py` 与台账 `docs/progress/p7-round2.md` 的步 B' 那一格。
+
+### 限流落在登录面（2026-12-22 P8 第三轮 任务 5：`core/rate_limit.py` + `api/auth.py` 那一跳 + `main.py` 的把手）
+
+零迁移、零新依赖、三个新 `Settings` 字段（`LOGIN_RATE_WINDOW_SECONDS` / `LOGIN_RATE_MAX_ATTEMPTS` /
+`LOGIN_RATE_MAX_PRINCIPALS`）、**零新提交点**（`api/auth.py` 与 `core/rate_limit.py` 都不在
+`tests/test_app.py::_COMMIT_QUOTA` 表里，故配额恒 0；**别补表项**——补表项 = 批准）。
+本节是限流口径的 canonical，`docs/api.md` 只放对外那一面（429 那一行与「失败一发不落库」那段），
+`core/rate_limit.py` 的模块头放窗与淘汰的实现取舍，三处不互相抄。
+
+- **位置是承重的：次序 422 形状 → 429 限流 → 401 scrypt。** 载体是 `api/auth.py` 的
+  `_refuse_if_rate_limited`，它排在 `authenticate` **之前**。两个方向各有一种坏法，而**都只报状态码看不出来**：
+  挪到 `authenticate` 之后，本端点仍然被 scrypt 打满，限流只是多回一个码（那一发 401 与那一发 429 在
+  响应上同形，差别在 CPU）；挪到装饰器之前（= pydantic 之前），一发空 body 就扣掉一个真人一分钟额度。
+  钉法是**数 `verify_password` 的调用次数**而不是断状态码，与本节「每一次拒登恰好跑一次 scrypt」那条
+  同一条量具纪律：锚 `tests/test_api_auth.py::test_the_login_endpoint_cuts_at_the_cap_and_the_cut_pays_no_scrypt`
+  （被拦那一发 `verify_password` 调用数为 0）与
+  `test_a_shape_rejection_consumes_no_budget_and_pays_no_scrypt`（422 那一发既不扣额度也不付 scrypt）。
+  变异复验（2026-12-22）：把这一跳整行删掉并挪到 `set_cookie` 之前，红**七发**而退码 1。
+- **机制不住 `llm/`，且这一点由 AST 锚钉，不靠人记。** `core/rate_limit.py` 的 import 面**一个含
+  `llm` 的模块都没有**（锚 `tests/test_api_auth.py::test_the_limiter_lives_outside_the_upstream_failure_control_module`，
+  同用例配一枚正对照：`threading` 必须在场，否则「名单为空」与「扫不到任何 import」同形）。
+  理由是一组**同值不同向**的名字：`FailureKind.RATE_LIMITED` 判的是**上游限我们的流**（进重试与熔断分区），
+  而 `RateLimitedError`（429 / `rate_limited`）是**我们限别人**——两个 `rate_limited` 串值逐字相同、
+  方向相反。把限流机制塞进 `llm/` 就等于让这两枚同名字符在同一个模块里说话，而**顶码**是规矩 10 的第一句。
+- **键的归一化住在调用方，机制层的键是字节精确的。** 分工由两枚锚分头钉：
+  `tests/test_core_rate_limit.py::test_the_key_is_byte_exact_so_normalization_is_the_callers_job`
+  （`alice` 与 `ALICE` 在机制层是两个桶）与
+  `tests/test_api_auth.py::test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket`
+  （三种写法并成一桶）。`_principal_key` 折三步——`strip()`（本节那条真库读数：
+  `utf8mb4_0900_ai_ci` 是 **NO PAD**，登录查的是 strip 之后那串）、NFD + 去 combining、`casefold()`。
+  **变异复验否证了我自己写下的「三步各有一发」**：摘 `strip()` 与摘「重音 + 大小写」两刀红的都是**同一发**
+  用例（一发钉三步），而「只摘重音、保留大小写」那一格**至今没单独量过**（2026-12-22）。
+  **过并的方向是刻意选的**：SQLite 的 `LOWER()` 不折重音，所以替身引擎上 `ÁLICE` 与 `alice` 是两个
+  真账号而共用一桶——代价是「同名不同重音的两个人互相顶额度」；反方向（键比库更细）则让写法变化
+  直接绕过限流。**两种坏法里选伤合法用户的那个**。分隔符是 `\x1f`（单元分隔符）而不是 `:`，
+  因为 slug 与用户名都可能出现后者，而机制层只看不透明串、不猜字母表。
+- **它是进程把手，不是注入缝**（与 `app.state.breaker` 同形，`main.py` 的装配点旁写着理由）：
+  构造是纯函数（一枚策略 + 一张空表 + 一把锁），装配期挂得起；而给它开 `create_app` 注入位等于让测试
+  能换掉「本进程这一张」——那正是被验对象本身，且 `tests/test_api_wiring.py` 钉着参数名集合。
+  锚 `tests/test_api_auth.py::test_the_limiter_is_mounted_as_process_state_from_settings`
+  （把装配改成 `SlidingWindowLimiter()` 写死默认档，红**九发**）。
+  **为什么不是中间件**：限流的条件是「这一枚端点每发付 0.074s CPU」这条业务事实，中间件按路径前缀
+  判条件就把它搬进传输层；那一跳与它要挡的 scrypt 相邻，位置本身就是口径。指针：
+  `src/kb/main.py` 挂载 `app.state.login_rate_limits` 那处注释。
+- **留痕不许静默，也不许回显提交值。** 被拦那一发写 `auth_login_rate_limited`，只带**租户 slug**、
+  `retry_after_seconds` 与 `attempts_in_window` 两枚计数，**从不带提交进来的用户名**——那串值正是
+  限流要防的被猜对象，写进日志等于把「哪个用户名被捶」交给任何读日志的人（与
+  `rules/http-entry.md` 那句「`message` 里不许出现我方内部标识」同一族，而这里连日志都不给）。
+  锚 `test_the_cut_attempt_is_logged_without_the_submitted_username`（按 monkeypatch 的 recorder 断，
+  **不用 caplog**——本仓 `structlog.PrintLoggerFactory` 让 caplog 恒空）；摘掉那枚日志红**一发**。
+- **`retry_after_seconds` 不进响应体，也没有 `Retry-After` 头。** 这是裁决不是漏接：加那枚头要碰
+  `error_envelope` 那个**全仓唯一**的信封构造点（`tests/test_app.py` 按 AST 数 `JSONResponse(...)`），
+  而 429 那一枚不值得为一句「请稍后重试」去动全仓最窄的那个缝。代价点名：客户端只能从 `message`
+  知道「稍后」而不知道几秒，运维要窗长去读 `docs/api.md` 那一行散文。锚是同用例里那句
+  `"retry_after_seconds" not in str(body)`。
+- **配成 0 或负数在构造期就拒，不读成「关掉限流」。** 三档各有静默坏法：窗为 0 ⇒ 每笔立刻过期
+  （永不拦人）；额度为 0 ⇒ 所有人都被拦（登录端点下线）；桶上界为 0 ⇒ 写完就淘汰（永不拦人）。
+  首尾两种在响应上都是「一切正常」，所以**两侧都要**：`Settings` 的 `gt=0` / `le=…` 管 env 来的值，
+  `RateLimitPolicy.__post_init__` 管直构造（测试与将来的调用方）。锚
+  `tests/test_core_rate_limit.py::test_policy_refuses_numbers_that_would_disable_it_silently`（四发参数化）。
+  `rate_limit_policy_from_settings` **不做清洗也不兜默认**：把脏值折成「安全默认」正是上面那三档的同一种静默。
+- **滑动窗与「每 N 秒对齐清零」在这一族里分得开，而只有一发钉得住它。** 时间轴写在
+  `test_the_window_is_sliding_not_a_fixed_bucket` 的 docstring 里（窗 10s、上限 2，t=9/t=10 各消耗，
+  t=11 必须拒）。变异复验那一通否证了「只有这一发分得开」：只换 `recorded` 的谓词时红**两发**
+  （另一发是 `test_a_denied_attempt_neither_extends_the_lockout_nor_the_count`，它断窗内计数，
+  清零同样打乱它）；**而第一版变异把 `cutoff` 一起改进了 `_reclaim`，红十发且归因不干净**——
+  红因从「固定窗」变成「过期口径也换了」。处方同格 20 那条：变异只许改**一个**事实，
+  否则红数说明不了牙齿在哪。
+- **公开面四枚，其中两枚今天零生产消费者**（格 10 那笔 `allow()` 的账同形，2026-12-22 现量）：
+  `consume` 的生产调用点恰好一处（判据 `grep -rn "\.consume(" src/` → `api/auth.py` 那一枚），
+  而 `attempts()` 与 `tracked_principals()` 在 `src/` **零命中**（判据
+  `grep -rnE "\.(attempts|tracked_principals)\(" src/` → 0，`tests/` 侧另有若干）。
+  **别把这读成「有观测面」**：运维快照五区里没有它，`GET /v1/ops/metrics` 读不到「本进程拒了几发登录」，
+  被拦次数今天**只在日志里**（上面那条 `auth_login_rate_limited`）。清单一发
+  `test_the_verdict_is_a_value_object_and_the_store_is_not_exposed` 按名字集合钉住这四枚，
+  所以日后想加 `reset()` 之类的旁路会先被问「这条通路生产里谁调」。
+- **三条逃逸段是射程不是缺陷**，它们合起来说的是「本件没有全局 CPU 上界」：
+  ① **键随用户名变**——攻击者轮换用户名，每枚新名字都是满额度，撞上桶表上界后**淘汰是失败开**的
+  （被挤掉的人重新拿满，锚 `test_the_bucket_store_is_bounded_and_eviction_fails_open`），
+  所以「用户名喷洒」这条路本件**挡不住**；上界挡的是「一枚键一份无界内存」这个第二 DoS，
+  不是挡喷洒本身。② **每副本各一份**，n 个副本 = n× 额度。③ **重启清空窗**（进程内字典，无持久化）。
+  锚 `test_a_second_process_starts_with_an_empty_window`。
+  **本节那句部署硬要求因此换了分工而不是被撤销**：「界面与进程不得直接暴露公网」从「唯一的兜法」
+  降为**第二层兜法**——挡喷洒、挡全局 CPU 上界仍然只有网关那一层（载体是
+  `api/identity.py:warn_identity_source` 的 `session` 那一句与 `docs/api.md` 的「身份来源」一节，
+  两处都写着「每副本各一份且重启清空」）。
+- **状态：替身级。** 十二通变异复验各退 1 且点名预期用例（逐通红数在
+  `docs/progress/p8-round3.md` 格 21）；**真栈、多副本、生产机 scrypt 耗时三样都没量**——
+  那个 0.074s 是本机数，而「十几个 QPS 吃满一核」是从它算出来的，生产机数字未量。
+  按规矩 24，本节任何一条都只到替身级；并发那一发的锚是
+  `test_concurrent_attempts_cannot_overshoot_the_cap`（二十四根线程，放行总数**恰好**等于上限）。
 
 ### 名册写端一族（P7 第二轮 步 C'：`api/roster.py` + `services/roster/`）
 

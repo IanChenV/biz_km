@@ -3205,3 +3205,287 @@ miss 名单一起抄进台账，要么明写「下一通只能比 TOTAL」**，�
 要么把「摘一轮工具往返」论证成一枚独立的新码，而规矩 8 说新枚举要连带分区表与熔断分组）；
 ③ 今天没有任何读数说明这一格在生产里真发生过（`estimate_history` 超预算那一支在替身级有用例，
 真栈零触发）。**修法与代价属独立一格，在册。**
+
+## 格 21 · 任务 5 的限流落地：把「零机制」改写成「有机制而射程有限」，代价是先写歪两枚自己的锚（2026-12-22，`POST /v1/auth/login` 的按 principal 滑动窗）
+
+### 0. 立项与射程
+
+主语是 `resume/project-roadmap.md` 四·**任务 5**「限流落地」。原文三句：登录端点每发付 0.074s scrypt
+（`api/identity.py:warn_identity_source` 自己算过约 13 QPS 吃满一核）；至少给 `POST /v1/auth/login`
+一枚**按 principal 的滑动窗**，且**机制住 `llm/` 之外**（它是 HTTP 面，不是上游失败治理——
+`FailureKind.RATE_LIMITED` 判的是**别人**限我们的流，别顶用）；省事的一条现量是
+`core/errors.py:RateLimitedError`（429 / `rate_limited`）**已定义而 `src/` 内零 raise 站点**，
+所以缺的不是错误码而是机制。验收两条：一发 429 用例 + `docs/api.md` 同步；且那句
+「界面与进程不得直接暴露公网」**是未验项，落地后要改写成有机制的说法**。
+
+本格**零迁移、零新依赖、三枚新 `Settings` 字段**。提交形状四枚（前三枚已落，第四枚是本节这批文档）：
+
+| 提交 | 内容 |
+|---|---|
+| `9256bd3` | 机制本体：`src/kb/core/rate_limit.py` + `core/config.py` 三枚字段 + `tests/test_core_rate_limit.py` 16 发 |
+| `ee82cde` | 接线与对外面：`main.py` 把手、`api/auth.py` 那一跳、`api/identity.py` 改口、`docs/api.md` 搬行、`tests/test_api_auth.py` 9 发 + `tests/test_api_identity.py` 牙齿 |
+| `eb47173` | 变异复验否证掉**我自己写下的两句「唯一性」**，把它们改口成读数（零行为改动） |
+| 本 `docs:` | 台账、rules 两份、`CLAUDE.md`、`README.md`、roadmap 改口 |
+
+**与格 10（任务 4）同形**：路线图那句验收不含真栈维，所以「替身级」就是它的全部射程——
+这一格不需要 Docker、不需要真上游、不需要用户动作，也因此它是本册少数**当场可复现**的一格。
+
+### 1. RED 三通，以及其中两通红在**我的判据**上而不是红在坏行为上
+
+按格 9 的口径（钉 RED 时把每条锚的**预期红位置**写成可对照的一句话），本格的三通 RED 是：
+
+1. **机制通**（`uv run pytest tests/test_core_rate_limit.py -q`，实现前）→
+   `ModuleNotFoundError: No module named 'kb.core.rate_limit'` → **`1 error during collection`，
+   `1 error in 0.12s`**。预期位置兑现：模块不存在，所以红的不是断言而是导入。
+2. **HTTP 通**（`uv run pytest tests/test_api_auth.py -q`，机制未接）→ **`9 failed, 40 passed in 8.88s`**。
+   九枚全部点名（`test_the_login_endpoint_cuts_at_the_cap_and_the_cut_pays_no_scrypt`、
+   `test_the_cut_attempt_is_logged_without_the_submitted_username`、
+   `test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket`、
+   `test_the_bucket_is_scoped_to_one_principal_and_one_tenant`、
+   `test_the_limit_covers_only_the_login_endpoint`、
+   `test_a_shape_rejection_consumes_no_budget_and_pays_no_scrypt`、
+   `test_the_window_expires_on_the_wall_clock_and_the_principal_gets_budget_back`、
+   `test_a_second_process_starts_with_an_empty_window`、
+   `test_the_limiter_is_mounted_as_process_state_from_settings`），而**其余 40 发既有登录用例一字未动**
+   ——这条比那 9 枚更值钱：它证明新锚没有把既有契约（401 / 403 / cookie / CSRF）改坏。
+3. **机制落地但未接线**那一通（`uv run pytest tests/test_core_rate_limit.py tests/test_api_auth.py -q`）→
+   **`9 failed, 56 passed in 8.09s`**。红面**仍是那 9 枚**（机制侧 16 发已全绿）。这是一条本来就要验的东西
+   被顺带验到了：**「有一个限流器」与「这个端点被它护着」是两个事实**，前者绿而后者的 9 发照红。
+
+两红在判据上（都是我的错，不是待修行为），按规矩 24 那条同族写下来：
+
+- 我把 429 的信封键集断成 `{"success", "error"}` 两枚，而全仓唯一信封构造点交回的是**三枚**
+  （`data` 恒 `null`）。症状是首跑那一发红在 `assert set(body) == {"success", "error"}`
+  （`1 failed, 48 passed in 8.88s`），而红话指向「限流没生效」——**实际是断言自己写歪**。
+- `test_the_limit_covers_only_the_login_endpoint` 红在 `assert 401 == 200`：测试世界里那枚用户名
+  不存在，于是它先撞 401 再撞上限。那是**锚的前置**写歪，不是限流漏了别的端点。
+- 另一枚是量具侧：我按名字猜 `kb.api.auth.logger` 去抓日志，而本仓的日志缝是既有 spy 件——
+  `AttributeError` 而非「没留痕」。
+
+### 2. 交回的东西
+
+**机制层**（`src/kb/core/rate_limit.py`，193 行）：
+
+- `RateLimitPolicy`（冻结值对象，三字段 60.0 / 10 / 2048）在 `__post_init__` 里**拒 0 与负数**——
+  「额度 0 把每个人拦死」与「窗长 0 让限流形同虚设」都是跨字段矛盾，按规矩 23 该在构造期死掉，
+  而不是活到 worker 里失败。`Settings` 侧另有 `gt=0` / `ge=1` / `le=` 上界，**两道都留**：
+  前者护机制的不变量，后者护运维配错。
+- `RateLimitVerdict`（`allowed` / `attempts_in_window` / `retry_after_seconds`）是值对象；
+  **`retry_after_seconds` 今天不进响应体也不进响应头**——加 `Retry-After` 要动 `core/errors.py`
+  那枚全仓唯一的信封构造点（规矩 20），本格不改它，值只进日志。
+- `SlidingWindowLimiter.consume()` 把**判定与写入放在同一把 `threading.Lock` 里**：分开就会放进
+  `max_attempts + k` 发，而限流失效的形状是「放行过多且零报错」，与它要挡的那一族同形。
+  锁内不回调外部代码，故不会自锁、也不会把调用方异常带进临界区。
+- 每发都全表扫过期键，而不是「只在超上界时扫」——这让「长期没人来的桶会不会攒在表里」不依赖触发条件。
+- `_reclaim()` 两步（清过期、按最久没出现淘汰到上界内）**都是失败开**：被挤掉的桶重新拿满额度。
+  选失败开是因为本件挡的是 CPU 而不是访问控制，把合法用户永久锁在门外比让攻击者多打几发更贵。
+- 公开面**恰四枚**：`{attempts, consume, policy, tracked_principals}`，由
+  `test_the_verdict_is_a_value_object_and_the_store_is_not_exposed` 钉键集（不暴露 `_hits`，
+  免得它长成第二份真值源）。`attempts()` 是只读投影、**不消耗额度**，与
+  `llm/breaker.py:snapshot()` 走 `_view` 不走 `allow()` 是同一条纪律。
+- **空串是一枚合法桶名**（不特判），`test_an_empty_key_is_tracked_like_any_other` 钉住；
+  键由调用方拼，机制按**字节精确**分桶（`test_the_key_is_byte_exact_so_normalization_is_the_callers_job`）。
+- `rate_limit_policy_from_settings` 不做清洗、不做兜底——两道校验都在，第三道只会掩盖配错。
+
+**接线层**：
+
+- `core/config.py`：`login_rate_window_seconds` / `login_rate_max_attempts` / `login_rate_max_principals`
+  （env 三行 `LOGIN_RATE_*`）。
+- `main.py`：`app.state.login_rate_limits` 是**又一枚进程把手而不是注入缝**（`create_app` 参数名集合
+  一字未改，`tests/test_api_wiring.py` 守着）。**不是中间件**，两条理由写在构造点旁边：
+  限流的条件是「这一枚端点付 0.074s CPU」，按路径前缀判条件等于把业务事实搬进传输层；
+  而那一跳与它的 scrypt 相邻，**位置本身是口径**。
+- `api/auth.py`：`_KEY_SEP`（`\x1f`，用户名里不可能出现的分隔符）+ `_fold`（`strip` / `casefold` /
+  `unicodedata.normalize("NFD", …)` 去重音）+ `_principal_key(tenant, username)` +
+  `_refuse_if_rate_limited(...)`。**次序是承重的**：422 形状 → **429 限流** → 401 scrypt。
+  挪到 `authenticate` 之后本端点照样满载，限流只是多回一个码；挪到形状校验之前则让一发空 body
+  把真人按在门外一分钟。钉的是 `verify_password` 的**调用次数**而不是状态码——
+  429 与 401 都零 scrypt，只有计数器分得开「没付哈希」与「哈希白付了」。
+- 留痕：`auth_login_rate_limited` 一条 warning，**只带租户 slug 与两个计数，不带提交的用户名**
+  （规矩 10 + 用户级隐私）。
+- `api/identity.py:warn_identity_source` 的 `session` 分支改口（ kwargs 键集未变，
+  `tests/test_api_identity.py` 的牙齿断「文案里出现限流/滑动窗与副本字样」）。
+
+**一枚 AST 锚钉住名字撞车**（`test_the_limiter_lives_outside_the_upstream_failure_control_module`）：
+`core/rate_limit.py` 的 import 名单里**不得出现路径含 `llm` 的模块**，且 `threading` 必须在场；
+同发顺带钉 `RateLimitedError.code == "rate_limited"` / `http_status == 429` /
+`is_permanent is False`——**这一发存在的理由正是「两枚值同串而方向相反」这件事已经发生**：
+`FailureKind.RATE_LIMITED` 与 `RateLimitedError` 的 value 都是 `rate_limited`，
+谁把它们并成一族时必须先看见这一行。
+
+### 3. 变异复验：12 枚驱动 + M7 的三通拆解（一次只改一件事，否则红面不可归因）
+
+驱动件 `/tmp/mutate_rate_limit.py`（**在仓外，故按格 20 §3 那条：`/tmp` 不是证据，表必须抄进正文**）。
+每通前后各打一次 `git status --short`，收尾干净。
+
+| 变异 | 改的那一件事 | 退码 | 红发数 | 点名预期用例 |
+|---|---|---|---|---|
+| M1 | 键不 `strip()` | 1 | 1 | `test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket` |
+| M2 | 键不 casefold 也不折重音 | 1 | 1 | 同上（**同一发**，见 §4 第 1 条） |
+| M3 | 键丢掉租户那一半 | 1 | 1 | `test_the_bucket_is_scoped_to_one_principal_and_one_tenant` |
+| M4 | 闸门挪到 scrypt 之后 | 1 | 7 | 含 `..._cuts_at_the_cap_and_the_cut_pays_no_scrypt` 与 `..._shape_rejection_...` |
+| M5 | 被拦那一发不留痕 | 1 | 1 | `test_the_cut_attempt_is_logged_without_the_submitted_username` |
+| M6 | 只读投影会消耗额度 | 1 | 1 | `test_attempts_reads_the_window_without_consuming_it` |
+| M7 | 滑动窗退化成固定窗（**首版**） | 1 | **10** | 红面过宽，不可归因（见下） |
+| M7b | 忠实固定窗（对齐桶 + `>=` 边界） | 1 | 10 | 同上，仍不可归因 |
+| M7c | **只换 `recorded` 的谓词**，不动交给 `_reclaim` 的 `cutoff` | 1 | **2** | `test_the_window_is_sliding_not_a_fixed_bucket` + `test_a_denied_attempt_neither_extends_the_lockout_nor_the_count` |
+| M8 | 桶表没有上界 | 1 | 1 | `test_the_bucket_store_is_bounded_and_eviction_fails_open` |
+| M9 | 额度差一（`>=` 写成 `>`） | 1 | 8 | 含 `test_concurrent_attempts_cannot_overshoot_the_cap` |
+| M10 | 被拒那一发也记账 | 1 | 3 | `test_a_denied_attempt_neither_extends_the_lockout_nor_the_count` 等 |
+| M11 | 把手不吃 `Settings`（写死默认档） | 1 | 9 | 含 `test_the_limiter_is_mounted_as_process_state_from_settings` |
+| M12 | 机制层出现指向 `llm` 的 import | 1 | 1 | `test_the_limiter_lives_outside_the_upstream_failure_control_module` |
+
+**12 枚全部退 1、全部点名预期用例。**M7 那一枚是本格方法论上唯一的收获：首版为了「做成固定窗」
+同时换了判定与回收的口径，于是 10 发里既有真该红的也有被牵连的——**红了但说不出红了什么**。
+拆到 M7c（只动 `recorded` 那一行）才把红面收到 2 发，而**正是这 2 发否证了我自己写在用例 docstring
+里的排他句**（§4）。另加三通定位跑（`-k` 单发、对齐桶两发），只为把「固定窗」那一族的红因分开，
+不登记为新判据。
+
+### 4. 被现量否证的两句自陈（都在 `eb47173` 改口，零行为改动）
+
+1. **`api/auth.py:_fold` 的「三步各有一发」是假话。**摘 `strip()`（M1）与摘掉「重音 + 大小写」两刀
+   （M2）红的都是**同一发**
+   `test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket`——是一发钉三步，
+   不是三步各有一发。**且「只摘重音那一半」今天没单独量过**（那一通是两刀一起摘的），
+   所以改口后的句子只说「一发钉三步」，不补「每步都能单独红」。
+2. **`test_the_window_is_sliding_not_a_fixed_bucket` 的「少了 t=11 这一发，两实现在本文件其余用例上
+   同形」是假话。**M7c 量到 **2 发**：除本发之外还有
+   `test_a_denied_attempt_neither_extends_the_lockout_nor_the_count` 也分得开滑窗与对齐窗。
+
+两句同族，且与本仓已有那条「写『静默』之前必须先跑一遍那条通路，读源码不算」（格 19）是**同一条
+纪律的排他断言版**：凡句子里出现「唯一 / 各有一发 / 同形 / 只有这一处」，它就是一个**待跑的读数**
+而不是一个修辞。这一族在本册已第三次现量到代价（前两次见格 19 §1、格 20 §2）。
+
+### 5. 三条逃逸段，与那句部署硬要求的**分工变更**
+
+按规矩 24 与 10，这三条是**射程不是缺陷**，且不许并成一句「限流已到位」：
+
+1. **用户名轮换会绕开按 principal 的限流**：桶表上界 `max_principals`，到界就淘汰最久没出现的键
+   （失败开）。刻意捶随机用户名的攻击者**能**让每个桶都活不过一页——这正是「限流自己变成第二个
+   DoS」的反面折让：不加上界才是。兜它的是请求体上界与部署面，不由本件兜。
+2. **状态每副本各一份**：n 副本就是 n 倍额度。本件是进程内的，跨副本一致要 Redis 或网关。
+3. **重启清空全部窗**：进程一死，攒下的额度归零。
+
+**路线图那句「界面与进程不得直接暴露公网」没有撤销，它换了分工**——从**唯一兜法**降为**第二层兜法**。
+载体两处已同步改口（`api/identity.py:warn_identity_source` 的 `session` 分支文案 + `docs/api.md`
+「身份来源」一节的部署前提），措辞明写「进程内那枚滑动窗兜不住的那一段仍由部署面兜」。
+**别把本格读成「DoS 已缓解」**：全局 CPU 仍无硬上界（本件只把单枚 principal 的哈希次数封顶），
+而 0.074s 是**本机数**，生产机上从未量过。
+
+### 6. 最硬的一条：观察面**有面无人读**（与格 10 那列 `probes_in_flight` 方向相反）
+
+判据 `grep -rnE "\.(attempts|tracked_principals)\(" src/` → **0**。
+
+机制交回两枚公开只读面（`attempts()`、`tracked_principals()`），**`src/` 里零调用点**：
+「谁被拦了几发」「现在表里有几个桶」今天只活在 `auth_login_rate_limited` 那条日志里，
+`GET /v1/ops/metrics` 第⑤区**没有一格读它**。这与格 10 登记的那笔是**一对反向的坏形状**——
+那枚 `probes_in_flight` 是**有字段无写者**（响应里有一列而 `allow()` 没人调），
+本枚是**有面无人读**（写侧齐了而没人看）。按规矩 10 两笔不许并成一格：前者要裁的是「结算路径」，
+后者要裁的是「观测面进不进 ops 快照」。
+
+**登记不补**，一条理由：补它要在第⑤区新增响应字段，连带 `docs/api.md` 响应字段表 +
+`tests/test_api_docs.py` 的真响应键集对拍 + `rules/http-entry.md` 第⑤区那段，属独立一格的裁决；
+而今天没有任何读数说明「拦了几发」是运维真要看的量。补一句同族的账面事实：**被拦那一发也不进
+`audit_log`**——那是刻意的不对称（`src/kb/services/auth/audit.py` 模块头：「只有成功进 `audit_log`，
+失败只进结构化日志」，理由是未认证请求可以无限打，而那张表是合规回看的唯一凭据）。
+所以「谁被拦了几发」今天**唯一**载体是那一条 warning 日志，既不在账上也不在快照里。
+
+### 7. 门禁读数（三通，都带树锚）
+
+| 通 | 命令 | 读数 |
+|---|---|---|
+| 新测试两份 | `uv run pytest tests/test_core_rate_limit.py tests/test_api_auth.py -q`（树 `eb47173`，跑前跑后 `git status --short` 逐字相同） | **`65 passed in 8.17s`** |
+| 对外面四份 | `uv run pytest tests/test_api_docs.py tests/test_api_auth.py tests/test_api_identity.py tests/test_core_rate_limit.py -q` | **`116 passed, 2 warnings in 12.07s`** |
+| 文档两份 | `uv run pytest tests/test_api_identity.py tests/test_api_docs.py -q` | `51 passed, 2 warnings in 5.96s` |
+| 全库不带 `--cov`（接线后） | `uv run pytest -q`（树锚 `ee82cde` + 未提交的 `docs/api.md`） | **`1 failed, 6944 passed, 32 skipped, 111 warnings in 243.12s`** |
+| 全库不带 `--cov`（交付前） | `uv run pytest -q`（树锚 `eb47173` + 当时 8 份未提交：本批全部 `docs/` 与 `src/kb/core/rate_limit.py` 的 docstring；**跑前跑后各打一次 `git status --short`，逐字相同**） | **`1 failed, 6944 passed, 32 skipped, 111 warnings in 246.78s`** |
+| 覆盖率基线 | `make test-cov` 跑在**独占工作树** `/tmp/biz_km_cov_r3g21`（`eb47173` 快照，无 `.env` / 无 `.venv` / 无前端依赖），跑后已 `git worktree remove --force` | **`1 failed, 6944 passed, 32 skipped, 189 warnings in 332.23s`**，`TOTAL 18049 stmts · 403 miss · 98%` |
+
+另两道门禁在最终树上重跑（docstring 改完之后）：`uv run mypy src` → **`Success: no issues found in
+216 source files`**；`uv run ruff check src tests` → **`All checks passed!`**。相关五份文件的定向通
+（`tests/test_progress_index.py tests/test_api_docs.py tests/test_core_rate_limit.py
+tests/test_api_auth.py tests/test_api_identity.py`）→ **`120 passed, 2 warnings in 12.72s`**。
+
+**那一发 failed 是 `tests/test_env_example.py::test_the_committed_template_matches_the_generator`**：
+新落的三枚 `LOGIN_RATE_*` 不在模板里。按规矩 22 模板对我禁写，**这是等用户跑
+`make env-example` 的登记动作，不是待修代码**（同族先例：P8 第二轮 格 2 的
+`AGENT_TOOL_TIMEOUT_SECONDS`，该等待 2026-12-19 结束）。除它之外全库绿。
+
+与上一枚基线（格 20，树锚 `5d773ac`，同一命令同一口径）对账：`passed 6919 → 6944`（+25）、
+`skipped 32 → 32`、`warnings 191 → 189`、`TOTAL 17960 → 18049`（+89 语句）、`miss 402 → 403`（+1）。
+口径限定三条（规矩 24）：**`332.23s` 不是常数**，不登记为判据；warnings 两列可比**仅因为**两通都是
+「`make test-cov` / 带 `--cov` / 全库」，换任一维就换一把尺（不带 `--cov` 那通报 111，与 189 不是
+同一件事）；**`+25 passed` 是读数差不是归因**（它横跨 `9256bd3` 的 16 发与 `ee82cde` 的 9 发 +
+1 发 AST 锚，逐发对账要重跑中间树）。
+
+**本格照格 20 §4 的处方抄了逐文件落点**（八份之外的 210 份不可归因，明写接受）：
+
+| 文件 | stmts | miss | 备注 |
+|---|---|---|---|
+| `src/kb/core/rate_limit.py` | 65 | **1** | 见下条，是射程不是债 |
+| `src/kb/api/auth.py` | 69 | 0 | 100% |
+| `src/kb/api/identity.py` | 91 | 0 | 100% |
+| `src/kb/core/config.py` | 139 | 0 | 100% |
+| `src/kb/main.py` | 90 | 0 | 100% |
+
+那 1 格 miss 落在 `SlidingWindowLimiter._write` 的**清空支**（`hits` 为空时 `pop`）。
+**它经公开面不可达**：两个调用点都在 `max_attempts >= 1` 之后（被拒那支的 `recorded` 至少满额，
+放行那支还追加了 `now`），判据 `grep -rn "_write(" src/kb/core/rate_limit.py` → 三处（两调用点 +
+定义）。所以它是**「注释自证无生产者的防守支」**（格 10 / 格 20 那一族），docstring 已当场写明
+「不许读成该补一发用例」。**而 `+1 miss` 与它同数不等于归因**——上一通没抄逐文件名单，减不出落点，
+这正是格 20 §4 那条处方存在的原因。
+
+### 8. 未验项（逐条，不写枚数）
+
+- **真并发从未量过**：`test_concurrent_attempts_cannot_overshoot_the_cap` 是 24 根线程打在**一个进程
+  的锁**上（替身级）。多副本、多 worker 进程的那一档属 §5 第 2 条的射程，不是待跑的一通。
+- **0.074s 是本机数**，生产机上没量过；「约 13 QPS 吃满一核」是那句话的算术推论，不是读数。
+- **默认档 60s / 10 发没有业务依据**：它是一次工程折让（人打错三次还剩七次余量，脚本一分钟内最多
+  十发哈希），没有拿任何真实登录速率分布定过标。
+- **`docs/api.md` 那些散文没有任何闸读**（同格 10 那条在册）：搬表、改「身份来源」、改「失败一发
+  不落库」三处全靠人写对。
+- **本批 5 份 `src/` + 2 份测试 + 5 份文档的改动从未上 runner**：workflow 的 `push` 只列 `main`。
+- **`.env.example` 那三行不在场**（规矩 22 的用户动作），跑之前 `make test` 里恒有一发红。
+- **`RateLimitedError` 的其它潜在调用点零覆盖**：本件只在登录端点用它，而错误码本身是通用的——
+  将来别处 raise 它时，「429 一律不带 `Retry-After`」这条会一起被继承，那一格今天没有判据。
+
+### 9. 验收对账（路线图任务 5 逐条）
+
+| 路线图那句 | 兑现到 | 载体 |
+|---|---|---|
+| 「至少给 `POST /v1/auth/login` 一枚按 principal 的滑动窗」 | **替身级已交** | `core/rate_limit.py` + `api/auth.py:_refuse_if_rate_limited` |
+| 「机制住 `llm/` 之外」 | 已交**且有闸** | `test_the_limiter_lives_outside_the_upstream_failure_control_module`（AST） |
+| 「一发 429 用例」 | **超额**：一发变十发 | `tests/test_api_auth.py` 九枚 + 一枚 AST 锚，机制侧另有 16 发（判据见本节末） |
+| 「`docs/api.md` 同步」 | 已交（无闸读散文） | `rate_limited` 行从不可达表搬进可达表、`POST /v1/auth/login` 补 429 行、「失败一发不落库」与「身份来源」两段改写、`POST /v1/users` 明写**不覆盖**；`tests/test_api_docs.py` 对拍在场（51 / 116 两通绿） |
+| 「那句『不得直接暴露公网』落地后改写成有机制的说法」 | **已改写，且是改分工而不是撤销** | `api/identity.py:warn_identity_source` + `docs/api.md`「身份来源」，措辞「从唯一兜法降为第二层兜法」 |
+| 原现量「`RateLimitedError` 在 `src/` 零 raise 站点」 | 该现量**今天起失效**（判据要重跑） | 现有一处 raise：`api/auth.py:_refuse_if_rate_limited` |
+
+**两条计数判据**（规矩 25 的连带：写计数就得写判据）——表格里放不下（管道符会切断单元格），抄在这里：
+
+```bash
+git show ee82cde -- tests/test_api_auth.py | grep -c '^+def test_'      # → 10
+uv run pytest tests/test_core_rate_limit.py -q --collect-only | tail -1  # → 16 tests collected
+```
+
+机制侧 16 是**用例数**而不是函数数（13 枚函数里 `test_policy_refuses_numbers_that_would_disable_it_silently`
+带 4 枚参数），按函数数记会少 3 发——这正是「同一句写下来是两个数」的那一族，故点名口径是用例数。
+
+### 10. 收尾复扫（规矩 25 三种形状 + 自写计数）
+
+```bash
+for f in CLAUDE.md README.md docs/progress.md docs/progress/p8-round3.md \
+         resume/project-roadmap.md .claude/rules/auth-roster.md .claude/rules/http-entry.md \
+         src/kb/core/rate_limit.py src/kb/api/auth.py; do
+  printf '%s  %s\n' "$f" "$(grep -cE '\.(py|md):[0-9]+' "$f")"
+done
+```
+
+通后读数（取于 2026-12-22 格 21 收口，同一提交内若这些文件再长，此数按定义已偏小）：
+CLAUDE.md / README.md / docs/progress.md / roadmap / auth-roster / 两份 `src/` **皆 0**；
+`http-entry.md` 5 处、`p8-round3.md` 4 处，**而 `git diff -U0 | grep -E '^\+.*\.(py|md):[0-9]+'` → 0**，
+即本格零引入。落下的 9 处全在既有例外族里：`.venv` 上游包坐标（fastapi 与 sqlalchemy 三处，
+「我们读到的事实」而不是「要回去改的地方」）、`http-entry.md` 里那两处**关于行号的行号**
+（引证的坏例子本身，剥它等于用今天的行号重写昨天的读数）、台账 格 4 与 格 7 那两处的剥除记录，
+以及 `/tmp/lintcheck/{a,b}.py` 那两行 ruff 原始输出（工具吐出的坐标，是证据本体）。
+**裸 `:NNN` 第三种形状另跑一遍**（本册格 21 段落）：`grep -nE '(^|[^.\w):]):[0-9]{2,}'` 在格 21 全段
+→ **0**（那条 awk 式的坑按族登记在册，本通不复举字面量以免判据抓到自己要排除的东西）。

@@ -148,7 +148,14 @@ class SlidingWindowLimiter:
             return len(self._hits)
 
     def _write(self, key: str, hits: tuple[float, ...]) -> None:
-        """不可变更新那一枚桶：写新 tuple，不改旧对象。"""
+        """不可变更新那一枚桶：写新 tuple，不改旧对象。
+
+        清空那一支**今天没有生产者**：两个调用点都在 `max_attempts >= 1` 之后（被拒那支的
+        `recorded` 至少满额，放行那支还追加了 `now`），所以它是防守支而不是漏测的路径——
+        覆盖率里那一格 miss 要读成「无生产者的防守支」（同 `docs/progress/p8-round3.md` 格 10
+        那一族），不许读成「该补一发」，
+        也不许与「有面无人读」那类债并成一格。
+        """
         if hits:
             self._hits[key] = hits
         else:

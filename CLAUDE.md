@@ -27,7 +27,7 @@
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
 | `src/kb/api/`、`src/kb/services/audit/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口、审计账的 HTTP 读端 |
-| `services/auth/`、`services/roster/`、`core/credentials.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、名册写端与冷启动 |
+| `services/auth/`、`services/roster/`、`core/credentials.py`、`core/rate_limit.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、入站限流那一跳、名册写端与冷启动 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
 | `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、composable 的 ref 在模板里不脱壳、控件值域边界 |
@@ -258,7 +258,8 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 ## 现状
 **当前轮：P8 第三轮（进行中，2026-12-20 开册）**，格 1~7 的主语是 **2026-12-20 版**路线图
 `resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」，
-**格 8 起主语换成任务 3，格 9 换成任务 2（开册即 RED），格 10 换成任务 4，格 11~20 回到任务 2**
+**格 8 起主语换成任务 3，格 9 换成任务 2（开册即 RED），格 10 换成任务 4，格 11~20 回到任务 2，
+格 21 换成任务 5**
 （格 13 是格 12 的审查处置，不是新的一格任务；**格 16~20 是任务 2 的真栈半边与收口**，
 格 20 为该任务末格）
 （2026-12-21 用户裁定先收任务 3 再开任务 2，故本册格号是登记序
@@ -440,6 +441,38 @@ agent 通路零发射），于是「摘了一轮决策历史」
 第 2 步那句「不能顶码」要挡的形状（规矩 10）。**且它已被一枚绿灯钉成规格**
 （`tests/test_agent_history.py::test_shrinking_says_truncated_only_when_it_actually_removed`）。
 登记不修：修它要动对外码集 + `docs/api.md` 降级码表 + 那枚反向断言，属独立一格的裁决。
+
+**格 21（2026-12-22，任务 5）把「限流零机制」改写成「有机制而射程有限」**：新落
+`src/kb/core/rate_limit.py`（进程内滑动窗：`RateLimitPolicy` / `RateLimitVerdict` 两枚冻结值对象 +
+注入时钟 + 有界桶表），`main.py` 把它装配成 `app.state.login_rate_limits`——**又一枚进程把手而不是
+注入缝**（`tests/test_api_wiring.py` 钉住 `create_app` 的参数名集合，此格一字未改），且**不是中间件**
+（限流的条件是「这一枚端点付 0.074s CPU」，按路径前缀判条件等于把业务事实搬进传输层）。
+`api/auth.py` 在 scrypt **之前**调它，次序 422 → 429 → 401 由**数 `verify_password` 的调用次数**钉住
+而不是数状态码（429 与 401 都零 scrypt，只有计数器分得开「没付哈希」与「哈希白付了」）。
+零迁移、零新依赖、三枚新 `Settings` 字段（默认 60s / 10 发 / 2048 键）；`RateLimitedError`（429
+`rate_limited`）从「已定义而 `src/` 零 raise 站点」变成有发射点。**名字撞车是一格真风险**：
+`FailureKind.RATE_LIMITED` 判的是**别人**限我们、`RateLimitedError` 是我方限别人，两者 value 同为
+`rate_limited` 而方向相反，故落一枚 AST 锚钉「`core/rate_limit.py` 不 import 任何路径含 `llm` 的模块」
+（`tests/test_api_auth.py::test_the_limiter_lives_outside_the_upstream_failure_control_module`）。
+**三条逃逸段登记为射程而不是缺陷**：桶数到上界就**淘汰最久没出现的键**（失败开），所以刻意轮换用户名
+的攻击者能绕开按 principal 的限流；状态每副本各一份；重启清空。那句「界面与进程不得直接暴露公网」
+**没有撤销而是换了分工**——从唯一兜法降为第二层兜法（`api/identity.py:warn_identity_source` 与
+`docs/api.md`「身份来源」同步改口，路线图那条验收因此兑现到替身级）。键的归一化住在**调用方**
+`api/auth.py:_principal_key` 而不在机制里（机制按字节精确分桶；真库侧 `utf8mb4_0900_ai_ci` 折叠大小写
+与重音而**NO PAD 不折叠尾随空格**，所以 `strip()` 是承重的）。**本格最硬的一条在观察面**：
+`attempts()` 与 `tracked_principals()` 在 `src/` **零调用点**（判据
+`grep -rnE "\.(attempts|tracked_principals)\(" src/` → 0），于是「谁被拦了几发」今天只活在日志里，
+`GET /v1/ops/metrics` 没有一格读它——它与格 10 那列 `probes_in_flight` 是**方向相反的一对**
+（那枚有字段无写者，这枚有面无人读），登记不补。覆盖率基线跑在**独占工作树**（`eb47173`，无 `.env` /
+无 `.venv` / 无前端依赖）→ **`1 failed / 6944 passed / 32 skipped / 189 warnings / TOTAL 18049 ·
+403 miss · 98%`，`332.23s`**（那一发 failed 是 `test_env_example.py` 的模板对拍，属规矩 22 的
+**用户动作**而非待修代码）；本格照格 20 的处方抄了逐文件 miss 名单，与格 20 的 `TOTAL 17960 · 402`
+可对账为 `+89 语句 / +1 miss`，而本通新模块那一格恰是 1 miss——**这只是同数不是归因**（上一通没抄
+逐文件名单，减不出落点）。那 1 miss 落在 `_write` 的清空支，**它经公开面不可达**（两个调用点都在
+`max_attempts >= 1` 之后），是「无生产者的防守支」而不是漏测，docstring 已当场写明。
+口径 canonical 在 `.claude/rules/auth-roster.md`「限流落在登录面」一节；12 通变异复验（逐通红发数、
+M7 因「一次改两件事」不可归因而拆成 M7b/M7c）与被现量否证的两句自陈（「三步各有一发」、「少了 t=11
+两实现同形」）在 `docs/progress/p8-round3.md` 格 21。
 
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制
@@ -658,8 +691,20 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   而永不结算」的配额泄漏引进在线通路，不改则在线请求在冷却到点时是一批同时捶同一个坏网关。
   两条出路各有代价，属独立一格的裁决。口径在 `rules/model-access.md`
   「熔断器的生命期与三个方法」与 `rules/http-entry.md` 第⑤区那三条。
-- **限流零机制**：登录端点每次付 0.074s scrypt（本机数，生产机未量）。本轮只写死「界面与进程不得
-  直接暴露公网」这句话，**它是未验项而不是「已缓解」**。
+- **限流：机制与接线都落了（2026-12-22 任务 5），而它没挡住的那一段仍归部署层**。登录面按
+  `(租户, 用户名)` 有进程内滑动窗（`LOGIN_RATE_*` 三项、默认 60s / 10 笔，超了 429 `rate_limited`
+  且**不再付那次 scrypt**；口径 canonical 在 `rules/auth-roster.md`「限流落在登录面」）。
+  **三条逃逸段不是接线能治的**：每副本各一份（n 副本 = n× 额度）、重启清空、键随用户名变
+  （轮换用户名撞上桶表上界后**淘汰是失败开**的）——所以**全局 CPU 上界仍只有网关挡**，那句
+  「界面与进程不得直接暴露公网」从唯一兜法降为**第二层兜法**而**没有撤销**。
+  **两个数到今天仍未量**：0.074s/次 是本机数（生产机从未跑过一次 scrypt 计时），
+  真栈与多副本那一档零读数——`test_a_second_process_starts_with_an_empty_window` 只到
+  「同进程内两棵 app」，它不是重启读数也不是副本读数（变异复验逐通红数在
+  `docs/progress/p8-round3.md` 格 21 §3 的表里：12 枚 + M7 的三通拆解，全退 1，只到替身级，规矩 24）。
+  **另有一格观测缺口登记不修**：`attempts()` 与 `tracked_principals()` 在 `src/` 零调用点
+  （判据 `grep -rnE "\.(attempts|tracked_principals)\(" src/` → 0），所以被拦次数今天**只在日志里**，
+  `GET /v1/ops/metrics` 五区没有它——与第⑤区那列 `probes_in_flight` 的「恒 0 而无生产者」同族而方向相反
+  （那枚是有字段无写者，这枚是有面无人读）。
 - **口令复杂度/字典/复用检查零机制**：长度那一半有（`core/credentials.password_length_issue` 全仓
   唯一），复杂度没有。按词族扫会抓到自己的否认句，要按结构扫（判据见 `rules/auth-roster.md`）。
 - **名册缺改写与删除通路**：用户能建能改，部门**只能建**（`services/roster/departments.py` 只有
