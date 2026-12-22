@@ -32,15 +32,29 @@ import { useMcpServers } from './useMcpServers';
 import { sessionState } from '../../shared/session';
 import { canManageMcp } from '../../shared/guards';
 
-/** 列定义。两栏各占一列是刻意的宽，压缩成一列就会把上面第 1 条抹掉。 */
+/**
+ * 列定义。两栏各占一列是刻意的宽，压缩成一列就会把上面第 1 条抹掉。
+ *
+ * 这七个 `width`（合计 1108）与 `fixed: 'right'` 都是 2026-12-22 第 9 面**第一次真浏览器读数**
+ * 逼出来的（不是审美）。首量三格：
+ * ① 「操作」列整列落在折叠线以外（按钮右缘量到 1552 > 1440）——本页唯一的动作点不到；
+ * ② 服务名按内容只分到 58px，把 `demo` 折断成两行（它是全名前缀，折断的标识符抄不进配置）；
+ * ③ 真实的滚动容器是 `.ant-table-content`，不是 `.ant-table-body`（后者在这版 antd 上取到 null）。
+ * 处置分两手：把总宽压进内容区（1440 视口下内容区 1168px，`overflow` 现量 0，服务名分到 110px
+ * 让标识符整枚出场）；同时**保留** `fixed: 'right'`——1280 与 1180 视口下 `overflow` 现量 100 与
+ * 200px，钉住才让按钮右缘停在 1225 / 1125（仍在视口内）。
+ * **代价点名**：钉住在窄视口下会**压住**「手点探针」右端一截，那一栏要看全得横向滚动。选它是因为
+ * 「动作点不到」不可恢复，而「多看一栏要滚一下」可恢复。
+ * 判据是像素而不是组件：`rules/web-05.md` 那句「代码读的是契约，像素读的是那一格世界」。
+ */
 const columns = [
-  { title: '服务名', dataIndex: 'server', key: 'server' },
-  { title: '启动命令', key: 'command' },
-  { title: '环境变量', key: 'env' },
-  { title: '放行的工具行', key: 'allowed' },
-  { title: '上一轮问答', key: 'turn' },
-  { title: '手点探针', key: 'probe' },
-  { title: '操作', key: 'actions' },
+  { title: '服务名', dataIndex: 'server', key: 'server', width: 104 },
+  { title: '启动命令', key: 'command', width: 300 },
+  { title: '环境变量', key: 'env', width: 150 },
+  { title: '放行的工具行', key: 'allowed', width: 120 },
+  { title: '上一轮问答', key: 'turn', width: 165 },
+  { title: '手点探针', key: 'probe', width: 165 },
+  { title: '操作', key: 'actions', width: 104, fixed: 'right' as const },
 ];
 
 const {
@@ -163,7 +177,7 @@ const failureHint = computed(() =>
       :columns="columns"
       :loading="loading"
       :pagination="false"
-      :scroll="{ x: 1320 }"
+      :scroll="{ x: 1108 }"
       row-key="server"
       size="middle"
     >
@@ -223,8 +237,8 @@ const failureHint = computed(() =>
       <template #emptyText>
         <div class="mcp-page__empty">
           <template v-if="loaded && !configured">
-            这个进程没有配置任何 MCP 服务（`AGENT_MCP_SERVERS` 是空的，或压根没设）。
-            这是一次成功的读取，不是故障。
+            这个进程没有配置任何 MCP 服务（<a-typography-text code>AGENT_MCP_SERVERS</a-typography-text>
+            是空的，或压根没设）。这是一次成功的读取，不是故障。
           </template>
           <template v-else>还没读到数据。上面的错误栏说明了原因。</template>
         </div>
