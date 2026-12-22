@@ -33,7 +33,7 @@
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
 | `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、composable 的 ref 在模板里不脱壳、控件值域边界 |
-| `docker*`、`Makefile`、`pyproject.toml` | `rules/environment.md` | 本机环境约束与编排 |
+| `docker*`、`Makefile`、`pyproject.toml`、`Dockerfile`、`.dockerignore`、`tests/test_packaging.py` | `rules/environment.md`（交付面在 `environment-07.md` 片） | 本机环境约束与编排、镜像与公开件的两档 |
 
 skill 按名点名（**不写枚数**——工作树与 HEAD 会分叉，那是一笔会自己变旧的债）：
 `kb-verification`（怎么验、结论分几层）、`kb-round-closure`（一轮交付的文档闭环顺序）、
@@ -60,6 +60,8 @@ make test        # pytest -q
 make test-cov    # 覆盖率报告（只 --cov=src/kb，别按模块名传）
 make eval        # 单跑 P5 金标闸
 make run         # uvicorn 热重载
+make build-image   # 后端镜像（多阶段、非 root；本机默认叠 mirror 基座，部署侧盖 BASE_IMAGE）
+make smoke-image   # 镜像冒烟：起容器→/healthz→healthy→运行期复核→拆；一次性人工通，不在 make test 里
 make worker      # 常驻 worker；一次性批次用 make worker ARGS="--max-rounds 1"
 make bootstrap   # 冷启动引导 CLI（规矩 19 的注册期闸的唯一兑现方）
 make revision m=xxx  # 依据模型变更生成 Alembic 迁移
@@ -273,7 +275,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 格号与任务的对应只有一条规矩要记：**本册格号是登记序，不是任何一本任务的步骤序**——2026-12-21
 用户裁定先收任务 3 再开任务 2，于是格号与任务号交错。要按任务读，开台账按格标题里点名的任务走。
-三条易读错的形状：**格 13 是格 12 的审查处置，不是一格新任务**；格 16~20 是任务 2 的真栈半边与
+四条易读错的形状：**格 13 是格 12 的审查处置，不是一格新任务**；**格 25 的任务号来自另一本册子**——它是 `resume/project-roadmap.md` 的任务 1（止血与交付面），与本册格 1~7 那个任务 1（分辨力表）同名不同事，所以标题一律点册子；格 16~20 是任务 2 的真栈半边与
 收口（格 20 为该任务末格，二十格已收口）；**任务 6 占三格而不是一格**——格 22 是它的 A/C/B/E/D
 （后端），格 23 是它的 F（第 9 面），格 24 是它的 H（第 9 面的真浏览器读数与演示资产），
 所以要按任务读任务 6 得连着这三格看。另注意本册标题里的「阶段 1」与
@@ -337,4 +339,5 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **agent 链的降级码不许顶替** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「agent 链的降级码不许顶替」一节
 - **历史里的空白轮：该拒答还是该丢弃，是一格未裁的前置** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「历史里的空白轮：该拒答还是该丢弃，是一格未裁的前置」一节
 - **「什么请求该走 agent、判据是什么」至今零实现** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「「什么请求该走 agent、判据是什么」至今零实现」一节
+- **镜像只验到「后端-only、无依赖」那一档** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「镜像只验到「后端-only、无依赖」那一档」一节
 - **容器在册** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「容器在册」一节

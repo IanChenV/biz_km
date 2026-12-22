@@ -38,5 +38,9 @@ paths:
   → 按库名点出来 / `kb_p6r4` 与 `kb_p6r5` 已不在 / 由此得出一条口径 / 2026-12-14 步 X：前置不齐时「只补缺那一员」是允许的，代价写在拆栈那一侧。 / 用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也 / 覆盖率只跑 `make test-cov`（`--cov=src/kb`），**不要**改成 `--cov=kb.ser
 - `environment-06.md`（1133 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
   → ，还有一种更坏的是
+- `environment-07.md`（5474 字节，命中 `Dockerfile`, `.dockerignore`, `Makefile`，另 4 枚见片内）
+  → 交付面只有两档，混档会让「跑过」这句话撒谎 / HEALTHCHECK 只许打 liveness，readiness 归编排侧 /
+  基座名走 ARG，不写死 mirror 前缀 / `.dockerignore` 是第二道墙，且 `COPY .` 要单独拦 /
+  `if: >-` 的续行必须与首行同缩进（CI 那一族唯一的静默坑）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-08 端到端真跑通的容器与迁移读数」→ `environment-02.md`、「down-local-stack 删卷退 127 那次事故与幂等复跑读数」→ `environment-03.md`、「主栈在册库清单补入前的 grep 现量」→ `environment-04.md`、「格 9 指代修复的移前形态」（族内未寻得）。

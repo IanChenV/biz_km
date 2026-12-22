@@ -4627,3 +4627,187 @@ RustFS 19040 / 集合 `kb_p8w_chunks` / 百炼）**复用 8010 那套容器**，
 2. 禁用支的裁决：删那半句文案，还是给它一个真前置——**别改成「实际值」了事**（同规矩 17 那句
   「人审方向后再动字面值」）。
 3. 把「九面齐」从人眼数变成有闸读，或者**明写它永远是人眼数**（别留一句看起来像门禁的话）。
+
+## 格 25 · 路线图任务 1 的 C~G（**不是本轮任务 1**）：给后端落一枚多阶段非 root 镜像与一跑不要 Docker 的静态闸，代价是量到「冒烟接进 server_gate」这句处方在自己的门控口径下站不住（2026-12-22，`Dockerfile` + `.dockerignore` + `LICENSE` + `SECURITY.md` + 三枚 make 目标 + `tests/test_packaging.py` + CI 第三入口）
+
+### 0. 立项与射程
+
+主语是 `resume/project-roadmap.md` 任务 1 的步 3~6（那份文件**不入库**——`resume/` 是刻意 untracked
+的求职工作集，所以本台账引它的句子时，读者无法在仓内核对，按规矩 24 一律标「外部处方」而不标路径行号）。
+开册前的事实是：编排文件在场（`docker-compose.yml` / `docker/**`），而**后端镜像压根没有**——处方自己在
+「当前问题」那节给的现量就是 `find -iname 'Dockerfile*'` → **0**。于是「能部署」这句话在仓内没有任何
+一档证据，而简历侧已经把它写成一项能力。
+
+本格射程四件，且都只到**内容级**：
+
+1. 一枚建得出来、跑得起来、非 root、带探针的镜像；
+2. 一跑**不要 Docker**、因此进默认门禁的静态闸（内容级缺陷全都「建得出来」，构建日志一个字不报错，
+   所以只能在文本上断）；
+3. 两件公开件（`LICENSE` / `SECURITY.md`）——这是公开仓对招聘方的门面，也是本仓有过一次凭据外泄
+   之后**必须自陈**的那一格；
+4. CI 的第三种入口（`integration-mysql` 可按 PR 标签触发），让「真库跑过」第一次可能发生在**改动本身**上。
+
+**不在射程**：前端进镜像（`frontend/dist` 不入库、npm 是另一条网络通路）、`*_server.py` 那一档
+（仍零）、真上游与压测。
+
+### 1. 交付清单（7 件，逐件一句；两笔提交 `ade0d21` + `84548b3`（**SHA 是重写后的**：首版两笔标题写「任务 1」与本册格 1~7 那个任务 1 同名不同事，为免下一位按标题走错册子而重落，树内容逐字未变——`git diff` 前后两版为空））
+
+| 件 | 内容 |
+|---|---|
+| `Dockerfile`（新） | 两阶段：builder 只产 `/opt/venv`，runtime 带 uid/gid 10001 的 `kb`；基座走 `ARG BASE_IMAGE`；`EXPOSE 8000`；HEALTHCHECK 打 `/healthz`；CMD 指 `kb.main:app` 不带 `--reload`。三件刻意的事各配一句它挡哪种坏法 |
+| `.dockerignore`（新） | 凭据族 / `resume/` / `data/` / `.git/` / `.claude/`（那几份各 624M 的副本树）/ `docs/` / 前端产物。**它不是唯一防线**——Dockerfile 走显式 COPY，所以它是第二道墙，这一点写在首行 |
+| `LICENSE`（新） | MIT。选它不是因为偏好，是因为 Apache-2.0 全文离线无法逐字核对（§7 第二条） |
+| `SECURITY.md`（新） | 报告渠道（GHSA 私有上报）+ 已建立的接缝五族 + **已知取舍七条**，含 `e71f0ff` 那枚外泄凭据与「摘除不等于轮换」那句 |
+| `Makefile` | `build-image` / `run-image` / `smoke-image` 三枚目标（带 `## ` 才进 help）；本机默认叠 mirror 基座；`smoke-image` 断四件事，`/readyz` 只当读数打印 |
+| `tests/test_packaging.py`（新，13 格） | 按文本结构断，不碰 docker CLI；含两枚**自身哨件**（`test_copy_source_extractor_fires_on_a_dot_copy`、以及每条探针/名单用例里的「解析失效即红」断言） |
+| `.github/workflows/ci.yml` | `integration-mysql` 的 `if:` 从两分支变三分支（新增 PR 标签入口），job 名同步改口径 |
+
+量具一律在 `/tmp`（`mutate_packaging.py`、`pack_red/` 那次移档复跑），**不入库**——与格 24 同口径：
+一次性的处方执行入库就会读起来像门禁。
+
+### 2. 两处偏离处方原文，以及偏离的理由
+
+处方（`project-roadmap.md` 任务 1 步 4）写的是「`HEALTHCHECK` 打 `/readyz`」与「镜像冒烟接进
+`tests/server_gate.py`」。两条都没照做，且理由写进文件正文而不只留在这里：
+
+1. **探针打 `/healthz` 而不是 `/readyz`**。`/readyz` 要连 MySQL 与 Milvus 才回绿，而依赖栈**不在本镜像
+   里**（它是外部依赖）。拿 readiness 当存活探针的后果是「进程活着而依赖未接」被编排器反复杀掉，
+   日志里一条应用错误都没有——这是最费人的一种循环。§3 第 5 步那条 `/readyz` → **503** 的读数
+   就是这句话的直接证据：镜像单独跑时它**本就该**是 503。
+2. **冒烟不接 `server_gate`**。那套三态门控的四种前置全是**解析后的 Settings 值**，而「一枚已建好的
+   镜像引用」不是任何一项配置；硬塞进 `module_gate` 会让 `-rs` 摘要里的 skip 话术说谎（运维照话术
+   补 Milvus，而本模块压根不看它）。所以拆成两档：**静态闸进默认门禁**（不需要 Docker），
+   **运行时冒烟走 `make smoke-image`** 一次性人工通，读数进本台账——与 `docs/demo/` 那批截图同档：
+   是证据，不是门禁。
+
+按规矩 10，这两条是**改口**不是**放宽**：处方里那两格想要的东西（探针对着真端点、冒烟有人跑过）
+都兑现了，换的是载体。
+
+### 3. 取证序列与读数
+
+1. **RED（实现前先落判据）**：`tests/test_packaging.py` 单独跑 → **11 failed / 2 passed**。
+   两格绿各有理由且都**不是漏钉**：`test_copy_source_extractor_fires_on_a_dot_copy` 是纯哨件不读盘；
+   `test_the_makefile_offers_the_image_targets_the_docs_name` 绿是因为这一通只移走了四份新文件、
+   没撤 Makefile 的改动——它绿得对。**本格按格点名红位置**（规矩 24 第 25 条那个教训的执行）：
+   每格的预期红是「`_dockerfile_text()` 那条 assert 先炸」而不是「断言判错」。
+2. **GREEN**：四份文件落齐后 → **13 passed in 0.24s**（不带 `--cov`，全库范围外单文件）。
+3. **七枚变异逐枚翻向**（量具 `/tmp/mutate_packaging.py`，跑完做字节级复原核对通过）：
+
+   | 变异 | 红在哪格 |
+   |---|---|
+   | `/healthz` → `/readyz` | 只有 liveness 那格（探针「端点存在」那格**仍绿**——`/readyz` 确实在 `health.py` 注册，两格分工是刻意的） |
+   | `USER kb:kb` → `USER root` | `test_the_final_stage_does_not_run_as_root` |
+   | 追加 `COPY . ./` | `test_no_local_only_file_is_copied_into_the_image`（新落的「源就是点」那一格接住，见 §5 第一枚） |
+   | `.dockerignore` 摘掉 `resume/` | **两格同时红**：显式名单那格 + 盘上扫描那格——互为冗余不是重复，两条各挡一种漏法 |
+   | make 目标去掉 `## ` | `test_the_makefile_offers_the_image_targets_the_docs_name` |
+   | `EXPOSE 8000` → `9000` | `test_the_image_exposes_the_port_the_rest_of_the_repo_assumes` |
+   | 基座默认值 → `python:latest` | `test_the_base_image_is_pinned_and_parameterised` |
+
+4. **真镜像运行时**（本机 docker，`make build-image` + `make smoke-image`）：镜像 **981MB**；
+   `/healthz` 第 **4** 次探测回 **200**（`--start-period=15s` 内前几次失败是应用还没起完）；
+   HEALTHCHECK 第 **2** 次采样转 **healthy**；容器内 `id -u` = **10001**；`/app` 下
+   `resume` / `.env` / `data` / `.git` / `docs` 五处逐一不存在（stray **0**）；`/readyz` 回 **503**。
+5. **`/readyz` 503 是读数不是缺陷**——它同时是 §2 第 1 条的证据。两件事写在同一格是因为
+   分开写就会有读者把它当成冒烟失败。
+
+### 4. 被现量否证 / 当天改口的句子（四句）
+
+1. **「镜像冒烟接进 server_gate」**（任务 1 步 5 原文）：改口为「静态闸进门禁 + `make smoke-image`
+   人工通」，理由见 §2 第 2 条。原句**保留**在路线图里并就地标注，别删——它记的是当初为什么那样想。
+2. **「HEALTHCHECK 打 /readyz」**：改口为 `/healthz`，`/readyz` 归部署侧（readiness 的语义要依赖栈在场
+   才有意义，那是编排该判的事）。
+3. **「`COPY . .` 会被那份被禁名单抓住」**：抓不住。`.` 不含名单里任何一个字符串——所以
+   `test_no_local_only_file_is_copied_into_the_image` 在写完的第一版里对**最该拦的那一条是空过**。
+   补的是「源就是点」那一格，与本条 docstring 里自己举的那个坏例子才接得上。
+4. **「`e71f0ff` 那枚是一枚现役云端 API key」**（`docs/handoff/` 与交接件里那句笼统的「现役凭据形状」）：
+   现量为**本机一次性演示栈的 tenant / 用户名 / 口令**（`kbp8w-*` 那套），不是云端 key。连带两条：
+   产品侧**没有口令轮换通路**（`services/roster/users.py` 的 `update_user` 不带 `password` 参数），
+   所以「轮换」只剩直接改库或拆那套栈两种，而**动库属用户**——本会话只写处方不代做。
+
+### 5. 三处量具/判据自歪（写下来，别让下一位重新发明）
+
+1. **基座那格第一版判错了对象**：原写法是「逐枚 `FROM` 必须带 tag」，而本仓 `FROM` 恰好是
+   `FROM ${BASE_IMAGE}`——**变量名里没有冒号**，于是这条会把自己正当的写法判成红。改成钉
+   `ARG BASE_IMAGE=<精确 tag>` 的默认值，`FROM` 处只允许「指回那枚 ARG」或「自带精确 tag」两形态。
+   这是写完判据几分钟后、实现还不存在时就翻向的（同规矩 24 那条「RED 档不检验判据自身的自洽性」）。
+2. **CI 的 `if: >-` 折叠标量不是语法糖**：首版把续行按 `||` 对齐（比首行多一枚空格），
+   PyYAML 解出来的 `if` 是**含三枚换行的串**——折叠只吃「与首行齐平」的换行，更缩进的行按字面量保留。
+   yml 不炸、lint 不盲不到它、肉眼看也「像对的」。改成 uniform 缩进后复跑量具：**换行数 0**、单行串、
+   表达式逐字回显。**Actions 求值器能不能吃换行未证**（`act` 不在依赖里，也不为一个猜测引入它），
+   所以这一格是「避免一个未证风险」而不是「修好一个已证 bug」——两句话不许并写。
+
+**第三枚自歪落在复扫本身**（规矩 25 三形状那一通）：把待扫文件放进一枚 shell 变量再
+`grep -nE ... $FILES`，zsh **不对未加引号的变量做词分裂**，于是 ugrep 收到的是**一枚**含空格的
+超长文件名，回的是 `No such file or directory` + **一条 warning 而不是错误**，而紧跟其后的
+`echo "退码 $?"` 读的是 `head` 的退码而不是 grep 的——一通「零命中」的复扫其实**一个文件都没读**。
+按规矩 25「复扫判据必须同时跑三种形状」的口径，这条要连带一句：**还得证明它读了文件**。
+修法两选一（本批用后者）：把名单逐枚写在命令行上，或改由 Python 侧遍历路径列表并打印每份的命中数。
+本格最终的复扫就是这么改的：形状 1/2 在格 25 与本批四份新件上**零命中**，形状 3 只有两处 `:8000`
+（`127.0.0.1:8000` 与 `localhost:8000/healthz`，都是端口，属规矩 25 预告的那一族，按族登记不清零）。
+
+### 6. 门禁与判据读数（同一棵树，`84548b3`）
+
+| 跑什么 | 读数 |
+|---|---|
+| `make lint`（= `ruff check src tests`） | All checks passed |
+| `make type`（= `mypy src`） | Success: no issues found in **221** source files——与格 22 §6 同枚数，本单元对 `src/` 零改动，这份一致性是**反向对账** |
+| `uv run pytest tests/test_packaging.py -q` | **13 passed in 0.24s**（不带 `--cov`、单文件范围） |
+| `make test-cov`（主树、`.env` 在场；测量中途仓内**零写入**） | **7094 passed / 32 skipped / 213 warnings in 338.30s**；`TOTAL 18400 stmts · 405 miss · 98%` |
+| 与格 22 / 格 24 基线的对账 | 7080 → 7094 拆成 **+13**（本格新落那 13 格）**+1**（格 22 登记的已知红在格 24 转绿）；skipped **32** 与 warnings **213** 与格 22 那通**逐字同数**；`TOTAL` 与 miss **一字未动**——不碰 `src/` 而覆盖率不动，这才是对的 |
+| 第一次 `make test-cov` 尝试 | 退 **0** 而输出 **0 字节**（管道 + 后台化把 stdout 吃干净）。所以「退码 0 而读数为空」**不是基线**，重跑落到可控文件才算——规矩 24 那句「看 passed 数而不是看退出码」的一个新变体 |
+
+**顺带解掉一格在册未解项**（此前登记为「`--cov` 与不带 `--cov` 的 passed 数差 162，未归因」）：
+本格拿到的是**同树两通**的对照——主树 `--no-cov` 7081（格 24）与主树 `--cov` 7094（本格），
+**差额 13 恰好等于本格新增格数**，故 **`--cov` 不改变 passed 数**（它改变的是 warnings：123 → 213）。
+于是那 162 格的缺口只能落在**跑在哪棵树**上：格 21 那通明写「`/tmp/biz_km_cov_r3g21`，
+**无 `.env`** / 无 `.venv` / 无前端依赖」→ 6944 passed / 32 skipped。**同口径的两枚 skipped 都是 32**，
+而 passed 差 137——与规矩 24 那句「模块级 skip 不进 collected」一致，即缺 `.env` 时
+`*_server.py` 那一族**压根没被收集**，因此既不计 passed 也不计 skipped。
+**仍未钉死的一半**：这 137 格按模块怎么分（`git ls-tree` 与 `-rs` 摘要的逐枚对照）没做，
+所以本格写的是**归位**（差额属于树而不属于量具），不是**分解**。
+连带一条新口径：**「独占工作树」与「同口径树」不是一回事**——`git worktree add` 起的那份干净树
+会把 `.env` / `.venv` / `frontend/node_modules` 三样 untracked 前置一起摘掉，于是它量到的是**另一个世界**。
+本格的独占是靠「测量中途不落任何写」拿到的（`docs/progress/**` 里有一族测试读 markdown，
+所以活文档也不能中途改），起过的一枚 worktree 已 `git worktree remove --force` 撤掉，未留副本树。
+
+### 7. 未验与在册
+
+- **推送与 PR 仍卡本机凭据**：`gh auth status` 回「The token in keyring is invalid」+ HTTP 401，
+  `git push --dry-run` 回「could not read Username for 'https://github.com'」。清它只由用户做
+  （`gh auth login`，或给 git 配一枚 credential）。**后果是本格所有 CI 断言零 runner 读数**——
+  `contains(github.event.pull_request.labels.*.name, …)` 这一支从未被求值过。
+- **`LICENSE` 与抄录集的兼容性未裁**：`src/kb/evaluation/policies/` 编号 01~10 是**外部执笔**的抄录集
+  （`rules/evaluation-07.md`「抄录集不是『真实语料』」那节），而本仓刚给自己钉了 MIT。把一份含第三方
+  执笔文本的仓库整体标注 MIT 是否成立，是一格**需要人判方向**的裁决，不是一次 grep。今天它只在
+  SECURITY 的已知取舍与这里各写一句，**没有闸读**。
+- **镜像不含前端档**：那九个面在这个镜像里跑不起来。界面档与 `*_server.py` 档双双仍欠（在册）。
+- **`e71f0ff` 的处置未做**：口令未改、`kbp8w-*` 那套演示栈未拆（`make down-local-stack
+  KB_STACK_PREFIX=kbp8w` 是处方，执行属用户）。SECURITY.md 里明写了「摘除不等于轮换」。
+- **HEALTHCHECK 用 `python -c` + urllib 而不是 `curl`**：runtime 基座里没有 curl，装它要多一层
+  apt 且引入一个只为探针存在的包。代价是探针与运行时同语言——**若哪天换 base 镜像到 distroless，
+  这枚 HEALTHCHECK 会静默失效**（那一档没有 python）。未在册任何闸。
+- **`smoke-image` 不在 CI 里**：CI 的 backend job 不建镜像（runner 上多一次 docker build 的
+  秒数与缓存都不受控），所以「镜像内容对」这件事在 runner 上只有静态闸那一半。
+- **外部处方的那一腿 smoke 没跑**：原文是「`run-image` smoke：`/readyz` 绿 + 一发带身份头的
+  `/v1/whoami` 通」。两样都**要求依赖栈在场**（`/readyz` 要连 MySQL 与 Milvus；`/v1/whoami` 要么
+  `IDENTITY_SOURCE=session` 要么 `trusted_headers`，而它的读端也落库），而 `make run-image` 今天
+  **只交镜像、不接依赖网**，所以它验的是「后端-only 无依赖」这一档。要把那一腿补齐得让镜像进
+  `make up-local-stack` 那一族（同一条处方里已写明：`.env` 不落盘时只能 `docker run --env-file` 手工注入）——
+  **本格没做，也没写成做过**；§3 第 4 步那句 `/readyz` 503 就是这一档的边界读数。
+- **路线图步 6 那三枚零消费者的 Settings（`app_port` / `app_host` / `ocr_model`）未动**：
+  它们要碰 `src/kb/core/config.py`，等点名再做。
+- **分片索引行没有任何闸读**（本格新开 `environment-07.md` 时现量）：`.claude/tools/context_rules_check.py`
+  量的是「一片的 glob 会不会永远零命中」与「典型改动注入多少字节」（本次两枚都是 0 / 无异常），
+  它**不校验**母文件那份索引里的字节数、片名与小节名是否与片内一致。所以索引写错或漏一行是
+  **静默**的——按规矩 25 那一族的口径，它是一条「活文档里的计数债」，判据是手工读，不是闸。
+- **两笔提交重写过一次**（未推送前）：标题里的「任务 1」与本册格 1~7 那个任务 1 同名不同事，
+  为免下一位按标题走错册子而重落 SHA，树内容逐字未变。判据 `git diff <旧 SHA> HEAD` 为空。
+  **教训是标题里的任务号必须点册子**——本册的标题路由是格号 + 任务号，而两本册子的任务号可以撞名。
+
+### 8. 下一格要接的三件事
+
+1. **上 runner**：清 gh/git 凭据 → 推本分支 → 开 PR → 打 `run-integration-mysql` 标签，把 PR 号与
+   首通读数回填本格 §7 第一条（红也照 `kb-verification` 写进台账，**不改断言换绿**）。
+2. **`e71f0ff` 的处置落地**（用户执行），并把结果从「未验」改写成带日期的读数。
+3. **镜像的前端档**要么做（多阶段 + `frontend/dist` 进 `KB_WEB_DIST`）要么**明写永远不做**——
+   别留一句「镜像可跑九个面」这种读起来像事实的话。

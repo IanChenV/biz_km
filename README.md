@@ -481,6 +481,25 @@ CHUNK / INDEX 行（评测种子灌的、隔离栈残留的）从此**可领**�
 响应体里，所以「集合名配错」仍然看得见。Redis 无客户端；RustFS **有**客户端但**不进**
 readiness：那一格回答的是「这个实例现在能不能服务查询」，而对象存储只在写路径上。
 
+### 6. 打成镜像（可选）
+
+```bash
+make build-image      # 本机默认叠 mirror 基座；部署侧显式 --build-arg BASE_IMAGE=python:3.13-slim
+make smoke-image      # 起容器 → /healthz 绿 → HEALTHCHECK 转 healthy → 运行期复核 → 拆容器
+```
+
+三件得先知道的事（口径在 `.claude/rules/environment-07.md`，逐格读数在
+`docs/progress/p8-round3.md` 格 25）：
+
+- **镜像跑的是接口，不是那九个面**。`frontend/dist` 不入库，所以这个镜像里同源托管那一缝是关着的。
+- **`HEALTHCHECK` 打 `/healthz` 而**不是**`/readyz`**：依赖栈不在本镜像里，拿 readiness 当存活探针
+  的后果是「进程活着而依赖未接」被编排器反复杀掉。于是 `make smoke-image` 里 `/readyz` → **503**
+  是**预期读数**，不是这通冒烟失败。
+- **入口不跑 alembic**：迁移是显式动作（`make migrate`），不让「起了一个副本」自动改库。
+
+镜像的**内容**由 `tests/test_packaging.py` 钉住（13 格，不需要 Docker，跑在 `make test` 里）；
+镜像的**运行**只在 `make smoke-image` 那一通里有人看过——后者是证据，不是门禁。
+
 ## 系统架构
 
 节点只画 `src/kb/` 里真实存在的模块与 `docker-compose.yml` 里真实存在的服务。
@@ -862,6 +881,7 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | `make frontend-install` | 装前端依赖（走 `package-lock.json`，与 `make sync` 是两套互不相干的锁） |
 | `make frontend-build` | `vue-tsc --noEmit` + `vite build`，产物只落 `frontend/dist`（不入库）。**它是前端唯一的类型门，且不在 `make test` 里** |
 | `make web-dev` | Vite 开发服务器（5173）经 proxy 打后端；**不构成同源验收**，SSE 时序读数在这一档不作数，见 `.claude/rules/web.md` |
+| `make build-image` / `run-image` / `smoke-image` | 后端镜像三档：建（多阶段、非 root）/ 起（宿主端口 `IMAGE_PORT` 默认 18000）/ 冒烟（四件事断言 + `/readyz` 只作读数打印）。`IMAGE_NAME` / `IMAGE_TAG` / `LOCAL_BASE_IMAGE` 都可盖；**`smoke-image` 是一次性人工通，不在 `make test` 里** |
 | `make worker` | 前台跑常驻 worker，退出码见下面那条 |
 | `make bootstrap` | 冷启动引导：第一个 `tenant` + 根部门 + 第一个 `super_admin`（2026-12-17 步 D'）。**口令只能从 tty 读**，所以管道与非交互 CI 里跑必然退 2 且库里零字节；退出码三态与 `make worker` 那三个**数字相同而语义无关**，别共用一张对照表 |
 | `make migrate` / `make revision m=xxx` | 应用迁移 / 生成迁移 |
@@ -1083,6 +1103,17 @@ TOTAL 16838 句缺 385 / 98%；同树不带 `--cov` 那通是 6467 / 30 / 86。s
   「我们没把不可信内容标成权威」，判官有判别力不等于判得对（无人工标注集背书）。
 - 对外契约只有一份 [`docs/api.md`](docs/api.md)，且由 `tests/test_api_docs.py` 按路由树 + AST 核对；
   文档与代码分叉是红，不是「文档旧了」。
+- 镜像层的接缝三句：最终阶段**非 root**（uid/gid 10001）、`HEALTHCHECK` 打 **liveness** 而不是
+  readiness（理由与那枚 503 读数在「### 6. 打成镜像」）、`.dockerignore` 是**第二道墙**而
+  `COPY .` 由闸单独拦（只查被禁名单会对自己举的坏例子空过）。三句的判据都在
+  `tests/test_packaging.py`，**不需要 Docker**，因此跑在 `make test` 里。
+- **公开件写的是取舍而不是姿态**：[`SECURITY.md`](SECURITY.md) 给报告渠道（私有漏洞上报，
+  不开公开 issue、不贴 `.env` 值）加**已知取舍七条**——含历史里那一次凭据外泄的现量定性
+  （`e71f0ff` 是**本机一次性演示栈**的 tenant / 用户名 / 口令，不是云端 API key）、
+  「产品侧没有口令轮换通路」（`services/roster/users.py` 的 `update_user` 不带 `password` 参数）、
+  以及「**摘除不等于轮换**」那句。这几句存在的理由是不遮：把那次外泄写成「已建立凭据治理」
+  比泄露本身更糟。`LICENSE` 是 MIT，而**它与 `src/kb/evaluation/policies/` 抄录集（外部执笔）
+  并存是否成立未做裁定**——登记在册（`docs/progress/p8-round3.md` 格 25 §7），不当已决。
 
 ## 文档地图
 
