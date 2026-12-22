@@ -3225,7 +3225,8 @@ miss 名单一起抄进台账，要么明写「下一通只能比 TOTAL」**，�
 | `9256bd3` | 机制本体：`src/kb/core/rate_limit.py` + `core/config.py` 三枚字段 + `tests/test_core_rate_limit.py` 16 发 |
 | `ee82cde` | 接线与对外面：`main.py` 把手、`api/auth.py` 那一跳、`api/identity.py` 改口、`docs/api.md` 搬行、`tests/test_api_auth.py` 9 发 + `tests/test_api_identity.py` 牙齿 |
 | `eb47173` | 变异复验否证掉**我自己写下的两句「唯一性」**，把它们改口成读数（零行为改动） |
-| 本 `docs:` | 台账、rules 两份、`CLAUDE.md`、`README.md`、roadmap 改口 |
+| `64d5494` | 台账、rules 两份、`CLAUDE.md`、`README.md`、roadmap 改口（**它 amend 过一次**：首枚是 `6da6ac9`，补的是 `auth-roster.md` 那句「真栈 / 多副本 / 重启窗三样零执行级读数」——过强，同进程两棵 app 那一发确实在跑，故收窄成「真栈与多副本零读数，它既不是真重启也不是副本」） |
+| 本 `chore:` | 用户跑 `make env-example` 之后模板 `+3` 行 `LOGIN_RATE_*` 进 git，连带 §7 末段的收口补记与四处口径同步 |
 
 **与格 10（任务 4）同形**：路线图那句验收不含真栈维，所以「替身级」就是它的全部射程——
 这一格不需要 Docker、不需要真上游、不需要用户动作，也因此它是本册少数**当场可复现**的一格。
@@ -3411,6 +3412,15 @@ tests/test_api_auth.py tests/test_api_identity.py`）→ **`120 passed, 2 warnin
 `make env-example` 的登记动作，不是待修代码**（同族先例：P8 第二轮 格 2 的
 `AGENT_TOOL_TIMEOUT_SECONDS`，该等待 2026-12-19 结束）。除它之外全库绿。
 
+**该等待已于同日结束**（用户跑 `make env-example`，模板 `+3` 行 `LOGIN_RATE_*`，`git diff --stat` →
+`3 insertions(+), 0 deletions(-)`——差额恰为三行而**没有夹带别的改写**，这是本格唯一复核模板的方式，
+因为生成物不在任何闸的读端上，只有那条对拍断言读它）。补跑两通：`uv run pytest tests/test_env_example.py -q`
+→ **`43 passed in 3.00s`**；`uv run pytest -q`（跑前跑后各打一次 `git status --short`，逐字相同）
+→ **`6945 passed, 32 skipped, 111 warnings in 245.36s`，零失败**——这是本册任务 5 那三枚提交以来
+**第一通全绿的库通**。`6944 → 6945` 是那一发从 failed 翻成 passed，不是新增用例；warnings 与
+skipped 两列逐字不变。`245.36s` 不是常数（规矩 24）。**它仍然只到替身级**，且不是覆盖率基线通
+（不带 `--cov`，与上面那通 `189 warnings` 不是同一把尺）。
+
 与上一枚基线（格 20，树锚 `5d773ac`，同一命令同一口径）对账：`passed 6919 → 6944`（+25）、
 `skipped 32 → 32`、`warnings 191 → 189`、`TOTAL 17960 → 18049`（+89 语句）、`miss 402 → 403`（+1）。
 口径限定三条（规矩 24）：**`332.23s` 不是常数**，不登记为判据；warnings 两列可比**仅因为**两通都是
@@ -3445,7 +3455,9 @@ tests/test_api_auth.py tests/test_api_identity.py`）→ **`120 passed, 2 warnin
 - **`docs/api.md` 那些散文没有任何闸读**（同格 10 那条在册）：搬表、改「身份来源」、改「失败一发
   不落库」三处全靠人写对。
 - **本批 5 份 `src/` + 2 份测试 + 5 份文档的改动从未上 runner**：workflow 的 `push` 只列 `main`。
-- **`.env.example` 那三行不在场**（规矩 22 的用户动作），跑之前 `make test` 里恒有一发红。
+- ~~**`.env.example` 那三行不在场**~~：**已于同日处置**（用户跑 `make env-example`，那一档单独跑
+  `43 passed`，全库重跑零失败，读数在 §7 末段）。这条从今天的树上是已结的一格，留在清单里只为说明
+  「它曾是一发红」——`CLAUDE.md` 的『仍在后面』没有为它新增条目。
 - **`RateLimitedError` 的其它潜在调用点零覆盖**：本件只在登录端点用它，而错误码本身是通用的——
   将来别处 raise 它时，「429 一律不带 `Retry-After`」这条会一起被继承，那一格今天没有判据。
 
