@@ -156,7 +156,10 @@ _RATE_LIMITED_MESSAGE = "登录尝试过于频繁，请稍后重试"
 def _fold(value: str) -> str:
     """把一种写法折成「库会当成同一个人的那种写法」。
 
-    三步各挡一种旁路，缺任何一步限流就形同虚设（`tests/test_api_auth.py` 各有一发）：
+    三步各挡一种旁路，缺任何一步限流就形同虚设。**「各有一发」是原句，被变异复验改口**
+    （2026-12-22 任务 5）：只摘 `strip()` 与摘掉「重音 + 大小写」两刀，红的都是**同一发**
+    `test_the_principal_key_folds_case_whitespace_and_accents_into_one_bucket`——是一发钉三步，
+    不是三步各有一发；而「只摘重音那一半」今天没单独量过（那一通是两步一起摘的）。逐条：
     `strip()` 挡尾随空白——真库现量 `_read_user("alice   ")` 回 None，因为
     `utf8mb4_0900_ai_ci` 是 **NO PAD**（`rules/auth-roster.md`「用户名大小写折叠」），
     所以登录查的是 strip 之后那串，键必须是同一串；`NFD` + 去 combining 挡重音写法
