@@ -39,3 +39,6 @@ frontend/node_modules/
 frontend/dist/
 # Vite 的依赖预打包缓存：换台机器就没意义，且体积只随本机 node_modules 变
 frontend/.vite/
+
+# 本机回滚件：内容等价于 git show HEAD:.claude/rules/*，入库等于把同一批册子存两份（见 docs/progress/context-optimization-2026-12-22.md）
+.claude/_backup_*/

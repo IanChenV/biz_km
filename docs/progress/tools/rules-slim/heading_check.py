@@ -7,8 +7,11 @@
 PROTECTED 来自一次入站引用扫描（谁被谁按名点名），不是随手列的名单。
 
 用法：python3 docs/progress/tools/rules-slim/heading_check.py [acl.md ...]
+# 2026-12-22 起本件的解析点已不成立：`.claude/rules/` 做了**按 paths 粒度的分片**（正文搬进
+# 同目录 `X-NN.md`，母文件只留索引桩），而本件按「一份 rules = 一个文件」读单文件，直接跑会报
+# **满屏假丢失**。分片后的对拍请用 `.claude/tools/context_rules_gate.py`（母 ∪ 片并集，基线 HEAD）。
+# 本件保留不改，是因为它钉的是格 8 那次的基线 858a9a1，属那一轮的证据本体；引用它要带上这条限定。
 """
-
 import pathlib
 import subprocess
 import sys
