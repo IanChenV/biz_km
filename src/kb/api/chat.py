@@ -102,6 +102,7 @@ from ..db.models.common import BIGINT_SIGNED_MAX
 from ..db.models.enums import MessageRole
 from ..llm.policy import model_chain
 from ..llm.wiring import (
+    agent_mcp_allowed_tools_from_settings,
     read_retry_policy_from_settings,
     retry_policy_from_settings,
     timeout_policy_from_settings,
@@ -111,6 +112,7 @@ from ..services.agent.assembly import build_agent_nodes
 from ..services.agent.graph import build_runner
 from ..services.agent.tools.kb_search import MAX_QUERY_CHARS
 from ..services.generation import answer as run_answer
+from ..services.mcp import mcp_turn
 from ..services.qanswer import (
     build_sink_callbacks,
     load_qa_session,
@@ -155,6 +157,7 @@ if TYPE_CHECKING:
     from ..llm.toolcall import ToolDecisionClient
     from ..services.agent.outcome import ToolTrace
     from ..services.generation import AnswerOutcome
+    from ..services.mcp import McpLedger, StdioServer
     from ..services.qanswer import QaSinks
     from ..services.retrieval.principals import PrincipalView
     from ..services.retrieval.rerank import Reranker
@@ -208,6 +211,14 @@ class _AgentTurn:
     熔断器永远跳不了闸，而它读起来像有保护。取对象而不是取 `Request`：`app.state` 的寿命归进程，
     同 `factory=request.app.state.session_factory` 是一族（`_Turn` 那条「不把 Request 递进线程」
     挡的是请求作用域，不是进程作用域）。
+
+    `mcp_servers` 与 `mcp_ledger` 是同一族的第二对，且**它们的取向相反**——这一对是「进程级对象
+    递给一轮」，那一族是「一轮的数据递给进程」。配置声明只在 `main.create_app` 解析一次
+    （坏配置 ⇒ 进程起不来，规矩 23），账也只在同一处开一次；两者都不许在请求期重解析一遍，
+    否则「配了哪台」就有了两个答案，而 `GET /v1/mcp/servers` 读的是第一个。
+    **这里交的是声明而不是会话**：会话由 `_run_agent` 里那个 `with mcp_turn(...)` 每轮新开
+    （`services/mcp/stdio.py` 模块头拒绝进程级常驻会话的理由在那儿），存进 `_AgentTurn` 的
+    必须是一件能跨线程安全读的东西。
     """
 
     decision_client: ToolDecisionClient
@@ -218,6 +229,8 @@ class _AgentTurn:
     tool_timeout_seconds: float
     breaker: CircuitBreaker
     on_trace: Callable[[ToolTrace], None]
+    mcp_servers: tuple[StdioServer, ...]
+    mcp_ledger: McpLedger
 
 
 @dataclass(frozen=True, slots=True)
@@ -322,6 +335,9 @@ def chat_stream(
             # 进程级那一枚，不是本请求现造的（`assembly.py` 口径 3 的唯一兑现方）
             breaker=request.app.state.breaker,
             on_trace=sink_for(EventName.TOOL_CALL),
+            # 同取向：声明与账都归进程，会话归本轮（`_run_agent` 那个 `with mcp_turn`）。
+            mcp_servers=request.app.state.mcp_servers,
+            mcp_ledger=request.app.state.mcp_ledger,
         )
     turn = _Turn(
         factory=request.app.state.session_factory,
@@ -611,40 +627,55 @@ def _run_agent(
         session_id=session_id,
         before_ordinal=ordinal,
     )
-    nodes = build_agent_nodes(
-        session=session,
-        tenant_id=turn.tenant_id,
-        actor_user_id=turn.owner_id,
-        principal_view=turn.principal_view,
-        request_id=turn.request_id,
-        index=index,
-        embedder=turn.embedder,
-        reranker=turn.reranker,
-        config=RetrievalConfig.from_settings(turn.settings),
-        profile=turn.profile,
-        chat=turn.chat,
-        history=history,
-        decision_client=agent.decision_client,
-        retry=read_retry_policy_from_settings(turn.settings),
-        tool_retry=retry_policy_from_settings(turn.settings),
-        timeout=timeout_policy_from_settings(turn.settings),
-        max_tool_calls=agent.max_tool_calls,
-        tool_result_max_chars=agent.tool_result_max_chars,
-        facts_max_chars=agent.facts_max_chars,
-        budget_seconds=agent.budget_seconds,
-        tool_timeout_seconds=agent.tool_timeout_seconds,
-        breaker=agent.breaker,
-        on_call=turn.sinks.on_call,
-        on_answer=turn.sinks.on_answer,
-        on_trace=agent.on_trace,
-        on_drop=turn.sinks.on_drop,
-        on_embed=turn.sinks.on_embed,
-        # `on_delta` 与上面五枚不是一族：那五格是**观测**（只落事件账，不影响响应），
-        # 这一格是**对外正文通道**。它复用固定管线那同一个绑定，于是「发射点全仓一处」
-        # 这句话在两条链上共享一个构造函数，而不是各写一份（`rules/generation.md` 口径）。
-        on_delta=_delta_sink(turn.relay),
-    )
-    return build_runner(nodes).run(turn.question).answer
+    # MCP 的作用域罩到图跑完而不是只罩到装配那一行：`mcp.tools` 里那几枚工具的 `call` 会回到
+    # 本块持有的会话上，块一退就是「工具还在注册表里而它背后的子进程已经拆了」——那种现场
+    # 交回的是 `tool_unavailable`，把一次我方作用域错误说成一次远端故障（规矩 10）。
+    # 零声明时 `mcp_turn` 整跳短路（不建会话、不摸文件系统、不写账），默认部署不受影响。
+    with mcp_turn(
+        agent.mcp_servers,
+        allowed=agent_mcp_allowed_tools_from_settings(turn.settings),
+        max_chars=agent.tool_result_max_chars,
+        ledger=agent.mcp_ledger,
+    ) as mcp:
+        nodes = build_agent_nodes(
+            session=session,
+            tenant_id=turn.tenant_id,
+            actor_user_id=turn.owner_id,
+            principal_view=turn.principal_view,
+            request_id=turn.request_id,
+            index=index,
+            embedder=turn.embedder,
+            reranker=turn.reranker,
+            config=RetrievalConfig.from_settings(turn.settings),
+            profile=turn.profile,
+            chat=turn.chat,
+            history=history,
+            decision_client=agent.decision_client,
+            retry=read_retry_policy_from_settings(turn.settings),
+            tool_retry=retry_policy_from_settings(turn.settings),
+            timeout=timeout_policy_from_settings(turn.settings),
+            max_tool_calls=agent.max_tool_calls,
+            tool_result_max_chars=agent.tool_result_max_chars,
+            facts_max_chars=agent.facts_max_chars,
+            budget_seconds=agent.budget_seconds,
+            tool_timeout_seconds=agent.tool_timeout_seconds,
+            breaker=agent.breaker,
+            # 两枚都取自上面那个 `with` 的产出，不在这里现造（`assembly.py` 口径 6）：
+            # 「接了却没从装配那一路取」是静默的，所以这两行的来源由
+            # `tests/test_api_agent.py` 按调用式钉，不靠 review。
+            mcp_tools=mcp.tools,
+            mcp_codes=mcp.degraded_codes,
+            on_call=turn.sinks.on_call,
+            on_answer=turn.sinks.on_answer,
+            on_trace=agent.on_trace,
+            on_drop=turn.sinks.on_drop,
+            on_embed=turn.sinks.on_embed,
+            # `on_delta` 与上面五枚不是一族：那五格是**观测**（只落事件账，不影响响应），
+            # 这一格是**对外正文通道**。它复用固定管线那同一个绑定，于是「发射点全仓一处」
+            # 这句话在两条链上共享一个构造函数，而不是各写一份（`rules/generation.md` 口径）。
+            on_delta=_delta_sink(turn.relay),
+        )
+        return build_runner(nodes).run(turn.question).answer
 
 
 def _delta_sink(relay: DeltaRelay) -> Callable[[str], None]:

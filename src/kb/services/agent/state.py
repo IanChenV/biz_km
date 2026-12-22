@@ -122,6 +122,9 @@ class AgentState:
     - `citations` / `facts`：两条链攒下的证据，最终交给 `build_prompt`。**决策历史与最终装配
       是两次装配**（定案 1）：这里攒的是「跨轮累加的产物」，不是「发给模型的历史」。
     - `codes`：跨轮攒下的降级码，进 `complete(..., prefilled_codes=...)`。
+      **起点不必是空**——装配期就已成立的证据（今天唯一的来源是「配置里某台 MCP 没连上」）由
+      `AgentNodes.new_state` 种在这里。于是「状态里有码」不等于「某个节点发过码」，而零证据拒答
+      那一支也因此带得出它（那一支不经过任何节点级 `fold_codes`）。
     - `trace`：工具轨迹，`AgentOutcome.trace` 与审计行的唯一来源。
     - `seen`：去重键集合（`frozenset` 而不是 `set`：frozen 容器的浅拷贝语义更清楚）。
     - `started_at` / `budget_seconds`：整条图的墙钟预算，节点间判，过冲上界是一整次 `run_call`。

@@ -29,16 +29,20 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Final, Literal
 
 from kb.core.errors import ConflictError, NotFoundError
 
 #: 四档 verdict 是对外译名表的真值面（`frontend` 的 `MCP_VERDICT_LABELS` 与
 #: `tests/test_frontend_values_contract.py` 的 `POOL_TRUTH` 拍的就是这四枚）。
-VERDICT_CONNECTED = "connected"
-VERDICT_UNREACHABLE = "unreachable"
-VERDICT_GATE_REJECTED = "gate_rejected"
-VERDICT_NEVER_PROBED = "never_probed"
+#:
+#: `Final` 不是装饰而是**能用**：裸赋值时 mypy 把常量当 `str`（字面量在模块级会拓宽），
+#: 于是任何把它们递进 `McpVerdict` 形参的写法都红——`wiring.py` 第一次做这件事时量到的
+#: 就是那六条。运行时值一字未变，故对拍闸照旧逐字相等。
+VERDICT_CONNECTED: Final = "connected"
+VERDICT_UNREACHABLE: Final = "unreachable"
+VERDICT_GATE_REJECTED: Final = "gate_rejected"
+VERDICT_NEVER_PROBED: Final = "never_probed"
 
 #: 对外的那一份名单。四枚常量与这枚 `Literal` 是**同一件事的两处写法**，因此由
 #: `tests/test_mcp_ledger.py::test_the_verdict_constants_are_the_literal` 钉成逐字相等——
@@ -49,8 +53,8 @@ VERDICT_NEVER_PROBED = "never_probed"
 McpVerdict = Literal["connected", "unreachable", "gate_rejected", "never_probed"]
 
 #: 同一件事的两处写法，同上（锚 `test_the_source_members_are_the_two_the_read_end_renders`）。
-SOURCE_TURN = "turn"
-SOURCE_PROBE = "probe"
+SOURCE_TURN: Final = "turn"
+SOURCE_PROBE: Final = "probe"
 
 #: 读数是从哪一路来的。只有两栏而不是三栏：来源不是 verdict 那样的对外档位，
 #: 它是「这一格是谁写的」的坐标，读端按它分别渲染「最近一次问答」与「最近一次手测」。

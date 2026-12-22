@@ -191,7 +191,14 @@ paths:
 - **`audit_log` 的第一个生产者，两个字面值是对外形状**（`agent/ledger.py`）：`action="agent_tool_call"`
   与 `target_type="tool"` 走的是 `ix_audit_log_action` / `ix_audit_log_target`，是合规查询的维度而不是
   自由文本——**改名等于清空看板的这个查询维度**。`detail` 只有步序、`call_id`、ok、耗时、脱敏参数摘要、码：
-  `summarize_arguments` 在**轨迹构造那一刻**就把含空白的串遮成 `<masked:N chars>`（轨迹构造点就是 sanitise 点），
+  `summarize_arguments` 在**轨迹构造那一刻**就把串遮成 `<masked:N chars>`（轨迹构造点就是 sanitise 点）。
+  **判据是「留不留」而不是「脏不脏」**：`outcome._is_safely_recordable` 要的是
+  `[A-Za-z0-9_-]{1,32}` 的 **fullmatch**——只有短 ASCII 标识符形（`2026-12`、`ORD-7`）原样进账，
+  其余（含空白、**含任何非 ASCII 字母**、超 32 字符）一律遮。这里原先写的是「含空白的串」，
+  那句在本轮被现量否证（2026-12-22 任务 6 接线：中文 `接线` 一个空白都没有，仍落成
+  `<masked:2 chars>`），而它同时被抄在 `services/agent/ledger.py` 与 `services/audit/reads.py`
+  两份 docstring 上——**三处同批改**，因为「判据描述与实际判据相反方向漏」的形状是：
+  有人拿这句话当判据写断言（`tests/test_api_agent_mcp.py` 第 1 发首跑正是如此），红在断言而不是红在行为。
   里面没有报销金额、没有知识库正文、没有用户问题。**`created_at` 排不出轨迹序**——`now()` 不带 fsp
   参数 ⇒ 默认值只有秒精度（`.claude/rules/environment.md` 早先已实测），一次问答串行跑三个工具落在同一秒是常态，唯一的定序依据是
   `detail["step"]`。`actor_id` 是 `FK user.id ON DELETE SET NULL`，只能传真实用户 id 或 None（塞工号或

@@ -3525,12 +3525,13 @@ CLAUDE.md / README.md / docs/progress.md / roadmap / auth-roster / 两份 `src/`
 **裸 `:NNN` 第三种形状另跑一遍**（本册格 21 段落）：`grep -nE '(^|[^.\w):]):[0-9]{2,}'` 在格 21 全段
 → **0**（那条 awk 式的坑按族登记在册，本通不复举字面量以免判据抓到自己要排除的东西）。
 
-## 格 22 · 任务 6 的 A + C：把 MCP 的声明与进程内账落到装配点（2026-12-22，`AGENT_MCP_SERVERS` 解析 + `McpLedger` + 一枚换了轴的降级码）
+## 格 22 · 任务 6 的 A + C + B：把 MCP 的声明与进程内账落到装配点，再把一轮会话罩进一次真问答（2026-12-22，`AGENT_MCP_SERVERS` 解析 + `McpLedger` + 一枚换了轴的降级码 + `mcp_turn`）
 
 ### 0. 立项与射程
 
-主语是 `resume/project-roadmap.md` 四·**任务 6**「MCP 接进链路 + 管理端」。原文三件事，本格只动第一件的
-**前半**：
+主语是 `resume/project-roadmap.md` 四·**任务 6**「MCP 接进链路 + 管理端」。原文三件事：
+A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半那句是本格首稿的话，B 落地即作废，
+按规矩 24 保留原句在此处打个折痕而不是删掉），第二件（管理端五问）落在 D + F，第三件（结构闸）落在 E。
 
 - `bridge_mcp_tools`（`services/agent/mcp.py`）与 `services/mcp/stdio.py` 两侧都活着但没接线——装配期发现
   （`get_tools()` 是协程）→ 过 allowlist → 进 `ToolRegistry` → 一次真问答里量出「连了几次 MCP」；
@@ -3541,40 +3542,48 @@ CLAUDE.md / README.md / docs/progress.md / roadmap / auth-roster / 两份 `src/`
 
 立项现量到的三条 grep 到本提交**仍成立**：`bridge_mcp_tools` 除定义与 `__all__` 零消费、
 `grep -rn "services\.mcp" src/ --include="*.py"` → 0、`agent_mcp_allowed_tools_from_settings` 只有定义。
-**这三条是本格后面几格要翻向的锚**，翻向时刻与读数另记。
+**这三条是本格后面几格要翻向的锚**——**三条已在 B 格同日全部翻向**，逐条读数写在 §3 末（不写在这里：
+这里留着 0 的那份读数正是「接线之前长什么样」的证据本体）。
 
 用户三条裁定定射程：管理端**含 Vue 第 9 面**；server 声明走**新增 `Settings` 字段**（零迁移、不落 MySQL——
 配置是部署事实且 `env` 必然含凭据，MySQL 是唯一**业务**真相源而不是密钥仓）；读数跑在**默认门禁 +
 真 stdio 子进程**那一档（不追加 `*_server.py` 真百炼档）。
 
-拆成 A~G 七格后，本提交只含 **A（声明与翻译）+ C（进程内账与降级码）**。本格**零迁移、零新依赖、
-一枚新 `Settings` 字段**。提交形状：
+拆成 A~G 七格后，已落的两笔提交含 **A（声明与翻译）+ C（进程内账与降级码）+ B（装配接线）**。
+本格**零迁移、零新依赖、一枚新 `Settings` 字段**。提交形状：
 
 | 提交 | 内容 | 状态 |
 |---|---|---|
 | `154eb7a` | A + C 代码：`core/config.py` 一字段、`services/mcp/{servers,ledger}.py` 两份新模块、`main.py` 两枚把手、`generation/outcome.py` 一枚码、两份新测试（15 + 17 发函数）、前端两张镜像表、`docs/api.md` 降级码散文 | 已落 |
-| 本 `docs:` | 本格 §0–§2 | 本节 |
-| B | `services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 | 未开 |
+| `44bfd21` | 本格 §0–§2（A + C 的台账） | 已落 |
+| 本 `feat:` | B：`services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 + `agent/tool.py` 的协议收窄，连同本格 §3–§5 | 本笔 |
 | E | `tests/test_mcp_layering.py` 结构闸（那句「前置提醒」的唯一兑现方） | 未开 |
 | D | `services/mcp/reads.py` + `api/mcp.py` 两枚端点 + 第八枚角色闸 | 未开 |
 | F | 第 9 面 Vue（`features/mcp/McpServersPage.vue` 一族） | 未开 |
-| G | 本格 §3–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
+| G | 本格 §6–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
 
 **次序是裁决不是巧合**：A + C 先落，是因为 B 的 RED 需要两个前提——`mcp_turn` 要往一枚**已经存在**的账上
 写 verdict，而「server 挂掉时 `degraded_codes` 含新码」那条锚要求码先在枚举与两张前端镜像表里在场。
 否则 B 的 RED 会**同时**红在「新模块不存在」与「断言写歪」上，正是规矩 24 那条同族教训（RED 档不检验
-判据自身的自洽性）要挡的形状。**§3–§10 放到 G 补齐也是同一裁决**：变异复验要跑在接完线的树上才有意义
-（「`with` 只罩到装配而没罩到 `run(`」这一枚变异在本提交之后**根本无处可插**）。
+判据自身的自洽性）要挡的形状。**§3 起的那几节要等 B 才有落点，也是同一裁决**：变异复验必须跑在接完线的树上才有意义
+（「`with` 只罩到装配而没罩到 `run(`」这一枚变异在 A + C 那两笔之后**根本无处可插**）。
+兑现次序因此是 A+C 代码 → 本册 §0–§2 → B 代码与 §3–§5 → 其余 §6–§10 在 G。
 
-**射程一句话**：本提交之后 `mcp_stdio_session` 在 `src/` 里仍只有定义与 re-export——**没有任何一次真问答
-经过 MCP**，`MCP_SERVER_UNAVAILABLE` 零 raise 站点、零发射点。这不是「半成品」而是刻意的次序，
-但它必须写在明处，否则「任务 6 已交 A + C」会被读成「管理端已经能看到哪行 allowlist 没生效」。
+**射程一句话**（写于 A + C 那两笔之后，**已被 B 整句否证**，留原文是因为它就是那句「半成品不是坏事、
+不写出来才坏事」的样本）：本提交之后 `mcp_stdio_session` 在 `src/` 里仍只有定义与 re-export——
+**没有任何一次真问答经过 MCP**，`MCP_SERVER_UNAVAILABLE` 零 raise 站点、零发射点。这不是「半成品」而是
+刻意的次序，但它必须写在明处，否则「任务 6 已交 A + C」会被读成「管理端已经能看到哪行 allowlist 没生效」。
+
+**这句话在 B 之后剩下什么**：`mcp_stdio_session` 有了生产调用方（经 `mcp_turn`），
+`MCP_SERVER_UNAVAILABLE` 有发射点且已在替身级真发过一次（§3 的 RED 2 与翻绿通）。
+**仍成立的那半句是「管理端看不到」**——五问要等 D 格的读端与 F 格的第 9 面，接线本身不给运维任何出口。
 
 ### 1. 本格留下的两通红，以及一处要登记而不是粉饰的流程偏离
 
 按本册口径（格 9 / 格 21），钉 RED 时要把每条锚的**预期红位置**写成可对照的一句话。本格老实说：
-A + C 是**先写模块、再写用例**的一格，没有留下「实现前先红」的那一通读数。这一处偏离登记进 §5
-的逃逸段而不在这里补写一个好看的时刻。**真正留下的两通红都是既有闸替新代码把门**：
+**A + C 这两半是「先写模块、再写用例」**，没有留下实现前先红的那一通读数（偏离登记进 §6 的逃逸段——
+§5 是被现量否证的句子，节序按 §0 的规划走，不在这里补写一个好看的时刻）。
+**B 那一半补上了**：三通红逐通抄在 §3，其中两通的预期红位置是先写进用例 docstring 再对照的。**真正留下的两通红都是既有闸替新代码把门**：
 
 1. **前端对拍当场红**：`GenerationCode` 加了 `MCP_SERVER_UNAVAILABLE` 之后，
    `tests/test_frontend_contract.py::test_each_family_matches_the_backend_value_set[DEGRADED_CODES]`
@@ -3662,3 +3671,198 @@ A + C 是**先写模块、再写用例**的一格，没有留下「实现前先�
 （`tests/server_gate.py` 按后缀 glob，这格量具的判据是「起的是本机子进程」而不是「起的是外部服务」）。
 `tests/test_app.py` 的提交点配额表**没有加键**——纯函数解析层与进程内存账都是零 DB 通路，
 加了键就等于承认它该有提交点。
+
+### 3. B 的三通 RED、交回的东西，以及立项那三条 grep 锚的翻向读数
+
+**这一格留下了真正的 RED**（与 §1 那处「先写模块再写用例」的偏离不同）：三通都在实现之前跑过，
+且每通的预期红位置先写进用例文件的模块 docstring、再与实测对照——对照结果本身也出了一处不符，
+记在下面第 5 节。
+
+**RED 一通（`tests/test_mcp_wiring.py` 首跑，树锚 HEAD=`44bfd21`，wiring 未写）**：红在**收集期而不是
+任何断言**——`ImportError: cannot import name 'wiring' from 'kb.services.mcp'`，摘要
+`1 error in 2.66s`。计划当初把预期红位置写成 `cannot import name 'mcp_turn' from
+kb.services.mcp.wiring`，实测**先撞包级 re-export 那一层**（`services/mcp/__init__.py` 的 `__all__`
+里还没有 `wiring`）。那句话已按实测改写进用例 docstring，并补了第二半句：「翻绿之后，红应当逐发迁移到
+`tests/test_api_agent_mcp.py` 的『`chat.py` 还没接』那一族，而不是留在本文件」——第二半句在下一通里逐字兑现。
+
+**RED 二通（同一棵树，`tests/test_api_agent_mcp.py` 首跑）→ 7 failed / 1 passed**，
+且「没接线」这一件事在断言上有**四种不同的长相**（这才是把预期红位置写成一句话而不是一个词的理由）：
+
+- `AssertionError: demo 这一轮问答没在 turn 栏留下账`——**账整格缺席**（同一句话在两发上各出现一次，
+  即「没接线」在两个不同问法下都露馅）；
+- `assert [] == ['mcp_server_unavailable']`（**码没发**）与
+  `assert ['tool_unavailable'] == ['mcp_server_unavailable']`（**码发了但是别的码**）——
+  后一种是这一族最坏的形状：答案确实是降级出来的，而降级证据指向「查网关」而不是「查 `AGENT_MCP_SERVERS`」，
+  在摘要里它读起来像一次正常的降级；
+- `assert [True, False] == [True, True]` 与 `assert [True, False, False] == [True, True, True]`——
+  工具账里远端那几行的 `ok` 落成 False：模型点到了那两枚名字而注册表里没有它，于是折成「未知工具」，
+  而**这一格在响应帧与降级码上都不显形**；
+- `assert False is True`（闸值/生效位那一发）。
+
+**红的七发点名到发**（同一棵树、同一批用例的另一通用 `-q` 摘到的 FAILED 名单，不带断言文本）：
+`test_a_declared_server_reaches_the_answer_and_books_a_tool_row`、
+`test_the_turn_books_its_own_ledger_column_not_the_probe_one`、
+`test_one_turn_pays_one_discovery_for_two_tool_calls`、
+`test_an_unreachable_server_degrades_the_answer_without_breaking_it`、
+`test_the_mcp_code_never_becomes_an_internal_system_failure`、
+`test_the_bridged_tool_respects_the_configured_character_cap`、
+`test_an_allowlist_row_that_matches_nothing_is_booked_without_failing_the_turn`。
+**两通之间只有「名单」与「形状」，没有一一对应**——带断言文本的那一通用的是 `--tb=line`，
+只交出文件与断言行而不交出用例名，而那些行号在接线后已不可回推（规矩 25 不许把它们抄进活文档，
+所以这份对应是**主动放弃**而不是丢失）。下一格钉 RED 时按 `--tb=no` 的 FAILED 名单 +
+逐发单独 `--tb=short` 取，一次就把两者对齐。
+
+**唯一那发绿的是 `test_an_undeclared_deployment_leaves_no_ledger_row_and_no_code`**——它是负对照
+（未声明的台 ⇒ 零账零码），在**完全没接线**的树上天然绿。这条要写在明处：**负对照绿不构成接线的证据**，
+它的证据力只在「不误报」那一侧；M4 那一通（§4）里它同样绿，是同一件事的第二次成立。
+
+**RED 的中间态**（接线落一半时的一通，登记是因为它既不是「没接」也不是「接完」）：
+`1 failed / 7 passed`，只剩 `test_a_declared_server_reaches_the_answer_and_books_a_tool_row` 红，
+成因是字符上限从 `agent_tool_result_max_chars` 到桥的构造点之间**没传下去**。
+这一族形状值得单独立一句：**接上了 ≠ 接的是配置里那一套**，而它的症状与「已接完」在其余七发上逐字同形。
+
+**翻绿通**：`uv run pytest tests/test_mcp_wiring.py tests/test_api_agent_mcp.py -q` → **18 passed in 9.83s**
+（真 stdio 子进程 + TestClient + 替身决策客户端，跑在**默认门禁**里：不要 `RUN_INTEGRATION`、
+不要容器、不要凭据。两份文件名都不取 `*_server.py`，判据仍是「起的是本机子进程」而不是「起的是外部服务」）。
+
+**本笔的四道门禁**（**不是**基数通——基数通按规矩 24 要独占工作树，落在 G 格）：
+`uv run ruff check src tests` → All checks passed；`uv run mypy src/kb` → **Success，219 files**；
+邻闸 `uv run pytest -q tests/test_agent_assembly.py tests/test_agent_nodes.py tests/test_agent_state.py
+tests/test_api_agent.py tests/test_api_agent_mcp.py tests/test_mcp_wiring.py tests/test_api_chat.py`
+→ **168 passed in 15.26s**（协议改动之后复跑，改动前那一通同为 168 passed / 15.26s 与 11.34s 两读，
+按规矩 24 秒数不是常数）；全库 `uv run pytest -q --no-header`（**不带 `--cov`、全库范围**）→
+**1 failed / 7010 passed / 32 skipped / 111 warnings in 256.34s**，
+唯一那发红仍是 §1 登记的模板对拍（`tests/test_env_example.py::test_the_committed_template_matches_the_generator`，
+diff 只有一行 `- AGENT_MCP_SERVERS=`，`.env*` 对我禁写 ⇒ 用户动作，不是待修代码）。
+111 这枚 warnings 数只在本行那套命令 + 范围下成立，别与其他轮的数比。
+
+**交回的东西（四件，按包级方向 `services.mcp → services.agent` 排）**：
+
+1. `src/kb/services/mcp/wiring.py`（243 行，新）：`mcp_turn(servers, *, allowed, max_chars, ledger)`
+   是 `@contextmanager`，用 `ExitStack` 把每台会话的寿命罩住**整轮图执行**，交回一枚带 `tools` 与
+   `degraded_codes` 两半的 frozen 值对象。每台 server 独立 try/except ⇒ 一台挂掉不抬成整轮失败也不拖其余；
+   开会话或 `discover()` 抛 `McpTransportError` 折 `unreachable`，桥抛 `ValueError` 折 `gate_rejected`
+   （**两档不许并成一档**，M2 就是这一格的牙齿）；`denied` 只记**条数**，清单经 `denied_for_log()` 进日志
+   ——远端自己写的工具名不进响应体，同 `env` 值不回显是同一取舍的两半。
+2. `src/kb/services/agent/assembly.py`：`build_agent_nodes` 新增 **KEYWORD_ONLY 带默认**的
+   `mcp_tools: Sequence[McpTool] = ()`，在 `ToolRegistry([...])` 的列表末尾 `*mcp_tools,`；
+   降级码经既有的 `assembly_codes → _merge_codes → finish_outcome` 通道走，**不并进 `_TOOL_CODES`**
+   （M3 的靶）。`assembly.py` **不 import** `services/mcp/wiring.py`——那是包级方向的逆向，会造环；
+   会话由调用方持有，桥那四条硬规矩（默认全拒 / 前缀自拼 / 转换期跑同一套闸 / 发现只在装配期）一字未动，
+   重名的唯一入口仍是 `ToolRegistry`。
+3. `src/kb/api/chat.py:_run_agent`：`with mcp_turn(...)` 罩住 `build_agent_nodes(...)` 与
+   `build_runner(nodes).run(...)` 那两行；`allowed` 由
+   `llm/wiring.py:agent_mcp_allowed_tools_from_settings` 供——**那一跳从此有了第一个生产消费点**。
+   `mode="fixed"` 那条通路一字未动，所以新码「只在 agent 档出现」这句仍是结构事实。
+4. 一枚新 AST 锚 `tests/test_api_agent.py::test_the_mcp_tools_come_from_one_turn_scope_that_wraps_the_graph_run`：
+   按 AST 扫 `api/chat.py`，断四件事——有一处 `with mcp_turn(...)` 且其唯一 `item` 带绑定名；
+   `build_agent_nodes` 的 `mcp_tools=` 与 `mcp_codes=` 两个实参**取自那个绑定名**的 `.tools` /
+   `.degraded_codes`（不是调用点现造）；`.run(` 那一跳的 Call 落在 with 子树内**且恰一处**；
+   `mcp_turn` 只有一枚位置参数。**没有它，「接了但从别处现造会话产物」是静默的**——
+   而那一格正是 M4 的靶，锚与行为锚在同一通里同时红。
+
+**顺带改掉的一处协议形状**（`src/kb/services/agent/tool.py`）：`Tool` 协议的 `spec` 从可写变量改成
+**只读 `@property`**。触发点是 mypy 在 `assembly.py` 的 `*mcp_tools,` 那格报
+`List item 3 has incompatible type "Sequence[McpTool]"; expected "Tool"`，而最小复现给出的真成因是
+`Protocol member Tool.spec expected settable variable, got read-only attribute`——`McpTool` 是
+`@dataclass(frozen=True, slots=True)`，交出的 `spec` 是只读属性，可写变量形式的协议成员却要求实现可赋值。
+**三条处置选了第三条**：去掉 `frozen`（为一个不变量换来类型检查看着舒服，方向反了）、加 `cast`
+（把协议降级成装饰）、**收窄成只读**（不丢保障：全仓没有一处**经 `Tool` 类型的变量**写过 `spec`，
+按「给 spec 赋值」那个写法扫 `src/` 与 `tests/`，命中全在各实现自己的 `__init__` 里，那是
+`ExpenseTool.spec`；而 `ToolRegistry.__init__` 第一件事就把声明抄进 `ResolvedTool`——
+「声明只在注册期读一次」本来就是这份协议的用法）。**这条改动的射程**：任何未来实现若把 `spec`
+做成可写的普通属性仍合规，只有 frozen 实现被放行进来——收窄的是「我方要求」而不是「实现自由」。
+
+**立项三条 grep 锚的翻向读数**（§0 承诺「翻向时刻与读数另记」）：
+
+- `bridge_mcp_tools`：从「只有定义与 `__all__`」变成**一处真 import + 一处真调用**（都在
+  `services/mcp/wiring.py`）。按调用式扫而不是按裸名扫——裸名仍会命中定义、`__all__` 与两处散文。
+- `agent_mcp_allowed_tools_from_settings`：从「只有定义」变成**两处消费**（`api/chat.py` 的 import 与调用位）。
+- `grep -rn "services\.mcp" src/ --include="*.py"`：从 **0** 变成**命中 4 份 src 文件**——
+  真 import 三处（`main.py` 两行、`api/chat.py` 两处：`mcp_turn` 与 TYPE_CHECKING 下的
+  `McpLedger`/`StdioServer`）+ `services/mcp/wiring.py` 内部自述两处 + `assembly.py` 一句散文。
+  **复扫要按 import 式判**，否则第一次就会把注释数成消费点（同 `password_length_issue` 那一课）。
+- **路线图那句「一次真问答里连了几次 MCP」第一次有读数**：
+  `tests/test_api_agent_mcp.py::test_one_turn_pays_one_discovery_for_two_tool_calls` 量到
+  **一次发现（`discovered == 13`，即对手 server 交回的全部条数，同一轮不翻倍）+ 两枚放行工具
+  各调一次（`bridged == 2`）**，工具账三行按原序 `kb_search / demo_count / demo_echo_text`。
+  这一格是「会话做成每次调用现开一条」那个坏法的**唯一读数位置**——那种写法下三行账、响应帧、
+  降级码全部一字不变，只有 `discovered` 翻倍。
+
+### 4. B 的四枚变异复验（逐通抄录，含量具自己那一枚假读数）
+
+量具是 `/tmp/mut.py`（备份 → 单点替换 → 跑 → 回拷还原并打印「已还原」）。**`/tmp` 不是证据**，
+所以逐通读数抄在这里；还原手段是**先 `cp` 再回拷**而不是 `git checkout --`
+（`rules/evaluation.md` 那条纪律：工作树本身带着未提交的实现，checkout 会把它整份冲回上一笔提交）。
+
+| 变异 | 改了什么 | 跑什么 | 红在哪条 | 红话 | 还原 |
+|---|---|---|---|---|---|
+| M1 | `api/chat.py` 里把 `return build_runner(nodes).run(...)` 那行**移出** `with mcp_turn` 的块（退一格缩进，行为等价于「会话在图执行开始前就拆掉」） | 只跑新锚 | `test_the_mcp_tools_come_from_one_turn_scope_that_wraps_the_graph_run` | `图执行那一跳不在 with mcp_turn 的块内（或不止一处）` / `assert 0 == 1`（`len(run_calls)` 为空） | True |
+| M2 | `wiring.py` 把 `gate_rejected` 那一档**并成** `unreachable` | `tests/test_mcp_wiring.py tests/test_api_agent_mcp.py` | `test_a_qualified_tool_that_fails_the_gate_is_not_reported_as_unreachable` 与 `test_the_two_failure_kinds_keep_two_rows_and_one_code`（2 failed / 16 passed） | 该说「你那行没生效」的台被报成「连不上」，处置人从改配置变成查 server | True |
+| M3 | `agent/nodes.py` 把 `MCP_SERVER_UNAVAILABLE` 加进 `_TOOL_CODES` | `tests/test_api_agent_mcp.py tests/test_agent_nodes.py` | `test_the_mcp_code_never_becomes_an_internal_system_failure`（1 failed / 73 passed） | 同一条答案账上 `- no_relevant_sources` / `+ tool_queries_unresolved`——拒答成因被工具那一族顶掉（规矩 10） | True |
+| M4 | `api/chat.py` 的 `mcp_tools=mcp.tools` 换成 `mcp_tools=()`（**接了而不从装配那一路取**） | `tests/test_api_agent.py tests/test_api_agent_mcp.py` | 新 AST 锚 + 5 发行为锚（6 failed / 24 passed）：`test_a_declared_server_reaches_the_answer_and_books_a_tool_row`、`test_one_turn_pays_one_discovery_for_two_tool_calls`、`test_an_unreachable_server_degrades_the_answer_without_breaking_it`、`test_the_bridged_tool_respects_the_configured_character_cap`、`test_an_allowlist_row_that_matches_nothing_is_booked_without_failing_the_turn` | 三类红各属一维（工具不在注册表 / 账没有 turn 栏那行 / 上限与闸值失效），**同一枚变异**能同时红到它们说明四道锚不是同一条断言的四种写法 | True |
+
+**M1 只跑了新锚，这是刻意的**：`return` 在 with 块内求值，所以「移出那一行」在**今天**行为等价
+（会话仍在图执行之后才拆），它的坏法长在**将来加第二跳**的那一刻——只有结构锚挡得住，
+行为用例挡不住。所以这一枚没跑行为档，别把它读成「行为用例也能红」。
+
+**M4 之后仍绿的三发**（按失败名单从 8 发里减出来，不是猜的）：
+`test_the_turn_books_its_own_ledger_column_not_the_probe_one`（只读账的来源栏与四个数，与工具是否进注册表无关）、
+`test_the_mcp_code_never_becomes_an_internal_system_failure`（断的是**码的归因**，
+`unreachable` 那一台照样发码）、`test_an_undeclared_deployment_leaves_no_ledger_row_and_no_code`
+（负对照）。**这三发在 M4 下绿是正确的**——它们本就不该检验工具是否进表；写出来是为了让下一位
+不必再猜「M4 是不是漏咬了」。
+
+**量具自己那一枚假读数（本格最该抄下来的一条）**：M2 首通交回的是
+`退码 4` + `no tests ran in 0.01s`，而同一通末行照样打印「已还原 True」。
+成因是 `mut.py` 把整串 marker 当**一个** pytest 参数传入（`"a.py b.py"` 不是两个路径而是一个
+不存在的 node id），`-x` 又让它在收集中断时短路。**「跑完了并还原」不等于「跑过」**——
+如果不看摘要只信那句 True，M2 会被记成「变异未被抓住」（因为没有任何断言失败）。
+处置是把量具改成 `*marker.split()` 且不叠 `-x`，重跑才拿到上面那行 2 failed / 16 passed。
+它与规矩 12 的「无异常不等于删掉了」、规矩 24 的「skip 是静默的」是同一族第三种载体：**退出码非零
+也可以意味着压根没跑到判据**。
+
+**计划预告的七枚变异里 B 只能插四枚**：另外三枚（`env_keys` 改成回显值、探针锁换成无锁、
+unused 静态判定只看前缀不查分隔符）的靶子在 D 格，结构闸名单那一枚的靶子在 E 格。
+**登记的口径是「未落」而不是「已覆盖」**——它们连同本表一起进 §7 的门禁读数表（G 格补）。
+
+### 5. B 段被现量否证的句子（§1 那条是本格第一条，这里是接续）
+
+1. **脱敏判据那句「含空白的串」是错的，而且错了三处**。`services/agent/outcome.py:_is_safely_recordable`
+   要的是 `[A-Za-z0-9_-]{1,32}` 的 **fullmatch**——只有短 ASCII 标识符形原样进账，
+   其余（含空白、**含任何非 ASCII 字母**、超 32 字符）一律遮。现量方式不是读源码而是**写断言时被它挡**：
+   本文件第一发把中文参数当「无害串」断原样落在 `detail["arguments"]` 里，
+   实际落的是 `<masked:… chars>`（本例那个省略号处是 2）。那句误述同时躺在 `rules/agent.md`、`services/agent/ledger.py` 与
+   `services/audit/reads.py` 三份 docstring 上 ⇒ **三处同批改**，改一处就是留两份假话。
+   顺带一条同类陷阱：`tests/test_api_agent_mcp.py` 里那发的**取舍**是正负对照各一半——
+   远端参数按 MCP 那一路的口径落账、同一轮 `kb_search` 的中文问句必须仍被遮，
+   **只留正对照那一半就会放过「本层根本不脱敏」这个更坏的读法**。
+2. **计划预告「前端那枚译名表用相等判 ⇒ 加降级码必红」——两通都没红**。原因不是巧合而是那格
+   写成了 `_values(outcome.GenerationCode)`，即**派生式**；必改的只有 `frontend/src/shared/labels.ts` 本体。
+   这条与 §1 的「本格第一条」是**同一张表的同一条否证**，此处不复述判据，只补一笔射程：
+   B 格翻绿通里它仍然绿。**方向要说准**：那枚相等闸的牙齿是**朝前的**——它挡「前端漏一行」，
+   不挡「后端多一枚码」（后者由派生侧自动补齐，永远不会红）。计划那句把方向写反了，
+   于是预告了一次**不会发生的红**；真正预告对了的那发是 `tests/test_frontend_contract.py`
+   按值集对拍的参数化（§1 的第一通红就是它）。**教训一句话**：写「这格一定会红」时要先问
+   它是拿**哪一侧**当被加数——两侧不等的闸门只有一个方向会响。
+3. **`Tool` 协议的成员写成可写变量，是「协议要得比用法多」**。此前全仓没人注意过，
+   因为所有既有实现都是普通类；第一个 `frozen` 实现（`McpTool`）进来才在**我方装配点**上报红，
+   而那行报错（`List item 3 has incompatible type ...`）读起来像「桥交错了类型」而不是「协议过严」。
+   最小复现（`/tmp/pcm.py`，一次性量具）给出的成员级原因是唯一可信的那一层。
+4. **「常量与 `Literal` 逐字相等有锚 ⇒ 静态检查也通」是两件事**。`ledger.py` 里
+   `VERDICT_UNREACHABLE = "unreachable"` 这种模块级常量被 mypy 推成 `str`，
+   喂进 `McpVerdict` 形参就是 6 处 `arg-type` 报错；加一枚 `: Final`（不带类型参数）才把它收成字面量类型。
+   那一族锚（`test_the_verdict_constants_are_the_literal`）拍的是**运行时字符串相等**，
+   它绿着而类型层红着——同规矩 24 那句「绿灯不等于证据」的静态检查版本。
+5. **「退出码非零 + 已还原」不是「跑过」**：量具首通交回的 `退码 4 / no tests ran in 0.01s`
+   与「变异未被抓住」在摘要上同形（详见 §4 末）。这一条是本格**最便宜的假结论**，
+   因为它的每一半都由工具自己打印出来。
+6. **`grep -rn "services\.mcp" src/` 的命中数不等于消费点数**：翻向后它命中 4 份文件，
+   其中两处是 `wiring.py` 自述、一处是 `assembly.py` 的散文。**按 import 式复扫**才是那条立项锚的原意
+   （与 `run_tool_attempt(` / `password_length_issue` 两课同族：计数句的判据必须与结论同形）。
+7. **一条被现量到的新静默形状（不在计划里，是 RED 二通送来的）**：未接线时模型点到远端工具名，
+   折出来的是 `tool_unavailable` 而**不是**任何 MCP 侧的码——也就是说「MCP 没接」这个部署事实
+   在**接线之前的账上长得像「网关坏了」**。它给 C 格那句「不同轴不许顶码」补了一条反证：
+   顶码不只发生在接线之后，也发生在**该接而没接**的时候。修它不需要新代码，需要的正是 B 这一格。
+8. **本格自己的两处折痕**：§0 首稿那句「只动第一件的前半」与「射程一句话」整句，
+   都因 B 落地而作废——**按规矩 24 保留原文再就地改口**，不删（删掉就等于说「我一开始就知道」）。

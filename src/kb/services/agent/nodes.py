@@ -125,7 +125,7 @@ PHRASE_NEEDS_MORE_EVIDENCE = (
 #: 而该查的是网关。与下面 `steps_exhausted` 那条相反：那一句是**我们自己收尾的**，
 #: 话术里没有一个字指向上游。
 #:
-#: 刻意**不在**里面的四条，以及它们为什么不该在这儿：
+#: 刻意**不在**里面的五条，以及它们为什么不该在这儿：
 #:
 #: - `business_data_simulated`：数据拿到了，只是来源是演示数据。答案照样是完整答案，
 #:   只是账上标 degraded。
@@ -136,6 +136,14 @@ PHRASE_NEEDS_MORE_EVIDENCE = (
 #:   拿它当「内部系统没回」的证据，就是把一次我们自己收的尾甩锅给报销系统，而那正是本集合
 #:   存在的理由（错误归因）本身。去掉它也不损失覆盖：真的有一次查询没成形时，上面几条里
 #:   至少有一条已经在了。
+#: - `mcp_server_unavailable`（P8 第三轮任务 6 新增，**这一条是接线时最容易顺手并进来的**）：
+#:   它说的是「配置里那台 MCP server 压根没连上」，而本集合的每一条都预设了「模型点过一次
+#:   内部系统的查询」。并进来的后果是把一次部署笔误说成「内部系统没回」——**话术错、处置人也错**
+#:   （前者该改 `AGENT_MCP_SERVERS`，后者该查网关），正是规矩 10 要挡的那一族。
+#:   它走的是 `AgentNodes.assembly_codes` 那条独立通路，因此**一台都没连上、模型一次工具都没要**
+#:   这种现场照样能把码带到 `degraded_codes` 上；锚是
+#:   `tests/test_api_agent_mcp.py::test_the_mcp_code_never_becomes_an_internal_system_failure`
+#:   （零证据 + 唯一 server 不可达，断 `refusal_reason` 仍是 `no_relevant_sources`）。
 _TOOL_CODES: frozenset[str] = frozenset(
     {
         GenerationCode.TOOL_UNAVAILABLE.value,
@@ -356,6 +364,10 @@ class AgentNodes:
     - 收尾侧：`generation_chain` / `chat` / `timeout` / `token_budget` / `on_delta`
     - 闸值：`max_steps` / `budget_seconds`
     - 观测侧：`on_call` / `on_answer` / `on_trace`
+    - 装配侧：`assembly_codes`——**图还没跑就已经成立的降级证据**（今天唯一的来源是
+      「配置里某台 MCP 没连上」）。它必须是一枚独立字段而不是塞进 `_TOOL_CODES`，理由写在
+      那上面的注释里；也必须在 `new_state` 种进状态而不是在 `finish_outcome` 补，否则
+      「零证据拒答」那一支就带不出它（那一支不走 `fold_codes`）。
     - **两侧共读**：`history`——`new_state` 把它种进决策消息，`finish_outcome` 把它透传给
       `complete()`。它是本装配体里唯一一格被两条链读，因为它就是「同一次问答的上下文」，
       在两侧各存一份会变成两个真值源（规矩 10 同族：那两份迟早分叉且都不报错）。
@@ -420,6 +432,10 @@ class AgentNodes:
     history: Sequence[PriorTurn] = ()
     #: 逐块外吐的接缝，只接收尾那一次生成（见类 docstring 末段）。
     on_delta: Callable[[str], None] | None = None
+    #: 装配期就成立的降级证据，由 `new_state` 种进状态（分组理由见类 docstring「装配侧」）。
+    #: 默认空集，因此**不接 MCP 的调用点行为一字不变**——`tests/test_agent_nodes.py` 那族
+    #: 逐格码锚就是在默认空集上跑的。
+    assembly_codes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_models("decision_chain", self.decision_chain)
@@ -487,6 +503,10 @@ class AgentNodes:
         （口径 1）；它带的是 `human` / `ai` 两档而**没有 `tool_calls`**，因此
         `remove_oldest_round` 摘不动它——超长预算那一格的连带后果登记在
         `docs/progress/p8-round3.md` 格 11，不在这里处置。
+
+        `codes` 也从这里起：装配期就已成立的降级证据必须在**任何节点跑之前**进状态，否则
+        「零证据拒答」那一支根本到不了 `finish_outcome` 里读 `state.codes` 的那一句，
+        配置事实就会在唯一一种「一次工具都没跑」的现场上彻底消失。
         """
         if not isinstance(question, str) or not question.strip():
             msg = "问句不能是空串：空问句会让检索与决策两侧都拿到一个无指向的请求"
@@ -500,6 +520,7 @@ class AgentNodes:
             question=question,
             started_at=self.clock(),
             budget_seconds=self.budget_seconds,
+            codes=self.assembly_codes,
         )
 
     def decide(self, state: AgentState) -> dict[str, Any]:

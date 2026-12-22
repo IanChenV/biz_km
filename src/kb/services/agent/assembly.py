@@ -4,7 +4,7 @@
 工具、时钟是谁、闸值从哪来**。此前全仓没有这样一个位置——`AgentNodes` 只在测试里构造过，
 于是「生产上那张图长什么样」在代码里没有任何一处可读。
 
-五条会在这一层写错的口径：
+六条会在这一层写错的口径：
 
 1. **收标量，不收 `Settings`**（定案 8）。`services/agent/**` 全树禁 import
    `kb.core.config`（`tests/test_agent_layering.py` 的 `_BANNED_PREFIXES`，含 TYPE_CHECKING
@@ -13,6 +13,12 @@
    `processes/worker.py:build_handlers` / `build_embed_handler` 一字不差。
    本模块因此**不给这些闸值默认值**（枚数不在这里写死，现量看下面的签名）：给了就是在这里抄第二份
    出厂默认，Settings 改默认后静默不跟。
+
+   **那句只约束「闸值」，不约束「可选的外部输入」**（2026-12-22 口径 6 起要分开说，否则会被读成
+   「本模块一律无默认」这句假话）：`breaker` 与 `mcp_tools` / `mcp_codes` 都带默认，而它们的默认
+   说的是**这件事没发生**（没接熔断器 / 本轮没有 MCP），不是「某个配置项的出厂值」。区别可判：
+   给 `max_tool_calls` 一个 `3` 会让「调用点忘了传」成为合法状态，而给 `mcp_tools` 一个 `()`
+   只是承认「今天没有外部工具」——后者与 `Settings.agent_mcp_servers=""` 的默认同义，抄它不产生漂移。
 
 2. **两枚时钟，不是一枚**。`AgentNodes.clock` 是 `Callable[[], float]`（图算流逝秒数，
    `evaluate` 与 `reflow` 拿它做减法）；两枚业务工具的 clock 是 `Callable[[], datetime]`
@@ -40,15 +46,32 @@
    说假话的（把决策轮的自述文本外吐，客户端看到的正文与落库正文就分叉）。所以它进
    `AgentNodes.on_delta` 而**只被 `complete()` 消费**，理由与只接哪一跳写在
    `nodes.py` 那枚字段的注释里。`history` 同理不是观测件——它是生成输入。
-   **两格都有默认值，因此「收了参数却不转发」在 lint 与类型上全绿**（唯一的机器落点是
+   **带默认值的入参因此不止两格**（`history` / `on_delta`，2026-12-22 起再加口径 6 那两枚 MCP 件），
+   而这一族的共同后果是**「收了参数却不转发」在 lint 与类型上全绿**（唯一的机器落点是
    `tests/test_agent_assembly.py::test_the_two_input_slots_are_forwarded_and_are_not_observability_seams`
    与 `tests/test_api_agent.py` 那两发行级锚；本模块首跑就漏转发过一枚，读数在那两份的 docstring）。
+   给 MCP 那两枚新件写锚的人请注意：**默认值把「忘了转发」伪装成「本轮没有 MCP」**，所以正向锚必须
+   传非空才有效——`tests/test_api_agent.py` 里那族按调用式的 AST 锚因此是承重的，行为锚只有
+   `tests/test_api_agent_mcp.py` 那一族在默认空集上恒绿。
 
 5. **假网关只能经绝对模块路径接进来**（定案 10/11）。`agent/tools/__init__.py` 刻意零
    re-export，所以这一行的 import 语句本身就是「谁接了演示数据」的唯一答案，可 grep、可数。
    业务真网关（报销系统、订单系统）今天**没有通路**——`MockExpenseGateway` 是有意为之的
    `simulated=True` 演示件，不是「等接完再换」的占位；换成真网关是一次**替换**，
    要连 `tools/mock.py` 里那句 `simulated` 的口径一起判。
+
+6. **MCP 的两枚入参是「别人已经做完决定的产物」，本模块不再做一次决定**。
+   `mcp_tools` 只能是 `services/mcp/wiring.py:mcp_turn` 交回的那一批（桥已拼前缀、已过 allowlist、
+   已在注册期闸上筛过），`mcp_codes` 只能是同一轮账里折出的降级码。这里**不许** import
+   `services/mcp/`（那是包级方向 `services.mcp → services.agent` 的逆向，会造环），也不许自己
+   `bridge_mcp_tools(...)`——那会把「一轮问答开几条会话」从调用点的一处变成两处。**重名不在桥里判
+   也不在本模块里判**：唯一入口仍是 `ToolRegistry`（`services/agent/mcp.py` 模块头第 3 条），
+   本模块只负责把本地三枚排在前面，让「远端一枚叫 `kb_search`」撞在闸上而不是把内部检索顶掉。
+   于是本文件头那句「别处都不该知道一张图有几枚工具」第一次有了例外，且是**正确的**例外：
+   工具**总数**由部署配置决定，而装配点仍然是「本地那三枚是谁」的唯一答案。
+   `mcp_codes` 走 `AgentNodes.assembly_codes` 而不是并进 `nodes.py` 的 `_TOOL_CODES`——
+   那一句的完整理由（以及为什么它必须在 `new_state` 种进而不在 `finish_outcome` 补）写在
+   `nodes.py` 的 `_TOOL_CODES` 注释与类 docstring「装配侧」那一段。
 
 `ActorContext` 在本模块内部构造（不开放为参数）：只要签名里有一个 `actor` 位置，调用点就能把
 请求那枚已 commit + close 的 Session 递进答案线程（`rules/http-entry.md` 三条线程口径第一条），
@@ -83,6 +106,7 @@ if TYPE_CHECKING:
     from kb.llm.embeddings import BatchReport, Embedder
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.llm.toolcall import ToolDecisionClient
+    from kb.services.agent.mcp import McpTool
     from kb.services.agent.nodes import CallReport
     from kb.services.agent.outcome import ToolTrace
     from kb.services.generation.outcome import AnswerOutcome
@@ -118,6 +142,8 @@ def build_agent_nodes(
     facts_max_chars: int,
     budget_seconds: float,
     tool_timeout_seconds: float,
+    mcp_tools: Sequence[McpTool] = (),
+    mcp_codes: Sequence[str] = (),
     breaker: CircuitBreaker | None = None,
     on_call: Callable[[CallReport], None] | None = None,
     on_answer: Callable[[AnswerOutcome], None] | None = None,
@@ -136,6 +162,10 @@ def build_agent_nodes(
       不等就抛 `ValueError`（规矩 21：越过 pydantic 的身份不自洽是我方 bug，生产侧 500）。
     - 观测件由 `core/observability.sink_for` 产出，且**只接受它的产物**——sink 真抛时会被
       `complete()` 下面那个 `except Exception` 收成 `aborted`，表现是假流中断而不是「日志坏了」。
+    - `mcp_tools` 与 `mcp_codes` **必须取自同一个 `mcp_turn` 结果**，且那个 `with` 要罩到图跑完
+      （口径 6）：只罩到装配那一行的话，工具对象还活着而它背后的子进程已经拆了，症状是
+      「模型挑得到那枚工具、每次调用都失败」，而失败码是 `tool_unavailable`——把一次作用域错误
+      说成一次远端故障。锚在 `tests/test_api_agent.py` 那族按调用式的 AST 扫描里。
 
     `retry` 一条给两链（`nodes.py` 字段表明写「两条链共用」），并**同样**给检索工具：
     一次问答里工具内的 RPC 与图内的 RPC 面对的是同一个上游，分两张表会漂。
@@ -171,6 +201,10 @@ def build_agent_nodes(
                 max_chars=tool_result_max_chars,
                 clock=utc_now,
             ),
+            # 外部 server 桥进来的工具排在本地三枚之后：本地名先占位，于是「远端有一枚叫
+            # `kb_search` 的工具」会在 `ToolRegistry` 的重名闸上撞，而不是把内部检索静默顶掉。
+            # 桥自己已带 `{server}_` 前缀，这里是第二道而不是唯一一道。
+            *mcp_tools,
         ]
     )
 
@@ -206,6 +240,9 @@ def build_agent_nodes(
         sleeper=time.sleep,
         rng=random.random,
         breaker=breaker,
+        # 装配期就成立的降级证据（今天唯一的来源是「某台 MCP 没连上」）；它不进 `AgentState`
+        # 的通道而是进 `AgentNodes`，由 `new_state` 种进状态——理由写在 `nodes.py` 那枚字段。
+        assembly_codes=tuple(mcp_codes),
         on_call=on_call,
         on_answer=on_answer,
         on_trace=on_trace,

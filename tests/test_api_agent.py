@@ -334,6 +334,90 @@ def test_the_agent_parts_reach_the_assembly_call_site_by_keyword() -> None:
         assert node.attr == field, f"{field} 那格接的不是装配件里同名的那一枚"
 
 
+def test_the_mcp_tools_come_from_one_turn_scope_that_wraps_the_graph_run() -> None:
+    """`mcp_tools` / `mcp_codes` 取自**同一个 `mcp_turn` 产出**，且那个 `with` 罩到图跑完。
+
+    上面那发行级锚在这里够不着：那批断言的前提是「值来自装配件 `agent`」，而这两枚**恰恰不来自
+    装配件**——它们来自本轮那条会话。所以「接了却没从 `mcp_turn` 取」在这一族里是静默的：
+    在 `chat.py` 里现造 `bridge_mcp_tools(...)` 类型合法、`assembly.py` 照收、替身级全绿，
+    而代价是三件同时变假——「一轮问答开几条会话」从一处变成两处、allowlist 与 `max_chars`
+    各有第二份真值、`mcp_turn` 的 ledger 那一栏不再被写（管理端永远读不到问答那一档）。
+    `assembly.py` 口径 6 论证过这一格，它的强制力只能落在这里。
+
+    作用域那一半挡的是另一件更贵的事：`with` 只罩到 `build_agent_nodes(` 而没罩到 `run(`
+    时，注册表里那几枚工具的 `call` 会回到**已拆的子进程**上，交回 `tool_unavailable`——
+    把一次我方作用域错误说成一次远端故障（规矩 10），且它只在「模型真挑中远端工具」时现形。
+
+    四格一起钉：来源同一（`mcp_tools` 与 `mcp_codes` 的 `value` 必须是**同一个 `as` 名字**）、
+    装配调用在该 `with` 的 body 内、`build_runner(...).run(` 也在同一 body 内、
+    `mcp_turn` 那一发调用的四个入参各有归属（声明与账来自 `agent`，`allowed` 与 `max_chars`
+    来自配置，**不许是字面量**）。
+    """
+    tree = _module_tree()
+    with_node = next(
+        (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.With)
+            and isinstance(node.items[0].context_expr, ast.Call)
+            and isinstance(node.items[0].context_expr.func, ast.Name)
+            and node.items[0].context_expr.func.id == "mcp_turn"
+        ),
+        None,
+    )
+    assert with_node is not None, "没有一处 `with mcp_turn(...)：MCP 压根没接进本轮作用域"
+    assert len(with_node.items) == 1
+    item = with_node.items[0]
+    assert isinstance(item.optional_vars, ast.Name), "mcp_turn 的产出没有绑定名，两枚入参无从取用"
+    turn_name = item.optional_vars.id
+
+    assembly = next(
+        node
+        for node in ast.walk(with_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "build_agent_nodes"
+    )
+    by_name = {keyword.arg: keyword.value for keyword in assembly.keywords}
+    for field, attr in (("mcp_tools", "tools"), ("mcp_codes", "degraded_codes")):
+        node = by_name.get(field)
+        assert isinstance(node, ast.Attribute), f"build_agent_nodes 漏传了 {field}"
+        assert isinstance(node.value, ast.Name) and node.value.id == turn_name, (
+            f"{field} 不来自本轮 mcp_turn 的产出——那一格是在调用点现造会话产物"
+        )
+        assert node.attr == attr, f"{field} 取的不是 mcp_turn 结果里的 {attr} 那一格"
+
+    run_calls = [
+        node
+        for node in ast.walk(with_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "run"
+    ]
+    assert len(run_calls) == 1, "图执行那一跳不在 with mcp_turn 的块内（或不止一处）"
+
+    call = item.context_expr
+    assert len(call.args) == 1, "mcp_turn 的声明位应当只有一枚位置参数（servers）"
+    servers = call.args[0]
+    assert isinstance(servers, ast.Attribute) and servers.attr == "mcp_servers"
+    assert isinstance(servers.value, ast.Name) and servers.value.id == "agent"
+    turn_kwargs = {keyword.arg: keyword.value for keyword in call.keywords}
+    assert set(turn_kwargs) == {"allowed", "max_chars", "ledger"}
+    ledger = turn_kwargs["ledger"]
+    assert isinstance(ledger, ast.Attribute) and ledger.attr == "mcp_ledger"
+    assert isinstance(ledger.value, ast.Name) and ledger.value.id == "agent"
+    allowed = turn_kwargs["allowed"]
+    assert isinstance(allowed, ast.Call) and isinstance(allowed.func, ast.Name)
+    assert allowed.func.id == "agent_mcp_allowed_tools_from_settings", (
+        "allowlist 没有走 llm/wiring 那唯一一处翻译点"
+    )
+    max_chars = turn_kwargs["max_chars"]
+    assert isinstance(max_chars, ast.Attribute) and max_chars.attr == "tool_result_max_chars"
+    assert isinstance(max_chars.value, ast.Name) and max_chars.value.id == "agent", (
+        "max_chars 没取配置而是字面量——桥的裁短与本地工具的裁短会漂成两个额度"
+    )
+
+
 def test_the_two_retry_slots_are_filled_by_two_different_factories() -> None:
     """`retry` 与 `tool_retry` 必须来自**不同的调用式**，逐枚点名函数名。
 
