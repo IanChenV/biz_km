@@ -295,7 +295,7 @@ Milvus v2.6.8 standalone + 真百炼 embedding 与 qwen3-rerank；凭据只在�
 
 `src/kb/tools/probe_first_token.py`（起 uvicorn、打 `curl -N`、灌种子、排空 worker——触网层 + CLI）
 与 `src/kb/tools/probe_first_token_read.py`（常量、数据类、判定、报告渲染——**纯函数，不 import 通路层**）
-+ 78 条离线用例（`tests/test_tools_probe_first_token.py`）。拆两份的方向与上面的
++ 离线用例（`tests/test_tools_probe_first_token.py`：落分时 78 条，2026-12-22 加档位与跳数那两维后现量 111 条）。拆两份的方向与上面的
 `probe_chat_model` / `probe_chat_read` 一致：依赖单向、入口再导出全部公开名、判定层可以离线钉。
 **触网那四段（`spawn_server` / `run_streamed` / `upload_seed` / `run_worker_drain`）没有离线覆盖**，
 这是范围不是遗漏——它不进 `make test`（硬规矩 24 那条「skip 是静默的」在这里的反面：一个会联网的
@@ -346,6 +346,39 @@ kb 156「报销与出差」/ 语料切成 3 块，每发新会话；readyz **不
 它的判定只认 meta / delta / 终帧）；`llm_first_token_timeout_seconds=15.0` 那一格由
 `probe_chat_model` 管，本探针不判超时（断流与拒答走 `ABORTED`，不落 `REJECTED`——**我方时钟到点
 不是上游说了不行**，同上面那条构造期不变式）。
+
+### 它多出来的两维：档位与工具跳数（2026-12-22 P8 第三轮 格 14）
+
+同一把尺子从今天起回答**四问**（第四问是「那一发到底发了几次工具」），三格口径容易写错：
+
+- **档位**：`--mode` 可重复（`default=None`，理由见下面那条 argparse 现量），值域 import 自
+  `api/chat.py` 的两枚常量而不是探针抄一份；「没传旗标」折成档位的**只有一处**（`tiers_of`），
+  且兜底值由调用方递入——判定层自己写死 `"fixed"` 就成了端点枚举之外的第二份名单。
+  **`chain_observed` 只从 `meta.chain` 读，缺席回空串，绝不拿请求值顶替**：顶了就把「服务端没说」
+  读成「服务端说了」，而这两件事按规矩 10 不许互顶。顶替真正的落点在**回填处**（`to_sample`），
+  不在 `chain_of` 里——变异复验首通只测后者，所以那一发自己也要走一遍 `to_sample`。
+- **跳数**：`count_tool_hops` 从 `audit_log` 回数，谓词四件（tenant / request_id / action /
+  target_type，后两枚常量 import 自 `services/agent/ledger.py`）。`HopReader` **每次读新开短
+  会话**：拿一根从探针启动就开着的会话去数，读视图冻在第一句**触表**一致读上（规矩 15 那条），
+  两档对照里后跑的那些发会全读到同一份旧账而报告印成 0 跳。
+- **两条渲染规则方向相反，别顺手统一**：没读数的**时间列整列消失**（`aggregate_of`），
+  而**跳数行恒在场且要说「未读到」**——两档对照里丢掉那一行会被读成「0 跳」，而「agent 到底发没
+  发工具」正是这把尺子要答的那一格。**这条在格 14 之前是破的**：`comparison_lines` 的合计段写
+  `float(sum(values))`，而 `sum(())` 是 `0.0`，于是整档没读到跳数时印「合计 fixed 0 跳」。
+  中位数那一支有守卫、合计那一支没有——同一函数里同一件事两种写法。已改为空表回 `None`。
+  **它的教训不是「要加守卫」而是「要按行下断言」**：报告里有两处印「未读到」，
+  `"未读到" in text` 这种整篇断言在改措辞时照绿（三通变异首通全绿，逐条在格 14 §2）。
+- **一次 argparse 现量（Python 3.13.3），它否证了格 14 上一通写下的主张**：原句是
+  「`action="append"` 会把值写进 `default` 那个列表」。实测 `parsed.mode is default` 为 **True**
+  （argparse 把 default 那个**对象本身**交回），而 argparse 自己**不**追加（`_copy_items` 会复制），
+  所以坏法的准确形状是「**调用方就地 append** 才漏进同一个 parser 的下一次 parse」。
+  `--mode` 因此写 `default=None`；同文件的 `--seed` 仍是 `default=[]`——它只被读、没人往它身上
+  append，所以那格成立的是「不触发」而不是「已挡住」。**别把这条读成「全文件的 append 旗标都无此患」**。
+
+**射程要说清**：本格交的是**量具**，只到替身级（`count_tool_hops` 跑在 SQLite 上，`--followup`
+的会话 id 从 head 帧回读）。真栈从未跑过一次 `--mode agent`，所以任务 2 §9 那句「一次带日期的
+agent vs 固定管线对照」今天从「没有尺子」变成「**有尺子、没人跑**」——这是两格进度，不许合并。
+未验逐条在册于 `docs/progress/p8-round3.md` 格 14 §4。
 
 ### 串链真栈上的档位读数（2026-12-15 步 AD，`tests/test_documents_flow_server.py`）
 
