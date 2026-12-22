@@ -443,9 +443,14 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
   仍无生产调用方。**另有三格独立在册**：① **管理端要能看见 MCP**（用户 2026-12-19 明确要求登记为任务：
   配了哪个 server、连没连上、发现几枚、哪枚被拒、哪行 allowlist 没生效——今天这些只活在 pytest 里）；
   ② **真实第三方 server 那一档零实现**（鉴权、`tools/list_changed` 热更新、`streamable_http` 传输，
-  含 `resume/` 那个飞猪设想）；③ **新包不在 agent 层 import 禁线的射程内**（那条 AST 闸按
-  `_agent_modules()` 只 glob `services/agent/**`），所以「别在 MCP 层造第二套上游客户端」
-  今天没有结构闸。口径与读数在 `rules/agent.md`「MCP 的 stdio 层」与 `docs/progress/p8-round2.md` 格 3。
+  含 `resume/` 那个飞猪设想）；③ **「新包不在 agent 层 import 禁线的射程内」这句 2026-12-22 起要按两半读**
+  （任务 6 的 E）：那条 AST 闸按 `_agent_modules()` 只 glob `services/agent/**`，**到今天仍不覆盖**
+  `services/mcp/`——这一点没变；变的是后半句，「别在 MCP 层造第二套上游客户端」从此**有结构闸**，
+  住在同一份文件的**第 5 节**并带一份**独立名单**（两份名单不许合并的理由、三发闸各自的射程、
+  以及「撤掉折锚点参数会红在哪一发而不是红在哪一发」的读数都在下两处）。
+  **因此「agent 层的 import 禁线」这个说法从此要按族点名**。口径与读数在
+  `rules/agent.md`「MCP 的 stdio 层」（传输层三十八格在 `docs/progress/p8-round2.md` 格 3，
+  结构闸三枚变异在 `docs/progress/p8-round3.md` 格 22 §4）。
 - **一枚现役凭据形状的文件曾在公开仓**：`docs/progress/测试用户.md`（`e71f0ff`，2026-12-19）自 P8 第一轮
   起在册三轮未处置，2026-12-21 裁定「轮换 + `git rm`，不重写历史」后由本分支从树里摘掉。**代价写在明处**：
   不重写历史 ⇒ 那串值在公开历史里**永久可读**，所以真正止血的只有**轮换**那一半，而它是用户动作。
