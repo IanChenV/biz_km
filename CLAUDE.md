@@ -381,6 +381,30 @@ runner 的 bash 版本（首通只取结论层，未取日志）、本机无 `ac
 （非递归列举回的是前缀条目，对前缀调 `remove_object` 静默通过）——进规矩 12 的第三种载体。
 `_EXPECTED_HOPS`（格 9 立的第五样前置）的牙齿**仍未量到**：两通都 error 在 setup，没跑到那条锚。
 
+**格 17~19（2026-12-22，任务 2 收口的前三格）交的是读数而不是实现**（三格合计零 `src/` 改动，
+唯一代码改动是 `frontend/scripts/selfcheck-stream-stub.ts` 的第 8 节）：
+**格 17** 第一次跑 `probe_first_token --mode fixed --mode agent`（探针自起服务 `--port 0`，
+UTC 03:59:01–03:59:36，退 0）——§9 从此有带日期对照：**首字 TTFB 中位 fixed 1.610s / agent 2.417s
+（差 +0.807s）而生成段持平（0.290s / 0.305s）**，慢的那一截整段落在首字之前且对得上多出的那一跳工具
+（0 跳 vs 1 跳，逐发恒定）；所以 §9 那句「不劣于」只能按**分解**说，不能按墙钟说，也不能反过来判
+「劣于」——单问 n=6 分得开延迟而分不开质量。代价是上一条那句时态错误被现量否证（见「仍在后面」）。
+**格 18** 把 §8 拍到真浏览器上（Playwright 全局件 + 当前树自起同源服务 8020 + 演示世界容器，
+UTC 04:02:05–04:05:46，六发零 console error）：**「agent 档逐块到达」第一次有执行级读数**
+（正文长度增长取值数 agent 35/6、fixed 46/8），两档分岔在**时刻与元信息格**而不是帧形；
+代价是量到**元信息格画着一枚已丢精度的整数**——`acl_version` 是非负 int64 而 `frameParser.ts`
+声明 `number`、`AnswerDoneBlock.vue` 直接画，屏幕值 `1011776668731441800` 比
+`Number.MAX_SAFE_INTEGER` 大两个数量级（机制已复现，服务端原值未取，故只登记「不精确」不写「差几」）；
+另两条是量具自己先写歪的（等 `.answer__meta` 当退出、全局 `querySelector` 取到上一发回合），
+凑成 `rules/web.md` DOM 事实的第五、六枚。**格 19** 给「认不出的 `chain` 原样显示」补上第一枚
+执行级载体（手工件第 8 节六发，26 项全绿 + 两道变异各抓到 2 发 / 1 发），代价是**本格自己写下的
+立项主张是假话**：「缺终帧会被界面演成答完了」——`frameParser.ts:finish` 早已抛
+`SseStreamViolation` 而 `streamChat` 把它收成 `stream_protocol_error`（正文与 alert 并列不互撤），
+于是据此写好的 `chatStream.ts` 修复**结构上不可达**并当场撤销；这是本册「拿证据缺口填一个肯定句」
+那一族的第三次（前两次：把已量到写成主张、把「没有用例覆盖」写成「契约允许的形状」），
+处方从此带一条硬判据：**写「静默」之前必须先跑一遍那条通路，读源码不算**。
+口径在 `.claude/rules/web.md`「替身层演的是哪几种档位」与 `.claude/rules/model-access.md`
+「同一族名字会在账号侧被单独关掉」两条；逐格读数与未验项在 `docs/progress/p8-round3.md` 格 17~19。
+
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制
 （新模块 `llm/tool_attempt.py` + `policy.KindedFailureError` 基类 + `ToolTimeoutError` 借既有 kind），
@@ -537,14 +561,16 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   升库形状复核判据（换库名即复用；`alembic_version` 只有 `version_num` 一列，别顺手 `select table_name`）：
   `docker exec kb-mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot -N -e
   "select version_num from kb_p7r3.alembic_version"'`（只回版本行，不打印口令）。
-- **任务 2 的 §8 与 §9 两格今天卡在账号侧而不是代码侧**（2026-12-22 格 16 现量）：
-  `qwen3.7-text-embedding` 与 `-flash` 两枚名字在同一把 key、同一个 base_url 下被 400 的账单状态词挡掉，
-  而 `text-embedding-v3` 取得回向量、生成通路退 0。判因三通与「换名不构成解法」的两条理由
-  （既有索引那半边是旧模型写的；换名要连 `EmbeddingSpec` 与集合一起重建，那是语料重灌而不是一个参数）
-  在 `rules/model-access.md`「同一族名字会在账号侧被单独关掉」那条与台账 格 16 §4。
-  **处置人是账号侧**，不是改配置项的一行值。在此之前：分档量具（格 14）与替身载体（格 15）都在场，
-  而 §9 的分档读数、§8 的真浏览器、`_EXPECTED_HOPS` 的牙齿三格**同时**没有读数，
-  且没有一格能靠改代码恢复。
+- **「§8 与 §9 卡在账号侧」这句从 2026-12-22 格 17 起要改口**：那是一句**时态错误**——
+  格 16 现量到的 embedding 400 账单状态词（`qwen3.7-text-embedding` 与 `-flash` 同一句被拒而
+  `text-embedding-v3` 通、生成通路退 0）**在同日零用户动作后自愈**，而上一通把它写成了一件**状态**。
+  后果不是措辞不准而是它成了永久前置：照那句写，格 17/格 18 根本不该被开出来。
+  成因判定（账号侧而非代码侧）未被否证，被否证的是「还关着」——所以
+  `rules/model-access.md` 那条从今天起带**复跑对照**一维（原判据只证「当时被拒」，证不了「现在仍被拒」）。
+  §9 的分档读数与 §8 的真浏览器**都已交**（格 17、格 18）。仍没读数的是 `_EXPECTED_HOPS` 的牙齿
+  与「agent 档换来质量增益」那一格（两档引用同为 5 条，这组数分不开质量）。
+  「换名不构成解法」的两条理由仍成立（既有索引那半边是旧模型写的；换名要连 `EmbeddingSpec`
+  与集合一起重建，那是语料重灌而不是一个参数），读数在台账 格 16 §4 与 格 17 §3。
 - **界面只到替身级**：`make test` 全绿对前端零证据力（没有一行读到 `.vue`），而 `make frontend-build`
   不在 `make test` 里。**「也没有 CI」那句从 2026-12-21 起要改口**：`.github/workflows/ci.yml`
   已在场（四枚 job，含一枚常驻注入漂移的 `gate-teeth`），且 `main` 上已有首通 green——
