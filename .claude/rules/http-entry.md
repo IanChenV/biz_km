@@ -1223,7 +1223,24 @@ savepoint 在两种引擎上的差）canonical 在 `.claude/rules/acl.md` 的「
   `tests/test_api_ops_metrics_mysql.py::test_the_snapshot_is_one_read_view_anchored_by_the_role_gate`
   ——**同一发还量到规矩 15 的一条写法前提：锁定读不许经派生表**（`select … from (子查询) for update`
   会按本事务的一致读视图物化派生表、锁住那枚临时表，拿回**旧账**且零报错；平铺那一支读到最新）。
-  那一发与优化器计划绑定，换库版本要重读而不是改断言。
+  那一发与优化器计划绑定，换库版本要重读而不是改断言。**且它给「要读库里现在是什么就 `FOR UPDATE`」
+  这句加了射程限定：该句只对平铺形状成立**（此三句 2026-12-22 自 `CLAUDE.md` 规矩 15 的同族附录搬入，
+  与上一条同源同发）。
+- **一致读视图冻在第一句触表读上，而 `select 1` 建不出视图**（2026-12-19 现量，两档对照在
+  `tests/test_knowledge_bases_mysql.py::test_the_collision_recheck_runs_against_a_stale_snapshot`；
+  本条 2026-12-22 自 `CLAUDE.md` 规矩 15 的同族附录搬入）：REPEATABLE READ 的一致读视图冻在第一句
+  **触表**一致读上，`select 1` 这一类不碰任何表的读**建不出视图**；而唯一键冲突的检查读的是**最新**
+  索引记录、不看快照。合起来的后果是「INSERT 撞 1062 → 用普通读复核」这套补偿形状，在视图早于对手
+  建立时**必然**复核到空——于是「挡不住别人已经改完」在写侧补偿路径上的代价是 500 而不是可分支的
+  409/200（`services/knowledge_bases/writes.py` 口径四；改不改属独立一格）。
+- **ENUM 列在 `information_schema.columns` 上带串排序规则，且分组也吃大小写折叠**（2026-12-21 现量
+  `tests/test_api_ops_metrics_mysql.py`；本条 2026-12-22 自 `CLAUDE.md` 规矩 11 的同族附录搬入，
+  **搬前 rules 树对这三句零命中**，即它此前只活在 `CLAUDE.md` 里）：两条方向相反——
+  ① `information_schema.columns.collation_name` 对 ENUM 列**非 NULL**（`utf8mb4_0900_ai_ci`），
+  别按「ENUM 走数值序」的直觉判它；② **分组也吃大小写折叠**（此前只记在等值过滤器上）。
+  后者的机制是折叠打在**列**的排序规则上——与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免。
+  于是两种写法的自由串在 `group by` 后**并成一档而计数仍闭合**：拆分丢失而总数不丢，
+  按 `CLAUDE.md` 规矩 10 这两件事不许互相顶替（并档不是少数了几条）。
 - **会话时区偏移在本面不止是「显示不准」**：一条把 `time_zone` 拨到 `+08:00` 的连接写下 `now(6)` 进
   `run_after`，读端会把它数成 `deferred`、界面积压算出**负数**，而那条真卡住的 `running` 行因
   `locked_at` 在未来**永不进** `stale_running`——而 **worker 回收滞留作业的谓词同形**，

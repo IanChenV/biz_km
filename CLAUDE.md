@@ -6,7 +6,9 @@
 模块口径、实测事实、踩坑记录在 `.claude/rules/*.md`（按 `paths:` 命中文件时自动加载）；
 操作步骤在 `.claude/skills/*/SKILL.md`（按需调用）；**逐格进度、基线数、带日期的读数在
 `docs/progress.md`（索引）与 `docs/progress/*.md`（一轮一份）——本文件不再存放它们**。
-文档快照：拆分前全文 `docs/archive/CLAUDE.md.2026-12-12.md`，本次重构前 `docs/archive/CLAUDE.md.2026-12-18.md`。
+文档快照（按日期点，不写份数）：`docs/archive/CLAUDE.md.2026-12-12.md`（模块拆分前全文）、
+`.2026-12-18.md`（那次重构前）、`.2026-12-22.md`（把 `## 现状` 的逐格叙事与硬规矩的同族证据
+搬出本文件前）。现量名单：`ls docs/archive/`。
 
 **为什么基线数与逐格读数不进本文件**：它们没有闸读，因此会在无人改动本文件时静默变旧
 （2026-12-18 实测：本文件曾自称「当前基线 5926 / 98%」而同日台账已是 5958 / 97%）。
@@ -142,14 +144,13 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     炸点）；窄读之后**必须自己判**（把 `Enum(...)` 的 `ValueError` 翻成 409），否则 MySQL 侧只是
     把 500 换成了沉默。上游实现坐标与真库读数在 `rules/migrations.md` 与 `tests/test_roster_mysql.py`。
     同族另量一条：**`information_schema` 的 `column_default IS NULL` 不等于「这列没有默认值」**——
-    NOT NULL 的 ENUM 列即使 DDL 无 DEFAULT 也有隐式默认（成员表第一个），严格模式不拦省略，于是
-    「写方没填」与「写方填了首档」在库里同形（现量 `tests/test_api_qa_sessions_mysql.py`）。
-    **同族两条，方向相反**（2026-12-21 现量 `tests/test_api_ops_metrics_mysql.py`）：
-    **ENUM 列在 `information_schema.columns` 上是有串排序规则的**（`utf8mb4_0900_ai_ci`，非 NULL），
-    别按「ENUM 走数值序」的直觉判它；同一批另量到**分组也吃大小写折叠**（此前只记在等值过滤器上）。
-    后者的机制是折叠打在**列**的排序规则上——与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免。
-    于是两种写法的自由串在 `group by` 后**并成一档而计数仍闭合**：拆分丢失而总数不丢，
-    按规矩 10 这两件事不许互相顶替（并档不是少数了几条）。
+    NOT NULL 的 ENUM 列有隐式默认（成员表第一个），于是「写方没填」与「写方填了首档」在库里同形。
+    **同族两条，方向相反**：ENUM 列在 `information_schema.columns` 上**带**列级排序规则（非 NULL），
+    别按「ENUM 走数值序」判它；且**分组也吃大小写折叠**（此前只记在等值过滤器上）。折叠打在**列**的
+    排序规则上——与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免；两种写法的自由串在 `group by`
+    后**并成一档而计数仍闭合**，按规矩 10 这两件事不许互相顶替（并档不是少数了几条）。
+    三条的机制、现量出处与逐格读数在 `rules/http-entry.md`「运维快照读端一族」（后两条）与
+    「问答历史读端一族」（`column_default` 那条）。
 
 12. 批量写与结算**不信 rowcount**，回读再判定。理由不是「MySQL 报改变数、SQLite 报匹配数」——
     那句在本仓通路上不成立：SQLAlchemy 的 MySQL dialect 在连接期把 `CLIENT.FOUND_ROWS` 硬 OR 进
@@ -162,10 +163,10 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     所以这条规矩的射程是**「同一句 SQL 在两根管子上可以有两个答案」**，凡拿 CLI 读数当结论都要先问
     它跑在哪套排序规则上。逐格读数在 `tests/test_api_audit_mysql.py`。
     分页读满 `DEFAULT_QUERY_PAGE_LIMIT` 即抛——静默截断会被编排当成「索引里没有的行」而删掉活数据。
-    **同族第三种载体**（2026-12-22 现量，`docs/progress/p8-round3.md` 格 16 §5）：清对象存储时
-    **「无异常」不等于「删掉了」**——非递归 `list_objects(prefix=…)` 交回的是**前缀条目**而不是对象键，
-    对那串前缀调 `remove_object` 静默通过，于是「删了一个」与「什么都没删」在返回值上逐字同形
-    （回读才分得开，而回读也得用递归口径）。这一族的三种载体：rowcount、跨管子的串比较、无异常。
+    **同族第三种载体**：清对象存储时**「无异常」不等于「删掉了」**——非递归 `list_objects` 交回的是
+    **前缀条目**而不是对象键，对它调 `remove_object` 静默通过，于是「删了一个」与「什么都没删」在
+    返回值上逐字同形（回读才分得开，**而回读也得用递归口径**）。机制与现量在 `rules/vectorstore.md`
+    对象存储一节。这一族的三种载体：rowcount、跨管子的串比较、无异常。
 
 13. 索引侧读要显式 `Strong`：撤销可见性窗口在真服务端约 0.2s，**Lite 上复现不出来**，所以
     「本机全绿」不等于撤销语义正确。
@@ -174,19 +175,14 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     拼（`utf8mb4_0900_ai_ci` 折叠大小写与重音）。
 
 15. 要读「库里现在是什么」就必须 `FOR UPDATE` + `populate_existing`：identity map 命中时不覆盖
-    内存值，**锁挡得住「别人同时改」，挡不住「别人已经改完」**。**同族一条库侧事实**（2026-12-19 现量，
-    两档对照在 `tests/test_knowledge_bases_mysql.py::test_the_collision_recheck_runs_against_a_stale_snapshot`）：
-    REPEATABLE READ 的一致读视图冻在第一句**触表**一致读上，`select 1` 这一类不碰任何表的读
-    **建不出视图**；而唯一键冲突的检查读的是**最新**索引记录、不看快照。合起来的后果是
-    「INSERT 撞 1062 → 用普通读复核」这套补偿形状，在视图早于对手建立时**必然**复核到空——
-    那一句「挡不住别人已经改完」在写侧补偿路径上的代价是 500 而不是可分支的 409/200
-    （`services/knowledge_bases/writes.py` 口径四；改不改属独立一格）。
-    **同族又一条，且它直接给本条的修法加了一枚写法前提**（2026-12-21 现量，
-    `tests/test_api_ops_metrics_mysql.py::test_the_snapshot_is_one_read_view_anchored_by_the_role_gate`）：
-    **锁定读不许经派生表**——`select … from (子查询) for update` 会按**本事务**的一致读视图物化那个
-    派生表、锁住的是那枚临时表而不是基表行，于是**静默拿到旧账**（平铺那一支照读到最新）。
-    「要读库里现在是什么就 `FOR UPDATE`」这句因此只对平铺形状成立。它与优化器计划绑定，
-    换库版本要重读而不是改断言。
+    内存值，**锁挡得住「别人同时改」，挡不住「别人已经改完」**。**两条同族库侧事实给本条加了前提**：
+    ① 一致读视图冻在第一句**触表**一致读上（`select 1` 建不出视图），而唯一键冲突的检查读的是**最新**
+    索引记录不看快照——于是「INSERT 撞 1062 → 用普通读复核」这套补偿形状在视图早于对手建立时
+    **必然**复核到空，本句在写侧补偿路径上的代价因此是 500 而不是可分支的 409/200；
+    ② **锁定读不许经派生表**——`select … from (子查询) for update` 会按本事务的一致读视图物化那个
+    派生表、锁住的是临时表而不是基表行，于是**静默拿到旧账**（平铺那一支照读到最新）。
+    **故本句只对平铺形状成立**，且它与优化器计划绑定，换库版本要重读而不是改断言。
+    两条的机制、两档对照与逐格读数在 `rules/http-entry.md`「运维快照读端一族」。
 
 16. 主体串只走 `acl/principals.py:principal_ref`，`acl_version` 与 `principals` 必须同批写入索引。
 
@@ -256,300 +252,27 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
     最近一次收口复扫的读数与分解在 `docs/progress/p7-round2.md`「步 F' 的读数」。
 
 ## 现状
-**当前轮：P8 第三轮（进行中，2026-12-20 开册）**，格 1~7 的主语是 **2026-12-20 版**路线图
-`resume/project-roadmap.md` 四·**任务 1**「把检索评测从『回归哨兵』升级成『分辨力表』」，
-**格 8 起主语换成任务 3，格 9 换成任务 2（开册即 RED），格 10 换成任务 4，格 11~20 回到任务 2，
-格 21 换成任务 5**
-（格 13 是格 12 的审查处置，不是新的一格任务；**格 16~20 是任务 2 的真栈半边与收口**，
-格 20 为该任务末格）
-（2026-12-21 用户裁定先收任务 3 再开任务 2，故本册格号是登记序
-而非任何一本任务的步骤序）。（它标题里的「阶段 1」与 `docs/progress/p8-round1.md` 标题里那个
-**不是同一个东西**，引用按「册名 + 格号」点。）
-格 1~7 交完任务 1 的实现步骤 1~7 与整轮收口：覆盖率字段与 `INCONCLUSIVE` 那一支（**它把 2026-12-19 那组
-「四指标全 1.0」当场判成无结论**——那是窗口盖过 56 行库容的算术，不是链路强）；消融四列与三枚旗标
-（`services/retrieval/pipeline.py:retrieve_staged` 让消融档与生产**共用同一个函数体**，
-`ask.py:build_text_query` 因此从私有升为公开）；语料 10 篇 / 56 块 → **51 篇 / 849 块** +
-16 道 staff 题逐题 `distractors`；第一组有分辨力的真读数（窗 50 / 覆盖 5.9%，恒等档与真重排档各一通，
-`--reranker bailian` 那通 recall 0.8698 → 0.9323）；**身份档从两档补到三档**（新增 `partial` =
-部分有权，`PARTIAL_IDENTITY = "clerk"` 只在探针侧，隐身住**世界**的 `SeededWorld.pair_groups`
-而不是标注的第二份真值源）。设计推理、判据读数与逐格被现量否证的句子在 `docs/progress/p8-round3.md`。
-**任务 1 的验收句今天兑现**（带日期、四列不全为 1.0、报告头写覆盖率、且覆盖三档而不是原要求的两档），
-**格 7（2026-12-21）交整轮收口**：真重排那一通补到三档（staff recall 0.9323 不变、`partial` 有证据 12 格、
-隐身合计 12 而 `漏回` 与 `收权丢` 全 0，`## 消融四列` 与 staff 段与补档前**逐字相同**——对拍用的是
-同一把 awk，不是「看着一样」）；覆盖率基线三通跑在隔离工作树上（**首通带 4 发 RED，那个 97% 不是
-基线**；交付树上的数是 `6769 passed / 31 skipped / 167 warnings / TOTAL 17555 · 399 · 98%`）；
-新落一枚读 markdown 的结构闸 `tests/test_progress_index.py`（4 发，把「开册即在索引落一行」从人记得
-改变成会红）。**同一格还交出一条真实的可复现性缺陷**：替身档那四发此前依赖 `uv run` 把根目录 `.env`
-注进子进程才绿——`Settings(_env_file=None)` 挡得住 dotenv，**挡不住 `uv run` 的环境注入**；修法是
-在替身世界写死一枚假凭据（`OFFLINE_STUB_KEY`），判据三通与两次误读（`cwd` 漂移、空转的 `env -u`）
-逐条在 `docs/progress/p8-round3.md` 格 7 §3。**任务 1 的档位从此只欠一格**：真 Milvus standalone
-从未覆盖分辨力表（前置是另一族四样齐，且它要验的恰是服务端过滤表达式）。
-口径在 `.claude/rules/evaluation.md`「三档身份是从蓝图表派生的」「第三档（`partial`）」
-与「替身档世界不读宿主凭据」三条。
+**当前轮：P8 第三轮（进行中，2026-12-20 开册）**，台账在 `docs/progress/p8-round3.md`。
+本段只写**怎么读那一册**，不写它写了什么——逐格交付清单、基线数、判据读数、以及每一格自带的
+「被现量否证的句子」都在台账里。抄进本文件就会静默变旧——理由见序言那条实测反例，此处不复述
+（复述本身就是一份会分叉的债：同一句话在两个地方，改一处忘一处）。
 
-**格 8（2026-12-21，任务 3）交 CI 与「他人可复现的绿」，连带四发提交**：ops 那一格整格
-**第一次进 git**（`feat:`）→ 兑掉它对自己许的两张测试空头（`test:`，含当场真跑的真 MySQL 档）
-→ 它自己的文档闭环（`docs:`）→ `.github/workflows/ci.yml`（`ci:`）。
-**CI 不新增任何门禁**，只把 `make lint` / `make type` / `make test` / `make frontend-build`
-四道既有门禁搬上 runner；真库那一族（21 枚 `tests/test_*_mysql.py`，判据
-`ls tests/test_*_mysql.py | wc -l`）按裁定走**定时 + 手动**而不在 PR 上阻断。
-**本格唯一的新东西是那枚常驻 `gate-teeth`**：注入三处各属一闸的漂移，逐处断「退出码
-**恰为 1** 且 `FAILED` 行点名那枚用例」——不是「非零」，因为收集错误也非零而那条路径上
-压根没跑到断言。它本机预演就抓到两处「计划里的假绿形状」：**锚点命中三次**（`docs/api.md`
-里那枚小节标题另有两处是散文里的小节名指针，故锚点必须带换行——门禁只把**行首** `### ` 当标题）
-与 **`drift && assert_red` 的短路**（注入失败时那一处既没注入也没跑而计数仍为 0，
-即「牙齿没咬到」与「咬住了」同形）；另有两枚反向对照证明牙齿档自己有牙齿
-（只改中文译名不改键名 → 那闸照绿，`probe` 必须返回非 0）。
-**一条方向与猜测相反的壳侧事实进了本格**：`$code，`（变量紧跟全角逗号）炸的是 **UTF-8 locale**
-而**不是** C/POSIX（bash 3.2.57 现量），于是牙齿档自己红在日志文案上、`set -u` 终止脚本、
-`git checkout --` 漏跑、树留在脏状态——**下一通的「通过」于是建立在一个不相干的原因上**。
-判据形状从此带上「每通前后各打一次 `git status --short`」。
-**同日这格自己那条「不 push」的未验项被处置掉**（`main` 上已有 push，于是有了首通 runner
-读数：run 在 `f219a73` 上 completed/success，`frontend` / `backend` / `gate-teeth` 三枚 green、
-`integration-mysql` 按设计 skipped；判据 `gh run list --workflow ci --limit 10` → 恰一行）。
-**它兑现的正是路线图那句「CI 上有一个可分享的绿链接」**，而它 green 的是 `main` 那棵树——
-本分支改动不在上面。**那句「14 份」是当天的数，今天已旧**：现量
-`git diff --name-only origin/main...HEAD -- src/ tests/ | wc -l` → **30**（两半 13 / 17），
-按规矩 24 它得带日期读——2026-12-21 为 14，2026-12-22 格 20 复量为 30。其余未验项逐条在册（**不写枚数**——本格刚把一枚划掉，
-写枚数就要为一次处置改一次；且没有任何闸读它）于 `docs/progress/p8-round3.md` 格 8 §4：
-美西镜像可达性、CI 空库首通 ≠ 本机有历史状态的 `kb_p7r3`（它今天**根本没跑**，是 skipped）、
-runner 的 bash 版本（首通只取结论层，未取日志）、本机无 `actionlint`、workflow 零闸读。
+格号与任务的对应只有一条规矩要记：**本册格号是登记序，不是任何一本任务的步骤序**——2026-12-21
+用户裁定先收任务 3 再开任务 2，于是格号与任务号交错。要按任务读，开台账按格标题里点名的任务走。
+两条易读错的形状：**格 13 是格 12 的审查处置，不是一格新任务**；格 16~20 是任务 2 的真栈半边与
+收口（格 20 为该任务末格，二十格已收口）。另注意本册标题里的「阶段 1」与
+`docs/progress/p8-round1.md` 标题里那个**不是同一个东西**，引用一律按**册名 + 格号**点。
 
-**格 9（2026-12-21，任务 2 开册）交的是 RED 而不是实现**（本提交**零 `src/`**，唯一改动文件
-`tests/test_agent_flow_server.py`）：把任务 2 立项那三格坏行为（agent 档不流式、不读历史、
-界面够不到）钉成会红的断言，并在**真栈**上量出那组带 SHA 的读数。代价是量到**那一档还有第五种
-前置**——「这条库上没有第二个常驻 worker」：`drain` 领到空队只说明**本 worker** 领不到，
-于是「链跑完了」与「链是我跑的」是两个事实，从此分头钉（`_EXPECTED_HOPS`）。
-`server_gate` 判不到第五样（它明写「判配了没有，不判连得上没有」，更没有「有没有对手」这一维），
-所以第五样今天只有一枚注释加一条断言、没有闸。另两条当场读数：对照表必须排在断言**之前**才拿得到
-取证（第二通两发正红在 assert 上，`sp.report` 一次都没打出来）；两档的分岔证据从**帧形**换成
-`chain` 与工具账——原锚那条「agent 恒零 delta」在接线前就有一半是假的。逐条在
-`docs/progress/p8-round3.md` 格 9 §3。
+各任务交付到哪一层，一句话记法（**展开的验收对账在台账，别把下面的词当读数用**）：任务 1 的
+分辨力表已整轮收口且验收兑现到替身级；任务 2 交完契约 + 替身 + 前端接线，其真栈半边自格 16 起有
+读数；任务 3 交 CI 与他人可复现的绿；任务 4 把进程级熔断器接进 HTTP 装配点；任务 5 给登录面落了
+进程内滑动窗。**所有未收口项统一在下一节「仍在后面」，不在本段**——本段只负责把你送到对的台账。
 
-**格 10（2026-12-21，任务 4）把进程级熔断器接进 HTTP 装配点**：`create_app` 从此装配一枚
-`CircuitBreaker`（与 `LLMClient` 同生命周期、**不挂 Session**、**不给注入位**），`api/chat.py`
-经 `_AgentTurn` 递给 `build_agent_nodes`，`api/ops.py` 第⑤区改读 `request.app.state.breaker`
-——**`create_app` 参数名集合一字未改**（原先那句「接它会撞参数名集合」的裁决因此换了绕法而不是被
-推翻）。路线图那句验收兑现到**替身级**：`tests/test_api_agent_breaker.py` 三发，判据是**网关计数**
-而不是响应帧或耗时（「第二发不发 RPC」与「整轮被短路」在帧上同形，只有两个计数分头涨分得开），
-加一发按桶生效、一发钉阈值来自 `Settings`。六通变异复验按格 8 那四条纪律跑（每通前后各打
-`git status --short`、锚点字面值抄进台账）。**本格真正的产出是四条接上之后才量得到的事实**：
-① `docs/api.md` 与 `api/ops.py` 那句「五区之间不是同一瞬间（作业正在被领走）」的理由**已被上一册
-格 8 的真库读数否证**而从未回写——`reads.py` 口径六改了、对外那两份没改（`test_api_docs.py`
-不拍散文），本格一并改口；② **`allow()` 在生产里零调用点**（判据 `grep -rn "\.allow(" src/` → 0），
-于是第⑤区那列 `probes_in_flight` **恒 0 且没有生产者**，半开并发不受 `half_open_max_probes`
-约束、失败窗口永不翻倍——这不是本格引入的缺陷，是本格把它的影响面**从一次性批量扩大到在线请求**；
-③ `llm/call.py` 口径 2 末尾那句「接了并发调用方时要重新权衡这一条」的触发条件**今天到点**
-（HTTP 进程就是并发调用方），本格登记而未裁决——改走 `allow()` 会把「已消耗而永不结算」的配额
-泄漏引进在线通路，且冷却一到会有一批请求同时捶同一个坏网关而不封顶；
-④ **改口那句「`false` 从此只留给直调不传」在写下的同一刻没有任何执行者**：接线把 HTTP 档从
-那一支的唯一读者改成恒传非 `None`，于是 `services/ops/reads.py` 里那一行**失去读者而六道闸全绿**
-——`make test` / `lint` / `type` / 变异复验都看不见「某个分支从此没人走」，只有闭环最后那通
-独占树上的 `--cov` 基线看得见（本批改动面五份 100%，唯一落进 missing 名单的就是那一行）。已补第 47 发
-`test_a_direct_caller_that_hands_over_no_breaker_gets_the_negative_fact` 把它关回去。
-口径在 `.claude/rules/model-access.md`「熔断器的生命期与三个方法」与
-`.claude/rules/http-entry.md` 第⑤区那三条；未验项逐条在册于 `docs/progress/p8-round3.md` 格 10 §4。
+前两册**不是当前轮**，但册内各有遗留未勾项：P8 第二轮 `docs/progress/p8-round2.md`
+（进行中，遗留未勾项在册，主语是旧版路线图阶段 2）、P8 第一轮 `docs/progress/p8-round1.md`
+（进行中，遗留未勾项在册；阶段 1 那两组带日期的真读数另抄在 `README.md`
+「阶段 1 的两组带日期真读数」一节，本体住台账）。已完成轮次索引在 `docs/progress.md`。
 
-**格 11~15（2026-12-21~22，任务 2）交的是「契约 + 替身 + 前端接线」这一半，一条真栈读数都没有**：
-格 11 把三条钉住坏行为的锚翻向（`meta` 帧因此从四键长成五键，代价是量到**`meta` 的键集全仓没有任何闸在守**）；
-格 12 把档位切到界面上（元信息格读**服务端回的 `chain`** 而不是客户端选的 `mode`），代价是量到
-「一枚正则少一个量词，整族静默读出空集」；格 13 是它的审查处置，根因是一条读法错误——
-**读到的是「没有用例覆盖」而写下的是「契约允许的形状」**；格 14 给首字探针开 `--mode` 与工具跳数
-（§9 的分档量具，交的是尺子而不是读数）；**格 15（2026-12-22）让替身层真的演流式**——
-`sse/chatStream.ts` 多出一枚**流式缝**（`setDevStreamFetch`，调用点是**一次 `??` 而不是分支**），
-新份 `dev/streamFixtures.ts` 交回的是一枚真 `Response`，于是界面那四支判定（首字前的 `!response.ok`、
-`body === null`、逐 chunk 读、`abort`）在离线世界与真网络上跑**同一批代码**，线格式逐字镜像
-`api/stream.py:encode_sse`；`error` 帧与 `ping` 仍**不演**，由 `declareDevGap` 出声（**射程而不是缺陷清单**）。
-**执行级那一半不在任何门禁里**：`frontend/scripts/selfcheck-stream-stub.ts` 是一份手工跑的 node 复核件
-（esbuild 打包后直驱生产 `streamChat`；20 项全绿，八枚变异里**两枚首跑没有牙齿**），
-既不在 `make test` 也不在 CI，且不在 `tsconfig.app.json` 的 include 里——所以「替身字节能被读回」
-今天是**跑过的人才知道**的事实，不是绿灯事实；为什么不塞进默认门禁写在格 15 与那份文件的头注
-（CI 的 backend job 不装前端依赖，而这一族既有纪律是「node 不在场就是红不是跳」）。
-口径回填在 `.claude/rules/web.md`「替身层演的是哪几种档位」一节。
-**§8「agent 档逐块到达」从此在替身层有载体，而它的验收句要的是真栈**；§9 仍是「有尺子、没人跑」，
-前置是 Docker 放行与真栈授权（8010 演示栈自 2026-12-21 起由用户保留，本批未动任何容器）。
-逐格读数与被现量否证的句子在 `docs/progress/p8-round3.md` 格 11~15。
-
-**格 16（2026-12-22，任务 2 的真栈半边）把 格 9 那组 RED 锚复跑成 `7 passed in 27.11s`**
-（隔离栈 `kbp8w*`：真 MySQL 8.4 + 真 RustFS + 真 Milvus standalone + 真百炼；树锚 `3934c8b`
-含未提交改动，四通逐条在册）——**零 `src/` 改动，改的只有判据**。代价是量到**第 7 格漏了自家
-第 5 格的口径**：`names.count("delta") >= 1` 被无条件套到三发上，而其中一发是拒答（口径在三处一致，
-见规矩 24 那条同族）。修法是按 `refusal_reason` **分派**而不是点名 `cold`——点名会让它哪天不拒答了
-就静默放行。同通另三条：① **两档的分岔第一次有真栈读数**（续发 1 跳 / 5 引用 / 含锚点词，冷发 0 跳 /
-0 引用 / 落 `no_relevant_sources`），**但它仍不进断言**（差额同时可由「模型多调了几次 `kb_search`」
-解释，替身级那边模型是脚本、已有锚）；② **格 15 那句「§9 仍是『有尺子、没人跑』」今天改口**——
-不再是「没人跑」，而是**前置断了**：同日下午 embedding 那一族名字被账号侧挡（`qwen3.7-text-embedding`
-与 `-flash` 同一句 400 账单状态词，而 `text-embedding-v3` 通、生成通路退 0 ⇒ 判成**这一族名字的
-计费/开通状态**，不是 key 失效也不是路由坏），格 17（§9 分档 TTFB）与格 18（真浏览器）因此卡在
-**用户动作**上，登记为未验而不是已缓解；③ **共用件 `sp.wipe` 只清库不清桶，而「删了」能假成功**
-（非递归列举回的是前缀条目，对前缀调 `remove_object` 静默通过）——进规矩 12 的第三种载体。
-`_EXPECTED_HOPS`（格 9 立的第五样前置）的牙齿**仍未量到**：两通都 error 在 setup，没跑到那条锚。
-
-**格 17~19（2026-12-22，任务 2 收口的前三格）交的是读数而不是实现**（三格合计零 `src/` 改动，
-唯一代码改动是 `frontend/scripts/selfcheck-stream-stub.ts` 的第 8 节）：
-**格 17** 第一次跑 `probe_first_token --mode fixed --mode agent`（探针自起服务 `--port 0`，
-UTC 03:59:01–03:59:36，退 0）——§9 从此有带日期对照：**首字 TTFB 中位 fixed 1.610s / agent 2.417s
-（差 +0.807s）而生成段持平（0.290s / 0.305s）**，慢的那一截整段落在首字之前且对得上多出的那一跳工具
-（0 跳 vs 1 跳，逐发恒定）；所以 §9 那句「不劣于」只能按**分解**说，不能按墙钟说，也不能反过来判
-「劣于」——单问 n=6 分得开延迟而分不开质量。代价是上一条那句时态错误被现量否证（见「仍在后面」）。
-**格 18** 把 §8 拍到真浏览器上（Playwright 全局件 + 当前树自起同源服务 8020 + 演示世界容器，
-UTC 04:02:05–04:05:46，六发零 console error）：**「agent 档逐块到达」第一次有执行级读数**
-（正文长度增长取值数 agent 35/6、fixed 46/8），两档分岔在**时刻与元信息格**而不是帧形；
-代价是量到**元信息格画着一枚已丢精度的整数**——`acl_version` 是非负 int64 而 `frameParser.ts`
-声明 `number`、`AnswerDoneBlock.vue` 直接画，屏幕值 `1011776668731441800` 比
-`Number.MAX_SAFE_INTEGER` 大两个数量级（机制已复现，服务端原值未取，故只登记「不精确」不写「差几」）；
-另两条是量具自己先写歪的（等 `.answer__meta` 当退出、全局 `querySelector` 取到上一发回合），
-凑成 `rules/web.md` 该族的**第四、五枚**——**注意编号口径**：那节小节名的「三枚」只数 DOM 本身，
-这两枚是**量具的坏法**不是 DOM 事实，不并入同一序列（初稿写成「第五、六枚」是把它当成了续号）。
-**格 19** 给「认不出的 `chain` 原样显示」补上第一枚
-执行级载体（手工件第 8 节六发，26 项全绿 + 两道变异各抓到 2 发 / 1 发），代价是**本格自己写下的
-立项主张是假话**：「缺终帧会被界面演成答完了」——`frameParser.ts:finish` 早已抛
-`SseStreamViolation` 而 `streamChat` 把它收成 `stream_protocol_error`（正文与 alert 并列不互撤），
-于是据此写好的 `chatStream.ts` 修复**结构上不可达**并当场撤销；这是本册「拿证据缺口填一个肯定句」
-那一族的第三次（前两次：把已量到写成主张、把「没有用例覆盖」写成「契约允许的形状」），
-处方从此带一条硬判据：**写「静默」之前必须先跑一遍那条通路，读源码不算**。
-口径在 `.claude/rules/web.md`「替身层演的是哪几种档位」与 `.claude/rules/model-access.md`
-「同一族名字会在账号侧被单独关掉」两条；逐格读数与未验项在 `docs/progress/p8-round3.md` 格 17~19。
-
-**格 20（2026-12-22，任务 2 收口格）零 `src/`，交的是基线读数与一条流程事实**：
-`make test-cov` 跑在**独占 worktree**（`5d773ac` 快照，无 `.env` / 无 `.venv` / 无前端依赖）上
-→ **`6919 passed / 32 skipped / 191 warnings / TOTAL 17960 stmts · 402 miss · 98%`，退 0**，
-`322.55s`（**秒数不是常数**，规矩 24）。与格 10 那通同口径（带 `--cov`、全库）可对账：
-passed +83（**读数差不是归因**）、skipped 与 warnings 逐字不变、miss +2。它**关掉了格 10 留的那笔账**
-（`services/ops/reads.py` 从 1 miss 回到 188/0，那句「miss 回落仍属预测」今天不再是预测），
-并照出**一条新债**：`llm/toolcall.py` 里 `history_messages` 的两枚空白轮守卫**零用例执行者**
-（判据 `grep -rn "history_messages" tests/` → 0）——它是格 10「有读者的行失去读者」的反向版本，
-**登记不补**，因为补它要先裁「历史里的空白轮该拒答还是该丢弃」。**同族另一件要分开的**：
-`api/chat.py` 首帧循环里那三行是**注释自证无生产者的防守支（射程）**，与上面那条**债**不许并成一格。
-**本格最硬的一条在方法侧**：格 10 那通只抄了 `TOTAL 17794 · 400` 两列数，于是本通的 `+2 miss`
-**在两通之间不可从相减得出**——基线通要么把逐文件 miss 名单一起抄进台账，要么明写「下一通只能比
-TOTAL」，已回填 `kb-round-closure` 的收尾顺序第 1 步。**而本格当场复刻了自己批评的那件事**
-（逐文件表初稿只落在 `/tmp`，仓里一个字没有），且**赔了一次真实事故**：
-`cd` 进 worktree 之后 **Bash 的工作目录跨调用延续**，此后所有相对路径写入落在那棵树上，
-`git worktree remove --force` 连格 20 台账、`CLAUDE.md` 段落、索引行、roadmap 行一起删了——
-**而当时写在 §0 的「跑前跑后 `git status --short` 都为空」里的「跑后」从未执行**（跑前为空成立，
-那 4 份是我自己的误写，故基线未被污染，因为误写发生在 pytest 结束之后）。处方：**独占 worktree
-里只跑测量、写入一律绝对路径；「跑前跑后各打一次 status」要落成同一通内的两条命令，不能靠记忆**。
-逐条在册于 `docs/progress/p8-round3.md` 格 20 §5。**任务 2 二十格到此收口**（格 20 §7 是按路线图
-标号的逐条对账）：§11 那句「什么请求该走 agent、判据是什么」**今天仍零实现**——那是一格产品判断，
-不是漏接的线。**而 §7 的对账新量出一条前二十格谁都没登记的欠账**：agent 链有预算摘除
-（`services/agent/nodes.py:decide` 超预算时调 `shrink_history`），但它交回的降级码是
-`tool_output_truncated` 而**不是** `history_dropped`（判据 `grep -rn "HISTORY_DROPPED" src/kb` →
-三处：枚举定义、`services/generation/complete.py` 那唯一发射点、`prompt.py` 一句注释；
-agent 通路零发射），于是「摘了一轮决策历史」
-与「某次工具载荷被裁短」在 `degraded_codes` 上同形，而两者指向**不同旋钮**——这正是任务 2 §3
-第 2 步那句「不能顶码」要挡的形状（规矩 10）。**且它已被一枚绿灯钉成规格**
-（`tests/test_agent_history.py::test_shrinking_says_truncated_only_when_it_actually_removed`）。
-登记不修：修它要动对外码集 + `docs/api.md` 降级码表 + 那枚反向断言，属独立一格的裁决。
-
-**格 21（2026-12-22，任务 5）把「限流零机制」改写成「有机制而射程有限」**：新落
-`src/kb/core/rate_limit.py`（进程内滑动窗：`RateLimitPolicy` / `RateLimitVerdict` 两枚冻结值对象 +
-注入时钟 + 有界桶表），`main.py` 把它装配成 `app.state.login_rate_limits`——**又一枚进程把手而不是
-注入缝**（`tests/test_api_wiring.py` 钉住 `create_app` 的参数名集合，此格一字未改），且**不是中间件**
-（限流的条件是「这一枚端点付 0.074s CPU」，按路径前缀判条件等于把业务事实搬进传输层）。
-`api/auth.py` 在 scrypt **之前**调它，次序 422 → 429 → 401 由**数 `verify_password` 的调用次数**钉住
-而不是数状态码（429 与 401 都零 scrypt，只有计数器分得开「没付哈希」与「哈希白付了」）。
-零迁移、零新依赖、三枚新 `Settings` 字段（默认 60s / 10 发 / 2048 键）；`RateLimitedError`（429
-`rate_limited`）从「已定义而 `src/` 零 raise 站点」变成有发射点。**名字撞车是一格真风险**：
-`FailureKind.RATE_LIMITED` 判的是**别人**限我们、`RateLimitedError` 是我方限别人，两者 value 同为
-`rate_limited` 而方向相反，故落一枚 AST 锚钉「`core/rate_limit.py` 不 import 任何路径含 `llm` 的模块」
-（`tests/test_api_auth.py::test_the_limiter_lives_outside_the_upstream_failure_control_module`）。
-**三条逃逸段登记为射程而不是缺陷**：桶数到上界就**淘汰最久没出现的键**（失败开），所以刻意轮换用户名
-的攻击者能绕开按 principal 的限流；状态每副本各一份；重启清空。那句「界面与进程不得直接暴露公网」
-**没有撤销而是换了分工**——从唯一兜法降为第二层兜法（`api/identity.py:warn_identity_source` 与
-`docs/api.md`「身份来源」同步改口，路线图那条验收因此兑现到替身级）。键的归一化住在**调用方**
-`api/auth.py:_principal_key` 而不在机制里（机制按字节精确分桶；真库侧 `utf8mb4_0900_ai_ci` 折叠大小写
-与重音而**NO PAD 不折叠尾随空格**，所以 `strip()` 是承重的）。**本格最硬的一条在观察面**：
-`attempts()` 与 `tracked_principals()` 在 `src/` **零调用点**（判据
-`grep -rnE "\.(attempts|tracked_principals)\(" src/` → 0），于是「谁被拦了几发」今天只活在日志里，
-`GET /v1/ops/metrics` 没有一格读它——它与格 10 那列 `probes_in_flight` 是**方向相反的一对**
-（那枚有字段无写者，这枚有面无人读），登记不补。覆盖率基线跑在**独占工作树**（`eb47173`，无 `.env` /
-无 `.venv` / 无前端依赖）→ **`1 failed / 6944 passed / 32 skipped / 189 warnings / TOTAL 18049 ·
-403 miss · 98%`，`332.23s`**（那一发 failed 是 `test_env_example.py` 的模板对拍，属规矩 22 的
-**用户动作**而非待修代码——**该等待已于同日 2026-12-22 结束**，模板现含 `LOGIN_RATE_*` 三行，
-那一档单独跑 `43 passed`，全库重跑读数在格 21 §7）；本格照格 20 的处方抄了逐文件 miss 名单，与格 20 的 `TOTAL 17960 · 402`
-可对账为 `+89 语句 / +1 miss`，而本通新模块那一格恰是 1 miss——**这只是同数不是归因**（上一通没抄
-逐文件名单，减不出落点）。那 1 miss 落在 `_write` 的清空支，**它经公开面不可达**（两个调用点都在
-`max_attempts >= 1` 之后），是「无生产者的防守支」而不是漏测，docstring 已当场写明。
-口径 canonical 在 `.claude/rules/auth-roster.md`「限流落在登录面」一节；12 通变异复验（逐通红发数、
-M7 因「一次改两件事」不可归因而拆成 M7b/M7c）与被现量否证的两句自陈（「三步各有一发」、「少了 t=11
-两实现同形」）在 `docs/progress/p8-round3.md` 格 21。
-
-**上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
-格 1 交工具尝试段的失败控制
-（新模块 `llm/tool_attempt.py` + `policy.KindedFailureError` 基类 + `ToolTimeoutError` 借既有 kind），
-格 2 把它接进链路（`reflow.py` 的第五道「墙钟」闸 + `GenerationCode.TOOL_TIMED_OUT` 折码 +
-`nodes.py:AgentNodes.attempt_budget` + `core/config.py` 的 `agent_tool_timeout_seconds` +
-`api/chat.py` 的装配）。设计推理、判据读数与被现量否证的句子在 `docs/progress/p8-round2.md`。
-**路线图那句验收（工具级超时先于 `agent_total_budget_seconds` 触发）今天到替身级**——两发新锚在
-`tests/test_agent_nodes.py`，四样前置齐备的真上游那一档仍零覆盖，见下「仍在后面」。
-**格 2 新增了一枚 `Settings` 字段**，`tests/test_env_example.py` 的模板对拍当场红过一发（规矩 22：模板对我
-禁写，等的是用户跑 `make env-example`，不是待修代码）；**该等待已于 2026-12-19 结束**，模板现含
-`AGENT_TOOL_TIMEOUT_SECONDS=30.0` 一行，那一档单独跑 43 passed。
-**格 3（2026-12-20）交阶段 2 第 5 项「MCP 最小真通路」**：新建 `src/kb/services/mcp/`（stdio 传输层——
-真 stdio 会话、握手、发现、同步封套、协作式超时与滞留；`mcp` 与 `langchain-mcp-adapters` 第一次被
-`src/` 真 import，此前全仓零命中）+ 真 `FastMCP` 子进程对手件 `tests/mcp_demo_child.py` +
-**38 格跑在默认门禁里**的 `tests/test_mcp_stdio.py`，`mcp` 由传递依赖升为直接主依赖。
-**它只到进程级且 `src/` 侧零生产调用方**——路线图那句从此有读数，而「半件」的判定不变（四样仍零实现：
-鉴权、`tools/list_changed`、`streamable_http`、任何非本仓自写的 server），逐条在册于下。
-**格 4（2026-12-20，回填件）与格 5（同日，A/B 两格）交阶段 2 第 6 项「`audit_log` 读端 + 工具轨迹可见性」**：
-`services/audit/reads.py` 两枚只读 + `api/audit.py` 两枚端点（**「读端不设角色闸」那条规矩的
-第一个反例**，且放行进的是新立的 `_AUDIT_READER_ROLES` 而不是管理面集合）+ `features/audit/`
-七枚视图与编排（**入口的可见性从此是一枚档位而不是一枚布尔**——后端有两个互不包含的放行集）。
-**代码两半齐，而界面验收仍只到替身级**：对拍闸那一族全是「读源码文本」型、不执行替身，
-真浏览器与真栈那一档未跑（**后端那一半另有读数**，见下一段的格 6）；
-**问答面至今没有通向轨迹页的入口**（消息行不带 `request_id`），
-所以「工具轨迹可见性」只兑现了从审计账进那一半。设计推理与被现量否证的八句在 `docs/progress/p8-round2.md`。
-**格 6（同日）把该读端在真 MySQL 上跑通**（`tests/test_api_audit_mysql.py`，**零 `src/` 行为改动**，
-只有 `reads.py` 三处 docstring 回填）：交出的第一条是**那笔大小写折叠的欠账已量到且比立项那句更宽**
-（折叠也打在 `action` 过滤器上，两笔只差大小写的请求确实并成一条轨迹，而读侧刻意不挡），
-另三条是立项没料到的方向——`utf8mb4_0900_ai_ci` 是 **NO PAD**（尾随空格不折叠，故口径五在真库上
-成立的理由换了）、角色闸读的 `user.role` 是**真 ENUM**（本表无 ENUM ≠ 本档无可证）、
-两条 `EXPLAIN` **否证了口径二原先预测的主键倒扫**。设计推理与被现量否证的九句在 `docs/progress/p8-round2.md` 格 6。
-**格 7（同日）交 README 的演示资产**（`docs/demo/` 十一张真截图 + 一段 25.44s 录屏 + 一条真 curl 答案流，
-`README.md` 的 `## 演示` 排在 `## 目录` **之前**——用户裁定；录屏另有一发 B 站内嵌链接，
-**仓内 mp4 是正本、站外那份不受任何闸保护**）：拍的是真浏览器 + 真服务端 + 真 MySQL 8.4 +
-真 Milvus standalone + 真百炼（8010 / 租户 `p8web` / 知识库 14），**零 `src/` 与 `tests/` 改动**，
-唯一一处代码改动是 `ChatPage.vue` 的两枚假话句（「本界面没有历史读端」——就在侧栏有「历史会话」那一面的同时，
-它自 2026-12-18 起为假，而四道前端闸全绿）。另交三条读数：`audit_log` **只有两族写者**（固定管线问答零行，
-故审计账不等于问答账）、agent 档那一发**零 `delta` 帧**（整段答案只在 `done`），
-以及两条写给下一次 e2e 的 DOM 事实（antd 两字中文按钮标签**插空格**、`.answer__markdown` **只在落定后挂载**
-故等它 = 拍不到中间态）。设计推理与被现量否证的句子逐条在 `docs/progress/p8-round2.md` 格 7 §4
-（其中一枚是**图注按代码写、不按像素写**：五格与实拍不符，含授权那一格拍的是**空账面**；
-另两枚收在「只能靠访问外部页面拿的读数在本仓不可复现」与「嵌什么要先问在哪个平台上被读」）。
-**格 8（2026-12-21，回填件）交阶段 3 第 9 项的读端那一半**（`GET /v1/ops/metrics`：把八张账目表聚合成
-五区只读快照；第七枚角色闸 `require_ops_reader` 与 `_OPS_READER_ROLES`——**第一次有两枚集合成员相同
-而常量分开**；`llm/breaker.py` 的 `snapshot()` 走 `_view` 不走 `allow()`，故一次页面刷新不烧半开探测额度）：
-**代码 2026-12-20 就写完了，却从未进过 git**（`src/kb/api/ops.py` 与 `src/kb/services/ops/` 是 untracked，
-而 `docs/api.md` 的端点小节与两枚机器闸同步早已写下），且它对自己许了**两张空头支票**——
-两处 docstring 与 `docs/api.md` 一行按名字指的测试文件当时**根本不存在**（全仓没有一枚闸枚举 `tests/`
-下的文件名，判据 `grep -rEn "rglob|glob\(" tests/*.py`）。本格交测试半边
-（`tests/test_api_ops_metrics.py` 45 发、`tests/test_llm_breaker.py` 11 → 16 发、
-`tests/test_api_ops_metrics_mysql.py` 真 MySQL 8.4 八发跑在主栈 scratch 库 `kb_p7r3`，
-**不建库不删库**、主库 `kb` 复核仍停 `0001_initial`）与文档闭环，并交出四条**只在真库上量得到**的读数：
-一次快照其实**是同一个读视图**（锚在角色闸那条窄读，故 `reads.py` 口径六「五区之间可能不闭合」被否证）、
-**锁定读不许经派生表**（经它拿回旧账且零报错——进规矩 15 的写法前提）、
-ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
-（`utf8mb4_0900_ai_ci`——别按「ENUM 走数值序」判它，与规矩 11 那条 `column_default` 同族而方向相反）、
-以及**分组也吃大小写折叠**（放宽格 6 那句「折叠只打在等值过滤器上」）。两格合起来说的是同一件事：
-**折叠打在列的排序规则上**，与连接那枚恰好同名，所以「连接是 utf8mb4」不构成豁免；
-后果是「两种写法各占一行」的界面预期在真库上不成立。
-第⑤区**当时**经 HTTP 恒 `instrumented is False`（当时的裁决不是漏接：接它会撞
-`tests/test_api_wiring.py` 钉住的参数名集合）——**这一句 2026-12-21 起要按下一段改口**：
-绕法换成了读 `app.state.breaker` 而不是加参数位，故经 HTTP 恒 `true`。
-**前端至今没有运维页**，八面那句不覆盖它。
-设计推理与被现量否证的句子逐条在 `docs/progress/p8-round2.md` 格 8（**第一句是路线图自己**：
-「ops 那格当前把工作树弄红了」——按当下的树不成立（复跑同一文件 14 passed），**而它缺的不是真假而是
-锚点**：那通读数没记自己跑在哪棵树上，故今天既不可复现也无从判断它当时红在哪三发。
-口径进了规矩 24 最后一段，本格不复述）。
-**再上一册 P8 第一轮（进行中，册内仍有未勾项）**，2026-12-17 由 P7 第二轮步 F' 开册，同日步 A 交付知识库读写通路的
-后端那一半、步 A-4 交付 `GET /v1/whoami` 的两格展示事实，2026-12-18 交付问答历史的读端与界面
-（`GET /v1/qa-sessions` 两枚 + `features/qa/` 四枚视图与编排），同日把这两枚读端在真 MySQL 上跑通，
-2026-12-19 把知识库建档那一族十发也在真 MySQL 上跑通（零 `src/` 改动，交出一条进规矩 15 的库侧事实）；**同日交付路线图阶段 1 的三格**：agent 图接进 HTTP 问答（生产装配点在 `services/agent/` 一侧，CLI 与 HTTP 两个入口共用）、真嵌入 + 真语料的第一组检索数字（探针 `tools/probe_retrieval_baseline.py`，报告只落 stdout）、agent 链的真环境档两族（`tests/test_api_agent_mysql.py` 换真库、`tests/test_agent_flow_server.py` 四样齐真栈六发并与固定管线对跑），收尾是同一天的文档闭环与全库基线两通。**那两组带日期的数字抄在 `README.md`「阶段 1 的两组带日期真读数」一节，本体住台账**。
-**逐格交付清单、基线数、判据读数、
-本步自己写下又被现量否证的假话，第一轮在 `docs/progress/p8-round1.md`、第二轮在
-`docs/progress/p8-round2.md`**；已完成轮次索引在
-`docs/progress.md`（P1→P5、P6 五轮、P7 第二轮 A'-1…F' 十四格 + 文档闭环）。
 **别在本文件找基线数**：它没有闸读，会静默变旧，现量请按 `kb-verification`。
 
 已定的框架裁定：P8 的 web 用 **Vue + Ant Design Vue**，部署是**同源 + 同进程挂 `StaticFiles`**
@@ -734,6 +457,21 @@ ENUM 列的 `information_schema.columns.collation_name` **非 NULL**
   tracked 证据在 `docs/progress/p8-round3.md` 格 7 §2；同族第一次现量到「`git ls-files | grep` 对非 ASCII
   路径是假阴性」——`core.quotepath` 会把它转义掉，加 `-c core.quotepath=false`）。
 - **死锁整族只写判据未量交错**——**别读成「死锁已排除」**。
+- **agent 链的降级码不许顶替**（P8 第三轮 格 20 §7 现量，登记不修）：agent 链有预算摘除
+  （`services/agent/nodes.py:decide` 超预算时调 `shrink_history`），但它交回的码是
+  `tool_output_truncated` 而**不是** `history_dropped`（判据 `grep -rn "HISTORY_DROPPED" src/kb` →
+  三处：枚举定义、`services/generation/complete.py` 那唯一发射点、`prompt.py` 一句注释；agent 通路
+  零发射）。于是「摘了一轮决策历史」与「某次工具载荷被裁短」在 `degraded_codes` 上**同形**，而两者
+  指向不同旋钮——这正是任务 2 §3 第 2 步「不能顶码」要挡的形状（规矩 10）。**且它已被一枚绿灯钉成
+  规格**（`tests/test_agent_history.py::test_shrinking_says_truncated_only_when_it_actually_removed`），
+  所以改它不是改实现而是改规格。修它要动对外码集 + `docs/api.md` 降级码表 + 那枚反向断言，属独立一格。
+- **历史里的空白轮：该拒答还是该丢弃，是一格未裁的前置**（同批现量，登记不补）：
+  `llm/toolcall.py` 里 `history_messages` 的两枚空白轮守卫**零用例执行者**（判据
+  `grep -rn "history_messages" tests/` → 0）。它与格 10「有读者的行失去读者」是**方向相反**的一对：
+  那是有代码没人走，这是有分支没判定。补测试要先裁「历史里的空白轮该拒答还是该丢弃」，
+  而那一裁没做——所以它不是漏测，是未裁。
+- **「什么请求该走 agent、判据是什么」至今零实现**（任务 2 §11 收口对账现量）：这不是漏接的线，
+  是**一格产品判断**——别在补接线时顺手造一个判据，那要用户裁定。
 
 容器在册：主栈 `kb-mysql` 现有四枚业务库 `kb`（停在 `0001_initial`）/ `kb_p7r2` /
 `kb_p7r3` / `kb_p7r4`。**库与 head 的差距只写版本号、不写「落后 N 枚」**：head 现量
