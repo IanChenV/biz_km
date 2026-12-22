@@ -36,7 +36,8 @@ paths:
 1. **接线**：`npx vite build --sourcemap` 后读 `dist/assets/*.js.map` 的 `sources`（相对 `dist/assets/`，
    即 `../../src/...`，按 `startswith("../src/")` 抽会得到恒 0 的假读数），
    取「磁盘自有 `.ts`/`.vue` 模块」与「产物自有模块」的**双向差集**。不在产物里又不是刻意的，就是没接线。
-   差集里应当**只剩** `api/search.ts`（零消费方，在册）、`dev/` 四枚（刻意被摇掉，见下）、
+   差集里应当**只剩** `api/search.ts`（零消费方，在册）、`dev/` 全部模块（2026-12-22 现量五枚，
+   刻意被摇掉，见下；枚数按 `ls frontend/src/dev/*.ts | wc -l` 现量，别抄这一句）、
    以及 `env.d.ts`（环境声明文件，结构上不可能进图，**不是**未接线）。
 2. **组件登记**：抽 `components.d.ts` 的 `^    A\w+:` 与 `frontend/src/**/*.vue` 里的 `<a-[a-z-]+`，
    归一是「`A` 前缀 + 各段首字母大写」（`a-typography-text` → `ATypographyText`）后取双向差。
@@ -214,20 +215,20 @@ PY
      `ROSTER_DROPDOWN_PAGE_SIZE`）——界面写死一个数，就随 `.env` 与迁移漂，漂了以后是
      「本地放行、服务端 422」，而 422 在界面上读起来像用户填错了。
   2. **替身层（`dev/`）必须抄**：它要在离线时演出后端那发 422，不抄就只会放行。
-     但**今天这些副本一枚闸都没有**——四道对拍闸拍键集与调用点字面量，**不拍数字**。
+     但**今天这些副本一枚闸都没有**——五道对拍闸拍键集与调用点字面量，**不拍数字**。
      现量与判据：`grep -n "^const AUDIT_" frontend/src/dev/fixtures.ts` → 四枚（两枚页大小、
      两枚串长，而**两枚 64 同数不同源**：过滤器那枚 import 自 `db/models/audit.py` 的列宽，
      路径坐标那枚 import 自 `services/agent/context.py` 的关联串上界，列宽一改就分家）。
      同族一条**既有**不同形：`grep -n "Math.max(1, Math.min" frontend/src/dev/fixtures.ts` → 四处
      handler 把 `page_size` **夹取**，而真后端八处 `page_size` 声明
      （`grep -rn "page_size: Annotated" src/kb/api/*.py`）**全部**是 `Query(ge=1, le=…)`。
-     今天界面发出的值都在界内所以无现实危害，藏的是下一次；四道闸不执行替身，**没有一道能读到它**。
+     今天界面发出的值都在界内所以无现实危害，藏的是下一次；五道闸不执行替身，**没有一道能读到它**。
   3. **`api/` 里那枚「默认请求量」可以整枚省掉**：它是「不带 `pageSize` 时发几」而不是任何服务端
      约束，抄它只是把一处惯性变成第二份数（现量 `grep -rn "^const QA_PAGE_SIZE\|^const AUDIT_PAGE_SIZE" frontend/src/api/` → 两枚皆 100）。
 
 ## 真浏览器脚本会先撞上的三枚 DOM 事实
 
-2026-12-20 拍 `docs/demo/` 那批资产时现量，三枚都是**四道读源码文本的闸永远读不到**的形状
+2026-12-20 拍 `docs/demo/` 那批资产时现量，三枚都是**读源码文本那一族闸永远读不到**的形状
 （它们不判红、不判绿，只让脚本静默等不到），所以写给下一次写 e2e / 演示 / 截图脚本的人。
 
 1. **antd-vue 在「两字」中文按钮标签里插一个空格**：DOM 实测 `<span>发 送</span>`、`登 录`、`刷 新`、
@@ -281,10 +282,12 @@ naive UTC 被正确渲染成本地时刻——**别把它当 bug 修**，判据�
 - **CSRF 令牌走 `localStorage` 是「绕开」不是「修好」**：根因是「登录响应是唯一的令牌下发点」，
   属 B 组在册债。代价是新暴露面——一枚长期躺在 XSS 可读区的凭据。拿不到令牌时登出**降级**为
   「清本机态 + 跳 `/login`」，文案必须写「服务端会话未撤销，将随 TTL 失效」，**不许显示「已登出」**。
-- 四道对拍闸（`tests/test_frontend_contract.py` 枚举镜像 / `tests/test_frontend_stub_contract.py` 键集 /
-  `tests/test_frontend_stub_values.py` 回执值域 / `tests/test_frontend_values_contract.py` **调用点字面量**）
+- 五道对拍闸（`tests/test_frontend_contract.py` 枚举镜像 / `tests/test_frontend_stub_contract.py` 键集 /
+  `tests/test_frontend_stub_values.py` 回执值域 / `tests/test_frontend_values_contract.py` **调用点字面量** /
+  `tests/test_frontend_stream_stub.py` 流式替身的帧键集与线格式）
   **全部是「读源码文本」型**：不执行替身、不起浏览器。键序、大小写、嵌套层级这类合法但漂的形状
-  读不出来——这是它们的共同天花板。
+  读不出来——这是它们的共同天花板。执行级那一半今天有载体而**不在门禁里**（见下「替身层演的是哪几种
+  档位」末条的手工件），所以「替身字节能被读回」这句话今天仍是**跑过的人才知道**的事实。
 - 第四道补的是一个**TS 结构上看不见**的家族：`shared/labels.ts` 的译名表声明成
   `Readonly<Record<string, string>>` 而不是 `Record<JobStatus, string>`，于是**没有穷尽性检查**——
   少一档、多一档、键名打错一个字母，`vue-tsc` 与 `vite build` 双双绿，而 `render()` 的宽进兜底
@@ -300,16 +303,37 @@ naive UTC 被正确渲染成本地时刻——**别把它当 bug 修**，判据�
   配套 `test_the_html_comment_strip_keeps_real_sites_and_drops_prose` 给剥除式自己一次正负对照——
   否则「判据 3 期望零在场」这一发会因过剥而静默空转。代价一并登记：注释里留一段被禁 API 名
   不再被这一族抓到，那是死代码而不是漏洞。
-- **替身层不演流式档位**（2026-12-22 现量，不是假设）：`dev/bypass.ts` 明写流式问答不走替身缝，
-  而 `streamChat` 全仓唯一调用点在 `features/chat/useChatRun.ts`。后果是离线世界里切到 `agent`
-  那一发照旧**放行进真 fetch**，所以「离线 demo 能演 agent 档」这句不成立——
-  别把档位切换当成替身层新增的可演面。
+### 替身层演的是哪几种档位（流式那一发 2026-12-22 起有了替身）
+
+- **两枚缝而不是一枚**：`api/client.ts:setDevSeam` 交换的是**一次读满的** `{status, envelope}`，
+  `sse/chatStream.ts:setDevStreamFetch` 交换的是**一条还在写的字节流**。刻意不合并——合成一个
+  `respond()` 就得给「半开」造一个假形状。装两枚的地方仍是唯一一处（`dev/bypass.ts`），
+  看守它的是 `tests/test_frontend_dev_seam.py` 的 `_SINGLE_CALL_ACTIONS`（按调用判、先剥注释）。
+- **流式替身演什么**（`dev/streamFixtures.ts`）：两档都逐块发 `delta`、`meta.chain` 跟着请求换、
+  正文每档带「替身」字样（挡的是**抄读数**不是 bug）、一个汉字被切在 chunk 边界上
+  （`frameParser.ts` 立项的那条理由）、首字之前的两支（越界档位 422 + `problems[].field`、
+  会话读不到 404）走**统一信封**而不是断流、停止那一支走 `AbortError` **拒绝**而不是自然收尾、
+  未登记的路径当场抛。它交回来的仍是一枚真 `Response`，所以界面那四支判定跑的是**同一批代码**。
+- **它不演什么**（`declareDevGap` 出声，是射程不是缺陷清单）：`error` 帧（两支触发都在真链路深处，
+  编不出来 ⇒ 离线世界每一轮都是成功轮）、`ping`（`stream.py` 里 `ping_frame()` 有名字**零发射点**，
+  演它就是演一条后端没有的通路）、引用与账目（本机没有可指的真块，`citations` 恒空、账目三格恒
+  **null 而不是 0**，所以「展开引用」与降级标记在离线世界到不了）。**别把 `null` 画成 0**——
+  那是规矩 10 在界面侧的同一格。
+- **两档在替身层不分岔是刻意的**：2026-12-21 起帧形两档一致（`api/stream.py:meta_frame` 头注），
+  2026-12-20 那批真栈读数写的「agent 档恒零 `delta`」按今天的服务端**是假话**。照旧读数写替身，
+  离线世界就会演出一条真后端不走的路。分岔今天只落在 `meta.chain` 与正文两格上。
+- **执行级读数住在一份手工件里，不在任何闸里**：`frontend/scripts/selfcheck-stream-stub.ts`
+  跑的是生产 `streamChat` 本体（esbuild 打包后 node 直驱），证「替身字节能被 `frameParser.ts` 读回」。
+  它**既不在 `make test`、不在 CI，也不在 `tsconfig.app.json` 的 include 里**（`vue-tsc` 不检查它）——
+  理由与代价是：CI 的 backend job 不装前端依赖，而这一族既有纪律是「node 不在场就是红不是跳」，
+  把它塞进默认门禁等于给全库加一个**静默跳过**的分支。所以它的读数只在有人跑过那一刻成立，
+  形状同 `src/kb/tools/probe_*`（带前置、要人跑、退 0/1）。
 
 ## 问答面那两格事实，与 2026-12-22 起在场的帧载荷键集闸
 
 **两格互不顶替**：请求体的 `mode` 是「要哪条链」，`meta.chain` 是「走了哪条链」，
 `AnswerDoneBlock.vue` 的元信息格只许读后者。**把回显客户端选择画进元信息格，`vue-tsc`、
-七道前端闸、`make test`、判据 1 与 2 全绿**——它与 `ChatPage.vue` 那句曾为假的「本界面没有历史读端」
+八道前端闸（判据 `ls tests/test_frontend_*.py | wc -l`）、`make test`、判据 1 与 2 全绿**——它与 `ChatPage.vue` 那句曾为假的「本界面没有历史读端」
 同族：文案与「读哪一格」不在任何闸的射程内，只能靠人看。本批能钉的只有两件事——
 词汇表只有一份（选项由 `CHAT_MODES.map()` 派生）与键集相等（`FRAME_TRUTH`）。
 

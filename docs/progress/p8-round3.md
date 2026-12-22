@@ -2432,3 +2432,149 @@ tests/test_frontend_dev_seam.py -q`，不带 `--cov`）：
 第 19 发是 `test_only_the_bypass_installer_calls_the_seam_writers` 读到 `setDevStreamFetch` 的
 调用方是空集。两枚正对照**在 RED 期就是绿的**，这是刻意的：它们读的是 `src/` 与后端发射器，
 本格没动它们，若它们也红就分不清是谁坏了。
+
+### 2. GREEN（本提交）
+
+四份 `frontend/src/` 加一份手工件，闸侧只动 `tests/test_frontend_stream_stub.py`。
+
+- `frontend/src/dev/streamFixtures.ts`（新，416 行）：替身的流式正本。它换的是**发**而不是**读**——
+  交回来的仍是一枚真 `Response`（`ReadableStream<Uint8Array>` + `text/event-stream`），于是
+  `chatStream.ts` 那四支判定（首字之前的 `!response.ok`、`body === null`、逐 chunk 读、`abort`）
+  在离线世界与真网络上跑同一批代码。线格式逐字照抄 `src/kb/api/stream.py:encode_sse`
+  （`event: <名>\ndata: <一行 JSON>\n\n`，且 `JSON.stringify` 与 `json.dumps(ensure_ascii=False)`
+  同侧——都不把汉字转义，否则演不出「多字节被切在 chunk 边界」）。
+- `frontend/src/sse/chatStream.ts`：新增 `DevStreamFetch` 类型、模块级可空变量、
+  `setDevStreamFetch()`，真发送收进 `browserFetch()`，调用点是**一次 `??` 而不是分支**。
+- `frontend/src/dev/bypass.ts`：装第二枚缝；三条 `declareDevGap` 从「流式不走替身」换成
+  **射程声明**（不演 `error` 帧、不演 `ping`、引用与账目恒空/null）。
+- `frontend/src/shared/devMode.ts`：`gaps` 的注释改口——它登记的是射程不是待办。
+- `frontend/scripts/selfcheck-stream-stub.ts`（新，378 行）：**执行级**复核件，手工跑
+  （esbuild 打包 → node 直驱），跑的是生产 `streamChat` 本体。不在 `make test`、不在 CI、
+  不在 `make frontend-build`，且不在 `tsconfig.app.json` 的 include 里（`vue-tsc` 不检查它）。
+  为什么不进默认门禁见该文件头注第三条：CI 的 backend job 不装前端依赖，而这一族既有纪律是
+  「node 不在场就是红不是跳」，塞进去等于给全库加一个静默跳过的分支。
+- `tests/test_frontend_stream_stub.py` 18 → 22 发：新落「线格式逐字镜像 `encode_sse`」一发
+  （骨架相等 + 参数次序 + 序列化两侧同侧）与它的正对照一发。
+
+### 3. 本格现量到的六条
+
+**第一条是本格自己的判据写歪，不是替身坏了。** 新落的两发首跑 `2 failed, 20 passed`，
+红话是「替身模板里没有空行收尾」——读起来像替身少写了一个 `\n`。真因是两侧换行的**表示**不同形：
+后端那枚走 AST 拿到的是真换行（f-string 已解码），替身这枚从源文本正则截出来拿到的是
+反斜杠加 n 两个字符。修法是新加 `_decode_ts_escapes`，并把「认不出的转义抛而不是原样留」写进去
+——留着会让下一次 `\uXXXX` 静默比出一个不一致，把读者指向错的地方。修后 `22 passed`。
+
+**第二条是「RED 通只跑目标测试」的代价进了 git。** 本格的 RED 提交（`b868d25`）当场把
+`make lint` 弄红两发，收口这通才量到：`tests/test_frontend_stream_stub.py` 一发 E501（102 > 100）
+与 `tests/test_frontend_dev_seam.py` 的 `_CLOCK_FLOOR <= names` 一发 SIM300。判据
+（跑在两份文件的 `b868d25` 版本副本上）：
+
+```
+uv run ruff check --isolated --line-length 100 --select E501,SIM300 --output-format concise /tmp/lintcheck
+/tmp/lintcheck/a.py:422:101: E501 Line too long (102 > 100)
+/tmp/lintcheck/b.py:243:12: SIM300 [*] Yoda condition detected
+```
+
+本通新写的代码又添两发 E501（同一族：格 13 记过 E501 的宽度算法），一并修掉。**教训不是「以后小心」而是形状**：
+§1 那通跑的是 `uv run pytest <两份文件> -q`，它结构上读不到 lint——RED 档也要跑 `make lint`。
+
+**第三条是复核件自己的三条自抓。**
+1. 「每一块正文都带『替身』字样」是我写这一件时**加严的主张**，首跑就红（agent 档第二、三块只说
+   「本机」「离线世界」）。真正被 Python 闸钉住的纪律是**每档正文出现一次**
+   （`test_every_stub_answer_says_it_is_a_stub`）。判据降回「首块 + 拼接全文」，并把「别把加严版
+   抄进台账」写进代码注释——这一句就是防下一位把它当契约。
+2. **假判据（变异 N2 量出）**：切口检测原写「上一块的最后一字节是续字节」——汉字在 JSON 里相邻，
+   「切在某个字符之前」同样让前一块以续字节收尾，于是它把「切在字外面」也数成切口。真判据是
+   「**下一块的第一字节**是续字节」（跳过第 0 块）。修后读数从 `2 处切口` 变成 `5 处`，N2 变红。
+3. **牙齿缺口（变异 N5 量出）**：经 `streamChat` 量不到「拒绝还是收尾」——中断时 `interrupted`
+   已为真，读循环正常结束、`decoder.finish(true)` 跳过全部违例，`error()` 与 `close()` 在外面同形。
+   而 `streamFixtures.ts` 头注那句「`close()` 会让真网络上不存在的那个 catch 结构性到不了」
+   恰恰是一条关于读侧怎么拒绝的**主张**。于是新增一发绕开 `streamChat` 的直接读侧量法。
+
+**第四条是八枚变异的读数**（对 `frontend/scripts/selfcheck-stream-stub.ts` 与
+`frontend/src/dev/streamFixtures.ts` 逐处注入，每通前后各打一次 `git status --short`，
+还原一律 `cp` 备份而不是 `git checkout --`）：
+
+| 变异 | 退出码 | 咬住的红项 |
+|---|---|---|
+| N1 帧名改成 `head` | 1 | 9 项，含「chain 取自请求而不是写死」「账目三格是 null 而不是 0」 |
+| N2 切口落在首字节（不再切断汉字） | 首跑 **0**，补判据后 1 | 「确有 chunk 落在多字节字符中间」 |
+| N3 账目编一个数（`tokens_input: null → 128`） | 1 | 「账目三格是 null 而不是 0，引用是空表」 |
+| N4 不再切帧（整块交出） | 1 | 「确有 chunk 落在多字节字符中间」 |
+| N5 中断走 `close()` 而不是 `error()` | 首跑 **0**，补读侧直量后 1 | 「中断时读侧是**拒绝**（AbortError）而不是自然收尾」 |
+| N6 帧模板少一个空行 | 1 | 9 项（两帧读成一帧，帧序全乱） |
+| N7 中断不写原因（永不 `error`） | 1 | 「中断时读侧是**拒绝**（AbortError）而不是自然收尾」 |
+| N8 忽略 `signal`（停止按钮失效） | 1 | 3 项，含「中断那一轮确实没读完整段」 |
+
+两枚首跑 0 的是本格真正的产出：**「复核件 20 项全绿」与「这 20 项有牙齿」是两个事实**，
+前者不蕴含后者，而只有注入才分得开。
+
+**第五条是新闸的五枚变异**（对 `frontend/src/dev/streamFixtures.ts` 与 `src/kb/api/stream.py`，
+跑 `uv run pytest tests/test_frontend_stream_stub.py -q`）：M1 替身少收尾空行 → 退 1、
+两发同时红（镜像 + 正对照）；M2 `event:` 后的空格摘掉 → 退 1、点名镜像那发；
+M3 `JSON.stringify(data, null)` → 退 1、红话直指「与后端不同侧」；M4 模板里塞未登记的
+`\x41` → 退 1 且**抛的是提取式自己**（`_ScanError: 替身模板里出现未登记的 TS 转义`）；
+M5 后端 `encode_sse` 摘掉 `ensure_ascii=False` → 退 1、点名 dumps 那一格。
+每通还原后复跑 `22 passed`，`git status --short` 与注入前一致。
+
+**第六条是本通的全部绿读数**（跑在 `b868d25` + 本通未提交改动上，按规矩 24 带锚）：
+
+```
+uv run pytest tests/test_frontend_stream_stub.py tests/test_frontend_dev_seam.py -q  → 31 passed
+make frontend-build                                                                  → exit 0（vue-tsc + vite build）
+node /tmp/selfcheck-stream-stub.mjs                                                  → 20 项全 PASS / 退 0
+npx vite build --sourcemap 后读 sources 差集                                          → 磁盘 70 / 产物 63
+make lint（修完四发之后）                                                              → All checks passed
+make type                                                                            → Success: no issues found in 215 source files
+```
+
+判据 1 的差集正是 `api/search.ts` + `dev/` 五枚（含本格新进的 `streamFixtures.ts`）+ `env.d.ts`
+——即新替身**没有混进生产产物**，这条是复核项而不是门禁。
+复核件的关键读数逐字在此：`delta 3 块`（两档）、`拼接 147 字 == 终帧 147 字`、
+`10 块 / 1151 字节里有 5 处切口`、`分帧 5 段`、`半截 42 字 < 全段 147 字`、
+`AbortError：替身世界里这一轮被停止按钮切断`、卸载缝后 `code=network_error status=0`。
+
+另记一条**同族复现**：本通又中一次 cwd 漂移——一通里 `cd frontend` 之后工作目录持续，
+下一条 `make lint` 报 `No rule to make target 'lint'`。修法不是记住，是**在需要仓根的命令里先 `pwd`**。
+
+### 4. 本格未验项（逐条，不含枚数）
+
+- **真浏览器那一档仍未跑**：node 的 `ReadableStream` / `TextDecoder` 与 Chrome 是两套实现，
+  所以复核件到的是「读流逻辑与帧序列正确」，不是「界面渲染正确」。§8 那句验收句要的是后者。
+- **真服务端零读数**：复核件从头到尾没有一次网络请求，它的任何通过都不构成 `docs/api.md`
+  「流式问答」一节的后端事实。
+- **手工件不在任何闸的射程内**：没有 CI、没有 `make test`、`vue-tsc` 也不读它。所以「它明天会不会红」
+  无人知晓，登记为已知天花板而不是已完成验收。
+- **`dev/streamFixtures.ts` 进 `vue-tsc` 而不进任何执行级门禁**：五道对拍闸仍全是读源码文本型，
+  替身层抄的第二份上界（`QUESTION_MAX_CHARS = 512`）与帧内容**没有一枚数字闸**——与
+  `docs/progress/p8-round2.md` 格 5-B §5 那笔债同族，本格没还它。
+- **替身两档的正文是编的**：不许抄进任何台账、截图或对外文档，包括本文件上面的那 147 字。
+- **§9 仍停在格 14 §4 那句话**：分档量具在场（`--mode` + 工具跳数），卡在「有人跑」；
+  跑它的前置是 Docker 与真栈授权（用户 2026-12-21 起保留 8010 演示栈，本通未动任何容器）。
+
+### 5. 收口自查：规矩 25 的三形状复扫
+
+判据（逐份跑三种形状，报的是**命中行**数而不是命中次数）：
+
+```
+for f in .claude/rules/web.md CLAUDE.md docs/progress.md docs/progress/p8-round3.md; do
+  for pat in '\.py:[0-9]+' '\.md:[0-9]+' '[^0-9A-Za-z_]:[0-9]{3,}'; do
+    printf '%-30s %-28s %s\n' "$f" "$pat" "$(grep -cE "$pat" "$f")"; done; done
+```
+
+跑在 §3 第六条那棵树上（`b868d25` + 本通未提交改动），读数：改动的两份活文档
+（`.claude/rules/web.md`、`CLAUDE.md`）**三形状全 0**；`docs/progress.md` 裸冒号 2 行、另两形状 0；
+本册 `.py:NN` 4 行、另两形状 0。索引那 2 行全是服务端口串——**此处不复举字面量**，
+复举会让这条 grep 抓到它自己要排除的东西（规矩 25 明写过那一形状）。
+
+本册那 4 行分两族，两族都不是「没清干净」而是**关于行号的行号**：
+
+- 两行是格 4 的台账原文，抄的是**已改掉的坏字面**（那一处 `src/` docstring 指针的改前形态，
+  行 933 与行 1018 各一次）。删掉它等于用今天的口径重写昨天的读数。
+- 两行是**本格自己 §3 第二条粘贴的 ruff 输出**——`文件:行:列` 天然是这个形状，
+  而那通读数的可核对性恰恰依赖它；被指的文件在 `/tmp` 下已不存在，所以它不构成任何
+  「回去改第 N 行」的指针。**它是本通写下的、并被本通自己的复扫抓到的一条**，
+  按族登记而不清零：清零的办法（把 ruff 输出摘要成不带坐标的话）恰好会毁掉那条判据。
+
+`tests/` 与 `frontend/` 不在规矩 25 的射程内（它管 rules 活文档、`CLAUDE.md`、`README.md`、
+`docs/api.md`、当前轮台账、`src/` 的 docstring），故本通新落的三份文件未被扫。
