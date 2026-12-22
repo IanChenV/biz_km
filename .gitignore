@@ -7,7 +7,6 @@
 *.pem
 *.key
 面试.md
-resume/
 
 # Python
 .venv/

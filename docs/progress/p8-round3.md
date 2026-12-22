@@ -3558,7 +3558,8 @@ A + C + B 三格合起来交掉**第一件的整件**（不是前半——前半
 | `44bfd21` | 本格 §0–§2（A + C 的台账） | 已落 |
 | `ed98d6c` | B：`services/mcp/wiring.py:mcp_turn` + `agent/assembly.py` 的 `mcp_tools` + `api/chat.py` 的 `with` 罩法 + `agent/tool.py` 的协议收窄，连同本格 §3–§5 | 已落 |
 | `3858b68` | E：`tests/test_agent_layering.py` 第 5 节六发 + `_anchor` / `_imported_modules` 的 `pkg_name` 参数，连同本格 §4b 与 §5 的 9–11 条，以及 `rules/agent.md` / `CLAUDE.md` 那句射程事实的改口 | 已落（那一行的「本笔」在 D 通里已过期，就地换成 SHA——**它是一格会自己变旧的表格**，`rules/http-entry.md` 那句「清单没有闸读」在本格第二次现量，落点见 §4c 那张七件表的第 3 行与 §5 第 13 / 16 条） |
-| 本 `feat:` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条 | 本笔 |
+| 本 `feat:` | D：`services/mcp/reads.py` + `api/mcp.py` 两枚只读端点 + `guards.py` 的第八枚角色闸，连带 `agent/mcp.py` 抽出 `allowlist_row_matches`、`ledger.py` 的 `declared`、`wiring.py` 的按台收窄、`mcp/__init__.py` 再导出、`router.py` 挂载；用例四份——两份新（19 + 22 发）、`tests/test_api_docs.py` 的 `_CALLS` 两发与 `live.mcp_admin_id`、`tests/test_api_agent_mcp.py` 那发被 D 否证的断言改口；`docs/api.md` 两小节与七件连；改口四处——`CLAUDE.md` 索引行、`docs/handoff/2026-12-22-在册未收口项.md` 的 MCP 那一节、`rules/agent-07.md` 的「恰好三枚」、`rules/http-entry-18.md` 那三条被分片搬空的判据命令（连母文件索引里的字节数）；连同本格 §4c 与 §5 的 12–16 条（**第 17 条不在那笔里**，它属下面那行） | 已落（`e481bf6`） |
+| `ce9c0f9` → 本 `revert:` | 一笔格外的 `chore:` 加它的改口：前者给 `.gitignore` 加了 `resume/` 一行并在提交信息里写了一条**未跑过的实测**，后者删掉那行并把两层错登记进 §5 第 17 条 | 已落 → 本笔（`ce9c0f9` 未被 amend，错留在历史里） |
 | F | 第 9 面 Vue（`features/mcp/McpServersPage.vue` 一族） | 未开 |
 | G | 本格 §6–§10、rules 三份回填、`CLAUDE.md` 与 `README.md` 改口、门禁基数通 | 未开 |
 
@@ -3938,7 +3939,7 @@ passed **+66**，其中**新文件 41 发是量过的**（`tests/test_mcp_reads.
 台账 §4 的 M4 那行按这个名字引了一条 dated 读数（与 `rules/http-entry.md` 那条 whoami 名字债同族——
 那一次与这一次都选了**不改**；而 §5 第 15 条那一枚同名族的名字**改了**，两次的取舍差别记在那里）。
 
-### 5. 被现量否证的句子（§1 是本格第一条；1–8 属 B 段，9–11 属 E 段，12–16 属 D 段）
+### 5. 被现量否证的句子（§1 是本格第一条；1–8 属 B 段，9–11 属 E 段，12–17 属 D 段，其中 17 是一条 `chore:` 的改口
 
 1. **脱敏判据那句「含空白的串」是错的，而且错了三处**。`services/agent/outcome.py:_is_safely_recordable`
    要的是 `[A-Za-z0-9_-]{1,32}` 的 **fullmatch**——只有短 ASCII 标识符形原样进账，
@@ -4039,3 +4040,20 @@ passed **+66**，其中**新文件 41 发是量过的**（`tests/test_mcp_reads.
     **一条纪律的连带**：搬正文要连它自带的判据命令一起改指；顺手复扫
     `grep -rn "\.claude/rules/[a-z-]*\.md\`" .claude/rules/*-[0-9]*.md` 能列出片内点母文件的其他命令
     （本段只量了这一族，其余册的分片是否也带走了判据**未逐册复扫**，属 G 格）。
+17. **（D 段末，随本笔的 `revert:` 一起落）「加一行 `.gitignore` 就能把 `resume/` 排除在版本控制之外」
+    是假话，而且它的**前提**也是假话**。现量三条：`git ls-files resume | wc -l` → **7**（已跟踪）；
+    `git ls-tree --name-only origin/main resume/ | wc -l` → **7**（**已在公开远端**）；
+    `git check-ignore -v resume/project-roadmap.md` → 退 **1** 且零输出。
+    最后那条是这一格里最该抄下来的：**ignore 规则对已跟踪路径不生效，而 `check-ignore` 不区分
+    「没有规则」与「有规则但被跟踪挡住」——两种都回退码 1 加空输出**。所以我上一笔 `chore:`
+    （`ce9c0f9`）提交信息里那句「已实测：`git check-ignore -v` 命中该规则」是**我未跑就写下的假话**，
+    而即便跑了，它给的也是否证而不是证实。
+    两层错：**第一层**是把命令当已跑（规矩 24「缺证据要写成未验项」的反面，且这是本册第一次由
+    **提交信息**而不是台账犯这个错——台账有改口纪律，提交信息没有，因为它一次写完就沉进历史）；
+    **第二层**是「那目录是本机 scratch」这个判定**又是按否定式事实推的**（「它不在 CLAUDE.md 的
+    在册清单里」⇒「它不属于交付面」），与 `1b37acf` 那句「`resume/` 补齐五份求职面文档」、
+    `10c927d` 那句「落成两份活文档」直接矛盾——**在册的交付面里有它，只是没进本文件的索引**。
+    §5 第 9 条（否定式事实要 `ls` 一次）与第 12 条（按用途推集合）是同一族，这是第三次落地。
+    **处置**：不 amend（不重写历史，即便 `ce9c0f9` 未推送）；本笔删掉那行并以这条为证。
+    **仍开着的判断不在我手里**：这 7 份求职面文书**已在公开仓的远端主干上**，是否要真从版本控制里
+    撤出（`git rm --cached` 一笔 + 后续每次都要防它被重新 add）**属用户裁定**，本段不代决。
