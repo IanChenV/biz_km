@@ -237,3 +237,87 @@ PY
 - 分片后 `make test` 未复跑；`make lint` 的射程是 `src tests`，本册三件工具不在其内
   （现量 54 处风格告警，全是 `%` 格式化那一族）。
 - 「下一会话自证片确实注入」仍未跑（见 §4 未验第一条）。
+
+## §8 L4：纪律件与钩子（2026-12-22，树锚 `f3e1817`）
+
+### 钩子：病因被我原本的假设否证了一次
+
+计划里这条写的是「`post-edit-typecheck.js` 加**输出截断**与 `frontend/` 限定」——即默认它太吵。
+现量正相反：**它在本仓一个字节都不出**。三处病因，逐处带量法：
+
+1. **solution 根上它查不到东西**。Vite 前端的 `frontend/tsconfig.json` 是
+   `{"files": [], "references": [app, node]}`，而脚本对最近的 `tsconfig.json` 跑
+   `tsc --noEmit`——在只含 references 的根上，这**一个文件都不查**。牙齿测试：新写一枚
+   `frontend/src/__hook_probe__.ts`（`const broken: number = "x"`，`tsc -p tsconfig.app.json`
+   逐字报出它），喂进钩子 → **stderr 0 字节 / 524ms / 退码 0**。它看起来是绿的，因为它没在看。
+2. **plain tsc 认不得 `.vue`**：`tsconfig.app.json` 上 13 行 `TS2307 Cannot find module './X.vue'`
+   全是假错（真门是 `vue-tsc`，见 `make frontend-build`）。所以「改成查 leaf 配置」不能裸做，
+   否则把 13 行噪声换进门。
+3. **真正的体积隐患在 stdout 而不是 stderr**：旧脚本收尾 `process.stdout.write(data)` 把整个
+   hook 入参原样回吐，而 `data` 里含本次编辑的 `new_string` / `file_content`——
+   即**每次编辑都有一份已在场的正文被再塞一遍**，上限是它自己那枚 1MB 读入闸。
+
+改法（机器级件，先 `cp -n` 备份：`~/.claude/scripts/hooks/post-edit-typecheck.js.2026-12-22.bak`，
+原件 sha1 `14adb10132694b0103f4de132a430a0c9a1ddc11`，改后
+`adb493665b399150e37081c86fbb0c88fb475137`）：solution 根下降到
+**`include` 真覆盖该文件的那一枚引用配置**，无落点即静默（不声称查过）；项目自带 `vue-tsc` 时优先用它；
+plain tsc 的 `.vue` TS2307 略过但**报出略过几行**；行数 ≤10、单行 ≤240 字符、总 stderr ≤4096 字节，
+**超限写「已截断」而不是少给几行**（规矩 10 同族：静默截断与「没有更多要说」是两句话）；
+超时不再落进「无错」分支而是明写「这一格没有检查结果」；stdout 一律不写。仍 warn-only，恒退 0。
+
+改后四档牙齿（同一次会话内跑，全部 `退码=0 / stdout=0`）：
+
+| 喂进去的文件 | stderr | 耗时 | 判读 |
+|---|---|---|---|
+| `frontend/src/main.ts`（干净） | 0 字节 | 2,022ms | 走 vue-tsc，真查过 |
+| `frontend/src/__hook_probe__.ts`（必错） | 140 字节 / 抓出 TS2322 | 1,578ms | 改前这里是 **0 字节** |
+| `frontend/__orphan_probe__.ts`（在 include 外） | 0 字节 | 30ms | 无落点 → 不查也不谎称查过 |
+| `CLAUDE_TYPECHECK_TIMEOUT_MS=1` 强制造超时 | 「这一格没有检查结果（不是「无错」）」 | — | 超时不伪装成绿 |
+
+`/tmp/ctxhookprobe` 那棵合成项目另量了 plain-tsc 分支：真错照报 + 「另有 1 行 `.vue` 导入解析失败已略过」
+（证明第 3 档不是死代码）。两枚探针文件已删（`git status --porcelain -- frontend/` → 0）。
+
+### 纪律件落在两处，而不是新建一份常驻 rules
+
+- `CLAUDE.md` 新增**规矩 26**（第五族「上下文（常驻面）」，约 700 字符）：常驻面只放约束、
+  扫仓必带排除、子代理只回结论 + 指针、钩子不是闸。
+- 操作配方（可直接复算的旗标写法与对照数）落 `.claude/skills/kb-verification/SKILL.md`
+  「## 6. 扫仓与回灌：副本不是事实，读数不进上下文」——那枚 skill 本来就是「怎么验」的落点。
+
+**为什么不新建一份无条件 `paths:` 之外的 rules 件**：本仓项目级 rules 现量**零枚常驻件**
+（判据 `python3 -c` 那套首四字节法，见 §1），新建一枚就是把常驻面从 0 加回 1——
+逆着本轮目标。而 skill 按需加载、CLAUDE.md 那 700 字符是买得到行为的最低价。
+
+排除族那一档的对照读数（规矩 25 要求计数带判据，命令逐字抄在 skill §6）：单符号裸扫
+`grep -rn --include='*.py' "principal_ref" .` → **620** 行；带
+`--exclude-dir=.venv --exclude-dir=node_modules --exclude-dir=worktrees` → **356** 行。
+差额 264 行**全是副本**：`.claude/worktrees/` 下三枚树各 624M（`du -sh .claude/worktrees` → 1.8G），
+末次提交都是 2026-12-08、工作树干净、分支未并入 `main`。
+
+### 第二条现量否证：allow 名单不是上下文项
+
+计划里把「509 条 allow」列成了清理候选，理由是它占上下文。**不成立**：
+从 `.claude/settings.local.json`（现量 512 条，Bash 504）与用户级
+`~/.claude/settings.local.json`（199 条）各取最长若干条，逐串在**本会话 transcript** 里找——
+**8/8 不在场**；同一次搜索里对照组「企业知识库 RAG 服务」「跨模块硬规矩」都在场（证明 transcript
+确实带着注入的 CLAUDE.md 正文）。所以权限名单**根本不在注入路径上**，清它省的是授权面不是体积面。
+同批量到它也没有可清的重复：`Bash(...)` 精确重复 0 条、指向不存在路径的 Read/Edit 类 0 条。
+**故本条从「上下文优化项」改登记为「授权面收敛项」，交用户裁，本轮未动任何一条。**
+
+### 清理候选（登记不代删）
+
+- 三枚 worktree：`compose-mirror` / `p3-2a-dirty-read` / `p3-2b-claim`，均在
+  `.claude/worktrees/` 下、末次提交 2026-12-08、分支未并入 `main`（判据
+  `git branch --merged main | tr -d '* ' | grep -cx "<分支>"` → 0）、树内共 52,164 个文件。
+  **删树不等于删分支**；而分支未并入意味着里面有今天唯一的一份提交——**先由用户判还要不要那些提交**，
+  再谈 `git worktree remove`。本轮一枚未删。
+- allow 名单 512 + 199 条：按上节改口后的定位处理。
+
+### §8 未验
+
+- **钩子 stderr 到底回不回模型，本轮未量**——它系着这次改动的全部价值（用户级 `hooks.md`
+  那条 2026-12-20 的实测说「不进模型上下文，只能在 stream-json 里看到」，若为真，本次是把一枚
+  静默件改成另一枚静默件，只省下 2s/次与 stdout 回吐）。要验得开一枚新会话故意写错一行 `.ts`。
+- 改动落在**机器级共享脚本**上，其它项目未量（新增的 solution 根下降 + vue-tsc 优先是按通用形状写的，
+  但只有本仓与 `/tmp/ctxhookprobe` 两棵有读数）。超时上限仍 30s，`CLAUDE_TYPECHECK_TIMEOUT_MS` 可调。
+- 规矩 26 与 skill §6 写就后未复跑门禁（下一步：分片后 `make test` + 四道闸）。
