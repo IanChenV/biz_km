@@ -31,8 +31,10 @@
 
 - 替身覆盖哪些端点，与 `docs/api.md` 的小节集合**没有对拍**。漏一条端点，症状是
   `declareDevGap` 出声，那是一条能读的通路，故不额外加闸。
-- 流式问答（`POST /v1/chat/stream` 的五帧与 `done` 的十二键）不走 `api/client.ts` 的缝，
-  替身压根不演它，因此本文件一个字都不证它。
+- 流式问答（`POST /v1/chat/stream` 的五帧与 `done` 的十二键）**不走 `api/client.ts` 的那枚缝**——
+  它走 `sse/chatStream.ts` 的流式缝，本文件的键集对拍射程不到它。自 2026-12-22 起它有替身
+  （`frontend/src/dev/streamFixtures.ts`），但那一份的闸在
+  `tests/test_frontend_stream_stub.py`（线格式与帧键集，同样是读源码文本型），本文件仍不证它。
 - `docs/api.md` 的 `meta` 表与后端的 `meta` 键只有**全集对拍**，没有逐端点对拍。补它要先建
   「端点函数 ↔ 小节」的映射，那是 `test_api_docs.py` 的 `_CALLS` 那一族的活。
 - `GET /v1/users` 的 `meta` 在文档里没有自己的表（散文写「`meta` 字段同 `GET /v1/departments`」），

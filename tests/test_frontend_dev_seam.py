@@ -240,7 +240,7 @@ def test_no_seed_timestamp_comes_from_a_clock() -> None:
     modules = _dev_modules()
     assert modules, "dev 目录里读不到任何 .ts，glob 本身写歪了"
     names = {p.name for p in modules}
-    assert _CLOCK_FLOOR <= names, f"替身世界的承重模块少了 {sorted(_CLOCK_FLOOR - names)}"
+    assert names >= _CLOCK_FLOOR, f"替身世界的承重模块少了 {sorted(_CLOCK_FLOOR - names)}"
 
     for path in modules:
         text = _code_text(path)

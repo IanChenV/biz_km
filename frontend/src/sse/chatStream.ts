@@ -38,8 +38,40 @@ import {
   type StreamErrorFrame,
 } from './frameParser';
 
-const STREAM_PATH = '/v1/chat/stream';
-const SSE_MEDIA_TYPE = 'text/event-stream';
+/** 端点路径。导出是为了替身能引用同一枚而不是抄第二份（`dev/streamFixtures.ts`）。 */
+export const STREAM_PATH = '/v1/chat/stream';
+export const SSE_MEDIA_TYPE = 'text/event-stream';
+
+/**
+ * 开发旁路的**流式缝**（2026-12-22 格 15）。
+ *
+ * 它只换「这一发怎么送出去」，不换任何判定：缝交回来的仍是一枚真 `Response`，于是下面
+ * `!response.ok`（首字之前的信封）、`body === null`、逐 chunk 读、`abort` 这四支与真网络
+ * **走的是同一批代码**。反过来，若把替身做成「另起一条读流的路」，本轮最该被离线世界演的那段
+ * ——分帧、半截汉字、终帧缺失——就恰好留在替身 coverage 之外，而那正是它立项的理由。
+ *
+ * 三条安全前提与 `api/client.ts:setDevSeam` 逐字同形，缺一条它就成了后门：
+ * 1. 只有 `dev/bypass.ts` 调它，而那份模块只在 `import.meta.env.DEV` 为真时被**动态**装载
+ *    （装载条件见 `main.ts`；生产构建里 `dev/` 整族被摇掉）。看守它的是
+ *    `tests/test_frontend_dev_seam.py` 的 `_SINGLE_CALL_ACTIONS`。
+ * 2. 传 `null` 是卸载，不是「装了个永不通用的缝」。
+ * 3. 不命中就交回真 fetch：替身只演它登记的分支，未覆盖通路必须打到网络上而不是静默成功。
+ *
+ * 与 JSON 通路那枚缝**刻意不合并**：那枚交换的是 `{status, envelope}`（一次读满的体），
+ * 这一枚交换的是一条还在写的流。把两者并成一个 `respond()` 就得给「半开」造一个假形状。
+ */
+export type DevStreamFetch = (path: string, init: RequestInit) => Promise<Response>;
+
+let devStreamFetch: DevStreamFetch | null = null;
+
+export function setDevStreamFetch(next: DevStreamFetch | null): void {
+  devStreamFetch = next;
+}
+
+/** 真发送。单独成函数是为了让上面那枚缝能写成一次 `??` 而不是分支，也是为了不让 `fetch` 脱绑。 */
+async function browserFetch(path: string, init: RequestInit): Promise<Response> {
+  return await fetch(path, init);
+}
 
 export interface ChatRunPayload {
   question: string;
@@ -103,7 +135,7 @@ export function streamChat(
     };
     let response: Response;
     try {
-      response = await fetch(STREAM_PATH, {
+      response = await (devStreamFetch ?? browserFetch)(STREAM_PATH, {
         method: 'POST',
         headers,
         credentials: 'same-origin',

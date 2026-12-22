@@ -59,6 +59,7 @@ _STUB: Final[Path] = _FRONT / "dev" / "streamFixtures.ts"
 _SEND: Final[Path] = _FRONT / "sse" / "chatStream.ts"
 _BYPASS: Final[Path] = _FRONT / "dev" / "bypass.ts"
 _CHAT_ENDPOINT: Final[Path] = _ROOT / "src" / "kb" / "api" / "chat.py"
+_STREAM_EMITTER: Final[Path] = _ROOT / "src" / "kb" / "api" / "stream.py"
 
 #: 替身今天演的三种帧。`ping` / `error` 不在里面**不是漏了**：前者后端零发射点，后者的两支
 #: 触发（链路失败、预算耗尽）都发生在真链路上，替身编不出来——这条欠账同时写在
@@ -105,11 +106,21 @@ _TIER_TABLE = re.compile(
     r"(?P<body>.*?\n)\};",
     re.DOTALL,
 )
+#: 每行结尾的逗号**必须在提取式里**：TS 的数组元素之间要有逗号，而 `'aaa',` 这一行若不匹配逗号，
+#: `+` 组就会在第一个元素后停下——症状不是报错而是**只读到首行**，于是「替身」二字只要出现在
+#: 首行这发就绿，而它其实没读完那一档。2026-12-22 写实现时发现（RED 期自查），配套
+#: `test_every_stub_answer_says_it_is_a_stub` 末尾那条行数对拍就是挡这一发的。
 _TIER_BODY = re.compile(
-    r"^ {2}(?P<key>\w+): \[\n(?P<lines>(?: {4}'.*'\n?)+)", re.MULTILINE
+    r"^ {2}(?P<key>\w+): \[\n(?P<lines>(?: {4}'.*',?\n?)+)", re.MULTILINE
 )
+_TIER_LINE = re.compile(r"^ {4}'", re.MULTILINE)
 _GAP_CALL = re.compile(r"declareDevGap\((?P<args>.*?)\);", re.DOTALL)
 _STRING_LITERAL = re.compile(r"'([^']*)'")
+#: 替身那枚线格式函数的骨架：一参数表、一条 `return` 反引号串。
+_TS_FRAME_FN = re.compile(
+    r"function sseFrame\((?P<params>[^)]*)\): string \{\n  return `(?P<tpl>[^`]*)`;\n\}",
+)
+_TS_SLOT = re.compile(r"\$\{([^}]*)\}")
 
 
 def _code(path: Path) -> str:
@@ -162,6 +173,14 @@ def _check_frame_keys(iface: str, members: dict[str, str]) -> None:
     )
 
 
+def _escape(text: str) -> str:
+    """把模板骨架里的换行画出来再比——`"a\nb"` 与 `"a\n\nb"` 直接 print 出来看着一样。
+
+    红话必须能分辨那两处差别，否则这一发红了也读不出差在哪一个换行上。
+    """
+    return text.replace("\n", "\\n")
+
+
 def _endpoint_body_params() -> list[str]:
     """`chat_stream` 签名里带 `Body(...)` 注解的形参名——**线上字段名的唯一真值源**。
 
@@ -184,6 +203,118 @@ def _endpoint_body_params() -> list[str]:
     raise _ScanError(msg)
 
 
+def _backend_frame_template() -> tuple[str, list[str], str]:
+    """后端 `encode_sse` 的**返回模板**（字面骨架 + 插值名），不是它 docstring 里那句散文。
+
+    返回 `(骨架, 插值名, 参数表)`。按 AST 读 f-string：docstring 里写着同一串形状，
+    而它是散文——改实现不会让它红，拿它对拍等于拿注释当契约（同一族的判例是
+    「读源码文本的闸把注释里的名字数成使用点」）。读不出唯一一枚 f-string return 就抛：
+    空骨架与「一致」在断言上同形。
+    """
+    tree = ast.parse(_STREAM_EMITTER.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name != "encode_sse":
+            continue
+        joined: list[ast.JoinedStr] = []
+        for stmt in ast.walk(node):
+            if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.JoinedStr):
+                joined.append(stmt.value)
+        if len(joined) != 1:
+            msg = f"encode_sse 的 f-string return 读到 {len(joined)} 处，本闸按「一函数一模板」读"
+            raise _ScanError(msg)
+
+        parts: list[str] = []
+        slots: list[str] = []
+        for value in joined[0].values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue):
+                slots.append(ast.unparse(value.value))
+                parts.append("\x00")
+            else:
+                msg = f"encode_sse 的模板里出现意料外的节点 {type(value).__name__}"
+                raise _ScanError(msg)
+        if not slots:
+            msg = "encode_sse 的模板读出零插值（判据自己瞎了）"
+            raise _ScanError(msg)
+        params = ", ".join(arg.arg for arg in node.args.args)
+        return "".join(parts), slots, params
+
+    msg = "src/kb/api/stream.py 里没有 encode_sse 这个函数"
+    raise _ScanError(msg)
+
+
+def _backend_dumps_kwargs() -> dict[str, str]:
+    """`encode_sse` 里那次 `json.dumps` 的关键字参数名 → 源码字面串。"""
+    tree = ast.parse(_STREAM_EMITTER.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or node.name != "encode_sse":
+            continue
+        for call in (n for n in ast.walk(node) if isinstance(n, ast.Call)):
+            if ast.unparse(call.func).endswith("dumps"):
+                return {kw.arg or "": ast.unparse(kw.value) for kw in call.keywords}
+        msg = "encode_sse 里没有 json.dumps 调用（换序列化器了？）"
+        raise _ScanError(msg)
+    msg = "src/kb/api/stream.py 里没有 encode_sse 这个函数"
+    raise _ScanError(msg)
+
+
+_TS_ESCAPE = {
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "\\": "\\",
+    "`": "`",
+    "$": "$",
+}
+
+
+def _decode_ts_escapes(text: str) -> str:
+    """把 TS 模板字面量里的**源码转义**展开成字符本体。
+
+    两侧换行的表示天然不同形：后端那枚走 AST，拿到的是**真换行**（f-string 已解码）；
+    替身这枚是从源文本里正则截出来的，拿到的是**反斜杠加 n 两个字符**。首跑就红在这一格，
+    而红话读起来像「替身少了空行」——那是判据自己写歪，不是世界坏了。
+    认不出的转义**抛而不是原样留**：留着会让下一次 `\\uXXXX` 静默比出一个「不一致」，
+    把读者指向错的地方。
+    """
+    out: list[str] = []
+    rest = text
+    while True:
+        idx = rest.find("\\")
+        if idx < 0:
+            out.append(rest)
+            return "".join(out)
+        out.append(rest[:idx])
+        marker = rest[idx + 1 : idx + 2]
+        if marker not in _TS_ESCAPE:
+            msg = f"替身模板里出现未登记的 TS 转义 \\{marker}（展开式要一起改）"
+            raise _ScanError(msg)
+        out.append(_TS_ESCAPE[marker])
+        rest = rest[idx + 2 :]
+
+
+def _stub_frame_template() -> tuple[str, list[str], str]:
+    """替身 `sseFrame` 的线格式模板：骨架、插值名、参数表原文。
+
+    骨架与插值的形状与 `_backend_frame_template` 逐字对齐，好让两侧能直接比字符串
+    （对齐包含换行：见 `_decode_ts_escapes`）。
+    """
+    fn = _TS_FRAME_FN.search(_raw(_STUB))
+    if fn is None:
+        msg = "读不到替身里的 sseFrame 函数（模板纪律改了？）"
+        raise _ScanError(msg)
+
+    pieces = _TS_SLOT.split(_decode_ts_escapes(fn.group("tpl")))
+    # `split` 带捕获组 ⇒ 偶数位是字面段、奇数位是插值名，与后端那枚同序对齐。
+    scaffold = "".join("\x00" if i % 2 == 1 else piece for i, piece in enumerate(pieces))
+    slots = [piece.strip() for i, piece in enumerate(pieces) if i % 2 == 1]
+    if not slots:
+        msg = "替身的 sseFrame 模板读出零插值（判据自己瞎了）"
+        raise _ScanError(msg)
+    return scaffold, slots, fn.group("params").strip()
+
+
 # --- 1. 缝只换「怎么送出去」 ---
 
 
@@ -199,6 +330,10 @@ def test_the_stream_seam_replaces_only_the_send() -> None:
     assert code.count("devStreamFetch ?? ") == 1, "缝的比较点不止一处"
     assert code.count("await fetch(") == 1, "fetch 的调用点不再唯一"
     assert code.count("function browserFetch(") == 1, "包装函数不再唯一（会多出一条绕开缝的通路）"
+    # **写点**而不是函数名：2026-12-22 变异复验时量到「再 export 一枚别名的 setter」不红——
+    # 上面几发数的都是名字，而名字换个拼法就绕过。后门要落在「谁能改写那枚模块变量」上。
+    writes = re.findall(r"(?<![\w.])devStreamFetch\s*=(?!=)", code)
+    assert len(writes) == 1, f"缝的写点有 {len(writes)} 处，期望只有 setDevStreamFetch 那一处"
 
 
 def test_the_seam_writer_is_declared_and_installed_once() -> None:
@@ -245,6 +380,54 @@ def test_the_stub_plays_only_frames_the_backend_emits() -> None:
         f"替身演的帧是 {sorted(played)}，登记的是 {sorted(_PLAYED_FRAMES)}——"
         "多演一档要先证后端有发射点，少演一档要同时改 declareDevGap"
     )
+
+
+def test_the_frame_encoder_mirrors_the_backend_template() -> None:
+    """线格式逐字对拍 `encode_sse`：`event: <名>` + `data: <一行 JSON>` + 空行收尾。
+
+    为什么在「帧名集合」之外单独立一发：上一发拍的是名字，它看不见**分隔符**。
+    少一个空行时 `frameParser.ts` 会把两帧读成一帧（`sseFrame` 的注释自己写了这条后果），
+    而替身与真服务端在这一点上原本没有任何对拍——两侧各自绿。
+
+    三件一起拍，缺一件都留着一段「看起来像镜像」的余地：骨架字符串相等（含那两个换行）、
+    参数次序同为「帧名在前、载荷在后」、序列化两侧同侧（后端 `ensure_ascii=False` 加紧凑
+    分隔符，对 TS 侧无第二、三参的 `JSON.stringify`）。最后那件拍的是**汉字不进转义通路**：
+    两侧一旦有一侧转义，替身就演不出「一个汉字被切在 chunk 边界上」。
+    """
+    py_scaffold, py_slots, py_params = _backend_frame_template()
+    ts_scaffold, ts_slots, ts_params = _stub_frame_template()
+
+    assert py_scaffold == ts_scaffold, (
+        f"后端线格式骨架 {_escape(py_scaffold)}，替身是 {_escape(ts_scaffold)}"
+    )
+    assert len(py_slots) == len(ts_slots) == 2, (
+        f"插值枚数两侧不等：后端 {py_slots}，替身 {ts_slots}"
+    )
+    assert py_params == "event, data", f"后端 encode_sse 的参数表变成 {py_params!r}"
+    assert ts_params.startswith("event: string, data"), (
+        f"替身 sseFrame 的参数表变成 {ts_params!r}（次序或名字与后端脱钩）"
+    )
+    assert py_slots == ["event", "payload"], f"后端模板的插值换了名字：{py_slots}"
+
+    dumps = _backend_dumps_kwargs()
+    assert dumps.get("ensure_ascii") == "False", f"后端 dumps 的关键字是 {dumps}"
+    assert "separators" in dumps, "后端不再钉紧凑分隔符，替身那侧的 JSON.stringify 要一起重读"
+    assert ts_slots[1] == "JSON.stringify(data)", (
+        f"替身的载荷序列化写成 {ts_slots[1]!r}，与后端不同侧（会转义汉字或插进空格）"
+    )
+
+
+def test_the_frame_template_scan_bites_on_a_dropped_blank_line() -> None:
+    """正对照：本闸的骨架比较不是恒真——把收尾空行少写一个就该红。
+
+    这一族在 2026-12-22 学过的课是「提取式自己瞎了会读成一致」，所以骨架对拍必须有一发
+    由**构造出来的**漂移喂进去，而不是只信盘上这一份恰好对得上。
+    """
+    scaffold, slots, params = _stub_frame_template()
+
+    assert "\n\n" in scaffold, f"替身模板里没有空行收尾：{_escape(scaffold)}"
+    assert slots and params, "替身模板读出空的插值或参数表（提取式瞎了）"
+    assert scaffold.replace("\n\n", "\n", 1) != scaffold, "骨架对拍退化成了与常量比常量"
 
 
 def test_the_unmeasured_cells_stay_null_and_citations_stay_empty() -> None:
@@ -313,6 +496,14 @@ def test_every_stub_answer_says_it_is_a_stub() -> None:
     naked = [m.group("key") for m in tiers if "替身" not in m.group("lines")]
 
     assert not naked, f"这些档位的替身正文不带「替身」字样，会被抄成服务端读数：{naked}"
+
+    # 提取式的**行数**必须等于源码里的行数：少了就是它在中途停下（首版就是这样只读到每档第一行，
+    # 而它照样绿——「读到一点」比「读到零」更难发现，因为红话不会写出来）。
+    read = sum(m.group("lines").count("\n") for m in tiers)
+    written = len(_TIER_LINE.findall(table.group("body")))
+    assert read == written, (
+        f"档位表里有 {written} 行正文，提取式只读到 {read} 行（提取式被逗号截断）"
+    )
 
 
 def test_the_wire_interface_equals_the_endpoint_body_params() -> None:
@@ -419,6 +610,7 @@ def test_the_played_frame_names_are_read_off_a_live_extractor() -> None:
     """正对照：帧名提取式在真实树上读得到，且改名后读到的是改名而不是空集。"""
     code = _code(_STUB)
     assert _FRAME_CALL.search(code) is not None, "帧名提取式在真实树上就读不到——本闸是瞎的"
-    played = {m.group("name") for m in _FRAME_CALL.finditer(_FRAME_CALL.sub("sseFrame('bogu'", code))}
+    poisoned = _FRAME_CALL.sub("sseFrame('bogu'", code)
+    played = {m.group("name") for m in _FRAME_CALL.finditer(poisoned)}
 
     assert played == frozenset({"bogu"})
