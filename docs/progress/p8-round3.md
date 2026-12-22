@@ -3156,3 +3156,52 @@ miss 名单一起抄进台账，要么明写「下一通只能比 TOTAL」**，�
 收口基线（本格）。路线图四·任务 2 的两句验收——「产品面上可达」在替身 + 前端 + 真栈三级都有读数，
 「不劣于固定管线」按**分解**成立（首字慢 0.807s 全部落在首字之前且对得上多出的那一跳工具，
 生成段持平），按**质量**不成立也不被否证（两档引用同为 5 条，这组数分不开质量）。
+
+### 7. 收口对账：按路线图标号逐条走，一条此前二十格都没登记的欠账
+
+对账对象是 `resume/project-roadmap.md` 四·任务 2 的 §3 / §6 / §8 / §9 / §11（不是本册格号）。
+每条给**档位**，不给「完成」——`make test` 全绿只到替身级（规矩 24）。
+
+| 路线图那一格 | 兑现到 | 载体 |
+|---|---|---|
+| §3 第 1 步 `AgentNodes` 接 `on_delta` | 契约 + 替身 + 真栈 + 真浏览器 | `nodes.py` 的 `on_delta` 字段（**只被 `complete()` 消费**，决策那一跳不吐）、`api/chat.py` 的 `_delta_sink`；`tests/test_api_agent.py` 反向锚 + `tests/test_agent_flow_server.py` 真栈七发 |
+| §3 第 1 步连带「`stream_started` 一路传到 `is_retryable`」 | 契约 + 替身 | 沿用固定管线那一条，**没在 agent 侧另写一套**（`llm/policy.py` 只有一个判定点） |
+| §3 第 2 步 历史进图 | 契约 + 替身 + 真栈 | `api/chat.py` 两条链各调一次 `services/qanswer/records.py:recent_turns`，成形在 `llm/toolcall.py:history_messages`；真栈那发是「续发含锚点词 / 冷发落 `no_relevant_sources`」 |
+| §3 第 2 步连带「被预算挤掉时同样记 `dropped_history`，**不能顶码**」 | **未兑现——见本节末那条欠账** | agent 侧有摘除机制但没有 `history_dropped` |
+| §3 第 3 步 前端显式切换 + 「实际走了哪条链」可见 | 前端接线 + 类型 + 替身执行级 | `CHAT_MODES` 两档控件、元信息格读服务端 `chain`；`dev/streamFixtures.ts` 两档真字节 |
+| §6 ①「先取对照读数再动代码」 | **按偏离做的**（格 12 §5 已登记，不粉饰） | 对照读数落在格 16 / 格 17，晚于格 11~15 的代码 |
+| §6 ②③④（接 delta / 前端 / 补 `docs/api.md`） | 已交 | `docs/api.md` 的 `mode` 行与 `meta` 五键行（`tests/test_api_docs.py` 对拍在场） |
+| §8 三条（反向锚 / 前端登记 / 真栈补一发） | 全交 | 前两真栈那发是 `7 passed`，且**分岔证据不进断言**（格 16 §2） |
+| §9 一次带日期的两轮对照 + 墙钟差按分量分解 | 已交 | 格 17 三通：跳数 0 对 1、首字 1.610 / 2.417、生成段 0.290 / 0.305 |
+| §11「什么请求该走 agent」的判据 | **零实现** | 今天仍只有「客户端显式要」；这是产品判断，不是漏接的线 |
+
+**这条欠账是本格对账时新量到的，前二十格没有一格登记过它**（判据两条）：
+
+- agent 链**有**预算摘除——`services/agent/nodes.py` 的 `decide` 在
+  `estimate_history(carried, payloads) > token_budget` 时调 `shrink_history`，摘最旧的一轮工具往返；
+- 但它交回的降级码是 `GenerationCode.TOOL_OUTPUT_TRUNCATED`，**不是** `HISTORY_DROPPED`。
+  判据 `grep -rn "HISTORY_DROPPED" src/kb` → 三处（枚举例 `services/generation/outcome.py`、
+  唯一发射点 `services/generation/complete.py`、`services/generation/prompt.py` 的一句注释），
+  **全部在固定管线那一侧**，agent 通路零发射；而 `TOOL_OUTPUT_TRUNCATED` 另有**四枚**生产者
+  （`tools/{kb_search,expense,order}.py` 与 `agent/mcp.py`），全是「某个工具载荷被裁短」。
+
+后果正是 §3 第 2 步那句「不能顶码」要挡的形状，也是规矩 10 的第一句：一次问答的
+`degraded_codes` 里出现 `tool_output_truncated`，读者**分不开**「决策历史被摘了一轮」与
+「某次检索结果被裁到上限」，而这两件事指向**不同旋钮**（前者是 `profile.chat_token_budget`
+与 `HISTORY_MAX_TURNS`，后者是 `agent_tool_result_max_chars`）。`shrink_history` 的 docstring
+自己论证过「摘无可摘时发假码会把运维指向 `agent_tool_result_max_chars`」——**同一条理由反过来
+正好否证它自己在非空那一支上的选择**：非空时发的也是那一族的码。
+
+**而且它已被既有断言钉成规格**（格 9 §3 那一课的同族形状）：
+`tests/test_agent_history.py::test_shrinking_says_truncated_only_when_it_actually_removed`
+正向断 `codes == ("tool_output_truncated",)`，docstring 写的是「**码与动作同源**：摘掉了才发」——
+动作是「摘一轮工具往返」，码说的是「工具载荷被裁短」，**这两件事同不同源正是待裁的那一格**。
+所以它今天不是「没接线」而是「有绿灯」，`make test` 永远读不到这格争议。
+
+**登记不修**，三条理由：① 它不是任务 2 引入的（`shrink_history` 属 P8 第一轮的 agent 链），
+修它不在本任务射程；② 修它要动**对外码集**——`docs/api.md` 的降级码表、
+`tests/test_api_docs.py` 的 AST 错误码对拍、`rules/generation.md` 那句「两枚降级码不合并」的
+射程都要连带，是一格独立裁决（要么给 agent 侧补 `HISTORY_DROPPED` / `HISTORY_TRUNCATED` 的发射，
+要么把「摘一轮工具往返」论证成一枚独立的新码，而规矩 8 说新枚举要连带分区表与熔断分组）；
+③ 今天没有任何读数说明这一格在生产里真发生过（`estimate_history` 超预算那一支在替身级有用例，
+真栈零触发）。**修法与代价属独立一格，在册。**

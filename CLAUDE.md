@@ -429,8 +429,17 @@ TOTAL」，已回填 `kb-round-closure` 的收尾顺序第 1 步。**而本格�
 **而当时写在 §0 的「跑前跑后 `git status --short` 都为空」里的「跑后」从未执行**（跑前为空成立，
 那 4 份是我自己的误写，故基线未被污染，因为误写发生在 pytest 结束之后）。处方：**独占 worktree
 里只跑测量、写入一律绝对路径；「跑前跑后各打一次 status」要落成同一通内的两条命令，不能靠记忆**。
-逐条在册于 `docs/progress/p8-round3.md` 格 20 §5。**任务 2 二十格到此收口**：§11 那句
-「什么请求该走 agent、判据是什么」**今天仍零实现**——那是一格产品判断，不是漏接的线。
+逐条在册于 `docs/progress/p8-round3.md` 格 20 §5。**任务 2 二十格到此收口**（格 20 §7 是按路线图
+标号的逐条对账）：§11 那句「什么请求该走 agent、判据是什么」**今天仍零实现**——那是一格产品判断，
+不是漏接的线。**而 §7 的对账新量出一条前二十格谁都没登记的欠账**：agent 链有预算摘除
+（`services/agent/nodes.py:decide` 超预算时调 `shrink_history`），但它交回的降级码是
+`tool_output_truncated` 而**不是** `history_dropped`（判据 `grep -rn "HISTORY_DROPPED" src/kb` →
+三处：枚举定义、`services/generation/complete.py` 那唯一发射点、`prompt.py` 一句注释；
+agent 通路零发射），于是「摘了一轮决策历史」
+与「某次工具载荷被裁短」在 `degraded_codes` 上同形，而两者指向**不同旋钮**——这正是任务 2 §3
+第 2 步那句「不能顶码」要挡的形状（规矩 10）。**且它已被一枚绿灯钉成规格**
+（`tests/test_agent_history.py::test_shrinking_says_truncated_only_when_it_actually_removed`）。
+登记不修：修它要动对外码集 + `docs/api.md` 降级码表 + 那枚反向断言，属独立一格的裁决。
 
 **上一册 P8 第二轮（进行中，册内仍有未勾项，2026-12-19 开册）**，主语是**旧版**路线图**阶段 2**；
 格 1 交工具尝试段的失败控制
