@@ -19,8 +19,19 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_token_calibration # 估算
 DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_tool_calling      # compatible-mode 认不认 tools
 ```
 
+`probe_agent_tasks` 的档位是逗号列表，而**它的自检按档名点名**：注入档的码归属那一问只看
+`answer-key` 档，所以只跑 `--tiers upstream` 会退 **1**（跑成了但表不构成基线，不是崩溃）。
+要一张能当基线的真上游表，把桩档带上同跑（桩不吃配额）：
+`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_agent_tasks --tiers answer-key,upstream --compare-fixed`
+
 `tools/reconcile_index.py` 不算探针（只读对账，不量上游），但同属「带凭据手工跑」那一族，
 退出码口径一致（0 全绿 / 1 至少一篇非绿 / 2 旗标、配置或连接不可用）。
+
+**交给人粘贴的命令必须真的是一行**：`-m` 与模块名之间断行，zsh 会先报
+`Argument expected for the -m option` 再把模块名当独立命令（2026-12-23 格 31 §10 现量，
+处方第一次被真人执行就死在折行上）。反斜杠续行同样不算——粘贴时那枚续行符会吃掉前面的空白。
+**stderr 的首行可能是第三方的**（本机 `.env` 有解析不了的行时 python-dotenv 会先插一句
+`could not parse statement starting at line N`），抄回台账时要连它一起抄，否则下一位读成我方输出。
 
 都不进 `make test`（无网络、无凭据），要人手工跑。**退出码三态**：
 `0` = 问题都有结论；`1` = 跑通了但某个问题没量出来；`2` = 没跑成（成因会增多，见下）。

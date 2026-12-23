@@ -800,6 +800,13 @@ def _refuse_an_unmeasurable_run(exc: ModelCallError) -> str:
 
     `kind` 在这里必须点名而不是省略：auth / rate_limited 说的是 key 与账号状态，network 是连不通，
     bad_request 是我们送的形状——三句处置各不相同，而 401 与 429 与 400 在 HTTP 层都只是「失败了」。
+
+    **刻意不印 `__cause__`**（那是上游原文，含账号与来源 IP），也不印 HTTP 响应体：这一段的产物
+    是要被人原样抄进台账与工单的，一旦带原文就变成「贴之前得先 `sed`」的口令纪律由人兜住。
+    上面那行「我方消息」是 `llm/call.py` 的固定话术（不含上游文案），所以它**不是**原文——
+    分类链只看异常类型与状态码、不看 message 文案（`llm/classify.py`），抄回来也不构成证据。
+    `--json` 在这条路上**也不会输出**——退 2 的 return 在渲染之前，所以「没读数」这一格在两种
+    出口上形状一致；真要看上游原文只能自己临时放开 `__cause__`，那是调试而非法门，别把它做成默认。
     """
     kind = exc.kind.value if exc.kind is not None else None
     head = "上游那一跳整体失败" if kind else "上游那一跳没发出去（被自有闸门挡住）"
@@ -807,7 +814,7 @@ def _refuse_an_unmeasurable_run(exc: ModelCallError) -> str:
         f"{head}：这一跑没有读数，退 2。",
         f"  分类 {kind or 'unknown'}；模型 {exc.model}；第 {exc.attempt} 次尝试"
         + (f"；处置 {exc.action}" if exc.action is not None else ""),
-        f"  原文：{exc}",
+        f"  我方消息：{exc}",
         "  这三行之外不印表，也不改跑桩档——桩档那一跑与真上游在表上逐字同形，只有成因不同。",
         "  分类怎么读见 `kb-upstream-probe` 第 3 条与 `rules/model-access-02.md`"
         "（401 是 key 不归属那台，403 配额说的是**那一个模型**的计费状态，不是整账号失效）。",
