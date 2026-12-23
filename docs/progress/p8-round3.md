@@ -7031,6 +7031,31 @@ env 快照」这一族，日志就是第二条出口。收法一行就够，在�
 按第 ① 格，更准的形状是「三档在 main 与 PR 上都有 green，真库档在两处都读到过、两处都红」；
 而它欠的那件从「那一通的绿」变成「**main 上**那一通的绿」。
 
+**追加段的收口（同日更晚，本会话侧，树锚 `7e38531`）**——上面那三格建议里两格已兑现，
+而兑现过程中又量到一件我自己的量具是错的：
+
+- **未清① 已清**：PR #4 于 15:29:43Z 以 merge commit **`e7e6bad`**（父 `7e493a9` + `7e38531`，
+  与 PR #2 / #3 同形，不删分支）进 main；合并后单独补一发 `gh workflow run ci.yml --ref main`
+  → run `51369294846`、`completed/success`、四档全绿，其中 `integration` 的 pytest 汇总是
+  **`174 passed, 1 skipped`**——**这就是「main 上那一通的绿」**。于是上面「在册建议」那句措辞随之过期，
+  按现态应读作「四档在 main 与 PR 上都有 green 读数，含真库档」。第 ① 格自己那句限定
+  （「只在 PR ref 上取到的绿不构成 main 的绿」）是它自己的兑现条件，不是欠项。
+- **第 ④ 格的收法已落**：那 5 行 `::add-mask::` 由 `7e38531` 推上去了，**格 33 记的「ci.yml 推不上去」
+  到这一枚为止旧了**。根因现量只有一件事：令牌的 OAuth scope——`gh api -i /user` 的
+  `X-Oauth-Scopes` 从 `gist, read:org, repo` 补成含 `workflow`，补法是
+  `gh auth refresh --hostname github.com --scopes workflow` 走设备流（非交互壳里必须显式给
+  `--hostname`，否则 gh 只回 help 并退在「not running interactively」）。**不是** ruleset
+  （现量 `gh api repos/<仓>/rulesets` → `[]`）、不是网络、不是分支保护。
+  那枚 `docs/handoff/patches/ci-add-mask-mysql-password.patch` 因此从「待执行的处方」变成沿革件。
+- **mask 的第一发读数**（改动之后那一通，正是第 ④ 格自认未验的那一格）：integration job 日志
+  **615 行**里 `MYSQL_PASSWORD: ***` 命中 **7** 处，而「`MYSQL_PASSWORD:` 后跟恰好 32 位十六进制」
+  与 root 同形各 **0** 处——挡住了；main 侧那一通用同判据复量，600 行、7 / 0 / 0。
+  **但第 ④ 格末尾我自己写的那条判据是错的**：它用 `gh run view --job <id> --log-failed`，
+  而**绿的 run 没有 failed 日志**——那发只会回空，于是「mask 挡住了」与「判据压根没取到东西」
+  在 `--log-failed` 上逐字同形，正是第 ⑤ 格第三条我刚记下的那一族。正确判据是 `--log`（不带 `-failed`）。
+- 连带一条纪律：这类日志里**可能就有口令**，所以取数全程只经 awk 出计数——不落盘、不回显、
+  不进台账，上面那三个数（行数 / masked / 明文）就是该抄的全部。
+
 ### 格 32 续（本会话侧，同日更晚；上面「追加五格」的三条在册建议在此兑现两条半）
 
 **先记那发验收**：本批 push（`3f12156..0ad2f49`）触发的 run `51361221302` → `completed / success`，
