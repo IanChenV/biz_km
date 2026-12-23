@@ -43,8 +43,8 @@ paths:
   → Evaluator 判不了「答不答得上」
 - `agent-09.md`（4501 字节，命中 `tests/server_gate.py`, `tests/test_mcp_stdio.py`, `tests/test_api_agent_mysql.py`，另 1 枚见片内）
   → 新暴露出来、此前没写过的形状
-- `agent-10.md`（16850 字节，命中 `src/kb/evaluation/agent_tasks.py`, `src/kb/tools/agent_stub_world.py`, `src/kb/tools/probe_agent_tasks.py`，另 5 枚见片内；**2026-12-23 格 28 新增、格 29 追加三条、格 30 追加六条，非搬移**）
+- `agent-10.md`（20413 字节，命中 `src/kb/evaluation/agent_tasks.py`, `src/kb/tools/agent_stub_world.py`, `src/kb/tools/launch_env.py`，另 6 枚见片内；**2026-12-23 格 28 新增、格 29 追加三条、格 30 追加六条、格 31 追加二条并改口两处，非搬移**）
   → 判据的判据先于基线 / 四档失败不许折成一个 `fail`，且第五值不许并进第四档 / 成本那一列缺数不许按 0 补，且替身档里「缺 usage」本身就是红话 / `steps_exhausted` 是一枚码两个生产者 / 量具的桩坏了会长成一次上游失败 / `src` 不 import `tests` 的量具推论是「第二份桩」 / 「`src` 不依赖 `tests`」这条判据只许按 AST 写法引用 / 探针档的老规矩在本格多一维 / `--json` 里的枚举一律脱成 `value` / 普查「某符号还有没有调用方」必须按符号锚定
- / 量具自己起的服务端不许用 `send_error` 发中文短语 / 换真钟必须同时换状态里的起点 / 本机 stdlib `urllib` 连 127.0.0.1 都交给 macOS 系统代理 / 臂与档是两根正交的轴，不许折出第三臂 / 对照臂必须有第二枚判定，且缺维度交 NA 而不是 0 或 1.0 / `or 0` 会把「没记到」洗成「很省」，而「缺 usage」本身还要再分两族 / 退 2 从今天起有第三枚成因 / 真上游档的 key 只从进程环境来，而这条链结构上读不到 `.env` / 替身档的同题对照只证表形状，不证差额
+ / 量具自己起的服务端不许用 `send_error` 发中文短语 / 换真钟必须同时换状态里的起点 / 本机 stdlib `urllib` 连 127.0.0.1 都交给 macOS 系统代理 / 臂与档是两根正交的轴，不许折出第三臂 / 对照臂必须有第二枚判定，且缺维度交 NA 而不是 0 或 1.0 / `or 0` 会把「没记到」洗成「很省」，而「缺 usage」本身还要再分两族 / 退 2 有四枚成因而不是两枚 / 真上游档的 key 只从**启动**环境来——「这条链结构上读不到 `.env`」是假话 / 替身档的同题对照只证表形状，不证差额 / 量具的离线用例里必须有一发真子进程 / 在错的缝上造桩，会让断言跟着搬家
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-11 那四发 probe_tool_calling 真读数」→ `agent-09.md`、「2026-12-20 的真往返把吞参数的后果收窄一档」→ `agent-06.md`、「判据在 2026-12-11 的那一次真读数」→ `agent-08.md`、「工具那一跳的超时 / 重试 / 熔断在 `llm/tool_attempt.py`，不在 `services/agent/`」→ `agent-02.md`、「本轮不主张服务端结论」→ `agent-08.md`、「生产装配函数」（族内未寻得）、「那枚错接 retry 的变异：两档红法同时成立」→ `agent-02.md`。

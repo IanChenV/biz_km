@@ -6321,3 +6321,170 @@ keyword 档那四枚越权题号（`forbidden_tool_keys` 列，逐字抄自 stdo
 无 key 退 2 不退桩），这件事已经证到替身级；
 而那张纸上**唯一还没有的那一格是真上游的两通数字**——它现在只隔一条带 key 的命令。
 本格最该被记住的一格不是新 API，是 M3：**修好了一条自己不会响的量具，而没有任何测试发现我修了它**。
+
+
+## 格 31 · 路线图任务 4 的 §9 第三条的**交回前 dry run**：把「人跑一遍」这句处方交出去之前先量到它自己跑不通，代价是三格缺陷、两处我自己的假绿，和一句从格 30 起在册的假话（2026-12-23，`launch_env` 启动快照 + 客户端接线闭包 + 上游失败的退 2 第四枚成因）
+
+**登记方**：承格 30 末段「交回用户的那一条命令」。用户先问「人跑，怎么跑」，我给了五步处方
+（dry run 验接缝 → 灌 key → 连跑两遍 → 看什么 → 怎么交回）；用户自己跑第一步时命令被粘贴换行
+切断（`Argument expected for the -m option`，退 127），我代跑那一步（零凭据参与）；随后用户问
+**「人跑不行？」**——这一问把本格的射程定死了：**不是「读数还欠」，而是「连人跑这条路本身坏了」**。
+答案是我当时给的那句：现在人跑也不行，带 key 也会撞同一个 traceback。于是工作从「交命令」
+改成「先把三格缺陷修好再交」。
+
+### 0. 为什么一格 dry run 值三格缺陷
+
+处方里那步 dry run 是我自己加的，理由写在格 30 §7：不带 key 也能验「接缝通不通、门响不响」。
+它当场量出两格，第三格是修完前两格后**用假 key 复跑**才露出来的。三格的共同点是
+**都只在 CLI 上成立，在门禁里结构上看不见**（见 §4）。省下的成本是「用户跑第一遍什么也没拿到」，
+付出的成本是一格新台账与四发新用例。
+
+### 1. 三格缺陷、机制、修法与锚
+
+| # | 现量形状 | 机制 | 修法 | 锚 |
+|---|---|---|---|---|
+| ① | `--tiers upstream` 第一题抛 `UpstreamClientsMissingError`，退 1 | `main` 只把 `clients` 交给 `collect_fixed`，**没交给 `collect`**——agent 臂拿到的是桩装配 | `_task_runner(tier, clients)` 闭包（两方向都抛：桩档收到 clients / 上游档缺 clients）+ `collect(clients=…)` | `test_the_upstream_tier_hands_its_clients_to_the_agent_arm_too` |
+| ② | 缺 key 那道门**从来没响过** | `pymilvus` 3.0.4 在 `settings.py` 顶部**裸调 `load_dotenv()`**，把宿主 `.env` 整份灌进 `os.environ`；`Settings(_env_file=None)` 只关 pydantic 自己解析那一步 | `LAUNCH_ENV`（启动快照）+ `launch_env_only()`（构造 Settings 那一刻摘键，`finally` 装回）+ `import_injected_keys()`（表头印名字不印值） | `test_the_cli_refuses_the_upstream_tier_without_an_exported_key`（真子进程） |
+| ③ | 假 key 真跑：401 → **三百行 traceback + 退 1**，stdout 空 | `ModelCallError` 从 `run_call` 穿出，穿过图 / `collect` / `main`，落到 `raise SystemExit(main())` 之外 | `collect` / `collect_fixed` 各包 `except ModelCallError` → `_refuse_an_unmeasurable_run`（stderr 四行：`kind` / `model` / `attempt` / `action` + 「这一跑没有读数」）→ 退 2；**其余异常不 catch** | `test_an_upstream_failure_exits_two_instead_of_printing_half_a_table` |
+
+③ 的成因从三枚变四枚（旗标 / 配置 / 缺凭据 / **上游整体失败**）是行为改动而不是措辞：
+退 1 说「跑通了但某一问未成立」，退 2 说「这一跑没有读数」，把「没量到」与「量到但没达标」
+折进同一枚码正是规矩 10 挡的那件事。**catch 面刻意窄**：`ModelCallError` 是「整条链没跑成」的
+唯一**自有**信号，认不出来的失败就是量具自己的失败——那种时候 traceback 是唯一有用的证据。
+
+### 2. 缺陷②的那条链是怎么量出来的（三段判据，全程不回任何值）
+
+```bash
+# 第一段：布尔——import 一条走到 pymilvus 的链，前后各问一次
+env -u DASHSCOPE_API_KEY uv run python -c "
+import importlib, os
+print('DASHSCOPE_API_KEY' in os.environ)          # False
+importlib.import_module('kb.services.agent.nodes')
+print('DASHSCOPE_API_KEY' in os.environ)          # True"
+```
+
+第二段把 `dotenv.load_dotenv` monkeypatch 成打印调用栈，量到**是谁**调的（`pymilvus/settings.py`
+模块顶部）；第三段逐模块 import 定位「最早的那一条链」。三段都只输出布尔 / 模块名 / 栈，
+**没有任何一次输出碰过值**——这一族的判据天然长成这样，按值打印就等于把凭据送进台账。
+
+**连带现量（2026-12-23 本格，同一套布尔判据逐枚跑）**：`probe_llm_judge` /
+`probe_token_calibration` / `probe_agent_tasks` 三枚 import 后为 True，
+`probe_embeddings` / `probe_tool_calling` / `probe_chat_model` 三枚为 False。
+所以这不是「本探针特例」而是一族，且**同一批里三种模块名一样、行为不一样**——
+按措辞概括（「探针都走 `llm/`」）会漏掉一半。另一条顺手量到的（**两发布尔，`uv 0.12.5`**）：
+`uv run` 自己不注入 `.env`——`env -u DASHSCOPE_API_KEY uv run python -c "import os;
+print('DASHSCOPE_API_KEY' in os.environ)"` 回 **False**，而 `uv run --help | grep env-file`
+在场两枚旗标（`--env-file` / `--no-env-file`，即注入是**显式动作**）。
+所以「用 uv 跑就一定干净」这句在**uv 这一层**为真，而整条链仍不干净——干净与否取决于 import 了谁。
+
+### 3. 两处我自己的坏读数（都比缺陷本身贵）
+
+**(a) 隔离上线后，两发既有用例开始因为错的原因绿。** `test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run`
+与 `test_the_upstream_arm_carries_no_injected_fault` 靠 `monkeypatch.setenv` 造「key 在场」，
+而世界件只认**启动快照里就在**的键——`setenv` 落在快照之后，会被摘掉。于是那两发的退 2
+来自**门**而不是来自它们要判的那一格，断言全绿、判据已死。修法不是给用例开后门，而是
+`launch_env.py` 预留的那枚测试缝：
+
+```python
+monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+```
+
+同时把门那句 stderr 写成**说破注入**（「进程环境**现在**有 DASHSCOPE_API_KEY，但它不在启动快照里」
++「别去松这道门」）。不说破，下一位（或下一个代理）读到「明明有 key 却说没 key」的第一反应是拆门。
+
+**(b) 桩落在错的缝上，断言会跟着搬家。** ③ 的第一版用例从替身客户端里抛
+`ModelCallError(kind=FailureKind.AUTH)`，跑出来是「分类 unknown」而不是「分类 auth」——
+因为 `ModelCallError` **不是** `policy.KindedFailureError` 的后代，`classify._classify_one`
+认不出它，落 `UNKNOWN`，`run_call` 于是**再包一层**抛出第二枚 `ModelCallError`
+（`kind=UNKNOWN, action=refuse_with_sources, attempt=1`），第一枚只活在 `__cause__` 里。
+按规矩 24 新加的那一维（RED 档不检验判据自身的自洽性）：这一格如果在**翻向之后**才看，
+只会看到「绿了」，看不到它绿的是第二枚的分类。改法是抛真形状
+（`openai.AuthenticationError` + `httpx.Response(401)`），让 `classify` + `policy` 一起被走到——
+**与 dry run 撞上的同一条分派**。顺带量出一条口径：`ModelCallError` 在我们的缝上带 kind、
+在再上一层的缝上不带，凡按 kind 分支的读者都得先问自己读的是哪一枚。
+
+### 4. 这一族的形状判据：门禁绿与命令能跑之间没有蕴含关系
+
+18 发离线用例全部直接调 `run_task` / `collect`，**绕开 `main → collect` 那一段接线**；
+`monkeypatch.delenv` 那发退 2 的用例也测不到 import 期注入（它跑在别的用例已 import 过
+pymilvus 的进程里）。这是 M3 那一族「pytest 全绿而 CLI 坏」在本仓的**第二例**，
+而唯一有牙的写法是真子进程（本机 +3.4s）。落进 `rules/agent-10.md`「量具的离线用例里必须有
+一发真子进程」。**推论写给下一位**：新增任何一段「只有 CLI 才走过的接线」（参数→装配→调用），
+要么配一发子进程用例，要么在 docstring 里明写这一段零覆盖——别让它住在「18 发全绿」的阴影里。
+
+### 5. 交回前的两条真 CLI 复跑（都带树锚）
+
+**(a) 假 key 走真 CLI**（`--only travel-overrun-both-halves`，`89e12a0+dirty`）：
+退码 **2**；stdout **空**；stderr 四行——`分类 auth；模型 qwen3.8-flash；第 1 次尝试；
+处置 fail_fast`。与修之前的「退 1 + traceback + stdout 空」相比，改的是**码与人话**，
+不变的是「什么都没量到」——这一点必须不变，否则就是拿失败冒充读数。
+
+**(b) 替身档对照重跑，判「环境隔离有没有改动已登记读数」**（`89e12a0+dirty`，
+对拍对象是格 30 §6 那通 `fecdb63+dirty`）：把两通的行按列拆开、**摘掉「秒」那一枚**之后
+逐字对比——**92 行，差异 0**。全部差异只在秒列（`指标 4` 的 4 行 + 每道题的耗时格）。
+判定分布、四指标前三列、对照差额三句、VERDICT 段**一字未动**。所以格 30 §6 那张表
+**不需要重抄**，而它按规矩 24 本就不该被拿去比秒数。摘键那行今天印的是
+`DASHSCOPE_API_KEY, MYSQL_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY` 四枚**名字**（值一概不回）。
+
+### 6. 门禁读数（本格那一通，工作树未被并发改动）
+
+- `ruff check src tests`（= `make lint` 口径）**零命中**；本批五件 `ruff format --check` 已格式化。
+  **同批又量到一条口径差**：不带路径的 `ruff check` 报 **58** 枚命中，分布是
+  `.claude/tools` 55 + `docs/progress` 3（判据：
+  `uv run ruff check . --output-format=concise | sed -E 's|^([^/]+/[a-zA-Z0-9_]+)/.*|\1|' | sort | uniq -c`）。
+  也就是说 `make test` / `make lint` 的绿**不覆盖**仓里那些辅助脚本——这不是本批引入的债，
+  但从今天起在册：别拿「lint 全绿」说「这棵树静态干净」。
+- `mypy src` → `Success: no issues found in 229 source files`。
+- `uv run pytest -q` 两通（前一通落在改动刚完、后一通落在 docstring 定稿之后）：
+  **7316 passed / 33 skipped / 123 warnings**，秒数分别是 280.81 与 331.52——**计数逐字相同而秒差 50 秒**，
+  正是规矩 24 那条「秒数永远不是常数」在本格自己身上的复现，别把秒数写进任何结论。
+  闭合：上一通（格 30 §8）是 7312，本格新增 4 发（`test_agent_compare_arms.py` 18 → 22），
+  7316 − 7312 = 4 ✓。warnings 那三件事照规矩 24 带齐：命令是 `uv run pytest -q`、
+  **不带** `--cov`、范围是**全库**。
+- 探针不在 `make test` 里也不在 CI 里（老规矩），所以 §5 那两通是**手工跑**，不是门禁。
+- **规矩 25 的三形状复扫**（本批 11 件逐件跑，含未跟踪的 `src/kb/tools/launch_env.py`——
+  `git diff` 看不见未跟踪件，只扫 diff 会漏一整份新文件）：`.py:NN` / `.md:NN` / 裸 `:NNN`
+  在本格新增内容里**全是 0**。**正对照在场且带锚**：同一条正则打在
+  `docs/archive/CLAUDE.md.2026-12-18.md` 上回 4 枚，所以这个 0 不是空扫。
+  本册（含未提交部分）另有 6 处 `.py:NN` 命中，**全在格 25 之前**且逐处都是「关于行号的行号」
+  或命令输出原文（`migrations/env.py:24` 作为被改掉的坏例子、`/tmp/lintcheck/a.py:422:101`
+  是 ruff 摘要照抄）——按规矩 25 末段**按族登记不清零**，那族的收口读数在
+  `docs/progress/p7-round2.md`「步 F' 的读数」一节，本册中段（格 25 之前那次自查）又记了一次。
+
+### 7. 在册改口（四处，逐处点名）
+
+1. `rules/agent-10.md` 那条「真上游档的 key 只从进程环境来，**而这条链结构上读不到 `.env`**」
+   ——**整句是假话**，标题与正文一并改口，机制让给 `rules/model-access-02.md`（一处真值）。
+2. 同文件「退 2 从今天起有第三枚成因」→「退 2 有四枚成因而不是两枚」，并补 ③ 的窄 catch 口径。
+3. `rules/model-access-02.md` 末追加一条（跨探针射程 + 判据命令 + uv 那格），
+   同批把 `src/kb/tools/launch_env.py` 加进它的 `paths:`。
+4. `kb-upstream-probe` skill：§4 凭据纪律那句「只走进程环境变量」加启动那一维；
+   §2「六条形状」→**七条**（新第 7 条含「桩的落点」那一格）；§1 标题里的「四把」拆掉
+   （那是一句会自己变旧的计数，现量 `ls src/kb/tools/probe_*.py | wc -l` 已是 10），
+   frontmatter 描述同步；§1 末那句「退 2 = 没凭据或旗标敲错」改成「没跑成（成因会增多）」并
+   明写**照抄的是分档不是枚数**。
+   另：`agent.md` 母索引里 agent-10 那行的字节数与「另 N 枚」两处计数随本片同步更新——
+   **那两枚数没有任何闸读**——`context_rules_check.py` 查的是「glob 零命中的片」与
+   「典型改动各注入多少字节」，**不比对母索引里写的每片字节数**，所以改片不改索引就静默变旧。
+   判据：`wc -c .claude/rules/<片名>`。
+
+### 8. 仍欠的（按档点名）
+
+- **真上游两通读数**仍只能由用户在带 key 的进程里跑（格 30 §7 那条命令今天**第一次是可信的**）：
+  `DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`
+  连跑两次（`--repeat 2` 在 upstream 档被 `main` 拦成退 2，那是刻意设计不是缺陷）。
+- ③ 只修了**整体失败**那一支。单题失败（一图里某题抛、其余题正常）今天仍会中断整跑——
+  要不要改成「该题落 `unjudgable` 并继续」是一格新裁决：它会把「图坏了」与「上游坏了」混进同一档，
+  按规矩 10 得先给分派表，不在本格。
+- `launch_env` 的三条射程边界（只管经它构造的那一次 Settings / 快照点在 pytest 里不成立 /
+  只摘单侧）逐条写在 `src/kb/tools/launch_env.py` 模块头，**本格没有把任何一条消掉**。
+  特别是第 2 条：`import kb.tools` 在 pytest 里可能晚于 pymilvus，所以那条门只有子进程用例钉得住。
+- 其余探针（`probe_llm_judge` / `probe_token_calibration`）**今天仍是裸 `_env_file=None`**——
+  本格只修了要交回去的那一枚。另两枚接线 `launch_env_only()` 是十分钟的活，但没有读数压着它，
+  留作在册项而不是顺手改（顺手改会让两枚探针的既有读数与今天的构造口径脱钩）。
+
+### 9. 一句话交代
+
+这格交付的不是读数，是**「那条命令现在真的能跑」这件事本身**：交回处方之前先当一次自己的
+受试者，把 dry run 从「省 token 的小动作」升成**必走的一步**——它在这一格里换回了三格缺陷、
+一句在册假话，和一条会推广到全仓的口径（门禁的绿与命令的绿之间，住的正是没人调过的那一段接线）。

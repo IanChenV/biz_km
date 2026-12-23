@@ -2,6 +2,7 @@
 paths:
   - "src/kb/llm/**"
   - "src/kb/tools/probe_*.py"
+  - "src/kb/tools/launch_env.py"
   - "src/kb/domain/model_profile.py"
   - "src/kb/core/config.py"
   - "tests/test_llm_*.py"
@@ -57,3 +58,28 @@ paths:
   （401 / 404 / 400 那句仍在上面）；`/models` 列举**不能**当「这台不含向量」的证明——同向证据不是独立
   证明，「被告知」不等于「被测出」。
 - 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「token-plan 那把 key 的逐条读数」一节（2026-12-20 外迁）。
+- **`Settings(_env_file=None)` 不等于「这条链读不到 `.env`」，而上面那句「真栈用例不继承
+  `.env` 的模型名」今天有了一条同族的前置**（2026-12-23 格 31 现量，`pymilvus` 3.0.4，
+  `uv.lock` 钉 `>=3.0,<4.0`）：`pymilvus/settings.py` 模块顶部是 `from dotenv import load_dotenv`
+  + 一句**裸** `load_dotenv()`——它把宿主 `.env` 的每一枚键写进 `os.environ`，而 pydantic-settings
+  读的就是 `os.environ`。`_env_file=None` 只关掉「pydantic 自己去解析文件」那一步，关不掉已经
+  进环境的值。于是任何一条走到 pymilvus 的 import 链（`kb.services.agent.nodes` 就是一条）都会
+  让「凭据只走进程环境变量」这句**在有 `.env` 的机器上静默失效**：门读的是
+  `settings.dashscope_api_key`，而那个值早被人灌进来——门从来没响过，不是没踩到。
+  判据（只输出布尔，不回任何值）：
+  ```bash
+  env -u DASHSCOPE_API_KEY uv run python -c "
+  import importlib, os
+  print('DASHSCOPE_API_KEY' in os.environ)          # False：启动环境里没有
+  importlib.import_module('kb.services.agent.nodes')
+  print('DASHSCOPE_API_KEY' in os.environ)          # True：一条 import 链就请进来了
+  "
+  ```
+  **射程按模块数而不是按措辞数**（同一批六枚探针，三命中三不命中）：受影响
+  `probe_llm_judge` / `probe_token_calibration` / `probe_agent_tasks`；不受影响
+  `probe_embeddings` / `probe_tool_calling` / `probe_chat_model`（后三枚的 import 面不经过
+  向量库那一族）。判据是逐枚 import 后回布尔，别拿「探针都走 `llm/` 所以都一样」概括——
+  那是一句没数过的话。修法与三条射程边界在 `src/kb/tools/launch_env.py`（启动环境快照 +
+  构造 Settings 那一刻摘键），不在这里。连带一条**与上面「换端点要与换 key 成对」同族**的：
+  `uv run` 自己**不**注入 `.env`（uv 0.12.5，`--env-file` / `--no-env-file` 都是 opt-in），
+  所以「用 uv 跑就一定干净」也是假话——干净与否取决于 import 了谁。

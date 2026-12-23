@@ -28,8 +28,8 @@ paths:
 
 - `model-access-01.md`（4984 字节，命中 `src/kb/llm/embeddings.py`）
   → 模型接入（百炼端点、凭据现状、向量与重排通路） / 模型接入 / 同一日稍晚换成按量计费的普通百炼 key，上面那两个前提已销账，且部署已整体脱离 token-plan / ，VERDICT 两行：
-- `model-access-02.md`（4735 字节，命中 `src/kb/llm/**`, `src/kb/tools/probe_*.py`, `src/kb/domain/model_profile.py`，另 8 枚见片内）
-  → 同一句被拒 / 两条路由都通 / 生成链曾被账号模式卡住，不是被路由卡住 / 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「生成 / 今天没有生产意义 / 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「to
+- `model-access-02.md`（7472 字节，命中 `src/kb/llm/**`, `src/kb/tools/probe_*.py`, `src/kb/tools/launch_env.py`，另 9 枚见片内；**2026-12-23 格 31 追加末条，非搬移**）
+  → 同一句被拒 / 两条路由都通 / 生成链曾被账号模式卡住，不是被路由卡住 / 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「生成 / 今天没有生产意义 / 这些逐发读数与沿革在 `docs/progress/rules-readings/model-access.md`「to / `Settings(_env_file=None)` 不等于「这条链读不到 `.env`」
 - `model-access-03.md`（4969 字节，命中 `src/kb/llm/wiring.py`, `tests/test_llm_wiring.py`, `src/kb/llm/embeddings.py`，另 3 枚见片内）
   → 两条未经实测但可直接抄的口径
 - `model-access-04.md`（5643 字节，命中 `src/kb/api/stream.py`, `src/kb/domain/model_profile.py`, `src/kb/tools/probe_chat_read.py`，另 3 枚见片内）

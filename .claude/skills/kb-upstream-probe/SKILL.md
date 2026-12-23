@@ -1,13 +1,16 @@
 ---
 name: kb-upstream-probe
-description: 要量上游（百炼 embedding / rerank / chat / judge / token 标定 / tool calling）或新写一个带凭据的探针时使用。含四把现成探针的命令、三态判定与退出码处方、判别链（401/404/400）、凭据纪律。
+description: 要量上游（百炼 embedding / rerank / chat / judge / token 标定 / tool calling）或新写一个带凭据的探针时使用。含现成探针的命令（枚数现量，不写死）、三态判定与退出码处方、判别链（401/404/400）、凭据纪律。
 ---
 
 # 量上游（步骤）
 
 事实与已销账的读数在 `.claude/rules/model-access.md`，本文件只写怎么量、量完怎么交回。
 
-## 1. 现成的四把探针
+## 1. 现成的探针
+
+**枚数不进本文件**（活文档规矩）：现量 `ls src/kb/tools/probe_*.py | wc -l`。下面四条是最常用的
+那几把的命令，不是全表——别把它读成「只有这四把」，也别在改标题时把枚数写回去。
 
 ```bash
 DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_embeddings        # batch 上限 / dimensions 接受度
@@ -20,10 +23,14 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_tool_calling      # compat
 退出码口径一致（0 全绿 / 1 至少一篇非绿 / 2 旗标、配置或连接不可用）。
 
 都不进 `make test`（无网络、无凭据），要人手工跑。**退出码三态**：
-`0` = 问题都有结论；`1` = 跑通了但某个问题没量出来；`2` = 没凭据或旗标敲错。
+`0` = 问题都有结论；`1` = 跑通了但某个问题没量出来；`2` = 没跑成（成因会增多，见下）。
 **1 与 2 不是一回事**，别把「退 1」读成「上限是 0」。
+**退 2 的成因不是一枚固定名单**：`probe_embeddings` 那批是「没凭据 / 旗标敲错」两枚，而
+`probe_agent_tasks` 到 2026-12-23 格 31 已有**四枚**（旗标、配置、缺凭据、上游那一跳整体失败）。
+所以照抄的是**分档**（0/1/2）不是枚数——新探针该往 2 里加成因，而不是为了对齐旧探针把一类失败
+塞进 1。四枚成因共用一枚码，靠 stderr 那几句话分辨，不靠退码。
 
-## 2. 一个探针的六条形状（照抄，别自造）
+## 2. 一个探针的七条形状（照抄，别自造）
 
 1. **走生产那条链**，不是裸 HTTP：`BailianEmbedder` + `embed_batch` + `run_call`。用裸 HTTP 量出的
    上限回到我们自己的切批口径下可能不成立。
@@ -35,6 +42,17 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_tool_calling      # compat
 5. **VERDICT 打到 stdout**，人抄回 `.claude/rules/model-access.md`，并注明日期与「这只覆盖本机
    这一次观测，不是容量结论」。
 6. 不进 `make test`，不进 CI。
+7. **上游整体失败走退 2 + stderr 人话，不走 traceback，也不走半张表**（2026-12-23 格 31 补）：
+   key 失效 / 额度耗尽 / 连不通在**带真凭据那台机器上**是必然而非边角，而 traceback 交给读者的
+   第一格是栈不是结论。catch 面**只许认 `llm/call.py` 的 `ModelCallError`**（那是「整条链没跑成」
+   的唯一自有信号）——其余异常照旧往外逃：**量具自己坏了要长得像量具坏了**，翻成退 2 会把我方
+   bug 说成账号问题。人话那几句要带分类（`kind`）、模型名、第几次尝试（401 / 429 / 400 的处置
+   各不同，见第 3 节判别链）。
+   **连带一条桩的落点（同批，格 31 自己的自伤）**：从被注入的客户端里抛我们自己的
+   `ModelCallError` 会被 `run_call` 再分类一次（它不是 `KindedFailureError` 的后代），落
+   `UNKNOWN` 并被重新包一层，于是用例断的是「第二枚的分类」而不是它以为在断的那一枚。
+   造 `openai.AuthenticationError` + `httpx.Response(401)` 这种**上游那一跳的形状**，
+   让 `classify` + `policy` 一起被走到。
 
 ## 3. 读数怎么判：判别链
 
@@ -46,8 +64,12 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_tool_calling      # compat
 
 ## 4. 凭据纪律
 
-- 只走进程环境变量（`os.environ` 优先级高于 `.env` 文件），**不读也不写 `.env`**（模板禁手工维护，
-  且里面的真值不该进任何输出）。
+- 只走**启动**环境变量（`os.environ` 优先级高于 `.env` 文件），**不读也不写 `.env`**（模板禁手工维护，
+  且里面的真值不该进任何输出）。**这句 2026-12-23 格 31 起有了一格前置**：`pymilvus` 在 import 期
+  裸调 `load_dotenv()` 会把宿主 `.env` 整份灌进 `os.environ`，于是「不读 `.env`」在只写
+  `Settings(_env_file=None)` 的探针上是**假话**（那关的是 pydantic 自己解析那一步）。机制、
+  逐枚射程与判据命令在 `rules/model-access-02.md` 末条；量具侧的修法是
+  `src/kb/tools/launch_env.py`（启动快照 + 构造 Settings 那一刻摘键），**新探针照它接**。
 - 输出按口令 `sed` 脱敏后再贴进文档或工单；上游原文里常躺着账号与来源 IP。
 - 换端点要与换 key **成对**：某些环境的 key 与模型列表互不相通，混用没有一个是能用的组合。
 - 探针报「免费额度耗尽 / 配额」时，那说的是**这个模型**的计费状态，不是 key 失效——换一个已知可用

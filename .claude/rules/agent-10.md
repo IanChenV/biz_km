@@ -3,6 +3,7 @@ paths:
   - "src/kb/evaluation/agent_tasks.py"
   - "src/kb/evaluation/agent_metrics.py"
   - "src/kb/tools/agent_stub_world.py"
+  - "src/kb/tools/launch_env.py"
   - "src/kb/tools/probe_agent_tasks.py"
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
@@ -144,16 +145,29 @@ paths:
   两族按**结局**分而不按「有没有 token」分（后者正是待判的那一格），且两族之和 == 缺 usage 总数。
   锚：`test_the_two_families_of_missing_usage_do_not_replace_each_other`、
   `test_a_spoken_refusal_without_usage_is_a_reading_not_a_gauge_fault`。
-- **退 2 从今天起有第三枚成因**（2026-12-23 格 30）：原先只有**旗标**与**配置**两类，
-  现在加上「**上游档缺凭据**」。它必须是退 2 而不是退 1，且**绝不静默退回桩跑一档**——
+- **退 2 有四枚成因而不是两枚**（2026-12-23 格 30 立第三枚、格 31 立第四枚）：原先只有**旗标**与
+  **配置**两类，格 30 加上「**上游档缺凭据**」，格 31 加上「**上游那一跳整体失败**」。
+  四枚都必须退 2 而不是退 1，且**绝不静默退回桩跑一档**——
   退桩交回的是一张长得像真读数的假表（`test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run`
   断的是 stdout 里连 `answer-key` 都不出现）。造客户端失败也走同一档：`main` 里那枚
   `except Exception` 把构造期错误翻成退 2，因为「key 有但对端配错」与「没 key」在用户那边
   是同一句「这一通没量到东西」，翻成退 1 会让他去读一张不存在的表。
-- **真上游档的 key 只从进程环境来，而这条链结构上读不到 `.env`**（2026-12-23 格 30）：
-  量具世界件 `open_world()` 用 `Settings(**{"_env_file": None, …})`，所以
-  「`.env` 里已经有 key，所以直接跑就行」这句在**本探针上不成立**——key 必须显式进进程环境
-  （`DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`）。
+  **第四枚的 catch 面刻意窄到只认 `ModelCallError`**（`collect` / `collect_fixed` 各包一层，
+  `_refuse_an_unmeasurable_run` 交回 stderr 四行 + 退 2，不印表不打 traceback）：那是
+  「整条链没跑成」的唯一**自有**信号，而它的缺席就是「失败来自量具自己」——那种时候 traceback
+  是唯一能用的证据，翻成退 2 会把我方 bug 说成账号问题（规矩 10 的「不许顶码」反过来也适用于
+  「不许把我的 bug 顶成上游的失败」）。锚 `test_an_upstream_failure_exits_two_instead_of_printing_half_a_table`。
+- **真上游档的 key 只从**启动**环境来——「这条链结构上读不到 `.env`」是假话（格 30 原句，
+  2026-12-23 格 31 现量否证）**：`_env_file=None` 只关 pydantic-settings 自己解析 dotenv 那一步，
+  关不掉 `pymilvus` 在 import 期已经把整份 `.env` 灌进 `os.environ`。所以「`.env` 里有 key
+  所以直接跑就行」在格 30 之前**确实成立**（那道凭据门在有 `.env` 的机器上从来没响过），
+  今天由 `kb/tools/launch_env.py`（启动环境快照 + 构造 Settings 那一刻摘键）修成不成立。
+  机制、跨探针射程与三条边界在 `rules/model-access-02.md` 末条，这里只留量具侧的口径：
+  **摘键这件事本身不许静默**——`render_env_note` 把「本次摘掉了哪几枚」印在表头（只印名字不印值），
+  否则「我在自己机器上跑出 0.8」与「别人复现出来 0.8」之间没有任何线索说它们是同一次实验；
+  **门响的时候要说破注入**——stderr 那一句在 `DASHSCOPE_API_KEY` 属于被注入那一族时会追加一段，
+  不说破，下一位会以为门坏了然后去把门拆掉（`kb/tools/probe_agent_tasks.py` 的凭据分支）。
+  key 仍必须显式进启动环境（`DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`）。
   真客户端的构造式**抄自** `api/wiring.py` 的 `make_chat` / `make_decision_client`
   （同一枚 `require_dashscope_key()`、同一份 `timeout_policy_from_settings`、决策侧恒
   `enable_thinking=False`），**不在量具里重写第二套**——否则「上游档」量的是探针自己造的客户端
@@ -165,3 +179,20 @@ paths:
   （实测 `{'pass': 13, 'unjudgable': 4, 'wrong_outcome': 3}` × 3 档，见台账格 30 §6）。
   于是替身档那张对照表能证的是「臂的口径、值域、NA 都成立」，**不能**证「agent 比固定管线好/差多少」
   ——真差额要 `upstream` 档。把替身档那三行的差额抄成结论，等于拿一根没刻度的尺子报长度。
+- **量具的离线用例里必须有一发真子进程**（2026-12-23 格 31 现量，M3 那一族的第二例）：
+  `tests/test_agent_compare_arms.py` 头 18 发全部直接调 `run_task` / `collect`，**绕开
+  `main → collect` 那一段接线**，于是 `--tiers upstream` 在真 CLI 上第一题就
+  `UpstreamClientsMissingError`（`main` 只把 clients 交给 `collect_fixed`）而 18 发**逐字没红**。
+  同一形状还吃下第二格：`monkeypatch.delenv` 那发退 2 的用例**测不到 import 期注入**，
+  因为它跑在别的用例已 import 过 pymilvus 的进程里。这一族唯一有牙的写法是
+  `subprocess` 起真 CLI（本机代价 +3.4s，见 `test_the_cli_refuses_the_upstream_tier_without_an_exported_key`）
+  ——**「门禁绿」与「命令能跑」之间没有蕴含关系，只有用例的调用形状决定它覆盖哪一段。**
+- **在错的缝上造桩，会让断言跟着搬家**（2026-12-23 格 31，本格的第二处自伤）：钉「上游失败要退 2」
+  的第一版从替身客户端里抛 `ModelCallError(kind=AUTH)`，而它**不是** `policy.KindedFailureError`
+  的后代——`classify._classify_one` 认不出它，落 `UNKNOWN`，`run_call` 于是**再包一层**抛出第二枚
+  `ModelCallError(kind=UNKNOWN, action=refuse_with_sources)`，第一枚只活在 `__cause__` 里。
+  结果断言 `stderr 含 auth` 失败，而它「本该绿的那个形状」说的是另一件事：**桩的落点决定了
+  被检验的是谁的分类**。改法是抛真 401（`openai.AuthenticationError` + `httpx.Response(401)`），
+  让它走 `classify` + `policy` 那条生产分派——与 dry run 撞上的同一条。连带一条口径：
+  `ModelCallError` 在**我们的缝**上带 kind，在**再上一层的缝**上不带，凡按 kind 分支的读者
+  （前端、告警、探针）都要先问自己读的是哪一枚。
