@@ -6,6 +6,7 @@ paths:
   - "tests/test_qa_trace_mysql.py"
   - "tests/test_migrations_mysql.py"
   - "tests/test_bootstrap_mysql.py"
+  - "tests/test_api_qa_sessions_mysql.py"
 ---
 # migrations · 第 08 片（手写片，与 `http-entry-32` / `web-10` / `generation-06` 同批）
 
@@ -54,3 +55,13 @@ paths:
 
 - **`downgrade` 在有数据的库上才炸**：空库通过不构成证据（本表口径 7 那一格只在有数据时现身）。
   `alembic check` 需要一个停在 head 的活库——指着一个停在旧 revision 的库跑它会**静默 skip**。
+- **穷举式的库形状期望集会被自己的迁移改旧，而唯一读它的那道 job 默认不跑**（2026-12-23
+  格 32 现量）：`tests/test_api_qa_sessions_mysql.py` 那句 `assert set(messages) == {…}`
+  在 0009 之前是对的；0009 给 `qa_message` 添了 `ix_qa_message_request_id`，此后它一直旧着——
+  离线 `make test` 里整档 skip，而 CI 的 `integration` job 从建起到那一通之前**对每个 PR 都是
+  SKIPPED**，于是它过期了整四格才被第一次读到（第一次读就是红）。两句要跟着走：
+  ① 加迁移时把受影响那张表的穷举集按名重数一遍，判据是拿 ORM 元数据与测试里的字面集对拍：
+  `uv run python -c "import kb.db.models,sys;from kb.db.base import Base;t=sys.argv[1];print(sorted({i.name for i in Base.metadata.tables[t].indexes}))" qa_message`；
+  ② **「门禁绿」不等于「那一档跑过」**——skip 的 job 在状态表上长得和 pass 一样安静，要认的是
+  `SKIPPED` 那个词而不是那个圆点（与全局规矩 24 同族，而这里多一枚载体：job 级 skip 连
+  `collected − passed` 都推不出来，因为它压根不在 `collected` 里）。

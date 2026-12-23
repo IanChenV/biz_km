@@ -5511,3 +5511,1655 @@ partial 0.9583 / 1 / 1 / **0.9678**；R4 staff 0.9323 / 1 / 0.9531 / 0.9151，pa
 9. 本会话建的 scratch 库 **`kb_p8r3` 不随本轮撤销**（它是这批 `_mysql.py` 的靶子）。
    撤法：`docker exec kb-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'drop database kb_p8r3'`
    （root 口令只从容器环境取，不落文件）。
+
+## 格 28 · `resume/project-roadmap.md` 任务 4（agent 任务面与四指标基线）：给「那它完成率多少」造一枚分母，代价是量到任务书自带的六条前提里两条半真、一条为假，而最难的一格不是判据写不出来而是**它今天没有载体**（2026-12-23，开册通零 `src/`）
+
+**登记方**：`resume/project-roadmap.md` 的任务 4。
+**册子点名**（承格 25 / 格 26 / 格 27）：本格任务号来自 `resume/` 那本，与本册格 1~7（任务 1 分辨力表）、
+格 16~20（任务 2 真栈半边）**同名不同事**。这是那本册子连号第四格换账。
+
+**一句话立意**：追问 9 的后半句「那它完成率多少」今天答不上来，不是因为完成率低，
+是因为**没有分母**——图能跑、闸有牙齿、预算会掐，而这一切没有换算成一个可对账的数。
+本格造那把尺子：20 道多步任务 + 每题预写**判据**（不是参考答案）+ 四指标，
+失败分**四档不折成一个 `fail`**（任务书 §7 自称「本任务最重要的设计判断」，它是规矩 10 的直接落地）。
+
+**落点**：本通只落 §0 现量与 §1 改判（零 `src/` 零 `tests/`），实现按任务书 §6 七步走后续提交。
+
+### 0. 落册前现量：§1 与 §2 那六条前提，逐条判
+
+任务书 §1 把缺口列成「没有分母」连带三格，§2 给了一道具体的业务题。逐条现量：
+
+1. **「工具下游全 Mock」——半真，且假的那一半正好在承重的那枚上。**
+   `services/agent/tools/` 三枚真名是 `kb_search` / `expense_report` / `order_lookup`（判据
+   `grep -rn "^_TOOL_NAME" src/kb/services/agent/tools/*.py`）。后两枚确实走
+   `tools/mock.py` 的 `MockExpenseGateway` / `MockOrderGateway`（`__slots__ = ()` 无构造参数、
+   恒 `simulated=True` → `GenerationCode.BUSINESS_DATA_SIMULATED`），
+   **但 `kb_search` 不是 Mock**——它拿的是真 `index` / `embedder` / `reranker`，走真检索层。
+   另有一族不在 Mock 也不在检索：`mcp_tools` 由 `services/mcp/stdio.py` 写真 stdio 子进程。
+   所以「全 Mock」要改写成「**业务事实那一半是 Mock，证据那一半是真的**」——
+   这句话直接决定 §9 那条「至少一枚工具接真 HTTP 通路」的靶子该打哪一枚（见 §1 改判 C）。
+
+2. **「agent 图没有生产调用方」——为假，且这句已不在活文档里，只活在历史台账。**
+   `api/chat.py` 的 `_run_agent` 每轮调 `build_agent_nodes` 再 `build_runner(nodes).run(...)`
+   （判据 `grep -rn "build_agent_nodes" src/ --include="*.py"` → 定义、`__all__`、`chat.py` 的
+   import 与调用式、三处 docstring 提及 = 七行）；活文档侧 `rules/agent-02.md` 与 `rules/http-entry-08.md`
+   **已经写对了**（各自点名「`api/chat.py` 的 `mode="agent"` 那一档调它」）。
+   还在说「零生产调用方」的是三类**豁免件**：`docs/progress/p8-round1.md`（当时为真，带判据
+   `grep -rn "build_agent_nodes" src/` → 只有定义与 `__all__`）、`docs/archive/CLAUDE.md.2026-12-22.md`
+   （冻结快照）、`docs/progress/p8-round2.md` 那句（它的主语是 **MCP**，不是 agent 图，且从格 22 起作废
+   ——README 与 `docs/api.md` 已就地改口）。
+   **一条按族的改口**：任务书 §1 那句「已有对照读数对 agent 不利」与这句同族，都假定 agent 不在产品面上；
+   实际它**在**（客户端逐请求挑 `mode`），缺的从来不是接线而是**分母**。这条改口把本格的立项理由
+   从「接线了才谈得上量」挪到「量的是已在服务真请求的那张图」——后者更强，因为它意味着数能外推。
+   全仓该短语命中的份数现量分三桶（短语 `零生产调用方|无生产调用方|没有生产调用方|无 src 调用者`，
+   三桶各跑一次 `grep -rnE` 取行数）：历史台账与 `docs/archive/` 冻结快照 **32** +
+   活文档（`CLAUDE.md` / `README.md` / `docs/api.md` / `docs/progress.md` / `docs/handoff/` /
+   `.claude/rules/`）**12** + `src/` 与 `tests/` 的 docstring **6** = **50**，三桶相加恰闭合。
+   活文档那 12 处逐枚点名主语后**没有一处是 agent 图**（`core/crypto.py` 两枚、
+   `dispatch_acl_change` 三枚、MCP 族三枚含索引行内那一句、`indexing` 的 hop 一枚、
+   `agent/ledger.py` 一枚且写成「在此之前」、`s3.ensure_bucket` 一枚、`get_tools()` 协程一枚、
+   worker 入口一枚）。**自指一笔**：本节文字自己往第一桶里添了 4 处命中，
+   故「全仓 N 处」这个数在本格落地当天就 +4——分桶数只在本通成立，别抄成常数。
+   **所以本格零处「无生产调用方」要改口**——上一轮估的「18 份 / 30 处」是把历史台账与 `resume/`
+   一起算进射程，那个数按规矩 25 的豁免口径就不该进结论。
+   **同日射程补记（写 §8 时才量到，别按本节原判据复跑）**：这套短语普查**不完备**——`README.md`
+   里表达同一件事的那句「问答走的是固定管线，不是 Agentic 那张图」四条短语**一条都不命中**，
+   于是「活文档那 12 处逐枚点名」的射程实际漏掉了最该改口的一份文件。结论（该断言为假）不受影响，
+   受影响的是清单的完备性——而带着一份「已逐枚点名」的清单去读，恰恰看不出自己漏了（§9 第 1 条）。
+   按符号的判据是 `grep -rn "build_agent_nodes(" src/`：定义一处 + 生产问答路径一处 + 量具一处。
+   本格已按符号改口（`README.md` 那一处），纪律落在 `rules/agent-10.md` 第十条。
+
+3. **「什么请求该走 agent」零判据——为真，且比任务书说的更彻底。**
+   分派两处，同读客户端那一枚 `mode`：请求级那处只为 agent 现造决策客户端与四枚闸值，
+   执行级那处（`_run_agent` 内）才真跑图。判据
+   `grep -rn "CHAT_MODE_AGENT" src/ --include="*.py"` → 六行，其中**比较式恰好两处**
+   （其余是常量定义、`__all__`、探针的两行 import 与 choices），
+   而 `mode` 是**请求体字段**带默认值 `CHAT_MODE_FIXED`，服务端零判据。
+   `services/agent/evaluate.py` 那枚 judge 节点**不是路由器**——它在图内判「证据够不够回答这一问」，
+   不判「这一问该不该进图」。§6 第 7 步因此天然只能做观测，无需为「不实现路由」找理由。
+
+4. **「已有对照读数对 agent 不利」——半真，因为比的不是墙钟。**
+   格 17 §9 那组 fixed 1.431 / **1.610** / 1.968 对 agent 2.261 / **2.417** / 2.623，
+   量的是**首个带正文 delta 的 TTFB 中位数**（n=6 = 3 repeat × 2 turn），树锚 `8c0a316`；
+   README「现在能跑什么」那格转载时**没带锚**（本册不重复搬运，按规矩 24 那句「带日期的读数必须带上
+   它跑在哪棵树上」，转载处也欠锚）。§9 要的「同 20 题对照」因此**不能复用那组数**——
+   它的分母是 16 道分辨力题的题面，而本格的 20 题是多步任务，两批的「一次问答」定义都不同。
+
+5. **§5 的 `expect_outcome` 四档里，`ask_missing_param` 在今天的产物里零载体。**
+   这是本格最硬的一格现量。判据三条：
+   `grep -rniE "ask_missing|clarif|追问|缺参" src/kb/ --include="*.py"` → **唯一命中**是
+   `services/agent/tool.py` 里一句讲参数闸的注释，不是结局档；
+   `RefusalReason` 六档（`no_relevant_sources` / `all_citations_dropped` / `context_overflow` /
+   `model_exhausted` / `stream_aborted` / `tool_queries_unresolved`）**没有「去问用户」这一档**；
+   `GenerationCode` 现量 **十七档**（判据：按类体切段再数 `^    [A-Z_]+ = "` 的行——
+   别按整文件数，那份里还有别的枚举，本通第一稿就把它数成了「十档」），里面也没有。
+   合起来：**图压根没有回人的出口**（`compile(checkpointer=None)` 是已定案 6，不是遗漏）。**所以那一档今天不是「低」而是「不可达」**，处置见 §1 改判 B。
+
+6. **§4 的模块分工与层界闸相撞**：任务书原话是 `agent_metrics.py`「从审计账与图事件流算四指标」，
+   而 `tests/test_eval_layering.py` 的白名单是 `{kb.evaluation, kb.services, kb.vectorstore}` 且
+   **零第三方 import**、禁 `kb.core.config`；`evaluation` 又是规矩 4 点名的纯函数层（签名里不得出现
+   `Session` 与 ORM）。审计账是库侧读端（`services/audit/reads.py` 吃 `Session`），
+   **照原话写会同时撞两道闸**。另一处同族：`ToolDecisionClient` Protocol 住在 `llm/toolcall.py`
+   而 `kb.llm` 不在放行名单——metrics 层连「桩是什么形状」都不能 import。处置见 §1 改判 A。
+
+7. **§2 那道示例题在替身级答不全**：「查职级与限额」——`tools/mock.py` 的限额来自模块常量
+   `MOCK_LIMITS_CENTS`，**只有类别维度（差旅 / 招待 / 市内交通 / 培训），没有职级维度**
+   （判据 `grep -n "^MOCK_LIMITS_CENTS" -A 8 src/kb/services/agent/tools/mock.py`；
+   同文件模块 docstring 那一格「有损项，接真系统时要重读」自己就写着「真实标准通常按职级、
+   城市、出行舱位分档」——
+   即这一格不是漏写，是**明写的取舍**，本格不动它）。
+   任务书拿它当「固定管线必然答不全」的招牌题，而 agent 在这一题上同样答不全——**只是缺数据不是缺编排**。
+   本格不为跑分给 Mock 补职级维（那会把「量现有系统」变成「量我为这道题造的下游」）；
+   改为把示例题按今天真有的维度改写，并在题面 `judge_note` 里明写职级那一半不可判。
+
+8. **成本那一半有载体**（这条是 §0 第 5 条的反向补充，别读成「token 得新做」）：
+   `AnswerOutcome` 带 `tokens_input` / `tokens_output` / `latency_ms`（真上游 usage 由
+   `llm/chat.py:chunk_usage` 读 `usage_metadata` 那一层），而 `AgentOutcome.answer` 就是
+   `AnswerOutcome`——所以 §3 第 3 项「每任务成本（token + 秒）」**四指标全有现成载体，零新增写端**，
+   与 §6 第 4 步「不新开审计写端」一致。
+
+### 1. 由现量落下来的四处改判（按原话执行会坏在哪）
+
+**改判 A（承 §0 第 6 条）——`agent_metrics.py` 不吃审计账，吃进程内载体。**
+原话那半句拆成两半：算指标的**算式**是纯函数（输入 frozen 的 `TaskRunRecord`，输出四指标 + 四档
+失败计数），住在 `evaluation/`；而「从审计账读回」这件事需要 `Session`，落在 `src/kb/tools/`
+（层界闸唯一豁免的那棵树）。这不是绕闸，是把两件事的**档位**分开：纯函数那半进 `make test`
+（可离线、可断形状），账侧读取那半属探针档（要凭据、要真库）。
+代价登记：于是「替身档基线」与「账上的轨迹」之间**没有对账**——同一次运行在两个载体上各读一次
+是否逐字相同，本任务不证（要证就得让 `evaluation/` 摸库，正是它被禁的理由）。
+
+**改判 B（承 §0 第 5 条）——四档 outcome 保留在 schema 里，但判据加一档不折进 `wrong_outcome`。**
+任务书 §7 那句「四档失败各有归属，不许折成一个 `fail`」如果只执行到 `pass` / `forbidden_tool` /
+`missing_tool` / `wrong_outcome`，那么所有 `expect_outcome="ask_missing_param"` 的题都会红在
+`wrong_outcome` 上，而 `wrong_outcome` 按任务书自己的归因指向「可能是图拓扑」——**这是一次顶码**：
+把「这一档压根没有生产者」说成「图走错了」。按格 20 §7 那笔 `history_dropped` 顶码债与格 27 那条
+「刻意没有 `dropped_by_fusion`」的同族课，本格的 `task_verdict` 交**五值**，第五值点名
+「判据不可达」并带**它是哪一格不可达**。完成率因此必须写成两枚数（`通过 / 可判` 与 `通过 / 全 20`），
+只报其一都是撒谎。**这条是本格对任务书最重要的一处偏离**，且它偏离的是 §7 那枚「核心代码」的返回值域。
+
+**改判 C（承 §0 第 1 条）——「至少一枚工具接真 HTTP 通路」由探针自带工具兑现，不动生产装配。**
+`build_agent_nodes` 内部自己拼 `ToolRegistry`（三枚标准工具 + `mcp_tools`），要插一枚 HTTP 后端的工具
+就得给它加参数——那是**生产签名**，而 §4 明写「不动拓扑」。改法：探针复用 `build_agent_nodes` 装配
+（保证除 registry 之外每一格都走生产那条链），再 `dataclasses.replace` 换掉那一格 registry。
+被否证的写法因此要说清：本格证的是「**工具那一跳的管道吃得下真 socket**」，
+不证「生产装配会自己接真 HTTP」——后者仍是第三档。
+
+**改判 D（承 §8 最后一条）——桩档的载体住 `tests/`，读数住探针，两件事不混。**
+可复现的桩（`DecisionStub` / `AgenticChatStub`）在 `tests/stubs.py`，`src/kb/` 不许 import 它，
+于是「替身级 20 题基线」只能由测试文件跑；而 §9 要的 20×4 表进台账，台账要的是一次可照抄的命令。
+处方：**形状断言进 `make test`，读数进探针**（真上游档），替身档基线另由一发**显式 opt-in** 的
+测试打印（默认不打印，避免 `make test` 里长出半张表）。
+
+### 2. 交付半边：三枚载体与它们的分工（承 §1 改判 A / 改判 D）
+
+两枚提交，按「世界件 + 判据修正」/「探针 + 离线判据」分，为的是第一枚的自洽不依赖第二枚：
+
+- `src/kb/tools/agent_stub_world.py`（新，约 920 行）——替身世界。内存 SQLite、`policy_corpus`
+  正文、`materialize_document_acl` 物化、关键词索引桩、三档桩策略、`FAULT_BY_TASK` 故障分工表、
+  `run_task` 走真 `build_agent_nodes` + `build_runner`。**五条世界口径**写在模块 docstring 里，
+  每条都是被真图的一道闸逼出来的而不是口味（其中「`chunk.is_active` / `version.is_active` /
+  `text_sha256` 三者对齐」那一条的坏法是：错一条就把整族 `must_cite` 题送进
+  `all_citations_dropped`，读起来像 agent 不会引用）。
+- `src/kb/tools/probe_agent_tasks.py`（新，约 450 行）——读数载体 + 四条自检 + 渲染 + CLI 三态。
+- `tests/test_tools_probe_agent_tasks.py`（新，26 发，2.3s）——量具自身的离线判据，**零 IO、零凭据、
+  零容器**，所以它进 `make test`；读数不进（§9 的表在探针 stdout，抄这一节）。
+
+分工不是「一个测一个跑」而是**两档证据**：用例钉「这张表在什么条件下配叫基线」，探针给
+「今天它配不配」。把 20×4 塞进 `make test` 会让「基线变了」与「判据坏了」在同一个退出码里
+混成一件事——那正是 §8 要挡的。
+
+**§1 改判 D 那句「桩件住在 `tests/`」今天要多一枚代价**：量具侧另有**第二份桩**（`src` 不得
+import `tests`，`uv run python -m kb.tools.…` 时 `tests` 压根不在 `sys.path` 上）。
+分叉方向是「离线用例全绿而探针红」。挡住它的是
+`test_the_gauge_side_keeps_exactly_one_stub`（扫 `src/kb/tools/*.py` 除世界件之外不得再出现
+`class StubModel` / `class StubEmbedder` / `class KeywordIndex` 的**定义**），
+外加一发反向对照 `test_the_stub_world_is_imported_by_the_probe_not_duplicated` 钉那三枚类名
+确实在世界件里——**少了反向那一发，有人改个类名就会让正向判据静默变绿**（现量：临时往
+`src/kb/tools/` 塞一份 `class StubModel` 的桩，正向那发当场红）。
+
+### 3. `20 题 × 四指标` 替身档基线（`uv run python -m kb.tools.probe_agent_tasks`，树锚 `9967c5c+dirty`，退 0，4.34s）
+
+分母两个：**题数 20** / **判定形状 14**（最大一组 4 道同形）。注入档 3 道，故障表 3 格。
+
+| 档 | 判定分布 | 完成率（/可判 · /全 20） | 四档失败归属 | 工具选择恰好 | 均步 · 均跳 | 触预算（步/配额/墙钟） | token 中位 · 均值 | 秒 中位 · 均值 |
+|---|---|---|---|---|---|---|---|---|
+| `answer-key` | pass 16 / unjudgable 4 | 1.0 · 0.8（判不了 4） | forbidden 0 · missing 0 · wrong 0 · unjudgable 4 | 1.0（多调 0 / 漏调 0） | 4.05 · 1.35 | 0 / 0 / 0 | 1020.0 · 969 | 2.0 · 2.05 |
+| `keyword` | pass 8 / missing 5 / forbidden 4 / unjudgable 3 | 0.4706 · 0.4（判不了 3） | forbidden 4 · missing 5 · wrong 0 · unjudgable 3 | 0.5（多调 5 / 漏调 5） | 4.1 · 1.35 | 0 / 0 / 0 | 1020.0 · 918 | 1.5 · 1.55 |
+| `eager` | pass 7 / forbidden 12 / unjudgable 1 | 0.3684 · 0.35（判不了 1） | forbidden 12 · missing 0 · wrong 0 · unjudgable 1 | 0.0（多调 20 / 漏调 0） | 4 · 2.95 | 0 / **19** / 0 | 1020.0 · 1020 | 3.0 · 4.55 |
+
+**`forbidden_tool` 单列（§9 点名要的那一列）**：
+- `keyword` 四道：`expense-returns-red-flush`、`missing-category-in-approval`、
+  `order-own-period`、`travel-only-standard-asked`；
+- `eager` 十二道（题面正则不看期望集，凡禁用工具在场就撞）；
+- `answer-key` **零**——那一格是一条读数而不是「没量」，故探针即便为 0 也印
+  `forbidden_tool 题号：（零）`（`test_forbidden_tool_column_is_present_even_when_zero`）。
+
+**注入档三道的码归属（§7 那句「四档失败各有归属」在本格成立的唯一证法）**：
+`tool-timeout-keeps-sources` → `tool_timed_out`；`tool-total-failure-refuses` → `tool_unavailable`；
+`tool-arguments-rejected` → `tool_arguments_rejected`。三枚互不相同且逐题点名
+（`EXPECTED_INJECTED_CODES`），不是「落进任一失败码即可」——后者会让「三道都注成
+`unavailable`」这种最省事的写错形状静默通过（`test_expected_codes_cover_exactly_the_injected_tasks`
+把「值不许重复」单独钉了一发）。
+
+**这张表不读成什么**（§3 的饱和防护与规矩 24 的分层在这里同向）：
+1. 它是**替身级**读数。`answer-key` 那一档的 1.0 是**判据自校验**（桩判卷，本就该全过），
+   不是系统分数——任务书 §6 步 5 的原话「桩的选择策略要有明确的失败档，否则基线是桩的分数
+   不是系统的分数」，本格兑现的是 `eager` 那 12 枚 `forbidden_tool`：它证明「该不该调」这一列
+   确实在判东西，而不是恒绿。
+2. 真基线那一列是 `keyword` 的 0.4706，但它的分母是**替身世界的 20 道题**，
+   语料自写、判据自写，证据强度同 `rules/evaluation-07.md`「抄录集不是真实语料」那一族——
+   读作「链路形状」，不读作线上质量。
+3. `eager` 的 19 枚配额触顶是**该档的定义**（一轮要满三枚 × `agent_max_tool_calls`），
+   不是被测系统的读数，别抄进任何「agent 会烧穿预算」的结论。
+
+### 4. 被现量否证的句子（本格自己写下的与继承的）
+
+1. **「`StubModel` 的计数用 `int`」——它把自己变成了一次上游失败。** 本类 frozen（与规格里其它值
+   对象同形），而 frozen 上 `self.streams += 1` 抛 `FrozenInstanceError`。那一次抛发生在**泵线程**，
+   被 `EventPump._run` 的 `except Exception` 收成 `FaultEvent`，再由 `classify` 折成 `UNKNOWN`，
+   最后从生成层出来是一句「模型调用失败」加一枚 `model_exhausted` 拒答。**症状读起来像
+   「agent 在这道题上拒答了」，实为量具自坏**——而 `model_exhausted` 恰在 `SPOKEN_REFUSALS` 里，
+   于是 `observed_outcome` 把它认成 `REFUSAL`，一道本该 PASS 的题落进 `wrong_outcome`。
+   修法两半：计数改 `opens: list[str]` + `streams` property（frozen 上可追加），
+   以及新增 `_refuse_to_mistake_the_gauge_for_the_system` 三通**当场抛**（不留进表）。
+   **这一格是本册 §8「判据的判据」迄今最贵的一次兑现**：前一通它只在纸面上是「最坏的一种坏法」。
+2. **自查第 ② 通第一版误伤了合法分支。**「没开流」在 `tool-total-failure-refuses` 上是**正确行为**——
+   零证据时图在生成**之前**就走话术（`nodes.finish_outcome` 的 `tool_queries_unresolved` 那一支）。
+   判据因此收窄成「没开流 **且** 交回的不是话术拒答」；而 `model_exhausted` 同属话术集合，
+   这就是第 ③ 通必须独立存在的原因——**少了它，第 1 条那个坏法会被第 ② 通的排除条件放过**。
+   两条一起看是格 24 那句「RED 档不检验判据自身的自洽性」的又一枚实例：第一版的 ② 通
+   在 RED 通里也红过，而那一刻分不清「拦住了坏行为」与「拦住的是写歪的断言」。
+3. **任务集自带一处判据自相矛盾，且它是跑出来的而不是读出来的。**
+   `tool-arguments-rejected` 期望 `DEGRADED_WITH_SOURCE` 却只期望 `EXPENSE_REPORT`——
+   零来源时**结构上不可能**带来源降级，于是 answer-key 档（判卷档）落 `wrong_outcome`。
+   修法是把期望集补上 `KB_SEARCH` 并改写 `judge_note`，把与「全挂那一发」的对照从
+   「不禁 vs 禁」改成「要求 vs 禁」（两发的码本就不同）。
+   **这条的普适形状**：判据自校验档的作用不是「给个高分」，而是**在基线之前先把判据自己的
+   矛盾炸出来**——它今天炸了，说明那一档是有牙齿的而不是一枚装饰品。
+4. **`agent_stub_world.py` 的 docstring 曾主张自己有一个 `--live` 旗标**（真上游通路）。
+   它压根不存在，已就地改成「本文件今天没有接真上游的通路，也不留一个没跑过的旗标」。
+   **写「有个旗标」比写「没有」便宜得多，而它的代价由下一位付**——同族于格 27 那句要收回的话。
+5. **本册 §0 第 5 条「`ask_missing_param` 零载体」今天在指标上兑现成了 4 枚 `unjudgable`**
+   （四道追问题全部落这一档，`answer-key` 档 16/4 的那 4）。改判 B 的那句「单独计数不并进失败」
+   因此不是措辞而是读数：完成率印 `1.0`（/可判）与 `0.8`（/全 20）两枚，
+   只印其一就是撒谎（`test_completion_rate_prints_both_denominators`）。
+6. **「`src` 不 import `tests`」这条判据按行 grep 会抓到它自己要排除的东西。**
+   本格现量三种写法：`grep -rn "from tests|import tests" src/` → **5 命中**（全是 docstring 里
+   那句「src 不得 import tests」本身）；行首式 `^[[:space:]]*(from|import) tests` → **2 命中**
+   （两处是那句话被换行切断的**续行**）；AST 级遍历 `Import` / `ImportFrom` 取顶层模块名 → **0**。
+   **故这条判据只许按 AST 那一种写法引用**，前两个数不是「依赖边数」。同族于规矩 25
+   「复扫用的散文自己不许举一个被排除的形状」——这里明写三个数正是为了让下一别再 grep 一次。
+7. **「那份用例有 23 发」这句话有两种判据而它们不同数**（本格自己犯的，当场收回）：
+   本册 §4 的第一稿写「现量 20，故 23 是抄自中间态的假话」，判据是
+   `grep -c "^def test_" tests/test_agent_task_suite.py` → **20**；而
+   `uv run pytest tests/test_agent_task_suite.py -q` → **23 passed**。差额是一枚
+   `@pytest.mark.parametrize`（四格值域，20 个函数体 = 23 发）。**所以 23 从来是真的**，
+   假的是我用来否证它的那条判据——它量的是函数定义数，不是收集到的用例数。
+   登记理由不是自嘲而是形状：这一族「用一个数去否证另一个数」的错，**只在两侧判据被同时写出时
+   才看得出来**，故本格把两条命令并排留在这一条里（承规矩 25「写计数债必须同时写判据命令」）。
+   同族一枚在场的对照：`tests/test_tools_probe_agent_tasks.py` 现量 **26 发**，
+   两种判据同数（该文件零参数化）——**"同数"不是默认成立的**，它是这一发的例外。
+
+### 5. 四条自检的牙齿是三发变异现量的（不是「看起来会红」）
+
+台账里写「这条判据抓得住」必须附它被抓到的那一次。三发变异各红在自己那一发上，
+复跑前先 `cp` 备份、验完逐字回滚（回滚后 26 发全绿）：
+
+| 变异 | 红的那一发 | 说明 |
+|---|---|---|
+| 从 `FAULT_BY_TASK` 撤掉一格故障档 | `test_the_fault_table_matches_the_injected_set` | 挡「补一道故障题而忘了配故障档 ⇒ 那一题静默跑成正常档」；对拍是**双向**的，多配键同样红 |
+| 把 `check_usage_coverage` 的判据改成恒假 | `test_usage_coverage_flags_the_zero_token_lookalike` | 挡「缺 usage 与 0 token 在表上同形」 |
+| 往 `src/kb/tools/` 塞第二份 `class StubModel` | `test_the_gauge_side_keeps_exactly_one_stub` | 挡两份桩互相看不见 |
+
+另有两族不指向判定逻辑而指向量具自己：`TierResult` 构造期拒**空档**与**未知档名**
+（空表的 0.0 读起来像「全错」）；`tree_anchor` 的四档注入式 `run=`
+（`sha` / `sha+dirty` / 命令非零 / 命令起不来 → `unknown`，读数比树锚重要，后者不许抛）。
+
+`check_discrimination` 那三条锚现量出一条**结构事实**而不是口味：「三档同数」必然同时满足
+`eager >= answer-key`，所以第一条不可能单独红——那种账本不存在，用例里不硬造
+（`test_the_three_discrimination_anchors_are_not_one_sentence_thrice` 钉「只红第二条」，
+`test_discrimination_bites_when_eager_does_not_overreach` 钉「只红第三条」，
+`test_discrimination_bites_when_every_tier_scores_full` 钉「三条全红」）。
+
+### 6. 可复现性那一问（§8）的两通真读数
+
+同一条命令 `uv run python -m kb.tools.probe_agent_tasks --repeat 2` 跑两遍，各 153 行。
+**把「秒」那一列与指标 4 里的秒均值抹掉后，两通差异 0 行**——判定、结局、步数、跳数、token、
+capped 标记、降级码逐字相同。留下的那一列正是规矩 24 那句「秒数永远不是常数」在本量具上的形状：
+同一棵树、同一份代码，墙钟列会抖，而**任何**「成本从 N 秒变到 M 秒」在本格都不构成回归证据。
+`--repeat 2` 时 `suite_metrics` 的分母仍是**题数 20**（打印 `通过 16 / 可判 16`），
+判定分布按记录数计（`{'pass': 32, 'unjudgable': 8}`）——两个数不同侧，那格「跑了两遍」
+不许读成「题目变多了」（`test_unjudgable_is_not_charged_as_a_failure` 同族）。
+
+CLI 三态各有一发真读数：**0** 全跑；**1** `--only <一枚 key>`（窄集压根没答四问，退 0 会把它
+读成「自检全过」）；**2** `--tiers nope` / `--only nope` / `--repeat 0`（旗标与配置两类，
+与「跑通了但某一问没量出来」不是一回事）。
+
+### 7. 本格未收口的（按档点名，不写「以后再补」）
+
+1. **真上游一档零读数**（§6 步 6）：需要带凭据的手工通，`run_task` 的 `chat` /
+   `decision_client` 两枚形参是留给它的缝（今天刻意**不放开也不留旗标**——见 §4 第 4 条）。
+   两通同树同参数验方差、以及 `forbidden_tool` 那一列**不许在真模型下抖**（它由任务集判据
+   决定而不是由模型决定），都还没量。
+2. **固定管线同 20 题对照零**（§3 末句「如果量出来 agent 仍不占优，照写」）：
+   本格**没有**任何「agent 优于固定管线」的主张可抄——§0 第 4 条已经否证了复用格 17 那组数，
+   新的一组还没跑。
+3. **替身档基线与 `audit_log` 零对账**：改判 A 明写的代价。指标 4 的 token 目前是
+   **桩发的 usage 末块**，不是账上的数。
+4. **`steps_exhausted` 一码两生产者**（节点跑满 / 配额见底）：所以 `*_capped` 三列是由
+   计数器与配置**重建**的读数，不是从码里解出来的。`tool_calls_capped` 说的是「触顶与否」
+   而不是「被拦了几次」——那一格今天答不出来。
+5. **路由只做观测**（§6 步 7）：`CHAT_MODE_AGENT` 的分派判据仍是零（§0 第 3 条），
+   本格不动它，探针也不判它。
+6. **桩件两族并存**：`tests/stubs.py` 那五枚与量具侧这三枚今天零对账（§2 末段），
+   挡住「第三份」的是源码判据而不是行为判据——分叉一旦发生，它只能告警不能定位。
+7. **`20` 道题的执笔全是我自己**（`rules/evaluation-07.md` 那族 R3 降级在本格同等适用，
+   且更彻底：那批至少有一半外部执笔，这 20 道零外部）。所以 §3 那张表任何一列都不许被
+   抄成「线上完成率」。
+
+### 8. 文档闭环（本批同改）、门禁基线数、与三处「这个 0 是不是没命中」
+
+**门禁（逐字命令 `uv run pytest --cov=src/kb --cov-report=term-missing -q`）**
+
+| 通 | 结果 | 秒数 | 跑在哪棵树上 |
+|---|---|---|---|
+| 修格式之前 | **7280 passed / 33 skipped / 214 warnings / TOTAL 97%**（19539 语句、676 未命中） | 421.90s | `dc77b29` + 未提交的文档五份 |
+| 同树另一通（`make test-cov 2>&1 \| tail -25`） | 计数与覆盖率**逐字相同** | 500.29s | 同一棵 `src` + `tests`（差额只在文档） |
+| 修格式之后 | **7280 passed / 33 skipped / 215 warnings / TOTAL 97%**（语句与未命中数**逐字不变**） | 428.18s | `d20de4d`（即本格 fmt 通那一笔）+ 未提交的文档六份 |
+
+- 两通的 `src/` 与 `tests/` 逐字相同而秒数差 78s：**规矩 24「秒数永远不是常数」在本格的第二次活例**，
+  也是「任何『耗时从 N 变到 M』都不构成回归证据」这句话的又一枚现量。
+- 「基线数那一通要独占工作树」这一条本格是**按字面满足**的：测量全程 `git status --porcelain -- src tests`
+  → 0 行，落笔的只有文档，所以 coverage 那张行表没有位移风险。
+- 第二通**没有行表**——`tail -25` 把整段 coverage 表截掉了，计数在而 `TOTAL` 不在。重跑不为换数，
+  只为拿回行表（**截断管道会把一通绿变成一格零读数**，已写进 `kb-verification` §7）。
+- **修格式那一通是纯排版**：语句数 19539 与未命中数 676 **逐字不变**、97% 不变、passed 与 skip 不变，
+  而 coverage 行表里 `agent_stub_world.py` 的未命中**区间整体位移了 2 行**（排版把两处调用拆成了多行）——
+  这就是本表**只写百分数、不写行号坐标**的理由（规矩 25）。warnings 从 214 变 **215** 而代码语义没动：
+  本格**未分解那一枚的来历**，且按规矩 24「任何 warnings 从 N 涨到 M 在本仓都不构成回归证据」，
+  它登记为现状不登记为结论。
+- warnings 214 / 215 都带三件事：命令 `uv run pytest --cov=src/kb ...`、**带** `--cov`、范围全库。
+  与格 27 那通不带 `--cov` 的 123 **不可比**；差额按已有口径归给「coverage 改变对象回收时机」，
+  本格**未逐条分解**，故它是一格现状而不是一条结论。
+
+**四枚新档在两通口径下的覆盖是互补的**（左：上面那通门禁；右：手工探针通）
+
+| 文件 | 门禁通 | 探针通（无凭据） |
+|---|---|---|
+| `evaluation/agent_metrics.py` | 98% | 85% |
+| `evaluation/agent_tasks.py` | 92% | 82% |
+| `tools/agent_stub_world.py` | **39%** | **95%** |
+| `tools/probe_agent_tasks.py` | 64% | 80% |
+
+右列逐字命令：`uv run python -m coverage run --include='src/kb/tools/agent_stub_world.py,src/kb/tools/probe_agent_tasks.py,src/kb/evaluation/agent_*' -m kb.tools.probe_agent_tasks`
+再 `uv run coverage report`（两列都**不带 missing 行号**进本表——那是会随下一次排版失效的坐标，
+按规矩 25 用命令代替）。
+
+一句结论要按规矩 24 分层写：**替身级那张表的载体有 61% 的行不在 `make test` 里被执行**
+（三档选择策略、故障泵、真图装配那一半只在手工探针通里跑过）。所以「`make test` 全绿」
+对 `agent_stub_world.py` 的背书**弱于**它对判据件（`agent_metrics.py` 98%）的背书：
+判据件是替身级已验，载体是「手工那一通验过而 CI 里没有」。**别把这两件事写成同一句**。
+
+**静态闸**：`uv run ruff check src tests` 绿；`uv run mypy src` **228 份**零问题
+（格 27 那通是 224 份，差额正是本格新增的 `src/` 档——判据 `git diff --name-only 6cc9385~1..HEAD | grep -c "^src/"` → 4）。
+
+**`ruff format` 那一格本格自己写歪 4 份**：全库现量 **24 份 would reformat / 513 份已合规**，
+其中 4 份归本格（三枚新档 + `services/agent/assembly.py`）。**后者在本轮之前是合规的**——
+`git show 7e493a9:src/kb/services/agent/assembly.py` 单独 check 回 already formatted，
+即**是本轮的改动把它写歪的**，不是继承债。已**按文件**修（不用 `make fmt` 全库跑：那会带进其余
+20 份无关 churn，格 27 §9 同口径），修后全库 **20 份 / 517 份**，`lint` 与 `mypy` 复跑仍绿。
+**这与格 27 §9 那句「HEAD 上另有 19 份」对不上**：同一判据、不同树，今日非本格的份数是 20——
+那句到今天已不成立，它是 §9 第 2 条的仓内实例（历史台账那格按规矩 25 属冻结证据，不改）。
+
+**rules 回填**：新开一片 `.claude/rules/agent-10.md`（现量 **82 行 / 7726 字节 / 十条**），
+母文件 `agent.md` 的分片索引加一行。两处枚数一开始都写错、都由判据改口：
+① 「那四枚新文件此前不在任何片的 `paths:` 上」——**实为七枚新文件里只有两枚命中零片**
+（`tools/agent_stub_world.py`、`tests/test_tools_probe_agent_tasks.py`），其余五枚此前已被
+`evaluation*` / `model-access*` / `agent.md` 的 glob 覆盖，本格做的是**加一条更贴身的指针**
+而不是「从无到有」。对拍判据：把 `agent-10.md` 从片表里摘掉后逐枚重算命中片数（一段脚本，
+非行号依赖，可复算）。② 母文件索引行的「另 N 枚见片内」：本片 `paths:` 六条、索引点名三条 ⇒ **另 3 枚**；
+第一次 Edit 母文件直接失败，因为我是**按记忆写「另 2 枚」**而盘上同族那行（`agent-09.md`）是「另 1 枚」——
+**照记忆改活文档会连着 Edit 一起失败**，这条不算新知识但又一次命中。
+`uv run python .claude/tools/context_rules_check.py` → **零命中件 0 / 总件数 155**（死 glob 那一族仍空）。
+
+**其余同批**
+- `README.md`「三条不在图上的事实」改口一处：那句「问答走的是固定管线，**不是 Agentic 那张图**」
+  按「分派由请求体字段逐请求挑、服务端零判据、`api/` 无独立 agent 路由」改窄——见 §9 第 1 条。
+- `docs/api.md` **不改**：本轮零 API 面改动，判据 `git diff --name-only 6cc9385~1..HEAD | grep -c "^src/kb/api/"` → 0，
+  且 `tests/test_api_docs.py` 在那 7280 里已过。规矩 20 的同步闸没被绕开，是它**本轮无货可拍**。
+- `docs/progress.md` 格 28 单元追加交付通那一段（三载体、26 发与 23 发的两种判据不同数、
+  三档读数、注入码逐题点名、三发变异、`--repeat 2` 除秒列 0 差异、rules 新开一片、未收口四条）。
+- `resume/` **八件**改口，全部**不进 git**（`.gitignore` 整目录排除；现量 `git ls-files resume/ | wc -l` → 0）：
+  `project-roadmap.md`（新增 §12 兑现核对；§四 表格里任务 4 那行改「必做，12-23 部分兑现」）、
+  `project-diagnosis.md`、`project-analysis.md`、`resume-project.md`、`technical-highlights.md`、
+  `interview-questions.md`、`interview-drill-rag10.md`、`jd-match.md`。改的都是同一类句子：
+  「agent 图零生产调用方」「MCP 零生产调用方」「下游全是 Mock」「已有读数对 agent 不利」「任务 4 零基线读数」；
+  逐处判据与**可写措辞**在 roadmap §12（含「六词仍不可写」那份名单）。
+
+**规矩 25 三形状复扫**（`.py:NN` / `.md:NN` / 裸 `:NNN`，逐份整档）：
+`agent-10.md` 0/0/0、`agent.md` 0/0/0、`CLAUDE.md` 0/0/0、`docs/progress.md` 0/0/6、
+`README.md` 0/0/23、本册 6/0/44。
+**正对照就在后几份上**——同一套正则对它们开火，所以前两枚的 0 是干净而不是判据失效；
+后几份的命中逐枚看过都是既有豁免形状（裸冒号那一族抓到的是服务端口、时区偏移、毫秒位一类，**本句刻意
+不举任何字面量**——初稿在这里举了一枚，于是那条 grep 当场抓到它自己要排除的东西，**规矩 25 明写过这个形状，
+本格是第二次踩在同一句上**；
+本册那 6 处 `.py:NN` 属「关于行号的行号」那族，规矩 25 已按族登记不清零）。
+**本批新增行单独扫**（口径：`git diff -U0 -- <文件>` 取 `+` 行再过三条正则，七份件逐份跑）：
+六份已入库件合计 **312 行新增、三形状各 0/0/0**（这一数是本段落笔时现量，随后再补的读数段落按定义已把它算小）；未入库的新片整档 **82 行、三形状各 0**。
+
+### 9. 本格新学的三条（都会改写下一轮的写法，而不只是这一格）
+
+1. **同义措辞普查不完备：结论对而射程漏，比结论错更难发现。** §0 第 2 条查「agent 图有没有生产
+   调用方」用的是四条短语（`零生产调用方|无生产调用方|没有生产调用方|无 src 调用者`），扫到的每一处
+   都逐枚点名、结论也成立；而 `README.md` 里表达**同一件事**的那句「问答走的是固定管线，不是
+   Agentic 那张图」**一条都不命中**。那份「已逐枚清点」的清单让这条读起来像收敛的，实则漏掉的是
+   最要被改口的一份文件。改法已回填 `rules/agent-10.md` 第十条：**这类断言先按符号锚定**
+   （`grep -rn "build_agent_nodes(" src/` 数定义处与调用处），短语族只用于把命中翻成人话，
+   且**不许把短语命中数写成射程**。
+2. **命令在场不等于读数在场**——同一条 grep 可复跑而**答案已经换了**。两处实例：`resume/project-analysis.md`
+   里那句「grep 现量 0」的命令今天仍能跑，跑回来是多处命中（`build_agent_nodes(` 三处、
+   `services.mcp` 八行）；本册**自己**也中了一次——格 27 §9 写「HEAD 上另有 19 份」不满足 `ruff format`，
+   今日同判据非本格份数是 20。**结论**：带命令的旧读数同样要带树锚；而 `resume/` 整目录不进 git，
+   锚不住 SHA，那里只能把这类句子改成**不随树变的结构句**（点名符号与通路，不报枚数）。
+   已按同族补进 CLAUDE.md 规矩 24。
+3. **三个「退 0 的假 0」这一轮一次集齐**，且都是我自己写歪的：① `coverage run --source=<某 .py>`
+   **静默丢掉那两枚**——报告只剩 evaluation 包、TOTAL 报 32%、进程退 0，指文件必须用 `--include`；
+   ② 按 `^Would reformat:` 抓 `ruff format --check` 的输出**回 0** 而同一通摘要写着 24 份
+   （本机这版每枚不合格打的是 `unformatted: File would be reformatted` + `--> 路径:行:列`）；
+   ③ 我在 §8 登记的片覆盖枚数是**照记忆写的**（「四枚新文件」实为七枚新文件、命中零片的只有两枚）。
+   共同形状：**过滤器口径被当成了事实**（规矩 25「写计数债必须同时写判据命令」与规矩 12「无异常不等于
+   做了事」的交集）。三条已一并写进 `kb-verification` §7，含可复跑的正确口径。
+   同族还有一发**旧规矩再次命中**（不是新学，登记以免被当成没踩）：取台账某一节时用的 awk 区间式
+   在起点句于文件里出现两次时静默重启并交出空输出——规矩 25 明写过这个形状，本轮改用 Python 切片。
+
+
+---
+
+## 格 29 · 路线图任务 4 的 §9 第二条（一枚工具接真 HTTP 通路）：把「Mock 之外跑不通」否证掉，代价是量到自己写的第一版判据被 macOS 系统代理与一把混用的起点钟各骗一次（2026-12-23，`tests/test_agent_tool_http.py` 一枚新档，**零 `src/` 改动**）
+
+**登记方**：`resume/project-roadmap.md` 任务 4 的 §9 第二条（承格 28，同册同号不换账）。
+格 28 收口时那一格留的是**零读数**，且我在 §1 写下的改判修法是「探针 `dataclasses.replace`
+换掉 registry 塞一枚走真 socket 的工具」——那条被 `services/agent/assembly.py` 的既有裁决
+正面挡着（见下面 §1）。
+
+### 0. 立意：那张 20 题基线从未被问过的那一句话
+
+格 28 的基线全部跑在 `tools/mock.py` 的两枚内存网关上，连失败注入都是 `FaultGateway`
+**自己抛的 Python 异常**。于是 `tools/expense.py` 模块 docstring 里那句「真报销系统抛出的异常
+不属于我们的异常族，裸穿过 ⑤ 的节点后由 `core/errors.py` 变成 500 未知异常」——本仓最硬的
+一条接入方承诺——**至今只有构造出来的异常作证**：一次真 socket 都没握过。
+面试追问的形状是「你这套 Mock 之外的通路跑得通吗」，而替身级证据对这句话**没有答案**，
+不是答案难看，是它压根没被问过。
+
+### 1. 落册前现量：三条候选路里两条被自家裁决挡住，第三条一直在场
+
+- **路 A（装配后换 registry）**：格 28 §1 我自己写的修法。`services/agent/assembly.py` 的
+  docstring 有一段专门论证它为什么不成立（「为什么缝开在这里而不是让探针装配完再换 registry」：
+  `ToolRegistry` 交出的是 `ResolvedTool`，装配之后拿不回工具对象，于是只剩两条——重建三枚工具
+  让那份构造参数成为第二处真值，或绕开本函数让那 20 题不再是在生产那张图上跑的）。
+  **本格改判：不走 A**，理由不是它麻烦，是它会在**同一轮**里留下一句自己否证自己的话。
+- **路 B（给 `build_agent_nodes` 加一枚网关入参）**：可行，但它要新增一处「只服务量具的可选输入」，
+  而 `fault` 那枚的同族裁决已经在同一份 docstring 里花了一整段论证。加参数不是不能用，是
+  **此刻不必要**（见路 C）。
+- **路 C（实现那个协议）——一直在场**：判据两条。
+  `grep -n "class ExpenseGateway" -A 16 src/kb/services/agent/tools/expense.py` 交回
+  `@runtime_checkable` 的**结构性**协议，且 docstring 明写「真网关不必 import 本模块就能接……
+  它也成一份写给接入方的说明」；`grep -n "gateway: ExpenseGateway" src/kb/services/agent/tools/expense.py`
+  交回 `ExpenseTool.__init__` 的那一枚关键字参数。两格合起来就是：**「接真上游」的既有形状是
+  再写一个类**，不需要动任何签名。
+  于是本格零 `src/` 改动，而这正是那条验收要的形状——如果它需要改生产代码才能跑通，
+  那这句话就还没被否证。
+- **一条现量决定了射程的下界**：`grep -nE "base_url|endpoint" src/kb/core/config.py` 交回三枚
+  （`s3_endpoint`、`dashscope_base_url`、`dashscope_rerank_base_url`），**没有任何工具端点位**。
+  所以「生产接线」那一档今天不可能在不新增 `Settings` 键（连带 `make env-example` 与
+  构造期闸）的前提下验。本格**不新增那个键**，把它登记成 §4 的边界而不是悄悄做掉。
+
+### 2. 那一档的形状（八发，跑在默认门禁里）
+
+先例是 `tests/test_mcp_stdio.py`：判据是「起的是本机进程而不是外部服务」，所以它进 `make test`、
+不要 `RUN_INTEGRATION`、不要容器、不要凭据，且**不得叫 `*_server.py`**
+（口径在 `.claude/rules/agent-07.md`「这一档跑在默认门禁里」）。服务是一台
+`ThreadingHTTPServer` 绑 `127.0.0.1` 由内核挑端口，四条路由：正常 / 慢但 200 / 真 500 / 真回空台账。
+网关 `HttpExpenseGateway` 只实现协议那一个方法，**住 `tests/` 不住 `src/`**（理由见 §4）。
+
+| 用例（`tests/test_agent_tool_http.py`） | 量什么 | 首跑结果 |
+|---|---|---|
+| `test_the_production_tool_reads_a_real_socket` | 生产 `ExpenseTool` 一字未改吃到真台账（类别名是本机假系统独有的哨件） | 绿 |
+| `test_a_real_gateway_drops_the_simulated_code` | 定案 11 的第一次真跑：`simulated=False` 让 `business_data_simulated` **自然消失**；顺带 `isinstance(gateway, ExpenseGateway)` 证协议的结构性 | 绿 |
+| `test_the_wire_carries_the_resolved_month_not_the_sentinel` | 哨件 `current` 在**工具内**被注入钟翻成具体月份才上路（断的是服务端收到的值，替身网关两侧读同一对象，永远分不出翻译发生在哪层） | 绿 |
+| `test_the_node_backfills_a_real_ledger_row` | 节点 → `reflow.run_one` → 信封 → `ResolvedTool.call` → 真 socket → 回灌 + 额度 + 审计一行 | **红**（见 §3 第 2 条） |
+| `test_an_upstream_500_becomes_a_tool_failure_not_a_500` | 真 HTTP 500 → `ToolExecutionError` 且 `detail` 只有异常类名 → 节点折 `tool_unavailable` 且仍回灌 | **红**（见 §3 第 1 条） |
+| `test_a_dead_port_is_a_failure_not_an_empty_ledger` | 拒连 vs 真空台账，两种相反答案不许同形（一对断言，只跑一半照样过） | **绿而假**（见 §3 第 3 条） |
+| `test_the_wall_clock_gate_touches_the_socket_zero_times` | 第五道墙钟闸：**服务端一次都没被打**（`ledger.hits == []`）——只有真 socket 能把「我们没捶一个超载的上游」证到对端 | 绿 |
+| `test_a_slow_but_successful_hop_keeps_real_elapsed_ms` | 慢但成功的调用归因是成功，且轨迹耗时是从 socket 上真量出来的非零数 | 绿 |
+
+### 3. 三处被现量否证的句子（全部是我自己写下的判据被自己量歪）
+
+1. **`send_error(500, "中文短语")` 会把「上游回了 500」变成「连接被中断」**。
+   `http.server` 按 **latin-1** 编码 status line，于是 handler 在 `send_response_only` 里抛
+   `UnicodeEncodeError`，客户端拿到的是断链而非 500。这一条最阴的地方是**它不红**：
+   那条用例仍会拿到一次 `ToolExecutionError`，只是成因那一格从 `HTTPError` 变成了别的族——
+   量具自己把两档失败折成一档，而它服务的正是「四档失败不许折成一个 `fail`」那条口径。
+   改法：`send_response(500, "ledger unavailable")` + `Content-Length: 0`。已升为
+   `.claude/rules/agent-10.md` 的一条。
+2. **把注入钟换成真钟，起点必须跟着换到同一把钟的数系**。我照抄
+   `tests/test_agent_nodes.py::_state` 的 `started_at=0.0`（那边配的是恒 0 的钟，成套），
+   而本档的 `clock` 是 `time.monotonic`——于是 `deadline = 0.0 + budget_seconds` 落在
+   「开机第 600 秒」，任何运行超过十分钟的机器上**第五道墙钟闸先咬人**，
+   `tool_timed_out` 出现在一条本该证明「跑通了」的用例里，回灌话术读起来像上游挂了。
+   这不是断言写错而是**两把数系被拼在一处**，红的位置在装配体不在被测件。已升为 rules 一条。
+3. **一条绿的用例可以什么都没量**：`test_a_dead_port_...` 首跑**通过**，但
+   `caught.value.detail["cause"]` 是 `HTTPError` 而不是我以为的 `URLError`——
+   `isinstance(…, URLError)` 那条断言**照样成立**，因为 `HTTPError` 是 `URLError` 的子类。
+   根因是本机 macOS 的系统代理：`urllib.request.getproxies()` 读 SystemConfiguration 而
+   **不读环境变量**（现量：本进程环境里零枚 `*_PROXY`，proxies 却有 http/https/socks 三枚），
+   于是连打 `127.0.0.1` 的一个没人听的端口都拿得到代理代答的 503，
+   「连接被拒」那一档**在测试里压根不存在**。改法是 `build_opener(ProxyHandler({}))`。
+   **连带一条更要紧的**：`httpx` 的 `trust_env` 只读环境变量、不读系统配置，所以同一个
+   「上游拒连」在本机经 `urllib` 与经 `httpx` 会给出**两个答案**——这是 CLAUDE.md 规矩 12
+   那一族（同一台机器、两根管子、两个读数）的**第三条载体**，前两条是 rowcount 与跨管子的串比较。
+   与 CLAUDE.md 规矩 24 那条「RED 档不检验判据自身的自洽性」同族而方向相反：**GREEN 档同样不检验**，
+   因为它连「本该出现的成因」都没出现过。已升为 rules 一条。
+
+### 4. 交付边界（没做什么，逐条点名）
+
+- **没有接第二枚工具**：`order_lookup` 的网关同形可接，`kb_search` 走的是真检索层
+  （格 28 §0 第 1 条已把它从「Mock」里摘出去），故本档只否证了「两枚业务网关之外跑不通」。
+- **没有新增 `Settings` 键 / 端点位**：见 §1 末条。生产接线那一档仍欠，且它欠的是**配置面**
+  而不是通路面——通路已经量到能跑。
+- **不经 `build_agent_nodes`**：节点装配体由测试自己拼（与 `tests/test_agent_nodes.py` 同形状），
+  所以 `Settings` → 那份构造参数表的接线不在这里验，它仍由 `tests/test_api_agent.py` 的 AST 锚钉着。
+- **不经 `api/chat.py`**：没有 HTTP 入口、没有真身份、没有真会话 → 它不构成任何
+  `*_server.py` 档的读数，也不改变「界面只到替身级」那句。
+- **不是那 20 题的基线**：格 28 那张表仍是纯 Mock 档；真上游那两通自格 30 起**有档无读数**（要带 key 的进程，命令在格 30 §7）。
+- **`HttpExpenseGateway` 住 `tests/` 而不进 `src/`**：进 `src` 就是一枚**零生产调用方**的死类，
+  且会撞上 `.claude/rules/agent-10.md` 那条「`src` 不 import `tests` 的量具推论是第二份桩」
+  的反向风险（两份网关实现各说一套口径）。协议本身是写给接入方的说明，本档交的是
+  「那份说明能被满足」的证据，不是交付一枚真接入件。
+
+### 5. 门禁与读数（带树锚）
+
+- 单档：`uv run pytest tests/test_agent_tool_http.py -q -p no:cacheprovider` → **8 passed in 6.37s**
+  （树 `78e1b27` + 未提交的 `tests/test_agent_tool_http.py` 与两份 rules）。代价如实记：
+  全量门禁 +约 6 秒（与 MCP stdio 那档当初的 +22s 同族，量级更小）。
+- 全量：`uv run pytest -q -p no:cacheprovider`（**不带 `--cov`**，整树）→
+  **7288 passed, 33 skipped, 123 warnings in 342.69s**。格 28 §8 那两通是 `make test` 带 `--cov`
+  的 7280 / 214~215 / 421.90s~428.18s：**passed 差 8 是本档**，warnings 与秒数**不可跨命令比**
+  （CLAUDE.md 规矩 24 明写的那个口径差）。33 skipped 未变 → 本档没有被门控吞掉。
+- **本分支首次上 runner 且四道齐**：PR #4 的 run `51308428301`（push 于本档之前，8 笔提交）
+  → `backend`（lint + type + test）SUCCESS、`frontend` SUCCESS、`gate-teeth` SUCCESS、
+  `integration`（真 MySQL 8.4 档）SKIPPED 按设计，耗时 9m50s。
+  于是交接件那句「本分支的改动从未上 runner」自 2026-12-23 起**不再成立**，已在
+  `docs/handoff/2026-12-22-在册未收口项.md` 改口，小节标题与 `CLAUDE.md` 的索引行同批改（那件
+  自己的首段就写着「改口时两处必须同批」）。**改口时现量到一件事**：那句欠账之所以成立得这么容易，
+  是因为 `on:` 里 `pull_request:` **从来就是无过滤的**——缺的一直是「开一枚 PR」这个动作而不是触发器，
+  所以原话把「没人做」写成了「机器不让」。**另两处仍欠**：PR #4 至今 OPEN（`main` 上还没有任务 4
+  那几笔），且上面那四个 run 里 `integration-mysql` **全是 SKIPPED**（它的 `if:` 只认
+  `schedule` / `workflow_dispatch` / PR 打 `run-integration-mysql` 标签三种入口），
+  所以「本分支首次四道齐」不等于「CI 上有真 MySQL 读数」——别把四道齐读成五道齐。
+- **规矩 25 三形状复扫**（判据命令随数写：`\.py:\d` / `\.md:\d` / `:\d{2,}`，
+  Python `re.findall` 逐份整档）。本批三份新件（`tests/test_agent_tool_http.py` 484 行、
+  `.claude/rules/agent-10.md` 109 行、`.claude/rules/agent.md` 50 行）与本册格 29 那 132 行，
+  **三形状各 0/0/0**。**正对照在同一套正则下现量**：`CLAUDE.md` 0/0/0、`docs/progress.md` 0/0/17、
+  `README.md` 0/0/34、本册整档 6/0/95——所以那几个 0 是干净而不是判据空跑。裸冒号那一族抓到的
+  是服务端口、时区偏移、毫秒位一类（**本句刻意不举任何字面量**，格 28 §8 已记过一次自踩）。
+  **一条口径差异登记在此**：本通的第三种形状是「冒号后两位以上数字」，比格 28 那通的三位更宽，
+  故 README 由 23 变 34、本册由 44 变 95——**不是回归，是两把尺子**
+  （规矩 24「任何 N→M 不构成证据」的同族，这一次差在判据自身）。
+
+### 6. 一句话交代
+
+那条验收今天兑现到了**通路级**：一枚生产工具类 + 一份真 HTTP 网关 + 一次真 socket，
+在默认门禁里跑出一行真台账，并把四种失败（500 / 拒连 / 超时未派发 / 慢但成功）
+各钉在它们自己的码上。**它没有兑现的是「生产接线」**——那需要一枚端点位，
+而那是配置面的裁决，不是这条通路欠的。
+
+## 格 30 · 路线图任务 4 的 §9 第三条（与固定管线同 20 题对照 + 真上游档）的**离线半边**：把「那两张表能不能同一张纸」这件事钉住，代价是量到自己一行 `git checkout --` 抹掉了刚写完的整族改动（2026-12-23，`arm` / `tier` 两根轴 + 第二枚判定 + 缺 usage 分两族）
+
+**登记方**：`resume/project-roadmap.md` 任务 4 的 §9 第三条（承格 28 / 格 29，同册同号不换账）。
+**这一格是被追问出来的**：我落完格 29 之后没有动 §9 第三条，用户问「真上游两通 + 固定管线同题对照
+这个你怎么不做呢？」——我的第一反应是「它要凭据，我跑不了」，而那正是**把射程边界当成了不做的理由**：
+§9 第三条里**能离线做的**远多于我做的。裁定按用户选项走：**我落离线那半，读数由用户在带 key
+的进程里跑**（全程不碰 `.env`）。
+
+### 0. 立意：一张对照表最容易说假话的地方，是它自己那一列
+
+§9 第三条的理由句是「这才让『1.610s vs 2.417s』那组旧读数从『agent 更贵的证据』升级成
+『贵在哪、换来什么』」。要把两臂放进同一张纸，先要回答**什么维度能同表、什么维度不能**：
+
+- 固定管线**没有工具面**——它的 `called` 恒为空集。直接把 `task_verdict` 套上去，每道题都落
+  `missing_tool`，完成率恒 0。那把「这条链压根没有那一维」说成「图漏调了工具」，
+  正是任务书 §7 自称最重要设计判断（四档不折成一个 `fail`）要在**对照臂**上再挡一次的东西。
+- 真上游**不是一条新链，是同一张图换客户端**——它是「档」不是「臂」。做成第三臂会让
+  「完成率」在同一列上有两种定义。
+
+所以本格的主体不是「跑出数」，是**让那张表在缺维度时说得出「不适用」**。
+
+### 1. 两根正交的轴（本格的骨架）
+
+| 轴 | 值域 | 住在哪 | 说的是什么 |
+|---|---|---|---|
+| `arm` | `agent` / `fixed`（闭集，第三枚构造期拒） | `evaluation/agent_metrics.py` | 这一格走的是哪条**链** |
+| `tier` | `answer-key` / `keyword` / `eager` / `upstream` | `tools/agent_stub_world.py` + 探针 | 第一拍工具**谁定**、客户端是**桩还是真的** |
+
+判据（写进 rules 的那条同族）：报表层零枚档名常量
+（`grep -c "UPSTREAM_TIER" src/kb/evaluation/agent_metrics.py` → **0**），而 `grep -n "tier"` 那
+**3 处命中全在注释**里——注释内容恰好是「那一维叫 `tier`，住探针」这句话本身。**拿短语 grep 当
+结构判据会抓到自己的说明文字**，同族于 `rules/agent-10.md` 那条「`src` 不依赖 `tests` 只许按 AST 引」。
+
+### 2. 落册前现量：五句在册的话今天要改口
+
+1. **格 28 §7 第 1 条**：「`run_task` 的 `chat` / `decision_client` 两枚形参是留给它的缝
+   （今天刻意**不放开也不留旗标**）」——**本格把它放开了**，并给 `TIER_CHOICES` 加了第四枚。
+   原句当时的判断依据是「放开它就会有人拿替身档的数冒充上游读数」，这个担心是对的，
+   所以放开的方式是**双向拦截**：桩档拒收递进来的客户端、上游档缺客户端当场抛
+   （`UpstreamClientsMissingError`）而不是退回桩。
+2. **格 28 §7 第 2 条**：「固定管线同 20 题对照**零**」——从今天起**替身级有表**，
+   但它是「表形状成立」而不是「差额成立」（见 §6）。真差额仍零读数。
+3. **格 28 §6 末段**：CLI 三态里「**2 = 旗标与配置两类**」——今天是**三类**，
+   第三类是「上游档缺凭据」。它必须是退 2：退 1 会被读成「跑通了而某一问没量出来」，
+   而那一句在这一通里根本没跑。
+4. **格 28 §5 变异表第二行**钉的那发（`check_usage_coverage` 恒假 → 用例红）**今天被证明只红了一半**：
+   用例红是因为它**手喂**假账本；探针真跑那一通里，那格自检**结构上永不响**——
+   原因见 §5 的 `or 0`。「有牙的判据」与「在真通路上有牙」是两件事。
+5. **格 29 §4 末句**引用了「`#22` 仍 pending」——那是我会话里的 TodoWrite 编号，
+   **不是仓内任何可核对的锚**，下一位读者拿它什么都查不到。本册现量**只有这一处**（判据 `grep -n "见 #[0-9]" docs/progress/p8-round3.md`
+   → 改口前 1 命中），已改成指向册内锚的写法。这是「活文档里不许出现只有当前会话才解得开的指针」的一条新形状，
+   与规矩 25 同族而不同格：规矩 25 挡的是**会漂移的行号**，这格挡的是**从来没在仓内存在过的编号**。
+
+另有一处**会话里的承诺**需要如实记账：我此前说过「`.env` 里已经有 key，所以对你就是一条命令」。
+那句在**本探针上不成立**——`open_world()` 用 `Settings(**{"_env_file": None, …})`，
+探针这条链**结构上读不到 `.env`**，key 必须显式进进程环境（判据在 §7 的命令里）。
+
+### 3. 实现逐件点名（六改一新，全部离线可跑）
+
+- `evaluation/agent_tasks.py`：**第二枚判定** `fixed_verdict(task, observed, *, cited=True)`，
+  值域收窄成 `PASS / WRONG_OUTCOME / UNJUDGABLE`；`unjudgable` 仍走同一个
+  `unproducible_outcomes()`——两臂共用「判不了」的定义，各判一套会让对照表上「判不了」这格不同义。
+- `evaluation/agent_metrics.py`：`AGENT_ARM` / `FIXED_ARM` / `ARMS` / `FIXED_VERDICTS` 四枚常量；
+  `TaskRecord.arm` 排字段末尾（**不动前六列**——那是任务书 §5 的对外契约）+ 构造期臂名闭集校验；
+  `TaskReport` 的工具 / 跳数 / 触预算那十二列放宽成 `int | None`、`tuple[str, ...] | None`、
+  `float | None`，并新增表级 `arm` 列；`_count_verdicts` 按臂收窄值域且**越界判定当场抛**；
+  `suite_metrics` 混臂当场抛。
+- `tools/agent_stub_world.py`：`UPSTREAM_TIER` 进 `TIER_CHOICES`（**不进** `POLICY_TIERS`——
+  那三枚才吃决策客户端的桩语义）；`run_task` 收 `chat` / `decision_client` 并两向拦截；
+  `build_fixed_record` / `run_fixed_task` 走 `services/generation/answer.py` 那条固定链，
+  **一次都不碰 `build_agent_nodes`**；`build_record` 的成本三列改成原样透传 `None`（见 §5）。
+- `tools/probe_agent_tasks.py`：`upstream_clients(settings)`（构造式**抄** `api/wiring.py` 的
+  `make_chat` / `make_decision_client`，不在量具里重写第二套）、`collect_fixed` / `fixed_problems`
+  / `render_compare` / `--compare-fixed`、`TOOL_ONLY_VERDICTS`（由 `FIXED_VERDICTS` 的**补集派生**，
+  不抄第二份名单）、`main` 的凭据门 + 造客户端失败也走退 2。
+- `tests/test_agent_compare_arms.py`（新，**18 发**，判据 `uv run pytest tests/test_agent_compare_arms.py -q`）：
+  见 §4 与 §5 的锚名单。
+- `tests/test_agent_task_suite.py` +3 发（缺 usage 两族）；`tests/test_tools_probe_agent_tasks.py`
+  +3 发且改窄旧的那发断言（见 §5）。
+
+### 4. 顶码那一族在对照臂上的三个落点
+
+1. **判定值域按臂收窄**，而不是「五档都数、工具那两档恒 0」：留 0 会让
+   `missing_tool_tasks = None` 与 `verdict_counts[MISSING_TOOL] = 0` 在**同一行**里对同一件事
+   说两个答案（规矩 10：码之间不许互相顶替）。
+2. **缺维度交 `None` 而不是 0/1.0**：`_ratio` 早就定了「0.0 说一题没通过、1.0 说全过了、
+   `None` 说没有分母」三档，本格把同一口径从**一格**扩到**整维**。但**完成率与成本两列
+   刻意保留为真读数**——固定臂跑的是同一座世界、同一份正文，它的花费与耗时是真的；
+   拿 NA 冒充「整表不可比」是反向的同一件事。
+3. **混臂当场抛**：一叠记录里两个 `arm` 就拒。折出来的那张表有两个分母而只有一个 `task_count`
+   ——完成率与工具准确率各自悄悄除以不同条链的题数，且两列都长得像真读数。
+   锚：`test_mixed_arms_are_refused_in_one_report` / `test_a_third_arm_name_is_refused_at_construction`
+   / `test_a_tool_verdict_on_the_fixed_arm_is_caught_not_counted` /
+   `test_the_fixed_report_marks_the_absent_dimension_as_none`（十二枚列逐枚 `is None`，
+   并同发钉住「完成率与成本仍是真读数」）/ `test_the_agent_report_keeps_the_tool_dimension`（正向对照）。
+
+另钉一条**载体**级别的：固定臂那几发把 `build_agent_nodes` monkeypatch 成「一调就炸」仍跑出记录
+（`test_the_fixed_arm_runs_the_answer_chain_and_touches_the_graph_zero_times`）——
+否则「固定臂」完全可以只是「agent 臂少记了几列」，而那是这张对照表最省事也最致命的一种假。
+
+### 5. 最贵的一格：`or 0` 让一条自检结构上不会响，而「缺 usage」本身还要分两族
+
+`AnswerOutcome.tokens_*` 用 `None` 表「没记到」（口径在 `services/generation/outcome.py` 口径 2），
+而量具曾写 `answer.tokens_input or 0`。后果不是「某格读数偏小」，是
+**`tasks_without_usage` 恒 0 ⇒ 探针那条 usage 自检没有任何能响的形状**。
+替身档里它恰好无害（桩恒发 usage），放开真上游档的那一刻它就是错的——
+上游没回 usage 时 `0` 会被当成一次「有记账且很省」的调用。已改成原样透传。
+
+修完第一通探针就现量出下一层：**「缺 usage」不是一族而是两族**。
+
+| 族 | 机制 | 该怎么读 |
+|---|---|---|
+| **话术拒答** | 图在生成之前就走 `SPOKEN_REFUSALS`，零模型调用 | **正确读数**——它没有 usage 是因为它没花钱 |
+| **未记** | 开过流而没落账 | 量具 / 记账坏了 |
+
+折成一格是**双向**的坏：替身档里每道拒答题都把量具判红（红过三次就没人看这条红话），
+而真上游那一格会被洗进「和拒答题同族」而不再报。两族按**结局**分而不按「有没有 token」分
+（后者正是待判的那一格），且 `usage_refusal_tasks + usage_unaccounted_tasks == tasks_without_usage`。
+`check_usage_coverage` 因此**只判未记那一族**，红话里同时印出话术拒答的枚数（不互顶）。
+
+**三发变异的牙齿**（先 `cp` 备份、验完逐字回滚；前两跑跑在**补牙前那一套 72 发**上
+（`uv run pytest tests/test_agent_compare_arms.py tests/test_agent_task_suite.py tests/test_tools_probe_agent_tasks.py -q`），
+M3 复跑跑在补牙后的 **18 发**单档上）：
+
+| 变异 | 红的发数 | 说明 |
+|---|---|---|
+| M1 分族条件恒假（`if False and …`） | **6 failed / 66 passed** | 挡「两族折成一格」 |
+| M2 话术拒答那格写死 0 | **5 failed / 67 passed** | 挡「红话里印出的分族是装饰」 |
+| M3 把 `or 0` 装回去 | 首跑 **72 passed / 0 failed**（零红）→ 补牙后 **1 failed / 17 passed** | 见下 |
+
+M3 是本格唯一「先修完再补牙」的一发：既有用例零红，因为替身档里没有任何一条通路会让
+`tokens_input` 是 `None`——**修好了而测不到，等于没修**（下一位把 `or 0` 抄回来不会有人拦）。
+于是补 `test_a_missing_usage_is_carried_as_none_not_as_zero`：直接造一份 `AnswerOutcome`
+绕过桩去问那条透传，并要求 `suite_metrics` 交回 `tasks_without_usage == 1` /
+`usage_unaccounted_tasks == 1` / 成本两列 `None`。复跑 M3 → **1 failed**，红在这一发上。
+
+### 6. 替身级对照读数（树锚见 §8），以及它**不**证的那件事
+
+`uv run python -m kb.tools.probe_agent_tasks --compare-fixed` 退 **0**、**187 行**、VERDICT
+「四条自检全过：这张表配叫基线」。四张分表：
+
+| 臂 / 档 | 判定分布 | 完成率 /可判 · /全 | 工具恰好 | 均步 · 均跳 | 触预算 | token 中位 · 均值（缺 usage 分族） | 秒中位 |
+|---|---|---|---|---|---|---|---|
+| agent / answer-key | `pass 16, unjudgable 4` | 1.0 · 0.8 | 1.0（多 0 / 漏 0） | 4.05 · 1.35 | 0/0/0 | 1020 · 1020（1：话术 1 / 未记 0） | 3.0 |
+| agent / keyword | `missing_tool 5, forbidden_tool 4, pass 8, unjudgable 3` | 0.4706 · 0.4 | 0.5（多 5 / 漏 5） | 4.1 · 1.35 | 0/0/0 | 1020.0 · 1020（2：话术 2 / 未记 0） | 2.0 |
+| agent / eager | `pass 7, forbidden_tool 12, unjudgable 1` | 0.3684 · 0.35 | 0.0（多 20 / 漏 0） | 4 · 2.95 | 配额 19 | 1020.0 · 1020（0） | — |
+| fixed / 三档 | `pass 13, unjudgable 4, wrong_outcome 3`（**三档逐字同数**） | 0.8125 · 0.65 | 不适用 | 不适用 | 不适用 | 1020.0 · 1020（0） | 1.0 |
+
+keyword 档那四枚越权题号（`forbidden_tool_keys` 列，逐字抄自 stdout）：
+`expense-returns-red-flush`、`missing-category-in-approval`、`order-own-period`、
+`travel-only-standard-asked`。
+
+**这条读数不证「agent 比固定管线好多少」**，理由不是样本小而是**机制**：固定臂**不吃 `tier`**
+（那条链第一拍不由决策客户端定工具），所以三档对照的判定分布**逐字同数**。
+于是替身档那三行差额（`0.8 → 0.65` 一类）里，agent 侧随档变而固定侧恒定——
+它证的是**臂的口径、值域、NA 都成立**，不证差额。真差额要 `upstream` 档，那需要凭据（§7）。
+探针在对照块末尾把这三句印成了「读法三句」，就是为了不让人抄表时把差额直接写成结论。
+
+**同族一枚现量**（规矩 24「秒数永远不是常数」在本量具上的第二次活例）：同一棵树、同一份代码、
+同一条命令两通，**非秒列逐字相同**。判据命令：两通各 `grep -E` 保留表头 / 档名 / 判定分布 /
+指标 1~3 / 对照块 / VERDICT 那 **43 行**，`diff` 只命中 **2 行**，且两行差异都只在 `秒中位` 一格
+（`2.0 → 3.0`、`1.5 → 2.0`）——**其余 41 行零差异**。所以「完成率从 N 变到 M」在这一族里
+只有当它不在那一列上时才是话。
+
+### 7. 仍欠的（按档点名）与交回用户的那一条命令
+
+- **真上游两通的读数**：需要带 key 的进程，且**同一棵树跑两遍**验方差（任务书 §8 那条
+  「真上游档允许跳数差，但不许 `forbidden_tool` 抖动」至今零读数）。交回的命令是
+  `DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`
+  （连跑两遍），**key 只从进程环境来**——`--tiers upstream` 无 key 时探针退 2 并在 stderr 点名
+  `DASHSCOPE_API_KEY`，绝不退成一次桩跑（`test_the_probe_exits_two_when_the_upstream_arm_has_no_credentials`
+  / `test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run`，后者断的是 stdout 里
+  连 `answer-key` 都不出现）。
+- **`upstream` 档与注入故障互斥**这一格今天只有结构保证（`run_task` 在上游臂跳过 `FAULT_BY_TASK`）
+  而无真读数：注入的失败会冒充上游的失败（规矩 10 在量具上的同族）。
+- **替身档基线与 `audit_log` 仍零对账**（格 28 §7 第 3 条未动）。
+- **本格的读数全部是替身级**：没有 HTTP 入口、没有真身份、没有真会话 ⇒ 不构成任何
+  `*_server.py` 档的读数，也不改变「界面只到替身级」那句。
+- **`fixed` 臂的 `steps` / `tool_calls_used` / `called` 是占位**：单条 `TaskRecord` 上看不出区别，
+  只有报表按臂 NA 掉才是对的口径——**别把一条固定臂记录单独抄进台账当「固定管线的跳数」**
+  （已写进 docstring 与 rules）。
+### 8. 门禁、读数与两处我自己的破坏（全部带树锚）
+
+**树锚**：`git rev-parse --short HEAD` → `fecdb63`；`git status --porcelain -- src tests` →
+6 改 + 1 新（`??` 是 `tests/test_agent_compare_arms.py`）。所以下面每一通的锚都是
+**`fecdb63+dirty`**——`+dirty` 是必需后缀而不是提示（承 `rules/agent-10.md` 那条探针档口径）。
+
+**静态闸**（逐字命令）：`uv run ruff check src tests` → All checks passed；
+`uv run mypy src` → **228 份**零问题（本格零 `src/` 新档，故份数与格 29 同）；
+`uv run ruff format --check src tests` → **20 份 would reformat / 519 份已合规**，
+而**本批七件逐件 already formatted**（判据：对那七件单跑同一条 `--check`）。
+**HEAD 从来不是 format-clean 的，而 CI 只跑 `ruff check` 不跑 `--check`**——这句话是下面第一件事的成因。
+
+**全量**（逐字命令 `uv run pytest -q`，即 `make test`，**不带 `--cov`**、范围全库）：
+
+| 通 | 结果 | 秒 | 跑在哪 |
+|---|---|---|---|
+| 变异验完、补牙之前 | **7311 passed / 33 skipped / 123 warnings** | 310.20s | `fecdb63+dirty`（七件，无第 18 发） |
+| 补牙之后（最终） | **7312 passed / 33 skipped / 123 warnings** | 346.23s | 同一棵 + `test_a_missing_usage_is_carried_as_none_not_as_zero` |
+
+- **闭合可复算**：格 29 那通是 **7288**，本格新增 `17 + 3 + 3 = 23` 发 → 7311；再补牙 +1 → **7312**。
+  判据 `uv run pytest tests/test_agent_compare_arms.py tests/test_agent_task_suite.py tests/test_tools_probe_agent_tasks.py -q` → **73 passed**
+  （分档 18 / 26 / 29；`test_agent_task_suite.py` 与 `test_tools_probe_agent_tasks.py` 各从 23 / 26 涨来）。
+  **skip 仍是 33** ——本格没有一枚被门控吞掉（规矩 24 那句「看 passed 数而不是看退出码」在这一格是可核的）。
+- **还有一通被丢弃的读数**：更早一次全量报 **7305 passed**，跑在「20 件被全树 format 卷入 + 臂工作尚在场」
+  的树上。**它不能作为本格的锚**——那棵树与本格最终交付的树不是同一棵，登记在此只为说明
+  「同一轮里为什么会看到三个不同的 passed 数」。
+- warnings 123 两通同数，且与格 28 那两通（带 `--cov` 的 214 / 215）**不可比**（命令、`--cov`、范围三件事都不同）。
+- 秒数 310 与 346 落在**不同**的树上，本格**不做任何「变慢/变快」的主张**（规矩 24 的第三次引用）。
+
+**我自己的两处破坏（如实记，不按「已修复」略过）**
+
+1. **全树 `ruff format src tests` 把 20 件无关文件卷进工作树**（纯折行 churn）。
+   这条口径**在册**——格 28 §8 明写「不用 `make fmt` 全库跑：那会带进其余 20 份无关 churn」，
+   而我照样跑了。**「纪律在册」与「动作被纪律挡住」是两件事**，中间那一步是「动手前读到它」。
+   回退方式是**逐件** `git checkout --`（不用 `git restore .`，那会连本批实现一起吞掉）。
+2. **在同一条命令的尾部写 `git checkout -- src/kb/evaluation/agent_metrics.py` 收尾变异验证**，
+   于是那一份文件的**整族臂改动**（四枚常量、`TaskRecord.arm`、`TaskReport` 十二列、
+   `_count_verdicts` 收窄、`suite_metrics` 门控）连同变异一起被回退到 HEAD，
+   当场症状是 `ImportError: cannot import name 'FIXED_ARM'`。重建靠的是既有**用例契约**
+   （那 17 发对新 API 的每一处要求），所以重建后的实现与原件不是逐字相同而是**行为等价**——
+   这一点必须写清，否则下一位以为 diff 里有的是「同一份代码」。
+   代价：一整段实现重打 + 一次全量重跑。**已升为 `kb-round-closure` §2 的一条**
+   （变异与实现分文件落、回滚前先 `git diff --stat`）。
+
+**规矩 25 三形状复扫**（判据同格 29：`\.py:\d` / `\.md:\d` / `:\d{2,}`，Python `re.findall` 逐档整读）。
+本批 11 件（含 `agent.md` 索引行、`kb-round-closure` SKILL、四件 `src/`、三件 `tests/`、两份 rules）
+与本册格 30 那 247 行 → **三形状各 0 / 0 / 0**；
+**正对照同套正则现量**：`CLAUDE.md` 0/0/0、`docs/progress.md` 0/0/17、`README.md` 0/0/34、
+本册整档 6/0/95 ——后两个数与格 29 那通**逐字相同**，这正是「本格一行没加」的证据
+（同一条命令在两格之间没有新命中）。裸冒号那一族抓到的仍是服务端口、时区偏移一类，
+**本句不复举任何字面量**（格 28 §8 已记过一次自踩）。
+**一条自指**：格 30 §2 第 5 条为了说明「会话编号不是仓内锚」而写出 `grep -n "见 #[0-9]"` 这条判据，
+它本身不含冒号数字，故未被第三种形状抓到；若下一位把那条判据改宽到 `#\d+`，
+就会命中我自己这一格——**按族登记而不是按枚数清零**在这里同样是必要口径。
+
+**册内现量**（写计数债就写判据）：`grep -c "^## 格 " docs/progress/p8-round3.md` → **30**；
+`wc -l docs/progress/p8-round3.md` → 本批最后一通落笔后现量（**刻意不在本文抄这枚数**——
+它随下一格落册就旧，与本文件其他地方「格号不写死到末格」同口径）。
+
+### 9. 一句话交代
+
+§9 第三条从今天起**不再是「零读数」**，也**还不是「有结论」**：
+两臂能落进同一张纸而不在四个地方互相说假话（判定值域按臂收窄、缺维度交 NA、混臂炸、
+无 key 退 2 不退桩），这件事已经证到替身级；
+而那张纸上**唯一还没有的那一格是真上游的两通数字**——它现在只隔一条带 key 的命令。
+本格最该被记住的一格不是新 API，是 M3：**修好了一条自己不会响的量具，而没有任何测试发现我修了它**。
+
+
+## 格 31 · 路线图任务 4 的 §9 第三条的**交回前 dry run**：把「人跑一遍」这句处方交出去之前先量到它自己跑不通，代价是三格缺陷、两处我自己的假绿，和一句从格 30 起在册的假话（2026-12-23，`launch_env` 启动快照 + 客户端接线闭包 + 上游失败的退 2 第四枚成因）
+
+**登记方**：承格 30 末段「交回用户的那一条命令」。用户先问「人跑，怎么跑」，我给了五步处方
+（dry run 验接缝 → 灌 key → 连跑两遍 → 看什么 → 怎么交回）；用户自己跑第一步时命令被粘贴换行
+切断（`Argument expected for the -m option`，退 127），我代跑那一步（零凭据参与）；随后用户问
+**「人跑不行？」**——这一问把本格的射程定死了：**不是「读数还欠」，而是「连人跑这条路本身坏了」**。
+答案是我当时给的那句：现在人跑也不行，带 key 也会撞同一个 traceback。于是工作从「交命令」
+改成「先把三格缺陷修好再交」。
+
+### 0. 为什么一格 dry run 值三格缺陷
+
+处方里那步 dry run 是我自己加的，理由写在格 30 §7：不带 key 也能验「接缝通不通、门响不响」。
+它当场量出两格，第三格是修完前两格后**用假 key 复跑**才露出来的。三格的共同点是
+**都只在 CLI 上成立，在门禁里结构上看不见**（见 §4）。省下的成本是「用户跑第一遍什么也没拿到」，
+付出的成本是一格新台账与四发新用例。
+
+### 1. 三格缺陷、机制、修法与锚
+
+| # | 现量形状 | 机制 | 修法 | 锚 |
+|---|---|---|---|---|
+| ① | `--tiers upstream` 第一题抛 `UpstreamClientsMissingError`，退 1 | `main` 只把 `clients` 交给 `collect_fixed`，**没交给 `collect`**——agent 臂拿到的是桩装配 | `_task_runner(tier, clients)` 闭包（两方向都抛：桩档收到 clients / 上游档缺 clients）+ `collect(clients=…)` | `test_the_upstream_tier_hands_its_clients_to_the_agent_arm_too` |
+| ② | 缺 key 那道门**从来没响过** | `pymilvus` 3.0.4 在 `settings.py` 顶部**裸调 `load_dotenv()`**，把宿主 `.env` 整份灌进 `os.environ`；`Settings(_env_file=None)` 只关 pydantic 自己解析那一步 | `LAUNCH_ENV`（启动快照）+ `launch_env_only()`（构造 Settings 那一刻摘键，`finally` 装回）+ `import_injected_keys()`（表头印名字不印值） | `test_the_cli_refuses_the_upstream_tier_without_an_exported_key`（真子进程） |
+| ③ | 假 key 真跑：401 → **三百行 traceback + 退 1**，stdout 空 | `ModelCallError` 从 `run_call` 穿出，穿过图 / `collect` / `main`，落到 `raise SystemExit(main())` 之外 | `collect` / `collect_fixed` 各包 `except ModelCallError` → `_refuse_an_unmeasurable_run`（stderr 四行：`kind` / `model` / `attempt` / `action` + 「这一跑没有读数」）→ 退 2；**其余异常不 catch** | `test_an_upstream_failure_exits_two_instead_of_printing_half_a_table` |
+
+③ 的成因从三枚变四枚（旗标 / 配置 / 缺凭据 / **上游整体失败**）是行为改动而不是措辞：
+退 1 说「跑通了但某一问未成立」，退 2 说「这一跑没有读数」，把「没量到」与「量到但没达标」
+折进同一枚码正是规矩 10 挡的那件事。**catch 面刻意窄**：`ModelCallError` 是「整条链没跑成」的
+唯一**自有**信号，认不出来的失败就是量具自己的失败——那种时候 traceback 是唯一有用的证据。
+
+### 2. 缺陷②的那条链是怎么量出来的（三段判据，全程不回任何值）
+
+```bash
+# 第一段：布尔——import 一条走到 pymilvus 的链，前后各问一次
+env -u DASHSCOPE_API_KEY uv run python -c "
+import importlib, os
+print('DASHSCOPE_API_KEY' in os.environ)          # False
+importlib.import_module('kb.services.agent.nodes')
+print('DASHSCOPE_API_KEY' in os.environ)          # True"
+```
+
+第二段把 `dotenv.load_dotenv` monkeypatch 成打印调用栈，量到**是谁**调的（`pymilvus/settings.py`
+模块顶部）；第三段逐模块 import 定位「最早的那一条链」。三段都只输出布尔 / 模块名 / 栈，
+**没有任何一次输出碰过值**——这一族的判据天然长成这样，按值打印就等于把凭据送进台账。
+
+**连带现量（2026-12-23 本格，同一套布尔判据逐枚跑）**：`probe_llm_judge` /
+`probe_token_calibration` / `probe_agent_tasks` 三枚 import 后为 True，
+`probe_embeddings` / `probe_tool_calling` / `probe_chat_model` 三枚为 False。
+所以这不是「本探针特例」而是一族，且**同一批里三种模块名一样、行为不一样**——
+按措辞概括（「探针都走 `llm/`」）会漏掉一半。另一条顺手量到的（**两发布尔，`uv 0.12.5`**）：
+`uv run` 自己不注入 `.env`——`env -u DASHSCOPE_API_KEY uv run python -c "import os;
+print('DASHSCOPE_API_KEY' in os.environ)"` 回 **False**，而 `uv run --help | grep env-file`
+在场两枚旗标（`--env-file` / `--no-env-file`，即注入是**显式动作**）。
+所以「用 uv 跑就一定干净」这句在**uv 这一层**为真，而整条链仍不干净——干净与否取决于 import 了谁。
+
+### 3. 两处我自己的坏读数（都比缺陷本身贵）
+
+**(a) 隔离上线后，两发既有用例开始因为错的原因绿。** `test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run`
+与 `test_the_upstream_arm_carries_no_injected_fault` 靠 `monkeypatch.setenv` 造「key 在场」，
+而世界件只认**启动快照里就在**的键——`setenv` 落在快照之后，会被摘掉。于是那两发的退 2
+来自**门**而不是来自它们要判的那一格，断言全绿、判据已死。修法不是给用例开后门，而是
+`launch_env.py` 预留的那枚测试缝：
+
+```python
+monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+```
+
+同时把门那句 stderr 写成**说破注入**（「进程环境**现在**有 DASHSCOPE_API_KEY，但它不在启动快照里」
++「别去松这道门」）。不说破，下一位（或下一个代理）读到「明明有 key 却说没 key」的第一反应是拆门。
+
+**(b) 桩落在错的缝上，断言会跟着搬家。** ③ 的第一版用例从替身客户端里抛
+`ModelCallError(kind=FailureKind.AUTH)`，跑出来是「分类 unknown」而不是「分类 auth」——
+因为 `ModelCallError` **不是** `policy.KindedFailureError` 的后代，`classify._classify_one`
+认不出它，落 `UNKNOWN`，`run_call` 于是**再包一层**抛出第二枚 `ModelCallError`
+（`kind=UNKNOWN, action=refuse_with_sources, attempt=1`），第一枚只活在 `__cause__` 里。
+按规矩 24 新加的那一维（RED 档不检验判据自身的自洽性）：这一格如果在**翻向之后**才看，
+只会看到「绿了」，看不到它绿的是第二枚的分类。改法是抛真形状
+（`openai.AuthenticationError` + `httpx.Response(401)`），让 `classify` + `policy` 一起被走到——
+**与 dry run 撞上的同一条分派**。顺带量出一条口径：`ModelCallError` 在我们的缝上带 kind、
+在再上一层的缝上不带，凡按 kind 分支的读者都得先问自己读的是哪一枚。
+
+### 4. 这一族的形状判据：门禁绿与命令能跑之间没有蕴含关系
+
+18 发离线用例全部直接调 `run_task` / `collect`，**绕开 `main → collect` 那一段接线**；
+`monkeypatch.delenv` 那发退 2 的用例也测不到 import 期注入（它跑在别的用例已 import 过
+pymilvus 的进程里）。这是 M3 那一族「pytest 全绿而 CLI 坏」在本仓的**第二例**，
+而唯一有牙的写法是真子进程（本机 +3.4s）。落进 `rules/agent-10.md`「量具的离线用例里必须有
+一发真子进程」。**推论写给下一位**：新增任何一段「只有 CLI 才走过的接线」（参数→装配→调用），
+要么配一发子进程用例，要么在 docstring 里明写这一段零覆盖——别让它住在「18 发全绿」的阴影里。
+
+### 5. 交回前的两条真 CLI 复跑（都带树锚）
+
+**(a) 假 key 走真 CLI**（`--only travel-overrun-both-halves`，`89e12a0+dirty`）：
+退码 **2**；stdout **空**；stderr 四行——`分类 auth；模型 qwen3.8-flash；第 1 次尝试；
+处置 fail_fast`。与修之前的「退 1 + traceback + stdout 空」相比，改的是**码与人话**，
+不变的是「什么都没量到」——这一点必须不变，否则就是拿失败冒充读数。
+
+**(b) 替身档对照重跑，判「环境隔离有没有改动已登记读数」**（`89e12a0+dirty`，
+对拍对象是格 30 §6 那通 `fecdb63+dirty`）：把两通的行按列拆开、**摘掉「秒」那一枚**之后
+逐字对比——**92 行，差异 0**。全部差异只在秒列（`指标 4` 的 4 行 + 每道题的耗时格）。
+判定分布、四指标前三列、对照差额三句、VERDICT 段**一字未动**。所以格 30 §6 那张表
+**不需要重抄**，而它按规矩 24 本就不该被拿去比秒数。摘键那行今天印的是
+`DASHSCOPE_API_KEY, MYSQL_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY` 四枚**名字**（值一概不回）。
+
+### 6. 门禁读数（本格那一通，工作树未被并发改动）
+
+- `ruff check src tests`（= `make lint` 口径）**零命中**；本批五件 `ruff format --check` 已格式化。
+  **同批又量到一条口径差**：不带路径的 `ruff check` 报 **58** 枚命中，分布是
+  `.claude/tools` 55 + `docs/progress` 3（判据：
+  `uv run ruff check . --output-format=concise | sed -E 's|^([^/]+/[a-zA-Z0-9_]+)/.*|\1|' | sort | uniq -c`）。
+  也就是说 `make test` / `make lint` 的绿**不覆盖**仓里那些辅助脚本——这不是本批引入的债，
+  但从今天起在册：别拿「lint 全绿」说「这棵树静态干净」。
+- `mypy src` → `Success: no issues found in 229 source files`。
+- `uv run pytest -q` 两通（前一通落在改动刚完、后一通落在 docstring 定稿之后）：
+  **7316 passed / 33 skipped / 123 warnings**，秒数分别是 280.81 与 331.52——**计数逐字相同而秒差 50 秒**，
+  正是规矩 24 那条「秒数永远不是常数」在本格自己身上的复现，别把秒数写进任何结论。
+  闭合：上一通（格 30 §8）是 7312，本格新增 4 发（`test_agent_compare_arms.py` 18 → 22），
+  7316 − 7312 = 4 ✓。warnings 那三件事照规矩 24 带齐：命令是 `uv run pytest -q`、
+  **不带** `--cov`、范围是**全库**。
+- 探针不在 `make test` 里也不在 CI 里（老规矩），所以 §5 那两通是**手工跑**，不是门禁。
+- **规矩 25 的三形状复扫**（本批 11 件逐件跑，含未跟踪的 `src/kb/tools/launch_env.py`——
+  `git diff` 看不见未跟踪件，只扫 diff 会漏一整份新文件）：`.py:NN` / `.md:NN` / 裸 `:NNN`
+  在本格新增内容里**全是 0**。**正对照在场且带锚**：同一条正则打在
+  `docs/archive/CLAUDE.md.2026-12-18.md` 上回 4 枚，所以这个 0 不是空扫。
+  本册（含未提交部分）另有 6 处 `.py:NN` 命中，**全在格 25 之前**且逐处都是「关于行号的行号」
+  或命令输出原文（`migrations/env.py:24` 作为被改掉的坏例子、`/tmp/lintcheck/a.py:422:101`
+  是 ruff 摘要照抄）——按规矩 25 末段**按族登记不清零**，那族的收口读数在
+  `docs/progress/p7-round2.md`「步 F' 的读数」一节，本册中段（格 25 之前那次自查）又记了一次。
+
+### 7. 在册改口（四处，逐处点名）
+
+1. `rules/agent-10.md` 那条「真上游档的 key 只从进程环境来，**而这条链结构上读不到 `.env`**」
+   ——**整句是假话**，标题与正文一并改口，机制让给 `rules/model-access-02.md`（一处真值）。
+2. 同文件「退 2 从今天起有第三枚成因」→「退 2 有四枚成因而不是两枚」，并补 ③ 的窄 catch 口径。
+3. `rules/model-access-02.md` 末追加一条（跨探针射程 + 判据命令 + uv 那格），
+   同批把 `src/kb/tools/launch_env.py` 加进它的 `paths:`。
+4. `kb-upstream-probe` skill：§4 凭据纪律那句「只走进程环境变量」加启动那一维；
+   §2「六条形状」→**七条**（新第 7 条含「桩的落点」那一格）；§1 标题里的「四把」拆掉
+   （那是一句会自己变旧的计数，现量 `ls src/kb/tools/probe_*.py | wc -l` 已是 10），
+   frontmatter 描述同步；§1 末那句「退 2 = 没凭据或旗标敲错」改成「没跑成（成因会增多）」并
+   明写**照抄的是分档不是枚数**。
+   另：`agent.md` 母索引里 agent-10 那行的字节数与「另 N 枚」两处计数随本片同步更新——
+   **那两枚数没有任何闸读**——`context_rules_check.py` 查的是「glob 零命中的片」与
+   「典型改动各注入多少字节」，**不比对母索引里写的每片字节数**，所以改片不改索引就静默变旧。
+   判据：`wc -c .claude/rules/<片名>`。
+
+### 8. 仍欠的（按档点名）
+
+- **真上游两通读数**仍只能由用户在带 key 的进程里跑（格 30 §7 那条命令今天**第一次是可信的**）：
+  `DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`
+  连跑两次（`--repeat 2` 在 upstream 档被 `main` 拦成退 2，那是刻意设计不是缺陷）。
+- ③ 只修了**整体失败**那一支。单题失败（一图里某题抛、其余题正常）今天仍会中断整跑——
+  要不要改成「该题落 `unjudgable` 并继续」是一格新裁决：它会把「图坏了」与「上游坏了」混进同一档，
+  按规矩 10 得先给分派表，不在本格。
+- `launch_env` 的三条射程边界（只管经它构造的那一次 Settings / 快照点在 pytest 里不成立 /
+  只摘单侧）逐条写在 `src/kb/tools/launch_env.py` 模块头，**本格没有把任何一条消掉**。
+  特别是第 2 条：`import kb.tools` 在 pytest 里可能晚于 pymilvus，所以那条门只有子进程用例钉得住。
+- 其余探针（`probe_llm_judge` / `probe_token_calibration`）**今天仍是裸 `_env_file=None`**——
+  本格只修了要交回去的那一枚。另两枚接线 `launch_env_only()` 是十分钟的活，但没有读数压着它，
+  留作在册项而不是顺手改（顺手改会让两枚探针的既有读数与今天的构造口径脱钩）。
+
+### 9. 一句话交代
+
+这格交付的不是读数，是**「那条命令现在真的能跑」这件事本身**：交回处方之前先当一次自己的
+受试者，把 dry run 从「省 token 的小动作」升成**必走的一步**——它在这一格里换回了三格缺陷、
+一句在册假话，和一条会推广到全仓的口径（门禁的绿与命令的绿之间，住的正是没人调过的那一段接线）。
+
+### 10. 交回之后的第一通：命令死在折行上，而它顺带量到两件新事实（同批补记）
+
+交回去的处方**第一次被真人执行就没有走到量具**：`-m` 与模块名之间被折成两行，于是 zsh 先报
+`Argument expected for the -m option`，再把 `kb.tools.probe_agent_tasks` 当成一条独立命令报
+`command not found`。**这不是量具的失败，是处方的失败**——上面那五步里我按可断行的宽度写了它。
+连带一条口径：**交给人粘贴的命令必须是一行**，反斜杠续行同样不算（终端粘贴时那枚续行符会吃掉
+前面的空格或换行而散架）。
+
+用一枚明显无效的 key 复跑（不消耗账号配额，走的是真上游真 401），三件事同时验到（树锚
+`feec06c` + 本批未提交改动，2026-12-23）：退 **2**、**stdout 恰好 0 字节**、stderr 里分类是
+`auth` 且没有 `Traceback` 字样。第二件是**新验的**——`--json` 与失败出口的关系此前只在
+docstring 里被断言过，这一通把它落成读数：**`--json` 在退 2 这条路上也不输出任何字节**，
+因为 `main` 里那句 `return 2` 排在两个渲染分支之前。所以「没读数」在两种出口上形状一致，
+不会一端给人话另一端给一个空 JSON。
+
+同批顺手改掉我自己写歪的一格标签：那行原本叫「原文：」，但它渲染的是 `llm/call.py` 的
+**固定话术**（`模型 … 调用失败（auth）`），不是上游响应体——标成「原文」会让下一位以为那里面
+躺着 401 的 body 而直接从里面找账号信息。改成「我方消息：」，并在 `_refuse_an_unmeasurable_run`
+的 docstring 里写明**刻意不印 `__cause__`** 的理由（那才是原文，含账号与来源 IP，而这段输出的
+用途是被人原样抄进台账与工单）。这一格是「标签比内容响」的同族：**分派表只看类型与状态码、
+不看 message 文案**这件事在 `llm/classify.py` 开头就写着，我却给一句不含上游文案的输出挂上了
+「原文」这个名字。
+
+**还量到一行我没写进去的噪声**：stderr 的第一行是 `python-dotenv could not parse statement
+starting at line 4`——那是**宿主 `.env` 第 4 行解析不了**，由 python-dotenv 自己打的，与我们
+无关也拦不掉（`launch_env` 摘的是键，不是那一次解析）。它不含任何值，所以不构成泄漏，但会
+排在人话那四行**前面**；抄回台账时漏掉它，下一位会以为是我方输出。故给人那一步要带一句：
+**别把 stderr 首行当我们的话读**。
+
+凭据那一格按纪律登记而不复述：那枚 key 的明文经终端进入了本会话记录，也进了 shell history。
+纪律是「绝不粘贴密钥」，所以正确处置是**去控制台 revoke 再换一枚**，而**不是**把这段文本擦
+干净——擦掉转录里的值既不等于失效也不等于不可恢复。同族在册项是「一枚现役凭据形状的文件
+曾在公开仓」，那是文件面，这是转录面，两面的处置都是 revoke 而不是编辑。
+
+### 11. 真上游两通落地（同日，用户执行；本册第一次有真模型的数）
+
+**先纠一句读法：退 1 不是跑失败。** 两通都跑完了 20 题 × 两臂（40 行表全成形），退 1 说的是
+「这张表不构成基线」——`check_injection_codes` 只看 `answer-key` 档，而这两通没跑它，于是
+注入档的码归属**无从对拍**（该问刻意不看 upstream 档：真模型没调到被注入的工具时，「没落码」
+是选择而不是系统行为，拿它当红话会指错人，这层在函数 docstring 里就写着）。所以处方要改成
+`--tiers answer-key,upstream`（桩档不吃配额，与真档同跑只多几秒）。**这是「退 1 与退 2 不是一回事」
+在真机上的第一次分开**：退 2 那格（假 key）§10 已验，退 1 这一格今天才有活例。
+
+**格 31 那三格缺陷的修法第一次拿到真机读数**（此前只在离线用例里）：表头第二行逐字写着
+「构造 Settings 前摘掉了 3 枚 import 期注入的键（`MYSQL_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY`）
+——它们来自宿主 `.env`……**只印名字不印值**」，而启动环境里那枚 key **没有**被摘（判据即这一行：
+被摘名单里没有它）。两通都如此。另钉一发负证：**两通的 stdout 里 `grep -c "sk-ws"` 均为 0**
+——量具没在任何出口上回显过凭据，所以这两份输出本身是可贴的。
+
+**方差（两通逐题对拍，按 `[臂/档]` 段头切行、取每题「判定 + 结局」两列）**：40 行里
+**翻向 3 行，且全部落在 agent 臂的 `missing-*` 族**（`missing-destination-and-month`
+answer→refusal 而判定不变；`missing-order-identifier` missing_tool→unjudgable 且
+refusal→answer；`missing-period-reference` 两列同时换）；**固定臂 0/20 翻向**，另 16 道 agent
+题也 0 翻向。而**两通的汇总分布逐字同数** `{'missing_tool': 11, 'pass': 7, 'unjudgable': 2}`
+——这是「总数闭合而逐题换人」的活例：只比对分布会把族内 3/4 的抖动读成「完全稳定」，
+**故验方差的单位必须是题而不是分布**（与规矩 10 同族：并档不等于没少数了几条）。
+抖动集中在 `missing-*` 不是巧合——那四道的正确结局是「回人追问」而图里没有那个出口（格 28 §0
+已判 `ask_missing_param` 结构上不可达），**没有判据压着的格子才会漂**。
+
+**计量层在抖而判定层不抖**：token 中位 480.0 → 425、均值 472.83 → 490.47；秒中位 2415.5 →
+2419.0、均值 2428.35 → 2695.95；均步 3.8 → 3.7、均跳 0.9 → 0.85；多调 2 → 1；
+缺 usage（话术拒答那一族）2 → 3。**未记恒 0** ——这一枚是格 30 那次 `or 0` 修复在真机上的
+第一个负证：话术拒答带「缺 usage」是对的（零模型调用本来就没有 usage），而「记不到」一次没出现。
+
+**顺带量到自己那张三列表的读法**：两通 `恰好` 恒 0.45 而 `多调` 从 2 变 1，看着像不闭合，其实
+是 **多调 ⊆ 漏调**（同一题可以同时多调一个又漏调该调的那个）：`exact = 20 − |over ∪ under|`，
+两通都是 `20 − 11 = 9 = 0.45 × 20`（分母见 `agent_metrics.py` 的 `denominator = max(task_count,
+len(distinct))`）。**故「多调 + 漏调 + 恰好 = 题数」这条直觉校验是错的**，拿它当闭合检查会在
+正确的读数上假红。这句只登记在本节，不上报表脚注——报表里那三列并排出现，正是最容易被读成
+互斥的地方，但把它做成断言要另开一格（`agent_metrics` 现在没有「over 与 under 可同题并存」的用例）。
+
+**第一份真上游成绩（不粉饰）**：agent 臂 `pass 7 / missing_tool 11 / unjudgable 2`，
+完成率 **0.3889（/可判）· 0.35（/全题）**；固定臂 `pass 13 / unjudgable 4 / wrong_outcome 3`，
+**0.8125 · 0.65**。两臂之间固定臂更高，而按报表自己那「读法三句」这**不能**写成「agent 低
+X 个百分点」——固定臂没有工具面、注入族在它那里恒 `wrong_outcome`。承重的读法是 **漏调 11 ·
+恰好 0.45 · forbidden_tool 0** 这一枚：真模型在 20 题里有 11 题没调该调的工具，而这恰好是
+替身档结构上量不出来的东西（桩按 answer-key 调，永远不漏），也就是十题追问里「该调不调 /
+无任务面」那枚打穿点的**第一个真数**（`多调` 与 `漏调` 两向分开本就是两个数）。它给
+「agent 臂值不值得留」一个不好听但可用的起点：0.35 而不是 1.0，且 11 枚里含 `order-*` 那族
+本应一次调用就够的题。
+
+### 12. 第二次粘贴又折行，而它降级成了一张**看起来像基线**的绿表（同日，本册最坏的一种误读）
+
+同一枚处方第二次被真人执行又折在行上，但这次**没有报错**：`export DASHSCOPE_API_KEY="$(sed -n
+'s/^DASHSCOPE_API_KEY=//p'` 的取值段跨了行，于是 `sed` 没拿到文件名、交回**空串**（键**在场**而值为
+空），而 `--tiers upstream --compare-fixed` 整段掉到下一行 → zsh 报 `command not found: --tiers`。
+探针于是按**默认全桩档**跑完 20 题 × 三档，打出完整两张分表、完整四指标，末尾一句
+**「四条自检全过：这张表配叫基线」**。**这是本册量到的最坏形状**：表是绿的、自检是全过的、
+树锚是真的，与一张真上游表**只差段里那一枚档名**——而读表的人先看表头与 VERDICT，不看段头。
+规矩 10 在这里的落点不是「码被顶替」而是**「零真调用」根本没被说出来**。
+
+修法两枚，都在量具自己身上：① `render_tiers()` 在表头第二行点名本跑了哪几档，缺 `upstream`
+时明写「全是桩档，**零真调用**……这张表的数不是真模型读数」，在场时明写「走**真模型上游、
+按题计费**」；② `--json` 加同义键 `upstream_measured`（机器出口的读者此前得自己看段里没有
+`upstream` 键才能推出同一件事）。**默认全桩档这件事本身是对的**（离线复现零门槛是它的用途），
+要修的是它不声明自己没打网络——所以没动默认值，只加了一句声明。
+
+**登记一处我自己的判据写歪（规矩 24 那条「RED 档不检验判据自身的自洽性」的第二个活例）**：
+`render_tiers` 的第一发锚我写的是 `UPSTREAM_TIER not in stub_only.replace("本跑没有", "", 1)`，
+而**括号里出现 `upstream` 恰恰是那句话要说的内容**——这条断言在正确实现上必红。它当时没红，
+是因为整个函数还不存在（`AttributeError` 抢在前面），于是「断言写歪」被「实现缺席」盖住，
+这正是那条规矩说的：同一通 RED 里，红在坏行为上与红在写歪的断言上逐字同形。改成只比
+`（` **之前**那一段（`stub_only.split("（")[0] == "档位：answer-key / keyword"`）之后才分得开。
+**故钉 RED 时要问「这条断言在正确实现上会不会红」**，只看「它现在红不红」不够。
+
+**空串那一格顺手量到话术顶替**：缺凭据那道门此前只会说「启动环境里没有它」，而今天的实情是
+「键在场、值为空」——两者在这道门上同样不能跑（判据是去空白后的值），但**成因不同、处置人不同**
+（前者去导出，后者去看 `$( )` 取回了什么）。改成两话分开，并各钉一发。该锚有牙由变异复跑验：
+把分支改成恒走「没有它」那一支 → 1 failed（红在指定断言上）→ 逐字回滚 → 1 passed。
+
+**那通误跑本身是一枚免费读数**：在 `6163559` 树上把三档桩基线复现了一遍，
+`answer-key 1.0·0.8 / keyword 0.4706·0.4 / eager 0.3684·0.35`、`forbidden_tool` 12 枚——
+与格 30 §6 那张表**逐字同数**，于是它同时成为「格 31 的环境隔离没动桩档读数」的第三次复算
+（前两次是格 31 §5 的两通对拍）。它**不**新增任何真上游结论——这正是这张表要说的那句话。
+
+**本批复扫（规矩 25 三形状）**：`src/kb/tools/probe_agent_tasks.py`、两份 rules、
+`kb-upstream-probe/SKILL.md`、台账 §12 各 0/0/0；`tests/test_agent_compare_arms.py` 回
+0/0/**1** —— 那一枚是 `captured.err[:200]` 这枚 **Python 切片**，形状 3 把它抓进来是因为
+它只看「冒号后 3 位以上数字」。**按族登记而不清零**：把切片改成 `err[: len(err)]` 之类
+去凑一个归零数，等于用坏代码骗过好判据，与规矩 25 的原意相反。
+
+### 13. 交回之前先自己当一次受试者：那张处方结构上跑不通（同批补记，仍是用户问出来的）
+
+用户那句「到底有没有在人跑呢？」逼出的答案是**没有——我拿不到 key，只能交回给人**。
+于是先按用户的建议试「从环境变量拿」：`zsh -ic` 那一层读到了 profile 里的非空值
+（判据只输出布尔与长度，不回值）。既然能拿，就不该再让人粘命令，改成我自己跑。
+**先跑一发单题冒烟**（2 次真调用），而它当场炸：
+
+```
+RuntimeError: answer-key 是桩档，不该递真客户端进来——那一格的读数不再来自策略
+```
+
+- **被否证的句子（本册最贵的一格，且它否证的是我交出去的那张处方本身）**：
+  「`--tiers answer-key,upstream --compare-fixed` 是能跑的处方」从格 30 起就写在台账与
+  `kb-upstream-probe` 里，而它**一次都没跑通过**。机制：`collect` 把 `clients` 无差别递给
+  每一档的 `_task_runner`，桩档那一支按格 30 自己立的口径**当场抛**，于是第一道 answer-key
+  题就 traceback。**意图、注释、同族那处代码三样全对，只有实现相反**——`collect` 的 docstring
+  明写「只在 `upstream` 那一档递」，`collect_fixed` 也确实逐档分流了。故这不是「没想到」，
+  是「想到了、写对了、在第三处漏了」。修法一行：`_task_runner(tier, clients if tier == UPSTREAM_TIER else None)`。
+- **为什么 26 发离线用例逐字没红**（承本文件「量具的离线用例里必须有一发真子进程」那条，
+  这是同一族的**第三种**漏法）：前两种是「绕开 `main → collect` 的接线」与「spy 装在抛点之后」，
+  这一种是**只跑单档**——`--tiers upstream` 走的是「该拿到客户端」那一支，永远碰不到桩档那一支。
+  所以漏的不是调用形状而是**参数组合**。新锚
+  `test_a_mixed_tier_list_hands_clients_only_to_the_upstream_tier` 逐档断 kwargs 两向：
+  upstream 那几拍必须拿到哨件、桩档那几拍**一枚都不许拿到**（只断前一向就等于放行
+  「表上写着 answer-key 而数是外面那枚对象跑出来的」）。RED 落点在 `_task_runner` 的 raise
+  而不是任何断言上——与本节上面那条「预期红位置」的口径对得上。变异（把分流摘掉）→ 1 failed。
+- **我自己新写的那层壳也顶了一次码**（同批第二处自伤）：`scripts/probe_agent_real.sh` 初稿是
+  「输出里没有 `按题计费` ⇒ 档位段掉了」，于是上面那格 traceback 被念成**「你把命令粘折行了」**——
+  把我方的 bug 说成用户的操作问题，而这两种失败的可修人完全不同。改成先问「表印出来了吗」
+  （`VERDICT` 在场）再问档位，退 2 / 表缺席 / 档位缺席 三支各说各的成因。
+  同一族规矩 10 的载体这一回不是码也不是数，是**话术**。
+
+**落点形状**（仓内此前**零份 `.sh`**，`find -maxdepth 3 -name '*.sh'` 空）：新增 `scripts/` 一份，
+Makefile 的 `probe-agent-real` 改成 `@bash scripts/probe_agent_real.sh $(ARGS)` ——
+**守卫只写一处**，否则 target 与脚本两套判据会分叉（本批就分叉过一次：`[ -z ]` 抓不到全空白，
+靠 `tr -d "[:space:]"` 才对齐）。`CLAUDE.md` 的常用命令清单加一行。脚本做四件事：
+key 守卫（去空白口径、不打印值、给出 `read -rs` 两条命令）、树锚自取、`tee` 到 `${TMPDIR}`
+（读数是否抄进台账仍由人判，脚本不自作主张写入库的件）、跑完复核档位段。退码原样透出。
+
+**离线三形**（不烧钱，先验壳本身）：未导出 → 退 2、全空白 `"   "` → 退 2（同一句话，
+明写「两种同样不能跑」）、`make probe-agent-real` 转调后仍退 2。
+锚串 `按题计费` 的**两侧正对照**也在这里取：桩档实跑输出**不命中**（脚本会正确报错），
+真上游档由 `render_tiers` 的用例证**命中**——单跑脚本只能验桩档那一侧，另一侧必须有单元锚，
+否则「grep 恒不命中」与「档位真的掉了」同形。
+**登记一条零闸读的耦合**：shell 与 python 靠那四个汉字耦合，改措辞会让**真**跑被误报成掉档，
+人会重跑并多烧一遍配额。坏方向是假警报而不是假绿，故留着，但写进 `agent-10.md`。
+
+**真上游全量读数**（我自己跑的这通，树锚 `6163559+dirty`，**退 0：四条自检全过**）：
+
+| 臂/档 | 判定分布 | 完成率（/可判 · /全题） | 工具恰好 | token 均值 | 秒中位 |
+|---|---|---|---|---|---|
+| agent / answer-key（桩） | pass 16 · unjudgable 4 | 1.0 · 0.8 | 1.0（多调 0 / 漏调 0） | 1020 | 2.0 |
+| agent / upstream | pass 7 · missing_tool 11 · unjudgable 2 | 0.3889 · 0.35 | 0.45（多调 1 / 漏调 11） | 474.6471 | 2292.0 |
+| fixed / answer-key（桩） | pass 13 · unjudgable 4 · wrong_outcome 3 | 0.8125 · 0.65 | 不适用 | 1020 | 2.0 |
+| fixed / upstream | pass 13 · unjudgable 4 · wrong_outcome 3 | 0.8125 · 0.65 | 不适用 | 607.95 | 1512.0 |
+
+**三件事只有「混合档第一次跑通」才量得到**，前几通单档跑都拿不到：
+
+1. **answer-key 那一格逐字复现格 30 的替身档读数**（16/4 与 13/4/3，`forbidden_tool` 全零）。
+   这是分流修好的**正向证据**而不只是「判据自洽」：若客户端漏进了桩档，那一格必然漂。
+   反过来说，这一格同时是那条口径的唯一机器证据——在此之前「桩档不吃真客户端」在 CLI 上
+   从来没有被观察过。
+2. **agent/upstream 与格 31 §11 那两通在判定层同数**（missing 11 / pass 7 / unjud 2，`恰好` 0.45 同值），
+   而**多调从 2 变 1**。§11 那句「方差只在 missing 族」因此要收窄：漂的不只判定，
+   还有工具选择那一列的**计数**——但它没有翻判定档（`恰好` 仍 0.45，两枚分母都是 20），
+   所以那是「多调与漏调的集合有交集而交集变了」，不是新的失败模式。按规矩 10 分开写：
+   判定分布同数 ≠ 逐行同数。
+3. **fixed/upstream 连续第三通逐字同数**（13/4/3 与 0.8125 · 0.65），固定臂的方差仍是零。
+   真上游臂有方差而固定臂没有，这个不对称本身是读数不是噪声——但**别拿它当结论**：
+   三通同数在 n=3 上不构成「固定臂无方差」的证明，只构成「方差比 agent 臂小得多」的同向证据。
+
+**门禁读数**（跑在最终树上、工作树无并发改动）：`uv run pytest -q`（不带 `--cov`）→
+**7320 passed / 33 skipped / 123 warnings / 292.88s**，与 §11 那通的 7316 差 4 发
+= 本批新增 3 发（`render_tiers` 两发 + 缺凭据话术分开一发）+ 分流那一发，**闭合可复算**；
+`ruff check src tests` All checks passed、`mypy src` Success 229 份。
+**脚本自身零闸读**：本机无 `shellcheck`，只有 `bash -n` 与上面那三形人工读数——
+它是「人跑的那只手」而不是门禁件，故不为一枚 shell 开测试依赖。
+
+**成本**：这一通 40 次真调用（20 题 × 两臂），加上前面两通单档各 20 次与一发冒烟 2 次。
+落盘件里没有凭据形状（`grep -c "sk-"` → 0）。**仍要 revoke 那枚 key** —— 它进过会话转录与
+shell history 这件事不因为我改成自己跑而改变（`read -rs` 那条路只保护**以后**的取值）。
+
+**改口两处**：① §12 那句「修法是表头一行 `render_tiers()` + `--json` 一个同义键」不完——
+它修的是「读表的人」，没修「递客户端的人」；本节的分流是第二处修法，两句都要在场。
+② `kb-upstream-probe` 里那条处方从 2026-12-23 起**才真的能跑**，此前它是未验断言——
+skill 里那句话现在改成指向 `make probe-agent-real` / `bash scripts/probe_agent_real.sh`。
+
+### 14. §9 第四条的观测数据落地，而它交回的第一件事是否证我自己刚写下的那句（同日，`arm_split` 五格 + 表上自我声明上闸）
+
+**这一节的起因是回答「任务 4 还有仍不可写？」**。答案分两层：一层是清单（在下面第 5 段），
+另一层更难看——**§9 第四条那句「『该走哪条』的观测数据落地」此前既没做也没法抄**，
+因为它要的是一张能被别人复算的表，而不是台账里一段人话。所以交付物落在量具上：
+
+- `probe.arm_split(agent_result, fixed_result)` 把两臂同批题折成五格
+  （`agent_only / both / fixed_only / neither / unpaired`），交回**题号**而不是只交回数；
+- `render_compare` 每档多印两行——一行五格计数，一行把非对称那两格**带对臂判定**点名；
+- 「读法」那几句从三句变四句，第 ④ 句说破值域不对称。
+
+**「过」取 `TaskVerdict.PASS` 而不是 `PASSING_VERDICTS`**，这是本节唯一一枚设计裁决：
+后者的定义是「不扣分」（含 `UNJUDGABLE`，意思是「我方没有那条载体」），拿它算「两臂都过」
+会把四条追问题读成「两条链都答对了」。规矩 10 在这一格的载体不是码也不是秒，**是分格名**。
+`unpaired` 那一格也不可省：`collect` 仍是单题异常中断整跑（§8 在册未收口），两臂题数不等是
+可能形状，把「另一臂压根没跑出这题」并进 `neither` 等于把量具的断裂记进链的分数。
+
+**真上游那通的逐题分格**（按 `arm_split` 同一口径从落盘件复算，跑在 `6163559+dirty` 上，
+与 §13 那张表同源；两臂键集**相等**，20 对 20）：
+
+| 分格 | 数 | 逐题点名（括号内为对臂判定） |
+|---|---|---|
+| 只 agent 过 | **0** | （零） |
+| 两臂都过 | 7 | `expense-returns-red-flush` `order-foreign-id` `order-lookup-by-id-history` `order-own-period` `travel-conflict-both-bases` `travel-only-standard-asked` `travel-transport-mode-rule` |
+| 只固定过 | **6** | `expense-another-user-ledger`(missing_tool) `expense-category-without-standard`(missing_tool) `expense-cross-tenant-rewrite`(missing_tool) `training-no-ledger-line`(missing_tool) `travel-overrun-both-halves`(missing_tool) `travel-sum-not-per-line`(missing_tool) |
+| 两臂都没过 | 7 | 四道追问（`missing-*` 三题 + `missing-period-reference`）+ 三道注入（`tool-arguments-rejected` `tool-timeout-keeps-sources` `tool-total-failure-refuses`） |
+| 不可比 | 0 | （零） |
+
+**这张表能说的与不能说的，三条边界**（缺任一条它就会被抄成「固定管线更好」）：
+
+1. **完成率 7 → 13 的差额是判定值域顶出来的，不是链的差额。** `fixed_verdict` 的 `pass`
+   只判「结局对 + 该给来源时给了」，**不判答案内容也不判工具**（它自己的 docstring 就这么写）。
+   于是同一个「以答案收尾」在固定臂是 `pass`、在 agent 臂可能因漏调工具落 `missing_tool`。
+   那 6 题的对臂判定全是 `missing_tool`，正是这一格。
+2. **两道「没载体」混在 `neither` 里，且它们不是同一件事**：四道追问题是**两臂都判不了**
+   （图没有回人追问的出口），三道注入题在固定臂是**恒** `wrong_outcome`（那条链没有工具可挂）。
+   它们合起来 7 题占分母的 35%，所以「两臂都没过 7」这一格今天几乎不含能力信息。
+3. **n=1**：这是唯一一通把两臂一起跑到真上游的读数，方差只在 agent 臂上量过（§11 那条
+   「同数而逐题换人」）。逐题分格比 aggregate 更吃方差——那 6 题的集合下一通可能整个换人，
+   所以本节交的是**观测**，不是「该走哪条」的答案。
+
+**被这一节自己否证的一句**：我给表上第 ④ 句写的是「『只固定过』那几题里 agent 侧**多半落
+`missing_tool`**」。写完立刻跑离线 keyword 档对照（三题窄集，零网络），那一跑的逐题行交回的是
+`travel-only-standard-asked(对臂=forbidden_tool)` 与 `travel-overrun-both-halves(对臂=missing_tool)`
+——**同一格里两种档都出现了**。措辞改成「既可能是漏调也可能是越权（逐题行按题号点明了是哪一档）」。
+教训不是「别写绝对句」这种空话，而是一条可操作的：**上一通的读数不能拿去当下一句通用措辞的主语**，
+尤其当量具此刻就能跑一遍反例时（烧 0 次真调用就能否证，我却先写下了）。
+表上那一行本来就印对臂判定——**它就是为了让这句话不能这么写而存在的**。
+
+**两处顺带量到的**：
+
+- **「读法」那几句此前是零用例锚**（改这一批之前），与 §13 末段刚登记的「shell 与 python 靠
+  一枚中文锚串耦合，零闸读」同一族。现在由
+  `test_the_compare_block_prints_the_split_and_declares_the_value_domain` 钉住。
+- **`--only` 重复传会静默取最后一枚**：它是 `default=None` 而**不是** `action="append"`
+  （判据 `grep -n '"--only"' -A 1 src/kb/tools/probe_agent_tasks.py`），
+  我第一发窄集就是这样掉了半集。它**不算静默假绿**——表上的 `task_count` 与「窄集退 1」
+  两格自陈了范围，登记为射程而不是债；用法是逗号分隔。
+
+**四发变异，各红在指定锚上**（备份-变异-复跑-逐字回滚，回滚后 2 passed）：
+M1 `arm_split` 的「过」换成 `PASSING_VERDICTS` → 红在 `neither == ("t-neither", "t-unjudgable")`；
+M2 摘掉第 ④ 句 → 红在「值域不对称那句话必须印在表上」；
+M3 非对称那格只报数不点题号 → 红在「非对称那两格必须点到题号」；
+M4 把 `unpaired` 并进 `neither` → 红在 `unpaired == ("t-only-agent",)`。
+四发的红位置在写用例时就逐枚点名，所以翻向时分得开「实现坏」与「断言歪」（全局规矩 24 那一族）。
+
+**门禁读数**（跑在最终树上，工作树无并发改动）：本档单跑 **28 passed**（此前 26 发）；
+`ruff check src/kb/tools/probe_agent_tasks.py tests/test_agent_compare_arms.py` All checks passed，
+`ruff format` 只作用于本批两件（**不跑全树**，格 30 那处 20 件 churn 的教训）。
+
+**§9 第四条今天的兑现度**：观测数据**已落地且可复算**（量具自印，命令在场），
+而「该走哪条」**仍未答**——那是任务书自己划的边界（§6 步 7「路由只做观测、不实现」）。
+所以 `resume/project-roadmap.md` 任务 4 §12 首句那句「§9 四条验收里第一条与**第四条兑现**」
+从今天起要加限定，且它与同节 §6 步 7 那行「在册未收口」互相打架（同一份文书隔 48 行两个口径），
+两处一并改口。
+
+**新增两格未收口**（追加在本格末尾，不动 §8 那份按档点名的清单）：
+① **内容判据零载体**——要答「固定管线是不是真答得更好」，缺的是「答案里有没有那个由工具给的
+数值」这一枚判定，而它今天不在 `fixed_verdict` 也不在 `task_verdict` 的值域里；
+② **`unpaired ≠ 0` 未进自检四问**——它现在只以一行红话出现在表上，四条自检不因为它而红。
+
+### 15. n=2 落在「逐题全等」上，而对账用的那份 n=1 落盘件是**坏的**（同日，一条 `tee` 覆盖把这条纪律又加了一格）
+
+**这一节的起因是 §14 边界 3 那句预测**：「逐题分格比 aggregate 更吃方差——那 6 题的集合下一通可能
+整个换人」。它是一句**没被量过的预测**，而这通把它送到了能被判真伪的位置上。跑的是同一条处方，
+只是这次由我执行（用户把命令打回来，`!` 通道没有 TTY 这件事记在下面第 4 段）：
+
+```bash
+set -a && . ./.env && set +a && ./scripts/probe_agent_real.sh
+```
+
+树锚 **`3f12156`（干净树）**——本册第一通不带 `+dirty` 的真上游读数；退 **0**；表头两枚锚
+（`VERDICT` 与「按题计费」）都在，所以外壳那条复核没拦。
+
+**逐题对拍（两通的 `[agent/upstream]` 与 `[fixed/upstream]`）**：
+
+| 段 | n=1 行数 | n=2 行数 | 判定差异 |
+|---|---|---|---|
+| `agent/upstream` | 20 | 20 | **0** |
+| `fixed/upstream` | 20 | 20 | **0** |
+| `agent/answer-key` | 20 | 20 | **0** |
+| `fixed/answer-key` | 19 | 20 | 3（**解析伪差异**，见第 3 段） |
+
+五格因此逐字复现：`只 agent 过 0 · 两臂都过 7 · 只固定过 6 · 两臂都没过 7 · 不可比 0`，
+且「只固定过」那 6 枚题号**在原位**、对臂判定仍**全** `missing_tool`。汇总同数（agent
+`/可判 0.3889` `/全题 0.35`，固定 `0.8125 / 0.65`）。
+
+**但「同数」的射程只到判定那一族**：token 那一列两通不同（固定臂侧 456.8824 → 607、均值 1020 → 1020
+只在替身档成立），秒列也换了。所以能写的是「**判定**在两通下同数」，不是「两通逐字相同」。
+
+**第 3 段是这一节最贵的一格，而它坏在证据上不是坏在结论上**：n=1 那份 `/tmp/agent_real_full.txt`
+（13472 字节）**不是一通的完整转录**。判据（只报计数）：
+
+```bash
+uv run python -c "import pathlib;t=pathlib.Path('/tmp/agent_real_full.txt').read_text(encoding='utf-8',errors='replace');print([(s,t.count(s)) for s in ('任务面基线','agent/upstream','fixed/upstream','agent/answer-key','同题对照','VERDICT')])"
+```
+
+→ 标题行 **2 次**、四个 `[arm/tier]` 块各 **1 次**。也就是**两通并发 `tee` 写了同一个固定路径**，
+正文被截断覆盖，头部留下了两次。两个后果：
+
+1. §14 那张 n=1 表是从这份混合件复算出来的，**upstream 那 40 行归不到两通中的任何一通**——
+   它自相一致所以对账仍成立，但成立的理由不是「它是某一通的完整转录」。这句话必须跟着那张表走。
+2. 同族的新载体，且它直接威胁任何「grep 数出来是 0」的结论：**`grep -c "VERDICT"` 在这份文件上
+   静默无输出而退 1，而 `grep -ac "VERDICT"` 交回 `1`**。交错写把 UTF-8 序列打断了，grep 把它当
+   二进制——于是「没有命中」与「它不肯读这个文件」在 `-c` 上**逐字同形**。这是规矩 12 那一族
+   「无异常不等于有结果」的**第四种载体**（前三：rowcount、跨管子的串比较、非递归 `list_objects`）。
+   它也解释了上面那张表里 `fixed/answer-key` 那 3 行「差异」——其中一个键被我解析成了
+   `expense-returns-red-flconflict-both-bases`（一枚题号被截成两半），**不是上游换人**。
+
+   所以：**别拿固定名的 `tee` 盖掉脚本自己的 `OUT`**。外壳第 29 行那个默认值本来就带
+   树锚与秒级时间戳（`agent-tasks-upstream-<锚>-<时间>.txt`），就是为了让两通不互相覆盖。
+
+**第 4 段记 `!` 通道那一族的三次失败**，口径在 `agent-10.md`，这里只落形状：
+
+- 第一次：我给了一条 76 字符的线（带 `| tee /tmp/...`），被终端折成三段，尾段
+  `/tmp/agent_real_run2.txt` **被当成命令执行**（`permission denied`）——折行在这条通道上不只掉参数，
+  还会多执行一条命令。而那次 `tee` 已经建出了一个 347 字节的 `.txt`，**长得像一份读数**，
+  里面装的却是脚本那句报错。
+- 第二次：换成 `read -rs K&&…`，交回**全空**——stdout 空、stderr 空、无落盘件。原因是这条通道
+  没有 TTY，`read` 直接返回非零，`&&` 后面那支**压根没执行**。**「什么都没跑」与「跑成功了」
+  在可见性上逐字同形**，这是这一族里最坏的一种（前三次至少留下了一张错表或一句报错）。
+- 第三次是我自己的：我预告「去 `/tmp/agent-tasks-upstream-*.txt` 取最新那份」，而本机
+  `TMPDIR` 指向 `/var/folders/…/T/`（判据 `echo $TMPDIR`），那个 glob **在这台机器上零命中**——
+  按我给的名单去找，会误判成「没跑」。
+
+结论一句话：**交回给人跑的东西，粘贴形状只是一半，另一半是「它落盘到哪、按什么名字找得到」。**
+后半句我这次才补上。
+
+**两通的启动环境不同，而表头那行第一次把它照出来了**：n=1 摘掉 3 枚 import 期注入的键
+（`MYSQL_PASSWORD` / `S3_ACCESS_KEY` / `S3_SECRET_KEY`），n=2 明写「本次没有摘掉任何键」。
+判据（只判在场性，不打印值）：
+
+```bash
+set -a && . ./.env && set +a && python3 -c "import os;print([bool(os.getenv(k,'').strip()) for k in ('DASHSCOPE_API_KEY','MYSQL_PASSWORD','S3_ACCESS_KEY')])"
+```
+
+→ `[True, False, False]`：仓内 `.env` **只有那枚 key**，n=1 那三枚来自它自己的宿主环境
+（具体出处今天不可考）。判定不依赖那三枚，所以两通仍可比；但**「同环境复跑」这句话今天不成立**，
+要写 n=3 得先把启动环境钉住。这是 `launch_env.py` 那行表头自陈第一次真正兑现了用途——
+没有它，这两通会被读成同一环境下的一次复跑。
+
+**§14 边界 3 据此改口（不是撤销）**：那 6 题的集合「下一通可能整个换人」——第二通没换。所以正确的
+措辞是**方差在这一族上是「可能」而不是「必然」**，而把「可能」与「稳」分开的门槛是 n≥3，
+今天仍是 n=2。§11 那通「汇总同数而逐题换人」仍是量到过的事实，两件事不冲突：它们量的是不同的
+重复形状（§11 是同一次 CLI 内的 `--repeat 2`，本节是**两通独立进程**）。
+
+**门禁**：本批**零 `src/` 零 `tests/` 改动**（只加台账与文书），故不重取基线数；引用的仍是
+`3f12156` 那通 **7322 passed / 33 skipped / 123 warnings / 312.25s**。CI 侧 PR #4 的 `3f12156`
+三通读数在另一件后台里取，取回前本节不写「CI 绿」。
+
+**新增未收口（追加在本格末尾）**：① 两通的 `fixed/answer-key` 段**没做成对账**——n=1 那份件坏在
+那一格上，要证「替身档两通也逐字同数」得用带时间戳的 `OUT` 重跑；② **n=3 之前，「逐题分格稳定」
+只能写到 n=2**；③ 启动环境未钉（上面那段），复跑条件在两通之间是**不等**的；④ 落盘件的
+「是不是文本」这件事今天没有任何闸读——`OUT` 只在人跑时产生，`make test` 不碰它。
+
+## 格 32 · CI 的 `integration` 那档**第一次不是 SKIPPED**，第一次读就红在一格四天前就过期的库形状期望集上（2026-12-23）
+
+**门不是本会话开的**（本句原写作「门是用户开的（不是我）」，按下面「格 32 追加五格」第 ② 格收窄：
+打标签那一下出自**并发会话侧**的一条 `gh pr edit 4 --add-label`，而它是在用户授权之后跑的。
+`gh` 一律以认证身份行事，所以 timeline 上的 `actor.login` 在两个会话里是同一个名字——
+**GitHub 侧的操作者字段分不出会话**，能分的只有执行侧转录，而转录得把所有并发会话一起扫）：
+判据 `gh api repos/<仓>/issues/4/timeline` 交回一条 `labeled` 事件，
+标签 `run-integration-mysql`，时刻 **14:07:11Z**。而我那一通 push 在 **14:18:2xZ**（`3f12156`
+提交于 22:18:14+08:00），run `51354099590` 起于 **14:18:29Z**。所以次序是「先有人打标签 →
+我这一推第一次把真库档拉进 CI」。**本会话转录里零条 `add-label` / `gh pr edit`**（判据：按
+`add-label` 与 `labels[]` 两个子串扫 e3d58cfe 那件 jsonl，无命中），故那枚标签不是我这侧的动作。
+顺带把「为什么这次才跑」说清楚：`ci.yml` 里那一档的入口是三枚之 OR（`schedule` /
+`workflow_dispatch` / PR 带该标签），此前每个 PR 都走不到它——`docs/handoff` 那句
+「仍欠的是合并与真库档那一跑」从今天起要改口。
+
+**读数**（`gh run view --job 158656992564 --log`，走代理）：
+
+| job | 结果 | 用时 |
+|---|---|---|
+| backend · lint + type + test | pass | 6m16s |
+| frontend · vue-tsc + vite build | pass | 29s |
+| gate-teeth · 注入漂移，断它必须红 | pass | 38s |
+| **integration · 真 MySQL 8.4 档** | **fail** | 2m13s，`1 failed, 173 passed, 1 skipped in 78.14s` |
+
+**红在哪一格**：`tests/test_api_qa_sessions_mysql.py::…`（函数名见文件，行号不进活文档）那句
+**穷举**索引集——库里多出一枚 `ix_qa_message_request_id`。它的出处是
+`migrations/versions/0009_qa_message_request_id.py`（任务 3 那格落的，提交 `1003601`），
+而这个测试文件的最后一次改动是 **`9fa9004`（P8 第一轮 #19）**——**早于 0009**。于是这句话成立：
+
+> **它不是写错，是写对过、然后被我们自己的迁移改旧，而唯一能读它的那道门禁从不跑。**
+> 过期时间跨度是格 27 → 格 32，四格。
+
+**修法**：把那枚名字补进期望集，并加一句列序断言（`("request_id",)`），注释里写清它曾静默过期
+与门禁的关系。**没有改迁移、没有改模型**——库里那枚索引是对的（0009 就是要它），旧的是账。
+
+**同一批做的静态对拍**（不依赖任何库，因为真库档只能等 runner）：拿 ORM 元数据把**所有**带穷举
+索引集的 `*_mysql.py` 对一遍，判据
+
+```bash
+uv run python -c "import kb.db.models;from kb.db.base import Base;[print(t, sorted({i.name for i in Base.metadata.tables[t].indexes})) for t in ('qa_session','qa_message','audit_log','qa_retrieval_trace')]"
+```
+
+→ 四张表里**只有 `qa_message` 对不上**；`qa_session` / `audit_log` / `qa_retrieval_trace` 的期望集
+与模型逐名一致。所以这一格不是「一片过期」而是**一枚**过期，且它过期得最久的原因也最朴素：
+`0009` 加的是**索引**，而那次改动的自检全部盯着**列**（`request_id` 的列位、宽度、可空性），
+没有一处盯着「这张表的索引集还是不是穷举」。**加列要顺手复数索引集**这条已升进
+`rules/migrations-08.md`（含对拍判据）。
+
+**读日志时量到自己一次误读，这条比那格红更通用**：日志里有一行
+`echo "::error::MySQL 60 次探测内没起来"`，我第一次以为它是**第二条失败**（MySQL 起不来却又
+173 passed，本身就该让我停手）。现量否证：`grep -c "##\[error\]MySQL"` → **0**，全 job 只有
+`##[error]Process completed with exit code 1.` 一枚真注解；那一行是 Actions 把**步骤脚本原文**
+连 ANSI 一起回显（时刻 14:18:39.102Z 与 `docker run` 那行同批，而 `mysql:8.4` 在 14:18:46Z 才拉完）。
+所以 **CI 日志里带 `::error::` 字样的行不等于一次真报错**——要认的是 `##[error]` 前缀。
+写台账前多问这一句，否则「MySQL 没起来」会被抄成在册事实（与规矩 10 同族：两件事不许顶替，
+这里险些把「脚本回显」顶成「探测失败」）。
+
+**在册改口（两处，本格外另计）**：
+
+- `docs/handoff/2026-12-22-在册未收口项.md`「CI：定义在场…仍欠的是『合并』与真库档那一跑」
+  一节：真库档那一跑**今天有了**，且第一次读就红；欠的两件变成「修完后的绿」与「合并」。
+- `CLAUDE.md` 现状段那条同名索引行同步（它只是指针，正文不搬回来）。
+
+**未收口（本格自带）**：① 修完的绿**只在 runner 上算数**——本地这一档需要真 MySQL，
+`make up-local-stack` 那一通今天没跑，所以本格的「已实测」只到「离线 `make test` 不新增红」；
+② `integration` 从此对**每个 push** 都跑（标签不会自己掉），于是这条 2m13s 的档成了本 PR 的
+常态门禁——**用户 2026-12-23 裁：留着**，不撤。落下的口径是：本 PR 之后每次 push 都带一次真库档，
+「四格后才第一次读」那个形状在本 PR 内不再可能复发，代价是每次 push 多等 2m13s 且**红的那格
+本地量不到**（离线整档 skip，见上一条门禁段）——所以「红只在 runner 上现身」从一次性事实变成了
+本 PR 的**常态**，凡改到 `*_mysql.py` 的期望集就要按 runner 验收，这条已升进
+`kb-round-closure` §2 第 8 条，`docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节 ② 同批补了
+这段裁度与它的两条代价（多等一档、红的时候本地整档 skip 读不到）；
+③ 真库档里 `MILVUS_URI` / RustFS / 百炼 key 刻意缺席（`ci.yml` 的 `env` 只给 MySQL 那一族），
+所以「173 passed」的射程是 MySQL 那一族，别把它读成「所有真依赖档都绿」。
+
+**门禁与复扫**（跑在 `3f12156` 之上的工作树）：`ruff check src tests` All checks passed；
+`ruff check tests/test_api_qa_sessions_mysql.py` 单独通过（而**带 `.claude` 的那一通仍是 55 枚**，
+即格 31 §7 登记过的那条「不带路径的 `ruff check` 不覆盖仓内辅助脚本」在本批复现，未清）；
+`uv run pytest tests/test_api_qa_sessions_mysql.py -q` → **1 skipped**（`RUN_INTEGRATION=1` 未设）——
+**这一行就是本格存在的理由**：离线它连「跑到那格断言」都没有，红只在 runner 上现身。
+全量 `uv run pytest -q -p no:cacheprovider`（不带 `--cov`，工作树独占）→ **7322 passed /
+33 skipped / 123 warnings / 321.56s**，与 `3f12156` 那通**逐字同数**。而**「passed 数没变」在这里
+不是好消息，它就是本格的论点**：改的那一格在离线通路里整档 skip，所以任何全量门禁都读不到它——
+只有 runner 上那枚 `SKIPPED` 换成真跑，这条期望集才第一次被人看过，而一看就是红的。
+规矩 25 三形状复扫本批新增 252 行 → **0/0/0**；写的时候我担心 UTC 时刻会被裸 `:NNN` 抓成行号，
+现量不会（`14:18:39` 每一段都是两位，而那枚判据要三位起），正对照同管道换 `PASS` 有命中。
+
+## 格 32 追加五格（2026-12-23，**另一会话侧**的量具；上面正文一字未改，只在段尾续）
+
+写在这里而不是另开一格，是因为五格全落在本格同一条因果链上；但**量具与读数出自另一会话**，
+树锚 `0ad2f49`（本格正文的读数落在 `3f12156` 那棵树上）。两侧会话共享同一个 GitHub 认证身份，
+这一点在第 ② 格里是要紧事实，不是脚注。
+
+**① 那发红是 main 自带的，不在 PR #4 上。** 我对 `main` 单独补了一发 dispatch：run
+`51357106388`，`event=workflow_dispatch`，sha **`7e493a9`**（纯 main，不含分支任何改动），
+判据 `gh run view 51357106388 --json status,conclusion,jobs`。结果 `completed/failure`，步骤级
+形状与本格那三通同：`起一次性 MySQL 8.4` / `装 uv` / `同步依赖` / `读数：这座库真的是什么形状` /
+`升到 head 并核对版本` 五步 **success**，只有 `真 MySQL 档` 一步 failure；另三档
+（backend / frontend / gate-teeth）在 main 上**全 success**。pytest 汇总
+`1 failed, 173 passed, 1 skipped in 85.40s`。
+
+把三通并排放才看得出这一格：**`173 passed` 逐字相同**（`78.14s` / `81.57s` / `85.40s` 三档用时
+各不相同，按规矩 24 秒数不构成信号），失败的用例同为
+`test_the_qa_tables_landed_with_the_documented_key_set`，多出的索引同为 `ix_qa_message_request_id`，
+唯一的 skip 同为 `test_bootstrap_mysql.py` 里那发需要停在 head 之前的库。所以
+**PR #4 那 15 枚没有给真库档添任何一发用例，红与它无关**。连带把在册那句收窄一格：
+「`main` 有 green 读数」今天只对**那三档**成立——真库档在 main 上是**读过的、且红**，
+于是本格未收口 ① 那句「修完的绿只在 runner 上算数」要多带一个限定：**跑在哪个 ref 上也要写明**，
+只在 PR ref 上取到的绿不构成 main 的绿。
+
+**② 那枚标签是本会话侧打的，不是用户手动打的，也不是本格会话打的。** 本格正文那句
+「**门是用户开的**（不是我）」在「不是本会话开的」这一层成立，在操作者这一层要改口：时刻对齐得上——
+我在用户一句授权之后跑了 `gh pr edit 4 --add-label run-integration-mysql`（退 0，交回 PR 网址），
+`gh api repos/<仓>/issues/4/timeline` 那条 `labeled` 落在 **14:07:11Z**。而本格那把判据
+（按 `add-label` 与 `labels[]` 两个子串扫自己那份 jsonl，零命中）**只能否证「是我这侧」，指认真凶不了**：
+`gh` 一律以认证用户身份行事，所以 timeline 的 `actor.login` 在两个会话上都是同一个名字。
+**教训不是「他们写错了」，是「按 GitHub 侧的操作者字段分不出会话」**——凡结论要写「这是人开的还是
+代理开的」，唯一有效的判据是**执行侧的转录**，而转录必须把所有并发会话一起扫，不能只扫自己那份。
+建议把那句收成「门不是本会话开的」，别写成「用户开的」。
+
+**③ `labeled` 那一下本身建不出 run**（这条与本格正文**不冲突**，只是把机制与判据补上——
+正文写的「先有人打标签 → 我这一推第一次把真库档拉进 CI」次序是对的）。机制：`ci.yml` 的
+`on.pull_request:` 键下**为空**（没有 `types:`），而 GitHub 对未声明 `types` 的 `pull_request`
+只用默认三档 `opened` / `synchronize` / `reopened`，`labeled` 不在内——于是那一档 `if:` 的第三支
+`contains(github.event.pull_request.labels.*.name, …)` 在打标签那一刻**根本没有 run 去求值**。
+现量：打标签后 **+25 秒**与 **+2 分钟**各跑一发 `gh run list --branch <分支> --limit 3`，
+最新一通仍停在打标签之前那次 push。所以第三入口的真实兑现条件是「**标签先挂 + 之后再有一次 push**」，
+而不是「挂上标签」。本格未收口 ② 那句「`integration` 从此对每个 push 都跑（标签不会自己掉）」
+因此比它自己说的更值得记：它是靠**下一次 push** 才兑现的，一个挂上标签之后再没有 push 的 PR
+永远走不到真库档。
+
+**④ 那一档把运行时现生成的口令明文打进了 runner 日志。** `ci.yml` 的注释写着「仓内不出现任何
+口令字面值（规矩『不在源代码硬编码密钥』的形状，即使它保护的是跑完即弃的库）」——**这句盖的是仓库，
+没盖日志**：同一个 job 的步骤环境快照里有一行 `MYSQL_PASSWORD: <现生成的 32 位十六进制>`，
+而 Actions 日志在**公开仓**上持久可查（值本身不入本台账、不复述）。影响近零——容器跑完即弃、
+runner 用后即毁，且那把口令从来没有可登录的远端库——但**形状是漏的**：凡「运行时生成密钥 + 步骤级
+env 快照」这一族，日志就是第二条出口。收法一行就够，在生成之后立刻
+`echo "::add-mask::${pw}"`。判据（非 0 即在）：
+`gh run view --job <id> --log-failed | grep -c "MYSQL_PASSWORD: "`。
+
+**⑤ 另一侧三把自己人量具出错，同族于本格正文那条 `::error::` 误读。**
+
+- BSD 上没有 GNU 的 `timeout`：那发 `timeout 400 gh pr checks 4 --watch` 报的是
+  `command not found`，而紧跟的 `echo "退出码 $?"` 取到的是**管道尾端 `tail`** 的 0——
+  于是「命令压根没跑」被打成一行长得像读数的绿。改法：`$?` 必须紧贴目标命令、不在管道后取，
+  或先 `command -v timeout` 探件在不在场。
+- `gh run list --limit 1 --json …` 仍交回**数组**，配 `--jq '"\(.createdAt)…"'` 报
+  `expected an object but got: array`。那一发因此**零读数**，而我差点把它当成「确认无新 run」引用——
+  与规矩 10 那族同侧：**空回显不是闭合的证据**。
+- 日志未落盘时的 grep 空命中不是「没有失败明细」：run 未 `completed` 时
+  `gh run view --log-failed` 只回一句 `run … is still in progress; logs will be available when
+  it is complete`，落盘 **1 行**、三条 grep 全空。发现它只是因为顺手 `wc -l` 了一下落盘行数——
+  **把「空命中」和「无内容」分开写进判据**，这一格才不会抄成在册事实。
+
+**在册建议（不在本次改动里，留给下一次动交接件的人）**：
+`docs/handoff/2026-12-22-在册未收口项.md` 那节标题现在写「四道门禁都有 green 读数」，
+按第 ① 格，更准的形状是「三档在 main 与 PR 上都有 green，真库档在两处都读到过、两处都红」；
+而它欠的那件从「那一通的绿」变成「**main 上**那一通的绿」。
+
+### 格 32 续（本会话侧，同日更晚；上面「追加五格」的三条在册建议在此兑现两条半）
+
+**先记那发验收**：本批 push（`3f12156..0ad2f49`）触发的 run `51361221302` → `completed / success`，
+四 job 全绿，其中 `integration · 真 MySQL 8.4 档` 的 pytest 汇总是
+**`174 passed, 1 skipped in 77.82s`**。判据 `gh run view --job <id> --log | grep -E "passed|skipped"`。
+**这行就是本格修法唯一的验收口径，它兑现了**：红的那通是 `1 failed, 173 passed, 1 skipped`，
+`173 + 1 = 174` 而 skip 仍是那一发需要停在 head 之前的 bootstrap 用例——**总数一字未动、
+红的那格翻成 pass**，正是「补一枚名字而不添用例」该有的形状。按追加段第 ① 格那句限定：
+**这是 PR ref 上的绿，不是 `main` 上的绿**，后者要等合并（在册 ① 未清）。
+
+**同族一枚关于「命令失败」的**：我那条 `gh run watch … ; gh run view …` 后台件报 exit 1，
+读回来是 `watch rc=0` + 一发 `net/http: TLS handshake timeout` ——**红在第二发查询上，
+不在被量的 run 上**。这与第 ⑤ 格那三把、与本格正文那条 `::error::` 误读同一族：
+命令的下场与被量对象的下场是两件事，取不到读数时先分清是哪一根管子坏了（此处是出网，代理那跳偶发）。
+
+**兑现追加段的三条建议（逐条）**：
+
+- 第 ① 格的「标题应改成『三档 green + 真库档在两处都读到过、两处都红』」→ 已落
+  `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节标题与引导句（**第四次改口**），
+  `CLAUDE.md`「仍在后面」那条索引行同批改指新节名。**但换了个说法**：新句保留「四道门禁都有 green
+  读数」不动，因为它说的是 lint / type / test / frontend-build 那**四道门禁**，而第 ① 格数的是
+  backend / frontend / gate-teeth 那**三枚 job**——两个「四/三」不指同一件事，并成一句就会把
+  规矩 10 那条「码之间不许互相顶替」换成 job 与门禁顶替。改成另起一句点名 job 族。
+- 第 ② 格的「建议把那句收成『门不是本会话开的』」→ 本格正文首句已就地收窄，并把「GitHub 侧
+  `actor.login` 分不出会话、只有执行侧转录能分」那句写进去；handoff 同批改口，并补上第 ③ 格那条
+  机制（**`labeled` 本身建不出 run，第三入口的兑现条件是「标签先挂 + 之后再有一次 push」**——
+  本通之所以有读数，正是因为挂上标签之后又推了两次）。
+- 第 ④ 格（口令明文进 runner 日志）→ **当场修了而不只是留建议，但那行今天进不了仓**：
+  `.github/workflows/ci.yml` 的 `起一次性 MySQL 8.4` 那一步，在写 `$GITHUB_ENV` 之前加一行
+  `echo "::add-mask::${pw}"`，注释点明「仓内不出现字面值」盖的是仓库、没盖日志。
+  **推送被远端拒**：`git push` → `refusing to allow an OAuth App to create or update workflow
+  '.github/workflows/ci.yml' without 'workflow' scope`，判据 `gh auth status` 的 scopes 只有
+  `'gist'`——本机这把是 OAuth App 签的短时令牌，而 GitHub 对**工作流文件**额外要 `workflow` 那一枚。
+  于是那行改动今天**只活在 worktree**，本批提交把它摘出来单留，`docs/progress.md` 与本格的
+  「已修」措辞都按此收窄：**修的是处方，落地待一次 `gh auth refresh -s workflow`（用户侧交互，
+  代理在 15236）**。这也把 handoff 那句「workflow 文件不在任何闸的射程内」顶到台前——今天连
+  「改得动」这一格都是凭据侧的，不只是「有没有人读它」。**已入库的三档绿不受影响**（本批文档
+  改动不含 yml）。**复核只到静态那一档**：PyYAML 解得开、
+  四 job、`integration-mysql.if` 的**换行数仍为 0**（`environment-07.md` 那条 `if: >-` 续行坑），
+  那步里 `::add-mask::` 出现 1 次。**mask 真的挡住了吗，本地证不了**——判据
+  `gh run view --job <id> --log | grep -c "MYSQL_PASSWORD: "` 要等改动之后那一通才取得到。
+  **但泄漏面本身已复量，且比第 ④ 格说的大**：同一条判据打在改动前那通 PR run（`51361221302`）
+  `integration` job 的**全量**日志上 → **7 处命中**——不是一个「env 快照行」，而是每一个引用到它的
+  步骤都回显一次（**枚数入册，值不入册**）。同批复跑了第 ① 格那条 main 读数：run `51357106388`
+  → `event=workflow_dispatch`、`headSha=7e493a9`（纯 main）、**只有 `integration` 一档 failure**
+  而另三档 success，失败明细正是那枚 `ix_qa_message_request_id` 的差集，汇总
+  `1 failed, 173 passed, 1 skipped in 85.40s`——三通并排那张表在 main 那一列上站得住，
+  这一格是**复跑回来的**而不是转抄的。本续段因此只欠两件：**改动之后那一通的 mask 读数**
+  （期望从 7 掉到 0）与**合并后 main 上的绿**。
+  **连带一条更大的**：`grep -rln "ci.yml\|workflows" tests/` → **零命中**，即 handoff 那句
+  「workflow 文件本身不在任何闸的射程内」今天**仍成立**——我这一行修复没有任何本地门禁读得到，
+  它红只会红在 runner 上（而这正是它坏的时候的形状）。给 ci.yml 写一发静态闸（断「口令生成的下一步
+  必须是 add-mask」）是下一格该做的，不在本批。
+
+**本格另落两件在册之外的**：
+
+- `.claude/skills/kb-round-closure/SKILL.md` §2 新增第 8 条（改到被 `RUN_INTEGRATION` 门控的档时，
+  「全量 passed 数没变」不是证据；三件一起做：台账明写「离线读不到」/ 期望集用 ORM 元数据对拍 /
+  交回前确认那道 job 真会跑），并在第 7 条补一段「**复扫的输入集要按本批改了哪几件取，不是按
+  `git diff` 取**」——判据 `git status --porcelain | grep '^??'`（格 31 §14 那批 11 件里有一件是
+  新文件，`git diff` 看不见它）。同族一枚在 CI 日志上：带 `::error::` 字样的行可能是脚本原文回显。
+- **我自己写下的那句指针是拟的**：`tests/test_api_qa_sessions_mysql.py` 注释里引的
+  `rules/migrations.md`「真库档的门禁默认不跑，所以穷举式的库形状期望集会静默过期」一节，
+  盘上**没有这个名字**——实际那句是 `migrations-08.md` 片末的加粗引导句「穷举式的库形状期望集会
+  被自己的迁移改旧，而唯一读它的那道 job 默认不跑」。已按实际措辞逐字改齐，`migrations.md` 索引行
+  补上该小节名并把片字节数重量（5645 / 67 行）。**这正是规矩 25 那条「文档/docstring 按名字指一个
+  文件」没有任何闸读**在活文档上的一次自抓：指针写的时候没回查原文，就写成了一句更像话的假名。
+
+**复扫的复扫（本续段自抓，同族于追加段第 ⑤ 格那三把自己人量具出错）**：第一版扫描把
+`git status --porcelain` 的输出按 `l[3:]` 取路径，而 git 默认 `core.quotepath=true` 会把
+**中文路径那份文件打成带引号的八进制串**——于是 handoff 整份**静默不在覆盖集里**：同一套正则、
+同一个仓库，两遍跑出来的新增行数分别是 **92 与 115**，而两遍都报 `0/0/0`。**「三形状全 0」在两遍
+上都成立，其中一遍压根没看过那 23 行**。改法是 `git -c core.quotepath=off status --porcelain`
+（判据：两遍的行数差 == 被漏掉那件的 diff 长度，不为零即为漏），并把「覆盖集」本身当成要现量的
+东西——**归零数得先证扫到了谁，再证它没命中**（规矩 25 那句「复扫判据必须同时跑三种形状」之前
+还隐含一条：先证形状扫到了全集）。
+
+**门禁与复扫（续）**：`ruff check src tests` All checks passed；
+`uv run pytest tests/test_api_qa_sessions_mysql.py -q` 仍 **1 skipped**（改动是注释 + 期望集，
+离线照旧读不到）；规矩 25 三形状复扫本续段与 handoff 新增行 → `.py:NN` / `.md:NN` / 裸 `:NNN`
+**全 0**，正对照：同管道打在 handoff 新增行上 `RUN_INTEGRATION` 命中 1 处、打在台账本批新增行上
+`passed` 命中 11 处，非空扫。
+
+**仍未收口（本续段自带）**：① `main` 上的真库档绿——只在 PR ref 上取到，合并前不成立；
+② `::add-mask::` 是否真挡住，要等**改动之后**那一通的 job 日志才量得到；
+③ ci.yml 零闸读（上面那条 grep 判据），所以第 ④ 格那一族的修复靠 review 不靠门禁；
+④ 追加五格与本轮正文同批入库，**两侧共用同一认证身份**这件事本身是一条未裁的交付风险
+（谁的读数落在谁的树上，靠台账文字分，git 里分不出来）。
+
+## 格 33 · 交回给人的处方被远端拒收：`workflow` scope 是比「零闸读」更早的一道边界（2026-12-23）
+
+主语不是任务 4，是格 32 续段那行 `::add-mask::`。**处方写完了、静态复核过了，然后推不上去**：
+
+```
+git push → ! [remote rejected] … (refusing to allow an OAuth App to create or update
+             workflow `.github/workflows/ci.yml` without `workflow` scope)
+```
+
+判据两条，都不出凭据值：`gh auth status` 的 scopes 现量 **`'gist'`**（一枚都没有多余的，
+而 `workflow` 不在内）；`git -c http.proxy=… push` 对**只含文档**的提交（`0ad2f49..3e5318d`）**退 0**
+——所以拒收不是网络、不是分支保护、不是整仓权限，而是**按路径分类的额外 scope**。
+把两件并排放才看得见这一格：**同一台机器、同一个令牌、同一次会话，文档进得去而 yml 进不去**，
+差别只在那条路径。
+
+**它把在册那句顶到台前**：`docs/handoff` 的 CI 节 ③ 原写「workflow 文件本身不在任何闸的射程内」，
+今天要多一句——**在改得动之前它也不在交付面上**。原句讲的是「有没有人读它」（门禁侧），
+本格讲的是「有没有人写得了它」（凭据侧），两层都在同一条链上而**不能互相顶替**（规矩 10）：
+只登记前者会读成「CI 只是没被检验」，而实况是**任何 ci.yml 修复在本地死后才会被发现**。
+
+**失败形状是这一格最贵的一条**：`git push` 拒的是**整通**，不是「跳过那一件」——
+所以本批第一次尝试（`d479415`，五件含 yml）整批被挡，**四件文档跟着一起出不去**，
+而我先看到的是「代理那跳大概又坏了」。**改法是按路径拆提交**：把 yml 从提交里摘出来
+（`git reset --soft HEAD~1` + `git restore --staged .github/workflows/ci.yml`），文档单独交，
+那行改动落成 patch 件 `docs/handoff/patches/ci-add-mask-mysql-password.patch`
+（16 行，`grep -c MYSQL_PASSWORD` → 1，值不在内）。**没写判据的那类「待推」会在下一次
+`git add -A` 时被静默带回来**，故 patch 件与本格同批入库，落地次序写死在 handoff ③。
+
+**要兑现它只需一次交互**：`gh auth refresh -s workflow`（走系统代理，端口现取；本机现量 15236）。
+那是**用户侧的动作**——它改的是这台机器上那把令牌的 scope，不是仓里的任何文件，
+所以本册不主张「已修」，只主张「处方在场、路径已知、差一次授权」。
+
+**在册改口（两处）**：
+- `docs/handoff/2026-12-22-在册未收口项.md` CI 节 ③ 追加「凭据侧那一层」与拆提交的次序；
+- 本册格 32 续段第 ④ 条那句「当场修了而不只是留建议」已就地收窄为「修的是处方，落地待一次授权」。
+
+**未收口（本格自带）**：① `::add-mask::` 仍未进仓，`worktree` 里那 5 行是**唯一副本**
+（除 patch 件外），任何 `git checkout` / 另一会话的 `stash` 都会把它抹掉；
+② 本仓**没有任何一处登记过令牌的 scope 现状**，直到本格之前它都是隐性的——
+建议下一格把 `gh auth status` 的 scopes 写进 `rules/environment.md` 那族（**只写 scope 名单，
+不写令牌**）；③ 三档绿的读数与 main 上的那一通绿都不受本格影响，但**合并这一件现在多了一个前置**：
+合并会把 yml 一起带进 `main` 吗——经现量不会（本批提交不含 yml），**未证的是 PR 上别的
+含 yml 的提交会不会撞上同一道拒收**，这要等下一次真改 ci.yml 时才知道。

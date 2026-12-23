@@ -39,6 +39,13 @@ r"""Agent 图的生产装配点：`services/agent/assembly.py:build_agent_nodes`
    对外正文通道。它们与第 7 格的坏法不同档——那五枚丢掉少一行账，这两枚丢掉少的是答案本身
    （记不住上一句 / 一个字都不外吐）。而且两处都**有默认值**，所以「收了参数却不转发」在
    `lint` 与 `mypy` 上全绿，只有引用同一性的断言看得见。
+9. **`fault` 那一格只服务量具**（2026-12-23 任务 4 起在场，锚
+   `test_the_fault_seam_reaches_the_registry_and_none_keeps_it_plain`）：它是**带默认的可选输入**
+   而不是闸值，故不进第 4 格那份点名名单。它与首段那条「假时钟可以合法溜进生产」的风险同源而
+   **不同档**——时钟替身漏换会静默改变图的语义（墙钟闸不推进、退避退化），而 `fault` 漏传只是
+   「这一通压根没注故障」，交回的仍是生产那张图的读数。挡它的是**默认值 + 生产零调用点**
+   （`api/chat.py` 与 `processes/worker.py` 都不传，判据在装配点 docstring），且它不开
+   Settings 开关——定案 11 那句「把显式 import 稀释成一行 `.env` 值」在这里同样成立。
 
 另有一条只由现量撑着的形状：`ToolRegistry.resolve` 回的是 `ResolvedTool`（只带 `spec` 与绑定
 的 `run`），**不是工具实例**——所以本文件读工具内部的注入件必须走 `run.__self__`（见 `_tool_of`）。
@@ -56,14 +63,23 @@ from dataclasses import MISSING, fields
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from kb.db.models.common import utc_now
 from kb.domain.model_profile import ModelProfile
-from kb.llm.policy import RetryPolicy, TimeoutPolicy
+from kb.llm.policy import RetryPolicy, TimeoutPolicy, ToolTimeoutError
 from kb.services.agent.assembly import build_agent_nodes
 from kb.services.agent.graph import soft_max_steps
 from kb.services.agent.nodes import AgentNodes
+from kb.services.agent.tool import ToolArgumentError, ToolExecutionError
 from kb.services.agent.tools.expense import ExpenseTool
 from kb.services.agent.tools.kb_search import KbSearchTool
+from kb.services.agent.tools.mock import (
+    FaultExpenseGateway,
+    FaultTool,
+    MockOrderGateway,
+    ToolFault,
+)
 from kb.services.agent.tools.order import OrderTool
 from kb.services.qanswer.records import PriorTurn
 from kb.services.retrieval.config import RetrievalConfig
@@ -261,6 +277,52 @@ def test_the_registry_carries_all_three_tools_in_declaration_order() -> None:
     assert isinstance(_tool_of(nodes, "kb_search"), KbSearchTool)
     assert isinstance(_tool_of(nodes, "expense_report"), ExpenseTool)
     assert isinstance(_tool_of(nodes, "order_lookup"), OrderTool)
+
+
+def test_the_fault_seam_reaches_the_registry_and_none_keeps_it_plain() -> None:
+    """`fault` 必须真的改变**注册表里那一枚**的行为，而 `None` 与不传逐字同形。
+
+    判据取「经 `registry.resolve(...).call(...)` 跑一次生产派发」而不是「参数被转发了」：
+    后者在「收下 `fault` 却丢掉」那种写法上是绿的——默认值会把漏转发伪装成「本轮没注入」
+    （模块头口径 4 末段那一族，MCP 那两枚的教训原文在 `docs/progress/p8-round3.md`）。
+    走 `call()` 而不是直接调工具还有第二层意思：那才是图真正经过的路径，
+    `spec.select` 排在 `run` 前面那一格也顺带被跑到。
+
+    三档各落一格，且**不许互相顶替**（§7）：unavailable 经 `call_upstream` 折成 502 一族、
+    timeout 发 `ToolTimeoutError`、arguments_refused 由真 `ToolSpec.select` 拒。
+    `registry.names` 在三档下都不变——故障档换的是行为不是拓扑（§4「不动拓扑」在装配点的投影）。
+    """
+    plain = assemble()
+    assert type(_tool_of(plain, "expense_report")) is ExpenseTool, "默认档就把网关换掉了"
+    assert type(_tool_of(plain, "order_lookup")) is OrderTool
+
+    unreachable = assemble(fault=ToolFault("expense_report", "unavailable"))
+    assert unreachable.registry.names == plain.registry.names
+    # 网关缝换的是**网关**而不是工具：工具仍是生产那一枚，否则量的就不是那条通路了。
+    expense = _tool_of(unreachable, "expense_report")
+    assert isinstance(expense, ExpenseTool)
+    assert isinstance(expense._gateway, FaultExpenseGateway)
+    assert isinstance(_tool_of(unreachable, "order_lookup")._gateway, MockOrderGateway), (
+        "注一枚就两枚网关都挂了：那一行四指标表会同时缺两个证据源"
+    )
+    with pytest.raises(ToolExecutionError):
+        unreachable.registry.resolve("expense_report").call(
+            {"period": "2026-12"}, unreachable.actor
+        )
+
+    timed_out = assemble(fault=ToolFault("expense_report", "timeout", timeout_seconds=0.5))
+    assert isinstance(_tool_of(timed_out, "expense_report"), FaultTool)
+    with pytest.raises(ToolTimeoutError):
+        timed_out.registry.resolve("expense_report").call({"period": "2026-12"}, timed_out.actor)
+
+    refused = assemble(fault=ToolFault("expense_report", "arguments_refused"))
+    assert isinstance(_tool_of(refused, "expense_report"), FaultTool)
+    with pytest.raises(ToolArgumentError):
+        refused.registry.resolve("expense_report").call({"period": "2026-12"}, refused.actor)
+
+    # 注错名字当场抛而不是静默跑完 20 题：那一格是「注了等于没注」唯一的入口形状。
+    with pytest.raises(ValueError, match="压根不会发生"):
+        assemble(fault=ToolFault("no_such_tool", "timeout"))
 
 
 def test_the_fake_gateways_reach_the_assembly_by_absolute_module_path() -> None:
