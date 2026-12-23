@@ -67,7 +67,14 @@ from .identity import (
     User,
 )
 from .job import CLAIM_TIMEOUT_SECONDS, DEFAULT_MAX_ATTEMPTS, IngestJob, OutboxEvent
-from .qa import COMMENT_MAX_LENGTH, Feedback, QaMessage, QaSession
+from .qa import (
+    COMMENT_MAX_LENGTH,
+    TRACE_STAGE_MAX_LENGTH,
+    Feedback,
+    QaMessage,
+    QaRetrievalTrace,
+    QaSession,
+)
 
 __all__ = [
     "ACTION_MAX_LENGTH",
@@ -85,6 +92,7 @@ __all__ = [
     "REVOKE_REASONS",
     "REVOKE_REASON_MAX_LENGTH",
     "TOKEN_DIGEST_MAX_LENGTH",
+    "TRACE_STAGE_MAX_LENGTH",
     "AclGrant",
     "AclLevel",
     "AclSource",
@@ -116,6 +124,7 @@ __all__ = [
     "OwnedMixin",
     "PrincipalType",
     "QaMessage",
+    "QaRetrievalTrace",
     "QaSession",
     "SoftDeleteMixin",
     "Tenant",

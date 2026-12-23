@@ -2,8 +2,9 @@ r"""`0006_im_layer_removed` 在真 MySQL 8.4 上落成了什么形状（默认 s
 
 `docs/progress/p7-round2.md` 步 A'-2 的读数本体。六发，按「写错了谁会静默」排序。
 
-**六发的判据仍属 0006，head 已经不姓 0006**：`0007_auth_session` 之后本文件会一路升到 0007，
-其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的（改了就是 22 / 256），
+**六发的判据仍属 0006，head 已经不姓 0006**：`0008_qa_retrieval_trace` 之后本文件会一路升到 0008，
+其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的（改了就是 23 / 265，
+而那两个数今天**是推出来的**——见它们自己那段注释），
 其余五发（唯一索引塌缩、1553、模型合流、`downgrade base`、两枚 ENUM 值域）与 `user_session` 无关。
 「改了字面量」与「真库复核过」在这里仍是两件事——本文件默认 skip，`make test` 全绿不包含它。
 **2026-12-17 步 E' 复跑过这一档**（六发在 scratch 库 `kb_p7r3` 上 6 passed，读数在
@@ -97,14 +98,19 @@ _LOCK_WAIT_STATEMENT = "set session lock_wait_timeout = {seconds}"
 #: 0001→0005 是 22 / 262，0006 撤掉 `external_identity` 整表之后是 21 / 245，
 #: 0007 加回 `user_session`（十列）与 `user.password_hash`（一列）后回到 22 / 256。
 #: 完整对账（索引 / 外键 / 注释列三栏）写在 `.claude/rules/migrations.md`「0007 之后的库形状」。
-_TABLES_AT_HEAD = 22
-_COLUMNS_AT_HEAD = 256
+#:
+#: **下面这两个数是推出来的，不是量出来的**（0008 加了 `qa_retrieval_trace` 一张表九列）：
+#: 23 = 22 张模型表 + `alembic_version`，265 = 264 列 + `alembic_version.version_num`。
+#: 按 0007 口径 3 同一句话，它得在真库 `information_schema` 上现量才算读数；兑现前
+#: 这一档的 skip 状态不变，故「字面量改了」与「真库复核过」今天仍是两件事。
+_TABLES_AT_HEAD = 23
+_COLUMNS_AT_HEAD = 265
 
 #: head 的 revision 名，与上面那两枚同一批现量。**不从迁移目录反查**（`script.get_current_head()`
 #: 与库里的戳同源，那样这一发就恒绿，只剩「alembic 自己认账」这一点信息）；写死之后它同时是
 #: 「本档复核的是哪一枚 revision」的登记处——日后读这条读数的人不需要再去猜当时 head 是谁。
 #: 每加一枚迁移这三枚都得改，不改就红，这是有意的耦合。
-_REVISION_AT_HEAD = "0007_auth_session"
+_REVISION_AT_HEAD = "0008_qa_retrieval_trace"
 
 #: 0006 撤掉约束的那三张表，撤干净之后**各自剩下的唯一索引**。
 #: `department` 与 `qa_session` 是空集：这两张表的唯一约束全在撤掉的那几列上，
