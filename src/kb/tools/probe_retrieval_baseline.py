@@ -17,7 +17,12 @@
    真 Milvus standalone 那一档**不在这里**（整链的前置是另一族，见 `rules/evaluation.md`）。
 
    **今天有四处是可以动的，每一处都必须在报告里自报**：候选窗（`--candidate-width`）、
-   消融列（`--ablate`）、重排器（`--reranker`）、语料（`docs=`）。前两条不是「放宽」——
+   消融列（`--ablate`）、重排器（`--reranker`）、语料（`docs=`）。
+   **第五处是 2026-12-23 为 A/B 加的 `--embedding-model`**，它比前四条重：前四条换的是
+   「走完几段 / 用什么走 / 测哪批文档」，这一条换的是**向量空间本身**，所以它只能进
+   `Settings` 那一份 overrides（写侧 spec、读侧钉选、报告头三处各自跟着动），不许就地改
+   已有 Settings——那种写法会让三处里只有一处跟着动，症状是每条用例 recall 恒 0 而不是报错。
+   前两条不是「放宽」——
    收窄窗口正是这一轮的**目的**（分辨力前置），而消融是「同一条链跑四段」而不是换一条链，
    它换的是**走完几段**而不是**用什么走**。第三条是本轮最贵的一格：默认恒等替身，
    而恒等替身下「加不加那一列」在数据上等价，所以报告头**必须**印出当时挂着的东西叫什么
@@ -32,6 +37,11 @@
    理由是静默的：往别人用过的集合里灌同一批 `chunk_id`，检索会召回到上一轮残留的行，
    读数看着完全正常，而没人会再去看集合名。`--collection` 同时注入 Settings，所以
    `RetrievalConfig.from_settings` 与真正建出来的集合不会是两个字。
+   **换模型那一档把这道闸从「顺便挡一下」升成唯一保障**（2026-12-23 现量）：
+   `qwen3.7-text-embedding` 与 `text-embedding-v4` **都交回 1024 维**，所以「两枚模型维度不同、
+   会在 `ensure_collection` 撞车」那个前提不成立——混灌在 schema 上毫无阻力，且第 1 条那句
+   「拿两个向量空间做点积」的读数看着完全正常。隔离只剩集合名 + 「非空即退 2」这一处
+   （Lite 那一路另有「一次性临时文件」那层，两种机制不同，别互为见证）。
 3. **凭据只从进程环境读，且不读 `.env`**（`Settings(_env_file=None)`，与 `probe_embeddings.py`
    同一口径）。报告里只有坐标、计数、指标、指纹——没有正文、没有上游原文、没有 key。
    逐用例的失败只记 `type(exc).__name__` 与 `FailureKind`：`str(exc)` 在 SDK 客户端 repr 里
@@ -57,6 +67,9 @@
    读者无法知道它来自哪一次。blind 档不进消融表——它期望集为空，进均值只会把四列一起抹平。
    检索侧走的是**生产的同一个函数体**（`retrieve` 就是 `stage=reranked` 的那次调用），
    所以「消融量的是线上那条链」是结构事实，不是注释。
+   消融表下面那三条名次位移腿（`dense→fused` / `sparse→fused` / `fused→reranked`）**吃同一批
+   列读数**，不另跑一次检索也不在这里重算指标——算两遍就有对不上的一天。恒等替身档下第三条腿
+   逐字为零是**算术必然**，那条判定支（`judge` 的位移两支）把它钉成闸而非附注。
 
 `print` 在 `tools/` 是允许的（CLI 脚本，不是可测内核）。脚本**只写自己那笔临时文件**，
 默认退出即删（`--keep-scratch` 留着查），不改配置、不写文档。
@@ -148,6 +161,7 @@ from .retrieval_baseline_read import (
     ablation_reading,
     exit_code_for,
     judge,
+    movement_readings,
     report_lines,
 )
 
@@ -1143,10 +1157,20 @@ def run_probe(
             if ablate
             else ()
         )
-        verdict = judge(rows, facts, ablation=ablation)
+        # 位移表**吃同一批 columns**，不重跑也不重算指标：折一遍就是两列名次怎么交错，
+        # 而「RRF 到底赢没赢」那一问只有在这里才答得上——四列各自的分数答不了它。
+        movement = movement_readings(columns) if ablate else ()
+        verdict = judge(rows, facts, ablation=ablation, movement=movement)
         labels = dict(world.pair_labels) if world is not None else {}
         return (
-            report_lines(rows, facts, verdict, pair_labels=labels, ablation=ablation),
+            report_lines(
+                rows,
+                facts,
+                verdict,
+                pair_labels=labels,
+                ablation=ablation,
+                movement=movement,
+            ),
             verdict,
         )
     finally:
@@ -1315,6 +1339,9 @@ class _Args:
     candidate_width: int | None = None
     ablate: bool = False
     reranker: str = RERANKER_IDENTITY
+    #: 换 embedding 模型那一档（任务 2 的 A/B）。**`None` 是「这一轮没换」**而不是「换成默认名」：
+    #: 报告头要分得开「读了 Settings 默认」与「有人显式钉了一枚」，那是两个实验。
+    embedding_model: str | None = None
 
 
 def _parse_args(argv: Sequence[str] | None) -> _Args:
@@ -1358,6 +1385,12 @@ def _parse_args(argv: Sequence[str] | None) -> _Args:
         help=f"重排器档位，{' / '.join(RERANKER_CHOICES)}。默认挂恒等替身，"
         "此时消融末列与融合列相同，**表里不含重排收益**",
     )
+    parser.add_argument(
+        "--embedding-model",
+        default=None,
+        help="把写侧与读侧一起换成这枚 embedding 模型（A/B 档）。留空=用 Settings 里的生产名。"
+        "换名不是换参数：向量空间随之换掉，所以**必须**配一枚没灌过的空集合（第 2 条）",
+    )
     parsed = parser.parse_args(argv)
     width = parsed.candidate_width
     return _Args(
@@ -1369,6 +1402,10 @@ def _parse_args(argv: Sequence[str] | None) -> _Args:
         candidate_width=None if width is None else int(width),
         ablate=bool(parsed.ablate),
         reranker=str(parsed.reranker),
+        # **保留原串**：`if parsed.embedding_model else None` 会把 `""` 折成「没给」，
+        # 于是「显式要一枚空名字」与「省掉旗标」在 prepare 里就分不开了（同 `--candidate-width`
+        # 那句「不给 与 给一个数必须分得开」）。判空交给 prepare 的前置层，那里才说得出该动谁。
+        embedding_model=(None if parsed.embedding_model is None else str(parsed.embedding_model)),
     )
 
 
@@ -1393,11 +1430,29 @@ def prepare(
         raise ProbePrerequisiteError(
             f"候选窗必须是正整数，{args.candidate_width} 不是——「不收窄」请省掉这个旗标"
         )
+    if args.embedding_model is not None:
+        # 两档各是一个动作：空串「静默退回生产模型」会让那张 A/B 表读起来是两枚模型的差，
+        # 而世界其实只写了一个空间；含空白的名字要到 `EmbeddingSpec` 才抛，那时已经烧完
+        # 一次 embedding 并且退 1 而不是退 2（`kb-upstream-probe` 第 2 条：旗标敲错不该走到上游）。
+        name = args.embedding_model.strip()
+        if not name:
+            raise ProbePrerequisiteError(
+                "embedding 模型名不能为空——「用生产默认」请省掉 --embedding-model"
+            )
+        if any(ch.isspace() for ch in name):
+            raise ProbePrerequisiteError(
+                f"embedding 模型名 {args.embedding_model!r} 含空白，不是一个合法名字"
+            )
 
     overrides: dict[str, Any] = {}
     if args.collection:
         # init 参在 pydantic-settings 里优先级最高，所以 `--collection` 顶得过 `MILVUS_COLLECTION`
         overrides["milvus_collection"] = args.collection
+    if args.embedding_model is not None:
+        # **唯一的一处注入**：值只进 Settings，写侧 spec、读侧钉选、报告头三处各自从
+        # 那份 Settings 派生。就地改 `settings.embedding_model` 会让三者里只剩两个跟着动，
+        # 症状是「每条用例 recall 恒 0」而红话指向检索链（由 AST 闸钉住，见 tests 同名用例）。
+        overrides["embedding_model"] = args.embedding_model.strip()
     try:
         settings = build_context(**overrides)
     except Exception as exc:  # 配置无效要说人话，不要裸 traceback（规矩 23 同族）

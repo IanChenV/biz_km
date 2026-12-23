@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,15 +22,18 @@ import pytest
 
 import kb.tools.probe_retrieval_baseline as probe
 from kb.evaluation import EvalCase, EvalDataset
+from kb.evaluation.metrics import rank_movement
 from kb.evaluation.policy_corpus import (
     POLICY_BLIND_BLUEPRINTS,
     POLICY_STAFF_BLUEPRINTS,
 )
+from kb.llm.wiring import embedding_spec_from_settings
 from kb.services.generation.outcome import RefusalReason
 from kb.services.retrieval import RetrievalResult
 from kb.services.retrieval.config import CANDIDATE_WIDTH, HNSW_EF_SEARCH, RetrievalConfig
 from kb.services.retrieval.pipeline import STAGES
 from kb.services.retrieval.query import RetrievedChunk
+from kb.tools import retrieval_baseline_read as read
 from kb.tools.probe_retrieval_baseline import ProbePrerequisiteError
 from kb.tools.retrieval_baseline_read import (
     ABLATION_STAGES,
@@ -983,3 +987,545 @@ def test_main_passes_the_three_knobs_into_the_run(monkeypatch: pytest.MonkeyPatc
         6,
         "bailian",
     )
+
+
+# ---------------------------------------------------------------------------
+# 读数层：名次位移折进消融表（P8 第三轮 格 26，任务 2 的「折叠补齐」那一半）
+# ---------------------------------------------------------------------------
+#
+# 这一族**一律走 `read.<符号>` 的模块属性写法**，不像文件顶部那样 named import。理由是 RED 档
+# 的可读性（规矩 24 同族）：`from kb.tools.retrieval_baseline_read import MovementReading`
+# 会让整份文件在收集期就 ImportError，于是「红在缺字段」与「红在别处」在摘要里逐字同形，
+# 而本格要量的恰恰是前者。属性写法把每一次缺字段压到它自己的第一行断言上。
+# 收口后**不改回** named import：留着的成本是几行前缀，收益是下一格再加字段时这条 RED 形状还在。
+
+
+def test_the_movement_legs_are_the_three_pairs_the_columns_can_form() -> None:
+    """三条腿各有归属，而 **dense→sparse 刻意不在列**：两列是并列的两条召回路，
+    不是同一条路的先后两段——拿它们做位移会把「sparse 独有条目」全算成「从第 0 名升上来」。
+    """
+    assert read.MOVEMENT_PAIRS == (
+        (STAGE_DENSE, STAGE_FUSED),
+        (STAGE_SPARSE, STAGE_FUSED),
+        (STAGE_FUSED, STAGE_RERANKED),
+    )
+    for pair in read.MOVEMENT_PAIRS:
+        assert set(pair) <= set(ABLATION_STAGES)
+    assert (STAGE_DENSE, STAGE_SPARSE) not in read.MOVEMENT_PAIRS
+
+
+def _movement(**overrides: Any) -> Any:
+    """一行的字面全量。少写一格就被构造期拦住——与 `_perfect_column` 同一取舍。
+
+    默认值是手算出来的那一格：before `((1,1),(2,1),(3,1))` 对 after `((2,1),(1,1),(4,1))`，
+    金标 `((1,1),)`。逐格推导写在
+    `test_the_hand_computed_leg_is_pinned_field_by_field` 的注释里。
+    """
+    base: dict[str, Any] = {
+        "from_stage": STAGE_DENSE,
+        "to_stage": STAGE_FUSED,
+        "cases": 1,
+        "skipped": 0,
+        "common": 2,
+        "promoted": 1,
+        "demoted": 1,
+        "unmoved": 0,
+        "dropped": 1,
+        "entered": 1,
+        "total_abs_delta": 2,
+        "gold_common": 1,
+        "gold_promoted": 0,
+        "gold_demoted": 1,
+        "gold_unmoved": 0,
+        "gold_net_delta": -1,
+    }
+    base.update(overrides)
+    return read.MovementReading(**base)
+
+
+def _mvrow(
+    case_id: str,
+    recalled: tuple[tuple[int, int], ...],
+    **overrides: Any,
+) -> CaseReading:
+    base: dict[str, Any] = {
+        "case_id": case_id,
+        "tier": TIER_STAFF,
+        "k": 5,
+        "expected": ((1, 1),),
+        "recalled": recalled,
+    }
+    base.update(overrides)
+    return CaseReading(**base)
+
+
+def test_the_hand_computed_leg_is_pinned_field_by_field() -> None:
+    """手算锚。before 1,2,3 → after 2,1,4：`(1,1)` 从 1 掉到 2，`(2,1)` 从 2 升到 1，
+    `(3,1)` 掉出，`(4,1)` 新入；金标只有 `(1,1)` 且它**被挪下去了**——那正是格 4 那句
+    「合并序把金标顶出前五」该变成的数（`gold_mean_delta = -1.0`，正数是上移）。
+    """
+    leg = _movement()
+    assert leg.label == "dense→fused"
+    assert leg.mean_abs_delta == 1.0
+    assert leg.gold_mean_delta == -1.0
+
+
+def test_an_unlisted_leg_is_refused_at_construction() -> None:
+    """加一条腿要先决定它对应哪一段比较，不是在表里多一行（同未知消融列那条）。"""
+    with pytest.raises(ValueError, match="未知位移对"):
+        _movement(from_stage=STAGE_DENSE, to_stage=STAGE_RERANKED)
+
+
+def test_the_three_buckets_have_to_close() -> None:
+    """`上移+下移+原位 == 共有`，金标同一条。**不闭合就意味着有格子被算了两次或没算**。
+
+    这一支是构造期闸而不是渲染期注释：折表的用处就是拿列间差说话，而一个不闭合的三元组
+    会让「融合挪了 11 格」与「融合挪了 14 格」在纸上同样自洽。
+    """
+    with pytest.raises(ValueError, match="不闭合"):
+        _movement(demoted=2)
+    with pytest.raises(ValueError, match="不闭合"):
+        _movement(gold_promoted=1)
+
+
+def test_a_zero_common_leg_cannot_carry_an_absolute_delta() -> None:
+    """共有为 0 却记着位移总量是自相矛盾的格子：metrics 那边 `mean_abs_delta` 会交 0.0，
+    而 0.0 在这张表里读起来像「完全没挪」（规矩 10）。总量随共有一起归零，均值那一格交 `None`。
+    """
+    zeroed: dict[str, Any] = {
+        "common": 0,
+        "promoted": 0,
+        "demoted": 0,
+        "unmoved": 0,
+        "gold_common": 0,
+        "gold_promoted": 0,
+        "gold_demoted": 0,
+        "gold_unmoved": 0,
+        "gold_net_delta": 0,
+    }
+    with pytest.raises(ValueError, match="无从平均"):
+        _movement(**zeroed)
+
+
+def test_the_gold_subset_cannot_exceed_the_common_set() -> None:
+    with pytest.raises(ValueError, match="金标"):
+        _movement(gold_common=3)
+
+
+def test_the_fold_reproduces_the_hand_computed_leg_across_two_cases() -> None:
+    before = [
+        _mvrow("q1", ((1, 1), (2, 1), (3, 1))),
+        _mvrow("q2", ((5, 1),), expected=((5, 1),)),
+    ]
+    after = [
+        _mvrow("q1", ((2, 1), (1, 1), (4, 1))),
+        _mvrow("q2", ((5, 1), (6, 1))),
+    ]
+    leg = read.movement_reading(STAGE_DENSE, STAGE_FUSED, before, after)
+    assert (leg.cases, leg.skipped) == (2, 0)
+    assert (leg.common, leg.promoted, leg.demoted, leg.unmoved) == (3, 1, 1, 1)
+    assert (leg.dropped, leg.entered, leg.total_abs_delta) == (1, 2, 2)
+    # 2/3 截到 ROUND_DIGITS：与四个指标同一截位，别在一列里换尺子
+    assert leg.mean_abs_delta == 0.6667
+    assert (leg.gold_common, leg.gold_promoted, leg.gold_demoted, leg.gold_unmoved) == (2, 0, 1, 1)
+    assert leg.gold_net_delta == -1
+    assert leg.gold_mean_delta == -0.5
+
+
+def test_the_fold_dedupes_a_pair_occupying_several_slots() -> None:
+    """交付列里同一版本对可以占好几槽，而 `rank_movement` 要求两侧无重复——**它当场抛**。
+
+    读数层因此必须先按**首次出现**折一遍：这一格答的是「融合把它挪到哪去了」，
+    第二次命中不构成第二个名次。第一发断言是这条闸的存在证明，不是可省的对照。
+    """
+    with pytest.raises(ValueError, match="重复元素"):
+        rank_movement(((1, 1), (1, 1), (2, 1)), ((2, 1), (1, 1)))
+    leg = read.movement_reading(
+        STAGE_DENSE,
+        STAGE_FUSED,
+        [_mvrow("q", ((1, 1), (1, 1), (2, 1)))],
+        [_mvrow("q", ((2, 1), (1, 1)))],
+    )
+    assert (leg.common, leg.promoted, leg.demoted, leg.dropped, leg.entered) == (2, 1, 1, 0, 0)
+
+
+def test_a_leg_without_common_pairs_reports_none_not_zero() -> None:
+    """两侧毫无交集：`平均|Δ|` 与 `金标净Δ` 交 `None`，而 `掉出=1 / 新入=1` 是有数的。
+
+    「完全没挪」与「无从比较」必须是两个形状——并成一格就会让一份两侧零交集的排序
+    被读成「融合没有改变次序」。
+    """
+    leg = read.movement_reading(
+        STAGE_DENSE,
+        STAGE_FUSED,
+        [_mvrow("q", ((1, 1),))],
+        [_mvrow("q", ((2, 1),))],
+    )
+    assert (leg.common, leg.dropped, leg.entered, leg.total_abs_delta) == (0, 1, 1, 0)
+    assert leg.mean_abs_delta is None
+    assert leg.gold_mean_delta is None
+
+
+def test_only_staff_rows_are_folded_and_a_crashed_case_is_skipped_not_counted_as_still() -> None:
+    """跑挂的那一格进 `skipped` 而**不进共有**：把它当「名次没动」会静默摊薄均值，
+    而那格的真相是「没有读数」。blind 档压根不进分母（它的召回合法为 0）。
+    """
+    before = [
+        _mvrow("q1", ((1, 1),)),
+        _mvrow("q2", ((1, 1),), error="上游 500"),
+        _mvrow("q3", ((1, 1),), tier=TIER_BLIND, expected=()),
+    ]
+    after = [
+        _mvrow("q1", ((1, 1),)),
+        _mvrow("q2", ((1, 1),)),
+    ]
+    leg = read.movement_reading(STAGE_DENSE, STAGE_FUSED, before, after)
+    assert (leg.cases, leg.skipped) == (1, 1)
+
+
+def test_movement_readings_cover_every_leg_the_columns_can_form() -> None:
+    columns = {stage: [_mvrow("q", ((1, 1), (2, 1)))] for stage in ABLATION_STAGES}
+    legs = read.movement_readings(columns)
+    assert [(leg.from_stage, leg.to_stage) for leg in legs] == list(read.MOVEMENT_PAIRS)
+
+
+def test_a_missing_column_drops_only_the_legs_that_needed_it() -> None:
+    """少一列时只少掉**它参与的**那两条腿：`dense→fused` 仍然量得到。
+
+    缺列这件事由消融表那条闸说（它点名缺的是哪一列），这里不重复报（规矩 10）。
+    """
+    columns = {
+        stage: [_mvrow("q", ((1, 1), (2, 1)))] for stage in (STAGE_DENSE, STAGE_SPARSE, STAGE_FUSED)
+    }
+    legs = read.movement_readings(columns)
+    assert [leg.label for leg in legs] == ["dense→fused", "sparse→fused"]
+
+
+def _imperfect_columns() -> list[AblationReading]:
+    """饱和闸不吃这一套：dense 那一列的 ndcg 落下来，余下三列满分。"""
+    return [
+        _perfect_column(STAGE_DENSE, means={**dict.fromkeys(METRIC_KEYS, 1.0), "ndcg": 0.71}),
+        _perfect_column(STAGE_SPARSE),
+        _perfect_column(STAGE_FUSED),
+        _perfect_column(STAGE_RERANKED),
+    ]
+
+
+def _three_legs(**over: Any) -> tuple[Any, ...]:
+    return (
+        _movement(),
+        _movement(from_stage=STAGE_SPARSE, to_stage=STAGE_FUSED),
+        _movement(from_stage=STAGE_FUSED, to_stage=STAGE_RERANKED, **over),
+    )
+
+
+def test_judge_catches_a_rerank_leg_that_moved_under_the_identity_reranker() -> None:
+    """恒等替身下 `fused→reranked` 全零是**算术必然**（那条 docstring 早就写着）。
+
+    量到位移就说明那两列不同源——多半是末列又跑了一次完整入口而换了查询向量，
+    或报告头写着 identity 而实际挂着重排器。把「同数是算术必然」那句话从附注升成闸，
+    是这一支的全部用处。
+    """
+    verdict = judge(_clean_rows(), _facts(), ablation=_imperfect_columns(), movement=_three_legs())
+    assert verdict.outcome is Outcome.INCONCLUSIVE
+    named = [r for r in verdict.reasons if "恒等" in r]
+    assert len(named) == 1, verdict.reasons
+    assert "fused→reranked" in named[0]
+
+
+def test_the_identity_gate_is_quiet_when_the_leg_is_zero_by_necessity() -> None:
+    """正对照：末列那一行全零（恒等档本该如此）时这一支不该咬。
+
+    少了这一发，「恒等档 + 位移表」就等于永远 INCONCLUSIVE，而恒等档是默认档。
+    """
+    legs = _three_legs(
+        common=2,
+        promoted=0,
+        demoted=0,
+        unmoved=2,
+        dropped=0,
+        entered=0,
+        total_abs_delta=0,
+        gold_common=1,
+        gold_demoted=0,
+        gold_unmoved=1,
+        gold_net_delta=0,
+    )
+    verdict = judge(_clean_rows(), _facts(), ablation=_imperfect_columns(), movement=legs)
+    assert verdict.outcome is Outcome.OK, verdict.reasons
+
+
+def test_a_real_reranker_is_allowed_to_move_things() -> None:
+    """方向对照：同一份位移表挂真重排器就**不该**判无结论——那一行正是重排收益本身。"""
+    facts = _facts(reranker="qwen3-rerank")
+    verdict = judge(_clean_rows(), facts, ablation=_imperfect_columns(), movement=_three_legs())
+    assert verdict.outcome is Outcome.OK, verdict.reasons
+
+
+def test_judge_flags_a_movement_table_that_does_not_match_the_columns() -> None:
+    """位移表与消融列不成套要说出口：三列齐而只折了两条腿，读的人会以为第四列不需要比较。"""
+    legs = (_movement(), _movement(from_stage=STAGE_SPARSE, to_stage=STAGE_FUSED))
+    verdict = judge(_clean_rows(), _facts(), ablation=_imperfect_columns(), movement=legs)
+    named = [r for r in verdict.reasons if "不成套" in r]
+    assert len(named) == 1, verdict.reasons
+    assert "fused→reranked" in named[0]
+
+
+def test_the_movement_section_is_absent_when_not_folded() -> None:
+    """不跑消融就没有位移表；跑消融而没折位移也只有消融表——**两种「没数」都不该渲染空表**。"""
+    facts = _facts()
+    columns = _imperfect_columns()
+    body = "\n".join(
+        report_lines(_clean_rows(), facts, judge(_clean_rows(), facts), ablation=columns)
+    )
+    assert "名次位移" not in body
+
+
+def test_the_report_renders_one_line_per_leg_and_its_own_denominators() -> None:
+    facts = _facts(reranker="qwen3-rerank")
+    columns = _imperfect_columns()
+    legs = _three_legs()
+    verdict = judge(_clean_rows(), facts, ablation=columns, movement=legs)
+    body = "\n".join(report_lines(_clean_rows(), facts, verdict, ablation=columns, movement=legs))
+    section = body.split("## 名次位移", 1)[1]
+    header = section.splitlines()[1]
+    for column in ("用例", "跳过", "共有", "上移", "下移", "掉出", "新入", "金标平均Δ"):
+        assert column in header
+    # 分母单独成列：只有均值就没有「这个均值是几格上的」那句话（§8 的 cases 强制）
+    for label in ("dense→fused", "sparse→fused", "fused→reranked"):
+        assert any(line.startswith(f"{label} ") for line in section.splitlines()), label
+    assert "恒等" not in section
+
+
+def test_the_identity_reranker_disclaims_the_movement_leg_too() -> None:
+    """位移表末列那一行在恒等档下要自带限定语，否则「全零」会被读成「重排没改变次序」。"""
+    facts = _facts()
+    columns = _imperfect_columns()
+    legs = _three_legs(
+        common=2,
+        promoted=0,
+        demoted=0,
+        unmoved=2,
+        dropped=0,
+        entered=0,
+        total_abs_delta=0,
+        gold_common=1,
+        gold_demoted=0,
+        gold_unmoved=1,
+        gold_net_delta=0,
+    )
+    verdict = judge(_clean_rows(), facts, ablation=columns, movement=legs)
+    body = "\n".join(report_lines(_clean_rows(), facts, verdict, ablation=columns, movement=legs))
+    section = body.split("## 名次位移", 1)[1]
+    assert "算术必然" in section
+    assert "fused→reranked" in section
+
+
+# ---------------------------------------------------------------------------
+# 入口层：--embedding-model（任务 2 的「单一注入缝」那一半）
+# ---------------------------------------------------------------------------
+
+
+def test_the_model_flag_parses_and_defaults_to_absent() -> None:
+    """**缺省是「没给」而不是「给了生产那个名」**：后者会让报告头分不清「读了 Settings 默认」
+    与「有人显式钉了一枚」，而这两件事在 A/B 里是两个不同的实验。
+    """
+    assert probe._parse_args([probe.CONFIRM_FLAG]).embedding_model is None
+    args = probe._parse_args([probe.CONFIRM_FLAG, "--embedding-model", "text-embedding-v4"])
+    assert args.embedding_model == "text-embedding-v4"
+
+
+def test_a_blank_model_name_is_refused_before_making_a_scratch_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`--embedding-model ""` 不是「用默认」——它与省掉旗标是两个意思（同 `--candidate-width 0`）。
+
+    静默退回生产模型就是「一次动两个变量」：旗标说了 v4 而世界写的是 qwen3.7，
+    而那张 A/B 表读起来仍是两枚模型的差。
+    """
+    made: list[str] = []
+
+    def _mkdtemp(*_a: Any, **_k: Any) -> Path:
+        made.append("dir")
+        return Path("/tmp/scratch-must-not-be-made")
+
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", _mkdtemp)
+    args = probe._parse_args([probe.CONFIRM_FLAG, "--embedding-model", "  "])
+    assert args.embedding_model == "  "
+    with pytest.raises(ProbePrerequisiteError, match="不能为空"):
+        probe.prepare(args)
+    assert made == []
+
+
+def test_a_model_name_with_inner_whitespace_is_refused_before_making_a_scratch_dir(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """名字中间的空格在 `EmbeddingSpec` 那一边是抛，但那发生在**烧完一次 embedding 之后**；
+    前置层先拦是退 2 而不是退 1（`kb-upstream-probe` 第 2 条：旗标敲错不该走到上游）。
+    """
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", lambda *_a, **_k: "/tmp/must-not-be-made")
+    args = probe._parse_args([probe.CONFIRM_FLAG, "--embedding-model", "text-embedding v4"])
+    with pytest.raises(ProbePrerequisiteError, match="含空白"):
+        probe.prepare(args)
+
+
+class _EmptyCollection:
+    """空集合的替身：`collection_is_occupied` 只看 `has_collection`。"""
+
+    def __init__(self) -> None:
+        self.closed = False
+
+    def has_collection(self, *, collection_name: str) -> bool:
+        assert collection_name
+        return False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_the_model_flag_reaches_settings_once_and_survives_the_lite_rebuild(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """**缝只有一处**：值进 `Settings` 的那一份 overrides，其余三个消费点自己跟着动。
+
+    两件事各挡一种错法：
+    - 写 `settings.embedding_model = ...`（就地改配置真值源）→ 报告头、写侧 spec、读侧语义空间
+      钉**只会跟着其中的**读设置的那几个，剩下那个继续用默认模型，症状是「每条用例 recall 恒 0」
+      而红话指向检索链（格 1 §3 那句同族）。本断言用 AST 拦住这种写法。
+    - Lite 那一路会**再构造一次** Settings（把 `milvus_lite_path` 指进临时目录）。漏带 overrides
+      的第二次构造会静默换回生产模型，而那一份才是真正拿去写向量的。所以断言是
+      「每一次 build 都带着它」而不是「第一次带着」。
+
+    替身世界不读宿主凭据（`evaluation-08` 那条）：显式注入假 key 并摘掉 `MILVUS_URI`，
+    否则这一发在根目录带 `.env` 的机器上与在隔离工作树上会是两个方向。
+    """
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test-injected")
+    monkeypatch.delenv("MILVUS_URI", raising=False)
+    seen: list[dict[str, Any]] = []
+    real = probe.build_context
+
+    def _spy(**overrides: Any) -> Any:
+        seen.append(dict(overrides))
+        return real(**overrides)
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    client = _EmptyCollection()
+    monkeypatch.setattr(probe, "build_context", _spy)
+    monkeypatch.setattr(probe.tempfile, "mkdtemp", lambda *_a, **_k: str(scratch))
+    monkeypatch.setattr(probe.vc, "open_client", lambda _settings: client)
+
+    settings, _root, _client = probe.prepare(
+        probe._Args(
+            run=True, collection=None, keep_scratch=False, embedding_model="text-embedding-v4"
+        )
+    )
+    probe._close(_client)
+    assert len(seen) == 2, "Lite 那一路应当重建一次上下文"
+    assert [call.get("embedding_model") for call in seen] == [
+        "text-embedding-v4",
+        "text-embedding-v4",
+    ]
+    assert settings.embedding_model == "text-embedding-v4"
+
+
+def test_the_injected_model_reaches_the_write_spec_and_the_read_pin_together() -> None:
+    """**对照锚（现在就绿）**：三枚消费点都从同一份 Settings 派生，所以旗标不需要新管道。
+
+    这一发不是 RED 而是那条设计的存在证明——「一个旗标三处生效」这句话只有把三处一起读回来
+    才分得出它成不成立：写侧 `EmbeddingSpec.model` 决定灌进集合的是哪个向量空间，
+    读侧 `RetrievalConfig.embedding_model` 是那一句「语义空间钉选」（不匹配就整轮退 2）。
+    缝要是只做了一半，症状是每条用例 recall 恒 0，而不是任何一处报错。
+    """
+    settings = probe.build_context(embedding_model="text-embedding-v4")
+    assert settings.embedding_model == "text-embedding-v4"
+    assert embedding_spec_from_settings(settings).model == "text-embedding-v4"
+    assert probe.probe_config(settings, None).embedding_model == "text-embedding-v4"
+
+
+def test_the_model_flag_is_never_assigned_into_an_existing_settings() -> None:
+    """结构闸：探针里**不许出现** `settings.<字段> = ...`。
+
+    `Settings` 是配置真值源，就地改它的字段就等于开第二套口径（规矩 23 同族：跨字段矛盾要在
+    构造期拦，别让它活到跑完一半才失败）。旗标只能进 `build_context` 的那一份 overrides。
+    按 AST 数而不按文本搜：docstring 里就在讲这件事，文本搜会把解释数成违规。
+    """
+    tree = ast.parse(Path(probe.__file__).read_text(encoding="utf-8"))
+    offenders = [
+        f"{node.lineno}"
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Assign, ast.AugAssign))
+        for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+        if isinstance(target, ast.Attribute)
+        and isinstance(target.value, ast.Name)
+        and target.value.id == "settings"
+    ]
+    assert offenders == [], f"探针在就地改 Settings：{offenders}"
+
+
+def test_main_passes_the_embedding_model_into_prepare(monkeypatch: pytest.MonkeyPatch) -> None:
+    """接线一格只有这一发能证：漏传旗标不报错，表现是「加了 --embedding-model
+    而表里仍是生产模型」。"""
+    seen: list[Any] = []
+
+    def _prepare(args: Any) -> tuple[Any, Path, Any]:
+        seen.append(args)
+        return probe.build_context(), Path("/tmp/x"), _EmptyCollection()
+
+    monkeypatch.setattr(probe, "prepare", _prepare)
+    monkeypatch.setattr(probe, "_drop_scratch", lambda _p: None)
+    monkeypatch.setattr(probe, "_close", lambda _c: None)
+    monkeypatch.setattr(probe, "run_probe", lambda _s, **_k: ((), judge(_clean_rows(), _facts())))
+    assert probe.main([probe.CONFIRM_FLAG, "--embedding-model", "text-embedding-v4"]) == 0
+    assert len(seen) == 1
+    assert seen[0].embedding_model == "text-embedding-v4"
+
+
+def test_the_movements_are_folded_from_the_same_columns_as_the_ablation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """接线：位移表与消融四列**必须同源同一批读数**，算两遍就有对不上的一天（模块第 1 条）。
+
+    判据取「`run_probe` 交回的报告里那几条腿」而不是数函数调用：前者对
+    `movement_readings(columns)` 的实现方式中立，后者会把换写法当成回归。
+    取数与种世界全打桩——这一发要量的是**装配次序**，不是那 849 块语料。
+    """
+
+    class _Engine:
+        def dispose(self) -> None:
+            pass
+
+    class _Session:
+        def __init__(self, _engine: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    columns = {stage: [_mvrow("q1", ((1, 1), (2, 1)))] for stage in ABLATION_STAGES}
+    rows = [_mvrow("q1", ((1, 1), (2, 1))), _partial(), _blind()]
+    monkeypatch.setattr(probe, "open_scratch_engine", lambda _url: _Engine())
+    monkeypatch.setattr(probe, "Session", _Session)
+    monkeypatch.setattr(
+        probe, "seed_world", lambda *_a, **_k: SimpleNamespace(world=_world(), notes=())
+    )
+    monkeypatch.setattr(probe, "build_embedder", lambda *_a, **_k: object())
+    monkeypatch.setattr(probe, "build_policy_dataset", lambda _resolver: _dataset())
+    monkeypatch.setattr(probe, "_read_all", lambda *_a, **_k: (rows, columns))
+
+    report, _verdict = probe.run_probe(
+        probe.build_context(),
+        scratch_root=Path("/tmp/unused"),
+        client=_EmptyCollection(),
+        config=RetrievalConfig(candidate_width=6),
+        ablate=True,
+    )
+    body = "\n".join(report)
+    assert "## 名次位移" in body
+    section = body.split("## 名次位移", 1)[1]
+    labels = [
+        line.split()[0]
+        for line in section.splitlines()
+        if "→" in line and not line.startswith(("（", "-", "`"))
+    ]
+    assert labels == ["dense→fused", "sparse→fused", "fused→reranked"]
