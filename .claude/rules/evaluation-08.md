@@ -1,6 +1,9 @@
 ---
 paths:
   - "tests/test_tools_probe_retrieval_baseline.py"
+  - "tests/test_tools_probe_retrieval_ablation.py"
+  - "src/kb/tools/probe_retrieval_baseline.py"
+  - "src/kb/tools/retrieval_baseline_read.py"
 ---
 # evaluation · 第 08 片（自动分片，内容逐字搬自 `evaluation.md`）
 
@@ -11,12 +14,33 @@ paths:
   **默认档下**它与金标闸的差只有两处——embedder 换成生产那条真通路、语料换成上一条那批
   （现量 51 篇 / 849 块，两族混件见上）。数据库仍是 SQLite、索引仍是 Milvus Lite、四个检索常数仍留
   模块默认、`profile` 仍传 `None`。一次只换一个变量不是洁癖：多换一样，「基线低」就有第二种解释，
-  而这一格最不该产出的正是那种句子。**今天有四处可以动，每一处都必须在报告头自报**（候选窗
-  `--candidate-width`、消融 `--ablate`、重排器 `--reranker`、语料 `docs=`）——重排器默认是恒等替身，
+  而这一格最不该产出的正是那种句子。**今天有五处可以动，每一处都必须在报告头自报**（候选窗
+  `--candidate-width`、消融 `--ablate`、重排器 `--reranker`、embedding 模型 `--embedding-model`、
+  语料 `docs=`）——重排器默认是恒等替身，
   而 `--reranker bailian` 挂真 `qwen3.7-text-rerank`，**两档的末列不是同一个数**，拿恒等档的
   `reranked` 列去说「重排收益」就是规矩 10 禁的那一格顶替。真 Milvus standalone 那一档**不在这里**
   （前置是另一族，见上面的对照表），且两侧**不能互读**——`vectorstore.md` 已记 Lite 的 BM25 IDF
   只在 segment 内统计，同一份语料在服务端可以给出不同的分。
+- **`--embedding-model` 只许有一枚注入缝，且它是「隔离靠什么」这一问题上的反面教材**
+  （2026-12-23 `docs/progress/p8-round3.md` 格 26）：值只准进 `src/kb/tools/probe_retrieval_baseline.py`
+  的 `build_context` 那一份 `overrides`（写侧 `EmbeddingSpec.model`、读侧
+  `RetrievalConfig.embedding_model`、报告头三处各自从同一份 Settings 派生），
+  **不许在任何地方 `settings.<字段> = ...`**——`tests/test_tools_probe_retrieval_ablation.py` 里那发
+  结构闸按 AST 数这类赋值（按 AST 而非文本搜：docstring 里就在讲这件事，文本搜会把解释数成违规）。
+  Lite 那一路会**再构造一次** Settings，所以断言是「每一次 build 都带着它」；漏带 overrides 的下一次
+  构造静默换回生产模型，而那一份才是真正拿去写向量的。
+  **为什么必须换集合而不是只换名字**：跨模型混灌就是拿两个向量空间做点积，读出来的 recall 看着完全
+  正常。但**原处方的前提被现量否证过一次**——曾以为「维度不同会在 `ensure_collection` 撞车」，
+  而 `qwen3.7-text-embedding` / `-flash` / `text-embedding-v3` / `v4` **全部交回 1024 维**，
+  schema 上毫无阻力。于是隔离只剩三处且**两种机制不互为见证**：服务端靠集合名 + 「非空即退 2」那道闸，
+  Lite 靠一次性临时文件；本机那些通全在 Lite 上跑，所以**前两道闸至今没有读数**。
+- **消融表带名次位移那一节之后，「恒等档末列与融合列同数」与「位移全零」是两件事**：
+  前者是算术必然（同一个函数体的两次调用），后者只在恒等档才是必然，故
+  `src/kb/tools/retrieval_baseline_read.py` 的 `judge` 把「恒等替身却在 `fused→reranked` 上量到位移」
+  判成装配缺陷，而**不给「位移全零」加闸**（在真档它是合法结论）。
+  位移表的三条腿是**定死的名单**（`dense→fused` / `sparse→fused` / `fused→reranked`），
+  不含 `dense→sparse`（那是并列的两条召回路，比位移会把「sparse 独有」全算成从第 0 名升上来）
+  也不含 `dense→reranked`（复合，且中间换过候选集）。口径与逐格读数在格 26。
 - **第一组有分辨力的读数是 2026-12-21 那两通**（窗 50 / 索引 849 行 = 覆盖 5.9%，判据上限 25%，
   两通都 VERDICT OK 且逐用例零 `DegradedReason`）：消融四列的 recall 是
   dense 0.8854 / sparse 0.8854 / +RRF 0.8698 / +真重排 0.9323，硬负例命中 23 / 26 / 28 / 24，
