@@ -439,3 +439,103 @@ def test_zero_is_a_reading_and_missing_is_not_the_same_number() -> None:
                 module().TaskOutcome.ANSWER,
                 **{label: bad},
             )
+
+
+def test_the_two_families_of_missing_usage_do_not_replace_each_other() -> None:
+    """缺 usage 有两族，而它们**不许折成一格**（2026-12-23 格 30 由探针首通现量逼出）。
+
+    一族是「话术拒答」：图在生成之前就走了 `SPOKEN_REFUSALS` 那一路，**真的没有**模型调用，
+    所以没有 usage 是正确读数；另一族是「该记而没记」：开过流却没落账，那是量具或记账坏了。
+    合成一格的代价是双向的——替身档里每一道拒答题都会把量具自己判红（于是下一通没人看这条红话），
+    而真上游档里「上游回了正文却没回 usage」那一格会被洗成「和拒答题同族」而不再报。
+
+    预期红位置：`agent_metrics` 未落 `usage_refusal_tasks` / `usage_unaccounted_tasks`
+    两列（AttributeError），或两族之和与 `tasks_without_usage` 对不上（红在最后那句）。
+    """
+    calc = metrics_module()
+    records = (
+        calc._ledger_record(
+            "travel-overrun-both-halves", (module().KB_SEARCH,), module().TaskOutcome.ANSWER
+        ),
+        calc._ledger_record(
+            "tool-total-failure-refuses",
+            (module().KB_SEARCH,),
+            module().TaskOutcome.REFUSAL,
+            tokens_input=None,
+            tokens_output=None,
+            latency_ms=None,
+        ),
+        calc._ledger_record(
+            "travel-sum-not-per-line",
+            (module().KB_SEARCH,),
+            module().TaskOutcome.ANSWER,
+            tokens_input=None,
+            tokens_output=None,
+            latency_ms=None,
+        ),
+    )
+    report = calc.suite_metrics(records, task_count=3)
+    assert report.tasks_without_usage == 2
+    assert report.usage_refusal_tasks == 1, "话术拒答那一族没被单独计出"
+    assert report.usage_unaccounted_tasks == 1, "该记而没记那一族没被单独计出"
+    assert report.usage_refusal_tasks + report.usage_unaccounted_tasks == (
+        report.tasks_without_usage
+    )
+
+
+def test_a_refusal_without_usage_still_leaves_the_cost_columns_empty() -> None:
+    """分族**不等于**按 0 补：拒答题那一格照样不进 token 与秒的分布。
+
+    这一发与上一发不互顶：上一发钉的是「两族各有归属」，这一发钉的是「分了族就不许偷偷
+    把数补回来」——按 0 补会让一次没调模型的题在成本中位里占一格，把整表压低。
+    预期红位置：把拒答题按 0 计入均值时，红在 `median_tokens_total` 那一句。
+    """
+    calc = metrics_module()
+    records = (
+        calc._ledger_record(
+            "travel-overrun-both-halves",
+            (module().KB_SEARCH,),
+            module().TaskOutcome.ANSWER,
+            tokens_input=100,
+        ),
+        calc._ledger_record(
+            "tool-total-failure-refuses",
+            (module().KB_SEARCH,),
+            module().TaskOutcome.REFUSAL,
+            tokens_input=None,
+            tokens_output=None,
+            latency_ms=None,
+        ),
+    )
+    report = calc.suite_metrics(records, task_count=2)
+    assert report.tasks_with_usage == 1
+    assert report.median_tokens_total == 140
+    assert report.usage_refusal_tasks == 1
+
+
+def test_the_usage_split_exists_on_both_arms() -> None:
+    """两族的分法与臂无关：固定链也会走话术拒答，也会「回正文却没记账」。
+
+    挡的是「把这一列做成工具维的附庸而一并 NA 掉」——那会让固定臂的记账断裂**无处登记**，
+    而固定臂恰恰是更要看成本的那一臂（对照表只有完成率与成本可比）。
+    预期红位置：`agent_metrics` 未落那两列（AttributeError）；若实现按 `has_tool_dimension`
+    把它们一并 NA 掉，红在 `== 1` 那一句（None 不等于 1，也不等于 0）。
+    """
+    calc = metrics_module()
+    record = calc.TaskRecord(
+        key="travel-overrun-both-halves",
+        # 判定直接给 `pass` 而不是走 `task_verdict`：后者是 agent 臂的判据，
+        # 拿它造固定臂的账会被值域收窄当场拦住（那一拦本身有别的用例钉）。
+        verdict=module().TaskVerdict.PASS,
+        called=frozenset(),
+        expect=frozenset(),
+        forbid=frozenset(),
+        observed=module().TaskOutcome.REFUSAL,
+        arm=calc.FIXED_ARM,
+        tokens_input=None,
+        tokens_output=None,
+        latency_ms=None,
+    )
+    report = calc.suite_metrics([record], task_count=1)
+    assert report.usage_refusal_tasks == 1
+    assert report.usage_unaccounted_tasks == 0

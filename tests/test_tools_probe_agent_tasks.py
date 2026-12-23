@@ -44,6 +44,7 @@ def record(
     called: tuple[str, ...] = (_TOOL_A,),
     codes: tuple[str, ...] = (),
     tokens: int | None = 1000,
+    observed: Any = None,
 ) -> TaskRecord:
     """一份最小假账：`verdict` 是**直接指定**的，不走 `task_verdict` 真判。
 
@@ -57,6 +58,7 @@ def record(
         expect=frozenset(expect),
         forbid=frozenset(),
         degraded_codes=codes,
+        observed=observed,
         tokens_input=None if tokens is None else tokens,
         tokens_output=None if tokens is None else 20,
         latency_ms=None if tokens is None else 120,
@@ -66,7 +68,12 @@ def record(
 
 
 def tier(name: str, records: tuple[TaskRecord, ...]) -> Any:
-    """按 records 折出报告再包一档（用真的 `suite_metrics`，不手抄 TaskReport 的二十六列）。"""
+    """按 records 折出报告再包一档（用真的 `suite_metrics`，不手抄 `TaskReport` 的列名）。
+
+    这里刻意**不报列数**：那是一枚会自己变旧的数（2026-12-23 格 30 加 `arm` 那一列时，
+    原本写死的「二十六列」就静默变旧了），而这句话要钉的是「列由 `suite_metrics` 派生」
+    这件事，不是它的枚数。
+    """
     return probe.TierResult(name, records, suite_metrics(records, task_count=len(records)))
 
 
@@ -272,9 +279,10 @@ def test_absent_answer_key_tier_says_so_instead_of_passing() -> None:
 
 
 def test_usage_coverage_flags_the_zero_token_lookalike() -> None:
-    """替身档缺 usage 就是桩没接上，必须红。
+    """替身档里「开了流却没落账」必须红。
 
     那一格与「这一题没花钱」在表上同形，而 0 会被读成省——所以它属于量具自查而不属于读数。
+    结局留 `None`（不是话术拒答）就是未记那一族，与下面那发拒答用例是相反的两支。
     """
     mixed = (
         record("with", TaskVerdict.PASS),
@@ -282,7 +290,7 @@ def test_usage_coverage_flags_the_zero_token_lookalike() -> None:
     )
     problems = probe.check_usage_coverage((tier("answer-key", mixed),))
     assert len(problems) == 1
-    assert "缺 usage" in problems[0]
+    assert "未记" in problems[0]
 
 
 def test_baseline_verdict_puts_self_validation_first() -> None:
@@ -469,3 +477,57 @@ def test_the_stub_world_is_imported_by_the_probe_not_duplicated() -> None:
     """
     text = (Path(probe.__file__).parent / "agent_stub_world.py").read_text(encoding="utf-8")
     assert all(name in text for name in STUB_CLASS_NAMES)
+
+
+def test_a_spoken_refusal_without_usage_is_a_reading_not_a_gauge_fault() -> None:
+    """话术拒答那一族**不进自检红话**：图在生成之前就走了，压根没有模型调用。
+
+    2026-12-23 格 30 的探针首通现量把它逼出来的：修掉 `or 0` 之后自检第一次响，
+    而响的全是 `refusal` 结局那几行（替身档里 `tool-total-failure-refuses` 一类）。
+    那一格是**正确读数**，把它判成量具坏了会让这条红话永久被忽略（红过三次就没人看），
+    而下一次真的「开流却没记账」就混在里面一起被划掉。
+    预期红位置：`check_usage_coverage` 仍按 `tasks_without_usage` 判时，红在第一句（它报了问题）。
+    """
+    from kb.evaluation.agent_tasks import TaskOutcome
+
+    refused = (
+        record("a", TaskVerdict.PASS),
+        record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
+    )
+    assert probe.check_usage_coverage((tier("answer-key", refused),)) == ()
+
+
+def test_an_unaccounted_answer_without_usage_is_still_red() -> None:
+    """分族不许把另一族也放掉：结局是「答上了」却没有 usage，就是记账断了。
+
+    与上一发是相反的那一发（两发只留一发，实现怎么写都绿）。
+    预期红位置：红话要点名「未记」那一族，而不是复述「缺 usage」这句总账。
+    """
+    from kb.evaluation.agent_tasks import TaskOutcome
+
+    unaccounted = (
+        record("a", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.ANSWER),
+        record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
+    )
+    problems = probe.check_usage_coverage((tier("answer-key", unaccounted),))
+    assert len(problems) == 1
+    assert "未记" in problems[0]
+    assert "话术拒答 1" in problems[0], "两族同时在场时要把另一族也说出来"
+
+
+def test_the_metrics_line_prints_the_two_usage_families_apart() -> None:
+    """表上那一行必须把两族分开印——总数相同而归属不同的两通不许同形（规矩 10）。
+
+    「缺 usage 2」在 (拒答 2, 未记 0) 与 (拒答 0, 未记 2) 两通上必须长成两个样子，
+    否则读者只能靠猜，而猜错的方向恰好是「该修量具」与「这本来就是话术拒答」两个相反处置。
+    预期红位置：只印总数时，红在「未记」那一句。
+    """
+    from kb.evaluation.agent_tasks import TaskOutcome
+
+    refused = (
+        record("a", TaskVerdict.PASS),
+        record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
+    )
+    text = probe.render_metrics(suite_metrics(refused, task_count=2))
+    assert "话术拒答 1" in text
+    assert "未记 0" in text

@@ -21,6 +21,14 @@
 按 0 算出的比值是无穷大而不是「很省」）。上游没回 `usage_metadata` 时
 `AnswerOutcome.tokens_input` 就是 `None`，真上游通里这是**常态**，不是异常。
 
+**报表有两根正交的轴，别折成一根**：`arm` 说「这一格走的是哪条链」（`agent` = 装了那张图，
+`fixed` = 同题走 `services/generation/answer.py` 的固定管线），而「客户端是桩还是真的」那一维
+叫 `tier`，**住探针**、不进这里。把真上游做成第三臂会让「完成率」在同一列上有两种定义
+（它是同一条图换客户端，不是另一条链）。固定臂**没有工具面**，于是工具、跳数、触预算那十二列
+在它那里是 `None` 而不是 0 也不是 1.0 —— `_ratio` 早就定了「0.0 说一题没通过、1.0 说全过了、
+None 说没有分母」三档，本格把同一口径从**一格**扩到**整维**；`verdict_counts` 的键集也按臂收窄
+（留 0 会与 `missing_tool_tasks = None` 自相矛盾）。两臂的账**混进一叠当场抛**，不折中。
+
 跳数与成本都是**分布**不是标量：这里交中位数与均值两把，因为一次烧穿预算的 runaway
 会把均值单独拉成一个不像真的数，而中位数会把它藏起来——两把都在，读者自己看得出分叉。
 """
@@ -31,6 +39,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from statistics import mean, median
 from types import MappingProxyType
+from typing import Final
 
 from kb.evaluation.agent_tasks import (
     EXPENSE_REPORT,
@@ -44,6 +53,10 @@ from kb.evaluation.agent_tasks import (
 )
 
 __all__ = [
+    "AGENT_ARM",
+    "ARMS",
+    "FIXED_ARM",
+    "FIXED_VERDICTS",
     "TaskRecord",
     "TaskReport",
     "budget_hit_records",
@@ -52,6 +65,21 @@ __all__ = [
     "suite_metrics",
     "usage_missing_records",
 ]
+
+
+#: 两臂名。**没有第三臂**：真上游不是臂而是臂内的一档（同一条图、不同的客户端），
+#: 把它做成第三臂会让「完成率」这一列在两处不同定义——那一维叫 `tier`，住探针。
+AGENT_ARM: Final = "agent"
+FIXED_ARM: Final = "fixed"
+ARMS: Final[frozenset[str]] = frozenset({AGENT_ARM, FIXED_ARM})
+
+#: 固定臂判定值域收窄后的三档（见 `agent_tasks.fixed_verdict`）。报表按这一族渲染
+#: `verdict_counts`——把「这一臂压根没有那一档」渲染成 0，与「量过了、零格」同形（规矩 10）。
+FIXED_VERDICTS: Final[tuple[TaskVerdict, ...]] = (
+    TaskVerdict.PASS,
+    TaskVerdict.WRONG_OUTCOME,
+    TaskVerdict.UNJUDGABLE,
+)
 
 
 def _ratio(numerator: int, denominator: int) -> float | None:
@@ -75,6 +103,12 @@ class TaskRecord:
 
     三枚 `*_capped` 由调用方按**当次配置的预算**算出（`steps_exhausted` 那一枚码
     同时能来自「节点跑满」与「配额见底」，压成一个布尔就答不出该抬哪个旋钮）。
+
+    `arm` 是**这一格走的是哪条链**（`AGENT_ARM` / `FIXED_ARM`），与「客户端是桩还是真的」无关
+    （那一维叫 `tier`，住探针）。它排在字段末尾而不动前六列：前六列是任务书 §5 的对外契约。
+    **固定臂上的 `steps` / `tool_calls_used` / `called` 是占位不是读数**——那条链没有这些维度，
+    单条记录看不出区别，所以只有 `suite_metrics` 按臂 NA 掉才是对的口径；
+    别把一条 `TaskRecord` 单独抄进台账当「固定管线的跳数」。
     """
 
     key: str
@@ -93,12 +127,18 @@ class TaskRecord:
     tool_calls_capped: bool = False
     wall_capped: bool = False
     degraded_codes: tuple[str, ...] = ()
+    arm: str = AGENT_ARM
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "called", frozenset(self.called))
         object.__setattr__(self, "expect", frozenset(self.expect))
         object.__setattr__(self, "forbid", frozenset(self.forbid))
         object.__setattr__(self, "degraded_codes", tuple(self.degraded_codes))
+        if self.arm not in ARMS:
+            raise ValueError(
+                f"臂只有 {sorted(ARMS)} 两枚，收到 {self.arm!r}——"
+                "写错一臂会让这条记录被折进另一臂的表里，而两臂的分母来自两条链"
+            )
         for label in ("steps", "tool_calls_used"):
             value = getattr(self, label)
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
@@ -136,42 +176,66 @@ class TaskReport:
     passed: int
     passed_over_judgable: float | None
     passed_over_all: float | None
-    # 四档失败各有归属：这张表按 §7 逐档列出，`forbidden_tool` 那一列即便为 0 也必须在场
-    forbidden_tool_tasks: int
-    missing_tool_tasks: int
+    # 四档失败各有归属：这张表按 §7 逐档列出，`forbidden_tool` 那一列即便为 0 也必须在场。
+    # 「为 0」与「这一臂没有那一档」是两件事：固定臂上它们是 **None**（见末尾 `arm` 那段）。
+    forbidden_tool_tasks: int | None
+    missing_tool_tasks: int | None
     wrong_outcome_tasks: int
     unjudgable_tasks: int
-    forbidden_tool_keys: tuple[str, ...]
+    forbidden_tool_keys: tuple[str, ...] | None
     # 指标 2：工具选择准确率（两向分开）
-    over_called_tasks: int
-    under_called_tasks: int
+    over_called_tasks: int | None
+    under_called_tasks: int | None
     tool_selection_accuracy: float | None
     # 指标 3：平均跳数与触预算率（三枚闸分开）
     mean_steps: float | None
     mean_tool_calls: float | None
-    steps_capped_tasks: int
-    tool_calls_capped_tasks: int
-    wall_capped_tasks: int
-    budget_hit_tasks: int
+    steps_capped_tasks: int | None
+    tool_calls_capped_tasks: int | None
+    wall_capped_tasks: int | None
+    budget_hit_tasks: int | None
     # 指标 4：每任务成本（token + 秒），缺 usage 的格不进均值
     tasks_with_usage: int
     tasks_without_usage: int
+    # 缺 usage 分两族（2026-12-23 格 30 由探针首通现量逼出）：**话术拒答**那一路在生成之前就走，
+    # 压根没有模型调用，所以没有 usage 是正确读数；**未记**才是「开了流却没落账」= 量具坏。
+    # 两族之和 == `tasks_without_usage`。折成一格是双向的坏：替身档里每道拒答题都会把量具自己
+    # 判红（红过三次就没人看这条红话），而真上游那一格会被洗进「和拒答题同族」而不再报。
+    usage_refusal_tasks: int
+    usage_unaccounted_tasks: int
     median_tokens_total: int | float | None
     mean_tokens_total: float | None
     median_latency_ms: int | float | None
     mean_latency_ms: float | None
     # 判定分布（§9 那张表要按档抄，别让人从四个数反推）。
     # 刻意**不给默认值**：漏交它是 TypeError 而不是一份「五档全零」的空表——后者读起来像量过了。
+    # 固定臂只交三档（`FIXED_VERDICTS`）：工具那两档不在键里，因为那一臂的判定值域里没有它们。
     verdict_counts: Mapping[TaskVerdict, int]
+    # 这一张表来自哪条链。两臂的数**不许折进同一张表**（`suite_metrics` 当场拒），
+    # 所以它是表级的一列而不是行级的注脚。默认 `AGENT_ARM`：既有那些列的读法一字不变
+    # （**刻意不报列数**——它没有闸读，加一列就静默变旧）。
+    arm: str = AGENT_ARM
 
     def as_row(self) -> dict[str, object]:
         """给台账与探针的 VERDICT 段用的一份扁平字典（键名 == 字段名）。"""
         return {name: getattr(self, name) for name in self.__dataclass_fields__}
 
 
-def _count_verdicts(records: Sequence[TaskRecord]) -> dict[TaskVerdict, int]:
-    counts = dict.fromkeys(TaskVerdict, 0)
+def _count_verdicts(records: Sequence[TaskRecord], arm: str) -> dict[TaskVerdict, int]:
+    """按档计数。**值域按臂收窄**：固定臂只数它判定得出的那三档。
+
+    为什么不是「五档都数、工具那两档恒 0」：那两格在表上与「量过了、一道没有」逐字同形，
+    而对照表最需要的正是「这一格这条链答不了」。少了值域收窄，`missing_tool_tasks` 交 None
+    而 `verdict_counts[MISSING_TOOL]` 交 0 会自相矛盾——同一件事在同一行里说两次两个答案。
+    """
+    reachable = TaskVerdict if arm == AGENT_ARM else FIXED_VERDICTS
+    counts = dict.fromkeys(reachable, 0)
     for record in records:
+        if record.verdict not in counts:
+            raise ValueError(
+                f"{record.key}：{arm} 臂的判定值域里没有 {record.verdict.value} 这一档 —— "
+                "出现它说明臂名与判定来自两条不同的链（多半是拿 `task_verdict` 造了固定臂的账）"
+            )
         counts[record.verdict] += 1
     return counts
 
@@ -193,30 +257,58 @@ def suite_metrics(records: Sequence[TaskRecord], *, task_count: int) -> TaskRepo
     distinct = {record.key for record in records}
     denominator = max(task_count, len(distinct))
 
-    counts = _count_verdicts(records)
+    arms = {record.arm for record in records}
+    if len(arms) > 1:
+        raise ValueError(
+            f"一叠账目里混了 {len(arms)} 条链：{sorted(arms)} —— 两臂的分母来自两条链，"
+            "折成一张表会让每一列都读起来像同一次问答的两半"
+        )
+    arm = arms.pop() if arms else AGENT_ARM
+    has_tool_dimension = arm == AGENT_ARM
+
+    counts = _count_verdicts(records, arm)
     unjudgable = counts[TaskVerdict.UNJUDGABLE]
     # 可判与通过都按**题**去重而不是按记录数：同一题跑两遍、一遍 unjudgable 一遍 pass，
     # 不该被算成两格（那会让验方差那一通的完成率随跑的次数涨）。
     judged = len({record.key for record in records if record.verdict is not TaskVerdict.UNJUDGABLE})
     passed_keys = {record.key for record in records if record.verdict is TaskVerdict.PASS}
 
-    over = sum(1 for record in records if record.over_called)
-    under = sum(1 for record in records if record.under_called)
-    exact = sum(1 for record in records if not record.over_called and not record.under_called)
+    # 指标 2 与指标 3 整族在固定臂上**没有载体**：不是「算出 0」而是「这条链不产这种数」。
+    over = sum(1 for record in records if record.over_called) if has_tool_dimension else None
+    under = sum(1 for record in records if record.under_called) if has_tool_dimension else None
+    exact = (
+        sum(1 for record in records if not record.over_called and not record.under_called)
+        if has_tool_dimension
+        else None
+    )
 
-    steps = _ints(record.steps for record in records)
-    calls = _ints(record.tool_calls_used for record in records)
-    steps_capped = sum(1 for record in records if record.steps_capped)
-    calls_capped = sum(1 for record in records if record.tool_calls_capped)
-    wall_capped = sum(1 for record in records if record.wall_capped)
-    capped_keys = {
-        record.key
-        for record in records
-        if record.steps_capped or record.tool_calls_capped or record.wall_capped
-    }
+    steps = _ints(record.steps for record in records) if has_tool_dimension else []
+    calls = _ints(record.tool_calls_used for record in records) if has_tool_dimension else []
+    steps_capped = (
+        sum(1 for record in records if record.steps_capped) if has_tool_dimension else None
+    )
+    calls_capped = (
+        sum(1 for record in records if record.tool_calls_capped) if has_tool_dimension else None
+    )
+    wall_capped = sum(1 for record in records if record.wall_capped) if has_tool_dimension else None
+    capped_keys = (
+        {
+            record.key
+            for record in records
+            if record.steps_capped or record.tool_calls_capped or record.wall_capped
+        }
+        if has_tool_dimension
+        else None
+    )
 
     token_totals = _ints(record.tokens_total for record in records)
     latencies = _ints(record.latency_ms for record in records)
+    # 缺 usage 的两族按**结局**分而不按「有没有 token」分：后者正是待判的那一格。
+    usage_refusal = sum(
+        1
+        for record in records
+        if record.tokens_total is None and record.observed is TaskOutcome.REFUSAL
+    )
 
     return TaskReport(
         task_count=denominator,
@@ -224,29 +316,38 @@ def suite_metrics(records: Sequence[TaskRecord], *, task_count: int) -> TaskRepo
         passed=len(passed_keys),
         passed_over_judgable=_ratio(len(passed_keys), judged),
         passed_over_all=_ratio(len(passed_keys), denominator),
-        forbidden_tool_tasks=counts[TaskVerdict.FORBIDDEN_TOOL],
-        missing_tool_tasks=counts[TaskVerdict.MISSING_TOOL],
+        forbidden_tool_tasks=(counts[TaskVerdict.FORBIDDEN_TOOL] if has_tool_dimension else None),
+        missing_tool_tasks=counts[TaskVerdict.MISSING_TOOL] if has_tool_dimension else None,
         wrong_outcome_tasks=counts[TaskVerdict.WRONG_OUTCOME],
         unjudgable_tasks=unjudgable,
-        forbidden_tool_keys=tuple(
-            sorted(record.key for record in records if record.verdict is TaskVerdict.FORBIDDEN_TOOL)
+        forbidden_tool_keys=(
+            tuple(
+                sorted(
+                    record.key for record in records if record.verdict is TaskVerdict.FORBIDDEN_TOOL
+                )
+            )
+            if has_tool_dimension
+            else None
         ),
         over_called_tasks=over,
         under_called_tasks=under,
-        tool_selection_accuracy=_ratio(exact, denominator),
+        tool_selection_accuracy=_ratio(exact, denominator) if exact is not None else None,
         mean_steps=round(mean(steps), 4) if steps else None,
         mean_tool_calls=round(mean(calls), 4) if calls else None,
         steps_capped_tasks=steps_capped,
         tool_calls_capped_tasks=calls_capped,
         wall_capped_tasks=wall_capped,
-        budget_hit_tasks=len(capped_keys),
+        budget_hit_tasks=len(capped_keys) if capped_keys is not None else None,
         tasks_with_usage=len(token_totals),
         tasks_without_usage=len(records) - len(token_totals),
+        usage_refusal_tasks=usage_refusal,
+        usage_unaccounted_tasks=len(records) - len(token_totals) - usage_refusal,
         median_tokens_total=median(token_totals) if token_totals else None,
         mean_tokens_total=round(mean(token_totals), 4) if token_totals else None,
         median_latency_ms=median(latencies) if latencies else None,
         mean_latency_ms=round(mean(latencies), 4) if latencies else None,
         verdict_counts=MappingProxyType(counts),
+        arm=arm,
     )
 
 

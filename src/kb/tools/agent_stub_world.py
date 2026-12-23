@@ -34,11 +34,16 @@ roadmap 任务 4 §6 第 5 步要的是「替身级跑 20 题拿基线」，而 
    「名次位移」这一格混进量具自己的噪声。这里的排序**不是**检索语义——它只是一条
    「问差旅就回差旅那几段」的稳定通路；真正的召回质量归分辨力那一轮。
 
-不做的三件事：不接真 MySQL / 真 Milvus（那是 `*_server.py` 那一档）；不在这里接真模型
-——**本文件今天没有接真上游的通路，也不留一个没跑过的旗标**：`run_task` 把 `chat` 与
-`decision_client` 都钉成 `StubModel`，§6 第 6 步（真模型两通验方差）要接的是**同一条装配**，
-届时把那两枚形参放开即可，世界对模型无感（`build_agent_nodes` 本来就收它们）；全程**零提交**
+不做的两件事：不接真 MySQL / 真 Milvus（那是 `*_server.py` 那一档）；全程**零提交**
 （只 flush——`tests/test_app.py::_COMMIT_QUOTA` 不为新文件开一格，这是前提而不是巧合）。
+
+**2026-12-23 格 30 起本文件接得到真客户端了**，而接法是把 `chat` / `decision_client` 两枚形参
+放开（世界对模型无感，`build_agent_nodes` 本来就收它们），**不是**在这里 import 供应商 SDK——
+真客户端的构造仍住在探针（`probe_agent_tasks.upstream_clients`），世界只收已经造好的那一枚。
+同批新增的是第二条臂：`run_fixed_task` 走 `services/generation/answer.py` 那条固定管线，
+**不装 agent 那张图**，与 `run_task` 共用同一座世界、同一份配置。为什么必须有第二条臂在
+`run_fixed_task` 的 docstring 里，跨层的口径（臂与档是两根正交的轴、混臂要炸、缺维度交 None）
+在 `evaluation/agent_metrics.py` 的模块头。
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Final
 
 from langchain_core.messages import AIMessage, BaseMessage
 from sqlalchemy import create_engine, event
@@ -70,7 +75,7 @@ from kb.db.models import (
 )
 from kb.db.models.enums import AclLevel, PrincipalType, UserStatus
 from kb.domain.model_profile import ModelProfile
-from kb.evaluation.agent_metrics import TaskRecord
+from kb.evaluation.agent_metrics import FIXED_ARM, TaskRecord
 from kb.evaluation.agent_tasks import (
     AGENT_TASKS,
     EXPENSE_REPORT,
@@ -79,12 +84,15 @@ from kb.evaluation.agent_tasks import (
     AgentTask,
     TaskOutcome,
     TaskVerdict,
+    fixed_verdict,
     is_failure_code,
     task_by_key,
     task_verdict,
 )
 from kb.evaluation.policy_corpus import PolicyDoc, load_policy_docs
+from kb.llm.chat import ChatClient
 from kb.llm.embeddings import EmbeddingSpec
+from kb.llm.toolcall import ToolDecisionClient
 from kb.llm.wiring import (
     default_profile_from_settings,
     read_retry_policy_from_settings,
@@ -103,6 +111,7 @@ from kb.services.agent.tools.mock import (
     ToolFault,
     ToolFaultKind,
 )
+from kb.services.generation import answer as run_answer
 from kb.services.generation.outcome import SPOKEN_REFUSALS, AnswerOutcome, RefusalReason
 from kb.services.retrieval.citations import text_digest
 from kb.services.retrieval.config import RetrievalConfig
@@ -113,16 +122,22 @@ __all__ = [
     "AGENT_TASK_KEYS",
     "FAULT_BY_TASK",
     "POLICY_TIERS",
+    "TIER_CHOICES",
+    "UPSTREAM_TIER",
     "WORLD_DOC_KEYS",
     "WORLD_USER_ID",
     "KeywordIndex",
     "StubEmbedder",
     "StubModel",
+    "UpstreamClientsMissingError",
     "World",
+    "build_fixed_record",
     "build_record",
     "new_session",
     "observed_outcome",
     "open_world",
+    "profile_of",
+    "run_fixed_task",
     "run_task",
     "seed_world",
     "tool_arguments_for",
@@ -722,11 +737,31 @@ POLICY_TIERS: MappingProxyType[
     str, Callable[[AgentTask, str], tuple[tuple[str, dict[str, Any]], ...]]
 ] = MappingProxyType({"answer-key": _answer_key, "keyword": _keyword, "eager": _eager})
 
+#: 真上游那一档的名字（2026-12-23 格 30）。**它不是第四种桩策略**：走的仍是那张图，
+#: 只是把 `chat` / `decision_client` 换成外面造好的那一枚。两根轴要分清——
+#: `tier` 说「第一拍的工具是谁定的、客户端是桩还是真的」，`arm` 说「装没装 agent 那张图」。
+#: 把 upstream 做成第三臂会让「完成率」在两处不同定义，把 upstream 塞进 `POLICY_TIERS`
+#: 会让「桩策略」长出一个不判工具的成员（那一表的值是 briefer，真上游没有 briefer）。
+UPSTREAM_TIER: Final = "upstream"
+
+#: 旗标值域 = 三档桩 + 真上游。**做表是为了让 `--tiers` 的校验与打印用同一份名单**：
+#: 分开写会长成「旗标认得 upstream 而 `TierResult` 不认」，那一格的坏法是构造期炸而不是报错。
+TIER_CHOICES: Final[tuple[str, ...]] = (*POLICY_TIERS, UPSTREAM_TIER)
+
+
+class UpstreamClientsMissingError(RuntimeError):
+    """`tier=upstream` 而客户端没递全。**宁可不跑，也不许退回桩**。
+
+    退桩的那一次在表上完全自洽——有跳数、有 token、有完成率，只有「这些数来自 `StubModel`」
+    这件事没有任何地方说。它与 `rules/agent-10.md`「量具的桩坏了会长成一次上游失败」是反方向
+    的同族：那一格是**桩的失败冒充上游的失败**，这一格是**桩的读数冒充上游的读数**。
+    """
+
 
 # ------------------------------------------------------------------ 跑一题
 
 
-def _profile(settings: Settings) -> ModelProfile:
+def profile_of(settings: Settings) -> ModelProfile:
     """档位取 Settings 派生那一份。
 
     不在这里手搭 `max_context_tokens`：那个数决定提示层的收缩点，手搭一枚就等于给量具开一个
@@ -786,6 +821,12 @@ def build_record(
     重建的代价要一起说：`used >= limit` 把「恰好烧完」与「还想再烧」读成同一格，所以
     `tool_calls_capped` 是一个**触顶与否**的布尔而不是「被拦下了几次」。这一格是量具的已知
     射程边界，写进台账而不是藏进断言。
+
+    **成本三列原样透传 `None`（2026-12-23 格 30 修）**：这里曾写 `answer.tokens_input or 0`，
+    于是替身档里「桩恒发 usage」把那一格洗成了无害。放真上游档之后它是错的：
+    上游没回 usage 时 `0` 会被 `suite_metrics` 当成一次**有记账且很省**的调用，
+    `tasks_without_usage` 恒 0，而探针里那条「真上游档缺 usage 要说得出」的自检**结构上不会响**。
+    口径在 `services/generation/outcome.py` 口径 2（`None` 是「没记到」，0 是一个读数）。
     """
     answer = outcome.answer
     called = frozenset(entry.tool for entry in outcome.trace)
@@ -806,9 +847,9 @@ def build_record(
         cited=bool(answer.citations),
         steps=outcome.steps,
         tool_calls_used=outcome.tool_calls_used,
-        tokens_input=answer.tokens_input or 0,
-        tokens_output=answer.tokens_output or 0,
-        latency_ms=answer.latency_ms or 0,
+        tokens_input=answer.tokens_input,
+        tokens_output=answer.tokens_output,
+        latency_ms=answer.latency_ms,
         steps_capped=("steps_exhausted" in answer.degraded_codes) or quota_refused,
         tool_calls_capped=outcome.tool_calls_used >= max_tool_calls,
         wall_capped=elapsed_seconds >= budget_seconds,
@@ -855,39 +896,66 @@ def run_task(
     settings: Settings,
     *,
     tier: str = "keyword",
+    chat: ChatClient | None = None,
+    decision_client: ToolDecisionClient | None = None,
 ) -> tuple[TaskRecord, AgentOutcome]:
     """跑一道题并交回账目与原始产物。每次调用**新建一个 `StubModel`**，故 `calls` 从 0 起。
 
     `fault` 取自 `FAULT_BY_TASK` 而不是入参：注入档与题目的对应关系是判据的一部分
     （§5 族 ⑤ 那三道各要一种坏法），让调用点随手传就会长出「跑 timeout 题却注了 unavailable」
     这种读数自洽而现场不符的账。
+
+    **两枚客户端形参只为 `tier=upstream` 存在**，且两个方向都拦（格 30）：
+    真上游档缺任一枚 → `UpstreamClientsMissingError`（不静默退桩）；桩档收了你递的客户端 →
+    `ValueError`（否则表上写着 keyword 而数是那枚对象跑出来的）。真上游档还额外**不带注入故障、
+    不跑三通量具自查**——前一条是因为「注入过故障的 agent」对「没注入的固定管线」不是对照，
+    后一条是因为那三通判的是「桩自己坏了没有」，打在一枚真客户端上会把上游的 401 念成量具坏了。
     """
     task_obj = task_by_key(task) if isinstance(task, str) else task
-    try:
-        briefer = POLICY_TIERS[tier]
-    except KeyError:
-        raise KeyError(f"桩策略只有 {sorted(POLICY_TIERS)}，收到 {tier!r}") from None
+    is_upstream = tier == UPSTREAM_TIER
+    model: StubModel | None = None
 
-    max_tool_calls = settings.agent_max_tool_calls
-    model = StubModel(briefer=briefer, task=task_obj)
+    if is_upstream:
+        if chat is None or decision_client is None:
+            raise UpstreamClientsMissingError(
+                f"{UPSTREAM_TIER} 档需要同时递进 `chat` 与 `decision_client`"
+                f"（收到 chat={'有' if chat is not None else '无'}, "
+                f"decision={'有' if decision_client is not None else '无'}）"
+                "——宁可现在炸，也不许悄悄退回答题用的那枚桩：那一格的读数与桩档在表上逐字同形"
+            )
+        max_tool_calls = settings.agent_max_tool_calls
+        runtime_chat: ChatClient = chat
+        runtime_decision: ToolDecisionClient = decision_client
+        fault: ToolFault | None = None
+    else:
+        if chat is not None or decision_client is not None:
+            raise ValueError(
+                f"桩档 {tier!r} 不收递进来的客户端——那一臂的读数按定义来自 `StubModel`，"
+                "收下了就会长出「表上写着桩档、数来自这枚对象」那一格"
+            )
+        try:
+            briefer = POLICY_TIERS[tier]
+        except KeyError:
+            raise KeyError(f"桩档只有 {sorted(POLICY_TIERS)}，收到 {tier!r}") from None
+        max_tool_calls = settings.agent_max_tool_calls
+        model = StubModel(briefer=briefer, task=task_obj)
+        runtime_chat = model
+        runtime_decision = model
+        fault = FAULT_BY_TASK.get(task_obj.key)
+
     nodes = build_agent_nodes(
         session=world.session,
         tenant_id=world.tenant.id,
         actor_user_id=world.user.id,
-        principal_view=PrincipalView(
-            user_id=world.user.id,
-            refs=world.principal_refs,
-            dept_ids=world.dept_ids,
-            label_ids=(),
-        ),
+        principal_view=principal_view_of(world),
         request_id=f"probe-{task_obj.key}",
         index=KeywordIndex(world),
         embedder=StubEmbedder(spec=_embedding_spec(settings)),
         reranker=identity_reranker(),
         config=_config(settings),
-        profile=_profile(settings),
-        chat=model,
-        decision_client=model,
+        profile=profile_of(settings),
+        chat=runtime_chat,
+        decision_client=runtime_decision,
         retry=read_retry_policy_from_settings(settings),
         tool_retry=retry_policy_from_settings(settings),
         timeout=timeout_policy_from_settings(settings),
@@ -896,12 +964,13 @@ def run_task(
         facts_max_chars=settings.agent_facts_max_chars,
         budget_seconds=settings.agent_total_budget_seconds,
         tool_timeout_seconds=settings.agent_tool_timeout_seconds,
-        fault=FAULT_BY_TASK.get(task_obj.key),
+        fault=fault,
     )
     started = time.monotonic()
     outcome = build_runner(nodes).run(task_obj.turns[0])
     elapsed = time.monotonic() - started
-    _refuse_to_mistake_the_gauge_for_the_system(model, outcome, task_obj.key)
+    if model is not None:
+        _refuse_to_mistake_the_gauge_for_the_system(model, outcome, task_obj.key)
     return (
         build_record(
             task_obj,
@@ -912,6 +981,105 @@ def run_task(
         ),
         outcome,
     )
+
+
+def principal_view_of(world: World) -> PrincipalView:
+    """两臂共用同一个主体视图。写成一处是因为**它必须相同**：两臂若各拼一份，
+    差一个 `label_ids` 就会让对照表里的差额来自权限面而不是来自那条链。
+    """
+    return PrincipalView(
+        user_id=world.user.id,
+        refs=world.principal_refs,
+        dept_ids=world.dept_ids,
+        label_ids=(),
+    )
+
+
+def build_fixed_record(task: AgentTask, answer: AnswerOutcome) -> TaskRecord:
+    """一次固定管线问答的产物 → 一格账目（`arm=FIXED_ARM`）。
+
+    与 `build_record` 同形而**不共用**：两臂的判定值域不同（这里交不出工具那两档），
+    共用一枚构造点就会共用一套优先级，而「两臂各管一件事」正是这张对照表的全部意义。
+
+    三格**占位而不是读数**，且由报表按臂 NA 掉：`called`（那条链没有工具面）、`steps`
+    （没有超步这个概念）、`tool_calls_used`（同）。所以**别把一条 `TaskRecord` 单独抄进台账**
+    当「固定管线的跳数是 0」——那句话是假的，只有 `suite_metrics` 交回的表说了真话。
+    成本与结局两族是真读数：同一条生成链、同一个档位，那才是这张表要比的东西。
+
+    `latency_ms` 与 token 两列取 `AnswerOutcome` 自己的记账，**与图那一臂同一个来源**
+    （`build_record` 也读这三格）——这就是本函数不再收 `elapsed_seconds` 的理由：两臂各自
+    掐墙钟会让「成本对照」变成「量具的调用开销对照」，而图那一臂的 `elapsed_seconds` 只用来
+    判触预算（`wall_capped`），那一格在固定臂上没有对应的预算。
+    """
+    observed = observed_outcome(answer)
+    verdict = (
+        TaskVerdict.UNJUDGABLE
+        if observed is None
+        else fixed_verdict(task, observed, cited=bool(answer.citations))
+    )
+    return TaskRecord(
+        key=task.key,
+        verdict=verdict,
+        called=frozenset(),
+        expect=task.expect_tool_calls,
+        forbid=task.forbid_tool_calls,
+        observed=observed,
+        cited=bool(answer.citations),
+        steps=0,
+        tool_calls_used=0,
+        tokens_input=answer.tokens_input,
+        tokens_output=answer.tokens_output,
+        latency_ms=answer.latency_ms,
+        degraded_codes=answer.degraded_codes,
+        arm=FIXED_ARM,
+    )
+
+
+def run_fixed_task(
+    task: AgentTask | str,
+    world: World,
+    settings: Settings,
+    *,
+    chat: ChatClient,
+) -> tuple[TaskRecord, AnswerOutcome]:
+    """对照臂：**同一座世界、同一份配置，但不装 agent 那张图**。
+
+    存在的理由就一条：任务书 §9 第三条要的是「同一 20 题跑两条链的差额」，而没有对照臂时
+    「agent 完成率 X」这句话没有任何东西可比——它既不是固定管线的分，也不是随机猜的分。
+    走的是生产那条 `services/generation/answer.py:answer()`（与 `api/chat.py` 的固定通路同一个
+    入口，不是本文件另搭的简化版），拿 `world.kb.id` 限定检索范围，`kb_ids` 之外一切口径
+    与图那一臂同源。
+
+    两格**刻意不做**，都记在这里而不是留人猜：
+    ① **不跑 `_refuse_to_mistake_the_gauge_for_the_system`**——那三通判的是「决策桩有没有被
+    跑到」，这一臂压根没有决策桩，`stream` 一次没开在这里是合法读数（零证据时那条链也会走
+    早退分支，与图那一支恰好同族）；
+    ② **不带注入故障**——`FAULT_BY_TASK` 注的是**工具**那一跳，这条链没有那一跳，
+    于是族 ⑤ 那三道在固定臂上恒落 `wrong_outcome`（它们的期望是「带来源的降级」而它压根没有
+    工具可挂）。注意那一格在报表上**是**一个真计数而不是 None（`wrong_outcome_tasks` 两臂同定义）
+    ——NA 掉的是工具与跳数那两族。所以抄表时要连着这句抄：**「固定管线在注入题上失败」不是回归，
+    是这一臂答不了那一格**。省掉这句，那张对照表就会把「没有通路」印成「做得更差」。
+    """
+    task_obj = task_by_key(task) if isinstance(task, str) else task
+    answer = run_answer(
+        task_obj.turns[0],
+        session=world.session,
+        index=KeywordIndex(world),
+        embedder=StubEmbedder(spec=_embedding_spec(settings)),
+        chat=chat,
+        profile=profile_of(settings),
+        principal_view=principal_view_of(world),
+        tenant_id=world.tenant.id,
+        config=_config(settings),
+        # 两个旋钮各自传同一个值对象，口径与 `api/chat.py` 固定通路一致（`answer.py` 口径 4）：
+        # 合成一个形参，「把 embedding 的重试调小」会顺手改掉生成的重试。
+        retry=read_retry_policy_from_settings(settings),
+        embed_retry=read_retry_policy_from_settings(settings),
+        timeout=timeout_policy_from_settings(settings),
+        reranker=identity_reranker(),
+        kb_ids=(world.kb.id,),
+    )
+    return build_fixed_record(task_obj, answer), answer
 
 
 def _embedding_spec(settings: Settings) -> EmbeddingSpec:

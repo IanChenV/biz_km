@@ -48,6 +48,7 @@ __all__ = [
     "AgentTask",
     "TaskOutcome",
     "TaskVerdict",
+    "fixed_verdict",
     "ledger_cases",
     "shape_census",
     "task_by_key",
@@ -496,6 +497,38 @@ def task_verdict(
     if task.must_cite and not cited:
         # 结论落对了档却没给来源：`refusal` 与「拒答话术」同档而不同因，故仍归 wrong_outcome
         # 而不是新立一档——新立一档要让 §9 那张表多一列，而它说的仍是「该拧提示」。
+        return TaskVerdict.WRONG_OUTCOME
+    return TaskVerdict.PASS
+
+
+def fixed_verdict(
+    task: AgentTask,
+    observed: TaskOutcome | str,
+    *,
+    cited: bool = True,
+) -> TaskVerdict:
+    """**固定管线对照臂**的判定：`task_verdict` 去掉那两条工具子句，别的一字不动。
+
+    为什么必须有第二枚而不是「复用 `task_verdict` 传空集」：那条链压根没有工具面，
+    `expect_tool_calls` 对它是**我方没有那条通路**而不是**它漏调了**——复用会把
+    对照臂每一题都判成 `missing_tool`，完成率恒 0，而那张表读起来像「固定管线一题都做不出来」。
+    这正是任务书 §7 要挡的顶码（「没有载体」被说成「走错了」），也是 §9 第三条要求
+    「同一 20 题跑 agent 与固定管线两条链」时必须一起交出去的东西。
+
+    值域因此**收窄成三档**（`pass / wrong_outcome / unjudgable`）且由用例逐枚量过
+    （`tests/test_agent_compare_arms.py`）。`unjudgable` 那一支仍走 `unproducible_outcomes()`：
+    追问那一族两条链都没有出口，**在这里也是**判不了而不是失败——两臂共用同一个「判不了」的定义，
+    否则「完成率」这一列在两臂间不同口径，那张对照表就白做了。
+
+    代价如实记：这一枚**不看** `expect_tool_calls` / `forbid_tool_calls`，所以它交回的
+    `pass` 只说「结局对且该给来源时给了」，不说「这条链会选工具」。别把它抄成 agent 臂的对照。
+    """
+    outcome = observed if isinstance(observed, TaskOutcome) else TaskOutcome(str(observed))
+    if outcome is not task.expect_outcome and task.expect_outcome in unproducible_outcomes():
+        return TaskVerdict.UNJUDGABLE
+    if outcome is not task.expect_outcome:
+        return TaskVerdict.WRONG_OUTCOME
+    if task.must_cite and not cited:
         return TaskVerdict.WRONG_OUTCOME
     return TaskVerdict.PASS
 
