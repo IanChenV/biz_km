@@ -72,8 +72,9 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from kb.core.config import Settings
 from kb.evaluation.agent_metrics import (
@@ -114,6 +115,7 @@ from kb.tools.agent_stub_world import (
 from kb.tools.launch_env import import_injected_keys
 
 __all__ = [
+    "ARM_SPLIT_KEYS",
     "EXPECTED_INJECTED_CODES",
     "PASSING_VERDICTS",
     "TIER_ORDER",
@@ -121,6 +123,7 @@ __all__ = [
     "FixedResult",
     "TierResult",
     "UpstreamClients",
+    "arm_split",
     "baseline_verdict",
     "build_parser",
     "check_discrimination",
@@ -990,6 +993,96 @@ def main(argv: Sequence[str] | None = None) -> int:
     return _exit_code(problems, narrow)
 
 
+#: 逐题分格的名字（任务书 §9 第四条「该走哪条」的**观测**出口就是这五格）。
+#: 写成元组而不是就地拼字符串：`fixed_problems` 要按枚数问「这五格齐不齐」，
+#: 而抄表的人需要一个稳定的键名去 diff 两通。
+ARM_SPLIT_KEYS: tuple[str, ...] = ("agent_only", "both", "fixed_only", "neither", "unpaired")
+
+
+def arm_split(agent_result: TierResult, fixed_result: FixedResult) -> Mapping[str, tuple[str, ...]]:
+    """把两臂**同一批题**的判定折成五格；每格交回题号而不是只交回数。
+
+    为什么这一格要由量具自己算而不是抄在台账里一段话：§9 第四条要的是「该走哪条」的
+    **观测数据**，而观测要能被别人复算。只有 aggregate（`0.3889 → 0.8125`）的那张表
+    答不了这一问——差额落在哪些题上、两臂各自的判定是什么，逐行去看又会退化成心算
+    （本函数的存在理由与 `render_compare` 的 docstring 同一句：别让人在两张表之间心算）。
+
+    **「过」取 `TaskVerdict.PASS`，不是 `PASSING_VERDICTS`**——后者是「不扣分」的集合
+    （含 `UNJUDGABLE`，它的含义是「我方没有那条载体」）。拿它算「两臂都过」会把
+    「四条追问题两边都判不了」读成「两条链都答对了」，那是规矩 10 的又一枚载体，
+    而且恰好落在这一张要交给别人抄的表上。
+
+    `unpaired` 那一格不可省：`collect` 今天仍是单题异常中断整跑（在册未收口，
+    台账格 31 §8），两臂题数不等是**可能**的形状。把「另一臂没跑出这题」并进
+    `neither`，等于把量具的断裂记进链的分数。
+    """
+    agent = {record.key: record.verdict for record in agent_result.records}
+    fixed = {record.key: record.verdict for record in fixed_result.records}
+    buckets: dict[str, list[str]] = {name: [] for name in ARM_SPLIT_KEYS}
+    for key in sorted(set(agent) | set(fixed)):
+        if key not in agent or key not in fixed:
+            buckets["unpaired"].append(key)
+            continue
+        agent_passed = agent[key] is TaskVerdict.PASS
+        fixed_passed = fixed[key] is TaskVerdict.PASS
+        name = (
+            "both"
+            if agent_passed and fixed_passed
+            else "agent_only"
+            if agent_passed
+            else "fixed_only"
+            if fixed_passed
+            else "neither"
+        )
+        buckets[name].append(key)
+    return MappingProxyType({name: tuple(keys) for name, keys in buckets.items()})
+
+
+def _render_split(agent_result: TierResult, fixed_result: FixedResult, tier: str) -> list[str]:
+    """一档的逐题分格。三行，后两行**只为非对称那两格**印题号与对臂判定。
+
+    题号必须带上：这张表的用途是让「该走哪条」有观测数据，而观测若只有
+    「只固定过 6」，下一位要么重跑要么回去心算两张分表——`arm_split` 就是为了
+    省掉那次心算才存在。对臂判定一并印，因为**那 6 题在 agent 侧全是同一档**
+    （2026-12-23 真上游那通实测全是 `missing_tool`），而「固定臂的 pass 不判工具」
+    这件事只有把两格并排印在题号旁边才看得出来。
+    """
+    split = arm_split(agent_result, fixed_result)
+    lines = [
+        "  逐题："
+        + " · ".join(
+            f"{label} {len(split[name])}"
+            for label, name in (
+                ("只 agent 过", "agent_only"),
+                ("两臂都过", "both"),
+                ("只固定过", "fixed_only"),
+                ("两臂都没过", "neither"),
+                ("不可比", "unpaired"),
+            )
+        )
+    ]
+    for label, name, other in (
+        ("只 agent 过", "agent_only", fixed_result.records),
+        ("只固定过", "fixed_only", agent_result.records),
+    ):
+        keys = split[name]
+        if not keys:
+            continue
+        verdicts = {record.key: record.verdict.value for record in other}
+        lines.append(
+            f"  {tier}·{label}：" + " ".join(f"{key}(对臂={verdicts[key]})" for key in keys)
+        )
+    if split["unpaired"]:
+        # 与「两臂都没过」不许互相顶替（`arm_split` 的 docstring 记了理由）：
+        # 这里少的那一侧压根没跑出这题，是量具/中断的形状，不是链的分数。
+        lines.append(
+            f"  {tier}·不可比 {len(split['unpaired'])} 题（只有一臂跑出）："
+            + " ".join(split["unpaired"])
+            + "——这不是失败也不是通过，先看另一臂是不是中断了"
+        )
+    return lines
+
+
 def render_compare(
     agent_results: Sequence[TierResult], fixed_results: Sequence[FixedResult]
 ) -> str:
@@ -1015,11 +1108,16 @@ def render_compare(
             f"token 均值 {left.mean_tokens_total} → {right.mean_tokens_total}"
             f"，秒中位 {left.median_latency_ms} → {right.median_latency_ms}"
         )
+        lines.extend(_render_split(agent, fixed, tier))
     lines.append(
-        "  读法三句：① 固定臂没有工具面，工具与跳数两族在它那里是「不适用」而不是 0；"
+        "  读法四句：① 固定臂没有工具面，工具与跳数两族在它那里是「不适用」而不是 0；"
         "② 两臂各自的 `unjudgable` 来自不同缺口感（图缺「回人追问」的出口，固定链缺流中断的判法）；"
         "③ 注入族那三道在固定臂上**恒**落 wrong_outcome（那条链没有工具可挂），"
-        "它压低的是固定臂的完成率而不是它的表现——别把差额直接写成「agent 提升 X 个百分点」"
+        "它压低的是固定臂的完成率而不是它的表现——别把差额直接写成「agent 提升 X 个百分点」；"
+        "④ 反向也成立且更要紧：`fixed_verdict` 的 `pass` **不判答案内容也不判工具**，"
+        "值域是 3 档而 agent 臂是 5 档，于是「只固定过」那几题在 agent 侧**既可能是漏调"
+        "也可能是越权**（上面逐题行按题号点明了是哪一档）——两种都不构成"
+        "「固定管线答得更好」，要答那一问还缺一枚**内容判据**（今天零载体）"
     )
     return "\n".join(lines)
 

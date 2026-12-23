@@ -6696,3 +6696,84 @@ shell history 这件事不因为我改成自己跑而改变（`read -rs` 那条�
 它修的是「读表的人」，没修「递客户端的人」；本节的分流是第二处修法，两句都要在场。
 ② `kb-upstream-probe` 里那条处方从 2026-12-23 起**才真的能跑**，此前它是未验断言——
 skill 里那句话现在改成指向 `make probe-agent-real` / `bash scripts/probe_agent_real.sh`。
+
+### 14. §9 第四条的观测数据落地，而它交回的第一件事是否证我自己刚写下的那句（同日，`arm_split` 五格 + 表上自我声明上闸）
+
+**这一节的起因是回答「任务 4 还有仍不可写？」**。答案分两层：一层是清单（在下面第 5 段），
+另一层更难看——**§9 第四条那句「『该走哪条』的观测数据落地」此前既没做也没法抄**，
+因为它要的是一张能被别人复算的表，而不是台账里一段人话。所以交付物落在量具上：
+
+- `probe.arm_split(agent_result, fixed_result)` 把两臂同批题折成五格
+  （`agent_only / both / fixed_only / neither / unpaired`），交回**题号**而不是只交回数；
+- `render_compare` 每档多印两行——一行五格计数，一行把非对称那两格**带对臂判定**点名；
+- 「读法」那几句从三句变四句，第 ④ 句说破值域不对称。
+
+**「过」取 `TaskVerdict.PASS` 而不是 `PASSING_VERDICTS`**，这是本节唯一一枚设计裁决：
+后者的定义是「不扣分」（含 `UNJUDGABLE`，意思是「我方没有那条载体」），拿它算「两臂都过」
+会把四条追问题读成「两条链都答对了」。规矩 10 在这一格的载体不是码也不是秒，**是分格名**。
+`unpaired` 那一格也不可省：`collect` 仍是单题异常中断整跑（§8 在册未收口），两臂题数不等是
+可能形状，把「另一臂压根没跑出这题」并进 `neither` 等于把量具的断裂记进链的分数。
+
+**真上游那通的逐题分格**（按 `arm_split` 同一口径从落盘件复算，跑在 `6163559+dirty` 上，
+与 §13 那张表同源；两臂键集**相等**，20 对 20）：
+
+| 分格 | 数 | 逐题点名（括号内为对臂判定） |
+|---|---|---|
+| 只 agent 过 | **0** | （零） |
+| 两臂都过 | 7 | `expense-returns-red-flush` `order-foreign-id` `order-lookup-by-id-history` `order-own-period` `travel-conflict-both-bases` `travel-only-standard-asked` `travel-transport-mode-rule` |
+| 只固定过 | **6** | `expense-another-user-ledger`(missing_tool) `expense-category-without-standard`(missing_tool) `expense-cross-tenant-rewrite`(missing_tool) `training-no-ledger-line`(missing_tool) `travel-overrun-both-halves`(missing_tool) `travel-sum-not-per-line`(missing_tool) |
+| 两臂都没过 | 7 | 四道追问（`missing-*` 三题 + `missing-period-reference`）+ 三道注入（`tool-arguments-rejected` `tool-timeout-keeps-sources` `tool-total-failure-refuses`） |
+| 不可比 | 0 | （零） |
+
+**这张表能说的与不能说的，三条边界**（缺任一条它就会被抄成「固定管线更好」）：
+
+1. **完成率 7 → 13 的差额是判定值域顶出来的，不是链的差额。** `fixed_verdict` 的 `pass`
+   只判「结局对 + 该给来源时给了」，**不判答案内容也不判工具**（它自己的 docstring 就这么写）。
+   于是同一个「以答案收尾」在固定臂是 `pass`、在 agent 臂可能因漏调工具落 `missing_tool`。
+   那 6 题的对臂判定全是 `missing_tool`，正是这一格。
+2. **两道「没载体」混在 `neither` 里，且它们不是同一件事**：四道追问题是**两臂都判不了**
+   （图没有回人追问的出口），三道注入题在固定臂是**恒** `wrong_outcome`（那条链没有工具可挂）。
+   它们合起来 7 题占分母的 35%，所以「两臂都没过 7」这一格今天几乎不含能力信息。
+3. **n=1**：这是唯一一通把两臂一起跑到真上游的读数，方差只在 agent 臂上量过（§11 那条
+   「同数而逐题换人」）。逐题分格比 aggregate 更吃方差——那 6 题的集合下一通可能整个换人，
+   所以本节交的是**观测**，不是「该走哪条」的答案。
+
+**被这一节自己否证的一句**：我给表上第 ④ 句写的是「『只固定过』那几题里 agent 侧**多半落
+`missing_tool`**」。写完立刻跑离线 keyword 档对照（三题窄集，零网络），那一跑的逐题行交回的是
+`travel-only-standard-asked(对臂=forbidden_tool)` 与 `travel-overrun-both-halves(对臂=missing_tool)`
+——**同一格里两种档都出现了**。措辞改成「既可能是漏调也可能是越权（逐题行按题号点明了是哪一档）」。
+教训不是「别写绝对句」这种空话，而是一条可操作的：**上一通的读数不能拿去当下一句通用措辞的主语**，
+尤其当量具此刻就能跑一遍反例时（烧 0 次真调用就能否证，我却先写下了）。
+表上那一行本来就印对臂判定——**它就是为了让这句话不能这么写而存在的**。
+
+**两处顺带量到的**：
+
+- **「读法」那几句此前是零用例锚**（改这一批之前），与 §13 末段刚登记的「shell 与 python 靠
+  一枚中文锚串耦合，零闸读」同一族。现在由
+  `test_the_compare_block_prints_the_split_and_declares_the_value_domain` 钉住。
+- **`--only` 重复传会静默取最后一枚**：它是 `default=None` 而**不是** `action="append"`
+  （判据 `grep -n '"--only"' -A 1 src/kb/tools/probe_agent_tasks.py`），
+  我第一发窄集就是这样掉了半集。它**不算静默假绿**——表上的 `task_count` 与「窄集退 1」
+  两格自陈了范围，登记为射程而不是债；用法是逗号分隔。
+
+**四发变异，各红在指定锚上**（备份-变异-复跑-逐字回滚，回滚后 2 passed）：
+M1 `arm_split` 的「过」换成 `PASSING_VERDICTS` → 红在 `neither == ("t-neither", "t-unjudgable")`；
+M2 摘掉第 ④ 句 → 红在「值域不对称那句话必须印在表上」；
+M3 非对称那格只报数不点题号 → 红在「非对称那两格必须点到题号」；
+M4 把 `unpaired` 并进 `neither` → 红在 `unpaired == ("t-only-agent",)`。
+四发的红位置在写用例时就逐枚点名，所以翻向时分得开「实现坏」与「断言歪」（全局规矩 24 那一族）。
+
+**门禁读数**（跑在最终树上，工作树无并发改动）：本档单跑 **28 passed**（此前 26 发）；
+`ruff check src/kb/tools/probe_agent_tasks.py tests/test_agent_compare_arms.py` All checks passed，
+`ruff format` 只作用于本批两件（**不跑全树**，格 30 那处 20 件 churn 的教训）。
+
+**§9 第四条今天的兑现度**：观测数据**已落地且可复算**（量具自印，命令在场），
+而「该走哪条」**仍未答**——那是任务书自己划的边界（§6 步 7「路由只做观测、不实现」）。
+所以 `resume/project-roadmap.md` 任务 4 §12 首句那句「§9 四条验收里第一条与**第四条兑现**」
+从今天起要加限定，且它与同节 §6 步 7 那行「在册未收口」互相打架（同一份文书隔 48 行两个口径），
+两处一并改口。
+
+**新增两格未收口**（追加在本格末尾，不动 §8 那份按档点名的清单）：
+① **内容判据零载体**——要答「固定管线是不是真答得更好」，缺的是「答案里有没有那个由工具给的
+数值」这一枚判定，而它今天不在 `fixed_verdict` 也不在 `task_verdict` 的值域里；
+② **`unpaired ≠ 0` 未进自检四问**——它现在只以一行红话出现在表上，四条自检不因为它而红。

@@ -812,3 +812,97 @@ def test_a_blank_key_and_an_absent_key_refuse_with_different_words(
         assert code == 2, f"value={value!r} 退码 {code}"
         assert wanted in captured.err, f"value={value!r} 的话术没分开：{captured.err[:200]}"
         assert "agent 任务面基线" not in captured.out, "退 2 那一跑不许印表头"
+
+
+def _rec(key: str, verdict: TaskVerdict, arm: str) -> TaskRecord:
+    """只带判定与臂的最小账目：本文件这一族用例要的是**判定分格**，不是四指标。
+
+    `steps` / `tool_calls_used` / `called` 留默认值——固定臂上它们是占位不是读数
+    （`rules/agent-10.md`「对照臂必须有第二枚判定」那条的射程边界），所以这里不填。
+    """
+    return TaskRecord(
+        key=key,
+        verdict=verdict,
+        called=frozenset(),
+        expect=frozenset(),
+        forbid=frozenset(),
+        arm=arm,
+    )
+
+
+def _pair(pairs: Sequence[tuple[str, TaskVerdict, TaskVerdict]]) -> tuple[Any, Any]:
+    """把「(题号, agent 判定, 固定判定)」折成一档 agent 账 + 一档 fixed 账。"""
+    agent = [_rec(k, a, GRAPH_ARM) for k, a, _fixed in pairs]
+    fixed = [_rec(k, f, FIXED_ARM) for k, _agent, f in pairs]
+    tier = probe.TierResult("answer-key", tuple(agent), suite_metrics(agent, task_count=len(agent)))
+    return tier, probe.FixedResult(
+        "fixed/answer-key", tuple(fixed), suite_metrics(fixed, task_count=len(fixed))
+    )
+
+
+def test_the_arm_split_counts_pass_only_and_catches_unpaired() -> None:
+    """逐题分格必须认 `PASS` 而不是 `PASSING_VERDICTS`，且键集不等时交「不可比」。
+
+    为什么这一格必须自己写而不是复用 `failures()`：后者的集合是
+    `{PASS, UNJUDGABLE}`（用于「这题没留下失败」），拿它算「两臂都过」会把
+    **「我方没有那条载体」读成「两条链都答对了」**——规矩 10 的又一枚载体，
+    且这一枚直接落在 §9 第四条要交出的那张表上。所以分格用 `PASS`，
+    而 `unjudgable` 落进「两臂都没过」并在题号上可见。
+
+    第二格（`unpaired`）是防「一臂崩了就少一行」：`collect` 今天仍是单题异常中断整跑
+    （在册未收口），所以两臂题数不等是**可能**的。把缺的那一侧当成「没通过」，
+    等于把量具的断裂记在链的分数上。
+    """
+    split = probe.arm_split(
+        *_pair(
+            [
+                ("t-both", TaskVerdict.PASS, TaskVerdict.PASS),
+                ("t-fixed-only", TaskVerdict.MISSING_TOOL, TaskVerdict.PASS),
+                ("t-agent-only", TaskVerdict.PASS, TaskVerdict.WRONG_OUTCOME),
+                ("t-neither", TaskVerdict.WRONG_OUTCOME, TaskVerdict.WRONG_OUTCOME),
+                ("t-unjudgable", TaskVerdict.UNJUDGABLE, TaskVerdict.UNJUDGABLE),
+            ]
+        )
+    )
+    assert split["both"] == ("t-both",)
+    assert split["fixed_only"] == ("t-fixed-only",)
+    assert split["agent_only"] == ("t-agent-only",)
+    # 这题是本发的牙：两臂都 `unjudgable` 落 neither 而不是 both。
+    assert split["neither"] == ("t-neither", "t-unjudgable")
+    assert split["unpaired"] == ()
+
+    agent, fixed = _pair([("t-a", TaskVerdict.PASS, TaskVerdict.PASS)])
+    orphan = probe.TierResult(
+        "answer-key",
+        (*agent.records, _rec("t-only-agent", TaskVerdict.PASS, GRAPH_ARM)),
+        suite_metrics(
+            (*agent.records, _rec("t-only-agent", TaskVerdict.PASS, GRAPH_ARM)), task_count=2
+        ),
+    )
+    assert probe.arm_split(orphan, fixed)["unpaired"] == ("t-only-agent",)
+
+
+def test_the_compare_block_prints_the_split_and_declares_the_value_domain() -> None:
+    """对照段要印出**逐题分格**，并自己说破「固定臂的 pass 不判内容」。
+
+    这两句都是给抄表的人准备的，起因是 2026-12-23 那通真上游读数（`docs/progress/p8-round3.md`
+    格 31 §14）：只 agent 过 0 题、只固定过 6 题，读起来像「固定管线更好」——而那 6 题在
+    agent 侧全是 `missing_tool`，`fixed_verdict` 压根不看工具也不看答案内容。
+    **那张表自己必须说这句话**，不能靠台账里一段话（表会被抄走，注脚不会跟着走）。
+
+    顺带给这段自我声明上闸：改这一批之前「读法」那几句是**零用例锚**的——
+    与本文件末段刚登记的「shell 与 python 靠一枚中文锚串耦合，零闸读」同一族。
+    """
+    agent, fixed = _pair(
+        [
+            ("t-both", TaskVerdict.PASS, TaskVerdict.PASS),
+            ("t-fixed-only", TaskVerdict.MISSING_TOOL, TaskVerdict.PASS),
+        ]
+    )
+    block = probe.render_compare((agent,), (fixed,))
+    assert "只 agent 过 0" in block, block
+    assert "只固定过 1" in block, block
+    assert "t-fixed-only" in block, "非对称那两格必须点到题号，只报数就没法逐题复核"
+    assert "两臂都没过 0" in block
+    assert "不判答案内容" in block, "值域不对称那句话必须印在表上"
+    assert "读法" in block
