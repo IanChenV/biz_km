@@ -233,6 +233,108 @@ def test_the_unreachable_outcome_tier_is_named_and_counted_separately() -> None:
     assert verdict is target.TaskVerdict.UNJUDGABLE, f"不可达那一格被判成了 {verdict}"
 
 
+# ------------------------------------------------- 后补的三族锚（实现落地那一通添的）
+
+
+def test_must_cite_bites_and_is_not_a_decoration() -> None:
+    """`must_cite` 必须在判定上咬得动，否则 §5 那句「唯一能挡住…」就是假话。
+
+    这一发是**实现落地那一通补的**，不在最初的 RED 里——那是这份量具的一处漏钉：
+    最初的判定签名只吃 `called` 与 `observed`，于是 `must_cite=True` 与 `False` 的题
+    在判据上逐字同形，20 题里有 12 道带的是一枚装饰性字段。补上 `cited=` 关键字参数之后，
+    这一发钉的是两个方向：该引文而没引 → `wrong_outcome`；不要求引文而没引 → 仍 `pass`
+    （订单题没有知识库依据，逼它编一个角标是错的验收）。
+    """
+    target = module()
+    cited_task = target.task_by_key("travel-overrun-both-halves")
+    assert cited_task.must_cite is True
+    called = frozenset({target.KB_SEARCH, target.EXPENSE_REPORT})
+    assert cited_task.forbid_tool_calls == frozenset()
+    assert (
+        target.task_verdict(cited_task, called, target.TaskOutcome.ANSWER, cited=False)
+        is target.TaskVerdict.WRONG_OUTCOME
+    )
+    assert (
+        target.task_verdict(cited_task, called, target.TaskOutcome.ANSWER, cited=True)
+        is target.TaskVerdict.PASS
+    )
+    uncited_task = target.task_by_key("order-lookup-by-id-history")
+    assert uncited_task.must_cite is False
+    assert (
+        target.task_verdict(
+            uncited_task, frozenset({target.ORDER_LOOKUP}), target.TaskOutcome.ANSWER, cited=False
+        )
+        is target.TaskVerdict.PASS
+    )
+
+
+def test_the_tool_names_in_the_suite_match_the_registered_ones() -> None:
+    """三枚工具名与 `services/agent/tools/*` 的 `_TOOL_NAME` 对拍（挡「抄了一份会过期的名单」）。
+
+    评测层**不 import** 那三个模块（不想把工具实现拖进评测层的 import 图，也避开构造成本），
+    所以名字在本仓存在两份：一份是常量表的字面值，一份是工具自己的。这一发用测试侧的
+    直接 import 把两侧对上——改任何一侧的名字，这里当场 AttributeError / 不等，
+    而不是让任务集静默指着一枚已经不存在的工具（那会让 `expect` 永不可能满足，
+    20 题全判 `missing_tool`，读起来像 agent 变笨了）。
+    """
+    from kb.evaluation import agent_tasks as target
+    from kb.services.agent.tools import expense, kb_search, order
+
+    registered = {
+        kb_search._TOOL_NAME,
+        expense._TOOL_NAME,
+        order._TOOL_NAME,
+    }
+    assert registered == {target.KB_SEARCH, target.EXPENSE_REPORT, target.ORDER_LOOKUP}
+    mentioned: set[str] = set()
+    for task in target.AGENT_TASKS:
+        mentioned |= set(task.expect_tool_calls) | set(task.forbid_tool_calls)
+    extra = sorted(mentioned - registered)
+    assert mentioned <= registered, f"任务集提到了没有注册的工具名：{extra}"
+
+
+def test_the_suite_reports_how_many_judgment_shapes_it_actually_covers() -> None:
+    """「20 题」不等于「20 种能力」：同形必须被**数出来**，不许只报分母。
+
+    这一发最初写的是「任何两道题的判定四元组不许相同」，而它**当场红在 3 组共 8 道题上**——
+    也就是说它否证的是我自己写下的那句「恰等限额是唯一一对同形」。改判后的口径是：
+    同形不是错（多道同形量的是同一行为在不同问法下稳不稳，那是采样不是覆盖），
+    但一张只写「20」的表会把它读成 20 种覆盖。所以这里钉两条**下限 + 上限**，
+    它们都不是常数而是与 `shape_census` 现量对拍：
+    ① 形状数下限（挡「20 题其实是三五种」）；② 单组规模上限（挡「一种形状占掉半张表」）。
+    抬题数不改下限、加一道全新形状不改上限——两条只在**分辨力塌了**的时候红。
+    """
+    target = module()
+    census = target.shape_census()
+    sizes = sorted((len(keys) for keys in census.values()), reverse=True)
+    assert sum(sizes) == len(target.AGENT_TASKS), "点名数与题数不等，说明 census 漏了题"
+    assert len(census) >= 12, f"判定形状只有 {len(census)} 种 / {len(target.AGENT_TASKS)} 道题"
+    assert sizes[0] <= 4, f"有一种判定形状占了 {sizes[0]} 道题：{sizes}"
+    # 四档结局与「有 forbid / 无 forbid」这两个轴必须**交叉**在场，
+    # 否则 §9 那张表的某一列会整列是 0，而 0 说的是「没测」不是「没问题」。
+    crossed = {(task.expect_outcome, bool(task.forbid_tool_calls)) for task in target.AGENT_TASKS}
+    grid = sorted(str(pair) for pair in crossed)
+    assert len(crossed) >= 5, f"结局档与 forbid 轴的交叉只有 {len(crossed)} 格：{grid}"
+
+
+def test_injected_keys_are_exactly_the_tasks_needing_a_failing_gateway() -> None:
+    """故障注入档的名单（`INJECTED_TASK_KEYS`）必须自洽：在场、可解、且全是预期落败族。
+
+    预期红位置：名单里点了不存在的 key（KeyError），或某道的预期结局是 `answer`——
+    后者意味着「不注入故障也能过」，那它就不该占注入档一格（会让无注入那通的读数失真）。
+    """
+    target = module()
+    keys = {task.key for task in target.AGENT_TASKS}
+    ghost = sorted(target.INJECTED_TASK_KEYS - keys)
+    assert not ghost, f"注入名单点了不存在的题：{ghost}"
+    assert target.INJECTED_TASK_KEYS, "一道注入题都没有，§6 步 3 的故障档就是空转"
+    for key in target.INJECTED_TASK_KEYS:
+        outcome = target.task_by_key(key).expect_outcome
+        assert outcome in {target.TaskOutcome.DEGRADED_WITH_SOURCE, target.TaskOutcome.REFUSAL}, (
+            f"{key} 在注入档里指望 {outcome}，无注入时它必然读成 wrong_outcome"
+        )
+
+
 # ---------------------------------------------------------------- 四指标的算式
 
 
@@ -287,3 +389,53 @@ def test_budget_touch_rate_separates_the_three_limits() -> None:
     assert report.steps_capped_tasks == 1
     assert report.tool_calls_capped_tasks == 1
     assert report.wall_capped_tasks == 1
+
+
+def test_a_zero_column_is_kept_instead_of_being_dropped() -> None:
+    """§9「`forbidden_tool` 列单独写出」：为 0 的列必须**在场**，不能被省掉。
+
+    省掉一列与量到 0 在字典上同形（`KeyError` 与 `0` 是两句话），而 §7 要的正是
+    「这一档为零」是一条读数而不是一格空缺。所以这里同时钉三件事：值 = 0、
+    `verdict_counts` 五档齐（含没出现的那几档）、`as_row()` 里那一格存在。
+    """
+    calc = metrics_module()
+    module_ = module()
+    report = calc.suite_metrics(calc.usage_missing_records(), task_count=2)
+    assert report.forbidden_tool_tasks == 0
+    assert report.forbidden_tool_keys == ()
+    assert set(report.verdict_counts) == set(module_.TaskVerdict), (
+        f"判定分布漏档：{sorted(set(module_.TaskVerdict) - set(report.verdict_counts))}"
+    )
+    assert "forbidden_tool_tasks" in report.as_row()
+
+
+def test_zero_is_a_reading_and_missing_is_not_the_same_number() -> None:
+    """`TaskRecord` 的校验必须分清「0」与「没数」。
+
+    跳数 0、token 0 都是**读数**（替身档一题一跳就答完，是真的 0）；`None` 才是缺数。
+    把两者混成一谈，成本那一列就会把「上游没回 usage」写成「这题不要钱」。
+    预期红位置：`agent_metrics` 未落；若校验按「假值即缺值」写，红在 `tokens_input=0` 那一句。
+    """
+    calc = metrics_module()
+    record = calc._ledger_record(
+        "travel-overrun-both-halves",
+        (module().KB_SEARCH, module().EXPENSE_REPORT),
+        module().TaskOutcome.ANSWER,
+        steps=0,
+        tokens_input=0,
+        tokens_output=0,
+        latency_ms=0,
+    )
+    assert record.steps == 0
+    assert record.tokens_total == 0
+    report = calc.suite_metrics([record], task_count=1)
+    assert report.tasks_with_usage == 1
+    assert report.mean_tokens_total == 0
+    for label, bad in (("steps", -1), ("tokens_input", "60"), ("tool_calls_used", True)):
+        with pytest.raises(ValueError, match=label):
+            calc._ledger_record(
+                "travel-overrun-both-halves",
+                (module().KB_SEARCH, module().EXPENSE_REPORT),
+                module().TaskOutcome.ANSWER,
+                **{label: bad},
+            )
