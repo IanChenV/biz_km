@@ -6874,7 +6874,11 @@ set -a && . ./.env && set +a && python3 -c "import os;print([bool(os.getenv(k,''
 
 ## 格 32 · CI 的 `integration` 那档**第一次不是 SKIPPED**，第一次读就红在一格四天前就过期的库形状期望集上（2026-12-23）
 
-**门是用户开的**（不是我）：判据 `gh api repos/<仓>/issues/4/timeline` 交回一条 `labeled` 事件，
+**门不是本会话开的**（本句原写作「门是用户开的（不是我）」，按下面「格 32 追加五格」第 ② 格收窄：
+打标签那一下出自**并发会话侧**的一条 `gh pr edit 4 --add-label`，而它是在用户授权之后跑的。
+`gh` 一律以认证身份行事，所以 timeline 上的 `actor.login` 在两个会话里是同一个名字——
+**GitHub 侧的操作者字段分不出会话**，能分的只有执行侧转录，而转录得把所有并发会话一起扫）：
+判据 `gh api repos/<仓>/issues/4/timeline` 交回一条 `labeled` 事件，
 标签 `run-integration-mysql`，时刻 **14:07:11Z**。而我那一通 push 在 **14:18:2xZ**（`3f12156`
 提交于 22:18:14+08:00），run `51354099590` 起于 **14:18:29Z**。所以次序是「先有人打标签 →
 我这一推第一次把真库档拉进 CI」。**本会话转录里零条 `add-label` / `gh pr edit`**（判据：按
@@ -7026,3 +7030,92 @@ env 快照」这一族，日志就是第二条出口。收法一行就够，在�
 `docs/handoff/2026-12-22-在册未收口项.md` 那节标题现在写「四道门禁都有 green 读数」，
 按第 ① 格，更准的形状是「三档在 main 与 PR 上都有 green，真库档在两处都读到过、两处都红」；
 而它欠的那件从「那一通的绿」变成「**main 上**那一通的绿」。
+
+### 格 32 续（本会话侧，同日更晚；上面「追加五格」的三条在册建议在此兑现两条半）
+
+**先记那发验收**：本批 push（`3f12156..0ad2f49`）触发的 run `51361221302` → `completed / success`，
+四 job 全绿，其中 `integration · 真 MySQL 8.4 档` 的 pytest 汇总是
+**`174 passed, 1 skipped in 77.82s`**。判据 `gh run view --job <id> --log | grep -E "passed|skipped"`。
+**这行就是本格修法唯一的验收口径，它兑现了**：红的那通是 `1 failed, 173 passed, 1 skipped`，
+`173 + 1 = 174` 而 skip 仍是那一发需要停在 head 之前的 bootstrap 用例——**总数一字未动、
+红的那格翻成 pass**，正是「补一枚名字而不添用例」该有的形状。按追加段第 ① 格那句限定：
+**这是 PR ref 上的绿，不是 `main` 上的绿**，后者要等合并（在册 ① 未清）。
+
+**同族一枚关于「命令失败」的**：我那条 `gh run watch … ; gh run view …` 后台件报 exit 1，
+读回来是 `watch rc=0` + 一发 `net/http: TLS handshake timeout` ——**红在第二发查询上，
+不在被量的 run 上**。这与第 ⑤ 格那三把、与本格正文那条 `::error::` 误读同一族：
+命令的下场与被量对象的下场是两件事，取不到读数时先分清是哪一根管子坏了（此处是出网，代理那跳偶发）。
+
+**兑现追加段的三条建议（逐条）**：
+
+- 第 ① 格的「标题应改成『三档 green + 真库档在两处都读到过、两处都红』」→ 已落
+  `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节标题与引导句（**第四次改口**），
+  `CLAUDE.md`「仍在后面」那条索引行同批改指新节名。**但换了个说法**：新句保留「四道门禁都有 green
+  读数」不动，因为它说的是 lint / type / test / frontend-build 那**四道门禁**，而第 ① 格数的是
+  backend / frontend / gate-teeth 那**三枚 job**——两个「四/三」不指同一件事，并成一句就会把
+  规矩 10 那条「码之间不许互相顶替」换成 job 与门禁顶替。改成另起一句点名 job 族。
+- 第 ② 格的「建议把那句收成『门不是本会话开的』」→ 本格正文首句已就地收窄，并把「GitHub 侧
+  `actor.login` 分不出会话、只有执行侧转录能分」那句写进去；handoff 同批改口，并补上第 ③ 格那条
+  机制（**`labeled` 本身建不出 run，第三入口的兑现条件是「标签先挂 + 之后再有一次 push」**——
+  本通之所以有读数，正是因为挂上标签之后又推了两次）。
+- 第 ④ 格（口令明文进 runner 日志）→ **当场修了而不只是留建议，但那行今天进不了仓**：
+  `.github/workflows/ci.yml` 的 `起一次性 MySQL 8.4` 那一步，在写 `$GITHUB_ENV` 之前加一行
+  `echo "::add-mask::${pw}"`，注释点明「仓内不出现字面值」盖的是仓库、没盖日志。
+  **推送被远端拒**：`git push` → `refusing to allow an OAuth App to create or update workflow
+  '.github/workflows/ci.yml' without 'workflow' scope`，判据 `gh auth status` 的 scopes 只有
+  `'gist'`——本机这把是 OAuth App 签的短时令牌，而 GitHub 对**工作流文件**额外要 `workflow` 那一枚。
+  于是那行改动今天**只活在 worktree**，本批提交把它摘出来单留，`docs/progress.md` 与本格的
+  「已修」措辞都按此收窄：**修的是处方，落地待一次 `gh auth refresh -s workflow`（用户侧交互，
+  代理在 15236）**。这也把 handoff 那句「workflow 文件不在任何闸的射程内」顶到台前——今天连
+  「改得动」这一格都是凭据侧的，不只是「有没有人读它」。**已入库的三档绿不受影响**（本批文档
+  改动不含 yml）。**复核只到静态那一档**：PyYAML 解得开、
+  四 job、`integration-mysql.if` 的**换行数仍为 0**（`environment-07.md` 那条 `if: >-` 续行坑），
+  那步里 `::add-mask::` 出现 1 次。**mask 真的挡住了吗，本地证不了**——判据
+  `gh run view --job <id> --log | grep -c "MYSQL_PASSWORD: "` 要等改动之后那一通才取得到。
+  **但泄漏面本身已复量，且比第 ④ 格说的大**：同一条判据打在改动前那通 PR run（`51361221302`）
+  `integration` job 的**全量**日志上 → **7 处命中**——不是一个「env 快照行」，而是每一个引用到它的
+  步骤都回显一次（**枚数入册，值不入册**）。同批复跑了第 ① 格那条 main 读数：run `51357106388`
+  → `event=workflow_dispatch`、`headSha=7e493a9`（纯 main）、**只有 `integration` 一档 failure**
+  而另三档 success，失败明细正是那枚 `ix_qa_message_request_id` 的差集，汇总
+  `1 failed, 173 passed, 1 skipped in 85.40s`——三通并排那张表在 main 那一列上站得住，
+  这一格是**复跑回来的**而不是转抄的。本续段因此只欠两件：**改动之后那一通的 mask 读数**
+  （期望从 7 掉到 0）与**合并后 main 上的绿**。
+  **连带一条更大的**：`grep -rln "ci.yml\|workflows" tests/` → **零命中**，即 handoff 那句
+  「workflow 文件本身不在任何闸的射程内」今天**仍成立**——我这一行修复没有任何本地门禁读得到，
+  它红只会红在 runner 上（而这正是它坏的时候的形状）。给 ci.yml 写一发静态闸（断「口令生成的下一步
+  必须是 add-mask」）是下一格该做的，不在本批。
+
+**本格另落两件在册之外的**：
+
+- `.claude/skills/kb-round-closure/SKILL.md` §2 新增第 8 条（改到被 `RUN_INTEGRATION` 门控的档时，
+  「全量 passed 数没变」不是证据；三件一起做：台账明写「离线读不到」/ 期望集用 ORM 元数据对拍 /
+  交回前确认那道 job 真会跑），并在第 7 条补一段「**复扫的输入集要按本批改了哪几件取，不是按
+  `git diff` 取**」——判据 `git status --porcelain | grep '^??'`（格 31 §14 那批 11 件里有一件是
+  新文件，`git diff` 看不见它）。同族一枚在 CI 日志上：带 `::error::` 字样的行可能是脚本原文回显。
+- **我自己写下的那句指针是拟的**：`tests/test_api_qa_sessions_mysql.py` 注释里引的
+  `rules/migrations.md`「真库档的门禁默认不跑，所以穷举式的库形状期望集会静默过期」一节，
+  盘上**没有这个名字**——实际那句是 `migrations-08.md` 片末的加粗引导句「穷举式的库形状期望集会
+  被自己的迁移改旧，而唯一读它的那道 job 默认不跑」。已按实际措辞逐字改齐，`migrations.md` 索引行
+  补上该小节名并把片字节数重量（5645 / 67 行）。**这正是规矩 25 那条「文档/docstring 按名字指一个
+  文件」没有任何闸读**在活文档上的一次自抓：指针写的时候没回查原文，就写成了一句更像话的假名。
+
+**复扫的复扫（本续段自抓，同族于追加段第 ⑤ 格那三把自己人量具出错）**：第一版扫描把
+`git status --porcelain` 的输出按 `l[3:]` 取路径，而 git 默认 `core.quotepath=true` 会把
+**中文路径那份文件打成带引号的八进制串**——于是 handoff 整份**静默不在覆盖集里**：同一套正则、
+同一个仓库，两遍跑出来的新增行数分别是 **92 与 115**，而两遍都报 `0/0/0`。**「三形状全 0」在两遍
+上都成立，其中一遍压根没看过那 23 行**。改法是 `git -c core.quotepath=off status --porcelain`
+（判据：两遍的行数差 == 被漏掉那件的 diff 长度，不为零即为漏），并把「覆盖集」本身当成要现量的
+东西——**归零数得先证扫到了谁，再证它没命中**（规矩 25 那句「复扫判据必须同时跑三种形状」之前
+还隐含一条：先证形状扫到了全集）。
+
+**门禁与复扫（续）**：`ruff check src tests` All checks passed；
+`uv run pytest tests/test_api_qa_sessions_mysql.py -q` 仍 **1 skipped**（改动是注释 + 期望集，
+离线照旧读不到）；规矩 25 三形状复扫本续段与 handoff 新增行 → `.py:NN` / `.md:NN` / 裸 `:NNN`
+**全 0**，正对照：同管道打在 handoff 新增行上 `RUN_INTEGRATION` 命中 1 处、打在台账本批新增行上
+`passed` 命中 11 处，非空扫。
+
+**仍未收口（本续段自带）**：① `main` 上的真库档绿——只在 PR ref 上取到，合并前不成立；
+② `::add-mask::` 是否真挡住，要等**改动之后**那一通的 job 日志才量得到；
+③ ci.yml 零闸读（上面那条 grep 判据），所以第 ④ 格那一族的修复靠 review 不靠门禁；
+④ 追加五格与本轮正文同批入库，**两侧共用同一认证身份**这件事本身是一条未裁的交付风险
+（谁的读数落在谁的树上，靠台账文字分，git 里分不出来）。
