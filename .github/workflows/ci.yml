@@ -283,6 +283,11 @@ jobs:
       - name: 起一次性 MySQL 8.4（口令现生成，不落仓）
         run: |
           pw=$(python3 -c "import secrets; print(secrets.token_hex(16))")
+          # 口令现生成不等于日志里看不见它：后续步骤的 env 快照会把它整行打出来，而 Actions 日志在
+          # 公开仓上持久可查（2026-12-23 格 32 追加 ④ 现量）。上面那段注释盖的是「仓内不出现字面值」，
+          # 从来没有盖日志——这一行才是盖日志的那一道。值本身跑完即弃、无可登录的远端库，故影响近零，
+          # 但形状是漏的：凡「运行时生成密钥 + 步骤级 env 快照」这一族，日志就是第二条出口。
+          echo "::add-mask::${pw}"
           echo "MYSQL_PASSWORD=${pw}" >> "$GITHUB_ENV"
           docker run -d --name ci-mysql \
             -e MYSQL_ROOT_PASSWORD="${pw}" \
