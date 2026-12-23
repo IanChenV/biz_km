@@ -32,6 +32,7 @@ import openai
 import pytest
 from langchain_core.messages import AIMessage
 
+import kb.tools.agent_run_integrity as integrity
 import kb.tools.agent_stub_world as world_module
 import kb.tools.launch_env as launch_env
 import kb.tools.probe_agent_tasks as probe
@@ -849,11 +850,12 @@ def test_the_arm_split_counts_pass_only_and_catches_unpaired() -> None:
     且这一枚直接落在 §9 第四条要交出的那张表上。所以分格用 `PASS`，
     而 `unjudgable` 落进「两臂都没过」并在题号上可见。
 
-    第二格（`unpaired`）是防「一臂崩了就少一行」：`collect` 今天仍是单题异常中断整跑
-    （在册未收口），所以两臂题数不等是**可能**的。把缺的那一侧当成「没通过」，
-    等于把量具的断裂记在链的分数上。
+    第二格（`unpaired`）是防「一臂少跑一行」：2026-12-23 格 34 起 `collect` 单题隔离而不是
+    中断整跑，所以两臂题数不等从「崩了才出现」变成了**常态形状**——一臂某题未跑成、
+    另一臂那道题跑成了。把缺的那一侧当成「没通过」，等于把量具的断裂记在链的分数上。
+    它同时接进退码（`integrity_problems` 第 ② 问），不再只印一行红话。
     """
-    split = probe.arm_split(
+    split = integrity.arm_split(
         *_pair(
             [
                 ("t-both", TaskVerdict.PASS, TaskVerdict.PASS),
@@ -879,7 +881,7 @@ def test_the_arm_split_counts_pass_only_and_catches_unpaired() -> None:
             (*agent.records, _rec("t-only-agent", TaskVerdict.PASS, GRAPH_ARM)), task_count=2
         ),
     )
-    assert probe.arm_split(orphan, fixed)["unpaired"] == ("t-only-agent",)
+    assert integrity.arm_split(orphan, fixed)["unpaired"] == ("t-only-agent",)
 
 
 def test_the_compare_block_prints_the_split_and_declares_the_value_domain() -> None:
@@ -899,7 +901,7 @@ def test_the_compare_block_prints_the_split_and_declares_the_value_domain() -> N
             ("t-fixed-only", TaskVerdict.MISSING_TOOL, TaskVerdict.PASS),
         ]
     )
-    block = probe.render_compare((agent,), (fixed,))
+    block = integrity.render_compare((agent,), (fixed,))
     assert "只 agent 过 0" in block, block
     assert "只固定过 1" in block, block
     assert "t-fixed-only" in block, "非对称那两格必须点到题号，只报数就没法逐题复核"

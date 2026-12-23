@@ -72,9 +72,8 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 
 from kb.core.config import Settings
 from kb.evaluation.agent_metrics import (
@@ -100,6 +99,14 @@ from kb.llm.wiring import (
     decision_chat_spec_from_profile,
     timeout_policy_from_settings,
 )
+
+# 对照打印与完整性那一族搬进 `agent_run_integrity.py`（2026-12-23 格 34）；这里是自用 import，
+# **不再从本件公开导出**——名字留在 `__all__` 里会让下一位以为分格算法还住这件。
+from kb.tools.agent_run_integrity import (
+    integrity_problems,
+    render_compare,
+    render_holes,
+)
 from kb.tools.agent_stub_world import (
     FAULT_BY_TASK,
     POLICY_TIERS,
@@ -115,15 +122,14 @@ from kb.tools.agent_stub_world import (
 from kb.tools.launch_env import import_injected_keys
 
 __all__ = [
-    "ARM_SPLIT_KEYS",
     "EXPECTED_INJECTED_CODES",
     "PASSING_VERDICTS",
     "TIER_ORDER",
     "TOOL_ONLY_VERDICTS",
     "FixedResult",
     "TierResult",
+    "UnmeasuredTask",
     "UpstreamClients",
-    "arm_split",
     "baseline_verdict",
     "build_parser",
     "check_discrimination",
@@ -137,7 +143,6 @@ __all__ = [
     "main",
     "records_as_rows",
     "render_census",
-    "render_compare",
     "render_metrics",
     "render_problems",
     "render_rows",
@@ -212,14 +217,49 @@ def upstream_clients(settings: Settings) -> UpstreamClients:
 
 
 @dataclass(frozen=True)
+class UnmeasuredTask:
+    """一道**没跑成**的题：上游那一跳抛了 `ModelCallError`，于是这一格压根没有判定。
+
+    它不是第六枚 `TaskVerdict`，也不是 `UNJUDGABLE` 的别名——`UNJUDGABLE` 说的是「我方没有
+    那条载体」（四条追问题落在那儿），而这里说的是「这一题没读到」。两者并进一格会让
+    「缺出口」与「缺读数」共用一个数（规矩 10），而它们的处置完全相反：前者要补生产通路，
+    后者要看 `kind` 决定重跑还是查账号。所以它住在报表**之外**：不进 `verdict_counts`、
+    不进 `failures()`、不进分母，只以 `render_holes` 那一行申报。
+
+    字段取 `ModelCallError` 上那三枚（`kind` / `model` / `attempt`）而不是异常原文：
+    原文里可能带账号与来源 IP（`kb-upstream-probe` 第 4 条），而 `kind` 才是分派依据。
+    """
+
+    key: str
+    kind: str
+    model: str
+    attempt: int
+
+    @classmethod
+    def of(cls, key: str, error: ModelCallError) -> UnmeasuredTask:
+        """从异常造一枚洞；`kind is None`（被熔断挡住，一次都没发出去）另有其名。"""
+        return cls(
+            key=key,
+            kind=error.kind.value if error.kind is not None else "blocked",
+            model=error.model,
+            attempt=error.attempt,
+        )
+
+    def as_row(self) -> dict[str, object]:
+        return {"key": self.key, "kind": self.kind, "model": self.model, "attempt": self.attempt}
+
+
+@dataclass(frozen=True)
 class TierResult:
-    """一档跑完 20 题的产物：逐题账 + 折出来的四指标表（臂恒为 `agent`）。"""
+    """一档的产物：跑成那些题的逐题账 + 折出来的四指标表（臂恒为 `agent`）+ 未跑成名单。"""
 
     tier: str
     records: tuple[TaskRecord, ...]
     report: TaskReport
+    unmeasured: tuple[UnmeasuredTask, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "unmeasured", tuple(self.unmeasured))
         object.__setattr__(self, "records", tuple(self.records))
         if self.tier not in TIER_CHOICES:
             raise ValueError(f"未知桩档 {self.tier!r}，现量名单：{sorted(TIER_CHOICES)}")
@@ -298,11 +338,30 @@ def collect(
         # 反向那半仍由 `_task_runner` 拦：它不许任何人把客户端递给桩档，这里只是**不递**。
         runner = _task_runner(tier, clients if tier == UPSTREAM_TIER else None)
         records: list[TaskRecord] = []
+        holes: list[UnmeasuredTask] = []
+        first_error: ModelCallError | None = None
         for _ in range(repeat):
             for task in tasks:
-                records.append(runner(task, world, settings))
-        report = suite_metrics(records, task_count=len(tasks))
-        results.append(TierResult(tier, tuple(records), report))
+                try:
+                    records.append(runner(task, world, settings))
+                except ModelCallError as exc:
+                    # 分派表（格 31 §8 ③ 要求的前置，2026-12-23 格 34 落地）：只有
+                    # `ModelCallError` = 「上游那一跳没跑成」→ 记一枚洞并继续；其余异常是
+                    # 量具自己坏了，**不在这里 catch**，照旧逃到 traceback。
+                    holes.append(UnmeasuredTask.of(task.key, exc))
+                    if first_error is None:
+                        first_error = exc
+        if not records:
+            # 一档全灭 ≠ 一档有洞：那一跑压根没有读数，重抛保住 `main` 那条「退 2 且不印表」的形状。
+            # 既有锚：test_an_upstream_failure_exits_two_instead_of_printing_half_a_table
+            if first_error is not None:
+                raise first_error
+            raise RuntimeError(f"{tier} 一档零条账目而一枚异常都没有：量具自己坏了")
+        # 分母按**跑成的题数**给，不按 `len(tasks)`：后者会把「没量到」记进「没通过」，
+        # 于是洞越深完成率越低，而那两件事按规矩 10 不许互相顶替。
+        ran = len({record.key for record in records})
+        report = suite_metrics(records, task_count=ran)
+        results.append(TierResult(tier, tuple(records), report, tuple(holes)))
     return tuple(results)
 
 
@@ -319,9 +378,11 @@ class FixedResult:
     label: str
     records: tuple[TaskRecord, ...]
     report: TaskReport
+    unmeasured: tuple[UnmeasuredTask, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "records", tuple(self.records))
+        object.__setattr__(self, "unmeasured", tuple(self.unmeasured))
         if not self.records:
             raise ValueError(f"{self.label} 一档零条账目：空表的 0.0 读起来像「全错」")
 
@@ -365,17 +426,33 @@ def collect_fixed(
     results: list[FixedResult] = []
     for tier in tiers:
         records: list[TaskRecord] = []
+        holes: list[UnmeasuredTask] = []
+        first_error: ModelCallError | None = None
+        label = f"fixed/{tier}"
         for task in tasks:
             if tier == UPSTREAM_TIER:
+                # 这一抛**刻意在 try 之外**：它说的是「旗标/配置坏了」，不是「上游那一跳没跑成」，
+                # 记成一枚洞会把「没递客户端」洗成「那一题运气不好」。
                 if clients is None:
                     raise RuntimeError(f"{tier} 档的对照臂没有拿到真客户端")
                 chat: ChatClient = clients.chat
             else:
                 chat = StubModel(briefer=POLICY_TIERS[tier], task=task)
-            records.append(run_fixed_task(task, world, settings, chat=chat)[0])
-        report = suite_metrics(records, task_count=len(tasks))
-        label = f"fixed/{tier}"
-        results.append(FixedResult(label, tuple(records), report))
+            try:
+                records.append(run_fixed_task(task, world, settings, chat=chat)[0])
+            except ModelCallError as exc:
+                # 与 agent 臂**同一张分派表**：单侧隔离会把一次中断放大成整列 `unpaired`
+                # （两臂题数不等被读成「这些题两臂不可比」而不是「一臂断了」）。
+                holes.append(UnmeasuredTask.of(task.key, exc))
+                if first_error is None:
+                    first_error = exc
+        if not records:
+            if first_error is not None:
+                raise first_error
+            raise RuntimeError(f"{label} 一档零条账目而一枚异常都没有：量具自己坏了")
+        ran = len({record.key for record in records})
+        report = suite_metrics(records, task_count=ran)
+        results.append(FixedResult(label, tuple(records), report, tuple(holes)))
     return tuple(results)
 
 
@@ -642,6 +719,9 @@ def _row_of(result: TierResult | FixedResult) -> dict[str, object]:
     row["verdict_counts"] = result.verdict_counts()
     row["failures"] = sorted(record.key for record in result.failures())
     row["records"] = [_record_row(record) for record in result.records]
+    # 洞进 JSON 而不是只进 stdout：2026-12-23 那通报废的 n=1 落盘件正是「读了 JSON 以为
+    # 跑完了 20 题」，而 `task_count` 在 `as_row()` 里已经是跑成的题数，两枚一起才闭合。
+    row["unmeasured"] = [hole.as_row() for hole in result.unmeasured]
     return row
 
 
@@ -944,6 +1024,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     problems = list(baseline_verdict(results))
     problems.extend(fixed_problems(fixed))
+    # 第三族（2026-12-23 格 34）：这一跑本身成不成立。它与四问**共退 1 而各自点名**——
+    # 并成一族会让「没量到」与「量到但不达标」共用一条红话，而修法一个在网络一个在任务集。
+    problems.extend(integrity_problems(results, fixed))
     anchor = tree_anchor()
     narrow = keys is not None
 
@@ -981,145 +1064,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     for result in results:
         sys.stdout.write(f"[agent/{result.tier}] 判定分布 {result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(result.report) + "\n")
-        sys.stdout.write(render_rows(result) + "\n\n")
+        sys.stdout.write(render_rows(result) + "\n")
+        sys.stdout.write(render_holes(result) + "\n\n" if result.unmeasured else "\n")
     for fixed_result in fixed:
         sys.stdout.write(f"[{fixed_result.label}] 判定分布 {fixed_result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(fixed_result.report) + "\n")
-        sys.stdout.write(render_rows(fixed_result) + "\n\n")
+        sys.stdout.write(render_rows(fixed_result) + "\n")
+        sys.stdout.write(render_holes(fixed_result) + "\n\n" if fixed_result.unmeasured else "\n")
     if fixed:
         sys.stdout.write(render_compare(results, fixed) + "\n\n")
     sys.stdout.write("VERDICT\n")
     sys.stdout.write(render_problems(problems) + "\n")
     return _exit_code(problems, narrow)
 
-
-#: 逐题分格的名字（任务书 §9 第四条「该走哪条」的**观测**出口就是这五格）。
-#: 写成元组而不是就地拼字符串：`fixed_problems` 要按枚数问「这五格齐不齐」，
-#: 而抄表的人需要一个稳定的键名去 diff 两通。
-ARM_SPLIT_KEYS: tuple[str, ...] = ("agent_only", "both", "fixed_only", "neither", "unpaired")
-
-
-def arm_split(agent_result: TierResult, fixed_result: FixedResult) -> Mapping[str, tuple[str, ...]]:
-    """把两臂**同一批题**的判定折成五格；每格交回题号而不是只交回数。
-
-    为什么这一格要由量具自己算而不是抄在台账里一段话：§9 第四条要的是「该走哪条」的
-    **观测数据**，而观测要能被别人复算。只有 aggregate（`0.3889 → 0.8125`）的那张表
-    答不了这一问——差额落在哪些题上、两臂各自的判定是什么，逐行去看又会退化成心算
-    （本函数的存在理由与 `render_compare` 的 docstring 同一句：别让人在两张表之间心算）。
-
-    **「过」取 `TaskVerdict.PASS`，不是 `PASSING_VERDICTS`**——后者是「不扣分」的集合
-    （含 `UNJUDGABLE`，它的含义是「我方没有那条载体」）。拿它算「两臂都过」会把
-    「四条追问题两边都判不了」读成「两条链都答对了」，那是规矩 10 的又一枚载体，
-    而且恰好落在这一张要交给别人抄的表上。
-
-    `unpaired` 那一格不可省：`collect` 今天仍是单题异常中断整跑（在册未收口，
-    台账格 31 §8），两臂题数不等是**可能**的形状。把「另一臂没跑出这题」并进
-    `neither`，等于把量具的断裂记进链的分数。
-    """
-    agent = {record.key: record.verdict for record in agent_result.records}
-    fixed = {record.key: record.verdict for record in fixed_result.records}
-    buckets: dict[str, list[str]] = {name: [] for name in ARM_SPLIT_KEYS}
-    for key in sorted(set(agent) | set(fixed)):
-        if key not in agent or key not in fixed:
-            buckets["unpaired"].append(key)
-            continue
-        agent_passed = agent[key] is TaskVerdict.PASS
-        fixed_passed = fixed[key] is TaskVerdict.PASS
-        name = (
-            "both"
-            if agent_passed and fixed_passed
-            else "agent_only"
-            if agent_passed
-            else "fixed_only"
-            if fixed_passed
-            else "neither"
-        )
-        buckets[name].append(key)
-    return MappingProxyType({name: tuple(keys) for name, keys in buckets.items()})
-
-
-def _render_split(agent_result: TierResult, fixed_result: FixedResult, tier: str) -> list[str]:
-    """一档的逐题分格。三行，后两行**只为非对称那两格**印题号与对臂判定。
-
-    题号必须带上：这张表的用途是让「该走哪条」有观测数据，而观测若只有
-    「只固定过 6」，下一位要么重跑要么回去心算两张分表——`arm_split` 就是为了
-    省掉那次心算才存在。对臂判定一并印，因为**那 6 题在 agent 侧全是同一档**
-    （2026-12-23 真上游那通实测全是 `missing_tool`），而「固定臂的 pass 不判工具」
-    这件事只有把两格并排印在题号旁边才看得出来。
-    """
-    split = arm_split(agent_result, fixed_result)
-    lines = [
-        "  逐题："
-        + " · ".join(
-            f"{label} {len(split[name])}"
-            for label, name in (
-                ("只 agent 过", "agent_only"),
-                ("两臂都过", "both"),
-                ("只固定过", "fixed_only"),
-                ("两臂都没过", "neither"),
-                ("不可比", "unpaired"),
-            )
-        )
-    ]
-    for label, name, other in (
-        ("只 agent 过", "agent_only", fixed_result.records),
-        ("只固定过", "fixed_only", agent_result.records),
-    ):
-        keys = split[name]
-        if not keys:
-            continue
-        verdicts = {record.key: record.verdict.value for record in other}
-        lines.append(
-            f"  {tier}·{label}：" + " ".join(f"{key}(对臂={verdicts[key]})" for key in keys)
-        )
-    if split["unpaired"]:
-        # 与「两臂都没过」不许互相顶替（`arm_split` 的 docstring 记了理由）：
-        # 这里少的那一侧压根没跑出这题，是量具/中断的形状，不是链的分数。
-        lines.append(
-            f"  {tier}·不可比 {len(split['unpaired'])} 题（只有一臂跑出）："
-            + " ".join(split["unpaired"])
-            + "——这不是失败也不是通过，先看另一臂是不是中断了"
-        )
-    return lines
-
-
-def render_compare(
-    agent_results: Sequence[TierResult], fixed_results: Sequence[FixedResult]
-) -> str:
-    """两臂同题的差额行——这张表的**唯一**一句跨臂结论就在这里，别去两张表里心算。
-
-    只比「完成率（/可判 与 /全题）」与成本两列：那是两臂同定义的维度。工具与跳数**不在这里**，
-    它们在固定臂上是 NA（`fixed_problems` 第 ① 问就是判它有没有被填成数）。
-    每行同时印**两臂各自的题数分母**，因为窄集时两臂跑的是同一组题而 `task_count` 各自算。
-    """
-    lines = ["同题对照（差额只在这几句里，两张分表各自读）："]
-    by_label = {f"agent/{result.tier}": result for result in agent_results}
-    for fixed in fixed_results:
-        tier = fixed.label.removeprefix("fixed/")
-        agent = by_label.get(f"agent/{tier}")
-        if agent is None:
-            lines.append(f"  {fixed.label}：没有同档的 agent 臂可对照（{tier} 档未跑）")
-            continue
-        left, right = agent.report, fixed.report
-        lines.append(
-            f"  档 {tier}：完成率 /可判 {left.passed_over_judgable} → {right.passed_over_judgable}"
-            f"，/全题 {left.passed_over_all} → {right.passed_over_all}"
-            f"（agent {left.passed}/{left.task_count} vs 固定 {right.passed}/{right.task_count}）；"
-            f"token 均值 {left.mean_tokens_total} → {right.mean_tokens_total}"
-            f"，秒中位 {left.median_latency_ms} → {right.median_latency_ms}"
-        )
-        lines.extend(_render_split(agent, fixed, tier))
-    lines.append(
-        "  读法四句：① 固定臂没有工具面，工具与跳数两族在它那里是「不适用」而不是 0；"
-        "② 两臂各自的 `unjudgable` 来自不同缺口感（图缺「回人追问」的出口，固定链缺流中断的判法）；"
-        "③ 注入族那三道在固定臂上**恒**落 wrong_outcome（那条链没有工具可挂），"
-        "它压低的是固定臂的完成率而不是它的表现——别把差额直接写成「agent 提升 X 个百分点」；"
-        "④ 反向也成立且更要紧：`fixed_verdict` 的 `pass` **不判答案内容也不判工具**，"
-        "值域是 3 档而 agent 臂是 5 档，于是「只固定过」那几题在 agent 侧**既可能是漏调"
-        "也可能是越权**（上面逐题行按题号点明了是哪一档）——两种都不构成"
-        "「固定管线答得更好」，要答那一问还缺一枚**内容判据**（今天零载体）"
-    )
-    return "\n".join(lines)
 
 
 def _exit_code(problems: Sequence[str], narrow: bool) -> int:
