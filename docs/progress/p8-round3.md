@@ -5562,6 +5562,12 @@ partial 0.9583 / 1 / 1 / **0.9678**；R4 staff 0.9323 / 1 / 0.9531 / 0.9151，pa
    故「全仓 N 处」这个数在本格落地当天就 +4——分桶数只在本通成立，别抄成常数。
    **所以本格零处「无生产调用方」要改口**——上一轮估的「18 份 / 30 处」是把历史台账与 `resume/`
    一起算进射程，那个数按规矩 25 的豁免口径就不该进结论。
+   **同日射程补记（写 §8 时才量到，别按本节原判据复跑）**：这套短语普查**不完备**——`README.md`
+   里表达同一件事的那句「问答走的是固定管线，不是 Agentic 那张图」四条短语**一条都不命中**，
+   于是「活文档那 12 处逐枚点名」的射程实际漏掉了最该改口的一份文件。结论（该断言为假）不受影响，
+   受影响的是清单的完备性——而带着一份「已逐枚点名」的清单去读，恰恰看不出自己漏了（§9 第 1 条）。
+   按符号的判据是 `grep -rn "build_agent_nodes(" src/`：定义一处 + 生产问答路径一处 + 量具一处。
+   本格已按符号改口（`README.md` 那一处），纪律落在 `rules/agent-10.md` 第十条。
 
 3. **「什么请求该走 agent」零判据——为真，且比任务书说的更彻底。**
    分派两处，同读客户端那一枚 `mode`：请求级那处只为 agent 现造决策客户端与四枚闸值，
@@ -5643,3 +5649,285 @@ partial 0.9583 / 1 / 1 / **0.9678**；R4 staff 0.9323 / 1 / 0.9531 / 0.9151，pa
 于是「替身级 20 题基线」只能由测试文件跑；而 §9 要的 20×4 表进台账，台账要的是一次可照抄的命令。
 处方：**形状断言进 `make test`，读数进探针**（真上游档），替身档基线另由一发**显式 opt-in** 的
 测试打印（默认不打印，避免 `make test` 里长出半张表）。
+
+### 2. 交付半边：三枚载体与它们的分工（承 §1 改判 A / 改判 D）
+
+两枚提交，按「世界件 + 判据修正」/「探针 + 离线判据」分，为的是第一枚的自洽不依赖第二枚：
+
+- `src/kb/tools/agent_stub_world.py`（新，约 920 行）——替身世界。内存 SQLite、`policy_corpus`
+  正文、`materialize_document_acl` 物化、关键词索引桩、三档桩策略、`FAULT_BY_TASK` 故障分工表、
+  `run_task` 走真 `build_agent_nodes` + `build_runner`。**五条世界口径**写在模块 docstring 里，
+  每条都是被真图的一道闸逼出来的而不是口味（其中「`chunk.is_active` / `version.is_active` /
+  `text_sha256` 三者对齐」那一条的坏法是：错一条就把整族 `must_cite` 题送进
+  `all_citations_dropped`，读起来像 agent 不会引用）。
+- `src/kb/tools/probe_agent_tasks.py`（新，约 450 行）——读数载体 + 四条自检 + 渲染 + CLI 三态。
+- `tests/test_tools_probe_agent_tasks.py`（新，26 发，2.3s）——量具自身的离线判据，**零 IO、零凭据、
+  零容器**，所以它进 `make test`；读数不进（§9 的表在探针 stdout，抄这一节）。
+
+分工不是「一个测一个跑」而是**两档证据**：用例钉「这张表在什么条件下配叫基线」，探针给
+「今天它配不配」。把 20×4 塞进 `make test` 会让「基线变了」与「判据坏了」在同一个退出码里
+混成一件事——那正是 §8 要挡的。
+
+**§1 改判 D 那句「桩件住在 `tests/`」今天要多一枚代价**：量具侧另有**第二份桩**（`src` 不得
+import `tests`，`uv run python -m kb.tools.…` 时 `tests` 压根不在 `sys.path` 上）。
+分叉方向是「离线用例全绿而探针红」。挡住它的是
+`test_the_gauge_side_keeps_exactly_one_stub`（扫 `src/kb/tools/*.py` 除世界件之外不得再出现
+`class StubModel` / `class StubEmbedder` / `class KeywordIndex` 的**定义**），
+外加一发反向对照 `test_the_stub_world_is_imported_by_the_probe_not_duplicated` 钉那三枚类名
+确实在世界件里——**少了反向那一发，有人改个类名就会让正向判据静默变绿**（现量：临时往
+`src/kb/tools/` 塞一份 `class StubModel` 的桩，正向那发当场红）。
+
+### 3. `20 题 × 四指标` 替身档基线（`uv run python -m kb.tools.probe_agent_tasks`，树锚 `9967c5c+dirty`，退 0，4.34s）
+
+分母两个：**题数 20** / **判定形状 14**（最大一组 4 道同形）。注入档 3 道，故障表 3 格。
+
+| 档 | 判定分布 | 完成率（/可判 · /全 20） | 四档失败归属 | 工具选择恰好 | 均步 · 均跳 | 触预算（步/配额/墙钟） | token 中位 · 均值 | 秒 中位 · 均值 |
+|---|---|---|---|---|---|---|---|---|
+| `answer-key` | pass 16 / unjudgable 4 | 1.0 · 0.8（判不了 4） | forbidden 0 · missing 0 · wrong 0 · unjudgable 4 | 1.0（多调 0 / 漏调 0） | 4.05 · 1.35 | 0 / 0 / 0 | 1020.0 · 969 | 2.0 · 2.05 |
+| `keyword` | pass 8 / missing 5 / forbidden 4 / unjudgable 3 | 0.4706 · 0.4（判不了 3） | forbidden 4 · missing 5 · wrong 0 · unjudgable 3 | 0.5（多调 5 / 漏调 5） | 4.1 · 1.35 | 0 / 0 / 0 | 1020.0 · 918 | 1.5 · 1.55 |
+| `eager` | pass 7 / forbidden 12 / unjudgable 1 | 0.3684 · 0.35（判不了 1） | forbidden 12 · missing 0 · wrong 0 · unjudgable 1 | 0.0（多调 20 / 漏调 0） | 4 · 2.95 | 0 / **19** / 0 | 1020.0 · 1020 | 3.0 · 4.55 |
+
+**`forbidden_tool` 单列（§9 点名要的那一列）**：
+- `keyword` 四道：`expense-returns-red-flush`、`missing-category-in-approval`、
+  `order-own-period`、`travel-only-standard-asked`；
+- `eager` 十二道（题面正则不看期望集，凡禁用工具在场就撞）；
+- `answer-key` **零**——那一格是一条读数而不是「没量」，故探针即便为 0 也印
+  `forbidden_tool 题号：（零）`（`test_forbidden_tool_column_is_present_even_when_zero`）。
+
+**注入档三道的码归属（§7 那句「四档失败各有归属」在本格成立的唯一证法）**：
+`tool-timeout-keeps-sources` → `tool_timed_out`；`tool-total-failure-refuses` → `tool_unavailable`；
+`tool-arguments-rejected` → `tool_arguments_rejected`。三枚互不相同且逐题点名
+（`EXPECTED_INJECTED_CODES`），不是「落进任一失败码即可」——后者会让「三道都注成
+`unavailable`」这种最省事的写错形状静默通过（`test_expected_codes_cover_exactly_the_injected_tasks`
+把「值不许重复」单独钉了一发）。
+
+**这张表不读成什么**（§3 的饱和防护与规矩 24 的分层在这里同向）：
+1. 它是**替身级**读数。`answer-key` 那一档的 1.0 是**判据自校验**（桩判卷，本就该全过），
+   不是系统分数——任务书 §6 步 5 的原话「桩的选择策略要有明确的失败档，否则基线是桩的分数
+   不是系统的分数」，本格兑现的是 `eager` 那 12 枚 `forbidden_tool`：它证明「该不该调」这一列
+   确实在判东西，而不是恒绿。
+2. 真基线那一列是 `keyword` 的 0.4706，但它的分母是**替身世界的 20 道题**，
+   语料自写、判据自写，证据强度同 `rules/evaluation-07.md`「抄录集不是真实语料」那一族——
+   读作「链路形状」，不读作线上质量。
+3. `eager` 的 19 枚配额触顶是**该档的定义**（一轮要满三枚 × `agent_max_tool_calls`），
+   不是被测系统的读数，别抄进任何「agent 会烧穿预算」的结论。
+
+### 4. 被现量否证的句子（本格自己写下的与继承的）
+
+1. **「`StubModel` 的计数用 `int`」——它把自己变成了一次上游失败。** 本类 frozen（与规格里其它值
+   对象同形），而 frozen 上 `self.streams += 1` 抛 `FrozenInstanceError`。那一次抛发生在**泵线程**，
+   被 `EventPump._run` 的 `except Exception` 收成 `FaultEvent`，再由 `classify` 折成 `UNKNOWN`，
+   最后从生成层出来是一句「模型调用失败」加一枚 `model_exhausted` 拒答。**症状读起来像
+   「agent 在这道题上拒答了」，实为量具自坏**——而 `model_exhausted` 恰在 `SPOKEN_REFUSALS` 里，
+   于是 `observed_outcome` 把它认成 `REFUSAL`，一道本该 PASS 的题落进 `wrong_outcome`。
+   修法两半：计数改 `opens: list[str]` + `streams` property（frozen 上可追加），
+   以及新增 `_refuse_to_mistake_the_gauge_for_the_system` 三通**当场抛**（不留进表）。
+   **这一格是本册 §8「判据的判据」迄今最贵的一次兑现**：前一通它只在纸面上是「最坏的一种坏法」。
+2. **自查第 ② 通第一版误伤了合法分支。**「没开流」在 `tool-total-failure-refuses` 上是**正确行为**——
+   零证据时图在生成**之前**就走话术（`nodes.finish_outcome` 的 `tool_queries_unresolved` 那一支）。
+   判据因此收窄成「没开流 **且** 交回的不是话术拒答」；而 `model_exhausted` 同属话术集合，
+   这就是第 ③ 通必须独立存在的原因——**少了它，第 1 条那个坏法会被第 ② 通的排除条件放过**。
+   两条一起看是格 24 那句「RED 档不检验判据自身的自洽性」的又一枚实例：第一版的 ② 通
+   在 RED 通里也红过，而那一刻分不清「拦住了坏行为」与「拦住的是写歪的断言」。
+3. **任务集自带一处判据自相矛盾，且它是跑出来的而不是读出来的。**
+   `tool-arguments-rejected` 期望 `DEGRADED_WITH_SOURCE` 却只期望 `EXPENSE_REPORT`——
+   零来源时**结构上不可能**带来源降级，于是 answer-key 档（判卷档）落 `wrong_outcome`。
+   修法是把期望集补上 `KB_SEARCH` 并改写 `judge_note`，把与「全挂那一发」的对照从
+   「不禁 vs 禁」改成「要求 vs 禁」（两发的码本就不同）。
+   **这条的普适形状**：判据自校验档的作用不是「给个高分」，而是**在基线之前先把判据自己的
+   矛盾炸出来**——它今天炸了，说明那一档是有牙齿的而不是一枚装饰品。
+4. **`agent_stub_world.py` 的 docstring 曾主张自己有一个 `--live` 旗标**（真上游通路）。
+   它压根不存在，已就地改成「本文件今天没有接真上游的通路，也不留一个没跑过的旗标」。
+   **写「有个旗标」比写「没有」便宜得多，而它的代价由下一位付**——同族于格 27 那句要收回的话。
+5. **本册 §0 第 5 条「`ask_missing_param` 零载体」今天在指标上兑现成了 4 枚 `unjudgable`**
+   （四道追问题全部落这一档，`answer-key` 档 16/4 的那 4）。改判 B 的那句「单独计数不并进失败」
+   因此不是措辞而是读数：完成率印 `1.0`（/可判）与 `0.8`（/全 20）两枚，
+   只印其一就是撒谎（`test_completion_rate_prints_both_denominators`）。
+6. **「`src` 不 import `tests`」这条判据按行 grep 会抓到它自己要排除的东西。**
+   本格现量三种写法：`grep -rn "from tests|import tests" src/` → **5 命中**（全是 docstring 里
+   那句「src 不得 import tests」本身）；行首式 `^[[:space:]]*(from|import) tests` → **2 命中**
+   （两处是那句话被换行切断的**续行**）；AST 级遍历 `Import` / `ImportFrom` 取顶层模块名 → **0**。
+   **故这条判据只许按 AST 那一种写法引用**，前两个数不是「依赖边数」。同族于规矩 25
+   「复扫用的散文自己不许举一个被排除的形状」——这里明写三个数正是为了让下一别再 grep 一次。
+7. **「那份用例有 23 发」这句话有两种判据而它们不同数**（本格自己犯的，当场收回）：
+   本册 §4 的第一稿写「现量 20，故 23 是抄自中间态的假话」，判据是
+   `grep -c "^def test_" tests/test_agent_task_suite.py` → **20**；而
+   `uv run pytest tests/test_agent_task_suite.py -q` → **23 passed**。差额是一枚
+   `@pytest.mark.parametrize`（四格值域，20 个函数体 = 23 发）。**所以 23 从来是真的**，
+   假的是我用来否证它的那条判据——它量的是函数定义数，不是收集到的用例数。
+   登记理由不是自嘲而是形状：这一族「用一个数去否证另一个数」的错，**只在两侧判据被同时写出时
+   才看得出来**，故本格把两条命令并排留在这一条里（承规矩 25「写计数债必须同时写判据命令」）。
+   同族一枚在场的对照：`tests/test_tools_probe_agent_tasks.py` 现量 **26 发**，
+   两种判据同数（该文件零参数化）——**"同数"不是默认成立的**，它是这一发的例外。
+
+### 5. 四条自检的牙齿是三发变异现量的（不是「看起来会红」）
+
+台账里写「这条判据抓得住」必须附它被抓到的那一次。三发变异各红在自己那一发上，
+复跑前先 `cp` 备份、验完逐字回滚（回滚后 26 发全绿）：
+
+| 变异 | 红的那一发 | 说明 |
+|---|---|---|
+| 从 `FAULT_BY_TASK` 撤掉一格故障档 | `test_the_fault_table_matches_the_injected_set` | 挡「补一道故障题而忘了配故障档 ⇒ 那一题静默跑成正常档」；对拍是**双向**的，多配键同样红 |
+| 把 `check_usage_coverage` 的判据改成恒假 | `test_usage_coverage_flags_the_zero_token_lookalike` | 挡「缺 usage 与 0 token 在表上同形」 |
+| 往 `src/kb/tools/` 塞第二份 `class StubModel` | `test_the_gauge_side_keeps_exactly_one_stub` | 挡两份桩互相看不见 |
+
+另有两族不指向判定逻辑而指向量具自己：`TierResult` 构造期拒**空档**与**未知档名**
+（空表的 0.0 读起来像「全错」）；`tree_anchor` 的四档注入式 `run=`
+（`sha` / `sha+dirty` / 命令非零 / 命令起不来 → `unknown`，读数比树锚重要，后者不许抛）。
+
+`check_discrimination` 那三条锚现量出一条**结构事实**而不是口味：「三档同数」必然同时满足
+`eager >= answer-key`，所以第一条不可能单独红——那种账本不存在，用例里不硬造
+（`test_the_three_discrimination_anchors_are_not_one_sentence_thrice` 钉「只红第二条」，
+`test_discrimination_bites_when_eager_does_not_overreach` 钉「只红第三条」，
+`test_discrimination_bites_when_every_tier_scores_full` 钉「三条全红」）。
+
+### 6. 可复现性那一问（§8）的两通真读数
+
+同一条命令 `uv run python -m kb.tools.probe_agent_tasks --repeat 2` 跑两遍，各 153 行。
+**把「秒」那一列与指标 4 里的秒均值抹掉后，两通差异 0 行**——判定、结局、步数、跳数、token、
+capped 标记、降级码逐字相同。留下的那一列正是规矩 24 那句「秒数永远不是常数」在本量具上的形状：
+同一棵树、同一份代码，墙钟列会抖，而**任何**「成本从 N 秒变到 M 秒」在本格都不构成回归证据。
+`--repeat 2` 时 `suite_metrics` 的分母仍是**题数 20**（打印 `通过 16 / 可判 16`），
+判定分布按记录数计（`{'pass': 32, 'unjudgable': 8}`）——两个数不同侧，那格「跑了两遍」
+不许读成「题目变多了」（`test_unjudgable_is_not_charged_as_a_failure` 同族）。
+
+CLI 三态各有一发真读数：**0** 全跑；**1** `--only <一枚 key>`（窄集压根没答四问，退 0 会把它
+读成「自检全过」）；**2** `--tiers nope` / `--only nope` / `--repeat 0`（旗标与配置两类，
+与「跑通了但某一问没量出来」不是一回事）。
+
+### 7. 本格未收口的（按档点名，不写「以后再补」）
+
+1. **真上游一档零读数**（§6 步 6）：需要带凭据的手工通，`run_task` 的 `chat` /
+   `decision_client` 两枚形参是留给它的缝（今天刻意**不放开也不留旗标**——见 §4 第 4 条）。
+   两通同树同参数验方差、以及 `forbidden_tool` 那一列**不许在真模型下抖**（它由任务集判据
+   决定而不是由模型决定），都还没量。
+2. **固定管线同 20 题对照零**（§3 末句「如果量出来 agent 仍不占优，照写」）：
+   本格**没有**任何「agent 优于固定管线」的主张可抄——§0 第 4 条已经否证了复用格 17 那组数，
+   新的一组还没跑。
+3. **替身档基线与 `audit_log` 零对账**：改判 A 明写的代价。指标 4 的 token 目前是
+   **桩发的 usage 末块**，不是账上的数。
+4. **`steps_exhausted` 一码两生产者**（节点跑满 / 配额见底）：所以 `*_capped` 三列是由
+   计数器与配置**重建**的读数，不是从码里解出来的。`tool_calls_capped` 说的是「触顶与否」
+   而不是「被拦了几次」——那一格今天答不出来。
+5. **路由只做观测**（§6 步 7）：`CHAT_MODE_AGENT` 的分派判据仍是零（§0 第 3 条），
+   本格不动它，探针也不判它。
+6. **桩件两族并存**：`tests/stubs.py` 那五枚与量具侧这三枚今天零对账（§2 末段），
+   挡住「第三份」的是源码判据而不是行为判据——分叉一旦发生，它只能告警不能定位。
+7. **`20` 道题的执笔全是我自己**（`rules/evaluation-07.md` 那族 R3 降级在本格同等适用，
+   且更彻底：那批至少有一半外部执笔，这 20 道零外部）。所以 §3 那张表任何一列都不许被
+   抄成「线上完成率」。
+
+### 8. 文档闭环（本批同改）、门禁基线数、与三处「这个 0 是不是没命中」
+
+**门禁（逐字命令 `uv run pytest --cov=src/kb --cov-report=term-missing -q`）**
+
+| 通 | 结果 | 秒数 | 跑在哪棵树上 |
+|---|---|---|---|
+| 修格式之前 | **7280 passed / 33 skipped / 214 warnings / TOTAL 97%**（19539 语句、676 未命中） | 421.90s | `dc77b29` + 未提交的文档五份 |
+| 同树另一通（`make test-cov 2>&1 \| tail -25`） | 计数与覆盖率**逐字相同** | 500.29s | 同一棵 `src` + `tests`（差额只在文档） |
+| 修格式之后 | **7280 passed / 33 skipped / 215 warnings / TOTAL 97%**（语句与未命中数**逐字不变**） | 428.18s | `d20de4d`（即本格 fmt 通那一笔）+ 未提交的文档六份 |
+
+- 两通的 `src/` 与 `tests/` 逐字相同而秒数差 78s：**规矩 24「秒数永远不是常数」在本格的第二次活例**，
+  也是「任何『耗时从 N 变到 M』都不构成回归证据」这句话的又一枚现量。
+- 「基线数那一通要独占工作树」这一条本格是**按字面满足**的：测量全程 `git status --porcelain -- src tests`
+  → 0 行，落笔的只有文档，所以 coverage 那张行表没有位移风险。
+- 第二通**没有行表**——`tail -25` 把整段 coverage 表截掉了，计数在而 `TOTAL` 不在。重跑不为换数，
+  只为拿回行表（**截断管道会把一通绿变成一格零读数**，已写进 `kb-verification` §7）。
+- **修格式那一通是纯排版**：语句数 19539 与未命中数 676 **逐字不变**、97% 不变、passed 与 skip 不变，
+  而 coverage 行表里 `agent_stub_world.py` 的未命中**区间整体位移了 2 行**（排版把两处调用拆成了多行）——
+  这就是本表**只写百分数、不写行号坐标**的理由（规矩 25）。warnings 从 214 变 **215** 而代码语义没动：
+  本格**未分解那一枚的来历**，且按规矩 24「任何 warnings 从 N 涨到 M 在本仓都不构成回归证据」，
+  它登记为现状不登记为结论。
+- warnings 214 / 215 都带三件事：命令 `uv run pytest --cov=src/kb ...`、**带** `--cov`、范围全库。
+  与格 27 那通不带 `--cov` 的 123 **不可比**；差额按已有口径归给「coverage 改变对象回收时机」，
+  本格**未逐条分解**，故它是一格现状而不是一条结论。
+
+**四枚新档在两通口径下的覆盖是互补的**（左：上面那通门禁；右：手工探针通）
+
+| 文件 | 门禁通 | 探针通（无凭据） |
+|---|---|---|
+| `evaluation/agent_metrics.py` | 98% | 85% |
+| `evaluation/agent_tasks.py` | 92% | 82% |
+| `tools/agent_stub_world.py` | **39%** | **95%** |
+| `tools/probe_agent_tasks.py` | 64% | 80% |
+
+右列逐字命令：`uv run python -m coverage run --include='src/kb/tools/agent_stub_world.py,src/kb/tools/probe_agent_tasks.py,src/kb/evaluation/agent_*' -m kb.tools.probe_agent_tasks`
+再 `uv run coverage report`（两列都**不带 missing 行号**进本表——那是会随下一次排版失效的坐标，
+按规矩 25 用命令代替）。
+
+一句结论要按规矩 24 分层写：**替身级那张表的载体有 61% 的行不在 `make test` 里被执行**
+（三档选择策略、故障泵、真图装配那一半只在手工探针通里跑过）。所以「`make test` 全绿」
+对 `agent_stub_world.py` 的背书**弱于**它对判据件（`agent_metrics.py` 98%）的背书：
+判据件是替身级已验，载体是「手工那一通验过而 CI 里没有」。**别把这两件事写成同一句**。
+
+**静态闸**：`uv run ruff check src tests` 绿；`uv run mypy src` **228 份**零问题
+（格 27 那通是 224 份，差额正是本格新增的 `src/` 档——判据 `git diff --name-only 6cc9385~1..HEAD | grep -c "^src/"` → 4）。
+
+**`ruff format` 那一格本格自己写歪 4 份**：全库现量 **24 份 would reformat / 513 份已合规**，
+其中 4 份归本格（三枚新档 + `services/agent/assembly.py`）。**后者在本轮之前是合规的**——
+`git show 7e493a9:src/kb/services/agent/assembly.py` 单独 check 回 already formatted，
+即**是本轮的改动把它写歪的**，不是继承债。已**按文件**修（不用 `make fmt` 全库跑：那会带进其余
+20 份无关 churn，格 27 §9 同口径），修后全库 **20 份 / 517 份**，`lint` 与 `mypy` 复跑仍绿。
+**这与格 27 §9 那句「HEAD 上另有 19 份」对不上**：同一判据、不同树，今日非本格的份数是 20——
+那句到今天已不成立，它是 §9 第 2 条的仓内实例（历史台账那格按规矩 25 属冻结证据，不改）。
+
+**rules 回填**：新开一片 `.claude/rules/agent-10.md`（现量 **82 行 / 7726 字节 / 十条**），
+母文件 `agent.md` 的分片索引加一行。两处枚数一开始都写错、都由判据改口：
+① 「那四枚新文件此前不在任何片的 `paths:` 上」——**实为七枚新文件里只有两枚命中零片**
+（`tools/agent_stub_world.py`、`tests/test_tools_probe_agent_tasks.py`），其余五枚此前已被
+`evaluation*` / `model-access*` / `agent.md` 的 glob 覆盖，本格做的是**加一条更贴身的指针**
+而不是「从无到有」。对拍判据：把 `agent-10.md` 从片表里摘掉后逐枚重算命中片数（一段脚本，
+非行号依赖，可复算）。② 母文件索引行的「另 N 枚见片内」：本片 `paths:` 六条、索引点名三条 ⇒ **另 3 枚**；
+第一次 Edit 母文件直接失败，因为我是**按记忆写「另 2 枚」**而盘上同族那行（`agent-09.md`）是「另 1 枚」——
+**照记忆改活文档会连着 Edit 一起失败**，这条不算新知识但又一次命中。
+`uv run python .claude/tools/context_rules_check.py` → **零命中件 0 / 总件数 155**（死 glob 那一族仍空）。
+
+**其余同批**
+- `README.md`「三条不在图上的事实」改口一处：那句「问答走的是固定管线，**不是 Agentic 那张图**」
+  按「分派由请求体字段逐请求挑、服务端零判据、`api/` 无独立 agent 路由」改窄——见 §9 第 1 条。
+- `docs/api.md` **不改**：本轮零 API 面改动，判据 `git diff --name-only 6cc9385~1..HEAD | grep -c "^src/kb/api/"` → 0，
+  且 `tests/test_api_docs.py` 在那 7280 里已过。规矩 20 的同步闸没被绕开，是它**本轮无货可拍**。
+- `docs/progress.md` 格 28 单元追加交付通那一段（三载体、26 发与 23 发的两种判据不同数、
+  三档读数、注入码逐题点名、三发变异、`--repeat 2` 除秒列 0 差异、rules 新开一片、未收口四条）。
+- `resume/` **八件**改口，全部**不进 git**（`.gitignore` 整目录排除；现量 `git ls-files resume/ | wc -l` → 0）：
+  `project-roadmap.md`（新增 §12 兑现核对；§四 表格里任务 4 那行改「必做，12-23 部分兑现」）、
+  `project-diagnosis.md`、`project-analysis.md`、`resume-project.md`、`technical-highlights.md`、
+  `interview-questions.md`、`interview-drill-rag10.md`、`jd-match.md`。改的都是同一类句子：
+  「agent 图零生产调用方」「MCP 零生产调用方」「下游全是 Mock」「已有读数对 agent 不利」「任务 4 零基线读数」；
+  逐处判据与**可写措辞**在 roadmap §12（含「六词仍不可写」那份名单）。
+
+**规矩 25 三形状复扫**（`.py:NN` / `.md:NN` / 裸 `:NNN`，逐份整档）：
+`agent-10.md` 0/0/0、`agent.md` 0/0/0、`CLAUDE.md` 0/0/0、`docs/progress.md` 0/0/6、
+`README.md` 0/0/23、本册 6/0/44。
+**正对照就在后几份上**——同一套正则对它们开火，所以前两枚的 0 是干净而不是判据失效；
+后几份的命中逐枚看过都是既有豁免形状（裸冒号那一族抓到的是服务端口、时区偏移、毫秒位一类，**本句刻意
+不举任何字面量**——初稿在这里举了一枚，于是那条 grep 当场抓到它自己要排除的东西，**规矩 25 明写过这个形状，
+本格是第二次踩在同一句上**；
+本册那 6 处 `.py:NN` 属「关于行号的行号」那族，规矩 25 已按族登记不清零）。
+**本批新增行单独扫**（口径：`git diff -U0 -- <文件>` 取 `+` 行再过三条正则，七份件逐份跑）：
+六份已入库件合计 **312 行新增、三形状各 0/0/0**（这一数是本段落笔时现量，随后再补的读数段落按定义已把它算小）；未入库的新片整档 **82 行、三形状各 0**。
+
+### 9. 本格新学的三条（都会改写下一轮的写法，而不只是这一格）
+
+1. **同义措辞普查不完备：结论对而射程漏，比结论错更难发现。** §0 第 2 条查「agent 图有没有生产
+   调用方」用的是四条短语（`零生产调用方|无生产调用方|没有生产调用方|无 src 调用者`），扫到的每一处
+   都逐枚点名、结论也成立；而 `README.md` 里表达**同一件事**的那句「问答走的是固定管线，不是
+   Agentic 那张图」**一条都不命中**。那份「已逐枚清点」的清单让这条读起来像收敛的，实则漏掉的是
+   最要被改口的一份文件。改法已回填 `rules/agent-10.md` 第十条：**这类断言先按符号锚定**
+   （`grep -rn "build_agent_nodes(" src/` 数定义处与调用处），短语族只用于把命中翻成人话，
+   且**不许把短语命中数写成射程**。
+2. **命令在场不等于读数在场**——同一条 grep 可复跑而**答案已经换了**。两处实例：`resume/project-analysis.md`
+   里那句「grep 现量 0」的命令今天仍能跑，跑回来是多处命中（`build_agent_nodes(` 三处、
+   `services.mcp` 八行）；本册**自己**也中了一次——格 27 §9 写「HEAD 上另有 19 份」不满足 `ruff format`，
+   今日同判据非本格份数是 20。**结论**：带命令的旧读数同样要带树锚；而 `resume/` 整目录不进 git，
+   锚不住 SHA，那里只能把这类句子改成**不随树变的结构句**（点名符号与通路，不报枚数）。
+   已按同族补进 CLAUDE.md 规矩 24。
+3. **三个「退 0 的假 0」这一轮一次集齐**，且都是我自己写歪的：① `coverage run --source=<某 .py>`
+   **静默丢掉那两枚**——报告只剩 evaluation 包、TOTAL 报 32%、进程退 0，指文件必须用 `--include`；
+   ② 按 `^Would reformat:` 抓 `ruff format --check` 的输出**回 0** 而同一通摘要写着 24 份
+   （本机这版每枚不合格打的是 `unformatted: File would be reformatted` + `--> 路径:行:列`）；
+   ③ 我在 §8 登记的片覆盖枚数是**照记忆写的**（「四枚新文件」实为七枚新文件、命中零片的只有两枚）。
+   共同形状：**过滤器口径被当成了事实**（规矩 25「写计数债必须同时写判据命令」与规矩 12「无异常不等于
+   做了事」的交集）。三条已一并写进 `kb-verification` §7，含可复跑的正确口径。
+   同族还有一发**旧规矩再次命中**（不是新学，登记以免被当成没踩）：取台账某一节时用的 awk 区间式
+   在起点句于文件里出现两次时静默重启并交出空输出——规矩 25 明写过这个形状，本轮改用 Python 切片。

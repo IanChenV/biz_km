@@ -43,5 +43,7 @@ paths:
   → Evaluator 判不了「答不答得上」
 - `agent-09.md`（4501 字节，命中 `tests/server_gate.py`, `tests/test_mcp_stdio.py`, `tests/test_api_agent_mysql.py`，另 1 枚见片内）
   → 新暴露出来、此前没写过的形状
+- `agent-10.md`（7726 字节，命中 `src/kb/evaluation/agent_tasks.py`, `src/kb/tools/agent_stub_world.py`, `src/kb/tools/probe_agent_tasks.py`，另 3 枚见片内；**2026-12-23 格 28 新增，非搬移**）
+  → 判据的判据先于基线 / 四档失败不许折成一个 `fail`，且第五值不许并进第四档 / 成本那一列缺数不许按 0 补，且替身档里「缺 usage」本身就是红话 / `steps_exhausted` 是一枚码两个生产者 / 量具的桩坏了会长成一次上游失败 / `src` 不 import `tests` 的量具推论是「第二份桩」 / 「`src` 不依赖 `tests`」这条判据只许按 AST 写法引用 / 探针档的老规矩在本格多一维 / `--json` 里的枚举一律脱成 `value` / 普查「某符号还有没有调用方」必须按符号锚定
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-11 那四发 probe_tool_calling 真读数」→ `agent-09.md`、「2026-12-20 的真往返把吞参数的后果收窄一档」→ `agent-06.md`、「判据在 2026-12-11 的那一次真读数」→ `agent-08.md`、「工具那一跳的超时 / 重试 / 熔断在 `llm/tool_attempt.py`，不在 `services/agent/`」→ `agent-02.md`、「本轮不主张服务端结论」→ `agent-08.md`、「生产装配函数」（族内未寻得）、「那枚错接 retry 的变异：两档红法同时成立」→ `agent-02.md`。

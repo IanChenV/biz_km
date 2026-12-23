@@ -620,8 +620,11 @@ sequenceDiagram
   A->>A: 答案线程自持 Session，落 qa_session / qa_message
 ```
 
-三条不在图上的事实：问答走的是**固定管线**（`services/generation/answer`），不是 Agentic 那张图；
-`api/` 目录今天**零 agent 路由**，图只在 `services/agent/tools/kb_search.py` 那条工具路径上调检索。
+三条不在图上的事实：问答**默认**走固定管线（`services/generation/answer`），**而同一端点带
+`mode="agent"` 时走的是 Agentic 那张图**——逐请求由请求体字段挑（`mode: ChatMode = CHAT_MODE_FIXED`），
+服务端**零分派判据**（旧文本此处写「不是 Agentic 那张图 / `api/` 零 agent 路由」，
+12-23 起按「没有独立路由」收窄而不是整句保留，判据见台账格 28 §0 第 2 条）；
+`api/` 目录今天**没有独立的 agent 路由**，图只在 `services/agent/tools/kb_search.py` 那条工具路径上调检索。
 流式端点是 HTTP 侧**两处提交点**之一（带 yield 的依赖在响应体开始消费之前就退出，
 所以流里那份 Session 只能自持自提），另一处是普通请求的 `get_session`。
 
