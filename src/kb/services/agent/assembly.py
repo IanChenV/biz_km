@@ -145,8 +145,7 @@ def _wrap_tool_fault(tools: list[Tool], fault: ToolFault | None) -> list[Tool]:
     if not any(tool.spec.name == fault.tool for tool in tools):
         names = ", ".join(sorted(tool.spec.name for tool in tools))
         raise ValueError(
-            f"故障档点名 {fault.tool!r}，而本地三枚里没有这一枚（在册：{names}）"
-            "——注入压根不会发生"
+            f"故障档点名 {fault.tool!r}，而本地三枚里没有这一枚（在册：{names}）——注入压根不会发生"
         )
     return [FaultTool(tool, fault) if tool.spec.name == fault.tool else tool for tool in tools]
 

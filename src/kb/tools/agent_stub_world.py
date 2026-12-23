@@ -433,9 +433,7 @@ class StubEmbedder:
     def embed(self, texts: Sequence[str]) -> tuple[tuple[float, ...], ...]:
         self.calls.append(tuple(texts))
         self._log.append(f"embed:{len(texts)}")
-        return tuple(
-            tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts
-        )
+        return tuple(tuple([float(len(text))] + [0.0] * (self._spec.dim - 1)) for text in texts)
 
 
 class KeywordIndex:
@@ -847,8 +845,7 @@ def _refuse_to_mistake_the_gauge_for_the_system(
         )
     if outcome.answer.refusal_reason is RefusalReason.MODEL_EXHAUSTED:
         raise AssertionError(
-            f"{key}：替身档报 model_exhausted —— 本世界没有真上游，"
-            "这一格只能是量具自己坏了"
+            f"{key}：替身档报 model_exhausted —— 本世界没有真上游，这一格只能是量具自己坏了"
         )
 
 

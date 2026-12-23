@@ -87,9 +87,7 @@ TIER_ORDER: tuple[str, ...] = ("answer-key", "keyword", "eager")
 
 #: 不扣分的判定：`PASS` 之外只有 `UNJUDGABLE`——它说的是「我方没有那条通路」，
 #: 按 §8 改判 B 单独计数，不许并进系统失败（并进去会让四道追问题读成四次失败）。
-PASSING_VERDICTS: frozenset[TaskVerdict] = frozenset(
-    {TaskVerdict.PASS, TaskVerdict.UNJUDGABLE}
-)
+PASSING_VERDICTS: frozenset[TaskVerdict] = frozenset({TaskVerdict.PASS, TaskVerdict.UNJUDGABLE})
 
 #: 注入档三道的预期码（族 ⑤）。**按题点名**而不是「落进任一失败码即可」：
 #: 后者会让「三道都注成 unavailable」这种最省事的写错形状静默通过，

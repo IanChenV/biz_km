@@ -171,8 +171,7 @@ def test_the_three_discrimination_anchors_are_not_one_sentence_thrice() -> None:
         record(f"km{i}", TaskVerdict.MISSING_TOOL, called=()) for i in range(3)
     )
     eager = tuple(record(f"e{i}", TaskVerdict.PASS) for i in range(6)) + tuple(
-        record(f"ef{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B))
-        for i in range(2)
+        record(f"ef{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B)) for i in range(2)
     )
     problems = probe.check_discrimination(
         (tier("answer-key", answer), tier("keyword", keyword), tier("eager", eager))
@@ -212,9 +211,12 @@ def test_discrimination_is_silent_on_a_reading_that_deserves_it() -> None:
     bad = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(2)) + tuple(
         record(f"f{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B)) for i in range(4)
     )
-    assert probe.check_discrimination(
-        (tier("answer-key", good), tier("keyword", mid), tier("eager", bad))
-    ) == ()
+    assert (
+        probe.check_discrimination(
+            (tier("answer-key", good), tier("keyword", mid), tier("eager", bad))
+        )
+        == ()
+    )
 
 
 def test_injection_codes_are_checked_only_on_the_answer_key_tier() -> None:
@@ -228,13 +230,16 @@ def test_injection_codes_are_checked_only_on_the_answer_key_tier() -> None:
         for key in sorted(INJECTED_TASK_KEYS)
     )
     other = tuple(record(f"x{i}", TaskVerdict.MISSING_TOOL, called=()) for i in range(2))
-    assert probe.check_injection_codes(
-        (
-            tier("answer-key", injected),
-            tier("keyword", other),
-            tier("eager", other),
+    assert (
+        probe.check_injection_codes(
+            (
+                tier("answer-key", injected),
+                tier("keyword", other),
+                tier("eager", other),
+            )
         )
-    ) == ()
+        == ()
+    )
 
 
 def test_missing_injection_code_is_a_problem() -> None:
