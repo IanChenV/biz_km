@@ -2700,8 +2700,13 @@ curl -si 'localhost:8000/v1/qa/messages/42/trace' -H 'x-tenant-id: 1' -H 'x-user
 且那是想要的行为——补表项等于批准，只读端点不需要批准。
 
 状态：**替身级已绿**（`tests/test_api_qa_trace.py` 与 `tests/test_qa_trace_persistence.py`）；
-真 MySQL 一档**零读数**——本节的每一句都只由 SQLite 替身证过，带日期的复核登记在
-`docs/progress/p8-round3.md` 本轮台账。
+**真 MySQL 8.4 一档 2026-12-23 起有读数**——`tests/test_qa_trace_mysql.py` 十四发（库形状、两跳级联、
+折叠四格、写者与提交、域与精度），默认受 `RUN_INTEGRATION` 门控而 skip。**但那十四发不经 HTTP**
+（服务层与 ORM 直调），所以「榜经 HTTP 在真库上读得回来」这句话**今天仍无读数**，
+真进程栈（`*_server.py` 那一族）也仍零——上面那格「规矩 11 的两种坏法在这里不可达」
+在真库上量的是 `varchar(16)` 的落库与 1406，不是 HTTP 读端。
+画面侧的读数见 `docs/demo/16-qa-trace.png` 与 `docs/progress/p8-round3.md` 格 27
+（DOM / 库回读 / 引用清单三向逐字对上，同一次问答的两行盖同一枚 `request_id`）。
 
 ### POST /v1/search
 

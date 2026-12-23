@@ -37,5 +37,7 @@ paths:
   → 序列化不等于回读拿到新值 / 那笔账挂在隔离级别上而不是锁上 / 会话历史回灌与两枚历史降级码（P8 第一轮，2026-12-18） / 接线那一格只有 HTTP 档能证 / 两枚降级码不合并 / 剥旧答案的角标必须排在截尾之前 / `reserve` 为什么算在 `history_room` 里 / 等式预算杀不掉变异，只有顺序能 / `recent_turns` 的 R2 变异今天是等价的，别把「绿」读成「有锚」
 - `generation-05.md`（3957 字节，命中 `src/kb/api/stream.py`, `src/kb/core/errors.py`, `tests/test_api_chat.py`，另 2 枚见片内）
   → `before_ordinal` 的 off-by-one 只有一发用例看得见，而那发守的是别的形状 / 孤儿那一支的第 5 点必须用「连续两个答案」造现场 / 这一族的真上游量具只证「差额」不证「额度」 / 脏 `role` 那一发 409 是全仓第一个「只能落进 `error` 帧」的 409 / 同一发脏值在这条通路上没有 `detail` 的读者
+- `generation-06.md`（手写片，2026-12-23，命中 `src/kb/services/retrieval/trace.py`, `src/kb/services/retrieval/pipeline.py`, `src/kb/services/generation/outcome.py`，另 4 枚见片内）
+  → 四档名次快照随答案交出（2026-12-23 P8 第三轮 格 27：`retrieval/trace.py` + 三处 `RetrievalResult` 构造点）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-11 token-plan 真读数（`enable_thinking` 与 `stream_options`）」→ `generation-03.md`、「P4 第二轮的交接口沿革」→ `generation-01.md`、「P5 接线时的实测补充（`_last_success_model` 等价变异）」→ `generation-01.md`、「SSE keepalive 的两通实测（2026-12-13）」→ `generation-03.md`、「「我们 → 客户端」→ `generation-03.md`、「步 V 的逐格读数与被否证的注释」→ `generation-03.md`、「生成半边的跨层规矩（P4 第二轮）」（族内未寻得）。

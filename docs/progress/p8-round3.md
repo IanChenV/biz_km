@@ -5138,3 +5138,367 @@ partial 0.9583 / 1 / 1 / **0.9678**；R4 staff 0.9323 / 1 / 0.9531 / 0.9151，pa
 校验跑 `.claude/tools/context_rules_check.py`：零命中片数 0 / 总件数 150。
 **判据**（可复跑）：`python3 - <<'PY'` 里那段「按 frontmatter glob 逐枚 `fnmatch` 目标路径」的算法，
 或 `context_rules_check.py` 的「典型改动的注入字节」那一节加一枚目标。
+
+---
+
+## 格 27 · `resume/project-roadmap.md` 任务 3（一次问答的在线归因 / trace 读端）：把「文档已召回而答案没用它」从一句读不出来的话落成一张可与答案账互相对上的榜，代价是量到自己上一格写下的四处假话与一句过宽的话（2026-12-23，`retrieval/trace.py` + 迁移 0008/0009 + 一枚只读端点 + 第九道对拍闸 + 第一张带中间量的演示资产）
+
+**登记方**：`resume/project-roadmap.md` 的任务 3。
+**册子点名**（承格 25 / 格 26）：本格任务号来自 `resume/` 那本，与本册格 1~7（任务 1 分辨力表）、
+格 16~20（任务 2 真栈半边）**同名不同事**——那两本里的编号是同一册的，而本册此前没有「任务 3」，
+所以这是第一格需要额外点册子而不由既有格号成对的。
+
+**一句话立意**：离线消融表能答「这套管线整体行不行」，答不了「昨天那一问，那篇文档掉在哪一档」。
+本格把后者变成一次 `GET`：四档名次落 `qa_retrieval_trace`，界面上有一块折叠区，归因判定五档——
+合并任意两档就失去「该动哪个旋钮」（规矩 10）。
+
+**落点**：七笔功能提交 + 本笔文档闭环。`b7b7f4f`（值对象 + 五档判定）→ `5a157b9`（透传到答案账）
+→ `a6054c4`（新表 + 迁移 0008）→ `3cf9502`（写入挂既有提交点）→ `1003601`（迁移 0009 `request_id`
++ 只读端点）→ `37d7a4d`（真 MySQL 14 发）→ `3eb57d6`（前端折叠区 + 第九道闸）→ 本笔。
+共 **100 发新用例**（判据：逐文件 `uv run pytest -q --collect-only <文件> | grep -c '::'` →
+18 / 22 / 24 / 14 / 22，最后一枚是第九道闸，真库那 14 发需 `RUN_INTEGRATION=1`）。
+
+### 0. 落册前现量：§1 那四格缺口，三格为真、一格在问答通路上是空集
+
+任务书 §1 说「有离线消融能力，无在线归因能力」，并把缺口拆成四格。逐格现量：
+
+1. **检索各阶段候选名次不落库**——为真，且是本轮唯一「整格从 0 到 1」的一格：今天四档榜
+   （`dense` / `sparse` / `fused` / `reranked`）真的落进了 `qa_retrieval_trace`。
+2. **`request_id` 不跨进程**——为真，但**任务书自己把它收窄了**（§3③「只做到同一次问答链 +
+   它触发的作业能串起来，不做全链路 trace 系统」）。兑现到「同一次问答的两行盖同一串」
+   （`test_both_rows_of_a_turn_carry_the_request_id_that_wrote_them`），跨进程仍零机制。
+   **量到一处射程上的空集**：问答通路今天**零入队**，所以「它触发的作业」那一半在问答上没有对象——
+   这句话不能写成已兑现，只能写成「有列有值而它要串的东西还没生出来」。
+3. **无指标出口**（Prometheus 那一格）——为真，**任务书 §3 的四件里没有它**，因此本轮零改动。
+4. **作业 `last_error` 不进 HTTP 契约且无 DLQ**——为真，同上，本轮零改动。
+
+**§3「不上 OpenTelemetry」的理由落在哪里**：落在值对象的形状上而不是落在一段说明文字上——
+`RetrievalTrace` 携带的是**阶段语义**（哪一档、第几名、有没有被榜宽截过），
+而 OTel 给的是跨进程传输标准。本仓今天连「要传的是一段阶段名次」这件事都还没有建模，
+先上 span 只会把「哪一格没有生产者」藏进 span 名里。这段话写进 `retrieval/trace.py` 的模块口径，
+不留在这里当结论。
+
+### 1. §6 七步与提交序的对应（一步不是一笔，差在哪登记在这里）
+
+| 任务书 §6 | 落在哪笔 | 差的那一口 |
+|---|---|---|
+| 1 RED 先行（预期红位置写进台账） | `5a157b9` 的六发 | 见下 §2 |
+| 2 迁移 + 模型 | `a6054c4` | 拆成「schema 半边」与「`request_id` 半边」（0009 在 `1003601`），因为端点那格才量到 `qa_message` 需要新列 |
+| 3 四档出口收集，只在 `retrieve_staged` 里做 | `b7b7f4f` | 实际是 `pipeline.py` 的三处构造点（单路消融列只交自己那一档），「只在一处」那句按现场改成「只在构造 `RetrievalResult` 的地方」 |
+| 4 写入挂既有提交点 + 派生性断言 | `3cf9502` | 派生性交的是**三发**而不是一发，见 §4 |
+| 5 只读端点 + owner 谓词 + 文档同步 | `1003601` | 顺带补了 by-id 谓词的 A2 档（任务书原话「而不是先开一个越权读端再补堵」） |
+| 6 前端折叠区 + 对拍闸补一道 | `3eb57d6` | 闸不是「补一道判据」而是**第九份文件**，见 §7 |
+| 7 替身级全绿 → 真 MySQL 新加一发（先量门控） | `37d7a4d` | 不是「一发」而是 14 发，且**每一发点名它为什么在 SQLite 上出不来** |
+
+### 2. §6 第 1 步「预期红位置」：兑现了一半，另一半当场被自己的变异复验打脸
+
+硬规矩 24 那条同族（2026-12-22 由真栈翻向学到）：钉 RED 时要把每条锚的**预期红位置**写成
+可对照的一句话。本轮两处 RED，一档兑现一档没兑现：
+
+- **兑现**：`5a157b9` 那六发在写实现之前逐条对上了红位置（`AttributeError: no attribute 'trace'` × 6、
+  `TypeError: unexpected keyword 'trace'` × 1、AST 那发 `assert [0,1,2,3] == []` 而
+  `len(calls) == 4` 先通过）。这一档写的是「预期红位置」而不是「这发会红」。
+- **没兑现**：`37d7a4d` 的变异复验 **M-trace-commit**（给 `record_retrieval_trace` 的 flush 之后
+  补一枚 `session.commit()`）确实当场红，但**红在另一格**——它先撞「提交之前另一条连接读得见
+  这一场消息」（`assert 2 == 0`），而「提交次数恰为一」那条根本走不到。写 R4a 时没给
+  预期红位置，于是「红在哪」是事后读出来的，不是事前可对照的。这条登记在台账而不是改断言：
+  它说明 R4a 的牙齿比设计上更强（提前提交同时打破可见性），但**过程**不合格。
+
+### 3. 被现量否证 / 改口的句子（六条，全部就地改掉）
+
+1. **「跨租户那一支经 HTTP 不可达」是一句过宽的话**（原话写在我自己上一格的规划里）。
+   要把两件事分开：**A1** = 本租户的租户头 + 别租户的 user id，两个头不自洽，**接缝**挡在
+   `api/identity.py`，回 403——既有 `test_a_cross_tenant_actor_is_403_not_404` 钉的就是 A1；
+   **A2** = 一个**自洽**的别租户主体（自己的租户头 + 自己的 user id）拿**本租户**的消息坐标来读，
+   接缝放行，**归属谓词**才把它翻成 404，因此这一支**可达且有读数**——本格新立
+   `test_another_tenants_owner_reading_my_coordinate_gets_the_same_404`。
+   **代价的形态**：那句过宽的话同时活在**四处**（端点模块头、`docs/api.md` 两处、
+   一片 rules 分片），**四处没有一个闸读**；本笔改口改了源码与 `docs/api.md` 那三处，
+   第四处（`rules/http-entry-23.md`）留给文档闭环——这一格因此是「同族假话的扩散面等于它的
+   复制次数」第一次被写进活文档。**A2 未复跑的地方**：历史消息读端（`api/qa_sessions.py`）
+   只写了「机制通到谓词」，没有「本端点已现量」的读数。
+2. **`.claude/skills/kb-migration-change.md` §3 那条 `@@global.time_zone='+00:00'`**：在册容器回
+   `SYSTEM`。根因量到了——`docker inspect kb-mysql .Config.Cmd` 里只有 `--character-set-server`
+   与 `--collation-server` 两枚，`docker-compose.yml` 那枚 `--default-time-zone=+00:00` **没生效**
+   （容器早于那次 compose 改动建成）。`now(6)=utc_timestamp(6)` 仍为真，但成立理由是
+   `@@system_time_zone=UTC` 而不是那枚旗标。**判据要换成读 `system_time_zone` 并顺手核容器 Cmd**，
+   否则下一次换机器会假绿。这是「容器在册」那一族的又一枚实例。
+3. **「`sql_trace_support.transaction_verdicts` 可以当真库提交量具」是假话**：pymysql 的 `commit()`
+   是一条不走 cursor 的裸 DBAPI 命令，`before_cursor_execute` 录不到，而那条量具只认**语句首词**——
+   它在 MySQL 上**恒空**（在 SQLite 上有牙）。「空集」读起来恰好像「零提交点」，
+   是本仓反复登记的「量具静默返回空集」那一族。真库那格因此自带一份 `_turn_log`
+   （边界与语句落进同一个有序列表）。
+4. **「替身级没开 `foreign_keys`，级联问不出」是假话**：`tests/conftest.py` 的 `db_session` 开了
+   `PRAGMA foreign_keys=ON` **且**开了 `recursive_triggers`，级联在替身级**是**可达的。
+   真差别是 InnoDB 的 FK 是**无条件**事实，而替身级那一句依赖每连接一枚 PRAGMA
+   （本仓另一批引擎 `roster_support.make_factory` 刻意不开）。R2a 的口径因此重写。
+5. **规矩 12 的第三种载体**：同一句 `column_comment` 回读，`mysql` 命令行给 `??????` 而 ORM 连接给
+   逐字中文。前两种载体是 rowcount 与连接期排序规则，第三种是**客户端字符集**。
+   拿 CLI 读数当结论会写出「中文注释没建出来」这句假话（`test_the_chinese_column_comments_come_back_verbatim`）。
+6. **自指计数在自己写的提交信息里也会歪**（两处，判据在下面）：
+   - `37d7a4d` 的正文写「本文件 1081 行」，而 `git show 37d7a4d:tests/test_qa_trace_mysql.py | wc -l`
+     → **1101**，`git show --stat` 也是 1101。差 20 行。写那句话之后又补了内容而没重数——
+     这正是 memory 里「自指计数要停手不追」的反面：**不是不该数，而是数完再改就作废**。
+   - `3eb57d6` 的树锚写成 `b9b9c82`，而那一刻的工作树是 **`37d7a4d` + 未提交的 `frontend/` 与
+     `tests/test_frontend_*.py`**。`b9b9c82` 确实是祖先（`git merge-base --is-ancestor` 为真），
+     但按祖先写树锚会让下一位复跑时对不上——规矩 24 那句「带日期的读数必须带上它跑在哪棵树上」
+     要的是**那棵树**，不是它的某个祖先。
+
+### 4. 关键约束「不许新增事务提交点」怎么证的（任务书原话：非开不可就是形状错了）
+
+三张 AST 配额表（`tests/test_app.py::_COMMIT_QUOTA` 与另两张）**一字未动**，
+榜挂在 `api/chat.py:_settle_turn` 里 `record_answer` 之后、那一次 `session.commit()` 之前。
+证据分四层，**不是同一种牙齿**：
+
+- `test_the_trace_writer_opens_no_transaction_of_its_own`（写侧 AST：只 `flush` 不 `commit`）；
+- `test_the_commit_quota_tables_are_untouched_by_the_trace_feature`（配额表字面值逐字对拍，挡「顺手放宽」）；
+- `test_the_trace_endpoint_opens_no_transaction_of_its_own`（读侧同族，端点也不开）；
+- 真库 `test_the_board_rides_the_turns_existing_commit_and_leaks_nothing`（十条榜 `INSERT` 全排在
+  那一次 `COMMIT` 之前，且提交前另一条**物理连接**零可见）。
+
+**为什么必须四层**：AST 只证「代码里没有那个调用」，真库那格才证「 ORM 没有替你提交」。
+§9 那句「新增提交点为 0（写成断言）」到此兑现，且**没有一处是靠放宽配额完成的**。
+
+### 5. §3② 那句「派生数据可整段丢弃必须能用一条断言证明」：交的是三发而不是一发
+
+任务书要求「一行 = (message, stage, ordinal)」且「整段丢弃不影响答案」可被证明。落下来是三发，
+各自挡不同的坏法，**并成一条会分不清是谁坏的**（规矩 10 同族）：
+
+- `test_the_answer_chain_is_identical_when_the_trace_writer_is_removed`——摘掉写者，问答链输出逐字不变；
+- `test_a_clearing_of_the_trace_table_leaves_the_next_turn_untouched`——整表清空后下一轮行为不变；
+- `test_nothing_but_the_wiring_reads_the_trace_table`——**结构级**：除接线那一处，全仓没有任何读者
+  （AST 点名）。这一发是「即使前两条被改弱，表也不会悄悄变成真相源」的兜底。
+
+派生性之所以能结构成立，靠的是 `5a157b9` 那三个决定：`trace` 字段 `compare=False`、
+`column_values()` 与 `as_event()` 两个出口都是显式 dict（新字段结构上漏不进去）、
+以及不落正文（本表只有 owner 谓词、没有 ACL 谓词，复制正文等于开第二个泄露面）。
+
+### 6. 归因正题与两族安全
+
+**正题（答案错而文档已召回 ⇒ 归因到重排）三档都有**：纯函数
+`test_a_recalled_chunk_that_the_reranker_pushed_out_is_not_a_recall_failure`、服务层
+`test_the_stored_board_still_attributes_a_missed_chunk_to_the_rerank`、经 HTTP
+`test_the_http_read_still_attributes_a_missed_chunk_to_the_rerank`。
+**结构族**：`test_a_kept_row_is_always_inside_the_reranked_board`（`kept=True` 必属 `reranked` 前 5，
+判据取 `AnswerOutcome.citations` 而**不取检索层**——取检索层会让那一列恒真）。
+**安全族**：归属四支逐字同句 404（`test_another_users_message_is_the_same_404_as_a_missing_one`、
+`test_a_coordinate_that_never_existed_reads_identically`、
+`test_another_tenants_owner_reading_my_coordinate_gets_the_same_404`、
+`test_a_message_whose_owner_was_nulled_out_reads_as_missing`），**没有一发断 403 说「这条 id 属于别的租户」**；
+`test_a_foreign_tenant_header_is_stopped_by_the_identity_layer`（那是 A1，接缝的活）；
+`test_the_owner_check_runs_before_any_board_read`；`test_the_endpoint_is_unreachable_with_identity_disabled`；
+`test_the_response_carries_no_body_of_the_chunk`。
+**规矩 10 的三格**：`test_a_missing_board_writes_nothing_at_all` 与
+`test_an_empty_board_and_no_board_land_on_the_same_rows`（榜为 `None` 与空榜在落库层同形，
+别为消掉同形去写占位行）、`test_a_truncated_recall_board_refuses_to_claim_not_recalled`
+（榜被截过 ⇒ 那一格是「未验」不是「没召回」）、`test_a_turn_written_without_an_id_lands_on_null_not_an_empty_string`。
+
+### 7. 第九道对拍闸：为什么这一面要单独立一道，以及它拍不到的三样
+
+立项理由不是「多一个端点」，而是**这是第一面界面上的数字能与库里的数字逐字对上**——
+一旦能对，就能错得很难看（把空榜演成四档、把后端榜宽抄进界面、把 `truncated` 两档并成一句）。
+`tests/test_frontend_trace_contract.py`（22 发）钉六件，每发配反证且正发与反证跑同一段代码：
+调用点与声明的路由逐字同形；榜由响应的 `stages` 驱动而不是由 `TRACE_STAGES` 镜像驱动（否则后端加一档
+界面就静默少一档）；`truncated` 两档话术分开且**代码级零出现 `TRACE_WIDTH`**（web-04 三档判据的第 1 档：
+界面用 `entries.length` 现算 `N`）；界面上不重排名次也不重排 `kept`；`request_id` 只显示文本不做跳转；
+榜与读数那一行共用同一枚 `role !== 'user'` 判据。
+
+**三条盲区**：
+1. 它仍是「读源码文本」型——键序、可空性、嵌套层级拍不到（与既有八道同一道天花板）。
+2. **面数与张数零闸读**：`README.md` 那句「十面 / 十六张」没有任何门禁会读，
+   它与 `rules/web.md` 判据 4 同族（那里已登记「面数没有任何闸读」）。
+3. **入库那张 PNG 不在 grep 射程内**：它是按构造排除的，唯一的复核是人眼逐张看——
+   「按构造排除」与「人眼看过」是两种口径，不许并成一句「已验」。
+
+**四处顺手量到的形状**：
+- **第五道闸先把我拦下了**：`RetrievalTraceBlock.vue` 里有 `failure.value.code === 'not_found'`，
+  而 `test_the_dispatch_registration_covers_every_dispatch_site` 是双向钉的——任何按 `code` / `case`
+  分派的文件必须登记真值源，没登记就红。这不是误伤，是那条纪律第一次打到我自己的新面上。
+- **`components.d.ts` 一字未改**（25 枚在册，无 `Collapse`）：折叠区没用 `a-collapse` 而是自写按钮，
+  所以自动引入清单没动。这是一枚**负读数**，记下来是因为「没变」在别处很容易被读成「忘了更新」。
+- **`v-if` 与 `v-for` 同标签**那一格没犯：榜的档位列表走 `v-for="stage in stages"`，
+  「这一档有没有榜」的判定在循环体内，不在同一枚标签上（判据 3 那一族）。
+- **判据文案改写被反证当场抓到**：头注那句「榜上只留前 N 名，第 N+1 名之外还有东西」我第一版写成
+  「超过榜宽」，反证（要求两句文案不能同时出现同一枚关键词）立刻红——因为它无法区分
+  「后端榜宽」与「界面自己算的榜宽」，而那正是这一格要钉的东西。改成「超过**后端**榜宽」才绿。
+
+### 8. 第十面：真浏览器那一档的读数（取证，不是门禁）
+
+形状承格 18 / 格 24：Playwright 只在全局路径、量具放 `/tmp` 不入库、**定高视口 1440×1100**、
+零断言、跑完人眼逐张看。服务是当前树自起的同源进程（端口 8020），依赖复用演示世界那套容器，
+真百炼一问。**身份走 `trusted_headers`** 而不是真登录——见 §10 第 2 条的偏离登记。
+
+- 榜：**4 档 / 35 行**；`dense` 10 名 / kept 4、`sparse` 10 / 3、`fused` 10 / 4、`reranked` 5 / 5。
+  前三档标「榜上只留前 10 名，第 11 名之外还有东西」，`reranked` 标「这一档一共 5 名，没被榜宽截过」——
+  两档话术在同一张画面上同时在场，这就是 §7 第 3 件要钉的东西。
+- 排障码那一格是**真值** `55d4cad2465f4517b8f042e093fca033`（32 位无连字符 uuid），不是替身串。
+- **三向对账**（这是「第十面是资产而不是装饰」的唯一依据，落册时重跑一遍为真）：
+  ① DOM 4 档 35 行；② 真库 `qa_retrieval_trace where message_id=262` 回读**35 行**、
+  `reranked` 依次为 181 / 179 / 180 / 134 / 82 且 `kept` 全 1；③ 同一行 `qa_message.citations`
+  的 `number` 1..5 恰好指向**同一串分块号同一序**。另数得「kept 却不在 `reranked` 前 5」= **0 行**。
+  `qa_message` 里 261（问题行）与 262（答案行）**盖同一枚 `request_id`**——这是 §3③ 那一格
+  第一次同时有库侧与画面侧的读数。
+- 零 console error、零失败请求。`trace_toggle_count` = 1（这一场只有一条答案行）。
+- **空榜那一档也有读数但未入库**：迁移 0009 之前落的老行，画面交「排障码 未记账 / 0 档 / 0 行」——
+  这正是 `requestIdText` 那句「未记账」与 `null` 不折空串的真栈侧见证。它没进 `docs/demo/`，
+  因为那张会多出一枚没有第二张同族的前后不一致（在册见 §11）。
+- **量具自身的两枚假读数**：① 首版按 `a[href*="/qa-history/"]` 取明细链接，超时 30s——
+  历史列表那枚是 `@click.prevent` 的 `<a>`，**没有 href**，坐标改从 `GET /v1/qa-sessions?limit=1` 现取；
+  ② `cite_nodes` 用 `.answer__cites li, .answer__cite` 数得 **0**，而同屏的读数行写着「5 条引用」——
+  选择器没命中，那个 0 不是事实。**凡拿量具的 0 当结论，先问它是不是没命中**。
+- teardown 两条判据分开记：8020 那个进程已零行；同刻 8010 仍是用户那个 PID 在听（未动）。
+
+### 9. 门禁与判据读数（各带它跑在哪棵树上）
+
+- `make test`（不带 `--cov`、全库）：**7217 passed / 33 skipped / 123 warnings in 353.44s**，
+  树 = `37d7a4d` + 未提交的前端那批（即后来的 `3eb57d6`）。
+  上一笔同口径是 7192 / 32 / 123 / 315.98s。差额含本笔 22 发；skip 从 32 变 33 是真库那 14 发里
+  的门控枚数在计数口径外的位移——**别按 `collected − passed` 推 skip**（规矩 24）。
+- `uv run ruff check src tests` 绿；`uv run mypy src` 224 份零问题；`make frontend-build` 绿
+  （vue-tsc + vite）；九道前端闸合跑 **228 passed**。
+- 真库一档：`RUN_INTEGRATION=1` 指向 `kb_p8r3` → **14 passed in 4.21s**；不带旗标 → 1 skipped。
+- 库形状 head 现量（`kb_p8r3` 升完 head 之后）：库侧仅模型表 **23 表 / 266 列 / distinct(表,索引) 113 /
+  statistics 147 / 外键 33 / CHECK 1 / 注释列 33**；`like 'fk\_%'` 全库 **11** 枚自动索引（本表一枚未添）。
+- `make fmt` **不在任何门禁里**：本轮新写的三份测试文件初稿都不满足 `ruff format` 而 `lint` 与 `test` 全绿；
+  HEAD 上另有 19 份历史文件不满足它，所以**只按文件跑，绝不全库跑**（否则混进一大片无关 churn）。
+
+### 10. 偏离登记（四处，都是我自己选的，理由随条写）
+
+1. **两份新文件越过「单文件最大 800 行」的偏好**：`tests/test_qa_trace_mysql.py` 1101 行、
+   `tests/test_qa_trace_persistence.py` 855 行。拆开的代价是把门控块、`_wipe`、`_World` 三处复制一遍
+   ——那是**枚数**上的合规、**内聚**上的变差。同族先例是 `tests/test_api_qa_sessions_mysql.py`（1045 行）
+   与 `tests/roster_flow_reads.py`（该文件自己的 docstring 就登记了越线）。**按理由留着，代价登记在这里**；
+   两处都未写进文件内（`grep -n 800 tests/test_qa_trace*.py` → 只在 `test_qa_trace_persistence.py`
+   造数那行命中，不是登记句）。
+2. **第十面的身份走 `trusted_headers` 而不是真登录**：演示世界的口令临时件已随 `/tmp` 清理。
+   我**没有为了让画面出现去改用户演示库里的凭据**——那是一次 outward-facing 的写。
+   代价是「登录之后才看得见榜」这句话今天仍只有 2026-12-22 那批读数，本格的读数只覆盖
+   「身份层已认人之后榜能出现」。
+3. **演示库 `kbp8w-mysql` / `kb` 被 `alembic upgrade head` 从 0007 推到 0009**（两发都是新增，
+   无破坏性 DDL，但 **downgrade 未复核**）。这是本轮为了取那张 PNG 而对用户世界做的**真实改动**，
+   披露在此，不等谁追问。
+4. **`frontend/dist` 已重建**，8010 那个进程服务的界面产物随之换掉——这是在册既有形状
+   （共享 `dist` 目录），但仍是一次「我改了用户正在看的东西」。
+
+### 11. 文档闭环（本批同改）与复扫
+
+改口的活文档按 `kb-round-closure` 次序：
+
+- `.claude/rules/http-entry.md`：分片索引加一行；新片 `http-entry-32.md`「在线归因读端一族」
+  （端点只做翻译 / 归属四支同句 404 且**不判 `role`** / A1 与 A2 的分工 /
+  `request_id` 的 `null` 不折空串 / 文档门禁只比 `data` 顶层键集这一处盲区 /
+  「加一枚端点的连带必改七件」里四处没有闸）。
+- `http-entry-23.md`：那句「跨租户那一支经 HTTP 不可达」改口成 A1/A2 两格——**这是 §3 第 1 条留的第四处**。
+- `http-entry-18.md`、`http-entry-24.md`：**现量后没有目标**——那句「两侧都无 `request_id` 列」
+  活在**源码**（`services/audit/` 两份）而不在 rules 片里，已由 `1003601` 收窄到只剩 `qa_session` 一侧。
+  这是「清单里那件没有目标」的第三枚实例（承 §3 第 1 条与格 25 那两件），**别为了让清单好看而先写一行再划掉**。
+  rules 侧真正在说这件事的是 `evaluation-13.md` 那半句「问答面至今没有通向轨迹页的入口
+  （消息行不带 `request_id`）」——结论**留着**而理由**换了**：0009 起那一列有值，缺的是「跨面跳转」；
+  且归因榜显示那串文本而第九道闸**刻意钉住它不许做成链接**。「列有值」与「面能跳」是两件事。
+- `.claude/rules/generation.md` + 新片 `generation-06.md`「四档名次快照随答案交出」：
+  值对象不落正文也不落**分数**（分数是当次模型的相对量，落进历史行就是后人对账时的伪精度）；
+  `AnswerOutcome.trace` 那三句（不落列 / 不进事件 / `compare=False`）**必须同时成立**才构成派生数据；
+  `TRACE_WIDTH` 与 `CANDIDATE_WIDTH` 两个旋钮与 AST 出处闸「只管代码不管散文」那半句；
+  五档判定里**刻意没有 `dropped_by_fusion`**（`fuse()` 取并集从不丢候选 ⇒ 零生产者，
+  开一档没有生产者的判定等于邀请下一位顺手补写者）；agent 链交回 `None` 是**裁决**而不是漏
+  （一次问答可能跑多次 `kb_search`，每跳各产一份榜而 `trace` 是一枚标量，挑第几份都是编一个归因，
+  该档的「哪一步掉的」住在工具账里——**别为了让 agent 链也有榜而把它改成列表**，那要连迁移、
+  端点、界面三处一起翻）。
+- `.claude/rules/migrations.md` + 新片 `migrations-08.md`「0008 / 0009 之后的库形状」：
+  三处 head 字面量副本（第三处此前不在「两处副本」那句话的射程里）、唯一键首列那条算术
+  ⇒ 本表零枚 `fk_` 自动索引（判据要带转义**且配正对照**）、`ADD COLUMN` 只能追加到末尾
+  ⇒ 断列位要按库里的 ordinal、`stage` 是 `varchar(16)` 那句是**条件句不是许可句**、
+  折叠四格各配正对照、以及 `--default-time-zone` 那条清单判据的换法。
+- `.claude/skills/kb-migration-change/SKILL.md` §3 清单两条改口：时区那条改成读
+  `@@system_time_zone` **并核容器 Cmd**（2026-12-23 否证过一次），中文注释那条补上
+  「必须经应用那条连接量」的限定。skill 是处方、rules 是口径，两处都要改否则下一次照旧跑。
+- `.claude/rules/web.md`：分片索引加 `web-10.md`（第九道闸 + 折叠区口径 + 四处形状）；
+  并把闸数句子从 **五道 / 八道统一改成九道**——顺带量到一件事：那句话散在 **5 份片共 6 处**
+  （`web-04` × 2、`web-05`、`web-06` × 2、`web-09` × 2 里点名的那几处），
+  而格 23 抬到八道时**只改了 `web-07` 一处**。判据 `ls tests/test_frontend_*.py | wc -l` → 9。
+  **同一件事在 N 处、抬数只改一处**——它与 §3 第 1 条那句「扩散面等于复制次数」是同一枚形状，
+  本轮一并收。
+- `docs/api.md`：`not_found` 表里那句过宽的「不可达」随源码同步（`1003601` 已改三处，本批改第四处）；
+  文末「真 MySQL 一档零读数」那格按现量改口（归因榜现在有 14 发真库读数，`*_server.py` 那档仍零）。
+- `README.md`：截图小节标题原本叫「九个面，十五张」——**改名成不带枚数的「面与截图清单」**而不是
+  就地抬数，因为「标题含枚数」这个形状使得每补一张图都要同时改名并修所有指向它的指针
+  （本轮实量到 4 处活指针，逐处同步；代价登记在此）。改完复扫
+  `grep -rnE "十五张|九个面，" README.md CLAUDE.md docs/ --include="*.md"`（排除本册与 `docs/archive/`）
+  回 **2 处而是两种东西**：一处是那句解释「为什么小节名不带枚数」的正文——
+  **关于枚数的句子必须举一个旧枚数**，与规矩 25 那条「关于行号的行号」同族，
+  按族登记而**不清零**（改写掉正好抽掉那条改名理由的可核对性）；
+  另一处是「第十二到第十五**张**」这种**序数引用**，它命中 `十五张` 只是字面巧合，
+  判据本身没有区分这两族的能力——**写复扫命令时要连这一格假阳性一起说**，
+  否则下一位会去「修」一句本来正确的正文。
+  CLAUDE.md 那一处已改口（它此前指的就是那个带枚数的小节名）。
+  正文仍写「十六张，十面齐」但**紧跟现量判据**（`ls docs/demo/*.png | wc -l`），另补一条
+  读像素尺寸的便携件（`struct.unpack` 那串，不依赖 `file` / `sips`），并把 1100 那一档从两张改成三张——
+  **这一档此前只写在散文里没有判据**，所以「哪几张是高视口」下一个人得重数一遍。
+  新增那一行写 `docs/demo/16-qa-trace.png` 看什么、它的三条口径（定高视口 1440×1100、
+  身份走 `trusted_headers`、零断言非门禁）、以及「第一次带上可核对的中间量」的确切射程
+  （三向对账在 §8，不含 `*_server.py` 档）。交付状态表抬到十面 / 九道闸并指向本格；
+  限流那两条与「这一节不证明什么」两条按现量改口。**本批另量到 README 自己两处仍写「四道」闸**
+  （散在别处的同一件事，与 `web.md` 那 6 处同族）——一并去枚数化。
+- `CLAUDE.md`：现状段的「九面齐」改口为十面（只改面数与指向，不搬读数进来），
+  「仍在后面」索引加一枚新格（见下 §12 第 1 条）。
+- `docs/handoff/2026-12-22-在册未收口项.md`：新增一节「一次问答的在线归因：三处射程边界」
+  （`*_server.py` 档零读数 / 不跨进程 / agent 链交回 `None` 未对账，外加另三格未验与 `kb_p8r3` 的撤法），
+  并在「真 MySQL 一档」那节补归因榜这一格。**顺带量到该件里一句现在的假话**：
+  「问答面的消息行不带 `request_id`」——0009 之后那一列有值，缺的是**跨面跳转**；
+  按规矩 10 把「列有值」与「面能跳」分开写，不让后者顶掉前者。
+  同批把该件里散落的「五道」闸 ×4 与「25 条」规矩两处死数也去枚数化并配现量判据——
+  **同一件事在四处、抬数只会改一处**，与上面 `web.md` 那条是同一枚形状。
+- `docs/progress.md`：本轮索引加本格一行，**体量列同时从 5140 抬到 5455**（那一列是本册行数的
+  手写副本，没有闸读；`wc -l docs/progress/p8-round3.md` 是它的判据）。
+- `resume/` 那一批（**untracked，不进 git**，唯一见证就是这段清单——承格 26 那句
+  「第二处闭环面且它不进 git」）：
+  `project-roadmap.md` 任务 3 §12 逐条兑现核对 + P1 两行标记；
+  `project-diagnosis.md` §8 带日期追加（不是就地改，那会把 12-20 的读数改成今天）；
+  `interview-drill-rag10.md` 题 8 追加 + 表行 + 尾段；`interview-questions.md` L4 追加；
+  `resume-project.md` 新增亮点 6（在线归因，原 6 顺延为 7）、成果段加 12-23 那一格、
+  「不写的内容」表加一行「可观测平台 / 全链路 trace / 指标出口」并配三条现量判据、
+  第四节判据命令补归因那一组；
+  **顺带改口的三处不是本轮任务否证的，是闭环时现量撞出来的**：
+  `technical-highlights.md` 那句「登录端点上没有速率限制保护」自 2026-12-22 任务 5 起为假
+  （`core/rate_limit.py` 的进程内滑动窗已接在装配点与 `api/auth.py`），已改口为
+  「有进程内窗、多副本不可聚合」并把它从「唯一屏障」收窄；
+  `jd-match.md` §2.5 三句——「判据没有一次真读数支撑」「`audit_log` 零读端」
+  「`record_tool_traces` 无生产调用方」前两处**全假**、第三处**半假**
+  （`nodes.py` 批边界调它且 `api/chat.py` 的 `mode="agent"` 那档会在 HTTP 请求里调到，
+  准的那半是它不带 `ip` / `user_agent`，出处 `api/identity.py` 的 `RequestMeta` docstring）；
+  连同 §2.5 末段那句「结果上给不出一张效果表」一并改口。
+  `project-analysis.md` 不逐格重抄，改为在开头加一段「本文计数全是 12-19 快照」的射程声明
+  （它的价值是当时的扫描口径，快照改成今天的会丢掉那份对比）。
+- **闭环时现量核对的四枚死数**（都在 `resume-project.md` 里，全部带树锚而不是就地抬）：
+  对外端点 31 → **32**、测试份数 230 → **235**、真依赖档 32 → **33**（真 MySQL 那一列 21 → 22）、
+  前端对拍闸第九道 **22 发**（合跑九道 **228 passed**）。
+  端点那枚的判据走门禁自己的递归叶子枚举（`.venv/bin/python` 那串），
+  **不按 `@router` 行数数**——那样会漏探活与挂载，且它此前已经错过一次。
+  另三枚（`mypy src` 224 份零问题、`ruff check src tests` 绿、`make frontend-build` 绿）
+  是 §9 在树 `3eb57d6` 上的读数，本批只动 `*.md` 与一枚 PNG，**未重跑也不声称重跑**；
+  闭环后重跑的是 `tests/test_progress_index.py`（4 passed，钉索引行与台账一致性）与
+  `tests/test_api_docs.py` + `tests/test_frontend_trace_contract.py`（36 passed，
+  证明改文档没把契约对拍碰坏）。
+- 复扫（规矩 25 三形状各跑一遍，带副本树排除）：本格新增段落 `.py:NN` 与 `.md:NN` **各零命中**；
+  裸 `:NNN` 命中 **2 处，同一族**——都是 §3 第 2 条里那枚时区旗标字面量的偏移部分
+  （`+00` 冒号 `00`），是**值**不是指针。判据（可复跑）：
+  `awk '/^## 格 27 /{f=1} f' docs/progress/p8-round3.md | grep -cE ':[0-9]+'` → 2；
+  换成 `grep -nE ':[0-9]+'` 逐条看，两行都落在同一条否证句里。**登记不清零**——
+  把它改成一句不含冒号的写法会让那条旗标不再是可照抄的原文，而照抄性正是该句的作用。
+
+### 12. 未验与在册（别读成已验）
+
+1. **`*_server.py` 那一档对第十面仍零读数**——本批那批真浏览器读数跑在手工起的 8020 上，
+   不是真进程门禁。已在 `docs/handoff/` 新节里点名。
+2. **`request_id` 不跨进程**：多副本下「同一枚 id 落在两根管子」这件事本轮不证；
+   且它**只进问答两行**，作业与审计账的跨面跳转仍未交付（`docs/api.md` 那句收窄到一侧的话在这里）。
+3. **agent 链交回 `None` 是设计未对账**：那条链的归因落在工具账，两处口径的统一性零读数。
+4. **`RUN_INTEGRATION=1` 的全库通没跑过**：只单文件跑过真库那 14 发，所以
+   「这批 `_mysql.py` 彼此不串味」不在本格的证据里。
+5. **CI runner 上从未跑过**（`integration` 默认 skip；PR 打标签那一档属任务 1 的 §10）。
+6. **未知 `stage` 脏值的来源未验**：真库里那一档只在替身级造得出（DBA 手改 / 绕过写侧）。
+7. **口径 2 那句「唯一键第二位的 `tenant_id` 仍能用于过滤」是 MySQL 优化器行为**，零读数。
+8. **空榜那一档的真栈读数未入库**（画面资产只有满榜那一张）。
+9. 本会话建的 scratch 库 **`kb_p8r3` 不随本轮撤销**（它是这批 `_mysql.py` 的靶子）。
+   撤法：`docker exec kb-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'drop database kb_p8r3'`
+   （root 口令只从容器环境取，不落文件）。

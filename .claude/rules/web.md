@@ -43,5 +43,9 @@ paths:
   → 帧里的枚举值标 `string` 而不收窄 / 档位是逐请求的，所以 `useChatRun` 的 `mode()` 是取值函数而不是快照
 - `web-09.md`（4962 字节，命中 `frontend/src/dev/*.ts`, `frontend/src/api/mcp.ts`, `frontend/src/features/mcp/**`，另 1 枚见片内）
   → 替身层的三件新事实（2026-12-22 P8 第三轮 格 23 的 F：`dev/mcpWorld.ts` + `dev/mcpResponses.ts` + `dev/envelopes.ts`）
+- `web-10.md`（手写片，命中 `frontend/src/features/qa/RetrievalTraceBlock.vue`, `frontend/src/api/qaTrace.ts`, `tests/test_frontend_trace_contract.py`，另 3 枚见片内）
+  → 在线归因折叠区一族（2026-12-23 P8 第三轮 格 27 的 F：`RetrievalTraceBlock.vue` + `api/qaTrace.ts` + 第九道对拍闸）
+  → **闸数那一句从 2026-12-23 起只有这一片与 `web-06.md` 两处点名，其余片改成「现量」而不是抄数**（九道，
+  判据 `ls tests/test_frontend_*.py | wc -l`）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「2026-12-18 四面未登记进 `router.ts`、两道门双双绿而产物缺席的实测」→ `web-01.md`、「2026-12-18 真 Chrome + 真栈 A/B 的 `:model` 实测读数」→ `web-04.md`、「2026-12-19 现量一发（`DocListPage` 的 `kb.hasMore` 未脱壳）」→ `web-03.md`、「2026-12-20 格 5-B 回填时的移前形态」（族内未寻得）、「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」→ `web-02.md`。
