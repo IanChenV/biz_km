@@ -5931,3 +5931,145 @@ CLI 三态各有一发真读数：**0** 全跑；**1** `--only <一枚 key>`（�
    做了事」的交集）。三条已一并写进 `kb-verification` §7，含可复跑的正确口径。
    同族还有一发**旧规矩再次命中**（不是新学，登记以免被当成没踩）：取台账某一节时用的 awk 区间式
    在起点句于文件里出现两次时静默重启并交出空输出——规矩 25 明写过这个形状，本轮改用 Python 切片。
+
+
+---
+
+## 格 29 · 路线图任务 4 的 §9 第二条（一枚工具接真 HTTP 通路）：把「Mock 之外跑不通」否证掉，代价是量到自己写的第一版判据被 macOS 系统代理与一把混用的起点钟各骗一次（2026-12-23，`tests/test_agent_tool_http.py` 一枚新档，**零 `src/` 改动**）
+
+**登记方**：`resume/project-roadmap.md` 任务 4 的 §9 第二条（承格 28，同册同号不换账）。
+格 28 收口时那一格留的是**零读数**，且我在 §1 写下的改判修法是「探针 `dataclasses.replace`
+换掉 registry 塞一枚走真 socket 的工具」——那条被 `services/agent/assembly.py` 的既有裁决
+正面挡着（见下面 §1）。
+
+### 0. 立意：那张 20 题基线从未被问过的那一句话
+
+格 28 的基线全部跑在 `tools/mock.py` 的两枚内存网关上，连失败注入都是 `FaultGateway`
+**自己抛的 Python 异常**。于是 `tools/expense.py` 模块 docstring 里那句「真报销系统抛出的异常
+不属于我们的异常族，裸穿过 ⑤ 的节点后由 `core/errors.py` 变成 500 未知异常」——本仓最硬的
+一条接入方承诺——**至今只有构造出来的异常作证**：一次真 socket 都没握过。
+面试追问的形状是「你这套 Mock 之外的通路跑得通吗」，而替身级证据对这句话**没有答案**，
+不是答案难看，是它压根没被问过。
+
+### 1. 落册前现量：三条候选路里两条被自家裁决挡住，第三条一直在场
+
+- **路 A（装配后换 registry）**：格 28 §1 我自己写的修法。`services/agent/assembly.py` 的
+  docstring 有一段专门论证它为什么不成立（「为什么缝开在这里而不是让探针装配完再换 registry」：
+  `ToolRegistry` 交出的是 `ResolvedTool`，装配之后拿不回工具对象，于是只剩两条——重建三枚工具
+  让那份构造参数成为第二处真值，或绕开本函数让那 20 题不再是在生产那张图上跑的）。
+  **本格改判：不走 A**，理由不是它麻烦，是它会在**同一轮**里留下一句自己否证自己的话。
+- **路 B（给 `build_agent_nodes` 加一枚网关入参）**：可行，但它要新增一处「只服务量具的可选输入」，
+  而 `fault` 那枚的同族裁决已经在同一份 docstring 里花了一整段论证。加参数不是不能用，是
+  **此刻不必要**（见路 C）。
+- **路 C（实现那个协议）——一直在场**：判据两条。
+  `grep -n "class ExpenseGateway" -A 16 src/kb/services/agent/tools/expense.py` 交回
+  `@runtime_checkable` 的**结构性**协议，且 docstring 明写「真网关不必 import 本模块就能接……
+  它也成一份写给接入方的说明」；`grep -n "gateway: ExpenseGateway" src/kb/services/agent/tools/expense.py`
+  交回 `ExpenseTool.__init__` 的那一枚关键字参数。两格合起来就是：**「接真上游」的既有形状是
+  再写一个类**，不需要动任何签名。
+  于是本格零 `src/` 改动，而这正是那条验收要的形状——如果它需要改生产代码才能跑通，
+  那这句话就还没被否证。
+- **一条现量决定了射程的下界**：`grep -nE "base_url|endpoint" src/kb/core/config.py` 交回三枚
+  （`s3_endpoint`、`dashscope_base_url`、`dashscope_rerank_base_url`），**没有任何工具端点位**。
+  所以「生产接线」那一档今天不可能在不新增 `Settings` 键（连带 `make env-example` 与
+  构造期闸）的前提下验。本格**不新增那个键**，把它登记成 §4 的边界而不是悄悄做掉。
+
+### 2. 那一档的形状（八发，跑在默认门禁里）
+
+先例是 `tests/test_mcp_stdio.py`：判据是「起的是本机进程而不是外部服务」，所以它进 `make test`、
+不要 `RUN_INTEGRATION`、不要容器、不要凭据，且**不得叫 `*_server.py`**
+（口径在 `.claude/rules/agent-07.md`「这一档跑在默认门禁里」）。服务是一台
+`ThreadingHTTPServer` 绑 `127.0.0.1` 由内核挑端口，四条路由：正常 / 慢但 200 / 真 500 / 真回空台账。
+网关 `HttpExpenseGateway` 只实现协议那一个方法，**住 `tests/` 不住 `src/`**（理由见 §4）。
+
+| 用例（`tests/test_agent_tool_http.py`） | 量什么 | 首跑结果 |
+|---|---|---|
+| `test_the_production_tool_reads_a_real_socket` | 生产 `ExpenseTool` 一字未改吃到真台账（类别名是本机假系统独有的哨件） | 绿 |
+| `test_a_real_gateway_drops_the_simulated_code` | 定案 11 的第一次真跑：`simulated=False` 让 `business_data_simulated` **自然消失**；顺带 `isinstance(gateway, ExpenseGateway)` 证协议的结构性 | 绿 |
+| `test_the_wire_carries_the_resolved_month_not_the_sentinel` | 哨件 `current` 在**工具内**被注入钟翻成具体月份才上路（断的是服务端收到的值，替身网关两侧读同一对象，永远分不出翻译发生在哪层） | 绿 |
+| `test_the_node_backfills_a_real_ledger_row` | 节点 → `reflow.run_one` → 信封 → `ResolvedTool.call` → 真 socket → 回灌 + 额度 + 审计一行 | **红**（见 §3 第 2 条） |
+| `test_an_upstream_500_becomes_a_tool_failure_not_a_500` | 真 HTTP 500 → `ToolExecutionError` 且 `detail` 只有异常类名 → 节点折 `tool_unavailable` 且仍回灌 | **红**（见 §3 第 1 条） |
+| `test_a_dead_port_is_a_failure_not_an_empty_ledger` | 拒连 vs 真空台账，两种相反答案不许同形（一对断言，只跑一半照样过） | **绿而假**（见 §3 第 3 条） |
+| `test_the_wall_clock_gate_touches_the_socket_zero_times` | 第五道墙钟闸：**服务端一次都没被打**（`ledger.hits == []`）——只有真 socket 能把「我们没捶一个超载的上游」证到对端 | 绿 |
+| `test_a_slow_but_successful_hop_keeps_real_elapsed_ms` | 慢但成功的调用归因是成功，且轨迹耗时是从 socket 上真量出来的非零数 | 绿 |
+
+### 3. 三处被现量否证的句子（全部是我自己写下的判据被自己量歪）
+
+1. **`send_error(500, "中文短语")` 会把「上游回了 500」变成「连接被中断」**。
+   `http.server` 按 **latin-1** 编码 status line，于是 handler 在 `send_response_only` 里抛
+   `UnicodeEncodeError`，客户端拿到的是断链而非 500。这一条最阴的地方是**它不红**：
+   那条用例仍会拿到一次 `ToolExecutionError`，只是成因那一格从 `HTTPError` 变成了别的族——
+   量具自己把两档失败折成一档，而它服务的正是「四档失败不许折成一个 `fail`」那条口径。
+   改法：`send_response(500, "ledger unavailable")` + `Content-Length: 0`。已升为
+   `.claude/rules/agent-10.md` 的一条。
+2. **把注入钟换成真钟，起点必须跟着换到同一把钟的数系**。我照抄
+   `tests/test_agent_nodes.py::_state` 的 `started_at=0.0`（那边配的是恒 0 的钟，成套），
+   而本档的 `clock` 是 `time.monotonic`——于是 `deadline = 0.0 + budget_seconds` 落在
+   「开机第 600 秒」，任何运行超过十分钟的机器上**第五道墙钟闸先咬人**，
+   `tool_timed_out` 出现在一条本该证明「跑通了」的用例里，回灌话术读起来像上游挂了。
+   这不是断言写错而是**两把数系被拼在一处**，红的位置在装配体不在被测件。已升为 rules 一条。
+3. **一条绿的用例可以什么都没量**：`test_a_dead_port_...` 首跑**通过**，但
+   `caught.value.detail["cause"]` 是 `HTTPError` 而不是我以为的 `URLError`——
+   `isinstance(…, URLError)` 那条断言**照样成立**，因为 `HTTPError` 是 `URLError` 的子类。
+   根因是本机 macOS 的系统代理：`urllib.request.getproxies()` 读 SystemConfiguration 而
+   **不读环境变量**（现量：本进程环境里零枚 `*_PROXY`，proxies 却有 http/https/socks 三枚），
+   于是连打 `127.0.0.1` 的一个没人听的端口都拿得到代理代答的 503，
+   「连接被拒」那一档**在测试里压根不存在**。改法是 `build_opener(ProxyHandler({}))`。
+   **连带一条更要紧的**：`httpx` 的 `trust_env` 只读环境变量、不读系统配置，所以同一个
+   「上游拒连」在本机经 `urllib` 与经 `httpx` 会给出**两个答案**——这是 CLAUDE.md 规矩 12
+   那一族（同一台机器、两根管子、两个读数）的**第三条载体**，前两条是 rowcount 与跨管子的串比较。
+   与 CLAUDE.md 规矩 24 那条「RED 档不检验判据自身的自洽性」同族而方向相反：**GREEN 档同样不检验**，
+   因为它连「本该出现的成因」都没出现过。已升为 rules 一条。
+
+### 4. 交付边界（没做什么，逐条点名）
+
+- **没有接第二枚工具**：`order_lookup` 的网关同形可接，`kb_search` 走的是真检索层
+  （格 28 §0 第 1 条已把它从「Mock」里摘出去），故本档只否证了「两枚业务网关之外跑不通」。
+- **没有新增 `Settings` 键 / 端点位**：见 §1 末条。生产接线那一档仍欠，且它欠的是**配置面**
+  而不是通路面——通路已经量到能跑。
+- **不经 `build_agent_nodes`**：节点装配体由测试自己拼（与 `tests/test_agent_nodes.py` 同形状），
+  所以 `Settings` → 那份构造参数表的接线不在这里验，它仍由 `tests/test_api_agent.py` 的 AST 锚钉着。
+- **不经 `api/chat.py`**：没有 HTTP 入口、没有真身份、没有真会话 → 它不构成任何
+  `*_server.py` 档的读数，也不改变「界面只到替身级」那句。
+- **不是那 20 题的基线**：格 28 那张表仍是纯 Mock 档（真上游要 `DASHSCOPE_API_KEY`，见 #22 仍 pending）。
+- **`HttpExpenseGateway` 住 `tests/` 而不进 `src/`**：进 `src` 就是一枚**零生产调用方**的死类，
+  且会撞上 `.claude/rules/agent-10.md` 那条「`src` 不 import `tests` 的量具推论是第二份桩」
+  的反向风险（两份网关实现各说一套口径）。协议本身是写给接入方的说明，本档交的是
+  「那份说明能被满足」的证据，不是交付一枚真接入件。
+
+### 5. 门禁与读数（带树锚）
+
+- 单档：`uv run pytest tests/test_agent_tool_http.py -q -p no:cacheprovider` → **8 passed in 6.37s**
+  （树 `78e1b27` + 未提交的 `tests/test_agent_tool_http.py` 与两份 rules）。代价如实记：
+  全量门禁 +约 6 秒（与 MCP stdio 那档当初的 +22s 同族，量级更小）。
+- 全量：`uv run pytest -q -p no:cacheprovider`（**不带 `--cov`**，整树）→
+  **7288 passed, 33 skipped, 123 warnings in 342.69s**。格 28 §8 那两通是 `make test` 带 `--cov`
+  的 7280 / 214~215 / 421.90s~428.18s：**passed 差 8 是本档**，warnings 与秒数**不可跨命令比**
+  （CLAUDE.md 规矩 24 明写的那个口径差）。33 skipped 未变 → 本档没有被门控吞掉。
+- **本分支首次上 runner 且四道齐**：PR #4 的 run `51308428301`（push 于本档之前，8 笔提交）
+  → `backend`（lint + type + test）SUCCESS、`frontend` SUCCESS、`gate-teeth` SUCCESS、
+  `integration`（真 MySQL 8.4 档）SKIPPED 按设计，耗时 9m50s。
+  于是交接件那句「本分支的改动从未上 runner」自 2026-12-23 起**不再成立**，已在
+  `docs/handoff/2026-12-22-在册未收口项.md` 改口，小节标题与 `CLAUDE.md` 的索引行同批改（那件
+  自己的首段就写着「改口时两处必须同批」）。**改口时现量到一件事**：那句欠账之所以成立得这么容易，
+  是因为 `on:` 里 `pull_request:` **从来就是无过滤的**——缺的一直是「开一枚 PR」这个动作而不是触发器，
+  所以原话把「没人做」写成了「机器不让」。**另两处仍欠**：PR #4 至今 OPEN（`main` 上还没有任务 4
+  那几笔），且上面那四个 run 里 `integration-mysql` **全是 SKIPPED**（它的 `if:` 只认
+  `schedule` / `workflow_dispatch` / PR 打 `run-integration-mysql` 标签三种入口），
+  所以「本分支首次四道齐」不等于「CI 上有真 MySQL 读数」——别把四道齐读成五道齐。
+- **规矩 25 三形状复扫**（判据命令随数写：`\.py:\d` / `\.md:\d` / `:\d{2,}`，
+  Python `re.findall` 逐份整档）。本批三份新件（`tests/test_agent_tool_http.py` 484 行、
+  `.claude/rules/agent-10.md` 109 行、`.claude/rules/agent.md` 50 行）与本册格 29 那 132 行，
+  **三形状各 0/0/0**。**正对照在同一套正则下现量**：`CLAUDE.md` 0/0/0、`docs/progress.md` 0/0/17、
+  `README.md` 0/0/34、本册整档 6/0/95——所以那几个 0 是干净而不是判据空跑。裸冒号那一族抓到的
+  是服务端口、时区偏移、毫秒位一类（**本句刻意不举任何字面量**，格 28 §8 已记过一次自踩）。
+  **一条口径差异登记在此**：本通的第三种形状是「冒号后两位以上数字」，比格 28 那通的三位更宽，
+  故 README 由 23 变 34、本册由 44 变 95——**不是回归，是两把尺子**
+  （规矩 24「任何 N→M 不构成证据」的同族，这一次差在判据自身）。
+
+### 6. 一句话交代
+
+那条验收今天兑现到了**通路级**：一枚生产工具类 + 一份真 HTTP 网关 + 一次真 socket，
+在默认门禁里跑出一行真台账，并把四种失败（500 / 拒连 / 超时未派发 / 慢但成功）
+各钉在它们自己的码上。**它没有兑现的是「生产接线」**——那需要一枚端点位，
+而那是配置面的裁决，不是这条通路欠的。

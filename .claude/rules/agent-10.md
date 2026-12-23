@@ -6,13 +6,15 @@ paths:
   - "src/kb/tools/probe_agent_tasks.py"
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
+  - "tests/test_agent_tool_http.py"
 ---
 # agent · 第 10 片（2026-12-23 P8 第三轮 格 28 新增，不是从母文件搬移）
 
 > 母文件 `agent.md` 只留分片索引。本片覆盖的是**任务面量具**那四枚新文件
 > （`evaluation/agent_tasks.py`、`evaluation/agent_metrics.py`、`tools/agent_stub_world.py`、
 > `tools/probe_agent_tasks.py`）——此前它们不在任何片的 `paths:` 上，也就是**零自动注入**。
-> 逐格读数与三发变异在 `docs/progress/p8-round3.md` 格 28 §3~§5，这里只留跨层的口径。
+> 格 29 起它还覆盖 `tests/test_agent_tool_http.py`（一枚工具接真 HTTP 通路那一档）。
+> 逐格读数与三发变异在 `docs/progress/p8-round3.md` 格 28 §3~§5 与格 29，这里只留跨层的口径。
 
 - **判据的判据先于基线**（§8「任务集自校验」的落法不是「跑一遍看看」）：三档桩
   `answer-key` / `keyword` / `eager` **一起跑、一起印**，而不是挑一档跑。
@@ -80,3 +82,28 @@ paths:
   判据要落在调用式上（`grep -rn "build_agent_nodes(" src/` 一类，按**符号**数定义处与调用处），
   短语族只用来把命中翻成人话。推论：凡「X 还有没有人用 / X 是不是零调用」这类断言，
   先按符号数、再按措辞补，且**别把短语命中数写成射程**。
+
+- **量具自己起的服务端不许用 `send_error` 发中文短语**：`http.server` 把 status line 按
+  **latin-1** 编码，中文 reason 会在 handler 里抛 `UnicodeEncodeError`，客户端于是拿到
+  「连接被中断」而不是「上游回了 500」。这是**量具把两档不同的失败折成一档**（与上面
+  「量具的桩坏了会长成一次上游失败」同族，而这一支更难看见：桩没坏，坏的是它的编码），
+  而「500 一族」与「连接中断」在我们这边折出的降级码不同（`tool_unavailable` 同码但
+  `__cause__` 不同族），于是那条否证用例量的根本不是它以为在量的那一格。
+  写 `send_response(500, "ascii phrase")` + `Content-Length: 0`。现量在
+  `docs/progress/p8-round3.md` 格 29。
+- **换真钟必须同时换状态里的起点**：`tests/test_agent_nodes.py` 那族是「`clock` 恒 0 +
+  `started_at=0.0`」**成套**的；只把钟换成 `time.monotonic` 而起点仍写 0.0，
+  `deadline = started_at + budget_seconds` 就落在单调钟的「开机第 N 秒」，于是任何已运行
+  超过那枚预算秒数的机器上**第五道墙钟闸先咬人**——`tool_timed_out` 出现在一条本该证明
+  「跑通了」的用例里，而它的回灌话术读起来像上游挂了。这不是断言写错，是**两把数系被拼在
+  一处**，红的位置在装配体而不是被测件。判据：新建带真钟的装配体，先确认
+  `AgentState.started_at` 与 `AgentNodes.clock` 同数系（本文件第一次跑动即踩中，见格 29）。
+- **本机 stdlib `urllib` 连 127.0.0.1 都交给 macOS 系统代理**：`urllib.request.getproxies()`
+  读的是 SystemConfiguration 而**不是环境变量**（本机现量：进程环境里零枚 `*_PROXY`，
+  而 proxies 有 http/https/socks 三枚），于是「打一个没人听的端口」拿回来的是**代理说的
+  503**，`URLError(ConnectionRefusedError)` 那一档在测试里压根量不到——用例仍绿，
+  因为它断的是「有异常」而不是「哪种异常」。要真 socket 就得
+  `build_opener(ProxyHandler({}))`。**连带一条更要紧的**：`httpx` 的 `trust_env=True`
+  只读环境变量、不读系统配置，所以同一个「上游拒连」在本机经 `urllib` 与经 `httpx`
+  会给出**两个答案**（规矩 12 那一族「同一台机器、两根管子、两个读数」的第三条载体，
+  前两条是 rowcount 与跨管子的串比较）。凡用 stdlib 打本机端口的量具，先钉死代理口径。
