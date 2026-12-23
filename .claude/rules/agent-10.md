@@ -7,6 +7,7 @@ paths:
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
   - "tests/test_agent_tool_http.py"
+  - "tests/test_agent_compare_arms.py"
 ---
 # agent · 第 10 片（2026-12-23 P8 第三轮 格 28 新增，不是从母文件搬移）
 
@@ -107,3 +108,60 @@ paths:
   只读环境变量、不读系统配置，所以同一个「上游拒连」在本机经 `urllib` 与经 `httpx`
   会给出**两个答案**（规矩 12 那一族「同一台机器、两根管子、两个读数」的第三条载体，
   前两条是 rowcount 与跨管子的串比较）。凡用 stdlib 打本机端口的量具，先钉死代理口径。
+
+- **臂与档是两根正交的轴，不许折出第三臂**（2026-12-23 格 30）：`arm` ∈ {`agent`, `fixed`}
+  说「这一格走的是哪条链」，`tier` ∈ {`answer-key`, `keyword`, `eager`, `upstream`} 说
+  「第一拍工具谁定、客户端是桩还是真的」。**真上游不是第三臂而是臂内的一档**——它是同一条图
+  换客户端；做成第三臂会让「完成率」在同一列上有两种定义。`tier` 那一维**只住探针**，
+  报表层没有任何一枚**档名常量**（判据 `grep -c "UPSTREAM_TIER" src/kb/evaluation/agent_metrics.py` → 0；
+  而 `grep -n "tier"` 那 3 处命中**全在注释**，内容就是「那一维叫 `tier`，住探针」这句话本身——
+  拿短语 grep 当结构判据会抓到自己的说明文字，同族于本文件「`src` 不依赖 `tests` 只许按 AST 引」那条）。
+  连带：**一叠记录混臂当场抛**而不是折中——折出来的那张表有两个分母而只有一个 `task_count`，
+  完成率与工具准确率会各自悄悄除以不同条链的题数，且两列都长得像真读数
+  （`test_mixed_arms_are_refused_in_one_report`）。臂名集合是闭集，第三枚在**构造期**拒
+  （`test_a_third_arm_name_is_refused_at_construction`）：写错一臂会被折进另一臂的表里而分母来自两条链。
+- **对照臂必须有第二枚判定，且缺维度交 NA 而不是 0 或 1.0**（2026-12-23 格 30，
+  承本文件「四档失败不许折成一个 `fail`」那条）：固定管线没有工具面，`called` 恒空集，
+  复用 `task_verdict` 会让**每一题**落 `missing_tool`、完成率恒 0——那是把「这条链压根没有那一维」
+  说成「图漏调了工具」，一次顶码。故 `agent_tasks.fixed_verdict` 值域收窄成三档
+  （`PASS / WRONG_OUTCOME / UNJUDGABLE`），`unjudgable` 两臂共用同一个 `unproducible_outcomes()`。
+  口径一起收窄的还有报表：工具、跳数、触预算那十二列在固定臂是 `None`，
+  **`verdict_counts` 的键集也按臂收窄**——留 0 会让 `missing_tool_tasks = None` 与
+  `verdict_counts[MISSING_TOOL] = 0` 在同一行里对同一件事说两个答案。反向也挡：
+  固定臂的记录上出现工具判定**当场抛而不是计数**（`test_a_tool_verdict_on_the_fixed_arm_is_caught_not_counted`），
+  因为出现它就是「臂名与判定来自两条链」的证据。
+  **一条必须一起记住的射程边界**：`TaskRecord.steps` / `tool_calls_used` / `called` 在固定臂是
+  **占位不是读数**，单条记录看不出区别——只有 `suite_metrics` 按臂 NA 掉才是对的口径，
+  **别把一条固定臂的 `TaskRecord` 单独抄进台账当「固定管线的跳数」**。
+- **`or 0` 会把「没记到」洗成「很省」，而「缺 usage」本身还要再分两族**（2026-12-23 格 30 现量，
+  承本文件「成本那一列缺数不许按 0 补」那条并把它扩到整维）：`AnswerOutcome.tokens_*` 用 `None`
+  表「没记到」（口径在 `services/generation/outcome.py`），而量具曾写 `answer.tokens_input or 0`
+  ——于是 `tasks_without_usage` **恒 0**，探针那条 usage 自检**结构上永不响**：不是没踩到，
+  是它没有能响的形状。修完之后仍不能只有一格「缺 usage」：
+  **话术拒答**（图在生成之前就走 `SPOKEN_REFUSALS`，零模型调用，缺 usage 是**正确读数**）与
+  **未记**（开过流却没落账 = 量具/记账坏）是两件事，折成一格是**双向**的坏——替身档里每道拒答题
+  都把量具判红（红过三次就没人看这条红话），而真上游的记账断裂又被洗进「和拒答题同族」不再报。
+  两族按**结局**分而不按「有没有 token」分（后者正是待判的那一格），且两族之和 == 缺 usage 总数。
+  锚：`test_the_two_families_of_missing_usage_do_not_replace_each_other`、
+  `test_a_spoken_refusal_without_usage_is_a_reading_not_a_gauge_fault`。
+- **退 2 从今天起有第三枚成因**（2026-12-23 格 30）：原先只有**旗标**与**配置**两类，
+  现在加上「**上游档缺凭据**」。它必须是退 2 而不是退 1，且**绝不静默退回桩跑一档**——
+  退桩交回的是一张长得像真读数的假表（`test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run`
+  断的是 stdout 里连 `answer-key` 都不出现）。造客户端失败也走同一档：`main` 里那枚
+  `except Exception` 把构造期错误翻成退 2，因为「key 有但对端配错」与「没 key」在用户那边
+  是同一句「这一通没量到东西」，翻成退 1 会让他去读一张不存在的表。
+- **真上游档的 key 只从进程环境来，而这条链结构上读不到 `.env`**（2026-12-23 格 30）：
+  量具世界件 `open_world()` 用 `Settings(**{"_env_file": None, …})`，所以
+  「`.env` 里已经有 key，所以直接跑就行」这句在**本探针上不成立**——key 必须显式进进程环境
+  （`DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`）。
+  真客户端的构造式**抄自** `api/wiring.py` 的 `make_chat` / `make_decision_client`
+  （同一枚 `require_dashscope_key()`、同一份 `timeout_policy_from_settings`、决策侧恒
+  `enable_thinking=False`），**不在量具里重写第二套**——否则「上游档」量的是探针自己造的客户端
+  而不是生产那一个。连带：桩档**拒收**递进来的客户端、上游档**不带注入故障**
+  （`test_a_policy_tier_refuses_a_handed_client` / `test_the_upstream_arm_carries_no_injected_fault`），
+  否则「注入的失败」会冒充「上游的失败」（CLAUDE.md 规矩 10 在量具上的同族）。
+- **替身档的同题对照只证表形状，不证差额**（2026-12-23 格 30）：固定臂**不吃 `tier`**
+  （那条链第一拍不由决策客户端定工具），所以三档对照的判定分布**逐字同数**
+  （实测 `{'pass': 13, 'unjudgable': 4, 'wrong_outcome': 3}` × 3 档，见台账格 30 §6）。
+  于是替身档那张对照表能证的是「臂的口径、值域、NA 都成立」，**不能**证「agent 比固定管线好/差多少」
+  ——真差额要 `upstream` 档。把替身档那三行的差额抄成结论，等于拿一根没刻度的尺子报长度。
