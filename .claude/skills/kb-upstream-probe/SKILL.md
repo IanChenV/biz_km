@@ -21,8 +21,20 @@ DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_tool_calling      # compat
 
 `probe_agent_tasks` 的档位是逗号列表，而**它的自检按档名点名**：注入档的码归属那一问只看
 `answer-key` 档，所以只跑 `--tiers upstream` 会退 **1**（跑成了但表不构成基线，不是崩溃）。
-要一张能当基线的真上游表，把桩档带上同跑（桩不吃配额）：
-`DASHSCOPE_API_KEY=... uv run python -m kb.tools.probe_agent_tasks --tiers answer-key,upstream --compare-fixed`
+要一张能当基线的真上游表，把桩档带上同跑（桩不吃配额）。**长命令交给人会被终端折行**（实测两次），
+所以本仓把它收成一条短命令——取值与执行仍分两步，先取 key 再跑：
+
+```bash
+read -rs DASHSCOPE_API_KEY; export DASHSCOPE_API_KEY   # 从 stdin 读，不上命令行、不进 history
+make probe-agent-real                                   # 就是 bash scripts/probe_agent_real.sh
+```
+
+`scripts/probe_agent_real.sh` 是本体，Makefile 只转调它（守卫一处真值）：它判 key 去空白后是否为空、
+自取树锚、把 stdout+stderr 一起 tee 到 `$TMPDIR`，跑完**自己复核档位段有没有掉**。
+退码原样透出，别按它自己那一句读成第二套三态。
+
+跑完先读表头第二行「档位：」——它若写着「全是桩档，零真调用」，那这张表**不是**真上游读数，
+哪怕 VERDICT 说「四条自检全过」。
 
 `tools/reconcile_index.py` 不算探针（只读对账，不量上游），但同属「带凭据手工跑」那一族，
 退出码口径一致（0 全绿 / 1 至少一篇非绿 / 2 旗标、配置或连接不可用）。

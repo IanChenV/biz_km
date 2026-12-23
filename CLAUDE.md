@@ -64,6 +64,7 @@ make build-image   # 后端镜像（多阶段、非 root；本机默认叠 mirro
 make smoke-image   # 镜像冒烟：起容器→/healthz→healthy→运行期复核→拆；一次性人工通，不在 make test 里
 make worker      # 常驻 worker；一次性批次用 make worker ARGS="--max-rounds 1"
 make bootstrap   # 冷启动引导 CLI（规矩 19 的注册期闸的唯一兑现方）
+make probe-agent-real  # 真上游档的 agent 任务面基线；需先 export DASHSCOPE_API_KEY（key 不进 Makefile）
 make revision m=xxx  # 依据模型变更生成 Alembic 迁移
 make migrate     # 迁移到 head
 make env-example # 由 Settings 反向生成 .env.example

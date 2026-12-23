@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -273,8 +274,9 @@ def collect(
     不然「跑 3 题」会算出 15% 的完成率冒充基线。
     `repeat` 是**可复现性**那一问的兑现方（§8）：替身档两通必须逐字相同，
     不同的话说明世界读到了宿主状态（`.env`、墙上时钟、自增主键）。
-    `clients` 是 `upstream` 档的两枚真客户端，**只在那一档递**：桩档递进来会被 `run_task`
-    当场拒（表上写着 keyword 而数是那枚对象跑出来的），而 upstream 缺它同样是当场抛而不是退桩。
+    `clients` 是 `upstream` 档的两枚真客户端，**只在那一档递**——分流在这一函数里做（逐档点名
+    递给 `_task_runner`），不在调用方做；桩档递进来会被 `_task_runner` 当场拒（表上写着 keyword
+    而数是那枚对象跑出来的），而 upstream 缺它同样是当场抛而不是退桩。
     这一参是格 31 补的——格 30 那通 `main` 造出了 `clients` 却只交给对照臂，
     于是真 CLI 上 `--tiers upstream` 第一题就炸，而**离线用例逐字没红**（它们直接调 `run_task`，
     绕过了 `main → collect` 这一段。锚见 `_task_runner` 与那发同名用例。
@@ -286,7 +288,12 @@ def collect(
         raise ValueError("窄集是空的——零题算出来的 0.0 读起来像「全错」")
     results: list[TierResult] = []
     for tier in tiers:
-        runner = _task_runner(tier, clients)
+        # 逐档分流（与 `collect_fixed` 同一形状）：`clients` 是「这次跑**有**真上游档」的证据，
+        # 而它对桩档是毒——无差别递下去会让 `--tiers answer-key,upstream` 在第一道桩题就抛，
+        # 于是那张「唯一能当基线的真上游表」结构上跑不通（2026-12-23 人跑前现量，
+        # 锚 `test_a_mixed_tier_list_hands_clients_only_to_the_upstream_tier`）。
+        # 反向那半仍由 `_task_runner` 拦：它不许任何人把客户端递给桩档，这里只是**不递**。
+        runner = _task_runner(tier, clients if tier == UPSTREAM_TIER else None)
         records: list[TaskRecord] = []
         for _ in range(repeat):
             for task in tasks:
@@ -716,6 +723,28 @@ def render_env_note(injected: tuple[str, ...]) -> str:
     )
 
 
+def render_tiers(tiers: Sequence[str]) -> str:
+    """表头点名「本跑了哪几档」，并在**没有真上游档**时把这句话说不成立。
+
+    为什么这一行必须进表头而不是只留在段头：2026-12-23 用户把交回的真上游处方粘贴时折了行，
+    `--tiers answer-key,upstream` 整段掉到下一行（zsh 报 `command not found: --tiers`），于是
+    探针按**默认全桩档**跑成一张完整表并打出「四条自检全过：这张表配叫基线」。**一张绿的桩表
+    与一张绿的真模型表此前只差段里那一枚档名**，而读表的人先看表头与 VERDICT——这正是规矩 10
+    里「零真调用」与「没印这一行」互相顶替的形状。分档本身是对的（默认全桩档让离线复现零门槛），
+    要修的是它**不声明自己没打网络**。
+
+    「按题计费」那句话不是提示而是射程：真上游一跑 20 题 x 两臂，报出来的数是要拿去和账号
+    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`（`main` 里另有硬拦）。
+    """
+    named = " / ".join(tiers)
+    if UPSTREAM_TIER in tiers:
+        return f"档位：{named}（其中 {UPSTREAM_TIER} 走**真模型上游、按题计费**）"
+    return (
+        f"档位：{named}（全是桩档，**零真调用**；本跑没有 {UPSTREAM_TIER} 档，"
+        "所以这张表的数不是真模型读数）"
+    )
+
+
 def render_census() -> str:
     """题数与形状数一起印（模块 docstring 第三条）。"""
     census = shape_census()
@@ -860,8 +889,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         # 次序仍是「旗标 → 配置 → 连接」：这里判的是配置（凭据在不在），不是连通性。
         # 两格都退 2 且**都不改跑桩**——退桩那一跑在表上与真上游逐字同形，只有成因不同。
         if not (settings.dashscope_api_key or "").strip():
+            # 缺键与空串**同码但不同话**（规矩 10：两格成因不许互相顶替）：前者是没导出，
+            # 后者今天真出现过——`export X="$(sed …)"` 的取值段折行取空，于是键在场而值为空。
+            # 只说「没有它」会让下一位以为自己那步 export 成功了。
+            shape = (
+                "启动环境里有这个键但它是**空串或全空白**"
+                if "DASHSCOPE_API_KEY" in os.environ
+                else "**启动环境**里没有它"
+            )
             sys.stderr.write(
-                f"{UPSTREAM_TIER} 档需要 DASHSCOPE_API_KEY，而**启动环境**里没有它。"
+                f"{UPSTREAM_TIER} 档需要 DASHSCOPE_API_KEY，而{shape}。"
+                "（判据是去空白后的值，所以「键在而值为空」与「键不在」在这道门上同样不能跑。）"
                 "本探针的世界件会在构造 Settings 前摘掉 import 期被灌进来的键"
                 "（`pymilvus` 在 import 期裸调 `load_dotenv()`，见 `kb/tools/launch_env.py`），"
                 "所以「`.env` 里有 key」在这里不构成能跑——"
@@ -910,6 +948,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         payload: dict[str, object] = {
             "tree": anchor,
             "narrow": narrow,
+            # 与 stdout 那行「档位」同义：`--json` 的读者也要能看出这张表有没有打过真上游
+            "upstream_measured": UPSTREAM_TIER in tiers,
             "env_injected_keys": list(injected),
             "tiers": {result.tier: _row_of(result) for result in results},
             "problems": problems,
@@ -920,6 +960,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _exit_code(problems, narrow)
 
     sys.stdout.write(f"agent 任务面基线（树锚 {anchor}）\n")
+    sys.stdout.write(render_tiers(tiers) + "\n")
     sys.stdout.write(render_env_note(injected) + "\n")
     if narrow:
         sys.stdout.write(f"窄集 {len(keys or ())} 道：只给形状读数，**不构成基线**\n")

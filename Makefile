@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass build-image run-image smoke-image clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap probe-agent-real migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass build-image run-image smoke-image clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -141,6 +141,17 @@ worker: ## 启动常驻 worker（传 ARGS="--max-rounds 1" 跑一次性批次）
 # 引导在 tty 上 `getpass` 读两次。因此这一发**不能从管道与非交互 CI 里跑**（退 2 且库里零字节）。
 bootstrap: ## 冷启动引导：建第一个租户 + 根部门 + 第一个 super_admin（口令走 tty）
 	$(UV) run python -m kb.processes.bootstrap $(ARGS)
+
+# 探针族里唯一一枚**要打网络**的。退码三态由 `probe_agent_tasks.main` 自己定
+# （0 = 表配叫基线 / 1 = 跑通但某问未成立 / 2 = 没跑成），这里只原样透出去，不吞码也不加
+# `|| true`——那会把「这一跑没读数」洗成一次成功。
+# 为什么要把它做成 target：2026-12-23 用户两次把长命令粘贴进终端都折了行，第二次折下来
+# 探针按**默认全桩档**跑成一整张绿表（台账格 31 §12）。处方越长越容易被粘贴切碎，
+# 所以把旗标组合钉在这里，人只敲一枚短名字。
+# **key 不进这里**：只读已导出的进程环境（`kb/tools/launch_env.py` 的启动快照语义），
+# 本目标既不读也不写 `.env`；空或未导出就当场退 2——那比一次看着像基线的桩跑有用。
+probe-agent-real: ## 真上游档的 agent 任务面基线（需先 export DASHSCOPE_API_KEY）
+	@bash scripts/probe_agent_real.sh $(ARGS)
 
 revision: ## 依据模型变更生成 Alembic 迁移
 	$(UV) run alembic revision --autogenerate -m "$(m)"

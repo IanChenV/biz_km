@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -574,6 +575,79 @@ def test_the_upstream_tier_hands_its_clients_to_the_agent_arm_too(
     assert code != 2, capsys.readouterr().err
 
 
+def test_a_mixed_tier_list_hands_clients_only_to_the_upstream_tier(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """**桩档与 upstream 同跑**时，客户端只许递给 upstream 那一档。
+
+    这钉的是 2026-12-23 交回给人跑的那张处方本身：`--tiers answer-key,upstream` 在此之前
+    **一次都没跑通过**——`collect` 把 `clients` 无差别递给每一档的 `_task_runner`，而后者对
+    桩档收到客户端**当场抛**（那是 `test_a_policy_tier_refuses_a_handed_client` 钉的口径），
+    于是第一道 answer-key 题就 traceback。`collect` 自己的 docstring 早写着「只在 `upstream`
+    那一档递」，而 `collect_fixed` 也照这句做了逐档分流——只有 agent 臂这一处是意图与代码相反。
+
+    为什么上面那发 `--tiers upstream` 的用例挡不住：它单档，走的是「该拿到」那一支；
+    而上一发 spy 装在 `run_task` 上，抛点在 spy **之前**（`_task_runner` 里），所以装不装 spy
+    都到不了。故这里的锚必须在**逐档的 kwargs** 上，两向都要断：
+    upstream 那几拍拿到哨件，桩档那几拍**一个都不许拿到**（后者漏断就等于把「表上写着
+    answer-key 而数是外面那枚对象跑出来的」放行——与格 30 立那条口径同族）。
+
+    预期红位置（RED 通）：`probe.main` 直接抛 `RuntimeError: answer-key 是桩档…`，
+    落点在 `collect` 的循环里而不是任何断言上；翻向后这一格才走到断言。
+    """
+    calls: list[dict[str, Any]] = []
+
+    class _Sentinel:
+        """只用来认身份，不可调用——被真调用了就是另一格错。"""
+
+    chat = _Sentinel()
+    decision = _Sentinel()
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "not-a-real-key-for-this-offline-test")
+    monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+    monkeypatch.setattr(
+        probe,
+        "upstream_clients",
+        lambda _settings: probe.UpstreamClients(chat=chat, decision=decision),
+    )
+
+    def _spy(task: Any, _world: Any, _settings: Any, **kwargs: Any) -> tuple[Any, Any]:
+        calls.append(dict(kwargs))
+        outcome = AgentOutcome(
+            answer=AnswerOutcome(content="按标准差旅上限是 500 元。", latency_ms=5),
+            tool_calls_used=1,
+            steps=2,
+        )
+        return (
+            world_module.build_record(
+                task,
+                outcome,
+                max_tool_calls=4,
+                elapsed_seconds=0.1,
+                budget_seconds=60.0,
+            ),
+            outcome,
+        )
+
+    monkeypatch.setattr(probe, "run_task", _spy)
+    code = probe.main(
+        ["--tiers", f"answer-key,{UPSTREAM_TIER}", "--only", GRAPH_TASK_KEY, "--compare-fixed"]
+    )
+    out = capsys.readouterr().out
+
+    tiers_seen = {kwargs.get("tier") for kwargs in calls}
+    assert tiers_seen == {"answer-key", UPSTREAM_TIER}, (
+        f"逐档没跑齐：{sorted(map(str, tiers_seen))}"
+    )
+    real = [kwargs for kwargs in calls if kwargs.get("tier") == UPSTREAM_TIER]
+    stub = [kwargs for kwargs in calls if kwargs.get("tier") != UPSTREAM_TIER]
+    assert real and all(kwargs.get("chat") is chat for kwargs in real)
+    assert all(kwargs.get("decision_client") is decision for kwargs in real)
+    assert stub and all("chat" not in kwargs for kwargs in stub), "桩档收到了真客户端"
+    assert all("decision_client" not in kwargs for kwargs in stub)
+    assert f"[agent/{UPSTREAM_TIER}]" in out, out
+    assert code != 2, "这一通跑成了，退 2 会把它念成「没量到东西」"
+
+
 def test_the_cli_refuses_the_upstream_tier_without_an_exported_key() -> None:
     """**真子进程**里没导出 key 必须退 2——这一发挡的是「pytest 绿而 CLI 坏」。
 
@@ -673,3 +747,68 @@ def test_an_upstream_failure_exits_two_instead_of_printing_half_a_table(
     assert "auth" in captured.err, "kind 必须点名：auth 与 rate_limited 的处置各不相同"
     assert "Traceback" not in captured.err
     assert "agent 任务面基线" not in captured.out, "没有读数那一跑不许印表头"
+
+
+def test_render_tiers_marks_whether_the_real_tier_was_measured() -> None:
+    """表头必须点名**本跑了哪几档**，且缺 `upstream` 时要说不成立。
+
+    这一发的起因是一次真实的误读：交回真上游的处方在终端里被折行，`--tiers upstream` 整个
+    掉到下一行（zsh 报 `command not found: --tiers`），于是探针按**默认全桩档**跑成一整张表
+    并打出「四条自检全过：这张表配叫基线」。一张绿的桩表与一张绿的真模型表在此前的表头上
+    **只差段里那一枚档名**，而读表的人先看的是表头与 VERDICT。规矩 10 的这一支：
+    「零真调用」与「没印这一行」不许互相顶替。
+    """
+    stub_only = probe.render_tiers(("answer-key", "keyword"))
+    assert "answer-key" in stub_only and "keyword" in stub_only
+    # 只钉**点名清单**那一段（括号里出现 `upstream` 恰恰是这句要说的话，别拿全串判成员）
+    assert stub_only.split("（")[0] == "档位：answer-key / keyword"
+    assert "本跑没有" in stub_only and "零真调用" in stub_only
+
+    with_real = probe.render_tiers(("answer-key", UPSTREAM_TIER))
+    assert UPSTREAM_TIER in with_real
+    assert "本跑没有" not in with_real
+    assert "按题计费" in with_real
+
+
+def test_the_cli_header_names_the_tiers(capsys: pytest.CaptureFixture[str]) -> None:
+    """真 CLI 的表头里就有那一行（不是只有纯函数能用）。
+
+    用 `--tiers answer-key` 而不是默认三档：这一发要钉的是**表头形状**，不是三档读数,
+    少跑两档能省下半通的量具时间，而断言的落点完全相同。
+    """
+    code = probe.main(["--tiers", "answer-key"])
+    captured = capsys.readouterr()
+    assert code == 0, f"退码 {code}；stderr 尾部：{captured.err[-300:]}"
+    head = captured.out.splitlines()
+    tier_line = [line for line in head if line.startswith("档位：")]
+    assert len(tier_line) == 1, f"表头应恰好一行档位点名，实得 {tier_line}"
+    assert "本跑没有" in tier_line[0]
+    assert "按题计费" not in tier_line[0]
+
+    # 机器出口带同一维：`--json` 的读者也不该靠「段里没有 upstream 键」自己推
+    probe.main(["--tiers", "answer-key", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["upstream_measured"] is False
+
+
+def test_a_blank_key_and_an_absent_key_refuse_with_different_words(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """空串与缺键**同码不同话**（规矩 10 那一支：两格成因不许互相顶替）。
+
+    起因是一次真实操作：`export DASHSCOPE_API_KEY="$(sed -n '…' .env | head -1)"` 的取值段
+    在终端里折了行，`sed` 没拿到文件名于是交回空串——键**在场**而值为空。若这道门只会说
+    「启动环境里没有它」，那位读者会以为自己 export 成功了、继而往账号与网络上找原因。
+    两格各钉一句话：判据是去空白后的值，所以两者都不能跑（退 2 一致），但话必须分开。
+    """
+    for value, wanted in ((None, "里没有它"), ("   ", "空串或全空白")):
+        if value is None:
+            monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("DASHSCOPE_API_KEY", value)
+        monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+        code = probe.main(["--tiers", UPSTREAM_TIER])
+        captured = capsys.readouterr()
+        assert code == 2, f"value={value!r} 退码 {code}"
+        assert wanted in captured.err, f"value={value!r} 的话术没分开：{captured.err[:200]}"
+        assert "agent 任务面基线" not in captured.out, "退 2 那一跑不许印表头"
