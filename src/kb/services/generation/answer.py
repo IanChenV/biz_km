@@ -13,7 +13,7 @@
 - 搬走的那三条（`FAIL_FAST` 上抛、交接后看有无正文、越界角标）现在是两个入口共用的判据，
   这也是「只搬不抄」的全部理由——两张表在「交接后到底有没有正文」这一支上迟早漂移。
 
-五条会静默出错的口径：
+六条会静默出错的口径：
 
 1. **`RetrievalUnavailableError` 上抛，不折成拒答。** 双路召回全挂是 502；折成
    `no_relevant_sources` 就是把故障伪装成内容缺失，而这正是 `pipeline.py` 花力气避免的
@@ -29,6 +29,10 @@
 5. **`profile` 必须显式传给检索入口。** `ask.py` 写明生产读路径漏传**不报错**，表现是某个
    库把最终条数调成 3 而线上仍交 5 条。本函数把它做成必填参数，不给「忘记传」这个形状
    存在的机会。
+6. **三个出口都要把检索那份榜交出去，包括两个早退。** 榜挂在 `AnswerOutcome.trace` 上
+   （`outcome.py` 口径 4：不落列、不进事件、不参与相等），而「召回为空」与「引用全被摘掉」
+   这两条恰恰是归因表上最该有读数的一格——它们分别对应「榜是空的」与「榜非空而交付集为空」，
+   在落库行上是两种相反的形状。只在正常出口传，那两个现场就只剩一句拒答话术可看。
 
 `degraded_codes` 今天**没有对应的列**（本轮零迁移）：它进响应 meta 与日志，
 `is_degraded` 才是落库的那一列。这是已认的有损项，见 CLAUDE.md。
@@ -73,6 +77,7 @@ if TYPE_CHECKING:
     from kb.services.retrieval.config import RetrievalConfig
     from kb.services.retrieval.principals import PrincipalView
     from kb.services.retrieval.rerank import Reranker
+    from kb.services.retrieval.trace import RetrievalTrace
 
     from .prompt import PriorTurn
 
@@ -136,8 +141,14 @@ def answer(
         content: str,
         *,
         refusal: RefusalReason,
+        trace: RetrievalTrace | None,
     ) -> AnswerOutcome:
-        """装配前那两条拒答的出口。码快照与延迟算法仍只在 `complete.settle` 定一次。"""
+        """装配前那两条拒答的出口。码快照与延迟算法仍只在 `complete.settle` 定一次。
+
+        `trace` 走**显式形参**而不是闭包读下面那个 `result`：定义点在赋值之前，
+        读法本身没有错（两个调用点都在检索之后），但它把「什么时候才拿得到榜」交给运行期
+        去发现——将来有人在检索之前加第三条早退，那一句今天不会红。
+        """
         outcome = settle(
             content,
             requested=requested,
@@ -145,6 +156,7 @@ def answer(
             clock=clock,
             refusal=refusal,
             codes=codes,
+            trace=trace,
         )
         if on_answer is not None:
             on_answer(outcome)
@@ -173,6 +185,7 @@ def answer(
         return local_settle(
             refusal_text(RefusalReason.NO_RELEVANT_SOURCES),
             refusal=RefusalReason.NO_RELEVANT_SOURCES,
+            trace=result.trace,
         )
 
     loaded = load_citations(
@@ -191,6 +204,7 @@ def answer(
         return local_settle(
             refusal_text(RefusalReason.ALL_CITATIONS_DROPPED),
             refusal=RefusalReason.ALL_CITATIONS_DROPPED,
+            trace=result.trace,
         )
 
     # 检索透传的码进 `prefilled_codes`：`complete` 在入口处拷一份，之后只往它自己那份里追加，
@@ -206,6 +220,7 @@ def answer(
         started_at=started,
         history=history,
         prefilled_codes=codes,
+        trace=result.trace,
         breaker=breaker,
         clock=clock,
         sleeper=sleeper,

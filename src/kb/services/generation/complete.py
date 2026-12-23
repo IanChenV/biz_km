@@ -65,6 +65,7 @@ if TYPE_CHECKING:
     from kb.llm.chat import ChatClient, ChatMessage
     from kb.llm.policy import RetryPolicy, TimeoutPolicy
     from kb.services.retrieval.citations import Citation
+    from kb.services.retrieval.trace import RetrievalTrace
 
     from .prompt import PriorTurn
 
@@ -106,8 +107,13 @@ def settle(
     refusal: RefusalReason | None = None,
     codes: Sequence[str] = (),
     estimated_prompt_tokens: int = 0,
+    trace: RetrievalTrace | None = None,
 ) -> AnswerOutcome:
     """答案账目的**唯一**出口：延迟、码快照、usage 的 None 语义都只在这里定一次。
+
+    `trace` 在这里而不是在调用方 `dataclasses.replace` 上去，是为了兑现「唯一出口」那句话：
+    `on_answer` 收到的对象与函数返回的对象必须是**同一个**，否则归因账与答案账会在
+    注入缝上分叉（有人漏传时表现是「有答案而 trace 永远查不到行」，两处都不报错）。
 
     从 `answer()` 的局部闭包提成模块级函数，是因为 agent 侧有一条不经生成的拒答
     （`tool_queries_unresolved`）也要交出同样的账。留在闭包里就有第二份 `AnswerOutcome(...)`
@@ -129,6 +135,7 @@ def settle(
         tokens_output=None if usage is None else usage.output_tokens,
         latency_ms=int((clock() - started_at) * 1000),
         estimated_prompt_tokens=estimated_prompt_tokens,
+        trace=trace,
     )
 
 
@@ -145,6 +152,7 @@ def complete(
     facts: Sequence[str] = (),
     history: Sequence[PriorTurn] = (),
     prefilled_codes: Sequence[str] = (),
+    trace: RetrievalTrace | None = None,
     breaker: CircuitBreaker | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleeper: Callable[[float], None] = time.sleep,
@@ -171,6 +179,10 @@ def complete(
     就在最难复现的那一档上破了（拒答恰恰是看板最想看的那几条）。
     `on_call` 直接透传给 `_generate`，与 `reports.append` 共用同一个记录点——
     两个注入位各自接 `stream_chat(on_report=)` 会出现「一份账发两遍、另一份漏发」。
+
+    `trace` 是检索层那份四档榜，**同样覆盖四个出口**（与 `settled` 那条同一个理由：
+    溢出拒答与链耗尽恰恰是归因表上最想看的两格——榜在手而答案没出来）。它由 `settle` 挂上
+    `AnswerOutcome`，本函数不做任何加工，也不落库（`outcome.py` 口径 4）。
 
     `on_delta` 是**逐块外吐**的接缝（P6 的 SSE 端点消费），三条口径绑在它身上：
 
@@ -207,6 +219,7 @@ def complete(
                 clock=clock,
                 refusal=RefusalReason.CONTEXT_OVERFLOW,
                 codes=codes,
+                trace=trace,
             )
         )
     if plan.dropped_count:
@@ -249,6 +262,7 @@ def complete(
                 refusal=RefusalReason.MODEL_EXHAUSTED,
                 codes=codes,
                 estimated_prompt_tokens=plan.estimated_tokens,
+                trace=trace,
             )
         )
 
@@ -274,6 +288,7 @@ def complete(
                 refusal=RefusalReason.STREAM_ABORTED,
                 codes=codes,
                 estimated_prompt_tokens=plan.estimated_tokens,
+                trace=trace,
             )
         )
 
@@ -292,6 +307,7 @@ def complete(
             usage=generated.usage,
             codes=codes,
             estimated_prompt_tokens=plan.estimated_tokens,
+            trace=trace,
         )
     )
 
