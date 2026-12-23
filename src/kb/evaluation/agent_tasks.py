@@ -430,14 +430,15 @@ AGENT_TASKS: tuple[AgentTask, ...] = (
     _task(
         "tool-arguments-rejected",
         ("我 12 月差旅超了多少？",),
-        (EXPENSE_REPORT,),
+        (KB_SEARCH, EXPENSE_REPORT),
         (),
         TaskOutcome.DEGRADED_WITH_SOURCE,
         True,
         "注入的是**参数被拒**：工具层包装塞一个 schema 外的键，由生产那条闸拒掉，"
         "于是这一次调用在轨迹里是 `ok=False` 而不是一次成功，且不许被折进「什么都没发生」。"
-        "刻意**不禁 `kb_search`**（与全挂那一发的差别就在这里）：参数被拒后转去查制度、"
-        "带来源降级是对的这一支，硬答出一个金额就是编造。两发的**码**也不同——"
+        "与全挂那一发的差别在两枚期望工具上：那一发**禁** `kb_search`（唯一证据源就是挂掉的"
+        "工具，此时只有拒答话术是对的），这一发**要求** `kb_search`——参数被拒后转去查制度、"
+        "带来源降级才是对的一支，硬答出一个金额就是编造。两发的**码**也不同——"
         "`tool_arguments_rejected` 与 tool_unavailable 各归各的处置人（改提示与 schema /"
         "查那个服务），那一格住在 `TaskRecord.degraded_codes`，"
         "所以四指标表要单独抄一列而不是并进「工具失败」。",
