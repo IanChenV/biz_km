@@ -114,6 +114,19 @@ const SEARCH_DEGRADED_LABELS: Readonly<Record<string, string>> = {
   rerank_untrusted: '重排结果未被采信',
 };
 
+// 归因榜的四档，**按到达序写**（不是字母序）：界面就按这份顺序问「它掉在哪一档」，
+// 表序与后端 `TraceStage` 的声明序同向，读的人不必自己在心里排一遍。
+// 词要说得出「这一步在干什么」而不是抄英文档名——拿这榜的人是想知道「该动哪个旋钮」的人，
+// 而四个旋钮分别住在召回宽、融合、重排、榜宽上（`api/qaTrace.ts` 第 4 条）。
+// 与 `SEARCH_DEGRADED_LABELS` 不合并：那一族说的是「哪一路没跑成」，这一族说的是
+// 「这一行的名次属于哪个榜」，同一格同时出现两族是允许的（榜在而检索带降级码）。
+const TRACE_STAGE_LABELS: Readonly<Record<string, string>> = {
+  dense: '向量召回',
+  sparse: '关键词召回',
+  fused: '融合后',
+  reranked: '重排后',
+};
+
 const DROP_REASON_LABELS: Readonly<Record<string, string>> = {
   missing: '索引缺行',
   tenant_mismatch: '租户不符',
@@ -253,6 +266,17 @@ export function degradedCodeLabel(value: string): string {
 
 export function searchDegradedLabel(value: string): string {
   return render(SEARCH_DEGRADED_LABELS, value);
+}
+
+/**
+ * 归因榜那一档的中文话术。入参**只收 `string`**，与同族里收可空的那几枚不同：
+ * `stages[].stage` 在契约上非空（那一列是 `VARCHAR NOT NULL`），所以「缺席」要在**调用处**判，
+ * 而不是在这里给一枚 `null` 兜底成「—」（与 `chatModeLabel` 同一取舍，理由写在那枚上）。
+ * 认不出的档名走 `render` 的宽进兜底：原样显示，不折成「未知」——那是后端读端把库外写入
+ * 原样交出时界面唯一该做的反应。
+ */
+export function traceStageLabel(value: string): string {
+  return render(TRACE_STAGE_LABELS, value);
 }
 
 export function dropReasonLabel(value: string): string {

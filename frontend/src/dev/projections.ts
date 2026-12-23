@@ -21,7 +21,9 @@
 import type { Problem } from '../api/envelope';
 import { type Whoami } from '../shared/session';
 import type { McpServerRow, McpServersSnapshot, McpTurnRead } from '../api/mcp';
+import type { TraceEntryRow, TraceReadingBody, TraceStageRow } from '../api/qaTrace';
 import type { WorldMcpServer, WorldMcpTurn } from './mcpWorld';
+import type { WorldTraceEntry, WorldTraceReading, WorldTraceStage } from './traceWorld';
 import {
   type WorldAuditEntry,
   type WorldDepartment,
@@ -433,6 +435,53 @@ export function mcpServersBody(
     generated_at: generatedAt,
     servers: rows,
     unassigned_rows: unassignedRows,
+  };
+}
+
+// --- 一次问答的在线归因 ---
+
+/**
+ * 榜上一个名次元素（三格）。**又一枚不导出的构造器**，理由与 `mcpTurn` 同源而不是同一条：
+ *
+ * `docs/api.md` 的归因小节里，`元素字段` 那一张表**出现了两次**（每档三格、每个名次元素三格），
+ * 而 `_is_the_table_for` 对 element 的判据是「表头首格 == 元素字段 或 锚点含「元素」」——
+ * 登记任一枚都会让那一节量到两张候选，闸按「判不出唯一一张就红」当场响（那是它的牙齿，
+ * 不是它的 bug）。要 export 就得给 element 造第四种表种，那会连带放宽本文件**全部**构造器的判据。
+ * 所以这两枚留在文件内，三键的穷尽性由 `vue-tsc` 的返回类型标注兜——
+ * 代价与 `mcpTurn` 同一句：那条通路只在有人跑 `make frontend-build` 时生效，不在 `make test` 也不在 CI。
+ *
+ * 与 `mcpTurn` 不同的一点：那一枚是被**两张已登记的表**共用，这两枚被 `traceBody` 共用，
+ * 而 `traceBody` 对的是 `data` 表，所以「替身发的键集 == 文档」这条链只钉到顶层三格；
+ * 嵌套的六格靠类型。这一格盲区由第九道闸（`tests/test_frontend_trace_contract.py`）
+ * 用**后端真值源**补一半：它现量 `TraceStage` 的成员数与 `TRACE_WIDTH`，
+ * 对拍种子里的档数与每档格数是否越界——那是文档表读不出来的东西。
+ */
+function traceEntryBlock(entry: WorldTraceEntry): TraceEntryRow {
+  return {
+    ordinal: entry.ordinal,
+    chunk_id: entry.chunk_id,
+    kept: entry.kept,
+  };
+}
+
+/** 一档榜（三格）。`stage` 按 `string` 原样交出，不照 `TRACE_STAGES` 收窄（`api/qaTrace.ts` 第 2 条）。 */
+function traceStageBlock(stage: WorldTraceStage): TraceStageRow {
+  return {
+    stage: stage.stage,
+    truncated: stage.truncated,
+    entries: stage.entries.map(traceEntryBlock),
+  };
+}
+
+/**
+ * `GET /v1/qa/messages/{message_id}/trace` 的 `data`：**三键、没有 `meta`**（本端点不分页，
+ * 上界由写侧榜宽定死）。`request_id` 的 `null` 原样交出——折成空串就是无中生有（规矩 10）。
+ */
+export function traceBody(reading: WorldTraceReading): TraceReadingBody {
+  return {
+    message_id: reading.message_id,
+    request_id: reading.request_id,
+    stages: reading.stages.map(traceStageBlock),
   };
 }
 

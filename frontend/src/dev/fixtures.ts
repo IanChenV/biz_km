@@ -14,14 +14,15 @@
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
 // 消费的端点（全部是替身，不是真请求）：`GET /v1/whoami`、鉴权两枚、知识库四枚、文档四枚、
-// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚、审计读端两枚、
-// MCP 管理端两枚。
+// 授权三枚、`GET /v1/jobs/{job_id}`、名册读端两枚、问答历史读端两枚、
+// 归因榜读端一枚（那一支住在 `traceResponses.ts`）、审计读端两枚、MCP 管理端两枚。
 // 小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
 import { declareDevGap } from '../shared/devMode';
 import { fail, invalid, ok } from './envelopes';
 import { respondMcp } from './mcpResponses';
+import { respondQaTrace } from './traceResponses';
 import {
   aclListBody,
   aclGrantRow,
@@ -718,6 +719,10 @@ export const devSeam: DevSeam = {
       respondAcl,
       respondRoster,
       respondQaHistory,
+      // 归因榜排在问答历史之后：两支的路径不重叠（`/v1/qa-sessions/…` 与 `/v1/qa/messages/…`），
+      // 所以次序今天不承担语义。**但它是 first-match 生效**——将来两支若出现重叠路径，
+      // 放在后面那一支的分支会整串静默失效（没有任何闸读这条数组），所以把形状写在这里。
+      respondQaTrace,
       respondAudit,
       respondMcp,
     ];

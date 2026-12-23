@@ -2,8 +2,11 @@
   一场历史会话的明细。消费 `GET /v1/qa-sessions/{session_id}/messages`
   （契约见 `docs/api.md` 同名小节，模块口径在 `rules/http-entry.md`「问答历史读端一族」），
   编排是 `useQaMessages`。地址栏那一段是唯一的坐标来源。
+  每一条非用户行下面另挂一块归因榜（`RetrievalTraceBlock.vue`，消费
+  `GET /v1/qa/messages/{message_id}/trace`）——它**不在本页发请求**，展开才发，
+  所以本页的读取次数与它的在场与否无关（六件里的第五条）。
 
-  四件必须写在页面上的事：
+  六件必须写在页面上的事：
 
   1. **这一页只读，且正文不做富文本渲染。** 全仓 `v-html` 只允许有一处（判据在
      `tests/test_frontend_markdown_gate.py`，落点 `features/chat/AnswerDoneBlock.vue`）。
@@ -18,6 +21,12 @@
      画成 0 就是凭空造一个读数（规矩 10）。
   4. **`refusal_reason` 非空时，中断标记与那半截正文要同时出现。** 只画标记会把一次
      部分成功的回答显示成一次空白失败——与 `AnswerDoneBlock.vue` 同一条判据。
+  5. **归因榜只交一枚坐标（`message_id`），不在本页发请求、也不在本页判榜。** 它的六条口径
+     （为什么不预取、为什么不补空档、为什么 `request_id` 不做跳转）全在
+     `RetrievalTraceBlock.vue` 的头注里，页面这一侧只负责「哪一行下面长这一块」。
+  6. **那一行的判据与下面读数那一格逐字相同**：`row.role !== 'user'` 而不是 `=== 'assistant'`。
+     真 MySQL 会把 ENUM 外的值折成空串（规矩 11），按后者写会让一条脏值的答案行既没有 token
+     读数也没有归因榜——而榜恰恰是脏值那一格**最该被看一眼**的证据。
 
   次序：消息按会话内 `ordinal` 升序（旧 → 新），第一屏是对话的**开头**而不是最近几条。
 -->
@@ -25,6 +34,7 @@
 import { computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PageHeader from '../../layout/PageHeader.vue';
+import RetrievalTraceBlock from './RetrievalTraceBlock.vue';
 import { useQaMessages } from './useQaMessages';
 import type { QaMessageRow } from '../../api/qaSessions';
 import { formatDateTime } from '../../api/time';
@@ -185,6 +195,10 @@ watch(sessionId, (value) => void load(value), { immediate: true });
         <ul v-if="citationBrief(row).length > 0" class="qa-message__cites">
           <li v-for="brief in citationBrief(row)" :key="brief">{{ brief }}</li>
         </ul>
+
+        <!-- 判据与上面 `.qa-message__reads` 逐字相同（页面头注第 6 条），所以这里不复用那个容器：
+             榜自带折叠区与告警块，塞进那一行 flex 会把「读数」与「派生榜」画成同一层东西。 -->
+        <RetrievalTraceBlock v-if="row.role !== 'user'" :message-id="row.message_id" />
       </li>
     </ol>
 
