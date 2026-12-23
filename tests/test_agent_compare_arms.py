@@ -18,13 +18,21 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from collections.abc import Sequence
+from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
+import httpx
+import openai
 import pytest
 from langchain_core.messages import AIMessage
 
 import kb.tools.agent_stub_world as world_module
+import kb.tools.launch_env as launch_env
 import kb.tools.probe_agent_tasks as probe
 from kb.evaluation.agent_metrics import TaskRecord, suite_metrics
 from kb.evaluation.agent_tasks import (
@@ -455,6 +463,9 @@ def test_the_probe_does_not_downgrade_a_broken_upstream_to_a_stub_run(
     判据是退码 + stdout 里那一行的臂名，而不是「有没有印表」。
     """
     monkeypatch.setenv("DASHSCOPE_API_KEY", "not-a-real-key-for-this-offline-test")
+    # 世界件只认**启动快照里就有**的键（格 31 的环境隔离），而 pytest 的 `setenv` 落在快照之后，
+    # 会被摘掉。把这时的环境认成启动环境——那是 `launch_env` 留的测试缝，不是绕过那道门。
+    monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
 
     def _explode(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("upstream client construction failed")
@@ -508,3 +519,157 @@ def test_a_missing_usage_is_carried_as_none_not_as_zero() -> None:
     # 成本两列是「没有分母」而不是「很省」：中位必须 NA，不许读成 0。
     assert report.median_tokens_total is None
     assert report.mean_tokens_total is None
+
+
+def test_the_upstream_tier_hands_its_clients_to_the_agent_arm_too(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`main` 造出的真客户端必须**两臂都递**——这是格 31 现量到的那格接线缺口。
+
+    格 30 那通把 `clients` 只交给了 `collect_fixed`，`collect` 的签名里压根没有这一参，
+    于是 `--tiers upstream` 在第一道题就撞 `UpstreamClientsMissingError`（退 1 的 traceback，
+    不是退 2 的人话）。而**十四发离线用例逐字没红**：它们全是直接调 `run_task`，
+    绕过的正是 `main → collect` 那一段。所以这一钉的是接线本身，不是判定。
+    """
+    seen: dict[str, Any] = {}
+
+    class _Sentinel:
+        """只用来认身份，不可调用——被真调用了就是另一格错。"""
+
+    chat = _Sentinel()
+    decision = _Sentinel()
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "not-a-real-key-for-this-offline-test")
+    # 世界件只认**启动快照里就有**的键（格 31 的环境隔离），而 pytest 的 `setenv` 落在快照之后，
+    # 会被摘掉。把这时的环境认成启动环境——那是 `launch_env` 留的测试缝，不是绕过那道门。
+    monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+    monkeypatch.setattr(
+        probe,
+        "upstream_clients",
+        lambda _settings: probe.UpstreamClients(chat=chat, decision=decision),
+    )
+
+    def _spy(task: Any, _world: Any, _settings: Any, **kwargs: Any) -> tuple[Any, Any]:
+        seen.update(kwargs)
+        outcome = AgentOutcome(
+            answer=AnswerOutcome(content="按标准差旅上限是 500 元。", latency_ms=5),
+            tool_calls_used=1,
+            steps=2,
+        )
+        return (
+            world_module.build_record(
+                task,
+                outcome,
+                max_tool_calls=4,
+                elapsed_seconds=0.1,
+                budget_seconds=60.0,
+            ),
+            outcome,
+        )
+
+    monkeypatch.setattr(probe, "run_task", _spy)
+    code = probe.main(["--tiers", UPSTREAM_TIER])
+    assert seen.get("chat") is chat, "agent 臂没拿到递进来的真客户端——它会退成一次桩跑或直接炸"
+    assert seen.get("decision_client") is decision
+    assert seen.get("tier") == UPSTREAM_TIER
+    assert code != 2, capsys.readouterr().err
+
+
+def test_the_cli_refuses_the_upstream_tier_without_an_exported_key() -> None:
+    """**真子进程**里没导出 key 必须退 2——这一发挡的是「pytest 绿而 CLI 坏」。
+
+    上一发退 2 的用例 `monkeypatch.delenv` 之后再构造 Settings，所以它测的是「环境里干净时
+    门响不响」；而一台有 `.env` 的机器上，`pymilvus/settings.py` 在 import 期就调
+    `load_dotenv()` 把整份灌进 `os.environ`（`Settings` 的 `_env_file=None` 只关自己那一步），
+    于是那道门**在真进程里从来没响过**，探针直接走到下一格炸。只有起子进程才量得到这一族，
+    代价是 `make test` 多三秒。
+    """
+    env = {key: value for key, value in os.environ.items() if key != "DASHSCOPE_API_KEY"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "kb.tools.probe_agent_tasks", "--tiers", UPSTREAM_TIER],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=Path(__file__).resolve().parents[1],
+        timeout=180,
+        check=False,
+    )
+    assert proc.returncode == 2, f"退码 {proc.returncode}，stderr：{proc.stderr[-400:]}"
+    assert "DASHSCOPE_API_KEY" in proc.stderr
+    assert "answer-key" not in proc.stdout, "退 2 那一跑不许顺手跑一遍桩当读数"
+
+
+def test_launch_env_only_removes_only_keys_that_arrived_after_launch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """摘环境这一步只摘「快照里没有而现在有」的键，**启动就在的键一个字都不碰**。
+
+    后者本来就是启动值优先（`load_dotenv` 默认不覆盖已在场的变量），动它等于把用户 `export`
+    的真值改成 `.env` 里的旧值——那是另一种静默。两头各钉一格：合成键名必须在场又被摘掉、
+    退出后必须原值装回；`PATH` 这类启动就在的键即使被本发改过也必须保留改动。
+    """
+    from kb.tools.launch_env import LAUNCH_ENV, launch_env_only
+
+    synthetic = "KB_CELL31_ENV_ISOLATION_PROBE"
+    if synthetic in LAUNCH_ENV:  # pragma: no cover - 宿主真有这枚键时这发的量程没了
+        pytest.skip(f"{synthetic} 在启动环境里，这发要量的那一格不成立")
+    monkeypatch.setenv(synthetic, "injected-after-launch")
+    monkeypatch.setenv("PATH", f"{os.environ['PATH']}:sentinel-tail")
+
+    with launch_env_only() as stripped:
+        assert synthetic not in os.environ
+        assert synthetic in stripped
+        # 启动就在的键：连「被本次改动过」都不摘，只摘快照里压根没有的那些。
+        assert "sentinel-tail" in os.environ["PATH"]
+    assert os.environ[synthetic] == "injected-after-launch"
+    assert "PATH" not in stripped
+
+
+def test_an_upstream_failure_exits_two_instead_of_printing_half_a_table(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """上游那一跳整体失败要**退 2 + 点名 kind**，而不是 traceback，也不是半张表。
+
+    现量形状（2026-12-23 格 31，一把假 key 走真 CLI）：401 从 `llm.call.run_call` 抛
+    `ModelCallError`，一路穿过图、`collect`、`main` 落到 `raise SystemExit(main())` 之外，
+    交回来是三百行 traceback 加退 1。而「key 失效 / 额度耗尽」恰恰是这台机器上**最先**会撞到的
+    分支（`rules/model-access-02.md` 那两条账号侧读数），所以它是必然而非边角。
+
+    退 1 也不行：1 说「跑通了但某一问未成立」，而这一跑压根没有读数——把「没量到」与
+    「量到但没达标」折进同一枚码，正是规矩 10 挡的那件事。
+
+    **桩必须落在 SDK 那一跳而不是 `ModelCallError` 那一跳**（本发用例的第一版就是那样写的，
+    而它绿得毫无意义）：`ModelCallError` 不是 `policy.KindedFailureError` 的后代，从客户端
+    方法里抛出去会被 `run_call` 自己再分类一次——`classify` 认不出它，落 `UNKNOWN`，
+    于是交回的是**第二枚** `ModelCallError(kind=UNKNOWN, action=refuse_with_sources)`，
+    而第一枚只活在 `__cause__` 里。那样这发断的「stderr 含 auth」就压根不成立，
+    而它恰好会以另一种方式成立（措辞里带 `unknown`）——**在错的缝上造的桩，会让断言跟着搬家**。
+    """
+    request = httpx.Request("POST", "https://example.invalid/offline-only")
+    denial = openai.AuthenticationError(
+        "offline fixture: 401 Invalid API-key provided",
+        response=httpx.Response(401, request=request, json={"error": {"message": "no"}}),
+        body=None,
+    )
+
+    class _Boom:
+        """任何方法一调就落一次真 401——走 `classify` + `policy`，与 dry run 同一条分派。"""
+
+        def __getattr__(self, _name: str) -> Any:
+            def _raise(*_args: Any, **_kwargs: Any) -> None:
+                raise denial
+
+            return _raise
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "not-a-real-key-for-this-offline-test")
+    monkeypatch.setattr(launch_env, "LAUNCH_ENV", MappingProxyType(dict(os.environ)))
+    monkeypatch.setattr(
+        probe,
+        "upstream_clients",
+        lambda _settings: probe.UpstreamClients(chat=_Boom(), decision=_Boom()),
+    )
+    code = probe.main(["--tiers", UPSTREAM_TIER, "--compare-fixed"])
+    captured = capsys.readouterr()
+    assert code == 2, f"退码 {code}；stderr 尾部：{captured.err[-300:]}"
+    assert "auth" in captured.err, "kind 必须点名：auth 与 rate_limited 的处置各不相同"
+    assert "Traceback" not in captured.err
+    assert "agent 任务面基线" not in captured.out, "没有读数那一跑不许印表头"

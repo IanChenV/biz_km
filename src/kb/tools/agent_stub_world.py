@@ -117,6 +117,7 @@ from kb.services.retrieval.citations import text_digest
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.principals import PrincipalView
 from kb.services.retrieval.rerank import Reranker, RerankHit
+from kb.tools.launch_env import launch_env_only
 
 __all__ = [
     "AGENT_TASK_KEYS",
@@ -417,12 +418,22 @@ def _plant_chunk(
 
 
 def open_world(**overrides: object) -> tuple[World, Settings]:
-    """建库 + 种世界 + 给一份**不读 `.env`** 的配置（凭据纪律同 `kb-upstream-probe`）。
+    """建库 + 种世界 + 给一份**只认启动环境**的配置（凭据纪律同 `kb-upstream-probe`）。
 
-    `{"_env_file": None}` 那一格是承重的：不压掉它，探针在开发者机器上会读到 `.env` 里的真值，
-    于是「替身级基线」变成「带我的账号跑了一遍」，而那张表抄进台账后别人复现不出来。
+    这里原本是两道而不是三道，2026-12-23 格 31 补了第三道：
+
+    - `{"_env_file": None}` 压掉 pydantic-settings 自己解析 dotenv 那一步——**它不够**。
+      `pymilvus` 在 import 期裸调 `load_dotenv()` 把整份 `.env` 灌进 `os.environ`，
+      而 `Settings` 读的就是 `os.environ`，于是「不读 `.env`」这句在一条走得到 pymilvus 的
+      import 链上是假话（机制、判据命令与三条射程边界在 `kb/tools/launch_env.py`）。
+    - 所以构造那一刻套 `launch_env_only()`：环境收回启动时那一份，出作用域逐键装回。
+    - `**overrides` 仍走 init kwargs，优先级高于环境，因此调用点显式钉的值不会被摘掉。
+
+    为什么值得为一道「已经压掉了 dotenv」的构造再加一道：这张表抄进台账后别人要能复现，
+    而「跑它的那台机器恰好有一份 `.env`」不是实验条件之一。
     """
-    settings = Settings(**{"_env_file": None, **overrides})  # type: ignore[arg-type]
+    with launch_env_only():
+        settings = Settings(**{"_env_file": None, **overrides})  # type: ignore[arg-type]
     return seed_world(new_session(), settings=settings), settings
 
 
