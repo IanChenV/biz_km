@@ -15,7 +15,9 @@
 # - `make test-cov` 的覆盖率**从来没有闸**（不带 `--cov-fail-under`，`pyproject.toml` 也没有
 #   覆盖率门禁），搬一个没有判据的数字上门禁，就是给「98%」发一个它没有的强制力。
 #
-# 第五道（`RUN_INTEGRATION=1` 那一族真库档）**不在 push / PR 上跑**，理由写在它自己的注释里。
+# 第五道（`RUN_INTEGRATION=1` 那一族真库档）**只在 main 的 push、每周定时、手动 dispatch，以及打了
+# `run-integration-mysql` 标签的 PR 上跑**（`push` 那一支是 2026-12-23 放开的第四种入口；这句此前
+# 写作「不在 push / PR 上跑」，那时确实只有三种）。代价与理由的现量写在它自己的注释里。
 #
 # 为什么需要 `gate-teeth`：一条全绿的 workflow 只证明「跑通了」，不证明「跑红了会被发现」。
 # 那两者之间的差别就是「门禁」与「装饰」的差别——本仓有过一次实例：四道前端对拍闸全绿的同时，
@@ -246,19 +248,35 @@ jobs:
   # 证据。空库那一档今天零读数（本地不建库是硬约束），首通若红就按「红即读数」记进台账，
   # **不改断言换绿**。
   integration-mysql:
-    name: integration · 真 MySQL 8.4 档（定时 / 手动 / PR 打标签）
+    name: integration · 真 MySQL 8.4 档（定时 / 手动 / main 推送 / PR 打标签）
     # 第三种入口是 2026-12-22 任务 1 补的。为什么是「`if:` 里加一个标签分支」而不是给
     # `on.pull_request` 加 `types: [labeled]`：后者会让**整份工作流**（含 backend / frontend /
     # gate-teeth 三档）在打标签那一刻再跑一遍，而我要的只是这一枚 job 多一个入口。
     # 「谁能打标签」等于「谁有 PR 的设置权」，所以上面第 1 条那句「别让谁都能触发」仍然成立；
     # 而 PR 上的这段代码就是待验的那段代码——这一档因此第一次拿到「改动本身被真库跑过」的形状，
     # 在此之前它只在**整周之前**的某个 main 快照上跑过。
+    # 第四种入口是 2026-12-23 补的 `push`：`on.push.branches: [main]` 本来就在为每次 main 的推送建
+    # run，只是这一档被 `if:` 跳掉，于是「main 到底绿不绿」只能靠每周那次定时或手动 dispatch 挣读数
+    # ——2026-12-23 合并 PR #4 之后，正是单独跑了一发 `gh workflow run ci.yml --ref main` 才拿到那通绿。
+    # 放开前把代价现量了（run `51369294846`，四档并行那一通）：这一档整 job **130s**，而并行的
+    # backend 那档 **526s**——整通用时按 max 不按 sum，故**墙钟不变**；仓是 PUBLIC（`gh repo view`
+    # 现量），公开仓的 GitHub-hosted Linux 分钟不计费；main 近 7 天只有 3 枚 merge commit /
+    # 4 通 push 事件的 run。
+    # 它买到的**不是合并前的闸**：`push` 发生在合并之后，作用只是把「main 坏了」的发现时点从下一次
+    # 定时提前到合并后两分钟。要真拦在合并前，得去掉 PR 那侧的标签条件（未做——那会让每个 PR 的每枚
+    # push 都起一座库，而上面第 1 条那句「别让谁都能触发」就是为它写的）。
+    # 连带第三条登记在册：`concurrency` 是 `ci-<workflow>-<ref>` 且 `cancel-in-progress: true`，
+    # 所以约 9 分钟内连着两笔合并会把前一首取消——main 上因此多出**第四种状态 `cancelled`**，
+    # 它既不是绿也不是红，按规矩 10 三者不许互相顶替。现量一枚同族反例：PR 那侧的 run
+    # `51364569697` 整体 `completed/cancelled`，而它的 `integration` 在被取消**之前**已跑成 `success`
+    # ——**「run 的下场」与「job 的下场」可以相反，判据要按 job 取，不能按 run 取**。
     # 续行**必须与首行同缩进**：`>-` 只折叠「与首行齐平」的换行，比首行更缩进的行会被当字面量
     # 保留 `\n`（2026-12-22 实测：对齐 `||` 的写法经 PyYAML 解出的是含三枚换行的串）。
     # 换行会不会让 Actions 的表达式求值出错，本仓没有量具能证，所以不赌——交出去的就是单行。
     if: >-
       ${{ github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
       (github.event_name == 'pull_request' &&
       contains(github.event.pull_request.labels.*.name, 'run-integration-mysql')) }}
     runs-on: ubuntu-latest
