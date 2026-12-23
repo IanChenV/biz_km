@@ -5511,3 +5511,135 @@ partial 0.9583 / 1 / 1 / **0.9678**；R4 staff 0.9323 / 1 / 0.9531 / 0.9151，pa
 9. 本会话建的 scratch 库 **`kb_p8r3` 不随本轮撤销**（它是这批 `_mysql.py` 的靶子）。
    撤法：`docker exec kb-mysql mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e 'drop database kb_p8r3'`
    （root 口令只从容器环境取，不落文件）。
+
+## 格 28 · `resume/project-roadmap.md` 任务 4（agent 任务面与四指标基线）：给「那它完成率多少」造一枚分母，代价是量到任务书自带的六条前提里两条半真、一条为假，而最难的一格不是判据写不出来而是**它今天没有载体**（2026-12-23，开册通零 `src/`）
+
+**登记方**：`resume/project-roadmap.md` 的任务 4。
+**册子点名**（承格 25 / 格 26 / 格 27）：本格任务号来自 `resume/` 那本，与本册格 1~7（任务 1 分辨力表）、
+格 16~20（任务 2 真栈半边）**同名不同事**。这是那本册子连号第四格换账。
+
+**一句话立意**：追问 9 的后半句「那它完成率多少」今天答不上来，不是因为完成率低，
+是因为**没有分母**——图能跑、闸有牙齿、预算会掐，而这一切没有换算成一个可对账的数。
+本格造那把尺子：20 道多步任务 + 每题预写**判据**（不是参考答案）+ 四指标，
+失败分**四档不折成一个 `fail`**（任务书 §7 自称「本任务最重要的设计判断」，它是规矩 10 的直接落地）。
+
+**落点**：本通只落 §0 现量与 §1 改判（零 `src/` 零 `tests/`），实现按任务书 §6 七步走后续提交。
+
+### 0. 落册前现量：§1 与 §2 那六条前提，逐条判
+
+任务书 §1 把缺口列成「没有分母」连带三格，§2 给了一道具体的业务题。逐条现量：
+
+1. **「工具下游全 Mock」——半真，且假的那一半正好在承重的那枚上。**
+   `services/agent/tools/` 三枚真名是 `kb_search` / `expense_report` / `order_lookup`（判据
+   `grep -rn "^_TOOL_NAME" src/kb/services/agent/tools/*.py`）。后两枚确实走
+   `tools/mock.py` 的 `MockExpenseGateway` / `MockOrderGateway`（`__slots__ = ()` 无构造参数、
+   恒 `simulated=True` → `GenerationCode.BUSINESS_DATA_SIMULATED`），
+   **但 `kb_search` 不是 Mock**——它拿的是真 `index` / `embedder` / `reranker`，走真检索层。
+   另有一族不在 Mock 也不在检索：`mcp_tools` 由 `services/mcp/stdio.py` 写真 stdio 子进程。
+   所以「全 Mock」要改写成「**业务事实那一半是 Mock，证据那一半是真的**」——
+   这句话直接决定 §9 那条「至少一枚工具接真 HTTP 通路」的靶子该打哪一枚（见 §1 改判 C）。
+
+2. **「agent 图没有生产调用方」——为假，且这句已不在活文档里，只活在历史台账。**
+   `api/chat.py` 的 `_run_agent` 每轮调 `build_agent_nodes` 再 `build_runner(nodes).run(...)`
+   （判据 `grep -rn "build_agent_nodes" src/ --include="*.py"` → 定义、`__all__`、`chat.py` 的
+   import 与调用式、三处 docstring 提及 = 七行）；活文档侧 `rules/agent-02.md` 与 `rules/http-entry-08.md`
+   **已经写对了**（各自点名「`api/chat.py` 的 `mode="agent"` 那一档调它」）。
+   还在说「零生产调用方」的是三类**豁免件**：`docs/progress/p8-round1.md`（当时为真，带判据
+   `grep -rn "build_agent_nodes" src/` → 只有定义与 `__all__`）、`docs/archive/CLAUDE.md.2026-12-22.md`
+   （冻结快照）、`docs/progress/p8-round2.md` 那句（它的主语是 **MCP**，不是 agent 图，且从格 22 起作废
+   ——README 与 `docs/api.md` 已就地改口）。
+   **一条按族的改口**：任务书 §1 那句「已有对照读数对 agent 不利」与这句同族，都假定 agent 不在产品面上；
+   实际它**在**（客户端逐请求挑 `mode`），缺的从来不是接线而是**分母**。这条改口把本格的立项理由
+   从「接线了才谈得上量」挪到「量的是已在服务真请求的那张图」——后者更强，因为它意味着数能外推。
+   全仓该短语命中的份数现量分三桶（短语 `零生产调用方|无生产调用方|没有生产调用方|无 src 调用者`，
+   三桶各跑一次 `grep -rnE` 取行数）：历史台账与 `docs/archive/` 冻结快照 **32** +
+   活文档（`CLAUDE.md` / `README.md` / `docs/api.md` / `docs/progress.md` / `docs/handoff/` /
+   `.claude/rules/`）**12** + `src/` 与 `tests/` 的 docstring **6** = **50**，三桶相加恰闭合。
+   活文档那 12 处逐枚点名主语后**没有一处是 agent 图**（`core/crypto.py` 两枚、
+   `dispatch_acl_change` 三枚、MCP 族三枚含索引行内那一句、`indexing` 的 hop 一枚、
+   `agent/ledger.py` 一枚且写成「在此之前」、`s3.ensure_bucket` 一枚、`get_tools()` 协程一枚、
+   worker 入口一枚）。**自指一笔**：本节文字自己往第一桶里添了 4 处命中，
+   故「全仓 N 处」这个数在本格落地当天就 +4——分桶数只在本通成立，别抄成常数。
+   **所以本格零处「无生产调用方」要改口**——上一轮估的「18 份 / 30 处」是把历史台账与 `resume/`
+   一起算进射程，那个数按规矩 25 的豁免口径就不该进结论。
+
+3. **「什么请求该走 agent」零判据——为真，且比任务书说的更彻底。**
+   分派两处，同读客户端那一枚 `mode`：请求级那处只为 agent 现造决策客户端与四枚闸值，
+   执行级那处（`_run_agent` 内）才真跑图。判据
+   `grep -rn "CHAT_MODE_AGENT" src/ --include="*.py"` → 六行，其中**比较式恰好两处**
+   （其余是常量定义、`__all__`、探针的两行 import 与 choices），
+   而 `mode` 是**请求体字段**带默认值 `CHAT_MODE_FIXED`，服务端零判据。
+   `services/agent/evaluate.py` 那枚 judge 节点**不是路由器**——它在图内判「证据够不够回答这一问」，
+   不判「这一问该不该进图」。§6 第 7 步因此天然只能做观测，无需为「不实现路由」找理由。
+
+4. **「已有对照读数对 agent 不利」——半真，因为比的不是墙钟。**
+   格 17 §9 那组 fixed 1.431 / **1.610** / 1.968 对 agent 2.261 / **2.417** / 2.623，
+   量的是**首个带正文 delta 的 TTFB 中位数**（n=6 = 3 repeat × 2 turn），树锚 `8c0a316`；
+   README「现在能跑什么」那格转载时**没带锚**（本册不重复搬运，按规矩 24 那句「带日期的读数必须带上
+   它跑在哪棵树上」，转载处也欠锚）。§9 要的「同 20 题对照」因此**不能复用那组数**——
+   它的分母是 16 道分辨力题的题面，而本格的 20 题是多步任务，两批的「一次问答」定义都不同。
+
+5. **§5 的 `expect_outcome` 四档里，`ask_missing_param` 在今天的产物里零载体。**
+   这是本格最硬的一格现量。判据三条：
+   `grep -rniE "ask_missing|clarif|追问|缺参" src/kb/ --include="*.py"` → **唯一命中**是
+   `services/agent/tool.py` 里一句讲参数闸的注释，不是结局档；
+   `RefusalReason` 六档（`no_relevant_sources` / `all_citations_dropped` / `context_overflow` /
+   `model_exhausted` / `stream_aborted` / `tool_queries_unresolved`）**没有「去问用户」这一档**；
+   `GenerationCode` 现量 **十七档**（判据：按类体切段再数 `^    [A-Z_]+ = "` 的行——
+   别按整文件数，那份里还有别的枚举，本通第一稿就把它数成了「十档」），里面也没有。
+   合起来：**图压根没有回人的出口**（`compile(checkpointer=None)` 是已定案 6，不是遗漏）。**所以那一档今天不是「低」而是「不可达」**，处置见 §1 改判 B。
+
+6. **§4 的模块分工与层界闸相撞**：任务书原话是 `agent_metrics.py`「从审计账与图事件流算四指标」，
+   而 `tests/test_eval_layering.py` 的白名单是 `{kb.evaluation, kb.services, kb.vectorstore}` 且
+   **零第三方 import**、禁 `kb.core.config`；`evaluation` 又是规矩 4 点名的纯函数层（签名里不得出现
+   `Session` 与 ORM）。审计账是库侧读端（`services/audit/reads.py` 吃 `Session`），
+   **照原话写会同时撞两道闸**。另一处同族：`ToolDecisionClient` Protocol 住在 `llm/toolcall.py`
+   而 `kb.llm` 不在放行名单——metrics 层连「桩是什么形状」都不能 import。处置见 §1 改判 A。
+
+7. **§2 那道示例题在替身级答不全**：「查职级与限额」——`tools/mock.py` 的限额来自模块常量
+   `MOCK_LIMITS_CENTS`，**只有类别维度（差旅 / 招待 / 市内交通 / 培训），没有职级维度**
+   （判据 `grep -n "^MOCK_LIMITS_CENTS" -A 8 src/kb/services/agent/tools/mock.py`；
+   同文件模块 docstring 那一格「有损项，接真系统时要重读」自己就写着「真实标准通常按职级、
+   城市、出行舱位分档」——
+   即这一格不是漏写，是**明写的取舍**，本格不动它）。
+   任务书拿它当「固定管线必然答不全」的招牌题，而 agent 在这一题上同样答不全——**只是缺数据不是缺编排**。
+   本格不为跑分给 Mock 补职级维（那会把「量现有系统」变成「量我为这道题造的下游」）；
+   改为把示例题按今天真有的维度改写，并在题面 `judge_note` 里明写职级那一半不可判。
+
+8. **成本那一半有载体**（这条是 §0 第 5 条的反向补充，别读成「token 得新做」）：
+   `AnswerOutcome` 带 `tokens_input` / `tokens_output` / `latency_ms`（真上游 usage 由
+   `llm/chat.py:chunk_usage` 读 `usage_metadata` 那一层），而 `AgentOutcome.answer` 就是
+   `AnswerOutcome`——所以 §3 第 3 项「每任务成本（token + 秒）」**四指标全有现成载体，零新增写端**，
+   与 §6 第 4 步「不新开审计写端」一致。
+
+### 1. 由现量落下来的四处改判（按原话执行会坏在哪）
+
+**改判 A（承 §0 第 6 条）——`agent_metrics.py` 不吃审计账，吃进程内载体。**
+原话那半句拆成两半：算指标的**算式**是纯函数（输入 frozen 的 `TaskRunRecord`，输出四指标 + 四档
+失败计数），住在 `evaluation/`；而「从审计账读回」这件事需要 `Session`，落在 `src/kb/tools/`
+（层界闸唯一豁免的那棵树）。这不是绕闸，是把两件事的**档位**分开：纯函数那半进 `make test`
+（可离线、可断形状），账侧读取那半属探针档（要凭据、要真库）。
+代价登记：于是「替身档基线」与「账上的轨迹」之间**没有对账**——同一次运行在两个载体上各读一次
+是否逐字相同，本任务不证（要证就得让 `evaluation/` 摸库，正是它被禁的理由）。
+
+**改判 B（承 §0 第 5 条）——四档 outcome 保留在 schema 里，但判据加一档不折进 `wrong_outcome`。**
+任务书 §7 那句「四档失败各有归属，不许折成一个 `fail`」如果只执行到 `pass` / `forbidden_tool` /
+`missing_tool` / `wrong_outcome`，那么所有 `expect_outcome="ask_missing_param"` 的题都会红在
+`wrong_outcome` 上，而 `wrong_outcome` 按任务书自己的归因指向「可能是图拓扑」——**这是一次顶码**：
+把「这一档压根没有生产者」说成「图走错了」。按格 20 §7 那笔 `history_dropped` 顶码债与格 27 那条
+「刻意没有 `dropped_by_fusion`」的同族课，本格的 `task_verdict` 交**五值**，第五值点名
+「判据不可达」并带**它是哪一格不可达**。完成率因此必须写成两枚数（`通过 / 可判` 与 `通过 / 全 20`），
+只报其一都是撒谎。**这条是本格对任务书最重要的一处偏离**，且它偏离的是 §7 那枚「核心代码」的返回值域。
+
+**改判 C（承 §0 第 1 条）——「至少一枚工具接真 HTTP 通路」由探针自带工具兑现，不动生产装配。**
+`build_agent_nodes` 内部自己拼 `ToolRegistry`（三枚标准工具 + `mcp_tools`），要插一枚 HTTP 后端的工具
+就得给它加参数——那是**生产签名**，而 §4 明写「不动拓扑」。改法：探针复用 `build_agent_nodes` 装配
+（保证除 registry 之外每一格都走生产那条链），再 `dataclasses.replace` 换掉那一格 registry。
+被否证的写法因此要说清：本格证的是「**工具那一跳的管道吃得下真 socket**」，
+不证「生产装配会自己接真 HTTP」——后者仍是第三档。
+
+**改判 D（承 §8 最后一条）——桩档的载体住 `tests/`，读数住探针，两件事不混。**
+可复现的桩（`DecisionStub` / `AgenticChatStub`）在 `tests/stubs.py`，`src/kb/` 不许 import 它，
+于是「替身级 20 题基线」只能由测试文件跑；而 §9 要的 20×4 表进台账，台账要的是一次可照抄的命令。
+处方：**形状断言进 `make test`，读数进探针**（真上游档），替身档基线另由一发**显式 opt-in** 的
+测试打印（默认不打印，避免 `make test` 里长出半张表）。
