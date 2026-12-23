@@ -408,9 +408,17 @@ def test_the_qa_tables_landed_with_the_documented_key_set(book: SessionBook) -> 
         "PRIMARY",
         "ix_qa_message_tenant_id",
         "ix_qa_message_session_id",
+        "ix_qa_message_request_id",
         "uq_qa_message_session_ordinal",
     }
     assert messages["uq_qa_message_session_ordinal"] == ("session_id", "ordinal")
+    # `ix_qa_message_request_id` 由 `0009_qa_message_request_id` 带来，而这个集合是**穷举**——
+    # 它在 0009 之前是对的（本文件的写法命中 P8 第一轮 #19 那次真跑），此后一直旧着而没人看见：
+    # `integration` 那道 job 从建起到 2026-12-23 之前对每个 PR 都是 SKIPPED，本档从未上过 runner。
+    # 所以这一行的价值不在列名，在「它曾经静默过期」这件事——口径见 `rules/migrations.md`
+    # 的 `migrations-08.md` 片、小节名「穷举式的库形状期望集会被自己的迁移改旧，而唯一读它的那道
+    # job 默认不跑」，逐格读数在 `docs/progress/p8-round3.md` 格 32。
+    assert messages["ix_qa_message_request_id"] == ("request_id",)
     # 不带 tenant_id，与 `uq_knowledge_base_tenant_slug = (tenant_id, slug)` 那一族**相反**。
     # 它安全的原因是物理性的而不是口径性的：`session_id` 是全库单调的 bigint，
     # 「同会话内序号唯一」已经蕴含「跨租户不可能撞」——所以规矩 14 那句「谓词里必须带 tenant」

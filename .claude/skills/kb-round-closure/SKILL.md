@@ -59,6 +59,22 @@ description: 一轮交付收尾时使用。规定代码之后的文档闭环顺�
    那个归零数就是按过滤器口径成立而不是按事实成立）。
    **收尾时复数一遍自己写下的计数债，并把判据命令一起写进句子**：AF 的自查否证的是它自己的初稿
    （两种过滤管道量出 69/96 与 72/102），差额全在「裸名 vendor 算不算」这一件事上。
+   **复扫的输入集要按「本批改了哪几件」取，而不是按 `git diff` 取**（2026-12-23 格 31 §14 现量）：
+   `git diff` **看不见未跟踪件**，只扫它会漏掉一整份新文件——那批 11 件里有 1 件就是新写的，
+   靠 `git status --porcelain` 与 diff 的行数对不上才发现。判据
+   `git status --porcelain | grep '^??'`（收尾前跑一发，空才是干净）。
+8. **改到 `*_mysql.py` 这类被 `RUN_INTEGRATION` 门控的档时，「全量 passed 数没变」不是证据，
+   而「四道门禁绿」也不等于真库档跑过**（2026-12-23 格 32 学到，那天第一次现量）：这类文件在
+   离线通路里**整档 skip**——不进 `collected`，所以 `make test` 与 `make test-cov` 两通逐字同数
+   是**它的默认形状**，抄进「已实测」那一栏等于给一格没人读过的改动发绿。三件要一起做：
+   ① 台账里把这条明写成「离线读不到，验收只在 runner」；② 若改动是**期望集**（库形状、对象数、
+   枚举成员），同批用**不依赖库**的通路对拍一遍——ORM 元数据是最省事的那条：
+   `uv run python -c "import kb.db.models;from kb.db.base import Base;print(sorted({i.name for i in Base.metadata.tables['<表>'].indexes}))"`；
+   ③ 交回前确认那道 job 真的会跑（判据 `gh api repos/<owner>/<repo>/issues/<n>/timeline` 数
+   `labeled` 事件，或 `gh pr checks <n>` 里认 `SKIPPED` 那个**词**而不是那个圆点）。
+   **同族一枚在 CI 日志上**：runner 日志里带 `::error::` 字样的行**可能是步骤脚本的原文回显**
+   而不是一次真报错——要认 `##[error]` 前缀，判据 `grep -c "##\[error\]<那句>"`。
+   那次我差点把「探测超时的 echo 命令」抄成第二条失败，而它连执行都没有（镜像在那一刻还没拉完）。
 
 ## 3. 回填口径时的三条格式
 
