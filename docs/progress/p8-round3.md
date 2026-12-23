@@ -6938,7 +6938,8 @@ uv run python -c "import kb.db.models;from kb.db.base import Base;[print(t, sort
 「四格后才第一次读」那个形状在本 PR 内不再可能复发，代价是每次 push 多等 2m13s 且**红的那格
 本地量不到**（离线整档 skip，见上一条门禁段）——所以「红只在 runner 上现身」从一次性事实变成了
 本 PR 的**常态**，凡改到 `*_mysql.py` 的期望集就要按 runner 验收，这条已升进
-`kb-round-closure` §2 第 8 条；
+`kb-round-closure` §2 第 8 条，`docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节 ② 同批补了
+这段裁度与它的两条代价（多等一档、红的时候本地整档 skip 读不到）；
 ③ 真库档里 `MILVUS_URI` / RustFS / 百炼 key 刻意缺席（`ci.yml` 的 `env` 只给 MySQL 那一族），
 所以「173 passed」的射程是 MySQL 那一族，别把它读成「所有真依赖档都绿」。
 
@@ -6953,3 +6954,75 @@ uv run python -c "import kb.db.models;from kb.db.base import Base;[print(t, sort
 只有 runner 上那枚 `SKIPPED` 换成真跑，这条期望集才第一次被人看过，而一看就是红的。
 规矩 25 三形状复扫本批新增 252 行 → **0/0/0**；写的时候我担心 UTC 时刻会被裸 `:NNN` 抓成行号，
 现量不会（`14:18:39` 每一段都是两位，而那枚判据要三位起），正对照同管道换 `PASS` 有命中。
+
+## 格 32 追加五格（2026-12-23，**另一会话侧**的量具；上面正文一字未改，只在段尾续）
+
+写在这里而不是另开一格，是因为五格全落在本格同一条因果链上；但**量具与读数出自另一会话**，
+树锚 `0ad2f49`（本格正文的读数落在 `3f12156` 那棵树上）。两侧会话共享同一个 GitHub 认证身份，
+这一点在第 ② 格里是要紧事实，不是脚注。
+
+**① 那发红是 main 自带的，不在 PR #4 上。** 我对 `main` 单独补了一发 dispatch：run
+`51357106388`，`event=workflow_dispatch`，sha **`7e493a9`**（纯 main，不含分支任何改动），
+判据 `gh run view 51357106388 --json status,conclusion,jobs`。结果 `completed/failure`，步骤级
+形状与本格那三通同：`起一次性 MySQL 8.4` / `装 uv` / `同步依赖` / `读数：这座库真的是什么形状` /
+`升到 head 并核对版本` 五步 **success**，只有 `真 MySQL 档` 一步 failure；另三档
+（backend / frontend / gate-teeth）在 main 上**全 success**。pytest 汇总
+`1 failed, 173 passed, 1 skipped in 85.40s`。
+
+把三通并排放才看得出这一格：**`173 passed` 逐字相同**（`78.14s` / `81.57s` / `85.40s` 三档用时
+各不相同，按规矩 24 秒数不构成信号），失败的用例同为
+`test_the_qa_tables_landed_with_the_documented_key_set`，多出的索引同为 `ix_qa_message_request_id`，
+唯一的 skip 同为 `test_bootstrap_mysql.py` 里那发需要停在 head 之前的库。所以
+**PR #4 那 15 枚没有给真库档添任何一发用例，红与它无关**。连带把在册那句收窄一格：
+「`main` 有 green 读数」今天只对**那三档**成立——真库档在 main 上是**读过的、且红**，
+于是本格未收口 ① 那句「修完的绿只在 runner 上算数」要多带一个限定：**跑在哪个 ref 上也要写明**，
+只在 PR ref 上取到的绿不构成 main 的绿。
+
+**② 那枚标签是本会话侧打的，不是用户手动打的，也不是本格会话打的。** 本格正文那句
+「**门是用户开的**（不是我）」在「不是本会话开的」这一层成立，在操作者这一层要改口：时刻对齐得上——
+我在用户一句授权之后跑了 `gh pr edit 4 --add-label run-integration-mysql`（退 0，交回 PR 网址），
+`gh api repos/<仓>/issues/4/timeline` 那条 `labeled` 落在 **14:07:11Z**。而本格那把判据
+（按 `add-label` 与 `labels[]` 两个子串扫自己那份 jsonl，零命中）**只能否证「是我这侧」，指认真凶不了**：
+`gh` 一律以认证用户身份行事，所以 timeline 的 `actor.login` 在两个会话上都是同一个名字。
+**教训不是「他们写错了」，是「按 GitHub 侧的操作者字段分不出会话」**——凡结论要写「这是人开的还是
+代理开的」，唯一有效的判据是**执行侧的转录**，而转录必须把所有并发会话一起扫，不能只扫自己那份。
+建议把那句收成「门不是本会话开的」，别写成「用户开的」。
+
+**③ `labeled` 那一下本身建不出 run**（这条与本格正文**不冲突**，只是把机制与判据补上——
+正文写的「先有人打标签 → 我这一推第一次把真库档拉进 CI」次序是对的）。机制：`ci.yml` 的
+`on.pull_request:` 键下**为空**（没有 `types:`），而 GitHub 对未声明 `types` 的 `pull_request`
+只用默认三档 `opened` / `synchronize` / `reopened`，`labeled` 不在内——于是那一档 `if:` 的第三支
+`contains(github.event.pull_request.labels.*.name, …)` 在打标签那一刻**根本没有 run 去求值**。
+现量：打标签后 **+25 秒**与 **+2 分钟**各跑一发 `gh run list --branch <分支> --limit 3`，
+最新一通仍停在打标签之前那次 push。所以第三入口的真实兑现条件是「**标签先挂 + 之后再有一次 push**」，
+而不是「挂上标签」。本格未收口 ② 那句「`integration` 从此对每个 push 都跑（标签不会自己掉）」
+因此比它自己说的更值得记：它是靠**下一次 push** 才兑现的，一个挂上标签之后再没有 push 的 PR
+永远走不到真库档。
+
+**④ 那一档把运行时现生成的口令明文打进了 runner 日志。** `ci.yml` 的注释写着「仓内不出现任何
+口令字面值（规矩『不在源代码硬编码密钥』的形状，即使它保护的是跑完即弃的库）」——**这句盖的是仓库，
+没盖日志**：同一个 job 的步骤环境快照里有一行 `MYSQL_PASSWORD: <现生成的 32 位十六进制>`，
+而 Actions 日志在**公开仓**上持久可查（值本身不入本台账、不复述）。影响近零——容器跑完即弃、
+runner 用后即毁，且那把口令从来没有可登录的远端库——但**形状是漏的**：凡「运行时生成密钥 + 步骤级
+env 快照」这一族，日志就是第二条出口。收法一行就够，在生成之后立刻
+`echo "::add-mask::${pw}"`。判据（非 0 即在）：
+`gh run view --job <id> --log-failed | grep -c "MYSQL_PASSWORD: "`。
+
+**⑤ 另一侧三把自己人量具出错，同族于本格正文那条 `::error::` 误读。**
+
+- BSD 上没有 GNU 的 `timeout`：那发 `timeout 400 gh pr checks 4 --watch` 报的是
+  `command not found`，而紧跟的 `echo "退出码 $?"` 取到的是**管道尾端 `tail`** 的 0——
+  于是「命令压根没跑」被打成一行长得像读数的绿。改法：`$?` 必须紧贴目标命令、不在管道后取，
+  或先 `command -v timeout` 探件在不在场。
+- `gh run list --limit 1 --json …` 仍交回**数组**，配 `--jq '"\(.createdAt)…"'` 报
+  `expected an object but got: array`。那一发因此**零读数**，而我差点把它当成「确认无新 run」引用——
+  与规矩 10 那族同侧：**空回显不是闭合的证据**。
+- 日志未落盘时的 grep 空命中不是「没有失败明细」：run 未 `completed` 时
+  `gh run view --log-failed` 只回一句 `run … is still in progress; logs will be available when
+  it is complete`，落盘 **1 行**、三条 grep 全空。发现它只是因为顺手 `wc -l` 了一下落盘行数——
+  **把「空命中」和「无内容」分开写进判据**，这一格才不会抄成在册事实。
+
+**在册建议（不在本次改动里，留给下一次动交接件的人）**：
+`docs/handoff/2026-12-22-在册未收口项.md` 那节标题现在写「四道门禁都有 green 读数」，
+按第 ① 格，更准的形状是「三档在 main 与 PR 上都有 green，真库档在两处都读到过、两处都红」；
+而它欠的那件从「那一通的绿」变成「**main 上**那一通的绿」。
