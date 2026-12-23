@@ -1,0 +1,56 @@
+---
+paths:
+  - "migrations/versions/0008_qa_retrieval_trace.py"
+  - "migrations/versions/0009_qa_message_request_id.py"
+  - "src/kb/db/models/qa.py"
+  - "tests/test_qa_trace_mysql.py"
+  - "tests/test_migrations_mysql.py"
+  - "tests/test_bootstrap_mysql.py"
+---
+# migrations · 第 08 片（手写片，与 `http-entry-32` / `web-10` / `generation-06` 同批）
+
+> 手写片：母文件是索引桩，重跑 `context_rules_split.py` 对本册是 no-op。
+> 逐格读数在 `docs/progress/p8-round3.md` 的格 27 §9；真库那 14 发在 `tests/test_qa_trace_mysql.py`。
+> 0007 之前的库形状与对象数口径在 `migrations-05.md` / `migrations-04.md`。
+
+## 0008 / 0009 之后的库形状（2026-12-23 P8 第三轮 格 27：一张只追加的榜表 + 一列关联串）
+
+- **加一发表要改三处 head 字面量，而第三处不在「两处副本」那句话的射程里。**
+  `tests/test_migrations_mysql.py`、`tests/test_mainline_stack_server.py`、
+  `tests/test_bootstrap_mysql.py` 的 `_HEAD_REVISION` 各有一份。只改前两处会让第三处在
+  下一次真库通里红成「迁移名对不上」，而那件事离本次改动已经隔了一格。
+
+- **唯一键首列取 `message_id` 而不是 `tenant_id`，是一条算术而不是排版**（同 0007 口径 3 那一族）：
+  让同一条键同时承担 `message_id` 的外键索引，于是本表**零枚** `fk_` 前缀自动索引。
+  兑现证据的判据必须**带转义且配正对照**：`information_schema.statistics` 上
+  `like 'fk\_%'` 全库枚数应与 0007 那批同数（现量 11），且要点名一枚在场的（`feedback` 那枚）——
+  少了正对照，「本表零枚」分不清是口径兑现还是探针写错（**空集读起来像好消息**，本仓反复登记那一族）。
+
+- **`ADD COLUMN` 只能追加到末尾**（物理事实，不是风格）：`request_id` 在库里是末列，
+  而在模型声明序里排第 15。**断列位要按库里那一列的 ordinal 写，别按声明序写**
+  （`test_the_added_column_lands_last_not_where_the_model_declares_it` 钉的就是这个差）。
+
+- **新表照 `AuditLog` 不用 `TimestampMixin`，因为它零 UPDATE。** 连带一条真库事实：
+  `created_at` 的 `server_default` 只到**秒**（`now()` 无 fsp 参数）而列本身留得住六位微秒——
+  别拿 `server_default` 当精度承诺（`test_the_created_at_server_default_only_gives_seconds`）。
+  `chunk_id` 刻意**不建外键**：挂上就等于让一次分块重建静默抹掉历史归因。
+
+- **`stage` 是 `varchar(16)` 而不是 ENUM，这一句是条件句不是许可句。**
+  正因为没有 ENUM 列，整实体读今天不炸；哪天有人改成 ENUM，规矩 11 那两种坏法立刻同时在场
+  （SQLite 裸 `LookupError` 长成 500 / 真 MySQL 静默折空串走进「谁都不匹配」）。
+  认不出的档名落得下（长度内），17 字符撞 1406——**严格模式要写成断言而不是环境说明**
+  （`@@session.sql_mode` 含 `STRICT_TRANS_TABLES` 在场），否则 1406 那一格静默退化成截断。
+
+- **折叠一族的四格要各配正对照**，且**两根管子的读数不可互顶**（规矩 12 射程）：
+  唯一键折大小写与重音（换 ordinal 才落得下）、NO PAD **不**折尾部空格（`char_length` 仍 9）、
+  `group by` 并档而行数不少（并档不是少数了几条）、两个只差大小写的关联串被同一条 `WHERE` 一起找回。
+  中文列注释的往返**只能经 ORM 那条连接量**——`mysql` 命令行回 `??????`，那是**客户端字符集**
+  这一枚第三种载体，拿 CLI 读数当结论会写出「注释没建出来」这句假话。
+
+- **`kb-migration-change` §3 那条 `@@global.time_zone='+00:00'` 的判据已换**（2026-12-23 现量否证）：
+  在册容器回 `SYSTEM`，因为容器早于 compose 那枚旗标建成（`docker inspect <容器> .Config.Cmd` 里没有它）。
+  等式 `now(6)=utc_timestamp(6)` 仍为真，但成立理由是 `@@system_time_zone=UTC`。
+  **清单要改读 `system_time_zone` 并顺手核容器 Cmd**，否则下一次换机器会假绿。
+
+- **`downgrade` 在有数据的库上才炸**：空库通过不构成证据（本表口径 7 那一格只在有数据时现身）。
+  `alembic check` 需要一个停在 head 的活库——指着一个停在旧 revision 的库跑它会**静默 skip**。

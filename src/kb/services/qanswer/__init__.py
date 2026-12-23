@@ -11,6 +11,14 @@
 两侧对同一列的判定**相反**（`recent_turns` 遇脏 `role` 抛 409，`reads.py` 原样交出）——
 理由与两条硬分界都写在 `reads.py` 模块头口径三。
 
+2026-12-23 起本包有第三份模块 `traces.py`：`qa_retrieval_trace`（四档名次快照）的写者与读者。
+它带来上面那句「归属谓词只有一份」的**一处收窄**，必须写清：前两份是**会话级**
+（`tenant_id + owner_id` 打在 `qa_session` 上），第三份是**消息级**——同一对条件，但经由
+`qa_message JOIN qa_session` 落到一条答案上。合并做不到（一枚按 `message_id` 直取的端点手里
+没有 `session_id`），所以今天的真话是「**同一对条件、三种形状，且都从身份层取**」，
+而不是「只有一份谓词」。风险与那句原话同族：日后有人改 `owner_id` 的判据而只改两处，
+第三处会静默放行——钉它的是 `tests/test_api_qa_trace.py` 里跨 owner 那一发。
+
 三条边界：
 
 - **只 flush，不 commit。** 提交点在 `api/chat.py` 的 answer 线程里（规矩 5 的 HTTP 侧两处之一，
@@ -43,6 +51,13 @@ from .records import (
     record_answer,
     record_question,
 )
+from .traces import (
+    TraceEntry,
+    TraceReading,
+    TraceStageView,
+    read_retrieval_trace,
+    record_retrieval_trace,
+)
 
 __all__ = [
     "QaMessagePage",
@@ -50,13 +65,18 @@ __all__ = [
     "QaSessionEntry",
     "QaSessionPage",
     "QaSinks",
+    "TraceEntry",
+    "TraceReading",
+    "TraceStageView",
     "build_sink_callbacks",
     "list_qa_sessions",
     "load_qa_session",
     "next_ordinal",
     "open_qa_session",
     "read_qa_messages",
+    "read_retrieval_trace",
     "recent_turns",
     "record_answer",
     "record_question",
+    "record_retrieval_trace",
 ]

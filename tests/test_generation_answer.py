@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import ast
 from importlib import import_module
+from pathlib import Path
 
 import httpx
 import openai
@@ -34,12 +36,18 @@ from kb.services.generation import (
     RefusalReason,
     answer,
 )
-from kb.services.generation.outcome import PRODUCED_COLUMNS
+from kb.services.generation.outcome import PRODUCED_COLUMNS, AnswerOutcome
 from kb.services.generation.prompt import PriorTurn
 from kb.services.retrieval.citations import text_digest
 from kb.services.retrieval.config import RetrievalConfig
 from kb.services.retrieval.errors import RetrievalUnavailableError
 from kb.services.retrieval.principals import PrincipalView
+from kb.services.retrieval.trace import (
+    Attribution,
+    RetrievalTrace,
+    TraceStage,
+    attribute_chunk,
+)
 from stubs import (
     DIM,
     MODEL,
@@ -702,3 +710,171 @@ def test_a_marker_on_a_broken_stream_is_not_reported_as_a_hallucination(
     whole = ChatStub({PRIMARY: [[ChatChunk("报销要发票 [9]。")]]})
     finished = _answer(db_session, world, chat=whole, reranker=identity_reranker())
     assert GenerationCode.CITATION_MARKER_DANGLING.value in finished.degraded_codes
+
+
+# ---------------------------------------------------------- 归因快照的透传（任务 3）
+
+
+def test_a_normal_answer_hands_back_the_board_it_retrieved_on(db_session: Session) -> None:
+    """正常路径：账目里带着**这一次检索**的四档榜，且榜能直接把每枚引用归到 `in_context`。
+
+    这一发是「看一眼就知道」那句话的最小兑现——它断的不是值对象算得对（那在
+    `tests/test_qa_trace.py`），而是**答案账交回来时榜还在**。中间任何一格忘了透传，
+    这里就是 `None`，而线上表现是「有答案、归因端点回 404 说没有 trace」。
+    `on_answer` 缝同步断一次：榜必须在**结算那一刻**就在场，而不是返回之后再补
+    （补出来的那份账，事件侧与落库侧就会一个有一个没有，同 `complete.py` 那四出口的口径）。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("报销需要发票原件 [1]，时限见第 2 条 [2]。")]]})
+    settled: list[object] = []
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        reranker=identity_reranker(),
+        on_answer=settled.append,
+    )
+
+    trace = outcome.trace
+    assert trace is not None
+    chunk_ids = tuple(row.id for row in world.chunks)
+    assert trace.ids(TraceStage.DENSE) == chunk_ids
+    assert trace.ids(TraceStage.SPARSE) == chunk_ids[::-1]
+    assert trace.ids(TraceStage.RERANKED) == tuple(c.chunk_id for c in outcome.citations)
+    kept = tuple(c.chunk_id for c in outcome.citations)
+    assert all(
+        attribute_chunk(trace, chunk_id=chunk_id, kept_ids=kept) is Attribution.IN_CONTEXT
+        for chunk_id in chunk_ids
+    )
+    assert len(settled) == 1
+    assert settled[0].trace is trace
+
+
+def test_an_early_refusal_distinguishes_an_empty_board_from_no_board(db_session: Session) -> None:
+    """空召回仍交出**一份空榜的 trace**，而不是 `None`。
+
+    这两件事在端点上必须是两种回答：「这一问没归因」与「这一问归因结论是谁都没召回」。
+    写成 `None` 的话，读端只能回 404，而 404 那句恰恰是这张表最想说的那一档（`no_relevant_sources`
+    正是归因最想看的现场）。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("编造的答案")]]})
+
+    outcome = _answer(db_session, world, chat=chat, index=_index(world, active=False))
+
+    assert outcome.refusal_reason is RefusalReason.NO_RELEVANT_SOURCES
+    assert outcome.trace is not None
+    assert outcome.trace.stages == ()
+
+
+def test_a_citation_gate_refusal_still_blames_the_gate_and_not_the_corpus(
+    db_session: Session,
+) -> None:
+    """第二个现场：召回命中而引用全被摘 ⇒ 榜在场、`kept` 为空，归因落在引用闸。
+
+    与上一条同批是有意的（路线图书 6 步 1 要求同一发里两个现场都在）：只有 `in_context` 与
+    `not_recalled` 两格的话，这张表答不出「该动哪个旋钮」，而这一格才是线上最常见的一种坏。
+    """
+    world = _plant(db_session)
+    for row in world.chunks:
+        row.is_active = False
+    db_session.flush()
+    chat = ChatStub({PRIMARY: [[ChatChunk("不该被调用")]]})
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.refusal_reason is RefusalReason.ALL_CITATIONS_DROPPED
+    assert outcome.citations == ()
+    trace = outcome.trace
+    assert trace is not None
+    # 榜非空而引用为空——这两个事实同时在场才是「摘掉了」而不是「没召回」
+    assert trace.ids(TraceStage.DENSE) == tuple(row.id for row in world.chunks)
+    assert all(
+        attribute_chunk(trace, chunk_id=row.id, kept_ids=()) is Attribution.DROPPED_BY_CITATION_GATE
+        for row in world.chunks
+    )
+
+
+def test_a_refusal_before_the_model_runs_still_carries_the_board(db_session: Session) -> None:
+    """装配期拒答（`context_overflow`）走的是 `complete` 的第一个出口，榜也得在。
+
+    这一格挡的是一个具体的错法：只在「正常交卷」那一支上接 trace，其余三支留默认 `None`。
+    行为上看不出问题（答案照旧、码照旧），只有归因端点会在拒答那几条上永远查不到行——
+    而拒答恰恰是最该被归因的样本（`complete.py` 那句「拒答是看板最想看的」同一读法）。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("不该被调用")]]})
+
+    outcome = _answer(
+        db_session,
+        world,
+        chat=chat,
+        question="这" * 4000,
+        profile=_profile(budget=TIGHT_BUDGET),
+        reranker=identity_reranker(),
+    )
+
+    assert outcome.refusal_reason is RefusalReason.CONTEXT_OVERFLOW
+    assert outcome.trace is not None
+
+
+def test_every_settlement_exit_in_the_generation_layer_passes_the_board() -> None:
+    """`complete.py` 里每一处 `settle(` 都带 `trace=`——按 AST 数，不按行为枚举。
+
+    四个出口（溢出拒答 / 链耗尽拒答 / 流中断半截 / 正常）里有两支要真造出现场才测得到
+    （链耗尽、断流），而**每一支单独漏一次都不报错**。按调用式钉就把「测得到吗」这个问题
+    从验收里摘掉了。正对照在同一发里：关键字名逐字是 `trace`，写错名字的调用数不进豁免。
+    """
+    tree = ast.parse(Path(complete_module.__file__).read_text(encoding="utf-8"))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "settle"
+    ]
+    assert len(calls) == 4, f"生成层的结算点从 4 处变成了 {len(calls)} 处，这一发的射程要重算"
+    missing = [
+        index
+        for index, call in enumerate(calls)
+        if not any(keyword.arg == "trace" for keyword in call.keywords)
+    ]
+    assert missing == []
+
+
+def test_the_board_is_not_an_answer_column_and_not_an_event_field(db_session: Session) -> None:
+    """trace **不落 `qa_message` 任何列、不进 `answer` 事件**。
+
+    落列需要新列（那是另一格迁移），进事件会让一条非标量把整条答案账从采集侧顶掉
+    （`core/observability.py` 那句「非标量整条拒发」）。它今天只有一条通路：随账目交出，
+    由 `services/qanswer/traces.py` 落成自己的行。
+    """
+    world = _plant(db_session)
+    chat = ChatStub({PRIMARY: [[ChatChunk("报销需要发票原件 [1]。")]]})
+
+    outcome = _answer(db_session, world, chat=chat, reranker=identity_reranker())
+
+    assert outcome.trace is not None
+    assert "trace" not in outcome.column_values()
+    assert "trace" not in outcome.as_event()
+
+
+def _board_of_two() -> RetrievalTrace:
+    return RetrievalTrace.build(
+        {TraceStage.DENSE: ((4, 8), False), TraceStage.RERANKED: ((4,), False)}
+    )
+
+
+def test_the_board_does_not_change_what_counts_as_the_same_answer() -> None:
+    """榜**不参与相等判定**：一次问答的身份由答案账决定，不由它的派生数据决定。
+
+    `compare=False` 不是为了让老用例少改，而是把「trace 是派生的、可整段丢弃」这条设计
+    判据写进类型形状里——如果它参与相等，「清空 trace 表后问答链一字不变」那句就得先证明
+    两份榜逐字相同，而榜本来就是逐次检索的读数。与 `estimated_prompt_tokens` 同一格处理。
+    """
+    base = AnswerOutcome(content="答案", requested_model=PRIMARY)
+    with_board = AnswerOutcome(content="答案", requested_model=PRIMARY, trace=_board_of_two())
+
+    assert with_board == base
+    assert base.trace is None

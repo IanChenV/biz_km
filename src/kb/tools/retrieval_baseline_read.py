@@ -5,7 +5,7 @@
 出去」，而在「把这次拿到的数读成了什么」。所以判据必须能在离线状态下逐格钉死——一个只有触网路径
 才走到、因此一辈子没有测试覆盖的判定表，等于把结论建立在没测过的水泥上。
 
-七条会写错的口径：
+八条会写错的口径：
 
 1. **指标在**本模块**算，不在入口算**。入口交的是 `(document_id, version_id)` 序列与期望集，
    四个数在这里出。若指标在入口算完再传进来，本模块的测试就只是在断言「入口传来的数被原样打印」，
@@ -32,6 +32,11 @@
    一道分辨力闸：四列全是 1.0 时这张表什么也没消融——那不是链路的胜利而是**用例集饱和**，
    该动的旋钮在语料（硬负例）不在检索。这一支只判「有没有差别」，逐列的数照旧交出去。
    **缺一列同样不成立**：三列的表会被当成四列读，而缺的恰好是「加这一段值不值」的那一格。
+8. **四列的均值说不了「谁被挪走了」**（`MOVEMENT_PAIRS`）。recall 掉 0.0156 与 mrr 升 0.06 同时
+   发生，只能是集合换了而排序变好了，但均值表里读不出这件事。位移表补的就是那一格，代价是它
+   有三个必须写死的取舍：名次取**首次出现**（同一版本对占几槽不产生第二个名次）、`掉出`/`新入`
+   **不折进位移**（一次消失不是一次位移）、无共同元素时均值交 **`None` 而不是 0.0**
+   （`metrics.rank_movement` 交 0.0 有它自己的理由，在这张表里会读成「完全没挪」）。
 """
 
 from __future__ import annotations
@@ -41,12 +46,13 @@ from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
 
-from ..evaluation import hit_at_k, ndcg_at_k, recall_at_k, reciprocal_rank
+from ..evaluation import hit_at_k, ndcg_at_k, rank_movement, recall_at_k, reciprocal_rank
 
 __all__ = [
     "ABLATION_STAGES",
     "INCONCLUSIVE_COVERAGE_MAX",
     "METRIC_KEYS",
+    "MOVEMENT_PAIRS",
     "RERANKER_IDENTITY",
     "ROUND_DIGITS",
     "STAGE_DENSE",
@@ -59,6 +65,7 @@ __all__ = [
     "TIER_STAFF",
     "AblationReading",
     "CaseReading",
+    "MovementReading",
     "Outcome",
     "TierSummary",
     "Verdict",
@@ -66,6 +73,8 @@ __all__ = [
     "ablation_reading",
     "exit_code_for",
     "judge",
+    "movement_reading",
+    "movement_readings",
     "report_lines",
     "summarise_tier",
 ]
@@ -81,6 +90,18 @@ STAGE_RERANKED = "reranked"
 
 #: 消融表必须有的四列，**次序 = 链路次序**（每加一段，前一列是它的对照）。
 ABLATION_STAGES: tuple[str, ...] = (STAGE_DENSE, STAGE_SPARSE, STAGE_FUSED, STAGE_RERANKED)
+
+#: 消融列之间**只有这三条腿**值得比名次（口径 8）。次序 = 渲染次序，也是链路次序。
+#:
+#: `dense→sparse` 不在列：那两列是并列的两条召回路，不是同一条路的先后两段。比它们的位移会把
+#: 「sparse 独有的条目」全算成「从第 0 名升上来」，于是那个数与另外两条腿不同量纲。
+#: `dense→reranked` 也不在列：它是两条腿的复合，能从表里推出来的数不再单列一格——
+#: 单列就会让人以为「共有」是同一批候选（其实中间那一步换过集合）。
+MOVEMENT_PAIRS: tuple[tuple[str, str], ...] = (
+    (STAGE_DENSE, STAGE_FUSED),
+    (STAGE_SPARSE, STAGE_FUSED),
+    (STAGE_FUSED, STAGE_RERANKED),
+)
 
 #: 恒等重排替身的标签。用它时末列与融合列**同数是算术必然**，不是「重排没有收益」
 #: （`docs/progress/p8-round3.md` 格 2）。
@@ -548,11 +569,234 @@ def ablation_reading(stage: str, rows: Sequence[CaseReading]) -> AblationReading
     )
 
 
+def _first_seen_pairs(
+    pairs: Sequence[tuple[int, int]],
+) -> tuple[tuple[int, int], ...]:
+    """按**首次出现**去重，保持次序。名次就是这个次序里的位置。
+
+    为什么必须先折一遍：`metrics.rank_movement` 要求两侧无重复，重复时它**抛**
+    （`_require_ranks`），而交付列里同一版本对占几槽是常态（一块文档被切成几块就占几槽，
+    `report_lines` 的「中几格 / 占几槽」就是同一件事）。第二次命中不产生第二个名次——
+    这一格答的是「它被挪到哪去了」。
+    """
+    seen: set[tuple[int, int]] = set()
+    out: list[tuple[int, int]] = []
+    for pair in pairs:
+        if pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return tuple(out)
+
+
+@dataclass(frozen=True, slots=True)
+class MovementReading:
+    """消融表**一条腿**的名次位移（跨用例求和，只吃 staff 档）。
+
+    三对计数各自独立、**不许合并**（口径 8 与规矩 10）：`上移 / 下移 / 原位` 只算两侧都在的
+    格子，`掉出` 与 `新入` 是「一次消失」与「一次出现」，不是位移。把它们折进位移就会让
+    「融合把候选换了一批」与「融合把同一批重新排了序」长成同一个数——而这两件事要动的旋钮
+    相反（召回宽度 vs 融合权重）。
+
+    金标那四格是**同一个共有集的子集**，不是第二份账：`上移` 说全体候选被挪成什么样，
+    `金标平均Δ` 只说**该回来的那些**格子被挪成什么样（正数 = 上移）。前者为正而后者为负
+    恰好是「把噪声顶上去了」那一格，合成一列就消失了。
+    """
+
+    from_stage: str
+    to_stage: str
+    cases: int
+    #: 有两列不齐（某一侧没跑成 / 跑挂）因而**没算**的用例数。它与 `cases` 分开写，
+    #: 否则一份「16 格里 4 格没数」的均值与一份 12 格的均值在表上逐字同形。
+    skipped: int
+    common: int
+    promoted: int
+    demoted: int
+    unmoved: int
+    dropped: int
+    entered: int
+    #: 绝对位移之和。存**整数总量**而不是均值，是为了让 `common == 0` 那一格能被区分出来：
+    #: `metrics.rank_movement.mean_abs_delta` 在无交集时交 0.0，而 0.0 在这张表里读起来
+    #: 像「完全没挪」。均值由本类的属性现算，缺分母就交 `None`。
+    total_abs_delta: int
+    gold_common: int
+    gold_promoted: int
+    gold_demoted: int
+    gold_unmoved: int
+    #: 有符号：`before - after` 之和，正数 = 金标整体被**往上**挪。
+    gold_net_delta: int
+
+    def __post_init__(self) -> None:
+        if (self.from_stage, self.to_stage) not in MOVEMENT_PAIRS:
+            raise ValueError(
+                f"未知位移对 {self.label!r}（可用：{[f'{a}→{b}' for a, b in MOVEMENT_PAIRS]}）——"
+                "加一条腿要先决定它比的是哪两段，不是在表里多一行"
+            )
+        for name in (
+            "cases",
+            "skipped",
+            "common",
+            "promoted",
+            "demoted",
+            "unmoved",
+            "dropped",
+            "entered",
+            "gold_common",
+            "gold_promoted",
+            "gold_demoted",
+            "gold_unmoved",
+        ):
+            _counts(f"{self.label}.{name}", getattr(self, name))
+        _counts(f"{self.label}.gold_net_delta", self.gold_net_delta, minimum=-(10**9))
+        if self.promoted + self.demoted + self.unmoved != self.common:
+            raise ValueError(
+                f"{self.label}：上移+下移+原位 = "
+                f"{self.promoted}+{self.demoted}+{self.unmoved} 与共有 {self.common} 不闭合"
+                "——不闭合就意味着有格子被算了两次或压根没算"
+            )
+        if self.gold_promoted + self.gold_demoted + self.gold_unmoved != self.gold_common:
+            raise ValueError(f"{self.label}：金标三档之和与金标共有 {self.gold_common} 不闭合")
+        if self.gold_common > self.common:
+            raise ValueError(
+                f"{self.label}：金标共有 {self.gold_common} 超过共有 {self.common}——"
+                "金标是共有集的子集，超过就是两侧不同源"
+            )
+        if self.common == 0 and self.total_abs_delta:
+            raise ValueError(
+                f"{self.label}：共有为 0 却记着位移总量 {self.total_abs_delta}——"
+                "无从平均的格子不许留绝对位移"
+            )
+        if self.cases == 0 and (self.common or self.dropped or self.entered):
+            raise ValueError(f"{self.label}：一条用例都没折进来却有位移读数——分子分母不同批")
+
+    @property
+    def label(self) -> str:
+        return f"{self.from_stage}→{self.to_stage}"
+
+    @property
+    def mean_abs_delta(self) -> float | None:
+        """共同元素的平均绝对位移。**无共同元素时是 `None` 而不是 0.0**（见 `total_abs_delta`）。"""
+        if self.common == 0:
+            return None
+        return round(self.total_abs_delta / self.common, ROUND_DIGITS)
+
+    @property
+    def gold_mean_delta(self) -> float | None:
+        """金标格子的平均**有符号**位移（正 = 上移）。金标为空时无从平均，交 `None`。"""
+        if self.gold_common == 0:
+            return None
+        return round(self.gold_net_delta / self.gold_common, ROUND_DIGITS)
+
+    @property
+    def is_still(self) -> bool:
+        """这一条腿**什么都没动**：两侧集合相同且逐位同序。`cases == 0` 不算「没动」。"""
+        return (
+            self.cases > 0
+            and self.promoted == 0
+            and self.demoted == 0
+            and self.dropped == 0
+            and self.entered == 0
+        )
+
+    def as_row(self) -> str:
+        return (
+            f"{self.label:<16} {self.cases:>3} {self.skipped:>3} {self.common:>4} "
+            f"{self.promoted:>4} {self.demoted:>4} {self.unmoved:>4} "
+            f"{self.dropped:>4} {self.entered:>4} {_fmt(self.mean_abs_delta):>8} "
+            f"{self.gold_common:>5} {_fmt(self.gold_mean_delta):>8}"
+        )
+
+
+def movement_reading(
+    from_stage: str,
+    to_stage: str,
+    before_rows: Sequence[CaseReading],
+    after_rows: Sequence[CaseReading],
+) -> MovementReading:
+    """一条腿的读数。与 `ablation_reading` 同一条立意：**只吃 staff 档**，指标不在这里重算。
+
+    配对只按 `case_id`，且**两侧都得跑成**：`error` 非空的那一格进 `skipped` 而不进共有——
+    把「没有读数」当成「名次没动」会静默摊薄均值，而那格的真相是「这一格压根没跑」
+    （与 `CaseReading.error` 那条 docstring 同一取舍）。
+    """
+    after_by_id = {
+        row.case_id: row for row in after_rows if row.tier == TIER_STAFF and not row.error
+    }
+    cases = 0
+    candidates = 0
+    folded: dict[str, int] = dict.fromkeys(
+        (
+            "common",
+            "promoted",
+            "demoted",
+            "unmoved",
+            "dropped",
+            "entered",
+            "total_abs_delta",
+            "gold_common",
+            "gold_promoted",
+            "gold_demoted",
+            "gold_unmoved",
+            "gold_net_delta",
+        ),
+        0,
+    )
+    for row in before_rows:
+        if row.tier != TIER_STAFF:
+            continue
+        # 跑挂的 staff 格仍计入 `candidates`：它「跑了但没读数」，与「这一格压根不在档上」
+        # 是两种坏法，只在最后一道算差额时合流（规矩 10）。
+        candidates += 1
+        peer = after_by_id.get(row.case_id)
+        # 跑挂的那一格进 `skipped`：它既不该进分子（没有读数），也不该从分母上消失
+        # ——否则「16 格里 4 格没数」的均值与「12 格」的均值在表上就同形了。
+        if peer is None or row.error:
+            continue
+        cases += 1
+        movement = rank_movement(_first_seen_pairs(row.recalled), _first_seen_pairs(peer.recalled))
+        folded["common"] += len(movement.shifts)
+        folded["promoted"] += movement.promoted
+        folded["demoted"] += movement.demoted
+        folded["unmoved"] += movement.unmoved
+        folded["dropped"] += len(movement.only_in_before)
+        folded["entered"] += len(movement.only_in_after)
+        folded["total_abs_delta"] += sum(abs(shift.delta) for shift in movement.shifts)
+        wanted = set(row.expected)
+        gold = [shift for shift in movement.shifts if shift.key in wanted]
+        folded["gold_common"] += len(gold)
+        folded["gold_promoted"] += sum(1 for shift in gold if shift.delta > 0)
+        folded["gold_demoted"] += sum(1 for shift in gold if shift.delta < 0)
+        folded["gold_unmoved"] += sum(1 for shift in gold if shift.delta == 0)
+        folded["gold_net_delta"] += sum(shift.delta for shift in gold)
+    return MovementReading(
+        from_stage=from_stage,
+        to_stage=to_stage,
+        cases=cases,
+        skipped=candidates - cases,
+        **folded,
+    )
+
+
+def movement_readings(
+    columns: Mapping[str, Sequence[CaseReading]],
+) -> tuple[MovementReading, ...]:
+    """从消融四列折出三条腿。**列不在就只少它参与的那条腿**，不整表作废。
+
+    缺列这件事由消融表那条闸点名（`judge` 的「与四列名单不符」），这里不重复报（规矩 10）——
+    但也不能反过来把缺列的腿折成一堆零：那会把「没跑第四列」写成「第四列什么都没挪」。
+    """
+    return tuple(
+        movement_reading(from_stage, to_stage, columns[from_stage], columns[to_stage])
+        for from_stage, to_stage in MOVEMENT_PAIRS
+        if from_stage in columns and to_stage in columns
+    )
+
+
 def judge(
     rows: Sequence[CaseReading],
     facts: WorldFacts,
     *,
     ablation: Sequence[AblationReading] = (),
+    movement: Sequence[MovementReading] = (),
 ) -> Verdict:
     """把读数折成一个结论 + 逐条理由。**这里不判「基线高低」**（第 4 条）。
 
@@ -639,6 +883,35 @@ def judge(
                 "消融四列的每个指标都是满分：这一轮什么也没消融。这不是链路强，是**用例集饱和**——"
                 "期望证据在窄窗里也几乎必然回来。要动的旋钮是语料难度"
                 "（同主题不同阈值 / 例外覆盖一般 / 跨部门近似条款），不是检索参数"
+            )
+
+    # 位移表的两支各说一件事，且都不与上面那支合并（规矩 10）：一条说表残缺，一条说两列不同源。
+    if movement:
+        stages = {row.stage for row in ablation}
+        wanted = {pair for pair in MOVEMENT_PAIRS if set(pair) <= stages}
+        got = {(leg.from_stage, leg.to_stage) for leg in movement}
+        if got != wanted:
+            named = "、".join(f"{a}→{b}" for a, b in sorted(wanted ^ got))
+            reasons.append(
+                f"位移表与消融列不成套（缺或多：{named}）——三列齐而只折两条腿，"
+                "读的人会以为缺的那条不需要比，而它恰好是本轮新加那一段的收益"
+            )
+    if facts.reranker == RERANKER_IDENTITY:
+        # 恒等替身的 `rerank` 交回的是**严格递减**的分，所以末列与融合列逐位同序是算术必然。
+        # 量到位移就只有两种解释：末列另跑了一次完整入口（换了查询向量），或报告头说的档位
+        # 与实际挂着的东西分叉了。两者都是装配缺陷，不是「重排有效」。
+        split = [
+            leg.label
+            for leg in movement
+            if (leg.from_stage, leg.to_stage) == (STAGE_FUSED, STAGE_RERANKED)
+            and leg.cases > 0
+            and not leg.is_still
+        ]
+        if split:
+            reasons.append(
+                f"恒等替身却在 {'、'.join(split)} 上量到位移：这两列本该逐字同序——"
+                "要么末列又走了一次完整入口（于是同一格有两个数），"
+                "要么报告头的档位名与实际挂着的重排器分叉"
             )
 
     staff = [row for row in rows if row.tier == TIER_STAFF and not row.error]
@@ -749,11 +1022,13 @@ def report_lines(
     *,
     pair_labels: Mapping[tuple[int, int], str] | None = None,
     ablation: Sequence[AblationReading] = (),
+    movement: Sequence[MovementReading] = (),
 ) -> tuple[str, ...]:
     """渲染报告。行序列而非大串：调用方要能逐行断言，而断言一大串就等于断言换行符位置。
 
     `ablation` 留空即**不渲染那一节**——没跑消融的报告不该出现一张空的四列表，
-    否则「没跑」在纸面上与「跑了是 0」又是同一个形状。
+    否则「没跑」在纸面上与「跑了是 0」又是同一个形状。`movement` 同理，且它渲染在消融表**之后**：
+    那张表是「走完几段的均值」，这一张是「同几段之间谁被挪走了」，先给前者才读得懂后者。
     """
     labels = dict(pair_labels or {})
     lines: list[str] = [
@@ -878,6 +1153,38 @@ def report_lines(
         if len(perfect) == len(ablation):
             lines.append("- 四列全满分——见 VERDICT 理由里的饱和那一支，别把它读成链路已到位。")
 
+    if movement:
+        lines.extend(["", "## 名次位移（消融列之间）", _MOVEMENT_HEADER])
+        by_leg = {f"{leg.from_stage}→{leg.to_stage}": leg for leg in movement}
+        lines.extend(by_leg[f"{a}→{b}"].as_row() for a, b in MOVEMENT_PAIRS if f"{a}→{b}" in by_leg)
+        lines.extend(
+            [
+                "",
+                "（一行是一条**列间**比较，只吃 staff 档；名次取版本对的**首次出现**，"
+                "同一格占几槽不产生第二个名次。`共有` 只算两侧都在的格子，"
+                "`掉出` 与 `新入` 各成一格——一条候选从第 2 名掉出结果集不是一次位移"
+                "而是一次消失。`金标平均Δ` 只算期望集里那些格，**正数 = 上移**，"
+                "它与 `上移` 那列不是同一件事：前者说「该回来的有没有被往前挪」，"
+                "后者说「整批候选被挪成什么样」，并成一个「综合位移」就丢了那一格。）",
+            ]
+        )
+        if facts.reranker == RERANKER_IDENTITY:
+            lines.append(
+                f"- `{STAGE_FUSED}→{STAGE_RERANKED}` 一行在恒等替身下全零是**算术必然**，"
+                "本表**不含**重排的位移读数。判定闸会在这一行非零时报「两列不同源」。"
+            )
+        else:
+            lines.append(
+                f"- 本轮挂着真重排器 `{facts.reranker}`，故 `{STAGE_FUSED}→{STAGE_RERANKED}` "
+                "那一行**才是**重排把谁挪走了的读数。"
+            )
+        no_gold = [leg.label for leg in movement if leg.gold_mean_delta is None]
+        if no_gold:
+            lines.append(
+                f"- {'、'.join(no_gold)} 的金标无从平均：两侧**没有共同的期望格子**，"
+                "那一格是 `-` 而不是 0（「没挪」与「没法比」是两个答案）。"
+            )
+
     lines.extend(["", "## 口径"])
     if facts.reranker == RERANKER_IDENTITY:
         lines.append(
@@ -903,6 +1210,15 @@ _ABLATION_HEADER = (
     f"{'列':<9} {'用例':>3} {'计分':>4} {'跑挂':>4} "
     + " ".join(f"{name:>8}" for name in METRIC_KEYS)
     + f" {'硬负例':>6}"
+)
+
+#: 位移表的表头。**两枚分母各成一列**（`用例` 与 `共有`）：前者说这个均值是几格上的，
+#: 后者说这几格一共贡献了几个可比较的版本对——只有均值就没有「12 格摊出来的 0.4」与
+#: 「2 格摊出来的 0.4」的差别（§8 那句「`cases` 强制」在这一列的落点）。
+_MOVEMENT_HEADER = (
+    f"{'腿':<16} {'用例':>3} {'跳过':>3} {'共有':>4} "
+    f"{'上移':>4} {'下移':>4} {'原位':>4} {'掉出':>4} {'新入':>4} {'平均|Δ|':>8} "
+    f"{'金标格':>5} {'金标平均Δ':>8}"
 )
 
 

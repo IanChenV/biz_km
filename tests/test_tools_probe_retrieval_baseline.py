@@ -40,7 +40,10 @@ from kb.tools.probe_retrieval_baseline import ProbePrerequisiteError, failure_no
 from kb.tools.retrieval_baseline_read import (
     ABLATION_STAGES,
     INCONCLUSIVE_COVERAGE_MAX,
+    MOVEMENT_PAIRS,
     RERANKER_IDENTITY,
+    STAGE_FUSED,
+    STAGE_RERANKED,
     TIER_BLIND,
     TIER_PARTIAL,
     TIER_STAFF,
@@ -1654,6 +1657,33 @@ def test_ablation_splits_that_world_into_four_discriminating_columns(
 
     # 恒等替身那一格必须自己在报告里否认「重排收益」，而不是等人去猜末列为什么与融合列同数
     assert "同数是算术必然" in body
+
+    # 位移表与消融四列**同源**：同一批列读数、同一个 staff 分母、同一次运行折出来。
+    # 这一格是「接线」而不是「算法」——算法住在读数层的用例里，这里只钉报告真的有它。
+    assert "## 名次位移（消融列之间）" in body
+    legs = body.split("## 名次位移（消融列之间）", 1)[1]
+    labels = [f"{a}→{b}" for a, b in MOVEMENT_PAIRS]
+    mv_rows: dict[str, list[str]] = {}
+    for line in legs.splitlines():
+        cells = line.split()
+        if cells and cells[0] in labels:
+            mv_rows[cells[0]] = cells
+    assert list(mv_rows) == labels, "腿序就是链路序，不是字母序"
+    # 分母与消融表同一批：16 个 staff 用例，一条腿都不许多一格也不许少一格
+    assert {row[1] for row in mv_rows.values()} == {str(len(POLICY_STAFF_BLUEPRINTS))}
+    # 恒等替身下第三条腿全零是**算术必然**（`fused` 与 `reranked` 逐字同序）：
+    # 上移 / 下移 / 掉出 / 新入 四格全 0，原位吃掉整个共有集。
+    fused_leg = mv_rows[f"{STAGE_FUSED}→{STAGE_RERANKED}"]
+    common, promoted, demoted, unmoved, dropped, entered = (
+        int(fused_leg[i]) for i in (3, 4, 5, 6, 7, 8)
+    )
+    assert (promoted, demoted, dropped, entered) == (0, 0, 0, 0), fused_leg
+    assert common > 0 and unmoved == common, fused_leg
+    assert fused_leg[9] == "0" and fused_leg[11] == "0", fused_leg
+    # 恒等档那句附注要在**位移节里**自己出现（消融节那句「同数是算术必然」顶替不了它，规矩 10）
+    assert "`fused→reranked` 一行在恒等替身下全零是**算术必然**" in legs
+    assert "本表**不含**重排的位移读数" in legs
+
     assert verdict.outcome is Outcome.OK, verdict.reasons
 
 

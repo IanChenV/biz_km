@@ -457,6 +457,12 @@ _STUB_TABLES: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "qaSessionListBody": (("GET /v1/qa-sessions", "data"),),
     "qaMessageRow": (("GET /v1/qa-sessions/{session_id}/messages", "element"),),
     "qaMessageListBody": (("GET /v1/qa-sessions/{session_id}/messages", "data"),),
+    # 归因榜只登记 `data` 那一张。小节内另有两张 `元素字段` 表（每档三格 / 每名次三格），
+    # 而 element 的判据会同时抓到它们——登记任何一枚都让那一节量到两张候选，
+    # 于是 `test_an_ambiguous_element_table_is_an_error` 那一族的判据当场响。
+    # **那是期望行为**：嵌套两层的形状交给 `vue-tsc`（`traceStageBlock` / `traceEntryBlock`
+    # 都不导出，`_FUNCTION_HEAD` 只匹配 `^export function`），与 `mcpTurn` 同一处置、同一代价。
+    "traceBody": (("GET /v1/qa/messages/{message_id}/trace", "data"),),
     # 审计两枚端点**共用同一份元素形状**（同一枚 `_audit_row`），而文档只在列表那一节列了元素表
     # ——轨迹那一节写的是「与上一节逐字相同」的散文，没有第二张可比。所以元素侧只登记一次，
     # **不给轨迹节造一张元素表**：造了就是把散文抄成第二份真值源，改列时会只改一处。
@@ -579,11 +585,13 @@ def _unregistered_emissions(source: str) -> list[str]:
     return offenders
 
 
-#: 承载应答的模块**下限**（全集按 glob 现量）。三枚是 2026-12-22 拆出来的形状：
+#: 承载应答的模块**下限**（全集按 glob 现量）。前三枚是 2026-12-22 拆出来的形状：
 #: 主应答表、MCP 那一支、以及信封出口（`ok` / `fail` 的声明处；调用点判据对它也有意义，
-#: 因为 `invalid(...)` 那一发就住在这里）。
+#: 因为 `invalid(...)` 那一发就住在这里）。第四枚 `traceResponses.ts` 是 2026-12-23 归因榜那一支
+#: ——它不是因为超限才拆（`fixtures.ts` 当时仍在上限内），而是**为了不再撞**：那一份已 733 行，
+#: 再塞一支就过线。同一条 glob 覆盖 + 同一条下限守卫，所以拆出去的那天就在射程内。
 _ANSWER_TABLE_FLOOR: Final[frozenset[str]] = frozenset(
-    {"fixtures.ts", "mcpResponses.ts", "envelopes.ts"}
+    {"fixtures.ts", "mcpResponses.ts", "envelopes.ts", "traceResponses.ts"}
 )
 
 

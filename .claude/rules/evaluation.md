@@ -17,7 +17,9 @@ paths:
   - "tests/mainline_stack_support.py"
   - "tests/eval_seed.py"
   - "src/kb/tools/retrieval_baseline_read.py"
+  - "src/kb/tools/probe_retrieval_baseline.py"
   - "tests/test_tools_probe_retrieval_baseline.py"
+  - "tests/test_tools_probe_retrieval_ablation.py"
   - "tests/documents_flow_*.py"
   - ".github/workflows/**"
 ---
@@ -50,13 +52,13 @@ paths:
   → 接线的新参一律默认 `None` / 评测内核只向下依赖，读库的那一步不在 `evaluation/` / 语料住 `src/kb/evaluation/corpus.py`，基线数字住 tests
 - `evaluation-07.md`（5770 字节，命中 `src/kb/evaluation/**`, `src/kb/core/observability.py`, `src/kb/services/indexing/inventory.py`，另 17 枚见片内）
   → 今天有两族语料，共用一个解析器 / 抄录集不是「真实语料」，它自称虚构 / 同一句「外部执笔」在 2026-12-21 之后要按子族打折 / `hard_negative_hits` 的证据强度低于 `recall` / 两族指纹是两个不同的数，都要写进台账
-- `evaluation-08.md`（5642 字节，命中 `tests/test_tools_probe_retrieval_baseline.py`）
-  → 真嵌入基线与替身级金标是两条链、两套数，不许互抄 / 第一组有分辨力的读数是 2026-12-21 那两通 / 同一天补第三档后多出的那通，读数是 / 真重排那一通在 2026-12-21 也补到三档，读数是 / 替身档世界不读宿主凭据
+- `evaluation-08.md`（8360 字节，命中 `tests/test_tools_probe_retrieval_baseline.py`, `tests/test_tools_probe_retrieval_ablation.py`, `src/kb/tools/probe_retrieval_baseline.py`，另 1 枚见片内）
+  → 真嵌入基线与替身级金标是两条链、两套数，不许互抄 / `--embedding-model` 只许有一枚注入缝 / 消融表带名次位移那一节之后，「恒等档末列与融合列同数」与「位移全零」是两件事 / 第一组有分辨力的读数是 2026-12-21 那两通 / 同一天补第三档后多出的那通，读数是 / 真重排那一通在 2026-12-21 也补到三档，读数是 / 替身档世界不读宿主凭据
 - `evaluation-09.md`（5909 字节，命中 `src/kb/services/retrieval/search.py`）
   → 探针的注入缝是 `transport=` 与 `client=`，不是 patch 网络层 / 三档身份是从蓝图表派生的，不是写死的名单 / 第三档（`partial` = 部分有权）于 2026-12-21 交掉，它的形状有四条不能走偏 / 原先那句「卡点是语料没有可见范围那一维」是错的诊断，且它挡的其实种世界那一侧 / `partial` 不进消融四列，且它与 blind 不进的理由是两支不同的话 / 世界是一次性的，且「集合非空」是退 2 而不是警告
 - `evaluation-10.md`（3487 字节，命中 `tests/test_tools_probe_retrieval_baseline.py`）
   → 凭据只从进程环境读，且不进报告 / `error` 与 `degraded` 是两截尾巴，判定表里也是两个分支
-- `evaluation-11.md`（5147 字节，命中 `src/kb/evaluation/sweep.py`, `src/kb/services/retrieval/ask.py`, `src/kb/services/retrieval/config.py`，另 1 枚见片内）
+- `evaluation-11.md`（6817 字节，命中 `src/kb/evaluation/sweep.py`, `src/kb/services/retrieval/ask.py`, `src/kb/services/retrieval/config.py`，另 1 枚见片内）
   → 消融四列量的是「走完几段」，不是「跑了几次」 / 金标的数字是「含义受限」的，不是线上质量背书 / 断裂与越权都是结构判定 / 扫参量具在位，线上常数一字未改
 - `evaluation-12.md`（5060 字节，命中 `src/kb/llm/toolcall.py`, `src/kb/evaluation/judge_spec.py`）
   → 对账读不全永远不是 OK / `OK` 只说「投影与投影源一致」，不说「权限正确」 / 两条窄读刻意不合并 / 对账 CLI 只读，次序是旗标 → 配置 → 连接 / judge 判据只有一源，且本轮不接第四节点

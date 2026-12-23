@@ -5,7 +5,7 @@
 `db/models/qa.py:QaMessage` 早在 P1 就建好了整套列——**输出契约先于产出它的代码存在**，
 本轮的活是把缺口补上，而不是再发明一套形状让 P6 去翻译。
 
-三条会写错的口径：
+四条会写错的口径：
 
 1. **`is_degraded` 是派生的，不是入参。** 「走了降级模型」与「带任何降级码」说的是同一件事
    （答案口径与正常路径不同），写成两个布尔字段迟早出现「codes 非空而 is_degraded=False」。
@@ -15,6 +15,11 @@
 3. **`refusal_reason` 非空不等于「没有正文」。** `stream_aborted` 那一档带的是模型**真吐出来
    的半截正文**（`SPOKEN_REFUSALS` 因此只覆盖话术那几条，见 `prompt.refusal_text`）。把两者
    混成一个布尔值，前端就只有「整条丢掉」或「整条当真答案」两个选项。
+4. **`trace` 随账交出而不落本层的任何出口。** 它是**派生数据**：不在 `column_values()` 里
+   （`qa_message` 没有那一列，归因行住自己的表），也不在 `as_event()` 里（非标量会把整条答案账
+   从采集侧顶掉，见 `core/observability.py` 那句「非标量整条拒发」）。它同样**不参与相等判定**——
+   一次问答的身份由答案账决定，而榜是逐次检索的读数。「整表清空后问答链一字不变」那条判据
+   靠的就是这三句同时成立。
 
 生成层**不产出** `role / session_id / ordinal / tenant_id / created_at`——那是会话与落库层的
 职责，本层不知道会话存在（`refusal_reason` 的列宽 `String(64)` 由用例守卫，超了是 MySQL 1406
@@ -30,6 +35,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kb.services.retrieval.citations import Citation
+    from kb.services.retrieval.trace import RetrievalTrace
 
 #: `qa_message` 里本层负责填的列，逐字对齐 `db/models/qa.py:QaMessage`。
 #: 写成字面量集合而不是从模型反射：反射会让「模型加了新列」静默扩大本层的责任面，
@@ -283,6 +289,11 @@ class AnswerOutcome:
     latency_ms: int | None = None
     #: 装配期内部用：预算账。不落列
     estimated_prompt_tokens: int = field(default=0, compare=False)
+    #: 这一次检索的四档名次快照（在线归因的输入，`services/retrieval/trace.py`）。
+    #: 可空：agent 那条链的证据来自工具调用而不是 `retrieve`，它压根没有榜可交。
+    #: 三件事一起成立才构成本层的口径——**不落列、不进事件、不参与相等**（模块口径 4），
+    #: 所以它带 `compare=False` 而不是随手抄一个默认值。
+    trace: RetrievalTrace | None = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         # 编号必须是从 1 起的稠密前缀。这是「角标不指向空位」的**唯一**结构保障，

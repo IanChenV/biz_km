@@ -96,6 +96,19 @@ export const SEARCH_DEGRADED_REASONS = ['dense_unavailable', 'sparse_unavailable
 /** `src/kb/services/retrieval/query.py:RankSource`，即 `chunks[].source`。注意没有 `ChunkSource` 这个类型名。 */
 export const RANK_SOURCES = ['fused', 'reranked'] as const;
 
+/**
+ * `src/kb/services/retrieval/trace.py:TraceStage`，即归因榜上那一档的名字（**到达序**）。
+ *
+ * 它与上一枚有两格重名而**不是同一族**：`RankSource` 说「这一块是被哪一步交回来的」（检索结果的
+ * 出处），本族说「这一行名次属于哪个榜」（留痕的坐标）。两枚各有四档/两档、各自改名，
+ * 合并的结果是归因表里那一列从此说不出「哪个榜」。
+ *
+ * **用途只是话术与配色，不是类型**：`api/qaTrace.ts:TraceStageRow.stage` 按 `string` 收——
+ * 库里那一列是 `VARCHAR` 且读端对认不出的档名原样交出（迁移 0008 的口径三），收窄会让第五档
+ * 在类型层表达不出来。这一族与 `SESSION_CHANNELS` 同属「值域在册而界面仍要写兜底分支」。
+ */
+export const TRACE_STAGES = ['dense', 'sparse', 'fused', 'reranked'] as const;
+
 /** `src/kb/api/stream.py:FRAME_NAMES`。帧名改名是双侧静默，所以预先登记 + 未知帧必须有声音。 */
 export const SSE_FRAME_NAMES = ['meta', 'delta', 'done', 'error', 'ping'] as const;
 

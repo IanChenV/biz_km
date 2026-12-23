@@ -60,7 +60,11 @@ from kb.services.agent.ledger import record_tool_traces
 from kb.services.agent.outcome import ToolTrace, summarize_arguments
 from kb.services.auth import CSRF_HEADER_NAME, SESSION_COOKIE_NAME, issue_session
 from kb.services.auth.audit import LOGIN_ACTION, record_auth_event
+from kb.services.generation.outcome import AnswerCitation, AnswerOutcome
+from kb.services.qanswer.records import record_answer, record_question
+from kb.services.qanswer.traces import record_retrieval_trace
 from kb.services.retrieval.principals import PrincipalView
+from kb.services.retrieval.trace import RetrievalTrace, TraceStage
 from kb.workers import enqueue
 from storage_fakes import _StubStorage
 from stubs import ChatChunk, ChatStub, SearchStub, StubEmbedder, identity_reranker
@@ -182,6 +186,20 @@ class _Live:
     所以这一格**不是门禁的必需品**，它让本节 curl 示例与文档里那张十四列元素表不是凭空写的——
     元素内部的列本来就没有机器闸（与知识库列表同一处结构性盲区）。
 
+    `qa_trace_message_id`（2026-12-23 任务 3 的⑤起）是同一会话里**答案行**的坐标，给
+    `GET /v1/qa/messages/{message_id}/trace`。它与 `qa_session_id` 同族（路径坐标必须真存在且属于
+    主身份，否则那一发停在 404 `消息不存在` 上，红话说「没跑成功：404」而真相是没 seed），
+    但它多一条要求：**榜必须真有行**。`data` 顶层键集是 `{message_id, request_id, stages}`，
+    与「有没有榜」无关，所以空榜也能过字段表；seed 真榜是为了让文档里那两张元素表（档三键、
+    entry 三键）不是凭空写的，同一处盲区同上。
+    前态走**生产那三枚真写者**（`record_question` + `record_answer` + `record_retrieval_trace`）
+    而不是直插 `QaRetrievalTrace(...)`——与 `audit_user_id` 那一段逐字同一条理由：本文件比的是
+    「文档写的形状 == 真响应」，而榜的列由写者按 `RetrievalTrace` 展开决定，自搭实体等于拿夹具
+    编的前态去对拍生产交出的列。次序也照 `api/chat.py`：两行消息 + 一次榜落库，零新提交点
+    （夹具在最后 `session.commit()`，那是夹具的 unit of work 不是生产接线）。
+    它**不取 `POST /v1/chat/stream` 的回执**——那枚端点确实会产一行带榜的答案，但那会让 `_CALLS`
+    里的一条依赖另一条的执行结果，正是上面 `raw_token` 那段在躲的次序依赖。
+
     `audit_user_id`（2026-12-20 审计读端起）是**第二枚身份**而不是 `user_id` 的升档。两枚审计端点
     够格的角色是 `auditor` / `super_admin`，而夹具主身份是 `kb_admin` —— 它打这两枚必然 403，
     字段表那条会停在 403 上。为什么不顺手把 `alice` 升成 `super_admin`：那会让**上面**那段
@@ -222,6 +240,7 @@ class _Live:
     department_id: int
     roster_user_id: int
     qa_session_id: int
+    qa_trace_message_id: int
     audit_user_id: int
     mcp_admin_id: int
     raw_token: str
@@ -284,6 +303,56 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         # 为门禁供形状（字段表只比 `data` 顶层键集，空页也过），理由见 `_Live` 的 docstring。
         qa = f.make_qa_session(session, tenant, int(user.id), title="差旅报销咨询")
         f.make_qa_message(session, tenant, qa, ordinal=0, role=MessageRole.USER.value)
+        # 归因读端的靶子：走生产那三枚写者，榜的四档由 `RetrievalTrace.build` 现算（它自带
+        # 「比榜宽还长却没标截断」的构造期闸，绕过去等于把那一格留在射程外）。
+        trace_board = RetrievalTrace.build(
+            {
+                TraceStage.DENSE: (_QA_TRACE_DENSE, False),
+                TraceStage.SPARSE: (_QA_TRACE_SPARSE, False),
+                TraceStage.FUSED: (_QA_TRACE_FUSED, False),
+                TraceStage.RERANKED: (_QA_TRACE_RERANKED, False),
+            }
+        )
+        trace_outcome = AnswerOutcome(
+            content="国内出差需提前一周申请，并提供发票原件。",
+            citations=tuple(
+                AnswerCitation(
+                    number=number,
+                    chunk_id=chunk_id,
+                    document_id=int(document.id),
+                    version_id=int(document.id),
+                    ordinal=number,
+                    title="差旅制度",
+                    kind="paragraph",
+                )
+                for number, chunk_id in enumerate(_QA_TRACE_KEPT, start=1)
+            ),
+            requested_model="qwen-plus",
+            model="qwen-plus",
+            trace=trace_board,
+        )
+        record_question(
+            session,
+            tenant_id=int(tenant.id),
+            session_id=int(qa.id),
+            ordinal=1,
+            content="差旅报销",
+            request_id=_QA_TRACE_REQUEST_ID,
+        )
+        trace_answer_id = record_answer(
+            session,
+            tenant_id=int(tenant.id),
+            session_id=int(qa.id),
+            ordinal=2,
+            outcome=trace_outcome,
+            request_id=_QA_TRACE_REQUEST_ID,
+        )
+        record_retrieval_trace(
+            session,
+            tenant_id=int(tenant.id),
+            message_id=trace_answer_id,
+            outcome=trace_outcome,
+        )
         # 审计两枚读端的操作者。**只为人 seed，不为角色升档**（理由见 `_Live.audit_user_id`）。
         auditor = f.make_user(session, tenant, "watcher", role=UserRole.AUDITOR)
         # MCP 两枚端点的操作者，同样是**只为人 seed**（理由见 `_Live.mcp_admin_id`）。它不改任何人
@@ -340,6 +409,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
         department_id = int(dept.id)
         roster_user_id = int(target.id)
         qa_session_id = int(qa.id)
+        qa_trace_message_id = trace_answer_id
         audit_user_id = int(auditor.id)
         mcp_admin_id = int(mcp_admin.id)
 
@@ -398,6 +468,7 @@ def live(tmp_path: Path, index_probe: Callable[..., str]) -> Iterator[_Live]:
             department_id=department_id,
             roster_user_id=roster_user_id,
             qa_session_id=qa_session_id,
+            qa_trace_message_id=qa_trace_message_id,
             audit_user_id=audit_user_id,
             mcp_admin_id=mcp_admin_id,
             raw_token=issued.raw_token,
@@ -820,6 +891,24 @@ _MCP_SERVERS_JSON = json.dumps(
 #: 任何一台（`unassigned_rows` 因此非空）。两格都空会让「文档那两列从来没被真响应喂过」藏在绿里。
 _MCP_ALLOWED_ROWS = f"{_MCP_SERVER}_ping,crm_lookup"
 
+#: 归因读端那一发的关联 id，与 `_AUDIT_REQUEST_ID` 同一先例：**声明在一处、两个写者都收它**
+#: （`record_question` 与 `record_answer`），于是「路径里那条消息的 `request_id`」与
+#: 「文档承诺回显的那一格」同源。它不必过 `ActorContext` 的宽度闸（本夹具不经装配点落库），
+#: 但仍按那个形状写：写一枚超界的串，0009 那一列在真库上是 1406 而不是 422。
+_QA_TRACE_REQUEST_ID = "req-apidocs-trace"
+
+#: 榜上四档的名次成员。**档间要有交集也要有只属于一档的东西**：`7102` 只在 dense 出场（那正是
+#: 「召回了但没进融合」这一格，文档里 `kept=false` 的真样本），`7101` 在 dense/fused/reranked
+#: 都在而不在 sparse。数值本身无意义，避开 `test_qa_trace_persistence.py` 那三个常量是为了
+#: 让两份读数各自可独立改（那是行为用例，这里是形状靶子）。
+_QA_TRACE_DENSE = (7101, 7102, 7103)
+_QA_TRACE_SPARSE = (7103, 7104)
+_QA_TRACE_FUSED = (7104, 7103, 7101)
+_QA_TRACE_RERANKED = (7103, 7101)
+#: 答案真引用的两枚（= 榜上 `kept=true` 的那两枚）。必须是 reranked 的子集——结构闸
+#: 「`kept=True` 必属 reranked 前 `TRACE_WIDTH`」在这里第一次被文档夹具走到。
+_QA_TRACE_KEPT = (7103, 7101)
+
 
 @dataclass(frozen=True, slots=True)
 class _Call:
@@ -1103,6 +1192,16 @@ _CALLS: dict[str, _Call] = {
         path="/v1/qa-sessions/{session_id}/messages",
         identity=True,
         path_args=lambda live: {"session_id": live.qa_session_id},
+    ),
+    # 归因读端排在问答历史两枚之后、`DELETE` 之前：按路径字典序（`qa-` 的 `-` 排在 `/` 前，
+    # 所以 `qa-sessions` 两枚在前、`qa/messages` 这一枚在后），与文档小节序同源。
+    # 身份用**主身份**而不是第二枚人：这一枚端点没有角色闸，只到 owner 边界，而榜就挂在
+    # `user`（`alice`）自己那条答案行上——`extra_headers` 在这里没有对应物。
+    "GET /v1/qa/messages/{message_id}/trace": _Call(
+        method="GET",
+        path="/v1/qa/messages/{message_id}/trace",
+        identity=True,
+        path_args=lambda live: {"message_id": live.qa_trace_message_id},
     ),
     # 删除那一发刻意排在**最后**：这张表里其余各发要么只读、要么只新增，只有它会 destroy 一个坐标
     # 的可见性。放最后 + 用专用靶子（`victim_document_id`）是同一件事的两道保险——万一将来有人

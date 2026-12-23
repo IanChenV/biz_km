@@ -54,6 +54,7 @@ from kb.services.generation import outcome
 from kb.services.knowledge_bases import writes as kb_writes
 from kb.services.mcp import ledger as mcp_ledger
 from kb.services.retrieval import citations, query
+from kb.services.retrieval import trace as trace_board
 
 # 单一真值源的复用：错误码全集那套 AST 扫描住在第一道闸里。这里 import 而不是抄一遍——
 # 本闸存在的理由恰恰是「不许有第二份真值」，扫两遍就把两条可能分叉的管道写进了判据。
@@ -147,6 +148,12 @@ POOL_TRUTH: Final[dict[str, frozenset[str]]] = {
     # 省掉不会崩，只会让管理端那一格显示一枚英文原样串，而读者无从判断那是错误还是状态。
     # 四枚常量与该 `Literal` 的逐字相等另由 `tests/test_mcp_ledger.py` 钉（两闸各拍一段）。
     "MCP_VERDICT_LABELS": frozenset(get_args(mcp_ledger.McpVerdict)),
+    # 归因榜四档的中文话术。真值源是 `services/retrieval/trace.py:TraceStage`——
+    # 它**不在** `db/models/enums.py`（那一列是 `VARCHAR` + 模型侧冻结取值常量，迁移 0008
+    # 的口径三），所以与 `CHAT_MODE_LABELS` / `MCP_VERDICT_LABELS` 同侧登记。
+    # 判据仍是「相等」：少一档就是后端发来一列没有中文的英文串，多一档就是一个后端
+    # 永不产出的分支——两样都不崩，都只是静默（全局硬规矩 10）。
+    "TRACE_STAGE_LABELS": _values(trace_board.TraceStage),
 }
 
 _POOL = re.compile(
@@ -360,6 +367,11 @@ DISPATCH_TRUTH: Final[dict[str, dict[str, frozenset[str]]]] = {
     # 历史消息那一族只比一枚码：404「这场对话读不到」与 200 空页「这场对话没有消息」必须分开渲染。
     # 其余码不在这里分派（编排把 `code` 原样交给页面显示排障话术，不分支）。
     "features/qa/useQaMessages.ts": {"code": _backend_error_codes() | _HANDLER_CODES},
+    # 归因榜那一块也只比一枚码，且比的理由与上一格同形：**404「这一条读不到榜」与
+    # 200 + `stages: []`「这一条没有可出示的榜」必须分开渲染**，并成一句就把「该重试」与
+    # 「该去查这一答是不是走了不产榜的链」混成同一个动作（规矩 10）。
+    # 其余码不分派（交兜底那句排障话术），所以这里不许出现第四道闸之外的任何一枚字面串。
+    "features/qa/RetrievalTraceBlock.vue": {"code": _backend_error_codes() | _HANDLER_CODES},
     # 工具账的窄读：那一处 `switch` 分派的不是错误码，而是 `audit_log.detail` 的**键名**，
     # 所以真值源是写侧那枚投影（`ToolTrace.as_detail()`），不是任何枚举——
     # 键集在 `docs/api.md` 的 `detail` 键表里也有一张，两处若分叉，先失守的是这一枚。

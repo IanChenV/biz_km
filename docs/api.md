@@ -51,7 +51,16 @@
 而常量独立**（`_MCP_ADMIN_ROLES` 与 `_SUPER_ONLY_ROLES`）；把它开给值班 SRE 就等于把「设定别人的
 角色」开给同一批人，理由在 `services/acl/guards.py:_MCP_ADMIN_ROLES`。零迁移、零新依赖、
 零新配置、零新提交点、**零新错误码**。口径在 `### GET /v1/mcp/servers` 与
-`### POST /v1/mcp/servers/{server}/probe` 两节。
+`### POST /v1/mcp/servers/{server}/probe` 两节
++ **2026-12-23 P8 第三轮任务 3 的在线归因一枚** `GET /v1/qa/messages/{message_id}/trace`——它是
+`qa_retrieval_trace`（迁移 0008）与 `qa_message.request_id`（迁移 0009）两格的**对外读端**。
+此前四档名次（dense / sparse / fused / reranked）只在离线消融里存在，也就是「要重跑才知道」；
+这一枚端点让它变成「看一眼就知道」，而它的第一格用途是把两种长得一样的失败分开：
+「文档没被召回」与「文档召回了而没进上下文」。**只交 id 与名次，不交正文**（本表没有 ACL 谓词），
+归属粒度从会话收窄到**单条消息**并第一次带上 owner 级谓词的 by-id 版本。
+零新提交点（榜挂在答案落库那次既有 flush 上）、**零新错误码**（六枚可达码全部复用）、零新依赖、
+零新配置；`x-request-id` 那一族从此在 `qa_message` 侧也有列可 JOIN（见「关联 id」一节）。
+口径在 `### GET /v1/qa/messages/{message_id}/trace` 一节。
 
 重解析（以及物理删除、回收站、知识库软删）仍未挂上，见文末「本轮未交付」。
 
@@ -206,7 +215,7 @@
 | `csrf_check_failed` | 401 | `CsrfCheckFailedError` | 仅 `POST /v1/auth/logout`，且只在**现役票**那一档：缺 `x-csrf-token` 与令牌不符**同句**，不回显拿到的值。与 `session_expired` 分开是刻意的——前者说「没有凭据」，这一枚说「凭据的一半不对」（401/403 不合并那条口径的同族） |
 | `permission_denied` | 403 | `PermissionDeniedError` | **两句身份层 + 八句角色层，各族内部逐字同句**：`principals_for_user` 挡人有五档、话术两句——「查无此人 / 跨租户 / 已软删」恒为「用户不存在或不属于当前租户」（`_unknown_user`），「停权（`left_at` 非空、`status` 落在 `left` / `disabled`）/ 库里 `status` 的值读不懂」恒为「该用户已离职或停用，主体集合为空」（`_STOP_GRANTING_MESSAGE`）。**两句而不是三句**是刻意的：脏 `status` 与离职若各给一句，调用方就能用一次请求探测「这行的枚举值坏没坏」，那是把内部数据状态泄漏成差分响应；五档的区分只进 log-only 的 `detail`（`unrecognized_status` / `departed`）。（**2026-12-16 交付前复核改口**：本行与下面各端点的 403 行原先通篇写「四种下场逐字同句」，把停权那一档并进了「不存在」那句——`principals.py` 从一开始就是两句，而本文件没有任何对拍钉这件事。）角色闸住在 `services/acl/guards.py`，**现量八枚**（判据：`grep -c '^_NOT_.*_MESSAGE = ' src/kb/services/acl/guards.py`；四枚是 2026-12-17 步 A 之前的读数、五枚是 2026-12-20 之前的读数、六枚是同日线上的格 5 到格 8 之间。**本行开头那句原先写「四句角色层」，与同一行里已经写着的「现量五枚」自相矛盾**——是步 A 加「修改知识库」时只 bump 了括号里那个数、没 bump 开头那句，第六枚落地时才连同开头那句一起改口；第七枚于同日格 8 落地，本行随即再 bump 一次；第八枚于 2026-12-22 格 22 的 D 格落地，本行开头那句同批改口——**那一处偏离是这一族唯一有先例的坏法，所以每次 bump 都要同时读开头那句**），各带自己的话术——「该用户无权修改文档授权」（三枚授权端点）、「该用户无权删除文档」、「该用户无权修改名册」（名册七枚里的写端）、「该用户无权设定角色」（**放行集只有 `super_admin`**，且建号 / 改名册时只有 `role` 真的变了才走它）、「该用户无权修改知识库」（`POST /v1/knowledge-bases` 与 `PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A；放行集与「修改名册」同为 `kb_admin` / `super_admin`，而 `gate` 串是 `knowledge_base_admin`——**不是 `kb_admin`**，那是 `UserRole` 的取值，撞名会让日志里「谁拒的」与「他是什么」读成一件事）、**「该用户无权查看审计记录」**（审计读端两枚，2026-12-20 P8 第二轮格 5；放行集是 `auditor` / `super_admin`——这是全仓**第一枚不放行 `kb_admin`** 的角色闸，它与前五枚共用的 `_ADMIN_ROLES` **互不包含**，所以 `grep` 放行集常量会看到那一族闸分成两族（2026-12-22 起又有两枚独立常量落成，
 `_OPS_READER_ROLES` 与 `_MCP_ADMIN_ROLES`，枚数一律按上面那条判据现量而不是抄这里的数）。这不是漏接而是裁定：「能改东西」与「能看每个人什么时候做过什么」是两件事，合并就等于让被审计的人掌握自己的审计清单。`auditor` 这一档自 `UserRole` 落形起在**判定**上从未被用过（现量：`grep -rn AUDITOR src/kb/` 交付前只命中 `enums.py` 一行声明），本枚是第一次）、**「该用户无权查看运维指标」**（运维快照读端一枚，同日 P8 第二轮格 8；放行集是 `auditor` / `super_admin`——与审计那一枚**成员相同而常量独立**（`_OPS_READER_ROLES` 与 `_AUDIT_READER_ROLES` 是两个 frozenset，共享的是判定 `_require_role` 而不是裁决本身）。这是**只读那一族第一次有两枚闸**，也因此第一次出现「两枚闸放行集恰好相等」：合并成一枚常量今天的读数一样，而「审计读者自动也是运维读者」这件事就再没人判过一次，日后分叉（给外部审计师开运维账与给他看内部工具参数是两件事）也没有闸会提醒。话术仍各写一句而不是共用「该用户无权查看」——把审计那句回给一个想刷运维页面的人，运维就去翻 `audit_log` 的授权而那里根本没错）、**「该用户无权管理 MCP 服务」**（MCP 管理端两枚，2026-12-22 P8 第三轮格 22 的 D 格；放行集**只有 `super_admin`**——它与「设定角色」那一枚**成员今天逐字相同而常量独立**（`_MCP_ADMIN_ROLES` 与 `_SUPER_ONLY_ROLES` 是两个 frozenset，共享的仍是判定 `_require_role`）。这是本族第一次给**带副作用的只读面**设闸：第二枚端点会按配置里的 `command` 起一条子进程，所以「能看 MCP 配置」与「能让这台机器起进程」必须是同一个人；而把 MCP 管理开放给值班 SRE 会连带把「设定别人的角色」开给同一批人——那是两件事，并成一枚常量时分叉不会有任何闸提醒）。分成八句而不是合并成一句「无权操作」是规矩 10：把「无权修改文档授权」回给一个想建部门的人，运维会去翻 `acl_grant` 并在那里找不到原因。身份层与角色层分开也是刻意的——角色闸只在身份层已放行**之后**才跑，拿到那句的人已经是本租户成员；各枚闸内部三种下场（查无此人 / 角色不够 / 库里 `role` 的值不认识）同句，`reason` 的区分只进 `detail` |
-| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程：那四种里「跨租户」那一支经 HTTP **不可达**（跨租户的 `x-user-id` 在身份接缝就是 403），从端点打得到的是三种。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出），否则 kb id、会话 id、文档 id、作业 id 与 user id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments`。**MCP 探针那一枚是本族唯一「只有一种成因」的 404**（2026-12-22 P8 第三轮格 22 的 D 格）：配置里没有那台，恒为「配置里没有这台 MCP 服务」而**不回显那串**——它与「服务名是否存在」是同一件事的两半，回显就等于把查存本身变成一台枚举器，而那正是这一族把角色闸排在查存之前的唯一理由 |
+| `not_found` | 404 | `NotFoundError` | `POST /v1/documents` 的 `kb_id` 查无此库；`POST /v1/chat/stream` 传入的 `session_id` 不存在；三枚授权端点的 `document_id` 不存在 / 跨租户 / 已软删；`GET /v1/jobs/{job_id}` 的作业读不到；**名册吃 `user_id` 的三枚**（`PUT /v1/users/{user_id}` 与`GET|PUT /v1/users/{user_id}/departments`）读不到人 / 跨租户 / 已软删；**知识库吃 `kb_id` 的两枚**（`GET|PUT /v1/knowledge-bases/{kb_id}`，2026-12-17 步 A）读不到库 / 跨租户 / 已软删，恒为「知识库不存在」；**历史消息读端**（`GET /v1/qa-sessions/{session_id}/messages`，2026-12-18）服务层四种事实同句「会话不存在」；**在线归因读端**（`GET /v1/qa/messages/{message_id}/trace`，2026-12-23）四种事实同句「消息不存在」，且**跨租户那一支从本端点真打得到**（别租户自己的合法主体拿本租户的消息坐标 → 404，不是 403，判据见该节）——它否证的是本行下面那句「跨租户经 HTTP 不可达」的射程。**各自几种下场逐字同句**（会话那一格**枚数是四，成员不是原来写的那四个**——本行原先写「跨租户 / 别人的 / 已关闭 / 不存在」，其中一格被现量否证：读端**不筛** `is_closed`（`services/qanswer/reads.py` 口径二），已关闭的会话照样读得回，它不在 404 族，真正的第四种是「`owner_id` 已被级联抹平」。另一处要限定射程（**2026-12-23 收窄**：本行原先写作「跨租户那一支经 HTTP 不可达，从端点打得到的是三种」，那句把一支说成了整支）：「跨租户」只在**改头**那个形状上被身份接缝先挡成 403（头里的 `x-user-id` 不属于头里的 `x-tenant-id`）；而**另一租户自己的合法主体**自洽地进来时接缝放行——它判的只是头里那一对，与路径坐标无关——于是走到归属谓词回 404。这一支在归因读端上有现量读数（见该节），历史消息读端未复跑，只有机制。文档那一格是三种，作业那一格再加「所属文档已软删」与「坐标越界或非整数」共四种，名册那一格是三种且由同一个 `resolve_user` 产出，归因那一格是四种），否则 kb id、会话 id、文档 id、作业 id、user id 与 message id 都可枚举。名册那三枚**不给部门级 404**：不存在的 `department_id` 回的是 422 而不是 404（引用不可用属入参形状，不是路径坐标读不到），两族分界写在 `### POST /v1/departments`。**MCP 探针那一枚是本族唯一「只有一种成因」的 404**（2026-12-22 P8 第三轮格 22 的 D 格）：配置里没有那台，恒为「配置里没有这台 MCP 服务」而**不回显那串**——它与「服务名是否存在」是同一件事的两半，回显就等于把查存本身变成一台枚举器，而那正是这一族把角色闸排在查存之前的唯一理由 |
 | `state_conflict` | 409 | `StateConflictError` | 知识库已归档；或库里 `status` 落在枚举成员外（后者把那个值写进 message）。**「知识库已归档」那一支自 2026-12-17 P8 步 A 起从 HTTP 面可达**——`PUT /v1/knowledge-bases/{kb_id}` 是 `KnowledgeBaseStatus.ARCHIVED` 的全仓第一个写者，此前那一档只有手工写库才造得出。**归档只挡新上传，不收回已入库文档的可见性** |
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
@@ -368,6 +377,22 @@ docstring。只由 worker 抛出，与上一码同样不进任何端点的响应
 截断在响应头上看不出任何问题，而两个带同一长前缀的请求会在轨迹页里**并成一次请求的账**，
 读出「这一次问答调了六次工具」这种既不存在又好排查的假话。同理「整体丢弃换成自生成的」
 也让调用方**不能**拿自己发出去的串去查轨迹页（那会读回空），只能拿响应头里的那一枚。
+
+**2026-12-23 起这一族在问答侧落了列**：迁移 `0009_qa_message_request_id` 给 `qa_message` 追加
+`request_id`（`varchar(64) NULL` + 索引 `ix_qa_message_request_id`），一次问答的**两行**
+（用户那一问与模型那一答）由 `api/chat.py` 落库时各盖一次同一个串。它是**回显**而不是新信息——
+这一枚 id 本来就在同一次问答的 `x-request-id` 响应头上交到过客户端。三处要按现量读：
+
+- **列宽三枚同源而常量独立**：`audit_log.request_id`、`audit_log.target_id`、
+  `qa_message.request_id` 都按数值复制自 `services/agent/context.py:REQUEST_ID_MAX_CHARS`
+  （`db/models/**` 不 import `kb.services`，所以复制三次而不是引一次），漂移由
+  `tests/test_agent_context.py::test_the_local_constant_matches_the_column_width` 反射钉住。
+- **`qa_session` 今天仍无这一列**：所以「按请求 id 找一个会话」在库里仍 JOIN 不出来，
+  能 JOIN 的是「按请求 id 找到那一次问答的两条消息」。这是射程不是漏撤，见下一条。
+- **射程只到「同一次问答链 + 它触发的作业能串起来」，不是全链路 trace 系统**。今天问答通路
+  **零入队**（问答链不产 `ingest_job`），所以「它触发的作业」那半句在问答通路上是**空集**——
+  这一格是射程声明而不是待办：真要把作业串进来，缺的是 `ingest_job` 侧的一列而那一列今天
+  没有任何生产者。`request_id` 也不跨进程传播（worker 领走的作业用的是自己的幂等键）。
 
 ## 身份来源：`IDENTITY_SOURCE`
 
@@ -2574,7 +2599,7 @@ curl -si 'localhost:8000/v1/qa-sessions/7/messages?page_size=100' -H 'x-tenant-i
 | `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层两句（`x-user-id` 不存在 / 跨租户），与上一节同族 |
-| `404` | `not_found` | **服务层四种事实同句「会话不存在」**：坐标不存在 / 跨租户 / 是别人的 / `owner_id` 已被级联抹平（`qa_session.owner_id` 是 `ondelete="SET NULL"`，那一格与「会话不存在」在对外是同一句话，见 `services/qanswer/reads.py:_require_own_session`）。与 `records.py:load_qa_session` 逐字同句同码——同一枚坐标在写侧与读侧必须长成同一个形状，否则「这个 id 存在但不属于你」在两个端点上给出不同的话，就又是一台存在性预言机。**已关闭的会话不走这一支**（读端不筛 `is_closed`，`reads.py` 口径二）。四种里**「跨租户」那一支经 HTTP 不可达**：跨租户的 `x-user-id` 在身份接缝就被 403 挡下，所以从本端点打得到的只有三种；那一支是给直调服务方的下游闸，别把它读成「本端点会替你说出跨租户的会话存在」 |
+| `404` | `not_found` | **服务层四种事实同句「会话不存在」**：坐标不存在 / 跨租户 / 是别人的 / `owner_id` 已被级联抹平（`qa_session.owner_id` 是 `ondelete="SET NULL"`，那一格与「会话不存在」在对外是同一句话，见 `services/qanswer/reads.py:_require_own_session`）。与 `records.py:load_qa_session` 逐字同句同码——同一枚坐标在写侧与读侧必须长成同一个形状，否则「这个 id 存在但不属于你」在两个端点上给出不同的话，就又是一台存在性预言机。**已关闭的会话不走这一支**（读端不筛 `is_closed`，`reads.py` 口径二）。四种里**「跨租户」那一支要按形状分两半**（2026-12-23 收窄，原先本行写作「经 HTTP 不可达」，那句过宽）：**改头**那一支（本租户的人把 `x-tenant-id` 指向别处，或头里的 `x-user-id` 不属于头里的租户）在身份接缝就 403，到不了归属谓词；而**别租户自己的合法主体**拿着本租户的会话坐标过来时接缝放行（它只判头里那一对，与路径坐标无关），走到谓词回 404。后者在同一条链的归因读端上已现量（下一节），本端点未复跑。**两种下场都不泄存在性**——403 说的是身份没建立，404 说的是这条坐标不归你，且都不点名会话存不存在 |
 | `422` | `validation_failed` | `session_id` 非正 / 非十进制 / 超 BIGINT；`page_size=0` 或 `>500`；`after_ordinal=-1` / 非十进制 / 超 BIGINT。带 `meta.problems`，不回显提交值 |
 | `500` | `internal_error` | 未知异常 |
 
@@ -2584,6 +2609,104 @@ curl -si 'localhost:8000/v1/qa-sessions/7/messages?page_size=100' -H 'x-tenant-i
 （`ordinal` 是 `Integer`，`> 2**63` 在 SQLite 撞绑定期 `OverflowError` ⇒ 500，在真 MySQL 的 `INT` 列上
 匹配空集，两种下场都不是「翻到头」）；`page_size < 1` 与非整数的 `after_ordinal` 抛裸 `ValueError`
 ⇒ 500，同上一节，HTTP 侧不可达。
+
+### GET /v1/qa/messages/{message_id}/trace
+
+读回某一条消息的**四档名次榜**，是 `qa_retrieval_trace`（迁移 `0008_qa_retrieval_trace`）在全仓
+HTTP 面的第一枚读端，也是「一次问答的在线归因」对外的那一半。它补的是这一格缺口：此前只有
+离线消融（要重跑才知道），没有在线归因（看一眼就知道）——「答案错而文档其实已经召回」与
+「文档根本没召回」在今天长得一模一样。
+
+- 身份：需要（`x-tenant-id` + `x-user-id`）
+- 成功状态码：`200`（这一条压根没有榜仍是 200 + `stages: []`）
+
+```bash
+curl -si 'localhost:8000/v1/qa/messages/42/trace' -H 'x-tenant-id: 1' -H 'x-user-id: 9'
+```
+
+路径参数：
+
+| 参数 | 类型 | 边界与语义 |
+| --- | --- | --- |
+| `message_id` | int | `1..BIGINT`。**不带 `strict=True`**（路径值永远是字符串，带 strict 会让 `/7` 恒 422），与 `api/fields.py` 那族同一条理由。`0` / 负数 / 非十进制 / 超 BIGINT 一律 422 而不是业务未命中——最后那一格是硬的：超界整数绑进谓词在 SQLite 上撞驱动层 `OverflowError`（⇒ 500），在真 MySQL 的 `BIGINT` 列上匹配空集，两种下场都不是「没有这一条」。服务层另有一道把**合法 BIGINT 内但不可能是主键**的值翻成与跨 owner **同一句** 404 |
+
+**没有查询参数，也没有分页。** 一屏最多 40 行 = 四档 × 榜宽 10（`services/retrieval/trace.py:TRACE_WIDTH`），
+上界由**写侧**的榜宽定死而不是由调用方挑，所以 `page_size` / 游标在这里没有对应物；读端拿到超过
+上界的行会抛 `AssertionError`（那是「库里有人绕过了写侧」的读数，静默截断会被读成「榜本来就短」——
+`CLAUDE.md` 规矩 12 那一族）。要收窄这张榜，加的是「只看某一档」的过滤器，不是游标。
+**`TRACE_WIDTH` 与 `CANDIDATE_WIDTH` 是两件事**：后者是「送进重排多少候选」的检索旋钮，
+前者是「每档留几名」的留痕宽度，两枚常数不共用。
+
+`data` 字段：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `message_id` | int | 回显路径里那一枚坐标。不是新信息，但它是客户端把回执配回请求的唯一句柄，且与 `done` 帧的 `message_id` 同值 |
+| `request_id` | string \| null | 那一行 `qa_message.request_id`（自 `0009_qa_message_request_id` 起在场）。榜只认 `message_id`、日志只认 `request_id`，缺这一格两侧就没有对方的坐标。**`null` 原样交**：它说的是「这一行落地时还没有那一列」（迁移前的历史行），翻成空串就是无中生有；界面按「null 画成未记账」而不是 0/空串 |
+| `stages` | array | 四档榜，按**到达序** `dense → sparse → fused → reranked`（不是 `stage` 的字母序，也不是分数序）。库里缺哪档就没有哪一档——补一个空档等于宣称「这一档跑过而里面一个都没有」 |
+
+每档固定三格（**元素内部没有机器闸**，同上一节）：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `stage` | string | `dense` / `sparse` / `fused` / `reranked` 四档之一。这一列是 `VARCHAR` 不是 ENUM（0008 的口径三），所以库里不会有被折叠的空串；若有人经库外写入塞进第五个名字，读端**原样交出**并排在已知档之后——这是回显读，判派归界面 |
+| `truncated` | bool | 这一档是否被榜宽截掉过。`false` 说的是「榜上就是全部」，`true` 说的是「第 10 名之外还有东西」。归因话术的分界全在这一格：榜被截过时**不许**说「这块没被召回」，只能说「不在前 10」——两句话指向不同的旋钮 |
+| `entries` | array | 这一档的名次元素，按 `ordinal` 升序。空档不产出（该档根本没行） |
+
+每个名次元素固定三格：
+
+| 元素字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `ordinal` | int | **本档内**名次，从 **0** 起。它是当时的到达序，读端不再排一次——在这里重排会把「榜被截过」与「榜本来短」洗成同一格。档与档之间不可比：`dense` 的第 3 名与 `reranked` 的第 3 名没有换算关系 |
+| `chunk_id` | bigint | 块的 id。**只有 id 与名次，没有标题也没有正文**：正文走 `services/retrieval/citations.py:load_citations` 那条已在权限闸后的回查通路。把正文复制进这张表等于开第二个泄露面——本表只有 owner 谓词、**没有 ACL 谓词** |
+| `kept` | bool | 这一块最终进了提示词。取自答案的引用清单而不是检索层（检索层不知道自己后来被摘掉谁：权限、索引漂移、预算都会整段撤块），所以「召回了而没进上下文」在这一列上是读得出来的——那正是本端点存在的理由之一。不变式：**凡 `kept=true` 的块必在 `reranked` 档里**，钉它的用例是 `tests/test_qa_trace_persistence.py::test_a_kept_row_is_always_inside_the_reranked_board` |
+
+三段只在读侧成立的口径：
+
+- **归属判定排在任何榜读之前**，且**不判 `role`**。四种读不到的事实（坐标不存在 / 是别人的 /
+  **另一租户的合法主体拿着本租户的坐标** / `owner_id` 已被级联抹平）一律同一句 404
+  `消息不存在`，同一码同一 `detail`。问题行与答案行在这一枚端点上同形——若问题行 404 而答案行
+  200，这两者本身就是「这是问题还是答案」的读数，而那不该由一枚按 id 直取的门读出来。
+  与 `qa_sessions` 那句「会话不存在」**同族不同句**：客户端传的确实是不同的东西，并成一句反而
+  读不出「哪个 id 填错了」。
+- **跨租户这一支经 HTTP 打得到**（本格现量否证）：用另一租户自己的合法主体（`x-tenant-id` 与
+  `x-user-id` 自洽，所以过得了身份接缝）拿本租户的消息坐标过来，谓词回 404。这一发否证的是
+  上一节（`### GET /v1/qa-sessions/{session_id}/messages`）与 `api/qa_sessions.py` 口径三原先那句
+  「跨租户那一支经 HTTP 不可达」——它只在「改头」这个形状上成立，那个形状仍回 403
+  （本文件错误码表 `not_found` 行与上一节已同步收窄）。**两句话不许合并**：403 说的是身份
+  没建立，404 说的是这条榜不归你。
+- **「没有榜」与「榜是空的」同形，且该同形**（200 + `stages: []`）：agent 那条链压根不产榜、
+  拒答交空榜、榜被整张表清空（它是派生数据，这正是它**能**为派生数据的理由——清空之后问答链
+  一字不变，判据
+  `tests/test_qa_trace_persistence.py::test_a_clearing_of_the_trace_table_leaves_the_next_turn_untouched`
+  与同文件那句「摘掉榜写者之后答案链的断言逐条照旧」）。
+  分得开的那一格在 `qa_message.refusal_reason` 上，那是上一节已经交出的列。
+
+可能的失败：
+
+| 状态码 | code | 触发条件 |
+| --- | --- | --- |
+| `401` | `unauthorized` | `IDENTITY_SOURCE=disabled`（默认），或 `trusted_headers` 档缺两个身份头之一 |
+| `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
+| `403` | `permission_denied` | 身份层两句（`x-user-id` 不存在 / 跨租户改头），与上一节同族 |
+| `404` | `not_found` | **服务层四种事实同句「消息不存在」**：坐标不存在 / 跨租户 / 是别人的 / `owner_id` 已被级联抹平（`qa_session.owner_id` 是 `ondelete="SET NULL"`）。另有一支同句同码：**合法 BIGINT 内但不可能是主键**的越界整数在谓词之前就被判掉（`services/qanswer/traces.py:read_retrieval_trace`）。与 `reads.py:_require_own_session` 同一族——同一枚归属判据在写侧与读侧长成同一个形状，否则「这个 id 存在但不属于你」在两个端点上给出不同的话，就又是一台存在性预言机 |
+| `422` | `validation_failed` | `message_id` 非正 / 非十进制 / 超 BIGINT。带 `meta.problems`，不回显提交值 |
+| `500` | `internal_error` | 未知异常。另有两格**刻意不是** 4xx：非整数的 `message_id` 抛裸 `ValueError`（越过 pydantic 逃出来就是我方 bug，规矩 21）；榜行数越上界抛 `AssertionError`（库外写入，见上） |
+
+这一发**没有 409 也没有分页**：本模块只读，且读的是一张**没有枚举列**的表（`stage` 是
+`VARCHAR`），所以 `CLAUDE.md` 规矩 11 那两种坏法在这里都不可达——归属那次窄读只取
+`id` 与 `request_id` 两枚标量列，`qa_message.role` 根本不过行（不读就同时避开两种坏法）。
+零新提交点：读端全程不碰事务，`tests/test_app.py::_COMMIT_QUOTA` 里**没有**这一枚路径，
+且那是想要的行为——补表项等于批准，只读端点不需要批准。
+
+状态：**替身级已绿**（`tests/test_api_qa_trace.py` 与 `tests/test_qa_trace_persistence.py`）；
+**真 MySQL 8.4 一档 2026-12-23 起有读数**——`tests/test_qa_trace_mysql.py` 十四发（库形状、两跳级联、
+折叠四格、写者与提交、域与精度），默认受 `RUN_INTEGRATION` 门控而 skip。**但那十四发不经 HTTP**
+（服务层与 ORM 直调），所以「榜经 HTTP 在真库上读得回来」这句话**今天仍无读数**，
+真进程栈（`*_server.py` 那一族）也仍零——上面那格「规矩 11 的两种坏法在这里不可达」
+在真库上量的是 `varchar(16)` 的落库与 1406，不是 HTTP 读端。
+画面侧的读数见 `docs/demo/16-qa-trace.png` 与 `docs/progress/p8-round3.md` 格 27
+（DOM / 库回读 / 引用清单三向逐字对上，同一次问答的两行盖同一枚 `request_id`）。
 
 ### POST /v1/search
 
@@ -3314,8 +3437,13 @@ KB_WEB_DIST=frontend/dist IDENTITY_SOURCE=session AUTH_COOKIE_SECURE=false \
   **但「跨进程熔断视图没有」这一格原封不动**——从「压根没装」变成「每个副本各装一份而互不相知」，
   聚合仍然零实现，别把前者作废读成后者交付。
   `feedback` 表至今零写者，`REINDEX_ALL` 那一员仍既无 handler 也无生产者。
-  **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」——问答面的消息行不带
-  `request_id`，所以「那一次问答连了几次工具」在界面上点不进去，只能从审计账列表进轨迹页。
+  **审计这一格也没做完**：交的是**读端**，不是「管理端看得见的审计看板」。这里原先那句
+  「问答面的消息行不带 `request_id`」从 2026-12-23 起**不再成立**，已按现量改口：迁移 0009 给
+  `qa_message` 落了那一列，一次问答的两行都盖它，而
+  `GET /v1/qa/messages/{message_id}/trace` 把它回显出来——**库里现在**能按请求 id 找到那一次问答的
+  消息行。仍没做完的是**界面上点不进去**：问答历史那一发的元素仍是与 `done` 帧同集的那十四格
+  （读端不 SELECT 第十五列），轨迹页也不反向链到问答坐标，所以「那一次问答连了几次工具」在界面上
+  只能从审计账列表进轨迹页。**「列有值」与「面能跳」是两件事，不许互相顶替**（规矩 10）。
   **档位在 2026-12-20 之后要按两半读**（本句原先笼统写「真 MySQL 档与真浏览器档都还没跑」，
   前半句已被同日格 6 否证）：真 MySQL 那一档**已跑**（`tests/test_api_audit_mysql.py` 十七发，
   服务层与 ORM 直调、不经 HTTP，故它不改变「界面只到替身级」那句话）；真浏览器那一档只有

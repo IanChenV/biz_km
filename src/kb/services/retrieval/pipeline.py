@@ -41,6 +41,7 @@ from .fuse import fuse
 from .query import DegradedReason
 from .rerank import Reranker, RerankOutcome, rerank_visible
 from .search import RecallOutcome, dense_candidates, sparse_candidates
+from .trace import RetrievalTrace, build_trace
 
 if TYPE_CHECKING:
     from .query import RetrievalQuery, RetrievedChunk
@@ -104,6 +105,17 @@ class RetrievalResult:
     #: 它带默认值不是为了省事：消融表要靠它把「另一路的计数为 0」读成「那一路没跑」而不是
     #: 「那一路召回为 0」——没有这一格，单路列与「只有一路可用」的降级列在数据上无法区分。
     stage: RetrievalStage = RetrievalStage.RERANKED
+    #: 四档名次快照（在线归因的输入）。**只在同一次调用内收齐，不多发一次 RPC**：
+    #: FUSED / RERANKED 那两支里四个列表本来就在场（`dense.candidates` / `sparse.candidates`
+    #: / `fused` / `ranked.chunks`），另跑一遍消融等于量了第二套检索——那是本模块立意第 4 段
+    #: 花了一整节挡掉的事，而这次是它自己破自己的规矩。
+    #:
+    #: 可空而**不是**必填，与 `visibility` 相反：`visibility` 是下游必须复用的那一份约束，
+    #: 缺了就是「各造一遍谓词」；而 trace 缺了只是「这一问没有归因读数」，答案链照常走
+    #: （派生性，`docs/progress/p8-round3.md` 格 27 那条「整表清空后行为一字不变」的断言）。
+    #: 默认 `None` 也让仓内既有的一些手工构造点（`tests/test_api_chat.py` 直造
+    #: `RetrievalResult`）不必跟着改——它们造的本来就不是真榜，塞一份假榜进去更坏。
+    trace: RetrievalTrace | None = None
 
 
 def _visibility_of(query: RetrievalQuery, config: RetrievalConfig) -> ChunkVisibility:
@@ -256,6 +268,12 @@ def _single_column(
         # 写成「这一步坏了」（规矩 10：码不许互相顶替）
         degraded=((DegradedReason.ACL_DROPPED,) if path.dropped else ()),
         stage=stage,
+        # 单档消融列只收得出自己那一档。给它另三档的空榜等于把「这一步没跑」
+        # 写成「这一步跑了而一个都没召回」——归因表上那是两个完全相反的结论
+        trace=build_trace(
+            dense=path.candidates if dense else None,
+            sparse=None if dense else path.candidates,
+        ),
     )
 
 
@@ -311,6 +329,12 @@ def retrieve_staged(
             acl_dropped=acl_dropped,
             degraded=codes,
             stage=stage,
+            # 融合列没有重排档：`rerank_visible` 压根没跑，补一个空榜就是替那一档编造读数
+            trace=build_trace(
+                dense=dense.candidates,
+                sparse=sparse.candidates,
+                fused=fused,
+            ),
         )
 
     ranked: RerankOutcome = rerank_visible(
@@ -325,6 +349,13 @@ def retrieve_staged(
         acl_dropped=acl_dropped,
         degraded=(*codes, *ranked.degraded),
         stage=stage,
+        # 四档在这一个函数体里同时在场，所以完整链路的快照**零额外 RPC**。
+        trace=build_trace(
+            dense=dense.candidates,
+            sparse=sparse.candidates,
+            fused=fused,
+            reranked=ranked.chunks,
+        ),
     )
 
 

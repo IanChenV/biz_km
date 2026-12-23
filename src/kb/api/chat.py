@@ -121,6 +121,7 @@ from ..services.qanswer import (
     recent_turns,
     record_answer,
     record_question,
+    record_retrieval_trace,
 )
 from ..services.retrieval.config import RetrievalConfig
 from .fields import RequestId
@@ -475,14 +476,25 @@ def _run_turn(turn: _Turn) -> None:
 
 
 def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
-    """会话行 → 取号 → 问题行 → 首帧 → 生成（两条链之一）→ 答案行 → 提交 → 终帧。
+    """会话行 → 取号 → 问题行 → 首帧 → 生成（两条链之一）→ 答案行 → 归因行 → 提交 → 终帧。
+
+    「归因行」是 2026-12-23 任务 3 加的第七步，而它**不新增提交点**——它挤进答案行之后、
+    那一次既有 commit 之前。这不是省事：路线图上那句「不许新增事务提交点」是判定，
+    `tests/test_app.py` 的配额表因此一字未动，而「新表就得新开一次提交」是它要挡的推理。
+
+    `turn.request_id` 递给**两处**落库（问题行与答案行，0009 同批），而它同样零新提交点——
+    它只是既有那两条 INSERT 多带一列。为什么不只盖答案行：归因读端**不判 `role`**
+    （`services/qanswer/traces.py` 口径 6），只有答案行带值会让问题行那枚 `NULL` 同时说
+    「这是问题行」与「这行没有 id」。钉它的是
+    `tests/test_qa_trace_persistence.py::test_the_http_wiring_passes_the_turns_request_id_to_both_writers`
+    （按 AST 数关键字参，不数文本——本函数上面那段话里就有 `commit` 二字）。
 
     中间那一格的名字**在 2026-12-21 换回来**：原是「历史 → 生成」，任务 2 之前那一段时间里
     历史只属于固定管线那一条，于是改名成「生成（两条链之一）」以免读成两条都吃历史；
     现在两条都吃，而**读历史这一句在两个分支里各写一次**（不在本函数里——它需要 `session_id`
     与 `ordinal`，而这两格是 `_generate` 往下递的坐标）。所以次序里仍不该出现「历史」这一格：
     它在分叉的**内侧**，不在共用的这一段上。
-    前后六步两条链共用，一格都没有分叉——这正是 `_COMMIT_QUOTA` 给本文件的配额仍是 1 的原因。
+    前后七步两条链共用，一格都没有分叉——这正是 `_COMMIT_QUOTA` 给本文件的配额仍是 1 的原因。
     """
     session_id = (
         turn.session_id
@@ -503,17 +515,30 @@ def _settle_turn(turn: _Turn, session: Session, index: object) -> None:
         session_id=session_id,
         ordinal=ordinal,
         content=turn.question,
+        request_id=turn.request_id,
     )
     turn.relay.offer(RelayHead(session_id=session_id, message_id=question_id))
 
     outcome = _generate(turn, session, index, session_id=session_id, ordinal=ordinal)
 
     answer_ordinal = ordinal + 1
-    record_answer(
+    answer_id = record_answer(
         session,
         tenant_id=turn.tenant_id,
         session_id=session_id,
         ordinal=answer_ordinal,
+        outcome=outcome,
+        request_id=turn.request_id,
+    )
+    # 归因行挂在**这一次已有的提交**上，不开第二个提交点（硬规矩 5 的配额按数量钉，
+    # 判据 `tests/test_app.py::_COMMIT_QUOTA` 那三张表一字未动）。同提交 ⇒ 答案与榜同生同死；
+    # 分开提交会造出「答案在而榜不在」，而那一格在行上与「这条本来就没榜」（agent 档）逐字同形，
+    # 于是「落库失败」会被读成「没有榜可出示」（`services/qanswer/traces.py` 口径 2）。
+    # 排在 commit 之前是必然的：`qa_retrieval_trace.message_id` 是答案行的外键。
+    record_retrieval_trace(
+        session,
+        tenant_id=turn.tenant_id,
+        message_id=answer_id,
         outcome=outcome,
     )
     session.commit()

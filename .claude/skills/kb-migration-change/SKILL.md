@@ -42,11 +42,15 @@ DDL」的辅助函数都要核对**出现次数 == 命中组数**：失配返回
       的差（版本表只有 `version_num` 一列，且不在 `Base.metadata` 里）。索引两个口径都要记：
       `count(distinct table_name, index_name)` 与 `statistics` 出行数（后者按**列**出行，
       差额 = 各多列索引的 `sum(seq_in_index - 1)`）。基线数取自 `docs/progress/` 里当前轮那份。
-- [ ] 容器内 `@@global.time_zone='+00:00'`、`NOW(6)=UTC_TIMESTAMP(6)`、collation
-      `utf8mb4_0900_ai_ci`——compose 的 `--default-time-zone` 真生效。
+- [ ] 容器内 `@@global.time_zone`、`@@system_time_zone`、`NOW(6)=UTC_TIMESTAMP(6)`、collation
+      `utf8mb4_0900_ai_ci`，**并 `docker inspect <容器> .Config.Cmd` 看那枚时区旗标在不在**。
+      2026-12-23 现量否证过一次：只看等式会为真而成立理由是 `system_time_zone=UTC`，
+      compose 里的默认时区旗标**根本没生效**（容器早于那次改动建成）——照旧写法换台机器就会假绿。
+      机制与判据换法在 `rules/migrations-08.md` 末两格。
 - [ ] 新列的真类型行为（例：可空 JSON 能写能读；ENUM 在 strict 下拒非法值）。
 - [ ] **表里有数据时** `downgrade base` 仍然通过，随后 `upgrade head` → `alembic check`。
-- [ ] 中文列注释从 `information_schema` 逐字回来。
+- [ ] 中文列注释从 `information_schema` 逐字回来——**必须经应用那条连接量**，
+      `mysql` 命令行会把同一句回成 `??????`（客户端字符集，规矩 12 的第三种载体）。
 
 ## 4. 三个会误判的地方
 

@@ -716,6 +716,11 @@ class AgentNodes:
         started_at = state.started_at + tool_seconds(state.trace)
         requested = self.generation_chain.models[0]
 
+        # 本层两处出口都**不交 `trace`**（`AnswerOutcome.trace` 保持 None），理由是形状不是省事：
+        # 一次 agent 问答可能跑多次 `kb_search`，每一跳各产一份四档榜（`kb_search.run` 里那个
+        # `result.trace`），而 `trace` 是一枚标量——挑第几份交出去都是编一个归因。
+        # agent 档「哪一步掉的」本来就住在工具账里（`on_trace` → `record_tool_traces`），
+        # 榜只是同一件事在固定链路上的读法，不该在这里冒充同一个口径。
         if not has_evidence(state.citations, facts):
             reason = (
                 RefusalReason.TOOL_QUERIES_UNRESOLVED

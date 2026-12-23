@@ -35,6 +35,7 @@ from kb.db.models import enums as db_enums
 from kb.services.acl import grants
 from kb.services.generation import outcome
 from kb.services.retrieval import citations, query
+from kb.services.retrieval import trace as trace_board
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _ENUMS_TS = _REPO_ROOT / "frontend" / "src" / "api" / "enums.ts"
@@ -149,6 +150,11 @@ PYTHON_TRUTH: Final[dict[str, frozenset[str]]] = {
     "DROP_REASONS": _values(citations.DropReason),
     "SEARCH_DEGRADED_REASONS": _values(query.DegradedReason),
     "RANK_SOURCES": _values(query.RankSource),
+    # 归因榜那一档的名字。真值源是 `StrEnum` 而**不是** `db/models/enums.py` 里的族，
+    # 故与 `RANK_SOURCES` 同侧（那张「每族要么镜像要么声明不消费」的双向名单只扫模型枚举）。
+    # 界面镜像它只为话术与配色：`stage` 那一列在库里是 `VARCHAR`，读端原样交出认不出的档名，
+    # 所以 TS 侧的类型仍按 `string` 收——两件事分开的判据在 `tests/test_frontend_trace_contract.py`。
+    "TRACE_STAGES": _values(trace_board.TraceStage),
     "SSE_FRAME_NAMES": stream.FRAME_NAMES,
     # 问答档位。真值源是 `api/chat.py:ChatMode`，一枚 `Literal` 而不是枚举——它与上一条同属
     # 「非 Enum 真值源」，因此**不进** `_truth_classes()`：那张表只服务
