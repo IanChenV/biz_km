@@ -80,8 +80,21 @@ def test_the_produced_columns_are_exactly_the_declared_ones() -> None:
     assert {"id", "updated_at"} <= declared - PRODUCED_COLUMNS
     # **闭合**方向：只钉「本层负责的列都在表里」会让「模型加了列但没人写它」全绿——那正是
     # 欠账 2 的形状（`degraded_codes` 有值、有事件口径，就是没有列）。因此表侧列集合必须
-    # 等于「本层产出的」并上「不归本层的那七个」，一份清单而不是两条单向包含。
-    unowned = {"id", "session_id", "ordinal", "role", "tenant_id", "created_at", "updated_at"}
+    # 等于「本层产出的」并上「不归本层的那八个」，一份清单而不是两条单向包含。
+    # `request_id`（0009 起在场）归后者而不进 `column_values()`：那一格是**调用方从身份层带来**的
+    # 请求账，不是「模型这一跳花掉什么」的产物——`AnswerOutcome` 里没有它，把它塞进那份键集
+    # 等于让生成层宣称自己知道请求 id。写它的两处是 `services/qanswer/records.py` 的
+    # `record_question` / `record_answer` 形参，钉它的是 `tests/test_qa_trace_persistence.py`。
+    unowned = {
+        "id",
+        "session_id",
+        "ordinal",
+        "role",
+        "tenant_id",
+        "created_at",
+        "updated_at",
+        "request_id",
+    }
     assert declared == PRODUCED_COLUMNS | unowned, declared ^ (PRODUCED_COLUMNS | unowned)
 
 

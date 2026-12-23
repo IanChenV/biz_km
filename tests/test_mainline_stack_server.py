@@ -157,10 +157,11 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     `user_session`（十列），多出的那一列是 `user.password_hash`；2026-12-16 现量于 scratch 库
     `kb_p7r3`，与 `tests/test_auth_mysql.py` 同一座库，完整对账（含索引与外键两栏）写在
     `.claude/rules/migrations.md`「0007 之后的库形状」。
-    **而下面那三个数今天不是读数**：0008 加了 `qa_retrieval_trace`（九列）之后按声明形状推是
-    **23 / 265 / `0008_qa_retrieval_trace`**，与 `tests/test_migrations_mysql.py` 那两枚同源，
+    **而下面那三个数今天不是读数**：0008 加了 `qa_retrieval_trace`（九列）之后是 23 / 265，
+    0009 又给 `qa_message` 追加一列（`request_id`，只加列不加表），按声明形状推是
+    **23 / 266 / `0009_qa_message_request_id`**，与 `tests/test_migrations_mysql.py` 那两枚同源，
     都在 `kb-migration-change` §3 的真库复核清单上待现量——**改字面量不等于复核过**，
-    这正是本 docstring 上一段那句「两件事」在 0008 这一格上的现状。
+    这正是本 docstring 上一段那句「两件事」在 0008 这一格上的现状（0009 让它再往后拖一格）。
     **这一格是全仓唯一读那批对象数的闸**，而它默认 skip，所以「字面量改了」与「真库复核过」
     是两件事，别只在前者上打勾。
     **2026-12-17 步 E' 兑现了后半句**：那四枚字面量在**四样齐的一次性隔离栈**上复跑
@@ -197,9 +198,9 @@ def test_the_database_under_test_is_the_migrated_one(session: Session) -> None:
     revision = str(session.execute(text("select version_num from alembic_version")).scalar_one())
 
     assert version.startswith("8."), f"真库复核只认 MySQL 8.x，读到的是 {version!r}"
-    assert tables == 23, f"表数与 0001→0008 的产出不符：{tables}"
-    assert columns == 265, f"列数与 0001→0008 的产出不符：{columns}"
-    assert revision == "0008_qa_retrieval_trace", revision
+    assert tables == 23, f"表数与 0001→0009 的产出不符：{tables}"
+    assert columns == 266, f"列数与 0001→0009 的产出不符：{columns}"
+    assert revision == "0009_qa_message_request_id", revision
     assert enum_type == ("enum('pending','running','succeeded','failed','canceled','rejected')"), (
         enum_type
     )

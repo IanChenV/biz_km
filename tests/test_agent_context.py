@@ -9,7 +9,8 @@
 - **`request_id` 有宽度闸**（R16）——来源是上游 trace 头，即外部可控字节；不挡则 SQLite 全绿、
   真库 INSERT 撞 1406，而报错发生在审计行上，排查的人会先查权限而不是先查一个 HTTP 头。
 
-宽度这一条**同时反射 `AuditLog.request_id.type.length`**：`REQUEST_ID_MAX_CHARS` 是按数值复制
+宽度这一条**同时反射 `AuditLog.request_id.type.length` 与 `QaMessage.request_id.type.length`**
+（后者自 0009 起在场）：`REQUEST_ID_MAX_CHARS` 是按数值复制
 的（这一层不把 ORM 类型带进运行时 import 图），复制就会漂。先例写在 `context.py` 的注释里——
 `draft.py` 那句「对齐 content.py:267」早就指错了，而行宽反射不会因为别人插几行注释就骗人。
 """
@@ -21,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from kb.db.models import AuditLog
+from kb.db.models import AuditLog, QaMessage
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS, ActorContext
 from kb.services.retrieval.principals import PrincipalView
 
@@ -162,9 +163,15 @@ def test_the_local_constant_matches_the_column_width() -> None:
     这一条红的含义是「有人改了 `audit_log` 的列宽而没改这一层」——两种方向都坏：列变宽则本层
     白拒合法请求，列变窄则本层放行、真库 INSERT 撞 1406。顺带钉 `target_id` 同宽（
     `reflow.trace_name` 的 64 就是照它写的，那一列**不需要**再加闸）。
+
+    0009 起 `qa_message.request_id` 是**第三枚按数值复制的同一宽度**（`db/models/**` 不 import
+    `kb.services`，所以复制三次而不是引一次），它因此一并进这条反射：那一列的 `NULL` 有真语义
+    （迁移前的历史行，`services/qanswer/traces.py` 口径 7），而宽度对不上时坏法是先炸在
+    问答落库那一跳上——不在本层，也不在归因读端。
     """
     assert AuditLog.__table__.c.request_id.type.length == REQUEST_ID_MAX_CHARS
     assert AuditLog.__table__.c.target_id.type.length == REQUEST_ID_MAX_CHARS
+    assert QaMessage.__table__.c.request_id.type.length == REQUEST_ID_MAX_CHARS
 
 
 # ---------------------------------------------------------------- 3. 值对象的形状

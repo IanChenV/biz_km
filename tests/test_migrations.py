@@ -1044,6 +1044,11 @@ def test_qa_message_column_order_is_pinned() -> None:
     折叠器只放宽位置、不放宽定义，所以「把 `degraded_codes` 挪到 `refusal_reason` 之前」这种
     改动在门禁上是**合法的位置变化**（模型侧渲染进 CREATE TABLE 的第 10 列，迁移侧只能是
     `ADD COLUMN` 追加到末尾），不钉就没人发现两边列序分叉。理由与上一条逐字相同。
+
+    0009 让这里第二次改口（加 `request_id`）。**这一列摆在 `latency_ms` 之后是判定**：
+    `AnswerOutcome.column_values()` 展开的那一块是「模型这一跳花掉什么」的账（1:1 映射由
+    `tests/test_generation_outcome.py` 钉住），而 `request_id` 由调用方给、不在那一块里——
+    把它塞进 `is_degraded` 附近会让人以为它也是答案账的一格。
     """
     assert [column.name for column in Base.metadata.tables["qa_message"].columns] == [
         "id",
@@ -1060,6 +1065,7 @@ def test_qa_message_column_order_is_pinned() -> None:
         "tokens_input",
         "tokens_output",
         "latency_ms",
+        "request_id",
         "created_at",
         "updated_at",
         "tenant_id",

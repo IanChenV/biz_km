@@ -170,6 +170,7 @@ def record_question(
     session_id: int,
     ordinal: int,
     content: str,
+    request_id: str | None = None,
 ) -> int:
     """落用户那一行，回它的 id（SSE 的 `meta.message_id` 用的就是这个 id）。
 
@@ -177,6 +178,12 @@ def record_question(
     （口径 2 的同一判据在另一端也成立——**别让上游有机会读不该读的东西**）。
     答案行的列由 `AnswerOutcome` 填，这一行只有正文与身份：把 `model` 之类的列在用户消息上
     写成空串，与写成 NULL 说的是两件事（`outcome.py` 口径 2），这里一律不写、走列默认。
+
+    `request_id` 同取向：**默认 `None` 而不是必填**（0009 同批）。必填会让 18 处测试调用点
+    各改一行，而「漏传」在替身级的症状只是库里多一枚 NULL——那一条已由
+    `tests/test_qa_trace_persistence.py::test_the_http_wiring_passes_the_turns_request_id_to_both_writers`
+    按 AST 钉在生产接线点上，比在这里多一个位置参数更挡得住改法。**别把空串当缺省**：
+    `ActorContext` 在构造期就拒空串，落进库里就成了「id 是空串」这一格不存在的事实（规矩 10）。
     """
     record = QaMessage(
         tenant_id=tenant_id,
@@ -186,6 +193,7 @@ def record_question(
         content=content,
         degraded_codes=[],
         citations=[],
+        request_id=request_id,
     )
     session.add(record)
     session.flush()
@@ -199,6 +207,7 @@ def record_answer(
     session_id: int,
     ordinal: int,
     outcome: AnswerOutcome,
+    request_id: str | None = None,
 ) -> int:
     """落模型那一行：`AnswerOutcome.column_values()` 原样展开，另加本层负责的身份列。
 
@@ -209,6 +218,11 @@ def record_answer(
     所以展开不会互相覆盖；`tenant_id` 走参数而不是 `TenantMixin` 的默认，因为**写入路径上
     的隔离键必须是调用方显式给的那个**（规矩 14）。
 
+    `request_id` 同样走参数而不进 `column_values()`：那一块是「模型这一跳花掉什么」的账
+    （十一列，`outcome.py` 的 `PRODUCED_COLUMNS`），而请求 id 是**调用方**从身份层带来的，
+    生成链根本不该知道它。键仍不相交，所以展开不会覆盖它。默认值与不传的理由见
+    `record_question` 的同名参数（两处一体，由同一发 AST 用例钉）。
+
     返回行的 id 而不是实体，同 `record_question`。
     """
     record = QaMessage(
@@ -216,6 +230,7 @@ def record_answer(
         session_id=session_id,
         ordinal=ordinal,
         role=MessageRole.ASSISTANT.value,
+        request_id=request_id,
         **outcome.column_values(),
     )
     session.add(record)

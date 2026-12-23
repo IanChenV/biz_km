@@ -15,6 +15,7 @@ from .knowledge_bases import router as knowledge_bases_router
 from .mcp import router as mcp_router
 from .ops import router as ops_router
 from .qa_sessions import router as qa_sessions_router
+from .qa_trace import router as qa_trace_router
 from .roster import router as roster_router
 from .search import router as search_router
 from .whoami import router as whoami_router
@@ -39,6 +40,11 @@ api_router.include_router(chat_router)
 # 落两行，`GET /v1/qa-sessions*` 把那些行读回来，中间插进 acl 会把这一对拆散。
 # 与上面两处同判：路径互不相交，顺序在这里是文档而不是匹配。
 api_router.include_router(qa_sessions_router)
+# 归因读端紧跟历史读端：同一对偶的第二层——`POST /v1/chat/stream` 除两行会话外还落一张榜
+# （`qa_retrieval_trace`），本模块把那张榜读回来。它与上一枚**同族而不同组**（`tags` 分成
+# `qa-trace` / `qa-sessions`，路径前缀也分成 `/v1/qa/messages/…` 与 `/v1/qa-sessions`），
+# 因为归属粒度换了主体：前者按消息取，后者按会话取。路径互不相交，顺序在这里仍是文档而不是匹配。
+api_router.include_router(qa_trace_router)
 api_router.include_router(acl_router)
 api_router.include_router(jobs_router)
 # 审计读端排在**所有**写者之后：次序讲的仍是依赖，而这里的依赖是反向的——

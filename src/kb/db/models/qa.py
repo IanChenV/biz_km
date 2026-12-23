@@ -42,6 +42,14 @@ COMMENT_MAX_LENGTH = 2000
 #: **取值全集不在这里**——住在 `services/retrieval/trace.py:TraceStage`，理由见那个类的 docstring。
 TRACE_STAGE_MAX_LENGTH = 16
 
+#: `qa_message.request_id` 的列宽，**按数值复制**自
+#: `services/agent/context.py:REQUEST_ID_MAX_CHARS`（0009 同批）。复制就会漂，而本包不 import
+#: `kb.services`（依赖单向，理由见 `QaRetrievalTrace` 的类 docstring 与本文件
+#: `TRACE_STAGE_MAX_LENGTH` 那句「取值全集不在这里」），所以钉它的是反射而不是注释：
+#: `tests/test_agent_context.py::test_the_local_constant_matches_the_column_width`。
+#: 先例是 `db/models/audit.py` 的 `String(64)`——同一枚宽度在两张表上各自逐字写死。
+REQUEST_ID_MAX_LENGTH = 64
+
 
 class QaSession(TimestampMixin, TenantMixin, Base):
     """一次连续问答。owner 用 owner_id 显式命名，不复用 created_by。
@@ -115,6 +123,18 @@ class QaMessage(TimestampMixin, TenantMixin, Base):
     tokens_input: Mapped[int | None] = mapped_column(Integer)
     tokens_output: Mapped[int | None] = mapped_column(Integer)
     latency_ms: Mapped[int | None] = mapped_column(Integer)
+    # 请求 id：把「这一条答案」缝回日志里那一发请求（路线图 §3③，0009）。它**不**属于
+    # `AnswerOutcome.column_values()` 那十一列（`PRODUCED_COLUMNS`）——那一块是「模型这一跳
+    # 花掉什么」的账，而本列是「谁问的、哪一次问的」，由调用方给，因此声明在它之后。
+    # 可空只剩一种成因「这一行落地时还没有这一列」：写者非空由 `ActorContext.__post_init__`
+    # 保证（空串与纯空白在构造期就拒），所以这里不写空串——空串会让「没有 id」与
+    # 「id 是空串」同形（规矩 10）。索引是给运维那条读法用的（按日志里的 id 找回那一轮），
+    # 今天没有端点用它，端点按主键直取。
+    request_id: Mapped[str | None] = mapped_column(
+        String(REQUEST_ID_MAX_LENGTH),
+        index=True,
+        comment="这一次问答的请求 id，与审计账同源；迁移前的历史行为 NULL",
+    )
 
     session: Mapped[QaSession] = relationship(back_populates="messages")
 

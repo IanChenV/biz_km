@@ -5,7 +5,7 @@ r"""`qa_retrieval_trace` 的写者与读者：一次问答的四档名次快照�
 （整段丢掉，那条答案一字不变）。路线图示意 §3② 把这条写成了「必须能用一条断言证明」，
 兑现的是 `tests/test_qa_trace_persistence.py` 里那句「清空本表之后问答链的断言全绿」。
 
-六条会静默出错的口径，按「写错谁会看不见」排序：
+七条会静默出错的口径，按「写错谁会看不见」排序：
 
 1. **只 flush，不 commit。** 本模块唯一的写者调用点站在 `api/chat.py:_settle_turn` 那次
    **既有**提交之前（`record_answer` 之后、`session.commit()` 之前）。在这里出现 `commit()`
@@ -40,6 +40,12 @@ r"""`qa_retrieval_trace` 的写者与读者：一次问答的四档名次快照�
    同一族）。**不判 `role` 是同一个理由的下半场**：若问题行报 404 而答案行报 200 空榜，
    这两者本身就是「这是问题还是答案」的读数，而那不该由一枚按 id 直取的门读出来。
    `role` 是枚举列，本模块连 WHERE 都不必写它——不读就同时避开规矩 11 那两种坏法。
+7. **归属那次窄读顺带取回 `request_id`，且原样交出 `None`。** 榜只认 `message_id`，
+   日志只认 `request_id`，两侧没有对方的坐标——缺这一格，「10 分钟定位」就得先按时刻猜
+   库里哪一行对应日志里那一发。它不进榜的键集、不做默认值兜底：`None` 说的是
+   「这一行落地时还没有这一列」（迁移前的历史行），翻成空串就是无中生有（规矩 10）。
+   取它排在归属判定**之内**而不是另发一次读：同一条 `SELECT` 已经锁定了那一行的租户与主人，
+   再读一次就是给同一行开两个可能不一致的读数。
 """
 
 from __future__ import annotations
@@ -136,6 +142,9 @@ class TraceStageView:
 class TraceReading:
     """一条答案的归因读数。
 
+    `request_id` 取自归属那一次窄读，不另发一次查询（口径 7）。`None` 只说一件事
+    「这一行落地时还没有那一列」——它**不**说「这不是问答链产的行」，那一格在 `role` 上而本层不读。
+
     `stages` 为空元组说的是「这一条没有榜可出示」，与「榜是空的」同形（口径 2）。
     档的次序恒为 `TraceStage` 的声明序（dense → sparse → fused → reranked），
     库里缺哪档就没有哪一档——补一个空档等于宣称「这一档跑过而里面一个都没有」，
@@ -143,6 +152,7 @@ class TraceReading:
     """
 
     message_id: int
+    request_id: str | None
     stages: tuple[TraceStageView, ...]
 
 
@@ -156,8 +166,9 @@ def read_retrieval_trace(
     """按消息 id 取那张榜，且只取**本人**那条答案的。
 
     先判归属再读榜（口径 6）：谓词把 `qa_message` 与 `qa_session` 一起过，跨租户与别人的
-    消息都落进同一句 `NotFoundError`。这一步**不加载实体**——只取 `qa_message.id` 一个整数，
-    于是 `role` 那枚枚举列根本不过行（`records.py` 口径 2 的同一判据）。
+    消息都落进同一句 `NotFoundError`。这一步**不加载实体**——只取 `qa_message` 的两个标量列
+    （`id` 与 `request_id`，口径 7），于是 `role` 那枚枚举列根本不过行（`records.py` 口径 2
+    的同一判据）。
 
     榜本身走窄列读取：本表无枚举列（`stage` 是 `VARCHAR`，0008 口径 3），所以整实体读今天
     不会炸，但仍不这么写——响应只用到五格，把 ORM 实体交给上层等于给将来任何
@@ -175,8 +186,8 @@ def read_retrieval_trace(
         # 两种下场都不是「没有这一条」。所以先判掉，落进与跨租户**同一句** 404。
         raise NotFoundError(_MESSAGE_MISSING)
 
-    owned = session.scalar(
-        select(QaMessage.id)
+    owned = session.execute(
+        select(QaMessage.id, QaMessage.request_id)
         .join(
             QaSession,
             (QaSession.id == QaMessage.session_id) & (QaSession.tenant_id == QaMessage.tenant_id),
@@ -187,9 +198,12 @@ def read_retrieval_trace(
             QaSession.owner_id == owner_id,
         )
         .limit(1)
-    )
+    ).first()
     if owned is None:
         raise NotFoundError(_MESSAGE_MISSING)
+    # `owned[0]`（那一行的 id）与入参 `message_id` 恒等，故不取；取的是 `owned[1]`——
+    # 「谁问的、哪一次问的」只有这一行知道，而它不在榜上（口径 7）。
+    row_request_id: str | None = owned[1]
 
     rows = session.execute(
         select(
@@ -214,7 +228,7 @@ def read_retrieval_trace(
             f" {RetrievalTrace().width} 行的上界：库里有人绕过了写侧"
         )
 
-    return TraceReading(message_id=message_id, stages=_group(rows))
+    return TraceReading(message_id=message_id, request_id=row_request_id, stages=_group(rows))
 
 
 def _group(rows: Iterable[tuple[str, int, int, bool, bool]]) -> tuple[TraceStageView, ...]:

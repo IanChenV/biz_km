@@ -30,6 +30,7 @@ import factories as f
 from kb.db.models.enums import MessageRole
 from kb.db.models.qa import QaMessage, QaRetrievalTrace
 from kb.services.generation.outcome import AnswerCitation, AnswerOutcome
+from kb.services.qanswer.records import record_answer, record_question
 from kb.services.qanswer.traces import (
     _TRACE_ROW_CEILING,
     read_retrieval_trace,
@@ -94,9 +95,7 @@ def _citation(chunk_id: int, number: int) -> AnswerCitation:
 def _outcome(trace: RetrievalTrace | None, *kept: int, refuse: bool = False) -> AnswerOutcome:
     """一条答案账。`refuse=True` 造「拒答而榜仍在」那格——它是有榜的，别混成没榜。"""
     return AnswerOutcome(
-        content="按制度需提前提交并提供发票原件。"
-        if not refuse
-        else "知识库里没有相关内容。",
+        content="按制度需提前提交并提供发票原件。" if not refuse else "知识库里没有相关内容。",
         citations=tuple(_citation(chunk_id, n) for n, chunk_id in enumerate(kept, start=1)),
         requested_model="qwen-plus",
         model="qwen-plus",
@@ -181,12 +180,15 @@ def test_a_board_lands_one_row_per_ranked_slot(
     by_stage: dict[str, list[int]] = {}
     for stage, ordinal, _chunk, _kept, _truncated in rows:
         by_stage.setdefault(stage, []).append(ordinal)
-    assert by_stage == {stage: list(range(1, size + 1)) for stage, size in (
-        ("dense", len(DENSE_IDS)),
-        ("sparse", len(SPARSE_IDS)),
-        ("fused", len(FUSED_IDS)),
-        ("reranked", len(RERANKED_IDS)),
-    )}
+    assert by_stage == {
+        stage: list(range(1, size + 1))
+        for stage, size in (
+            ("dense", len(DENSE_IDS)),
+            ("sparse", len(SPARSE_IDS)),
+            ("fused", len(FUSED_IDS)),
+            ("reranked", len(RERANKED_IDS)),
+        )
+    }
     # 每档的名次是**该档自己的**到达序，不是跨档的全局序
     dense = [(ordinal, chunk) for stage, ordinal, chunk, _k, _t in rows if stage == "dense"]
     assert dense == list(enumerate(DENSE_IDS, start=1))
@@ -394,9 +396,7 @@ def test_the_trace_writer_opens_no_transaction_of_its_own(
     assert len(trace_writes) == BOARD_ROWS
     # 前缀按原样比：整串 `upper()` 之后拿一个混合大小写的字面串去 startswith 恒假，
     # 而它假的方向恰好是「本该拦住的样子」——首版就是这么红的（写语句明明逐条正确）。
-    assert all(
-        item.lstrip().startswith("INSERT INTO qa_retrieval_trace") for item in trace_writes
-    )
+    assert all(item.lstrip().startswith("INSERT INTO qa_retrieval_trace") for item in trace_writes)
     # 同一批里还有夹具那几行未提交的种子（`seeded` 只 flush 不 commit，于是它们搭在同一次
     # flush 上）。这里按表名筛而不是断「写语句总数」：总数会把种子的行数算进榜的成本，
     # 而那正好是这条断言要证的东西。
@@ -593,6 +593,126 @@ def test_a_non_integer_coordinate_is_our_bug_while_overflow_is_a_miss(
                 message_id=out_of_range,
             )
         assert str(caught.value) == "消息不存在"
+
+
+# ---------------------------------------------------------- 请求 id 贯通（路线图示意 §3③）
+
+
+_TURN_REQUEST_ID = "REQ-p8r3t3-0001"
+
+
+def _turn(db_session: Any, *, request_id: str | None) -> tuple[int, int, int]:
+    """一次问答的两行，全走**真写者**。返回 `(tenant_id, owner_id, answer_id)`。
+
+    不裸构造 `QaMessage`：本节的命题是「写者把它带上了」，夹具自己塞一列等于把命题
+    换成「夹具会写键值对」——那一格在别的文件里由 `factories` 负责，而它不是本节要证的。
+    """
+    tenant = f.make_tenant(db_session, "acme")
+    owner = f.make_user(db_session, tenant, "alice")
+    qa = f.make_qa_session(db_session, tenant, owner.id)
+    tenant_id, session_id = int(tenant.id), int(qa.id)
+    record_question(
+        db_session,
+        tenant_id=tenant_id,
+        session_id=session_id,
+        ordinal=0,
+        content="差旅标准是多少？",
+        request_id=request_id,
+    )
+    answer_id = record_answer(
+        db_session,
+        tenant_id=tenant_id,
+        session_id=session_id,
+        ordinal=1,
+        outcome=_full_outcome(),
+        request_id=request_id,
+    )
+    db_session.flush()
+    return tenant_id, int(owner.id), answer_id
+
+
+def _request_ids(db_session: Any, tenant_id: int) -> list[tuple[str, str | None]]:
+    """(role, request_id) 两列的窄读——按会话内序号排，一问一答。"""
+    found = db_session.execute(
+        select(QaMessage.role, QaMessage.request_id)
+        .where(QaMessage.tenant_id == tenant_id)
+        .order_by(QaMessage.ordinal)
+    ).all()
+    return [(str(row[0]), None if row[1] is None else str(row[1])) for row in found]
+
+
+def test_both_rows_of_a_turn_carry_the_request_id_that_wrote_them(db_session: Any) -> None:
+    """两行都盖，不是一行。
+
+    理由是读端那一格：本端点**不判 `role`**（`traces.py` 口径 6），若只答案行有值，那枚
+    `null` 就同时说「这是问题行」与「这行没有 id」——两件事压成一格（规矩 10）。盖两行之后
+    `null` 只剩一种成因「这一行落地时还没有值」。
+
+    顺带钉住落点：`request_id` 住在 `qa_message` 而**不**在 `qa_retrieval_trace` 上——
+    榜是派生数据，一次清表就没了；把「这一条是谁问的」寄存在一张可丢弃的表上，等于让
+    清理动作顺手切断与日志的接缝。
+    """
+    tenant_id, _owner, _answer_id = _turn(db_session, request_id=_TURN_REQUEST_ID)
+
+    assert _request_ids(db_session, tenant_id) == [
+        ("user", _TURN_REQUEST_ID),
+        ("assistant", _TURN_REQUEST_ID),
+    ]
+
+
+def test_a_turn_written_without_an_id_lands_on_null_not_an_empty_string(db_session: Any) -> None:
+    """不传 ⇒ `NULL`。空串会让「没有 id」与「id 是空串」同形，而后者不是本层能产出的东西
+    （`ActorContext` 在构造期就拒空串与纯空白）。"""
+    tenant_id, _owner, _answer_id = _turn(db_session, request_id=None)
+
+    rows = _request_ids(db_session, tenant_id)
+    assert rows == [("user", None), ("assistant", None)]
+    assert all(value is None for _role, value in rows)
+
+
+def test_the_reader_hands_back_the_request_id_of_the_row_it_read(
+    db_session: Any,
+) -> None:
+    """读端交出它：榜只认 `message_id`，而日志只认 `request_id`，两侧没有对方的坐标。
+
+    这一发是「10 分钟定位」那条链的接缝——缺它，运维得先按时刻猜库里哪一行对应日志里那一发。
+    """
+    tenant_id, owner_id, answer_id = _turn(db_session, request_id=_TURN_REQUEST_ID)
+    record_retrieval_trace(
+        db_session,
+        tenant_id=tenant_id,
+        message_id=answer_id,
+        outcome=_full_outcome(),
+    )
+
+    reading = read_retrieval_trace(
+        db_session, tenant_id=tenant_id, owner_id=owner_id, message_id=answer_id
+    )
+
+    assert reading.request_id == _TURN_REQUEST_ID
+    # 榜照旧在场：加这一格不许动榜的形状（两格互不顶替）
+    assert [view.stage for view in reading.stages] == [stage.value for stage in TraceStage]
+
+
+def test_the_http_wiring_passes_the_turns_request_id_to_both_writers() -> None:
+    """结构锚：`api/chat.py` 的两处落库调用各带 `request_id=`。
+
+    行为级用例在 `tests/test_api_chat.py` 之外另有一档（`build_world` 那套），而这里要挡的是
+    「接线被人改回不传」——那不传在替身级**不报错**，只在库里静默留 NULL。按 AST 点名参数，
+    与 `test_the_trace_writer_opens_no_transaction_of_its_own` 同一取向（**不数文本**：
+    本仓 docstring 里成段在讲提交点与请求 id）。
+    """
+    tree = ast.parse((_SRC_ROOT / "api" / "chat.py").read_text(encoding="utf-8"))
+    calls = {
+        node.func.id: {keyword.arg for keyword in node.keywords if keyword.arg}
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in {"record_question", "record_answer"}
+    }
+    assert set(calls) == {"record_question", "record_answer"}, sorted(calls)
+    for name, keywords in calls.items():
+        assert "request_id" in keywords, f"{name} 的调用点不再带 request_id"
 
 
 # ---------------------------------------------------------------- 派生性

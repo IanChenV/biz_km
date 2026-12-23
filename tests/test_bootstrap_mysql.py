@@ -118,7 +118,7 @@ _SUBHEAD_SLUG = f"{_SLUG}-subhead"
 #: 第 2 发拿它判「sub-head 那台库已经追平就 skip」。加一枚迁移不改它，两发会分别红在
 #: 「基线不成立」与「反例跑成功」，而不是红在各自的判据上——所以这一枚与
 #: `tests/test_migrations_mysql.py:_REVISION_AT_HEAD` 是同一批要同批改的字面量。
-_HEAD_REVISION = "0008_qa_retrieval_trace"
+_HEAD_REVISION = "0009_qa_message_request_id"
 _ROOT_USERNAME = "root-admin"
 
 #: 三枚都超过 `password_length_issue` 的下界（12）。`_OTHER_PASSWORD` 只服务第 3 发：
