@@ -33,9 +33,13 @@ import { WORLD_QA_SESSIONS } from './world';
 /**
  * 问句上界，**是抄的第二份**：真值在 `src/kb/services/agent/tools/kb_search.py:MAX_QUERY_CHARS`。
  *
- * 与 `fixtures.ts` 的 `AUDIT_*` 三枚同一档：抄它只为让替身**不比后端宽松**（要在离线时演出那发
- * 422），而这几枚数字没有任何闸读——后端改了这里会静默变旧。所以别把它引出 `dev/` 之外，
- * 页面一律不读它。
+ * 与 `fixtures.ts` 的 `AUDIT_*` 那一族同一档：抄它只为让替身**不比后端宽松**（要在离线时演出那发
+ * 422）。这几枚数字自 2026-12-24 起由 `tests/test_frontend_stub_limits.py` 与后端现值对拍，
+ * 后端改了这里会红而不是静默变旧。所以别把它引出 `dev/` 之外，页面一律不读它。
+ *
+ * 一条容易读歪的事实：后端**没有为「问句」另写上界**——`api/chat.py` 与 `api/search.py` 都是
+ * import 这一枚进 `Body(max_length=…)`，所以问答的问句上限与 agent 工具那一跳的 query 上限
+ * 今天是同一个常量。真要分家得先改后端两处，不是改这里。
  *
  * 一处**已知不等价**：这里用 `string.length`（UTF-16 码元），后端用 Python 的字符数。
  * 中日韩正文两边一致，emoji 与增补平面字会让替身**更严**（先 422）。不修：修它要在替身里

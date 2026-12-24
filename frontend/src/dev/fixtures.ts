@@ -70,9 +70,32 @@ import {
   type WorldKb,
 } from './world';
 
-/** 与后端同源的两个数：`UPLOAD_MAX_BYTES` 默认 20MiB、文档列表 `page_size` 上界 100。 */
+/**
+ * 与后端同源的那几枚数，**全部是抄的第二份**——替身在浏览器里读不到 `src/`，只能抄。
+ *
+ * 抄件与真值的对拍由 `tests/test_frontend_stub_limits.py` 承担：登记表按
+ * `(文件, 常量名)` 双向钉住后端那一枚现值，于是**后端改了就红、这里多写一枚没登记的也红、
+ * 夹取处与长度判定处写裸数字还是红**（裸字面量不可能是登记表的一行，所以判据三先逼出名字）。
+ * 判据只比数字与来源，**不判「替身该不该夹取 `page_size`」**——那一格仍与后端不同形
+ * （后端越界回 422 不夹取），在册在 `.claude/rules/web.md`「上限一类数字要按「谁抄」分三档」。
+ *
+ * **别把这些数引出 `dev/` 之外**，页面一律不读它们：上界一类数字在界面侧的正确形状是
+ * 「照实发出去，让服务端说 422」。
+ */
 const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+/** 四组读端各有一套页大小，**同名不同源**：改一处只该断它自己那一行。 */
+const DOCUMENTS_PAGE_SIZE_DEFAULT = 20;
 const DOCUMENTS_PAGE_SIZE_MAX = 100;
+const KB_PAGE_SIZE_DEFAULT = 100;
+const KB_PAGE_SIZE_MAX = 500;
+const ROSTER_PAGE_SIZE_DEFAULT = 100;
+const ROSTER_PAGE_SIZE_MAX = 500;
+const QA_PAGE_SIZE_DEFAULT = 100;
+const QA_PAGE_SIZE_MAX = 500;
+
+/** 建库那一支的两条串上界，真值都在 `db/models/content.py` 的列宽上。 */
+const KB_NAME_MAX = 200;
 const KB_SLUG_MAX = 128;
 /** 受理层写下的常量，不是从库里读回来的状态（`docs/api.md`「POST /v1/documents」字段表）。 */
 const ACCEPTED_VERSION_STATUS = 'parsing';
@@ -82,14 +105,14 @@ const DEV_CSRF_TOKEN = 'dev-csrf-token-not-a-secret';
 const DEV_DEDUP_SHA256 = 'dev00000000000000000000000000000000000000000000000000000000000dedup';
 
 /**
- * 审计两枚读端的三个边界，**是抄的第二份**：真值分别在 `src/kb/api/audit.py`
- * （`_PAGE_SIZE_DEFAULT` / `_PAGE_SIZE_MAX` / `ACTION_MAX_LENGTH` 用法）与
- * `src/kb/db/models/audit.py`（`ACTION_MAX_LENGTH`、`request_id` 的 `String(64)`），
- * 对外读数在 `docs/api.md` 的「GET /v1/audit」两节。
+ * 审计两枚读端的四个边界，**是抄的第二份**：页大小两枚的真值在 `src/kb/api/audit.py`，
+ * 过滤器那枚串长在 `src/kb/db/models/audit.py`（`ACTION_MAX_LENGTH`），路径坐标那一枚在
+ * `src/kb/services/agent/context.py`（`REQUEST_ID_MAX_CHARS`）——**两枚 64 同数不同源**，
+ * 一次改列宽只该断它自己那一行，所以不许抽成一枚。对外读数在 `docs/api.md`
+ * 的「GET /v1/audit」两节。
  *
- * 抄它只为让替身**不比后端宽松**（见 `respondAudit` 第一条）——DEV 件的数字没有任何闸读，
- * 后端改了这里会静默变旧。所以：**别把这三枚数引出 `dev/` 之外**，页面一律不读它们，
- * 上界一类数字在界面侧的正确形状是「照实发出去，让服务端说 422」。
+ * 抄它只为让替身**不比后端宽松**（见 `respondAudit` 第一条）。这几枚数字自 2026-12-24 起
+ * 由 `tests/test_frontend_stub_limits.py` 读，后端改了这里会红而不是静默变旧。
  */
 const AUDIT_PAGE_SIZE_DEFAULT = 100;
 const AUDIT_PAGE_SIZE_MAX = 500;
@@ -210,7 +233,10 @@ function respondKnowledgeBases(method: string, path: string, request: DevRequest
 
 function listKbs(request: DevRequest): DevResponse {
   // 升序 `after_id`（与文档列表的降序逐字相反）。
-  const pageSize = Math.max(1, Math.min(num(request.query?.page_size, 100), 500));
+  const pageSize = Math.max(
+    1,
+    Math.min(num(request.query?.page_size, KB_PAGE_SIZE_DEFAULT), KB_PAGE_SIZE_MAX),
+  );
   const afterId = intOrNull(request.query?.after_id) ?? 0;
   const sorted = world.kbs
     .filter((row) => row.knowledge_base_id > afterId)
@@ -226,7 +252,7 @@ function listKbs(request: DevRequest): DevResponse {
 function createKb(request: DevRequest): DevResponse {
   const body = bodyOf(request);
   const name = String(body.name ?? '').trim();
-  if (name === '' || name.length > 200) {
+  if (name === '' || name.length > KB_NAME_MAX) {
     return invalid([problemEntry('name', name === '' ? 'missing' : 'too_long')]);
   }
   const givenSlug = body.slug === undefined || body.slug === null ? '' : String(body.slug).trim();
@@ -300,7 +326,7 @@ function respondDocuments(method: string, path: string, request: DevRequest): De
 function listDocs(request: DevRequest): DevResponse {
   const pageSize = Math.max(
     1,
-    Math.min(num(request.query?.page_size, 20), DOCUMENTS_PAGE_SIZE_MAX),
+    Math.min(num(request.query?.page_size, DOCUMENTS_PAGE_SIZE_DEFAULT), DOCUMENTS_PAGE_SIZE_MAX),
   );
   const kbId = intOrNull(request.query?.kb_id);
   const beforeId = intOrNull(request.query?.before_id);
@@ -493,7 +519,13 @@ function respondRoster(method: string, path: string, request: DevRequest): DevRe
   if (method !== 'GET') {
     return null;
   }
-  const pageSize = Math.max(1, Math.min(num(request.query?.page_size, 50), 200));
+  // 这两枚此前抄的是 50/200，而 `src/kb/api/roster.py` 声明的是 100/500——
+  // `tests/test_frontend_stub_limits.py` 立闸当天量到的第一发漂移：默认值不一致会让
+  // 「不填 page_size」在 DEV 拿到 50 行、真后端拿到 100 行，而两边都是绿的。
+  const pageSize = Math.max(
+    1,
+    Math.min(num(request.query?.page_size, ROSTER_PAGE_SIZE_DEFAULT), ROSTER_PAGE_SIZE_MAX),
+  );
   const afterId = intOrNull(request.query?.after_id) ?? 0;
   // 名册本轮**只有读端**（界面侧没有写通路，后端也没有部门改写/删除端点），
   // 所以这里直接投影常量而不是可变世界——可变的那一份会暗示「这里能改」，而那正是本轮没有的事。
@@ -532,7 +564,10 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
   if (method !== 'GET') {
     return null;
   }
-  const pageSize = Math.max(1, Math.min(num(request.query?.page_size, 100), 500));
+  const pageSize = Math.max(
+    1,
+    Math.min(num(request.query?.page_size, QA_PAGE_SIZE_DEFAULT), QA_PAGE_SIZE_MAX),
+  );
   if (path === '/v1/qa-sessions') {
     const beforeId = intOrNull(request.query?.before_id);
     const pool = WORLD_QA_SESSIONS.filter(
@@ -573,8 +608,10 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
  *
  * 三处与既有 handler 不同形，都是被契约逼出来的：
  *
- * 1. **越界回 422 而不是夹取**。上面几支写的是 `Math.max(1, Math.min(size, 500))`——那是替身
- *    比后端宽松，正是本文件头注要避免的形状。审计的 `page_size` 上界在真服务端是 422
+ * 1. **越界回 422 而不是夹取**。上面几支写的是 `Math.max(1, Math.min(size, 上界))`——那是替身
+ *    比后端宽松，正是本文件头注要避免的形状（哪几支还在夹取由
+ *    `tests/test_frontend_stub_limits.py` 的登记表点名，新写一支会当场红）。
+ *    审计的 `page_size` 上界在真服务端是 422
  *    （`docs/api.md` 的失败表），夹取会让页面写出一段真服务端拒绝的代码而 DEV 全绿。
  * 2. **空串与省略是两种输入**：省略 ⇒ 不过滤，空串 ⇒ 422。所以判定按 `undefined` 而不是按假值，
  *    顺手 `if (action)` 就会把「一条漏填的下拉框」演成「筛出了全部」——那正是后端分开两档的理由。

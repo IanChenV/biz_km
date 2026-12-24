@@ -3,6 +3,7 @@ paths:
   - "src/kb/db/models/audit.py"
   - "src/kb/services/agent/context.py"
   - "tests/test_frontend_form_gate.py"
+  - "tests/test_frontend_stub_limits.py"
 ---
 # web · 第 04 片（自动分片，内容逐字搬自 `web.md`）
 
@@ -23,15 +24,37 @@ paths:
   1. **生产页面不许抄第二份**（上传体积 `UPLOAD_MAX_BYTES`、`reason` 列宽 255、下拉分页
      `ROSTER_DROPDOWN_PAGE_SIZE`）——界面写死一个数，就随 `.env` 与迁移漂，漂了以后是
      「本地放行、服务端 422」，而 422 在界面上读起来像用户填错了。
+     **2026-12-24 格 44 起这些页面抄件也进了同一枚闸的登记表**（档位 `page`）：闸只让它们
+     **不许静默变旧**，**不裁该不该抄**——那条裁决仍在本档，且至今未翻。
   2. **替身层（`dev/`）必须抄**：它要在离线时演出后端那发 422，不抄就只会放行。
-     但**今天这些副本一枚闸都没有**——那九道对拍闸拍键集与调用点字面量，**不拍数字**
-     （枚数现量 `ls tests/test_frontend_*.py | wc -l`，别照抄本句）。
-     现量与判据：`grep -n "^const AUDIT_" frontend/src/dev/fixtures.ts` → 四枚（两枚页大小、
-     两枚串长，而**两枚 64 同数不同源**：过滤器那枚 import 自 `db/models/audit.py` 的列宽，
-     路径坐标那枚 import 自 `services/agent/context.py` 的关联串上界，列宽一改就分家）。
-     同族一条**既有**不同形：`grep -n "Math.max(1, Math.min" frontend/src/dev/fixtures.ts` → 四处
-     handler 把 `page_size` **夹取**，而真后端八处 `page_size` 声明
-     （`grep -rn "page_size: Annotated" src/kb/api/*.py`）**全部**是 `Query(ge=1, le=…)`。
-     今天界面发出的值都在界内所以无现实危害，藏的是下一次；对拍闸不执行替身，**没有一道能读到它**。
+     抄件**从 2026-12-24 格 44 起有闸**（此前那句「今天这些副本一枚闸都没有——对拍闸只拍键集
+     与调用点字面量、不拍数字」已被它自己兑现，别再照抄本句）：`tests/test_frontend_stub_limits.py`
+     按 `(文件, 常量名)` 把三档抄件逐枚钉到 `src/` 里的真值符号上（`eq` 逐字等、`le` 不越服务端
+     上界），并**三向**对拍成员：新写一枚抄件不登记 → 红；登记了而盘上没了（改名或删除）→ 红；
+     豁免名单里那枚已不存在 → 红。立闸当天量到的第一发漂移在名册那支：替身抄的是 50/200，
+     而 `api/roster.py` 声明的是 100/500——**两边都是绿的**，因为不填 `page_size` 时 DEV 给 50 行、
+     真后端给 100 行，谁也没 422。
+     **闸不判的三件事要逐样点名**，否则「数字有闸」会被读成「数字全管住了」：
+     ① **不判该不该夹取**（见下面那条既有不同形）；② **不执行替身**——读的是源码文本，
+     所以证的是「写出来的数字等于后端」，而**那几支分支真能被走到仍零载体**（本轮未接 vitest）；
+     ③ **名字筛是词根式**（`MAX` / `MIN` / `LIMIT` / `SIZE` / `LENGTH` / `CHARS` / `BYTES` /
+     `PAGES`），一枚 `const NAME_CAP = 200` 结构性读不出来，故另有下限与点名两枚守卫，
+     改词根表要同改那两枚。
+     现量与判据：`grep -c "^const AUDIT_" frontend/src/dev/fixtures.ts`；**两枚 64 仍是同数不同源**
+     （过滤器那枚的真值在 `db/models/audit.py` 的列宽，路径坐标那枚在 `services/agent/context.py`
+     的关联串上界，列宽一改就分家——登记表刻意是两行，并由
+     `test_the_two_64s_stay_two_sources` 钉住「不许抽成一枚复用两次」）。
+     立闸当天还量到一格**闸结构上看不到**的洞：`createKb` 验 `name` 与 `slug` 而**不验
+     `description` 长度**，而后端 POST 与 PUT 两档都写着 `Body(max_length=…)`——
+     **「少一道判定」不是「写错一个数字」**，本闸抓不到它；要抓得拍「替身演了后端哪几道 422」，
+     那是另一格（在册，`docs/handoff/2026-12-22-在册未收口项.md`
+     「替身与后端的判定形状差：夹取那一族与少一道判定那一格」）。
+     同族一条**既有**不同形**仍在**：若干支替身 handler 把 `page_size` **夹取**，而真后端八处
+     `page_size` 声明（`grep -rn "page_size: Annotated" src/kb/api/*.py`）**全部**是
+     `Query(ge=1, le=…)`，即**越界 422 而不是夹取**。今天界面发出的值都在界内所以无现实危害，
+     藏的是下一次。今天**哪几支还夹取**由那枚闸的 `_CLAMPS` 表逐枚点名（带理由、只能被显式改小、
+     新写一支当场红）；把夹取翻成 422 是行为改动，属另一格。
   3. **`api/` 里那枚「默认请求量」可以整枚省掉**：它是「不带 `pageSize` 时发几」而不是任何服务端
      约束，抄它只是把一处惯性变成第二份数（现量 `grep -rn "^const QA_PAGE_SIZE\|^const AUDIT_PAGE_SIZE" frontend/src/api/` → 两枚皆 100）。
+     这一档在闸里标 `request`：等号成立只是惯性，判它**是为了让它不许长成第二份约束**；
+     下拉分页那枚判 `le`（它是界面自己选的量，按 `eq` 判会把一次合法选择读成漂移）。
