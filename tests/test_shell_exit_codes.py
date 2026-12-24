@@ -23,6 +23,14 @@
    赋值里**——分开写第二枚就是 unbound variable（本批现量自抓，见脚本里那段注释）。
 5. **合法出口留下了落盘件**：help 那一支注释承诺「不写 OUT」，就得有一发断那个文件**不存在**。
 
+2026-12-24 runner 上又补第 6 族（同一文件两发，见 `FAKE_TEE`）：
+
+6. **判据与分派认了某一家 `tee` 的措辞**：本机 BSD tee 与 GNU tee 都报 `tee: <路径>: <errno 措辞>`，
+   而 runner 那一枚报 `<路径>: … (os error 2)`——**没有程序名前缀**。写在这儿的第一版断言认了前缀，
+   于是「本机 16 发全绿、runner 独红」。修法分两层：判据换成不认程序名的形状（数行数 + 次序 +
+   点名路径），**并**补一发用假 tee 把 runner 那一种钉成常载体闸——否则这一族在下一次换机器时
+   还会以同样形状重长。那一发的 teeth 只落在它自己身上（真 tee 带前缀，其余各发逐字绿）。
+
 **所有用例零网络、零凭据**：真探针不被 spawn——外壳的调用式本来就留着 `UV=${UV:-uv}` 这枚缝，
 这里递一枚假 uv（把预置正文打到 stdout、按预置码退出）。假件交回的那些「表」是从**真探针的产物**
 上取的形状（下面 `test_help_never_reaches_the_verdict_line` 与
@@ -35,6 +43,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -85,10 +94,16 @@ def _run_shell(
     probe_code: int,
     key: str | None = None,
     out: str | None = None,
+    path_prefix: str | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """跑一遍外壳，交回 `(结果, 假 uv 记下 argv 的那个文件)`。
 
     `out` 是留给「落盘失败」那一发的缝：递一个指到不存在目录的路径，`tee` 就会自己退非零。
+
+    `path_prefix` 是**同一条缝的第二档**：把一枚目录顶到 PATH 最前面，好让外壳那一句 `tee`
+    解析到用例现造的那枚假件（见 `FAKE_TEE`）。外壳调的是裸名 `tee`，所以这是唯一不碰脚本
+    就能换实现的缝——**它的用途不是省事而是可移植**：真 `tee` 的报错措辞按机器而变，
+    把「runner 那一种」钉成用例就只能自己造一枚。
 
     `PROBE_USE_DOTENV` 与宿主环境里那枚真 key **一律摘掉**：本件测的是分派逻辑，
     而「宿主机上有没有一份 `.env`」恰好是它要屏蔽掉的那一格（`launch_env` 那节口径的同族）。
@@ -113,6 +128,8 @@ def _run_shell(
             "FAKE_CODE": str(probe_code),
         }
     )
+    if path_prefix is not None:
+        env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
     if key is not None:
         env["DASHSCOPE_API_KEY"] = key
     proc = subprocess.run(
@@ -412,6 +429,99 @@ def test_the_judgement_itself_stays_quiet_when_the_file_is_not_there(tmp_path: P
     attributed = [no for no, ln in enumerate(lines) if ln.startswith("落盘失败")]
     assert len(attributed) == 1, proc.stderr
     assert complaints[0] < attributed[0], proc.stderr
+
+
+#: runner 形状的假 `tee`：**只改报错措辞，不改语义**。写得出就照常双写（stdout 与目标文件都得有
+#: 正文，否则下一支 grep 读空会被念成「量具坏了」，那一格另有正对照）；写不出才报错，且报的是
+#: runner 日志里那一枚形状——**无程序名前缀**、末尾多 `(os error N)`（Rust `io::Error` 的 Display）。
+#: shebang 走 `sys.executable` 而不是 `#!/usr/bin/env python3`：后者会把「PATH 上有一枚 python3」
+#: 变成用例的前提，而一枚只为换措辞而存在的假件不该再引入第二个环境依赖。
+FAKE_TEE = """
+import sys
+
+target = sys.argv[1] if len(sys.argv) > 1 else "-"
+body = sys.stdin.read()
+sys.stdout.write(body)
+sys.stdout.flush()
+if target != "-":
+    try:
+        with open(target, "w", encoding="utf-8") as handle:
+            handle.write(body)
+    except OSError as exc:
+        sys.stderr.write(f"{target}: {exc.strerror} (os error {exc.errno})\\n")
+        raise SystemExit(1)
+"""
+
+
+def _fake_tee_dir(tmp_path: Path) -> Path:
+    """造一枚放在 PATH 最前面的假 `tee`，交回它所在的目录。"""
+    bindir = tmp_path / "fakete"
+    bindir.mkdir()
+    fake = bindir / "tee"
+    fake.write_text(f"#!{sys.executable}{FAKE_TEE}", encoding="utf-8")
+    fake.chmod(0o755)
+    return bindir
+
+
+def test_the_fake_tee_is_a_tee_while_the_path_is_writable(tmp_path: Path) -> None:
+    """前提锚：假件在写得出的路径上**逐字像一枚 tee**（双写、退 0），否则下一发测的是坏掉的假件。
+
+    这一发是「假件自己得先是对的量具」——它红过就说明 PATH 那一枚没被解析到（外壳走了真 tee），
+    于是下一发的绿也会是假的。刻意与下一发分开：合在一起就看不出「假件坏了」与「外壳坏了」。
+    """
+    target = tmp_path / "written.txt"
+    proc, _ = _run_shell(
+        tmp_path,
+        [],
+        body=TABLE_WITH_UPSTREAM,
+        probe_code=0,
+        key="offline-fake-key",
+        out=str(target),
+        path_prefix=str(_fake_tee_dir(tmp_path)),
+    )
+    assert proc.returncode == 0, f"实得 {proc.returncode}；stderr：{proc.stderr}"
+    assert TABLE_WITH_UPSTREAM in proc.stdout, "假件没把正文透传——它不是一枚 tee"
+    assert target.read_text(encoding="utf-8") == TABLE_WITH_UPSTREAM, proc.stderr
+
+
+def test_the_dispatch_survives_a_tee_that_names_no_program(tmp_path: Path) -> None:
+    """把 runner 那一枚措辞钉成常载体闸：落盘那一支只能认**退码**，不许认 `tee` 说了什么。
+
+    为什么单独立一枚而不是改上面那发：上面那发在 macOS 上走真 BSD `tee`（带 `tee: ` 前缀），
+    它绿**不证明**外壳的分派与措辞无关。2026-12-24 PR #21 首通的红就是这样漏的——
+    本机 16 发全绿，而 runner 上那句报错没有前缀。所以这一发是本文件里唯一一枚
+    **不依赖机器上那枚 `tee` 是谁**的用例。
+
+    **预期红位置**（变异 M5b，读数在 `docs/progress/p8-round3.md` 格 47 §8 补记）：把脚本里
+    `elif [ "$TEE_CODE" -ne 0 ]` 那一支改成「退码非零**且**它真的说过 `tee: …`」，写法是
+    `| tee "$OUT" 2> >(tee /tmp/….log >&2)` 再 `&& grep -q "^tee: " …`——**只有这一发会红**，
+    且红在「归因恰好一行」那枚 assert 上（本机真 tee 带前缀，其余各发逐字绿）。
+    那种改法在 mac 上看不出问题，在 runner 上把落盘失败漏回「量具坏了」那一支。
+
+    同批先跑过一版更直的 M5（`2>/tmp/….log`，**不透出** stderr）：那一版**两发**红，第二发红在
+    上面那发的「含那句 OS 报错的行恰好一行」——因为它把路径证据整个吞掉了。
+    所以两枚各挡什么要说清：**M5 那种吞证据的改法旧用例也挡得住，只有 M5b 这种
+    「保留可见性又按前缀分派」的改法是这一发独占领地。**
+    """
+    out = str(tmp_path / "gone" / "deep" / "nested.txt")
+    proc, _ = _run_shell(
+        tmp_path,
+        [],
+        body=TABLE_WITH_UPSTREAM,
+        probe_code=0,
+        key="offline-fake-key",
+        out=out,
+        path_prefix=str(_fake_tee_dir(tmp_path)),
+    )
+    lines = proc.stderr.splitlines()
+    assert not [ln for ln in lines if ln.startswith("tee:")], "假件漏了：外壳走了 PATH 上的真 tee"
+    complaints = [no for no, ln in enumerate(lines) if OS_COMPLAINT in ln]
+    assert len(complaints) == 1, proc.stderr
+    assert out in lines[complaints[0]], lines[complaints[0]]
+    attributed = [no for no, ln in enumerate(lines) if ln.startswith("落盘失败")]
+    assert len(attributed) == 1, proc.stderr
+    assert complaints[0] < attributed[0], proc.stderr
+    assert proc.returncode == 2, f"实得 {proc.returncode}；stderr：{proc.stderr}"
 
 
 # 缩写旗标那一格**刻意不在本文件补发**：它的载体在 python 侧，件名是
