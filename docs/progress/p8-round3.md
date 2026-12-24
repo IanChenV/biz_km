@@ -8813,7 +8813,7 @@ DEV 给 50 行、真后端给 100 行，谁也没 422，页面翻页翻得也对
   只有上列靶向读数；② `make frontend-build`（`vue-tsc`）**未跑**——本树没有 `frontend/node_modules`，
   装前端依赖不在本格射程。替代的结构检查只有一条：新提名的 8 枚常量逐枚 `grep -c` 量过，
   **全是 2 次**（声明 + 使用），故 `tsconfig.app.json` 的 `noUnusedLocals: true` 那一档今天绊不住它。
-  **这不等于 `vue-tsc` 跑过**。
+  **这不等于 `vue-tsc` 跑过**。（本条随后由 §9 的 CI 读数兑现，①那条只收窄不划掉。）
 
 三处自抓：
 
@@ -8874,3 +8874,44 @@ DEV 给 50 行、真后端给 100 行，谁也没 422，页面翻页翻得也对
 格 43 与本格在本分支头上），
 抬任何一处都会让并行分支在同一行上撞车，而那正是「按册名 + 格号点」这条指针要避免的形状。
 判据现量 `grep -oE "^## 格 [0-9]+" docs/progress/p8-round3.md | sort -t' ' -k3 -n | tail -1`（本树 → 格 44）。
+
+### §9 PR #17 首通的 CI 读数：§6 那两条未验，CI 替它跑掉了其中一条
+
+树锚 `f0b7e7a`（全 SHA `f0b7e7a5006cf83b14d60646ceca65526fd6efca`），
+run `51553606204`，`event = pull_request`，`attempt 1`，`head ref = test/p8r3-stub-limit-parity`，
+base 是 **#14 那条分支而不是 `main`**（叠枝）。UTC 09:16 起、09:26 收。
+
+| job | 结论 | 本机是否也量过 |
+|---|---|---|
+| `frontend · vue-tsc + vite build` | success | 本机**零**（无 `frontend/node_modules`） |
+| `backend · lint + type + test` | success | 只量过 `make lint` 与本件的靶向 pytest |
+| `gate-teeth · 注入漂移，断它必须红` | success | 不适用（它跑的是 runner 上的注入） |
+| `integration · 真 MySQL 8.4 档` | **skipped** | 不适用（未打标签，按设计） |
+
+从 backend 的日志里逐字抄回三行（**这四件事都要一起看**：命令、是否带 `--cov`、范围、缓存态）：
+`make lint` → All checks passed；`make type` → Success: no issues found in **234 source files**；
+`make test` → **7408 passed, 33 skipped, 123 warnings**（不带 `--cov`、全库、runner 冷缓存）。
+按规矩 24 那句「秒数永远不是常数」，日志里的 478.38s 与 48 秒的 frontend 时长**不进结论**。
+
+**由此 §6 的两条未验一升一仍欠**：
+
+- ②「`make frontend-build`（`vue-tsc`）未跑」**由 CI 兑现**，而兑现的是**它自己那一档**：
+  `frontend` job 跑的是 `vue-tsc` 类型门 + `vite build`，所以「新提名的 8 枚常量各用一次所以
+  `noUnusedLocals` 绊不住它」那条结构推断今天有了真读数替它说话。**但它是 runner 档不是本机档**，
+  也不是浏览器档——**「界面只到替身级」这句一寸未动**。
+- ①「全库 `make test` 基线通未取」要**收窄而不是划掉**：本机的基线通仍然没取（用户指令本轮不做核验），
+  CI 那通跑的是 `refs/pull/17/merge` 那棵树——**base tip 加本笔**，而 base 那条分支（#14）尚未合并。
+  所以 7408 这个数**含 #14 的改动**，#14 一有变化它就得重取；且 CI 不跑 `make test-cov`
+  （覆盖率从来没有闸，理由在 `ci.yml` 头注），**本格因此没有任何 coverage 读数**。
+
+**`gate-teeth` 绿不等于本闸有牙。** 它成功只证明 workflow 自己注入的那三处漂移仍被逼红，
+而**它没有往 `frontend/src/dev/fixtures.ts` 注数字漂移**——本格没改 `ci.yml`（那是另一格），
+所以本闸的牙齿读数仍只有 §5 那通 RED 复现（6 failed / 14 passed，分档 scan 1 + membership 8 +
+bare 8 而 `value` 为 0）。把这两件事混起来读，就是「CI 绿了所以闸会红」那种最低成本的错。
+
+**顺手量到一条机制，而它解释了一格在册边界的成因**：`ci.yml` 的 `on:` 里 `pull_request:`
+**没写 `types:`**，默认名单因此是 `[opened, synchronize, reopened]`——不含 `labeled` 也不含
+`ready_for_review`。所以「事后补打 `run-integration-mysql` 标签不产生新 run」不是平台的怪癖，
+是那行 YAML 的直接后果；可行的只剩「标签已在场时再来一次 `synchronize`」。**这条只登记在这里**：
+CI 那一格在册项（`CLAUDE.md`「仍在后面」的 CI 条目与其正文）由另一会话收口，本格不碰它——
+碰它就是把别人的收口写进自己的格。
