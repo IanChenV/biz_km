@@ -344,7 +344,7 @@ agent 35 / fixed 46（台账 格 18）。所以这一节现在演示的是**答�
 | HTTP 通路的工具级熔断（agent 档问答） | 已交付 | **只到替身级**：三发行为锚（第二发不发 RPC / 按桶生效 / 恢复）+ 六通变异复验，跑在真 `CircuitBreaker` 与替身工具上。**真上游从未把它打跳过一次闸**——那一格属 `*_server.py` 档（前置五样，见台账格 9 §3）。固定管线 `mode="fixed"` 至今不接 | `docs/progress/p8-round3.md`（格 10） |
 | 运维快照读端（`GET /v1/ops/metrics` 五区） | 已真跑 | 替身级 HTTP 档 47 发（发数判据 `uv run pytest tests/test_api_ops_metrics.py --collect-only -q --no-cov` 末行；第⑤区经 HTTP 恒 `instrumented is true` 自 2026-12-21 起，此前那句「恒 false 是裁决」已改口）+ **真 MySQL 8.4 八发**（不经 HTTP：服务层直调）。**验到的是后端读端，界面零格**——没有 `/ops` 页面，也没有通向它的入口。真库那一通交出四条本机读不出的事实（ENUM 列带列级排序规则、分组吃大小写折叠、一次快照锚在角色闸那条窄读上、`for update` 经派生表会静默拿回旧账） | `docs/progress/p8-round2.md`（格 8） |
 | agent 档在产品面上可达且不劣于固定管线 | **已交（2026-12-22，二十格）** | 分三级读：**契约**（`meta` 帧四键 → 五键，新增服务端回的 `chain`）、**界面**（问答面可选档位，元信息格读服务端 `chain` 而不是客户端 `mode`；替身层把两档译成真 SSE 字节）、**真栈**（`tests/test_agent_flow_server.py` 七发在隔离栈真 MySQL + RustFS + Milvus standalone + 真百炼上绿）。§9 的分档对照第一次有读数：首字 TTFB 中位 fixed 1.610s / agent 2.417s，生成段 0.290 / 0.305 持平，工具跳数 0 对 1——**所以「不劣于」只能按分解说，不能按墙钟说**；质量那一半既不成立也不被否证（两档引用同为 5 条）。收口基线跑在独占 worktree：`6919 passed / 32 skipped / 191 warnings / TOTAL 17960 · 402 · 98%`（带 `--cov` 全库，与上一通同口径）。仍欠的四样都不是接线：§11「什么请求该走 agent」判据零实现、`acl_version` 在界面被画成丢精度的整数、第五样前置（这条库上没有第二个常驻 worker）至今无闸、agent 侧摘决策历史顶了工具截断那一族的码（`docs/progress/p8-round3.md` 格 20 §7） | `docs/progress/p8-round3.md`（格 9~20） |
-| 自建 Web 界面（十面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 九道读源码文本的对拍闸（现量 `ls tests/test_frontend_*.py \| wc -l`）——**而那些闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数；**那份读数到 2026-12-22 是九面齐、到 2026-12-23 是十面齐**（第十二到第十五张拍于 8020，第九面的 403 / 过期列表 404 / 空声明三档在 DEV 里根本没有入口；第十六张是第十面的归因榜，跑的是另一根 8020 进程且身份走 `trusted_headers`） | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7），第九面（MCP 服务）在 `docs/progress/p8-round3.md`（格 23 替身级、格 24 真浏览器），第十面（问答的归因榜）在 `docs/progress/p8-round3.md`（格 27） |
+| 自建 Web 界面（十面 + 同源静态挂载） | 已交付 | **只到替身级**：`make frontend-build` 绿 + 读源码文本的对拍闸一族（枚数现量 `ls tests/test_frontend_*.py \| wc -l`，本格不复举）——**而那些闸不执行替身也不起页面**，故分支级连替身覆盖都没有。**真浏览器那一档 2026-12-20 有了「人看一眼」的读数**（上面「演示」一节的截图与录屏，跑在 8010 真栈上），**它不是验收**：零断言、零门禁，不构成任何 `*_server.py` 档的读数；**那份读数到 2026-12-22 是九面齐、到 2026-12-23 是十面齐**（第十二到第十五张拍于 8020，第九面的 403 / 过期列表 404 / 空声明三档在 DEV 里根本没有入口；第十六张是第十面的归因榜，跑的是另一根 8020 进程且身份走 `trusted_headers`） | 前七面在 `docs/progress/p8-round1.md`（「界面本体」一节），第八面（审计账两面）在 `docs/progress/p8-round2.md`（格 5-B、格 7），第九面（MCP 服务）在 `docs/progress/p8-round3.md`（格 23 替身级、格 24 真浏览器），第十面（问答的归因榜）在 `docs/progress/p8-round3.md`（格 27） |
 
 - **完整端点清单以 [`docs/api.md`](docs/api.md) 的「端点」一节为准**，那一节由
   `tests/test_api_docs.py` 按运行时路由树双向对拍。本文不写端点总数——写了它就是一句没有闸、
@@ -843,10 +843,12 @@ frontend/
 **但 green 的是类型检查与构建，不是通路**：runner 不执行页面、不起后端，所以这句在通路上线这一格
 上效力不变），所以「绿」不等于通路上线：
 `vue-tsc` 按项目文件类型检查、不看导入图，`AntDesignVueResolver` 对认不出的 `a-xxx` 标签既不登记也不报错
-（两条都是 2026-12-18 实测）。九道对拍闸（现量 `ls tests/test_frontend_*.py | wc -l`）与「产物 `sources` 差集」
-那族判据在 `.claude/rules/web.md`。本句与上面交付状态表那一格**此前都写「四道」而同源**——
-抬闸数时 README 这两处不在 rules 的射程里，于是与 rules 里那 6 处散句一起留着旧数
-（同一族，见 `docs/progress/p8-round3.md` 格 27 §11 末）
+（两条都是 2026-12-18 实测）。对拍闸一族（枚数现量 `ls tests/test_frontend_*.py | wc -l`，
+**本句与上面交付状态表那一格都不复举**）与「产物 `sources` 差集」那族判据在
+`.claude/rules/web.md`。这段本来就是一部计数腐化史：曾写「四道」而与状态表同源；抬到九时
+README 这两处不在 rules 的射程里，于是与 rules 里那批散句一起留着旧数（同一族，见
+`docs/progress/p8-round3.md` 格 27 §11 末）；2026-12-24 格 46 再抬一枚时的处置不是逐处改数，
+而是**删数留判据**——理由与纪律写在 `.claude/rules/web-10.md` 末条
 
 `chunking` / `parsing` / `evaluation` 是**纯函数层**：签名里不得出现 `Session` 与 ORM 模型
 （`evaluation` 有 AST 门禁，另两处靠 review）。数据库通路只有一条且是**同步**的

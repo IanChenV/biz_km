@@ -54,7 +54,8 @@ paths:
   迁移 0009 起 `qa_message` 有该列有索引，且同一次问答的两行盖同一串
   （`tests/test_qa_trace_persistence.py::test_both_rows_of_a_turn_carry_the_request_id_that_wrote_them`）。
   但**结论留着而理由换了**：问答面今天仍没有通向**审计轨迹页**的入口，缺的是「跨面跳转」而不是「那一列」——
-  归因榜折叠区显示那串文本，且第九道对拍闸**刻意钉住它不许做成链接**
+  归因榜折叠区显示那串文本，且 `tests/test_frontend_trace_contract.py::test_the_request_id_is_text_only_and_null_stays_null`
+  **刻意钉住它不许做成链接**
   （见 `rules/web.md` 分片索引里的「在线归因折叠区」一片）。**「列有值」与「面能跳」是两件事，不许互相顶替**。
   同一条括号里那句「缺的换成 `qa_message` 零写者」**本身也是旧读数**（步 P 起那张表就有写者了）——
   **这一串「仍未证」的清单每一格都要现量再引，别整条照抄**；`dispatch_acl_change` 当时仍零生产调用方（2026-12-13

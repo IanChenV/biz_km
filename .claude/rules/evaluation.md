@@ -62,7 +62,7 @@ paths:
   → 消融四列量的是「走完几段」，不是「跑了几次」 / 金标的数字是「含义受限」的，不是线上质量背书 / 断裂与越权都是结构判定 / 扫参量具在位，线上常数一字未改
 - `evaluation-12.md`（5317 字节，命中 `src/kb/llm/toolcall.py`, `src/kb/evaluation/judge_spec.py`）
   → 对账读不全永远不是 OK / `OK` 只说「投影与投影源一致」，不说「权限正确」 / 两条窄读刻意不合并 / 对账 CLI 只读，次序是旗标 → 配置 → 连接 / judge 判据只有一源，且本轮不接第四节点
-- `evaluation-13.md`（6184 字节，命中 `tests/test_api_audit.py`, `src/kb/llm/embeddings.py`, `src/kb/workers/hop_index.py`，另 4 枚见片内）
+- `evaluation-13.md`（6263 字节，命中 `tests/test_api_audit.py`, `src/kb/llm/embeddings.py`, `src/kb/workers/hop_index.py`，另 4 枚见片内）
   → ：
 
   - / 回 `usage.input_tokens` / 这组的逐格读数在 `docs/progress/rules-readings/evaluation.md`「批量上限与 / 仍未证 / 已认的有损项

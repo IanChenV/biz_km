@@ -51,7 +51,7 @@ paths:
 
 **两格互不顶替**：请求体的 `mode` 是「要哪条链」，`meta.chain` 是「走了哪条链」，
 `AnswerDoneBlock.vue` 的元信息格只许读后者。**把回显客户端选择画进元信息格，`vue-tsc`、
-前端对拍闸全族（2026-12-23 起九道，枚数现量 `ls tests/test_frontend_*.py | wc -l`）、
+前端对拍闸全族（枚数现量 `ls tests/test_frontend_*.py | wc -l`，本句不复举——抬一枚就要改散在多片那批句子的债见 `web-10.md` 末条）、
 `make test`、判据 1 与 2 全绿**——它与 `ChatPage.vue` 那句曾为假的「本界面没有历史读端」
 同族：文案与「读哪一格」不在任何闸的射程内，只能靠人看。本批能钉的只有两件事——
 词汇表只有一份（选项由 `CHAT_MODES.map()` 派生）与键集相等（`FRAME_TRUTH`）。
