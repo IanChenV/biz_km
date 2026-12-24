@@ -66,4 +66,10 @@ lint 不炸、肉眼看也像对的。判据是把值真解出来打印一次（
 Actions 的求值器能不能吃换行**未证**（`act` 不在依赖里），所以这条是避免一个未证风险，不是修一个已证 bug。
 另一格同族口径：`integration-mysql` 的第三入口走 **job 级 `if:` 加标签分支**，而不是给
 `on.pull_request` 加 `types: [labeled]`——后者按事件模型会让整份工作流在打标签那刻重跑，
-而需要的只是一枚 job 多一个入口（这句是**推理不是读数**，本分支至今未上 runner）。
+而需要的只是一枚 job 多一个入口。**这句写下时是推理，2026-12-23/24 已有读数**：标签先挂、
+之后再 push 那一通走进真库档（PR #4），而**标签与 PR 同时在场**时首通（`opened`）就走进
+真库档（PR #6，判据 `gh run view <id> --json jobs` → 该 job 不是 skipped 而是有结论）；
+「本分支至今未上 runner」那半句自 2026-12-23 起不再成立，逐 run 读数在
+`docs/progress/p8-round3.md` 格 29 §5 与格 34 §8。第四入口（`push` 到 `main`）的首通也在
+同批现量到：main 的 merge commit 那一通四 job 全绿（读数与 `concurrency` 互相取消那一格
+在 `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节）。

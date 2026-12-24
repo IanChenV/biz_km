@@ -5,17 +5,21 @@ paths:
   - "src/kb/tools/agent_stub_world.py"
   - "src/kb/tools/launch_env.py"
   - "src/kb/tools/probe_agent_tasks.py"
+  - "src/kb/tools/agent_run_integrity.py"
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
   - "tests/test_agent_tool_http.py"
   - "tests/test_agent_compare_arms.py"
+  - "tests/test_agent_run_integrity.py"
 ---
 # agent · 第 10 片（2026-12-23 P8 第三轮 格 28 新增，不是从母文件搬移）
 
 > 母文件 `agent.md` 只留分片索引。本片覆盖的是**任务面量具**那四枚新文件
 > （`evaluation/agent_tasks.py`、`evaluation/agent_metrics.py`、`tools/agent_stub_world.py`、
 > `tools/probe_agent_tasks.py`）——此前它们不在任何片的 `paths:` 上，也就是**零自动注入**。
-> 格 29 起它还覆盖 `tests/test_agent_tool_http.py`（一枚工具接真 HTTP 通路那一档）。
+> 格 29 起它还覆盖 `tests/test_agent_tool_http.py`（一枚工具接真 HTTP 通路那一档）；
+> 格 34 起再覆盖 `tools/agent_run_integrity.py` 与 `tests/test_agent_run_integrity.py`
+> （从探针里搬出来的那一族：对照打印 + 量具完整性）。
 > 逐格读数与三发变异在 `docs/progress/p8-round3.md` 格 28 §3~§5 与格 29，这里只留跨层的口径。
 
 - **判据的判据先于基线**（§8「任务集自校验」的落法不是「跑一遍看看」）：三档桩
@@ -246,8 +250,12 @@ paths:
 - **两臂对照里的「过」取 `PASS` 而不是「不扣分」集合，且那张表必须自己说破值域不对称**（2026-12-23 格 31 §14）：
   `PASSING_VERDICTS = {PASS, UNJUDGABLE}` 的定义是「不扣分」，`UNJUDGABLE` 说的是**我方没有那条载体**；
   拿它算「两臂都过」会把四道追问题读成「两条链都答对了」——规矩 10 在这一格的载体既不是码也不是秒，
-  **是分格名**。故 `probe.arm_split` 逐题分格按 `TaskVerdict.PASS` 判，且五格必须**齐**——尤其 `unpaired`：`collect` 今天仍会单题异常中断整跑，「另一臂压根没跑出这题」并进 `neither`
-  等于把量具的断裂记进链的分数。
+  **是分格名**。故 `agent_run_integrity.arm_split` 逐题分格按 `TaskVerdict.PASS` 判，且五格必须**齐**——
+  尤其 `unpaired`：「另一臂压根没跑出这题」并进 `neither` 等于把量具的断裂记进链的分数。
+  **两处口径在 2026-12-23 格 34 改了口**（原句「故 `probe.arm_split`……`collect` 今天仍会单题异常
+  中断整跑」）：名字搬了件（见本末条「从越线件里搬东西出来时」），而 `collect` 从本格起
+  **单题隔离而不是中断整跑**——于是 `unpaired` 从「崩了才出现」变成了**常态形状**，
+  它同时也接进退码（`integrity_problems` 第 ② 问），不再只印一行红话。
   **连带最要紧的那条**：`fixed_verdict` 的 `pass` 不判答案内容也不判工具（值域 3 档而 agent 臂 5 档），
   于是「完成率 7 → 13」这类差额**不构成任何一侧更强的证据**——2026-12-23 那通真上游读数里
   「只固定过」的 6 题在 agent 侧全是 `missing_tool`，全部落在这一格上。
@@ -269,3 +277,40 @@ paths:
   「无异常不等于有结果」的第四种载体；前三：rowcount、跨管子的串比较、非递归 `list_objects`）。
   配套动作：别拿固定名的 `| tee` 盖掉外壳自带的 `OUT`（它默认带树锚与秒级时间戳，就是为了
   让两通不互相覆盖），以及**同一份落盘件不许被两通并发写**。
+
+- **「这一跑成不成立」与「这张表配不配叫基线」是两族判定，共退码而不共话**（2026-12-23 格 34）：
+  `baseline_verdict` 那四问红了改任务集与标注，而 `agent_run_integrity.integrity_problems` 那三问
+  （有题未跑成、两臂题数不等、`--repeat` 两通判定不同）红了改网络与量具。并成一族的代价是规矩 10
+  那一族的又一枚载体，且这次的载体不是码也不是秒而是**红话的主语**——写成「判据未成立」，
+  下一位就会去调判据。两族各自进 `problems` 清单、共退 1，措辞与归属分离
+  （锚 `test_the_two_families_stay_apart`，它断的是四问的输出里**没有**「未跑成」那句话）。
+- **单题失败的新档叫 `unmeasured` 而不许叫 `unjudgable`**（同批）：格 31 §8 ③ 在册给的候选是
+  「该题落 `unjudgable` 并继续」，本格**否掉它**——`unjudgable` 的含义是「我方没有那条载体」
+  （四条追问题落在那儿），把「上游没答」折进去会让「缺出口」与「缺读数」共用一格。故它既不是
+  第六枚 `TaskVerdict` 也不是 `UNJUDGABLE`：不进 `verdict_counts`、不进 `failures()`、不进分母，
+  只以表上一行申报 + JSON 一个键存在。**而分母必须跟着改成跑成的题数**——仍按 `len(tasks)` 就是
+  把「没量到」记进「没通过」，于是洞越深完成率越低（与本仓「交 `None` 而不是 0」那一族同源）。
+  锚 `test_a_single_upstream_failure_holes_only_that_question`、
+  `test_the_denominator_follows_the_questions_that_ran`、`test_render_holes_names_the_key_and_kind_and_refuses_to_call_it_a_failure`。
+- **单题隔离的 catch 面仍只是那一枚自有信号，且两臂对称**（同批，承本文件「退 2 有四枚成因」那条）：
+  分派表只有一个判据——`ModelCallError` = 「上游那一跳没跑成」记洞并继续；其余异常（`TypeError` 一类）
+  = 量具自己坏了，**不在循环里 catch**，照旧逃到 traceback。少了这一分，「图坏了」与「上游坏了」
+  就混进同一档，而我方 bug 从此在表上长成「上游有点不稳」。反向那半同批落地：
+  **只修 agent 臂会把一次中断放大成整列 `unpaired`**（另一臂全跑出，缺的那几题看着像两臂不可比，
+  其实是一臂断了），所以洞与 `unpaired` 分别申报、`collect_fixed` 同形改。锚
+  `test_a_gauge_bug_is_not_swallowed_as_a_hole`、`test_the_fixed_arm_isolates_the_same_way`、
+  `test_a_tier_where_nothing_ran_still_refuses_the_whole_run`（全灭仍退 2 不印表，保住既有那条锚）。
+- **凡「某旗标验 X」的在册句子，要能指出哪一发用例在 X 不成立时红**（2026-12-23 格 34 现量，
+  本文件自己那条「可复现性那一问」欠了三轮）：`--repeat` 的 docstring 自称「可复现性那一问的兑现方」，
+  而四问**无一读它**，且两处静默折法都偏向好看那一侧——`suite_metrics` 的通过集合按 key 去重
+  取**任一通通过**、`arm_split` 按题号折成一枚判定取**后一通**。所以那句在册的话不仅没有牙，
+  它还**主动把不一致洗成一致**。修法是把折法说破并点名：`repeat_conflicts` 交回「题号 + 那几档判定」。
+  推广到任何旗标：先问「它假设的那格坏了会红在哪一发」，答不出就是那句话还没兑现。
+- **从越线件里搬东西出来时，旧名要么钉「不在场」要么明写是转发**（同批的形状教训）：
+  `arm_split` / `render_compare` / `ARM_SPLIT_KEYS` 逐字搬进 `src/kb/tools/agent_run_integrity.py`
+  后，探针仍自用 import 了 `render_compare`——**但它已从探针的 `__all__` 摘掉**，否则两处入口
+  会被读成两处真值。这一格唯一的闸是 `assert not hasattr(probe, "arm_split")`
+  （`test_arm_split_and_compare_survive_the_move`）。连带两条搬移的价：① 新件对 `probe` 只能
+  `TYPE_CHECKING` import（探针运行期 import 新件，运行期再引就成环），代价是 `_arm_name` 只能用
+  `getattr` 而不是 `isinstance`；② **搬出 127 行不等于越线件收口**——同一批新账又把它抬回去，
+  现量以 `wc -l src/kb/tools/probe_agent_tasks.py` 为准，别拿「搬过一次」当「已达标」。

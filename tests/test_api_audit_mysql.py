@@ -31,6 +31,8 @@ r"""审计读端在真 MySQL 8.4 上的读数（默认 skip）。
    （判据 `grep -rn "server_default=func.now()" src/kb/db/models/ | grep -v "default=utc_now"`
    现量 1 处，即本列——`TimestampMixin` 那两列都同时带客户端 `default=utc_now`），于是两族写者
    都不传 `created_at`：列有 6 位小数而每一行都是整秒（R3a，`server_default=now()` 不带 fsp）。
+   **而「同批三行落在同一秒」不是这一族的断言**（2026-12-24 runner 现量：它是偶发红的来源，
+   并列改由文件末那发显式同值写入造）——「整秒」是通路性质，「同秒」只是时序运气，两句不互顶。
    更要紧的是 `now()` 取的是**会话时区**——把一条连接的 `time_zone` 拨到 `+08:00` 再插一行，
    它与另一条默认连接落的行**相差整 8 小时**（R3b 钉的是那枚差值与「默认档等于 SYSTEM=UTC」，
    **不钉钟面串**：钟面随跑的时刻漂，钉死它等于埋一发偶发红），
@@ -69,7 +71,7 @@ r"""审计读端在真 MySQL 8.4 上的读数（默认 skip）。
    **两发的计划都不手抄 SQL**：`_explain_real` 用 `before_cursor_execute` 抓住读端自己发出的那条
    语句再 `explain` 它——手抄的句子量到的是抄的那句话，改 `reads.py` 不会让抄写版变红。
    两发变异复验过牙齿：M1（轨迹读删掉租户谓词）红在 `Using where` 那一格，且**红在行级断言之前**；
-   M2 同时红两发（R7a 的 filesort 与 R3 的「同一秒内 id 序即页序」）。
+   M2 同时红两发（R7a 的 filesort 与 R3 的「id 序即页序」那一格翻页）。
 
 **本文件的破坏范围**：只在指定库上跑 `alembic upgrade head`（不 downgrade；指到的库若已在 head
 这一句就是空转），删除范围**只有自己的两枚租户**（990_118 / 990_119）。占用判据**必须排除本文件**：
@@ -748,10 +750,15 @@ def test_the_action_filter_folds_case_but_not_trailing_spaces(book: SessionBook)
 # ------------------------------------------------------------------- R3 时间
 
 
-def test_server_default_rows_collapse_onto_one_second_while_ids_climb(
+def test_server_default_rows_land_on_whole_seconds_while_ids_climb(
     book: SessionBook,
 ) -> None:
-    """三行连续写的 `created_at` **逐字相同**而 `id` 严格递增——排序键只能是 id。
+    """默认通路那三行的 `created_at` **每一行都是整秒**而 `id` 严格递增——排序键只能是 id。
+
+    （2026-12-24 改口：本发原先还钉「三行逐字相同的那一秒」，而那是拿墙上时钟当夹具——
+    它把 runner 快慢当成了被测性质，红过一次之后已降为申报，机制与读数见下面那段注释。
+    撑住「排序键只能是 id」的现在是**文件末那发显式同值写入**（并列在场）与**上面的翻页**
+    （`collected == sorted(ids, reverse=True)`），两格都不依赖钟。）
 
     为什么替身级出不来（要说准）：SQLite 的 `CURRENT_TIMESTAMP` 也是秒级，但那是一根
     TEXT 列的巧合，没有「列有 6 位」与「默认只给到秒」这两层可分。本发把两层**各量一次**：
@@ -781,8 +788,14 @@ def test_server_default_rows_collapse_onto_one_second_while_ids_climb(
     # 的读数，不是装饰。
     moments: list[datetime] = [row[1] for row in stamps if isinstance(row[1], datetime)]
     assert len(moments) == len(stamps), f"存储层没给出 datetime：{stamps}"
-    seconds = {m.strftime("%Y-%m-%d %H:%M:%S") for m in moments}
-    assert len(seconds) == 1, f"同批三行竟拿到了不同的秒：{seconds}"
+    # **「同批三行落在同一秒」不再是断言**（2026-12-24 runner 现量）：这一列走
+    # `server_default=now()` 而它不带 fsp，于是三次连续写只要跨过一次秒跳就交回两个不同的秒——
+    # 本批 PR 的真库档第一通正是这样红的（`1 failed, 173 passed, 1 skipped`，而**同一份 mysql 代码**
+    # 在 main 那一通是绿的：差的是秒边界落在写序之内还是之外）。这与本文件模块头 R3b 那句自陈
+    # （「钟面随跑的时刻漂，钉死它等于埋一发偶发红」）是同一个坑，只是这一格钉的不是钟面串
+    # 而是**秒边界**。真正承重的「并列」改由文件末那发**显式同值写入**造出来，与时钟无关；
+    # 而「按秒排会漏行」那一族的闸仍在——它的载体是下面 `collected == sorted(ids, reverse=True)`
+    # 那句（变异 M2 把排序键换成 `created_at.desc()` 时红的就是它，不是这一格）。
     # `str(datetime)` 在微秒为 0 时**不打** `.000000`，所以「整秒」只能按 `microsecond` 判；
     # 拿字符串后缀判会是一发恒红的假断言（本条第一版就是这么写的）。
     assert all(m.microsecond == 0 for m in moments), (
@@ -828,6 +841,31 @@ def test_server_default_rows_collapse_onto_one_second_while_ids_climb(
     assert kept.microsecond == _T_WITH_MICROSECONDS.microsecond, (
         f"列没留住 6 位（{kept!r}）——上面的整秒就该归因给存储而不是通路"
     )
+
+    # **并列那一格改由写入造，不再等时钟**（2026-12-24：上面那句「同批三行同秒」在 runner 上
+    # 偶发红之后，它承担的证据搬到这里）。同一枚整秒刻进两行，读回来逐位相同——这才撑起
+    # 「按 `created_at` 排无法定序、唯一的 tiebreak 是 `id`」，且它与时钟、与 runner 快慢无关。
+    # 位置仍排在翻页之后，理由与上面那发对照组相同。
+    tie_moment = _T_WITH_MICROSECONDS.replace(microsecond=0)
+    for tag in ("tie_low", "tie_high"):
+        wrote_tie = _attempt(
+            book,
+            "insert into audit_log (tenant_id, action, detail, created_at) "
+            "values (:t, :a, cast('{}' as json), :c)",
+            t=_TENANT,
+            a=tag,
+            c=tie_moment,
+        )
+        assert wrote_tie is None, f"并列对照组写入被拒：{wrote_tie}"
+    tied = _rows(
+        book.make(),
+        "select id, created_at from audit_log where tenant_id = :t "
+        "and action in ('tie_low', 'tie_high') order by id",
+        t=_TENANT,
+    )
+    assert len(tied) == 2, f"并列对照组少一行：{tied}"
+    assert tied[0][1] == tied[1][1], f"同值写入没并成同一时刻：{tied[0][1]!r} / {tied[1][1]!r}"
+    assert str(tied[0][0]) != str(tied[1][0]), f"并列两行的 id 顶替了彼此：{tied}"
 
 
 def test_the_server_clock_follows_the_session_time_zone_not_utc(book: SessionBook) -> None:
