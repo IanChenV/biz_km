@@ -80,14 +80,35 @@ jobs:
       # 而 runner 在美西。这一发把「拉不到 / 慢」这件事在**第一步**摊开，而不是让它长成
       # `uv sync` 里一次 30 分钟的超时。它 `continue-on-error`：预检本身失败不该红掉一条流水线，
       # 真判据是下面那发 `make sync`。
+      #
+      # 读数要覆盖**两种**坏法而不是「curl 非零」一种：镜像可能在 runner 上返回 403（2026-12-24
+      # 本机量到），这既不是超时也不是 DNS 失败，但同样会让 `uv sync` 拿不到包。**退码那一支必须
+      # 排在状态码之前**——curl 拿到 403 时退的是 0，所以旧写法「`|| echo warning`」只在连不上 /
+      # DNS 失败 / 超时时触发，坏状态码被打印出来却不被「说出」（在册那句判据偏移说的就是这一格）。
+      # 也不用 curl 的 fail 模式：它把 403 折进退码 22，于是两种坏法又并成一支，而本仓规矩 10
+      # 要的是「两种坏法各说一句」。
       - name: 镜像可达性预检（读数，不判成败）
         continue-on-error: true
         run: |
           url=$(grep -o 'https://mirrors\.aliyun\.com/pypi/[^"]*' uv.lock | head -1)
           echo "探针 URL: ${url:0:80}…"
-          curl -sS -o /dev/null -r 0-2047 --max-time 20 \
-            -w 'range GET http=%{http_code} bytes=%{size_download} time=%{time_total}s\n' "$url" \
-            || echo "::warning::镜像在 runner 上不可达——uv sync 会走默认源或直接失败，看下一发的读数"
+          rc=0
+          out=$(curl -sS -o /dev/null -r 0-2047 --max-time 20 \
+            -w 'range GET http=%{http_code} bytes=%{size_download} time=%{time_total}s\n' "${url}") \
+            || rc=$?
+          echo "${out}"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::warning::镜像在 runner 上不可达——uv sync 会走默认源或直接失败，看下一发的读数"
+          else
+            code=$(printf '%s' "${out}" | sed -n 's/.*http=\([0-9]\{3\}\).*/\1/p')
+            if [ -z "${code}" ]; then
+              echo "::warning::预检没从 curl 的答复里抠出三位状态码——这是判据自己失配，不等于镜像可用"
+            elif [ "${code}" = "200" ] || [ "${code}" = "206" ]; then
+              echo "镜像答复正常（http=${code}）"
+            else
+              echo "::warning::镜像答复了但状态码坏（http=${code}）——这一支说的是「答复了而源不可用」，与上一支那种连不上是两种坏法，各说一句"
+            fi
+          fi
 
       - name: 同步依赖（与本机同一条 make 目标）
         run: make sync

@@ -8512,3 +8512,124 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
    只有 `$?` 分得开。
 3. 本格自己的复扫（新增行 + 新用例件全文）用可靠扫法跑，三形状 **0 命中**，且**扫到 115 行**——
    「扫到了东西」这一格是 39-d 那条防退化判据的同一个道理，复扫也要配一发非空断言。
+
+## 格 40 · 给 `ci.yml` 上第一发结构闸并把预检的判据从退码换成状态码（2026-12-24，39-a + 39-b；代价是抓到我自己派单时给的前提是假的）
+
+树锚：`c384616`（格 39-d）之后含本格未提交改动。**本格与格 42 的先后是登记序**——CI 这两枚先交付，
+所以占了 40 而内容判据那格顺移到 42，别把格号当任务号读（本册序言那两条易读错的形状之一）。
+
+### §1 它承接什么
+
+格 37 §8 把三枚顺延登记在册（39-a 预检换判据、39-b `ci.yml` 的第一发本地闸读、39-c 散文 `# noqa`
+字面量闸）。本格做掉前两枚，**39-c 一枚没碰，原样欠着**。前两枚合批不是省事：39-b 的断言里有一发
+直接判 39-a 的改法（`precheck_issues`），分开提交就会长出一发「只对中间态绿」的闸。
+
+### §2 两枚必记自抓（都关于「我给自己的前提」）
+
+1. **我在派单里写的既有件在本树不存在**。我给子代理的前提是「`tests/test_ci_workflow.py` 今天已存在，
+   且已钉住标签名与 `on.pull_request` 无 `types`，别重复它」——现量：本树只有新建的
+   `tests/test_ci_workflow_shape.py`，而全 `tests/` 里 `pull_request` 除新件外零命中。那句话是**上一轮
+   压缩后的会话记忆**，不是量出来的。代价不是重复写一遍，而是**反向的**：若代理信了我，它会把那两发
+   当成「已有闸」而跳过，于是本格的承重两发根本不会存在。**处置**：派单里凡点名「盘上已有 X」，
+   X 必须附一条判据命令；不附就按「不存在」写。与规矩 24 那两条同族（命令在场不等于读数在场、
+   「未收口」类句子不得按会话记忆写），但这一格是它的前向形态——**「已存在」同样不许按记忆写**。
+2. **在册那条 grep 判据本身是死的**。（open|read_text|Path） 找 workflow 字样的那条形如
+   `grep -rn -E '(open|read_text|Path)\(...' tests/` 的判据，在**新旧两棵树上都退 1**：本件的读路径
+   经 `WORKFLOW` 常量解析，`read_text` 那一行里没有 `workflow` 也没有 `ci.yml` 字样。所以
+   「`ci.yml` 本体零闸读」这句在册的话**今天为真，但当时不是被那条 grep 证的**——它只能由「没有任何
+   用例去解析 run 体」这件事实本身证，而判据要换成**行为式**（把 workflow 改名看谁红 / 点名件名清单）。
+   登记在 handoff 的第八次改口段。
+
+### §3 39-b：断言按「哪种坏法今天没有任何东西会红」挑，不按「结构长什么样」挑
+
+没有断 `jobs == 四道门禁`，因为那种坏会在 runner 上红成一条明确的 make/Actions 错误——**会自己报案的
+形状不配占闸位**。占闸位的是五族全都不会报案的坏法，其中三族改坏了只会让流水线**更绿**：
+
+1. `on.pull_request` 一旦带上 `types:`（尤其 `[labeled]`），未打标签的 PR 整条不跑 → 四道门全绿变成
+   「零 run」，而状态页上看不出缺了东西。这正是 `ci.yml` 注释里**明写否掉**的裁决。
+2. 真库档的标签名打错一个字符 → 该 job 在 PR 上恒 `skipped`，而 **skipped 不是红**。
+3. `continue-on-error` 从预检挪到 `make lint`/`type`/`test`/`frontend-build` 任一步 → 门静默降级成读数。
+4. `gate-teeth` 摘掉 `needs: [backend]` → 红树上照样注入漂移，长出与本轮无关的假红。
+5. workflow 调的 `make <目标>` 被改名而没人回头改 ci.yml → 报错只在 remote。
+
+三枚取法坑全靠现场撞到：**顶层 `on:` 经 PyYAML 解出的键是布尔 `True`**（YAML 1.1 把 `on` 当布尔字面量），
+**`pull_request:` 这种只有键没有值的写法解出 `None` 而不是 `{}`**（判「没有 types」必须先 `or {}`），
+以及**折叠标量 `if: >-` 的续行必须与首行同缩进**（否则值里留着换行，而 yml 不炸、lint 不炸、肉眼也像对）。
+配一发防退化用例钉「取法仍对得上今天解析出的形状」：入口映射解成空 dict 或 `jobs` 解空时，本件其余各发
+全在空容器上断（正向蕴含恒真）——那是本仓「登记表退化成空判据」那一族的同形。
+
+`make <目标>` 的正向蕴含按**我给的裁决**只做正向：断「workflow 调到的每个目标都在 Makefile 里」，
+**不加反向**（不要求 Makefile 每个目标都被 CI 调用），也不动既有件。反向会把 `make bootstrap`、
+`make smoke-image`、`make web-dev` 这类本就不该进 CI 的目标全部判红。
+
+### §4 39-a：预检现在的判据是「先退码、再状态码」，两族坏法各说一句
+
+那一步的形状改成：`rc=0` → `out=$(curl …) || rc=$?` → 先判 `rc` 非零（保住在册那句「连不上」的原文）
+→ 否则从 `out` 里 `sed` 抠三位状态码 → 分「抠不出来」/`200|206`/ 其余三支。**刻意不用 `--fail`**：
+它把 403 折进退码 22，两种坏法又并成一支，正是这条坑的省事改法。状态码是**读数不是判定**那条口径不变，
+步仍带 `continue-on-error: true`（预检的定位是读数，不是第五道门）。
+
+本机四档对照（临时件起只回一种码的 server，不触网、不落仓内文件；解释器 `/bin/bash 3.2.57`）：
+
+| 档 | 步退码 | warning 句数 | 交回的话 |
+|---|---|---|---|
+| 新步 vs 只回 403 | 0 | 1 | 「镜像答复了但状态码坏（http=403）」——这一支说的是「答复了而源不可用」 |
+| 新步 vs 只回 206 | 0 | 0 | 「镜像答复正常（http=206）」 |
+| 新步 vs 无监听 | 0 | 1 | 在册那句逐字保住，`curl (7)` 原句在场 |
+| **旧步 vs 同一台 403** | 0 | **0** | 只有 `http=403` 那一行被打印，没有任何一句说它坏了 |
+
+第四行就是那格坑的入库证据，也是本件 `OLD_PRECHECK_RUN` 逐字抄进用例件的理由（作为构造输入喂判据）。
+**自抓一枚**：对照脚本末句印的是「监听端口已关：False」——那是我的检查写法不可靠（拿新建 socket 去
+`connect_ex` 判旧监听已关，本机回环上会被另一枚监听者接走），真实结论用
+`lsof -nP -iTCP:<三枚端口> -sTCP:LISTEN` → 0 行、`pgrep -fl <脚本名>` → 0 枚给出。同族处置：**「我写的
+检查返回 False」不等于「事实是 False」**，要换一条能自己报错的量法复核。
+
+### §5 读数（命令 / 不带 `--cov` / 范围 / 缓存态四件事按规矩 24 写全）
+
+- **RED 档是可复跑的，不是回忆**：不改仓库任何文件，把判据的读路径指到
+  `git show HEAD:.github/workflows/ci.yml` 落成的临时件，再逐个调用用例 →
+  **13 passed / 1 failed**，红恰在 `test_the_mirror_precheck_judges_status_code_and_not_only_exit_code`
+  （一条**无消息的 assert**）。同一份旧正文交给 `precheck_issues()` → 四条判红句逐条点名（没有
+  `|| rc=$?`、状态码白名单为空、没为「答复了而状态码坏」单说一句、只交出 1 句 warning）。
+  这一档兑现的是 格 39 §7 那条「钉 RED 时要把预期红位置写成可对照的一句话」——本格的红位置是跑出来的。
+- **GREEN**：`uv run pytest tests/test_ci_workflow_shape.py tests/test_shell_quote_shapes.py
+  tests/test_rules_index_sizes.py tests/test_rules_shard_coverage.py -q` → **29 passed / 0 warnings**
+  （四件合跑热缓存首跑 0.47s、落册后复跑 0.43s；`-p no:cacheprovider` 冷缓存 0.35s——
+  **秒数不是常数**这条在册口径本批又兑现一次，别拿它当回归信号）。**四件合跑不是凑数**：改 rules 必须跑两枚
+  rules 闸，而改 `ci.yml` 必须跑 shell 形状闸——它的文件集含 `.github/workflows/*.yml`，本批两枚闸
+  **叠在同一份文件上**（39-d 管串内反引号与裸 `$VAR`，39-b 管结构语义），合跑才证它们互不打架。
+- `uv run ruff check tests/test_ci_workflow_shape.py` → All checks passed；
+  `uv run ruff format --check tests/test_ci_workflow_shape.py` → 1 file already formatted。
+- `uv run mypy tests/test_ci_workflow_shape.py` → **恰 1 条 error**：`Library stubs not installed for "yaml"`。
+  同族既有件 `tests/test_compose_env.py` 交出的是**逐字同一条**（它也 import yaml），且 `make type` 只跑
+  `src`，所以 CI 看不见这条。**别读成「本件过了类型门」**，也别顺手改成本件专属豁免——要修的是给 dev 依赖
+  补 `types-PyYAML`，那是另一格的账。
+- **一格工具行为的现量**：把 `.github/workflows/ci.yml` 交给 `ruff check` **不会跳过非 Python 文件**，
+  而是按 Python 解析并吐 **459 条 `invalid-syntax`**（首条落在顶层 `on:` 那一格）。所以「把 yml 顺手加进
+  lint 目标」这个改法只会产出满屏假红；ci.yml 的真闸是本件（结构语义）加 39-d（shell 两形状），
+  `make lint` 的射程仍是 `.py`。
+
+- **又一枚自抓，且是这格自己的闸红给我看的**：追加 `environment-07.md` 那段后我**没有同批刷
+  `environment.md` 的索引自陈数**，`tests/test_rules_index_sizes.py` 当场红一发（索引写 6262 而实际
+  6727），红话直接点名片名与两个数。**这正是 格 37 给那枚数立闸的用意在本格上的兑现**——它红得比人
+  复核快，而「改片必改母桩」那条口径此前只活在 格 39 的提交信息里。
+
+### §6 规矩 25 的三形状复扫（按 格 39 §7 的可靠扫法）
+
+口径按 格 39 §7 的可靠扫法现取：本批**九件**（`ci.yml`、handoff、`evaluation.md` / `evaluation-03.md` /
+`environment.md` / `environment-07.md`、`CLAUDE.md`、`docs/progress.md`、本册）的新增行逐件
+`git diff --unified=0 | sed -n 's/^+\([^+]\)/\1/p'` 汇总，**并上新用例件全文 392 行**，合并 **568 行**；
+三条 `grep -Ec` 分开跑 → **0 / 0 / 0**，且非空断言成立（扫到 568 行）。
+`tests/test_shell_exit_codes.py` 等三件属同日 格 41 的批，不在本批口径内也不替它背书。
+§4 表里那三枚本机回环端口**不写进本册**——写进来就会撞上形状三自己声明要排除的那种 `host:port`
+（同族处置在 格 39 §4 已经为「不复举端口字面量」结过账）。
+
+### §7 未收口（本格自带）
+
+- **runner 那一档今天仍是零读数**。39-a 换的是判据载体，而真 runner 上那次时刻性 403 没在 Actions 上
+  重放过；本机四档不构成它的对证（规矩 24）。
+- 39-c（散文里 `# noqa` 字面量的闸）原样欠着。
+- **仍没闸兜的只剩「绿按 ref 各取各的」这一格**：取数纪律（run id 与 head sha 成对写）本体在
+  `rules/evaluation-03.md`，今天仍**只是口径不是门禁**，无 tests 载体。
+- 在册那句「`ci.yml` 本体零闸读」被本格收窄成两档（在场性与 shell 形状早有闸；结构语义此前零闸读），
+  改口正文在 `docs/handoff/2026-12-22-在册未收口项.md` 的第八次改口段，`CLAUDE.md` 的索引行同批改。

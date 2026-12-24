@@ -64,6 +64,10 @@ docstring 举的那个坏例子**空过**。新增一条 `.gitignore` 目录而�
 `ci.yml` 的 `integration-mysql.if` 首版按 `||` 对齐续行，经 PyYAML 解出的是含三枚换行的串——yml 不炸、
 lint 不炸、肉眼看也像对的。判据是把值真解出来打印一次（`换行数 == 0`），不是「文件能 parse」。
 Actions 的求值器能不能吃换行**未证**（`act` 不在依赖里），所以这条是避免一个未证风险，不是修一个已证 bug。
+**这条「解出来打印一次」从今天起不必靠人手动跑**（2026-12-24 格 40）：`tests/test_ci_workflow_shape.py`
+把 `folded_line_issues` 钉成常载体闸（值里含换行即红），同一件还钉 `on.pull_request` 无 `types`、
+标签名、`continue-on-error` 只许落在预检、`gate-teeth` 的 `needs`。所以本节剩下的「未证」只有一句——
+**runner 的求值器能不能吃换行**，本机没有任何量具能答它。
 另一格同族口径：`integration-mysql` 的第三入口走 **job 级 `if:` 加标签分支**，而不是给
 `on.pull_request` 加 `types: [labeled]`——后者按事件模型会让整份工作流在打标签那刻重跑，
 而需要的只是一枚 job 多一个入口。**这句写下时是推理，2026-12-23/24 已有读数**：标签先挂、
