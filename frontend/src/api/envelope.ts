@@ -14,10 +14,20 @@ export interface ErrorBody {
 }
 
 /**
- * 422 的逐字段原因。`field` 是 pydantic 的字段路径，`reason` 是 pydantic 的**整句 `msg`**
- * （`src/kb/core/errors.py` 的 `_validation_error` 取 `err["msg"]`，例如
+ * 422 的逐字段原因。
+ *
+ * `field` 是 pydantic 的 **loc 串**而不是字段名：`src/kb/core/errors.py` 的 `_validation_error`
+ * 写的是 `".".join(err["loc"])`，而 loc 首段是坐标所在那一档。所以按键取问题时**必须带前缀**：
+ * `query.page_size` / `path.request_id` / `body.name`，元素级是 `body.kb_ids.1`（父名接下标），
+ * 坏 JSON 是 `body.19`（那一格是字符偏移而不是字段名，理由 `JSON decode error`）。
+ * 2026-12-24 真 `create_app()` 逐档实测，判据 `docs/progress/tools/stub-verdicts/backend_shapes.py`。
+ * 裸名不是「宽松一点」而是**死键**——`features/kb/KbForm.vue` 与 `features/auth/LoginPage.vue`
+ * 都曾按裸名建键表，于是那两段服务端提示在两边都永不出现（替身当时同样写裸名，两侧一起绿）。
+ *
+ * `reason` 反过来是 pydantic 的**整句 `msg`**（取 `err["msg"]`，例如
  * 「Input should be greater than 0」），**不是短码**——全仓页面只把它原样画出来，
  * 不许按它分支：那是会随 pydantic 版本改写的英文句子，不是稳定标识。
+ * **一格方向相反**：`field` 必须逐字对齐（它是键），`reason` 谁分支谁就是在照替身自造值写生产代码。
  */
 export interface Problem {
   field: string;

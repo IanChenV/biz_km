@@ -97,7 +97,12 @@ const banner = computed<{ kind: 'error' | 'info' | 'warning'; text: string } | n
   return null;
 });
 
-/** 422 的逐字段原因挂在字段下方。后端不回显提交值，这里也不自己补一份。 */
+/**
+ * 422 的逐字段原因挂在字段下方。后端不回显提交值，这里也不自己补一份。
+ *
+ * 键是后端交回的 `problem.field` **原样**，也就是 pydantic 的 loc 串（`body.tenant` 那一族），
+ * 不做剥前缀的处理——剥前缀要在每一枚调用点上再拼一次，就成了「谁记得拼谁对」。
+ */
 const problemsByField = computed(() => {
   const table: Record<string, string[]> = {};
   for (const problem of submitError.value?.problems ?? []) {
@@ -108,8 +113,17 @@ const problemsByField = computed(() => {
   return table;
 });
 
+/**
+ * 参数写裸字段名（模板里 `fieldError('tenant')` 读起来问的是「这格字段」），前缀加在这里。
+ *
+ * 这不是风格选择：`core/errors.py` 的 `_validation_error` 写 `".".join(err["loc"])`，所以
+ * `POST /v1/auth/login` 交回的是 `body.tenant` / `body.username` / `body.password`（2026-12-24
+ * 真 `create_app()` 实测，判据 `docs/progress/tools/stub-verdicts/backend_shapes.py`）。本格之前
+ * 这里按裸名查，于是三行服务端提示在**生产与 DEV 两侧都是死分支**——DEV 也曾是死的，因为替身当时
+ * 同样写裸名：两侧一起错的键表不会自己报警。钉住它的是 `tests/test_frontend_stub_verdicts.py`。
+ */
 function fieldError(name: string): string | undefined {
-  const reasons = problemsByField.value[name];
+  const reasons = problemsByField.value[`body.${name}`];
   return reasons === undefined ? undefined : reasons.join('；');
 }
 

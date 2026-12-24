@@ -281,17 +281,89 @@ function jsonEnvelope(status: number, code: string, message: string, meta?: Meta
   });
 }
 
-function readWire(init: RequestInit): WireChatRequest | null {
+/**
+ * 体读得出三种**后端各有独立形状**的结果，所以这里分三档而不是一句 `null`：
+ *
+ * - `object` —— 正常那一支，交给 `wireIssues` 逐字段判。
+ * - `scalar` —— 解得开但**不是对象**（`7` / `"x"` / `[1,2]` / `null` 四种实测同形）：后端逐格交
+ *   `Field required`，**连有默认值的三格也算**（机制：FastAPI 在逐字段循环里 `body.get(...)` 抛
+ *   `AttributeError` 就按该格记一条 missing，`null` 也走这一支）。数组落这里而不是 `object`——
+ *   前一版把 `[1,2]` 当成对象放过，于是替身只报 `body.question` 而真后端报四格。
+ * - `broken` —— **压根解不开**：后端交的是 `body.<字符偏移>` + `JSON decode error`，
+ *   与上面两档都不同形（偏移不是字段名）。取法见 `decodeOffset`。
+ *
+ * - `empty` —— **压根没有体**（空串，或 `undefined` / `Blob` 这类页面发不出的形状）：后端只交
+ *   `body.question` 一枚，因为只有它没有 Python 侧默认值（体缺席时不进那个 `AttributeError` 支路，
+ *   另三格的默认值照常生效）。**它与 `scalar` 差三行，不能并**——并了就是替身演严。
+ *   这一档在页面上没有生产者（`sse/chatStream.ts` 恒发 `JSON.stringify`），留着是因为它一秒就能
+ *   被手发改出来，而「演严」在 DEV 读起来与「后端也这么判」逐字同形。
+ */
+type WireRead =
+  | { readonly kind: 'object'; readonly wire: WireChatRequest }
+  | { readonly kind: 'scalar' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'broken'; readonly offset: number };
+
+function readWire(init: RequestInit): WireRead {
   const raw = init.body;
-  if (typeof raw !== 'string') {
-    return null;
+  if (typeof raw !== 'string' || raw === '') {
+    return { kind: 'empty' };
   }
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null ? (parsed as WireChatRequest) : null;
-  } catch {
-    return null;
+    parsed = JSON.parse(raw);
+  } catch (error: unknown) {
+    return { kind: 'broken', offset: decodeOffset(error, raw) };
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { kind: 'scalar' };
+  }
+  return { kind: 'object', wire: parsed as WireChatRequest };
+}
+
+/**
+ * 坏 JSON 的偏移：**能取到就取，取不到退成串尾**。
+ *
+ * V8 的 `SyntaxError.message` 带「… at position N」（实测 `{oops` → 1、
+ * `{"question": "x" , ,}` → 19，与后端那一格逐字同值），而 JavaScriptCore（Safari）那句里没有
+ * 位置，于是退成 `raw.length`（实测后端对 `{"question": ` 与 `[1,` 交的就是串尾长度 13 / 3）。
+ * **所以这一格的后缀不承重**：两侧只在「它是 `body.` 开头的一格」上同形，页面也只按前缀认它。
+ */
+function decodeOffset(error: unknown, raw: string): number {
+  const message = error instanceof Error ? error.message : '';
+  const match = /at position (\d+)/.exec(message);
+  return match === null ? raw.length : Number(match[1]);
+}
+
+/**
+ * 体不在对象档时交回的那几行，全部来自实测（2026-12-24 真 `create_app()`，逐格
+ * `body.question` / `body.session_id` / `body.kb_ids` / `body.mode`）。
+ *
+ * `scalar` 档**连有默认值的三格也算 `Field required`**，`empty` 档只算 `question` 一枚——两档差三行
+ * 的机制写在 `readWire` 的文件头。写成一张表而不是循环，是因为「哪几格算必填」在替身这一侧没有
+ * 可推导的来源（后端签名里的 Python 默认值读不到），抄成循环就是把它推给下一个读者再猜一次。
+ */
+const SCALAR_BODY_PROBLEMS: readonly Problem[] = [
+  problemEntry('body.question', 'Field required'),
+  problemEntry('body.session_id', 'Field required'),
+  problemEntry('body.kb_ids', 'Field required'),
+  problemEntry('body.mode', 'Field required'),
+];
+
+const EMPTY_BODY_PROBLEMS: readonly Problem[] = [problemEntry('body.question', 'Field required')];
+
+/**
+ * 三档非对象体各自的问题；`object` 档不回东西（交给 `wireIssues` 逐字段判）。
+ *
+ * 交回的是**新数组**而不是那两张共享常量：`Meta.problems` 今天钉的是可变的 `Problem[]`
+ * （`api/envelope.ts`，2026-12-24 第一次跑前端构建量到的——直接把常量表递进去在类型层就过不去）。
+ * 按 `readonly` 收窄 `Meta` 会一路顶到 `api/client.ts` 的 `ApiError`，那是另一格的裁决，不在这里顺带。
+ */
+function bodyProblems(read: WireRead): Problem[] {
+  if (read.kind === 'broken') {
+    return [problemEntry(`body.${read.offset}`, 'JSON decode error')];
+  }
+  return [...(read.kind === 'scalar' ? SCALAR_BODY_PROBLEMS : EMPTY_BODY_PROBLEMS)];
 }
 
 /** 一枚 id 的严格形状：与 `api/fields.py:RequestId`（`gt=0` + `strict=True`）同判据。 */
@@ -306,6 +378,21 @@ function idIssue(value: unknown): string | null {
 }
 
 /**
+ * 拼出 pydantic 那句枚举理由：它是由成员值拼出来的，不是固定句子（实测两档时为
+ * `Input should be 'fixed' or 'agent'`，三档会是 `'a', 'b' or 'c'`）。
+ *
+ * 为什么不在调用点抄字面：抄死就多一枚**没人对拍的第二真值源**——第三档 mode 进来时这一句会
+ * 静默说错话，而它说错话的形状与说对时逐字同形（都是一行英文）。值域只有一枚来源
+ * `api/enums.ts:CHAT_MODES`（它与后端枚举的对拍在 `tests/test_frontend_contract.py`）。
+ */
+function pydanticEnumReason(values: readonly string[]): string {
+  const quoted = values.map((item) => `'${item}'`);
+  const last = quoted[quoted.length - 1] ?? '';
+  const head = quoted.slice(0, -1).join(', ');
+  return `Input should be ${head === '' ? last : `${head} or ${last}`}`;
+}
+
+/**
  * 逐字段原因。三处刻意的形状：
  *
  * - **`question=" "`（只有空白）替身也不挡**：后端 `min_length=1` 今天挡不住它，替身加一道
@@ -313,7 +400,9 @@ function idIssue(value: unknown): string | null {
  *   这一格未收口）。替身不许比后端严格，正如不许比后端宽松。
  * - **上界 `BIGINT_SIGNED_MAX` 不演**：它要的是「替身里再抄一枚大整数常量」，而那枚常量同样没闸读。
  * - **`reason` 是给人看的英文整句**，页面只原样画它、不按它分支（`rules/web.md` 第 3 格）。
- *   下面这几串是我按 pydantic v2 的措辞写的，**没有任何闸对拍过**，改后端话术不会让这里红。
+ *   下面这几串 2026-12-24 逐格对过真后端读数（八档：缺格、非串、上下界、非整数、`gt=0`、非数组、
+ *   枚举，判据同 `bodyProblems` 那一段）——但**对过不等于有闸**：那句话的现量与口径写在
+ *   `queryShape.ts` 文件头最后一条（短码族与整句族并存的代价也在那里），这里不复述第二份。
  */
 function wireIssues(wire: WireChatRequest): Problem[] {
   const problems: Problem[] = [];
@@ -354,9 +443,10 @@ function wireIssues(wire: WireChatRequest): Problem[] {
   }
 
   // 显式 `null` 也是 422 而不是「读成缺省」——后端那条理由（可空写法会让越界值被读成没传）在这里同守。
+  // 理由那一句**按值域拼**而不是抄字面，见 `pydanticEnumReason`。
   const mode = wire.mode;
   if (mode !== undefined && !isKnown(CHAT_MODES, mode)) {
-    problems.push(problemEntry('body.mode', 'Input should be a valid enumeration value'));
+    problems.push(problemEntry('body.mode', pydanticEnumReason(CHAT_MODES)));
   }
 
   return problems;
@@ -396,13 +486,16 @@ export const devStreamFetch: DevStreamFetch = async (path: string, init: Request
     throw new Error(`流式替身只登记在 ${STREAM_PATH} 上，却收到了 ${path}`);
   }
 
-  const wire = readWire(init);
+  const read = readWire(init);
+  const wire = read.kind === 'object' ? read.wire : null;
   if (wire === null) {
+    // 三档体形状各自交回自己那一组 `problems`，**不再是一枚裸 `body`**——后端在这条端点上没有
+    // 那个生产者（逐格读数 2026-12-24，判据 `docs/progress/tools/stub-verdicts/backend_shapes.py`）。
     return jsonEnvelope(
       422,
       'validation_failed',
       '提交的内容未通过校验',
-      problemsMeta([problemEntry('body', 'Input should be a valid JSON object')]),
+      problemsMeta(bodyProblems(read)),
     );
   }
   const problems = wireIssues(wire);

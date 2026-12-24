@@ -10,6 +10,9 @@
 // 取钟禁令）。所以应答表可以拆（`mcpResponses.ts` / `envelopes.ts` 就是这么来的）而覆盖不减；
 // 反过来，谁把扫描改回单文件，就是在给拆出去的每一份模块脱闸。
 //
+// **查询串上的整数坐标不住在本文件**：每枚端点的区间表在 `queryParams.ts`，读它的机制在
+// `queryShape.ts`。本文件只做判定（哪一支）与状态推进，区间是抄件而抄件要有主。
+//
 // 未命中的路径回 `null`（放行到真 fetch）并登记进 `devModeState.gaps`：
 // 「哪几条通路没有替身」必须是可读出来的，否则它会在下一次被读成「页面写坏了」。
 //
@@ -19,16 +22,28 @@
 // 小节名见 `docs/api.md` 的同名章节。
 
 import type { DevRequest, DevResponse, DevSeam } from '../api/client';
+import { KB_STATUSES, PRINCIPAL_TYPES } from '../api/enums';
+import type { KbStatus } from '../api/enums';
 import { declareDevGap } from '../shared/devMode';
+import { respondAudit } from './auditResponses';
+import { bodyShape } from './bodyShape';
 import { fail, invalid, ok } from './envelopes';
 import { respondMcp } from './mcpResponses';
+import { lastId } from './pageCursor';
+import type { Problem } from './queryShape';
+import { readInts } from './queryShape';
+import {
+  DOCUMENTS_LIST_PARAMS,
+  KB_LIST_PARAMS,
+  QA_MESSAGE_PARAMS,
+  QA_SESSION_PARAMS,
+  ROSTER_PARAMS,
+} from './queryParams';
 import { respondQaTrace } from './traceResponses';
 import {
   aclListBody,
   aclGrantRow,
   ascPageMeta,
-  auditListBody,
-  auditRow,
   deleteBody,
   departmentListBody,
   departmentRow,
@@ -59,7 +74,6 @@ import {
 import {
   DEV_WHOAMI,
   SEED_TIME_NEW,
-  WORLD_AUDIT_ENTRIES,
   WORLD_DEPARTMENTS,
   WORLD_QA_MESSAGES,
   WORLD_QA_SESSIONS,
@@ -75,28 +89,43 @@ import {
  *
  * 抄件与真值的对拍由 `tests/test_frontend_stub_limits.py` 承担：登记表按
  * `(文件, 常量名)` 双向钉住后端那一枚现值，于是**后端改了就红、这里多写一枚没登记的也红、
- * 夹取处与长度判定处写裸数字还是红**（裸字面量不可能是登记表的一行，所以判据三先逼出名字）。
- * 判据只比数字与来源，**不判「替身该不该夹取 `page_size`」**——那一格仍与后端不同形
- * （后端越界回 422 不夹取），在册在 `.claude/rules/web.md`「上限一类数字要按「谁抄」分三档」。
+ * 长度判定处写裸数字还是红**（裸字面量不可能是登记表的一行，所以判据三先逼出名字）。
+ *
+ * **本文件剩下的这些枚全是「串上界」**——列宽那一族，用在 `createKb` / `updateKb` 上
+ * （审计那两枚随 `respondAudit` 一起搬进 `auditResponses.ts`，对拍行同批改了路径）。
+ * 查询串上的整数区间（页大小与游标）不住在这里，住在 `queryParams.ts`，
+ * 因为那一族还要第二道闸：数字相等不等于「这一处调用配的是这一枚端点」，判据点名在
+ * 那份文件的模块头。
  *
  * **别把这些数引出 `dev/` 之外**，页面一律不读它们：上界一类数字在界面侧的正确形状是
  * 「照实发出去，让服务端说 422」。
  */
 const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
 
-/** 四组读端各有一套页大小，**同名不同源**：改一处只该断它自己那一行。 */
-const DOCUMENTS_PAGE_SIZE_DEFAULT = 20;
-const DOCUMENTS_PAGE_SIZE_MAX = 100;
-const KB_PAGE_SIZE_DEFAULT = 100;
-const KB_PAGE_SIZE_MAX = 500;
-const ROSTER_PAGE_SIZE_DEFAULT = 100;
-const ROSTER_PAGE_SIZE_MAX = 500;
-const QA_PAGE_SIZE_DEFAULT = 100;
-const QA_PAGE_SIZE_MAX = 500;
-
-/** 建库那一支的两条串上界，真值都在 `db/models/content.py` 的列宽上。 */
+/** 建库与改库那两枚串上界加一条描述上界，真值都在 `db/models/content.py` 的列宽上。 */
 const KB_NAME_MAX = 200;
 const KB_SLUG_MAX = 128;
+const KB_DESCRIPTION_MAX = 1000;
+/**
+ * 登录三格的上界。后端那一侧是 `api/auth.py` 里三枚 `Body(min_length=1, max_length=…)`
+ * ——**不是**一枚 pydantic 模型，所以每格的 loc 仍是 `body.<名>` 而顺序是签名序。
+ * 三个上界各有独立来源（租户标识与用户名是列宽，口令那枚是请求体止损而不是口令策略），
+ * 故登记表里是三行而不是一枚 64 复用两次。下界不立常数：三格都是 `min_length=1`，而
+ * `tests/test_frontend_stub_limits.py` 的判据三只扫夹取表达式与 `.length` 与裸数字的比较
+ * 两形状，spec 里的 `min: 1` 落在它射程外——那一格靠后端签名同读，不靠闸。
+ */
+const LOGIN_TENANT_MAX = 64;
+const LOGIN_USERNAME_MAX = 64;
+const LOGIN_PASSWORD_MAX = 512;
+/**
+ * 授权理由的上界，真值在 `db/models/acl.py:GRANT_REASON_MAX_LENGTH`。本仓另有几处也是 255
+ * （`db/models/audit.py` 的 UA 列宽、`db/models/auth.py` 的哈希列宽），**同值而不同源**，
+ * 所以这一枚在登记表里单独一行，不与它们抽成一枚共用常数（口径见
+ * `tests/test_frontend_stub_limits.py` 模块头「同值的数一律按源分行」）。
+ * 后端在 `api/acl.py` 的 `reason` 上写的是 `Body(min_length=1, max_length=GRANT_REASON_MAX_LENGTH)`
+ * ——本格之前替身只判「有没有这格」，于是 256 字的理由在 DEV 写进世界而真服务端 422。
+ */
+const GRANT_REASON_MAX = 255;
 /** 受理层写下的常量，不是从库里读回来的状态（`docs/api.md`「POST /v1/documents」字段表）。 */
 const ACCEPTED_VERSION_STATUS = 'parsing';
 /** 替身令牌。与 `bypass.ts` 装进去的那一枚必须是同一个串，否则界面会演「本机与服务端不匹配」。 */
@@ -105,46 +134,16 @@ const DEV_CSRF_TOKEN = 'dev-csrf-token-not-a-secret';
 const DEV_DEDUP_SHA256 = 'dev00000000000000000000000000000000000000000000000000000000000dedup';
 
 /**
- * 审计两枚读端的四个边界，**是抄的第二份**：页大小两枚的真值在 `src/kb/api/audit.py`，
- * 过滤器那枚串长在 `src/kb/db/models/audit.py`（`ACTION_MAX_LENGTH`），路径坐标那一枚在
- * `src/kb/services/agent/context.py`（`REQUEST_ID_MAX_CHARS`）——**两枚 64 同数不同源**，
- * 一次改列宽只该断它自己那一行，所以不许抽成一枚。对外读数在 `docs/api.md`
- * 的「GET /v1/audit」两节。
- *
- * 抄它只为让替身**不比后端宽松**（见 `respondAudit` 第一条）。这几枚数字自 2026-12-24 起
- * 由 `tests/test_frontend_stub_limits.py` 读，后端改了这里会红而不是静默变旧。
+ * **只服务 multipart 表单那一枚 `kb_id`**——查询串上的整数坐标一律走 `readInts`，不再从这里取。
+ * 表单那枚不进同一张表是因为它的载体是 `FormData` 而不是 `request.query`，且后端给它的是
+ * `Form(gt=0, le=…)` 而非 `Query(...)`；把它塞进整数坐标表会让「谁在拍查询串」这句话失准。
  */
-const AUDIT_PAGE_SIZE_DEFAULT = 100;
-const AUDIT_PAGE_SIZE_MAX = 500;
-const AUDIT_FILTER_MAX = 64;
-const AUDIT_REQUEST_ID_MAX = 64;
-
-function num(value: unknown, fallback: number): number {
-  const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
 function intOrNull(value: unknown): number | null {
   if (value === undefined || value === null || value === '') {
     return null;
   }
   const parsed = Number(value);
   return Number.isInteger(parsed) ? parsed : null;
-}
-
-/**
- * 取末元素的游标坐标：空页 ⇒ null，**非空页 ⇒ 本页末项（末页也给数）**。
- *
- * 后半句是 2026-12-18 现量补的：本文件三处升序调用点原先写的是 `hasMore ? lastId(...) : null`，
- * 把末页的游标抹成 null——那与后端（`documents/reads.py`、`knowledge_bases/reads.py`、
- * `qanswer/reads.py` 逐字同形）和 `docs/api.md` 的三张 `meta` 表**逐字相反**。后果不是崩而是演不出：
- * 契约说「照游标再发一发拿到的是空页」，替身却说「没有游标」，于是界面里那段「按 `has_more` 停、
- * 按游标续」的写法在 DEV 下永远只走得到「游标恰好也是 null」那一支，而真服务端那一支是
- * 「游标有数但 `has_more` 为假」——恰好整页的末页。现在四处调用一律不带条件。
- */
-function lastId<Row>(rows: readonly Row[], idOf: (row: Row) => number): number | null {
-  const last = rows[rows.length - 1];
-  return last === undefined ? null : idOf(last);
 }
 
 function bodyOf(request: DevRequest): Record<string, unknown> {
@@ -233,11 +232,12 @@ function respondKnowledgeBases(method: string, path: string, request: DevRequest
 
 function listKbs(request: DevRequest): DevResponse {
   // 升序 `after_id`（与文档列表的降序逐字相反）。
-  const pageSize = Math.max(
-    1,
-    Math.min(num(request.query?.page_size, KB_PAGE_SIZE_DEFAULT), KB_PAGE_SIZE_MAX),
-  );
-  const afterId = intOrNull(request.query?.after_id) ?? 0;
+  const read = readInts(request.query ?? {}, KB_LIST_PARAMS);
+  if (read.issues.length > 0) {
+    return invalid([...read.issues]);
+  }
+  const pageSize = read.required('page_size');
+  const afterId = read.value('after_id') ?? 0;
   const sorted = world.kbs
     .filter((row) => row.knowledge_base_id > afterId)
     .sort((a, b) => a.knowledge_base_id - b.knowledge_base_id);
@@ -251,14 +251,39 @@ function listKbs(request: DevRequest): DevResponse {
 
 function createKb(request: DevRequest): DevResponse {
   const body = bodyOf(request);
-  const name = String(body.name ?? '').trim();
-  if (name === '' || name.length > KB_NAME_MAX) {
-    return invalid([problemEntry('name', name === '' ? 'missing' : 'too_long')]);
+  // 三格按签名序 `[name, slug, description]` 一次判完再交回（`bodyShape` 的两条实测依据）。
+  const shape = bodyShape(body, [
+    ['name', { kind: 'string', min: 1, max: KB_NAME_MAX }],
+    // 后两格各有默认值（`slug` 由 name 派生、`description` 落 null），所以缺席不报。
+    ['slug', { kind: 'string', hasDefault: true, allowNull: true, max: KB_SLUG_MAX }],
+    ['description', { kind: 'string', hasDefault: true, allowNull: true, max: KB_DESCRIPTION_MAX }],
+  ]);
+  if (shape.length > 0) {
+    return invalid(shape);
   }
+  const name = String(body.name).trim();
+  if (name === '') {
+    // 全空白名（长度够、trim 后空）在后端走的是**不带 meta 的服务层形状**：实测
+    // `{"name":"   "}` ⇒ 422 且零 `problems`。这里仍报 problems 是为了让界面那一格在 DEV
+    // 看得见——与下面 `slug` 同族，登记为**演形差**（field 名同、码不同族，见 `web-02.md` 第 3 格）。
+    return invalid([problemEntry('body.name', 'blank_after_trim')]);
+  }
+  // **缺席与显式 `null` 两档都要认**：都走「留空 ⇒ 由 name 派生」。只认 `null` 会让缺席那一档
+  // 落到 `String(undefined)` 得到串 `"undefined"`，而它恰好**过**下面那条正则（全小写字母），
+  // 于是「没填标识」会建成一枚标识就叫 `undefined` 的库。本格把 `createKb` 重写成一趟
+  // `bodyShape` 时一度写成只认 `null`，是 `stub_verdicts.mjs` 那通读数把它暴露出来的
+  // （`{}` 交回 `[body.slug, body.description]` 两格而两侧后端都不交）——修法不是把那两格
+  // 的期望抄成实际值，而是补上 `hasDefault` 这一档，见上面的声明形状注释。
   const givenSlug = body.slug === undefined || body.slug === null ? '' : String(body.slug).trim();
   if (givenSlug !== '' && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(givenSlug)) {
-    return invalid([problemEntry('slug', 'pattern')]);
+    // 已知一格**形状**不同形（field 名同、码不同族）：真服务端对 `slug` 的字符集判定住在**服务层**，
+    // 那一档出的是具体那一句话而**不带 `meta`**（`docs/api.md`「POST /v1/knowledge-bases」的
+    // `validation_failed` 行），pydantic 侧只判「非串 / 超 128 字 / 缺格」。替身在此报 422 + problems
+    // 是为了让界面那段「标识不合规」的提示在 DEV 看得见——登记为**演严**，不是对齐。
+    return invalid([problemEntry('body.slug', 'pattern')]);
   }
+  // 判定次序照后端：**body 校验先于任何库读**，所以「描述超长 + 标识已被占用」在后端是 422 不是
+  // 409——这一条由上面那一趟 `bodyShape` 兜住（它排在 slug 冲突之前），不再单列一格描述的长度判定。
   const slug = givenSlug === '' ? deriveSlug(name) : givenSlug;
   const hit = world.kbs.find((row) => row.slug === slug);
   if (hit !== undefined) {
@@ -282,16 +307,31 @@ function createKb(request: DevRequest): DevResponse {
 function updateKb(kbId: number, request: DevRequest): DevResponse {
   const body = bodyOf(request);
   // 三格全必填：少一格真后端是 422，替身跟着报 422，才挡得住「界面忘了带 description」这种写法。
-  if (typeof body.name !== 'string' || !('description' in body) || typeof body.status !== 'string') {
-    return invalid([problemEntry('body', 'missing_required')]);
+  // 签名序 `[name, description, status]` 与「一次交回全部」都是实测（见 `bodyShape` 的文件头），
+  // 所以这里**没有**「先判在场、再判长度、再判值域」的三段早退——那会把三条压成一条。
+  // `description` 的 `null` 合法而 `status` 的 `null` 不合法，两档都是量出来的不是推的。
+  const shape = bodyShape(body, [
+    ['name', { kind: 'string', min: 1, max: KB_NAME_MAX }],
+    ['description', { kind: 'string', allowNull: true, max: KB_DESCRIPTION_MAX }],
+    // `status` 是**枚举形状**的 pydantic 字段：实测 `'nope'`、`7`、`null` 三档都是 422 `body.status`
+    // 且从不到服务层，而替身原先只判「是不是串」——那是**演宽**，一次拼错的状态在 DEV 会走成 200。
+    // 值域只有一枚来源 `api/enums.ts:KB_STATUSES`（它与后端枚举由 `tests/test_frontend_contract.py`
+    // 对拍），这里不再抄第二份名单。
+    ['status', { kind: 'enum', values: KB_STATUSES }],
+  ]);
+  if (shape.length > 0) {
+    return invalid(shape);
   }
+  // 形状判定全排在库读之前——「描述超长 + 库不存在」在后端是 422 不是 404。
+  const name = String(body.name).trim();
+  const description = body.description === null ? null : String(body.description);
+  // 这枚断言不是「也许对」：上面那一趟 `bodyShape` 的枚举档是走到这里的唯一出口（值域只有一枚来源
+  // `KB_STATUSES`），所以不在此重写一次 `find`——重写就是第二个真值来源，且它坏了会静默。
+  const status = body.status as KbStatus;
   const row = world.kbs.find((item) => item.knowledge_base_id === kbId);
   if (row === undefined) {
     return fail(404, 'not_found', '知识库不存在');
   }
-  const name = body.name.trim();
-  const description = body.description === null ? null : String(body.description);
-  const status = body.status;
   if (row.name === name && row.description === description && row.status === status) {
     return ok(kbWriteBody('unchanged', row));
   }
@@ -324,12 +364,13 @@ function respondDocuments(method: string, path: string, request: DevRequest): De
 }
 
 function listDocs(request: DevRequest): DevResponse {
-  const pageSize = Math.max(
-    1,
-    Math.min(num(request.query?.page_size, DOCUMENTS_PAGE_SIZE_DEFAULT), DOCUMENTS_PAGE_SIZE_MAX),
-  );
-  const kbId = intOrNull(request.query?.kb_id);
-  const beforeId = intOrNull(request.query?.before_id);
+  const read = readInts(request.query ?? {}, DOCUMENTS_LIST_PARAMS);
+  if (read.issues.length > 0) {
+    return invalid([...read.issues]);
+  }
+  const pageSize = read.required('page_size');
+  const kbId = read.value('kb_id');
+  const beforeId = read.value('before_id');
   const pool = world.documents
     .filter((doc) => !world.deletedDocumentIds.has(doc.document_id))
     // 跨租户与不存在同回空页（不可枚举），所以这里也不区分「库不存在」。
@@ -346,17 +387,29 @@ function listDocs(request: DevRequest): DevResponse {
 }
 
 function uploadDoc(request: DevRequest): DevResponse {
-  const form = request.form;
-  if (form === undefined) {
-    return fail(422, 'validation_failed', '请求体不是 multipart');
-  }
+  // 体不是 multipart（`request.form` 缺席）在后端**也是** 422 + `meta.problems`，交回的是
+  // `body.file` 与 `body.kb_id` 两枚 `Field required`（2026-12-24 实测，判据
+  // `docs/progress/tools/stub-verdicts/backend_shapes.py`）。原先这里回的是「不带 meta 的一句话」
+  // ——那是 `docs/api.md`「POST /v1/documents」里 **400 `http_error`** 那一档的形状（multipart
+  // 部件超限，由 starlette 抛），把它用在形状校验失败上等于把两档码混成一条（规矩 10）。
+  const form = request.form ?? new FormData();
   const kbId = intOrNull(form.get('kb_id'));
   const file = form.get('file');
-  if (kbId === null || kbId <= 0) {
-    return invalid([problemEntry('kb_id', 'not_a_positive_integer')]);
-  }
-  if (!(file instanceof File)) {
-    return invalid([problemEntry('file', 'missing')]);
+  // 两枚一起收集、按后端声明序（`file` 在 `kb_id` 之前）：早退写法会把第二枚藏掉。
+  // 「先攒一批再判长度」交不回别的东西，所以两枚条件各自钉成别名常量——`vue-tsc` 认这种
+  // 别名收窄（2026-12-24 格 49 首跑前端构建量到：写成 push 进数组再 `shape.length > 0` 时，
+  // 下面的 `file.size` 全族报「possibly null / 不在 FormDataEntryValue 上」）。
+  const missingFile = !(file instanceof File);
+  const badKbId = kbId === null || kbId <= 0;
+  if (missingFile || badKbId) {
+    const shape: Problem[] = [];
+    if (missingFile) {
+      shape.push(problemEntry('body.file', 'missing'));
+    }
+    if (badKbId) {
+      shape.push(problemEntry('body.kb_id', 'not_a_positive_integer'));
+    }
+    return invalid(shape);
   }
   const kb = world.kbs.find((row) => row.knowledge_base_id === kbId);
   if (kb === undefined) {
@@ -457,6 +510,15 @@ function respondAcl(method: string, path: string, request: DevRequest): DevRespo
   const single = /^\/v1\/documents\/(\d+)\/acl\/(\d+)$/.exec(path);
   if (collection !== null) {
     const docId = Number(collection[1]);
+    // **形状先判、存在性后判**，但只对写侧：后端在文档不存在时对空体仍回 422（2026-12-24 实测），
+    // 于是「404」说的是「这条读得到」而不是「这个 id 存在」。读侧反过来——GET 的 404 先走，
+    // 因为它没有体可判。原先这一支把 404 排在最前，替身因此演不出那枚预言机纪律。
+    if (method === 'POST') {
+      const shape = grantShape(request);
+      if (shape.length > 0) {
+        return invalid(shape);
+      }
+    }
     if (world.deletedDocumentIds.has(docId) || !world.documents.some((doc) => doc.document_id === docId)) {
       return fail(404, 'not_found', '文档不存在');
     }
@@ -480,14 +542,33 @@ function respondAcl(method: string, path: string, request: DevRequest): DevRespo
   return null;
 }
 
+/**
+ * 加授权那一跳的三格形状，**逐格交回**并带 loc 全名（`body.principal_type` …）。
+ *
+ * 签名序 `principal_type` → `principal_id` → `reason`。三条实测形状决定了这里的写法（判据
+ * `docs/progress/tools/stub-verdicts/backend_shapes.py`）：**非对象体交三枚 `Field required`**
+ * 而不是单独一枚 `body`；三格**同时**坏时交回的是三条而不是一条；`principal_type` 是字面量联合，
+ * 于是 `null` / `5` / `'nope'` 三档都在 pydantic 期就 422 `body.principal_type`。替身原先只判
+ * 「是不是空串」，所以 `'user '`（带尾空格）这类脏值在 DEV 会写进世界而真服务端 422——那是**演宽**。
+ * 值域只有一枚来源 `api/enums.ts:PRINCIPAL_TYPES`（与后端枚举由 `tests/test_frontend_contract.py` 对拍）。
+ */
+function grantShape(request: DevRequest): Problem[] {
+  return bodyShape(bodyOf(request), [
+    ['principal_type', { kind: 'enum', values: PRINCIPAL_TYPES }],
+    // 后端在各档里**怎么用**这枚 id 不在这一跳的射程里，这里只挡形状那一档：`Body(gt=0, strict=True)`
+    // ⇒ 布尔与数字串都拒（`typeof` 那一判已经挡住），0 与负数由下面的 `min` 挡。
+    ['principal_id', { kind: 'int', min: 1 }],
+    // `reason` **不是可空格**：实测 `null` 交 `body.reason | Input should be a valid string`。
+    // 前一版写 `allowNull: true` 是把它当成 `description` 那一族了（那是 200），方向是演宽。
+    ['reason', { kind: 'string', min: 1, max: GRANT_REASON_MAX }],
+  ]);
+}
+
 function addGrant(docId: number, request: DevRequest): DevResponse {
   const body = bodyOf(request);
-  const type = String(body.principal_type ?? '');
-  const ref = String(body.principal_id ?? '');
-  if (type === '' || ref === '' || body.reason === undefined) {
-    // 三格全必填，且**请求体里没有操作人字段**——那一格只从身份来。
-    return invalid([problemEntry('body', 'missing_required')]);
-  }
+  const type = String(body.principal_type);
+  const ref = String(body.principal_id);
+  // 三格的形状与值域已由 `grantShape` 判过（调用点在 `respondAcl` 里排在 404 之前）。
   const exists = world.grants.find((row) => row.document_id === docId && row.principal_type === type);
   if (exists !== undefined) {
     return ok(grantWriteBody('already', exists.grant_id, null));
@@ -498,7 +579,10 @@ function addGrant(docId: number, request: DevRequest): DevResponse {
     principal_type: type,
     // `everyone` 的 ref 是占位符 `*`，不是 id——它是这一族唯一的非数字 principal_ref。
     principal_ref: type === 'everyone' ? '*' : ref,
-    reason: body.reason === null ? null : String(body.reason),
+    // 到这里 `reason` 必然是一枚 1..255 字的串（`grantShape` 判过），所以不再兜 null。
+    // 库那一侧仍可空（`db/models/acl.py` 的列是 `String(255)` 可空），那是**读端**的形状，
+    // 与本跳的写端判据不同一件事——种子世界 `world.ts` 里就留着一行 `reason: null`。
+    reason: String(body.reason),
   };
   world.grants = [...world.grants, grant];
   return ok(grantWriteBody('created', grant.grant_id, 4200 + grant.grant_id));
@@ -516,17 +600,24 @@ function revokeGrant(grantId: number): DevResponse {
 }
 
 function respondRoster(method: string, path: string, request: DevRequest): DevResponse | null {
-  if (method !== 'GET') {
+  // **路径先认，坐标后判**——次序反了会让这一支替后面每一支 handler 回答 422：本仓的分派表是
+  // first-match，而 `readInts` 只看 query 不看路径。2026-12-24 用
+  // `docs/progress/tools/stub-verdicts/stub_verdicts.mjs` 真跑替身缝量到，那一格是
+  // `GET /v1/audit?page_size=0&action=`：拿到的是名册表判出的 `[page_size]` 一条，
+  // 而审计那一支的两条（`page_size` + `action`）根本没被执行。未覆盖的 GET 同理会被打回 422
+  // 而不是放行到真 fetch。末段 `return null` 因此是走不到的防守支，留着是为了让分派表可读。
+  if (method !== 'GET' || (path !== '/v1/users' && path !== '/v1/departments')) {
     return null;
   }
   // 这两枚此前抄的是 50/200，而 `src/kb/api/roster.py` 声明的是 100/500——
   // `tests/test_frontend_stub_limits.py` 立闸当天量到的第一发漂移：默认值不一致会让
   // 「不填 page_size」在 DEV 拿到 50 行、真后端拿到 100 行，而两边都是绿的。
-  const pageSize = Math.max(
-    1,
-    Math.min(num(request.query?.page_size, ROSTER_PAGE_SIZE_DEFAULT), ROSTER_PAGE_SIZE_MAX),
-  );
-  const afterId = intOrNull(request.query?.after_id) ?? 0;
+  const read = readInts(request.query ?? {}, ROSTER_PARAMS);
+  if (read.issues.length > 0) {
+    return invalid([...read.issues]);
+  }
+  const pageSize = read.required('page_size');
+  const afterId = read.value('after_id') ?? 0;
   // 名册本轮**只有读端**（界面侧没有写通路，后端也没有部门改写/删除端点），
   // 所以这里直接投影常量而不是可变世界——可变的那一份会暗示「这里能改」，而那正是本轮没有的事。
   if (path === '/v1/users') {
@@ -564,12 +655,15 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
   if (method !== 'GET') {
     return null;
   }
-  const pageSize = Math.max(
-    1,
-    Math.min(num(request.query?.page_size, QA_PAGE_SIZE_DEFAULT), QA_PAGE_SIZE_MAX),
-  );
+  // 两枚端点各自一张表：`page_size` 同值，但第二枚坐标一枚是 `before_id`（下界 1）、
+  // 一枚是 `after_ordinal`（下界 0），共用一张表就会把 0 那格演成 422。
   if (path === '/v1/qa-sessions') {
-    const beforeId = intOrNull(request.query?.before_id);
+    const read = readInts(request.query ?? {}, QA_SESSION_PARAMS);
+    if (read.issues.length > 0) {
+      return invalid([...read.issues]);
+    }
+    const pageSize = read.required('page_size');
+    const beforeId = read.value('before_id');
     const pool = WORLD_QA_SESSIONS.filter(
       (row) => beforeId === null || row.session_id < beforeId,
     ).sort((a, b) => b.session_id - a.session_id);
@@ -582,15 +676,21 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
   const messages = /^\/v1\/qa-sessions\/(\d+)\/messages$/.exec(path);
   if (messages !== null) {
     const sessionId = Number(messages[1]);
+    // 判定次序照真服务端：**坐标先判，存在性后判**——pydantic 在端点函数被调用之前就把 query 筛完，
+    // 所以「一个不存在的会话 + `page_size=0`」在真后端是 422 而不是 404。反过来写会让页面把 404
+    // 当成这一格的结论，而它到了真服务端拿到的是校验失败。
+    // 下界是 0 而不是 1：`ordinal` 从 0 起，`after_ordinal=0` 是一个合法游标位。
+    // 这里若把 `min` 写成 1，就演不出「第二页从序号 0 之后续」那一支。
+    const read = readInts(request.query ?? {}, QA_MESSAGE_PARAMS);
+    if (read.issues.length > 0) {
+      return invalid([...read.issues]);
+    }
     // 不存在 / 跨租户 / 别人的 / 无主 四种事实同句 404，替身也不区分（区分就是在演一台存在性预言机）。
     if (!WORLD_QA_SESSIONS.some((row) => row.session_id === sessionId)) {
       return fail(404, 'not_found', '会话不存在');
     }
-    // 下界是 0 而不是 1：`ordinal` 从 0 起，`after_ordinal=0` 是一个合法游标位。
-    // 这里若写成 `intOrNull(...) ?? null` 再 `> 0`，就演不出「第二页从序号 0 之后续」那一支。
-    const afterOrdinal = request.query?.after_ordinal === undefined
-      ? null
-      : intOrNull(request.query?.after_ordinal);
+    const pageSize = read.required('page_size');
+    const afterOrdinal = read.value('after_ordinal');
     const pool = WORLD_QA_MESSAGES.filter((row) => row.session_id === sessionId)
       .filter((row) => afterOrdinal === null || row.ordinal > afterOrdinal)
       .sort((a, b) => a.ordinal - b.ordinal);
@@ -603,133 +703,33 @@ function respondQaHistory(method: string, path: string, request: DevRequest): De
   return null;
 }
 
-/**
- * 审计账两枚读端。**只读**：这张表只追加，后端本轮交付的就是两枚 GET，替身不演写。
- *
- * 三处与既有 handler 不同形，都是被契约逼出来的：
- *
- * 1. **越界回 422 而不是夹取**。上面几支写的是 `Math.max(1, Math.min(size, 上界))`——那是替身
- *    比后端宽松，正是本文件头注要避免的形状（哪几支还在夹取由
- *    `tests/test_frontend_stub_limits.py` 的登记表点名，新写一支会当场红）。
- *    审计的 `page_size` 上界在真服务端是 422
- *    （`docs/api.md` 的失败表），夹取会让页面写出一段真服务端拒绝的代码而 DEV 全绿。
- * 2. **空串与省略是两种输入**：省略 ⇒ 不过滤，空串 ⇒ 422。所以判定按 `undefined` 而不是按假值，
- *    顺手 `if (action)` 就会把「一条漏填的下拉框」演成「筛出了全部」——那正是后端分开两档的理由。
- * 3. **轨迹那一枚没有 404**：空轨迹恒 200 + `[]`（三种成因在库里不可区分，报 404 等于让界面
- *    说一句假话）。替身若在此处补一发 404，页面那段「不许暗示 id 无效」的文案就永远走不到。
- * 4. **下面那些 `reason` 是自造短码，不是后端那句话**：真服务端 422 的 `problems[].reason`
- *    取的是 pydantic 的整句 `msg`（`core/errors.py` 的 `_validation_error`），而本文件既有 handler
- *    一律写短码（`missing` / `too_long` / `pattern`）。这里**沿用既有写法**以免一支与另一支分叉，
- *    代价点名在 `docs/progress/p8-round2.md`「格 5-B」第 4 节与 `.claude/rules/web.md`
- *    「契约里挑出来的、界面最容易写歪的九格」第 3 格：页面只把它原样画出来，
- *    **谁按 `reason` 分支就是照着替身的自造值写真后端代码**。
- *
- * 两枚端点**方向相反**（列表 DESC 吃 `before_id`，轨迹 ASC 吃 `after_id`），与问答历史同一族理由，
- * 所以分两支而不抽通用分页器。串坐标不做长度早退之外的一切归一化：**前导空白按原值匹配**，
- * 于是 `/v1/audit/requests/%20req-0f2c8a` 在真服务端是 200 空页，这里也是。
- */
-function respondAudit(method: string, path: string, request: DevRequest): DevResponse | null {
-  if (method !== 'GET') {
-    return null;
-  }
-  const query = request.query ?? {};
-  const rawSize = query['page_size'];
-  const size = rawSize === undefined ? AUDIT_PAGE_SIZE_DEFAULT : num(rawSize, 0);
-  if (!Number.isInteger(size) || size < 1 || size > AUDIT_PAGE_SIZE_MAX) {
-    return invalid([problemEntry('page_size', 'out_of_range')]);
-  }
-
-  if (path === '/v1/audit') {
-    const rawCursor = query['before_id'];
-    let beforeId: number | null = null;
-    if (rawCursor !== undefined && rawCursor !== null) {
-      const parsed = intOrNull(rawCursor);
-      if (parsed === null || parsed < 1) {
-        return invalid([problemEntry('before_id', 'not_a_positive_integer')]);
-      }
-      beforeId = parsed;
-    }
-    const actor = query['actor_id'];
-    let actorId: number | null = null;
-    if (actor !== undefined && actor !== null) {
-      const parsed = intOrNull(actor);
-      if (parsed === null || parsed < 1) {
-        return invalid([problemEntry('actor_id', 'not_a_positive_integer')]);
-      }
-      actorId = parsed;
-    }
-    // 等值过滤的三个串：**空串是 422，未知值是 200 空页**，两档都不折进「没填」。
-    const action = query['action'];
-    if (action !== undefined && !usableFilter(String(action))) {
-      return invalid([problemEntry('action', filterIssue(String(action)))]);
-    }
-    const targetType = query['target_type'];
-    if (targetType !== undefined && !usableFilter(String(targetType))) {
-      return invalid([problemEntry('target_type', filterIssue(String(targetType)))]);
-    }
-    const pool = WORLD_AUDIT_ENTRIES.filter(
-      (row) => beforeId === null || row.audit_id < beforeId,
-    )
-      .filter((row) => action === undefined || row.action === String(action))
-      .filter((row) => targetType === undefined || row.target_type === String(targetType))
-      .filter((row) => actorId === null || row.actor_id === actorId)
-      .sort((a, b) => b.audit_id - a.audit_id);
-    const page = pool.slice(0, size);
-    return ok(
-      auditListBody(page.map(auditRow)),
-      descPageMeta(pool.length > size, lastId(page, (row) => row.audit_id)),
-    );
-  }
-
-  const trail = /^\/v1\/audit\/requests\/([^/?#]+)$/.exec(path);
-  if (trail !== null) {
-    // `?? ''` 不是补一个假值：捕获组在这条正则下不可能缺席（`+` 要求至少一格），
-    // 但 `noUncheckedIndexedAccess` 不看正则——空串走的是下面「压根没给坐标」那一支，正是 422。
-    const requestId = decodeURIComponent(trail[1] ?? '');
-    // 上界与「至少一个非空白字符」都住在 `api/audit.py` 的 `pattern`；这里只挡「压根没给坐标」。
-    if (requestId.trim() === '' || requestId.length > AUDIT_REQUEST_ID_MAX) {
-      return invalid([problemEntry('request_id', requestId.trim() === '' ? 'blank' : 'too_long')]);
-    }
-    const rawCursor = query['after_id'];
-    let afterId: number | null = null;
-    if (rawCursor !== undefined && rawCursor !== null) {
-      const parsed = intOrNull(rawCursor);
-      if (parsed === null || parsed < 1) {
-        return invalid([problemEntry('after_id', 'not_a_positive_integer')]);
-      }
-      afterId = parsed;
-    }
-    const pool = WORLD_AUDIT_ENTRIES.filter((row) => row.request_id === requestId)
-      .filter((row) => afterId === null || row.audit_id > afterId)
-      .sort((a, b) => a.audit_id - b.audit_id);
-    const page = pool.slice(0, size);
-    return ok(
-      auditListBody(page.map(auditRow)),
-      ascPageMeta(pool.length > size, lastId(page, (row) => row.audit_id)),
-    );
-  }
-  return null;
-}
-
-/** 一枚过滤器串合不合法：非空且不超列宽。空串**不是**「不过滤」（后端刻意分开这两档）。 */
-function usableFilter(raw: string): boolean {
-  return raw !== '' && raw.length <= AUDIT_FILTER_MAX;
-}
-
-function filterIssue(raw: string): string {
-  return raw === '' ? 'blank' : 'too_long';
-}
-
 function respondMisc(method: string, path: string, _request: DevRequest): DevResponse | null {
   if (path === '/v1/whoami' && method === 'GET') {
     return ok(whoamiBody(DEV_WHOAMI));
   }
   if (path === '/v1/auth/login' && method === 'POST') {
     const body = bodyOf(_request);
+    // 形状先判、再看那两格填了什么。次序与后端同一条（`api/auth.py` 登录函数头那句
+    // 「形状 → 限流 → scrypt」），2026-12-24 真 `create_app()` 实测：空对象交回三格各一条
+    // `body.*`，全空白串交 401（`min_length=1` 不吃 strip，所以空白串过形状、倒在凭据上）。
+    // 本格之前这里只有 401 一支，于是 `LoginPage.vue` 那三行字段级提示**在 DEV 永远走不到**
+    // ——而它在生产上能走到，两侧一起绿的那枚死键表正是本格要抓的形状（判据同
+    // `docs/progress/tools/stub-verdicts/backend_shapes.py`）。
+    const shape = bodyShape(body, [
+      ['tenant', { kind: 'string', min: 1, max: LOGIN_TENANT_MAX }],
+      ['username', { kind: 'string', min: 1, max: LOGIN_USERNAME_MAX }],
+      ['password', { kind: 'string', min: 1, max: LOGIN_PASSWORD_MAX }],
+    ]);
+    if (shape.length > 0) {
+      return invalid(shape);
+    }
     if (String(body.username ?? '').trim() === '' || String(body.password ?? '').trim() === '') {
       // 留在原页报错、不跳登录页——这条分派是按**码**做的，替身要能把它演出来。
       return fail(401, 'invalid_credentials', '用户名或口令不正确');
     }
+    // **一格在册的演宽**：后端在此还要按 `tenant` 找那一行（找不到是 401 `tenant_absent`，
+    // 与口令错同句），而替身不看租户是谁——它只有一枚 DEV_WHOAMI，喂着登录、外壳、审计三面。
+    // 补这一支要把替身世界装进租户概念，那已不是「判定形状」而是「身份世界」，另册处理。
     return ok(loginBody('2026-12-18T09:00:00', DEV_CSRF_TOKEN));
   }
   if (path === '/v1/auth/logout' && method === 'POST') {
