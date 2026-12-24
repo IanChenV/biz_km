@@ -8997,7 +8997,8 @@ docstring 明确写着「文件缺失是失败而不是 skip」——所以它�
   这一通的外壳是裸 `make`，不包 `echo`，所以通知里的退码就是目标的退码（与 §4 追加那一枚对照）。
   **验收那句「`make test` 在容器内跑一遍并把读数进台账」到此兑现**：命令是同一枚 `PYTEST_ARGS`，
   树是镜像自带的 `src`，日志里 skip 话术逐条在场（`addopts` 自带 `-ra`）。
-  比宿主同规模慢约 **2.2 倍**（335~397s → 856s），且**全程零联网**（§6 的 `docker stats` 现量）。
+  倍率见上一条那个区间（同一棵树上两通自己就差 123 秒，故这里不复举单一倍数），且**全程零联网**
+  （§6 的 `docker stats` 现量）。
   **两通的 passed 数差 1 是假象**：首通那枚 failed 在修完后转 pass，`7359+1 = 7360`，
   而 34 skipped 两通相同——**别拿这两枚数当「修好前后没有回归」的证据**，它们是同一条改动的两面。
 
@@ -9025,3 +9026,22 @@ docstring 明确写着「文件缺失是失败而不是 skip」——所以它�
   工作树守卫拒写。按规矩 24「不进 git 的目录锚不住 SHA」，本格只登记指针不回写。
 - 12-23 那枚 PAT 的 revoke 与 `gh auth logout`（格 45 已列，本格不新增）；轮换后的新口令仍只住在
   作业目录，**该目录随作业删除而清理**——要长期使用请自己抄走。
+
+**§8 落册后同日：四门在 PR #22 的**首通**就齐绿，而这一通是堆叠形状（base 不是 main）**
+
+按取数纪律成对记（run id + head sha + event，缺任一枚下一位就无法复跑到同一批内容）：
+
+- run `51580940692`，`event=pull_request`，`attempt 1`，head sha `ebcdb1d57db8c9d5f926e551d3d6bb4bd1f864c1`，
+  URL `https://github.com/IanChenV/biz_km/actions/runs/51580940692`。逐 job：**backend 6m51s**、
+  **frontend 19s**、**gate-teeth 1m15s**、**integration 2m50s**，四门全 `pass`，run 终态 `completed/success`。
+- **这条边界第四次现量，且换了一个新形状**：此前「先打标签再开 PR ⇒ 首通带真库档」只在
+  base = `main` 的 PR 上量过；本次 base 是 `worktree-task1-credential-rotation`——
+  另一条**开着的 PR 的头分支**（#19）。所以结论是「真库档入场只看标签在场与否，**与 base 是不是
+  主干无关**」，而不是「堆叠 PR 也能蹭到主干门禁」。补打仍不产生新 run（旧边界不变）。
+- **四门绿与 §5 那枚容器档读数不许互相顶替**（规矩 10）：`ci.yml` 里没有任何 docker 构建目标——
+  `test-image` / `smoke-image` / `run-image-ready` 三枚都还要 docker daemon，故都不在 CI。
+  所以「CI 全绿」这句**不覆盖**镜像档，反之「容器内 7360 passed」也**不构成** CI 会自己守着。
+- **堆叠的固有形状，点名一次**：`worktree-task1-credential-rotation` 同时是 #19 的 head 与 #22 的 base，
+  故往它推任何提交都会改变 #22 的 diff 与 run。本格不动它。
+- **本节自身就是那条「锚不 amend」口径的又一次兑现**：这些读数写在 §8，落在 `ebcdb1d` **之后**的
+  那一通提交里；那一通的 synchronize run 会重新跑四门，而本节只锚 `51580940692` 那一通。
