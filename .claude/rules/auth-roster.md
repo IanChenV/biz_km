@@ -35,7 +35,7 @@ paths:
   → 裁定是「拒登 + 撤销现役会话」，后半句的实现位置被挪了，这一句必须写明否则后来人会以为它在跑 / Cookie 五格属性里两格不可关 / `kb_session` 出现多次一律 422，且判据只有一份 / 库里只有摘要 / `UserSession` 不带 `SoftDeleteMixin`
 - `auth-roster-03.md`（5208 字节，命中 `tests/test_app.py`, `src/kb/api/deps.py`, `src/kb/core/errors.py`，另 4 枚见片内）
   → 用户名大小写折叠：那条唯一键在 MySQL 上不分大小写，两侧 `func.lower()` 是必需的。 / 零新提交点、零新行锁，且这两条各自有机器钉 / 登出的 CSRF 次序是一处「两处独立机制」，不是一个顺序 bug / 加一枚错误码的连带，与「加一枚端点的连带」是两条轴，别并进同一张清单。 / `_CALLS` 那两发的夹具接函数而不是字面 raw token
-- `auth-roster-04.md`（5509 字节，命中 `tests/test_app.py`, `src/kb/api/auth.py`, `tests/test_api_docs.py`，另 4 枚见片内）
+- `auth-roster-04.md`（8684 字节，命中 `tests/test_app.py`, `src/kb/api/auth.py`, `tests/test_api_docs.py`，另 8 枚见片内）
   → 配置面三项的形状各有理由，且 / 本步新引入一条量具限制 / 仍未收口 / 未验（范围，不是遗漏） / 限流落在登录面（2026-12-22 P8 第三轮 任务 5：`core/rate_limit.py` + `api/auth.py` 那一跳 + `main.py` 的把手）
 - `auth-roster-05.md`（5810 字节，命中 `src/kb/main.py`, `tests/test_app.py`, `src/kb/api/auth.py`，另 4 枚见片内）
   → 位置是承重的：次序 422 形状 → 429 限流 → 401 scrypt。 / 机制不住 `llm/`，且这一点由 AST 锚钉，不靠人记。 / 键的归一化住在调用方，机制层的键是字节精确的。 / 它是进程把手，不是注入缝 / 留痕不许静默，也不许回显提交值。 / `retry_after_seconds` 不进响应体，也没有 `Retry-After` 头。
