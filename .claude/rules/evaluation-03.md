@@ -44,6 +44,19 @@ paths:
   （加 `types: [labeled]` 会让 backend / frontend / gate-teeth 全重跑，为一档而重跑三道不值）。
   所以要真跑那一档只有三条路：等 main 推送、`gh workflow run ci.yml --ref <分支>` 手动 dispatch、
   或合并。**别为了「让 CI 跑一下」去改那个 `types`**——那笔账在 workflow 注释里已经结过。
+  **同族第四格（2026-12-24 格 40 §9 现量，载体是 PR #20）**：**把 draft PR 转成 ready 也不触发**。
+  上面那三条路的语境是「已经有一次 PR 触发、但它跳过了某一档」，而 `ready_for_review` **不在**默认
+  `types` 集合（`opened` / `synchronize` / `reopened`）里，所以转 ready 交出的是**结构性零 run
+  而不是延迟**——补跑仍只有那三条路，第二条是唯一不等合并的那条。**别改用 `types` 绕开**：
+  加 `ready_for_review` 等于每次有人点 Ready 就烧一整通四门（含真库档那枚容器），是一笔独立裁决。
+  **而 dispatch 那一通交出的 check-run 不挂 PR**（同族另一格，载体不同）：同一枚 sha 上
+  `gh pr checks <n>` **退 1** 并回「no checks reported on the branch」，而
+  `commits/<sha>/check-runs` 交出四枚 `completed` 且各自带回 run 链接——这是「同一句查询在两根
+  管子上两个答案」那族的**第四枚载体**（前三枚：rowcount、跨管子的串比较、对象存储的「无异常」）。
+  后果不是难看而是**误诊方向**：拿 `gh pr checks` 当「CI 响没响」的判据，在 dispatch 档恒读成
+  「没响」，于是把一通已交出红灯的运行读成基建没动，下一步就去改代码或再 dispatch 一通。
+  要窄读只有按 sha 取 check-runs，或按 run 列 jobs——**别按 run 的总色取**（那一通是 failure，
+  而红只在真库档一枚 job 上，另外三门绿）。
   **同族第三格（2026-12-24 格 37 §8 现量，PR #8 的 run `51503575423`）**：**镜像预检判的是 curl
   退码而不是 HTTP 状态码，于是 403 被打印出来却不被「说出」**。那一步带着 `continue-on-error: true`，
   而其 `curl -sS -w '%{http_code}'` 在拿到 403 响应时**退 0**（本机现量：起一枚只回 403 的

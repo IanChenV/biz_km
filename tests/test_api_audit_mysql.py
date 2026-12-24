@@ -34,8 +34,12 @@ r"""审计读端在真 MySQL 8.4 上的读数（默认 skip）。
    **而「同批三行落在同一秒」不是这一族的断言**（2026-12-24 runner 现量：它是偶发红的来源，
    并列改由文件末那发显式同值写入造）——「整秒」是通路性质，「同秒」只是时序运气，两句不互顶。
    更要紧的是 `now()` 取的是**会话时区**——把一条连接的 `time_zone` 拨到 `+08:00` 再插一行，
-   它与另一条默认连接落的行**相差整 8 小时**（R3b 钉的是那枚差值与「默认档等于 SYSTEM=UTC」，
-   **不钉钟面串**：钟面随跑的时刻漂，钉死它等于埋一发偶发红），
+   它与另一条默认连接落的行**相差整 8 小时**（**2026-12-24 改口**：R3b 原来钉的是「差恰为整 8
+   小时」，而两行的时刻来自**两句独立的写**、列又只有秒精度，跨一枚墙上秒就交回 8h+1s——
+   真库档首红正是它（run `51560833138` / job `159355424576`）。现在钉四格：默认档等于 UTC
+   的**前提**、同一句里两种时钟恰差 8 小时的**精度**、两行差落在**量出来的墙上秒区间**内且方向固定、
+   读端逐字等于库侧裸值。所以「不钉钟面串」那条禁令在本文件里第二次被兑现，
+   而这次漏网的形状是「钉钟面的**差**」——差也一样会漂），
    而读端把两者混排进同一张列表、界面按 naive UTC 渲染。**本机不偏是容器 `system_time_zone=UTC`
    的运气，不是我方的设置**：全仓零处设 `time_zone`（判据
    `grep -rn "time_zone" src/kb/core/db_sync.py` 现量 0），`db_sync.py` 只在连接期设锁超时那一类。
@@ -869,7 +873,7 @@ def test_server_default_rows_land_on_whole_seconds_while_ids_climb(
 
 
 def test_the_server_clock_follows_the_session_time_zone_not_utc(book: SessionBook) -> None:
-    """把一条连接的 `time_zone` 拨到 +08:00，它落的 `created_at` 就比另一条早/晚整 8 小时。
+    """把一条连接的 `time_zone` 拨到 +08:00，它落的 `created_at` 就比另一条晚整 8 小时。
 
     为什么替身级出不来：SQLite 的 `CURRENT_TIMESTAMP` 永远是 UTC，压根没有会话时区这个概念。
     这一发要说的不是「本机偏了」——本机 `@@system_time_zone` 现量 `UTC`，
@@ -882,8 +886,37 @@ def test_the_server_clock_follows_the_session_time_zone_not_utc(book: SessionBoo
 
     前置读数一并钉住：默认那条连接的 `@@session.time_zone` 是 `SYSTEM`——
     也就是说它跟着服务器配置走，而不是被我方钉成 UTC。
+
+    **断言形状（2026-12-24 改口，同族第二例）**：原本两格都是「两次取数之差恰为整 8 小时」，
+    而列是秒精度 DATETIME（`now()` 无 fsp），于是两句写之间跨一枚墙上秒就交回 8h+1s——
+    真库档首红正是这一格（run `51560833138` / job `159355424576`，差 28801 秒）。
+    现在的形状是四格，各自钉一件**互不顶替**的事（规矩 10）：
+    ① **前提格**：默认连接的 `now()` 与 `utc_timestamp()` 在同一条语句里逐字相等，
+    也就是这台主机是 UTC——原来那句 `@@session.time_zone = SYSTEM` 只说「跟服务器走」，
+    而没说服务器是什么；
+    ② **精度格**：拨过时区那条连接在同一事务里 `now()` 减 `utc_timestamp()` **恰为**整 8 小时——
+    偏移本身的精确性由这一格承担，所以下一格的界不是钝尺；
+    ③ **两行差**落在 `[8h, 8h + 量出来的墙上秒区间]` 且**方向固定**（原式取 `abs()` 连方向都不判）；
+    ④ **读端逐字等于库侧裸值**（取代原来那发「读端差仍为 8 小时」，与钟无关且更强）。
+    同一份文件的 R3a 在格 35 已因同样的形状改过一次口，禁令原文在
+    `.claude/rules/http-entry-26.md`「「同一批写入落在同一秒」不许当断言，那是拿墙上时钟当夹具」那条。
     """
     world = _seed(book)
+    # 前置读数补一格：默认那条连接的 `now()` 与 `utc_timestamp()` 在同一条语句里**逐字相等**，
+    # 也就是这台主机的系统时区就是 UTC。原句只钉了 `@@session.time_zone = SYSTEM`——那说的是
+    # 「跟服务器配置走」，**不等于服务器配置是 UTC**（2026-12-23 量过一例「compose 的时区旗标
+    # 根本没生效」，同族）。下面那发的界依赖这一格：换一台 `system_time_zone=+08:00` 的机器，
+    # 两行会**同向**偏移而差成 0 小时，那既不是回归也不是通过，是界失效——所以先红在这里。
+    base_clocks = _rows(book.make(), "select now(), utc_timestamp()")[0]
+    assert base_clocks[0] == base_clocks[1], (
+        f"默认连接的语句时钟不是 UTC（{base_clocks[0]} vs {base_clocks[1]}）："
+        "本发的两行差以此为前提，先去读容器的时区旗标，别改这里的界"
+    )
+
+    # 夹住两句话的墙上秒（`utc_timestamp(6)` 两侧都是 UTC，跨连接可比）：下面那发的容差由它推出来，
+    # 不是我拍的一枚常数。刻意取在 `_write` **之前**，因为要界住的是「第一行写入的时刻」。
+    wall_before = _stored(book, "select utc_timestamp(6)")
+    assert isinstance(wall_before, datetime)
     utc = _write(book, world, request_id="req-tz-utc")
 
     shifted = book.make()
@@ -896,6 +929,21 @@ def test_the_server_clock_follows_the_session_time_zone_not_utc(book: SessionBoo
         ),
         {"t": _TENANT, "a": world.auditor_id, "r": "req-tz-shift"},
     )
+    # 偏移本身的**精确性**锚在语句级：同一句 SELECT 里 `now()` 与 `utc_timestamp()` 取的是
+    # **同一条语句的时间戳**（`now()` 是语句级常量），于是这一格没有「两次取数」的余地，
+    # 差必须**恰为**整 {_OFFSET_HOURS} 小时。少了这一格，下面那个带容差的界就是钝尺——
+    # 按规矩 10，容差不许顶替精度（偏移错一小时与跨一枚墙上秒是两件事）。
+    # **必须取在 commit 之前**：本档的引擎是 `NullPool`（`mysql_race_support.py` 那句
+    # 「一个 Session 一条物理连接」），commit 一落地连接就关，再读是**新会话**且
+    # `time_zone` 已复位成 `SYSTEM` —— 那样这一格会恒差 0 小时而红在错误的地方。
+    clocks = _rows(shifted, "select now(), utc_timestamp()")[0]
+    assert isinstance(clocks[0], datetime) and isinstance(clocks[1], datetime)
+    assert clocks[0] - clocks[1] == timedelta(hours=_OFFSET_HOURS), (
+        f"同一条语句里两种时钟的差不是整 {_OFFSET_HOURS} 小时：{clocks[0]} vs {clocks[1]}"
+    )
+    # 墙上秒的后界与那一行同事务取（`now()` 是语句级常量，同事务内它只会 ≥ 写入那一刻）
+    wall_after = _read(shifted, "select utc_timestamp(6)")
+    assert isinstance(wall_after, datetime)
     shifted.commit()
 
     shifted_id = int(
@@ -912,16 +960,37 @@ def test_the_server_clock_follows_the_session_time_zone_not_utc(book: SessionBoo
     utc_stamp = _stored(book, "select created_at from audit_log where id = :i", i=utc)
     assert isinstance(shifted_stamp, datetime)
     assert isinstance(utc_stamp, datetime)
-    assert abs(shifted_stamp - utc_stamp) == timedelta(hours=_OFFSET_HOURS), (
-        f"同一列两种时钟的差不是 {_OFFSET_HOURS} 小时：{shifted_stamp} vs {utc_stamp}"
+    # 两行的差是**两次取数**的差，而列只有秒精度（`now()` 无 fsp ⇒ 每行都整秒）：
+    # 两句 insert 之间跨过一枚墙上秒，差就成 8h+1s。**这一格不是推测，是真库档首红的原样读数**
+    # （2026-12-24 run `51560833138` / job `159355424576`：`2026-12-24 18:00:29` vs `10:00:28`，
+    # 差 28801 秒而断言要 28800）。同族第二例——格 35 已经把「等时钟」那一格在**同一份文件**里
+    # 改过一次口（禁令在 `rules/http-entry-26.md`「「同一批写入落在同一秒」不许当断言」那条），
+    # 本发是它剩下的那一格。
+    #
+    # 界由**量出来的墙上秒**推，不拍常数：两行的真实时刻都落在 `[wall_before, wall_after]` 内
+    # （前者取在第一句写之前、后者取在第二句写的同一事务里），而截断到秒最多各吃掉 1 秒，
+    # 于是 `delta - 8h` 只可能落在 `[0, 那个区间长度向上取整]`。
+    # **方向也钉住**（原式取 `abs()`，连「拨过时区的连接落得更晚」都不判）：负值意味着偏移没生效或
+    # 两行被读反，那与「跨了一枚秒」是两件事，不许互相顶替（规矩 10）。
+    delta = shifted_stamp - utc_stamp - timedelta(hours=_OFFSET_HOURS)
+    straddle_bound = timedelta(seconds=int((wall_after - wall_before).total_seconds()) + 1)
+    assert timedelta(0) <= delta <= straddle_bound, (
+        f"同一列两种时钟的差不在 [{_OFFSET_HOURS} 小时, {_OFFSET_HOURS} 小时 +"
+        f" {straddle_bound.total_seconds():.0f}s] 内：{shifted_stamp} vs {utc_stamp}"
+        f"（两次取数的墙上秒区间 {wall_before} → {wall_after}）"
     )
 
     # 读端把两种时钟混排进同一页，且**逐字**交出库里那个裸值（不换算、不补时区标记）。
     # 这一格才是「换一台机器会怎样」的落点：偏掉的不是某个写点，而是整张表的读数。
+    # 断「与库侧逐字相同」而不是「差仍是 8 小时」——前者与墙上时钟无关，且更强：
+    # 读端哪怕做了换算再补回来（例如按 8h 折一道），逐字那一发照样红。
     read = book.make()
     page = list_audit_log(read, tenant_id=_TENANT, operator_id=world.auditor_id, page_size=10)
     stamps = {row.audit_id: row.created_at for row in page.items}
-    assert stamps[shifted_id] - stamps[utc] == timedelta(hours=_OFFSET_HOURS)
+    assert stamps[shifted_id] == shifted_stamp, (
+        f"读端交出的不是库里那个裸值：{stamps[shifted_id]!r} vs {shifted_stamp!r}"
+    )
+    assert stamps[utc] == utc_stamp, f"读端换算了 UTC 那一行：{stamps[utc]!r} vs {utc_stamp!r}"
 
 
 # -------------------------------------------------------------------- R4 JSON

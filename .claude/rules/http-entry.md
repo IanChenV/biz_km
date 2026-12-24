@@ -82,7 +82,7 @@ paths:
   → 两枚游标不共用封装，且停不停只判 `has_more` / 排序键是 `qa_session.id` DESC，不是 `last_message_at` / 今天恒定的两格照样交，因为它们是账面事实而不是派生判断 / 加一枚端点的连带必改那七件，本格的落点里有两件是「没有目标」 / 零新提交点，且新文件不在配额表里正是想要的行为 / 状态：替身级 + 真 MySQL 两档已跑 / 真库那一档新增一条跨模块的库侧事实 / 审计账的 HTTP 读端（2026-12-20 P8 第二轮 格 5-A：`api/audit.py`）
 - `http-entry-25.md`（5734 字节，命中 `tests/test_api_audit.py`, `frontend/src/api/envelope.ts`, `tests/test_api_qa_sessions.py`，另 1 枚见片内）
   → 它是第一枚设角色闸的「非管理面」读端，也因此否证了本节此前那条口径 / 角色闸不在本层 / 规矩 11 那一族在本面不可达 / `meta` 键全集没变 / `created_at` 不是时间序 / 三种越界走三条路，合并任一条都会把客户端笔误说成业务事实 / 串坐标不 strip、不做长度早退 / 空轨迹是 200 + `[]`，本面没有 404 也没有 409
-- `http-entry-26.md`（7130 字节，命中 `tests/test_app.py`, `src/kb/api/ops.py`, `src/kb/api/audit.py`，另 3 枚见片内）
+- `http-entry-26.md`（9737 字节 / 94 行，命中 `tests/test_app.py`, `src/kb/api/ops.py`, `src/kb/api/audit.py`，另 3 枚见片内；**2026-12-24 格 40 §9 在「不许拿墙上时钟当夹具」那条之后追加同族第二例，非搬移**）
   → 加一枚端点的连带必改七件，本格落点 / 零新提交点，且新文件不在配额表里正是想要的行为 / 状态：替身级 + 真 MySQL 两档已跑 / 运维快照读端一族（2026-12-21 P8 第二轮 格 8：`api/ops.py` + `services/ops/reads.py`） / 第七枚角色闸，也是第一次「成员相同而常量分开」
 - `http-entry-27.md`（5459 字节，命中 `src/kb/services/ops/reads.py`, `tests/test_api_ops_metrics.py`, `tests/test_api_ops_metrics*.py`，另 3 枚见片内）
   → 闸在服务层第一句，端点侧零命中 / 「文档/docstring 按名字指一个测试文件」这种指针，全仓没有任何闸读 / 一次快照是同一个读视图，锚点是角色闸那条窄读 / 一致读视图冻在第一句触表读上，而 `select 1` 建不出视图 / ENUM 列在 `information_schema.columns` 上带串排序规则，且分组也吃大小写折叠 / 会话时区偏移在本面不止是「显示不准」
