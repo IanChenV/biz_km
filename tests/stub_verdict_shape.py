@@ -1,4 +1,4 @@
-"""格 49 那枚闸的**判定**：七族问题生成器 + 一次算全体的驱动。
+"""格 50 那枚闸的**判定**：七族问题生成器 + 一次算全体的驱动。
 
 读侧与登记表在 `stub_verdict_support.py`，用例在 `tests/test_frontend_stub_verdicts.py`。
 每族返回 `(_Kind, 说明)` 列表；驱动一次算完全体（`_DEFAULT_RESULTS` 记忆化，24 发用例共用），

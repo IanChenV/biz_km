@@ -1,4 +1,4 @@
-r"""前端替身**抄的那一份判定形状**与后端声明逐端点对拍（P8 第三轮 格 49）。
+r"""前端替身**抄的那一份判定形状**与后端声明逐端点对拍（P8 第三轮 格 50）。
 
 `tests/test_frontend_stub_limits.py`（格 46）钉的是「抄来的**数字**等于后端」，它自己登记了两格
 抓不到的东西：**「谁用哪个区间」漂了**（表里漏一枚坐标、给错端点、把 `ge=0` 抄成 1）与
@@ -280,7 +280,7 @@ def _rename_body_prop(spec: dict[str, Any], method: str, path: str, old: str, ne
 
 
 def test_dropping_a_declared_body_field_is_caught() -> None:
-    """判据七的牙齿：把 `reason` 从授权那张表里摘掉（格 49 之前的形状）→ 红。"""
+    """判据七的牙齿：把 `reason` 从授权那张表里摘掉（格 50 之前的形状）→ 红。"""
     dev = _mutated(
         _dev_sources(),
         "dev/fixtures.ts",

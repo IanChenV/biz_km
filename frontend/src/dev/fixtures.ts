@@ -397,7 +397,7 @@ function uploadDoc(request: DevRequest): DevResponse {
   const file = form.get('file');
   // 两枚一起收集、按后端声明序（`file` 在 `kb_id` 之前）：早退写法会把第二枚藏掉。
   // 「先攒一批再判长度」交不回别的东西，所以两枚条件各自钉成别名常量——`vue-tsc` 认这种
-  // 别名收窄（2026-12-24 格 49 首跑前端构建量到：写成 push 进数组再 `shape.length > 0` 时，
+  // 别名收窄（2026-12-24 格 50 首跑前端构建量到：写成 push 进数组再 `shape.length > 0` 时，
   // 下面的 `file.size` 全族报「possibly null / 不在 FormDataEntryValue 上」）。
   const missingFile = !(file instanceof File);
   const badKbId = kbId === null || kbId <= 0;

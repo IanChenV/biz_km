@@ -5,7 +5,7 @@
  *     node --experimental-strip-types docs/progress/tools/stub-verdicts/stub_verdicts.mjs
  *     KB_STUB_SRC=<某棵树>/frontend/src node --experimental-strip-types <本文件>
  *
- * **为什么要有它**（2026-12-24 格 49）：替身那几道对拍闸全读**源码文本**，于是「数字等于后端」
+ * **为什么要有它**（2026-12-24 格 50）：替身那几道对拍闸全读**源码文本**，于是「数字等于后端」
  * 与「这一支真能走到」是两件事，而后者此前零载体（本轮未接 vitest，也不打算为一枚判定档引入
  * node 工具链进 `make test`）。本件是那一格的**手工档**：真调用 `devSeam.respond(...)`，
  * 把每一枚输入的下场打印出来，并与 `EXPECTED` 对账——对不上退 1。手法与

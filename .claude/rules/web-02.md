@@ -84,7 +84,7 @@ paths:
      每个页面都会 import 的地方。
    - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」一节（2026-12-20 外迁）。
 
-## `problems[].field` 是 loc 串而不是字段名（2026-12-24 P8 第三轮 格 49）
+## `problems[].field` 是 loc 串而不是字段名（2026-12-24 P8 第三轮 格 50）
 
 - **后端交回的 `field` 是 pydantic 的 loc 用 `.` 拼出来的串**（`src/kb/core/errors.py` 的
   `_validation_error`），所以按键查问题时**必须带坐标段**：`query.page_size`、`path.request_id`、
@@ -95,7 +95,7 @@ paths:
 - **按裸字段名建键表不是「宽松一点」，是死键**，且它的坏法是静默的：`features/kb/KbForm.vue` 的
   `applyProblems` 与 `features/auth/LoginPage.vue` 的 `fieldError` 都曾按裸名查，于是那两段
   「服务端拒绝」提示在**生产上永不出现**——而在 DEV 也不出现，因为替身当时同样写裸名。
-  **两侧一起错的键表不会自己报警**，这是这类洞能长期在场的机制（沿革与读数是 格 49 §3）。
+  **两侧一起错的键表不会自己报警**，这是这类洞能长期在场的机制（沿革与读数是 格 50 §3）。
   钉住它的是 `tests/test_frontend_stub_verdicts.py::test_every_problem_field_carries_a_loc_prefix`
   与 `::test_the_problem_key_tables_use_the_names_the_backend_returns`（后者把视图按三种形状分开点名：
   字面键表 / 分组累加器 / 直读列表不按键）。
@@ -104,7 +104,7 @@ paths:
   所以那枚闸**一格 `reason` 都不拍**——拍它等于给一条刻意不同形的口径立闸（同规矩 10：两件事不许顶替）。
 - **本闸落成三份**：用例 `tests/test_frontend_stub_verdicts.py`、读侧 `tests/stub_verdict_support.py`、
   判定与驱动 `tests/stub_verdict_shape.py`。拆的理由是本仓 800 行上限（逐份行数在
-  `docs/progress/p8-round3.md` 格 49 §12），而**拆的连带按 格 23 那一课办**：那两份不带 `test_`
+  `docs/progress/p8-round3.md` 格 50 §12），而**拆的连带按 格 23 那一课办**：那两份不带 `test_`
   前缀的件同批加进本片 `paths:`，否则「拆出去的那一份从此无闸」在这里重演一次——而「无闸」与
   「扫过且干净」在文本层逐字同形。
 - **要把这类「后端声明了什么」拍成闸，真值取 openapi 而不是 `src/` 的模块符号**（数字那一族相反，

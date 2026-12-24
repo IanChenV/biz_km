@@ -1,4 +1,4 @@
-// 分页游标的取法，**替身目录里只此一份**（2026-12-24 格 49 从 `fixtures.ts` 析出）。
+// 分页游标的取法，**替身目录里只此一份**（2026-12-24 格 50 从 `fixtures.ts` 析出）。
 //
 // 为什么另起一份而不留在 `fixtures.ts`：审计那一支应答被拆进 `auditResponses.ts`（撞 800 行
 // 上限，先例是 `mcpResponses.ts` 与 `traceResponses.ts`），而它也要算末页游标。放回去任何一方

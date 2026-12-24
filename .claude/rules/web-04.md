@@ -37,14 +37,14 @@ paths:
      **闸不判的三件事要逐样点名**，否则「数字有闸」会被读成「数字全管住了」：
      ① **不判该不该夹取**（见下面那条既有不同形）；② **不执行替身**——读的是源码文本，
      所以证的是「写出来的数字等于后端」，而**那几支分支真能被走到仍零常载体**（本轮未接 vitest；
-     2026-12-24 格 49 起了两枚**手工**量具 `docs/progress/tools/stub-verdicts/`，
+     2026-12-24 格 50 起了两枚**手工**量具 `docs/progress/tools/stub-verdicts/`，
      其中 `stub_verdicts.mjs` 真调 `devSeam.respond(...)`，所以「零载体」今天要说成
      「有量具而无人被强制跑」——它们在 `make test` 与 CI 之外，机制在册见
      `docs/handoff/2026-12-22-在册未收口项.md`「替身与后端的判定形状差」第 4 项）；
      ③ **名字筛是词根式**（`MAX` / `MIN` / `LIMIT` / `SIZE` / `LENGTH` / `CHARS` / `BYTES` /
      `PAGES`），一枚 `const NAME_CAP = 200` 结构性读不出来，故另有下限与点名两枚守卫，
      改词根表要同改那两枚。
-     现量与判据（**判据按目录不按文件**——2026-12-24 格 49 把逐字段判定抽进了
+     现量与判据（**判据按目录不按文件**——2026-12-24 格 50 把逐字段判定抽进了
      `dev/auditResponses.ts`，按单文件写的旧判据当场读到 0，而东西一枚没少）：
      `grep -rn "^const AUDIT_" frontend/src/dev/`；**两枚 64 仍是同数不同源**
      （过滤器那枚的真值在 `db/models/audit.py` 的列宽，路径坐标那枚在 `services/agent/context.py`
@@ -53,7 +53,7 @@ paths:
      立闸当天还量到一格**闸结构上看不到**的洞：`createKb` 验 `name` 与 `slug` 而**不验
      `description` 长度**，而后端 POST 与 PUT 两档都写着 `Body(max_length=…)`——
      **「少一道判定」不是「写错一个数字」**，本闸抓不到它；要抓得拍「替身演了后端哪几道 422」——
-     **那根轴 2026-12-24 格 49 已立**（`tests/test_frontend_stub_verdicts.py`，真值取
+     **那根轴 2026-12-24 格 50 已立**（`tests/test_frontend_stub_verdicts.py`，真值取
      `create_app().openapi()`，口径在 `web-02.md`「`problems[].field` 是 loc 串而不是字段名」那节），
      上面这个 `description` 例子已按表补上。**它没有让本节那枚闸失去主语**：数字仍归本闸，
      形状归那枚；两枚各自的下限守卫都在，**别指望其中一枚替另一枚响**。

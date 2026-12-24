@@ -1,4 +1,4 @@
-"""格 49 那枚闸的**读侧**（`tests/test_frontend_stub_verdicts.py` 的机械半边）。
+"""格 50 那枚闸的**读侧**（`tests/test_frontend_stub_verdicts.py` 的机械半边）。
 
 口径正文——七条判据、三枚 openapi 坑、五档刻意不做——住那份用例件的模块 docstring，
 因为它是读者打开的入口。本件只搬三样：路径常量、后端投影的读法（`create_app().openapi()`

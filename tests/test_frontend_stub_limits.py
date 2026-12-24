@@ -21,7 +21,7 @@
 4. **后端自照**：出现 `page_size` 的 api 模块集合等于登记表，且每一处仍是
    `Query(ge=1, le=<具名常量>)`。判的是「后端有没有改成夹取」与「上界有没有被写成裸数」。
 5. **夹取分支登记**：替身里还有谁把 `page_size` 夹进区间，逐枚点名并带理由。**这张表今天
-   是空的**（2026-12-24 格 49 把余下四支翻成 422 之后），于是判据五从「只能被显式改小」升级成
+   是空的**（2026-12-24 格 50 把余下四支翻成 422 之后），于是判据五从「只能被显式改小」升级成
    「改大要重新裁决」——新写一支夹取当场红。空表不等于这一族消失：机制与红话一字未动，
    两侧牙齿各由一发用例钉着（未登记的夹取响、登记了而盘上没有也响）。
 
@@ -32,7 +32,7 @@
 
 刻意不做与射程边界（登记而不是修）：
 
-- **「替身该不该夹取」本闸至今不裁，但那个问题已不在场**：2026-12-24 格 49 把余下四支
+- **「替身该不该夹取」本闸至今不裁，但那个问题已不在场**：2026-12-24 格 50 把余下四支
   （知识库列表 / 文档列表 / 名册两支 / 问答历史两支）翻成 422，替身与后端在「越界就拒」上同形了，
   判据五的表因此清空。留下的裁决是**方向**上的：真后端八处全是 `Query(ge=1, le=…)`（判据四），
   替身现在也是，所以这一格不再是一枚「在册不同形」，而是一枚「钉成零」的不变量。
@@ -176,7 +176,7 @@ class _Row:
 #: `KB_NAME_MAX` 是格 46 把**树上已有的裸字面量**提出来才存在的名字——判据三逼出它们，
 #: 判据一随即把「名册那支抄成 50/200」这一发现读出来（见台账 格 46 §2）。
 #:
-#: **键里的路径是承重的**：格 49 把查询串的整数区间抽进 `dev/queryParams.ts`（那张表还要一道
+#: **键里的路径是承重的**：格 50 把查询串的整数区间抽进 `dev/queryParams.ts`（那张表还要一道
 #: 「谁用哪个区间」的对拍，见那份文件的模块头），审计的应答与它的两枚串上界一起搬进
 #: `dev/auditResponses.ts`（撞 800 行上限）。路径写歪时判据二会红在「登记表里有、盘上没有」，
 #: 而不是让判据一安静地少拍一枚。
@@ -295,7 +295,7 @@ _ROWS: Final[tuple[_Row, ...]] = (
         "eq",
         _Coord(kb_search, "services/agent/tools/kb_search", "MAX_QUERY_CHARS"),
     ),
-    # 登录三格（2026-12-24 格 49 给替身补上形状判定才存在的名字）。两枚 64 **同值不同源**：
+    # 登录三格（2026-12-24 格 50 给替身补上形状判定才存在的名字）。两枚 64 **同值不同源**：
     # 一个是 `tenant.slug` 的列宽、一个是 `user.username` 的列宽，分家时只该断自己那一行。
     _Row(
         "dev/fixtures.ts",
@@ -318,7 +318,7 @@ _ROWS: Final[tuple[_Row, ...]] = (
         "eq",
         _Coord(credentials, "core/credentials", "PASSWORD_MAX_CHARS"),
     ),
-    # 授权理由（2026-12-24 格 49 给替身补上 `reason` 的长度判定才存在的名字）。它与上面两枚 64
+    # 授权理由（2026-12-24 格 50 给替身补上 `reason` 的长度判定才存在的名字）。它与上面两枚 64
     # 一样是「同值不同源」：本仓另有 255 的 UA 列宽与口令哈希列宽，都不与这枚共用。
     _Row(
         "dev/fixtures.ts",
@@ -406,7 +406,7 @@ _EXEMPT: Final[Mapping[tuple[str, str], str]] = {
     ): "轮询轮数是界面侧的时间预算，作业侧没有任何同名上界（超时不住在这一枚上）",
 }
 
-#: 判据五的登记表：**哪些替身分支还在夹取 `page_size`**。2026-12-24 格 49 起**是空表**——
+#: 判据五的登记表：**哪些替身分支还在夹取 `page_size`**。2026-12-24 格 50 起**是空表**——
 #: 原先那四行（`listKbs` / `listDocs` / `respondRoster` / `respondQaHistory`）各代表一支比后端
 #: 宽松的 handler，那一格全部翻成 422，同批删行（红话与机制见下面 `test_*_clamping_*` 两发）。
 #:
@@ -424,7 +424,7 @@ _API_MODULES: Final[frozenset[str]] = frozenset(
 #: 防「现量本身坏掉」：下限 + 点名。加抄件不会红在这里（该红在判据二），
 #: 而 glob 或正则坏掉一定会红。
 _CANDIDATE_FLOOR: Final[int] = 20
-#: 三枚点名各钉一份**替身目录里的文件**：格 49 之后抄件散在 `fixtures.ts` / `queryParams.ts` /
+#: 三枚点名各钉一份**替身目录里的文件**：格 50 之后抄件散在 `fixtures.ts` / `queryParams.ts` /
 #: `auditResponses.ts` 三份里，只点 `fixtures.ts` 会让另外两份「扫不扫得到」变成静默事实。
 _MUST_READ: Final[frozenset[str]] = frozenset(
     {
@@ -461,7 +461,7 @@ def _strip_comments_and_strings(text: str) -> str:
     出现一个裸数字」，而解释「为什么不许夹取」的散文里就带着那个坏例子本身——
     `dev/queryShape.ts` 与 `dev/auditResponses.ts` 的头注各引了一枚 `Math.max(1, Math.min(…))`。
     不剥注释，判据三会把两段说明数成两处待修的夹取，判据五更会直接说「替身里还有两支在夹取」
-    ——**2026-12-24 格 49 之后这张表是空的，所以这一剥从「少几行红话」变成了承重件**。
+    ——**2026-12-24 格 50 之后这张表是空的，所以这一剥从「少几行红话」变成了承重件**。
     代价按族登记：注释里留一枚裸数字不再被这一族抓到，那是死文本而不是漏洞。
     """
     out: list[str] = []
@@ -742,7 +742,7 @@ def test_the_backend_still_rejects_rather_than_clamps() -> None:
 def test_the_clamping_stub_branches_are_the_registered_ones() -> None:
     """判据五：真树上夹取 `page_size` 的分支**一枚都不许有**（登记表今天是空的）。
 
-    这一发从 2026-12-24 格 49 起读的是「零」而不是「恰好那四支」：替身越界回 422 与后端同形，
+    这一发从 2026-12-24 格 50 起读的是「零」而不是「恰好那四支」：替身越界回 422 与后端同形，
     是这一格交付的不变量。它只判**形状**（`Math.max(1, Math.min(`）——某支 handler 自拼一套
     别的写法（`if (size > MAX) size = MAX`）落在这道闸外，那是读源码文本这一族的共同天花板，
     点名在模块头与 `rules/web-04.md`；那种坏法目前由
@@ -867,7 +867,7 @@ def test_a_stale_exemption_is_caught() -> None:
     assert any("已经不存在的上限" in row and "MAX_PAGES" in row for row in problems)
 
 
-#: 判据三与判据五在格 49 之后**没有真树载体了**：全目录零夹取，所以这两发改用合成源。
+#: 判据三与判据五在格 50 之后**没有真树载体了**：全目录零夹取，所以这两发改用合成源。
 #: 合成不是偷懒——「树上再也找不到一处夹取可以翻」正是这两道要保住的状态本身（判据五的空表
 #: 由 `test_the_clamping_stub_branches_are_the_registered_ones` 直接钉）。红话仍走同一个
 #: `_bare_problems` / `_clamp_functions`，因此判据串与真树共用一套正则。
@@ -889,7 +889,7 @@ def test_a_bare_number_at_a_clamp_site_is_caught() -> None:
 def test_a_bare_number_at_a_length_site_is_caught() -> None:
     """长度判定那一支同族：`.length` 与上界比的那一格必须在登记表里有个名字。
 
-    **锚点在 2026-12-24 格 49 换过一次**：原来打的是 `dev/fixtures.ts` 的 `createKb`
+    **锚点在 2026-12-24 格 50 换过一次**：原来打的是 `dev/fixtures.ts` 的 `createKb`
     （`name.length > KB_NAME_MAX`），而那一格随体的逐字段判定一起抽进了 `dev/bodyShape.ts`，
     抽件里写的是 `value.length > spec.max`——**具名，因此本发结构性打不到它**。换到
     `dev/auditResponses.ts` 里仍按真名比的那一格，判据与消息形状一字未改。
@@ -923,7 +923,7 @@ def test_a_new_clamping_handler_is_caught() -> None:
 def test_a_registry_row_that_stops_clamping_is_caught() -> None:
     """反方向也要响：登记表说某支还在夹取而盘上没有 → 红在「那支已翻向，同批改表」。
 
-    格 49 之前这一发靠从真表里删一行来造出「登记了而盘上没有」，今天真表是空的，
+    格 50 之前这一发靠从真表里删一行来造出「登记了而盘上没有」，今天真表是空的，
     所以只能把一行**假登记**交进去。两侧各一发才叫这张表「只能被显式改」而不是「已失效」。
     """
     assert _CLAMPS == {}
