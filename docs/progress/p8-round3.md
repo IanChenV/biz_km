@@ -9201,3 +9201,30 @@ docstring 明确写着「文件缺失是失败而不是 skip」——所以它�
   **我不改它**（已合并正文），只在这里留现量。于是那句「这三份合进来时至少会带一枚重号落进 main」
   仍是未兑现的预测（43 双份是它的现成来源），本格不替它们让号。
   本节写在格 46 之内，**不占新号**。
+
+**§9 追加：本枚文档 PR 自己成了「赛跑」那格的第四枚样本**
+
+`docs/p8r3-grid46-merge-record` → PR #24，**照旧用 `gh pr create --label run-integration-mysql`**
+（标签在创建那一刻就在场），首通 run **`51591712293`**（`event=pull_request`，sha `e041790…`）：
+backend / frontend / gate-teeth 三档 `success`，而 **`integration` 是 `skipped`**，
+run 终态却是 **`completed/success`**。把四枚样本并排（判据同格 44 §6，按全 sha 与 `job.conclusion` 取）：
+
+| PR | 创建时是否带标签 | 首通 run | `integration` |
+|---|---|---|---|
+| #16 | 是（1 秒内） | `51549840390` | success（但同通 `gate-teeth` 被后续 force-push 取消，故**不是**四门齐那一通） |
+| #18 | 是（1 秒内） | `51554524648` | **skipped** |
+| #22 | 是（创建即带） | `51580940692` | success（四门齐） |
+| #24 | 是（创建即带） | `51591712293` | **skipped** |
+
+- 于是格 44 §6 那句**继续成立且不必改**：「先打标签再开 PR」至多是一次赛跑。四枚样本两成两跳，
+  而**时序形状逐字相同**——按 `if:` 读 `github.event.pull_request.labels` 找规律这条路本仓走不通。
+- **同时兑现第二次的是那句「run 的下场与 job 的下场可以相反」**：本通 `completed/success`
+  里含一枚 `skipped`。所以「CI 绿」这句永远要落到 job 粒度才有力，取数一律按 job 取（在册口径）。
+- **按在册处置真推一次**：要挣真库档就得再推（补打标签不产生 run，格 44 §6 已确证）。
+  本节就是那一枚补推，而**它自己的 synchronize 通不写进本节**——那需要第三枚提交，
+  按「锚不 amend / 不预先编指向不存在段落的编号」两条口径，留判据而不是留空指针：
+  `gh run list --branch docs/p8r3-grid46-merge-record --json databaseId,event,headSha,jobs`。
+- **本格不改 `ci.yml`**：把 `integration` 的判据从事件 payload 的标签数组换成「运行期查 PR 标签」
+  是一条能消掉这枚赛跑的路，但它会让**每次 CI 都多一次 API 调用与一类新失败模式**（限流、
+  令牌权限），且 `if:` 在 job 级求值能不能拿 `secrets`/steps 输出未实测——**这是一次裁决，不是修 bug**，
+  归用户。
