@@ -8721,11 +8721,15 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
 - **老 `.env` 里那三行现在没有任何机制告诉你它们没用了**：`extra="ignore"` 是刻意静默。
   真要给它一枚闸，形状是「`.env` 键集不是 `Settings.model_fields` 子集时告警」，
   本格不做——它要读用户 `.env`（对本会话禁读），且属「配置漂移零检测」那一族的独立一格。
-- 任务 1 的另两腿仍零，且**没被本格推进**：口令那一格的 verify 判路（需 docker daemon
-  与 `src/kb/core/credentials.py` 的读权限，两者都不在场；改写那行 / 拆 `kbp8w-*` / 12-23 那枚
+- 任务 1 的另两腿仍零，且**没被本格推进**：口令那一格的 verify 判路（~~需 docker daemon~~
+  与 `src/kb/core/credentials.py` 的读权限，后者不在场；改写那行 / 拆 `kbp8w-*` / 12-23 那枚
   PAT 的 revoke 决定三件都是用户动作）；镜像的依赖档 / 前端档 / 容器内 `make test` 三腿
-  （需 daemon，且要动 `docker-compose.yml` / `Dockerfile` / `Makefile` 三份 tracked 件并连带
+  （~~需 daemon，~~且要动 `docker-compose.yml` / `Dockerfile` / `Makefile` 三份 tracked 件并连带
   `.claude/rules/environment-07.md` 的交付面口径）。
+  **2026-12-24 划掉两处「需 daemon」同一枚前提**：本机 `docker info` 回 Server Version 29.10.1，
+  `make build-image` 与 `make smoke-image` 当场都通——那半句作废，读数与逐格边界见 §9(1)。
+  没划掉的两半仍成立：`credentials.py` 的读权限被拒（本会话两次），以及三份 tracked 件的归属
+  自 2026-12-24 起在并行会话那发上（见 §9(3)，本会话不落实现）。
 - **步 6 自此不再是「未做」**：求职面 `resume/project-roadmap.md`（untracked，锚不住 SHA，
   按规矩 24 那条只写结构句）里步 6 那一格改成已做并指回本格。
 
@@ -8854,3 +8858,137 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
   但按规矩 24 这类计数句只进台账不进 `CLAUDE.md`）。
 - **合并后的格号现量**（判据 `git show origin/main:docs/progress/p8-round3.md | grep -c '^## 格 '`）
   → 42 枚标题，号序 …39 / 42 / 44；43 仍只在 #14 与 #17 的分支上，40 / 41 在 #12 / #15 上。
+
+**§9 §4 那句「镜像三腿需 daemon」按今天的树复量：半句作废、半句换主语（2026-12-24）**
+
+写这一节的原因就是 CLAUDE.md 规矩 24 末段那条：「未收口 / 仍欠 / 需 X」这类句子没有时态闸。
+§4 落笔时那半句是「（需 daemon，且要动 `docker-compose.yml` / `Dockerfile` / `Makefile` 三份
+tracked 件）」——今天现量，**前提换了两处**，逐条分开写（规矩 10：三种情况不许并成一格）。
+
+**(1) 「需 daemon」不再成立。** `docker info` 回 Server Version **29.10.1**；同一棵主干树上
+`make build-image` 通（本机叠 mirror 基座），`make smoke-image IMAGE_PORT=18077` 也通，逐格读数：
+`/healthz` 采样 `000` 九次、**第 10 次**（即该目标 10 × 3s 循环的末次）回 200；`HEALTHCHECK`
+第 5 次采样转 `healthy`；容器内 `id -u` = **10001**；镜像内本地专属件命中数 **0**；
+`/readyz` → **503**（在册口径：只印不判，见 `rules/environment-07.md`「HEALTHCHECK 只许打 liveness」）。
+**两件事不许互相顶替**：一是「冒烟通过」，二是「首绿落在预算的最后一格」。后者不是时长抱怨
+（规矩 24：秒数永远不是常数），是一条**边界读数**——`smoke-image` 的等待上限写在目标里，
+冷启动更慢的机器或架构上，同一份 Dockerfile 会得到「容器起不来」这句**假话**。
+这一半是推理而非读数：本机没有第二台慢机器可量。
+
+**(2) 「容器内 `make test`」在交付档上不是「还没做」，而是没有形状。** 复量判据
+`docker run --rm --entrypoint sh biz-km:local -c '…'`，逐枚回：`import pytest` →
+`ModuleNotFoundError`；`/app` 只有 `alembic.ini migrations src`；`make` / `uv` / `pytest` /
+`git` / `curl` **五枚全无**；`id -u` = 10001。所以在册那句要改成：
+**「跑不通不是因为没试，而是因为发布阶段刻意不带工具链」**——那正是
+`test_the_dockerfile_is_multi_stage` 与「构建期依赖不留进最终层」在守的东西。
+同批一条反向确认：`curl` 缺失让 `rules/environment-07.md` 那句「换 distroless 会让
+HEALTHCHECK 静默失效」（探针是 `python -c` + urllib）有了当场前提。
+
+**(3) 这一腿今天归并行会话，本会话不落实现。** 现量（只读，不动别人的树）：另一棵工作树
+`.claude/worktrees/task1-credential-rotation` 的分支 `feat/p8r3-task1-image-test-tier`
+上躺着**未提交**的五份 tracked 件改动（`Dockerfile` / `Makefile` / `tests/test_packaging.py` /
+`README.md` / `CLAUDE.md`，+302 行），新增目标 `test-image` 与 `run-image-ready`，
+并新增四枚闸（阶段次序、dev 组只进测试档、挂载而非随镜像发、容器内命令与 `make test` 同形）。
+本机也已有那枚 `biz-km:local-testbed` 镜像（`docker images` 现量 **1.44GB**，比交付档 **980MB**
+大 **460MB**）——这是「dev 依赖不进交付层」那条裁决的第一枚体积读数。
+**双份实现撞同一批文件的代价高于省一轮**，故本会话到此为止；上面 (1)(2) 两枚现量独立取自主干树，
+可以直接当他们那发的对账旁证用。设计口径上两边逐字同形（测试档排在 `runtime` **之前**、
+刻意不 COPY 仓库内容、运行期挂载工作树），这本身是那条设计成立的旁证。
+
+**(4) 挂载那一通的终值，与它翻出来的一枚「只在整库里红」的失败。** 形状是
+`docker build --target builder` + 只读挂载工作树 + 容器内 `uv sync --frozen`（现场补 dev 组）
+再 `/opt/venv/bin/python -m pytest -q -p no:cacheprovider`，树锚 `a25a1dd`。终值逐字（11:31Z 前后）：
+
+```
+FAILED tests/test_api_agent_mcp.py::test_a_declared_server_reaches_the_answer_and_books_a_tool_row
+1 failed, 7355 passed, 33 skipped, 124 warnings in 5457.88s (1:30:57)
+```
+
+下面每条按规矩 10 分开写，不许并成一格（**刻意不写枚数**——本会话就在这格上改过两次稿，
+带枚数的引导句是每加一条就要回来改的债）。
+
+- **集合没变，只有一格翻了向**：宿主同树（本格 §2 那通最终树全库）是
+  `7356 passed, 33 skipped in 335.69s`，即 7356+33 = **7389**；容器这通
+  1+7355+33 = **7389**——同数。所以这不是「容器里少跑了什么」，是**同一发用例在两棵代码一字未动的树上
+  两个结论**（判据 `git diff --stat a25a1dd..5cabe26 -- tests/ src/ migrations/ pyproject.toml uv.lock`
+  → 空，两枚锚只差一份台账与一次合并）。warnings 由 123 到 124 与那发失败同批，但按规矩 24
+  这类差额在本仓不构成回归证据（两通的 `--cov`、范围、缓存态并非逐项对齐）。
+- **成本 16.3 倍，而不是我第一稿写下的「≥ 十一倍」**：5457.88s ÷ 335.69s。那句「≥十一倍」是
+  第 62 分钟未回时取的**下界**，作为下界它没错——错在**中途的下界句读起来像终值**。
+  本会话这条自记为量具误差（与规矩 24 末段同源）：进度句要么等终值，要么写成「到 X 时刻仍未回」，
+  别用「≥ N 倍」代替一个还没拿到的除法。
+- **而分母自己就散开 1.57 倍，所以 16.3 这个数不能当系数**：提交前那通宿主全库
+  （12:22:09Z，同一棵 5cabe26 + 本批未提交的台账改动）是
+  `7356 passed, 33 skipped, 123 warnings in 528.54s`——**三枚计数与 §2 基线逐字同**而秒数
+  由 335.69s 变到 528.54s（差额 193s，期间同机跑着别的会话的容器与构建）。拿它当分母，
+  容器/宿主是 5457.88 ÷ 528.54 = **10.3 倍**。两枚分母都真、两枚倍数都真，
+  **但没有任何一枚是「挂载税」的系数**——这正是规矩 24 那句「秒数永远不是常数」的正面用法：
+  它不止是「别把秒数当回归证据」，还有「别把秒数的**商**当形状常数」。
+- **它不是在挂，但「均匀」这个词我拿不出来**：91 分钟里容器内 pytest 的 CPU 时间 55:50（约 61%），
+  `/tmp/pytest-of-root/pytest-0` 下临时目录第 33 分钟 295 枚、第 62 分钟 1952 枚 → 能证的只有
+  「没有哪一格卡住一小时」与「它在持续产出」。**首稿在这里写过「7389 枚平均 0.74s/枚 vs 宿主
+  0.045s/枚」**，那是拿总数除出来的伪均匀性——用例彼此异质（(4-b) 量到同文件容器/宿主比是 3.08 倍，
+  而整库是 16.3 倍，两枚系数差五倍，**平均值本身就把这层反证抹平了**），故删。
+  同批在场一枚 `/host/tests/mcp_demo_child.py` 子进程（STIME 10:13，至 11:22 仍活、累计 CPU 仅 6 秒），
+  它没有占住 pytest（pytest 那 55:50 CPU 是它自己的），所以更像那格用例**泄漏的孤儿**——
+  这是推断，traceback 不在（见本节末「形状缺陷」），不当读数用。
+- **「挂载 IO 是主因」这句今天不能当结论，且有一格明确的污染源**：本机 `nproc` = **8**，
+  而那 91 分钟与并行会话的同机活动重叠（他们同期在构建 `biz-km:local-testbed`——
+  `docker images` 现量该镜像 created「26 minutes ago」于 12:04Z，即 11:38Z 前后又建一次——
+  并跑自己的整库容器通）。所以 5457.88s 是**挂载税 + 同机竞争**的混合数，不是系数。
+  要钉归因缺的那通对照是「同一棵树换 COPY 进层（或 named volume）的全库秒数」，
+  正是并行会话 `test-image` 那一发的产物（(3)），本会话没有。另 (4-b) 给的是**同文件窄对照**，
+  它是「16.3 倍不能当挂载系数」的反证，也不是那通对照。
+
+**(4-b) 那一枚失败在窄形状里复现不出来（宿主与容器各取单发与整档，逐枚带时刻）。**
+
+下面每行都在 5cabe26 与同一份工作树上，逐枚带时刻（容器那两通挂的是 `-v <worktree>:/host:ro`，
+宿主那两通的锚由 `pwd` + `git rev-parse --short HEAD` 当场自证）：
+
+| 档 | 形状 | 读数 |
+|---|---|---|
+| 宿主 · 单发 | `uv run pytest <那一枚> -q -p no:cacheprovider` | `1 passed in 4.75s`（12:06:34Z） |
+| 容器 · 单发 | 同命令走 `/opt/venv/bin/python -m pytest` | `1 passed in 27.75s`（容器 `kb44-mcp-retry`，11:46:52Z 完结，退码 0） |
+| 宿主 · 整档 | `pytest tests/test_api_agent_mcp.py` | `8 passed in 7.85s`（12:06:34Z 同一通） |
+| 容器 · 整档 | 同上 | `8 passed in 24.15s`（容器 `kb44-mcp-file`，12:04:41Z 起、Exited 0） |
+
+**整档容器/宿主 = 24.15 ÷ 7.85 = 3.08 倍**，单发 = 27.75 ÷ 4.75 = 5.84 倍，
+两者都**远小于**整库那通的 16.3 倍——所以 16.3 倍不是「挂载税」的系数（见上一枚子弹的污染源）。
+
+**一枚外壳工作目录的坑，顺带记进本格**（规矩 24 的树锚那条）：我第一版的两枚宿主读数
+（单发 `9.38s`、整档 `12.67s`，11:44Z 与 12:04Z）是**树锚不可靠**的——`Bash` 的工作目录在两次调用之间
+回到了主检出 `/Users/hugokchen/PycharmProjects/biz_km`（主检出在另一枚分支上且有别人的未提交改动），
+我在事后 `pwd` 才发现，于是复跑时把 `cd <worktree>` 写进同一条命令并当场 `rev-parse` 自证。
+教训一句：**宿主侧读数要么与 `cd` 同串，要么不带树锚就别写**——跨调用继承来的 cwd 不是锚。
+上表四行都是复跑那通，首版两枚数作废（保留在此以免下一位把它当基线）。
+
+所以红的那枚**不是挂载形状的确定性破坏**（`:ro` 不是它的原因，同一挂载上单发与整档都绿），
+射程只能写到「**整库那一通的条件**」这一层。两种候选本会话都分不开：
+① 跨文件的**状态污染**——同文件 8 枚在容器里连跑全绿，故要的是**别的文件**先跑过留下的东西
+（MCP 那一族不止这一份文件，而那枚泄漏的 `mcp_demo_child.py` 孤儿子进程正指向这一族）；
+② **负载下的时序**——整库那通跑在 16 倍慢 + 同机竞争里，而那枚用例的判据要一次真 stdio 握手
+（容器日志里 `mcp_tools_denied` 事件写着 demo 服务发现 13 枚、放行 1 枚）。
+一条排除性现量收窄了 ②：`grep -n "timeout\|sleep\|wait" tests/test_api_agent_mcp.py` → **零命中**，
+即这一档超时不写在用例里；要它成立就得住在被测侧（`services/mcp/` 的桥或 `llm/toolcall.py` 的信封），
+而那是**另一格该查的事，不在本格射程**——按规矩 10 我不替它下结论。
+**这一格交回并行会话**：他们那发 `test-image` 一旦把整库容器通变成常载体门禁，
+就会第一次拿到 traceback（本会话那一通只有摘要行），归因在那里做比本会话便宜得多。
+
+**形状缺陷自陈两条**（下一轮别再犯）：整库那通用 `--rm` 起、输出只经过管道尾端 `tail -25`，
+于是容器跑完即消失、**只剩摘要行，traceback 全丢**——这是本会话自己给这格挑的代价，
+重跑才改成「不带 `--rm` + 容器内先落盘 + 取回」。**同处一条同族**：外层量具交回的是
+`[process exited while detached; exit code unknown]` 与退码 **-1**，而终值完整地在输出文件里——
+「量具没回话」与「读数没在场」是两件事（规矩 24 那句「别拿工具返回空当证据」的反向实例）。
+另一枚 builder 档现状：`git` 与 `ps` **都不在**（当场 `sh: 1: git: not found`、`sh: 1: ps: not found`），
+所以 (2) 那「五枚全无」只在发布档成立，构建档缺的是另外两枚——想在容器里核对树锚，只能从宿主侧给。
+
+**(5) 顺手量到一条本仓此前没登记的并发形状：镜像 tag 不是锚。** 本会话 09:54Z 那通构建的镜像
+（created `2026-12-24T09:54:23Z`、`982,136,639` 字节）在落册时**已被并行会话的同名构建覆盖**——
+`docker images biz-km` 现量只剩 `local`=d697e16428e5（10:15Z）与 `local-testbed`=c4e6fd171095（10:13Z）。
+**同一条 11:38Z 又复现一次**：落 (4-b) 那一刻 `local-testbed` 的 id 已变成 **402e0bf8e432**
+（`docker images` 的 CreatedSince 显示 26 minutes ago，体积仍 1.44GB）——即它在我写这一段的两小时内
+被覆盖了两次，而两次都无声。
+即规矩 24 那句「带日期的读数必须带树锚」在镜像这一族上还有一层：**tag 会被同机另一会话静默改写，
+所以镜像读数必须记 image id 或 digest，不能只记 `name:tag`**。一次性实验的处置是盖
+`IMAGE_TAG=<会话名>`（`Makefile` 里那是 `?=`，与端口 `IMAGE_PORT` 同族——本会话冒烟用的就是
+18077 而非默认 18000），一次性容器名同理（`smoke-image` 已按 `$(IMAGE_NAME)-$(IMAGE_TAG)-smoke` 拼）。
