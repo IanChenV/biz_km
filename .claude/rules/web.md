@@ -26,22 +26,22 @@ paths:
 
 - `web-01.md`（5792 字节，命中 `frontend/src/**/*.vue`, `frontend/components.d.ts`）
   → 界面侧：写错会静默出错的那一族 / 为什么界面比后端更需要判据而不是绿灯 / `vue-tsc` 按项目文件类型检查，不看导入图 / `components.d.ts` 是自动引入的产物且自带 `@ts-nocheck`
-- `web-02.md`（7665 字节，命中 `src/kb/core/errors.py`, `src/kb/db/models/enums.py`, `frontend/src/api/envelope.ts`，另 4 枚见片内）
+- `web-02.md`（8077 字节，命中 `src/kb/core/errors.py`, `src/kb/db/models/enums.py`, `frontend/src/api/envelope.ts`，另 4 枚见片内）
   → 契约里挑出来的、界面最容易写歪的九格
-- `web-03.md`（5006 字节，命中 `tests/test_frontend_form_gate.py`）
+- `web-03.md`（5221 字节，命中 `tests/test_frontend_form_gate.py`）
   → 模板吃到的可能是 ref 对象，而不是布尔值 / `v-if="kb.hasMore"` 永远成立，那句话从此常驻，与数据无关； / 结构性不可能命中 / 两边同一个规矩 / 必须剥注释 / 源码里根本不存在的名字 / 不是文件行号 / 必须剥注释 / 别用 `perl -0pi` / 控件层的边界（枚数不进小节名，加一条不必改标题） / antd 控件的值域不含 null，而本仓「没填」的内部表示恒为 null / `ButtonProps` 声明里没有 `style` 格
-- `web-04.md`（2963 字节，命中 `src/kb/db/models/audit.py`, `src/kb/services/agent/context.py`, `tests/test_frontend_form_gate.py`）
+- `web-04.md`（3322 字节，命中 `src/kb/db/models/audit.py`, `src/kb/services/agent/context.py`, `tests/test_frontend_form_gate.py`）
   → 「可选 prop」不等于「可以省略」 / 上限一类数字要按「谁抄」分三档，别混成一条禁令
-- `web-05.md`（5925 字节，命中 `src/kb/services/acl/index_state.py`）
+- `web-05.md`（9451 字节，命中 `src/kb/services/acl/index_state.py`）
   → 真浏览器脚本会先撞上的三枚 DOM 事实 / 一枚 int64 在界面上显示成 double（2026-12-22 格 18） / 界面上那一格**不能**拿去与 `chunk.acl_version` 或对账读数做等值比较（`2^53` 之上已被抹平
-- `web-06.md`（5444 字节，命中 `tests/test_static.py`, `tests/test_frontend_dev_seam.py`, `tests/test_frontend_contract.py`，另 5 枚见片内）
+- `web-06.md`（6412 字节，命中 `tests/test_static.py`, `tests/test_frontend_dev_seam.py`, `tests/test_frontend_contract.py`，另 5 枚见片内）
   → 账面坐标 / ：本通没取到服务端那一发的原值（要重起服务或读审计账），故只登记「显示值落在 `2^53`
   之上，因此不精确」， / 静态挂载与部署形状的两个假象 / dev proxy 下的「同源」是假的 / 每个 asset 一条 `request` 结构化日志是已登记的观测噪音 / 替身层（`frontend/src/dev/`） / 动态 import / 已登记的路径 / CSRF 令牌走 `localStorage` 是「绕开」不是「修好」 / 调用点字面量 / TS 结构上看不见 / 同一族「读源码文本」的闸会把注释里的名字数成使用点 / 替身层演的是哪几种档位（流式那一发 2026-12-22 起有了替身） / 两枚缝而不是一枚
-- `web-07.md`（5775 字节，命中 `src/kb/api/chat.py`, `src/kb/api/stream.py`, `src/kb/db/models/qa.py`，另 1 枚见片内）
+- `web-07.md`（6113 字节，命中 `src/kb/api/chat.py`, `src/kb/api/stream.py`, `src/kb/db/models/qa.py`，另 1 枚见片内）
   → 流式替身演什么 / 它不演什么 / 两档在替身层不分岔是刻意的 / 执行级读数住在一份手工件里，不在任何闸里 / 手工件第 8 节起演「认不出的值」与「缺终帧」两族 / 「缺终帧」那一支走的是硬失败，不是软提醒，而这条分派只有一枚载体 / 问答面那两格事实，与 2026-12-22 起在场的帧载荷键集闸 / 限定必须跟着写，否则这句话本身是假话 / `chain` 不落库
-- `web-08.md`（3086 字节，命中 `src/kb/api/chat.py`, `src/kb/db/models/enums.py`, `tests/test_frontend_values_contract.py`）
+- `web-08.md`（3354 字节，命中 `src/kb/api/chat.py`, `src/kb/db/models/enums.py`, `tests/test_frontend_values_contract.py`）
   → 帧里的枚举值标 `string` 而不收窄 / 档位是逐请求的，所以 `useChatRun` 的 `mode()` 是取值函数而不是快照
-- `web-09.md`（4962 字节，命中 `frontend/src/dev/*.ts`, `frontend/src/api/mcp.ts`, `frontend/src/features/mcp/**`，另 1 枚见片内）
+- `web-09.md`（7839 字节，命中 `frontend/src/dev/*.ts`, `frontend/src/api/mcp.ts`, `frontend/src/features/mcp/**`，另 1 枚见片内）
   → 替身层的三件新事实（2026-12-22 P8 第三轮 格 23 的 F：`dev/mcpWorld.ts` + `dev/mcpResponses.ts` + `dev/envelopes.ts`）
 - `web-10.md`（手写片，命中 `frontend/src/features/qa/RetrievalTraceBlock.vue`, `frontend/src/api/qaTrace.ts`, `tests/test_frontend_trace_contract.py`，另 3 枚见片内）
   → 在线归因折叠区一族（2026-12-23 P8 第三轮 格 27 的 F：`RetrievalTraceBlock.vue` + `api/qaTrace.ts` + 第九道对拍闸）
