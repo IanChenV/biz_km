@@ -7563,6 +7563,11 @@ warnings 那一格按规矩 24 带齐三件事：命令 `make test`（即 `uv ru
 （判据 `test -n "$(printf %s "${DASHSCOPE_API_KEY:-}" | tr -d '[:space:]')"` → 非空为假），
 而 `scripts/probe_agent_real.sh` 按纪律不读 `.env`。本册此前多处把这条写成「唯一不能自服的一格」，
 本格现量确认它今天仍然成立——**但理由是判据而不是身份**：换一台已导出该键的环境，同一条命令就自服了。
+   **【格 38 就地改口，原文一字未改】**：那句「而 `scripts/probe_agent_real.sh` 按纪律不读 `.env`」
+   从 2026-12-24 起只描述**默认档**——同一文件认 `PROBE_USE_DOTENV=1`，带旗标时在 spawn 前 source
+   仓根 `.env`（键属于启动环境，摘键闸不动）。所以「仍只能由人跑」这句在**本机**已不成立：
+   真上游两通由本工具自己跑通并落册（格 38 §4）。当年那句「换一台就自服」猜对了方向，
+   而实际松开的是**入口的授权形状**而不是环境。
 ③ **`docs/handoff/2026-12-22-在册未收口项.md` 真 MySQL 那一节标题点名五格而正文仍写「这四通」**——
 在册不一致，登记即可，修它要连那一节的逐格读数一起重排（不是改一个数字）。
 ④ **`--repeat` 的冲突处置仍无裁决**（格 34 §7 ④ 原样承接，本格没碰）。
@@ -7724,7 +7729,8 @@ import，故 `_arm_name` 只能用 `getattr`」的代价**恰好只在形状侧�
 （`kb-round-closure` §2 第 1 条那句的两种合法形状）。
 ② **真上游档仍零新读数**：`DASHSCOPE_API_KEY` 在本工具 shell 现量**不在场**
 （判据 `test -n "$DASHSCOPE_API_KEY"` → 假；`scripts/probe_agent_real.sh` 按纪律不读 `.env`）。
-所以搬移之后的真上游两通（`--repeat 1` 与 `--tiers answer-key,upstream --compare-fixed`）仍只能由人跑；
+所以搬移之后的真上游两通（`--repeat 1` 与 `--tiers answer-key,upstream --compare-fixed`）仍只能由人跑；**【格 38 就地改口】**那两通从 2026-12-24 起本工具**能自服**（`PROBE_USE_DOTENV=1 make probe-agent-real`
+退 0 ×2，读数在格 38 §4）；本格那句「按纪律不读 `.env`」同样只描述默认档。
 而 `--repeat` 的冲突处置仍无裁决（格 34 §7 ④ 原样承接）。**搬移动过真上游那一档的代码路径
 （打印层整段搬家），而它只被替身档验过**——这是本格最该记的那笔风险。
 **§9 落册后把这格收窄了**：真子进程 × 全桩 × 对照臂那一通已跑通（退 0，五段输出齐），
@@ -8395,3 +8401,14 @@ tool-total-failure-refuses：wrong_outcome（pass1）→ missing_tool（pass2）
   两通跑的是量具直调（不起 HTTP、不起真栈），且 `tool-timeout-keeps-sources` 那三道的故障是
   **注入的**而不是上游真挂起——所以 `docs/handoff/2026-12-22-在册未收口项.md`
   「agent 工具那一跳……真上游那一档仍零覆盖」那条**原样保留**，拿这格顶它是规矩 10 那一族。
+
+**§8 追加段（同日，PR #9 合并与其 main 通）**：PR #9（分支 `feat/p8r3-task4-probe-creds`，head
+`4691f08`）在**开的时候就带** `run-integration-mysql`，于是真库档第一次在**首通**里进场而不是靠补跑：
+run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integration` 05:03:03→05:05:06、
+`backend` →05:09:25、`frontend` →05:03:27、`gate-teeth` 05:09:31→05:10:10）。合并成 main 的
+`0b6e815`，其自动触发通 run `51522452978` 四 job 全 success（05:59:41→06:09:24）。
+**在册那条边界的第三次兑现**：「补打标签不产生新 run，要**先打标签再开 PR**」——PR #6 / #7 / #9 三档
+同形，且这一次没有出现「首回红在镜像 403」那一格（时刻性，不是被修掉的）。
+**顺带把上一段那句收住**：本格 §8 前半写的是 PR #8 的读数，而 4691f08 之后本册又长了改口段——
+「往已合并 PR 的分支再推提交 = 结构性零 run」在同一天被自己第二次撞上，故补交落在新分支
+`feat/p8r3-task4-inbook-fixes` 与 PR #10，而不是 amend 进 #9。
