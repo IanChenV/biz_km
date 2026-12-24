@@ -9333,7 +9333,63 @@ preview 提示（`Event subscriptions are in preview…`）打到 **stdout**，�
 check-runs）同形：**取数件自己可以假空**。处方是同一句查询先落文件再解析，或直接读裸输出——
 本通最后就是改用不带 `--jq` 的裸输出才拿到 `in_progress`。
 
+**自取消是本格的成因，不是别人的**（同一枚 `concurrency` 边界的第四枚实例，承接格 39 那三档）：
+本格在 PR #20 上连推三通 —— `26aa8da`（12:11:35Z）与 `2a36c71`（12:15:26Z）**都被后续那一推 cancelled**，
+判据 `gh run list --branch … --json databaseId,headSha,status,conclusion` 四行逐字在册。
+两通的 job 级读数是**空白而不是红**（格 39 已立的那半句），所以它们不构成任何一门的证据。
+**由此得一条流程约束，比边界本身可操作**：`cancel-in-progress: true` 在场时，
+**「文档闭环分几笔提交」直接等于「CI 白跑几通」**——本格的三笔（测试件 / 改题 / 索引）如果按
+「一笔一推」的惯例交，四门就要从头排三次队。修法不是关掉拆分提交（小型专注提交是在册规矩），
+而是**攒到要取数的那一刻再推**。代价登记在此：这么做的窗口里，本地树与远端分支树不同步，
+任何「远端已绿」的说法都只对应被推上去那一枚 sha，不对应 HEAD。
+
 **未收口（本格自带）**：`gh pr view --json mergeStateStatus` 在**并发**多 PR 的仓里会滞后（本格现量：
 先 `DIRTY`，push 后立刻 `UNSTABLE`，而 `mergeable` 仍 `MERGEABLE`），故「能不能合」这一问**没有单枚旗标**，
 要三样一起读（`mergeable` / `mergeStateStatus` / check-runs 枚数）。这条只做**现量登记**，
 未升成闸（无载体），也不并入 U6。
+
+### §12 四门终局读数（§11 那句代价的第一次兑现）
+
+**树锚**（规矩 24 第一条：带日期的读数必须带上它跑在哪棵树上）：run `51583179684`、
+head sha `9fafec0`、event `pull_request`、开跑 `2026-12-24T12:16:54Z`、ref 是 PR #20 的合并态。
+下面四个结论**只钉这一枚 sha**——本格随后还有一笔文档提交，它落账之后 HEAD 就不等于 `9fafec0`，
+而 §11 已把这条代价写在纸上：「任何『远端已绿』的说法都只对应被推上去那一枚 sha，不对应 HEAD」。
+
+**按 job 点名，不按 run 总色**（`gh run view <run> --json jobs` 逐枚取）：
+
+| job | 结论 | 它自己那一行的读数 |
+|---|---|---|
+| backend · lint + type + test | success | mypy `Success: no issues found in 232 source files`；`make test` → `7375 passed, 33 skipped, 123 warnings in 435.69s` |
+| frontend · vue-tsc + vite build | success | `✓ built in 7.03s`；**零 TS 错误**（`error TS` 命中 0 行） |
+| integration · 真 MySQL 8.4 档 | success | `174 passed, 1 skipped in 80.00s` |
+| gate-teeth · 注入漂移，断它必须红 | success | 工步「三处漂移逐处验牙齿」`success`（即漂移确实把门断红，门不是恒绿） |
+
+**warnings 那格按四件事写**（规矩 24：少了任一件，这个数就不许被读成趋势）：命令是
+`make test`（即 `uv run pytest -q`，Makefile 里**不带 `--cov`**）；范围是**全库**而非单文件；
+缓存态是**冷**——runner 每次全新建机，`__pycache__` 与 `.pytest_cache` 都不跨通存在。
+故这个 123 与本机任一通的告警数**不可比**，也不与本机那批带 `--cov` 的通报训。
+**同族另一件**：frontend 那通的日志里有 8 行命中 `warn`，逐行读回是 Node 20 弃用提示、`punycode` /
+`url.parse()` 的 DeprecationWarning、vite 的分包体积提示、git 默认分支 hint——**全是 runner 与工具链自带，
+不是我方类型或构建告警**（`error TS` 现量 0 行）。它们是**日志行命中**，与上一段那个 pytest warnings
+口径不是同一个东西，别把两个数放进同一张趋势表。
+
+**skip 不是静默漏跑**（这一枚是 `--cov` 之外最容易读歪的格）：integration 档那 `1 skipped` 有主——
+`tests/test_bootstrap_mysql.py::test_a_sub_head_database_refuses_the_cli_before_writing_anything`，
+它的 skip 条件是没配 `KB_BOOTSTRAP_SUBHEAD_DB`（那一发需要一台停在 head 之前的库，
+与 CI 的「升到 head」这一步在同一座库上互斥）。backend 档的 `33 skipped` 是替身级那一族的既有名单，
+本格没动过它，**且没按 `collected − passed` 去推它的枚数**（那条推法在册上已被否证）。
+
+**这一通判掉了 §10 留的那个问题，但没判掉另一个**：§10 交回的是「同树两通不同红 + 隔离 46 passed
++ 负载锚」，按规矩 24 只能写到**相关性级**，终裁交给 runner。runner 的裁决是
+**integration success（174 passed）**——即那四格时区断言在真 MySQL 8.4 + 干净 runner 上不红。
+这只把「红由 0010 所致」否证掉（0010 与那四格同在 integration 档跑，它绿则那批断言不成立为回归），
+**不把本机那两通红判成假话**：本机那两通确实红了，区别在环境（本机当时 load 8.28 / 11 容器 / 同树另通绿），
+所以 §10 那句「按形状归族而非按文件名归族」仍是在册结论，而「本机全档稳定性无闸读」那格**仍未收口**。
+
+**同分支三通的对照**（这是「run 总色不能单独引用」最便宜的一枚证据）：`26aa8da` cancelled、
+`2a36c71` cancelled、`9fafec0` success——前两通的 job 级读数是**空白**，所以「这一分支绿过」这句话
+若不挂 sha，就会同时描述两通什么都没验完的运行。与在册旧论「同一个 sha 在两个 ref 上可以有两个结论」
+是同一族两个方向：**换 sha 会换结论，换 ref 也会**。
+
+**未收口（本格第二枚）**：这笔文档提交推上去会另起一通，它的四门读数不在本节里；
+`ci.yml` 本体的零闸读与取数纪律无常载体闸读两样仍在册（见 `CLAUDE.md` 的 CI 索引行），本格不改变它们。
