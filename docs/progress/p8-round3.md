@@ -9046,6 +9046,46 @@ FAILED tests/test_api_agent_mcp.py::test_a_declared_server_reaches_the_answer_an
 再推一次让 `synchronize` 通挣读数。§10 这一节单独成枚提交推上去，读那一通的
 `integration`——同一棵分支的两通用的是**不同 payload**，这是 §6 那条处方（#18 上兑现过一次：
 opened skip / synchronize 进场）的**反向**一枚：本通 opened 已进场，要量的是它会不会反过来不进场。
+**那一通的读数**（run `51594424141`，attempt 1，head `2de1802`）：`integration` **success**
+13:26:14→13:28:40、`frontend` success 13:26:07→13:26:34、`backend` success 13:26:10→13:32:33、
+`gate-teeth` success 13:32:40→13:33:25，run 终态 `completed/success`——**处方兑现，且没有反向**。
+
+**§11 冲突态的 push 不出 run：在册那条「零 run」边界从今天起有三个自变量（2026-12-24，量具是 §10 那一枚提交自己）**
+
+§10 落册后本会话按老规矩 `git push`，然后等那通 `synchronize` 的读数——**它没有来**。
+不是慢，是**压根没有那一通**：
+
+- 13:14:49Z 推 `38414f6`（真 push，不是 GitHub 合并服务写的那一笔），此刻 `pulls/23` 是
+  `mergeable=false` / `mergeable_state=dirty`（并行会话在这之前把 格 45 与 格 46 落进了主干，
+  两侧都往同一册台账的**尾部**追加）。到 13:22Z 仍零：`actions/runs?head_sha=<38414f6>` 计数 0、
+  `commits/38414f6/check-suites` 交回空数组、`actions/runs?status=` 逐档试
+  `queued` / `in_progress` / `requested` / `action_required` / `waiting` / `pending` **六档全空**。
+  同期同仓库别的分支照常出 run（13:09:37 与 13:21:56 的 `docs/p8r3-grid46-merge-record`、
+  13:23:39 的 `feat/p8r3-task3-request-id-span`）——**所以不是 Actions 排队停摆**。
+- 归位冲突后再推（`2de1802`，`mergeable=true` / `state=unstable`）：**run `51594424141`
+  于 13:25:59 建**，即 push 后 26 秒，四门齐（读数在 §10 末段）。
+
+于是四件事分开写：
+
+- **在册那条边界要补第三个自变量**。此前有两半：`CLAUDE.md` 的 CI 条「往已合并 PR 的分支再推提交
+  = 永久零 run」，与 格 46 §8 现量的「GitHub 合并服务写进去的那一笔推送不出 run（而真 push 会）」。
+  本通加第三枚：**PR 处于冲突态时，真 push 也不出 run**。措辞按**自变量**写而不是按**成因**写——
+  本会话只有 dirty / clean 一对样本，dirty 那一侧无法完全排除「那一刻恰好 Actions 慢了八分钟」，
+  同期三通别的分支 run 只是把那格挤压小，**不构成排除**。
+- **代价按 格 46 §8 同族口径登记**：`38414f6` 是一枚**从未被四道门禁跑过的 sha**，
+  所以 §10 那一节正文没有任何 runner 读数。补的是本地两档：读台账的那枚闸
+  （`tests/test_progress_index.py` → 4 passed）与合并后的全库通
+  （`2de1802`，13:41Z → `7361 passed, 33 skipped, 123 warnings in 668.42s`）。
+  passed 数比格 44 §2 的基线多五枚，**不是回归**：判据
+  `git diff --stat <merge-base> origin/main -- tests/` 只有一枚文件变（`tests/test_packaging.py`，
+  +285 行，即 格 46 那发容器档门禁），而本批零 `.py` 改动。
+- **处方一句**：要在 PR 上挣 run，先把分支推到 clean 再推提交；dirty 期间改用
+  `gh workflow run ci.yml --ref <分支>`（dispatch 保证进场，格 45 §6 那条老话），
+  别把「推了没 run」读成「CI 没配好」。
+- **顺手一枚普查的射程边界**（§10 那张表的）：它按「该分支最早一枚 `pull_request` 通」取样本，
+  而**零 run 的分支在它里面是隐形的**——本会话这枚 dirty 通如果落在一棵从未出过 run 的分支上，
+  普查里连一行都不会有。所以那句「18 个分支」的真实口径是「窗口内出过 `pull_request` 通的分支」，
+  拿它做「所有 PR 的首通命中率」这类结论就是**拿工具返回空当证据**（规矩 24 那一族的反向实例）。
 
 ## 格 45 · 那枚进过公开历史的明文今天真的轮换掉了，而代价是「禁读」被我读成了「判路跑不了」（2026-12-24，用户指令「那你做未达1」）
 
