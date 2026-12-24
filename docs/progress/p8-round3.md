@@ -8845,3 +8845,20 @@ PR #19 首通 run `51555732885`（attempt 1，head `38bd6d9`，事件 `pull_requ
   这也是那句在册「仍欠的只剩取数纪律」旁边新长出来的一条实操。
 - **复跑判据（两条成对，别只写一条）**：`gh api "repos/<owner>/<repo>/issues/<n>/events"` 取
   `select(.event=="labeled").created_at`，对 `gh run view <run> --json runStartedAt,jobs` 比时序。
+
+**§6 追加（同一棵分支自己给的第二个数据点，它把上面那句钉得更准而不是推翻它）**
+
+本格推第二笔 `6ddcc5b` 之后，同一 `worktree-task1-credential-rotation` 分支上的**第二通**
+PR run `51559148309`（事件仍是 `pull_request`）的 `integration` **进场并 success**。
+于是这条分支自己交出了一对**同事件、同标签、不同结论**的读数：
+
+| run | 触发时标签在不在场 | `integration` |
+|---|---|---|
+| `51555732885`（`38bd6d9`，PR `opened`） | `labeled` 早于 run 起始 2 秒 | **skipped** |
+| `51559148309`（`6ddcc5b`，PR `synchronize`） | 早已在场（09:28:42Z 那次） | **success** |
+
+**所以口径最终收成两句，缺一句就误导**：① **「同批带标签」只保证标签在 PR 上，不保证它进得了
+`opened` 那一刻的事件快照**——首通仍是竞态；② 而那条在册的老话照旧成立且今天有了第三档现量：
+**标签在场之后该分支下一次 push 触发的 run 会带上它并跑那一档**。
+换句话说，格 42 §2 ② 的错不在「带标签有没有用」，而在「首通即进场」那半句——
+**要合并前挣真库读数，别赌首通，直接补一发 push 或 `gh workflow run --ref <分支>`。**
