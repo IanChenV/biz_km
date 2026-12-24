@@ -40,7 +40,7 @@ SVC ?=
 # 命令行变量会不会进子进程环境取决于 GNU make 的导出规则，这里不赌它）。
 STACK_NAME = $(or $(KB_STACK_PREFIX),$(STACK_PREFIX))
 
-.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap probe-agent-real migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass build-image run-image smoke-image clean
+.PHONY: help sync up up-local up-local-stack down down-local down-local-stack ps-local down-volumes lint fmt type test test-cov eval run run-web worker bootstrap probe-agent-real migrate revision env-example frontend-install frontend-build web-dev web-dev-bypass build-image run-image run-image-ready smoke-image test-image clean
 
 help: ## 显示可用命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
@@ -114,8 +114,13 @@ fmt: ## Ruff 自动格式化 + 修复
 type: ## mypy 类型检查
 	$(UV) run mypy src
 
+# 测试的参数只在这里写一次。`test-image` 引用同一枚变量而不是重抄 `-q`：否则日后 `test:`
+# 加了选择器或旗标，容器那一发会静默跑成另一套口径，而「容器内 make test 通过」这句话
+# 就不再指代 `make test`（`tests/test_packaging.py` 钉这层共享）。
+PYTEST_ARGS ?= -q
+
 test: ## 运行测试
-	$(UV) run pytest -q
+	$(UV) run pytest $(PYTEST_ARGS)
 
 test-cov: ## 运行测试并输出覆盖率
 	$(UV) run pytest --cov=src/kb --cov-report=term-missing -q
@@ -212,6 +217,11 @@ run-web: frontend-build ## 同源单进程起界面（后端 8000 直挂 dist，
 # (3) **不进 `make test`，也不接进 `tests/server_gate.py`**：那套三态门控的四种前置全是
 #     「解析后的 Settings 值」，而一枚镜像引用不是任何一项配置——塞进去会让 `-rs` 摘要里的
 #     skip 话术说谎。因此这一发是**运行时证据**，与 `docs/demo/` 那批截图同档：是台账不是门禁。
+# (4) **容器内跑测试走 `test-image`，它建的是 `--target testbed` 而不是交付阶段**：交付阶段按
+#     `--no-dev` 装，里面没有 pytest，硬跑只会回 `command not found`。工作树是挂载进去的
+#     （`.dockerignore` 排掉 `docs/` 与 `.claude/`，而本仓的测试要读它们），所以这一档证的
+#     是「测试套件 × 镜像的依赖集」，**不是**「镜像自带的那份 src」——那半由 `smoke-image` 与
+#     静态闸负责，两档读数不许互相顶替（规矩 10）。
 IMAGE_NAME ?= biz-km
 IMAGE_TAG ?= local
 LOCAL_BASE_IMAGE ?= docker.m.daocloud.io/library/python:3.13-slim
@@ -281,6 +291,109 @@ smoke-image: ## 冒烟：起容器→/healthz 绿→HEALTHCHECK 转 healthy→�
 	[ "$${uid}" != "0" ] || { echo "冒烟失败：容器以 root 运行" >&2; exit 1; }; \
 	[ "$${stray}" = "0" ] || { echo "冒烟失败：镜像里躺着本地专属件" >&2; exit 1; }; \
 	echo "冒烟通过：/healthz 绿、HEALTHCHECK 转 healthy、非 root、镜像内无本地专属件"
+
+# 交付镜像接进依赖栈挣 `/readyz` 绿（与 `smoke-image` 的分工：那一发**刻意**让 /readyz 红，
+# 因为依赖栈不在镜像里；这一发把依赖栈接上，为的是证「绿的那一档真能绿」）。三格前提都不显眼：
+# (a) **MySQL 与 Milvus 在两枚不同的网络上**（本机现量 `kbp8w_default` 与 `kb`，别名分别是
+#     `mysql` 与 `standalone`）。只挂一枚网络的读数是「一项 ok 一项 error」，那不是应用故障。
+# (b) **凭据只走 `--env-file`**，且没给就退 1 说清要什么：否则交回的是「口令空 → 503」，
+#     而那句话长得像镜像坏了，人会去查代码。
+# (c) **等的是 `/readyz` 而不是端口**：uvicorn 在 lifespan 启动完成前不 bind，启动期
+#     `connection refused` 是正常态。40 次 ×5s 是给真机 import + 装配留的量（与 smoke 同族）——
+#     这个宽度不是拍的：首版按 20 次写，与 `make test-image` 那通并发跑时判红（20 次全 `000`，
+#     而同一枚镜像手起另跑是 200）——预算要按「机器上还有别人在跑」留，不是按空载留。
+RUN_IMAGE_ENV_FILE ?=
+RUN_IMAGE_STACK_NET ?= kbp8w_default
+RUN_IMAGE_MILVUS_NET ?= kb
+
+run-image-ready: ## 起交付镜像接进依赖栈，等 /readyz 绿并印 checks（需 RUN_IMAGE_ENV_FILE）
+	@$(LOCAL_DOCKER_PREP); \
+	if [ -z "$(RUN_IMAGE_ENV_FILE)" ]; then \
+	  echo "缺 RUN_IMAGE_ENV_FILE=<一枚 0600 的 env 文件>：readiness 要真 MySQL 与真 Milvus" >&2; exit 1; \
+	fi; \
+	name=$(IMAGE_NAME)-$(IMAGE_TAG)-ready; \
+	$(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1 || true; \
+	$(LOCAL_DOCKER_ENV) docker run -d --name $$name --network $(RUN_IMAGE_STACK_NET) \
+		-p $(IMAGE_PORT):8000 --env-file $(RUN_IMAGE_ENV_FILE) $(IMAGE_NAME):$(IMAGE_TAG) >/dev/null \
+		|| { echo "容器起不来" >&2; exit 1; }; \
+	$(LOCAL_DOCKER_ENV) docker network connect $(RUN_IMAGE_MILVUS_NET) $$name \
+		|| { echo "接不上 Milvus 那枚网络 $(RUN_IMAGE_MILVUS_NET)" >&2; \
+		     $(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1; exit 1; }; \
+	i=0; code=000; \
+	while [ $$i -lt 40 ]; do \
+	  i=$$((i + 1)); \
+	  code=$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(IMAGE_PORT)/readyz 2>/dev/null); \
+	  [ -n "$$code" ] || code=000; \
+	  if [ "$${code}" = "200" ]; then echo "  第 $${i} 次 /readyz -> $${code}"; break; fi; \
+	  [ $$(($$i % 5)) -eq 0 ] && echo "  第 $${i} 次 /readyz -> $${code}（每 5 次印一行，40 次不刷屏）"; \
+	  sleep 5; \
+	done; \
+	if [ "$${code}" != "200" ]; then \
+	  echo "  未转绿——先印状态与日志再拆（拆完就查不到为什么，与 smoke-image 同一处置）" >&2; \
+	  $(LOCAL_DOCKER_ENV) docker inspect --format '  容器={{.State.Status}} 健康={{.State.Health.Status}}' $$name >&2; \
+	  $(LOCAL_DOCKER_ENV) docker logs --tail 20 $$name 2>&1 | sed 's/^/  日志| /' >&2; \
+	  $(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1 || true; \
+	  echo "失败：/readyz 未在 200s 内转绿" >&2; exit 1; \
+	fi; \
+	echo "  /readyz 正文：$$(curl -s http://127.0.0.1:$(IMAGE_PORT)/readyz 2>/dev/null)"; \
+	echo "  /v1/whoami -> $$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$(IMAGE_PORT)/v1/whoami 2>/dev/null)（身份档默认 disabled 时 401 才是对的）"; \
+	$(LOCAL_DOCKER_ENV) docker inspect --format '  容器内 uid={{.Config.User}} 健康={{.State.Health.Status}}' $$name; \
+	$(LOCAL_DOCKER_ENV) docker rm -f $$name >/dev/null 2>&1 || true; \
+	echo "通过：交付镜像接进依赖栈后 /readyz 绿"
+
+# 容器内的那一发测试。五件事，各自的理由：
+# (a) 建的是 `--target testbed`，tag 刻意带 `-testbed` 后缀——不与交付镜像同名，免得
+#     `docker images` 里一枚本机测试件冒充部署件。
+# (b) 工作树**不挂到 `/app`**，而是开跑前 `tar` 一份**快照**进容器自己的盘，且 `--exclude=./src`
+#     让 `/app/src` 留成镜像 `COPY` 进去的那一枚。第一版是挂载的，两件事都是实测才知道的：
+#       - 挂载把 I/O 全压在 virtiofs 上。同 47 发用例：宿主 10.9s / 挂载 84.6s / 快照 32.1s——
+#         慢的倍数主要来自管子；全库那一通在挂载版里按 22% / 70 分钟推是**小时级**，读数拿不到。
+#       - 挂载会把 `/app/src` 盖住，于是那一通**压根没跑镜像自带的 src**，而「镜像里的 src 跑得动」
+#         恰是这一档最该说的话。快照版反过来：跑的就是交付那份 `src`。
+# (c) 先印 `kb.__file__` 与快照条目数再跑：跑的是哪一份、带进去多少东西，必须在读数里当场看得见。
+# (d) 快照的排除名单是**黑名单 + 兜底断言**：名单漏一格时，那句「`/app/.env` 在场就退 1」仍然拦得住
+#     最坏的那种（把真凭据带进容器）。**别把它删了当装饰**——它比名单可靠。
+#     而黑名单**会误伤入库件**：`--exclude=./.env.*` 连 `.env.example`（入库的公开模板）一起挡掉，
+#     于是容器档首通唯一那发红在「`.env.example` 未入库或缺失」——那句话在容器里是**假话**，
+#     而它长得像一条真缺陷。处置**不是放宽名单**（那样未知形状的 `.env.prod` 就漏进容器了），
+#     而是从只读挂载**点名补回**那一枚：`cp /src/.env.example`。名单宽、白名单窄且只一枚，
+#     两侧都由 `tests/test_packaging.py` 钉住（少那行会红）。放行走**补文件**而不是改名单写法——
+#     名单里加 `!` 前缀能不能反向匹配**未实测**，别拿它当逃生口。
+#     宿主侧留不下东西：缓存写在容器可写层里，`--rm` 随容器消失（挂载版会往工作树写
+#     `.pytest_cache`；那在 Linux 宿主上是 root 属主，本机量不出来是因为 Docker Desktop 把容器
+#     uid 显示成宿主用户——**映射未实测**，别记成已验）。
+# (e) `TEST_IMAGE_EXCLUDE` 可盖，但盖掉等于自己拆 (d) 的名单；真要跑带依赖档，
+#     加 `TEST_IMAGE_RUN_ARGS`（网络 + `--env-file`），别动名单。
+# 不进 `make test`：它要 docker daemon，而默认门禁刻意不依赖 daemon（理由同上 (3)）。
+# **凭据走 `--env-file`，不要写 `-e KEY=VALUE`**：后者进 argv，于是进本机进程表、也进
+# `docker inspect` 的 `Config.Cmd`——与规矩 22 同一族，只是换了个泄露面。
+# 名单里**刻意不加引号**：每一项都以 `--exclude=` 起头，于是宿主与容器两层 shell 都扩不出
+# 任何文件名（没有一个词能匹配 `--exclude=*`），通配就原样交给 tar。加了引号反而会撞上
+# `sh -c '……$(TEST_IMAGE_EXCLUDE)……'` 那对单引号——引号套引号会静默截断整行。
+TEST_IMAGE_RUN_ARGS ?=
+TEST_IMAGE_EXCLUDE ?= --exclude=./src --exclude=./.venv --exclude=./.git --exclude=./.env \
+	--exclude=./.env.* --exclude=./resume --exclude=./data --exclude=*.db --exclude=*.db.* \
+	--exclude=./.claude/worktrees --exclude=./frontend/node_modules --exclude=./frontend/dist \
+	--exclude=__pycache__ --exclude=./.pytest_cache --exclude=./.mypy_cache \
+	--exclude=./.ruff_cache --exclude=./htmlcov --exclude=./.coverage --exclude=./面试.md
+test-image: ## 容器内跑一遍 make test（建 testbed 档，dev 依赖不进交付层，工作树快照进容器本地盘）
+	@$(LOCAL_DOCKER_PREP); \
+	$(LOCAL_DOCKER_ENV) docker build $(DOCKER_BUILD_ARGS) \
+		--build-arg BASE_IMAGE=$(LOCAL_BASE_IMAGE) \
+		--target testbed -t $(IMAGE_NAME):$(IMAGE_TAG)-testbed . || { echo "测试档建不出来" >&2; exit 1; }; \
+	$(LOCAL_DOCKER_ENV) docker run --rm $(TEST_IMAGE_RUN_ARGS) \
+		-v "$$(pwd)":/src:ro \
+		$(IMAGE_NAME):$(IMAGE_TAG)-testbed \
+		sh -c 'set -e; \
+			tar -C /src --create --file - $(TEST_IMAGE_EXCLUDE) . | tar -C /app --extract --file -; \
+			if [ -e /app/.env ] || [ -e /app/resume ]; then \
+			  echo "  快照里躺着 .env 或 resume/，中止（排除名单漏了）" >&2; exit 1; fi; \
+			export KB_TEST_TREE_SNAPSHOT=1; \
+			cp /src/.env.example /app/.env.example; \
+			cd /app; \
+			echo "  快照条目数: $$(find /app -type f | wc -l)"; \
+			echo "  import 到的 kb -> $$(python -c "import kb,os;print(os.path.dirname(kb.__file__))")"; \
+			exec pytest $(PYTEST_ARGS)'
 
 clean: ## 清理缓存产物
 	rm -rf .pytest_cache .mypy_cache .ruff_cache htmlcov coverage.xml
