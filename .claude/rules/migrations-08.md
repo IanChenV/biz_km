@@ -2,6 +2,7 @@
 paths:
   - "migrations/versions/0008_qa_retrieval_trace.py"
   - "migrations/versions/0009_qa_message_request_id.py"
+  - "migrations/versions/0010_ingest_job_request_id.py"
   - "src/kb/db/models/qa.py"
   - "tests/test_qa_trace_mysql.py"
   - "tests/test_migrations_mysql.py"
@@ -65,3 +66,23 @@ paths:
   ② **「门禁绿」不等于「那一档跑过」**——skip 的 job 在状态表上长得和 pass 一样安静，要认的是
   `SKIPPED` 那个词而不是那个圆点（与全局规矩 24 同族，而这里多一枚载体：job 级 skip 连
   `collected − passed` 都推不出来，因为它压根不在 `collected` 里）。
+
+## 0010 之后的一次加列：改口而前提未变（2026-12-24 P8 第三轮 格 40）
+
+- **改口要逐字引被改的那句，而不是写「此前判断为不做」。** `0009_qa_message_request_id` 的口径 5
+  当年**否掉**过 `ingest_job` 这一列，理由是「零写者的列 + 一个『作业带请求 id』的假承诺」；
+  而它引的那条现量（`grep -rn "request_id" src/kb/workers src/kb/processes` → 0）与「问答链零入队」
+  这两格前提在 0010 落地当天**仍逐字成立**。所以翻掉的不是前提而是「写者是不是空集」那一步推断——
+  intake 那一支本来就排在一次 HTTP 请求内，`ActorContext.request_id` 在栈上已经在场，只是没人往下传。
+  **为什么值得为此多写七行引文**：只写「本文件补上作业半边」的改口，下一位读到 0009 那句否证时
+  分不清「当年是假话」与「当年为真而今天换了射程」，于是要么把列改回去、要么把口径 5 当错删掉。
+- **加列（不加表）改的字面量是另一族**：`_COLUMNS_AT_HEAD` 两处同源（`tests/test_migrations_mysql.py`
+  与 `tests/test_mainline_stack_server.py`）从 23 / 266 变 23 / 267，head 三处仍要同批改——
+  本文件上面那句「加一发表要改三处 head 字面量」对纯加列的迁移同样成立，只是列数那一格换载体。
+  索引数两处都没冻结字面量，所以 0010 那枚 `ix_ingest_job_request_id` **不产生新的常量债**，
+  但它落进「穷举集会被自己的迁移改旧」那一族：受影响表是 `ingest_job`，重数它的索引集用
+  本文件上面那条判据命令，把 `qa_message` 换成 `ingest_job`。
+- **本文件对 0010 只到替身级**：离线双流比对（`tests/test_migrations.py`）与 SQLite 全绿，
+  而 `kb-migration-change` §3 那份真库清单**未跑**——三格新账（`ADD COLUMN` 带 `index=True` 的组合、
+  新列上 strict 的 1406、有数据时 `downgrade`）逐条挂在 格 40 的未验里。别拿「make test 绿」
+  读成「这一列在 MySQL 8.4 上验过」（本节第一条 0009 时代就写过同样的警告）。

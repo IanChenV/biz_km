@@ -37,20 +37,29 @@ paths:
 （第一个是 `hop_chunk._queue_embed`），轮次段同样不许写死第一轮。完整推理在两份 docstring 里。
 ### 作业进度只有一处窄读（`services/ingest/progress.py`，2026-12-14 步 W）
 
-它是「从 HTTP 读 `ingest_job`」的**唯一**通路，也是 `GET /v1/jobs/{job_id}` 的唯一被调方。四条口径
-逐字在模块 docstring 里，端点侧（身份、路径参数上界、`_progress_reads` 的九键）在
-`rules/http-entry.md` 的步 W 一节，这里只记服务层侧容易写错的四件：
+它是「从 HTTP 读 `ingest_job`」的**唯一**通路，也是 `GET /v1/jobs/{job_id}` 的唯一被调方。五条口径
+逐字在模块 docstring 里，端点侧（身份、路径参数上界、`_progress_reads` 的十键）在
+`rules/http-entry.md` 的步 W 一节，这里只记服务层侧容易写错的五件：
 - **不扩 `ClaimedJob`，另开 `JobProgress`。** `workers/__init__.py` 那句裁决（「两个出口都只给快照，
   不给 `IngestJob` 实体」）不是嫌麻烦，是把实体外流挡在 worker 边界上；从 HTTP 侧反向挤同一个 DTO 等于
   把 `status` / `finished_at` / `last_error` 三列塞进领取快照，而领取侧要的恰恰是**不含**这三列的形状
   （`claim.py` 的 UPDATE 逐字靠「不写回的列就不读」）。两个快照分开，各自随各自的调用方演化。
   `JobProgress` 只装标量与枚举：带实体的返回值在会话关闭后被读属性就是 `DetachedInstanceError`，
   与 `IntakeResult` / `ActivationResult` 同一条理由。
+  **本条在 2026-12-24 被开了一枚例外并仍成立**：`ClaimedJob` 现在带 `request_id`（`workers/claim.py`
+  的领取快照多读一列）。它**不是**把实体挤进快照——判据是那句裁决点名的三列（`status` /
+  `finished_at` / `last_error`）仍然一个都不进，而 `request_id` 是**只读关联键**：worker 不据它判定、
+  不写回它、它也不出现在任何谓词里。理由与 `JobProgress` 那边同源——worker 要能把这一跳接到排它的
+  那一发请求上，而领取侧拿不到 HTTP 上下文，只能由 `enqueue` 写进行里再由快照带出。
 - **`last_error` 不外发，且这不是截断能补救的。** 它的逐字形状是「异常类名: 消息 detail={…}」
   （`workers/runner._failure_text`），里面**折进了对象存储坐标**——桶名与对象键经
   `s3.object_coords` 进 detail，那正是 2026-12-14 `a9523b5` 从错误响应里摘掉的东西。从另一扇门放回去
   等于把那个提交作废。而且这一列**没有 `AppError.code`**，外发它给不出可分支的信息，只给得出内部结构。
-  「读不到失败原因」是范围不是遗漏：处置是拿 `job_id` 去 grep `request_id`，要让调用方按原因分支得先给
+  「读不到失败原因」是范围不是遗漏，而**处置在 2026-12-24 改过口**（0010 起作业行自带 `request_id`，
+  见下第五条）：库内那一段不再需要拿 `job_id` 去 grep——响应里那枚串可直接换成审计轨迹。
+  **但 worker 运行期的留痕不落 `audit_log`**（`AuditLog(...)` 的构造点只有 `services/auth/audit.py`
+  与 `services/agent/ledger.py` 两族），所以「这一跳为什么失败」仍只在日志与 `last_error` 里：
+  grep 那一半没有被消掉，只是从「找回关联」变成了「找回原因」。要让调用方按原因分支得先给
   `_failure_text` 补码——那是规矩 10 那一族的留痕口径变更。
 - **两个 id 的坏法不对称，别顺手统一。** `tenant_id` 坏 → 裸 `ValueError`（我方装配错了，规矩 21 ⇒ 500）；
   `job_id` 坏 → 就地 404 且**不触库**。不触库那一步是必需的：越界整数在 SQLite 绑定参数期抛
@@ -63,6 +72,18 @@ paths:
   历史行**——后者才是主路径，所以它不是白写的防御，但也不是「今天就能走到」的分支，别按可达性删它。
   规矩 11 那句症状描述的方言限定了（SQLite 抛裸 `LookupError`、MySQL 静默折成空串）见上「迁移表」一节
   与 CLAUDE.md 规矩 11，canonical 在那儿。
+- **`request_id` 外发，而它是这张表上唯一外发的关联键（2026-12-24 0010 加的第五格）。** 与上面那三列
+  的差别是**类别**而不是宽严：`payload` / `dedupe_key` 记的是「我方怎么拼键」（吐出去就是把键拼法
+  升级成对外契约），`last_error` 记的是「我方内部长什么样」，而 `request_id` 是「哪一发请求」的坐标，
+  且**本来就在响应头上回给过调用方**（`x-request-id`）。所以它进契约买到的是一条**反向往**的通路
+  （作业 → 审计轨迹），不是新的信息。两条写法上的硬边界：**`None` 要照回 `null` 而不是空串**——
+  0010 之前的历史行与没有请求上下文的通路都是空的，折成空串就把「这一条没有请求」与「有一枚很短的
+  id」并成一格（规矩 10）；**它不进任何判定**（授权、状态机、幂等键都不看它），否则会多出一列
+  「看起来是业务字段而其实是留痕」的债。列宽真值仍只有一处
+  （`services/agent/context.py:REQUEST_ID_MAX_CHARS`），`IngestJob.REQUEST_ID_MAX_LENGTH` 是第四枚
+  按数值复制的副本，漂移由 `tests/test_agent_context.py::test_the_local_constant_matches_the_column_width`
+  反射钉住。**漏传与留口子在库里同形（都是 NULL）**，所以清点不靠人眼：
+  `tests/test_request_id_call_sites.py` 按 AST 逐字点名十二处调用点，且钉「传的不是字面量」。
 ### 证明范围（2026-12-12，步 I 于 2026-12-13 追加，步 W 于 2026-12-14 追加）
 
 五个模块的用例在 `tests/test_ingest_{states,keys,intake,activation}.py` 与

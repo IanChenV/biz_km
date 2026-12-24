@@ -8512,3 +8512,200 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
    只有 `$?` 分得开。
 3. 本格自己的复扫（新增行 + 新用例件全文）用可靠扫法跑，三形状 **0 命中**，且**扫到 115 行**——
    「扫到了东西」这一格是 39-d 那条防退化判据的同一个道理，复扫也要配一发非空断言。
+
+## 格 40 · 0009 明确否掉的那一列，今天由 0010 补上：改口而两条前提未变，代价是本格自己写下的两句假话被现量否证（2026-12-24，路线图任务 3 的 U1＝`request_id` 不跨进程·作业半边）
+
+树锚：`e30e9fd`（0010 的 schema 层那一刀，已提交）+ **含本格未提交改动**（接线 / 读端 / 用例 / 文档）。
+按规矩 24，带日期的读数一律带这句树锚——本格的多数结论是**边改边量**出来的，脱离锚就无法复核。
+
+### §1 它承接什么，以及为什么这格的主语是「改口」
+
+`resume/project-roadmap.md` 任务 3（一次问答的在线归因）的 U1：`request_id` 只活在**单个进程**里。
+HTTP 侧那一条链早就通了（`main.py:_resolve_request_id` → `request.state.request_id` →
+`api/identity.py:request_id_of` → `ActorContext.request_id`，落在 `audit_log` 与 `qa_message`），
+但作业侧从入队起就断了：`ingest_job` 没有那一列，worker 四跳各自是新的进程内调用，
+于是「一次上传牵出的整条链」在库里没有任何一枚串能把它拼回来。
+
+**这一列不是漏掉的，是当年被明确否掉的。** `0009_qa_message_request_id` 的模块口径 5 原文（逐字）：
+
+> 为一格空集加列，会让 `ingest_job` 永久背上一枚**零写者的列**与一个「作业带请求 id」的**假承诺**
+
+它的前提有两条今天仍在：**问答链至今零入队**（`api/chat.py` 一个 `enqueue` 都不调，所以问答半边仍空），
+`label` 那族外部权限来源也仍零写者。**被现量否证的是中间那步推断**——「空集」这个判断只看的是
+问答那一侧，而**排队那一侧本来就有请求**：`api/documents.py` 的上传、`api/acl.py` 的三枚授权端点，
+调用点手里都握着 `ActorContext`。既然承重的理由（怕背一枚零写者的列）不成立，那一格就从「不加」
+翻成「加」。这条改口同批落在五处：迁移文件的 docstring、`docs/api.md`、handoff 那条在册未收口、
+`rules/ingest-05.md` 口径五、以及下面 §3 的本台账。**改口必须逐字引被改的那句**——只写「此前认为
+不该加」的话，下一位读到的是一次风格调整，而不是一次于是有界的行为变更（`rules/migrations-08.md`
+末节把这条立成了口径）。
+
+### §2 落地的五处（逐件点名，不合并）
+
+1. **迁移 `0010_ingest_job_request_id`**：`ingest_job.request_id varchar(64) NULL` + **单列**索引
+   `ix_ingest_job_request_id`，照 `audit_log` / `qa_message` 两枚同族列的形状。**索引单列不等于谓词
+   可以不带租户**（规矩 14 钉的是查询条件，换一种索引形状换不回来）——这句在 `docs/api.md` 里被我
+   写反过，见 §3。加列连带改的字面量是另一族：离线对拍闸的 `_COLUMNS_AT_HEAD` 两处同源从
+   23 / 266 走到 23 / 267，head 修订号字面量三处同批改（`test_migrations_mysql.py`、
+   `test_mainline_stack_server.py`、`test_bootstrap_mysql.py:_HEAD_REVISION`）。
+2. **入队侧**：`workers/queue.py:enqueue` 新增 `request_id` 形参，配 `_require_request_id` 一道
+   **只挡形状不挡来源**的守卫（非 `str` / 空白 / 超 64 直接拒，与既有的键形状守卫同族），
+   宽度真值仍取 `services/agent/context.py:REQUEST_ID_MAX_CHARS`——那枚常量如今**四列同源**
+   （`audit_log.request_id`、`audit_log.target_id`、`qa_message.request_id`、`ingest_job.request_id`），
+   由 `tests/test_agent_context.py::test_the_local_constant_matches_the_column_width` 钉住。
+   **命中既有行的三条返回路径一律不改写那一列**：幂等命中时返回的是别人排的那一行，
+   覆盖它的 `request_id` 就是把「谁排的」改成「谁最后问的」（规矩 10 的成因不许顶替）。
+3. **`ClaimedJob` 带上那一列**：这是 `workers/__init__.py` 那条「领取快照只给快照」裁决上的**一枚
+   显式例外**，判据不是「多了一列」而是**多的是什么**——那条裁决挡的是 `status` / `finished_at` /
+   `last_error`（领取侧的 UPDATE 逐字靠「不写回的列就不读」），而 `request_id` 是只读关联键：
+   四跳不据它判定、不写回它、它不出现在任何谓词里。口径写进 `rules/workers-01.md`，
+   并要求「再加列要重新裁决」。
+4. **四跳继承**：`hop_parse` / `hop_chunk` / `hop_embed` 排下一跳时透传 `job.request_id`；
+   `hop_index` 另有一格形状——它是四跳里唯一**再排一条别的族**（`dispatch_acl_change` 排
+   `ACL_RECOMPUTE`）的，所以「链上同一枚 id」最可能在这里断成一跳，传的是**上游作业记着的那枚**
+   而不是本跳自己的（worker 这一跳没有请求，`ActorContext` 不在栈上）。**不兜底**：`None` 照样传，
+   造一枚会把「没有请求」说成「有一个我们造的请求」，而那枚 id 从此与上游链断开。
+   清点因此按 AST 扫全树、按 `(文件, 函数, 被调名)` 点名**十二处**（九处排点 + 三处端点），
+   漏改一处或新长一处未登记都当场红：`tests/test_request_id_call_sites.py`。
+5. **读端第十格**：`services/ingest/progress.py` 新增口径五，`api/jobs.py:_progress_reads` 从九键
+   变十键。`request_id` 是**关联键而不是进度**，与口径二那三列（`payload` / `dedupe_key` /
+   `last_error`）的区别在类别上，所以它不算进口径二；`None` 照回 `null` 而不并成空串
+   （「这一条没有请求上下文」与「有一枚很短的 id」是两件事，并成一格就分不清历史行与 0010
+   之后漏接的那一发）。字段表按规矩 20 同批改 `docs/api.md`，由 `tests/test_api_docs.py` 对拍真响应。
+   **提交点零新增**（规矩 5）：`api/jobs.py` 在 `tests/test_app.py::_COMMIT_QUOTA` 里的配额仍是 0，
+   `services/ingest/progress.py` 只做窄读。
+
+### §3 本格被现量否证的三句，其中两句是我自己这一轮写进去的
+
+这一节是本格的「已实测」里最难写的部分，所以单列而不是塞进读数。
+
+1. **「`(tenant_id, request_id)` 复合索引」是假的。** 我在 `docs/api.md` 与 handoff 那格都写了这个形状，
+   而 0010 建的是**单列**索引 `ix_ingest_job_request_id`（照同族两枚列）。这不是笔误级别的错：
+   它把规矩 14 的口径悄悄放宽成了「索引带了租户所以谓词安全」，而事实恰好相反。已就地改口。
+2. **我引了一句不存在的原文。** 同一批文书里，我把「作业由 worker 领取……」当成 0009 口径 5 的
+   理由引用。判据：`grep -rn "作业由 worker 领取" migrations/` 现在**只命中我自己写的那一句**
+   （文档侧），源文件里没有——即该句为凭会话记忆杜撰。改口文书里引原文**必须回源文件抄**，
+   否则「逐字引用」这个动作本身就是一枚假证据。现已按 0009 原文重抄（见 §1 那段引文）。
+3. **格号算错。** 三份文件里我写了「格 43」，而本册最大格号是 39（判据两条要一起跑：
+   `grep -c "^## 格 " docs/progress/p8-round3.md` 得 40，`grep -n "^## 格 "` 的末行是 格 39——
+   差额来自「格 32 追加五格」那种登记形状，单跑任一条都会给出错答案）。本格因此是 **格 40**，
+   指针已全部改掉。这条的教训同 §2 前两条：**在册计数要现量再写**，不能按会话记忆写
+   （CLAUDE.md 规矩 24 那条「未收口的句子也要现量」的同族）。
+
+### §4 九发变异逐发点名，其中 M4 首跑逃逸——那是真实覆盖缺口而不是用例写松
+
+事前把每发的**预期红位置**写成一句话（规矩 24 的 RED 档自洽性那条），跑完逐发对照：
+
+| 发 | 改坏的地方 | 预期红在哪 | 首跑 |
+|---|---|---|---|
+| M1 | `queue.enqueue` 把 `None` 兜底成常量串 | `tests/test_workers_queue_request_id.py` 的「不造值」那发 | 红 ✓ |
+| M2 | 守卫放过空白串 | 同上件的空白档 | 红 ✓ |
+| M3 | 宽度界写成 `>=`（与 `ActorContext` 的 `>` 分叉） | 同上件的边界那发 | 红 ✓ |
+| M4 | `workers/claim.py` 不读那一列（恒 `None`） | 四跳用例 | **绿 ✗** |
+| M4b | 同上但洗成空串（`or ""`） | 新载体那发 | 红 ✓（补后） |
+| M5 | `hop_parse` 排下一跳时漏传 | `tests/test_workers_parse.py` | 红 ✓ |
+| M6 | 端点漏传（链从源头就空） | `tests/test_request_id_call_sites.py` + `test_api_documents.py` | 红 ✓ |
+| M7 | 读端不渲染第十格 | `tests/test_api_jobs.py` + `test_api_docs.py` | 红 ✓ |
+| M8 | AST 登记表少一行（新排点不登记就能过） | `tests/test_request_id_call_sites.py` | 红 ✓ |
+
+**M4 逃逸的成因值得单独留一句**：`tests/test_workers_parse.py` 那 57 发全绿，是因为四跳用例
+**自己手搓 `ClaimedJob`**，根本不经过 `workers/claim.py`——也就是说「领取快照到底读不读那一列」
+这件事在本仓**没有任何载体**。补的载体是
+`tests/test_workers_claim.py::test_the_claimed_snapshot_carries_the_row_request_id`（一发同时判
+「带键的行读到原值」与「历史行仍是 `None`」两档），并与 `test_workers_queue_request_id.py` 的基准串
+**刻意不同值**：共享一枚常量后两处一起改，就分不开「读的是库」与「读的是内存对象」。
+补后 M4 / M4b 复跑各红（驱动器 `/Users/hugokchen/.claude/jobs/…/tmp/mutate2.py`，一次性件不入库，
+还原以 sha256 判）。**结论层**：`claim.py` 那一列今天有闸了，但那道闸的强度只到「读不到就红」，
+不到「读错顺序也红」。
+
+### §5 前端那一格：vue-tsc 首红是 `web-09.md` 那条在册事实的活例
+
+改 `JobProgress` 的键集之后 `make frontend-build` 首回红在
+`frontend/src/dev/fixtures.ts`（`TS2322` / `TS2741`：`WorldJob` 少了 `request_id`），
+补值后全绿。**这条红只在有人跑前端构建时成立**——`make frontend-build` 不在 `make test`，
+也不在 CI（该代价已在 `rules/web-09.md` 在册），所以「契约加一格而替身没跟上」今天仍不会被
+任何常载体闸抓到，只被抓到过一次是因为我手跑了那条命令。
+
+替身取值的理由写进注释：真端点经 HTTP 排出的作业**恒不 NULL**（`main.py` 在请求头缺席时自己造一枚），
+所以 stub 给稳定合成串 `req-upload-${jobId}`——同一个 `jobId` 两次读到同一个值；`null` 那一档由
+`WORLD_JOBS` 的历史行演，两档互补而不是重复。**不用随机值**：一次演示两次跑出不同结论是替身最坏的性状。
+
+**用户裁定（2026-12-24，两条原话）**：「不要做演示资产」「只是替身没有意义」。
+因此**界面渲染 `request_id` 那一格不做**：它唯一可用的证据档是替身级，而替身级不足以支撑一条
+在册结论。作业详情 / 文档页今天只在类型里带着这一格而不渲染——这句同时写进 handoff 那条，
+免得下一个读者以为外发即展示。
+
+### §6 读数（除注明外全部跑在本格格头那棵树上）
+
+- `make type` → `Success: no issues found in 232 source files`（**射程只到 `src`**，用例件不在内）。
+- `make lint` 首回 **Found 1 error**：`tests/test_workers_claim.py` 里我新写的一句中文注释 101 > 100
+  （E501），拆两行后 `All checks passed!`。
+- `make frontend-build` → 首红后转绿（§5）。
+- 全库 `make test`（口径四件事：命令 `uv run pytest -q`、**不带 `--cov`**（`pyproject.toml` 的
+  `addopts = "-ra --strict-markers"` 里没有 coverage）、全库范围、**热缓存**）
+  → **7375 passed / 33 skipped / 123 warnings / 474.97s**。
+  闭合算术：与本轮改动前那通 7374 的差额 **+1**，正好是 §4 补的那一发载体；
+  skipped 仍 33（真库档整批未跑，见 §7 第一条）；warnings 同 123——**但按规矩 24 这枚数只做同口径
+  对照，不构成回归判据**，换 `--cov` 或换范围都会换一个数。
+  **这通之后本树又动过三处**，故给这句加射程：① 本台账正文（**零用例读它**——
+  `grep -rn "progress/" tests/*.py` 里带 `read_text` / `Path(` 的命中只有
+  `tests/test_progress_index.py` 自己 docstring 里那条示例命令）；② 一枚新用例件的折行
+  （改后复跑本件 3 passed）；③ 删掉 `frontend/node_modules` 那枚链接（不入库也不进用例）。
+  三处都不改可执行语义，但**全库没有为此重跑**，所以 7375 是「接线完成后、落册前」那棵树的读数，
+  **不是最终提交树的读数**——按规矩 24 登记为未验而不是追一遍平。
+- 九道前端闸（`ls tests/test_frontend_*.py | wc -l` → 9）→ **228 passed / 7.95s**。
+- 两枚新用例件 `tests/test_workers_queue_request_id.py` + `tests/test_request_id_call_sites.py`
+  → **11 passed**（8 + 3）。
+- `tests/test_workers_claim.py` → **129 passed**（含 §4 补的那一发）。
+- rules 两闸 + 三件作业用例（`test_rules_index_sizes` / `test_rules_shard_coverage` /
+  `test_workers_claim` / `test_workers_queue_request_id` / `test_request_id_call_sites`）
+  → **150 passed / 9.46s**；rules 两闸 + 契约对拍两件（`test_api_jobs` / `test_api_docs`）
+  → **52 passed / 13.63s**。
+- 死 glob 判据：`.claude/tools/context_rules_check.py` **在 worktree 里跑给出 155 / 155 全死的假警报**
+  ——它那句排除写的是 `".claude/worktrees" in str(p)`，判的是**绝对路径**，而本仓正经工作就在
+  `.claude/worktrees/<名>` 下，于是整棵树被自己排掉、`all_files` 为空、「每条 glob 都零命中」。
+  改用相对路径口径的同一判据（临时件）→ **零命中件数 0 / 总件数 155**，在场文件 934 枚；
+  同批量到「改 `migrations/versions/0010_ingest_job_request_id.py`」命中 3 份片
+  （`migrations.md` 母桩 + `migrations-02` + `migrations-08`），**0010 此前不在任何片的 `paths:` 里**
+  （0008 / 0009 都在 `migrations-08`），本批补齐并把新小节名写进母桩。
+  这一格与规矩 12 同形：**同一件工具、同一串参数，换一棵 cwd 两个答案**——拿工具读数当结论前先问它跑在哪。
+- 规矩 25 三形状复扫（本格新增行 + 新用例件全文，可靠扫法：`git show --unified=0` 落成显式文件，
+  三条形状各一枚 `grep -Ec` 分开跑，并配非空断言）→ 读数见 §8（落册后补录，因为台账段自身也要扫）。
+- **顺手量到一条交付面事实**：为跑前端而在本 worktree 建的 `frontend/node_modules` 是指向主检出
+  的**符号链接**，而 `.gitignore` 那行写的是 `frontend/node_modules/`（**带尾斜杠**）——
+  斜杠意味着「目录」，于是符号链接不被匹配：`git check-ignore -v frontend/node_modules` **退 1**
+  而 `git status` 把它列成 `??`。后果按规矩 12 那一族读：`git add -A` 会把一枚指向仓外的链接
+  提进交付树。处置是提交前 `rm` 掉那枚链接（只删链接不删目标），并按显式路径 stage。
+- **`make fmt` 在本仓不是无副作用动作**：`uv run ruff format --check src tests migrations` →
+  **23 份 would be reformatted / 527 份已合规**，即全仓 HEAD 本身不在这枚格式化器的口径上。
+  所以本格只对**新落的那一枚**跑 `ruff format`（`tests/test_request_id_call_sites.py` 的一枚函数
+  签名折行，改后本件仍 3 passed、`make lint` All checks passed），**不跑 `make fmt`**——
+  跑了就会把 22 份与本格无关的文件卷进这次提交，按规矩 26 那是把「顺手重排」伪装成本格的交付。
+  （这句不是建议全仓重排：那是一格独立的裁决，且要配一次基线数独占工作树的复测。）
+
+### §7 未收口（本格自带，逐条点名）
+
+- **真库档整批未跑**：本格的 0010 只到**替身级 + Lite 级**。`RUN_INTEGRATION=1` 那一档今天没跑，
+  所以新列在真 MySQL 上的类型/索引行为、有数据表上 `downgrade base`、中文列注释经应用连接逐字回来
+  三格仍是空白（清单在 `kb-migration-change` 第 3 节）。
+- **`*_server.py` 那档零**：第十键今天有 HTTP 端点用例、没有真进程读数。
+- **问答半边仍不产作业**：`request_id` 从问答链到作业链没有任何一跳，那是 U2（跨面跳转）而不是本格。
+- **「拿这枚串能不能真查到审计轨迹」未验**：`progress.py` 口径二那句改口只把**库内**那段消掉了
+  （不再需要 grep 找回关联），而 worker 运行期的留痕不落 `audit_log`（`AuditLog(...)` 的构造点只有
+  `services/auth/audit.py` 与 `services/agent/ledger.py` 两族），所以「找回原因」那一半仍在日志里。
+- **契约加一格而替身没跟上，无常载体闸**（§5）：`make frontend-build` 不在 `make test` 也不在 CI，
+  这条在册事实本格又兑现了一次，但没有为它补闸——补闸意味着把前端类型门接进 CI，是独立一格裁决。
+- **界面渲染停在册**（§5 用户裁定），U3（真栈档的第十面读数）、U4（指标出口）、
+  U5（`last_error` 外发 + 作业 DLQ）、U6（全库 `RUN_INTEGRATION=1`）各自在册，不归本格。
+
+### §8 规矩 25 的三形状复扫（扫面含本格台账正文自己）
+
+扫法按 格 39 §7 定下的可靠形状：`git diff --unified=0 HEAD` 的新增行 + 未跟踪件全文落成**一个文件**，
+三条形状各一枚独立判据分开跑（挤成一条 alternation 报的是「有无任一形状」，不是三件事），
+并配「扫到 N 行」的非空断言。读数：扫面 **1187 行**（`git diff --unified=0 HEAD` 的新增行 + 两枚
+未跟踪件全文），三形状 **0 / 0 / 0**，非空断言成立（1185 > 0，且未跟踪件计数打出「并扫未跟踪件
+2 份」——不是「零文件所以零命中」那个性状）。**1171 → 1187 的差额是本格落册后又补的三句**
+（`make fmt` 的射程、7375 那句的射程、以及本句自己），补完**重跑复扫而不是沿用前数**——
+这几句正是最容易带进行号引用那一族的地方。**这枚数是自指的**：写下「1187」这一行本身又让扫面
+长一点，故按既有口径**只追平一次并登记**，不反复 amend 追平（数字的稳定不是这格的验收）。
+**这一发为什么现在才跑而不是改完就跑**：台账正文自己也在扫面内，先落册才能扫到它——
+`grep` 扫不到还没写的句子。

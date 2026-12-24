@@ -37,7 +37,7 @@ paths:
   → 这批数仍不随提交重跑 / ENUM 的取值序不在等价比对的射程内（2026-12-15 步 A'-1b 立） / 元组不是集合 / `tests/test_migrations.py` 三条：`test_the_0001_enum_declaratio / 互为前缀 / 同批摘掉 `ingest_job.status` 那条单族守卫（既被上面三条覆盖，又把合法摘值一起拦掉）。 / 刻意报错而不是跳过 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/migrations.md`「2
 - `migrations-07.md`（6164 字节，命中 `src/kb/db/base.py`, `tests/test_migrations.py`, `src/kb/db/models/content.py`，另 5 枚见片内）
   → 约束名只由 `db/base.py` 的 `NAMING_CONVENTION` 推（2026-12-12 归口） / P6 第三轮（步 N~S）零迁移，且零是判定不是遗漏 / 三张表的形在 0001 就全就位 / 写侧显式带 list / 零迁移是可核对的，不是自陈 / 8.4.13 / P6 第四轮 步 U 零迁移，但量到了一张「外键拓扑」的账 / `document` 与 `document_version` 互为父子 / `chunk` 与 `acl_grant` 从没出现在任何锁序叙述里
-- `migrations-08.md`（手写片，2026-12-23，5645 字节 / 67 行；命中 `migrations/versions/0008_qa_retrieval_trace.py`, `migrations/versions/0009_qa_message_request_id.py`, `src/kb/db/models/qa.py`，另 4 枚见片内）
-  → 0008 / 0009 之后的库形状（2026-12-23 P8 第三轮 格 27：一张只追加的榜表 + 一列关联串） / 穷举式的库形状期望集会被自己的迁移改旧，而唯一读它的那道 job 默认不跑（2026-12-23 格 32 追加）
+- `migrations-08.md`（手写片，2026-12-23 起、2026-12-24 续 0010 一节，7869 字节 / 88 行；命中 `migrations/versions/0008_qa_retrieval_trace.py`, `migrations/versions/0009_qa_message_request_id.py`, `migrations/versions/0010_ingest_job_request_id.py`，另 5 枚见片内）
+  → 0008 / 0009 之后的库形状（2026-12-23 P8 第三轮 格 27：一张只追加的榜表 + 一列关联串） / 穷举式的库形状期望集会被自己的迁移改旧，而唯一读它的那道 job 默认不跑（2026-12-23 格 32 追加） / 0010 之后的一次加列：改口而前提未变（2026-12-24 P8 第三轮 格 40）
 
 - 别处按名指过来、而不在任何片首行的块内引导句：「0006 之后库形状的读数出处与对象数表」→ `migrations-04.md`、「0006 之后现量侧每一项差额的点数归因」→ `migrations-04.md`、「0006 那批对象数失效条件的兑现与日期锚点」→ `migrations-04.md`、「0007 读数的出处、纯 DDL 条件与完整降级-升级复现」→ `migrations-05.md`、「2026-12-15 枚举新闸的变异复验读数」→ `migrations-06.md`、「P3-2 第一轮与 2026-12-11 的真库对象数逐格读数」→ `migrations-02.md`、「P3-2 那轮 SQLite 证不了的三条真库断言」→ `migrations-03.md`。

@@ -14,9 +14,13 @@ paths:
 
 ### 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`）
 
-零迁移、零新依赖、零新配置、**零新提交点**。销的是 `docs/api.md` 挂着的那笔在册欠账——「`data.job_id`
-返回的是一个坐标，而没有任何端点读它」。四条只在 HTTP 面成立的口径，服务层那四条（不取行锁、
-三类列不外发、脏枚举、软删隐身）canonical 在 `services/ingest/progress.py` 的模块 docstring。
+零迁移、零新依赖、零新配置、**零新提交点**（**「零迁移」只对步 W 那一轮成立**：2026-12-24 的
+`0010_ingest_job_request_id` 给这张表追加了一列，而本端点是它唯一的 HTTP 读者——那一列没给
+`get_session` 添提交点，下面的配额复验仍在）。销的是 `docs/api.md` 挂着的那笔在册欠账——「`data.job_id`
+返回的是一个坐标，而没有任何端点读它」。四条只在 HTTP 面成立的口径，服务层那五条（不取行锁、
+三类列不外发、脏枚举、软删隐身、**关联键外发**）canonical 在 `services/ingest/progress.py` 的模块 docstring。
+响应体因此从九格变成**十格**——按 `rules/http-entry-29.md` 那条豁免，数响应字段是允许写进散文的，
+因为键集由 `tests/test_api_docs.py` 钉着（改数就是改契约，改错就红）。
 - **这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。** 它**不扩
   `ClaimedJob`**（`workers/claim.py` 那个 DTO 没有 `status` / `finished_at` / `last_error`），也不从
   worker 出口取实体——`workers/__init__.py` 那条「两个出口只给快照」的裁决因此不必重开。新写的

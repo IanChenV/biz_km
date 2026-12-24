@@ -64,7 +64,7 @@ paths:
   → 门禁对 SSE 的四条实测形状 / SQLAlchemy 2.1 删了 `is_false()` / `question=" "`（纯空白）过得了 `min_length=1` / 观测四格第一次有生产绑定 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步 / 本轮不主张的（范围，不是遗漏） / 授权写端（P6 第三轮 步 Q：`api/acl.py`） / 成功体是裸 dict `{success, data}`，不经 `error_envelope` / GET 也在角色闸后面
 - `http-entry-16.md`（6138 字节，命中 `src/kb/api/acl.py`, `src/kb/api/fields.py`, `src/kb/processes/bootstrap.py`，另 4 枚见片内）
   → 路径参数不带 `strict=True`，但双界照给 / `everyone` 走 pydantic 放行、走服务层 422 / 四种 `result` 全 200，`absent` 不是 404 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步
-- `http-entry-17.md`（4265 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
+- `http-entry-17.md`（4759 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
   → 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`） / 这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。 / 授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。 / 四种读不到的下场逐字同句 `作业不存在` / 静默返回空串 / 本端点不给 `get_session` 添第三处提交点
 - `http-entry-18.md`（5916 字节，命中 `tests/test_api_docs.py`）
   → 加一枚端点的连带必改今天走的是七件 / 沿革那笔加法不成立（2026-12-17 步 F' 裁，清单保持七件）

@@ -40,6 +40,16 @@ tenant 必须进谓词，与 `_require_target` 的「租户条件写在谓词里
 「有数据的表上重建唯一索引」是否 INPLACE（本轮是空库，锁行为压根没被触发），
 见该 revision 的 docstring。
 ### 领取循环的跨层规矩（`workers/`）
+- **`ClaimedJob` 从 2026-12-24 起带 `request_id`，这是 `workers/__init__.py` 那条「只给快照」裁决上
+  的一枚显式例外**（0010 加的列）。判据不是「多了一列」而是**多的是什么**：那条裁决挡的是
+  `status` / `finished_at` / `last_error` 三列进领取快照（领取侧的 UPDATE 逐字靠「不写回的列就不读」，
+  把终态列塞进快照等于让 worker 去判它不该判的事），而 `request_id` 是**只读关联键**——四跳不据它
+  判定、不写回它、它不出现在任何谓词里。成本是领取那条 `SELECT` 多带一列（`claim.py` 的窄读形状）。
+  再加列要重新裁决，别把这枚例外当成「快照可以自由加格」的门。
+- **`enqueue` 的 `request_id` 只挡形状不挡来源**：非 `str` / 空白 / 超 64 直接拒（与 `queue.py` 里
+  既有的键形状守卫同族），而「这一枚串是谁的」由调用点负责——`api/*` 交 `ActorContext.request_id`，
+  worker 四跳交 `job.request_id`。**命中既有行的三条返回路径不改写那一列**：幂等命中时返回的是
+  别人排的那一行，覆盖它的 `request_id` 就是把「谁排的」改成「谁最后问的」（规矩 10 的成因不许顶替）。
 - **要读「库里现在是什么」就必须 `populate_existing=True`。** SQLAlchemy 在 identity map 命中时
   不会用新读到的列值覆盖内存对象（上游 `sqlalchemy/orm/loading.py:1135-1142` 只在 refresh 路径上强制），而常驻
   worker 的 Session 里几乎一定留着那一行——领取就是它自己写的。`claim_next_jobs` / `renew` /
