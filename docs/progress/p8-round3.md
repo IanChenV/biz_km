@@ -7882,3 +7882,301 @@ run id 前面没有冒号。这一句写在册上，是为了下一位不必再�
 - 判据（可复跑）：`grep -cE "ci\.yml|workflow_dispatch|runner|integration ·" .claude/rules/evaluation-07.md`
   → 0；`grep -n "两把尺子" .claude/rules/evaluation-03.md` → 1 命中。
   **这两条一个是零一个是一，都算正对照在场**：07 的零正是缺陷本身，03 的一证明口径确实住在那里。
+
+## 格 37 · 给「主题 ↔ paths 错配」补闸：先把 B 那 23 行逐行归因（真丢 0），再被自己的引文和生成器各抓一次（2026-12-24，两发新闸 + 一枚估计数销账）
+
+树锚：本格所有读数跑在 `d00e74f` + 未提交改动（两份新测试件、14 份母桩索引行、
+`.claude/rules/evaluation-07.md`、`.claude/tools/context_rules_split.py`）。分片闸的基线是 `3858b68`。
+
+### §1 B 档那 5 处未过先归因，不归因就直接改判就是拿结论当证据
+
+格 36 §11 交接过来的是「B 未过 5 处」这一句，而这句话**没有说它抓到了丢句**。
+先按闸自己的集合口径（母册 vs 同族片的逐行集合差）把 23 行全部摊开，再逐行找今日片内最近写法
+（三元组相似度），落盘件 `$CLAUDE_JOB_DIR/tmp/attrib4.out`。判据可复跑：
+`python3 .claude/tools/context_rules_gate.py 3858b68` → 现值仍是**未过 5 处**，逐档为
+agent 2 行 / evaluation 5 行 / http-entry 7 行 / web 9 行（B）+ evaluation 的 A 一处。
+
+23 行拆成两档（判据：把行内空白、`#`、`*`、反引号全抹掉后，旧行是否仍是新树那片正文的子串——
+`python3` 现量，同段代码见 §2 末尾）：
+
+| 档 | 行数 | 含义 | 例 |
+|---|---|---|---|
+| 纯折行 | **4** | 句子里没有一个字变，只是换行落点被分片挪了 | `web`「流式替身的帧键集与线格式）」 |
+| 改词 | **19** | 措辞变了但口径仍在（下面逐条点名） | `evaluation`「四处可以动」→「五处可以动」 |
+| 真丢 | **0** | — | — |
+
+19 行改词里最硬的一格是 `http-entry`：旧句「『跨租户』那一支从端点**打不到**」在今树
+`http-entry-23.md` 写成「而『跨租户』那一支要按两种形状分开写」——**方向被改口了而不是句子丢了**，
+判据 `grep -rn --exclude-dir=worktrees "跨租户" .claude/rules/http-entry*.md | wc -l` → **9** 处命中
+（**这里我自己先撞一次**：初稿写的是 6，那是把 `head -6` 的**截断显示**当成了计数——
+与 `CLAUDE.md` 规矩 25 那条「数一份清单用带 `exit` 的旗标式，不用区间式」同一族，
+只是载体换成管道里的 `head`。改口后的数按 `wc -l` 现量）。
+另有 3 行是**判据命令自己改了落点**（旧句指 `.claude/rules/http-entry.md`，新句指
+`http-entry-18.md`）——那是分片把正文搬走之后判据必须跟着改，属正常编辑。其余 13 行
+逐条都是「五道对拍闸 → 九道」「八道前端闸 → 按名点」「本轮没有敏感性读数 → 2026-12-23 起有了第一格」
+这类带日期的在册改口，出处在本册格 24 / 格 26 / 格 31。
+
+**这一节真正学到的**：B 报的是「集合差不为空」，而集合差不为空**与「丢句」是两个命题**。
+上一格若直接按「5 处未过 = 5 处丢句」去补正文，就会把 19 处已经改口的口径按旧措辞写回去——
+那才是真丢，且是**我自己造成**的丢。
+
+### §2 由此把 B 的定位改判：一次性验收件，不是长期硬闸
+
+两通读数把这件事钉死（同一段代码跑两档，判据 `python3` 现量如下）：
+
+- 基线取**分片前一棵** `3858b68`、对照取**分片提交** `6917587`：**合计 0 行丢失（册 146 份）**。
+  即「分片没丢句」这个当初要证的命题，在分片发生的那一棵上**成立且可复跑**。
+- 基线仍取 `3858b68`、对照换成**当前工作树**：未过 5 处 / 23 行（§1）。
+  因为分片以来 19 通提交共删 141 行、其中 79 行过不了 pool 子串 = **残差率 56%**；
+  再摘掉 `f3e1817`（那通是把正文**搬进 `docs/handoff/`** 而不是改词，残差 21/67）之后是
+  **74 行删 / 58 行残 = 78%**。两个数刻意分开写——它们不是一件事：一个是「搬出仓外」，
+  一个是「改词」，按规矩 10 不许并成一句「B 大约有六成残差」。
+
+结论落成一句话：**B 的射程是「分片那一次动没动内容」，不是「rules 从此不许改词」**。
+前者已经兑现（0 行），后者结构上不可能兑现——活文档每轮都要改口。所以 B 从今起按
+**一次性验收 + 工作树档只作盘点**用，`make test` 里不接它（现量：`context_rules_gate`
+在 `Makefile` / `.github/workflows` / `tests/` 里除我自己那两份新件的 docstring 提及外
+**零接线**，判据 `grep -rn "context_rules_gate" Makefile .github/workflows tests/ | wc -l` → 2）。
+
+### §3 泛化的那条判据被现量否证，所以新闸走登记表
+
+本来想把「每条 `paths:` 声明都必须在片正文有锚」做成通用闸（一条规则覆盖全表）。
+现量把它否掉了：按 147 份册/片、823 条声明统计，**零锚 112 条（约 13%）**，
+头部是 `evaluation-07.md` 20 条里 19 条零锚——那不是缺陷，是 `context_rules_split.py` 规矩 3
+的**算法决定**（块内折不出代码路径就整份继承母 paths，散文纪律片都走这条路）。
+按它判硬闸等于把一次算法决定摊成 112 处待修。判据与逐片分布落在
+`$CLAUDE_JOB_DIR/tmp/anchorprobe.py`。
+
+于是 `tests/test_rules_shard_coverage.py` 只在**人工登记表点名的主题**上判，第一枚就是
+CI（`.github/workflows` 前缀 + 六锚）。登记表制自带一种新坏法，另配一发防它：
+
+- **登记表退化成空判据**——锚串被改词、路径被改名，三条判据会**同时恒真**。
+  故有 `test_the_topic_registry_still_binds_to_something`：每枚主题今天必须仍有
+  至少一枚「既声明又带锚」的合规片。
+
+阈值与锚表两处都是量出来的，不是拍的（写在件内注释里，理由各一条）：
+漏挂阈值取 **2** 而非 1，因为首版把裸 `runner` 收进锚表后，`workers-02/04/05/06/10.md` 与
+`agent-10.md` 各命中 2 枚——命中物全是 `runner.run_once` / `_task_runner` 这类**我方 job runner**，
+与 GitHub runner 无关；**一个词的射程能把闸红在八份无关片上**。母桩走第三方向（路由）：
+索引桩不该要求自己正文带锚，但必须点名至少一枚合规片，否则「命中母桩」只换来一张没有出口的地图。
+
+### §4 立闸过程中自己撞的四格，都记下来
+
+**① 伪造了一句在册引文（规矩 24 那一族在同一天、同一轮的第三次）。**
+`tests/test_rules_index_sizes.py` 初稿的 docstring 写着「`docs/handoff/2026-12-22-在册未收口项.md`
+里那句『母文件索引字节数无闸』由本件销账」。落册前现量：
+`grep -rl --include='*.md' --exclude-dir=worktrees "字节数无" docs CLAUDE.md README.md .claude`
+**退 1（零命中）**——那句引文不存在。真实在场的最近句子是 `docs/progress.md` 格 35 索引行里的
+「母文件索引字节数随之改」，那是**动作要求**而不是缺口陈述。我是把「没人守这件事」按记忆
+写成了「在册明写没人守」。改法不是删掉引文，而是把否证本身写进 docstring（含那条退 1 的判据），
+因为它和格 34 §8、格 28 §9 是同族第三次。
+
+**② 索引那列字节数从来不是文件实体。**
+新闸一跑就红一大片：全库 136 行索引里 **125 行**的字节数不等于片实体，声称合计 748235
+而实际 801052，**少报 52817 字节**，且偏差非常数（不能相加也不能比较）。
+根因不在分片之后被人改大，而在 `.claude/tools/context_rules_split.py` 当年写索引时用的是
+`sum(len(b.encode()) for b in ch) + 40` 这种「正文编码长 + 40」的估计数——它既不是实体也没闸，
+所以 2026-12-22 分片到现在谁也没发现它整族失真。处置选了**留住数字并让它必须对**（删掉数字
+等于把读者唯一的入口换成一句要人自己跑的命令），同时把生成器改成取文件实体，理由写在生成器注释里：
+**闸抓不住生成器，所以让生成器跟闸同口径**，否则重跑一次分片就把自己的闸改红。
+刷完 125 行后 `uv run pytest tests/test_rules_index_sizes.py -q` → 3 passed。
+
+**③ 把 `head` 的截断当成计数**（已在 §1 那格就地记下，这里只登记它的形状）：
+一条 `grep -rn ... | head -6` 显示 6 行，我写成了「6 处命中」，而 `| wc -l` 现量是 9。
+本仓「带日期的读数要带判据」这条第一次以**判据本身写错**的形态出现——不是数过期，
+而是那条管道压根不产数。往后凡引 grep 命中数，判据一律写成 `| wc -l` 而不是 `| head -N`。
+
+**④ 新闸把一条在册判据改红了（同族第四格，方向与前三格相反）**：`CLAUDE.md` 规矩 24 那条
+「读数要带判据」在这里的失效不是判据写错，而是**判据被我自己新写的件污染**——在册那条
+「`ci.yml` 零本地闸读」的判据原为 `grep -rn "\.github" tests/` → 0，而 `tests/test_rules_shard_coverage.py`
+的 docstring 与 `prefix=".github/workflows"` 常量各点了这条路径，现量变 **1 份 / 6 行**。
+零命中被一次**无关的提及**改掉，于是那句话在册上成了假话而代码一行未错。
+处置是换判据形状而不是删提及：`grep -rn --exclude-dir=worktrees -E
+'(open|read_text|Path)\([^)]*(workflow|ci\.yml)' tests/` → **0**（真去读那个文件本体的语句为零），
+改口同时写进 `docs/handoff/2026-12-22-在册未收口项.md` 三处与 `CLAUDE.md` 的 CI 索引行。
+**登记这一格的理由**：它给出「判据也会随无关提交变红」这一族的新载体——凡按**字样是否出现**
+计的判据，都要在写下的那一刻自问「下一件无关的新文件会不会提到这个词」。
+
+### §5 两发新闸的 RED 位置（按规矩 24 那条「钉 RED 时写清预期红在哪」）
+
+- `test_no_piece_hangs_a_topic_path_it_never_anchors` 首跑**红在 `evaluation-07.md`**
+  （空挂：声明 `.github/workflows/**` 而正文零 CI 锚），其余 6 passed——红的正是格 36 §11
+  现量那一格缺陷本身，不是判据写歪。修复取「摘掉 07 的声明」而非「往 07 塞 CI 正文」：
+  CI 口径的 canonical 在 `evaluation-03.md`，往 07 复述一份就违反「同一个口径只有一处真值」。
+- `test_the_three_judgements_have_teeth` / `test_the_judgement_has_teeth` 是反向对照：
+  三条（体积闸是四种）判据各喂构造的坏输入断它必须红，并**保留正对照**——空挂判据里
+  「只有一枚顺带提及」必须不红（否则阈值 1 会把闸变成噪声源），体积闸里
+  「只写字节不写行」那种写法必须放行（否则闸门会逼着全树改索引形状）。
+- 两发都按名钉了一件：`test_the_two_ci_carrying_pieces_stay_declared` 钉
+  `evaluation-03.md` 与 `environment-07.md` 仍声明 CI 路径且带足锚。理由一句话：
+  通用判据在「两片都删掉声明」时恒真，只有按名钉才分得开「口径搬走了」与「口径被删了」。
+- `tests/test_rules_index_sizes.py` 的 RED 不必等人造——它首跑就在 125 行上红，那是 §4 ② 的证据。
+
+### §6 交付面：PR #7 合并，并第一次量到「同一个 sha 在两个 ref 上 integration 两个结论」
+
+- 用户裁定「开新 PR 再合并」。现量 PR **#7 已 MERGED**（`mergedAt` 2026-12-24T03:17:17Z，
+  `headRefName` = `feat/p8r3-task4-agent-tasks`，合并后 main 落 `d00e74f`），
+  即上一格那条「往已合并 PR 的分支再推提交 = 结构性零 run」在这里的成因：PR 在场时补打的
+  `run-integration-mysql` 标签**没有对应的 `types: [labeled]` 触发**，
+  所以 PR ref 上那一档始终 skipped（`ci.yml` 的 `on.pull_request` 无 `types`，且文件内注释
+  明写「不给 `types: [labeled]`」的裁决——加了会让 backend/frontend/gate-teeth 全重跑）。
+- **合并之后同一批内容换了一个结论，而这里刻意不说「同一颗树」**：`d00e74f` 是一枚
+  **两个父亲的合并提交**（`git log --format='%h parents:%p' -1 d00e74f` →
+  `parents:0909ceb 3309e60`，即 main 头 + PR #7 的 head），所以 PR ref 那通的 sha 是 `3309e60`
+  而 main 那通是 `d00e74f`——**两通 run 的 head sha 从来不同**，能比的只是内容。
+  main run `51499009108` 逐 job 取数为 frontend / backend / **integration** / gate-teeth
+  **四枚全 success**（判据 `gh run view 51499009108 --json jobs --jq
+  '.jobs[] | "\(.name)\t\(.status)\t\(.conclusion)"'`），而 PR #7 那通
+  （`51497158557`）的 `integration` 是 **skipped**。
+  于是「绿按 ref 各取各的」第一次有了**同一批内容两档结论**的正面实例，
+  引用时必须同时写 run id、head sha 与 ref。
+- **顺带把上一条的边界收窄**（现量否证我自己初稿里那句「给已开 PR 补打标签 = 零 run」的说法过宽）：
+  准确形状是「**补打标签不产生新 run，但标签在场之后该分支的下一次 push 会带上它**」——
+  `if:` 读的是 `github.event.pull_request.labels.*.name`，在 `pull_request` 事件触发**那一刻**求值。
+  证据是 PR #6 的两通 `51486452507` / `51488133110`（判据
+  `gh run view <id> --json jobs --jq '[.jobs[] | select(.name|startswith("integration"))] | map(.conclusion)'`
+  → 均为 **success**），而 PR #7 那通是 skipped，差别就在触发时标签在不在场，**不在 PR 的开合**。
+  所以本格不做的那件事仍然成立：**不要给 `on.pull_request` 加 `types: [labeled]`**
+  （`ci.yml` 里是明写的裁决——加它等于为一档而重跑另外三道）。
+### §7 本格未验（不是收口项，是射程边界）
+
+1. 主题登记表今天只有 CI 一枚——**其余 15 册未筛**。不筛不是因为不重要，而是筛一次要人工回答
+   「改这条路时真正要读的那份口径住哪」，那不可自动化；泛化判据又已被 §3 否证。
+2. `context_rules_split.py` 改口径后**未重跑分片**（重跑会覆盖同名片并重新装箱，
+   可能改变片边界，而那会把 §1 那 19 行改词重新洗一遍）。所以「生成器与闸同口径」这一句目前
+   只到**代码级**，未到「重跑一次真出同样 136 行」的执行级。
+3. B 改判为一次性验收后，**分片以来的正常编辑不再有闸读**——这是本格的自觉取舍，
+   补偿是 §5 那两发新闸（主题↔paths、索引体积），它们判的是可长期成立的结构不变式而非内容。
+4. `make test-cov` 基线通未跑（要独占工作树，格 36 §7 ① 那条仍欠）；真上游两通仍等凭据。
+5. **下一格候选（格 38）**：给 `ci.yml` 落第一发本地闸读——按 §4 ④ 那条新判据现量为零，
+   所以「CI 定义与本机没有任何对拍」这件事至今只有散文在册、没有载体。第一发该断什么今天没裁：
+   断 `on:` 那四个入口形状（含「不给 `types: [labeled]`」这条裁决不被顺手改），
+   还是断 job 集合 == 四道既有门禁，是两件不同的事。
+6. 主题登记表目前**零泛化验证**：CI 那一枚的六锚是我手工挑的，其余主题要不要进表要人工回答
+   「改这条路时真正要读的那份口径住哪」，本格没做这件事也没量它值多少。
+### §8 落册后又量到四格（同日，PR #8 的 runner 现况）：integration 第一次在 PR ref 上真跑并绿，而同一通里 backend 红在镜像 403
+
+树锚：本格内容落 `4252aa9`（24 files，+694/−137），PR **#8 OPEN**（判据
+`gh pr view 8 --json headRefOid,state --jq '"\(.headRefOid[0:7]) \(.state)"'` → `4252aa9 OPEN`），
+run `51503575423`。
+
+**① `integration` 第一次在 PR ref 上拿到 success，而它靠的正是 §6 末那条收窄的顺序。**
+
+- 判据 `gh run view 51503575423 --json jobs --jq '.jobs[]|"\(.name) :: \(.status)/\(.conclusion)"'`
+  → `integration · 真 MySQL 8.4 档` = **completed/success**（`gh pr checks 8` 那一行给 2m3s），
+  同批 `gate-teeth` = **skipped**、`frontend` = success。
+- 这是「补打标签不产生新 run，但**标签在触发那一刻在场**就会跑那一档」的首次现场兑现：
+  标签写在 `gh pr create --label run-integration-mysql` 那一刻，所以 `if:` 读
+  `github.event.pull_request.labels.*.name` 时已经有它。在册的两档旧读数都不是这个形状——
+  PR #6 是「先开 PR 再补标签」的两通（`51486452507` / `51488133110`，靠后续 push 带上标签），
+  PR #7 是 skipped。故**本格第一次在 PR 未合并前**拿到真库档读数，`run-integration-mysql`
+  从此在 PR 上也算常态门禁而不是只在 main 上。
+- 同一通里 `gate-teeth` 在第一 attempt 是 skipped，**但它 skip 的原因与 integration 那枚不是同一个**：
+  它没有 `if:`，只有 `needs: [backend]`（`ci.yml` 的注释写着「只在别的门都绿时跑：红树上注入漂移
+  量不出任何新东西」），所以它是被失败的 backend 拖下去的；而 PR #7 那通（同为 `pull_request`、
+  backend success）它是 **success**（判据 `gh run view 51497158557 --json jobs --jq ...` →
+  backend / frontend / gate-teeth 三枚 success，只有 integration skipped）。
+  **初稿在这里写过一句「gate-teeth 不挂 pull_request」，是按 `if:` 的印象写的，被 `ci.yml` 现量否证**——
+  两个 skipped 在同一条 jobs 读数里逐字同形而机制不同，正是规矩 10「码之间不许互相顶替」在 CI 侧的形状。
+
+**② 同一通的 backend 红在 `make sync`，而红因是镜像对 runner 出网 IP 的时刻性 403。**
+
+- 逐行时间戳（判据 `gh run view --job 159167759148 --log`，去 ANSI）：
+
+  ```
+  03:49:10.771  镜像可达性预检  range GET http=403 bytes=311 time=0.724678s
+  03:49:10.888  同步依赖        Resolved 145 packages in 0.89ms
+  03:49:10.892  同步依赖           Building biz-km @ file:///home/runner/work/biz_km/biz_km
+  03:49:11.184  同步依赖        error: Failed to build `biz-km @ file:///…`
+  03:49:11.184    cause: Failed to resolve requirements from `build-system.requires`
+  03:49:11.184    cause: No solution found when resolving: `hatchling`
+  03:49:11.184  hint: An index (https://mirrors.aliyun.com/pypi/simple/) returned a 403 Forbidden error.
+  03:49:11.186  make: *** [Makefile:49: sync] Error 1 → exit code 2
+  ```
+- **对照通**：main 上 `51499009108` 的 backend（job `159152762037`）**同一个探针、同一个 URL、
+  31 分 25 秒前**是 `range GET http=206 bytes=2048 time=0.541477s` 且 `make sync` 通过。
+  所以这不是仓库状态，而是「同一条命令在两个时刻两个答案」在 CI 侧的一格——与 `CLAUDE.md`
+  规矩 24 那条「秒数永远不是常数」同族，只是这次变的不是耗时而是**可达性本身**。
+- 顺带钉一句会被误读的读数：`Resolved 145 packages in 0.89ms` 是**进展读数不是成功读数**——
+  它来自入库的 `uv.lock`（毫秒级、不联网），真正联网的那一跳是紧接着建本项目时取
+  `build-system.requires`。所以「已解析 145 包」与「索引 403」在同一通里同时为真，
+  按规矩 10 不许拿前者顶掉后者。
+- 排除本批代码的判据（写下来才不算会话记忆）：`git show --name-only 4252aa9 | grep -c "github/workflows"`
+  → **0**（本批未动 CI 定义）；本地 `uv run pytest tests/test_rules_index_sizes.py -q` → 3 passed、
+  `uv run ruff check src tests` → All checks passed、全库 7351 passed。
+
+**③ 那枚预检把坏读数打印出来了，却按自己的判据判为通过——这是设计，不是运行意外。**
+
+- 机制现量（本机，不落仓）：起一枚只回 403 的 `http.server` 监听本机 8771 端口，
+  **逐字照抄** `ci.yml` 那三行 curl 形状（`-sS -o /dev/null -r 0-2047 --max-time 20 -w '…'`，
+  无 `-f`）→ 输出 `range GET http=403 bytes=3 time=0.000992s`，**退码 0**。
+  所以 `|| echo "::warning::镜像在 runner 上不可达…"` 那一支**永远不会因 403 触发**：
+  它的条件是 curl 退码，而 curl 只要拿到响应就退 0——连不上 / DNS 失败 / 超时才走那一支。
+  加上整步 `continue-on-error: true`，这一步在任何情况下都不可能让 job 变红。
+- 后果按「不许静默」记账：403 在 job 死亡前 **0.41 秒**就打进了日志（时间戳见 ②），
+  但没有告警注解、没有非零退码，于是唯一成为「说法」的是下一发的退出原因，
+  而它的主原因链说的是「`hatchling` was not found in the package registry」——
+  「索引没答复」与「索引答复了 403」被并成一句（uv 只在尾注 `hint:` 里把 403 补回来）。
+- 连带一格：那步之后本来还有「读数：实际落地的包来自哪台源」（`uv pip list --format json`），
+  它在失败那通里是 **skipped**，所以「走了别的源」与「直接死」在日志上分不开——能分开的只剩
+  `hint:` 那一行。**这就是它注释里想要的留痕在它自己该起作用的那一通上没起作用**。
+- 由此把 §7 ⑤ 的 格 38 候选**拆成两刀，且顺序换了**：第一刀是更小且独立的一格——
+  把预检的判据从退码换成状态码（`http_code` 不在 200/206 就 `::warning::`，或直接判成败）；
+  第二刀才是 §7 ⑤ 那个未裁问题（本地闸读断 `on:` 形状还是断 job 集合）。第一刀不需要先裁第二刀。
+
+**④ 顺手否证一条工具建议**：`gh run rerun` 之后 CLI 打印了一段「别轮询，用
+`gh event listen --resource <PR url> --event com.github.pull_request.check_suite.status.changed.v1`」。
+本机现量：同一枚命令带 `--timeout 6m` 跑满，输出只有
+`Listening for events. / Changes made before this point are not reported… / Timed out waiting for events.`
+——而这 6 分钟里该 job 的状态确实从 pending 走到 in_progress。故**它「misses changes made before it
+starts」那句是 self-承认的，但它一条事件都没 delivered 是另一件事**（preview 未在本账号启用），
+不能把「用 listen 替代轮询」当成可用配方写进 skill；轮询仍是本仓唯一的取数形状。
+
+**⑤ 重跑翻绿，且四枚在 PR ref 上第一次齐绿。**
+
+- `gh run rerun 51503575423 --failed` → 重跑 job `159171028623`，其余三枚沿用上一 attempt 的结论；
+  整 attempt 现量四枚**全 completed/success**（判据同 §8 ① 那条 `--json jobs`）。
+  这是本仓**第一次在 PR 未合并前拿到四门齐绿**（含真库档与注入漂移档）。
+- 重跑那通的镜像预检读数是 `range GET http=206 bytes=2048 time=0.912626s`（03:55:47），
+  即 403 只活了 03:49 那一次，**6 分 37 秒后就自愈**——所以 ② 的判定是「瞬时」而非「镜像撤了」。
+- 同 attempt 内 backend 的三门读数：`make lint` → All checks passed（外加 ⑥ 那一行告警）、
+  `make type` → `Success: no issues found in 232 source files`、
+  `make test` → **`7351 passed, 33 skipped, 123 warnings in 397.22s`**（04:02:43）。
+  本机复跑同一条命令（`uv run pytest -q`，树为 `4252aa9` **加本段未提交改动**）给出
+  **`7351 passed, 33 skipped, 123 warnings in 349.47s`** —— **三枚计数与 runner 逐字相同，只有秒数不同**
+  （349.47s vs 397.22s），于是规矩 24 那条「秒数永远不是常数」在这里是**正向兑现**而不是被绕开：
+  比的是三元计数而不是耗时，跨机比秒数在本仓从不构成差异证据。
+
+**⑥ 顺手量到一枚「本机 lint 看不见、runner 看得见」的告警，根因是缓存态而不是版本。**
+
+- runner 的 `make lint` 打了一行 ``warning: Invalid `# noqa` directive on tests/test_llm_toolcall.py``
+  （后接一句 expected colon followed by a comma-separated list of codes，并点名该文件里那句散文注释——
+  **行号按规矩 25 不进活文档**，位置按那句「或在 agent 层塞一句 noqa 指令」的注释找），
+  而本机同一条命令**零告警**。
+  先按版本找：`uv.lock` 钉 `ruff` = 0.17.6、本机 `uv run ruff --version` = 0.17.6，**同版本**，
+  所以版本假说被否证。真正的载体是缓存：
+  ```
+  判据  RUFF_CACHE_DIR=<空目录> uv run ruff check src tests   → 打印那一行告警
+  对照  紧接着再跑一次（同目录，此时缓存已热）              → 零告警
+  ```
+  即 **ruff 的「无效 noqa」告警只在冷缓存分析该文件时发出，热缓存里逐文件结果被直接回放，
+  告警不随结果一起缓存**。于是「本机 `make lint` 只有一行 All checks passed」是一句**缓存态读数**，
+  不是命令的固定输出。
+- 它给规矩 24 那条「warnings 数要带三件事（命令、是否带 `--cov`、范围）」**加了第四件事：缓存态**。
+  同族的根因也一样：一条命令的输出取决于它对哪些输入**已经算过**，而不是取决于仓库内容。
+- 告警本体是一格真债：`tests/test_llm_toolcall.py` 那句散文里写了 `` `# noqa` `` 三个字面字符，
+  ruff 把它**当成指令解析**（散文里的字面量被工具当指令 = `CLAUDE.md` 规矩 25 那条
+  「复扫用的散文自己不许举一个被排除的形状」在 lint 侧的同形）。它今天不压制任何东西（写歪的指令
+  等于没写），但下一次谁在那一行附近真放一枚规则码，就会以为自己压制成功了。
+  **本批就地改掉**（把那枚字面量写成不带井号的 `noqa`），改法与理由登记在同一处的注释里。
+
+**⑦ 于是 格 38 的候选从一枚变成三枚，且第一枚变了。**
+
+| 候选 | 内容 | 为什么排这个次序 |
+|---|---|---|
+| 38-a | 把 `ci.yml` 的镜像预检从「判 curl 退码」换成「判 `http_code ∈ {200, 206}`」 | ③ 已给机制与本机的反向对照，改动只有一处 shell 条件，且**不需要先裁** §7 ⑤ 那个未裁问题 |
+| 38-b | 给 `ci.yml` 落第一发本地闸读（断 `on:` 四入口形状，还是断 job 集合 == 四道既有门禁） | §7 ⑤ 的原题，仍未裁；它是「定义与本机零对拍」这笔账的正解 |
+| 38-c | 散文中写 `# noqa` 字面量的那一格配一枚闸（现量本仓已为零） | 最便宜也最容易忘——不加闸它会在下一次写「怎么绕过门禁」的注释时长回来，且**只在冷缓存那一通可见** |
+
+三枚都在 `tests/` 侧有载体可寻（38-a 与 38-c 各是一发读 `.github/workflows/ci.yml` 或扫 `tests/**/*.py`
+的用例），**这正是 §7 ⑤ 那句「只有散文在册、没有载体」今天第一次有了可拆的形状**。

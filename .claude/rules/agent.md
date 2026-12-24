@@ -24,26 +24,26 @@ paths:
 > 所以按小节名引用本模块的指针仍指得到这里；正文在箭头指到的那片，没有一句被删。
 > 路径只列前 3 枚（那是该片最贴的几枚），全量以片内 `paths:` 为准。
 
-- `agent-01.md`（6001 字节，命中 `src/kb/llm/chat.py`, `src/kb/core/errors.py`, `src/kb/llm/toolcall.py`）
+- `agent-01.md`（6261 字节，命中 `src/kb/llm/chat.py`, `src/kb/core/errors.py`, `src/kb/llm/toolcall.py`）
   → Agentic 层的跨层规矩 / Agentic 层的跨层规矩（Agentic 第一轮：`services/agent/**` + `llm/toolcall.py`） / 失败控制的入口没有变，图不持有模型 / `add_messages` 是按 id 合并，不是追加 / 未声明的 state 键被静默丢弃 / `recursion_limit` 只认 config 顶层，单位是超步，默认值是哨件 / 条件边与节点的类型注解会被运行时 `get_type_hints` 求值 / 不用 `ToolNode`
-- `agent-02.md`（5712 字节，命中 `src/kb/api/chat.py`, `src/kb/llm/breaker.py`, `src/kb/core/config.py`，另 5 枚见片内）
+- `agent-02.md`（6135 字节，命中 `src/kb/api/chat.py`, `src/kb/llm/breaker.py`, `src/kb/core/config.py`，另 5 枚见片内）
   → （2026-12-19 开，
   P8 第二轮格 1）：执行段只 / 工具级熔断不再「仅 worker 路径」（2026-12-21 P8 第三轮 格 10） / 模型声明几条就交回几条 tool 消息，一条不能少
-- `agent-03.md`（3794 字节，命中 `src/kb/llm/tool_attempt.py`）
+- `agent-03.md`（4000 字节，命中 `src/kb/llm/tool_attempt.py`）
   → 上游 `arguments` 有四种撒谎形状，只看得见一种 / 配额的计量口径是 `dispatched`，不是 `trace.ok` / 去重键与 token 估算都必须先把 `MappingProxyType` 摊平
-- `agent-04.md`（5672 字节，命中 `src/kb/services/agent/tools/mock.py`）
+- `agent-04.md`（5887 字节，命中 `src/kb/services/agent/tools/mock.py`）
   → 身份绝不来自模型 / 数值判定住工具内的纯函数，金额是整数分 / 演示数据住 src 且自带运行时读数
-- `agent-05.md`（5713 字节，命中 `src/kb/api/chat.py`, `tests/test_api_agent.py`, `tests/test_api_agent_mcp.py`，另 2 枚见片内）
+- `agent-05.md`（6050 字节，命中 `src/kb/api/chat.py`, `tests/test_api_agent.py`, `tests/test_api_agent_mcp.py`，另 2 枚见片内）
   → `audit_log` 的第一个生产者，两个字面值是对外形状 / 两闸两码，别互相顶替 / `period` 的 `current` 是哨件，时钟必填且无默认值
-- `agent-06.md`（4453 字节，命中 `tests/test_mcp_stdio.py`）
+- `agent-06.md`（4657 字节，命中 `tests/test_mcp_stdio.py`）
   → `complete()` 是失败分派表的唯一入口，且新增了一个 `prefilled_codes` / 最终装配不带工具历史，facts 段不带角标 / 多次 `kb_search` 的 citations 按首见去重拼接后，「进来的次序就是相关性次序」不再成立 / MCP 桥的四条硬规矩
-- `agent-07.md`（9241 字节，命中 `src/kb/services/mcp/**`, `src/kb/services/agent/**`, `tests/server_gate.py`，另 5 枚见片内）
+- `agent-07.md`（9673 字节，命中 `src/kb/services/mcp/**`, `src/kb/services/agent/**`, `tests/server_gate.py`，另 5 枚见片内）
   → MCP 的 stdio 层
-- `agent-08.md`（1968 字节，命中 `src/kb/llm/toolcall.py`, `tests/test_mainline_lite.py`, `src/kb/evaluation/judge_spec.py`，另 1 枚见片内）
+- `agent-08.md`（2281 字节，命中 `src/kb/llm/toolcall.py`, `tests/test_mainline_lite.py`, `src/kb/evaluation/judge_spec.py`，另 1 枚见片内）
   → Evaluator 判不了「答不答得上」
-- `agent-09.md`（4501 字节，命中 `tests/server_gate.py`, `tests/test_mcp_stdio.py`, `tests/test_api_agent_mysql.py`，另 1 枚见片内）
+- `agent-09.md`（4803 字节，命中 `tests/server_gate.py`, `tests/test_mcp_stdio.py`, `tests/test_api_agent_mysql.py`，另 1 枚见片内）
   → 新暴露出来、此前没写过的形状
-- `agent-10.md`（42185 字节 / 383 行，命中 `src/kb/evaluation/agent_tasks.py`, `src/kb/tools/agent_stub_world.py`, `src/kb/tools/launch_env.py`，另 10 枚见片内；**2026-12-23 格 28 新增、格 29 追加三条、格 30 追加六条、格 31 追加十条并改口三处、格 34 追加五条并改口一处（`arm_split` 搬件 + `collect` 不再中断整跑）、2026-12-24 格 36 追加七条并改口两处（探针搬成四件 + `_arm_name` 回到 `isinstance`；「汇总同数而逐题换人」的射程从同档扩到**跨档**），非搬移**）
+- `agent-10.md`（43682 字节 / 395 行，命中 `src/kb/evaluation/agent_tasks.py`, `src/kb/tools/agent_stub_world.py`, `src/kb/tools/launch_env.py`，另 10 枚见片内；**2026-12-23 格 28 新增、格 29 追加三条、格 30 追加六条、格 31 追加十条并改口三处、格 34 追加五条并改口一处（`arm_split` 搬件 + `collect` 不再中断整跑）、2026-12-24 格 36 追加七条并改口两处（探针搬成四件 + `_arm_name` 回到 `isinstance`；「汇总同数而逐题换人」的射程从同档扩到**跨档**），非搬移**）
   → 判据的判据先于基线 / 四档失败不许折成一个 `fail`，且第五值不许并进第四档 / 成本那一列缺数不许按 0 补，且替身档里「缺 usage」本身就是红话 / `steps_exhausted` 是一枚码两个生产者 / 量具的桩坏了会长成一次上游失败 / `src` 不 import `tests` 的量具推论是「第二份桩」 / 「`src` 不依赖 `tests`」这条判据只许按 AST 写法引用 / 探针档的老规矩在本格多一维 / `--json` 里的枚举一律脱成 `value` / 普查「某符号还有没有调用方」必须按符号锚定
  / 量具自己起的服务端不许用 `send_error` 发中文短语 / 换真钟必须同时换状态里的起点 / 本机 stdlib `urllib` 连 127.0.0.1 都交给 macOS 系统代理 / 臂与档是两根正交的轴，不许折出第三臂 / 对照臂必须有第二枚判定，且缺维度交 NA 而不是 0 或 1.0 / `or 0` 会把「没记到」洗成「很省」，而「缺 usage」本身还要再分两族 / 退 2 有四枚成因而不是两枚 / 真上游档的 key 只从**启动**环境来——「这条链结构上读不到 `.env`」是假话 / 替身档的同题对照只证表形状，不证差额 / 量具的离线用例里必须有一发真子进程 / 在错的缝上造桩，会让断言跟着搬家 / 交回给人跑的东西要连「粘贴形状」一起验 / 量具的默认档必须自己声明「我没打网络」 / 钉 RED 时要问「这条断言在正确实现上会不会红」 / 组合处方要按「组合」验，不是按每枚旗标各验一发 / 外壳那句「顺手复核」必须先问自己结论的前提在不在场 / shell 与 python 靠一枚中文锚串耦合，零闸读 / 两臂对照里的「过」取 `PASS` 而不是「不扣分」集合，且那张表必须自己说破值域不对称 / 交回给人跑的东西，「粘贴形状」只是一半，另一半是「它落在哪、按什么名字找得到」 / 「这一跑成不成立」与「这张表配不配叫基线」是两族判定，共退码而不共话 / 单题失败的新档叫 `unmeasured` 而不许叫 `unjudgable` / 单题隔离的 catch 面仍只是那一枚自有信号，且两臂对称 / 凡「某旗标验 X」的在册句子，要能指出哪一发用例在 X 不成立时红 / 从越线件里搬东西出来时，旧名要么钉「不在场」要么明写是转发 / 搬移的代价只有在「落在依赖方向上」时才可销 / 有两个互不相干读者的共用句要住叶子 / 结构闸一族：正向判据必须配反向对照，且射程要按「族」划 / 一份测试文件覆盖三枚源件是刻意取舍 / `按题计费` 那枚跨件锚串 / 门禁全绿不等于真 CLI 能跑：问这发起没起进程 / 汇总同数而逐题换人这一族跨档也成立
 

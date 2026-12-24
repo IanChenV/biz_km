@@ -313,13 +313,19 @@ def main():
             body += ["", *preface] if idx == 1 and preface else []
             body += ["", *ch]
             # 先攒在内存里：断言没过就不落盘，避免半棵分片树（比「没分片」更难复核）
+            text = "\n".join(body).rstrip() + "\n"
             made.append(
                 (
                     name,
-                    sum(len(b.encode()) for b in ch) + 40,
+                    # 索引那枚字节数取**文件实体**，不再取「正文 + 40」的估计数。理由（2026-12-24
+                    # 格 37 现量）：估计数在 136 行索引上合计少报 52817 字节（801052 → 748235），
+                    # 且它与实体的偏差不是常数（前缀 `paths:` 长短不一），于是母桩里那列数既不能
+                    # 相加也不能比较。`tests/test_rules_index_sizes.py` 按实体判——闸抓不住生成器，
+                    # 所以让生成器跟闸同口径，否则重跑一次分片就把自己的闸改红。
+                    len(text.encode("utf-8")),
                     gp,
                     ch,
-                    "\n".join(body).rstrip() + "\n",
+                    text,
                 )
             )
         # 母文件改为索引桩

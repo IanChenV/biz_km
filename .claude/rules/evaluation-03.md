@@ -29,6 +29,33 @@ paths:
   判据 `gh run list --branch main --limit 3 --json databaseId,headSha,conclusion,createdAt`。
   **连带一条边界**：PR 一合并那条分支就封口（`on.push` 只列 main、`pull_request` 需开放 PR），
   之后再往该分支推的提交**结构上零 run**——「已推」不等于「已上 runner」，别把前者当后者。
+  **同族又一条，是它最容易被读反的形状（2026-12-24 格 37 §6 现量）**：**同一个 sha 在不同 ref 上
+  可以有两个结论，所以「那通绿了吗」必须连 ref 一起问**。PR #7 的 head 树合并成 main 的
+  `d00e74f` 之后，同一颗树在 PR ref 上 `integration` 是 **skipped**、在 main 上是 **success**
+  （判据 `gh run view 51499009108 --json jobs --jq '.jobs[] | "\(.name)\t\(.status)\t\(.conclusion)"'`
+  → 四枚全 success，含真库档）。这不是 runner 不稳，是 `if:` 那四枚入口按设计各取各的。
+  **连带一条会诱人做坏事的边界（口径要收窄到「触发那一刻的标签集」）**：给**已开的 PR** 补打
+  `run-integration-mysql` 标签**不产生新 run**——但标签在场之后该分支**下一次 push** 触发的
+  PR run 会带上它并跑那一档（`if:` 读的是 `github.event.pull_request.labels.*.name`，
+  在事件触发那一刻求值；现量：PR #6 的 `51486452507` / `51488133110` 两通 `integration` 均
+  success，而标签晚到的 PR #7 那通 `51497158557` 是 skipped，差别只在触发时标签在不在场）——`on.pull_request` 没有 `types`，而那是 `ci.yml` 里**明写的裁决**
+  （加 `types: [labeled]` 会让 backend / frontend / gate-teeth 全重跑，为一档而重跑三道不值）。
+  所以要真跑那一档只有三条路：等 main 推送、`gh workflow run ci.yml --ref <分支>` 手动 dispatch、
+  或合并。**别为了「让 CI 跑一下」去改那个 `types`**——那笔账在 workflow 注释里已经结过。
+  **同族第三格（2026-12-24 格 37 §8 现量，PR #8 的 run `51503575423`）**：**镜像预检判的是 curl
+  退码而不是 HTTP 状态码，于是 403 被打印出来却不被「说出」**。那一步带着 `continue-on-error: true`，
+  而其 `curl -sS -w '%{http_code}'` 在拿到 403 响应时**退 0**（本机现量：起一枚只回 403 的
+  `http.server`，逐字照抄那几步 curl 形状 → 退码 0、输出 `http=403`），所以
+  `|| echo "::warning::…"` 那一支只在连不上 / DNS 失败 / 超时时触发，**状态码坏值走不到它**。
+  后果：真因（`mirrors.aliyun.com` 对 runner 出网 IP 的时刻性 403）比 `make sync` 死亡只早 0.41 秒
+  打在日志上，而唯一成为「说法」的是下一发的原因链，它写的是「`hatchling` was not found in the
+  package registry」——「索引没答复」与「索引答复了 403」被并成一句（uv 只在尾注 `hint:` 把状态码
+  补回来）。**且紧随其后的「读数：实际落地的包来自哪台源」在那一通是 skipped**，于是「走了别的源」
+  与「直接死」在日志上分不开，能分开的只剩那一行 `hint:`。
+  处置方向不是改措辞而是**换判据载体**：预检的成败条件应从退码换成 `http_code ∈ {200, 206}`。
+  同族另有一枚读数要读对：`Resolved 145 packages` 是**进展读数不是成功读数**——它来自入库的
+  `uv.lock`（毫秒级、不联网），真正联网那一跳在建本项目取 `build-system.requires` 时才发生，
+  所以「已解析 145 包」与「索引 403」在同一通里同时为真，不许拿前者顶掉后者（规矩 10）。
 - **写 CI 侧的任何「正对照 / 注入漂移」都得照抄 teeth 档那四条纪律**（每条都是本机预音量出来的，
   不是通用洁癖）：① **锚点必须恰好命中一次**——按小节名写的散文指针与真标题同形，
   命中多次时 `replace` 会改到不该改的那格（现量：`docs/api.md` 里那枚标题串命中 3 次），

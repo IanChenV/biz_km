@@ -19,7 +19,6 @@ paths:
   - "src/kb/tools/retrieval_baseline_read.py"
   - "tests/test_tools_probe_retrieval_baseline.py"
   - "tests/documents_flow_*.py"
-  - ".github/workflows/**"
 ---
 # evaluation · 第 07 片（自动分片，内容逐字搬自 `evaluation.md`）
 

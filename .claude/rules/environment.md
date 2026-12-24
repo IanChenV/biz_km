@@ -25,18 +25,18 @@ paths:
 > 所以按小节名引用本模块的指针仍指得到这里；正文在箭头指到的那片，没有一句被删。
 > 路径只列前 3 枚（那是该片最贴的几枚），全量以片内 `paths:` 为准。
 
-- `environment-01.md`（5719 字节，命中 `tests/test_env_example.py`, `src/kb/tools/env_example.py`）
+- `environment-01.md`（5978 字节，命中 `tests/test_env_example.py`, `src/kb/tools/env_example.py`）
   → 环境约束与本机 Docker 编排的由来 / 环境约束 / Python 固定 3.13（`.python-version`）。3.14 下 langchain-milvus 等包 / 「本机跑不动 Standalone」是旧结论，
   2026-12-08 已推翻 / 名字标记 + 字段型两者都命中
-- `environment-02.md`（5532 字节，命中 `tests/test_compose_env.py`）
+- `environment-02.md`（5753 字节，命中 `tests/test_compose_env.py`）
   → 长得像凭据或网络问题而不是它自己
-- `environment-03.md`（3252 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
+- `environment-03.md`（3673 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
   → 一次性隔离栈是 `make up-local-stack` / `make down-local-stack` / 但 down 读的也是同一份插值环境 / 步 O 又跑了一次同一套（2026-12-13，`KB_STACK_PREFIX=kbstepo`），三条复用性读数
-- `environment-04.md`（5759 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
+- `environment-04.md`（6179 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
   → 故意没拆 / 主栈在册库清单与逐库版本判据
-- `environment-05.md`（5291 字节，命中 `src/kb/core/config.py`, `tests/mysql_race_support.py`, `tests/test_api_agent_mysql.py`）
+- `environment-05.md`（5583 字节，命中 `src/kb/core/config.py`, `tests/mysql_race_support.py`, `tests/test_api_agent_mysql.py`）
   → 按库名点出来 / `kb_p6r4` 与 `kb_p6r5` 已不在 / 由此得出一条口径 / 2026-12-14 步 X：前置不齐时「只补缺那一员」是允许的，代价写在拆栈那一侧。 / 用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也 / 覆盖率只跑 `make test-cov`（`--cov=src/kb`），**不要**改成 `--cov=kb.ser
-- `environment-06.md`（1133 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
+- `environment-06.md`（1552 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
   → ，还有一种更坏的是
 - `environment-07.md`（6262 字节，命中 `Dockerfile`, `.dockerignore`, `Makefile`，另 4 枚见片内）
   → 交付面只有两档，混档会让「跑过」这句话撒谎 / HEALTHCHECK 只许打 liveness，readiness 归编排侧 /
