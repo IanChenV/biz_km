@@ -847,7 +847,7 @@ frontend/
 **本句与上面交付状态表那一格都不复举**）与「产物 `sources` 差集」那族判据在
 `.claude/rules/web.md`。这段本来就是一部计数腐化史：曾写「四道」而与状态表同源；抬到九时
 README 这两处不在 rules 的射程里，于是与 rules 里那批散句一起留着旧数（同一族，见
-`docs/progress/p8-round3.md` 格 27 §11 末）；2026-12-24 格 44 再抬一枚时的处置不是逐处改数，
+`docs/progress/p8-round3.md` 格 27 §11 末）；2026-12-24 格 46 再抬一枚时的处置不是逐处改数，
 而是**删数留判据**——理由与纪律写在 `.claude/rules/web-10.md` 末条
 
 `chunking` / `parsing` / `evaluation` 是**纯函数层**：签名里不得出现 `Session` 与 ORM 模型
