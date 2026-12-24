@@ -44,7 +44,7 @@ paths:
   （加 `types: [labeled]` 会让 backend / frontend / gate-teeth 全重跑，为一档而重跑三道不值）。
   所以要真跑那一档只有三条路：等 main 推送、`gh workflow run ci.yml --ref <分支>` 手动 dispatch、
   或合并。**别为了「让 CI 跑一下」去改那个 `types`**——那笔账在 workflow 注释里已经结过。
-  **同族第四格（2026-12-24 格 40 §9 现量，载体是 PR #20）**：**把 draft PR 转成 ready 也不触发**。
+  **同族第四格（2026-12-24 格 48 §9 现量，载体是 PR #20）**：**把 draft PR 转成 ready 也不触发**。
   上面那三条路的语境是「已经有一次 PR 触发、但它跳过了某一档」，而 `ready_for_review` **不在**默认
   `types` 集合（`opened` / `synchronize` / `reopened`）里，所以转 ready 交出的是**结构性零 run
   而不是延迟**——补跑仍只有那三条路，第二条是唯一不等合并的那条。**别改用 `types` 绕开**：
@@ -57,6 +57,17 @@ paths:
   「没响」，于是把一通已交出红灯的运行读成基建没动，下一步就去改代码或再 dispatch 一通。
   要窄读只有按 sha 取 check-runs，或按 run 列 jobs——**别按 run 的总色取**（那一通是 failure，
   而红只在真库档一枚 job 上，另外三门绿）。
+  **同族第五格（2026-12-24 格 48 §11 现量，载体仍是 PR #20）**：**PR 处于 `CONFLICTING` / `DIRTY` 时
+  push 结构性零 run**——不是排队慢，是根本不建 run。两档对照：DIRTY 那一推（`6004a16`）在推送后
+  约 35 分钟仍交回 `check-runs total_count = 0`，而把 main 并进来解冲突后那一推（`26aa8da`）
+  立刻有 `pull_request` run。所以「CI 没响」在**四枚结构性成因**上任一成立时都同形：
+  往已合并 PR 的分支再推、补打标签、draft 转 ready、**PR 处于 DIRTY**。
+  **恢复路径只有「合并 main 再推」这一条**——rebase 要 force-push，那是在册禁的（等于用重写已发布
+  历史换一次触发）。**枚冲突件别先 `merge`**：`git merge-tree --write-tree --name-only HEAD origin/main`
+  不动工作树就能列出来，而半途的未完成合并会让别的命令读不到树。
+  **还有一条同批自抓**：格 34 §8 那条「`--commit` 空而 `--branch` 有」是**特定载体**的不对称，
+  不是「`--commit` 不可信」的恒规则；把它当恒规则套过来，会让人在正确的管子上主动放弃取数。
+  **引在册结论要引那一条，不要引自己对它的概括。**
   **同族第三格（2026-12-24 格 37 §8 现量，PR #8 的 run `51503575423`）**：**镜像预检判的是 curl
   退码而不是 HTTP 状态码，于是 403 被打印出来却不被「说出」**。那一步带着 `continue-on-error: true`，
   而其 `curl -sS -w '%{http_code}'` 在拿到 403 响应时**退 0**（本机现量：起一枚只回 403 的

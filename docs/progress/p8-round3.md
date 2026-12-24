@@ -9287,3 +9287,53 @@ PY
 **未收口（本格自带，不并入 U6）**：本机全档在饱和机器上的**稳定性**没有闸读——没有一枚用例或脚本
 判「这台机器现在跑 `make test` 可不可信」。候选处方（`make test` 前取 `uptime` 与 `docker ps` 枚数
 打到摘要头）未裁，也不在本轮做。
+
+### §11 第五条会重长的边界：PR 处于 CONFLICTING 时 push **结构性零 run**；而我把在册那条 gh 判据用成了恒规则（2026-12-24 续跑）
+
+**起因**：`6004a16` 推上去之后按 §9 的纪律复核「有没有真起 run」，两枚管子都给零——
+`gh run list --branch` 只有 09:59 那通 `workflow_dispatch`，`gh api commits/6004a16…/check-runs`
+的 `total_count` 是 **0**。当时 `gh pr view 20` 已回 `mergeable=CONFLICTING / mergeStateStatus=DIRTY`
+（main 在别的作业手里走到格 42、格 44，而我这分支自建了一节，台账尾部对撞）。
+
+**两档对照（run id + head sha + ref 成对，规矩 24）**：
+
+| 档 | head sha | PR 状态 | 取数结果 |
+|---|---|---|---|
+| DIRTY 那一推 | `6004a16` | CONFLICTING / DIRTY | 推送后约 **35 分钟**再量：check-runs `total_count` 仍 **0**，`--branch` 无该 sha 的 run |
+| 解冲突后那一推 | `26aa8da`（merge main，含改题） | MERGEABLE / UNSTABLE | 同一命令立刻回 1 枚 `pull_request` run **`51582316771`**（`queued`），check-runs 已见三枚名（backend / integration / frontend，`gate-teeth` 因 `needs: backend` 尚未出现） |
+
+**所以这条边界的形状是**：**DIRTY 的 PR 上 push 连「排队」这一档都不产生**——不是跑得慢，是根本不建 run。
+35 分钟那个间隔就是为排除「延迟」这一替代解释而留的（同一时刻别的 PR 的 run 都在分钟内出现）。
+**恢复路径只有一条：把 main 并进来再推**（`git merge --no-ff origin/main`）。本仓 **force-push 在册禁**，
+所以「rebase 到 main 再推」这一支在纪律上直接排除——它等于用重写已发布历史换一次触发。
+
+**本格在这一节自抓一枚，且它比边界更要紧**：我看到轮询的输出文件里只有一行 `warning`，
+就断言「`gh run list --commit <sha>` 恒空」，并顺手把 **格 34 §8** 那条在册不对称
+（`pull_request` 跑在 merge ref 上，`--commit` 空而 `--branch` 有）当成恒规则套在这通上。
+**回读文件才发现首轮就命中**：`run枚数=1 / 51582316771 / queued`。所以真实的形状是三条，逐条点名：
+
+1. **「我还没读到」不等于「量到零」**——这是规矩 24「命令在场不等于读数在场」的反向同形：
+   那条讲「读数会随树变」，这条讲**输出文件在未收口时是空的，而空不是答案**。轮询件的读法必须是
+   「等它退 0 再读」，不是「读一眼没有就算没有」。
+2. **在册的判据边界不能当恒规则复用**——格 34 §8 那条不对称是有**特定载体**的（列表项记分支头 vs merge ref），
+   我把它记成了「`--commit` 不可信」，于是这一通如果我真按它取数，会**主动放弃唯一一条正确管子**。
+   引在册结论时要引**那一条**，不要引我对它的**概括**。
+3. **零 run 有两种成因，而它们在摘要上同形**：结构性的（DIRTY / 往已合并 PR 的分支再推 / draft 转 ready，
+   §9 已登记后两样）与**我取数取错了**。区分方式不是多想一会儿，而是**换管子再量一次**
+   （`--branch` + `gh api check-runs` 两枚独立管子，正是规矩 12 那一族）。
+
+**顺带一条与 CI 无关但同批学到的**：`git merge-tree --write-tree --name-only HEAD origin/main`
+是**不动工作树**就能枚出冲突件的手段（本通它只回一份 `docs/progress/p8-round3.md`）。
+比先 `merge` 再 `status` 便宜，且不会在中途留下一个未完成的合并让别的命令读不到树——登记为口径指针。
+
+**再顺带一枚同族的第五个载体（就在本节取数过程中现量）**：这版 `gh` 在**普通查询**上也会把
+preview 提示（`Event subscriptions are in preview…`）打到 **stdout**，于是
+`gh … --json … | python3 -m json.tool` 一类的管子**在解析期就失败**，而失败形状是「空输出 / 解析报错」，
+不是「取到零」。与规矩 12 那族（rowcount、跨管子的串比较、对象存储的「无异常」、`gh pr checks` 与
+check-runs）同形：**取数件自己可以假空**。处方是同一句查询先落文件再解析，或直接读裸输出——
+本通最后就是改用不带 `--jq` 的裸输出才拿到 `in_progress`。
+
+**未收口（本格自带）**：`gh pr view --json mergeStateStatus` 在**并发**多 PR 的仓里会滞后（本格现量：
+先 `DIRTY`，push 后立刻 `UNSTABLE`，而 `mergeable` 仍 `MERGEABLE`），故「能不能合」这一问**没有单枚旗标**，
+要三样一起读（`mergeable` / `mergeStateStatus` / check-runs 枚数）。这条只做**现量登记**，
+未升成闸（无载体），也不并入 U6。

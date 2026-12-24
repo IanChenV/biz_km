@@ -67,7 +67,7 @@ paths:
   `SKIPPED` 那个词而不是那个圆点（与全局规矩 24 同族，而这里多一枚载体：job 级 skip 连
   `collected − passed` 都推不出来，因为它压根不在 `collected` 里）。
 
-## 0010 之后的一次加列：改口而前提未变（2026-12-24 P8 第三轮 格 40）
+## 0010 之后的一次加列：改口而前提未变（2026-12-24 P8 第三轮 格 48）
 
 - **改口要逐字引被改的那句，而不是写「此前判断为不做」。** `0009_qa_message_request_id` 的口径 5
   当年**否掉**过 `ingest_job` 这一列，理由是「零写者的列 + 一个『作业带请求 id』的假承诺」；
@@ -84,5 +84,5 @@ paths:
   本文件上面那条判据命令，把 `qa_message` 换成 `ingest_job`。
 - **本文件对 0010 只到替身级**：离线双流比对（`tests/test_migrations.py`）与 SQLite 全绿，
   而 `kb-migration-change` §3 那份真库清单**未跑**——三格新账（`ADD COLUMN` 带 `index=True` 的组合、
-  新列上 strict 的 1406、有数据时 `downgrade`）逐条挂在 格 40 的未验里。别拿「make test 绿」
+  新列上 strict 的 1406、有数据时 `downgrade`）逐条挂在 格 48 的未验里。别拿「make test 绿」
   读成「这一列在 MySQL 8.4 上验过」（本节第一条 0009 时代就写过同样的警告）。
