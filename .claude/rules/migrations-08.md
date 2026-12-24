@@ -82,7 +82,46 @@ paths:
   索引数两处都没冻结字面量，所以 0010 那枚 `ix_ingest_job_request_id` **不产生新的常量债**，
   但它落进「穷举集会被自己的迁移改旧」那一族：受影响表是 `ingest_job`，重数它的索引集用
   本文件上面那条判据命令，把 `qa_message` 换成 `ingest_job`。
-- **本文件对 0010 只到替身级**：离线双流比对（`tests/test_migrations.py`）与 SQLite 全绿，
-  而 `kb-migration-change` §3 那份真库清单**未跑**——三格新账（`ADD COLUMN` 带 `index=True` 的组合、
-  新列上 strict 的 1406、有数据时 `downgrade`）逐条挂在 格 48 的未验里。别拿「make test 绿」
-  读成「这一列在 MySQL 8.4 上验过」（本节第一条 0009 时代就写过同样的警告）。
+- **0010 的三格真库清单已于 2026-12-24 兑现（格 49），而它顺手把本节一根钉子改口了。**
+  本节上一条（0009 时代写的）那句「别拿 `make test` 绿读成这一列在 8.4 上验过」当时为真，
+  今天对 0010 不再为真；但**同一节里另一句被真库量伪**——`workers/queue.py:_require_request_id`
+  的 docstring 写着「`request_id = ''` 在 `utf8mb4_0900_ai_ci` 下与若干空白写法折叠成同值」，
+  现量是 `'' = ' '` / `'' = '\t'` / `' ' = '  '` **逐条为假**。理由与本文件上面「折叠一族的四格」
+  里那句「NO PAD **不**折尾部空格」是同一条，而那句 docstring 写反了方向：空白写法的坏法是
+  **库里互不相等、人眼同形**，不是并档。**拒空白串这个裁决不变，变的是写在册的理由**——
+  同族教训：一条规矩被两处各写一遍时，改口要改两处，否则错的那处继续教下一个人。**而改口的文字
+  不许把被否证的那句原样抄回被扫的那一侧**——那一节 own 的判据是「`src` 里零命中」，
+  复举会让它抓到自己的说明（`CLAUDE.md` 规矩 25 那句「为说明坏例子而复举，判据会抓到自己要排除的
+  形状」在 2026-12-24 换了载体重长一次，读数与两版历史在 格 49 §6 第五条）。
+- **`ADD COLUMN` 带 `index=True` 在 8.4 上只加一枚索引，判据是两库相减而不是看图**：
+  停在 0009 的 `kb_p8r3` 与升到 0010 的一次性库逐项差 **列 +1 / distinct(表,索引) +1 /
+  `statistics` 行 +1 / 注释列 +1**，表数与外键不动。`statistics` 只多 1 行就同时说了两件事——
+  新索引单列、且没有被自动补第二枚（若补了会多 2）。索引口径的对账闭合式：
+  **模型侧 `Index` 对象 + 主键数 + 唯一约束生成的索引 + `like 'fk\_%'` 的 InnoDB 自动件
+  = 库侧 `count(distinct table_name,index_name)`**（0010 现量 63 + 22 + 18 + 11 = 114）。
+- **`varchar(N)` 的 N 是字符预算、不是字节预算，而 65535 那枚红线按字节**（格 49 现量）：
+  同一列装得下 64 个汉字（`octet_length` 192）而装不下 65 个 ASCII 字符；65 字符无论 ASCII 还是
+  中文都撞 **1406**，库里不留截断痕迹。与规矩 18 同批读时要分清两个口径——别拿 N 当字节预算，
+  也别拿「字节红线」当 N 的来源。**同表上三种失败码互不顶替**（规矩 10）：超宽 1406、
+  NOT NULL 无默认值的非枚举列缺值 1364、ENUM 成员外 1265 `Data truncated`。
+- **「表里有数据时 `downgrade`」那一格不在 CI 的门禁里**：`test_downgrade_to_base_empties_the_database`
+  的 docstring 自陈跑的是零行 scratch 库，所以清单那一格是**手工档独有的**。补法是让降级前先提交若干行
+  （0010 现量：4 行含 `NULL` 与 192 字节中文 → `downgrade base` 退 0，只剩 `alembic_version`，
+  再 `upgrade head` + `alembic check` 干净）。**而且前提要独立取数**——格 49 第一通就是这么把
+  「有数据」写成空表的：探针自己回「INSERT 成功」不等于提交过，`with engine.begin()` 末尾一句
+  写歪的 SQL 会把整通回滚掉，而**另一个连接**上的 count 才揭穿它。
+- **`EXPLAIN` 判「新索引有没有被用上」必须先灌行**：零行时同一条 `where tenant_id=1 and
+  request_id=?` 选的是 `uq_ingest_job_tenant_dedupe_key`（新索引只在 `possible_keys` 里），
+  800 行不同值之后才回 `key=ix_ingest_job_request_id / type=ref / rows=1`，
+  `explain analyze` 实跑证实是 `Index lookup`。**拿零行那一通判「没走索引」是成本模型的正常输出**，
+  判据要写成「有数据那一档」。
+- **`ENUM` 隐式默认那格今天从 metadata 级升到行为级**：裸 SQL 省略 `kind` 在
+  `STRICT_TRANS_TABLES` 下**成功**、落库读回 `list(JobKind)[0].value`，与显式写首档同形
+  （而 `attempts` 那种无隐式默认的 NOT NULL 列同样情况下报 1364）。⇒ 规矩 11 那句
+  「写方没填与写方填了首档在库里同形」**strict 挡不住**；且这一格只在**不经 ORM** 的通路上现身
+  （`kind` 无 ORM default、`status` 有），所以它是裸 SQL / 迁移回填 / DBA 手改那一族的读数。
+  会话与全局的 `sql_mode` 要**各读一遍**，别拿全局推会话。
+- **0010 之后本文件仍是「清单已跑、门禁未加」那一档**：清单读数是一次性的（skill §3 的设计），
+  只有 `tests/test_migrations_mysql.py` 那六发进门禁——`_TABLES_AT_HEAD=23 / _COLUMNS_AT_HEAD=267`
+  那两枚字面量此前自陈「是推出来的，不是量出来的」，今天两处直接读数（本机一次性库 + CI
+  `integration` 档），那句注释该跟着改口（本格已在测试文件里改）。
