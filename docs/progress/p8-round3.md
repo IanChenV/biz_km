@@ -9227,3 +9227,324 @@ M5 红两发：除新用例外，旧用例红在 `assert len(complaints) == 1` �
 字面量闸）仍欠；带凭据的 `--tiers upstream --compare-fixed` 仍欠（内容轴那一列在替身档恒 miss，
 见 §9 第三条）。**§8 第 1 段那句「runner 上那枚 `tee` 是哪家实现」这一格不因新用例而收口**——
 新用例挡的是「措辞变了分派会不会跟着变」，不是「runner 上是哪一家」，两件事按规矩 10 不许顶替。
+
+## 格 49 · 漏调的成因从「三档未分离」推进成五档在册：一枚只读结构量，而最贵的一格是「五处预告红位置被实测否证」+ 我自己把四枚源件复制到了 `src/` 根（2026-12-24，`MissCause` 五档 + 七枚变异 + 替身档真读数）
+
+树锚：`d0be3fd`（格 47）之后含本格未提交改动。
+
+本格号 49 而不是 48：跨 ref 现量（判据沿用格 47 那条按分支取的管道）显示 **格 48 已被并行会话的
+task3 分支占掉**，故本格按「末格 + 2」落号。**号仍不写死**——复跑取现值
+`grep -c "^## 格 " docs/progress/p8-round3.md`。
+
+### §1 它承接什么：格 38 §7 那句在册欠账，而不是 roadmap 的新句子
+
+在册原文（`docs/progress/p8-round3.md` 格 38 §7）：**「漏调 11~12 的成因未归因（§4 第三句那三档）
+……它需要一枚新的留痕（探针今天不印请求体，也不该印——正文里可能有账号信息）」**。
+roadmap 任务 4 第五次改口那条 ① 把三档写成一串：提示与工具描述 / 模型档位 / 题集本身。
+所以本格的立项条件是**双面的**：既要让三档当场可分，又**不许为此新增任何一处印正文的通路**
+（`kb-upstream-probe` 第 4 条：只打类型、`FailureKind`、状态码与计数）。
+这两面同时成立只有一条路：**成因由结构量算出，正文从头到尾不进这套值对象**。
+
+### §2 三层交付，一层一个「不许」
+
+| 层 | 件 | 新增 | 那一格「不许」 |
+|---|---|---|---|
+| 值对象 | `src/kb/evaluation/miss_cause.py`（新） | `MissCause` 五档、`DeclarationFacts` 三枚计数、`classify_miss` | 输入**全是 int**——一旦躺着描述原文，表上就会长出「顺手把描述印出来看看」那一步 |
+| 记录 | `evaluation/agent_metrics.py` | `TaskRecord.miss_cause`（末位，默认 `None`）+ `__post_init__` 交叉闸 | 「未量」不许与「有一档叫 none」同形；非漏调格挂成因**当场抛而不是计数** |
+| 打印 | `tools/agent_run_report.py` | `render_miss_causes`、JSON 行 `miss_cause` 脱成 `value` | 五档**全列出含 0** + 「未量」自成一列；固定臂交回「这一臂没有工具面」而不是一张全零表 |
+| 接线 | `tools/agent_stub_world.py`、`tools/probe_agent_tasks.py` | `run_task` 里 `declaration=declaration_facts(nodes.registry.payloads())` | 不许硬构造——硬写 `DeclarationFacts(3, 3, 3)` 会让「未声明 / 描述空洞」两档**结构上永不响** |
+
+**优先级写在语句序上**（`classify_miss` 五支）：我方两档（未声明 / 描述空洞）→ 量具侧（无锚不可判）
+→ 题集（题面已含答案值）→ 模型残差。理由与格 30 那条「值域不对称」同族：**一次装配失效会让后面
+每一档的读数都失去含义，而它不会让表上任何一格变红**，所以它必须排在最前而不是靠人记得看。
+
+**五档里只有四档是结论**：`ANCHORLESS_UNSEPARABLE` 说的是**我方没有判「题集」那一档的载体**
+（20 题里 11 题压根没有锚点侧表，即格 47 的 `na` 半），把它并进 `MODEL_TIER_RESIDUAL`
+就是把「我方没载体」念成「是模型那一档」——与格 28 那次把 `ask_missing_param` 的零生产者读成
+`wrong_outcome` 是同一种顶码（CLAUDE.md 规矩 10）。
+
+**两枚闸不是冗余，是实测出来的**（M5 / M6 两枚变异各红一发且红位不同）：
+撤掉 `TaskRecord.__post_init__` 的交叉闸 ⇒ 只红 `test_a_cause_on_a_record_that_did_not_miss_is_refused`；
+撤掉 `build_record` 里的 verdict 条件 ⇒ 红落到 `agent_metrics.py` 的 `ValueError`（值对象接住），
+**不落任何断言**。前者挡「别处递进来的错值」，后者挡「调用点自己写歪」，只留一枚就有一族输入没人管。
+
+### §3 被现量否证的句子，六条里五条是我自己写的
+
+**① 五处「预期红位置」被实测否证**（这是本格最贵的一格，且它是规矩 24 那条
+「RED 档不检验判据自身的自洽性」的又一枚活例，而坏法不同：**不是断言写歪被实现缺席盖住，
+而是两处待实现物的缺席互相盖住**）。我把 RED 档**重跑**取实测红位，而不是按会话记忆改口
+（可复跑判据见下），14 发逐枚对照，五处不符：
+
+| 用例 | 我的预告 | 实测红位 |
+|---|---|---|
+| `test_the_rendered_block_keeps_the_five_causes_apart` | `AttributeError: ... 'render_miss_causes'` | `TypeError: TaskRecord.__init__() got an unexpected keyword argument 'miss_cause'` |
+| `test_unmeasured_and_anchorless_do_not_share_a_cell_in_the_block` | `AttributeError`（函数不存在） | 同上 `TypeError` |
+| `test_the_block_prints_the_knob_for_every_cause_that_is_present` | `AttributeError` | 同上 `TypeError` |
+| `test_the_json_row_carries_the_cause_as_a_value_not_as_an_enum` | `KeyError: 'miss_cause'` | 同上 `TypeError`（字段没上，就轮不到 JSON 那一格） |
+| `test_run_task_measures_the_declaration_from_the_assembled_registry` | `AssertionError: 注册表没被量过` | `AttributeError: module 'kb.tools.agent_stub_world' has no attribute 'declaration_facts'` |
+
+后两行要说破差别：`AssertionError` 那档红法是**函数已接进世界件而 `run_task` 没调它**，
+`AttributeError` 只证「连导都没导」。预告写前者而实测是后者，等于把「接线漏了一处」与
+「件还没造」混成一格——**这两件事的改法人不同**（一个是改 `run_task`，一个是补 import）。
+九发预告与实测吻合（含 `test_build_record_*` 三发的 `TypeError: build_record() ... 'declaration'`）。
+
+**② 「整份 HEAD 就是 RED 时点」是假话**：第一次复现我把**五枚**源件全换成 `HEAD` 版，
+结果是**收集期 `ImportError: cannot import name 'anchors_present_in_question'`**——
+`14 failed` 压根不出现。真 RED 时点是「世界件已加锚函数、四枚消费件未改」。
+**读数要带的不只是树锚，还有「当时哪几枚文件已改」**；只写 SHA 的复现处方在这棵树上量的是另一件事。
+复跑（先取快照，逐字节校验后复原）：
+
+```bash
+PART=(src/kb/evaluation/agent_metrics.py src/kb/tools/agent_stub_world.py \
+      src/kb/tools/agent_run_report.py src/kb/tools/probe_agent_tasks.py)
+for f in $PART; do git show "HEAD:$f" > "$f"; done   # agent_tasks.py 保留现版
+uv run pytest --color=no -q --tb=line -rf tests/test_agent_miss_cause.py
+```
+
+**③ M3 的预告少报一发**：把 `declared` 从「条目枚数」改成「合格条目枚数」，我预告只红
+`test_declaration_facts_treats_blank_strings_as_absent`，实测**红两发**——另加
+`test_declaration_facts_counts_absent_keys_separately`。**过红不是坏消息而是射程比我说的大**，
+但按规矩 24 那族，预告少写的这一发当时看起来会像「变异打偏了」。
+
+**④ 「`called` 取自 `tool_calls_used`」是假话**：为 ⑥ 造「没漏调」的假账时，我第一版只改
+`tool_calls_used=2`，而那格判定仍落 `missing_tool`——`build_record` 里的 `called` **取自
+`outcome.trace`**，两枚来源不同。第二版改用 `ToolTrace` 又撞自有闸
+`ValueError: 轨迹步序须是 1 起的整数，收到 0`（`step=i` 要写 `step=i + 1`）。
+第三版造出来的记录实测落 **`wrong_outcome` 而不是我想要的 `PASS`**——我把它**当更强的载体钉住**：
+断言改成 `verdict is TaskVerdict.WRONG_OUTCOME`，docstring 记明两版自抓。**失败格 ≠ 漏调格**
+这件事本身正是「非漏调不许挂成因」要挡的那一格，落在 `wrong_outcome` 上比落在 `PASS` 上更贴。
+
+**⑤ 一条在册句子的射程要就地收窄**：格 47 末条那句「`miss` 因此有两种成因（链没点出 / 知识压根
+没进窗口）」仍在场且不改——它说的是**内容轴**那一列。要改口的是同段末句「§9 第三条要升结论必须
+先看带凭据的上游跑」：**它的前提「成因未分离」今天已经不成立了**，欠的只剩那一跑本身（见 §7）。
+
+**⑥ 我自己造出四枚 `src/` 根的副本件**（§8）。
+
+### §4 七枚变异：牙齿与一处权威源偏离
+
+本格源件**未提交**，`git show HEAD:<件>` 里没有 `miss_cause` 这一族，所以变异的**权威源不是 HEAD
+而是 `$CLAUDE_JOB_DIR/tmp/snap49/` 的四枚快照件**；每枚变异跑完 `cp` 复原并 `shasum -a 256` 逐字节
+校验（七次全部一致）。这是「变异纪律」在本仓第一次按快照而非提交做，登记为**偏离**而不是常规：
+**一旦本格提交，复现就要改回按 SHA 取基线**，快照件随 job 目录一起消失。
+
+| 变异 | 改法 | 红在 |
+|---|---|---|
+| M1 | 把「题集」一支提到我方两档之前 | `test_our_side_tiers_win_over_the_question_tier` + `test_nothing_declared_beats_every_later_tier` |
+| M2 | 删掉 `anchors_total == 0` 那一支 | 参数表第 4 格 + `test_the_five_tiers_are_all_reachable_and_none_is_dead` + `test_anchorless_is_not_reported_as_model_tier` |
+| M3 | `declared` 改数合格条目 | 两发（见 §3 ③） |
+| M4 | `run_task` 里硬构造 `DeclarationFacts(3, 3, 3)` | **仅** `test_run_task_measures_the_declaration_from_the_assembled_registry`；既有 `tests/test_tools_probe_agent_tasks.py` 34 发**逐字绿**——印证格 30 那句「不是没踩到，是它没有能响的形状」 |
+| M5 | 撤 `TaskRecord` 的交叉闸 | 仅 `test_a_cause_on_a_record_that_did_not_miss_is_refused` |
+| M6 | 撤 `build_record` 的 verdict 条件 | 仅 `test_build_record_leaves_a_record_that_did_not_miss_unlabelled`，**红在 `agent_metrics.py` 抛的 `ValueError`**（值对象接住，不落断言） |
+| M7 | 「未量」并进 `ANCHORLESS_UNSEPARABLE` | 仅 `test_unmeasured_and_anchorless_do_not_share_a_cell_in_the_block` |
+
+M4 那一枚是本格最想要的一发：它证明**只有「钉调用式」（记录 `declaration_facts` 被递进什么 +
+`build_record` 收到什么 kwargs）才挡得住硬构造**，任何按数值筛的用例对硬构造逐字绿。
+双桩只记录不改返回值，所以量的仍是真装配点的真形状。
+
+### §5 读数（每条带命令 / 树锚 / 是否 `--cov` / 范围 / 缓存态）
+
+全部落在**格 47 那棵树 + 本格未提交改动**（树锚 `d0be3fd+dirty`），全部不带 `--cov`：
+
+- **`tests/test_agent_miss_cause.py` 42 发**：RED 档 `14 failed, 28 passed`（§3 ② 那个时点）→
+  实现后 `42 passed`。件在 `tests/`，走 `make test`，不进 CI 之外的任何档。
+- **五份量具件合跑**（`test_agent_miss_cause` + `test_tools_probe_agent_tasks` +
+  `test_agent_compare_arms` + `test_agent_content_axis` + `test_agent_task_suite`）→ **153 passed**。
+  本批新增的 42 发**全在 `tests/test_agent_miss_cause.py` 这一枚新件里**（`git status --porcelain`
+  显示它是本批唯一改动的测试件），所以「153」= 既有 111 + 本格 42，可复算；
+  格 47 那批记的 127 发是**另一组文件集**（它的新件是 `test_agent_content_axis.py`），
+  两个数不许直接相减（**别把 153 抄成常数**，它随本批枚数动）。
+- **替身档探针真跑**（`uv run python -m kb.tools.probe_agent_tasks --compare-fixed`，
+  `exit=0`，全文 `25499` 字节落 `$CLAUDE_JOB_DIR/tmp/probe49.txt`）：
+  - `[agent/keyword]` 判定分布 `{'missing_tool': 5, 'forbidden_tool': 4, 'pass': 8, 'unjudgable': 3}`，
+    漏调成因行逐字：**`tools_not_declared=0 tool_description_hollow=0 anchorless_unseparable=1
+    question_leaks_answer=0 model_tier_residual=4 未量=0`**。
+  - `[agent/answer-key]` 与 `[agent/eager]` 两档「漏调 0 题」（表仍印，不整段消失）；
+    三档 `[fixed/*]` 一律交回「这一臂**没有工具面**」那句而不是全零表。
+  - **`未量=0` 是这通最要紧的一格**：它说明接线覆盖了**每一道**漏调题（没有一格因为「调用方没递
+    结构量」而落空）。若哪天它变成非零，含义不是「链变差」而是**有一处调用点绕过接线**——
+    这一族按规矩 10 不许与 `anchorless_unseparable` 互相顶替，M7 就是挡它的。
+- **`make lint` 绿 / `make type` 绿**（`Success: no issues found in 233 source files`）。
+- **`uv run ruff format --check src tests` → 退 1，现量 22 份文件会被重排**。
+  `ci.yml` 头注那句「17 份」是 **2026-12-21 的带日期本机读数**，按规矩 24 **不撤销也不改写**；
+  本格新增的两枚件已就地格式化（`ruff format` 只动我这三处，见 diff），
+  所以这 22 份里**零份来自本批未格式化残留**。格式仍不是门禁（理由在 `ci.yml` 头注那条）。
+- **规矩 25 三形状复扫**：本批改动的六枚源件 + 新测试件上
+  `\.(py|md):[0-9]+`、裸 `:[0-9]{3,}` **零命中**。
+- **全库 `make test`（本格第一通，跑在代码已定而文档未改的树上）**：
+  **5 failed, 7456 passed, 33 skipped, 123 warnings in 883.57s (0:14:43)**，`make` 退 1。
+  五发红全部落在 **`tests/test_shell_exit_codes.py`**（格 41 那批的真子进程外壳闸，本批**零枚件碰过
+  `scripts/probe_agent_real.sh`**），红话是 `实得 -5`（子进程被信号带走）与 stderr 里混进
+  `ev_poll_posix.cc:588] FD from…` 这类 grpc 噪声。**同批隔离复跑该件 → 18 passed in 63.72s**，
+  而那一通的 `uptime` → load **9.88 / 10.89 / 9.87**。
+  **排掉与未排掉要说精确**（格 47 §8 那条纪律的同族）：隔离绿排掉的是「本批件在场时该档会红」，
+  **没排掉**「全库顺序叠加并发负载」这一格——两件事按规矩 10 不许顶替。故本通那 5 发红
+  **不进「本批回归」的结论，也不进「全库已绿」的结论**；最终树的复跑在 §9。
+
+### §6 在册连带（就地改口的地方）
+
+- **`.claude/rules/agent-10.md` 追加两条**：①「漏调的成因分档住在只读结构量里，五档里只四档是
+  结论」——含「输入全是计数」这条为什么不是洁癖；②「一列上『未量』与『判不了』不许同形」——
+  含 M6 那格「两枚闸互补、红位不同」的实测。**同批改母桩 `agent.md` 的自陈字节 / 行数 / `paths:`
+  枚数**（有闸：`tests/test_rules_index_sizes.py`），并把 `src/kb/evaluation/miss_cause.py`、
+  `tests/test_agent_miss_cause.py` 补进片内 `paths:`。
+- **`resume/project-roadmap.md` 任务 4 第七次改口**（untracked，不入提交）：那句「漏调 11~12 的
+  三档成因未分离」改成「五档已在册，替身档真读数 = 残差 4 + 无锚 1；未分离的那一问从此只剩
+  `MODEL_TIER_RESIDUAL` 升结论，欠的是换 `LLM_MODEL` 复跑那一发」。
+  **本段草稿一度写「第八次」，是序号数错**：该册任务 4 的改口序号有一枚重复（两处「第五次」，
+  一处分属 §14 那一段），续编要按**最大序号 +1** 而不是「数一遍枚数」；现量判据
+  `grep -on "[一二三四五六七八九十]\+次改口" resume/project-roadmap.md`（本批跑时 → 二/三/四/五/五/六）。
+  同批还就地改口一处：**第六次改口那句开头的「上一条」自本格起会指错**（该册是 newest-first，
+  本格的块插到了它上面），已改成点名「第五次改口（格 38）」并留一句说明为什么改名。
+- **`docs/progress.md` 索引行**加本格（体积与条数按那条 `grep -c "^## 格 "` 现量，别抄本段）。
+
+### §7 未收口（本格自带）
+
+- **`MODEL_TIER_RESIDUAL` 仍是残差而不是结论**。升它只有一枚旋钮：同一棵树换 `LLM_MODEL` 复跑
+  （`core/config.py` 的 `llm_model`），**需要凭据**，本格零覆盖。名字里写 `residual` 是刻意的，
+  别在报表外把它读成「已查明是模型的问题」。
+- **「描述合格却与题面不匹配」那一半零载体**：`TOOL_DESCRIPTION_HOLLOW` 只覆盖**结构上空洞**
+  （名字或描述空白）。三档成因的「提示与工具描述」那一档从此有了一半判据，另一半仍未收口，
+  两半不许互顶（已在 `MissCause` 的 docstring 里写明）。
+- **11 题无锚 ⇒ C 档（题集泄露）对它们结构性不可判**。补锚是**题集侧**动作，不是本模块的动作；
+  本格把它做成一档在册而不是悄悄扩大分母。
+- **真上游那一通（roadmap 说的那 11~12 道漏调）本格一次没跑**：量具已备好，
+  `--tiers upstream --compare-fixed` 带凭据那一通仍欠。
+- **替身档那通读数不构成「我方装配没问题」的证据**：`tools_not_declared=0 / tool_description_hollow=0`
+  在替身档是**必然**（注册表由我们自己装配、三枚工具名与描述都齐），它只证接线在跑，不证上游侧。
+- **`scripts/probe_agent_real.sh` 与 `tests/test_shell_exit_codes.py` 在本格落册时已是跟踪件**
+  （并行会话那两笔 `708597d` / `ab93354` 已进本分支）——**这句是现量改写**：动笔时按会话记忆写的是
+  「仍是未提交改动」，而 `git status --porcelain` 现量它俩干净。**同族即 CLAUDE.md 规矩 24
+  那条「在册句子要现量再写」**：本批 `git status` 列出的九枚才是本格的改动面。
+- 39-c（散文里 `# noqa` 字面量的闸）、独占树上的 `make test-cov` 全库基线通、`--tiers upstream`
+  带凭据复跑：三条仍在册，本格不销。
+
+### §8 自抓：四枚源件的副本躺在 `src/` 根，而抓到它的是 `make lint`
+
+复原变异后的树时我写了这一条（本意是「按路径逐个 cp 回原位」）：
+
+```zsh
+for f in ...; do cp "$SNAP/$f" "$(grep -l "" /dev/null; echo src)/"; done 2>/dev/null
+```
+
+`grep -l "" /dev/null` 交回**空**，命令替换就塌成 `echo` 的那一个词 `src`，于是目标目录变成
+**`src/` 根**——四枚副本 `src/agent_metrics.py`、`src/agent_run_report.py`、
+`src/agent_stub_world.py`、`src/probe_agent_tasks.py` 静静躺在包外，而整条被 `2>/dev/null` 捂住。
+**发现它的不是我而是 `ruff check src tests`**：同一批报错里出现「两份同名件」。
+处置：先 `shasum -a 256` 证四枚与快照**逐字节相同**（即确为副本而非别处的原件），再 `rm`，
+复跑 `git status --porcelain` 确认只剩本格该改的九枚。
+
+**三条同族事实，都要跟着这句走**：
+
+1. **`2>/dev/null` 把「命令写坏了」折成「什么都没发生」**——与规矩 12 那一族「无异常不等于有结果」
+   同形，第四种载体（前三：rowcount、跨管子的串比较、非递归 `list_objects`）。
+2. **zsh 不对无引号的 `$var` 做词分割**：同一批里我先写过 `FILES="a b c"; for f in $FILES`，
+   五个路径被当成**一个**文件名，`cp` 与重定向全失败，而 pytest 那通照跑照绿（42 passed）——
+   一次「RED 复现成功」的假读数，靠 `exit=2` 与那句 `cp: ...: No such file or directory` 才露馅。
+   改法是 zsh 数组 `FILES=(a b c)`。与用户级记忆里那条 bash 3.2 的
+   「`$var` 紧贴全角标点被吞掉取值」同族：**shell 的引用层决定命令的含义，而含义变了退码未必变**。
+3. **`--color=no` 是这一批的另一枚**：`pytest -q | grep -E "^FAILED"` 在带色输出上**静默零命中**
+   （色码插在行首与 `FAILED` 之间），于是「N failed」看得见而**哪一发看不见**——
+   同一条纪律本册已为「`grep -c` 在被并发 `tee` 打断的 UTF-8 上静默交回空且退 1」写过一次
+  （格 31 §15，口径已进 `.claude/rules/agent-10.md`），这次是色码。
+
+**顺带一格门禁口径**：`pwpolicy/`（并行会话的未跟踪副本树）会污染任何不带排除的仓库级 grep，
+本格的复扫一律走 `git status --porcelain | grep -v pwpolicy` 那份文件集，而不是全库扫。
+判据现量：`grep -rl "miss_cause" pwpolicy 2>/dev/null | wc -l` → 0（它压根不含本族的字）。
+
+### §9 补录：最终树的全库复跑，以及落在这棵树旁边的一笔别人的提交
+
+§5 末句欠的那一通在这里补上。四档读数按「排掉了什么 / 没排掉什么」分写，不许顶替。
+
+**① 最终树 `make test`（第二通，本批全部代码 + 文档改动都在树上）**：
+**1 failed, 7460 passed, 33 skipped, 123 warnings in 384.89s (0:06:24)**，`make` 退 1。
+锚：`HEAD=e888314` 且工作树含本格未提交改动（见 ④）。**收集总数与第一通逐字同**
+（7461 条判定 + 33 skip），换的只有红绿分配（5→1）。**883.57s → 384.89s 不是回归也不是提速**——
+按规矩 24 那句「秒数永远不是常数」，本通的 `uptime` → load **4.13 / 5.38 / 7.38**，
+第一通是 9.88 / 10.89 / 9.87，缓存态也不同（第一通跑完后 `.pytest_cache` 与 `__pycache__` 已热）。
+
+**② 红位逐字**：仍是同一枚件、同一发用例——`tests/test_shell_exit_codes.py` 的
+`test_a_zero_exit_without_a_table_is_recoded_to_two`，红在 `assert proc.returncode == 2` 的
+`probe_code=0` 那一支，交回的是 `CompletedProcess(returncode=-5, stdout='', stderr='')`。
+**`stdout` 与 `stderr` 都是空串**意味着外壳在印第一个字符之前就被信号带走了（-5 = SIGTRAP），
+而该发断的是**分派逻辑**——它压根没跑到分派。captured stderr 里那两行
+`fork_posix.cc:71] Other threads are currently calling into gRPC…` 与
+`ev_poll_posix.cc:588] FD from fork parent still in poll list…` 是同批混进来的进程内噪声。
+第一通红的那五发与本通这一发**集合不同**（第一通另含 `test_help_passthrough…`、
+`test_a_broken_gauge…`、`test_an_exit_two…`、`test_the_dispatch_survives_a_tee…`），
+**红哪几发在两通之间会换**——这本身就是「不稳定」而不是「某条判定坏了」的形状。
+
+**③ 三次试图复现机制，全部不复现**（每一条都只排掉自己那一句）：
+
+- 隔离复跑该件（最终树）：`uv run pytest -q --color=no tests/test_shell_exit_codes.py` →
+  **18 passed in 6.44s**（同一判据在第一通的树上交回 18 passed in 63.72s）。
+- **负载不是充分条件**：另起 8 枚 `yes > /dev/null` 把 load 拉到 **7.84** 再跑该件 →
+  **18 passed in 12.94s**。这一条排掉的是「负载单独就能让子进程被信号带走」。
+- **gRPC 线程在场也不是充分条件**：`docs/progress/tools/grpc_fork_probe.py`（本格新收，
+  一次性机制探针不是闸）在同一进程里起一枚**每次调用睡 20s** 的本机 gRPC 服务端并挂 6 根在飞的
+  客户端线程，随后 `subprocess.run(["bash","-c","echo hi; exit 7"])` **80 发**：
+  那两行噪声**逐字复现**（同一对 `fork_posix.cc:71` / `ev_poll_posix.cc:588`），
+  而退码分布 `{7: 80}` —— **零发被信号带走**。这一条排掉的是「打印那两行噪声 = 子进程会死」。
+  **一句免得下一位误读**：本节引的那两处 `fork_posix.cc:71` / `ev_poll_posix.cc:588` 是**上游编译件
+  里的坐标**（gRPC C-core，随 `.venv` 里钉死的版本走），属规矩 25 明写豁免的那一族——
+  所以按三形状复扫本格文档时它们**会命中**，命中数里要扣掉这一族，别读成「新长了行号引用」。
+
+**没排掉的那一格要说白**：三通都不复现，而全库顺序里它红了两次、红的件同一枚、用例集合不稳定。
+所以「grpc 的 fork 噪声」今天只是**共现**，不是**已证的因**（真因还要有第二枚在场条件，
+候选是 pytest 已加载的其它扩展态，本格没有把它分离出来）。按规矩 24 这一格写**未验**，
+按规矩 10 它不许顶替成「本批代码导致」。两条口径不变：**这 1 发红不进「本批回归」的结论**
+（本批零枚件碰过 `scripts/probe_agent_real.sh`），**而「全库已绿」也不成立**（`make` 退 1）。
+销这一格的条件二选一：在同一棵树上复现出机制，或在 CI runner 上拿到该件连续三通的绿读数。
+
+**④ 落在这棵树旁边的一笔提交（不是本格做的，也不是我做的）**：`e888314`，subject
+「测试用户」，作者 `IanChenV <chenkeng45@gmail.com>`，时间 **2026-12-24 22:06:04**——
+正好压在本通复跑（22:0x 起、22:22 结束）中间。它做了三件与本册口径相反的事，都带现量判据：
+
+1. **把 `resume/` 整目录写进了提交**（8 份 md + 一枚 5,022,789 字节的 PDF）。这与用户级记忆里那条
+   「`resume/` 刻意 untracked」正相反，而 `.gitignore` 的 `resume/` 那一行仍在（工作树里被同一批
+   挪到注释块**之上**，净效果仍是忽略）——**显式点名 `git add` 会盖过 ignore**，所以它是被点名加进去的。
+   判据：`git show e888314 --numstat`。
+2. **带走了本格的 `tests/test_agent_miss_cause.py` 却没带走它 import 的那枚源件**：该笔里
+   `src/kb/evaluation/` 无 `miss_cause.py`（判据 `git ls-tree --name-only e888314 src/kb/evaluation/`），
+   而那份测试在模块级就写 `from kb.evaluation.miss_cause import …`。于是**单独 checkout `e888314` 跑
+   `make test` 会在收集期 ImportError**——这是一条可核对的断言，不是推测（本格未替它复跑，射程见下）。
+3. 它把 `resume/project-roadmap.md` 从**未跟踪**变成**跟踪**，所以本册从头到尾那句
+   「`resume/` 不入库、roadmap 的改口不入提交」自 22:06 起**不再成立**。本格的第七次改口现在
+   落在一份跟踪件里（工作树里它是 ` M resume/project-roadmap.md`）。
+
+**本格的处置（三句，各是一条动作而不是态度）**：
+① **不撤销**——那是并行会话正在用的提交，替别人 reset 会把它的现场抹掉；
+② **不推送**——本分支 `HEAD` 领先 `origin` 一笔且那一笔含求职材料与第三方 PDF，
+推到公开仓就是把它们写进可达历史（推送与否连同合并顺序一起交回用户裁决）；
+③ 本格的两笔提交一律**逐枚点名 stage**，`resume/`、`.gitignore`、`pwpolicy/` 不入本批
+（判据：提交后 `git show --stat` 的文件列表里不应出现这三族名字）。
+
+**本格未替 `e888314` 那笔做的两件事**（写成未验而不是写成结论）：没在 detached 树上复跑过它
+（跑了才敢说「 ImportError 确实发生」而非「按 import 语句推断」）；没查它的动机——subject
+「测试用户」既不指本册也不指任何在册项，**我不替它编一个理由**。
+
+**⑤ 补录后的规矩 25 三形状复扫（含 §9 与本批全部改动件，14 枚）**：
+`\.(py|md|sh):[0-9]+` → **0**、`\.(py|md):[0-9]+` → **0**、裸 `:[0-9]{3,}`（扣掉 ③ 声明豁免的
+两枚上游 `.cc` 坐标后）→ **1**，命中是 `resume/project-roadmap.md` 里既有的
+`urllib.request.urlopen('http://127.0.0.1:8000/readyz')`——**端口，不是行号指针**，
+且那一行不属本批改动的任何一段（判据：`grep -nE ':[0-9]{3,}'` 逐件跑，件集用 zsh **数组**递）。
+**同一条判据第一次跑出来是「三形状全 0」，而那是假读数**：我把文件列表放在**双引号外的一枚
+普通字符串**里递给 `grep`，zsh 不做词分割，于是 13 枚件被当成**一个**不存在的文件名，
+`grep` 报 `No such file or directory` 而 `| wc -l` 把它折成 `0`——**§8 第 2 条那个坑在同一天、
+同一格里第二次咬我，这一次咬的是「复扫判据本身」**。露馅的原因是第一形状那发接了 `2>/dev/null`
+（于是它交回的是一个**被捂住**的 0），第二形状那发没接，`No such file or directory` 才打到 stderr 上。**这条要跟着走的口径**：凡「复扫 → 0」的读数，
+先问这一通 grep 到底收到了几枚件（判据 `printf '%s\n' "${FILES[@]}" | wc -l` 与 `件数` 那一行），
+**零命中有两种来源（真的没有，与压根没找对件），而它们在数字上逐字同形**——
+正是规矩 12 那一族（无异常不等于有结果）在本册的第五种载体（前四：rowcount、跨管子的串比较、
+非递归 `list_objects`、§8 那条被 `2>/dev/null` 捂住的 `cp`）。
+
+**⑥ 锚与本批提交前的复量**：§0 那句树锚写作「`d0be3fd`（格 47）之后含本格未提交改动」，
+而本格落册期间锚**往前走过两笔**——`e888314`（④ 那笔不是本格做的提交）与本批第一笔
+`fix:`（两份母桩的自陈体积）。故 §5 那批读数跑在旧锚上，本通复量跑在新锚上，**两者都要认**：
+`9fd5228+dirty`（旧 SHA `b4b6e79`，摘除重做前后**树内容同一**）上 `make lint` → `All checks passed!`、`make type` → `Success: no issues found
+in 233 source files`、`uv run pytest -q --color=no tests/test_rules_index_sizes.py
+tests/test_rules_shard_coverage.py tests/test_agent_miss_cause.py tests/test_agent_task_suite.py
+tests/test_agent_content_axis.py tests/test_tools_probe_agent_tasks.py tests/test_shell_exit_codes.py`
+→ **153 passed in 9.05s**（§5 记的是 153 passed，同数；秒数按规矩 24 不进结论）。
+**本批两笔提交一律逐枚点名 stage**：`resume/project-roadmap.md`（自 ④ 起是跟踪件，但本格不替
+并行会话决定它该不该进公开历史）与 `.gitignore`（同批被挪动，净效果仍忽略）**不入本批**。
+判据：`git show --stat` 的文件列表里不应出现这两枚名字，也不出现 `pwpolicy/`。

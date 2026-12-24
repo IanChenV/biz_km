@@ -123,6 +123,7 @@ from kb.tools.agent_run_report import (
     render_census,
     render_env_note,
     render_metrics,
+    render_miss_causes,
     render_problems,
     render_rows,
     render_tiers,
@@ -660,11 +661,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(f"[agent/{result.tier}] 判定分布 {result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(result.report) + "\n")
         sys.stdout.write(render_rows(result) + "\n")
+        sys.stdout.write(render_miss_causes(result) + "\n")
         sys.stdout.write(render_holes(result) + "\n\n" if result.unmeasured else "\n")
     for fixed_result in fixed:
         sys.stdout.write(f"[{fixed_result.label}] 判定分布 {fixed_result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(fixed_result.report) + "\n")
         sys.stdout.write(render_rows(fixed_result) + "\n")
+        sys.stdout.write(render_miss_causes(fixed_result) + "\n")
         sys.stdout.write(render_holes(fixed_result) + "\n\n" if fixed_result.unmeasured else "\n")
     if fixed:
         sys.stdout.write(render_compare(results, fixed) + "\n\n")

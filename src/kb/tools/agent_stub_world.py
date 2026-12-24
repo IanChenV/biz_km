@@ -84,12 +84,14 @@ from kb.evaluation.agent_tasks import (
     AgentTask,
     TaskOutcome,
     TaskVerdict,
+    anchors_present_in_question,
     content_axis,
     fixed_verdict,
     is_failure_code,
     task_by_key,
     task_verdict,
 )
+from kb.evaluation.miss_cause import DeclarationFacts, MissCause, classify_miss, declaration_facts
 from kb.evaluation.policy_corpus import PolicyDoc, load_policy_docs
 from kb.llm.chat import ChatClient
 from kb.llm.embeddings import EmbeddingSpec
@@ -815,6 +817,17 @@ def observed_outcome(answer: AnswerOutcome) -> TaskOutcome | None:
     return TaskOutcome.ANSWER
 
 
+def _cause_of_missing_tool(key: str, declaration: DeclarationFacts) -> MissCause:
+    """把「这道题为什么漏调」算成一档——**只读结构量**，不读任何正文（格 49）。
+
+    单独成函数而不是内联，是为了让「题面侧锚点」与「声明侧计数」这两枚输入在同一次调用里取：
+    `classify_miss` 的优先级写在语句序上，拆成两处判就会长出「先判题面再判声明」的第三种序，
+    而那是另一份判据（`kb.evaluation.miss_cause` 模块头第 3 条）。
+    """
+    present, total = anchors_present_in_question(key)
+    return classify_miss(declaration, anchors_total=total, anchors_in_question=present)
+
+
 def build_record(
     task: AgentTask,
     outcome: AgentOutcome,
@@ -822,6 +835,7 @@ def build_record(
     max_tool_calls: int,
     elapsed_seconds: float,
     budget_seconds: float,
+    declaration: DeclarationFacts | None = None,
 ) -> TaskRecord:
     """一次 `AgentRunner.run` 的产物 → 一格账目。纯函数，离线用例覆盖的就是它。
 
@@ -839,6 +853,12 @@ def build_record(
     上游没回 usage 时 `0` 会被 `suite_metrics` 当成一次**有记账且很省**的调用，
     `tasks_without_usage` 恒 0，而探针里那条「真上游档缺 usage 要说得出」的自检**结构上不会响**。
     口径在 `services/generation/outcome.py` 口径 2（`None` 是「没记到」，0 是一个读数）。
+
+    **`declaration` 是格 49 加的第二根注脚输入**：漏调那一格从此带一个成因档，而它
+    **只在 `verdict is MISSING_TOOL` 时被算出**——给一格 `PASS` 挂成因，`TaskRecord` 当场拒。
+    不递（默认 `None`）时那一格留空而**不猜**：默认成「三枚声明都合格」会让任何没接线的通路
+    都读成「我方没问题，是模型的锅」，那正是本模块最不愿产出的一种假读数
+    （口径在 `kb.evaluation.miss_cause` 模块头第 2 条）。
     """
     answer = outcome.answer
     called = frozenset(entry.tool for entry in outcome.trace)
@@ -849,9 +869,15 @@ def build_record(
         if observed is None
         else task_verdict(task, called, observed, cited=bool(answer.citations))
     )
+    miss_cause = (
+        None
+        if declaration is None or verdict is not TaskVerdict.MISSING_TOOL
+        else _cause_of_missing_tool(task.key, declaration)
+    )
     return TaskRecord(
         key=task.key,
         verdict=verdict,
+        miss_cause=miss_cause,
         called=called,
         expect=task.expect_tool_calls,
         forbid=task.forbid_tool_calls,
@@ -993,6 +1019,10 @@ def run_task(
             max_tool_calls=max_tool_calls,
             elapsed_seconds=elapsed,
             budget_seconds=settings.agent_total_budget_seconds,
+            # 量具自己算而不在调用点算：`nodes.registry.payloads()` 是**这次装配真的发出去的
+            # 那几张声明**。硬写 `DeclarationFacts(3, 3, 3)` 会让「未声明 / 描述空洞」两档在表上
+            # 结构上永不响——与格 30 那条 `or 0` 同族：不是没踩到，是没有能响的形状。
+            declaration=declaration_facts(nodes.registry.payloads()),
         ),
         outcome,
     )

@@ -31,7 +31,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from kb.evaluation.agent_metrics import FIXED_ARM, TaskRecord, TaskReport
-from kb.evaluation.agent_tasks import AGENT_TASKS, ContentAxis, shape_census
+from kb.evaluation.agent_tasks import AGENT_TASKS, ContentAxis, TaskVerdict, shape_census
+from kb.evaluation.miss_cause import MISS_CAUSE_READING, MissCause
 from kb.tools.agent_run_shapes import (
     FixedResult,
     TierResult,
@@ -47,6 +48,7 @@ __all__ = [
     "render_census",
     "render_env_note",
     "render_metrics",
+    "render_miss_causes",
     "render_problems",
     "render_rows",
     "render_tiers",
@@ -135,6 +137,9 @@ def _record_row(record: TaskRecord) -> dict[str, object]:
         "key": record.key,
         "verdict": record.verdict.value,
         "content": record.content.value,
+        # 格 49：未量交 `None` 而不是 `"none"`——后者会让「没量成因」与「有一档叫 none」
+        # 在下一通的 diff 里同形（同一律见上面那段「枚举一律当场脱成 value」）。
+        "miss_cause": None if record.miss_cause is None else record.miss_cause.value,
         "observed": observed_label(record),
         "called": sorted(record.called),
         "expect": sorted(record.expect),
@@ -260,6 +265,48 @@ def render_metrics(report: TaskReport) -> str:
             f"秒 中位 {_cell(report.median_latency_ms)} 均值 {_cell(report.mean_latency_ms)}",
         )
     )
+
+
+def render_miss_causes(result: TierResult | FixedResult) -> str:
+    """把**漏调那一行**拆成因（2026-12-24 格 49）：档名 + 计数 + 该拧哪个旋钮。
+
+    为什么单列一段而不并进 `render_metrics` 的指标 2：那一行说的是「漏了几题」（分母），
+    这一段说的是「每一题该找谁改」（注脚）。并进去会让下一位拿它去算完成率，
+    而成因**不进任何分母**——它与内容轴同一律（`rules/agent-10.md`「内容轴是第二根轴」）。
+
+    三条形状是刻意的：
+    ① **五档全列在场上**，包括计数为 0 的那几档。「为 0」是一条读数而「这一档没有载体」不是，
+       省掉 0 那几枚就会让两件事同形（本文件头 `_cell` 那段与 `forbidden_tool` 同一格理由）。
+    ② **「未量」自成一列**，不并进 `anchorless_unseparable`。前者是「调用方没递结构量」，
+       后者是「递了，而这题压根没有锚点侧表」——把没接的量具写成载体缺口，
+       读起来就像「我方已查过，是我判不了」，而那格其实谁都没看过（规矩 10）。
+    ③ **对照臂不借这一列**：固定管线的判定值域里没有工具那两档（`fixed_verdict` 收窄成三档），
+       所以它交回的「全零」不是读数。这里明写「没有工具面」而不是印一张空表。
+    """
+    if any(record.arm == FIXED_ARM for record in result.records):
+        return (
+            "  漏调成因：这一臂**没有工具面**（固定管线压根没有「该不该调」这一维），"
+            "所以下面不是一张全零表，而是这一列对它不成立"
+        )
+    missed = [r for r in result.records if r.verdict is TaskVerdict.MISSING_TOOL]
+    counts = dict.fromkeys(MissCause, 0)
+    unmeasured = 0
+    for record in missed:
+        if record.miss_cause is None:
+            unmeasured += 1
+        else:
+            counts[record.miss_cause] += 1
+    cells = " ".join(f"{cause.value}={counts[cause]}" for cause in MissCause)
+    lines = [f"  漏调成因（漏调 {len(missed)} 题，**不进任何分母**）：{cells} 未量={unmeasured}"]
+    if not missed:
+        lines.append("    · 零漏调 → 本段没有成因可归；这一行是读数，不是「没量」")
+        return "\n".join(lines)
+    for cause in MissCause:
+        if counts[cause]:
+            lines.append(f"    · {cause.value} — {MISS_CAUSE_READING[cause]}")
+    if unmeasured:
+        lines.append("    · 未量 — 调用点没递声明结构量，**不是**「判不出成因」")
+    return "\n".join(lines)
 
 
 def render_env_note(injected: tuple[str, ...]) -> str:

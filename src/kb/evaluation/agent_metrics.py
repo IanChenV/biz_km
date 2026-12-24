@@ -58,6 +58,7 @@ from kb.evaluation.agent_tasks import (
     task_by_key,
     task_verdict,
 )
+from kb.evaluation.miss_cause import MissCause
 
 __all__ = [
     "AGENT_ARM",
@@ -140,6 +141,12 @@ class TaskRecord:
     #: 排在 `arm` 之后、不进前六列：前六列是任务书 §5 的对外契约，位置被人按序构造。
     #: 它**不参与 `verdict` 的任何一格**——`suite_metrics` 只另立三列计数（见 `content_counts`）。
     content: ContentAxis = ContentAxis.NA
+    #: 漏调的**成因档**（2026-12-24 格 49）。只在 `verdict is MISSING_TOOL` 那一格非空，
+    #: 且**不进任何分母**——它是那一行的注脚而不是第六枚判定（与 `content` 同一律）。
+    #: 三值各有归属，不许互相顶替：`None` = 「没量成因」（调用方没递结构量），
+    #: `ANCHORLESS_UNSEPARABLE` = 「量了，但我方没有判『题集』那一档的载体」，
+    #: 其余三档 = 一条**结论**。把前者并进后者就是拿一格空格冒充一条读数（规矩 10）。
+    miss_cause: MissCause | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "called", frozenset(self.called))
@@ -154,6 +161,20 @@ class TaskRecord:
                 "值域外的写法在这里就拦住，别让报表去够一个不存在的 .value"
                 "（`StrEnum` 上 'hit' 与 HIT 等值成立，越晚发现越像报表的 bug）"
             ) from None
+        if self.miss_cause is not None:
+            try:
+                object.__setattr__(self, "miss_cause", MissCause(self.miss_cause))
+            except ValueError:
+                raise ValueError(
+                    f"漏调成因只有 {[m.value for m in MissCause]} 五档，收到 {self.miss_cause!r}"
+                    "——新加一档要连 `classify_miss` 的语句序一起想，别在这里先收一个陌生名"
+                ) from None
+            if self.verdict is not TaskVerdict.MISSING_TOOL:
+                raise ValueError(
+                    f"只有 missing_tool 那一格有成因，收到 verdict={self.verdict.value} + "
+                    f"miss_cause={self.miss_cause.value}——一条通过的题挂着漏调成因，"
+                    "报表就会把注脚读成分数（格 28 那次顶码的同族）"
+                )
         if self.arm not in ARMS:
             raise ValueError(
                 f"臂只有 {sorted(ARMS)} 两枚，收到 {self.arm!r}——"

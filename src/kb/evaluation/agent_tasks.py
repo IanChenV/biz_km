@@ -52,6 +52,7 @@ __all__ = [
     "ContentAxis",
     "TaskOutcome",
     "TaskVerdict",
+    "anchors_present_in_question",
     "content_axis",
     "fixed_verdict",
     "ledger_cases",
@@ -604,6 +605,31 @@ def content_axis(key: str, answer_text: str | None) -> ContentAxis:
         if not any(_anchor_in(_normalized(anchor), normalized) for anchor in group):
             return ContentAxis.MISS
     return ContentAxis.HIT
+
+
+def anchors_present_in_question(key: str) -> tuple[int, int]:
+    """该题**题面**里已在场的锚点组数 / 该题在册的锚点组总数（格 49 的「题集本身」那一档）。
+
+    为什么与 `content_axis` 共用 `_normalized` + `_anchor_in` 而不是另写一套匹配：这一档的判据
+    必须与内容轴同一口径，否则同一枚锚点会在答案侧算命中、在题面侧不算命中（或反之），
+    于是「题面已把答案交出去」这句就同时为真又为假——按规矩 10，那不是分档而是两个真值来源。
+    两侧一致这件事由 `tests/test_agent_miss_cause.py` 逐题对拍，不靠读者相信注释。
+
+    交回 `(0, 0)` 是**两种不同的事**：没有侧表的题 `total` 为 0，那是「C 档对它结构性不可判」；
+    有侧表而一组都没命中才是「题面没泄答案」。调用方必须分开这两件事，
+    `kb.evaluation.miss_cause` 为此把前者单列成一档。
+    """
+    task = task_by_key(key)
+    groups = CONTENT_ANCHORS.get(task.key, ())
+    if not groups:
+        return (0, 0)
+    normalized = _normalized("\n".join(task.turns))
+    present = sum(
+        1
+        for group in groups
+        if any(_anchor_in(_normalized(anchor), normalized) for anchor in group)
+    )
+    return (present, len(groups))
 
 
 def task_verdict(

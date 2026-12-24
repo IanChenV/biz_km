@@ -15,6 +15,8 @@ paths:
   - "tests/test_agent_compare_arms.py"
   - "tests/test_agent_run_integrity.py"
   - "tests/test_agent_content_axis.py"
+  - "src/kb/evaluation/miss_cause.py"
+  - "tests/test_agent_miss_cause.py"
 ---
 # agent · 第 10 片（2026-12-23 P8 第三轮 格 28 新增，不是从母文件搬移）
 
@@ -26,6 +28,8 @@ paths:
 > （从探针里搬出来的那一族：对照打印 + 量具完整性）；**格 36 起再覆盖 `tools/agent_run_shapes.py`
 > 与 `tools/agent_run_report.py`**（同一件搬第二、三刀的分层结果：形状叶子 + 打印层）。
 > 于是「量具」这一族在 `src/kb/tools/` 里是**四枚**：世界 / 形状 / 打印 / 判定，加一枚入口探针。
+> **格 49 起再覆盖 `src/kb/evaluation/miss_cause.py` 与 `tests/test_agent_miss_cause.py`**
+> （漏调成因那一族：一枚只读结构量 + 它自己的 42 发载体）。
 > **格 47 起再覆盖 `tests/test_agent_content_axis.py`**——那是本文件「一份测试文件覆盖三枚源件是
 > 刻意取舍」那条的**例外**而不是延续：内容轴要建世界，而既有两份载体的文件头都明写自己不建世界
 > （`test_agent_task_suite.py`「只断形状，不断读数」）或另有主语（`test_agent_compare_arms.py` 钉臂），
@@ -474,3 +478,57 @@ paths:
   `ANSWER_LINE`，压根不复述任何值）——这既说明这一列**不吃 `tier`**，也说明它今天
   **量不到桩的差异**。「miss」因此有两种成因（链没点出 / 知识压根没进窗口），
   而 §9 第三条要升结论必须先看带凭据的上游跑，不能拿替身档那 9 枚 miss 写成结论。
+  **格 49 就地收窄那句的射程**：「两种成因」只说**内容轴**那一列；**漏调那一侧**今天已从
+  「三档未分离」推进成五档在册（见下两条），所以 §9 第三条欠的**不再是归因，而是那一跑本身**
+  ——`MODEL_TIER_RESIDUAL` 要升结论只剩换 `llm_model` 复跑这一枚旋钮。
+
+- **漏调的成因分档住在只读结构量里，五档中只有四档是结论，而「输入全是计数」不是洁癖**
+  （2026-12-24 P8 第三轮 格 49，把格 38 §7 那句在册欠账「漏调 11~12 的成因未归因……它需要一枚
+  新的留痕」推进掉）：立项条件是**双面**的——既要 roadmap 那三档当场可分，又**不许为此新增任何一处
+  印正文的通路**（`kb-upstream-probe` 第 4 条只打类型、`FailureKind`、状态码与计数，理由是正文里
+  可能有账号信息）。这两面同时成立只有一条路：**让正文结构上到不了报表**，而不是「记得别印」。
+  故 `DeclarationFacts` 只有三枚 int、`classify_miss` 只有两枚 int，反向闸是
+  `test_declaration_facts_carries_no_text_from_the_payload`（钉的是值对象里**没有 str 字段**，
+  不是钉「打印件没印」——后者挡不住有人下一步把描述加进字段里）。四条口径：
+  ① **`declared` 数条目枚数而不是合格条目枚数**：分母必须是「模型看见了几个格子」，否则一枚名字为
+  空的声明会同时从分子与分母被抹掉，于是「3 枚里有 1 枚空」与「只有 2 枚」在表上逐字同形
+  （规矩 12 那一族，载体从 rowcount 换成计数）；M3 那枚变异（改数合格条目）**实测红两发**而不是
+  预告的一发。
+  ② **优先级即语句序**：我方两档（未声明 / 描述空洞）→ 量具侧（无锚不可判）→ 题集 → 模型残差。
+  理由与「一次装配失效会让后面每一档的读数都失去含义，而它不会让表上任何一格变红」是同句话，
+  改序就是改判据（M1 把题集提到我方之前，红 `test_our_side_tiers_win_over_the_question_tier` +
+  `test_nothing_declared_beats_every_later_tier`）。
+  ③ **第五档说的是载体缺口而不是结论**：20 题里 11 题压根没有锚点侧表（格 47 的 `na` 半），
+  于是「题集本身」那一档对它们**结构性不可判**；把它写成 `MODEL_TIER_RESIDUAL` 就是把「我方没有
+  那条通路」念成「是模型那一档」——与格 28 那次把 `ask_missing_param` 的零生产者读成
+  `wrong_outcome` 同一种顶码。**为什么不并进残差**：并进去以后那张表再没有一处说「量具有洞」，
+  而洞与结论在报表上必须不同形（规矩 10 在本族的第五种载体）。
+  ④ **`MODEL_TIER_RESIDUAL` 的 `residual` 是刻意的**：它是排除法剩下的，不是被哪一发实验**证出来**
+  的。升它只有一枚旋钮——同一棵树换 `llm_model` 复跑（`core/config.py`），而那一跑需要凭据，
+  所以本格读数里那 4 题只能读作「我方三项都不在场」，读不出「模型不行」。
+  **`TOOL_DESCRIPTION_HOLLOW` 只覆盖「提示与工具描述」那一档的结构半**（名字或描述空白）；
+  描述合格却与题面不匹配的另一半今天**零载体**，两半不许互顶。
+
+- **同一列上「未量」与「判不了」不许同形，而两枚闸互补这件事是变异测出来的**（同批）：
+  `TaskRecord.miss_cause` 是三值的——`None` 说**调用方没递结构量**、`ANCHORLESS_UNSEPARABLE` 说
+  **递了而我方没有判「题集」那一档的载体**、其余三档才是结论。三格两两不许互顶，落点在两处：
+  打印层五档**全列出含 0** 并让「未量」自成一列（`test_unmeasured_and_anchorless_do_not_share_a_cell_in_the_block`），
+  固定臂交回「这一臂**没有工具面**」那句话而不是一张全零表（`test_the_fixed_arm_block_refuses_to_borrow_the_agents_cause_column`）。
+  **两枚闸不是冗余**：值对象自洽闸（`TaskRecord.__post_init__` 里「非 `MISSING_TOOL` 不许挂成因」）
+  与调用点条件（`build_record` 里按 verdict 分流）各挡一族输入，而**只有变异说得出这一点**——
+  M5 撤值对象闸红 `test_a_cause_on_a_record_that_did_not_miss_is_refused`；
+  M6 撤调用点条件红 **`agent_metrics.py` 抛的 `ValueError` 而不是任何断言**。红位不同 = 覆盖面不同，
+  拿「反正都会红」当理由删一枚，就会有一族输入两边都不管。
+  **接线要钉调用式而不是钉数值**（承本文件「`or 0` 会把没记到洗成很省」那条）：M4 把 `run_task` 里的
+  `declaration_facts(nodes.registry.payloads())` 换成硬构造 `DeclarationFacts(3, 3, 3)`，
+  **既有 34 发按数值筛的用例逐字绿**，只有 `test_run_task_measures_the_declaration_from_the_assembled_registry`
+  那一发红——它断的是「`declaration_facts` 有没有被调 + 拿什么 payloads 调」与「`build_record` 收到
+  什么 kwargs」，不是「数等于 3」。硬构造能让任何按数值筛的用例绿，而那张表从此说的是
+  「我假设声明是合格的」——**不是没踩到，是它没有能响的形状**。
+  替身档那通真读数的落点（判据 `uv run python -m kb.tools.probe_agent_tasks --compare-fixed`）：
+  `[agent/keyword]` 五档 `tools_not_declared=0 tool_description_hollow=0 anchorless_unseparable=1
+  question_leaks_answer=0 model_tier_residual=4`，**`未量=0` 才是接线覆盖每一格的证据**；
+  它哪天变成非零说的不是「链变差」而是**有一处调用点绕过了接线**。
+  反向要一起记住：`tools_not_declared=0` 与 `tool_description_hollow=0` 在替身档是**必然**
+  （注册表由我们自己装配、三枚工具名与描述都齐），它们只证接线在跑，**不证上游侧没有装配失效**——
+  拿这两个零写成「我方声明没问题」是一次顶格。
