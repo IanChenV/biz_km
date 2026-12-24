@@ -65,6 +65,7 @@ make smoke-image   # 镜像冒烟：起容器→/healthz→healthy→运行期�
 make worker      # 常驻 worker；一次性批次用 make worker ARGS="--max-rounds 1"
 make bootstrap   # 冷启动引导 CLI（规矩 19 的注册期闸的唯一兑现方）
 make probe-agent-real  # 真上游档的 agent 任务面基线；需先 export DASHSCOPE_API_KEY（key 不进 Makefile）
+                     # 另一档：PROBE_USE_DOTENV=1 make probe-agent-real —— 由外壳在 spawn 前 source 仓根 .env，也不回显值
 make revision m=xxx  # 依据模型变更生成 Alembic 迁移
 make migrate     # 迁移到 head
 make env-example # 由 Settings 反向生成 .env.example

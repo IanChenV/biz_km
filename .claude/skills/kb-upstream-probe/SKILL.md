@@ -93,6 +93,15 @@ make probe-agent-real                                   # 就是 bash scripts/pr
   `Settings(_env_file=None)` 的探针上是**假话**（那关的是 pydantic 自己解析那一步）。机制、
   逐枚射程与判据命令在 `rules/model-access-02.md` 末条；量具侧的修法是
   `src/kb/tools/launch_env.py`（启动快照 + 构造 Settings 那一刻摘键），**新探针照它接**。
+- **交回给人跑的外壳可以开一条显式授权通路，但门不许动**（2026-12-24 格 38 改口，原句是「本文件
+  **不读也不写 `.env`**」）：`scripts/probe_agent_real.sh` 认 `PROBE_USE_DOTENV=1`，带旗标时它在
+  spawn **之前** `set -a; . ./.env 2>/dev/null; set +a` 注键并只打一句「凭据来源：仓内 .env」，
+  于是键属于启动环境、探针照旧只读 `os.environ`。三个条件，缺一条就不该开这条通路：
+  ① **必须显式旗标**，默认档一字不改；② **必须吞 stderr**——现量：`.env` 里的坏行（未加引号含空格）
+  裸 source 会把值的一段打进错误行（`BROKEN=one two three` → 「two: command not found」），
+  与本文件「不回显任何值」的承诺直接冲突；③ **只住 shell 外壳**，探针本体一律不得读文件。
+  取值判据（只回布尔，永不回值）：
+  `PROBE_USE_DOTENV=1 bash -c 'set -a; . ./.env 2>/dev/null; set +a; [ -n "${DASHSCOPE_API_KEY:-}" ] && echo 键已落地 || echo 键未落地'`。
 - 输出按口令 `sed` 脱敏后再贴进文档或工单；上游原文里常躺着账号与来源 IP。
 - 换端点要与换 key **成对**：某些环境的 key 与模型列表互不相通，混用没有一个是能用的组合。
 - 探针报「免费额度耗尽 / 配额」时，那说的是**这个模型**的计费状态，不是 key 失效——换一个已知可用
