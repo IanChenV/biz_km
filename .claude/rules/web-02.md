@@ -8,6 +8,7 @@ paths:
   - "src/kb/services/qanswer/reads.py"
   - "tests/test_frontend_stub_values.py"
   - "tests/test_frontend_stub_verdicts.py"
+  - "tests/stub_verdict_*.py"
 ---
 # web · 第 02 片（自动分片，内容逐字搬自 `web.md`）
 
@@ -101,6 +102,11 @@ paths:
 - **`field` 与 `reason` 是一格方向相反**：前者必须逐字对齐（它是**被按键查的**），后者谁分支谁就是在
   照替身自造的值写生产代码（替身查询档是自造短码、体档是手抄的 pydantic 整句，页面不许按它分支）。
   所以那枚闸**一格 `reason` 都不拍**——拍它等于给一条刻意不同形的口径立闸（同规矩 10：两件事不许顶替）。
+- **本闸落成三份**：用例 `tests/test_frontend_stub_verdicts.py`、读侧 `tests/stub_verdict_support.py`、
+  判定与驱动 `tests/stub_verdict_shape.py`。拆的理由是本仓 800 行上限（逐份行数在
+  `docs/progress/p8-round3.md` 格 49 §12），而**拆的连带按 格 23 那一课办**：那两份不带 `test_`
+  前缀的件同批加进本片 `paths:`，否则「拆出去的那一份从此无闸」在这里重演一次——而「无闸」与
+  「扫过且干净」在文本层逐字同形。
 - **要把这类「后端声明了什么」拍成闸，真值取 openapi 而不是 `src/` 的模块符号**（数字那一族相反，
   格 46 读的是模块符号）。理由：字段序、必填、可空性这些**就在投影上**，从模块对象读要自己重推一遍
   pydantic 规则，而推错的那一半静默少拍。**读 openapi 必踩三枚坑，写歪任一枚都不会红**：
