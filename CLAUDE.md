@@ -62,6 +62,8 @@ make eval        # 单跑 P5 金标闸
 make run         # uvicorn 热重载
 make build-image   # 后端镜像（多阶段、非 root；本机默认叠 mirror 基座，部署侧盖 BASE_IMAGE）
 make smoke-image   # 镜像冒烟：起容器→/healthz→healthy→运行期复核→拆；一次性人工通，不在 make test 里
+make test-image    # 容器内跑一遍 make test：建 --target testbed（dev 依赖不进交付层）+ 工作树快照进容器（排除 ./src，故跑的是镜像自带 src）
+make run-image-ready RUN_IMAGE_ENV_FILE=… # 交付镜像接进依赖栈等 /readyz 绿；凭据只走 --env-file，不走 -e
 make worker      # 常驻 worker；一次性批次用 make worker ARGS="--max-rounds 1"
 make bootstrap   # 冷启动引导 CLI（规矩 19 的注册期闸的唯一兑现方）
 make probe-agent-real  # 真上游档的 agent 任务面基线；需先 export DASHSCOPE_API_KEY（key 不进 Makefile）
@@ -358,6 +360,6 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **agent 链的降级码不许顶替** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「agent 链的降级码不许顶替」一节
 - **历史里的空白轮：该拒答还是该丢弃，是一格未裁的前置** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「历史里的空白轮：该拒答还是该丢弃，是一格未裁的前置」一节
 - **「什么请求该走 agent、判据是什么」至今零实现** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「「什么请求该走 agent、判据是什么」至今零实现」一节
-- **镜像只验到「后端-only、无依赖」那一档** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「镜像只验到「后端-only、无依赖」那一档」一节
+- **镜像曾只验到「后端-only、无依赖」那一档；依赖档 2026-12-24 已有一次 `/readyz` 绿读数，容器内跑套件那一档同日落地，欠的换成「带身份头的 whoami 那一发」与前端档，而容器那一档不含任何真服务端读数** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「镜像只验到「后端-only、无依赖」那一档」一节（**小节名不改**：它有两处活指针）
 - **容器在册** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「容器在册」一节
 - **一次问答的在线归因：三处射程边界**（`request_id` 不跨进程 / `*_server.py` 那档对第十面仍零 / 指标出口与作业 DLQ 两格仍零机制） → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「一次问答的在线归因：三处射程边界」一节

@@ -8862,3 +8862,186 @@ PR run `51559148309`（事件仍是 `pull_request`）的 `integration` **进场�
 **标签在场之后该分支下一次 push 触发的 run 会带上它并跑那一档**。
 换句话说，格 42 §2 ② 的错不在「带标签有没有用」，而在「首通即进场」那半句——
 **要合并前挣真库读数，别赌首通，直接补一发 push 或 `gh workflow run --ref <分支>`。**
+
+## 格 46 · 验收那两半今天都有读数，代价是前一版「挂载」的形状被自己实测推翻（2026-12-24，用户指令「未达2」）
+
+**格号先交代（判据与现量）**：`git show <ref>:docs/progress/p8-round3.md | grep -E "^## 格 4[0-9]"`
+逐 ref 跑下来——`origin/main`（`39ca536`）在场的是 格 42 与 格 44，本分支（`1936e39`）多一枚 格 45，
+`feat/p8r3-auth-password-policy` 的 格 43 仍未合并；故本格取 **46**。**本册格号有洞是既有事实**
+（40/41 只活在 `9449631` 与 `c082889` 的提交标题里），本格不回填也不重排——理由与格 45 §0 同一句。
+
+**验收原文**（求职面 §9 任务 1 的第二枚 `[未达]`）：「`docker run` 后 `/readyz` 绿；`make test`
+在容器内跑一遍并把读数进台账」，自带注「两格都没跑：前者按改口 1 本就**不该**绿（无依赖 ⇒ 503），
+后者没做」。本格把两半都跑到有读数，且各交一枚**常驻件**而不是只补一次人工执行——只补执行的话，
+下一位想复现这句话得重新发明整套配方，那正是格 25 那族「口径没有载体」的老毛病。
+
+**§1 前半：`make run-image-ready`（新 target），三通探针同一容器生命周期内**
+
+形状：交付镜像（**不是**测试档）`docker run` 进依赖栈的两张网络（`kbp8w_default` + `kb`），
+凭据只走 `--env-file`（值不落 argv、不落转录、不落仓库；文件是作业目录里的 0600 一次性件）。
+轮询预算 **40 次 × 5s**，失败时**先**印 `docker inspect` 状态与 `docker logs --tail 20` **再**拆容器。
+现量（原日志逐字）：
+
+- `第 14 次 /readyz -> 200`，正文 `{"success":true,"data":{"status":"ready","checks":{"mysql":"ok","milvus":"absent"}}}`；
+- `/v1/whoami -> 401`——**这是默认 `IDENTITY_SOURCE=disabled` 下的正确行为，不是「带身份头通了」的读数**；
+- `容器内 uid=kb:kb 健康=starting`；目标退 0，收尾 `通过：交付镜像接进依赖栈后 /readyz 绿`。
+
+三件事得同时说，缺一句就把读数读大了（规矩 10）：**`milvus: absent` 与 `ok` 是两个值**——集合未建
+也算可用，所以这一通走的是 `absent` 分支而**不是** `INDEX_OK` 那一支；**`健康=starting`** 是
+`inspect` 那一刻 HEALTHCHECK 周期还没走完，不是 `healthy` 的读数（`smoke-image` 那档才量过
+`healthy`）；**`/readyz` 绿不等于 `/v1/whoami` 通**——后者要身份档开到 `trusted_headers` 或 `session`。
+那枚 40 次 × 5s 的预算与「失败时先 dump 再拆」是一对**改判而不是调参**：首版预算更短，在 CPU 争用下
+把「还没起完」判成退 1，而那次红里一条应用日志都没留下——想查为什么只能重跑。短预算的具体数字
+没留在任何载体上（那一版未提交），故此处只登记方向不登记枚数。
+
+**§2 后半：`--target testbed` 一枚阶段 + 容器内跑套件，而「挂载」那一版被实测推翻**
+
+结构上是四件事：`Dockerfile` 里 `FROM builder AS testbed` **排在 `runtime` 之前**（`docker build .`
+默认建最后一枚阶段，而交付面那一族闸全按「最后一枚」取——USER / HEALTHCHECK 会**继续变绿而判错对象**）；
+它自己补一次**带 dev** 的 `uv sync`，交付层照旧 `--no-dev`，dev 依赖因此**结构上不可能**进交付；
+tag 带 `-testbed` 后缀，免得 `docker images` 里一枚本机测试件冒充部署件；`make test-image` 与
+`make test` 共用同一枚 `PYTEST_ARGS`，否则「容器内 `make test` 通过」这句话就不再指代 `make test`。
+
+**树进容器的方式换过一次，两件事都是实测才知道的**：
+
+| 同 47 发用例 | 宿主 | 挂载到 `/app` | `tar` 快照进 `/app` |
+|---|---|---|---|
+| 墙钟 | 10.9s | 84.6s | 32.1s |
+
+- **挂载版被杀，而它不是读数**：全库那一通跑到 22% / 约 70 分钟后 `docker stop` 掉。它只证
+  「挂载版跑不完」，**不证任何通过与否**——按规矩 24，这类中断要写成外推依据，不能写进通过列。
+  外推是小时级，于是这一档从「能跑」变成「跑不到读数」。
+- **挂载点就是 `/app`，于是镜像自带的 `src` 压根没被读到**：那一档最该说的话（「交付那份代码在
+  镜像的依赖集里跑得动」）恰好是它没证的。快照版把 `./src` 放进排除名单，`/app/src` 留成
+  `COPY` 进去的那一枚——**同一档因此同时证依赖集与镜像自己的 src**，目标里那行
+  `import 到的 kb -> /app/src/kb` 就是为了让这件事当场可见。
+- **为什么不 COPY 测试面进层**：本仓套件有一半是**文档与结构**闸（读 `docs/`、`.claude/rules/`、
+  `.github/`、`Dockerfile` 自己），而那些全在 `.dockerignore` 里；把 `tests/` COPY 进层要么拆掉
+  那道墙（它与 `.gitignore` 的对拍由静态闸钉着），要么给镜像装一批只为跑测试存在的文档。
+  所以是**运行期快照**，不是层内容。
+- **兜底断言不是装饰**：排除名单是黑名单，故配方里另有一句「`/app/.env` 或 `/app/resume` 在场就
+  退 1」——名单漏一格时它仍拦得住最坏那种。两半（名单 + 兜底）由
+  `test_the_makefile_test_tier_copies_a_snapshot_not_the_secrets` 钉住，配方与 `TEST_IMAGE_EXCLUDE`
+  两段并起来判：只查配方会在名单被删时**静默恒真**。
+- **量过但不采信的一条**：把 `.venv` 遮掉再跑反而更慢（158s vs 85s）。差额很可能是宿主争用，
+  机制未定案，**故只登记为未定案，不写成「遮蔽有害」**（规矩 24：缺证据的不写成结论）。
+  另一条同族事实支持排除它：工作树里 `.py` 文件共 12848 枚，其中 **12328 枚在 `.venv`**——
+  遍历成本几乎全在那儿。
+
+**§3 本格交出的闸（`make test` 里跑，不需要 docker）**
+
+- 阶段顺序、带 dev、`-testbed` 后缀、交付层仍是最后一枚：四格合在
+  `test_the_test_tier_is_a_stage_before_runtime_that_carries_the_dev_group` 与
+  `test_the_shipped_stage_is_still_the_last_one`。
+- 容器档**不 COPY 测试面**且**跑的是同一发命令**：`TEST_SURFACE_NAMES` 按 COPY 源的**首段**比
+  （`COPY .claude/rules ./rules` 的末段是 `rules`，按末段判会漏掉正该抓的那种写法），并按
+  `DOCKERIGNORE_PREMISE` 反查前提——**墙被拆掉那天，本条会变成唯一防线**。
+- 两枚新 target 真在场且带 `## `：`test_the_makefile_offers_the_image_targets_the_docs_name`
+  （help 那行按 `^[a-zA-Z_-]+:.*?## ` 抓，漏写 `## ` 就等于这发目标在册名单上不存在）。
+- 一条**判据自伤**的现量，按规矩 24 那句「RED 档不检验判据自身的自洽性」登记：新阶段
+  `FROM builder AS testbed` 落地后，`test_the_base_image_is_pinned_and_parameterised` 自己红了——
+  `FROM ${BASE_IMAGE}` 与 `FROM builder AS testbed` 里**都没有冒号**，按 `FROM` 判会把正当写法判成红。
+  改法是判据只看 `ARG BASE_IMAGE` 的默认值并跳过**声明过的阶段名**，注释里写明为什么。
+
+**§4 容器档炸出来的那一格：两种「空」在断言上逐字同形**
+
+`make test-image` 首通交回 `1 failed, 17 passed`，红在
+`test_every_local_only_directory_on_disk_is_out_of_the_image`，话术是「盘上没有任何 gitignore 的
+目录形态条目，正则或前提失效」。机制不是正则坏了：那枚闸把**文本前提**（`.gitignore` 里有没有
+目录形态的写法）与**宿主状态前提**（这些目录此刻在不在盘上）合成了一格断言，而快照的排除名单
+**刻意**挡掉了 `resume/`、`data/`、`.venv`——于是它在容器里恒为空。
+
+改法不是放宽墙，是**把两件事拆开并让环境自报身份**：文本判据挪到第一发断言（两档都必须成立，
+所以正则失效仍然会红），宿主状态判据只在 `KB_TEST_TREE_SNAPSHOT=1` 在场时走 skip 并带话术。
+标记由 `Makefile` 写、由 §3 那格闸对拍，**两侧任何一处单独改名都会红**。
+把「空盘」一律放行是更省事的做法，但那会让这格在容器档永远绿——而它存在的唯一理由就是抓
+「新增一条 `.gitignore` 目录而忘了 `.dockerignore`」。**同族普适**：凡以「盘上此刻有什么」为前提的
+闸，在容器、CI checkout、shallow clone 上都会读到空，而空既是缺陷信号又是环境事实。
+
+**§4 追加：同一通里另一枚假红，成因在名单而不在被测对象**
+
+首通那一枚 failed 是 `test_the_committed_template_matches_the_generator`，话术
+「`.env.example` 未入库或缺失，执行 make env-example 后提交」。**这句话在容器里是假话**——模板
+确实入库，是 `--exclude=./.env.*` 把它连同凭据形状一起挡在了快照外。与 §4 上半是同一族的**反向**：
+上半是「环境不同形导致前提空」，这里是「环境不同形导致**被测文件本身不在场**」，而那道闸的
+docstring 明确写着「文件缺失是失败而不是 skip」——所以它红得**符合设计**，只是红的原因与代码无关。
+
+处置是 `cp /src/.env.example /app/.env.example`（从只读挂载点名补回），**没有收窄名单**：
+`--exclude=./.env.*` 这一族要挡的是未知形状的 `.env.prod`，为了放行一枚入库件而把整族放开是
+拿最坏的敞口换最轻的麻烦。判据进 `test_the_makefile_test_tier_copies_a_snapshot_not_the_secrets`
+（配方里少那行会红）。**GNU tar 的 `--exclude` 能否用 `!` 反向匹配未实测**，故不作为逃生口登记。
+补回后的复跑：`快照条目数` 从 1132 变 **1133**，同批 `60 passed, 1 skipped in 1.47s`。
+
+**同族一枚关于「读数怎么取」的**：那一通最初是以后台任务方式跑的，命令写成
+`make test-image > 日志 2>&1; echo "exit=$?"`——于是**完成通知报 exit 0，而 `make` 实际退 1**
+（日志倒数第二行 `make: *** [test-image] Error 1`）。包装句的退码不是目标的退码。正式那通改成
+不加尾巴的形态跑，让退码直接透出；两通都记在这里，因为「通知说成功了」这件事本身是可复犯的。
+
+**§5 现量（树锚：`1936e39` + 未提交改动；宿主 `make lint` 与三族文档闸绿，容器档另列）**
+
+- 宿主：`make lint` 绿（本轮无「无效 noqa」告警——**告警枚数随 ruff 缓存态变，不作对照**，
+  口径见格 37 §8）；`tests/test_packaging.py` **18 passed**；连
+  `tests/test_rules_shard_coverage.py` + `tests/test_progress_index.py` **29 passed**；
+  `tests/test_rules_index_sizes.py` **3 passed**（改片名要同时改母索引字节数，那格有闸）。
+- 容器（快照档，只跑交付面那一族）：**17 passed, 1 skipped in 3.14s**，
+  `快照条目数: 1132`，`import 到的 kb -> /app/src/kb`；那枚 skip 就是 §4 那条，话术带标记名。
+- 容器档**首通全库**（名单误伤 `.env.example` 尚未修）：
+  **`1 failed, 7359 passed, 34 skipped, 123 warnings in 979.37s (0:16:19)`**——那一发 failed 的
+  归因见 §4 追加；**它不是回归，是这一档自己的树形状造成的假话**，而把它读成回归只需一次不查正文。
+  同批对照：宿主同规模那几通是 `735x passed, 33 skipped` 量级、墙钟 335~397s——容器档落在
+  **2.2~2.9 倍**这个区间（且**两通之间自己就差 123 秒**，同一棵树同一目标，所以秒数按规矩 24
+  只当量级看，不当回归信号）；`skipped` 多一枚（正是 §4 那枚带标记话术的 skip）。**warnings 数按规矩 24 不带结论**：
+  两档都是 123，但它取决于跑的范围与是否带 `--cov`，不构成「容器档没引入新告警」的证据。
+- 修完之后的**正式全库那一通**（树锚 `5a01afb` + 未提交的文档改动）：
+  **`7360 passed, 34 skipped, 123 warnings in 856.54s (0:14:16)`**，`make test-image` 退 **0**——
+  这一通的外壳是裸 `make`，不包 `echo`，所以通知里的退码就是目标的退码（与 §4 追加那一枚对照）。
+  **验收那句「`make test` 在容器内跑一遍并把读数进台账」到此兑现**：命令是同一枚 `PYTEST_ARGS`，
+  树是镜像自带的 `src`，日志里 skip 话术逐条在场（`addopts` 自带 `-ra`）。
+  倍率见上一条那个区间（同一棵树上两通自己就差 123 秒，故这里不复举单一倍数），且**全程零联网**
+  （§6 的 `docker stats` 现量）。
+  **两通的 passed 数差 1 是假象**：首通那枚 failed 在修完后转 pass，`7359+1 = 7360`，
+  而 34 skipped 两通相同——**别拿这两枚数当「修好前后没有回归」的证据**，它们是同一条改动的两面。
+
+**§6 射程边界与未验（别把这格读成「镜像验过了」）**
+
+- **容器内那一通不含任何真服务端读数**：`integration` 标记默认 skip（`RUN_INTEGRATION` 未设），
+  真库/真 Milvus 档的前置是解析后的 Settings 值，而 `.env` 被排除名单挡在快照外——
+  所以「容器内 N passed」这句**不改变**「`*_server.py` 那档仍零」与「界面只到替身级」两格在册项。
+  **同一条的机器证据**：跑到中途 `docker stats --no-stream` 现量 `NET I/O 872B / 126B` 而 CPU 62%
+  ——那一通几乎全在算，**没有在联网**，所以任何「容器里绿所以服务端也绿」的读法都被这枚计数器挡掉。
+- **快照树不等于工作树**：`resume/`、`data/`、`.venv`、`.git` 不在内，凡读它们的闸在这一档 skip 或红。
+  这一档**没证**的事情清单与 §4 的标记名一起写在
+  `.claude/rules/environment-07.md`「容器内测试档证的是「套件 × 镜像依赖集 × 镜像自带那份 src」」一节。
+- **`/readyz` 那一通没覆盖的**：前端（`frontend/dist` 不入库，镜像跑的是接口而不是那十个面）、
+  带身份头的 whoami、Milvus 集合已建时的 `ok` 分支。三条各是独立一格，别互相顶替。
+- **运行期档仍只在人工档**：`smoke-image` / `test-image` / `run-image-ready` 都要 docker daemon，
+  故不在 `make test` 里，也不在 CI 里；枚数不复举，现量走 `make help`。
+- **格 45 §5 末尾那句「`make test` 在容器内跑一遍本格未做——它是另一条腿」当天即旧**：
+  本格就是那条腿。这是本册第三次量到「上一格刚写的在册句子在下一格落笔前就旧了」，
+  与规矩 24 那条「这类句子没有时态闸」同因。
+
+**§7 仍归用户或改不到的**
+
+- `resume/project-roadmap.md` 那两行 `[未达]` 的回写：整目录 untracked 且只住在主检出，
+  工作树守卫拒写。按规矩 24「不进 git 的目录锚不住 SHA」，本格只登记指针不回写。
+- 12-23 那枚 PAT 的 revoke 与 `gh auth logout`（格 45 已列，本格不新增）；轮换后的新口令仍只住在
+  作业目录，**该目录随作业删除而清理**——要长期使用请自己抄走。
+
+**§8 落册后同日：四门在 PR #22 的**首通**就齐绿，而这一通是堆叠形状（base 不是 main）**
+
+按取数纪律成对记（run id + head sha + event，缺任一枚下一位就无法复跑到同一批内容）：
+
+- run `51580940692`，`event=pull_request`，`attempt 1`，head sha `ebcdb1d57db8c9d5f926e551d3d6bb4bd1f864c1`，
+  URL `https://github.com/IanChenV/biz_km/actions/runs/51580940692`。逐 job：**backend 6m51s**、
+  **frontend 19s**、**gate-teeth 1m15s**、**integration 2m50s**，四门全 `pass`，run 终态 `completed/success`。
+- **这条边界第四次现量，且换了一个新形状**：此前「先打标签再开 PR ⇒ 首通带真库档」只在
+  base = `main` 的 PR 上量过；本次 base 是 `worktree-task1-credential-rotation`——
+  另一条**开着的 PR 的头分支**（#19）。所以结论是「真库档入场只看标签在场与否，**与 base 是不是
+  主干无关**」，而不是「堆叠 PR 也能蹭到主干门禁」。补打仍不产生新 run（旧边界不变）。
+- **四门绿与 §5 那枚容器档读数不许互相顶替**（规矩 10）：`ci.yml` 里没有任何 docker 构建目标——
+  `test-image` / `smoke-image` / `run-image-ready` 三枚都还要 docker daemon，故都不在 CI。
+  所以「CI 全绿」这句**不覆盖**镜像档，反之「容器内 7360 passed」也**不构成** CI 会自己守着。
+- **堆叠的固有形状，点名一次**：`worktree-task1-credential-rotation` 同时是 #19 的 head 与 #22 的 base，
+  故往它推任何提交都会改变 #22 的 diff 与 run。本格不动它。
+- **本节自身就是那条「锚不 amend」口径的又一次兑现**：这些读数写在 §8，落在 `ebcdb1d` **之后**的
+  那一通提交里；那一通的 synchronize run 会重新跑四门，而本节只锚 `51580940692` 那一通。
