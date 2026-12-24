@@ -38,7 +38,7 @@ paths:
   → 按库名点出来 / `kb_p6r4` 与 `kb_p6r5` 已不在 / 由此得出一条口径 / 2026-12-14 步 X：前置不齐时「只补缺那一员」是允许的，代价写在拆栈那一侧。 / 用 `mysqladmin ping`：实测 8.4.13 下它不带凭据也 / 覆盖率只跑 `make test-cov`（`--cov=src/kb`），**不要**改成 `--cov=kb.ser
 - `environment-06.md`（1552 字节，命中 `docker-compose.yml`, `docker/**`, `Makefile`，另 7 枚见片内）
   → ，还有一种更坏的是
-- `environment-07.md`（6727 字节，命中 `Dockerfile`, `.dockerignore`, `Makefile`，另 4 枚见片内；**2026-12-24 格 40 在「`if: >-` 的续行」一节追加常载体闸一段，非搬移**）
+- `environment-07.md`（7968 字节，命中 `Dockerfile`, `.dockerignore`, `Makefile`，另 4 枚见片内；**2026-12-24 格 40 在「`if: >-` 的续行」一节追加常载体闸一段，非搬移**）
   → 交付面只有两档，混档会让「跑过」这句话撒谎 / HEALTHCHECK 只许打 liveness，readiness 归编排侧 /
   基座名走 ARG，不写死 mirror 前缀 / `.dockerignore` 是第二道墙，且 `COPY .` 要单独拦 /
   `if: >-` 的续行必须与首行同缩进（CI 那一族唯一的静默坑）
