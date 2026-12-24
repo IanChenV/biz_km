@@ -525,19 +525,26 @@ readiness：那一格回答的是「这个实例现在能不能服务查询」�
 ```bash
 make build-image      # 本机默认叠 mirror 基座；部署侧显式 --build-arg BASE_IMAGE=python:3.13-slim
 make smoke-image      # 起容器 → /healthz 绿 → HEALTHCHECK 转 healthy → 运行期复核 → 拆容器
+make test-image       # 容器内跑一遍 make test（建的是 testbed 档，dev 依赖不进交付层）
+make run-image-ready  # 接进本机依赖栈起镜像，等 /readyz 绿并印 checks（需 RUN_IMAGE_ENV_FILE）
 ```
 
-三件得先知道的事（口径在 `.claude/rules/environment-07.md`，逐格读数在
-`docs/progress/p8-round3.md` 格 25）：
+下面几件得先知道（**刻意不报枚数**——每加一档就旧一次；口径在
+`.claude/rules/environment-07.md`，逐格读数在 `docs/progress/p8-round3.md` 格 25 与 格 46）：
 
 - **镜像跑的是接口，不是那十个面**。`frontend/dist` 不入库，所以这个镜像里同源托管那一缝是关着的。
 - **`HEALTHCHECK` 打 `/healthz` 而**不是**`/readyz`**：依赖栈不在本镜像里，拿 readiness 当存活探针
   的后果是「进程活着而依赖未接」被编排器反复杀掉。于是 `make smoke-image` 里 `/readyz` → **503**
   是**预期读数**，不是这通冒烟失败。
+- **`/readyz` 绿那一档由 `make run-image-ready` 挣**，代价是把镜像接进依赖栈：MySQL 与 Milvus
+  在两枚不同的网络上（本机 `kbp8w_default` + `kb`），且凭据走 `--env-file`。它证的到哪儿为止
+  写在 `.claude/rules/environment-07.md`——`milvus: absent` 与 `ok` 不是同一件事。
 - **入口不跑 alembic**：迁移是显式动作（`make migrate`），不让「起了一个副本」自动改库。
 
-镜像的**内容**由 `tests/test_packaging.py` 钉住（13 格，不需要 Docker，跑在 `make test` 里）；
-镜像的**运行**只在 `make smoke-image` 那一通里有人看过——后者是证据，不是门禁。
+镜像的**内容**由 `tests/test_packaging.py` 钉住（不需要 Docker，跑在 `make test` 里，枚数现量
+`uv run pytest tests/test_packaging.py --collect-only -q | tail -1`）；镜像的**运行**只在人工档里有人看过：
+`smoke-image`（后端-only 那一档）、`test-image`（容器内跑测试那一档）、`run-image-ready`
+（接依赖栈看 `/readyz`）——都是证据，不是门禁，枚数现量走 `make help`。
 
 ## 系统架构
 
@@ -926,7 +933,8 @@ Core 侧 `insert()`，按 ORM 构造点扫是扫不到的**，所以这条的判
 | `make frontend-install` | 装前端依赖（走 `package-lock.json`，与 `make sync` 是两套互不相干的锁） |
 | `make frontend-build` | `vue-tsc --noEmit` + `vite build`，产物只落 `frontend/dist`（不入库）。**它是前端唯一的类型门，且不在 `make test` 里** |
 | `make web-dev` | Vite 开发服务器（5173）经 proxy 打后端；**不构成同源验收**，SSE 时序读数在这一档不作数，见 `.claude/rules/web.md` |
-| `make build-image` / `run-image` / `smoke-image` | 后端镜像三档：建（多阶段、非 root）/ 起（宿主端口 `IMAGE_PORT` 默认 18000）/ 冒烟（四件事断言 + `/readyz` 只作读数打印）。`IMAGE_NAME` / `IMAGE_TAG` / `LOCAL_BASE_IMAGE` 都可盖；**`smoke-image` 是一次性人工通，不在 `make test` 里** |
+| `make build-image` / `run-image` / `run-image-ready` / `smoke-image` | 后端镜像四档：建（多阶段、非 root）/ 起（宿主端口 `IMAGE_PORT` 默认 18000）/ 接依赖栈等 `/readyz` 绿（要 `RUN_IMAGE_ENV_FILE`，凭据不进 argv）/ 冒烟（四件事断言 + `/readyz` 只作读数打印）。`IMAGE_NAME` / `IMAGE_TAG` / `LOCAL_BASE_IMAGE` 都可盖；**后两档是一次性人工通，不在 `make test` 里** |
+| `make test-image` | 容器内跑一遍 `make test` 的同一发命令：建 `--target testbed`（dev 依赖只进那一层，交付层照旧 `--no-dev`），再把工作树 **`tar` 一份快照**进容器自己的 `/app`（只读挂在 `/src`），排除名单挡掉 `./src`；名单宽到连 `.env.*` 一族一起挡，故入库的公开模板 `.env.example` 由配方**点名补回**。两侧共用 `PYTEST_ARGS`，所以它指的就是 `make test`。**它证「测试套件 × 镜像的依赖集 × 镜像自带那份 `src`」**——挂载版做不到最后一件（`/app` 被盖住），且慢一个量级（同 47 发用例：宿主 10.9s / 挂载 84.6s / 快照 32.1s）。要 docker daemon，故不在 `make test` 里；口径与射程边界在 `.claude/rules/environment-07.md`「容器内测试档证的是「套件 × 镜像依赖集 × 镜像自带那份 src」」一节 |
 | `make worker` | 前台跑常驻 worker，退出码见下面那条 |
 | `make bootstrap` | 冷启动引导：第一个 `tenant` + 根部门 + 第一个 `super_admin`（2026-12-17 步 D'）。**口令只能从 tty 读**，所以管道与非交互 CI 里跑必然退 2 且库里零字节；退出码三态与 `make worker` 那三个**数字相同而语义无关**，别共用一张对照表 |
 | `make migrate` / `make revision m=xxx` | 应用迁移 / 生成迁移 |
