@@ -24,7 +24,8 @@ Session 交错 claim」去冒充并发证明是假绿——SQLite 是单写者�
 3. 领取谓词：`run_after IS NULL` 必须可领——漏掉这个分支是 SQL 三值逻辑的静默黑洞；
    交出去的 payload 快照逐层只读，非 Mapping 的 payload 在触库前就拒；`limit` 有**上下**两界
    （批量入口锁的是行，不是读几列）；三个复制进本层的列宽常量按**列名**与模型比对——
-   注释里不写 `job.py` 的行号，那种坐标自己会烂
+   注释里不写 `job.py` 的行号，那种坐标自己会烂；`ClaimedJob` 的 `request_id`（0010 起）
+   只有这里有一发载体（四跳用例自己手搓快照，够不到 `claim.py`）
 4. 续租：只有当前持有者能续，其余一律 False 且不改行；时钟**只许变新不许变旧**（相等放过），
    判序是先持有者后方向——把回拨伪装成易主会让 worker 白丢一次已跑完的结果
 5. 结算：`attempts` 在**领取时** +1，所以 `fail` 的边界是 `attempts >= max_attempts`；出口是
@@ -88,6 +89,9 @@ from kb.workers import (
 #: 全文件固定基准时间：naive UTC，与 `UTCDateTime` 的存储口径一致
 T0 = datetime(2026, 5, 1, 12, 0, 0)
 WORKER = "worker-a"
+#: 只在「领取快照带 0010 那一列」那条用例里用。它与 `test_workers_queue_request_id.py`
+#: 的基准串刻意不同值：共享一枚常量后两处一起改，就分不开「读的是库」与「读的是内存对象」。
+CLAIMED_REQUEST = "req-claimed-9001"
 
 
 def _job(
@@ -456,6 +460,32 @@ def test_the_snapshot_reaches_the_written_payload_after_a_commit(db_session: Ses
     claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=1)
     assert [c.job_id for c in claimed] == [job.id]
     assert claimed[0].payload["ids"] == (7,)
+
+
+def test_the_claimed_snapshot_carries_the_row_request_id(db_session: Session) -> None:
+    """`ClaimedJob.request_id` 的**唯一载体在这里**，而不在四跳那几份用例里。
+
+    它是 2026-12-24 变异复验现量出来的缺口：把 `workers/claim.py` 里那一行改成 `request_id=None`，
+    `tests/test_workers_parse.py` 57 发全绿——因为四跳用例自己手搓 `ClaimedJob`，根本不经过这里。
+    于是「领取侧漏读一列」在替身级是**静默的**：不报错、不改终态，只有从 id 找回一条链时才发现
+    它从第二跳起就是空的（规矩 10 那一族的形状）。
+    两档一起做才完整：带值的行要交回那枚串（挡「恒 None」），历史行要交回 `None` 而不是空串
+    （挡「把没有请求上下文洗成一枚可等值匹配的空串」）。
+    """
+    keyed = enqueue(
+        db_session,
+        tenant_id=1,
+        kind=JobKind.PARSE,
+        dedupe_key="parse-keyed",
+        request_id=CLAIMED_REQUEST,
+    )
+    legacy = enqueue(db_session, tenant_id=1, kind=JobKind.PARSE, dedupe_key="parse-legacy")
+    db_session.commit()
+
+    claimed = claim_next_jobs(db_session, worker_id=WORKER, now=T0, limit=2)
+    by_id = {int(item.job_id): item for item in claimed}
+    assert by_id[int(keyed.id)].request_id == CLAIMED_REQUEST
+    assert by_id[int(legacy.id)].request_id is None
 
 
 def test_missing_payload_becomes_an_empty_dict(db_session: Session) -> None:

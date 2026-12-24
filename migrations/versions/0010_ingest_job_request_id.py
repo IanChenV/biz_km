@@ -27,7 +27,7 @@ Create Date: 2026-12-24
    **留下的一半要说白**：「同一次问答链 + 它触发的作业」在问答通路上**仍是空集**——问答链今天
    零入队这件事本文件不改（`src/kb/services/qanswer/` 一字未动），所以本列今天的值是
    「受理与授权那两类请求排出的作业带 id」，**不是**「问答能串到作业」。逐格归属写在
-   `docs/progress/p8-round3.md` 的格 43，`docs/handoff/2026-12-22-在册未收口项.md` 里
+   `docs/progress/p8-round3.md` 的格 40，`docs/handoff/2026-12-22-在册未收口项.md` 里
    「`request_id` 不跨进程」那句随之改口，改口的是**作业侧**，问答侧那半句仍挂在册。
 2. **宽度 64 是按数值复制，不是 import。** 真值在 `services/agent/context.py:REQUEST_ID_MAX_CHARS`，
    本文件与 `db/models/**` 都不 import `kb.services`（同 0009 口径 1 与 0008 口径 6）。复制就会漂，

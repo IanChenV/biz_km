@@ -55,6 +55,10 @@ from sql_trace_support import traced, transaction_verdicts, updates
 T0 = datetime(2026, 5, 1, 9, 0, 0)
 WORKER = "worker-index"
 
+#: 种进 INDEX 快照的请求 id（0010 起的列）。INDEX 是唯一会**再排一条别的族**的 worker 跳，
+#: 所以这一枚是「继承链跨过派发」这一格唯一能喂进去的值——见下面两发放空的用例。
+REQUEST = "req-index-seed"
+
 #: 三族留痕的 reason 必含子串。按**子串**认（同 parse / chunk）：把中文文案抽成两侧共享的常量
 #: 会让「改一句人读的话」红掉一条本想说「这三国互不顶替」的结构断言
 EMPTY_HINT = "空主体"
@@ -99,11 +103,17 @@ def seed(
     status: VersionStatus = VersionStatus.READY,
     level: AclLevel = AclLevel.PUBLIC,
     indexed: bool = True,
+    request_id: str | None = REQUEST,
 ) -> ClaimedJob:
     """一篇「块写完、向量算完、还没放行」的文档——EMBED 结算之后的真实形状。
 
     作者与部门都真插了行（`seed_document` 的口径），且档位默认 PUBLIC：这样物化一定非空，
     「首切干净不发痕」那条才有对照。`indexed_at` 写上：本跳一个字节都不该重述它。
+
+    `request_id` 默认给一枚种子值而**不是** None：这一跳的快照取自库里上游那一行，而 worker 侧
+    根本没有请求上下文，所以「非空」才是继承要落的形状。默认给 None 会让那条继承用例在实现
+    **漏传**时照样绿（`None == None`），而「漏传」恰是这一格唯一要挡的错。放空的对照另走
+    `request_id=None` 那条用例，两发放一起才分得开「继承」与「兜底造一枚」。
     """
     tenant, _kb, document, _author, _dept = seed_document(session, level=level)
     version = f.make_version(
@@ -124,6 +134,7 @@ def seed(
         attempts=2,
         max_attempts=3,
         dedupe_key=f"index:{version.id}:a2",
+        request_id=request_id,
         started_at=T0,
         worker_id=WORKER,
         claimed_at=T0,
@@ -198,11 +209,21 @@ def acl_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
             IngestJob.dedupe_key,
             IngestJob.payload,
             IngestJob.status,
+            IngestJob.request_id,
         )
         .where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.ACL_RECOMPUTE.value)
         .order_by(IngestJob.id)
     ).all()
-    names = ("id", "kind", "document_id", "version_id", "dedupe_key", "payload", "status")
+    names = (
+        "id",
+        "kind",
+        "document_id",
+        "version_id",
+        "dedupe_key",
+        "payload",
+        "status",
+        "request_id",
+    )
     return [dict(zip(names, row, strict=True)) for row in rows]
 
 
@@ -292,6 +313,31 @@ def test_a_second_attempt_gets_a_fresh_batch(session: Session) -> None:
     keys = [str(row["dedupe_key"]) for row in acl_jobs(session, job.tenant_id)]
     assert len(keys) == 2
     assert keys[0] != keys[1]
+
+
+def test_the_queued_acl_job_inherits_the_upstream_request(session: Session) -> None:
+    """派发出的 `ACL_RECOMPUTE` 挂**上游那一行**的 id，不是本跳自己造的。
+
+    这是四跳里唯一会跨派发族的一格：INDEX 这一跳没有请求（常驻循环在进程里跑，`ActorContext`
+    不在栈上），所以传下去的只能是领取快照里带着的那枚——链上它属于受理那次请求。
+    本跳顺手也是 `dispatch_acl_change` 的 `request_id` 透传位唯一被真调用方走的一遍。
+    """
+    job = seed(session)
+    run_index(session, job)
+
+    assert [row["request_id"] for row in acl_jobs(session, job.tenant_id)] == [REQUEST]
+
+
+def test_an_upstream_without_request_leaves_the_acl_job_null(session: Session) -> None:
+    """与上一发放空对照：上游是 NULL（0010 之前的历史行、或没有请求上下文的通路）就仍写 NULL。
+
+    单看上一格分不清「继承」与「兜底造一枚」——`uuid4().hex` 或写死一个 worker 自造串都能过
+    那一格而这里红。而自造会把「没有请求」说成「有一个我们造的请求」，那枚 id 从此与链断开。
+    """
+    job = seed(session, request_id=None)
+    run_index(session, job)
+
+    assert [row["request_id"] for row in acl_jobs(session, job.tenant_id)] == [None]
 
 
 def test_the_handler_takes_no_object_store_or_vector_client() -> None:

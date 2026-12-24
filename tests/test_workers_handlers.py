@@ -220,8 +220,12 @@ def _enqueue(
     version_id: Any = _KEEP,
     dedupe_key: Any = _KEEP,
     max_attempts: int = 1,
+    request_id: str | None = None,
 ) -> int:
     """排一条并**提交**——`run_once` 要领的是一行已提交的 pending。默认 EMBED。
+
+    `request_id` 默认 None 而不是给一个种子值：本文件的多数用例不关心它，而「继承」那一格要的是
+    **显式给一枚**再断下游读得到同一枚——默认塞一个常数会让那条断言在实现漏传时也绿（None == None）。
 
     `document_id=None` / `version_id=None` 是「快照没记这个坐标」的形状，走的是 `enqueue`
     合法的入参（那两列可空）。坐标不对得上的那种脏行造不出来，见 `_raw_job`。
@@ -236,6 +240,7 @@ def _enqueue(
             document_id=ids.document_id if document_id is _KEEP else document_id,
             version_id=ids.version_id if version_id is _KEEP else version_id,
             max_attempts=max_attempts,
+            request_id=request_id,
         )
         session.commit()
         return int(job.id)
@@ -289,6 +294,9 @@ def _claim(**overrides: Any) -> ClaimedJob:
         "attempts": 1,
         "max_attempts": 1,
         "dedupe_key": "embed-1",
+        # 手造快照不带请求上下文：这一列在这里恒 None，「继承」那一格走 `_enqueue(request_id=…)`
+        # 那一族真库行进，不靠内存快照（内存造的那一枚读不到 claim 的映射，证的是另一件事）
+        "request_id": None,
         "started_at": T0,
         "worker_id": WORKER,
         "claimed_at": T0,
@@ -829,9 +837,10 @@ def queued_index_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
             IngestJob.dedupe_key,
             IngestJob.payload,
             cast(IngestJob.status, String()),
+            IngestJob.request_id,
         ).where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.INDEX.value)
     ).all()
-    names = ("id", "document_id", "version_id", "dedupe_key", "payload", "status")
+    names = ("id", "document_id", "version_id", "dedupe_key", "payload", "status", "request_id")
     return [dict(zip(names, row, strict=True)) for row in rows]
 
 
@@ -860,6 +869,22 @@ def test_a_settled_run_queues_the_activation_hop(engine: Engine) -> None:
         ids.version_id,
     )
     assert activation["dedupe_key"] == f"index:{ids.version_id}:a1"
+
+
+def test_the_queued_activation_job_inherits_the_request(engine: Engine) -> None:
+    """EMBED 行带的那枚 id 原样落到 INDEX 行（0010 的贯通，链上第三跳）。
+
+    走**真库行**而不是 `_claim()` 的内存快照：继承要证的正是「领取快照里读得到库里那一列」，
+    内存快照造出来的值只证 `enqueue` 传参，证不到 `_snapshot`。两者各在一格，别混。
+    """
+    ids = _seed(engine)
+    _enqueue(engine, ids, request_id="req-embed-seed")
+
+    _drive(engine, _handler(IndexStub(), StubEmbedder(spec=embedding_spec(), log=[])))
+
+    with Session(engine) as session:
+        jobs = queued_index_jobs(session, ids.tenant_id)
+    assert [job["request_id"] for job in jobs] == ["req-embed-seed"]
 
 
 def test_the_queued_activation_job_carries_no_snapshot(engine: Engine) -> None:

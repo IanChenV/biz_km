@@ -71,6 +71,8 @@ export interface WorldJob {
   finished_at: string | null;
   document_id: number | null;
   version_id: number | null;
+  /** 排出这一条作业的请求 id；`null` 是合法值（历史行与无请求通路），见 `WORLD_JOBS` 那两行的对照。 */
+  request_id: string | null;
 }
 
 export const DEV_WHOAMI: Whoami = {
@@ -244,6 +246,7 @@ export const WORLD_JOBS: readonly WorldJob[] = [
     finished_at: null,
     document_id: 50,
     version_id: 8101,
+    request_id: 'req-world-701',
   },
   {
     job_id: 702,
@@ -256,6 +259,8 @@ export const WORLD_JOBS: readonly WorldJob[] = [
     finished_at: SEED_TIME_OLD,
     document_id: 48,
     version_id: 8098,
+    // 这一行留 `null` 与上一行互为对照：界面上「关联 id 缺席」是合法读数而不是渲染失败。
+    request_id: null,
   },
 ];
 

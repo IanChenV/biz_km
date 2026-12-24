@@ -70,6 +70,10 @@ from storage_fakes import BUCKET, _s3_error, _StubStorage
 T0 = datetime(2026, 5, 1, 9, 0, 0)
 WORKER = "worker-parse"
 
+#: 领取快照带的请求 id（0010 起的列）。给**非空**值而不是 None，是为了让「下游继承上游」这一格
+#: 在本文件的下游断言里可读：默认 None 时「没传」与「传了但上游是 None」在库里同形。
+REQUEST = "req-parse-seed"
+
 RAW_TEXT = "# 报销制度\n\n差旅报销需提供发票原件。\n\n## 额度\n\n市内交通每日 200 元。\n"
 RAW = RAW_TEXT.encode("utf-8")
 FILE_NAME = "报销制度.md"
@@ -208,6 +212,7 @@ def job_for(seeded: Seeded, **overrides: object) -> ClaimedJob:
         "attempts": 1,
         "max_attempts": 3,
         "dedupe_key": "parse-1",
+        "request_id": REQUEST,
         "started_at": T0,
         "worker_id": WORKER,
         "claimed_at": T0,
@@ -1173,6 +1178,7 @@ def queued_chunk_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
             IngestJob.dedupe_key,
             IngestJob.payload,
             IngestJob.status,
+            IngestJob.request_id,
         ).where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.CHUNK.value)
     ).all()
     names = (
@@ -1183,8 +1189,38 @@ def queued_chunk_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
         "dedupe_key",
         "payload",
         "status",
+        "request_id",
     )
     return [dict(zip(names, row, strict=True)) for row in rows]
+
+
+def test_the_queued_chunk_job_inherits_the_upstream_request(session: Session) -> None:
+    """排下一跳时带上 `job.request_id`（0010 起的贯通），**不新造也不留空**。
+
+    断的是继承而不是「非空」：把那一行改成 `request_id=None` 本条红，改成
+    `uuid4().hex` 也红——后一种在库里最坏，因为它让「按 id 找回整条链」只找回一跳，
+    而链的其余部分仍挂着受理那次的 id，读起来像「这一跳属于另一次请求」。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_parse(session, storage, seeded)
+
+    assert queued_chunk_jobs(session, seeded.tenant_id)[0]["request_id"] == REQUEST
+
+
+def test_a_upstream_without_request_leaves_the_downstream_null(session: Session) -> None:
+    """上游是 None（0010 之前的历史行、或没有请求上下文的通路）⇒ 下游也是 None 而不是补一枚。
+
+    与上一合起来才是完整判据：单看任何一条，「恒 None」与「恒透传」、「兜底生成」与「继承」
+    都分不开。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_parse(session, storage, seeded, request_id=None)
+
+    assert queued_chunk_jobs(session, seeded.tenant_id)[0]["request_id"] is None
 
 
 def test_a_parsed_version_queues_the_chunk_hop(session: Session) -> None:

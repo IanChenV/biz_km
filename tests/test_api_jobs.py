@@ -1,4 +1,4 @@
-"""作业进度读端 `GET /v1/jobs/{job_id}` 的行为用例：九键、三类禁发列、四种事实同句、只读性。
+"""作业进度读端 `GET /v1/jobs/{job_id}` 的行为用例：十键、三类禁发列、四种事实同句、只读性。
 
 **证明范围**：SQLite 文件库 + `TestClient`。这一批证的是**对外契约与读侧纪律**——哪一格里躺着什么、
 哪些列不许外发、读不到时三种事实是不是同一句话、以及这一发请求有没有偷偷写库。
@@ -11,7 +11,7 @@ AST** 守写法（`test_the_read_path_takes_no_row_lock`），而「另一个连
 
 1. **禁发列要有牙齿**，所以造数据时就把真库形状的 `last_error`、非空 `payload`、真幂等键涂进去
    （`_poison_last_error` 那段文本取自 2026-12-13 从真库读回的逐字形状）。只断「响应里没有
-   `last_error` 这个键」是装饰——它本来就不是那九个键之一，一个把整行 `asdict` 出去的实现同样
+   `last_error` 这个键」是装饰——它本来就不是那十个键之一，一个把整行 `asdict` 出去的实现同样
    过得了那条。断的是**正文里不出现对象存储坐标**（桶名 / 对象键 / `detail=`）。
 2. **三种事实同一句话，且与身份层那句不合并**。分开报就把这枚端点做成了一台 id 枚举机——它外发
    `document_id`，而全仓此前没有任何通路能把一个整数翻成本租户的文档坐标。反过来，与身份层合并
@@ -63,8 +63,8 @@ CLOCK = datetime(2026, 12, 14, 9, 8, 7, 654321)
 #: 另一枚，用来让「两枚时间列不是同一格」可分辨。
 FINISHED = datetime(2026, 12, 14, 10, 20, 30, 123456)
 
-#: 成功体的九个键。写在这里而不是只靠 `test_api_docs.py`：那边证「文档与代码同步」，
-#: 这一处证「这次真读回来的那九格是哪九格」。
+#: 成功体的十个键。写在这里而不是只靠 `test_api_docs.py`：那边证「文档与代码同步」，
+#: 这一处证「这次真读回来的那十格是哪十格」。
 PROGRESS_KEYS = frozenset(
     {
         "job_id",
@@ -76,8 +76,13 @@ PROGRESS_KEYS = frozenset(
         "finished_at",
         "document_id",
         "version_id",
+        "request_id",
     }
 )
+
+#: 种进 `main_job` 的请求 id（0010 起的列）。剩下三条作业**不带**它，于是「有值」与「NULL」
+#: 在同一份世界里同时在场——见 `test_the_request_id_is_rendered_and_null_stays_null`。
+SEEDED_REQUEST = "req-2c8f4a1b0d6e47f9"
 
 #: **永不许外发**的列。三个是内部记账（`payload` 里躺着 `batch` / `expected_chunks` 这类键名、
 #: `dedupe_key` 是幂等键、`locked_by` 是 worker 进程标识），一个是失败文本（逐字形状里折进了
@@ -146,7 +151,11 @@ class World:
     # ---------------------------------------------------------------------- 库面
 
     def job_row(self, job_id: int) -> tuple[Any, ...]:
-        """整行窄读（十列），按列取而不是取实体：`kind` / `status` 是 `enum_column`。"""
+        """整行窄读（十一列），按列取而不是取实体：`kind` / `status` 是 `enum_column`。
+
+        取用的是**位置**而不是名字，所以加列只许追加在末尾——`last_error` 现在是 9 号位，
+        依赖它的用例按 `[9]` 取（原先写作 `[-1]`，0010 加了 `request_id` 后那一格会指错列）。
+        """
         with self.factory() as session:
             row = session.execute(
                 select(
@@ -160,6 +169,7 @@ class World:
                     IngestJob.document_id,
                     IngestJob.version_id,
                     IngestJob.last_error,
+                    IngestJob.request_id,
                 ).where(IngestJob.id == job_id)
             ).first()
         if row is None:
@@ -267,6 +277,7 @@ def build_world(
             document_id=int(document.id),
             version_id=int(version.id),
             run_after=CLOCK,
+            request_id=SEEDED_REQUEST,
         )
         orphan_job = enqueue(
             session,
@@ -338,8 +349,8 @@ def data_of(response: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------- 成功体
 
 
-def test_the_success_body_has_exactly_nine_keys(tmp_path: Path) -> None:
-    """九个键一个不多一个不少，且三个内部记账列不在里面。
+def test_the_success_body_has_exactly_ten_keys(tmp_path: Path) -> None:
+    """十个键一个不多一个不少，且三个内部记账列不在里面。
 
     键集用**同集**而不是子集：少一格是文档漂移，多一格是把内部列升级成对外契约，两种坏法
     都要在这里红。`FORBIDDEN_KEYS` 单断一次是为了让「多了一格」的红话指向具体是哪一列。
@@ -353,7 +364,7 @@ def test_the_success_body_has_exactly_nine_keys(tmp_path: Path) -> None:
 
 
 def test_a_queued_job_reads_back_the_queue_shape(tmp_path: Path) -> None:
-    """pending 那一拍的九格逐字读数。
+    """pending 那一拍的十格逐字读数。
 
     `attempts == 0` 与 `finished_at is None` 是「还没跑过」的形状；`run_after` 是 seed 进去的
     那枚时刻的 ISO 串（**不带时区标记**，见下一格）；`kind` / `status` 是枚举的**落库值**
@@ -372,6 +383,7 @@ def test_a_queued_job_reads_back_the_queue_shape(tmp_path: Path) -> None:
             "finished_at": None,
             "document_id": world.document_id,
             "version_id": world.version_id,
+            "request_id": SEEDED_REQUEST,
         }
 
 
@@ -420,6 +432,32 @@ def test_a_job_without_document_coordinates_is_still_readable(tmp_path: Path) ->
         assert data["version_id"] is None
 
 
+def test_the_request_id_is_rendered_and_null_stays_null(tmp_path: Path) -> None:
+    """`request_id` 回的是**库里那一行**的串；没有的那一行回 `null` 而不是空串（0010 的读端半边）。
+
+    两向同格是因为它们合起来才挡住三种坏法：恒 `null`（漏渲染那一列）、恒本轮响应头的 id
+    （`request.state.request_id` 顶替库里的值——读一次就把关联改写成了「这次读的动作」）、
+    把 `None` 折成 `""`（历史行与 0010 之后漏接的那一发从此分不清，规矩 10）。第三种的判据是
+    `is None` 而不是 `== ""` 或「假值」。
+
+    与响应头那枚的**不等**也钉一句：seed 进去的是常量串而头里那枚是本轮生成的，两者相等只能是
+    渲染取错了地方。
+    """
+    with build_world(tmp_path) as world:
+        seeded = data_of(world.read())
+        empty = data_of(world.read(world.orphan_job_id))
+
+        assert seeded["request_id"] == SEEDED_REQUEST
+        assert empty["request_id"] is None
+        # 正对照：orphan 那一行在库里确实写着 NULL，否则上面两句断的是「读不到」而不是「没有」
+        assert world.job_row(world.orphan_job_id)[10] is None
+        assert world.job_row(world.job_id)[10] == SEEDED_REQUEST
+
+        header = str(world.read().headers.get("x-request-id"))
+        assert header, "本轮响应头没有 x-request-id：这一格的正对照失效，下面的断言会空过"
+        assert header != SEEDED_REQUEST
+
+
 def test_an_uploader_who_is_not_an_admin_can_read_it(tmp_path: Path) -> None:
     """普通成员读得到——这是与 `api/acl.py` 三枚端点**刻意相反**的一格。
 
@@ -449,8 +487,10 @@ def test_the_failure_text_is_never_echoed(tmp_path: Path) -> None:
     with build_world(tmp_path) as world:
         world.set_terminal(world.job_id, status=JobStatus.REJECTED.value)
         world.poison_last_error(world.job_id)
-        # 正对照：那一列在库里真的写着这段文本，否则下面的否定断言是空的
-        assert str(world.job_row(world.job_id)[-1]) == LAST_ERROR
+        # 正对照：那一列在库里真的写着这段文本，否则下面的否定断言是空的。
+        # 取 `[9]` 而不是 `[-1]`——0010 之后尾格是 `request_id`，`[-1]` 会指到那一列上去而这条
+        # 断言仍然「看着像 last_error 的形状」（一段非空文本），只在下一句的否定上静默失效。
+        assert str(world.job_row(world.job_id)[9]) == LAST_ERROR
 
         response = world.read()
 

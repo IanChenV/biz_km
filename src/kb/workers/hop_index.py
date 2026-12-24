@@ -2,7 +2,7 @@
 
 六条跨 handler 的口径住在 `handlers.py` 的模块 docstring 里；「激活与物化的次序、只做首版、
 零索引 RPC、只 flush」四条住在 `services/ingest/activation.py` 的模块 docstring 里。本文件只放
-**壳**这一层独有的三处，它们都是接线形状而不是业务判据：
+**壳**这一层独有的四处，它们都是接线形状而不是业务判据：
 
 - **先写完激活列，再排下游。** `activate_version` 与 `dispatch_acl_change` 那两行的先后是本壳
   唯一的顺序内容：激活被拒（兄弟版本占位、档位不对、坐标缺）时一条 job 都不许排。反过来排的
@@ -15,6 +15,14 @@
 - **本跳零索引 RPC。** 因此参数表里没有 `client` / `bucket` / 向量侧依赖——这不是还没接，是设计
   声明，由 `tests/test_workers_index.py::test_the_handler_takes_no_object_store_or_vector_client`
   钉住形状。CLAUDE.md 规矩 13（索引侧读要显式 `Strong`）在这一跳根本不适用。
+
+- **这一跳排出的下游继承上游那一行的 `request_id`（0010 起），且它继承的不是「自己这一跳」的。**
+  worker 这一跳没有请求——常驻循环在进程里跑，`ActorContext` 不在栈上。所以这里传的是
+  `job.request_id`，也就是**排起 INDEX 那一跳的上游作业**记着的那枚（链上是受理那次请求的）。
+  换一种写法（worker 自己造一枚）会把「没有请求」说成「有一个我们造的请求」，而那一枚 id 从此
+  与上游链断开——`request_id` 唯一的用途就是「按它把一条链找回来」，断一处就找不回整条。
+  `None` 也照样传：上游若是 0010 之前的历史行或没有请求上下文的通路，继承到的就是 NULL，
+  本层不许兜底（`queue._require_request_id` 与 `dispatch` 那两处都是透传位，理由同源）。
 
 `dispatch_acl_change` 在这里第一次有了生产调用方（该模块此前自陈「零生产调用方」）。
 """
@@ -88,6 +96,10 @@ def build_index_handler(
             trigger=AclTrigger.VERSION_ACTIVATED,
             document_id=document_id,
             batch=hop_dedupe_key(JobKind.INDEX, version_id, job.attempts),
+            # 四跳里只有 INDEX 这一跳会**再排一条别的族的作业**，所以「链上同一枚 id」在这里
+            # 断成一跳是有可能的：这条 ACL_RECOMPUTE 挂的是**受理那次请求**的 id，不是 INDEX
+            # 这一跳自己的（worker 这一跳没有请求）。这正是继承要的形状——见本文件模块口径
+            request_id=job.request_id,
         )
         if on_drift is not None:
             _report_activation_drift(on_drift, job=job, version_id=version_id, result=result)

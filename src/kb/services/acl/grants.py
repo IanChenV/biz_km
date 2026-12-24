@@ -133,10 +133,15 @@ def add_grant(
     principal_type: PrincipalType,
     principal_id: int,
     reason: str,
+    request_id: str | None = None,
 ) -> GrantChange:
     """给一篇文档加一条显式授权；已存在则回 `already`，不重复写、不重复排作业。
 
     守卫次序是硬的，前三步全在任何锁之前：角色闸 → 形状 → 主体存在性 → 才碰 `document` 行锁。
+
+    `request_id` 透传给派发的 ACL 作业（0010 起），与 `operator_id` 一样是「哪一发请求做的」的
+    两个侧面（一个是人，一个是请求）。**`already` 那一支不派发也就不写**：那一行的 id 属于
+    第一次排起它的请求，与 `workers/queue.py:enqueue` 的「幂等命中不覆盖」同一条判定。
     """
     require_grant_admin(session, tenant_id=tenant_id, user_id=operator_id)
     positive_id(document_id, name="document_id")
@@ -179,6 +184,7 @@ def add_grant(
         trigger=AclTrigger.GRANT_ADDED,
         document_id=document_id,
         batch=f"{_GRANT_BATCH_PREFIX}:{grant_id}",
+        request_id=request_id,
     )
     return GrantChange(
         GrantResult.CREATED,
@@ -255,12 +261,20 @@ def revoke_grant(
     operator_id: int,
     document_id: int,
     grant_id: int,
+    request_id: str | None = None,
 ) -> GrantChange:
     """撤一条授权。不存在则回 `absent`——撤销是幂等的，第二次不该是 404。
 
     **按 id 撤而不是按主体撤**，且响应回 `absent` 而非 404：授权集合是管理员的账面，
     一条已经不在账上的行没有「未找到」的意义——把它报成错误会让「重试一次撤权」的脚本必须
     专门接 404，而那个脚本真正想知道的只是「现在他没权限了」。
+
+    `request_id` 与 `add_grant` 同一条口径（透传给派发的作业，`absent` 那一支不派发也就不写）。
+    **写在这里要把射程说窄**：授权写端今天**不产审计行**（`AuditLog(...)` 的构造点只有
+    `services/auth/audit.py` 与 `services/agent/ledger.py` 两族），而 `acl_grant.created_by`
+    只在**加**那一支写、且记的是人不是一发请求——撤权走批量 `DELETE`，那一行连 tombstone 都不留。
+    所以「这一发撤权排出的重算作业属于哪一次请求」在库里今天只有作业行那一枚 `request_id`，
+    而它**不等于**「撤权操作本身留了痕」：后者要的是审计行，仍是在册未落的那格（`docs/handoff/`）。
     """
     require_grant_admin(session, tenant_id=tenant_id, user_id=operator_id)
     positive_id(document_id, name="document_id")
@@ -301,6 +315,7 @@ def revoke_grant(
         trigger=AclTrigger.GRANT_REVOKED,
         document_id=document_id,
         batch=f"{_GRANT_BATCH_PREFIX}:{locked_id}",
+        request_id=request_id,
     )
     return GrantChange(
         GrantResult.REVOKED,

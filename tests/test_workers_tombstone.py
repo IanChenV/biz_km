@@ -102,6 +102,8 @@ def _job(tenant_id: int, document_id: int, **overrides: object) -> ClaimedJob:
         "attempts": 1,
         "max_attempts": 3,
         "dedupe_key": "tombstone-1",
+        # 本文件的判定不读这一列，给 None 而不给种子值：快照造成完全体反而会看不出这一道依赖哪几列
+        "request_id": None,
         "started_at": T0,
         "worker_id": WORKER,
         "claimed_at": T0,

@@ -1,7 +1,7 @@
 r"""作业进度的 HTTP 面：今天只有 `GET /v1/jobs/{job_id}` 一枚只读端点。
 
-业务判断全在 `services/ingest/progress.py`（窄读、软删隐身、脏枚举），这里只做两件事：把路径参数
-翻成坐标、把 `JobProgress` 渲染成信封字段。四条只在端点成立的口径。
+业务判断全在 `services/ingest/progress.py`（窄读、软删隐身、脏枚举、`request_id` 为什么外发），
+这里只做两件事：把路径参数翻成坐标、把 `JobProgress` 渲染成信封字段。四条只在端点成立的口径。
 
 **一、授权只到租户边界，不加角色闸。** 这与 `api/acl.py` 的三枚端点**刻意不同**，差别在数据里躺着
 什么：那份列表正面回答「谁能看这篇」，是裁决结果，所以必须管理员视图；这一份回答「我排的那条作业
@@ -9,10 +9,14 @@ r"""作业进度的 HTTP 面：今天只有 `GET /v1/jobs/{job_id}` 一枚只读
 `require_grant_admin` 等于让最需要的读者拿不到最需要的那句话，端点用途当场作废。租户隔离 + 软删隐身
 是这里的边界，per-owner（只有上传者读得到）属文档读端那一轮——见 `rules/ingest.md` 的未收口。
 
-**二、成功响应有九个键，`last_error` 不在里面。** 失败原因今天归运维（日志与 `ingest_job` 表），
-不归 API 面。判据与代价写在 `services/ingest/progress.py` 的模块口径二：那一列折进了对象存储坐标，
-且不含可分支的 `AppError.code`。所以「作业为什么判死」这个问题在本端点上只能问到 `status="rejected"`
-为止，**这是范围不是遗漏**。
+**二、成功响应有十个键，`last_error` 不在里面。** 失败原因今天归运维（日志与
+`ingest_job` 表），不归 API 面。判据与代价写在 `services/ingest/progress.py` 的模块口径二：那一列
+折进了对象存储坐标，且不含可分支的 `AppError.code`。所以「作业为什么判死」这个问题在本端点上只能
+问到 `status="rejected"` 为止，**这是范围不是遗漏**。
+
+第十格 `request_id` 是**关联键而不是进度**（0010 起的列，口径五在 `progress.py`）：它不参与
+任何判定，`None` 要照回 `null` 而不是空串——「这一条没有请求上下文」与「有一枚很短的 id」是
+两件事，并成一格就再也分不清历史行与 0010 之后漏接的那一发（规矩 10）。
 
 **三、读不到一律 404 同一句话。** 不存在 / 属别的租户 / 所属文档已软删 / 坐标越界，四种事实共用
 「作业不存在」。分开报就把这个端点做成了一台 id 枚举机——它外发 `document_id`，而全仓此前没有任何
@@ -70,11 +74,12 @@ def read_job(
 
 
 def _progress_reads(progress: JobProgress) -> dict[str, Any]:
-    """`JobProgress` → 对外九格。
+    """`JobProgress` → 对外十格。
 
     键集与 `docs/api.md` 那张字段表由 `tests/test_api_docs.py` 对拍真响应，改名不动文档当场红。
     `payload` / `dedupe_key` / `locked_by` / `locked_at` / `started_at` / `last_error` 一律不渲染
-    （口径二）——**加一格之前先回去读那一条**，别在这里顺手。
+    （口径二）——**加一格之前先回去读那一条**，别在这里顺手。`request_id` 是 0010 之后唯一
+    新加的一格，它的准入理由与「为什么不算进口径二」在 `progress.py` 口径五。
     """
     return {
         "job_id": progress.job_id,
@@ -86,4 +91,5 @@ def _progress_reads(progress: JobProgress) -> dict[str, Any]:
         "finished_at": None if progress.finished_at is None else progress.finished_at.isoformat(),
         "document_id": progress.document_id,
         "version_id": progress.version_id,
+        "request_id": progress.request_id,
     }

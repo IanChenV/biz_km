@@ -352,7 +352,7 @@ const noActiveVersion = computed(
             }}
           </p>
           <!--
-            这里**没有失败原因列**：作业进度只交九格，`last_error` 一类一律不外发。
+            这里**没有失败原因列**：作业进度只交十格，`last_error` 一类一律不外发。
             摆一个空列去暗示我们有它，比不摆更坏——它会让人以为「原因就是没有原因」。
           -->
           <a-button size="small" @click="poll.start(jobId)">重新问一次</a-button>

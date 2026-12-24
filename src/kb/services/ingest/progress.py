@@ -5,7 +5,7 @@ r"""作业进度的窄读：只服务 `GET /v1/jobs/{job_id}`，别处不许借�
 在那之前「这一版走到哪儿了」只能靠裸 SQL，那会把「库现状」与「对外契约」混成一件事：改列名等于
 改 API，而没人知道。本模块是那条通路的第一版，也是唯一一处「从 HTTP 读 `ingest_job`」的地方。
 
-四条只在读侧成立的口径。
+五条只在读侧成立的口径。
 
 **一、不取 `FOR UPDATE`。** 与 `services/acl/grants.py:list_grants` 同一条理由，在这一跳还更硬：
 `get_session` 在响应**之后**才提交，所以读端点若持住 `ingest_job` 那一行，锁的持有期等于整个响应期；
@@ -22,9 +22,13 @@ r"""作业进度的窄读：只服务 `GET /v1/jobs/{job_id}`，别处不许借�
 2026-12-13 从真库读回过两行），里面**折进了对象存储坐标**（桶名与对象键经 `s3.object_coords` 进
 detail）——那正是 2026-12-14 那个提交（`a9523b5`）从错误响应里摘掉的东西，没有理由从另一扇门放回来。
 而且这一列里**没有 `AppError.code`**，所以外发它给不出可分支的信息，只给得出内部结构。
-**失败原因是范围不是遗漏**：这一列的读者是运维（看日志与 `ingest_job` 表），处置是「拿 `job_id`
-去 grep `request_id`」；要让调用方按原因分支，得先给 `_failure_text` 补一个码——那是留痕口径变更
-（CLAUDE.md 规矩 10 那一族），不属本轮。
+**失败原因是范围不是遗漏**：这一列的读者是运维（看日志与 `ingest_job` 表）。处置原来是
+「拿 `job_id` 去库里找那一行，再 grep 日志」；0010 起作业行自带 `request_id` 且本端点回它
+（见口径五），于是**库内**这一段不再需要 grep——拿着响应里那枚串去审计轨迹端点即可。
+**但 worker 运行期的留痕不落 `audit_log`**（`AuditLog(...)` 的构造点只有 `services/auth/audit.py`
+与 `services/agent/ledger.py` 两族），所以「这一跳为什么失败」今天仍只在日志与 `last_error` 里，
+grep 那一半没有被消掉，只是从「找回关联」变成了「找回原因」。要让调用方按原因分支，得先给
+`_failure_text` 补一个码——那是留痕口径变更（CLAUDE.md 规矩 10 那一族），不属本轮。
 
 **三、`kind` / `status` 走 `cast(..., String())` 再自己判，脏值 409 而不是原样外发。** 两列都是
 `enum_column`，而整实体读在两种方言上是**两种坏法**（2026-12-14 真库读数，
@@ -43,6 +47,18 @@ detail）——那正是 2026-12-14 那个提交（`a9523b5`）从错误响应�
 与 `version_id` 会经这个端点外发，那是本仓第一处「同租户内把作业坐标翻成文档坐标」的通路，
 所以它的授权边界必须是租户 + 可见性，而不是「调用方自己填一个 id」。per-owner（只有上传者读得到
 自己那篇）属文档读端那一轮，见 `rules/ingest.md` 的未收口。
+
+**五、`request_id` 外发，而它是这张表上唯一外发的关联键。** 与口径二那三列的区别是**类别**上的：
+`payload` / `dedupe_key` 记的是「我方怎么拼的键」，吐出去就是把键拼法升级成对外契约；`last_error`
+记的是「我方内部长什么样」。而 `request_id` 是「哪一发请求」的坐标，且**本来就在响应头上回给过
+调用方**（`x-request-id`，见 `rules/http-entry.md` 的「先验形再当关联键」），0010 起才落到作业行。
+
+外发它新增的不是信息，是一条**反向往**的通路：拿着作业行里那枚串去查审计轨迹。那一条不受影响——
+`GET /v1/audit/requests/{request_id}` 的角色闸（`require_audit_reader`）调在服务层第一句，把 id 交给
+没有审计读权的人，得到的仍是一句 403 而不是别人的轨迹。同租户内「别人那发请求的 id」因此**可知而
+不可用**：它不可推导（随机生成或客户端自带）、不可枚举（不是自增坐标）——这正是它适合当关联键而
+`dedupe_key` 不适合的原因。**NULL 要照回 NULL**：0010 之前的历史行与没有请求上下文的通路都是空的，
+把它渲染成空串就会与「有值但很短」那两格混成一件事（规矩 10）。
 """
 
 from __future__ import annotations
@@ -94,6 +110,8 @@ class JobProgress:
     finished_at: datetime | None
     document_id: int | None
     version_id: int | None
+    #: 排出这一条作业的请求 id（0010 起的列）。`None` 是合法值不是缺省：历史行与无请求通路都是空的
+    request_id: str | None
 
 
 def read_job_progress(session: Session, *, tenant_id: int, job_id: int) -> JobProgress:
@@ -129,6 +147,7 @@ def read_job_progress(session: Session, *, tenant_id: int, job_id: int) -> JobPr
             IngestJob.finished_at,
             IngestJob.document_id,
             IngestJob.version_id,
+            IngestJob.request_id,
         )
         .where(IngestJob.tenant_id == tenant, IngestJob.id == job_id)
         .limit(1)
@@ -151,6 +170,7 @@ def read_job_progress(session: Session, *, tenant_id: int, job_id: int) -> JobPr
         finished_at=row.finished_at,
         document_id=document_id,
         version_id=None if row.version_id is None else int(row.version_id),
+        request_id=row.request_id,
     )
 
 
