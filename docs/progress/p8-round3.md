@@ -9228,3 +9228,19 @@ run 终态却是 **`completed/success`**。把四枚样本并排（判据同格 
   是一条能消掉这枚赛跑的路，但它会让**每次 CI 都多一次 API 调用与一类新失败模式**（限流、
   令牌权限），且 `if:` 在 job 级求值能不能拿 `secrets`/steps 输出未实测——**这是一次裁决，不是修 bug**，
   归用户。
+
+**§9 追加·补：上面那句「真推一次」的处方当场兑现，而递归在这里显式收掉**
+
+- 补推那一枚（sha `518bfa7`）的 synchronize 通 **`51593753403`** 四门全绿，**含真库档**
+  （`completedAt` UTC：frontend 13:22:37 → integration 13:24:34 → backend 13:29:36 →
+  gate-teeth 13:30:57）。于是「同一棵分支、同一个标签，`opened` 通 skip 而 `synchronize` 通进场」
+  在**第三条分支**上成立（前两处：格 44 §6 的 #18、格 45 §6 追加的 `worktree-task1-credential-rotation`）。
+  **canonical 口径不在这里**：格 45 §6 追加那两句（「同批带标签只保证标签在 PR 上，不保证它进得了
+  `opened` 那一刻的事件快照」+「要合并前挣真库读数，别赌首通，直接补一发 push 或
+  `gh workflow run --ref <分支>`」）已写全，本格只补**第三条现量与一个可复跑的 run id**，
+  不复述——同一句话在台账里 fork 成三处，改一处忘两处就是本册规矩 26 那个老因。
+- **递归收口写明，不留给下一位猜**：本节所在的那一枚提交自己也会出一通 run，而**那一通的读数
+  不再登记**——因为再登记就需要下一枚提交，这条链没有终点。判据是同一句：
+  `gh run list --branch docs/p8r3-grid46-merge-record --json databaseId,event,headSha,status,conclusion,jobs`。
+  这是格 44 §5「补读数用同 run 第二次拉取而不是重跑」与本册「不预先编指向不存在段落的编号」
+  两条口径合起来给出的**停止条件**，不是省事。
