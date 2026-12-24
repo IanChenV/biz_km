@@ -9558,3 +9558,20 @@ run 终态却是 **`completed/success`**。把四枚样本并排（判据同格 
   `gh run list --branch docs/p8r3-grid46-merge-record --json databaseId,event,headSha,status,conclusion,jobs`。
   这是格 44 §5「补读数用同 run 第二次拉取而不是重跑」与本册「不预先编指向不存在段落的编号」
   两条口径合起来给出的**停止条件**，不是省事。
+
+**§9 追加·补二（同日 22:0x，给「勾」这件事留一笔 tracked 侧的痕）**
+
+- 求职面 `resume/project-roadmap.md` §9 的第二枚验收项由 `[部分，2026-12-24]` 翻成
+  **[已达成，2026-12-24]**，本格就是它的兑现依据。登记的唯一理由是规矩 24 那条同族：
+  **`resume/` 整目录不入库、锚不住 SHA**，那枚勾在 tracked 侧没有任何对应物——不在台账留一行，
+  下一位只能靠会话记忆知道它翻过，而「这类句子没有时态闸」正是本册被现量否证过的那条。
+- 同批改了那本文件的**四处理由**（结论一处没动）：§12 改口 4 的 (a)/(b) 两档、⑥ 那格的
+  「共三格→两格」计数句与末句「只剩镜像那三腿仍等 daemon」、步 5 的落点清单、§10 末与 §11 首
+  各一句。**步 5 那条是计划本身错了，错法值得留**：在册写「补它要动 `Dockerfile` / `Makefile` /
+  `docker-compose.yml` 三份」，实际落五份而 **compose 一字未动**——接栈走的是
+  `docker run --network` 两张网 + `--env-file`，不是往编排里加服务。两条判据现量（本树）：
+  `grep -c 'kb.main\|8000' docker-compose.yml` → 0；`grep -c 'docker push' Makefile Dockerfile` → 0
+  且 `IMAGE_TAG ?= local`，故「推过 registry」这句不成立，「部署到哪」仍答不出。
+- **那本文件自己的规矩守着**：不抄 PR 号与 SHA（untracked 件锚不住），指针只给台账格号——
+  上面只出现 格 46 / 格 44 / 格 45 三枚。
+- 本枚不产生新待验项；它自己那通 run 的读数按上一节的停止条件**不再登记**。
