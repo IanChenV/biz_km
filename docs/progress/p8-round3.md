@@ -4833,7 +4833,18 @@ RustFS 19040 / 集合 `kb_p8w_chunks` / 百炼）**复用 8010 那套容器**，
   `ls tests/test_*_mysql.py tests/test_*_server.py tests/test_*_rustfs.py | wc -l` → 32；
   端点枚数走 `tests/test_api_docs.py` 自家递归叶子枚举 → 33（含两枚探活，故对外 31）；
   `uv run pytest -q tests/test_packaging.py` → 13 passed。
-  另两枚现量：未推送 56（原读 52 量在 `05311bb` 之前）、求职文本 `git ls-files resume/ | wc -l` → 0。
+  另两枚现量：~~未推送 56（原读 52 量在 `05311bb` 之前）~~、求职文本 `git ls-files resume/ | wc -l` → 0。
+  **2026-12-24 改口，且否证的是本册给的两枚数**：52 与 56 都算错，且**不是**因为「分支错位」——
+  错因是**当时本机 `origin/main` 那根 ref 没 fetch 新**，于是在过时的锚点上把早已推上去的提交
+  数成了「未推」。铁据两条，都可复跑：`git reflog show main` 里 12-23 00:11~00:36 落的
+  `84548b3` / `9574a7b` / `00845ec` / `b9b9c82` 逐笔 `git merge-base --is-ancestor <sha> origin/main`
+  今天全回真；而 `git rev-list --count main --not origin/main` 在 fetch 后回 **0**（读数取于本格
+  收口那一通的次日复核，树锚 `origin/main` = `1469a60`）。**连带一条会重长的判据缺陷**：
+  `git log --oneline --branches --not --remotes` 看着像「更保守的那条」，其实它量的是
+  「这台机器上任何本地分支的悬着提交」，在共享检出里会被并行会话的在途分支直接弄脏
+  （同日现量：15:2x 回 0、16:0x 回 1，那笔 `e30e9fd` 挂在别的 worktree 上）——**它是巡检件不是闸**。
+  判「我的活推干净了没有」只有点名 ref 那一条，且必须先 fetch。展开在 `docs/handoff/2026-12-22-在册未收口项.md`
+  「CI」那一节的 2026-12-24 补锚段；求职文本那条不变。
 - **回填时顺带查到的一格过期**（不是本格引入，但被同一次扫描抓到）：
   `resume-project.md` 的备查表把**限流**与**口令复杂度**并写成「零机制」，
   而任务 5（同日格 21）已落 `core/rate_limit.py` 并接在 `main.py` 装配点与 `api/auth.py`。
@@ -8512,3 +8523,79 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
    只有 `$?` 分得开。
 3. 本格自己的复扫（新增行 + 新用例件全文）用可靠扫法跑，三形状 **0 命中**，且**扫到 115 行**——
    「扫到了东西」这一格是 39-d 那条防退化判据的同一个道理，复扫也要配一发非空断言。
+
+## 格 42 · 求职面任务 1 的在册句子按今天的树复量，代价是量到自己上一格刚写的那条判据也不是闸（2026-12-24，用户指令「检查任务一，完成没有完成的」）
+
+**格号先交代**：`origin/main` 的末格是格 40，而并行会话在 PR #12 上占了格 41，
+所以本格刻意写成 **42** 而不是 41——格号是登记序不是连续号，跳一枚比撞一枚便宜
+（撞号后要么改题要么并格，两处都等于用今天的认识重写别人那格的读数）。
+
+**为什么另起一棵树做**：主检出此刻在 `feat/p8r3-task4-ci-gates` 上且 PR #12 在场，
+在那里落任何提交都会并进别人的 PR，而切分支会直接打断另一个会话。
+`git worktree add` 是这一格唯一不动那两条的通路：**新树新分支，主检出与 PR #12 一字不碰**。
+这也否证了我自己在求职面写下的一句归因——我原本把「tracked 侧回填做不了」记成一条硬阻塞，
+其实它只阻塞「在主检出上」这一种做法。
+
+**§1 已交付（全是文档，零代码）**
+
+- `docs/handoff/2026-12-22-在册未收口项.md`「一枚现役凭据形状的文件曾在公开仓」一节
+  **追加一段 2026-12-24 复核**：那枚「`updated_at == created_at`、`password_hash` 自建行未变
+  ⇒ 轮换未做」的推据今天塌了——`updated_at` 走 ORM `onupdate`（`src/kb/db/models/common.py`）
+  而全仓 DDL 的 `ON UPDATE` 命中 0（判据 `grep -rn "ON UPDATE" migrations/ src | wc -l`），
+  裸 SQL 改口令不动时间戳；hash 那半又只能由时间戳那半推出，**属循环**。原句留着不删。
+  替换形状写成一条**直接判路**：取该行 hash 用 `src/kb/core/credentials.py` 的校验函数
+  对历史明文 verify 一次、只回布尔——风险问题是「那串明文现在是否仍有效」，不是「有没有轮换过」。
+- 同件「CI」一节**补锚**：标题那句「2026-12-24 又合并一次，main 那通四 job 全绿」落笔时没带
+  SHA 与 run id，现补 `1469a60` / `51533004070` 与逐档读数，并明写**这不是 main 上第一次四门齐**
+  （更早的 `51499009108` 已在册），本通新意只在覆盖含 PR #11 的当前树。
+- `docs/progress/p8-round3.md` 格 25 那句「未推送 56」就地划掉改口（铁据与判据见下一节）。
+
+**§2 现量（树锚 `origin/main` = `1469a60`；`fetch` 之后取）**
+
+- `git rev-list --count main --not origin/main` → **0**；`gh pr list --state all` → #1~#11 全 MERGED，
+  #12 属另一会话在场。**「本地 main 落后远端」与「main 未推」是两件事**——本地 `main` 停在
+  `7e493a9` 而远端在 `1469a60`，前者不构成后者。
+- runner 侧：run `51533004070`（attempt 1）四档 job 逐档 success（`frontend` / `backend` /
+  `integration · 真 MySQL 8.4 档` / `gate-teeth`）且 `skipped=0`；真库档日志 600 行、
+  `::add-mask::` 1 行、`##[error]` 0 发，pytest 末行 `174 passed, 1 skipped in 83.59s`。
+  **CI 四道不等于本地五道**（口径 canonical 在 `.claude/rules/evaluation-03.md`），
+  所以「CI 已绿」这五个字仍不许单独出现。
+- 求职面那批计数复核：`ls tests/test_*_mysql.py | wc -l` → 22；三类真依赖件合计 → **33**
+  （格 25 当年记 32，差的那一枚是同日之后新落的一件，不是数错）；
+  `ls docs/demo/*.png` → 16 张另加 `walkthrough.mp4`；`grep -c 'kb.main\|8000' docker-compose.yml` → 0；
+  `grep -c 'build-image\|docker build' .github/workflows/ci.yml` → 0。
+- **两条 runner 侧新学（都可复跑）**：
+  ① **锚要带到 attempt，只带 run 号不够**。run `51534181018`（另一会话的 PR，此处只作仪器证据）
+  **attempt 1 = failure**（07:26Z 封口）而 **attempt 2 = success**（07:54Z 封口）——
+  同一 run 号、同一 SHA、两个结论，差别只在有人 re-run 过。判据
+  `gh api "repos/<owner>/<repo>/actions/runs/<id>/attempts/<n>" -q .conclusion`。
+  这是规矩 24 那条「带日期的读数必须带上它跑在哪棵树上」的**加严**：树的锚是 SHA，**运行的锚是 attempt**；
+  从此引 runner 结论要么带 attempt 号，要么明写「取的是最新 attempt」。本格 §2 那枚 main run 已补 attempt。
+  ② **开 PR 同批带标签，真库档首通即进场**。本批（PR #13）用 `gh pr create --label run-integration-mysql`
+  开出来，首通 run `51539679171` 的 `integration` 就走了这一档并 success——不必像 PR #8 那样
+  靠「先打标签再开 PR」排两次动作，也再次印证「给已开的 PR 补打标签不产生新 run」那句照旧成立。
+  **在册那条「先打标签再推」因此收窄成一句更省的操作：标签在 `pr create` 那一发里就给。**
+
+**§3 被现量否证的句子（其中一枚是我自己十几分钟前刚写的）**
+
+- 「CI 在别人的机器上从未跑过」「分支从未推送」——两句话在求职面四份文件里今天全部改写，
+  改口都带判据而不只是换结论。
+- **「两条真判据仍回 0」这句是我在本轮第一段里写的，当场被自己的复量否证**：`--branches`
+  那条从 0 翻成 1，而那笔 `e30e9fd` 属另一会话的 worktree（`git branch --contains` 前缀带 `+`
+  就是这一形状）。**于是「未推送」这一族今天要记三个互相独立的错因**：① 陈旧 ref（12-22 那两枚数的
+  真错因）；② `..HEAD` 读的是 HEAD 所在分支而不是 `main`；③ `--branches --not --remotes`
+  在共享检出上是**巡检件不是闸**——它把并行会话的在途分支一起算进来。
+  前两条我已在册，第三条是本轮新学，**它错在我把「当时为 0」写成了「它是判据」**。
+
+**§4 未做与归属（别把这格读成任务 1 已收口）**
+
+- 口令那一格：verify 判路今天**没跑**，两样前提都不在场——docker daemon 未起（`docker ps`
+  回 Cannot connect），且 `src/kb/core/credentials.py` 对本会话禁读。改写那行 / 拆 `kbp8w-*` 那套 /
+  12-23 那枚 PAT 的 revoke 决定，三件都是用户动作，本会话不代做。
+- 镜像的依赖档 / 前端档 / 容器内 `make test` 三腿：整条未跑，且补它要动三份 tracked 件
+  （`docker-compose.yml` 加 app service、`Dockerfile` 接前端产物、`Makefile` 加 target），
+  另有一枚 `docs/progress/p8-round3.md` 之外的连带——`.claude/rules/environment-07.md` 的交付面口径。
+- 步 6 那三枚零消费者配置：要动 `src/kb/core/config.py` 并连带 `make env-example`。
+- 这三件**今天都能在新树上做**（本格已证明这条路通），没做的理由是它们属代码改动、
+  要各自配一轮测试与基线，而基线那一通按规矩 24 得独占工作树——本树虽新，
+  `.venv` 却得另装，装完的第一通数也不能当基线抄。留下一轮点名。
