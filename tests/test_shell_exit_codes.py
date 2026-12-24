@@ -369,30 +369,49 @@ def test_a_failed_write_is_attributed_to_the_output_path_not_the_gauge(tmp_path:
     assert "档位段" not in combined, combined
 
 
+#: 那句 OS 报错的公共部分。刻意只取 `strerror` 那截而**不含任何程序名前缀**：
+#: 前缀在两家实现上不一样（本机 BSD tee / GNU tee 是 `tee: …`，而 runner 那一枚不带前缀、
+#: 末尾还多 `(os error 2)`）；errno 的措辞是 libc 那一层给的，两边逐字相同。
+OS_COMPLAINT = "No such file or directory"
+
+
 def test_the_judgement_itself_stays_quiet_when_the_file_is_not_there(tmp_path: Path) -> None:
     """四枚 grep 带 `-s`：**判据**不许在落盘失败之外再补一句同形报错。
 
     这一发第一版写的是「stderr 里不许出现 `No such file or directory`」，跑回来发现**它自己错了**：
-    `tee: <路径>: No such file or directory` 是 tee 说的，而那一句恰好点名了写不进去的路径——
-    它是要留的，不是噪声（**红在断言写歪而不是坏行为上**，全局规矩 24 那条 RED 不检验自洽性的同族，
-    我这次是在 GREEN 档上现量的）。收窄成断「没有 `grep:` 开头那句」才是本发要钉的那一格：
-    两句逐字同形的「No such file」会被读成两个成因（一份件写不进 + 判据读不到），
-    而它俩是同一格。
+    那句 OS 报错是 `tee` 说的，而它恰好点名了写不进去的路径——它是要留的，不是噪声
+    （**红在断言写歪而不是坏行为上**，全局规矩 24 那条 RED 不检验自洽性的同族，
+    我这次是在 GREEN 档上现量的）。
+
+    **第二版把判据钉在 `tee: ` 这个前缀上，在 runner 上红了**（run `51568395371`，
+    同一棵树本机那 16 发全绿）：BSD tee 与 GNU tee 都报 `tee: <路径>: <errno 措辞>`，
+    而 runner 那一通报的是 `<路径>: No such file or directory (os error 2)`——**没有前缀**。
+    于是「tee 确实说了」被判成「tee 没说」，红在断言认了某一家实现的措辞上，不是红在坏行为上。
+    判据换成两枚不认程序名的形状：① 含那句 OS 报错的行**恰好一行**——多一份就是判据自己也在报，
+    而它报的与它要挡的是同一格成因（一句写不进 + 一句读不到，两句话会被读成两个成因）；
+    ② 那一行**排在我方归因之前**——顺序反过来就说明判据先跑了。
+    原来那枚 `grep:` 前缀的负断言留在场，但它是**弱的那半**：换一枚不报前缀的 grep 它就恒真，
+    真正有牙齿的是 ①。逐格读数在 `docs/progress/p8-round3.md` 格 47 §8。
     """
+    out = str(tmp_path / "gone" / "deep" / "nested.txt")
     proc, _ = _run_shell(
         tmp_path,
         ["--json"],
         body=TABLE_WITH_UPSTREAM,
         probe_code=0,
         key="offline-fake-key",
-        out=str(tmp_path / "gone" / "deep" / "nested.txt"),
+        out=out,
     )
-    grep_lines = [ln for ln in proc.stderr.splitlines() if ln.startswith("grep:")]
+    lines = proc.stderr.splitlines()
+    grep_lines = [ln for ln in lines if ln.startswith("grep:")]
     assert not grep_lines, proc.stderr
-    assert "落盘失败" in proc.stderr, proc.stderr
-    # tee 那句要在场（它是路径的证据），且必须排在我方归因之前——顺序反过来就说明判据先跑了
-    tee_line = [ln for ln in proc.stderr.splitlines() if ln.startswith("tee: ")]
-    assert tee_line, proc.stderr
+    complaints = [no for no, ln in enumerate(lines) if OS_COMPLAINT in ln]
+    assert len(complaints) == 1, proc.stderr
+    # 那一行必须点名写不进的是哪条路径——它是路径的唯一证据，摘掉它下一位只能重跑一遍
+    assert out in lines[complaints[0]], lines[complaints[0]]
+    attributed = [no for no, ln in enumerate(lines) if ln.startswith("落盘失败")]
+    assert len(attributed) == 1, proc.stderr
+    assert complaints[0] < attributed[0], proc.stderr
 
 
 # 缩写旗标那一格**刻意不在本文件补发**：它的载体在 python 侧，件名是
