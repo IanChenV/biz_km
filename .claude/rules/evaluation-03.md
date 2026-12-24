@@ -129,3 +129,10 @@ paths:
   不要容器、不要凭据），代价是 `make test` 多约 22s。把它门控起来等于让这条通路重新变成没人跑的绿
   （与规矩 24 要挡的静默同形）。**改名要连注释一起扫**：这一格自己漏了 `pyproject.toml` 里那条
   依赖注释仍指旧文件名，判据 `grep -rn "mcp_demo" --include="*.py" --include="*.toml" .`。
+
+**同族第六格（2026-12-24 格 48 §13，取数纪律而非搬移）**：判「这个 PR 现在能不能合 / 会不会跑」时，
+`gh pr view --json mergeable,mergeStateStatus` 的 `mergeStateStatus` **有第三档 `UNKNOWN`**，它出现在
+刚 push 之后（GitHub 重算中），约十余分钟后同一句才落回 `CLEAN`。所以 `UNKNOWN` 既不构成「DIRTY
+所以零 run」也不构成「干净所以会跑」——**它是一个「还没算完」的中间态，引用前必须复跑**。
+同批把 `concurrency` 那条边界的**反向**半句也量齐了：`mergeable=MERGEABLE` 时 push 后 25 秒内
+`gh run list` 就出现 `in_progress`（与 DIRTY 时的结构性零 run 成对）。
