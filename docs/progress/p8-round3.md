@@ -8816,3 +8816,32 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
   销掉那句在册缺口（产品侧至今没有口令写通路，`services/roster/users.py` 的 `update_user` 无 `password`）。
 - **没跑的验收对照**：`make test` 在容器内跑一遍（任务 1 §9 第三格）本格未做——它是另一条腿，
   且按格 42 §4 需要动三份 tracked 件。别因为「这台容器今天好使」就以为那一格顺手能收。
+
+**§6 顺手否证了格 42 自己那条 CI 结论（在本格的 PR 上，同一天）**
+
+PR #19 首通 run `51555732885`（attempt 1，head `38bd6d9`，事件 `pull_request`）：`backend` /
+`frontend` / `gate-teeth` 三档 success，而 **`integration` 是 skipped**——尽管
+`gh pr create --label run-integration-mysql` 是同批发出去的，且 `labeled` 事件的时刻
+（`09:28:42Z`）**早于** run 起始（`09:28:44Z`）。
+
+- **对照组是格 42 引为铁据的那一通**：PR #13 首通 run `51539679171`（head `14be7c4`），
+  `labeled` 07:51:02 / run 07:51:04——**同样是 2 秒差**，而那一通的 `integration` 是 success。
+  两通在我们这一侧的动作逐字相同（同一条命令、同一个标签、同样的时序），结论相反。
+- **所以格 42 §2 ②那句「开 PR 同批带标签，真库档首通即进场」从今天起要收窄**：它不是一条保证，
+  是**一次竞态取胜**。机制落在 `if:` 读的是 `github.event.pull_request.labels.*.name`——
+  那是**事件快照**而不是库侧现读，标签能不能进那份快照取决于 Actions 取 payload 的时刻，
+  不在我们的任何动作里。**别把这条读成「标签没用」**：
+- **入口本身有效，用另一档证明的**：同分支手动 dispatch run `51557454768`（head `38bd6d9`）
+  **整通 `completed/success`，四枚 job 逐档 success**（`backend` / `frontend` / `integration` /
+  `gate-teeth`），其中 `integration` 逐步骤五档全绿（`同步依赖` /
+  `读数：这座库真的是什么形状` / `升到 head 并核对版本` / `真 MySQL 档` / `拆掉一次性容器`）。
+  **所以本格对 CI 的说法是「PR 首通不保证进场，dispatch 保证进场」，不是「四门绿」**——
+  按规矩 24 那句「CI 绿」不许单独出现，这里连「四门绿」都要点名它跑在哪种事件上。
+- **一格未取的读数按规矩 24 写未验**：那一通的 **pytest 末行没拿到**——
+  `gh run view --job <id> --log` 经代理回空。**逐步骤全绿不等于「N passed」**，别拿前者顶成后者。
+- **一条会诱人做坏事的收尾**：这条竞态**不构成**给 `on.pull_request` 加 `types: [labeled]` 的理由——
+  那笔账在 `.github/workflows/ci.yml` 的注释与 `.claude/rules/evaluation-03.md`「CI 的射程…」一节里
+  已经结过（为一档重跑三道不值）。要挣真库读数走 `gh workflow run ci.yml --ref <分支>`，
+  这也是那句在册「仍欠的只剩取数纪律」旁边新长出来的一条实操。
+- **复跑判据（两条成对，别只写一条）**：`gh api "repos/<owner>/<repo>/issues/<n>/events"` 取
+  `select(.event=="labeled").created_at`，对 `gh run view <run> --json runStartedAt,jobs` 比时序。
