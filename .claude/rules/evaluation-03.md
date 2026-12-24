@@ -5,6 +5,7 @@ paths:
   - "tests/test_server_gate.py"
   - ".github/workflows/**"
   - "scripts/**"
+  - "tests/test_shell_quote_shapes.py"
 ---
 # evaluation · 第 03 片（自动分片，内容逐字搬自 `evaluation.md`）
 
@@ -87,6 +88,12 @@ paths:
   与 格 36 §11 那格错配同形：口径住 A 片而 path 挂 B 片）。扫法按「`$VAR` 紧跟任意非 ASCII」判，
   比列几枚全角标点宽；现量**可执行行归零**，而全仓仍恰好 2 处命中——都在 `ci.yml` 里
   陈述这个坑自己的**注释行**（正对照，不是待修项）。命令与逐格读数在 格 38 §6。
+  **这句口径从今天起有常载体闸**（2026-12-24 格 39-d，`tests/test_shell_quote_shapes.py`）：一枚用例
+  同时扫两形状——双引号串内的反引号（会被当命令替换执行）与不带花括号的 `$VAR` 紧跟任意非 ASCII
+  （会被并进变量名）。**刻意不分两枚**：两族同日各长一次，分钉必然只改一支。
+  **判据自带一处「按设计排除」**：注释行不判——本仓 shell 件的注释大量用反引号包文件名，
+  而全仓那 2 处已知命中正是 `ci.yml` 里陈述该坑自己的注释；把它们算进去闸会恒红，
+  恒红的闸下一轮就被人心里跳过，故该用例配一发「注释不被 flag」的断言让排除这件事本身有牙齿。
 - **`*_server.py` 这个后缀是判据，所以夹具程序不得占用它**（2026-12-20 P8 第二轮格 3 撞出来）：
   `test_every_server_module_routes_through_the_shared_gate` 按 `*_server.py` glob **在册欠账**并要求
   每个命中者调 `module_gate`；而 MCP 那条真通路的对手件是**被子进程执行的夹具程序**
