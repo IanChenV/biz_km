@@ -8790,6 +8790,12 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
   所以「补打标签不产生新 run」这句仍成立，要挣真库档就得**再推一次**。#18 因此按这条处置：
   本节（§6 / §7）作为第二枚提交推上去，让 `synchronize` 那一通做 #18 的真库档读数，
   **不拿 §5 的 #16 顶替**。
+  **那一通的读数**（锚 `523bcfe` / run `51557529813` attempt 1；本段写在它的**下一枚**提交里而
+  **不 amend** —— 被引的 sha 得一直能 checkout，否则这条锚就只剩 run 侧）：
+  backend pass 8m43s、
+  frontend pass 23s、**integration pass 2m3s**、gate-teeth pass 1m4s——处方当场兑现，
+  而它同时是 §5 那条反面的第二次现量：**同一棵分支、同一个标签，`opened` 通 skip 而
+  `synchronize` 通进场**。下面这条量具错就出在试图给那句因果找证据的路上。
 - **上面那句「三通数 2/1/2」差点建立在一枚说谎的过滤器上，这是本轮第三处自己的量具错**：
   第一通我用 `gh api "repos/<r>/actions/runs?head_branch=<分支>&event=pull_request"` 取列表，
   它**把别的分支的 run 混了进来**——那份返回里 `51541844333` 与 `51542510820` 两行的
