@@ -4,6 +4,7 @@ paths:
   - "tests/test_mcp_stdio.py"
   - "tests/test_server_gate.py"
   - ".github/workflows/**"
+  - "scripts/**"
 ---
 # evaluation · 第 03 片（自动分片，内容逐字搬自 `evaluation.md`）
 
@@ -78,6 +79,14 @@ paths:
   （`LC_ALL=en_US.UTF-8 bash -c 'set -u; code=1; echo "$code，ok"'` → unbound variable，
   而 `C` / `POSIX` 正常——**方向与「非 UTF-8 才会炸」的直觉相反**），配 `set -u` 会直接终止脚本
   并漏跑后面的还原。所以 workflow 里的变量插值一律带花括号。
+  **同族第一例落在仓内 shell 件**（2026-12-24 格 38 §6 第 4 条，`scripts/probe_agent_real.sh`）：
+  `echo "…（退码 $CODE）…"` 在同一套 bash 3.2 + UTF-8 locale 下报 unbound variable，而终止点落在
+  末行 `exit "$CODE"` **之前**——于是脚本交出的是 shell 的 1，不是它自己的退码（那一档本该是 0 或 2）。
+  **所以那句「一律带花括号」的射程从今天起是「本仓任何 shell」而不只 workflow**，本片 `paths:`
+  已把 `scripts/**` 纳入（此前它只在 `agent-10.md` 声明，而那一片讲的是工具决策环——
+  与 格 36 §11 那格错配同形：口径住 A 片而 path 挂 B 片）。扫法按「`$VAR` 紧跟任意非 ASCII」判，
+  比列几枚全角标点宽；现量**可执行行归零**，而全仓仍恰好 2 处命中——都在 `ci.yml` 里
+  陈述这个坑自己的**注释行**（正对照，不是待修项）。命令与逐格读数在 格 38 §6。
 - **`*_server.py` 这个后缀是判据，所以夹具程序不得占用它**（2026-12-20 P8 第二轮格 3 撞出来）：
   `test_every_server_module_routes_through_the_shared_gate` 按 `*_server.py` glob **在册欠账**并要求
   每个命中者调 `module_gate`；而 MCP 那条真通路的对手件是**被子进程执行的夹具程序**

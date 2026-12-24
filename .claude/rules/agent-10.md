@@ -8,6 +8,7 @@ paths:
   - "src/kb/tools/agent_run_shapes.py"
   - "src/kb/tools/agent_run_report.py"
   - "src/kb/tools/agent_run_integrity.py"
+  - "scripts/probe_agent_real.sh"
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
   - "tests/test_agent_tool_http.py"
@@ -176,6 +177,12 @@ paths:
   **门响的时候要说破注入**——stderr 那一句在 `DASHSCOPE_API_KEY` 属于被注入那一族时会追加一段，
   不说破，下一位会以为门坏了然后去把门拆掉（`kb/tools/probe_agent_tasks.py` 的凭据分支）。
   key 仍必须显式进启动环境（`DASHSCOPE_API_KEY=… uv run python -m kb.tools.probe_agent_tasks --tiers upstream --compare-fixed`）。
+  **2026-12-24 格 38 在「显式」上加了第三种写法**：`scripts/probe_agent_real.sh` 认
+  `PROBE_USE_DOTENV=1`——带旗标时它在 spawn **之前** source 仓内 `.env`，于是那枚键属于启动环境。
+  **松的是人跑入口，不是那道门**：探针本体一个字没改，`launch_env_only()` 与摘键留痕照旧，
+  不带旗标时脚本行为与改口前逐字相同。代价两条，都要随这条口径一起给：
+  ① 那条路径的取值口径是 **shell 的**而不是 python-dotenv 的（未加引号含空格的值会被截断或整行丢），
+  机制与现量在台账格 38；② 原纪律句「本文件不读也不写 `.env`」从此只描述**默认档**。
   真客户端的构造式**抄自** `api/wiring.py` 的 `make_chat` / `make_decision_client`
   （同一枚 `require_dashscope_key()`、同一份 `timeout_policy_from_settings`、决策侧恒
   `enable_thinking=False`），**不在量具里重写第二套**——否则「上游档」量的是探针自己造的客户端
