@@ -9052,3 +9052,178 @@ CI 那两枚先交付所以占了 40，别按格号读任务顺序（本册序�
   `make test-cov`（覆盖率那一档）本格仍未跑——它要的是**独占工作树 + 无并发**，两个条件今天都不在。
 - 本格**不动** roadmap §9 第三条的结论档位：它只把「结构上答不了」换成「有载体而尚无读数」，
   升结论要等上游跑那一通。
+
+### §8 PR #21 的 runner 档：一枚在册句子被本通否证，最贵的一格是判据认了某一家 `tee` 的措辞
+
+**开法**。分支 `feat/p8r3-task4-content-axis` 自 `c082889`（= PR #15 的尖端）开出，提交 `d0be3fd`
+（13 枚件，+996/−8），经代理推送后开 **PR #21**，base 是 `feat/p8r3-task4-two-rulings` 而不是
+`main`——这是一枚 stacked PR，理由与「#15 合并后 `gh pr edit --base main`」都写在 PR 正文里。
+建 PR 时带 `--label run-integration-mysql`（在册配方：要**先打标签再开 PR**才拿得到 PR ref 的真库档）。
+
+**首通的四门读数**（run `51568395371`，事件 `pull_request`，head `d0be3fd`，起于 2026-12-24T10:44:51Z；
+判据 `gh run view 51568395371 --json jobs --jq '.jobs[] | "\(.name) :: \(.status) :: \(.conclusion)"'`）：
+
+| 门 | 结论 | 这句话的射程 |
+|---|---|---|
+| `backend · lint + type + test` | completed / **failure** | 唯一真红的一道，红在一枚**不在本批 13 枚件里**的用例上（下面第 3 段） |
+| `frontend · vue-tsc + vite build` | completed / success | 前端两道门里唯一有 runner 读数的一枚 |
+| `integration · 真 MySQL 8.4 档` | completed / **skipped** | **尽管标签此刻在场**——见第 2 段 |
+| `gate-teeth · 注入漂移` | completed / **skipped** | **连带读数，不是独立对证**：该 job 带 `needs: [backend]`（判据 `grep -n "needs:" .github/workflows/ci.yml` 只命中那一处），backend 红它必然不跑 |
+
+所以本通真正上机对证的只有 backend 与 frontend 两道，而 格 40 给 `ci.yml` 上的那枚结构闸
+**在本轮再次零 runner 读数**（在册那句「预检的 403 那一支在 runner 上仍零读数」不改口）。
+
+**两台机器同口径、两枚不同的红**。runner 的汇总行是
+`1 failed, 7416 passed, 33 skipped, 123 warnings in 380.81s (0:06:20)`，本机 §5 那通是
+`1 failed, 7416 passed, 33 skipped, 123 warnings in 2066.13s`——**passed+failed / skipped / warnings
+三档逐字相同而秒差 5.4 倍**，那一红却落在不同用例上（本机在 `tests/test_mcp_wiring.py` 的真子进程那发，
+runner 在 `tests/test_shell_exit_codes.py` 的落盘那发）。两件事按规矩 24 各归各：
+**秒差不是回归**（同口径数一字不动，差别只在机器负载），而**两台机器的红不互相顶替**——
+本机那通排不掉 runner 那一红，反之亦然。故本批的 passed 数**仍不进结论**（两通各带一枚红）。
+另记一枚取数细节：runner 的脚本自报树锚是 `43b57f3` 而本机是 `d0be3fd`——`pull_request` 事件
+checkout 的是 **PR head 合进 base 的合并提交**，`ANCHOR=$(git rev-parse --short HEAD)` 落在那颗树上。
+所以「读数带树锚」这句话在 PR 档还要加一个限定：**它是合并树锚，不是分支尖**。
+
+**1）否证在册的那句「标签在场则 opened 首通就进真库档」**。`rules/environment-07.md`
+「`if: >-` 的续行必须与首行同缩进」那格末尾写着「而**标签与 PR 同时在场**时首通（`opened`）就走进
+真库档（PR #6）」——本通**当场不成立**：
+标签此刻确实在场（判据 `gh pr view 21 --json labels` → `["run-integration-mysql"]`，且 PR 创建于
+10:44:47Z、run 起于 10:44:51Z，四秒差说明这就是 `opened` 那一通），而 `integration` 是 skipped。
+**三档候选不折成一个结论**：① `gh pr create --label` 可能是在 create **之后**另一次调用里打标的，
+于是 `opened` payload 的 `pull_request.labels` 为空——那是一条纯时序边界；② base 不是默认分支
+（stacked PR）会不会影响那个 payload，**未证**；③ 支撑旧句的那枚对照（PR #6 的首通）**我本轮没有复算**
+——正要跑 `gh run list --branch feat/p8r3-task4-agent-tasks` 时被叫停，所以「PR #6 首通非 skipped」
+这句话此刻的证据强度只是**在册读数**，不是本格现量。
+**分辨 ① 与 ② 的正是第二次 push**：run `51582539088`（head `708597d`，同一枚标签、同一棵 stacked 树，
+事件换成 `synchronize`）。它若走进真库档 → 标签在 payload 里，坏的是 `opened` 那一刻的打标时序；
+它若仍 skipped → 要按「base 非默认分支」那一支查。读数见本节末「补记」。
+
+**2）最贵的一格：判据认了某一家 `tee` 的措辞**。红的那发是
+`tests/test_shell_exit_codes.py::test_the_judgement_itself_stays_quiet_when_the_file_is_not_there`，
+而它**不在本批 13 枚件里**——它来自上一批 `c082889`（格 41），`origin/main` 上还没有这枚件
+（判据 `git show origin/main:tests/test_shell_exit_codes.py | grep -c "test_the_judgement_itself_stays_quiet"` → 0）。
+也就是说这是它**第一次上 runner**。根因不是行为变了，是断言写成了 `ln.startswith("tee: ")`：
+
+- 本机（BSD tee）与 GNU tee：`tee: <路径>: No such file or directory`——**带前缀**；
+- runner 那一通：`<路径>: No such file or directory (os error 2)`——**不带前缀**，末尾多一枚 Rust 风格的
+  `(os error N)`。于是「tee 确实说了」被判成「tee 没说」，红在断言认了某一家实现上。
+  runner 上那枚 `tee` 究竟是谁（PATH 上的身份、`--version`）**未验**——本格只量到「两家措辞不同」这一格。
+
+**判别实验（可复跑，不是解释）**：照抄 runner 形状造了一枚假 `tee`（只改报错措辞，不改语义：
+写得出照常写、写不出才换措辞并退 1），落在作业临时目录。
+
+| 命令（范围 = 单文件，不带 `--cov`） | 结果 |
+|---|---|
+| 改前 + 真 tee（BSD） | `16 passed` —— 本机从来看不出这格 |
+| 改前 + 假 tee（runner 形状） | **`1 failed, 15 passed`，红在 `assert tee_line`** —— 复现出 runner |
+| 改后 + 真 tee | `16 passed` |
+| 改后 + 假 tee | `16 passed` |
+
+**为什么这不是「把断言改宽松换绿」**：新判据 ①「含那句 OS 报错的行**恰好一行**且点名 OUT 路径」
+比旧的 `startswith("tee: ")` **更强**——旧的那枚对「多一份同形报错」压根不管（那一格由另一枚
+`grep:` 前缀的负断言挡，而它遇到不报前缀的 grep 就恒真）。旧的只管少，新的同时管少与管多，
+且不认任何程序名。四发变异各红在事前点名的那条 assert 上（每发先过 `bash -n` 再跑）：
+
+| 变异 | 预期红位置 | 实得 |
+|---|---|---|
+| M1 摘掉四枚 grep 的 `-s`（本机 grep 带前缀） | `assert not grep_lines` | 红在该枚 ✅（报错行数 4） |
+| M2 `tee` 换成裸重定向（那句 OS 报错整个缺席） | ① 恰好一行 | 红在 ① ✅（行数 0） |
+| M3 追加一行**无前缀**的同形报错 | ① 恰好一行 | 红在 ① ✅（行数 2）**——这一发就是新判据相对旧判据的增量牙齿** |
+| M4 把 `落盘失败` 归因挪到 tee 之前 | ② 次序 | 红在 ② ✅（行数 1） |
+
+**M4 连栽两次，而两版都「退码 1 且点名用例」**——这是本节第二贵的一格：
+
+- 第一版把注入落在锚点 `2>&1 \| tee "$OUT"` 的中段，交回的是**语法崩**；
+- 第二版位置对了，但注入行引用了**尚未赋值**的 `${TEE_CODE}`，配 `set -u` 在 spawn 前就终止脚本
+  ——正是 `rules/evaluation-03.md` 那条「终止点落在末行 `exit` 之前，脚本自己的退码根本没机会用上」
+  在**我自己的变异件**上再现一次；
+- 两版都红在 ①（complaints 归零）而不是 ②，只看「会不会红」就会把「容器塌了」读成「判据咬到」。
+  处置是变异通前 `bash -n`，判定看**红在哪条 assert**，M4 第三版只用该时刻已赋值的 `${OUT}`。
+  **这条升进口径**（已写进 `rules/evaluation-03.md` 的变异纪律）：在册 ①「锚点恰好命中一次」是
+  必要条件而不是充分条件——命中一次不等于注入到了要判的那一格。
+
+**3）共享工作树被别会话改回——本轮新学的一条边界**。现量次序：第一版变异件跑完末态
+`git status --porcelain -- scripts/probe_agent_real.sh` 为**空**，且它起点 `cp` 的备份与
+`git show HEAD:<件>` **逐字相同**；约两分钟后第二版读同一枚件时 `-Esq ` 命中 **0** 次，盘上内容
+恰好是第一版 M1 的产物（四枚 grep 被摘掉 `-s`），而第二版自己的起点快照里已经装着那份改动。
+同机 `ps` 现量另有一通 `uv run pytest tests/test_api_agent_mcp.py` 在**同一枚检出**里跑。
+结论只写射程内的：**变异实验的「还原」不能只信自己那一轮的备份**（备份本身可能已经是脏的），
+且「通前一次 `git status`」这件事在有第二方时不是走过场而是**停手条件**。处置三条（本轮已照做）：
+还原源改用 `git show HEAD:<件>` 而不是会话早期的 `cp` 快照；通前 `git status --porcelain -- <件>`
+非空即**停手退出**、不复跑下一枚；每发跑完再打一次。**与规矩 24 那条「基线数那一通要独占工作树」
+同族而更宽**：那条讲的是**测量**，这一格讲的是**变异**——变异天生要「改坏一格」，此时两方的注入
+会互相盖，红话的归属就完全读不出来（本轮差一点就把别会话的 M1 当成自己注入的产物）。
+未收口两条：**没去查是谁改的**（多会话并行是在册工作方式，不是待修项），且「同一检出多会话时怎么隔离
+变异实验」今天**零机制**——worktree 或独立检出都要人主动选，没有任何东西会红。
+**补记（同日 12:30Z 后，第二次 push 触发的 run `51582539088`）**——它一次答掉三件事。
+
+**四门全绿**（判据 `gh run view 51582539088 --json jobs --jq '.jobs[] | "\(.name) :: \(.status) :: \(.conclusion)"'`，
+event `pull_request`、head `708597d`、起于 12:12:59Z）：`backend` / `frontend` / `integration` / `gate-teeth`
+逐枚 completed / success。逐门读数：
+
+| 门 | 汇总行（取自 `gh run view --job <id> --log`，去 ANSI 后 grep） |
+|---|---|
+| backend | `7417 passed, 33 skipped, 123 warnings in 500.56s (0:08:20)` |
+| integration | `174 passed, 1 skipped in 81.83s (0:01:21)` |
+| gate-teeth | 三处自证逐条打印「退出码 1 且 FAILED 点名 …」：`docs/api.md 少了那一节` / `labels.ts 少一档成员` / `拒人话术被改了一个字符` |
+
+**1）tee 那一红对上了号。** passed 从首通的 **7416 抬到 7417**，而 skipped 与 warnings **一字不动**
+（33 / 123），抬的那一枚正是首通红在 `assert tee_line` 的用例。这条算术闭合比「第二通绿了」强：
+它排掉了「换了一批用例所以数变了」这一读法。**runner 上那枚 `tee` 究竟是哪家实现仍未验**——
+本通它是绿的，日志不报错就不暴露身份，故 §8 第 2 段那句「只量到两家措辞不同」不改口。
+
+**2）PR 档真库读数的第一枚，且 base 不是默认分支。** `integration` 交回 174 passed，是在
+stacked base（`feat/p8r3-task4-two-rulings`）、PR 未合并的树上拿到的。那一枚 skip 不是静默：
+日志点名 `tests/test_bootstrap_mysql.py` 需要一台停在 head 之前的库而本轮传的是 `kb_p7r2`
+——按规矩 24「skip 静默」那一问，这一发的成因在场，但**它仍是射程边界**：PR 档没有覆盖
+「停在 head 之前」那一格。
+
+**3）标签时序定谳，且是 §8 第 1 段那三档候选里的 ①。** 三条时间戳（判据
+`gh api repos/<owner>/<repo>/pulls/21 --jq .created_at` 与 `.../issues/21/events --jq '.[]|"\(.event) \(.created_at)"'`）：
+PR 建 **10:44:47Z**、`labeled` 落地 **10:44:50Z**、首通 run 起于 **10:44:51Z**。
+**打标只早于 run 起始一秒，而首通仍读不到标签**——所以坏的不是「标签晚到」而是
+**`opened` 事件的 payload 在 PR 创建那一刻就固化了**，`gh pr create --label` 是 create **之后**的
+另一次调用。于是候选 ② 被否证（同一棵 stacked 树的 `synchronize` 通走进真库档），
+候选 ③ 也一并解决：**PR #6 那句引证本就不支持「opened 首通」**——它的两通 run 起于 01:53:27Z /
+02:04:41Z 而 PR 建于 01:32:29Z（晚 21 与 32 分钟），事件类型未复算但时间形状与 `opened` 不合。
+**这条改口的用处**：以后要 PR 档真库读数，别指望建 PR 时带标签，**要么再推一次，要么手动 dispatch，
+要么等合并**。已同步进 `rules/environment-07.md`（该句本体）、`CLAUDE.md`「仍在后面」的 CI 那一枚
+（撤归因留读数）、以及 `docs/handoff/2026-12-22-在册未收口项.md`（PR #8 那格同样撤归因，
+但**明写其活动类型本轮未复算**，留一枚 `gh api` 复核指引，不改写成新结论）。
+
+**顺带把 §8 第 3 段那句推理升成现量**：那里说「`pull_request` 事件 checkout 的是合并提交」，
+本通日志直接印着 `git checkout --progress --force refs/remotes/pull/21/merge`，fetch 的是
+`+ba8f847…:refs/remotes/pull/21/merge`——**PR 档的树锚是合并树 sha**（首通 `43b57f3`、本通 `ba8f847`），
+与分支尖 `708597d` 三枚互不相同。台账引这树的读数时要按合并树写。
+
+**4）把 runner 那一红从「一次性修复」升级成常载体闸**（同日 12:40Z 后）。修法不是改脚本措辞就完事，
+而是给 `tests/test_shell_exit_codes.py` 补一枚**自带假 `tee`** 的用例
+`test_the_dispatch_survives_a_tee_that_names_no_program`：把一枚只回裸 strerror 的 `tee` 注进 `PATH`
+前面（`_run_shell` 新增 `path_prefix` 参数，shebang 走 `sys.executable` 以免再引入一个环境依赖），
+于是**本机就能复现 runner 的措辞而不依赖机器上那枚 `tee` 是谁**。同批补一发前提锚
+`test_the_fake_tee_is_a_tee_while_the_path_is_writable` —— 按规矩 12 那一族，「夹具退 0」不等于
+「夹具是一枚 tee」，锚它确实透传正文且落盘，否则假件会退化成「永远失败」而把分派断言顶替掉。
+
+**两档变异的读数与它们的射程差**（脚本在 `$CLAUDE_JOB_DIR/tmp/tee_m5.py` 与 `tee_m5b.py`，
+库外；权威源 `git show HEAD:scripts/probe_agent_real.sh`，通前脏即停手，`bash -n` 自校，跑完回写复核）：
+
+| 变异 | 改法 | 实测 |
+|---|---|---|
+| M5 | `\| tee "$OUT" 2>/tmp/….log`（吞掉 stderr）+ `&& grep -q "^tee: "` | **2 failed, 16 passed** |
+| M5b | `\| tee "$OUT" 2> >(tee /tmp/….log >&2)`（保留可见）+ 同一枚 grep 判据 | **1 failed, 17 passed** |
+
+M5 红两发：除新用例外，旧用例红在 `assert len(complaints) == 1` —— 因为它把路径证据整个吞了。
+**这否证了我落笔前写进 docstring 的那句「只有这一发会红」**：预告的红位置与实测红位置不一致，
+而**只看「这一发会不会红」是看不出来的**——两档变异都会红，只有翻到 assert 才分得开。
+本体是 CLAUDE.md 规矩 24 那条「RED 档不检验判据自身的自洽性」（canonical 实例在格 16 §2）的同族，
+本轮再次现量；枚数不报（按 `MEMORY.md` 那条「自指计数要停手不追」）。M5b 才是这发用例的独占领地，
+红在 `assert len(attributed) == 1`。**docstring 已按实测改口**，并把 M5/M5b 两档的射程差写进去
+（「吞证据的改法旧用例也挡得住」这一格不重复计功）。改后本文件 18 发全绿，与
+`tests/test_shell_quote_shapes.py` 同批 23 passed；`ruff check` / `format --check` / `mypy` 该件三门绿；
+新增文本按规矩 25 跑三形状（`.py:NN` / `.md:NN` / 裸 `:NNN`）复扫**均 0 命中**。
+
+**本格至此的未收口**（并入 §7 那份清单，不重复）：`gate-teeth` 本通有 runner 读数但**预检那一格的
+403 现场仍零**（在册那句不改口）；「取数纪律只是口径、无常载体闸」仍欠；39-c（散文 `# noqa`
+字面量闸）仍欠；带凭据的 `--tiers upstream --compare-fixed` 仍欠（内容轴那一列在替身档恒 miss，
+见 §9 第三条）。**§8 第 1 段那句「runner 上那枚 `tee` 是哪家实现」这一格不因新用例而收口**——
+新用例挡的是「措辞变了分派会不会跟着变」，不是「runner 上是哪一家」，两件事按规矩 10 不许顶替。
