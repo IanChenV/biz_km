@@ -7,6 +7,8 @@ paths:
   - "src/kb/services/acl/grants.py"
   - "src/kb/services/qanswer/reads.py"
   - "tests/test_frontend_stub_values.py"
+  - "tests/test_frontend_stub_verdicts.py"
+  - "tests/stub_verdict_*.py"
 ---
 # web · 第 02 片（自动分片，内容逐字搬自 `web.md`）
 
@@ -81,3 +83,39 @@ paths:
      （`canManageOrReadAudit` 一类）：并集一存在，本条纪律就在共享层被绕过去，而共享层正是
      每个页面都会 import 的地方。
    - 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/web.md`「第 9 格 2026-12-18 的库侧读数（退 1265、空串折叠、隐式默认）」一节（2026-12-20 外迁）。
+
+## `problems[].field` 是 loc 串而不是字段名（2026-12-24 P8 第三轮 格 50）
+
+- **后端交回的 `field` 是 pydantic 的 loc 用 `.` 拼出来的串**（`src/kb/core/errors.py` 的
+  `_validation_error`），所以按键查问题时**必须带坐标段**：`query.page_size`、`path.request_id`、
+  `body.name`，元素级是 `body.kb_ids.1`（父名接下标），坏 JSON 是 `body.19`（那一格是**字符偏移**
+  而不是字段名，理由是 `JSON decode error`）。本仓**唯一**交回裸 `body`（不带第二段）的端点是
+  `PUT /v1/users/{user_id}/departments`。五种形状逐档实测于真 `create_app()`，判据
+  `docs/progress/tools/stub-verdicts/backend_shapes.py`。
+- **按裸字段名建键表不是「宽松一点」，是死键**，且它的坏法是静默的：`features/kb/KbForm.vue` 的
+  `applyProblems` 与 `features/auth/LoginPage.vue` 的 `fieldError` 都曾按裸名查，于是那两段
+  「服务端拒绝」提示在**生产上永不出现**——而在 DEV 也不出现，因为替身当时同样写裸名。
+  **两侧一起错的键表不会自己报警**，这是这类洞能长期在场的机制（沿革与读数是 格 50 §3）。
+  钉住它的是 `tests/test_frontend_stub_verdicts.py::test_every_problem_field_carries_a_loc_prefix`
+  与 `::test_the_problem_key_tables_use_the_names_the_backend_returns`（后者把视图按三种形状分开点名：
+  字面键表 / 分组累加器 / 直读列表不按键）。
+- **`field` 与 `reason` 是一格方向相反**：前者必须逐字对齐（它是**被按键查的**），后者谁分支谁就是在
+  照替身自造的值写生产代码（替身查询档是自造短码、体档是手抄的 pydantic 整句，页面不许按它分支）。
+  所以那枚闸**一格 `reason` 都不拍**——拍它等于给一条刻意不同形的口径立闸（同规矩 10：两件事不许顶替）。
+- **本闸落成三份**：用例 `tests/test_frontend_stub_verdicts.py`、读侧 `tests/stub_verdict_support.py`、
+  判定与驱动 `tests/stub_verdict_shape.py`。拆的理由是本仓 800 行上限（逐份行数在
+  `docs/progress/p8-round3.md` 格 50 §12），而**拆的连带按 格 23 那一课办**：那两份不带 `test_`
+  前缀的件同批加进本片 `paths:`，否则「拆出去的那一份从此无闸」在这里重演一次——而「无闸」与
+  「扫过且干净」在文本层逐字同形。
+- **要把这类「后端声明了什么」拍成闸，真值取 openapi 而不是 `src/` 的模块符号**（数字那一族相反，
+  格 46 读的是模块符号）。理由：字段序、必填、可空性这些**就在投影上**，从模块对象读要自己重推一遍
+  pydantic 规则，而推错的那一半静默少拍。**读 openapi 必踩三枚坑，写歪任一枚都不会红**：
+  ① `Query(gt=0)` 序列化成 `exclusiveMinimum: 0` 而不是 `minimum: 1`（只读 `minimum` 会把游标那几档
+  的下界全读成「没有下界」）；② int64 上界在 `components.schemas` 里是**浮点** `9.223372036854776e+18`
+  （= `BIGINT_SIGNED_MAX + 1`）而 `parameters[]` 那侧是精确整数——所以**体那一族不拍上界**，
+  拍它等于把「比后端严一格」写成断言；③ 可选标量藏成 `anyOf[{…}, {type: null}]`，
+  直接判 `schema["type"] == "integer"` 会把每一枚可空参数与可空体字段筛掉（恰好是游标与 `description`
+  那一族）。读者自身由 `test_the_openapi_reader_sees_the_three_traps_it_claims` 钉住。
+- **投影读不出的两档要另找量具**：pydantic 的 `strict`（`principal_id` 拒布尔与数字串）与 `pattern`
+  的服务层那半边在 JSON Schema 上无痕，只能由那两枚**手工件**跑真请求覆盖——而它们不在 `make test`
+  也不在 CI（在册，见 `docs/handoff/2026-12-22-在册未收口项.md`「替身与后端的判定形状差」第 4 项）。

@@ -103,12 +103,22 @@ function validate(): boolean {
   return fieldErrors.name === null && fieldErrors.slug === null && fieldErrors.description === null;
 }
 
-/** 把后端 422 的 `problems` 摊进字段。注意后端**不回显提交值**，所以只能按 field 定位。 */
+/**
+ * 把后端 422 的 `problems` 摊进字段。注意后端**不回显提交值**，所以只能按 field 定位。
+ *
+ * **键是 loc 全名而不是裸字段名**：`core/errors.py` 的 `_validation_error` 写的是
+ * `".".join(err["loc"])`，体那一档的 loc 首段是 `body`，所以后端交回的是 `body.name`。
+ * 裸名在这张表里不是「宽松一点」而是**死键**——2026-12-24 本格实测到这张表原先正是死的：
+ * 替身与真服务端都交 `body.name`，表里写 `name`，于是下面那段「服务端拒绝（…）」
+ * 在生产上永远不出现，而 DEV 全绿（替身当时也写裸名，两侧一起绿）。判据
+ * `docs/progress/tools/stub-verdicts/backend_shapes.py`，钉住它的闸是
+ * `tests/test_frontend_stub_verdicts.py`（它同时扫 `dev/` 与这里的键表）。
+ */
 function applyProblems(error: ApiError): void {
   const known: Record<string, keyof typeof fieldErrors> = {
-    name: 'name',
-    slug: 'slug',
-    description: 'description',
+    'body.name': 'name',
+    'body.slug': 'slug',
+    'body.description': 'description',
   };
   for (const problem of error.problems) {
     const slot = known[problem.field];

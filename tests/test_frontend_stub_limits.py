@@ -20,20 +20,27 @@
    已经具名的副本，恰好漏掉最容易漂的那几处。
 4. **后端自照**：出现 `page_size` 的 api 模块集合等于登记表，且每一处仍是
    `Query(ge=1, le=<具名常量>)`。判的是「后端有没有改成夹取」与「上界有没有被写成裸数」。
-5. **夹取分支登记**：哪些替身分支还在夹取 `page_size` 是一张带理由的表，只能被显式改小。
+5. **夹取分支登记**：替身里还有谁把 `page_size` 夹进区间，逐枚点名并带理由。**这张表今天
+   是空的**（2026-12-24 格 50 把余下四支翻成 422 之后），于是判据五从「只能被显式改小」升级成
+   「改大要重新裁决」——新写一支夹取当场红。空表不等于这一族消失：机制与红话一字未动，
+   两侧牙齿各由一发用例钉着（未登记的夹取响、登记了而盘上没有也响）。
 
-两枚 64 各有独立来源（`db/models/audit.py` 的列宽与 `services/agent/context.py` 的关联串上界），
-登记表因此是两行而不是「一枚 64 复用两次」：列宽一改只该断它自己那一行。同理四枚 api 模块
-各自声明的 100/500 是**四个来源**——同名同值一旦分家，只有对应那行会红。
+**同值的数一律按源分行，不按值合并**：登记表里现有四枚 64（`db/models/audit.py` 的动作列宽、
+`services/agent/context.py` 的关联串上界、`db/models/identity.py` 的租户标识列宽与用户名列宽），
+它们同值而四个来源，合并成「一枚 64 复用四次」会让任一处改动只断四分之一的行。同理四枚 api
+模块各自声明的 100/500 是**四个来源**——同名同值一旦分家，只有对应那行会红。
 
 刻意不做与射程边界（登记而不是修）：
 
-- **不判「替身该不该夹取 `page_size`」**。真后端八处全是越界 422 不夹取，替身四支夹取、
-  一支（审计）回 422——这个不同形是 `rules/web.md` 那格的在册事实。判据五把「哪几支还夹取」
-  钉成登记表，于是它只能被显式改表改掉（新写一支夹取 = 当场红）；把四支翻成 422 是行为改动，
-  属另一格。
+- **「替身该不该夹取」本闸至今不裁，但那个问题已不在场**：2026-12-24 格 50 把余下四支
+  （知识库列表 / 文档列表 / 名册两支 / 问答历史两支）翻成 422，替身与后端在「越界就拒」上同形了，
+  判据五的表因此清空。留下的裁决是**方向**上的：真后端八处全是 `Query(ge=1, le=…)`（判据四），
+  替身现在也是，所以这一格不再是一枚「在册不同形」，而是一枚「钉成零」的不变量。
 - 判据读**源码文本**，不执行替身也不起页面。证的是「写出来的数字等于后端」，
-  不证「那些分支真能被走到」——后者要在 JS 侧跑起来，本轮仍未接 vitest。
+  不证「那些分支真能被走到」。后半边从 2026-12-24 起有一份**手工档**在跑真缝——
+  `docs/progress/tools/stub-verdicts/stub_verdicts.mjs`（node，不在 `make test` 里，本轮未接
+  vitest）与 `backend_shapes.py`（后端那一侧的判定读数）——所以「零载体」这句要收窄成
+  「**没有常载体闸**」：那两枚量具坏了不会有人被通知，读数要靠人跑一遍抄进台账。
 - 判据三与判据五只扫 `.ts`。`.vue` 的 `<script>` 与模板混排，而模板里的 `//` 会出现在 URL 中，
   按行剥注释会连整行吃掉；页面那六枚抄件由判据一/二管，裸数字那一格留给收口档 1 时一并处理。
 - `UPLOAD_MAX_BYTES` 行的真值是 **`Settings` 的字段默认**，不是运维实际配的那个数：替身在
@@ -60,9 +67,12 @@ from kb.api import documents as documents_api
 from kb.api import knowledge_bases as kb_api
 from kb.api import qa_sessions as qa_api
 from kb.api import roster as roster_api
+from kb.core import credentials
 from kb.core.config import Settings
+from kb.db.models import acl as acl_model
 from kb.db.models import audit as audit_model
 from kb.db.models import content as content_model
+from kb.db.models import identity as identity_model
 from kb.services.agent import context as agent_context
 from kb.services.agent.tools import kb_search
 
@@ -163,61 +173,225 @@ class _Row:
 
 
 #: 登记表。`DOC_PAGE_SIZE_DEFAULT` / `KB_PAGE_SIZE_*` / `ROSTER_PAGE_SIZE_*` / `QA_PAGE_SIZE_*` /
-#: `KB_NAME_MAX` 是本格把**树上已有的裸字面量**提出来才存在的名字——判据三逼出它们，
+#: `KB_NAME_MAX` 是格 46 把**树上已有的裸字面量**提出来才存在的名字——判据三逼出它们，
 #: 判据一随即把「名册那支抄成 50/200」这一发现读出来（见台账 格 46 §2）。
+#:
+#: **键里的路径是承重的**：格 50 把查询串的整数区间抽进 `dev/queryParams.ts`（那张表还要一道
+#: 「谁用哪个区间」的对拍，见那份文件的模块头），审计的应答与它的两枚串上界一起搬进
+#: `dev/auditResponses.ts`（撞 800 行上限）。路径写歪时判据二会红在「登记表里有、盘上没有」，
+#: 而不是让判据一安静地少拍一枚。
 _ROWS: Final[tuple[_Row, ...]] = (
     # --- 档 2：替身层。这些数字的唯一用途是让替身不比后端宽松。
     _Row("dev/fixtures.ts", "UPLOAD_MAX_BYTES", "stub", "eq", _SettingsField("upload_max_bytes")),
-    _Row("dev/fixtures.ts", "DOCUMENTS_PAGE_SIZE_DEFAULT", "stub", "eq",
-         _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_DEFAULT")),
-    _Row("dev/fixtures.ts", "DOCUMENTS_PAGE_SIZE_MAX", "stub", "eq",
-         _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_MAX")),
-    _Row("dev/fixtures.ts", "KB_PAGE_SIZE_DEFAULT", "stub", "eq",
-         _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_DEFAULT")),
-    _Row("dev/fixtures.ts", "KB_PAGE_SIZE_MAX", "stub", "eq",
-         _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX")),
-    _Row("dev/fixtures.ts", "ROSTER_PAGE_SIZE_DEFAULT", "stub", "eq",
-         _Coord(roster_api, "api/roster", "_PAGE_SIZE_DEFAULT")),
-    _Row("dev/fixtures.ts", "ROSTER_PAGE_SIZE_MAX", "stub", "eq",
-         _Coord(roster_api, "api/roster", "_PAGE_SIZE_MAX")),
-    _Row("dev/fixtures.ts", "QA_PAGE_SIZE_DEFAULT", "stub", "eq",
-         _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_DEFAULT")),
-    _Row("dev/fixtures.ts", "QA_PAGE_SIZE_MAX", "stub", "eq",
-         _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_MAX")),
-    _Row("dev/fixtures.ts", "AUDIT_PAGE_SIZE_DEFAULT", "stub", "eq",
-         _Coord(audit_api, "api/audit", "_PAGE_SIZE_DEFAULT")),
-    _Row("dev/fixtures.ts", "AUDIT_PAGE_SIZE_MAX", "stub", "eq",
-         _Coord(audit_api, "api/audit", "_PAGE_SIZE_MAX")),
-    _Row("dev/fixtures.ts", "AUDIT_FILTER_MAX", "stub", "eq",
-         _Coord(audit_model, "db/models/audit", "ACTION_MAX_LENGTH")),
-    _Row("dev/fixtures.ts", "AUDIT_REQUEST_ID_MAX", "stub", "eq",
-         _Coord(agent_context, "services/agent/context", "REQUEST_ID_MAX_CHARS")),
-    _Row("dev/fixtures.ts", "KB_SLUG_MAX", "stub", "eq",
-         _Coord(content_model, "db/models/content", "KB_SLUG_MAX_LENGTH")),
-    _Row("dev/fixtures.ts", "KB_NAME_MAX", "stub", "eq",
-         _Coord(content_model, "db/models/content", "KB_NAME_MAX_LENGTH")),
-    _Row("dev/streamFixtures.ts", "QUESTION_MAX_CHARS", "stub", "eq",
-         _Coord(kb_search, "services/agent/tools/kb_search", "MAX_QUERY_CHARS")),
+    _Row(
+        "dev/fixtures.ts",
+        "KB_DESCRIPTION_MAX",
+        "stub",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_DESCRIPTION_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/fixtures.ts",
+        "KB_SLUG_MAX",
+        "stub",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_SLUG_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/fixtures.ts",
+        "KB_NAME_MAX",
+        "stub",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_NAME_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "DOCUMENTS_PAGE_SIZE_DEFAULT",
+        "stub",
+        "eq",
+        _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "DOCUMENTS_PAGE_SIZE_MAX",
+        "stub",
+        "eq",
+        _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "KB_PAGE_SIZE_DEFAULT",
+        "stub",
+        "eq",
+        _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "KB_PAGE_SIZE_MAX",
+        "stub",
+        "eq",
+        _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "ROSTER_PAGE_SIZE_DEFAULT",
+        "stub",
+        "eq",
+        _Coord(roster_api, "api/roster", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "ROSTER_PAGE_SIZE_MAX",
+        "stub",
+        "eq",
+        _Coord(roster_api, "api/roster", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "QA_PAGE_SIZE_DEFAULT",
+        "stub",
+        "eq",
+        _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "QA_PAGE_SIZE_MAX",
+        "stub",
+        "eq",
+        _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "AUDIT_PAGE_SIZE_DEFAULT",
+        "stub",
+        "eq",
+        _Coord(audit_api, "api/audit", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "dev/queryParams.ts",
+        "AUDIT_PAGE_SIZE_MAX",
+        "stub",
+        "eq",
+        _Coord(audit_api, "api/audit", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "dev/auditResponses.ts",
+        "AUDIT_FILTER_MAX",
+        "stub",
+        "eq",
+        _Coord(audit_model, "db/models/audit", "ACTION_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/auditResponses.ts",
+        "AUDIT_REQUEST_ID_MAX",
+        "stub",
+        "eq",
+        _Coord(agent_context, "services/agent/context", "REQUEST_ID_MAX_CHARS"),
+    ),
+    _Row(
+        "dev/streamFixtures.ts",
+        "QUESTION_MAX_CHARS",
+        "stub",
+        "eq",
+        _Coord(kb_search, "services/agent/tools/kb_search", "MAX_QUERY_CHARS"),
+    ),
+    # 登录三格（2026-12-24 格 50 给替身补上形状判定才存在的名字）。两枚 64 **同值不同源**：
+    # 一个是 `tenant.slug` 的列宽、一个是 `user.username` 的列宽，分家时只该断自己那一行。
+    _Row(
+        "dev/fixtures.ts",
+        "LOGIN_TENANT_MAX",
+        "stub",
+        "eq",
+        _Coord(identity_model, "db/models/identity", "TENANT_SLUG_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/fixtures.ts",
+        "LOGIN_USERNAME_MAX",
+        "stub",
+        "eq",
+        _Coord(identity_model, "db/models/identity", "USERNAME_MAX_LENGTH"),
+    ),
+    _Row(
+        "dev/fixtures.ts",
+        "LOGIN_PASSWORD_MAX",
+        "stub",
+        "eq",
+        _Coord(credentials, "core/credentials", "PASSWORD_MAX_CHARS"),
+    ),
+    # 授权理由（2026-12-24 格 50 给替身补上 `reason` 的长度判定才存在的名字）。它与上面两枚 64
+    # 一样是「同值不同源」：本仓另有 255 的 UA 列宽与口令哈希列宽，都不与这枚共用。
+    _Row(
+        "dev/fixtures.ts",
+        "GRANT_REASON_MAX",
+        "stub",
+        "eq",
+        _Coord(acl_model, "db/models/acl", "GRANT_REASON_MAX_LENGTH"),
+    ),
     # --- 档 3：`api/` 的默认请求量。等号成立只是惯性；判 `eq` 是为了让它不许长成第二份约束。
-    _Row("api/audit.ts", "AUDIT_PAGE_SIZE", "request", "eq",
-         _Coord(audit_api, "api/audit", "_PAGE_SIZE_DEFAULT")),
-    _Row("api/qaSessions.ts", "QA_PAGE_SIZE", "request", "eq",
-         _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_DEFAULT")),
-    _Row("api/roster.ts", "ROSTER_DROPDOWN_PAGE_SIZE", "request", "le",
-         _Coord(roster_api, "api/roster", "_PAGE_SIZE_MAX")),
+    _Row(
+        "api/audit.ts",
+        "AUDIT_PAGE_SIZE",
+        "request",
+        "eq",
+        _Coord(audit_api, "api/audit", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "api/qaSessions.ts",
+        "QA_PAGE_SIZE",
+        "request",
+        "eq",
+        _Coord(qa_api, "api/qa_sessions", "_PAGE_SIZE_DEFAULT"),
+    ),
+    _Row(
+        "api/roster.ts",
+        "ROSTER_DROPDOWN_PAGE_SIZE",
+        "request",
+        "le",
+        _Coord(roster_api, "api/roster", "_PAGE_SIZE_MAX"),
+    ),
     # --- 档 1：生产页面。「该不该抄」仍是在册口径，本闸只让它不许静默变旧。
-    _Row("features/kb/KbForm.vue", "NAME_MAX", "page", "eq",
-         _Coord(content_model, "db/models/content", "KB_NAME_MAX_LENGTH")),
-    _Row("features/kb/KbForm.vue", "DESCRIPTION_MAX", "page", "eq",
-         _Coord(content_model, "db/models/content", "KB_DESCRIPTION_MAX_LENGTH")),
-    _Row("features/kb/KbForm.vue", "SLUG_MAX", "page", "eq",
-         _Coord(content_model, "db/models/content", "KB_SLUG_MAX_LENGTH")),
-    _Row("features/chat/KbPicker.vue", "PAGE_SIZE", "page", "le",
-         _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX")),
-    _Row("features/kb/useKbList.ts", "KB_PAGE_SIZE", "page", "le",
-         _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX")),
-    _Row("features/documents/useDocList.ts", "DOC_PAGE_SIZE", "page", "le",
-         _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_MAX")),
+    _Row(
+        "features/kb/KbForm.vue",
+        "NAME_MAX",
+        "page",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_NAME_MAX_LENGTH"),
+    ),
+    _Row(
+        "features/kb/KbForm.vue",
+        "DESCRIPTION_MAX",
+        "page",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_DESCRIPTION_MAX_LENGTH"),
+    ),
+    _Row(
+        "features/kb/KbForm.vue",
+        "SLUG_MAX",
+        "page",
+        "eq",
+        _Coord(content_model, "db/models/content", "KB_SLUG_MAX_LENGTH"),
+    ),
+    _Row(
+        "features/chat/KbPicker.vue",
+        "PAGE_SIZE",
+        "page",
+        "le",
+        _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "features/kb/useKbList.ts",
+        "KB_PAGE_SIZE",
+        "page",
+        "le",
+        _Coord(kb_api, "api/knowledge_bases", "_PAGE_SIZE_MAX"),
+    ),
+    _Row(
+        "features/documents/useDocList.ts",
+        "DOC_PAGE_SIZE",
+        "page",
+        "le",
+        _Coord(documents_api, "api/documents", "DOCUMENTS_PAGE_SIZE_MAX"),
+    ),
 )
 
 #: 命中词根而**后端没有对应坐标**的那些枚。每枚必须给理由；理由空着也算红。
@@ -232,14 +406,15 @@ _EXEMPT: Final[Mapping[tuple[str, str], str]] = {
     ): "轮询轮数是界面侧的时间预算，作业侧没有任何同名上界（超时不住在这一枚上）",
 }
 
-#: 判据五的登记表：**哪些替身分支还在夹取 `page_size`**。只能被显式改小——
-#: 把某支翻成 422 时同批删一行，新写一支夹取则当场红。
-_CLAMPS: Final[Mapping[str, str]] = {
-    "listKbs": "在册未收口：与后端不同形（后端越界 422 不夹取），翻向属另一格",
-    "listDocs": "在册未收口：同上，且这一支兼着文档列表的默认请求量",
-    "respondRoster": "在册未收口：同上，用户与部门两支读端共用这一处夹取",
-    "respondQaHistory": "在册未收口：同上，会话与消息两支共用",
-}
+#: 判据五的登记表：**哪些替身分支还在夹取 `page_size`**。2026-12-24 格 50 起**是空表**——
+#: 原先那四行（`listKbs` / `listDocs` / `respondRoster` / `respondQaHistory`）各代表一支比后端
+#: 宽松的 handler，那一格全部翻成 422，同批删行（红话与机制见下面 `test_*_clamping_*` 两发）。
+#:
+#: **这张表只许被显式改大，且改大是一次裁决而不是登记**：真后端八处 `page_size` 全是
+#: `Query(ge=1, le=…)`（判据四自己钉着），所以新长出的每一支夹取都是「替身演成后端不会给的结果」。
+#: 加一行必须同时带理由、同批改 `docs/handoff/` 那一枚与台账，否则这一格的不变量就悄悄回到了
+#: 格 46 的状态（那时它是「登记不等于放宽」的在册不同形，今天它是零）。
+_CLAMPS: Final[Mapping[str, str]] = {}
 
 #: 后端出现 `page_size` 的模块集合（双向对拍）。
 _API_MODULES: Final[frozenset[str]] = frozenset(
@@ -249,8 +424,14 @@ _API_MODULES: Final[frozenset[str]] = frozenset(
 #: 防「现量本身坏掉」：下限 + 点名。加抄件不会红在这里（该红在判据二），
 #: 而 glob 或正则坏掉一定会红。
 _CANDIDATE_FLOOR: Final[int] = 20
+#: 三枚点名各钉一份**替身目录里的文件**：格 50 之后抄件散在 `fixtures.ts` / `queryParams.ts` /
+#: `auditResponses.ts` 三份里，只点 `fixtures.ts` 会让另外两份「扫不扫得到」变成静默事实。
 _MUST_READ: Final[frozenset[str]] = frozenset(
-    {"dev/fixtures.ts::AUDIT_PAGE_SIZE_MAX", "dev/fixtures.ts::UPLOAD_MAX_BYTES"}
+    {
+        "dev/fixtures.ts::UPLOAD_MAX_BYTES",
+        "dev/queryParams.ts::AUDIT_PAGE_SIZE_MAX",
+        "dev/auditResponses.ts::AUDIT_FILTER_MAX",
+    }
 )
 
 _CONST_RE = re.compile(
@@ -277,10 +458,11 @@ def _strip_comments_and_strings(text: str) -> str:
     """剥注释、把字符串与模板串内容清空但**保留引号与换行**。
 
     与 `tests/test_frontend_stub_values.py` 的读法**相反**，且是有意的：本格判的是「代码里
-    出现一个裸数字」，而 `rules/web.md` 那格的正身与 `dev/fixtures.ts` 的文件头注里都抄着
-    `Math.max(1, Math.min(size, 500))` 这样的**被引文的坏例子**——不剥注释会把「解释这里为什么
-    不该夹取」的那段话数成第二处夹取。代价按族登记：注释里留一枚裸数字不再被这一族抓到，
-    那是死文本而不是漏洞。
+    出现一个裸数字」，而解释「为什么不许夹取」的散文里就带着那个坏例子本身——
+    `dev/queryShape.ts` 与 `dev/auditResponses.ts` 的头注各引了一枚 `Math.max(1, Math.min(…))`。
+    不剥注释，判据三会把两段说明数成两处待修的夹取，判据五更会直接说「替身里还有两支在夹取」
+    ——**2026-12-24 格 50 之后这张表是空的，所以这一剥从「少几行红话」变成了承重件**。
+    代价按族登记：注释里留一枚裸数字不再被这一族抓到，那是死文本而不是漏洞。
     """
     out: list[str] = []
     index = 0
@@ -333,8 +515,11 @@ def _eval_number(text: str) -> int:
 def _front_sources() -> dict[str, str]:
     """`frontend/src` 下全部 `.ts` 与 `.vue`，键是相对路径。不在场就是红，不是 skip。"""
     files = sorted(_FRONTEND_SRC.rglob("*.ts")) + sorted(_FRONTEND_SRC.rglob("*.vue"))
-    sources = {path.relative_to(_FRONTEND_SRC).as_posix(): path.read_text(encoding="utf-8")
-               for path in files if path.is_file()}
+    sources = {
+        path.relative_to(_FRONTEND_SRC).as_posix(): path.read_text(encoding="utf-8")
+        for path in files
+        if path.is_file()
+    }
     if not sources:
         pytest.fail(f"frontend/src 下一枚源文件都没读到：{_FRONTEND_SRC}（本闸不 skip）")
     return sources
@@ -555,7 +740,14 @@ def test_the_backend_still_rejects_rather_than_clamps() -> None:
 
 
 def test_the_clamping_stub_branches_are_the_registered_ones() -> None:
-    """判据五：还在夹取的替身分支恰好是登记表那几支。"""
+    """判据五：真树上夹取 `page_size` 的分支**一枚都不许有**（登记表今天是空的）。
+
+    这一发从 2026-12-24 格 50 起读的是「零」而不是「恰好那四支」：替身越界回 422 与后端同形，
+    是这一格交付的不变量。它只判**形状**（`Math.max(1, Math.min(`）——某支 handler 自拼一套
+    别的写法（`if (size > MAX) size = MAX`）落在这道闸外，那是读源码文本这一族的共同天花板，
+    点名在模块头与 `rules/web-04.md`；那种坏法目前由
+    `docs/progress/tools/stub-verdicts/stub_verdicts.mjs` 真跑缝兜住（手工档，不在 `make test`）。
+    """
     assert _of_kind("shape") == []
 
 
@@ -580,6 +772,8 @@ def test_the_scan_actually_reads_the_frontend() -> None:
     assert len(candidates) >= _CANDIDATE_FLOOR
     assert {rel for rel, _ in candidates} >= {
         "dev/fixtures.ts",
+        "dev/queryParams.ts",
+        "dev/auditResponses.ts",
         "dev/streamFixtures.ts",
         "api/audit.ts",
         "features/kb/KbForm.vue",
@@ -604,7 +798,7 @@ def test_a_roster_page_size_written_as_the_discovered_drift_is_caught() -> None:
     且只红在两行（默认与上界各自一行）。
     """
     drifted = _mutated(
-        "dev/fixtures.ts",
+        "dev/queryParams.ts",
         "const ROSTER_PAGE_SIZE_DEFAULT = 100;",
         "const ROSTER_PAGE_SIZE_DEFAULT = 50;",
     )
@@ -617,10 +811,13 @@ def test_a_roster_page_size_written_as_the_discovered_drift_is_caught() -> None:
 def test_a_stub_limit_raised_past_the_backend_is_caught() -> None:
     """上界抬高（替身比后端宽松）与压低（替身比后端严）两个方向都要红。"""
     up = _mutated(
-        "dev/fixtures.ts", "const AUDIT_PAGE_SIZE_MAX = 500;", "const AUDIT_PAGE_SIZE_MAX = 900;"
+        "dev/queryParams.ts",
+        "const AUDIT_PAGE_SIZE_MAX = 500;",
+        "const AUDIT_PAGE_SIZE_MAX = 900;",
     )
     assert [row for kind, row in _problems(up) if kind == "value"] == [
-        "frontend/src/dev/fixtures.ts::AUDIT_PAGE_SIZE_MAX（真值 api/audit._PAGE_SIZE_MAX = 500）"
+        "frontend/src/dev/queryParams.ts::AUDIT_PAGE_SIZE_MAX"
+        "（真值 api/audit._PAGE_SIZE_MAX = 500）"
         " 抄的是 900，后端是 500——替身与真服务端不匹配"
     ]
     down = _mutated("dev/fixtures.ts", "const KB_SLUG_MAX = 128;", "const KB_SLUG_MAX = 64;")
@@ -654,7 +851,7 @@ def test_a_new_copied_number_without_a_row_is_caught() -> None:
 def test_a_renamed_copied_number_is_caught_not_forgotten() -> None:
     """改名 = 登记表那一行悬空 + 新名字未登记，两向都要响。"""
     mutated = _mutated(
-        "dev/fixtures.ts", "const AUDIT_FILTER_MAX = 64;", "const AUDIT_ACTION_MAX = 64;"
+        "dev/auditResponses.ts", "const AUDIT_FILTER_MAX = 64;", "const AUDIT_ACTION_MAX = 64;"
     )
     problems = [row for kind, row in _problems(mutated) if kind == "membership"]
     assert any("登记表里有、盘上没有" in row for row in problems)
@@ -670,51 +867,69 @@ def test_a_stale_exemption_is_caught() -> None:
     assert any("已经不存在的上限" in row and "MAX_PAGES" in row for row in problems)
 
 
+#: 判据三与判据五在格 50 之后**没有真树载体了**：全目录零夹取，所以这两发改用合成源。
+#: 合成不是偷懒——「树上再也找不到一处夹取可以翻」正是这两道要保住的状态本身（判据五的空表
+#: 由 `test_the_clamping_stub_branches_are_the_registered_ones` 直接钉）。红话仍走同一个
+#: `_bare_problems` / `_clamp_functions`，因此判据串与真树共用一套正则。
+_CLAMP_NAMED = "function listX(q: Query) {\n  const size = Math.max(1, Math.min(raw, PAGE_MAX));\n"
+_CLAMP_BARE = "function listX(q: Query) {\n  const size = Math.max(1, Math.min(raw, 20));\n"
+
+
 def test_a_bare_number_at_a_clamp_site_is_caught() -> None:
     """判据三的正反对照：具名常量不红，换回裸数字就红，且报出所在函数。"""
-    named = _source_of("dev/fixtures.ts")
-    assert _bare_problems("dev/fixtures.ts", _strip(named)) == []
-    anchor = "DOCUMENTS_PAGE_SIZE_DEFAULT), DOCUMENTS_PAGE_SIZE_MAX)"
-    if anchor not in named:
-        pytest.fail("变异锚点串变了，本发要同批改")
-    problems = _bare_problems("dev/fixtures.ts", _strip(named.replace(anchor, "20), 100)", 1)))
-    assert [kind for kind, _ in problems] == ["bare", "bare"]
-    caught = {m.group(1) for _, row in problems if (m := re.search(r"裸数字 (\d+)", row))}
-    assert len(caught) == 2 and caught == {"20", "100"}
+    assert _bare_problems("dev/synthetic.ts", _CLAMP_NAMED) == []
+    problems = _bare_problems("dev/synthetic.ts", _CLAMP_BARE)
+    assert [kind for kind, _ in problems] == ["bare"]
+    assert problems[0][1] == (
+        "frontend/src/dev/synthetic.ts 的 listX 在夹取表达式里写了裸数字 20"
+        "——上限必须是登记表里的具名常量"
+    )
 
 
 def test_a_bare_number_at_a_length_site_is_caught() -> None:
-    """长度判定那一支同族：`name.length > 200` 必须在登记表里有个名字。"""
-    mutated = _mutated("dev/fixtures.ts", "name.length > KB_NAME_MAX", "name.length > 200")
-    problems = _bare_problems("dev/fixtures.ts", _strip(mutated["dev/fixtures.ts"]))
+    """长度判定那一支同族：`.length` 与上界比的那一格必须在登记表里有个名字。
+
+    **锚点在 2026-12-24 格 50 换过一次**：原来打的是 `dev/fixtures.ts` 的 `createKb`
+    （`name.length > KB_NAME_MAX`），而那一格随体的逐字段判定一起抽进了 `dev/bodyShape.ts`，
+    抽件里写的是 `value.length > spec.max`——**具名，因此本发结构性打不到它**。换到
+    `dev/auditResponses.ts` 里仍按真名比的那一格，判据与消息形状一字未改。
+    """
+    mutated = _mutated(
+        "dev/auditResponses.ts",
+        "requestId.length > AUDIT_REQUEST_ID_MAX",
+        "requestId.length > 64",
+    )
+    problems = _bare_problems("dev/auditResponses.ts", _strip(mutated["dev/auditResponses.ts"]))
     assert [row for _, row in problems] == [
-        "frontend/src/dev/fixtures.ts 的 createKb 拿 .length 与裸数字 200 比"
+        "frontend/src/dev/auditResponses.ts 的 respondAudit 拿 .length 与裸数字 64 比"
         "——上界必须是登记表里的具名常量"
     ]
 
 
 def test_a_new_clamping_handler_is_caught() -> None:
-    """替身多写一支夹取而不进登记表 → 判据五红，而不是悄悄比后端宽松。"""
-    mutated = _mutated(
-        "dev/fixtures.ts",
-        "function respondMisc(",
-        "function respondMcpPaged() {\n"
-        "  const size = Math.max(1, Math.min("
-        "num(raw, AUDIT_PAGE_SIZE_MAX), AUDIT_PAGE_SIZE_MAX));\n"
-        "  return size;\n"
-        "}\n"
-        "function respondMisc(",
-    )
+    """替身多写一支夹取而不进登记表 → 判据五红，而不是悄悄比后端宽松。
+
+    载体是**合成文件**而不是真树：登记表空了以后，「往某支已有 handler 里塞夹取」这一发
+    需要一处真存在的函数头当锚，而那锚本身就是本发要证否的东西。合成串走同一个
+    `_clamp_functions`，所以它测的是判据而不是树。
+    """
+    mutated = {**_front_sources(), "dev/syntheticList.ts": _CLAMP_NAMED}
     assert any(
-        "respondMcpPaged" in row and kind == "shape" for kind, row in _problems(mutated)
+        "listX" in row and kind == "shape" and "未登记的夹取分支" in row
+        for kind, row in _problems(mutated)
     )
 
 
-def test_a_flipped_clamp_must_take_its_registry_row_with_it() -> None:
-    """把登记表里那支翻成 422 而不改表 → 红在「盘上读不到」。这是这张表能被安全改小的证明。"""
-    shrunk = {name: reason for name, reason in _CLAMPS.items() if name != "respondQaHistory"}
+def test_a_registry_row_that_stops_clamping_is_caught() -> None:
+    """反方向也要响：登记表说某支还在夹取而盘上没有 → 红在「那支已翻向，同批改表」。
+
+    格 50 之前这一发靠从真表里删一行来造出「登记了而盘上没有」，今天真表是空的，
+    所以只能把一行**假登记**交进去。两侧各一发才叫这张表「只能被显式改」而不是「已失效」。
+    """
+    assert _CLAMPS == {}
     assert any(
-        kind == "shape" and "respondQaHistory" in row for kind, row in _problems(clamps=shrunk)
+        kind == "shape" and "listX" in row
+        for kind, row in _problems(clamps={"listX": "假登记：这一支其实回 422"})
     )
 
 
@@ -739,10 +954,6 @@ def test_an_unbalanced_clamp_does_not_pass_as_clean() -> None:
     """截断的夹取表达式不许被读成「里面没有裸数字」。"""
     with pytest.raises(_ShapeError, match="括号配不上"):
         _bare_problems("dev/x.ts", "function f() {\n  const n = Math.max(1, Math.min(size, 500;\n")
-
-
-def _source_of(rel: str) -> str:
-    return _front_sources()[rel]
 
 
 def _strip(text: str) -> str:

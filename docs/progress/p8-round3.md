@@ -8971,3 +8971,369 @@ done | sort -t' ' -k3 -n | tail -1
 判据 `git diff -U0 -- docs/progress/p8-round3.md CLAUDE.md README.md .claude/rules docs/handoff | grep '^+'`
 分三条 `grep -Ec` 跑。**本句刻意不重举那串字面量**：为说明「它被排除」而把它写出来，会让判据抓到
 它自己要排除的东西——那是规矩 25 末段点名的另一族固定假阳性的成因。
+
+## 格 50 · 把 `problems[].field` 的 **loc 前缀**立成对拍事实，而第一红不在替身：两枚界面键表是「两侧一起错」的死键（2026-12-24，主语是 `docs/handoff/2026-12-22-在册未收口项.md`「替身与后端的判定形状差：夹取那一族与少一道判定那一格」第 2 项；**原登格 49，与 PR #20 撞号已改**，机制在 §14）
+
+树锚：本分支 `test/p8r3-stub-verdict-parity` 头 `8e29989`（格 46 的改号笔）**+ 本格全部未提交改动**——
+下面每条读数都跑在这棵含改动的树上（规矩 24 同族那条）。基分支仍是 #14 那条
+（`feat/p8r3-auth-password-policy`），叠枝的理由逐字同 格 46 抬头，不再重述。
+
+### §1 本格拍的是上一格自己点名「结构上看不到」的那一族
+
+`tests/test_frontend_stub_limits.py`（格 46）的 §7 写了两格它抓不到的东西：**「少一道判定」**
+（登记表按 `(文件, 常量名)` 对拍，**表里没有的东西不会红**）与**「谁用哪个区间」漂了**。
+那一格留的话是「要抓得改判『替身演了后端哪几道 422』，那是按**端点 × 判定**的另一根轴」——
+本格就是那根轴，不是把那枚闸加宽。**格 46 一字未改判据**：它今天仍只管数字，本格只管形状。
+
+### §2 立闸前先跑廉价探针，而量出来的「差额」是形状单一，不是数量小
+
+授权那一刀的原文是「先跑一枚廉价探针把射程钉死……**差额小就按上头这一刀立闸，差额大就再收窄到
+『空串 vs 省略』那一族**」。探针量 `problemEntry` 的第一实参，跑在**本格改动前**那棵树的两份替身件上
+（现量 `git show HEAD:frontend/src/dev/fixtures.ts | grep -c "problemEntry("` → **13**）：逐枚读下来是
+**11 枚裸字段名 + 2 枚 `'body'`，零枚带坐标前缀**。所以「差额小」在这里**不成立**——13/13 全要动。
+成立的是另一件：**形状只有一个**（全部是「少写坐标段」，没有一枚是前缀写错、也没有一枚是该裸写而
+加了前缀）。一刀收得住，故按原案立闸而不收窄。那句判据要按它实际的量写：**收得住的原因是同形，
+不是少数**——把「探针差额小」抄进台账会是句假话。
+
+### §3 第一红不在替身，在两枚**界面**键表：两侧一起错的键表不会自己报警
+
+`core/errors.py` 的 `_validation_error` 写的是 `".".join(err["loc"])`，所以后端交回的 `field` 是
+**loc 串**（`body.name` / `query.page_size` / `path.request_id`），而两枚视图按**裸字段名**建键查它：
+
+- `features/kb/KbForm.vue` 的 `applyProblems`（键表 `name` / `slug` / `description`）；
+- `features/auth/LoginPage.vue` 的 `fieldError`（查 `problemsByField`）。
+
+于是「服务端拒绝（…）」那段提示**在生产上永远不出现**——而它在 DEV 也不出现，因为替身当时同样写
+裸名。**两侧一起错的键表不报警**，这是它能活到今天（自 2026-12-22 第 9 面那批起在场）的机制，
+也是本格最该被记住的一格：对拍闸只拍「替身 vs 后端」，而这两枚错在**视图 vs 两者**。
+第三枚提到 `problems` 的视图（`features/documents/UploadDialog.vue`）是**直读列表、不按键查**，
+所以没有这一族风险——判据六把它点名为第三种形状，而不是当成干净。
+
+修法两选：前缀加在**写入侧**（每一枚 `problemEntry` 补 `body.`）还是**读取侧**。裁决是「两侧都存
+loc 全名，只在参数天然是裸字段名的那一格补」——`LoginPage.vue` 的 `fieldError(name)` 里补
+`body.${name}`，`KbForm.vue` 的键表逐枚改成 loc 全名。理由：`field` 是**被按键查的**而不是被读的，
+把剥前缀做成惯例等于「谁记得拼谁对」。**契约本身同时改口**：`api/envelope.ts` 那段
+「`field` 是 pydantic 的字段路径」写得太松（松到裸名也算对），已重写成 loc 串 + 五种形状逐枚点名
+（元素级 `body.kb_ids.1`、坏 JSON `body.19` 那两格最容易漏）。
+
+### §4 闸的形状：七条判据 + 一枚下限守卫 + 15 发变异 + 一发读者自照 = 24 发
+
+`tests/test_frontend_stub_verdicts.py`（件体 1570 行；本仓测试件常有此量级，现量
+`wc -l tests/*.py | sort -rn | head` 前五名里最小的一枚就 1531 行，800 行那条上限管的是 `src/`）。
+
+1. **查询坐标表 ↔ `paths[].parameters[]`**（`test_the_query_coordinate_tables_match_the_backend_declarations`）：
+   `_QUERY_TABLES` **7 张**，表名序列等于后端整数 query 参数的**声明序**（序是承重的——一次坏两枚时
+   真服务端按声明序全部交回），并逐枚拍 `min` / `max` / `fallback`。
+2. **表的三向成员**（`test_the_coordinate_table_roster_is_three_way`）：
+   `dev/queryParams.ts` 导出的表 ↔ 本闸登记 ↔ `readInts(...)` 实际用到的那张，三个方向都红；
+   另拍每支调用点所在文件里有该端点的**路径锚**。
+3. **路由覆盖名单**（`test_every_route_with_an_integer_query_param_is_claimed`）：
+   后端带整数 query 参数的路由集合 == 已覆盖 ∪ 未覆盖（`_NO_TABLE` **1** 枚带理由）。
+   后端新加一枚整数参数而无人接 → 红——**这正是 §1 那句「少一道判定」长出来的形状**。
+4. **整数 path 坐标登记**（`test_the_integer_path_coordinates_are_registered`）：
+   `_PATH_PARAMS` **14** 枚逐枚点名 (方法, 路径, 参数名)，并标出替身那支 handler 的锚。
+   **这一族替身结构性不判**（见 §10 第一条）——登记而不是修。
+5. **`problemEntry` 的第一实参必须带 loc 前缀**（`test_every_problem_field_carries_a_loc_prefix`）：
+   `_ALLOWED_TEMPLATES` **3** 种模板；不带字面量的调用点只许出现在 `_COMPOSED_LOC_FILES` **1** 处
+   （`dev/bodyShape.ts`，它按表拼前缀）。这条拍的是「字段名对不对得上后端按键」。
+6. **界面的两种键表**（`test_the_problem_key_tables_use_the_names_the_backend_returns`）：
+   `_VIEWS` **3** 枚逐枚点名——**字面键表**里每一枚引号键必须是 loc 全名且属于该端点真能交回的那几枚
+   （后端改字段名 → 死键 → 红）；**分组累加器**（`t[problem.field] = bucket`，无字面键）另判一条：
+   读侧那枚表达式必须带前缀。两族分开登记是因为**抄的东西不同**：键表抄字段名（会漂），
+   累加器抄读写口径。
+7. **体字段表 ↔ `components.schemas`**（`test_the_body_shape_tables_match_the_openapi_schemas`）：
+   `_BODY_SITES` **4** 个 `bodyShape(` 调用点按 (方法, 路径) 拍字段**序**、`required` ⇔ 无 `hasDefault`、
+   `minLength`/`maxLength`、可空 ⇔ `anyOf` 含 `null`、枚举值集（经 `$ref` 解析）；
+   流式那一族另拍 `empty` / `scalar` 两张表与 multipart 那一支的字面集合（`_SPECIAL_BODIES` **2** 枚）；
+   `_BODY_UNCOVERED` **5** 端点显式登记为零覆盖（见 §10）。
+
+守卫是 `test_the_gate_actually_reads_both_sides` 的两枚下限（`_DEV_FILE_FLOOR = 12`，盘上现量 15 份
+`dev/*.ts`；`_LOC_FLOOR = 20`）+ 点名，手法抄 格 46 与 `tests/test_frontend_dev_seam.py` 的
+`_CLOCK_FLOOR`：**glob 或正则失效时「扫到零枚」与「干净」在断言上逐字同形**。另一枚同族承重是
+`_of_kind` 把 `scan` 折进**每一档**——判据自己坏掉时不许读成「这一档没问题」。
+
+### §5 真值源换档到 openapi，以及读它必踩的三枚坑
+
+格 46 那枚闸读的是 `src/` 的模块符号。本格读 `create_app(Settings(_env_file=None)).openapi()`。
+换档的理由不是省事：这一格要拍的东西**在投影上而不在符号上**——「哪枚端点有哪几枚参数」「体里
+哪几格必填」「这一枚可不可空」全是 `Annotated[..., Query(...) / Body(...)]` 的投影，从模块对象读要
+自己重推一遍 pydantic 的规则（推错的那一半会静默少拍）。代价点名：openapi 是**投影**，读不出
+pydantic 的 `strict`（`principal_id` 拒布尔与数字串那一档在 JSON Schema 上无痕）与 `pattern` 的服务层
+那半边——那两档由 §9 那两枚手工件跑真请求覆盖。
+
+三枚坑任何一枚写歪都会**静默少拍一半**（不是红）：
+
+1. 游标的下界序列化成 `exclusiveMinimum: 0` 而非 `minimum: 1`（后端写的是 `Query(gt=0)`）——
+   只读 `minimum` 会把七张表的下界全读成「没有下界」。
+2. int64 上界在 `components.schemas` 里是浮点 `9.223372036854776e+18`（`BIGINT_SIGNED_MAX + 1`），
+   而 `parameters[]` 那一侧是精确整数。**所以体那一族刻意不拍上界**——拍它等于把「比后端严一格」
+   写成断言。下界仍拍。
+3. 可选标量藏成 `anyOf[{…}, {type: null}]`，直接 `schema["type"] == "integer"` 会把每一枚可空参数
+   与可空体字段筛掉——**恰好就是这七张表里的游标与 `description` 那一族**。
+
+这三枚由 `test_the_openapi_reader_sees_the_three_traps_it_claims` 钉住**读者自身**（不是钉住后端）：
+读者一旦退化，红的是这一发，而不是让上面三条判据安静地少拍。建树一次约 11.9s，而件内
+`_DEFAULT_RESULTS` 把无变异那一档 memo 化，整发闸复跑约 6.4s。
+
+### §6 拆件不是排版，代价是**上一格的牙齿锚点被这一刀切断**
+
+`frontend/src/dev/fixtures.ts` 在 HEAD 上是 775 行（贴着 800 上限），本格把逐字段判定抽成五份具名件
+（`dev/queryParams.ts` 91 / `dev/queryShape.ts` 165 / `dev/bodyShape.ts` 144 / `dev/pageCursor.ts` 24 /
+`dev/auditResponses.ts` 147），抽完它仍是 775 行（新增的 loc 前缀组装与注释抵掉了搬出的正文）。
+**抽件的动机是闸**：判据五与判据七要按调用点找回它用的那张表，而「一张表写在 775 行文件的某一段」
+在文本层读不出归属。
+
+代价落在**别人的闸**上，而且它不红：`tests/test_frontend_stub_limits.py` 的
+`test_a_bare_number_at_a_length_site_is_caught` 原先打 `createKb` 里的 `name.length > KB_NAME_MAX`，
+抽件后那一格变成 `value.length > spec.max`——**具名，因此本发牙齿结构性打不到它**。已换钉
+`dev/auditResponses.ts` 的 `respondAudit`（`requestId.length > AUDIT_REQUEST_ID_MAX`），判据与期望红话
+逐字随迁，并在该发 docstring 里写明换锚的日期与原因。**这正是 格 46 §7 那条「拆出去的每一份从此
+无闸」的同族第二次兑现**：拆文件会让引用它的闸静默脱靶，只有人真跑到那一发才知道。
+
+### §7 两处自抓
+
+- **本格给 格 46 的登记表加一行（`GRANT_REASON_MAX` 因抽件而新命名）时忘了 `acl_model` 的 import**
+  → 模块级 `NameError` → **整发文件收不起来**。在只跑单文件的通里它长得像「这一发挂了」而不是
+  「我没 import」，而 格 46 那笔提交本身是好的（现量 `git show HEAD:tests/test_frontend_stub_limits.py
+  | grep -c "acl_model"` → **0**，即 HEAD 上没人用那枚符号，所以 CI 那通 7408 passed 是真的）。
+  修后 `uv run pytest tests/test_frontend_stub_verdicts.py tests/test_frontend_stub_limits.py -q` →
+  **44 passed**。
+- **一条 `perl -CSD -pi -e 's/格 48/格 49/g'` 静默零替换**（前后 `grep -c` 都是 21，退出码 0）。
+  换成 Python 读改写才动。与 格 46 §10 那条同族而方向相反：那里是「命令在场而答案已换」，
+  这里是「命令在场而它**什么都没做**，且成功退码」——**批量替换必须验命中数**，不是验退出码。
+  本格后来整体改号（49 → 50，见 §14）时**这一行刻意不跟改**：它引的是当时真跑过的那条命令，
+  把 `格 49` 换成 `格 50` 就成了用今天的号重写昨天的读数（规矩 24 那条「带日期的读数必须带上
+  它跑在哪棵树上」的反向应用——引文没有树锚，只能靠**不动**保真）。全仓 `grep -rn "格 49"` 在
+  本枝改号后仍剩命中，那**只有**本行这一处，不是漏改。
+
+### §8 前端类型门在本枝第一次真跑：26 条，两族，一条修法被当场否证
+
+本机原先没有 `frontend/node_modules`（格 46 §6 因此把 `make frontend-build` 记成未跑，只能靠
+runner 档兑现）。本格补了本机档：先核 `frontend/package-lock.json` 与主检出**同 sha1**
+（`cc10120d69952c9ba32e148cf52041d2c0942149`），再用 `cp -cR`（APFS clonefile，252M 数秒完成且不占
+双份盘）。**刻意不用符号链接**——`vue-tsc` 会往依赖目录写，链过去等于伸进主检出。整目录被
+`.gitignore` 排除（`frontend/node_modules/`、`frontend/dist/`），所以这枚来源**锚不住 SHA**，
+按规矩 24 只能登记成来源叙述。
+
+首跑 **26 条 `vue-tsc` 错误**，两族（逐文件分解未落盘，只有总数与两族是真读数）：
+
+- 一族全在 `uploadDoc`：先 `shape.push(...)` 再判 `shape.length > 0` **不收窄**
+  `FormDataEntryValue | null`，于是下游 `file.size` 全族报「possibly null / 不在 `FormDataEntryValue`
+  上」。改成两枚**别名布尔常量**（`missingFile` / `badKbId`）再 `if (missingFile || badKbId)`——
+  `vue-tsc` 认别名收窄，不认「数组非空 ⇒ 元素已被判过」。顺带把原来的**早退**写法改掉：早退会把
+  第二枚问题藏掉，而后端一次交两枚（§4 判据一拍的就是那个序）。
+- 另一族只有一格：三档非对象体把共享的 `readonly` 常量递给 `Meta.problems: Problem[]`（可变）。
+  这里走过一条**被当场否证的路**——先把 `dev/projections.ts` 的 `problemsMeta` 入参加宽成
+  `readonly Problem[]`，结果**新长出 3 条**错误（`{problems: readonly Problem[]}` 不再赋给 `Meta`）。
+  机制值得记一句：**加宽一个签名会把不可变推给它自己的返回值消费者**，于是「修一条」变成「造三条」。
+  回退加宽，改成在调用边界拷贝。`Meta.problems` 该不该整体收窄成 `readonly` 是**一格未裁**——
+  它会一路顶到 `api/client.ts` 的 `ApiError`，不在本格顺带。
+
+收口后 `make frontend-build` 绿（3299 modules transformed，只剩既有的 >500 kB 分块告警）。
+
+### §9 读数（树锚见抬头）
+
+- `uv run pytest tests/test_frontend_stub_verdicts.py tests/test_frontend_stub_limits.py -q` →
+  **44 passed**（本件 24 + 上一格 20）。
+- `uv run pytest tests/test_frontend_*.py -q` → **272 passed**。枚数只作本通读数，
+  不写进活文档正文（纪律见 格 46 §8 第 2 段）。
+- `make lint` → All checks passed。**本件在 lint 射程内**（`make lint` 跑的是 `ruff check src tests`），
+  但**不在 `make type` 射程内**（那只跑 `src`），所以 mypy 是单件补跑：`uv run mypy
+  tests/test_frontend_stub_verdicts.py` → Success（1 份）。同一句在 格 39 §4 与 格 46 §6 都写过。
+- `uv run ruff format --check` 两份前端闸 → already formatted。同批把 `tests/test_frontend_stub_limits.py`
+  补进格式化——**它此前从未被 `ruff format` 跑过**（登记表那张表因此整批换行，diff 里有 300+ 行是排版）。
+- 两枚手工件各退 0：`docs/progress/tools/stub-verdicts/backend_shapes.py` → **48 行对照 / 与期望不符 0 行**；
+  `docs/progress/tools/stub-verdicts/stub_verdicts.mjs`（真调 `devSeam.respond(...)`）→ **46 行 / 0 行**。
+  **这两枚数里的「格」是量具的对照行，不是本册格号**，别与 格 46 / 格 48 连读。
+- **那两枚手工件在 `make lint` 与 `make type` 之外**（`ruff check src tests` / mypy 只跑 `src`），
+  所以「lint 全绿」那句话**不覆盖它们**——本通单独量：`uv run ruff check` 点在
+  `docs/progress/tools/stub-verdicts/` 上 → **6 条**（4× E501 超长、1× RUF002 全角乘号、
+  1× RUF100 无效 noqa）。**不改**：同目录既有件 `docs/progress/tools/rules-slim/` 同法量到 **3 条**，
+  即文档侧手工件在本仓从来没有进过这两道门，把它们洗干净会造成「这一族的件从此有门」的错觉，
+  而门仍不存在（要立就得给 `docs/progress/tools/**` 单开一档，那是另一格）。
+- **未取**：全库 `make test` / `make test-cov` 基线通（用户指令本轮不做核验通）。本格因此
+  **没有任何 coverage 读数**，上列之外都是未验。
+
+### §10 射程边界（登记而不是修）
+
+- **整数 path 坐标替身根本不判**：handler 按 `(\d+)` 认路径，非数字那段连 handler 都进不去，于是
+  交 `null` 放行到真 fetch，而后端 422 `path.kb_id`。`_PATH_PARAMS` 14 枚逐枚点名并标注这一点；
+  要修得先让替身接住「不匹配的路径」，那是另一格（已进交接件）。
+- **本闸不执行替身**：读源码文本 + openapi，证的是「抄下来的形状等于后端声明」，
+  不证「那些分支真能被走到」「一次坏两枚时真交回两条」。后半边住在 §9 那两枚**手工件**里成对跑，
+  而两枚都不在 `make test` 也不在 CI（本轮未接 vitest）——**这是「没有常载体闸」那一格的收窄，
+  不是消除**。
+- **`reason` 一格都不拍**：两侧理由不同族（替身查询档是自造短码、体档是手抄的 pydantic 整句），
+  而页面不许按它分支。**一格方向相反**：`field` 必须逐字对齐（它是键），`reason` 谁分支谁就是在
+  照替身自造值写生产代码。拍它等于给一条刻意不同形的口径立闸。
+- **零覆盖名单**：`/v1/ops/metrics` 的 `window_hours`（替身无该 handler、页面也没有那一面）、
+  名册写端、`PUT /v1/users/{user_id}/departments` 的体——后者是本仓**唯一**交回裸 `body`
+  （不带第二段）的端点，那一档形状由 `backend_shapes.py` 拍。
+- **登录那一格的 `tenant` 判定排最后**：判据七只拍形状，而**替身不看租户是谁**。补齐要先装
+  「身份世界」，属另一格，不是判定形状那一档。
+- 两枚缝（`reason` 与执行级）之外还有一条老账：**替身与真栈的可空性/大小写/嵌套层级读不出来**——
+  本闸拍的是**声明序与键名**，它没有抬全族那个共同天花板。
+
+### §11 在册连带
+
+- **改口一节**：`docs/handoff/2026-12-22-在册未收口项.md`「替身与后端的判定形状差」第 2 项
+  （「少一道判定那一格」）由本格**部分兑现**——整数 query 坐标与体字段两档今天有闸，剩下的洞是
+  **非整数判定**那一档与 §10 第一条的 path 坐标那一档。**小节名不改**：它被 `CLAUDE.md` 索引行、
+  `rules/web-04.md` 与 格 46 三处按名指过来，改名等于同时断三根指针；改口写在节内。
+  新增登记（同节第 3、4 项）：path 坐标那一档、以及两枚手工件不在 CI 那一档。
+- **回填一片 rules**：口径正文进 `rules/web-02.md`（该片 `paths:` 本就命中 `frontend/src/api/envelope.ts`
+  与 `src/kb/core/errors.py`），并把本件加进它的 `paths:`；母桩 `rules/web.md` 的索引行随**字节数**与
+  「另 N 枚」两处一起改（`tests/test_rules_index_sizes.py` 钉字节，`tests/test_rules_shard_coverage.py`
+  钉主题↔路径；CI 之外只登记了「CI 那一族」一个主题，故本片新增锚不触发它）。
+- **`docs/progress.md` 索引行与 `README.md` 的末格号刻意都不抬**，理由逐字同 格 46 §8 末项：
+  本册的格子今天分布在多笔未合并的分支上，抬任何一处都会让并行分支在同一行撞车。
+- **本格取号时现量到「同号两格」已经不是假设而是事实**：`origin/main` 上的 格 46 标题是
+  「验收那两半今天都有读数…」，与本枝（PR #17，仍 open）的 格 46「给替身层抄的第二份上界立**数字**
+  对拍闸」**同号码、不同主语**。按 格 43 的让号判据（同号让给先开 PR 的那笔）本枝有先手
+  （#17 于 09:16Z 开，对方那笔 12:02Z 开、12:31Z 先合并）。**本格不动它**：改 格 46 的号要重写一枚
+  open PR 的十余处指针，而那一撞的兑现点是 PR #17 合入 main 的那一刻——那是 格 46 自己的收口，
+  写进本格就是把别人的收口挪进自己的格（同 格 46 §9 末段那条纪律）。
+  本格自己的取号仍按并集判据（现量上界 48 由 `origin/feat/p8r3-task3-request-id-span` 那枝占）→ **49**
+  （**这句在落笔后 15 分钟就被同一枝否证了**：对手随后把那格也编成 49。本格最终编号是 **50**，
+  取舍、时间线与「跑对判据也挡不住」的机制在 §14——留原句不改写，是因为它在取号那一刻是真读数）：
+
+  ```bash
+  # 前置：先 fetch，否则并集读的是陈旧快照（机制在 格 46 §10 第 1 条）
+  git fetch --all --prune
+  for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin | grep -v HEAD); do
+    git show "$ref:docs/progress/p8-round3.md" 2>/dev/null | grep -oE '^## 格 [0-9]+' | sed 's/^## 格 //'
+  done | sort -n | uniq -c | sort -rn | head
+  ```
+
+- **`^## 格 N` 在合并后的 main 上唯一**这句话今天仍**没有任何常载体闸**（格 46 §10 立的那条在册项
+  一字未动）。上面那枚现量是它缺闸的**第二例**：第一例是本格上一格自己撞了 44，第二例是别人撞了 46。
+  **本格自己成了第三例**（一枚 49 在同一天有三笔主人），机制与那两例不同——见 §14 第 4 条。
+
+### §12 本格自己撞了本仓那枚上限：闸件首版是一份 1570 行的件（同日拆成三份）
+
+提交后、开 PR 前自查 `wc -l` → `tests/test_frontend_stub_verdicts.py` **1570 行**，破本仓
+「单文件最大 800 行」那条（它是**偏好不是配置**——`pyproject.toml` 里没有这一档，
+`make lint` 选的 E501 管的是单行 100 列而不是文件行数）。撞得上限的当天，同一册 格 46 那枝
+（PR #17，仍 open）刚登记过「件体 749 行是全仓最贴 800 上限的一份测试件，收口档 1 时须先拆件」
+——本格一次把那句话的上限破掉近一倍，而这枚闸的主语恰恰是「别人抄歪的形状」。**没有拿它当
+既成事实收下**：拆完再开 PR。
+
+- **拆法是按行段整块搬移，不重写任何判定**（重写会把一枚已验过的闸换成一枚未验的）：
+  `tests/stub_verdict_support.py` **563 行**（路径常量 + openapi 读者 + 源码文本读者 + 登记表）、
+  `tests/stub_verdict_shape.py` **723 行**（七族判定 + 驱动）、
+  `tests/test_frontend_stub_verdicts.py` **357 行**（模块 docstring 与 24 发用例留在入口件——
+  读者打开的那一份仍是它，别处按名指过来的指针因此一枚不断）。
+- **逐字性按三条对账，不靠「测试还绿」**（绿只证行为没变，不证没被顺手改）：三份件体部分与
+  原件对应行段**逐字符相同**；`ast` 顶层函数数 **59 : 59**，双向差集皆空；`wc -l` 三数都在 800 以下。
+- 复跑：`uv run pytest tests/test_frontend_stub_verdicts.py -q` → **24 passed**（与拆前同数、同 5s 档）；
+  三件 `ruff check` → All checks passed、`ruff format --check` → 已格式化（首通三份都缺 docstring
+  后那枚空行，`ruff format` 补上）、`uv run mypy` 三件 → Success（仍属单件补跑，`make type` 只跑 `src`）。
+- **同批的连带是 格 23 那一课，不是可选项**：那次「应答表按文件名点，拆出去的一份从此无闸」——
+  而「无闸」与「扫过且干净」在文本层逐字同形。所以两份**不带 `test_` 前缀**的件同批进了
+  `rules/web-02.md` 的 `paths:`（`tests/stub_verdict_*.py`，母桩索引行随之从「另 5 枚」改「另 6 枚」），
+  并在该节记一句「本闸落成三份」。**这条纪律本仓仍零闸读**：没有任何用例检查「拆出去的件是否
+  还在某枚射程里」，全靠拆件的人自己想起它——与上面那枚 800 行上限同族，**都是只有 review 载体
+  没有常载体闸的件**。
+- 树锚：本条全部现量落在 89f2f0d **之后**的工作树上（含未提交改动），拆件那笔另成一次提交。
+
+### §13 本枝落在哪个锚上（PR 号与堆叠形状）
+
+- **PR #27**（`test/p8r3-stub-verdict-parity` → **base 是 `test/p8r3-stub-limit-parity`**，即 #17 的
+  头 `8e29989`，2026-12-24 14:55Z 开）。base 刻意不指 `feat/p8r3-auth-password-policy`：本格堆在
+  #17 之上，指 #14 会把 #17 的 diff 也算进本 PR，而指 #17 的头才让那里的 diff **只有本格两笔**。
+  #17 合并后不改 base——内容会自动只剩本格。同族堆叠的先例是 #21（base 指一枚 open PR 的头）。
+- 本枝两笔各自的主语：`89f2f0d` 是立闸与两枚死键，`6881004` 是 §12 那件拆件。**拆件另成一笔而不
+  amend**：`89f2f0d` 已推且已被 #27 引用，改写它等于让任何已抄过该 SHA 的读数失效。同一册
+  格 22 §5 那条处置「不 amend（不重写历史，即便那笔未推送）」是同一个理由，而同格那张交付步表
+  把「本笔」列换成 SHA 时写的也是同一句话（那句还多登记了一条：「本笔」这种列本身是一格会自己
+  变旧的债）。
+- **`run-integration-mysql` 标签本枝未打**（真库档未请求）：本格零 `src/` 改动，且在册那条边界是
+  「补打标签不产生新 run，要**先打标签再推**」——既然推已过两笔，这一档今天补不上，属**知情选择**
+  而不是漏。
+
+### §14 本格改号 49 → 50：判据跑对了仍撞，因为对手在本格取号之后才落笔
+
+树锚：`41bc646` + 本批未提交改动（一次跨 18 份在册件的格号替换）。下面每条读数都跑在这棵树上。
+
+1. **撞号现场是三笔而不是两笔**，且内容互不相干（同一天、同一册、同一个号）：
+
+   | 哪一笔 | 枝 / PR | 那格的落笔提交（`git log -1 --format=%cI -S"<标题前缀>"`） | 开 PR 时刻 |
+   |---|---|---|---|
+   | 真库清单三格 | `feat/p8r3-task3-request-id-span` = **PR #20** | `bc5245e` 22:55:31+08:00 | 09:53:57Z |
+   | 本格（loc 前缀对拍闸） | `test/p8r3-stub-verdict-parity` = **PR #27** | `89f2f0d` 22:40:23+08:00 | 14:55:03Z |
+   | 漏调成因五档 | 主检出 `feat/p8r3-task4-content-axis`（头 `2822c3e`，**未推、零 PR**） | `ef7c094` 23:06:29+08:00 | — |
+
+   三笔落笔挤在 **26 分钟**里。**主检出那一格本格不动**：那是别人在途的收口，而它在两条让号规则下
+   都排最后（既未推也不开 PR），需要改号时由那一侧自己按本节判据跑。
+
+2. **让号的取舍照 格 43 那句办（同号让给先开 PR 的那笔），但这一次两条候选口径给出相反答案**：
+   本格**落笔更早**（22:40 对 22:55），而**开 PR 更晚**（14:55Z 对 09:53Z）。格 43 只写了后者，
+   本格第一次需要说明为什么仍是后者——同号真正分家的时刻是**两枝合进同一份 `p8-round3.md`**
+   （两个同名标题落在同一册，「按册名 + 格号点」那条指针口径当场失效），而预测合并顺序时**在场的
+   可观测信号只有 PR 开放时间**；落笔时刻只说明谁先往自己的枝上打字，对合并序没有约束力。
+   三笔都在 26 分钟内落，用落笔排序等于用一把没有刻度的尺。
+
+3. **新号 50 的现量**：`^## 格 50` 在「全部远端 ref ∪ 兄弟 worktree 工作区」上**零命中**，故取 50；
+   `^## 格 51` 当时同样零命中（本格不跳号——格 43 那次跳号是因为 40/41 属于并行会话且**已在场**，
+   本格没有这个前提）。判据（**fetch 前置是判据的一部分**，端口按记忆现取，这里刻意不重举那串字面量）：
+
+   ```bash
+   git fetch --all --prune        # github.com 出网要带代理，见记忆 github-https-blocked-use-system-proxy
+   for ref in $(git for-each-ref --format='%(refname:short)' refs/remotes | grep -v HEAD); do
+     git show "$ref:docs/progress/p8-round3.md" 2>/dev/null | grep -oE '^## 格 [0-9]+'
+   done | sort -t' ' -k3 -n | uniq -c | tail
+   for w in $(git worktree list --porcelain | awk '/^worktree /{print $2}'); do
+     grep -oE '^## 格 [0-9]+' "$w/docs/progress/p8-round3.md" 2>/dev/null
+   done | sort -t' ' -k3 -n | uniq -c | tail
+   ```
+
+   跑回来 50 与 51 各零命中，49 的持有者是上面表格里那三处（本枝那一处在推送后才消失——
+   **`origin/test/p8r3-stub-verdict-parity` 在本节落笔那一刻仍写着 49**，这是「远端 ref 落后于
+   本树」的一格，引这条读数的人必须先 fetch；`fc32cdd` 推上去之后该 ref 改写 50，这一格落后
+   自动消解。**推送后复跑**：`^## 格 50` 由 `origin/test/p8r3-stub-verdict-parity` 独占，
+   49 的持有者从三处收到两处——`origin/feat/p8r3-task3-request-id-span`（连它的 worktree，同一枝）
+   与主检出那枚未推也无 PR 的 `ef7c094`，后者归那一侧处置）。
+
+4. **这一撞不是 格 46 §10 那枚复发的漏读，而是一个更强的载体**：那里缺 fetch，于是并集读了陈旧
+   快照；本格 **fetch 在场、脚本照跑、上界当时确实是 48**（由 `origin/feat/p8r3-task3-request-id-span`
+   占），撞号的原因是**对手在本格取号之后才把那格编成 49**。也就是说并集判据在这条时间线上
+   **没有能力给出正确答案**——它防得住「已落笔而我没看」，防不住「还没落笔」。
+   由此把 格 43 那条口径收窄成一句更可用的话：**并集判据是「下界」而不是「取号器」**，它能排除
+   已知的号，不能担保未来的号。真正的闸只有一个位置，即 格 46 §10 末点名的那一档——**跑在合并后的
+   main 上的 `^## 格 N` 唯一性断言**（合并门的形状，本机门 structurally 挡不住）。本格**把那条在册
+   缺闸从「只有推断」升级为「有实测载体」**（今天三枚同号且内容无关），但**仍不在本格立它**：
+   本批 diff 是改号而不是立闸，立它要连「本册格子散在四笔未合并分支」那件事一起立，否则又是一枚
+   只在干净树上绿的装饰件——那句话在 格 46 §10 末逐字成立，本格不改写它，只给它添第三个实例。
+
+5. **改名波及面**（口径与命令一起给，按规矩 25「写计数债必须同时写判据命令」）：
+   出现 **40 处** / **39 行** / **18 份在册件**。**三条判据一律点名改号前那棵树**（`41bc646`，
+   即本笔的父提交），不写 `HEAD`——本笔落下后 `HEAD` 上这三个数会变成 1 / 1 / 1（只剩 §7 那条引文），
+   这正是规矩 24「命令在场而答案已经换了」在**自己这支笔上**的重演：
+   `git grep -o "格 49" 41bc646 | wc -l` → 40；`git grep -l "格 49" 41bc646 | wc -l` → 18；
+   `git grep -n "格 49" 41bc646 | wc -l` → 39（差那一处是同一行里两个出现，落在
+   `docs/progress/tools/stub-verdicts/backend_shapes.py` 的抬头）。实际替换 **39 处**，**按行保留 1 处**——§7 那条
+   `perl` 引文，理由写在它自己的行下（引文没有树锚，只能靠不动保真）。
+   工具是 Python 逐行读改写并打印命中数，**验命中数不验退出码**：这是 §7 那条的第二兑现，
+   同一批若沿用 `perl -CSD -pi -e` 会静默零替换而退 0。逐处清单不落这里（它随树变），判据 = 本笔的
+   `git show --stat`。
+
+6. **历史与对外面分开处置**（同 §13 那条「不 amend」）：三笔已推提交的标题仍写「格 49」
+   （`89f2f0d` / `6881004` / `41bc646`）——那是历史，重写会让已抄过这些 SHA 的锚失效，由本节把两侧
+   对上；而 **PR #27 的标题与正文是当前对外的陈述，本批改号后另起一笔 `gh pr edit` 同步**。
+   同步后的读数（判据 `gh pr view 27 --json title --jq .title`，以及
+   `gh pr view 27 --json body --jq .body | grep -o "格 49" | wc -l` → **2**）：标题是
+   「test: 格 50——…（**原登格 49，与 PR #20 撞号已改**）」，正文两处命中都在改号说明那两行。
+   **刻意不把「格 49」从对外陈述里洗干净**：改号这件事本身要留在对外面上，否则读者按
+   `git log` 里的提交标题找过来时会撞见三个号。
+   另记一格：`gh pr view` 从这天起在 stderr 上多打一段 `gh event listen` 的预览提示，
+   它混在 `--jq` 的输出里，**逐条判据都要单独跑**，别把一段管道里的提示读成命令输出。
+
+7. **本节初稿自己写下两句假话，都在推送前被现量抓住**（规矩 24 那条「这类句子要现量再写，
+   不能按会话记忆写」在本格第二次自证，且这次是**同一次落笔内**）：
+   - 第 5 条的三条计数判据初稿写的是 `HEAD`——那是**改号前**的锚，本笔一落 `HEAD` 就变成
+     改号后的树，三个数会一起塌成 1（只剩 §7 的引文）。判据改成点名 `41bc646`。
+     「命令写得对、参数也自洽，而它在自己的提交落地那一刻起就报假数」——这是 格 46 §10 第 2 条
+     那条边界的**新载体**：那里的漏读来自别人的树，这里来自**本笔自己**。
+   - 第 6 条初稿写「PR 标题里已无「格 49」」，而 `gh pr edit` 之后标题恰恰**带着**「原登格 49，
+     与 PR #20 撞号已改」——那句是让结论追上了原计划而不是追上了读数。改判据为「回读标题 +
+     数正文命中」，并把「刻意不洗干净 49」写成一句理由。
