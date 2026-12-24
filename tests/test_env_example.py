@@ -243,7 +243,7 @@ def test_unknown_annotation_falls_closed_toward_blank() -> None:
     在 `.env` 里多填一行。
     """
     assert is_secret("mysql_password", None) is True
-    assert is_secret("app_host", None) is False  # 名字没命中 marker，仍然正常渲染
+    assert is_secret("s3_bucket", None) is False  # 名字没命中 marker，仍然正常渲染
 
 
 def test_optional_secret_annotation_is_still_a_credential() -> None:

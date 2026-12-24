@@ -69,8 +69,11 @@ def test_dashscope_key_is_required_at_call_site() -> None:
 def test_settings_are_immutable() -> None:
     settings = build()
 
+    # 载体原是 `app_port`，2026-12-24 任务 1 步 6 摘掉那枚零消费者字段时换成 `mysql_port`：
+    # 同为 `int`、赋值必抛，而它有真消费者（`mysql_sync_dsn` 读它）。否则「冻结实例」这一格
+    # 要拿一枚没人读的配置当载体——而「没人读」正是步 6 判它该走的理由。
     with pytest.raises(ValidationError):
-        settings.app_port = 9000  # type: ignore[misc]
+        settings.mysql_port = 3307  # type: ignore[misc]
 
 
 #: 互相制约的配置对：(overrides, 报错里必须同时出现的**两个** env 键名)
