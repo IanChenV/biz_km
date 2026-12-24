@@ -29,7 +29,7 @@
 | `src/kb/services/ingest/` | `rules/ingest.md` | 状态迁移表按写者点名、四跳的键形状、受理的补偿次序、作业进度的唯一窄读 |
 | `src/kb/workers/`、`processes/worker.py` | `rules/workers.md` | 领取/心跳/常驻循环、幂等键作用域 |
 | `src/kb/api/`、`src/kb/services/audit/`、`main.py`、`core/errors.py` | `rules/http-entry.md` | 信封与错误码、身份接缝、readiness、进程入口、审计账的 HTTP 读端 |
-| `services/auth/`、`services/roster/`、`core/credentials.py`、`core/rate_limit.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、入站限流那一跳、名册写端与冷启动 |
+| `services/auth/`、`services/roster/`、`core/credentials.py`、`core/password_policy.py`、`core/password_lexicon.py`、`core/rate_limit.py`、`api/{auth,roster}.py` | `rules/auth-roster.md` | 登录与会话、口令判据、入站限流那一跳、名册写端与冷启动 |
 | `src/kb/llm/`、`core/config.py`、`tools/probe_*` | `rules/model-access.md` | 模型通路、失败分类、上游实测现状 |
 | `migrations/`、`src/kb/db/models/` | `rules/migrations.md` | 两条 DDL 流离线比对怎么证 |
 | `frontend/**`、`src/kb/api/static.py`、`tests/test_frontend_*.py` | `rules/web.md` | 界面为什么只认判据不认绿灯、契约里最易写歪的九格、composable 的 ref 在模板里不脱壳、控件值域边界 |
@@ -199,9 +199,11 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 19. 身份绝不来自模型也不来自客户端自报：注册期与运行期两道闸，判据是结构（`agent/gate.py` 一处）；
     `ActorContext` 由装配点显式传入。HTTP 的身份头只在 `identity_source` 开启时接受，且只有
     `api/identity.py` 一个接缝。注册期那道闸的**唯一**兑现方是 `processes/bootstrap.py` +
-    `services/roster/seed.py`（后者是本包唯一不走角色闸的写通路）；口令长度只住
-    `core/credentials.password_length_issue`、用户名形状只住 `services/roster/users.checked_username`，
-    CLI 复用而不重写。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
+    `services/roster/seed.py`（后者是本包唯一不走角色闸的写通路）；建号侧的口令判定只住
+    `core/password_policy.password_policy_issue` 一枚入口（长度那一档仍住在它**调用**的
+    `core/credentials.password_length_issue`，2026-12-24 落可猜性那六档时一字未动；
+    **登录侧不调它**——库里留着策略落地前的旧口令，登录期加判据是把策略升级实现成拒绝服务）、
+    用户名形状只住 `services/roster/users.checked_username`，CLI 复用而不重写。**运行期这一族的连带**：登录一落地，`session` / `cookie` / `token` /
     `password` / `credential` / `emp` 这些名字就有了真实攻击面（「模型填一张会话 id 冒充别人」
     与「填一个 `user_id`」是同件事的两种写法），所以 `gate.py` 的词根表含这六枚——
     **这是行为改动而不是名单扩充**，误伤已现量并钉成断言（`temp_id` / `page_token` / `token_type`
@@ -291,7 +293,15 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 
 格号与任务的对应只有一条规矩要记：**本册格号是登记序，不是任何一本任务的步骤序**——2026-12-21
 用户裁定先收任务 3 再开任务 2，于是格号与任务号交错。要按任务读，开台账按格标题里点名的任务走。
-四条易读错的形状：**格 13 是格 12 的审查处置，不是一格新任务**；**格 25 起那几格的任务号来自另一本册子**——`resume/project-roadmap.md` 的任务 1（止血与交付面，格 25）、任务 2（评测折叠补齐 + 一次 embedding 模型 A/B，格 26）、任务 3（一次问答的在线归因，格 27）、任务 4（agent 任务面与四指标基线，格 28 起），与本册格 1~7 那个任务 1（分辨力表）、格 16~20 那个任务 2 **同名不同事**。**格号不写死到末格**：那句「格 25 与 格 26」在格 27 落册当天就旧了，现量按 `grep -c "^## 格 " docs/progress/p8-round3.md` 取，所以标题一律点册子；格 16~20 是任务 2 的真栈半边与
+四条易读错的形状：**格 13 是格 12 的审查处置，不是一格新任务**；**格 25 起那几格的任务号来自另一本册子**——`resume/project-roadmap.md` 的任务 1（止血与交付面，格 25）、任务 2（评测折叠补齐 + 一次 embedding 模型 A/B，格 26）、任务 3（一次问答的在线归因，格 27）、任务 4（agent 任务面与四指标基线，格 28 起），与本册格 1~7 那个任务 1（分辨力表）、格 16~20 那个任务 2 **同名不同事**。**格号不写死到末格**：那句「格 25 与 格 26」在格 27 落册当天就旧了，现量按 `grep -oE "^## 格 [0-9]+" docs/progress/p8-round3.md | sort -t' ' -k3 -n | tail -1` 取
+（**不要按枚数取**：`grep -c "^## 格 "` 与末格号**不等**——册里有「`## 格 32 追加五格`」这类
+续格标题，它被计入枚数而不占新号，于是那枚数既可多也可少，取决于最新那格是续格还是新格。
+机制与两棵树的分档读数在 格 43 的「格号声明」。**新格取号另有一条**：那个末格号只描述**当前这棵树**，
+而并行会话的格子会先出现在**开放 PR 的分支**上、甚至只活在另一棵 worktree 的工作区里——
+`origin/main` 对这两档都是盲的，所以只按 main 现量就会**撞上同号两格**（2026-12-24 本格亲历：
+落册时按「40/41 先落」取了 42，推完才发现另一笔开放 PR 也编了 42，于是本格改取 43）。
+上界要按「main ∪ 全部开放 PR 分支 ∪ 兄弟 worktree」取，判据命令与取舍（同号时让给先开 PR 的那笔）
+在 格 43 的「格号声明」。），所以标题一律点册子；格 16~20 是任务 2 的真栈半边与
 收口（格 20 为该任务末格，二十格已收口）；**任务 6 占三格而不是一格**——格 22 是它的 A/C/B/E/D
 （后端），格 23 是它的 F（第 9 面），格 24 是它的 H（第 9 面的真浏览器读数与演示资产），
 所以要按任务读任务 6 得连着这三格看。另注意本册标题里的「阶段 1」与
@@ -348,7 +358,7 @@ make web-dev           # Vite 开发服务器经 proxy 打后端；不构成同�
 - **运维出口只交了读端那一半** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「运维出口只交了读端那一半」一节
 - **熔断的半开那一档在生产通路上没有消费者** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「熔断的半开那一档在生产通路上没有消费者」一节
 - **限流：机制与接线都落了（2026-12-22 任务 5），而它没挡住的那一段仍归部署层** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「限流：机制与接线都落了（2026-12-22 任务 5），而它没挡住的那一段仍归部署层」一节
-- **口令复杂度/字典/复用检查零机制** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「口令复杂度/字典/复用检查零机制」一节
+- **口令：长度与可猜性已落（2026-12-24，唯一入口 `core/password_policy.password_policy_issue`），仍零机制的是字符类配额（刻意裁决）、泄露语料名单、复用检查三样** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「口令复杂度/字典/复用检查零机制」一节
 - **名册缺改写与删除通路** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「名册缺改写与删除通路」一节
 - **P7 收口两档串链未跑** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「P7 收口两档串链未跑」一节
 - **`feedback` 表零写者** → 正文在 `docs/handoff/2026-12-22-在册未收口项.md`「`feedback` 表零写者」一节

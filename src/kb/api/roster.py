@@ -230,12 +230,17 @@ def create_a_user(
     `users.py:_gate_role_change`，一句话版本是——`kb_admin` 若能建 `super_admin`，
     第四枚角色闸就被绕开了，而绕开的形状不是报错，是多了一个谁也管不了的人。
 
-    `password` 只有上界（`PASSWORD_MAX_CHARS`，与登录端点同一枚常量）而没有下界：
-    长度策略归服务层（`core/credentials.password_length_issue`），
+    `password` 只有上界（`PASSWORD_MAX_CHARS`，与登录端点同一枚常量）而没有下界、也没有强度判据：
+    口令策略整个归服务层那唯一一处入口
+    （`core/password_policy.password_policy_issue`——长度那一档仍住在
+    `core/credentials.password_length_issue` 并由入口**调用**，可猜性六档在它之后逐档问），
     在 `Body` 上再写一遍 `min_length=` 就是两份口令策略，
     而建不起来的口令与登不进来的口令是两种不同的坏法（`api/auth.py` 那格详述）。
-    过短的口令因此在这里进得来、在 `create_user` 的第一次判据处 422，
+    不合格的那一串因此在这里进得来、在 `create_user` 的第一次判据处 422，
     **早于任何一次 scrypt**——那不是省 CPU 的优化，是不让一个注定被拒的请求付 74ms。
+    422 的话术**只说形状不说内容**（不出现提交的那一串），理由是本端点的错误 detail 会进日志。
+    一处射程不对称在册：「口令等于租户标识」那一档本端点判不到（手上只有 `tenant_id`），
+    只有引导侧 `services/roster/seed.py` 六档判满。
 
     `already` 那一支不校验口令，也不透露口令对不对（`users.py` 里那条注释是本端点
     唯一能被写歪成账号-口令预言机的地方）。命中已软删账号占用的名字 → 409，

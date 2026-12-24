@@ -220,7 +220,7 @@
 | `conflict` | 409 | `ConflictError` | 库里枚举列落在成员外，三处：`GET /v1/documents/{document_id}/acl` 的 `acl_grant.principal_type`、`GET /v1/jobs/{job_id}` 的 `ingest_job.kind` / `status`、`POST /v1/chat/stream` 的 `qa_message.role`（2026-12-18 会话历史回灌那一读）。第三处有两个别处没有的形状：它是**全仓第一个只能落进 `error` 帧的 409**（历史读刻意排在首帧之后，见下一节「失败分界」），以及它的 `message` 带的是那一行的 `ordinal` 而非 id——`qa_message` 在会话内的稳定坐标就是序号。**整列 409 而不是跳过那一条**：跳过会给管理员一份看起来完整的账面（作业那一格对应的是「回 200 却给一个没约定过的状态值」）。授权写侧方向刻意相反（`POST` / `DELETE` 不读那一列，脏行也撤得掉）。`message` 里带那行的 `grant_id` / `job_id` 与**列名**而**不带脏值**——与「坐标只进 `detail`」那条口径相反，是刻意的：管理员要靠这个 id 调 `DELETE` 才撤得掉脏行，而 GET 恰好是他唯一能拿到 id 的地方。**本行只写枚举那一族**：同一枚 `conflict` 另有两族与枚举无关的来源——名册写端（对外五枚 `reason`）与知识库写端（两枚 `reason`，2026-12-17 步 A 起），逐条见上面那段前言与各自小节的失败表 |
 | `payload_too_large` | 413 | `ParseTooLargeError` | 上传过界。**两道闸同一个码、两种文案**，见下 |
 | `unsupported_format` | 415 | `UnsupportedFormatError` | 扩展名 / magic / 声明的 mime 三条证据都给不出格式；或声明与内容打架 |
-| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；pydantic 的 `RequestValidationError`；以及服务层自拼的那批形状闸（名册的登录名字符集、口令下界、引用坐标不可用…）。**同一枚 422 有两种形状，且这是判定不是疏漏**：pydantic 侧出 `message`=「请求参数校验失败」+ `meta.problems`（给字段路径与 `reason`，**不回显提交值**）；服务层侧出**具体那一句话**而**不带 `meta`**——`problems` 是 pydantic 的 loc/msg 清单，服务层没有那份结构，硬凑等于把一条策略拆成两处措辞。两侧都**绝不回显口令**；引用类坐标（部门 id / 用户 id）会出现在句子里，因为那正是调用方要改的东西。逐端点谁走哪一侧写在各自的小节 |
+| `validation_failed` | 422 | `ValidationError` | 身份头形状错或重复出现；**会话 cookie 重复出现同族同码**（`kb_session` 出现两次，走的是 `api/identity.py` 的同一个读法）；pydantic 的 `RequestValidationError`；以及服务层自拼的那批形状闸（名册的登录名字符集、口令策略——下界与可猜性六档、引用坐标不可用…）。**同一枚 422 有两种形状，且这是判定不是疏漏**：pydantic 侧出 `message`=「请求参数校验失败」+ `meta.problems`（给字段路径与 `reason`，**不回显提交值**）；服务层侧出**具体那一句话**而**不带 `meta`**——`problems` 是 pydantic 的 loc/msg 清单，服务层没有那份结构，硬凑等于把一条策略拆成两处措辞。两侧都**绝不回显口令**；引用类坐标（部门 id / 用户 id）会出现在句子里，因为那正是调用方要改的东西。逐端点谁走哪一侧写在各自的小节 |
 | `empty_parse_result` | 422 | `EmptyParseError` | 零字节文件：没有正文，与「太大」的处置相反，所以不是 413 |
 | `rate_limited` | 429 | `RateLimitedError` | 仅 `POST /v1/auth/login`（2026-12-22 P8 第三轮 任务 5）。按 `(租户, 用户名)` 的**进程内滑动窗**：窗内攒满 `LOGIN_RATE_MAX_ATTEMPTS` 笔之后，下一发在任何口令校验之前被拒——**被拦的那一发一次 scrypt 都不跑**（钉的是调用次数而不是状态码，见 `tests/test_api_auth.py`）。`message` 恒为「登录尝试过于频繁，请稍后重试」而**不含秒数**；`data` 恒 `null`，响应头里**没有 `Retry-After`**（加它要动全仓唯一的信封构造点，代价写在 `api/auth.py` 模块头第六条），所以客户端只能按 `docs/api.md` 这里的窗长自己退避。**三条是范围不是遗漏**：额度按**写法**归一（大小写 / 首尾空白 / 重音并成一桶，与库上 `utf8mb4_0900_ai_ci` 对齐）而键仍含租户，所以一发被拦不影响别的租户；形状不对的请求（422）**不扣额度**；窗是**每进程各一份**——多副本就是 n 倍额度、重启清空全部窗，而按用户名轮换的喷洒会撞 `LOGIN_RATE_MAX_PRINCIPALS` 的淘汰（失败开，被挤掉的桶重新拿满）。那一族仍由部署面兜，见「身份来源」一节的部署前提 |
 | `upstream_error` | 502 | `UpstreamError` | 对象存储写失败（含桶不存在）。整条请求回滚，三张表零行 |
@@ -768,7 +768,7 @@ JSON 请求体，三个字段都必填，且都不接受空串：
 | --- | --- | --- |
 | `tenant` | 是 | 租户 slug，长度 ≤ 64（= 列宽）。两端空白先剥掉 |
 | `username` | 是 | 用户名，长度 ≤ 64（= 列宽）。同上先剥两端空白 |
-| `password` | 是 | 口令原文，长度 ≤ 512。**不落库、不进日志、不进响应**，只用于一次 scrypt 校验 |
+| `password` | 是 | 口令原文，长度 ≤ 512（拿 `PASSWORD_MAX_CHARS` 挡请求体尺寸）。**不落库、不进日志、不进响应**，只用于一次 scrypt 校验。**登录侧不判策略**：既不判下界也不判可猜性那六档——库里可能留着策略落地之前写下的口令，登录期加判据等于把一次策略升级实现成拒绝服务（同一条判据写在 `password_length_issue` 的 docstring，六档的登录侧对照钉在 `tests/test_core_password_policy.py`） |
 
 `tenant` 与 `username` 的比较**不分大小写**（两侧 `LOWER()`，让 SQLite 与 MySQL 的
 `utf8mb4_0900_ai_ci` 折叠行为同形）。上界超出不报错而是走到「匹配不到任何行」那一支，
@@ -2895,7 +2895,7 @@ curl -si -X POST localhost:8000/v1/users \
 | 字段 | 类型 | 默认 | 语义 |
 | --- | --- | --- | --- |
 | `username` | string | 必填 | 1..64 字符。服务层再做 strip → **lower** → 字符集 → 列宽，**入库的是处理后的串**：判据顺序是先 strip 再比长度（否则 64 字符加一个尾随空格会被判成「超长」，而真实原因是那个看不见的空格）。字符集见 `_USERNAME_PATTERN`：**首字符只允许 `[a-z0-9]`**，其后允许 `[a-z0-9._@-]`。首字符排除 `._@-` 是判定——那四个起手会让一个登录长跑成相对路径或一个 flag，而这两类东西在日志与 shell 里有自己的含义 |
-| `password` | string | 必填 | pydantic 只管 1..512（`PASSWORD_MAX_CHARS`）；**下界 12 住在服务层**（`PASSWORD_MIN_CHARS`）。不在 `Body` 上再写一遍 `min_length=`：那会把一条口令策略变成两份真值来源，而改口令策略的人只会去看一处。口令**不落库、不进日志、不进响应**，落库的是 `hashlib.scrypt` 的自描述串 |
+| `password` | string | 必填 | pydantic 只管 1..512（`PASSWORD_MAX_CHARS`）；**长度与可猜性都住在服务层**，唯一入口是 `core/password_policy.password_policy_issue`（长度下界 12 那枚常量仍是 `PASSWORD_MIN_CHARS`）。不在 `Body` 上再写一遍 `min_length=`：那会把一条口令策略变成两份真值来源，而改口令策略的人只会去看一处。可猜性那六档（常见弱口令名单 / 整串连续序列 / 键盘行段 / 整串纯数字 / 低熵重复 / 与登录名同串）各回一句而**绝不回显提交的那一串**；「与租户标识同串」这一档从本端点**判不到**——服务层手上只有 `tenant_id`，见 `docs/handoff/2026-12-22-在册未收口项.md`。口令**不落库、不进日志、不进响应**，落库的是 `hashlib.scrypt` 的自描述串 |
 | `display_name` | string \| null | `null` | ≤128 字（`DISPLAY_NAME_MAX_LENGTH`） |
 | `role` | string | `member` | 五档之一。**非法值在 HTTP 侧由 pydantic 拒**（422 + `meta.problems=[{"field": "body.role", …}]`，`reason` 列出允许值而**不回显提交值**）；服务层那句「`role` 只能是 … 之一」是给 CLI 与运维脚本的下游闸，从本端点今天不可达 |
 | `primary_dept_id` | int \| null | `null` | 建号时就收，让「建一个人」在名册里是一发而不是三发。它**不建成员关系行**——主部门是「这个人主要算哪一份」，归属是「他还在哪些部门」，两件事各有写入口 |
@@ -2947,7 +2947,7 @@ curl -si -X POST localhost:8000/v1/users \
 | `401` | `session_expired` | `IDENTITY_SOURCE=session` 而未带 / 已过期 / 已撤销 `kb_session` cookie（三者同句） |
 | `403` | `permission_denied` | 身份层两句（五档）；或角色闸的三种下场（操作者查无 / 角色不够 / 库里 `role` 的值不认识）——**两族各自同句而不互相合并**，与三枚授权端点同形。`role` 非 `member` 时是第二枚闸（只认 `super_admin`）拒的，话术相同 |
 | `409` | `conflict` | 两种：`username_reserved_by_deleted_user`（这个名字属于一个已软删的账号）；`closure_self_row_missing`（`primary_dept_id` 指向的部门缺闭包自反行） |
-| `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节）。pydantic 侧带 `meta.problems`，且**绝不回显口令**：`username` 非串 / 空 / 超 64；`password` 空或超 512；`display_name` 非串或超 128；`role` 不在五档内；`primary_dept_id` 非整数。服务层侧不带 `meta`：strip 后为空（`"   "` 在 pydantic 是合法的，`min_length=1` 数的是字符数）；字符集外或首字符不是字母数字；`password` 短于 12（**这一支排在任何一次 scrypt 之前**——不是省 CPU，是不让一个注定被拒的请求付 74ms）；`primary_dept_id ≤ 0` 或超 BIGINT；`primary_dept_id` 指向本租户外 / 已软删的部门（那句点名最小的坏 id） |
+| `422` | `validation_failed` | **两侧都有**（形状差别见「错误码」那节）。pydantic 侧带 `meta.problems`，且**绝不回显口令**：`username` 非串 / 空 / 超 64；`password` 空或超 512；`display_name` 非串或超 128；`role` 不在五档内；`primary_dept_id` 非整数。服务层侧不带 `meta`：strip 后为空（`"   "` 在 pydantic 是合法的，`min_length=1` 数的是字符数）；字符集外或首字符不是字母数字；`password` 短于 12 或命中可猜性那六档（**整个策略判据排在任何一次 scrypt 之前**——不是省 CPU，是不让一个注定被拒的请求付 74ms；六档各一句、互不顶替，且都不含提交值）；`primary_dept_id ≤ 0` 或超 BIGINT；`primary_dept_id` 指向本租户外 / 已软删的部门（那句点名最小的坏 id） |
 | `500` | `internal_error` | 未知异常 |
 
 **第一个账号建不出来**：本端点自己就要 `kb_admin`，而 `user` 表在全仓零写者的那段时间里，

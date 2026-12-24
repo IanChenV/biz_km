@@ -27,9 +27,11 @@ r"""冷启动那一发：一次写齐 `tenant` + 根部门 + 它的自反闭包�
 - 同 slug 的租户已存在且**不是 `active`** ⇒ 409。`services/auth/login.py:_read_tenant` 认这一列，
   复用一个停用的租户引导完仍然谁也登不进来，而 CLI 回的是 0。
 
-**三、口令在这里只被判长度、只被散列一次。** 长度走 `core/credentials.password_length_issue`
-（全仓唯一那处判据；本模块与 `users.py` 是它仅有的两枚调用方，
-写第二份的下场见那份函数的 docstring），
+**三、口令在这里只被判一次、只被散列一次。** 判据走 `core/password_policy.password_policy_issue`
+——那是建号侧唯一那枚口令判定，本模块与 `users.py` 是它仅有的两枚调用方
+（这一条由 `tests/test_core_password_policy.py` 按**调用式**钉成闸）。它内部先判长度
+（长度住在 `core/credentials.password_length_issue`，仍是全仓唯一那处，CLAUDE.md 硬规矩 19），
+再判可猜性那六档；引导侧把 `slug` 与 `login_name` 一起传进去，所以六档判满。
 登录名形状走 `users.checked_username`，显示名走 `users.checked_display_name`。
 本模块**不新增任何一份策略**，也不重校字符集（口径四）。重跑时口令参数**被忽略**：
 已存在的人不重算散列——静默换掉一枚运维已经抄下来的凭据，比拒绝启动更难排查。
@@ -51,8 +53,9 @@ from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import String, cast, func, select
 
-from kb.core.credentials import hash_password, password_length_issue
+from kb.core.credentials import hash_password
 from kb.core.errors import ConflictError, ValidationError
+from kb.core.password_policy import password_policy_issue
 from kb.db.models import Department, DepartmentClosure, Tenant, User
 from kb.db.models.enums import TenantStatus, UserRole, UserStatus
 from kb.db.models.identity import (
@@ -144,7 +147,10 @@ def seed_root_bundle(
     dept_name = _checked_department_name(department_name)
     login_name = checked_username(username)
     checked_display = checked_display_name(display_name)
-    issue = password_length_issue(password)
+    # 引导侧六档判满：`slug` 与 `login_name` 在上面就算出来了，不必回读库。
+    # `users.py` 手上只有 `tenant_id`，身份那一档在那里只判到登录名——
+    # 这条不对称是射程，写在 `password_policy_issue` 的 docstring 里。
+    issue = password_policy_issue(password, login_name=login_name, tenant_slug=slug)
     if issue is not None:
         raise ValidationError(issue)
 

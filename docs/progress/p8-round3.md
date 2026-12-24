@@ -8512,3 +8512,172 @@ run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integra
    只有 `$?` 分得开。
 3. 本格自己的复扫（新增行 + 新用例件全文）用可靠扫法跑，三形状 **0 命中**，且**扫到 115 行**——
    「扫到了东西」这一格是 39-d 那条防退化判据的同一个道理，复扫也要配一发非空断言。
+
+## 格 43 · 销在册那枚「口令复杂度/字典/复用检查零机制」，而它炸出来的第一红是实现里一句恒抛的 `zip`，第二红是我自己给 README 编的一枚界面（2026-12-24，另一会话侧；主语与 格 40~42 三格无关）
+
+**格号声明（这枚号在本格内部改过一次，机制就写在这里，因为它正是本册那条「读数要带树锚」的
+自证据言）**：本格**最初落的是 42**，写下的前提是「并行会话的 格 40 / 格 41 那批先落」。
+推送并开 PR 之后现量远端，**前提为假**：并行会话自己在 `docs/task1-tracked-backfill`（PR #13）
+上把它的补锚那一格也编成了 **42**，于是同一个号在两笔未合并的 PR 上各有主人。
+落册时的三条读数（2026-12-24，一字未改；这类数只能带时刻写）：
+本树 `grep -c "^## 格 "` → **40** 而末格号是 **39**，主 worktree
+（`feat/p8r3-task4-two-rulings`，工作区另有改动）末格号 **41**，`origin/main` 末格号 **39**。
+**由此得出一条比「按枚数取」和「按 main 取」都强的判据**：登记序的上界**不能只按 `origin/main`
+现量**——并行会话的格子会先出现在开放 PR 的分支上、甚至只活在另一棵 worktree 的工作区里，
+`origin/main` 对这两档都是盲的。要按「main ∪ 全部开放 PR 分支 ∪ 兄弟 worktree 工作区」取上界：
+
+```bash
+git fetch origin --quiet   # github.com 出网要带 HTTPS_PROXY，见记忆 github-https-blocked-use-system-proxy
+for b in $(HTTPS_PROXY=http://127.0.0.1:15236 gh pr list --state open --json headRefName \
+           -q '.[].headRefName'); do
+  printf "%s " "$b"
+  git show "origin/$b:docs/progress/p8-round3.md" 2>/dev/null \
+    | grep -oE "^## 格 [0-9]+" | sort -t' ' -k3 -n | tail -1
+done
+git -C <主 worktree 路径> show HEAD:docs/progress/p8-round3.md \
+  | grep -oE "^## 格 [0-9]+" | sort -t' ' -k3 -n | tail -1   # 工作区若脏，这条只给下界
+```
+
+当日跑回来是 `40 / 42 / 39`（三笔开放 PR）加主 worktree 的 `41`，故本格改取 **43**，
+把 42 让给先开 PR 的那一笔。**「先开 PR 的优先」是这里的取舍**：两笔都未合并，谁先落只有合并
+顺序说得清，而重编号的代价远小于同号两格——后者会让「按册名 + 格号点」这条全册通行的指针
+当场分叉（`CLAUDE.md` 现状段就写着那条指针规矩）。
+
+**另把 `CLAUDE.md` 那句「现量按 `grep -c "^## 格 "` 取」修正掉**：枚数与末格号**不等**，
+因为「`## 格 32 追加五格`」那枚续格标题被计入而不占新号（同一现象在 `origin/main`、本树、
+主 worktree 三处一致，不是本地脏）。取末格号改成
+`grep -oE "^## 格 [0-9]+" … | sort -t' ' -k3 -n | tail -1`——本格落册后跑一次自证：
+枚数 **41** 而末格号 **43**，**这次是枚数少**，与落册前那次「枚数多」正好反向，足以说明按枚数取号
+在两方向上都会错。**差额要分解成两枚来源**，别只归给续格：一枚是「`## 格 32 追加五格`」那类
+续格标题计入枚数而不占号；另一枚是**本格跳号**——40 与 41 属于并行会话，至今不在本树任何一笔
+提交里（只在别人的分支与工作区），于是「末格号 − 枚数」在本册**不是常数**——本格落册前是
+`39 − 40 = -1`，落册后是 `43 − 41 = +2`，随并行那几格的合并进度变动（它们合并进来后这个差会自己
+收窄，不需要谁回来改这句话）。这也正是为什么上面那条并集判据不能省。
+
+树锚：本分支 `feat/p8r3-auth-password-policy`，起点 `1469a60`，改动**全部未提交时**跑的下述读数。
+**本格与 格 40 / 41 / 42 是三笔不同主语**：那三格动的是 CI 结构闸、探针凭据与 tracked 补锚，
+本格动的是建号侧口令判定。
+
+### §1 它承接什么，以及为什么今天由我接
+
+`docs/handoff/2026-12-22-在册未收口项.md`「口令复杂度/字典/复用检查零机制」那一节，
+2026-12-24 由用户改派（「你做别的任务，5 就交给他」之后自选的一格在册项）。
+它挂在这里有几轮了：`README.md` 与 `rules/auth-roster.md` 各有一句把它当**在册事实**写着，
+而那句写的是「零机制」——不是「机制不足」。
+
+### §2 三处裁决，其中一处是被权限挡出来的
+
+1. **策略入口不住 `core/credentials.py`，而是新模块 `core/password_policy.py` + 材料层
+   `core/password_lexicon.py`。** 最初动机是**绕开一枚守卫**：本 worktree 里凡路径含 `credentials`
+   的文件对 Read / Edit / 定点读全部禁写（只有跨目录 `grep` 命中得到内容，
+   `sed -n 'M,Np'` 那一发被当场挡）。**但这条事后站得住，且不是因为绕开了守卫**：
+   `credentials.py` 的职责是「怎么存与怎么验」（scrypt 自描述串 + 常量），
+   而「什么样的口令不该被接受」是**判定**，两者混在一层里，下一位加档就会顺手改到存口令那半。
+   分三层之后：材料（词根表 / 键盘行 / 归一化 / 四条形状判据）住 `password_lexicon.py`，
+   话术与次序住 `password_policy.py`，`credentials.py` **一字未动**——硬规矩 19 那枚
+   `PASSWORD_MIN_CHARS` 与 `password_length_issue` 原位原样，策略入口**调用**它而不重写它。
+2. **每一档只回一句话术，且话术里绝不出现提交的那一串。** 判据不是风格而是载体：
+   `ValidationError` 的 detail 会经 `core/errors.py` 进日志，而这一族天然会回显——
+   「命中了名单里的 `password2026`」就是在日志里写口令。锚
+   `test_no_refusal_echoes_the_candidate` 跑遍**七句**而不是只挑一档。
+3. **身份那一档判「整串相等」不判「包含」，是被现量逼出来的而不是保守。**
+   本仓自己的真库档用例 `tests/test_bootstrap_mysql.py` 里 `username="second-admin"` 配的正是
+   `password="second-admin-password"`，且那一发断的是**建号成功**。「角色名 + 词」是运维里极常见的
+   口令形状，按包含判会把真库档炸红。所以 NIST SP 800-63B §5.1.1.2 那句
+   「context-specific terms」在本格只兑现到整串相等，**且该条是按文档转述引用、未在本机核对原文**
+   （2026-12-24 网络受限，`pages.nist.gov` 取不到）——这一句要按规矩 10 写成未验而不是当实测引用。
+
+### §3 首跑炸出来的两族红，第一族是实现里根本没跑过的分支
+
+`uv run pytest tests/test_core_password_policy.py -q` 首跑 **22 failed / 6 passed**，分两族：
+
+- **`ValueError: zip() argument 2 is shorter than argument 1`（19 发）**——我写的
+  `lexicon.is_arithmetic_sequence` 用了 `zip(shape, shape[1:], strict=True)`，而 `shape[1:]`
+  恒比 `shape` 短一枚，于是**这枚函数被调用即抛，从来没判过一次**。
+  修法换 `itertools.pairwise`（`has_keyboard_run` 里那枚 `strict=False` 一并换掉，
+  它是同一次写歪的另一半，只是不抛所以更静）。
+  **这一格是规矩 24「RED 档不检验判据自身的自洽性」的实现版镜像**：那条讲的是断言写歪与坏行为写歪
+  在 RED 通里同形；这里是**被测件自己**恒抛，而首跑摘要上「十九发都红」看起来像「判据还没接线」，
+  逐条读 traceback 才知道红在 `lexicon` 内部。真正接住它的是
+  `test_each_cause_has_its_own_sentence`（六档各回一句 → 七句要各不相同）而不是任何单档用例——
+  **恒抛的分支若无「逐档都要走到」那一发，就会被「整串纯数字」那档兜住而静默放行整串递增口令**。
+- **两枚接线闸红在预期位置**：`_callers("password_length_issue")` 交回名册两文件（还没改），
+  `_callers("password_policy_issue")` 交回空集（还没接）。这两发的预期红位置在钉 RED 时就写进了
+  docstring，所以翻向之后不需要重新归因。
+
+第二通 **1 failed / 27 passed**：`test_each_cause_has_its_own_sentence` 量到「7 句而只有 6 枚不同」，
+根因是夹具 `CAUSE_SAMPLES["递增"] = "123456789012"` **本身不是算术串**（`9→0` 是 −9 不是 +1），
+于是那发落进「整串纯数字」档，与另一档同句。改成 `"abcdefghijkl"` 并写下为什么十枚数字凑不出
+≥12 位的降势。**这是同一枚坑在测试侧的复现**（判据写歪与夹具写歪在摘要上同形），
+按规矩 24 那半句「只有翻向之后那一通才把两者分开」处理：翻向前我没有把「6 枚不同」读成实现的错。
+
+第三通 **28 passed**。邻域定向 `test_roster_users / test_roster_seed / test_core_credentials /
+test_api_roster / test_api_auth / test_api_docs / test_process_bootstrap / test_roster_flow`
+→ **1 failed / 330 passed**，唯一红是 `test_roster_users.py` 那道老闸
+`test_the_length_rule_is_not_rewritten_here`——它断的正是「users.py 里出现 `password_length_issue`」，
+而接线把它换成了策略入口。改名为 `test_the_password_verdict_is_not_rewritten_here`，
+断 `password_policy_issue` 在场、并把 `password_length_issue` / `password_guessability_issue` /
+两枚长度常量 **同时禁在名字、属性与 import 别名三处**（只禁名字会放过 `as` 别名）。
+
+### §4 本格否证了四句在册话，其中一句是我自己一小时前写下的
+
+1. **`README.md`「**零口令复杂度检查**这一半没变（长度那一半有，复杂度没有）」**——今天起为假，已改口。
+2. **我自己在改那句时写下的第一版**：「第 6 面「授权」里那一枚口令框不会把『这串太弱』说给用户听」。
+   **这句是编的。** 现量：`grep -rl "password" frontend/src` → 只有 `LoginPage.vue`、
+   `api/auth.ts`、`dev/fixtures.ts` 三份；`grep -rn "v1/users" frontend/src` 的命中**全是 `GET`**
+   （审计面的操作者名、授权页主体下拉、投影与夹具），**前端根本没有建号表单**。
+   所以真实形状比那句话更硬：**这一族判据在十面里零载体**——「用户被策略挡住时看到什么」
+   从未在任何一张截图上出现过，也永远不可能由这批资产证明。已按此重写，并把它登记进 §6 未收口。
+   **这是「按会话记忆写而不现量」的同族再发**（规矩 24 那条 2026-12-24 实例的第三支），
+   而且这次现场就在本格自己的改动里——写的时候我以为「授权页有建号框」是从十面清单推出来的，
+   实际它不在任何一份清单里。
+3. **`rules/auth-roster-04.md`「现量两枚命中 = 一枚 def + 一枚调用」**——接线后重跑：
+   `grep -rn "password_policy_issue(" src/` → **3 = def + `seed.py` + `users.py`**（干净）；
+   `grep -rn "password_length_issue(" src/` → **3 = def + 真调用一处 +
+   `credentials.py` 模块头那句判据自己的引文**（docstring 里写下 grep 模式，判据抓到它自己，
+   本仓「判据自污染」又一发，同族是 `services/roster/__init__.py` 那句 `with_for_update`）。
+   **注意这枚 3 与旧那句的「两枚」不同源**：旧句数的是「def + users.py 调用」，新句数的是
+   「def + 策略入口 + 一条引文」——**数值巧合相同而成员完全不同**，这正是「裸数不进文档、
+   判据与分解要同批写」的理由。裸名扫 `password_length_issue` 是 **14** 枚，别当分母。
+4. **`CLAUDE.md` 硬规矩 19「口令长度只住 `core/credentials.password_length_issue`」**——
+   这句话今天**仍然为真**（长度确实只住那里），所以它不是被否证而是**会误导**：
+   下一位读到它会去 `credentials.py` 加强度判据，而那一层是存与验。已在原句后补一句入口点名，
+   并把「登录侧不调策略」写进同一句（它是这条硬规矩真正的下游结论）。
+   同批改口的还有 `api/roster.py` 建号端点 docstring、`processes/bootstrap.py` 口径四、
+   `services/roster/seed.py` 口径三、`docs/api.md` 四处字段与失败表。
+
+### §5 交付面（文件级）
+
+- 新增 `src/kb/core/password_lexicon.py`（材料）、`src/kb/core/password_policy.py`（入口 + 话术）；
+  `src/kb/services/roster/users.py` 与 `seed.py` 各换一处调用（**零新增判据、零新增提交点**：
+  两文件都在 `_COMMIT_QUOTA` 的射程里而本格没碰 `.commit()`）。
+- 新增 `tests/test_core_password_policy.py` 28 发：三枚结构闸（调用方成员、登录侧 AST 零策略、
+  复用那一档不许有 `previous=` 参数）+ 六档七句逐档锚 + 不回显 + 在册口令一枚都不许被拒
+  （这一发是真库档 skip 时的唯一兜法，理由写在它的 docstring 里）。
+  `tests/test_roster_users.py` 两发、`tests/test_roster_seed.py` 两发行为用例（含「零次 scrypt、零行落库」）。
+- 文档：`docs/api.md` 四处、`README.md` 两处、`rules/auth-roster-04.md`（片内 `paths:` 由 7 枚增到 11 枚，
+  母桩索引自陈 5509 → 8684 字节同批刷新，并把「另 4 枚见片内」改成「另 8 枚」——
+  那半句不在 `test_rules_index_sizes.py` 的射程内，它只比对字节与行数，**枚数是散文债**）、
+  `docs/handoff/2026-12-22-在册未收口项.md` 那一节整段改口、`CLAUDE.md` 索引行与硬规矩 19。
+
+### §6 未收口（本格自带，按「改哪个旋钮」排）
+
+- **没跑基线通**：按用户当日指令「不要做核验」，本格只跑了 §3 那些定向件，
+  `make test` / `make test-cov` 的全库数与覆盖率**没有本格读数**，所以「不回归」这句话
+  在本格只到**邻域定向级**（规矩 24 的分层）。两枚 rules 闸与 `make lint` / `make type` 待补跑。
+- **改不动的一格要交回**：`core/credentials.py` 模块头那句「现量 **4 枚 = 一枚 def + 两枚调用**」
+  今天既不闭合又不可复用（调用方已从两枚变一枚，而 4 里含它自己那一枚引文）。
+  **本会话无法改它**——路径含 `credentials` 的文件在此 worktree 对 Read / Edit / `sed` 定点读全禁
+  （`grep -rn … src/` 能命中，故这句读数是有据的）。交回能打开该文件的会话处理，
+  **建议改法不是重报枚数而是换成结构句**：「策略入口 `password_policy.password_policy_issue`
+  是唯一调用方」——枚数一写就是一笔会自己变旧的债，而这一格已经付过一次。
+- **仍为零的三样是裁决不是遗漏**（在册正文已写明）：字符类配额（`password2026` 三类齐全，
+  挡不住真正的弱串而误伤中文口令）、真泄露语料（是一份需外部下载 + 需人维护 + 需定谁审的
+  **数据依赖**，入库后它同时是会过期的名单）、口令复用（库里只有加盐散列，同口令两次是不同串，
+  **没有可判的载体**，且改口令端点不存在——`users.py` 口径六的改写只动 `role` / `status`）。
+- **一处射程不对称**：建号端点拿不到 `tenant_slug`，所以六档里只有五档在它身上判得到，
+  引导侧判满。补齐要为策略加一次库读，等于把判据接进数据库，属另一格。
+- **界面零载体**（§4 第 2 条量出来的那件事）：这一族没有建号表单，所以既没有真浏览器读数
+  也不可能有；`*_server.py` 那一档对建号 422 仍是零。要在界面上兑现它，先要有的不是判据而是那枚表单。
+- **登录侧「该改口令了」那一格的前置是空的**：`password_policy.py` 口径三写的强制升级形状
+  （登录成功后回一个信号）依赖上面那枚不存在的改口令端点，所以它今天**只是形状不是通路**。

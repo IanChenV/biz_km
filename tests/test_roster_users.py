@@ -543,6 +543,52 @@ def test_a_password_above_the_bound_is_refused(tmp_path: Path) -> None:
         )
 
 
+def test_a_guessable_password_is_refused_when_creating(tmp_path: Path) -> None:
+    """长度够而**猜得到**的口令在建号侧就被拒，且拿到的是可猜性那句话。
+
+    这一发证的是接线真的在跑：`test_core_password_policy.py` 的调用式闸说明 `users.py`
+    调了策略入口，而这里证的是「调了以后确实拦得住」——把调用换成直接调长度那枚，
+    上面两发长度用例一字不改仍然全绿，而弱口令悄悄进了库（规矩 24 的「红灯位置」那一课）。
+    锚「常见」而不是整句：措辞可以整理，档位不能。
+    """
+    world = rs.make_world(tmp_path)
+
+    with world.session() as session, pytest.raises(ValidationError) as raised:
+        create_user(
+            session,
+            tenant_id=world.tenant_id,
+            operator_id=world.admin_id,
+            username="ops-lead",
+            password="Password-2026",
+        )
+
+    assert "常见" in str(raised.value), str(raised.value)
+
+
+def test_a_password_equal_to_the_username_is_refused(tmp_path: Path) -> None:
+    """口令等于登录名 ⇒ 拒。**长度够**，所以拒它的只能是身份那一档。
+
+    `_PASSWORD` 那一批在册口令都是「角色名 + 词」的形状（`second-admin-password` 那一型），
+    所以这一档只判整串相等；这里造的是一串真的等于登录名的。
+    反过来说，本模块**判不到**「口令等于租户 slug」——`create_user` 手上只有 `tenant_id`，
+    为那一档加一次库读等于把策略判据接进数据库。那条射程登记在册
+    （`docs/handoff/2026-12-22-在册未收口项.md`），引导侧那发对照在 `test_roster_seed.py`。
+    """
+    world = rs.make_world(tmp_path)
+    login_name = "operations-lead"
+
+    with world.session() as session, pytest.raises(ValidationError) as raised:
+        create_user(
+            session,
+            tenant_id=world.tenant_id,
+            operator_id=world.admin_id,
+            username=login_name,
+            password=login_name,
+        )
+
+    assert "登录名" in str(raised.value), str(raised.value)
+
+
 def test_the_password_never_reaches_the_receipt_or_the_error_detail(tmp_path: Path) -> None:
     """口令只穿过函数边界：回执字段表里没有它，被拒那发的 `detail` 里也没有。
 
@@ -2295,20 +2341,39 @@ def test_the_module_never_touches_the_job_layer() -> None:
     assert worker_modules <= {"kb.workers.checks"}
 
 
-def test_the_length_rule_is_not_rewritten_here() -> None:
-    """口令长度的判据**只在 `core/credentials`**。
+def test_the_password_verdict_is_not_rewritten_here() -> None:
+    """本模块**不持有任何口令判据**，只调策略入口那一枚。
 
-    本模块出现 `PASSWORD_MIN_CHARS` / `PASSWORD_MAX_CHARS` 就是第二份判据开始生长的地方
-    （`credentials.py` 第 2 条纪律）。分界的下场写在 `password_length_issue` 的 docstring：
-    「界面上建不出的口令，CLI 建得出」，而症状要等那个人登录那天才出现。
+    这一发原先钉的是「长度判据只住 `core/credentials`，本模块调它」——那是策略只有长度
+    那一档时的形状。2026-12-24 落了可猜性那六档之后，判据的入口换到
+    `core/password_policy.password_policy_issue`，于是本模块连 `password_length_issue`
+    都不该再见到：留一枚 import 却不调用它，就是给下一位留一个「也可以只判长度」的口子，
+    而分界的下场仍写在 `password_length_issue` 的 docstring 里——
+    「界面上建不出的口令，CLI 建得出」，症状要等那个人登录那天才出现。
+
+    三枚常量与两枚判据函数一起禁：`PASSWORD_MAX_CHARS` 在端点侧（`api/roster.py`）
+    只做请求体上界，那是另一件事，住在本模块就是第二份长度判据开始生长的地方。
     """
     tree = ast.parse(_USERS_SOURCE.read_text(encoding="utf-8"))
     names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
     attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
 
-    assert "password_length_issue" in names
-    assert not names & {"PASSWORD_MIN_CHARS", "PASSWORD_MAX_CHARS"}
-    assert not attributes & {"PASSWORD_MIN_CHARS", "PASSWORD_MAX_CHARS"}
+    assert "password_policy_issue" in names
+    banned = {
+        "password_length_issue",
+        "password_guessability_issue",
+        "PASSWORD_MIN_CHARS",
+        "PASSWORD_MAX_CHARS",
+    }
+    assert not names & banned, names & banned
+    assert not attributes & banned, attributes & banned
+    assert not imported & banned, imported & banned
 
 
 def test_a_user_row_and_a_list_entry_agree_on_the_stored_value(tmp_path: Path) -> None:

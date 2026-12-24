@@ -437,6 +437,53 @@ def test_a_short_password_is_refused_before_any_hashing(
         assert _counts(session) == {"tenant": 0, "department": 0, "closure": 0, "user": 0}
 
 
+def test_a_guessable_password_is_refused_before_any_hashing(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """长度够而猜得到 ⇒ 同样一次 scrypt 都不付，且话术指的是可猜性那一档。
+
+    与上一发成对：上一发证「长度排在前面」，这一发证「长度之后还有一族」。
+    把 `seed.py` 的调用退回只判长度，这一发会红在 `pytest.raises` 那一行
+    （引导真的写下去了），而两发长度用例仍然全绿——那正是漏接的形状。
+    """
+    calls: list[str] = []
+
+    def spy(password: str) -> str:
+        calls.append(password)
+        return "scrypt$32768$8$1$c2FsdHNhbHRzYWx0c2E$AAAA"
+
+    monkeypatch.setattr("kb.services.roster.seed.hash_password", spy)
+    with factory() as session:
+        with pytest.raises(ValidationError) as raised:
+            seed_root_bundle(session, **_bundle(password="Password-2026"))
+        assert "常见" in str(raised.value), str(raised.value)
+        assert calls == []
+        assert _counts(session) == {"tenant": 0, "department": 0, "closure": 0, "user": 0}
+
+
+def test_the_bootstrap_side_judges_identity_on_both_carriers(
+    factory: sessionmaker[Session],
+) -> None:
+    """引导侧六档判满：口令等于**登录名**或等于**租户 slug** 都拒，且各回一句。
+
+    这一发钉的是那条不对称的正半边的**牙齿**——`users.py` 只判到登录名（手上没有 slug），
+    而引导侧 `slug` 在函数开头就算出来了，所以两个坐标都传得进去。只写「引导判全六档」
+    在 docstring 里是一句承诺，写在这里才是一发会被读到的断言。
+    """
+    with factory() as session:
+        with pytest.raises(ValidationError) as by_login:
+            seed_root_bundle(
+                session, **_bundle(username="operations-lead", password="operations-lead")
+            )
+        assert "登录名" in str(by_login.value), str(by_login.value)
+
+    with factory() as session:
+        with pytest.raises(ValidationError) as by_slug:
+            slug = "acme-corp-tenant"
+            seed_root_bundle(session, **_bundle(tenant_slug=slug, password=slug))
+        assert "租户" in str(by_slug.value), str(by_slug.value)
+
+
 def test_a_blank_or_oversized_slug_is_refused(factory: sessionmaker[Session]) -> None:
     """slug 的判据只有「strip 后非空且不超列宽」，**不含字符集**。
 

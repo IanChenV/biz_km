@@ -62,9 +62,12 @@ PUT 全量替换因此自带一个修数据的效果：把漂了的行改回 `ac
 **六、口令只在建号时写。** `update_user` 的签名里**没有** `password`——它不是遗漏而是射程：
 改口令要回答「旧口令谁验」「管理员能不能替别人设一个」两件事，属独立一格（在册）。
 所以 PUT 全量替换不含凭据那一格，读代码的人不要把它读成「PUT 会清掉口令」。
-建号侧的长度判据走 `core/credentials.password_length_issue`，**全仓只有那一处**：
+建号侧的口令判据走 `core/password_policy.password_policy_issue`，**调用方全仓只有两处**
+（本模块与 `services/roster/seed.py`，由 `tests/test_core_password_policy.py` 按调用式钉住）：
 CLI（步 D'）与端点各写一份的下场是「界面上建不出的口令，CLI 建得出」，
-症状要等那个人登录那天才出现。
+症状要等那个人登录那天才出现。长度那一半仍住在 `core/credentials.password_length_issue`
+（CLAUDE.md 硬规矩 19），由策略入口调用而不在这里重写；本模块只传 `login_name`，
+手上没有租户标识，所以「口令等于租户 slug」那一档在建号通路上判不到（射程，登记在册）。
 
 **七、本包今天一行审计都不写。** `audit_log.target_type` 冻结成 `"session"`
 （`services/auth/audit.py`），而 `user` / `department` 两表**没有** `created_by` 列——
@@ -130,8 +133,9 @@ from typing import TYPE_CHECKING
 from sqlalchemy import String, cast, func, select, update
 from sqlalchemy.exc import IntegrityError
 
-from kb.core.credentials import hash_password, password_length_issue
+from kb.core.credentials import hash_password
 from kb.core.errors import ConflictError, NotFoundError, ValidationError
+from kb.core.password_policy import password_policy_issue
 from kb.db.models import User
 from kb.db.models.auth import REVOKE_DEPARTED, REVOKE_DISABLED
 from kb.db.models.common import BIGINT_SIGNED_MAX, utc_now
@@ -298,7 +302,7 @@ def create_user(
     """
     require_roster_admin(session, tenant_id=tenant_id, user_id=operator_id)
     login_name = checked_username(username)
-    issue = password_length_issue(password)
+    issue = password_policy_issue(password, login_name=login_name)
     if issue is not None:
         raise ValidationError(issue)
     checked_role = _checked_role(role)
