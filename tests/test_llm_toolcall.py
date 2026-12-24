@@ -633,7 +633,8 @@ def test_the_removal_alias_is_the_framework_type_itself_not_a_wrapper() -> None:
 # 两个「看起来是便利函数」的构造器，实际是门禁的承重墙：
 # `tests/test_agent_layering.py` 断 `services/agent/**` 不 import `langchain_core.messages`，
 # 所以节点造不出一条 system 消息**取决于这里有没有暴露它**。缺了它，⑤ 只有两条路，
-# 而两条都是失守：放宽那条门禁，或在 agent 层塞一句 `# noqa`。
+# 而两条都是失守：放宽那条门禁，或在 agent 层塞一句 noqa 指令——这里刻意不写成「井号 + noqa」
+# 的字面量：注释里的它会被 ruff 当成真指令解析并告警（2026-12-24 现量，只在冷缓存那一通可见）。
 # 因此这两个构造器的负例断的是「空文本必须在构造期就拒」——`SystemMessage(content="")`
 # 能正常构造并原样上线，看起来「指令发过了」，而 R8 依赖的那句话恰恰本该在里面。
 
