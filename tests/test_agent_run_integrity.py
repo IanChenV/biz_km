@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 import kb.tools.agent_run_integrity as integrity
+import kb.tools.agent_run_shapes as shapes
 import kb.tools.probe_agent_tasks as probe
 from kb.evaluation.agent_metrics import TaskRecord, suite_metrics
 from kb.evaluation.agent_tasks import TaskVerdict
@@ -83,10 +84,10 @@ def _tier(
     key_verdicts: Sequence[tuple[str, TaskVerdict]],
     *,
     tier: str = "keyword",
-    unmeasured: tuple[probe.UnmeasuredTask, ...] = (),
-) -> probe.TierResult:
+    unmeasured: tuple[shapes.UnmeasuredTask, ...] = (),
+) -> shapes.TierResult:
     records = tuple(_rec(key, verdict, GRAPH_ARM) for key, verdict in key_verdicts)
-    return probe.TierResult(
+    return shapes.TierResult(
         tier, records, suite_metrics(records, task_count=len(records)), unmeasured
     )
 
@@ -95,16 +96,16 @@ def _fixed(
     key_verdicts: Sequence[tuple[str, TaskVerdict]],
     *,
     label: str = "fixed/keyword",
-    unmeasured: tuple[probe.UnmeasuredTask, ...] = (),
-) -> probe.FixedResult:
+    unmeasured: tuple[shapes.UnmeasuredTask, ...] = (),
+) -> shapes.FixedResult:
     records = tuple(_rec(key, verdict, FIXED_ARM) for key, verdict in key_verdicts)
-    return probe.FixedResult(
+    return shapes.FixedResult(
         label, records, suite_metrics(records, task_count=len(records)), unmeasured
     )
 
 
-def _hole(key: str, kind: FailureKind = FailureKind.RATE_LIMITED) -> probe.UnmeasuredTask:
-    return probe.UnmeasuredTask.of(key, _denial(kind))
+def _hole(key: str, kind: FailureKind = FailureKind.RATE_LIMITED) -> shapes.UnmeasuredTask:
+    return shapes.UnmeasuredTask.of(key, _denial(kind))
 
 
 def _hole_one_run_task(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -215,9 +216,7 @@ def test_a_tier_where_nothing_ran_still_refuses_the_whole_run(
         probe.collect(scene.world, scene.settings, tiers=("keyword",), keys=(HOLE_KEY,))
 
 
-def test_the_fixed_arm_isolates_the_same_way(
-    scene: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_fixed_arm_isolates_the_same_way(scene: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """两臂必须**对称**地隔离：只修一臂会把中断放大成整列 `unpaired`。
 
     这是本格挑形状时的一条：单侧修好之后，agent 臂少跑三题而固定臂全跑，表上「不可比」那一格
@@ -252,9 +251,7 @@ def test_render_holes_names_the_key_and_kind_and_refuses_to_call_it_a_failure() 
     「先看另一臂是不是中断了」那句是给抄表人的处置而不是修辞：没有它，一个洞会被读成
     「这道题链答错了」。
     """
-    line = integrity.render_holes(
-        _tier([("t-a", TaskVerdict.PASS)], unmeasured=(_hole(HOLE_KEY),))
-    )
+    line = integrity.render_holes(_tier([("t-a", TaskVerdict.PASS)], unmeasured=(_hole(HOLE_KEY),)))
     assert HOLE_KEY in line
     assert FailureKind.RATE_LIMITED.value in line
     assert "未跑成" in line
@@ -306,7 +303,7 @@ def test_integrity_problems_catch_a_repeat_that_disagrees() -> None:
         _rec("t-a", TaskVerdict.PASS, GRAPH_ARM),
         _rec("t-a", TaskVerdict.MISSING_TOOL, GRAPH_ARM),
     )
-    result = probe.TierResult("keyword", records, suite_metrics(records, task_count=1))
+    result = shapes.TierResult("keyword", records, suite_metrics(records, task_count=1))
     problems = integrity.integrity_problems((result,), ())
     assert any("t-a" in problem and "不可复现" in problem for problem in problems), problems
     assert result.report.passed_over_judgable == 1.0, "被折成「过」正是这条要挡的形状"
@@ -332,7 +329,7 @@ def test_the_two_families_stay_apart() -> None:
     agent = _tier([("t-a", TaskVerdict.PASS)], unmeasured=(_hole("t-hole"),))
     mate = _fixed([(r.key, r.verdict) for r in agent.records])
     assert integrity.integrity_problems((agent,), (mate,))
-    assert all("未跑成" not in problem for problem in probe.baseline_verdict((agent,)))
+    assert all("未跑成" not in problem for problem in integrity.baseline_verdict((agent,)))
 
 
 # --------------------------------------------------------------------------- CLI 接线

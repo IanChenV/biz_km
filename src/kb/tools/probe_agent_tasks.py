@@ -5,9 +5,19 @@ r"""agent 任务面的**基线**量具（roadmap 任务 4 §6 第 5 步，§9 �
 默认那三档桩**不触网也不读凭据**；`--tiers` 里点了 `upstream` 就会真打上游，而 key **只从
 启动环境读**——注意这里说的是「启动那一刻的 `os.environ`」而不是「`os.environ`」：`pymilvus`
 在 import 期裸调 `load_dotenv()`，`open_world()` 会把那一族键在构造 Settings 前摘掉
-（机制与射程边界在 `kb/tools/launch_env.py`），见下方凭据那一节。判定逻辑（`*_problems` 四枚 +
-`baseline_verdict` + `render_*`）是纯函数，
-离线用例在 `tests/test_tools_probe_agent_tasks.py`；触世界的那一段（`collect`）没有离线覆盖，
+（机制与射程边界在 `kb/tools/launch_env.py`），见下方凭据那一节。
+
+**格 34 与格 36 两刀之后，本件只剩接线**（旗标、世界、凭据、跑序、退码）——判定与打印各在
+一份叶子里，别在本文件里找它们：
+
+- `agent_run_shapes.py`：三档跑序、两枚判定集合、三枚结果值对象（`TierResult` / `FixedResult`
+  / `UnmeasuredTask`）；
+- `agent_run_report.py`：`render_*` 那一族与 JSON 体（**只印不判**）；
+- `agent_run_integrity.py`：四问自检（`baseline_verdict` + `check_*` 四枚 + `fixed_problems`）、
+  完整性三问（`integrity_problems`）、两臂分格与对照打印（**只判不印读数表**）。
+
+那些判定都是纯函数，离线用例在 `tests/test_tools_probe_agent_tasks.py` 与
+`tests/test_agent_run_integrity.py`；触世界的那一段（`collect` / `collect_fixed`）没有离线覆盖，
 形状同其余探针（`kb-verification` 的替身级 / 真跑级之分）。
 
 **格 30 起这里有两根正交的轴，别折成一根**：
@@ -20,7 +30,7 @@ r"""agent 任务面的**基线**量具（roadmap 任务 4 §6 第 5 步，§9 �
 于是「真上游 agent」与「真上游固定管线」是同一格 `tier=upstream` 下的两臂，只差客户端外面
 递的是哪一枚。为什么必须有第二臂、以及为什么对照臂的工具那一族指标交 `None` 而不是 0 或 1.0，
 口径在 `evaluation/agent_metrics.py` 的模块头（臂那一节）与 `agent_tasks.fixed_verdict` 的
-docstring；这里只落旗标、构造与打印。
+docstring；这里只落旗标、构造与跑序。
 
 四问与它们各自的「没量出来」长法（§8「判据的判据」在这一格读作：**每一问都要有一条会红的自检**）：
 
@@ -62,7 +72,14 @@ docstring；这里只落旗标、构造与打印。
   「20」读成「20 种能力」（`agent_tasks.shape_census` 的立意）。
 
 导入风格跟同批的 `agent_stub_world`（绝对）而不是本包九枚探针（相对）：本文件一半的 import 面
-就是那个世界件，两枚新文件内部一致比向旧件看齐更值。
+就是那个世界件，本族四枚量具件（世界 / 形状 / 打印 / 判定）内部一致比向旧件看齐更值。
+
+**四枚之间的 import 方向是硬的**：`shapes` 是叶子，`report` 与 `integrity` 各自只引它，
+本件引三者（`integrity` 不引 `report`——它需要的 `observed_label` 住在叶子里）。
+反过任何一条就成环——那不是一次理论事故，而是格 34 唯一那笔搬移代价的来源（当时形状还住在
+本件里，`integrity` 只能 `TYPE_CHECKING` import 它们，于是 `_arm_name` 只能用 `getattr`
+而不是 `isinstance`；格 36 已把那一格销账）。判据是
+`tests/test_tools_probe_agent_tasks.py::test_the_gauge_modules_import_in_one_direction`。
 """
 
 from __future__ import annotations
@@ -76,19 +93,11 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from kb.core.config import Settings
-from kb.evaluation.agent_metrics import (
-    FIXED_ARM,
-    FIXED_VERDICTS,
-    TaskRecord,
-    TaskReport,
-    suite_metrics,
-)
+from kb.evaluation.agent_metrics import TaskRecord, suite_metrics
 from kb.evaluation.agent_tasks import (
     AGENT_TASKS,
     INJECTED_TASK_KEYS,
     AgentTask,
-    TaskVerdict,
-    shape_census,
     task_by_key,
 )
 from kb.llm.call import ModelCallError
@@ -100,12 +109,30 @@ from kb.llm.wiring import (
     timeout_policy_from_settings,
 )
 
-# 对照打印与完整性那一族搬进 `agent_run_integrity.py`（2026-12-23 格 34）；这里是自用 import，
-# **不再从本件公开导出**——名字留在 `__all__` 里会让下一位以为分格算法还住这件。
+# 对照打印与完整性那一族搬进 `agent_run_integrity.py`（2026-12-23 格 34），四问自检与打印层
+# 搬进本件与 `agent_run_report.py`（2026-12-24 格 36）；这里全是**自用 import，不再从本件
+# 公开导出**——名字留在 `__all__` 里会让下一位以为分格算法与四问还住这件。
 from kb.tools.agent_run_integrity import (
+    baseline_verdict,
+    fixed_problems,
     integrity_problems,
     render_compare,
     render_holes,
+)
+from kb.tools.agent_run_report import (
+    render_census,
+    render_env_note,
+    render_metrics,
+    render_problems,
+    render_rows,
+    render_tiers,
+    result_row,
+)
+from kb.tools.agent_run_shapes import (
+    TIER_ORDER,
+    FixedResult,
+    TierResult,
+    UnmeasuredTask,
 )
 from kb.tools.agent_stub_world import (
     FAULT_BY_TASK,
@@ -122,56 +149,14 @@ from kb.tools.agent_stub_world import (
 from kb.tools.launch_env import import_injected_keys
 
 __all__ = [
-    "EXPECTED_INJECTED_CODES",
-    "PASSING_VERDICTS",
-    "TIER_ORDER",
-    "TOOL_ONLY_VERDICTS",
-    "FixedResult",
-    "TierResult",
-    "UnmeasuredTask",
     "UpstreamClients",
-    "baseline_verdict",
     "build_parser",
-    "check_discrimination",
-    "check_injection_codes",
-    "check_judge_self_validation",
-    "check_usage_coverage",
     "collect",
     "collect_fixed",
-    "fixed_problems",
-    "label_key_of",
     "main",
-    "records_as_rows",
-    "render_census",
-    "render_metrics",
-    "render_problems",
-    "render_rows",
     "tree_anchor",
     "upstream_clients",
 ]
-
-#: 三档的**固定**跑序（不是集合）：台账按这个序抄表，探针按这个序打印，
-#: 而「哪一档和哪一档同数」这句话需要一个稳定的序才指得清东西。
-TIER_ORDER: tuple[str, ...] = ("answer-key", "keyword", "eager")
-
-#: 不扣分的判定：`PASS` 之外只有 `UNJUDGABLE`——它说的是「我方没有那条通路」，
-#: 按 §8 改判 B 单独计数，不许并进系统失败（并进去会让四道追问题读成四次失败）。
-PASSING_VERDICTS: frozenset[TaskVerdict] = frozenset({TaskVerdict.PASS, TaskVerdict.UNJUDGABLE})
-
-#: 只属于「有工具面」那一臂的两档判定。对照臂上它们**一个都不该出现**——出现了就是顶码
-#: （「这条链没有工具面」被印成「这条链漏调 / 越权」），所以 `fixed_problems` 按这一集合判。
-#: 成枚而不在推导式里就地写：名单来自 `agent_metrics.FIXED_VERDICTS` 的补集，抄第二份就会
-#: 与值域收窄那处解钩（那里改了、这里还判旧的）。
-TOOL_ONLY_VERDICTS: frozenset[TaskVerdict] = frozenset(set(TaskVerdict) - set(FIXED_VERDICTS))
-
-#: 注入档三道的预期码（族 ⑤）。**按题点名**而不是「落进任一失败码即可」：
-#: 后者会让「三道都注成 unavailable」这种最省事的写错形状静默通过，
-#: 而 §7 要量的恰恰是三种坏法各有归属。
-EXPECTED_INJECTED_CODES: dict[str, str] = {
-    "tool-timeout-keeps-sources": "tool_timed_out",
-    "tool-total-failure-refuses": "tool_unavailable",
-    "tool-arguments-rejected": "tool_arguments_rejected",
-}
 
 
 @dataclass(frozen=True)
@@ -214,66 +199,6 @@ def upstream_clients(settings: Settings) -> UpstreamClients:
             policy=timeout_policy_from_settings(settings),
         ),
     )
-
-
-@dataclass(frozen=True)
-class UnmeasuredTask:
-    """一道**没跑成**的题：上游那一跳抛了 `ModelCallError`，于是这一格压根没有判定。
-
-    它不是第六枚 `TaskVerdict`，也不是 `UNJUDGABLE` 的别名——`UNJUDGABLE` 说的是「我方没有
-    那条载体」（四条追问题落在那儿），而这里说的是「这一题没读到」。两者并进一格会让
-    「缺出口」与「缺读数」共用一个数（规矩 10），而它们的处置完全相反：前者要补生产通路，
-    后者要看 `kind` 决定重跑还是查账号。所以它住在报表**之外**：不进 `verdict_counts`、
-    不进 `failures()`、不进分母，只以 `render_holes` 那一行申报。
-
-    字段取 `ModelCallError` 上那三枚（`kind` / `model` / `attempt`）而不是异常原文：
-    原文里可能带账号与来源 IP（`kb-upstream-probe` 第 4 条），而 `kind` 才是分派依据。
-    """
-
-    key: str
-    kind: str
-    model: str
-    attempt: int
-
-    @classmethod
-    def of(cls, key: str, error: ModelCallError) -> UnmeasuredTask:
-        """从异常造一枚洞；`kind is None`（被熔断挡住，一次都没发出去）另有其名。"""
-        return cls(
-            key=key,
-            kind=error.kind.value if error.kind is not None else "blocked",
-            model=error.model,
-            attempt=error.attempt,
-        )
-
-    def as_row(self) -> dict[str, object]:
-        return {"key": self.key, "kind": self.kind, "model": self.model, "attempt": self.attempt}
-
-
-@dataclass(frozen=True)
-class TierResult:
-    """一档的产物：跑成那些题的逐题账 + 折出来的四指标表（臂恒为 `agent`）+ 未跑成名单。"""
-
-    tier: str
-    records: tuple[TaskRecord, ...]
-    report: TaskReport
-    unmeasured: tuple[UnmeasuredTask, ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "unmeasured", tuple(self.unmeasured))
-        object.__setattr__(self, "records", tuple(self.records))
-        if self.tier not in TIER_CHOICES:
-            raise ValueError(f"未知桩档 {self.tier!r}，现量名单：{sorted(TIER_CHOICES)}")
-        if not self.records:
-            raise ValueError(f"{self.tier} 一档零条账目：空表的 0.0 读起来像「全错」")
-
-    def verdict_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for record in self.records:
-            counts[record.verdict.value] = counts.get(record.verdict.value, 0) + 1
-        return counts
-
-    def failures(self) -> tuple[TaskRecord, ...]:
-        return tuple(r for r in self.records if r.verdict not in PASSING_VERDICTS)
 
 
 def _task_runner(
@@ -365,42 +290,6 @@ def collect(
     return tuple(results)
 
 
-@dataclass(frozen=True)
-class FixedResult:
-    """对照臂（固定管线）在一档客户端上的产物。
-
-    它**不带 `tier` 字段而带 `label`** 是有意的：`tier` 那一维说的是「第一拍的工具由谁定」，
-    而这一臂压根没有第一拍。给它塞一个 `tier` 会让两臂的 JSON 键集相同而语义不同——那正是
-    规矩 10 要挡的「两件事共用一格」。**这一臂没有真上游档**的说法也不成立：`label` 就是
-    那一格的名字（`fixed/upstream`、`fixed/keyword`）。
-    """
-
-    label: str
-    records: tuple[TaskRecord, ...]
-    report: TaskReport
-    unmeasured: tuple[UnmeasuredTask, ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "records", tuple(self.records))
-        object.__setattr__(self, "unmeasured", tuple(self.unmeasured))
-        if not self.records:
-            raise ValueError(f"{self.label} 一档零条账目：空表的 0.0 读起来像「全错」")
-
-    def verdict_counts(self) -> dict[str, int]:
-        counts: dict[str, int] = {}
-        for record in self.records:
-            counts[record.verdict.value] = counts.get(record.verdict.value, 0) + 1
-        return counts
-
-    def failures(self) -> tuple[TaskRecord, ...]:
-        """与 `TierResult.failures()` 同一判据（`PASSING_VERDICTS` 之外都算）。
-
-        这里**不另立一套口径**是刻意的：完成率那一列要能跨臂比，前提就是「通过」在两臂上
-        是同一个集合。换成固定臂专属的集合，表上那句「差额来自链而不是判据」就不成立了。
-        """
-        return tuple(r for r in self.records if r.verdict not in PASSING_VERDICTS)
-
-
 def collect_fixed(
     world: World,
     settings: Settings,
@@ -454,395 +343,6 @@ def collect_fixed(
         report = suite_metrics(records, task_count=ran)
         results.append(FixedResult(label, tuple(records), report, tuple(holes)))
     return tuple(results)
-
-
-def fixed_problems(fixed: Sequence[FixedResult]) -> tuple[str, ...]:
-    """对照臂自己的自检——它不参与「这张表配不配叫基线」那四问，判的是**对照本身成不成立**。
-
-    三问各挡一种「表印出来了但差额没有意义」：
-    ① 臂 NA 掉了却没 NA（报表拿不到臂名，或拿到的不是 `fixed`）；
-    ② 完成率两臂同数——那要么是对照无效（两条链跑的是同一段代码），要么是题集不分辨；
-       这一条**只提示不判死**：三档桩里 `answer-key` 与固定臂真的可能都接近满，写死会把
-       一次合法读数按成红话；
-    ③ 注入题在固定臂上落进工具档（族 ⑤ 那三道在这条链上只能是 `wrong_outcome`，
-       落进 `missing_tool` / `forbidden_tool` 就说明判定被借用了，那是顶码）。
-    """
-    problems: list[str] = []
-    for result in fixed:
-        if result.report.arm != FIXED_ARM:
-            problems.append(f"{result.label} 的报表臂名是 {result.report.arm!r}，不是 fixed")
-        if result.report.tool_selection_accuracy is not None:
-            problems.append(
-                f"{result.label} 交回了工具选择准确率——固定管线没有那一维，那一格是 NA 不是读数"
-            )
-        borrowed = sorted(
-            record.key
-            for record in result.records
-            if record.key in INJECTED_TASK_KEYS and record.verdict in TOOL_ONLY_VERDICTS
-        )
-        if borrowed:
-            problems.append(
-                f"{result.label} 把注入题 {borrowed} 判成了工具档：那是「这条链没有工具面」"
-                "被说成「图漏调 / 越权」，正是 §7 要挡的顶码"
-            )
-    return tuple(problems)
-
-
-# ------------------------------------------------------------------ 四条自检
-
-
-def check_judge_self_validation(answer_key: TierResult) -> tuple[str, ...]:
-    """问 1：判据自校验档不许有真失败。
-
-    它把 `unjudgable` 排除在外（那是我方缺出口，不是判据写歪），其余每一格都点名到题 key——
-    「answer-key 没过」这句话不指向具体题号时，读者无法判断该改判据还是该改世界。
-    """
-    problems: list[str] = []
-    for record in answer_key.failures():
-        problems.append(
-            f"判据自校验档 {record.key} 落 {record.verdict.value}"
-            f"（期望 {sorted(record.expect)}，实调 {sorted(record.called)}，"
-            f"结局 {_observed(record)}）——这是判据或替身世界写歪，不是被测系统的分"
-        )
-    return tuple(problems)
-
-
-def check_discrimination(results: Sequence[TierResult]) -> tuple[str, ...]:
-    """问 3：三档必须分得开，且失败档必须明显更差（§3 的饱和防护）。
-
-    判据取**通过题数**而不是完成率：完成率会把 `unjudgable` 的分母差异混进来，
-    而那一格在 keyword / eager 两档里会因为「多调了禁用的工具」直接落进 forbidden_tool，
-    于是同一个数在两侧说的是两件事。
-    """
-    problems: list[str] = []
-    passes = {result.tier: result.report.passed for result in results}
-    if len(set(passes.values())) < len(passes):
-        joined = "、".join(f"{tier}={count}" for tier, count in passes.items())
-        problems.append(f"三档通过数同数（{joined}）——本表没有分辨力，不构成证据")
-    if "answer-key" in passes and "eager" in passes and passes["eager"] >= passes["answer-key"]:
-        problems.append(
-            f"失败档 eager 通过 {passes['eager']} 而 answer-key 通过 {passes['answer-key']}："
-            "三枚全调那一档不烂，说明「该不该调」这一列压根没在判东西"
-        )
-    eager = next((r for r in results if r.tier == "eager"), None)
-    if eager is not None and eager.report.forbidden_tool_tasks == 0:
-        problems.append(
-            "eager 档的 forbidden_tool 为 0——那一档就是把三枚工具全调一遍，"
-            "它不越权只有两种可能：判据没读 forbid，或任务集里一枚 forbid 都没有"
-        )
-    return tuple(problems)
-
-
-def check_injection_codes(results: Sequence[TierResult]) -> tuple[str, ...]:
-    """问 4：注入档三道各落自己的那一枚码。
-
-    只看 answer-key 那一档：另两档可能压根没调到被注入的工具（keyword 档按题面正则选工具），
-    那时「没落码」是桩的选择而不是系统行为，拿它当红话会指错人。
-    """
-    key_tier = next((r for r in results if r.tier == "answer-key"), None)
-    if key_tier is None:
-        return ("没跑 answer-key 档，注入档的码归属无从对拍",)
-    problems: list[str] = []
-    missing = sorted(set(EXPECTED_INJECTED_CODES) - {r.key for r in key_tier.records})
-    if missing:
-        problems.append(f"注入档三道里有 {len(missing)} 道没跑：{missing}")
-    for record in key_tier.records:
-        wanted = EXPECTED_INJECTED_CODES.get(record.key)
-        if wanted is None:
-            continue
-        if wanted not in record.degraded_codes:
-            problems.append(
-                f"注入题 {record.key} 的账上没有 {wanted}，实为 {record.degraded_codes}"
-                "——注入没生效而读数自洽，是本量具最坏的一种坏法"
-            )
-    unused = sorted(set(FAULT_BY_TASK) - set(EXPECTED_INJECTED_CODES))
-    if unused:
-        problems.append(f"故障表配了没有对应题的键：{unused}")
-    return tuple(problems)
-
-
-def check_usage_coverage(results: Sequence[TierResult]) -> tuple[str, ...]:
-    """问 2 的前置：成本那一列有没有数——**只判「未记」那一族**。
-
-    替身档必须每一道**开过流**的题都带回 usage（桩恒发 usage 末块）。真上游那一通里
-    `tasks_without_usage` 可以是常态，而「开了流却没落账」在任何一档都是记账断了——
-    那一格与 0 token 在表上同形，0 又会被读成「很省」。
-
-    2026-12-23 格 30 的探针首通把这一问收窄了：修掉 `or 0` 之后自检第一次响，而响的**全是**
-    话术拒答那几行——图在生成之前就走 `SPOKEN_REFUSALS`，压根没有模型调用，没有 usage 是
-    正确读数。把它们也判红会让这条红话永久被忽略（替身档里它每通必响），而下一次真坏会混在
-    里面一起被划掉。故本问只吃 `usage_unaccounted_tasks`，另一族在红话里点名但不算红。
-    """
-    problems: list[str] = []
-    for result in results:
-        report = result.report
-        if report.usage_unaccounted_tasks:
-            problems.append(
-                f"{result.tier} 档有 {report.usage_unaccounted_tasks} 题**未记** usage"
-                f"（另有话术拒答 {report.usage_refusal_tasks} 题不算：那一路没有模型调用）——"
-                "成本两列的分母不是 20，别把它读成「这些题没花钱」"
-            )
-    return tuple(problems)
-
-
-def baseline_verdict(results: Sequence[TierResult]) -> tuple[str, ...]:
-    """四问合成一份问题清单；空清单 = 这张表配叫基线。
-
-    序是硬的：**判据自校验**排在最前——它不成立时后面三问的红话全是噪声，
-    把它们并排印会让人去调任务集而不是调世界。
-    """
-    by_tier = {result.tier: result for result in results}
-    problems: list[str] = []
-    if "answer-key" in by_tier:
-        problems.extend(check_judge_self_validation(by_tier["answer-key"]))
-    problems.extend(check_discrimination(results))
-    problems.extend(check_injection_codes(results))
-    problems.extend(check_usage_coverage(results))
-    return tuple(problems)
-
-
-# ------------------------------------------------------------------ 打印层
-
-COLUMN_WIDTH = {"key": 34, "verdict": 13, "observed": 21}
-
-
-def _observed(record: TaskRecord) -> str:
-    """结局那一列的文本；`None` 说的是「中断了，落不进四档」，不是「没有结局」。"""
-    return record.observed.value if record.observed is not None else "-"
-
-
-def render_rows(result: TierResult | FixedResult) -> str:
-    """逐题一行的窄表（台账要抄的就是这一张）。
-
-    `forbid` 那一列**单独在场**而不是并进 verdict：§9 要的是「越权那几格是哪几道题」，
-    而 verdict 只留最重的一档（越权压掉漏调）。两列不互顶（规矩 10）。
-
-    **对照臂上「步 / 跳 / capped」三列印 `-` 而不是 0**：那一臂的这三格是 `TaskRecord` 的
-    占位默认值，不是读数（`build_fixed_record` 的 docstring 同句）。留 0 的话，台账抄表的人
-    会把它读成「固定管线用了 0 跳」——那是这张对照表最容易顺手写下的一句假话。
-    """
-    lines = [
-        f"  {'题 key'.ljust(COLUMN_WIDTH['key'])} {'判定'.ljust(COLUMN_WIDTH['verdict'])} "
-        f"{'结局'.ljust(COLUMN_WIDTH['observed'])} 步 跳 token  ms capped 码"
-    ]
-    for record in result.records:
-        tokens = record.tokens_total
-        placeholders = record.arm == FIXED_ARM
-        capped = (
-            "-"
-            if placeholders
-            else "".join(
-                mark
-                for mark, hit in (
-                    ("S", record.steps_capped),
-                    ("Q", record.tool_calls_capped),
-                    ("W", record.wall_capped),
-                )
-                if hit
-            )
-        )
-        steps_cell = " -" if placeholders else f"{record.steps:>2}"
-        calls_cell = " -" if placeholders else f"{record.tool_calls_used:>2}"
-        lines.append(
-            f"  {record.key.ljust(COLUMN_WIDTH['key'])} "
-            f"{record.verdict.value.ljust(COLUMN_WIDTH['verdict'])} "
-            f"{_observed(record).ljust(COLUMN_WIDTH['observed'])} "
-            f"{steps_cell} {calls_cell} "
-            f"{'' if tokens is None else tokens:>6} "
-            f"{record.latency_ms if record.latency_ms is not None else '-':>5} "
-            f"{(capped or '-'):>6} {','.join(record.degraded_codes) or '-'}"
-        )
-    return "\n".join(lines)
-
-
-def records_as_rows(result: TierResult) -> tuple[dict[str, object], ...]:
-    """逐题账目的 JSON 安全版（`--json` 用）。
-
-    与 `render_rows` 分开而不是复用，是因为那张窄表刻意把 `expect` / `forbid` **藏掉**——
-    人读的时候越权那一列由 verdict 顶着就够，而机器复核要的是「判据当时是哪两个集合」。
-    枚举一律脱成 `value`：`TaskReport.as_row()` 里的 `verdict_counts` 是以枚举为键的字典，
-    直接进 `json.dumps` 会被 `default=str` 洗成 `"<TaskVerdict.PASS: 'pass'>"` 那种可读但
-    不可比对的字面量，而这份 JSON 的用途恰恰是「下一通拿来 diff」。
-    """
-    return tuple(_record_row(record) for record in result.records)
-
-
-def _record_row(record: TaskRecord) -> dict[str, object]:
-    """逐题账目的 JSON 安全版（`records_as_rows` 与 `_row_of` 共用，别抄第二份）。
-
-    枚举一律**当场脱成 `value`** 而不是靠 `json.dumps(default=str)` 兜：后者会把
-    `TaskVerdict.PASS` 洗成 `"<TaskVerdict.PASS: 'pass'>"`——可读，但不可比对，
-    而这份 JSON 的用途就是「下一通拿来 diff」，改一个成员名会伪装成读数变了。
-    `arm` 那一格是格 30 新增的：两臂的逐题账进同一个 JSON 树，缺它就分不开是谁的。
-    """
-    return {
-        "key": record.key,
-        "verdict": record.verdict.value,
-        "observed": _observed(record),
-        "called": sorted(record.called),
-        "expect": sorted(record.expect),
-        "forbid": sorted(record.forbid),
-        "cited": record.cited,
-        "steps": record.steps,
-        "tool_calls_used": record.tool_calls_used,
-        "tokens_input": record.tokens_input,
-        "tokens_output": record.tokens_output,
-        "tokens_total": record.tokens_total,
-        "latency_ms": record.latency_ms,
-        "arm": record.arm,
-        "steps_capped": record.steps_capped,
-        "tool_calls_capped": record.tool_calls_capped,
-        "wall_capped": record.wall_capped,
-        "degraded_codes": list(record.degraded_codes),
-    }
-
-
-def label_key_of(label: str) -> str:
-    """JSON 里那一枚标签的**键名**：agent 臂仍叫 `tier`，对照臂叫 `arm_label`。
-
-    两臂共用一个键名会把「这一格说的是档还是臂」洗掉，而下一通 diff 正是要分得开它们——
-    这也是 `FixedResult` 不叫 `tier` 的那一格事实，只是它在 JSON 侧的落点。
-    """
-    return "arm_label" if label.startswith("fixed/") else "tier"
-
-
-def _row_of(result: TierResult | FixedResult) -> dict[str, object]:
-    """两臂共用的 JSON 体。
-
-    不写成「给 `FixedResult` 补一枚假的 `tier` 好复用 `_json_row`」：那是上面刻意拆开的那一格，
-    在 JSON 侧重新粘回去就等于把臂与档的分离只做了一半。
-    """
-    label = result.tier if isinstance(result, TierResult) else result.label
-    row = dict(result.report.as_row())
-    row.pop("verdict_counts", None)
-    row[label_key_of(label)] = label
-    row["verdict_counts"] = result.verdict_counts()
-    row["failures"] = sorted(record.key for record in result.failures())
-    row["records"] = [_record_row(record) for record in result.records]
-    # 洞进 JSON 而不是只进 stdout：2026-12-23 那通报废的 n=1 落盘件正是「读了 JSON 以为
-    # 跑完了 20 题」，而 `task_count` 在 `as_row()` 里已经是跑成的题数，两枚一起才闭合。
-    row["unmeasured"] = [hole.as_row() for hole in result.unmeasured]
-    return row
-
-
-def _json_row(result: TierResult) -> dict[str, object]:
-    """一档的 JSON 体：报告字典 + 逐题账目（薄封装，实体在 `_row_of`）。
-
-    保留这个名字而不让用例直接改调 `_row_of`，是因为 `TaskReport.as_row()` 里那枚
-    `verdict_counts` 是**以枚举为键**的映射——`json.dumps` 配 `default=str` 会把键洗成
-    `"<TaskVerdict.PASS: 'pass'>"`，那是可读但不可比对的字面量，而这份 JSON 的用途正是
-    「下一通拿来 diff」。保留原键名不改报告对象的形状：`as_row` 的键名 == 字段名那条契约
-    由 `agent_metrics` 自己钉。
-    """
-    return _row_of(result)
-
-
-def _cell(value: object) -> str:
-    """表上的一格：`None` 印「不适用」而不是 `None`。
-
-    这不是排版洁癖。`None` 在这一族里有两种来路——「这一维没有分母」（臂 = 固定管线）与
-    「这一维没跑到数」（成本两列缺 usage），而 f-string 直插会把两种都印成裸 `None`，
-    读起来像探针坏了。**0 与空串都不许顶替它**（规矩 10）。真读数一律原样印。
-    """
-    return "不适用" if value is None else str(value)
-
-
-def render_metrics(report: TaskReport) -> str:
-    """四指标各一行，**按 §3 的原话点名**而不是按字段名。
-
-    完成率印两枚（/可判 与 /全题）——只印其一就是模块 docstring 说的那两种藏法之一。
-    `forbidden_tool` 即便为 0 也在场：那一格为 0 是一条读数，不是「没量」。
-    对照臂上工具与跳数那两族走 `_cell`，于是「不适用」在表上占一格而不是消失——
-    消失会让读者以为那一列没印，进而去别处找它。
-    """
-    forbidden_keys = (
-        "不适用"
-        if report.forbidden_tool_keys is None
-        else ", ".join(report.forbidden_tool_keys) or "（零）"
-    )
-    return "\n".join(
-        (
-            f"  指标 1 完成率：通过 {report.passed} / 可判 {report.judged}"
-            f" = {report.passed_over_judgable}；/ 全 {report.task_count} = {report.passed_over_all}"
-            f"（判不了 {report.unjudgable_tasks}）",
-            f"         四档失败各有归属：forbidden_tool={_cell(report.forbidden_tool_tasks)}"
-            f" missing_tool={_cell(report.missing_tool_tasks)}"
-            f" wrong_outcome={report.wrong_outcome_tasks}"
-            f" unjudgable={report.unjudgable_tasks}",
-            f"         forbidden_tool 题号：{forbidden_keys}",
-            f"  指标 2 工具选择：恰好 {_cell(report.tool_selection_accuracy)}"
-            f"（多调 {_cell(report.over_called_tasks)} / 漏调 {_cell(report.under_called_tasks)}，"
-            "两向分开）",
-            f"  指标 3 跳数：均步 {_cell(report.mean_steps)} 均跳 {_cell(report.mean_tool_calls)}；"
-            f"触预算 步={_cell(report.steps_capped_tasks)}"
-            f" 配额={_cell(report.tool_calls_capped_tasks)}"
-            f" 墙钟={_cell(report.wall_capped_tasks)}（任一={_cell(report.budget_hit_tasks)}）",
-            f"  指标 4 成本：token 中位 {_cell(report.median_tokens_total)}"
-            f" 均值 {_cell(report.mean_tokens_total)}"
-            f"（缺 usage {report.tasks_without_usage}："
-            f"话术拒答 {report.usage_refusal_tasks} / 未记 {report.usage_unaccounted_tasks}）；"
-            f"秒 中位 {_cell(report.median_latency_ms)} 均值 {_cell(report.mean_latency_ms)}",
-        )
-    )
-
-
-def render_env_note(injected: tuple[str, ...]) -> str:
-    """把「本次构造 Settings 前摘掉了什么」印成一句人话（**只给键名，值一概不回**）。
-
-    为什么这句必须在表头而不在 docstring 里：这张表的读者要能看出跑它的那台机器上
-    **有一份 `.env` 在场**——否则「我在自己机器上跑出 0.8」与「别人复现出来 0.8」之间
-    没有任何线索说它们是同一次实验。摘掉的键名恰好是那份 `.env` 的形状，印它不印值。
-    """
-    if not injected:
-        return (
-            "环境隔离：本次没有摘掉任何键——启动环境里就没有 import 期注入的那一族"
-            "（见 kb/tools/launch_env.py）。"
-        )
-    return (
-        f"环境隔离：构造 Settings 前摘掉了 {len(injected)} 枚 import 期注入的键"
-        f"（{', '.join(injected)}）——它们来自宿主 `.env`"
-        "（`pymilvus` 在 import 期裸调 `load_dotenv()`），**不是本次读数的一部分**；"
-        "只印名字不印值。要让其中哪一枚生效，请在启动环境里显式导出它。"
-    )
-
-
-def render_tiers(tiers: Sequence[str]) -> str:
-    """表头点名「本跑了哪几档」，并在**没有真上游档**时把这句话说不成立。
-
-    为什么这一行必须进表头而不是只留在段头：2026-12-23 用户把交回的真上游处方粘贴时折了行，
-    `--tiers answer-key,upstream` 整段掉到下一行（zsh 报 `command not found: --tiers`），于是
-    探针按**默认全桩档**跑成一张完整表并打出「四条自检全过：这张表配叫基线」。**一张绿的桩表
-    与一张绿的真模型表此前只差段里那一枚档名**，而读表的人先看表头与 VERDICT——这正是规矩 10
-    里「零真调用」与「没印这一行」互相顶替的形状。分档本身是对的（默认全桩档让离线复现零门槛），
-    要修的是它**不声明自己没打网络**。
-
-    「按题计费」那句话不是提示而是射程：真上游一跑 20 题 x 两臂，报出来的数是要拿去和账号
-    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`（`main` 里另有硬拦）。
-    """
-    named = " / ".join(tiers)
-    if UPSTREAM_TIER in tiers:
-        return f"档位：{named}（其中 {UPSTREAM_TIER} 走**真模型上游、按题计费**）"
-    return (
-        f"档位：{named}（全是桩档，**零真调用**；本跑没有 {UPSTREAM_TIER} 档，"
-        "所以这张表的数不是真模型读数）"
-    )
-
-
-def render_census() -> str:
-    """题数与形状数一起印（模块 docstring 第三条）。"""
-    census = shape_census()
-    biggest = max(len(keys) for keys in census.values())
-    return (
-        f"分母两个：题数 {len(AGENT_TASKS)} / 判定形状 {len(census)}"
-        f"（最大一组 {biggest} 道同形——同组量的是同一件事在不同问法下的稳不稳）"
-    )
-
-
-def render_problems(problems: Sequence[str]) -> str:
-    if not problems:
-        return "四条自检全过：这张表配叫基线。"
-    head = f"{len(problems)} 条自检未过——下面的表不构成基线："
-    return "\n".join((head, *(f"  - {line}" for line in problems)))
 
 
 def tree_anchor(run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run) -> str:
@@ -1037,11 +537,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             # 与 stdout 那行「档位」同义：`--json` 的读者也要能看出这张表有没有打过真上游
             "upstream_measured": UPSTREAM_TIER in tiers,
             "env_injected_keys": list(injected),
-            "tiers": {result.tier: _row_of(result) for result in results},
+            "tiers": {result.tier: result_row(result) for result in results},
             "problems": problems,
         }
         if fixed:
-            payload["fixed"] = {result.label: _row_of(result) for result in fixed}
+            payload["fixed"] = {result.label: result_row(result) for result in fixed}
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n")
         return _exit_code(problems, narrow)
 
@@ -1076,7 +576,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     sys.stdout.write("VERDICT\n")
     sys.stdout.write(render_problems(problems) + "\n")
     return _exit_code(problems, narrow)
-
 
 
 def _exit_code(problems: Sequence[str], narrow: bool) -> int:

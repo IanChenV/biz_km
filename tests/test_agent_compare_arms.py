@@ -33,6 +33,8 @@ import pytest
 from langchain_core.messages import AIMessage
 
 import kb.tools.agent_run_integrity as integrity
+import kb.tools.agent_run_report as report
+import kb.tools.agent_run_shapes as shapes
 import kb.tools.agent_stub_world as world_module
 import kb.tools.launch_env as launch_env
 import kb.tools.probe_agent_tasks as probe
@@ -759,13 +761,13 @@ def test_render_tiers_marks_whether_the_real_tier_was_measured() -> None:
     **只差段里那一枚档名**，而读表的人先看的是表头与 VERDICT。规矩 10 的这一支：
     「零真调用」与「没印这一行」不许互相顶替。
     """
-    stub_only = probe.render_tiers(("answer-key", "keyword"))
+    stub_only = report.render_tiers(("answer-key", "keyword"))
     assert "answer-key" in stub_only and "keyword" in stub_only
     # 只钉**点名清单**那一段（括号里出现 `upstream` 恰恰是这句要说的话，别拿全串判成员）
     assert stub_only.split("（")[0] == "档位：answer-key / keyword"
     assert "本跑没有" in stub_only and "零真调用" in stub_only
 
-    with_real = probe.render_tiers(("answer-key", UPSTREAM_TIER))
+    with_real = report.render_tiers(("answer-key", UPSTREAM_TIER))
     assert UPSTREAM_TIER in with_real
     assert "本跑没有" not in with_real
     assert "按题计费" in with_real
@@ -835,8 +837,9 @@ def _pair(pairs: Sequence[tuple[str, TaskVerdict, TaskVerdict]]) -> tuple[Any, A
     """把「(题号, agent 判定, 固定判定)」折成一档 agent 账 + 一档 fixed 账。"""
     agent = [_rec(k, a, GRAPH_ARM) for k, a, _fixed in pairs]
     fixed = [_rec(k, f, FIXED_ARM) for k, _agent, f in pairs]
-    tier = probe.TierResult("answer-key", tuple(agent), suite_metrics(agent, task_count=len(agent)))
-    return tier, probe.FixedResult(
+    agent_metrics = suite_metrics(agent, task_count=len(agent))
+    tier = shapes.TierResult("answer-key", tuple(agent), agent_metrics)
+    return tier, shapes.FixedResult(
         "fixed/answer-key", tuple(fixed), suite_metrics(fixed, task_count=len(fixed))
     )
 
@@ -874,7 +877,7 @@ def test_the_arm_split_counts_pass_only_and_catches_unpaired() -> None:
     assert split["unpaired"] == ()
 
     agent, fixed = _pair([("t-a", TaskVerdict.PASS, TaskVerdict.PASS)])
-    orphan = probe.TierResult(
+    orphan = shapes.TierResult(
         "answer-key",
         (*agent.records, _rec("t-only-agent", TaskVerdict.PASS, GRAPH_ARM)),
         suite_metrics(

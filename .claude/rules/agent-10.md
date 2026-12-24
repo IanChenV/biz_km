@@ -5,6 +5,8 @@ paths:
   - "src/kb/tools/agent_stub_world.py"
   - "src/kb/tools/launch_env.py"
   - "src/kb/tools/probe_agent_tasks.py"
+  - "src/kb/tools/agent_run_shapes.py"
+  - "src/kb/tools/agent_run_report.py"
   - "src/kb/tools/agent_run_integrity.py"
   - "tests/test_tools_probe_agent_tasks.py"
   - "tests/test_agent_task_suite.py"
@@ -19,7 +21,9 @@ paths:
 > `tools/probe_agent_tasks.py`）——此前它们不在任何片的 `paths:` 上，也就是**零自动注入**。
 > 格 29 起它还覆盖 `tests/test_agent_tool_http.py`（一枚工具接真 HTTP 通路那一档）；
 > 格 34 起再覆盖 `tools/agent_run_integrity.py` 与 `tests/test_agent_run_integrity.py`
-> （从探针里搬出来的那一族：对照打印 + 量具完整性）。
+> （从探针里搬出来的那一族：对照打印 + 量具完整性）；**格 36 起再覆盖 `tools/agent_run_shapes.py`
+> 与 `tools/agent_run_report.py`**（同一件搬第二、三刀的分层结果：形状叶子 + 打印层）。
+> 于是「量具」这一族在 `src/kb/tools/` 里是**四枚**：世界 / 形状 / 打印 / 判定，加一枚入口探针。
 > 逐格读数与三发变异在 `docs/progress/p8-round3.md` 格 28 §3~§5 与格 29，这里只留跨层的口径。
 
 - **判据的判据先于基线**（§8「任务集自校验」的落法不是「跑一遍看看」）：三档桩
@@ -314,3 +318,66 @@ paths:
   `TYPE_CHECKING` import（探针运行期 import 新件，运行期再引就成环），代价是 `_arm_name` 只能用
   `getattr` 而不是 `isinstance`；② **搬出 127 行不等于越线件收口**——同一批新账又把它抬回去，
   现量以 `wc -l src/kb/tools/probe_agent_tasks.py` 为准，别拿「搬过一次」当「已达标」。
+  **两处都在 2026-12-24 格 36 销账**：① 三枚结果值对象下沉成形状叶子之后环不再成立，`_arm_name`
+  已回到 `isinstance`；② 探针现量在 800 行以内（同一判据复跑，别抄本格写下的数）。
+  **但这条「越线」在本仓是新增件的自我约束，不是门禁**：判据两条——
+  `wc -l $(find src -name '*.py') | awk '$1>800 && $2!="total"' | wc -l` 现量 6 份
+  （含本族自己的 `agent_stub_world.py`），`grep -rln "单文件最大" tests/ src/ | wc -l` 现量 5 份
+  而**五份全是 docstring 里的自陈**，没有一发用例断它。写这句是为了别让下一位以为「800 行」
+  有一条闸会响：它靠人读，而人读不到时它就不存在。
+- **搬移的代价只有在「落在依赖方向上」时才可销，而销它靠下沉而不是靠长期 `getattr` 顶着**
+  （2026-12-24 格 36）：格 34 那笔代价看起来像实现细节，实际是**形状住错了家**——形状住在入口件里，
+  判定件要引入口件，方向就成了环。修法是把形状搬成叶子（`agent_run_shapes.py`），环一消，
+  `isinstance` 自然回来。**登记代价时要写清「为什么当时只能这样」**，否则下一位读到的是一处
+  审美妥协，不会去解环。一条反向的理由：`getattr` 版在「有人给 `FixedResult` 补一枚假的 `tier`」
+  时**静默拿错臂名**，而那正是格 30 立过的口径（臂名与判定来自两条链要当场抛，不许折）。
+  连带一笔台账写法：**一次搬移同时收掉两债（越线 + 代价）时要分开记**——两债的兑现判据不同
+  （一条 `wc -l`、一条 `isinstance` 复原），并写成「重构完成」下一位只会去查行数。
+- **有两个互不相干读者的共用句要住叶子，别住其中一位读者家里**（同批，`observed_label` 的落点）：
+  结局那一格的文本同时被 `render_rows`（印在表上）与 `check_judge_self_validation`（写进红话）消费。
+  住打印件 ⇒ 判定件反引打印件（一次方向倒置）；抄两份 ⇒ 在「`None` 说的是**中断**而不是
+  「没有结局」这一格上分叉，而那正是红话主语的归属。**判据是「有两个读者」这个事实，
+  不是「它只有四行」**——按行数决定住哪会让第二次出现同样形状的函数各住各家。
+- **结构闸一族：正向判据必须配反向对照，且射程要按「族」划而不是按「同目录」**（同批三发新锚）：
+  探针搬成四件之后加了三发——`test_the_moved_gauge_names_are_not_redefined_in_the_probe`
+  （按 **AST 定义点**扫，不按 `hasattr`，因为探针运行期 import 了多数搬走的名，`hasattr` 恒真）、
+  `test_each_moved_name_is_actually_defined_in_its_declared_home`（反向对照：名单里每枚确在新家，
+  否则正向判据会在改名或再搬走时**静默变绿**，与「量具侧只此一份桩」同一写法）、
+  `test_the_gauge_modules_import_in_one_direction`（四件之间只许单向）。
+  **这一族当场量到自己的射程写宽了**：方向判据第一版按「同目录全部」扫引用，形状叶子立刻被它
+  自己为了 `TIER_CHOICES` 引的世界件判红——收窄到「四枚量具件之间」，而「世界件为何可引」的理由
+  住在被引那件的 docstring 里。它是规矩 24 那条「RED 档不检验判据自身的自洽性」的同族：
+  那一通的**红位置**在射程而不是在待防的方向倒置上，只看「会红」就会把两件事当成一件。
+- **一份测试文件覆盖三枚源件是刻意取舍，必须写明它覆盖的是「搬家的结构」而不是「三件的行为」**
+  （同批）：三枚新家（形状 / 打印 / 判定）的用例仍按历史住在 `tests/test_tools_probe_agent_tasks.py`
+  与 `tests/test_agent_run_integrity.py` 里，新加的结构闸只管方向与定义点。不写这句，下一位会
+  以为「新件该有自己的测试文件」而再开一份，那份与前两份**重叠且没有对账**（本仓「两族用例互顶」
+  那一族的又一枚载体）。要收窄就先收窄**判据**而不是先搬文件。
+- **`按题计费` 那枚跨件锚串：搬移被外部 grep 的字符串时要先数谁在引它**（2026-12-24 格 36
+  的在册改口）：格 31 登记「shell 与 python 靠一枚中文锚串耦合，零闸读」时，python 侧住在探针里；
+  本格把 `render_tiers` 搬进 `agent_run_report.py`，锚串的**语义**与钉它的用例（
+  `test_render_tiers_marks_whether_the_real_tier_was_measured`）都没变，**只有「它住在哪份文件」
+  这一格旧了**——所以那条在册句子要改口径而不是撤销。判据按**文件名**而不是行数：
+  `grep -rln --exclude-dir=.venv --exclude-dir=.git "按题计费" .` → 2026-12-24 现量 5 份件，
+  而其中**真构成耦合的只有两枚**（打印件 `agent_run_report.py` 输出它、外壳
+  `scripts/probe_agent_real.sh` grep 它），另三份是台账引文、本片引文与用例。**句数不是行数**：
+  同一份件里出现三次（定义、docstring 里那句警告、用例断言）只算一份——**这条判据我自己第一版
+  就写成了「命中三处」而没现量**，复跑量到的是 15 行 / 5 份件，正是规矩 25「写计数债必须同时写
+  判据命令」要挡的那格。命中数**少于两枚**（打印件或外壳缺席）才说明有一侧改了措辞而另一侧仍按
+  旧字面量 grep，坏方向仍是**假警报**：人会重跑、多烧一遍配额，而不是假绿。
+- **门禁全绿不等于真 CLI 能跑：问「这发用例起没起进程、走到哪一行退的」**（2026-12-24 格 36 §9）：
+  搬移打印层那天三份量具件 76 发全绿、全库 `make test` 7341 发全绿，而「搬家后 `python -m
+  kb.tools.probe_agent_tasks` 还认不认得自己的入口」是**零覆盖**——门禁里唯一的真子进程用例
+  （`tests/test_agent_compare_arms.py::test_the_cli_refuses_the_upstream_tier_without_an_exported_key`）
+  在**印表之前**就退 2，另两发覆盖打印形状的（`test_a_mixed_tier_list_hands_clients_only_to_the_upstream_tier`
+  与 `test_the_compare_block_prints_the_split_and_declares_the_value_domain`）分别是 in-process
+  `probe.main` + `capsys` 与直接调函数拿返回值。`__all__` 少一名、四件之间搬出循环 import、
+  跨件锚串改口不同步，三族都会让 CLI 直接 `ImportError` 而 pytest 一字不动。
+  所以「量具入口件搬家」这类改动的验收里要有一发**人工真子进程全桩跑**（`--compare-fixed`，
+  期望退 0 且五段输出齐），并在台账注明它是资产不是门禁——它不进 `make test` 也不进 CI。
+- **汇总同数而逐题换人这一族跨档也成立：跨档只比逐题分格，不比标量**（2026-12-24 格 36 §9 现量）：
+  全桩那通的固定臂交回 13/20 过，格 31 §14 那通**真上游**的固定臂也交回 13/20——同一个数、
+  两个集合（桩档那 13 全在 `both` 格里即 `只固定过 0`，真上游那 13 是 `两臂都过 7 + 只固定过 6`）。
+  拿「固定臂完成率」这一个标量跨档比，会把「桩把 agent 臂喂得太好」读成「两条链打平」。
+  这句此前只在**同档两次跑**之间说过（格 31 那条方差），本通把它扩到**档与档之间**；
+  判据是 `arm_split` 交回的五格计数而不是任何一列汇总。
