@@ -31,7 +31,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from kb.evaluation.agent_metrics import FIXED_ARM, TaskRecord, TaskReport
-from kb.evaluation.agent_tasks import AGENT_TASKS, shape_census
+from kb.evaluation.agent_tasks import AGENT_TASKS, ContentAxis, shape_census
 from kb.tools.agent_run_shapes import (
     FixedResult,
     TierResult,
@@ -53,7 +53,10 @@ __all__ = [
     "result_row",
 ]
 
-COLUMN_WIDTH = {"key": 34, "verdict": 13, "observed": 21}
+#: 窄表里**定宽**的那几列。宽度按现量最长值给（`forbidden_tool` 十四字符是判定列的最长者，
+#: `ask_missing_param` 是结局列的），内容列最短（`miss`）；新增枚举成员时要回这里看一眼，
+#: 列一错位整张窄表就没法竖着读了。
+COLUMN_WIDTH = {"key": 34, "verdict": 13, "content": 6, "observed": 21}
 
 
 def render_rows(result: TierResult | FixedResult) -> str:
@@ -65,9 +68,14 @@ def render_rows(result: TierResult | FixedResult) -> str:
     **对照臂上「步 / 跳 / capped」三列印 `-` 而不是 0**：那一臂的这三格是 `TaskRecord` 的
     占位默认值，不是读数（`build_fixed_record` 的 docstring 同句）。留 0 的话，台账抄表的人
     会把它读成「固定管线用了 0 跳」——那是这张对照表最容易顺手写下的一句假话。
+
+    **内容列另立一格而不并进判定**（2026-12-24 格 47）：最省的写法是把 `hit` 顶到判定那一格里，
+    那张表从此看不出「判定通过而正文没说出那个数」——而那一格正是这一列存在的理由。
+    两列在表上相邻、在算式上互不相干（规矩 10 的落点是**列名**而不是码）。
     """
     lines = [
         f"  {'题 key'.ljust(COLUMN_WIDTH['key'])} {'判定'.ljust(COLUMN_WIDTH['verdict'])} "
+        f"{'内容'.ljust(COLUMN_WIDTH['content'])} "
         f"{'结局'.ljust(COLUMN_WIDTH['observed'])} 步 跳 token  ms capped 码"
     ]
     for record in result.records:
@@ -91,6 +99,7 @@ def render_rows(result: TierResult | FixedResult) -> str:
         lines.append(
             f"  {record.key.ljust(COLUMN_WIDTH['key'])} "
             f"{record.verdict.value.ljust(COLUMN_WIDTH['verdict'])} "
+            f"{record.content.value.ljust(COLUMN_WIDTH['content'])} "
             f"{observed_label(record).ljust(COLUMN_WIDTH['observed'])} "
             f"{steps_cell} {calls_cell} "
             f"{'' if tokens is None else tokens:>6} "
@@ -119,10 +128,13 @@ def _record_row(record: TaskRecord) -> dict[str, object]:
     `TaskVerdict.PASS` 洗成 `"<TaskVerdict.PASS: 'pass'>"`——可读，但不可比对，
     而这份 JSON 的用途就是「下一通拿来 diff」，改一个成员名会伪装成读数变了。
     `arm` 那一格是格 30 新增的：两臂的逐题账进同一个 JSON 树，缺它就分不开是谁的。
+    `content` 那一格是格 47 新增的，同一律脱成 value——它与 `verdict` 两枚**不许互相顶替**，
+    所以 JSON 里也是两个键而不是把内容折进判定名。
     """
     return {
         "key": record.key,
         "verdict": record.verdict.value,
+        "content": record.content.value,
         "observed": observed_label(record),
         "called": sorted(record.called),
         "expect": sorted(record.expect),
@@ -164,8 +176,15 @@ def result_row(result: TierResult | FixedResult) -> dict[str, object]:
     label = result.tier if isinstance(result, TierResult) else result.label
     row = dict(result.report.as_row())
     row.pop("verdict_counts", None)
+    row.pop("content_counts", None)
     row[label_key_of(label)] = label
     row["verdict_counts"] = result.verdict_counts()
+    # 内容那三列**从报表脱 value 而不是从记录重数**（与上一行刻意不同形）：判定那一枚要在
+    # 形状叶子上重数，是因为报表的键集按臂收窄；而内容轴两臂都全三档在场，报表那份映射
+    # 本身就是唯一权威读数——两处各数一遍迟早会分叉，而分叉时没人知道该信谁。
+    row["content_counts"] = {
+        axis.value: count for axis, count in result.report.content_counts.items()
+    }
     row["failures"] = sorted(record.key for record in result.failures())
     row["records"] = [_record_row(record) for record in result.records]
     # 洞进 JSON 而不是只进 stdout：2026-12-23 那通报废的 n=1 落盘件正是「读了 JSON 以为
@@ -219,6 +238,14 @@ def render_metrics(report: TaskReport) -> str:
             f" wrong_outcome={report.wrong_outcome_tasks}"
             f" unjudgable={report.unjudgable_tasks}",
             f"         forbidden_tool 题号：{forbidden_keys}",
+            # 内容轴挂在指标 1 之下而**不叫「指标 5」**：任务书 §3 的对外契约是四指标，
+            # 升成一枚就会被下一位拿去算进基线，而它的量纲是「有没有说出那个具名值」，
+            # 与通过/失败不是一回事。「不进」那三个字是这一行的牙，删掉它就只剩排版。
+            f"         内容轴（正交列，不进完成率也不进其余三枚）："
+            f"hit={report.content_counts[ContentAxis.HIT]}"
+            f" miss={report.content_counts[ContentAxis.MISS]}"
+            f" na={report.content_counts[ContentAxis.NA]}"
+            "；na = 这一题没有具名锚点，**不是答错**",
             f"  指标 2 工具选择：恰好 {_cell(report.tool_selection_accuracy)}"
             f"（多调 {_cell(report.over_called_tasks)} / 漏调 {_cell(report.under_called_tasks)}，"
             "两向分开）",

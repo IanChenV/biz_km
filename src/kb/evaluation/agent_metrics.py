@@ -29,6 +29,12 @@
 None 说没有分母」三档，本格把同一口径从**一格**扩到**整维**；`verdict_counts` 的键集也按臂收窄
 （留 0 会与 `missing_tool_tasks = None` 自相矛盾）。两臂的账**混进一叠当场抛**，不折中。
 
+**「轴」这个词在本模块有两族用法，别互相顶替**：上面那句说的是**臂与档**（两条链 / 两种客户端），
+而 2026-12-24 格 47 加的 `content` 叫**内容轴**——它是「一格的判定」与「一格的正文」之间的
+第三根维度，两臂都有载体（不像工具面）。它与报表的关系只有一条：另立三列计数
+（`content_counts`），**不进任何一格已有指标的分子或分母**。这条是「正交」在代码上唯一的形状，
+故由 `test_the_content_axis_never_moves_the_completion_rate` 钉而不是写在注释里。
+
 跳数与成本都是**分布**不是标量：这里交中位数与均值两把，因为一次烧穿预算的 runaway
 会把均值单独拉成一个不像真的数，而中位数会把它藏起来——两把都在，读者自己看得出分叉。
 """
@@ -46,6 +52,7 @@ from kb.evaluation.agent_tasks import (
     KB_SEARCH,
     ORDER_LOOKUP,
     AgentTask,
+    ContentAxis,
     TaskOutcome,
     TaskVerdict,
     task_by_key,
@@ -128,12 +135,25 @@ class TaskRecord:
     wall_capped: bool = False
     degraded_codes: tuple[str, ...] = ()
     arm: str = AGENT_ARM
+    #: 答案正文那一维（2026-12-24 格 47）。**默认 `NA` 而不是 `MISS`**：`miss` 是一句断言
+    #: （「查过了，正文里没有那个值」），而一份没写过这一列的账没有资格说它。
+    #: 排在 `arm` 之后、不进前六列：前六列是任务书 §5 的对外契约，位置被人按序构造。
+    #: 它**不参与 `verdict` 的任何一格**——`suite_metrics` 只另立三列计数（见 `content_counts`）。
+    content: ContentAxis = ContentAxis.NA
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "called", frozenset(self.called))
         object.__setattr__(self, "expect", frozenset(self.expect))
         object.__setattr__(self, "forbid", frozenset(self.forbid))
         object.__setattr__(self, "degraded_codes", tuple(self.degraded_codes))
+        try:
+            object.__setattr__(self, "content", ContentAxis(self.content))
+        except ValueError:
+            raise ValueError(
+                f"内容轴只有 {[m.value for m in ContentAxis]} 三档，收到 {self.content!r}——"
+                "值域外的写法在这里就拦住，别让报表去够一个不存在的 .value"
+                "（`StrEnum` 上 'hit' 与 HIT 等值成立，越晚发现越像报表的 bug）"
+            ) from None
         if self.arm not in ARMS:
             raise ValueError(
                 f"臂只有 {sorted(ARMS)} 两枚，收到 {self.arm!r}——"
@@ -211,6 +231,11 @@ class TaskReport:
     # 刻意**不给默认值**：漏交它是 TypeError 而不是一份「五档全零」的空表——后者读起来像量过了。
     # 固定臂只交三档（`FIXED_VERDICTS`）：工具那两档不在键里，因为那一臂的判定值域里没有它们。
     verdict_counts: Mapping[TaskVerdict, int]
+    # 内容轴三档各一枚（2026-12-24 格 47）。与 `verdict_counts` 同律：**刻意无默认值**——
+    # 漏交它是 TypeError，而不是一份「三档全零」的空表（三档全零在算式上不可能：和数必须
+    # == 条数，所以那份空表说的是一件不存在的事）。也**不按臂收窄**：工具面在固定臂没有载体，
+    # 而内容面两臂都有——那条链同样交回一段正文。这一列不进上面任何一格的分子或分母。
+    content_counts: Mapping[ContentAxis, int]
     # 这一张表来自哪条链。两臂的数**不许折进同一张表**（`suite_metrics` 当场拒），
     # 所以它是表级的一列而不是行级的注脚。默认 `AGENT_ARM`：既有那些列的读法一字不变
     # （**刻意不报列数**——它没有闸读，加一列就静默变旧）。
@@ -237,6 +262,21 @@ def _count_verdicts(records: Sequence[TaskRecord], arm: str) -> dict[TaskVerdict
                 "出现它说明臂名与判定来自两条不同的链（多半是拿 `task_verdict` 造了固定臂的账）"
             )
         counts[record.verdict] += 1
+    return counts
+
+
+def _count_axes(records: Sequence[TaskRecord]) -> dict[ContentAxis, int]:
+    """内容轴三档各数一遍，**零也在场**。
+
+    与判定那一族的两处差别都要说是刻意的：
+    ① **不按臂收窄**——固定臂没有工具面，但两臂都交回正文，所以「这一格这条链答不了」
+       那句话在这里不成立，收窄就等于把 §9 第三条要的那一格自己抹掉；
+    ② **不并进任何分母**——完成率、工具准确率、跳数、成本四族一列都不动。
+       这一族唯一的坏法就是「顺手让内容也扣一点分」，那会把两根轴折成一根。
+    """
+    counts = dict.fromkeys(ContentAxis, 0)
+    for record in records:
+        counts[record.content] += 1
     return counts
 
 
@@ -267,6 +307,7 @@ def suite_metrics(records: Sequence[TaskRecord], *, task_count: int) -> TaskRepo
     has_tool_dimension = arm == AGENT_ARM
 
     counts = _count_verdicts(records, arm)
+    axes = _count_axes(records)
     unjudgable = counts[TaskVerdict.UNJUDGABLE]
     # 可判与通过都按**题**去重而不是按记录数：同一题跑两遍、一遍 unjudgable 一遍 pass，
     # 不该被算成两格（那会让验方差那一通的完成率随跑的次数涨）。
@@ -347,6 +388,7 @@ def suite_metrics(records: Sequence[TaskRecord], *, task_count: int) -> TaskRepo
         median_latency_ms=median(latencies) if latencies else None,
         mean_latency_ms=round(mean(latencies), 4) if latencies else None,
         verdict_counts=MappingProxyType(counts),
+        content_counts=MappingProxyType(axes),
         arm=arm,
     )
 

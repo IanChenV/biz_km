@@ -34,7 +34,7 @@ import kb.tools.agent_run_report as report
 import kb.tools.agent_run_shapes as shapes
 import kb.tools.probe_agent_tasks as probe
 from kb.evaluation.agent_metrics import TaskRecord, suite_metrics
-from kb.evaluation.agent_tasks import INJECTED_TASK_KEYS, TaskVerdict
+from kb.evaluation.agent_tasks import INJECTED_TASK_KEYS, ContentAxis, TaskVerdict
 from kb.tools.agent_stub_world import FAULT_BY_TASK
 
 #: 假账本用的三枚工具名，与 `agent_tasks` 的常量同名而**刻意不 import 它**：
@@ -52,6 +52,7 @@ def record(
     codes: tuple[str, ...] = (),
     tokens: int | None = 1000,
     observed: Any = None,
+    content: ContentAxis = ContentAxis.NA,
 ) -> TaskRecord:
     """一份最小假账：`verdict` 是**直接指定**的，不走 `task_verdict` 真判。
 
@@ -71,6 +72,7 @@ def record(
         latency_ms=None if tokens is None else 120,
         steps=4,
         tool_calls_used=len(called),
+        content=content,
     )
 
 
@@ -401,6 +403,59 @@ def test_record_rows_are_json_safe() -> None:
     assert payload["tiers"]["answer-key"]["verdict_counts"] == {"pass": 1}
     assert payload["tiers"]["answer-key"]["records"][0]["verdict"] == "pass"
     assert set(rows[0]) >= {"expect", "forbid", "called"}
+
+
+def test_the_content_axis_is_json_safe_on_both_layers() -> None:
+    """内容那一维进 JSON 的两处都要**脱成 value**，且不靠 `default=str` 兜。
+
+    两处 = 逐题一格（`records[i]["content"]`）+ 表上三列（`content_counts`）。
+    后者是以枚举为键的映射，`json.dumps` 直接 **TypeError**（`mappingproxy is not JSON
+    serializable`）——这一发的红不是措错键名，是整份 JSON 交不出去，所以它是本批里
+    最便宜的一发：漏接线立刻炸，而不是静默交一张少一列的表。
+    真把键脱成 value 之前，先确认它不会被 `default=str` 洗成 `"<ContentAxis.NA: 'na'>"`：
+    那份 JSON 的用途是「下一通拿来 diff」，改一个成员名会伪装成读数变了。
+    """
+    result = tier("answer-key", (record("q1", TaskVerdict.PASS),))
+    payload = json.loads(json.dumps({"tiers": {"answer-key": report.json_row(result)}}))
+    cell = payload["tiers"]["answer-key"]
+    assert cell["content_counts"] == {"hit": 0, "miss": 0, "na": 1}, cell["content_counts"]
+    assert cell["records"][0]["content"] == "na"
+    assert cell["verdict_counts"] == {"pass": 1}
+
+
+def test_the_rows_print_a_content_column_that_is_not_the_verdict() -> None:
+    """窄表**另立一列**印内容轴，且不许与判定列同格同数。
+
+    并进去的最省写法是把 `hit` 直接印在 verdict 那一格里——那张表从此看不出
+    「判定通过而正文没说出那个数」，而那一格正是 §9 第三条要人看见的分叉。
+    所以这一发同时断：表头有「内容」这一列、逐题格印的是轴值而不是判定值。
+    """
+    from kb.evaluation.agent_tasks import ContentAxis
+
+    hit = record("q1", TaskVerdict.MISSING_TOOL, content=ContentAxis.HIT)
+    rows = report.render_rows(tier("answer-key", (hit,)))
+    head, body = rows.splitlines()[0], rows.splitlines()[1]
+    assert "内容" in head, head
+    assert "hit" in body.split(), body
+    assert "missing_tool" in body.split(), body  # 两列各自在场，没有互相顶替
+
+
+def test_metrics_print_the_content_axis_as_an_orthogonal_line() -> None:
+    """四指标那块要印内容轴，并**自己说破它不进完成率**。
+
+    为什么不新立「指标 5」：任务书 §3 的对外契约就是四指标，把它升成一枚指标会被下一位
+    拿去算进基线（而它的定义是「说出那些具名值了吗」，与通过/失败不是一个量纲）。
+    印在指标 1 之下 + 那句「正交列」是最低调也最难被误用的位置。
+    `na` 的含义也要印出来——否则 11 个 na 会被读成 11 次失败。
+    """
+    records = (
+        record("q1", TaskVerdict.PASS),
+        record("q2", TaskVerdict.PASS),
+    )
+    text = report.render_metrics(suite_metrics(records, task_count=2))
+    assert "内容轴" in text, text
+    assert "hit=0" in text and "miss=0" in text and "na=2" in text, text
+    assert "不进" in text, text
 
 
 # ------------------------------------------------------------------------ 树锚

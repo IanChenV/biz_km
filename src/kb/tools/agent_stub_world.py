@@ -84,6 +84,7 @@ from kb.evaluation.agent_tasks import (
     AgentTask,
     TaskOutcome,
     TaskVerdict,
+    content_axis,
     fixed_verdict,
     is_failure_code,
     task_by_key,
@@ -865,6 +866,9 @@ def build_record(
         tool_calls_capped=outcome.tool_calls_used >= max_tool_calls,
         wall_capped=elapsed_seconds >= budget_seconds,
         degraded_codes=answer.degraded_codes,
+        # 格 47：内容轴取**答案正文**而不取结局——`observed` 说的是「图走到哪一档」，
+        # 这一列说的是「那段话里有没有点出该点出的值」，两者独立（正交轴的形状就在这）。
+        content=content_axis(task.key, answer.content),
     )
 
 
@@ -1043,6 +1047,8 @@ def build_fixed_record(task: AgentTask, answer: AnswerOutcome) -> TaskRecord:
         latency_ms=answer.latency_ms,
         degraded_codes=answer.degraded_codes,
         arm=FIXED_ARM,
+        # 内容轴在固定臂**照样判**（与工具那两列不同——那条链没有第一拍，而它有正文）。
+        content=content_axis(task.key, answer.content),
     )
 
 

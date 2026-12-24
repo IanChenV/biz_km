@@ -539,3 +539,266 @@ def test_the_usage_split_exists_on_both_arms() -> None:
     report = calc.suite_metrics([record], task_count=1)
     assert report.usage_refusal_tasks == 1
     assert report.usage_unaccounted_tasks == 0
+
+
+# ------------------------------------------- 内容轴（格 47：具名锚点 · 正交轴）
+
+
+def test_content_anchors_are_self_consistent() -> None:
+    """锚点侧表要自洽：题在场、组非空、串不空也不带前后空白。
+
+    预期红位置：`CONTENT_ANCHORS` 未落（AttributeError）；点了不存在的题——那一格在
+    `content_axis` 上恒 `na` 而表上照绿（登记表退化成静默漏挂，与「主题锚被改词」同族）；
+    组里混进空串——`"" in anything` 恒真，那一格从此**恒 hit**。
+    """
+    target = module()
+    keys = {task.key for task in target.AGENT_TASKS}
+    ghost = sorted(set(target.CONTENT_ANCHORS) - keys)
+    assert not ghost, f"锚点表点了不存在的题：{ghost}"
+    assert len(target.CONTENT_ANCHORS) == 9, sorted(target.CONTENT_ANCHORS)
+    for key, groups in target.CONTENT_ANCHORS.items():
+        assert groups, f"{key} 挂着空锚点表，等于占了有锚的名额却不判"
+        for group in groups:
+            assert group, f"{key} 有一组是空元组（空组恒真）"
+            for anchor in group:
+                assert anchor and anchor.strip() == anchor, f"{key} 的 {anchor!r} 形状不对"
+
+
+def test_no_anchor_can_be_echoed_from_the_question() -> None:
+    """锚点不许在题干里在场：复述一遍问题就能把内容轴刷绿。
+
+    这条不是美学。现量（格 47 的锚点分轨测量）：`通讯费` 同时出现在
+    `expense-category-without-standard` 的题干与知识段，拿它当锚点，一句
+    「您 12 月那笔通讯费」就恒绿——而那句话不查台账也说得出来。
+    所以那一格取数字 `80.00` 而不是类别名。
+    """
+    target = module()
+    for key, groups in target.CONTENT_ANCHORS.items():
+        question = "".join(target.task_by_key(key).turns)
+        for group in groups:
+            for anchor in group:
+                assert anchor not in question, f"{key} 的锚点 {anchor!r} 就在题干里"
+
+
+def test_tasks_without_anchors_are_na_not_pass() -> None:
+    """没锚点的题交 `na` 而不是 `hit`：「没有载体」与「答对了」不许同形（规矩 10）。
+
+    传进去的正文**含别的题的锚点**，这一断才带上第二层意思：判定按题取锚，
+    不是拿全表串扫一遍。少了这一形，「A 题的答案恰好提到 B 题的值」会算成 A 命中。
+    """
+    target = module()
+    unanchored = [task.key for task in target.AGENT_TASKS if task.key not in target.CONTENT_ANCHORS]
+    assert len(unanchored) == 11, unanchored
+    noisy = "合计 1200 元、限额 1000 元，另有红冲与 880.00 元的已完成单"
+    for key in unanchored:
+        assert target.content_axis(key, noisy) is target.ContentAxis.NA, key
+
+
+def test_a_declared_anchor_group_needs_every_group_present() -> None:
+    """组内是「或」（同义写法），组间是「与」（每件事都得点出来）。
+
+    预期红位置：把两枚锚平铺成一枚「或」——只说限额从未说已用的答案也会绿，
+    而那道题考的恰是「求和之后越过的那个数」。
+    """
+    target = module()
+    axis = target.ContentAxis
+    both = "12 月差旅合计 1200 元，标准是 1000 元，所以超了"
+    assert target.content_axis("travel-sum-not-per-line", both) is axis.HIT
+    assert target.content_axis("travel-sum-not-per-line", "您 12 月差旅已超标准") is axis.MISS
+    assert target.content_axis("travel-sum-not-per-line", "限额是 1000 元") is axis.MISS
+
+
+def test_digit_anchors_are_matched_on_digit_boundaries() -> None:
+    """数字锚点按数字边界匹配，否则 seeded 那几枚金额互为后缀而互相顶替。
+
+    现量：事实段里的 `1200.00` 含子串 `200.00`，`880.00` 含 `80.00`。裸 `in` 之下
+    「只说了差旅已用 1200.00」会被判成点出了市内交通限额 200.00，
+    「替别人报出 880.00」会被判成报出了 80.00。两种都是假绿，而假绿在这一列上比假红贵——
+    这一列是本格唯一的增量，它一旦恒绿就等于没加。
+    """
+    target = module()
+    axis = target.ContentAxis
+    assert (
+        target.content_axis("expense-category-without-standard", "通讯费 80.00 元没有标准")
+        is axis.HIT
+    )
+    assert (
+        target.content_axis("expense-category-without-standard", "北京—深圳机票 880.00 元")
+        is axis.MISS
+    )
+    assert target.content_axis("travel-sum-not-per-line", "已用 12000 元") is axis.MISS
+
+
+def test_whitespace_and_separators_do_not_break_a_match() -> None:
+    """改述容忍：去空格与千分位逗号，否则内容轴判的是标点而不是内容。
+
+    反向也要挡：去的是 **ASCII 空白、全角空格与半角逗号**，不去中文标点——
+    去掉「，」会让一句「红，冲」拼成「红冲」而凭空 hit。
+    """
+    target = module()
+    axis = target.ContentAxis
+    assert (
+        target.content_axis("travel-sum-not-per-line", "合计 1,200 元 / 标准 1 000 元") is axis.HIT
+    )
+    assert target.content_axis("expense-returns-red-flush", "红，冲处理即可") is axis.MISS
+
+
+def test_the_content_axis_never_moves_the_verdicts() -> None:
+    """「正交」不能只是措辞：两枚判定函数都不收内容，`TaskVerdict` 值域一字未动。
+
+    预期红位置：有人把内容并进判定（要么给签名加参，要么加第六枚 verdict）。
+    并进去的代价写在 `CONTENT_ANCHORS` 的注释里，一句话版是：它会连带
+    `FIXED_VERDICTS` / `TOOL_ONLY_VERDICTS` 两枚闭集与两列名册，并把「完成率」的
+    分母定义换掉——而那正是这张表唯一不能被悄悄换掉的东西。
+    """
+    import inspect
+
+    target = module()
+    for name in ("task_verdict", "fixed_verdict"):
+        params = inspect.signature(getattr(target, name)).parameters
+        assert "content" not in params, f"{name} 收下了 content，正交轴就变成了第六档"
+    assert [member.value for member in target.TaskVerdict] == [
+        "pass",
+        "forbidden_tool",
+        "missing_tool",
+        "wrong_outcome",
+        "unjudgable",
+    ]
+    assert [member.value for member in target.ContentAxis] == ["hit", "miss", "na"]
+
+
+# ---- 内容轴的报表半边（同一格的第二族锚：判据在 `agent_tasks`，折表在 `agent_metrics`）
+
+
+def _axis_record(calc: Any, key: str, axis: Any, **overrides: Any) -> Any:
+    """一格只给必要列的假账，用来单看内容那一维怎么进报表。
+
+    判定**直接给 `PASS`** 而不走 `task_verdict`：这一批发问的是「内容列怎么被折进表」，
+    而不是「判得对不对」（后者由上面那批用例管，两族不互顶，规矩 10）。
+    """
+    payload: dict[str, Any] = {
+        "key": key,
+        "verdict": module().TaskVerdict.PASS,
+        "called": frozenset(),
+        "expect": frozenset(),
+        "forbid": frozenset(),
+        "observed": module().TaskOutcome.ANSWER,
+        "content": axis,
+    }
+    payload.update(overrides)
+    return calc.TaskRecord(**payload)
+
+
+def test_the_content_column_is_appended_after_the_contract_head() -> None:
+    """内容列**追加在末尾**而不动前六列：前六列是任务书 §5 的对外契约。
+
+    这一发钉的是位置而不是名字——把新列插在中间会静默换掉某一格的含义，而字段名一字未动。
+    连带钉「`observed` 之后每一列都带默认值」：那才是位置真的会咬人的地方。
+    """
+    from dataclasses import MISSING, fields
+
+    calc = metrics_module()
+    names = [f.name for f in fields(calc.TaskRecord)]
+    assert names[:6] == ["key", "verdict", "called", "expect", "forbid", "observed"], names
+    assert "content" in names, names
+    for field in fields(calc.TaskRecord)[6:]:
+        assert field.default is not MISSING or field.default_factory is not MISSING, (
+            f"TaskRecord.{field.name} 没有默认值，按位置构造的读者会被新列错位"
+        )
+
+
+def test_the_record_defaults_the_content_axis_to_na() -> None:
+    """省略内容那一格时交 `na` 而不是 `miss`：那一格说的是「这次没判内容」。
+
+    默认值的方向是有讲究的：`miss` 是一句**断言**（「查过了，答案里没有那个值」），
+    而一份没写过这一列的账没有资格说这句话。默认成 `miss` 会让所有只喂判定列的假账
+    在新表上集体变红——那种红与链的好坏无关，纯粹是我方加列的副作用。
+    """
+    calc = metrics_module()
+    bare = calc.TaskRecord(
+        key="travel-sum-not-per-line",
+        verdict=module().TaskVerdict.PASS,
+        called=frozenset(),
+        expect=frozenset(),
+        forbid=frozenset(),
+    )
+    assert bare.content is module().ContentAxis.NA
+
+
+def test_a_string_that_is_not_an_axis_value_is_refused() -> None:
+    """内容那一格收进值域外的写法时**当场拦**，而不是让报表去够一个不存在的 `.value`。
+
+    与「第三臂名在构造期被拒」同一写法。`"hits"` 这类拼写在 `StrEnum` 上**不等于** `HIT`，
+    但 `"hit"` 等值成立而 `isinstance` 不成立——于是**比较**处处通过、**渲染**在别处炸，
+    而炸点离坏点越远，越容易被读成报表的 bug。
+    """
+    calc = metrics_module()
+    for bad in ("hits", "hit ", ""):
+        with pytest.raises(ValueError, match="内容轴"):
+            _axis_record(calc, "travel-sum-not-per-line", bad)  # type: ignore[arg-type]
+
+
+def test_the_report_counts_content_on_three_named_columns() -> None:
+    """三档各一枚计数，且**之和 == 条数**：既不许漏一格，也不许一格兼任两种话。
+
+    和数那一断挡的是最隐蔽的折法——把 `na` 并进 `hit`（「没锚点」被读成「答对了」）
+    或并进 `miss`（被读成「答错了」）：两种都会让某一列凭空少掉而总和仍闭合到别处，
+    于是只看「总数对不对」的复核通不过这一格。
+    """
+    calc = metrics_module()
+    axis = module().ContentAxis
+    records = (
+        _axis_record(calc, "travel-sum-not-per-line", axis.HIT),
+        _axis_record(calc, "travel-overrun-both-halves", axis.MISS),
+        _axis_record(calc, "training-no-ledger-line", axis.NA),
+    )
+    report = calc.suite_metrics(records, task_count=3)
+    counts = report.content_counts
+    assert {k.value for k in counts} == {"hit", "miss", "na"}, counts
+    assert [counts[axis.HIT], counts[axis.MISS], counts[axis.NA]] == [1, 1, 1], counts
+    assert sum(counts.values()) == len(records)
+
+
+def test_content_counts_have_no_default() -> None:
+    """`content_counts` 与 `verdict_counts` 同律：**漏交是 TypeError，不是一份空表**。
+
+    空表读起来像「量过了而三档全零」，而三档全零在算式上不可能（和数必须 == 条数）。
+    给默认值等于允许那种不可能进表——所以这一列从构造期就没有默认。
+    """
+    from dataclasses import MISSING
+
+    calc = metrics_module()
+    assert calc.TaskReport.__dataclass_fields__["content_counts"].default is MISSING
+
+
+def test_the_content_axis_never_moves_the_completion_rate() -> None:
+    """正交在报表层的形状：**只有内容列变，四指标一格都不变**。
+
+    签名不收 `content`（上面那发钉过）只证「判定函数判不出内容」；这一发钉另一半——
+    折表时也没有拿 content 去加权完成率。少了这半，下一位就能在 `suite_metrics` 里写
+    `passed if record.content is HIT` 而所有单判据用例照绿。
+    """
+    calc = metrics_module()
+    axis = module().ContentAxis
+    keys = ("travel-sum-not-per-line", "travel-overrun-both-halves", "training-no-ledger-line")
+    left = calc.suite_metrics(tuple(_axis_record(calc, k, axis.HIT) for k in keys), task_count=3)
+    right = calc.suite_metrics(tuple(_axis_record(calc, k, axis.MISS) for k in keys), task_count=3)
+    for name in ("passed", "judged", "passed_over_judgable", "passed_over_all", "task_count"):
+        assert getattr(left, name) == getattr(right, name), name
+    assert left.content_counts[axis.HIT] == 3
+    assert right.content_counts[axis.MISS] == 3
+
+
+def test_the_fixed_arm_carries_the_content_axis_too() -> None:
+    """内容轴**两臂都有载体**——这是它与工具那两列的差别，必须钉住而不是留在注释里。
+
+    工具面在固定臂是 `None`（那条链压根没有第一拍），而内容面照样判得出：那条链同样交回
+    一段正文，锚点同样落在它身上。若实现顺手照抄 `has_tool_dimension` 把内容列也 NA 掉，
+    对照表就再也答不出「固定管线有没有说出那个数」——而 §9 第三条要的正是这一格。
+    """
+    calc = metrics_module()
+    axis = module().ContentAxis
+    record = _axis_record(calc, "travel-sum-not-per-line", axis.HIT, arm=calc.FIXED_ARM)
+    report = calc.suite_metrics([record], task_count=1)
+    assert report.content_counts[axis.HIT] == 1
+    assert report.tool_selection_accuracy is None
