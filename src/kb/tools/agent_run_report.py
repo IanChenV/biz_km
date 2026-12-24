@@ -15,6 +15,9 @@ r"""探针的**打印层**：把已经折好的账目印成人抄得走的东西
 现量过一次：`scripts/probe_agent_real.sh` 按 stdout 里那枚中文锚串（`按题计费`）判「档位段
 有没有掉」，那枚串是本件的产物。改它的措辞会让**真**上游跑被误报成掉档（假警报，人会重跑、
 多烧一遍配额）。两侧合起来的锚见 `rules/agent-10.md`「shell 与 python 靠一枚中文锚串耦合」。
+**2026-12-24 起同一条耦合有了第二枚载体**：外壳复核 `--json` 出口时看的是探针 `main` 的在册键
+`upstream_measured`（不是本件的产物），咬法与锚串那一枚同向。两枚载体各自被一发用例钉住，
+键集漂移就红：`test_the_json_exit_carries_the_registered_keys_and_no_verdict_line`。
 
 **`_cell` 那一格不是排版洁癖**，所以它留在这里而不是被 `or "-"` 洗掉：`None` 在这一族里有两种
 来路（「这一维没有分母」与「这一维没跑到数」），f-string 直插会把两种都印成裸 `None`，
@@ -263,7 +266,14 @@ def render_tiers(tiers: Sequence[str]) -> str:
     要修的是它**不声明自己没打网络**。
 
     「按题计费」那句话不是提示而是射程：真上游一跑 20 题 x 两臂，报出来的数是要拿去和账号
-    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`（`main` 里另有硬拦）。
+    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`。
+
+    **原句到这里还写着「（`main` 里另有硬拦）」，2026-12-24 起改口**：那一格已经从硬拦换成
+    「未带 `--allow-upstream-repeat` 就申报预计成本并退 2」（见 `probe_agent_tasks.main` 与
+    `_refuse_an_upstream_repeat_without_authorization`），带旗标就放行。改的是**拦人的那把手**
+    而不是这句话的射程——放行之后那一跑的表头仍写着同一句，账单仍要对得上。载体用例各钉一头：
+    `test_the_upstream_repeat_is_refused_without_the_flag_and_costs_nothing`（旗标那一侧）与
+    `test_render_tiers_marks_whether_the_real_tier_was_measured`（这枚锚串那一侧）。
     """
     named = " / ".join(tiers)
     if UPSTREAM_TIER in tiers:
