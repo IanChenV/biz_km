@@ -8401,3 +8401,14 @@ tool-total-failure-refuses：wrong_outcome（pass1）→ missing_tool（pass2）
   两通跑的是量具直调（不起 HTTP、不起真栈），且 `tool-timeout-keeps-sources` 那三道的故障是
   **注入的**而不是上游真挂起——所以 `docs/handoff/2026-12-22-在册未收口项.md`
   「agent 工具那一跳……真上游那一档仍零覆盖」那条**原样保留**，拿这格顶它是规矩 10 那一族。
+
+**§8 追加段（同日，PR #9 合并与其 main 通）**：PR #9（分支 `feat/p8r3-task4-probe-creds`，head
+`4691f08`）在**开的时候就带** `run-integration-mysql`，于是真库档第一次在**首通**里进场而不是靠补跑：
+run `51514214953` 四 job 全 completed/success（05:02:55→05:10:11；`integration` 05:03:03→05:05:06、
+`backend` →05:09:25、`frontend` →05:03:27、`gate-teeth` 05:09:31→05:10:10）。合并成 main 的
+`0b6e815`，其自动触发通 run `51522452978` 四 job 全 success（05:59:41→06:09:24）。
+**在册那条边界的第三次兑现**：「补打标签不产生新 run，要**先打标签再开 PR**」——PR #6 / #7 / #9 三档
+同形，且这一次没有出现「首回红在镜像 403」那一格（时刻性，不是被修掉的）。
+**顺带把上一段那句收住**：本格 §8 前半写的是 PR #8 的读数，而 4691f08 之后本册又长了改口段——
+「往已合并 PR 的分支再推提交 = 结构性零 run」在同一天被自己第二次撞上，故补交落在新分支
+`feat/p8r3-task4-inbook-fixes` 与 PR #10，而不是 amend 进 #9。
