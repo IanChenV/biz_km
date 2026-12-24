@@ -71,5 +71,6 @@ Actions 的求值器能不能吃换行**未证**（`act` 不在依赖里），�
 真库档（PR #6，判据 `gh run view <id> --json jobs` → 该 job 不是 skipped 而是有结论）；
 「本分支至今未上 runner」那半句自 2026-12-23 起不再成立，逐 run 读数在
 `docs/progress/p8-round3.md` 格 29 §5 与格 34 §8。第四入口（`push` 到 `main`）的首通也在
-同批现量到：main 的 merge commit 那一通四 job 全绿（读数与 `concurrency` 互相取消那一格
-在 `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节）。
+同批现量到：main 的 merge commit 那一通四 job 全绿（`30714d0` 与 2026-12-24 的 `0909ceb`
+各一通，后者含真库档；读数与 `concurrency` **条件句**那一格（「会取消在跑那通」只在两通时间上有交集时成立）
+在 `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节，2026-12-24 第七次改口）。

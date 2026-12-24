@@ -7075,6 +7075,39 @@ env 快照」这一族，日志就是第二条出口。收法一行就够，在�
   而在**格 35 §1 / §2** 那一格——`audit_log.created_at` 整秒并列的时序脆弱断言，三周前就埋下了，
   此前读不到只因为它按「人手工跑一次」的节律发生。门变常态，才第一次有人被迫读那一行红。
 
+**2026-12-24 更晚再一格（树锚 `0909ceb`，即 PR #6 的 merge commit）**——上面「门已开」那格从
+「第一次在场」升到「在正常合并流里第二次成立，且零人工触发」：
+
+- PR #6 以 `gh pr merge 6 --merge` 进 main（两父 `30714d0` + `0e95cd7`，与本册先例一致，
+  **不删分支**——另一会话此刻仍在 `feat/p8r3-task4-agent-tasks` 上写）。合并产生的 `push` run
+  `51492564653` **`createdAt` 是合并后 3 秒**，四档（backend / integration / frontend / gate-teeth）
+  全 `completed/success`，非 success 数 0；`integration` 档在场并 success。
+  日志计数仍是那三个数：**599 行 / masked 7 / 明文口令 0**，另 `##[error]` 计数 0；
+  pytest `174 passed, 1 skipped`——与合并前那通逐字同形，符合预期（本批只动台账一份）。
+- **上面那句「代价是每次合并都多起一座一次性 MySQL」第一次有了墙钟对账，而它几乎不成立**：
+  `backend` 单档 `02:34:00→02:40:49`（409s），`integration` `02:34:14→02:36:37`（143s）**全程与之并行**，
+  整通 `02:33:55→02:41:34`（454s）。所以多出来的墙钟不是 143s，而是**尾端 `gate-teeth` 串在
+  `backend` 之后**那 39s。据此把「放开 `if:` 的代价」这句话的口径从「一次 MySQL 的钱」改成
+  「一次并发槽位的钱」——公开仓不计费，于是真实代价只剩 runner 并发数。
+- **本段全部三把我自己的量具都错了，且错法是本册早记过的族**（记在这里是为了它归我，不归被复核的那格）：
+  ① 复核脚本在发现循环里写了 `2>/dev/null`，于是**一次 gh 调用失败与「还没有 run」在空串上逐字同形**，
+  它报「main push run 未出现」，而那一通三秒就在场——这是规矩 12 那族第三载体（「无异常不等于有读数」）
+  的新实例，且发生在**复核我自己上一批写下的东西**的时候；同一条 `--jq` 事后复用直接命中，
+  所以缺陷不是过滤器而是被吞掉的 stderr。
+  ② 脚本尾端接 `| tail -40`，于是「exited with code 0」是 `tail` 的退出码而不是脚本的（格 32 ⑤
+  那一族的第三次踩），而脚本自己走的是 `exit 1` 分支；`tail` 的另一半代价是**管道憋到进程退出才交回**，
+  所以中途去读输出文件会看到空文件，那既不是「还没跑」也不是「跑了没结果」。
+  ③ `PIPESTATUS[0]` 在这台机器上打出**空值**——本机 shell 是 zsh，该用小写 `pipestatus` 且 1 起索引；
+  于是「退出码取数」这一格本身也没取到，别把那个空当成 gh 失败。
+- **未验证（本段自带）**：① 那次被吞掉的 gh 调用**成因未查**（代理瞬时失败 / 限流 / 网络都可能），
+  本段只证到「它没交回读数而我把它读成了无」；② 约 9 分钟取消窗口**仍只有那一次被动交错读数**
+  （合并的 `push` 撞我自己的 dispatch），**主动**按窗口造交错这件事零读数，「约 9 分钟」这个词
+  本身仍是从 `backend` 526s 加排队余量推的，不是量的；③ 上面 409s / 143s / 454s 三通都是**单次**读数，
+  按规矩 24「秒数永远不是常数」，它们只能当形状用，不能当阈值写进任何断言。
+- 落笔姿势：本段落在 `0909ceb` 之后、并发会话**尚未推送**的那两格之上；`git status --porcelain`
+  对这份台账是干净的，所以 `git add` 只交这一份路径不会连他们的未提交内容一起 stage——
+  但**推**会把他们那两格一起公开，故本段只落提交，交回时机归他们。
+
 ### 格 32 续（本会话侧，同日更晚；上面「追加五格」的三条在册建议在此兑现两条半）
 
 **先记那发验收**：本批 push（`3f12156..0ad2f49`）触发的 run `51361221302` → `completed / success`，
@@ -7282,6 +7315,9 @@ git push → ! [remote rejected] … (refusing to allow an OAuth App to create o
    只能 `TYPE_CHECKING`。代价是 `_arm_name` 用不上 `isinstance`，改 `getattr` + `label` 兜底——
    而 `TierResult` 没有 `label`，那一枚也必须 `getattr`，否则 union 那侧在 mypy 上挂
    （三处 union-attr 的修法与循环变量改名都在 `agent_run_integrity.py` 的 docstring 里）。
+   **这一价在 2026-12-24 格 36 已清**：三枚结果值对象下沉成 `agent_run_shapes.py`（叶子）之后
+   判定件不再需要引探针，`_arm_name` 回到 `isinstance`；方向由
+   `test_the_gauge_modules_import_in_one_direction` 钉着，引回去就会红。
 3. **旧引用要逐处改口而不是留转发**：`tests/test_agent_compare_arms.py` 四处（两枚 `arm_split`、
    一枚 `render_compare`、一枚 import）改成点新件。本格刻意**不做转发垫片**——
    留一层 `probe.arm_split = integrity.arm_split` 能让 73 发立刻全绿，但那条 `hasattr` 锚就得改写成
@@ -7377,6 +7413,11 @@ run **`51366884450`** 四 job 全 success；复跑那条改动前用的判据
 ① **`probe_agent_tasks.py` 仍 1090 行，越线未收口**：本格只是没添新账。下一格要么继续搬
 （报表渲染那族是自然的第二刀），要么明写「量具入口件就是一份，越线登记为射程」——
 **别用「已经搬过一次」把这条读成已完成**。
+**（2026-12-24 格 36 收口：走了第一条路，第二刀搬打印层 + 第三刀把形状下沉成叶子，探针现量
+在 800 行以内；判据 `wc -l src/kb/tools/probe_agent_tasks.py`，别抄本行说过的任何数。
+同一格顺手销掉本格 **§3「三条搬移的价」里那条**「新件对探针只能 `TYPE_CHECKING` import，
+故 `_arm_name` 只能用 `getattr`」——它不是审美妥协，是形状住错家造成的环，见 `rules/agent-10.md`
+「搬移的代价只有在「落在依赖方向上」时才可销」那条。）**
 ② **新两发 CLI 用例是进程内调 `probe.main([...])` 而不是真子进程**：格 31 立的那条
 「量具的离线用例里必须有一发真子进程」今天仍只有 `test_agent_compare_arms.py` 里
 `test_the_cli_refuses_the_upstream_tier_without_an_exported_key` 那一发兑现。
@@ -7505,6 +7546,19 @@ warnings 那一格按规矩 24 带齐三件事：命令 `make test`（即 `uv ru
 ① **修复的 runner 档待取**：本机这一格的修复**结构上验不了自己**——`tests/test_api_audit_mysql.py`
 整文件在默认通路 module-level skip，`pytest --collect-only` 只报 skip 不报收集数。所以「翻绿」只能
 等 push 后 PR #6 的新 run；而新 run 会因 `concurrency` 把在跑那通取消（§8 那一格的读法照搬）。
+**（2026-12-24 格 36 兑现，且半句被否证）**：翻绿成立——修复所在那通 run `51486452507`（head
+`cb2b244`）与随后 docs-only 那通 `51488133110`（head `0e95cd7`）**四 job 全 success**
+（判据 `HTTPS_PROXY=<代理端口> gh run view <id> --json jobs --jq '.jobs[] | "\(.name) | \(.conclusion)"'`）。
+被否证的是「新 run 会取消在跑那通」这一句的**无条件形式**：两通都是 `pull_request`、同一
+`concurrency` 组，而 `cancel-in-progress: true` 确实在场（判据
+`grep -n "concurrency" -A3 .github/workflows/ci.yml` → 组名 `ci-<workflow>-<ref>` 加那一行旗标），
+但**先起那通跑完 33 秒之后第二通才被创建**（A `51486452507`：created 01:53:27Z、末 job
+`gate-teeth` completed 02:04:08Z；B `51488133110`：created 02:04:41Z，判据
+`gh run view <id> --json createdAt,updatedAt,jobs --jq ...`）——没有「在跑的那通」可取消，
+于是两通都留了 success。
+所以那句照搬的读法只在**真有重叠**时成立，而我写它时假设了重叠。这是「旗标在场不等于那一格会
+发生」的同族：**取消是一条条件句，我把它抄成了一条恒语句**（规矩 24 同族——在册句子按别的格
+读数照搬，等于把那一格的现量当成通用规律；判据该是回去读旗标**再**读时刻，两样都不在原文里）。
 ② **真上游那一通仍只能由人跑**：`DASHSCOPE_API_KEY` 在本工具 shell 里现量**不在场**
 （判据 `test -n "$(printf %s "${DASHSCOPE_API_KEY:-}" | tr -d '[:space:]')"` → 非空为假），
 而 `scripts/probe_agent_real.sh` 按纪律不读 `.env`。本册此前多处把这条写成「唯一不能自服的一格」，
@@ -7513,6 +7567,7 @@ warnings 那一格按规矩 24 带齐三件事：命令 `make test`（即 `uv ru
 在册不一致，登记即可，修它要连那一节的逐格读数一起重排（不是改一个数字）。
 ④ **`--repeat` 的冲突处置仍无裁决**（格 34 §7 ④ 原样承接，本格没碰）。
 ⑤ **探针越线第二刀未开**：`probe_agent_tasks.py` 仍 1090 行，报表渲染那族是自然落点（格 34 §7 ①）。
+**（2026-12-24 格 36 开刀并收口，见该格）**
 ⑥ **母文件索引行里那个字节数没有任何闸读**：判据两条——
 `grep -n "字节" .claude/tools/context_rules_check.py` 命中三行而**三行全是标题与输出格式**；
 `grep -n "st_size"` 命中一行，那一行只用于**累加注入总量**，不拿它与索引行里的数字对拍。
@@ -7541,3 +7596,289 @@ warnings 那一格按规矩 24 带齐三件事：命令 `make test`（即 `uv ru
   模块级 skip 的整文件不进 collected，所以「collect 数没变」这类对账在真库档文件上**根本不成立**
   （`kb-round-closure` §2 第 7 条那句「门控档 passed 数没变不是证据」的同族，这一枚更硬：
   它连 collect 数都不给）。本格 §4 ① 那句「本机结构上验不了这格修复」的证据就是它。
+
+## 格 36 · 量具入口件的越线第二、三刀：1090 行搬成四件，代价是当场量到自己写下的两枚计数债（2026-12-24，形状叶子 + 打印层 + 三发结构闸 + 一格 `_arm_name` 销账）
+
+起点是两处在册：格 34 §7 ①「`probe_agent_tasks.py` 仍 1090 行，越线未收口——下一格要么继续搬
+（报表渲染那族是自然的第二刀），要么明写『越线登记为射程』」与格 35 §4 ⑤ 的承接。本格走了第一条路，
+而且比在册那句多下了一刀：**第二刀搬打印层与四问，第三刀把三枚结果值对象下沉成一枚形状叶子**。
+多下这一刀不是因为打印层搬完还越线，而是因为第二刀搬完之后，格 34 那笔「只能 `TYPE_CHECKING`
+import，故 `_arm_name` 只能用 `getattr`」的代价**恰好只在形状侧成立**——把形状挪走，环就没了。
+
+### §1 逐件行数读数（判据 `wc -l`，本节的数都别抄）
+
+| 件 | HEAD（`0e95cd7`） | 现量 | 变化 |
+|---|---|---|---|
+| `src/kb/tools/probe_agent_tasks.py` | 1090 | 589 | −501 |
+| `src/kb/tools/agent_run_integrity.py` | 276 | 444 | +168（四问五枚函数 + `fixed_problems` 搬入） |
+| `src/kb/tools/agent_run_shapes.py` | — | 168 | 新（形状叶子） |
+| `src/kb/tools/agent_run_report.py` | — | 291 | 新（打印层） |
+| 四件合计 | 1366 | 1492 | **+126** |
+
+**那 +126 行是搬移的真实成本，不是注释膨胀**：同一件事实以前一份文件说一次（「为什么单独一份」），
+现在要说四次并互相指认（形状件说自己是叶子、打印件说自己只印不判、判定件说自己不引打印件、
+入口件说四枚之间的方向是硬的）。**搬移换来的不是少写字，是「每枚写自己的那格」**；
+把它读成「代码变多了」会得出相反结论。
+
+### §2 四件的分工与「方向是硬的」
+
+| 件 | 管 | 不管 |
+|---|---|---|
+| `agent_run_shapes.py` | 三枚 frozen 结果值对象、`TIER_ORDER`、两枚判定集合、`observed_label` | IO、判定、打印 |
+| `agent_run_report.py` | 全部 `render_*` 与 `COLUMN_WIDTH` | 判定（它只把已判定的账印出来） |
+| `agent_run_integrity.py` | 三问（`integrity_problems`）+ 四问（`baseline_verdict`）+ 对照打印 | 读数表本身 |
+| `probe_agent_tasks.py` | 旗标、世界构造、凭据门、跑序、树锚、退码 | 形状、打印、判定 |
+
+方向：`shapes` 是叶子；`report` 与 `integrity` 各自只引它；`probe` 引三者。判据
+`tests/test_tools_probe_agent_tasks.py::test_the_gauge_modules_import_in_one_direction`。
+**`integrity` 不引 `report` 这一格是刻意做出来的**：`observed_label`（结局那一格的文本）有两个
+互不相干的读者——`render_rows` 把它印在表上、`check_judge_self_validation` 把它写进红话。
+让它住打印件，判定件就得反引打印件（方向倒置）；抄两份，则「`None` 说的是**中断**而不是
+没有结局」这半句在两处分叉，而那正是红话主语的归属（规矩 10 那一族的载体：不是码不是秒，
+是**两个读者各说各话**）。
+
+### §3 `_arm_name` 那笔代价怎么销的（本格最实的一格）
+
+格 34 §3 原文：「探针运行期 import 新件，新件若反向 import 探针就成环，只能 `TYPE_CHECKING`。
+代价是 `_arm_name` 用不上 `isinstance`，改 `getattr` + `label` 兜底」。本格的销法是**换形状的家**：
+三枚结果值对象下沉成 `agent_run_shapes.py`，判定件从此只引形状叶子，环不再成立，
+`_arm_name` 回到 `return result.tier if isinstance(result, TierResult) else result.label`。
+
+一条反向理由（不是审美）：`getattr` 版在「有人给 `FixedResult` 补一枚假的 `tier`」时
+**静默拿错臂名**——而格 30 立过的口径正是「臂名与判定来自两条链要当场抛，不许折」。
+也就是说那笔代价当时不只是「类型检查弱一点」，它是**一格口径的松动**。
+
+**教训记在册**：登记搬移代价时要写清「为什么当时只能这样」。格 34 写的是「成环，只能 `TYPE_CHECKING`」，
+读起来像实现细节；真正的原因是「形状住在入口件里」。**按症状登记的代价不会被下一格销账，
+按成因登记的才会**——本格能一刀销掉它，靠的是那半句成因。
+
+### §4 三发新结构闸，以及它们当场量到的两枚自错
+
+三发（都在 `tests/test_tools_probe_agent_tasks.py`）：
+
+1. `test_the_moved_gauge_names_are_not_redefined_in_the_probe`——**按 AST 定义点扫，不按 `hasattr`**。
+   探针运行期 import 了搬走的多数名字，所以 `hasattr(probe, "baseline_verdict")` 恒真：
+   那条只能挡「重新导出」，挡不住「又写了一份实现」。格 34 那枚 `hasattr` 锚之所以够用，
+   是因为 `arm_split` 当时没被探针自用 import——**同一招在两种 import 形状下强度不同**，
+   别照搬。
+2. `test_each_moved_name_is_actually_defined_in_its_declared_home`——反向对照（名单里每枚确在新家）。
+   少了它，第 1 发会在「再搬走一次」或「改名」时**静默变绿**，与「量具侧只此一份桩」那对判据同写法。
+3. `test_the_gauge_modules_import_in_one_direction`——方向闸。**第一版射程写宽了**：按「同目录全部」
+   扫引用，形状叶子立刻被它自己为了 `TIER_CHOICES` 引的世界件（`agent_stub_world.py`）判红。
+   当场收窄到「四枚量具件之间」，而「世界件为何可引」的理由写在被引那件的 docstring 里
+   （那里已有一条诚实射程：本件的「纯」是**依赖面上纯**，不是「import 它很轻」，因为世界件带
+   sqlalchemy / langchain 的 import 面）。**这一格是规矩 24 那条「RED 档不检验判据自身的自洽性」
+   的同族**：那一通它红了，但红位置在射程而不是在待防的方向倒置上——只看「会红」会把两件事当一件。
+
+第二枚自错是我自己写下的计数债：往 `rules/agent-10.md` 补「锚串跨两件」那条时写了
+「`grep -rn "按题计费" .` 命中三处」，**没现量**。复跑量到 **15 行 / 5 份件**（打印件、外壳、
+用例件、台账、该片自己），其中**真构成耦合的只有两枚**。已按规矩 25 改成「按**文件名**数 +
+判据命令 + 命中阈值（少于两枚才说明有一侧改了措辞）」，并把这次自错逐字留在那条 bullet 里。
+**这格的价值不在写对，而在把写歪的判据留在册上可复跑**——否则下一位只会再发明第三套过滤法。
+
+### §5 门禁读数（树锚 `0e95cd7+dirty`，dirty = 本批四件源 + 三份测试 + 文档）
+
+| 门禁 | 命令 | 读数 |
+|---|---|---|
+| 三份量具件 | `uv run pytest tests/test_tools_probe_agent_tasks.py tests/test_agent_run_integrity.py tests/test_agent_compare_arms.py -q` | **76 passed**（搬移前 73，+3 = §4 那三发） |
+| lint | `uv run ruff check src/kb/tools` + 三份测试 | All checks passed（三处 E501 由引入 `_gauge_source` 与拆行修掉，未改任何判据） |
+| format | `uv run ruff format --check src/kb/tools` + 三份测试 | 22 files already formatted（其中 `tests/test_agent_run_integrity.py` 被 formatter 收敛两处**早先为躲 E501 而拆的行**） |
+| type | `uv run mypy src` | Success: no issues found in 232 source files；另单跑四枚量具件 → `Success: no issues found in 4 source files`（证新两枚真在类型检查射程内，不是被漏掉） |
+| 全量 | `uv run pytest -q`（= `make test`，**不带 `--cov`**，范围全库） | **7341 passed, 33 skipped, 123 warnings in 339.03s** |
+
+与格 35 §1 那两读对账（runner `346.01s` / 本机 `325.80s`，均 `7338 passed, 33 skipped, 123 warnings`）：
+**passed +3，而那 +3 就是本格新写的三发闸**；skipped 与 warnings 逐字不变；秒数不参与结论（规矩 24）。
+
+**这一通不是「基线通」，要说清为什么它可以跑在动着的树上**：规矩 24 那句「基线数那一通要独占
+工作树」的成因是 coverage 在测量中途改动会**错位整张行表**，而本通不带 `--cov`，故那个机制不在场。
+代价是**覆盖率那一通本格没跑**（未收口 ①）——所以本格不报任何覆盖率数，也不与格 35 的数比。
+
+三份测试件的行数变化：`test_tools_probe_agent_tasks.py` 533 → 663（三发闸 + 三处改件引用），
+`test_agent_run_integrity.py` 384 → 381（formatter 收敛），`test_agent_compare_arms.py` 910 → 913。
+
+### §6 在册改口（逐处回查原文后改）
+
+- `rules/agent-10.md`：格 34 末条那两笔搬移代价（`TYPE_CHECKING`/`getattr` 与「搬出 127 行不等于收口」）
+  **两处销账**；片首覆盖清单加两枚 src；`paths:` 现量 13 枚（判据
+  `sed -n '/^paths:/,/^---/p' .claude/rules/agent-10.md | grep -c '^  - '`，另用 fnmatch 逐枚验
+  四枚量具件都命中该片）；追加五条口径并改口一条（锚串跨两件）。
+- 母文件 `rules/agent.md` 的 `agent-10.md` 索引行：体积与「另 N 枚见片内」同步（现量
+  `wc -l -c .claude/rules/agent-10.md`），条目标题列表追加五条。**这格手工，无闸**
+  （格 35 §4 ⑥ 原样承接：索引行里的字节数没有任何闸读）。
+- 台账四处加销账注，原文一字未删：格 34 §7 ①、格 34 §3「三条搬移的价」第 2 价、
+  格 35 §4 ①、格 35 §4 ⑤。
+- 格 35 §4 ① 的销账**连带否证了那句照搬的读法**：它写「新 run 会因 `concurrency` 把在跑那通取消」，
+  而实测是 A `51486452507` 跑完（created 01:53:27Z、末 job `gate-teeth` completed 02:04:08Z）
+  **33 秒后** B `51488133110` 才被创建（02:04:41Z），没有「在跑的那通」可取消，两通都留 success。
+  `cancel-in-progress: true` 确实在场（判据 `grep -n "concurrency" -A3 .github/workflows/ci.yml`），
+  所以错的是**把一条条件句抄成了恒语句**，不是没读到旗标。
+- **复核不等于改口**：`CLAUDE.md` 那条 CI 句子（「真库档在 PR ref 与 main 上都翻过绿」）本格复核仍成立——
+  `main` 最新 push 那通 `51377947466`（merge `30714d0`）四 job 全 success（判据
+  `gh run view <id> --json jobs --jq '.jobs[] | "\(.name) | \(.conclusion)"'`）。**没改一字**。
+- `docs/progress.md` 索引行：格数与末格号按现量取（`grep -c '^## 格 [0-9]* ·' docs/progress/p8-round3.md`）。
+
+### §7 未收口（本格自带）
+
+① **覆盖率那一通没跑**：`make test-cov` 需要独占工作树，本批从开刀到落册一直在改。所以「四件的
+逐文件覆盖率」本格零读数；下一通要么跑它并把逐文件 miss 名单一起抄，要么明写「只能比 TOTAL」
+（`kb-round-closure` §2 第 1 条那句的两种合法形状）。
+② **真上游档仍零新读数**：`DASHSCOPE_API_KEY` 在本工具 shell 现量**不在场**
+（判据 `test -n "$DASHSCOPE_API_KEY"` → 假；`scripts/probe_agent_real.sh` 按纪律不读 `.env`）。
+所以搬移之后的真上游两通（`--repeat 1` 与 `--tiers answer-key,upstream --compare-fixed`）仍只能由人跑；
+而 `--repeat` 的冲突处置仍无裁决（格 34 §7 ④ 原样承接）。**搬移动过真上游那一档的代码路径
+（打印层整段搬家），而它只被替身档验过**——这是本格最该记的那笔风险。
+**§9 落册后把这格收窄了**：真子进程 × 全桩 × 对照臂那一通已跑通（退 0，五段输出齐），
+所以它不再覆盖「搬家把 CLI 入口弄断」这一族，只剩**真上游档独有的那几列打印形状**没重验。
+③ **两枚新家零专属测试文件**：形状与打印的用例按历史住在 `test_tools_probe_agent_tasks.py`
+与 `test_agent_compare_arms.py` 里，`rules/agent-10.md` 已把这件事登记为刻意取舍，
+但**「新件该有自己的测试文件」那个诱惑仍在**——下一位若照它再开一份，那份与既有两份重叠且无对账。
+④ **`tests/test_agent_compare_arms.py` 现量 913 行，越线在测试侧**：本格没动它（只改了 import
+与两处拆行），而它是本批三件里唯一超 800 的。
+⑤ **母文件索引行仍无闸读**（格 35 §4 ⑥ 原样承接，本格又手工同步了一次，等于又欠一次账）。
+⑥ **外壳的落盘件仍默认进 `$TMPDIR`**：`scripts/probe_agent_real.sh` 的 `OUT` 不进 git，
+所以真上游读数只有「人抄回台账」一条路，而格 31 §15 已经量过那条路上的三种坏法。
+
+### §8 三形状复扫（本格新增行），与正对照
+
+输入集 = `git diff -U0 HEAD | grep -E '^\+'` 加上两份未跟踪新件的全文（判据行数
+`wc -l` 现量 1103 行；**`git diff` 不含 untracked，所以漏掉这一半就是拿过滤器口径当事实**——
+本批恰好有两枚新建源件，是这一格里最容易静默漏的一格）。三形状各跑一遍，口径统一 `:[0-9]{3,}`
+（格 35 §5 定的那枚，不带 `\b`）：**0 / 0 / 0**。
+
+正对照当场合成一行坏例（两种文件后缀形状各一枚 + 一枚四位端口），三条形各命中它自己那一枚——
+裸形状那一条命中三枚（含端口，正是规矩 25 说的「第三种形状会把服务端口误抓进来」）。
+**所以那三个零不是空管道。**
+
+**§9 落册后复跑同一条管道**（多进去的是 §9 那一节与 `agent-10.md` 两条口径）：三形状仍
+**0 / 0 / 0**，正对照仍 **1 / 1 / 3**（裸形状那一条命中三枚，含那枚端口——
+就是规矩 25 说的「第三种形状会把服务端口误抓进来」，所以它不计入待清项）。
+输入行数以本节这条管道现取的为准（判据：`git diff -U0 HEAD | grep -cE '^\+'` 加两份未跟踪新件的
+`wc -l`，**不追平**）。
+**同一条管道在同一格里跑两遍不是重复劳动**：第一遍的输入集里没有 §9，而 §6 恰好写了
+时间戳与 run id 两种最容易被裸形状误抓的东西（`02:04:08Z`、`51488133110`）——
+它们没被抓到是因为口径要求**冒号后紧跟三位以上数字**，而时间戳冒号后只有两位、
+run id 前面没有冒号。这一句写在册上，是为了下一位不必再猜「那些数为什么不算」。
+
+### §9 落册后补的一通：真子进程全桩 + 对照臂，为的是给 §7 ② 那笔风险一个窄一点的写法
+
+命令 `uv run python -m kb.tools.probe_agent_tasks --compare-fixed`（**真子进程**，不是 `pytest` 里
+`probe.main()` 那种 in-process 调法），落盘件判据 `wc -l` → **198 行**（含我自己追加的那枚
+`EXIT=$?`，探针本身输出 197 行），末两行是 `四条自检全过：这张表配叫基线。` 与我追加的 `EXIT=0`
+（**退 0**）。树锚 `0e95cd7+dirty`，跑在 §1~§8 全部落册之后、本批提交之前。
+落盘件在作业临时目录（`probe_agent_real.sh` 那族 `OUT` 一样不进 git），**故本节抄下的那几句
+是唯一留存的读数**——这一格按规矩 24 的写法是「读数带树锚，件本身可弃」，不是「谁去把那份文件找回来」。
+
+**为什么这一通要单独记**：搬移之前它不是空读数——但搬移之后、这一通之前，**它是空的**。
+门禁里唯一的真子进程用例
+（`tests/test_agent_compare_arms.py::test_the_cli_refuses_the_upstream_tier_without_an_exported_key`）
+在**印表之前**就退 2；而覆盖打印形状的两发都不起进程——
+`test_a_mixed_tier_list_hands_clients_only_to_the_upstream_tier` 走 in-process `probe.main`
++ `capsys` + monkeypatch 掉的 `run_task`，`test_the_compare_block_prints_the_split_and_declares_the_value_domain`
+直接调函数拿返回值。所以「打印层搬过家之后，真 CLI 还认不认得自己的入口」这件事，
+在 §5 那张门禁表上是**绿而不含**的：`__all__` 少一名、f-string 里那枚跨件锚串（`按题计费`）
+改口不同步、方向闸把某枚符号搬反，三族都可能让 `make test` 全绿而 CLI 直接 `ImportError`。
+两枚新家的口径也顺手钉准（此前我在脑子里把它写成「打印层全在 report」，现量不是）：
+`agent_run_report.py` 收 `render_tiers` / `render_metrics` / `render_env_note` / `render_census`
+/ `render_problems`，而 `render_compare` 与 `render_holes` 自 2026-12-23 格 34 起住
+`agent_run_integrity.py`，本件从两处各引一组。
+
+**这一通证到的三格**：① 四件的 import 方向在**运行期**也走得通（菱形而非链：叶子先加载，
+`report` 与 `integrity` 各自只引它，本件再引两者）；② 表头三档 + 逐题行 + 对照块 + 读法四句
++ VERDICT 那一格（`四条自检全过：这张表配叫基线`）全印出，说明打印层与判定层拆开后
+**没有人漏印**（对照臂那几列「不适用」是
+格 32 定的**值域不对称裁决**，不是这次拆件的产物——我起初把它写成拆件的后果，那是把别格的
+设计记成本格的功劳）；
+③ `launch_env` 那行自我声明照印，且**只印 4 枚键名不印值**——它同时是本 shell
+`DASHSCOPE_API_KEY` 不在场的那条旁证（键名来自 `pymilvus` 在 import 期裸调 `load_dotenv()`
+灌进来的宿主 `.env`，我全程没读过那份文件的内容，这是纪律不是修辞）。
+
+**顺手量到那枚跨件锚串的负向侧**：本通 stdout 里 **`按题计费` 零命中**（判据
+`grep -c "按题计费" <落盘件>` → 0），因为它按设计只在档位表含 `upstream` 时才印
+（`render_tiers` 里那一枚条件支）。于是 `scripts/probe_agent_real.sh` 那发 `grep -q "按题计费"`
+的闸在桩档输出上是**响的**——这与 `test_the_cli_header_names_the_tiers` 钉的是同一格，
+但那一发是 in-process 单档，本通是**真子进程默认三档**，两档的锚串判定应当同侧，现在同侧了。
+我初稿在这里写了一句「上游抖动没走到表头时锚串同样不在，两种成因会退同一句话」——
+**那是错的，现量否证**：`scripts/probe_agent_real.sh` 的判定次序是三支分岔
+（退 2 → 无 `VERDICT` → 无锚串），第二支正是 2026-12-23 格 31 为「把量具自己崩了念成用户粘错档」
+而加的，所以那两种成因**已经**不顶一句话。留下的窄一格是：外壳恒跑 `--tiers answer-key,upstream`，
+故第三支在真实使用里只可能来自「命令被改短」或「表头段掉了」，而本通这种桩档输出**不会经外壳**——
+所以它验的是**探针侧条件支还在**，不是外壳那一支的射程。
+
+**这一通不证的四格**（写成未验而不是写成通过）：
+真上游档的打印形状仍零读数——`upstream` 档独有的那几列形状（缺 usage 分两族、真秒中位、
+`unmeasured` 那一档）**一次都没在这张表上出现过**，因为它压根不参与桩档跑；
+覆盖率那一通（§7 ①）没跑；`--repeat` 的冲突处置（格 34 §7 ④）无裁决；这通是**一次性人工通**，
+不在 `make test` 也不在 CI 里，故它是资产不是验收（同 `docs/demo/` 那批读数的档位）。
+
+**顺带量到一条同族方差**（与格 31 那句「汇总同数而逐题换人」同族）：本通固定臂交回
+**13/20 过**，而格 31 §14 那通真上游的固定臂也交回 **13/20**——**同数，不同集**：
+桩档那 13 全在 `both` 格里（`只固定过 0`），真上游那 13 是 `两臂都过 7 + 只固定过 6`。
+所以拿「固定臂完成率」这一个标量跨档比，会在这通上把「桩把 agent 臂喂得太好」读成
+「两条链打平」。**跨档只比逐题分格，不比汇总数**——这句话此前只在同档两次跑之间说过，
+这一通把它扩到**档与档之间**。
+
+### §10 落册后又量到两格（同日）：PR #6 已合并而 main 那通四 job 全绿，本批提交却撞上同一条零 run 边界第二次
+
+**这节没有代码，只有三处改口的落点**——起因是 §9 落册之后我去查推送后的 runner，
+量到的不是「run 在跑」而是**根本没有 run**，以及一本已经闭合的 PR。判据与时刻：
+
+- **PR #6 状态 `MERGED`**（`gh pr view 6 --json state,headRefOid` → `headRefOid` 仍是
+  `0e95cd7`，即合并发生在 §6 那次复核之后、本批 push 之前）。main 头部 `0909ceb`
+  = `Merge pull request #6`。
+- **main 那一通 push run `51492564653`（`0909ceb`）四 job 全 success**，逐 job 时刻：
+  backend 02:34:00→02:40:49、**integration 02:34:14→02:36:37**、frontend 02:34:14→02:34:41、
+  gate-teeth 02:40:55→02:41:34（判据
+  `gh run view 51492564653 --json jobs --jq '.jobs[] | "\(.name) | \(.conclusion) | \(.startedAt) -> \(.completedAt)"'`）。
+  **这一格把在册那句「main 上真库档 green」升了一档**：此前那两通绿是
+  `workflow_dispatch` 与「上一次合并的 push」（`30714d0`），而本通是**本任务分支自己的改动
+  进了 main 之后**由合并自动触发的那通——也就是说 `tests/test_api_qa_sessions_mysql.py`
+  那格修完的形状在 main 上也立住了。
+- **`9300df4` 零 run**：判据 `gh run list --commit $(git rev-parse 9300df4)` → `[]`。
+  这正是格 34 §8 登记过的那条**强形**边界（`on.push` 只列 main，`pull_request` 需要开放 PR，
+  已闭合的那本不会为后推的提交建 run），**当天第二次撞上**——所以它不是事故而是一条会重长的形状：
+  **「PR 一合并，那条分支就封口」**，之后每一笔都得再开一本 PR 才有 runner 证据。
+  本批选择**不开新 PR**（会话侧把那步撤了），故 `9300df4` 与其后的文档提交今天**只有本地门禁证据**，
+  PR ref 档与 main 档对这两枚提交**尚未成立**——这句话是本节唯一承重的结论。
+
+**改口三处（逐处回查原文再改）**：
+
+1. `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节 → **第七次改口**：节名那句
+   「（2026-12-23 合并已发生）」换成「（2026-12-24 又合并一次，main 那通四 job 全绿）」，
+   并把 `concurrency` 那条**从恒语句收窄成条件句**（「会取消在跑那通」只在两通时间上有交集时成立，
+   判据是 §6 那条 33 秒间隔 + 本通四 job 全 success）。
+2. `CLAUDE.md` 的 CI 索引行同步（「仍在后面」那段的索引行必须与 handoff 节名逐字对上，
+   否则按名指过来的指针断在半路），并把「一条会重长的边界」改成**两条**：
+   合并即封口（格 34 与格 36 各撞一次）+ `concurrency` 是条件句。
+3. `.claude/rules/environment-07.md` 末条那枚指向 CI 节的指针：「`concurrency` 互相取消那一格」
+   → 「`concurrency` **条件句**那一格」，并补 `0909ceb` 那一通；母文件 `environment.md`
+   索引行的字节数随之手工同步（**这格无闸**，格 35 §4 ⑥ 原样承接）。
+
+**这一节自抓的一件事**：§6 我写「`CLAUDE.md` 那条 CI 句子本格复核仍成立——**没改一字**」，
+那句话在当时为真（`main` 最新 push 是 `30714d0` 那通），而**几小时后同一个位置就得改口**——
+不是 §6 写错，是**「main 最新 push 是哪一个」这枚锚在活文档里根本没有稳定性**。
+所以从今天起凡是拿「main 上最新那通」当读数的句子，必须把 **run id 与 head sha 一起写下**，
+只写「main 那通绿」等于写一句几小时后就无法复核的话。这一条我已按此形写在上面（run + sha 成对），
+登记处是 `rules/evaluation-03.md` 的「CI 的射程与上面这张门控表是两把尺子」那条的末段
+（索引行在母文件），**不在这里复述**，避免同口径两处真值。
+
+### §11 顺手撞见的一格分片错配（同日，只在 §10 的余兴里量到，本体归 格 37）
+
+写 §10 那条改口时要决定「登记进哪份 rules」，于是第一次现量了**分片 paths 与片内主题的错配**：
+
+- 「CI 的射程与门控表是两把尺子」这条口径的正文在 `evaluation-03.md`，而 03 的 `paths:`
+  只有三枚 `tests/…`（判据 `sed -n '/^paths:/,/^---/p' .claude/rules/evaluation-03.md`）；
+  `.github/workflows/**` 挂在**另一片** `evaluation-07.md` 上，而 07 正文里
+  `ci.yml` / `workflow_dispatch` / `runner` / `integration ·` **四个锚零命中**（判据见本节末）。
+  **合起来的后果**：改 `ci.yml` 时注入的是「母桩索引 + 07」，而 07 压根不讲 CI——
+  那条口径与它附带的四条 teeth 纪律**在唯一需要它们的改动上不进场**。
+  这不是「规则写错」而是**分片算法的产物**：`context_rules_split.py` 按块大小装箱，
+  路径按块首几枚命中文件生成，所以一条口径搬进哪片与它讲的是哪些文件**可以完全脱钩**。
+- 今天先修一半（把 `.github/workflows/**` 补进 03 的 `paths:`，母文件索引行「另 N 枚见片内」
+  与字节数手工同步），另一半留给 格 37：**这一族需要一发闸而不是需要下一次运气**——
+  现有四道闸（`context_rules_gate.py` 的 A 母 paths 不变 / B 行守恒 / C 标题在场 / D 指针落点）
+  在 A 那条的自陈里就写明「**抓不住片自己的 paths**」，所以这一格是它们公认的射程外，
+  不是它们漏跑。另两格要一起钉：07 那种**空挂**（声明路径而正文零主题命中，代价是白占注入体积），
+  以及**方向对照**——把补进 03 的那枚 path 摘掉，闸必须红。
+- 判据（可复跑）：`grep -cE "ci\.yml|workflow_dispatch|runner|integration ·" .claude/rules/evaluation-07.md`
+  → 0；`grep -n "两把尺子" .claude/rules/evaluation-03.md` → 1 命中。
+  **这两条一个是零一个是一，都算正对照在场**：07 的零正是缺陷本身，03 的一证明口径确实住在那里。

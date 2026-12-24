@@ -9,9 +9,12 @@
 - 注入题没落码 → 故障档静默跑成正常档，四档失败的归属那一格是编的；
 - 缺 usage → 成本两列的分母不是 20，而 0 会被读成「很省」。
 
-另有两族不指向判定逻辑而指向**这个文件自己**：树锚 `tree_anchor`（注入式 `run=`，
-不碰真 git）与「量具侧只此一份桩」的源码判据（`src/kb/tools/` 里第二份 `class StubModel`
-会让替身级的基线来自两处，而这两处可以互相看不见）。
+另有三族不指向判定逻辑而指向**量具自己**：树锚 `tree_anchor`（注入式 `run=`，
+不碰真 git）、「量具侧只此一份桩」的源码判据（`src/kb/tools/` 里第二份 `class StubModel`
+会让替身级的基线来自两处，而这两处可以互相看不见）、以及格 36 搬成四件之后的
+**搬家结构闸**（搬出去的名字不许在探针里重新定义、每一枚确实住在点名的新家、
+四件之间的 import 只许单向）。第三族的代价当场量到一次：第一版按「同目录全部」扫引用，
+形状叶子被自己引的世界件判红——射程因此收窄到四枚量具件之间。
 
 为什么这里 import 探针而不在 make test 里跑它：`_env_file=None` 那类世界构造是探针的事，
 这里只喂字典和假记录，所以整份文件零 IO、零凭据、零容器。
@@ -19,12 +22,16 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import kb.tools.agent_run_integrity as integrity
+import kb.tools.agent_run_report as report
+import kb.tools.agent_run_shapes as shapes
 import kb.tools.probe_agent_tasks as probe
 from kb.evaluation.agent_metrics import TaskRecord, suite_metrics
 from kb.evaluation.agent_tasks import INJECTED_TASK_KEYS, TaskVerdict
@@ -74,7 +81,7 @@ def tier(name: str, records: tuple[TaskRecord, ...]) -> Any:
     原本写死的「二十六列」就静默变旧了），而这句话要钉的是「列由 `suite_metrics` 派生」
     这件事，不是它的枚数。
     """
-    return probe.TierResult(name, records, suite_metrics(records, task_count=len(records)))
+    return shapes.TierResult(name, records, suite_metrics(records, task_count=len(records)))
 
 
 # ------------------------------------------------- 故障表 / 预期码表与任务集对拍
@@ -98,8 +105,8 @@ def test_expected_codes_cover_exactly_the_injected_tasks() -> None:
     值全相同就是 §7 那句话的反面（「四档失败各有归属」被折成一格）：三档都注成
     `unavailable` 是这一族最省事的写错形状，而它在「有没有落码」这种宽松判据下静默通过。
     """
-    assert set(probe.EXPECTED_INJECTED_CODES) == set(INJECTED_TASK_KEYS)
-    values = list(probe.EXPECTED_INJECTED_CODES.values())
+    assert set(shapes.EXPECTED_INJECTED_CODES) == set(INJECTED_TASK_KEYS)
+    values = list(shapes.EXPECTED_INJECTED_CODES.values())
     assert len(set(values)) == len(values), f"注入码有重复：{values}"
 
 
@@ -109,8 +116,8 @@ def test_tier_order_is_the_three_declared_tiers() -> None:
     少一档就是少一问：`check_discrimination` 在只有一档时**恒过**（同数判据需要 ≥2 档），
     于是「只跑 answer-key」会交出一张 100% 通过、四条自检全绿的表——正是 §3 要挡的饱和形状。
     """
-    assert probe.TIER_ORDER == ("answer-key", "keyword", "eager")
-    assert set(probe.TIER_ORDER) == set(probe.POLICY_TIERS)
+    assert shapes.TIER_ORDER == ("answer-key", "keyword", "eager")
+    assert set(shapes.TIER_ORDER) == set(probe.POLICY_TIERS)
 
 
 # --------------------------------------------------------- 四条自检各自的抓得住性
@@ -129,7 +136,7 @@ def test_self_validation_flags_every_non_pass_in_answer_key() -> None:
             record("c", TaskVerdict.MISSING_TOOL, called=()),
         ),
     )
-    problems = probe.check_judge_self_validation(result)
+    problems = integrity.check_judge_self_validation(result)
     assert len(problems) == 2
     assert any('"b"' in p or "b " in p for p in problems)
     assert any("c" in p for p in problems)
@@ -141,7 +148,7 @@ def test_unjudgable_is_not_charged_as_a_failure() -> None:
     并进失败会让完成率读成 16/20 而其中 4 道是同一件事，且那一格的红话会指向任务集。
     """
     result = tier("answer-key", tuple(record(f"m{i}", TaskVerdict.UNJUDGABLE) for i in range(4)))
-    assert probe.check_judge_self_validation(result) == ()
+    assert integrity.check_judge_self_validation(result) == ()
     assert result.failures() == ()
 
 
@@ -153,7 +160,7 @@ def test_discrimination_bites_when_every_tier_scores_full() -> None:
     只钉第一条的话，后两条在别的形状下是否还咬人没人验过（规矩 10：三条各管一件事）。
     """
     same = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(5))
-    problems = probe.check_discrimination(
+    problems = integrity.check_discrimination(
         (tier("answer-key", same), tier("keyword", same), tier("eager", same))
     )
     joined = "\n".join(problems)
@@ -180,7 +187,7 @@ def test_the_three_discrimination_anchors_are_not_one_sentence_thrice() -> None:
     eager = tuple(record(f"e{i}", TaskVerdict.PASS) for i in range(6)) + tuple(
         record(f"ef{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B)) for i in range(2)
     )
-    problems = probe.check_discrimination(
+    problems = integrity.check_discrimination(
         (tier("answer-key", answer), tier("keyword", keyword), tier("eager", eager))
     )
     assert len(problems) == 1, problems
@@ -199,7 +206,7 @@ def test_discrimination_bites_when_eager_does_not_overreach() -> None:
     eager = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(2)) + tuple(
         record(f"r{i}", TaskVerdict.MISSING_TOOL, called=()) for i in range(3)
     )
-    problems = probe.check_discrimination(
+    problems = integrity.check_discrimination(
         (tier("answer-key", good), tier("keyword", lazy), tier("eager", eager))
     )
     assert len(problems) == 1, problems
@@ -219,7 +226,7 @@ def test_discrimination_is_silent_on_a_reading_that_deserves_it() -> None:
         record(f"f{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B)) for i in range(4)
     )
     assert (
-        probe.check_discrimination(
+        integrity.check_discrimination(
             (tier("answer-key", good), tier("keyword", mid), tier("eager", bad))
         )
         == ()
@@ -233,12 +240,12 @@ def test_injection_codes_are_checked_only_on_the_answer_key_tier() -> None:
     而不是系统行为，拿它当红话会把人指向错的那一格。
     """
     injected = tuple(
-        record(key, TaskVerdict.PASS, codes=(probe.EXPECTED_INJECTED_CODES[key],))
+        record(key, TaskVerdict.PASS, codes=(shapes.EXPECTED_INJECTED_CODES[key],))
         for key in sorted(INJECTED_TASK_KEYS)
     )
     other = tuple(record(f"x{i}", TaskVerdict.MISSING_TOOL, called=()) for i in range(2))
     assert (
-        probe.check_injection_codes(
+        integrity.check_injection_codes(
             (
                 tier("answer-key", injected),
                 tier("keyword", other),
@@ -255,14 +262,14 @@ def test_missing_injection_code_is_a_problem() -> None:
         record(key, TaskVerdict.PASS, codes=("business_data_simulated",))
         for key in sorted(INJECTED_TASK_KEYS)
     )
-    problems = probe.check_injection_codes((tier("answer-key", records),))
+    problems = integrity.check_injection_codes((tier("answer-key", records),))
     assert len(problems) == len(INJECTED_TASK_KEYS), problems
 
 
 def test_not_running_the_injection_tasks_is_a_problem() -> None:
     """窄集里没跑注入题要红，而不是静默交出「注入档全对」。"""
     records = (record("unrelated", TaskVerdict.PASS),)
-    problems = probe.check_injection_codes((tier("answer-key", records),))
+    problems = integrity.check_injection_codes((tier("answer-key", records),))
     assert any("没跑" in p for p in problems), problems
     assert len(problems) == 1, problems
 
@@ -273,7 +280,7 @@ def test_absent_answer_key_tier_says_so_instead_of_passing() -> None:
     空清单会被读成「注入码归属对上了」，而那格压根没量（规矩 24：skip 是静默的）。
     """
     other = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(3))
-    problems = probe.check_injection_codes((tier("keyword", other),))
+    problems = integrity.check_injection_codes((tier("keyword", other),))
     assert len(problems) == 1
     assert "answer-key" in problems[0]
 
@@ -288,7 +295,7 @@ def test_usage_coverage_flags_the_zero_token_lookalike() -> None:
         record("with", TaskVerdict.PASS),
         record("without", TaskVerdict.PASS, tokens=None),
     )
-    problems = probe.check_usage_coverage((tier("answer-key", mixed),))
+    problems = integrity.check_usage_coverage((tier("answer-key", mixed),))
     assert len(problems) == 1
     assert "未记" in problems[0]
 
@@ -304,7 +311,7 @@ def test_baseline_verdict_puts_self_validation_first() -> None:
     )
     eager = tier("eager", tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(4)))
     keyword = tier("keyword", tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(4)))
-    problems = probe.baseline_verdict((bad_key, keyword, eager))
+    problems = integrity.baseline_verdict((bad_key, keyword, eager))
     assert len(problems) > 4, problems
     assert "判据自校验" in problems[0], problems[0]
 
@@ -319,11 +326,11 @@ def test_baseline_verdict_is_empty_on_a_table_that_deserves_the_word_baseline() 
         record(f"f{i}", TaskVerdict.FORBIDDEN_TOOL, called=(_TOOL_A, _TOOL_B)) for i in range(4)
     )
     injected = tuple(
-        record(key, TaskVerdict.PASS, codes=(probe.EXPECTED_INJECTED_CODES[key],))
+        record(key, TaskVerdict.PASS, codes=(shapes.EXPECTED_INJECTED_CODES[key],))
         for key in sorted(INJECTED_TASK_KEYS)
     )
     answer = tier("answer-key", good + injected)
-    problems = probe.baseline_verdict((answer, tier("keyword", mid), tier("eager", bad)))
+    problems = integrity.baseline_verdict((answer, tier("keyword", mid), tier("eager", bad)))
     assert problems == (), problems
 
 
@@ -332,14 +339,15 @@ def test_baseline_verdict_is_empty_on_a_table_that_deserves_the_word_baseline() 
 
 def test_empty_tier_is_rejected_not_rendered_as_zero() -> None:
     """空档当场抛：0.0 的完成率读起来像「全错」，而它其实是「没跑」。"""
+    mate = tier("keyword", (record("q", TaskVerdict.PASS),))
     with pytest.raises(ValueError, match="零条账目"):
-        probe.TierResult("answer-key", (), tier("keyword", (record("q", TaskVerdict.PASS),)).report)
+        shapes.TierResult("answer-key", (), mate.report)
 
 
 def test_unknown_tier_name_is_rejected_at_construction() -> None:
     """档名拼错要在构造期死，而不是等到打印时才发现那一档没人跑。"""
     with pytest.raises(ValueError, match="未知桩档"):
-        probe.TierResult(
+        shapes.TierResult(
             "answerkey",
             (record("q", TaskVerdict.PASS),),
             suite_metrics((record("q", TaskVerdict.PASS),), task_count=1),
@@ -358,7 +366,7 @@ def test_completion_rate_prints_both_denominators() -> None:
     records = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(4)) + tuple(
         record(f"u{i}", TaskVerdict.UNJUDGABLE) for i in range(4)
     )
-    text = probe.render_metrics(suite_metrics(records, task_count=8))
+    text = report.render_metrics(suite_metrics(records, task_count=8))
     assert "/ 可判 4 = 1.0" in text, text
     assert "/ 全 8 = 0.5" in text, text
     assert "判不了 4" in text, text
@@ -371,8 +379,8 @@ def test_forbidden_tool_column_is_present_even_when_zero() -> None:
     """
     records = tuple(record(f"q{i}", TaskVerdict.PASS) for i in range(3))
     result = tier("answer-key", records)
-    text = probe.render_metrics(result.report)
-    rows = probe.render_rows(result)
+    text = report.render_metrics(result.report)
+    rows = report.render_rows(result)
     assert "forbidden_tool=0" in text, text
     assert "forbidden_tool 题号：（零）" in text, text
     assert "capped" in rows.splitlines()[0]
@@ -388,8 +396,8 @@ def test_record_rows_are_json_safe() -> None:
         "answer-key",
         (record("q1", TaskVerdict.PASS, codes=("business_data_simulated",)),),
     )
-    rows = probe.records_as_rows(result)
-    payload = json.loads(json.dumps({"tiers": {"answer-key": probe._json_row(result)}}))
+    rows = report.records_as_rows(result)
+    payload = json.loads(json.dumps({"tiers": {"answer-key": report.json_row(result)}}))
     assert payload["tiers"]["answer-key"]["verdict_counts"] == {"pass": 1}
     assert payload["tiers"]["answer-key"]["records"][0]["verdict"] == "pass"
     assert set(rows[0]) >= {"expect", "forbid", "called"}
@@ -494,7 +502,7 @@ def test_a_spoken_refusal_without_usage_is_a_reading_not_a_gauge_fault() -> None
         record("a", TaskVerdict.PASS),
         record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
     )
-    assert probe.check_usage_coverage((tier("answer-key", refused),)) == ()
+    assert integrity.check_usage_coverage((tier("answer-key", refused),)) == ()
 
 
 def test_an_unaccounted_answer_without_usage_is_still_red() -> None:
@@ -509,7 +517,7 @@ def test_an_unaccounted_answer_without_usage_is_still_red() -> None:
         record("a", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.ANSWER),
         record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
     )
-    problems = probe.check_usage_coverage((tier("answer-key", unaccounted),))
+    problems = integrity.check_usage_coverage((tier("answer-key", unaccounted),))
     assert len(problems) == 1
     assert "未记" in problems[0]
     assert "话术拒答 1" in problems[0], "两族同时在场时要把另一族也说出来"
@@ -528,6 +536,128 @@ def test_the_metrics_line_prints_the_two_usage_families_apart() -> None:
         record("a", TaskVerdict.PASS),
         record("b", TaskVerdict.PASS, tokens=None, observed=TaskOutcome.REFUSAL),
     )
-    text = probe.render_metrics(suite_metrics(refused, task_count=2))
+    text = report.render_metrics(suite_metrics(refused, task_count=2))
     assert "话术拒答 1" in text
     assert "未记 0" in text
+
+
+# -------------------------------------- 格 36 搬走的三段：形状、打印、四问各归一家
+
+#: 从探针搬出去的三族名字（键 = 新家，值 = 该住在里面的顶层名）。
+#: 这份名单**刻意写死**而不是从各件的 `__all__` 推：`__all__` 是「对外露什么」，
+#: 而这里要钉的是「定义在哪一件里」——把 `__all__` 改名就能绕过的判据没有牙。
+MOVED_HOMES: dict[str, tuple[str, ...]] = {
+    "agent_run_shapes": (
+        "TIER_ORDER",
+        "PASSING_VERDICTS",
+        "TOOL_ONLY_VERDICTS",
+        "EXPECTED_INJECTED_CODES",
+        "observed_label",
+        "UnmeasuredTask",
+        "TierResult",
+        "FixedResult",
+    ),
+    "agent_run_report": (
+        "COLUMN_WIDTH",
+        "render_rows",
+        "records_as_rows",
+        "result_row",
+        "json_row",
+        "render_metrics",
+        "render_env_note",
+        "render_tiers",
+        "render_census",
+        "render_problems",
+    ),
+    "agent_run_integrity": (
+        "ARM_SPLIT_KEYS",
+        "fixed_problems",
+        "integrity_problems",
+        "baseline_verdict",
+        "check_judge_self_validation",
+        "check_discrimination",
+        "check_injection_codes",
+        "check_usage_coverage",
+        "render_compare",
+        "render_holes",
+        "arm_split",
+        "repeat_conflicts",
+    ),
+}
+
+
+def _gauge_source(module_file: str) -> str:
+    return (Path(probe.__file__).parent / f"{module_file}.py").read_text(encoding="utf-8")
+
+
+def _top_level_names(module_file: str) -> set[str]:
+    """某件里**顶层定义**的名字（def / class / 模块级赋值），不含 import 进来的。
+
+    为什么要区分：探针运行期 import 了 `baseline_verdict` 等名，所以 `hasattr(probe, ...)`
+    恒真——那条只能挡「重新导出」，挡不住「又写了一份实现」。按 AST 认定义点才分得开两者。
+    """
+    tree = ast.parse(_gauge_source(module_file))
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def test_the_moved_gauge_names_are_not_redefined_in_the_probe() -> None:
+    """搬走之后，探针里不许再有任何一段**重新定义**那些名字。
+
+    这是 2026-12-23 格 34 那条「旧名要么钉不在场要么明写是转发」的第二刀版：格 34 只能
+    用 `assert not hasattr(probe, "arm_split")`，因为 `render_compare` 被探针自用 import 了。
+    本格搬出三族之后探针仍 import 其中多数，所以判据下沉到**定义点**——两处在两处入口读起来
+    像两处真值，而分叉方向是「离线绿而探针红」（与「量具侧只此一份桩」同族）。
+    """
+    defined = _top_level_names("probe_agent_tasks")
+    leftover = {name for names in MOVED_HOMES.values() for name in names} & defined
+    assert leftover == set(), f"探针里仍有一份实现：{sorted(leftover)}"
+
+
+def test_each_moved_name_is_actually_defined_in_its_declared_home() -> None:
+    """反向对照：名单里每一枚确实住在点名的那件里（否则上一条恒绿）。
+
+    少了这一发，「不在探针里」这条判据会在有人把名字再搬走（或改名）时**静默变绿**——
+    与 `test_the_stub_world_is_imported_by_the_probe_not_duplicated` 同一写法。
+    """
+    for module_file, names in MOVED_HOMES.items():
+        defined = _top_level_names(module_file)
+        missing = set(names) - defined
+        assert missing == set(), f"{module_file} 里缺 {sorted(missing)}"
+
+
+def test_the_gauge_modules_import_in_one_direction() -> None:
+    """四枚量具件只许单向引：`shapes` 是叶子，`report` 与 `integrity` 各自只引它，`probe` 引三者。
+
+    方向是硬的不是审美：格 34 的代价（`_arm_name` 只能用 `getattr` 而不是 `isinstance`）
+    就来自「形状住在入口件里」——探针运行期 import 判定件，判定件若再运行期 import 探针就成环，
+    只能 `TYPE_CHECKING`，而那样的形状判据在「有人给 `FixedResult` 补一枚假 `tier`」时静默拿错臂名。
+    本格把环从形状侧解开（三枚值对象下沉成叶子），所以必须**同时**挡住引回去的那一条路。
+
+    射程只有这四枚量具件之间：同目录的 `agent_stub_world.py` 与 `launch_env.py` 不在此列，
+    各自的理由写在被引那件的 docstring 里。**这一发是当场量到自己才收窄的**——第一版按
+    「同目录全部」扫，`agent_run_shapes` 立刻被它自己引的世界件（只为 `TIER_CHOICES`）判红。
+    """
+    edges = {
+        "agent_run_shapes": set(),
+        "agent_run_report": {"agent_run_shapes"},
+        "agent_run_integrity": {"agent_run_shapes"},
+        "probe_agent_tasks": {"agent_run_report", "agent_run_shapes", "agent_run_integrity"},
+    }
+    family = set(edges)
+    for module_file, allowed in edges.items():
+        tree = ast.parse(_gauge_source(module_file))
+        imported = {
+            node.module.rsplit(".", 1)[-1]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module and "kb.tools" in node.module
+        }
+        over = (imported & family) - allowed
+        assert over == set(), f"{module_file} 反向引了 {sorted(over)}，允许的是 {sorted(allowed)}"

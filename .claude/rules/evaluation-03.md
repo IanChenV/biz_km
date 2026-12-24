@@ -3,6 +3,7 @@ paths:
   - "tests/mcp_demo_child.py"
   - "tests/test_mcp_stdio.py"
   - "tests/test_server_gate.py"
+  - ".github/workflows/**"
 ---
 # evaluation · 第 03 片（自动分片，内容逐字搬自 `evaluation.md`）
 
@@ -21,6 +22,13 @@ paths:
   `*_server.py` 那一族在 CI 上**刻意不跑**：它的前置是四样齐，CI 里没有，造假前置会让闸红得没信息量。
   **`.github/**` 此前不命中任何一份 rules**（与 `services/ops/**` 同一条形状），所以这条口径
   过去只活在 workflow 文件的注释里；本条 `paths:` 已把它纳入。
+  **同族一条取数纪律（2026-12-24 格 36 §10 现量）**：凡拿「某 ref 上**最新那一通**」当读数，
+  必须把 **run id 与 head sha 成对**写下——只写「main 那通绿」是**一句几小时后就无法复核的话**。
+  本格当天就撞上一次：同一位置上午复核仍成立（当时 main 头部是 `30714d0` 那通），
+  几小时后 PR #6 合并成 `0909ceb` 并自动触发新通，那句话的对象**自己换掉了**；
+  判据 `gh run list --branch main --limit 3 --json databaseId,headSha,conclusion,createdAt`。
+  **连带一条边界**：PR 一合并那条分支就封口（`on.push` 只列 main、`pull_request` 需开放 PR），
+  之后再往该分支推的提交**结构上零 run**——「已推」不等于「已上 runner」，别把前者当后者。
 - **写 CI 侧的任何「正对照 / 注入漂移」都得照抄 teeth 档那四条纪律**（每条都是本机预音量出来的，
   不是通用洁癖）：① **锚点必须恰好命中一次**——按小节名写的散文指针与真标题同形，
   命中多次时 `replace` 会改到不该改的那格（现量：`docs/api.md` 里那枚标题串命中 3 次），
