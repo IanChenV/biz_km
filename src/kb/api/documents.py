@@ -178,6 +178,9 @@ def upload_document(
         max_bytes=cap,
         # 声明值只作探测的第三条证据，不入库（`intake.py` 的 `declared_mime` 注释）
         declared_mime=file.content_type or None,
+        # 这一次请求的 id 往下传给两条作业（PARSE 与 ACL_RECOMPUTE 带同一枚）；
+        # `ActorContext.__post_init__` 已保证它非空且装得下列宽，故这里不再判形
+        request_id=actor.request_id,
     )
     return {"success": True, "data": asdict(result)}
 

@@ -200,7 +200,7 @@ export function deleteBody(
 
 // --- 作业 ---
 
-/** `GET /v1/jobs/{job_id}` 的 `data` 九格。没有 `last_error`——那一格今天不对外。 */
+/** `GET /v1/jobs/{job_id}` 的 `data` 十格。没有 `last_error`——那一格今天不对外。 */
 export function jobBody(row: WorldJob) {
   return {
     job_id: row.job_id,
@@ -212,6 +212,7 @@ export function jobBody(row: WorldJob) {
     finished_at: row.finished_at,
     document_id: row.document_id,
     version_id: row.version_id,
+    request_id: row.request_id,
   };
 }
 

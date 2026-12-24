@@ -93,8 +93,21 @@ def dispatch_acl_change(
     trigger: AclTrigger,
     document_id: int,
     batch: str,
+    request_id: str | None = None,
 ) -> IngestJob | None:
     """按触发点排一条 `ACL_RECOMPUTE`；该触发点不排队就返回 `None`。
+
+    `request_id` 是**透传位**而不是本层的判定：本模块不知道「这一发是谁叫我排的」，那是调用点
+    （HTTP 侧的 `grants.py` / `intake.py` 手里有 `ActorContext`，worker 侧的 `hop_index.py` 手里
+    只有上游作业那一行）唯一知道的事。透传而不是在这里造，理由与 `enqueue` 那条「不兜底」同：
+    造出来的 id 会把「没有请求」说成「有一个我们造的请求」。
+
+    形参带默认值 None **不是为了「四个调用点可以分批改」**（那批已在本轮一次改完），而是留给
+    合法没有请求的通路：0010 之前的历史作业行、以及没有 `ActorContext` 的调用方。而「留口子」与
+    「漏接」在库里同形——那一行都是 NULL——所以漏接一处的表现是那一路径排出的作业**永远 NULL 而
+    没有任何地方会说这件事**。清点因此按 AST 扫全树、按 `(文件, 函数, 被调名)` 点名十二处
+    （九处排点 + 三处端点），漏掉一处或新长一处未登记都当场红：
+    `tests/test_request_id_call_sites.py`（与 `handlers.py` 那几张配额表同一族做法）。
 
     返回的是 `enqueue` 的那一行——**新建的或既有的那一条，两者不可区分**（同批内第二次派发，
     比如一次导入既改了档位又加了授权，会回读同一行）。本层不为「到底新排了几条」开接口：
@@ -134,6 +147,7 @@ def dispatch_acl_change(
         payload={TRIGGER_PAYLOAD_KEY: resolved.value},
         document_id=document,
         version_id=None,
+        request_id=request_id,
     )
 
 

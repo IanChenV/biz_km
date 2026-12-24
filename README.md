@@ -765,7 +765,7 @@ src/kb/
 │   ├── chat.py         POST /v1/chat/stream：HTTP 侧第二处提交点（答案线程自持 Session）
 │   ├── stream.py       SSE 五帧契约的唯一拼装点（端点不许自拼 data:）
 │   ├── acl.py          三枚文档授权端点：正面回答「谁能看这篇」的地方
-│   ├── jobs.py         GET /v1/jobs/{job_id}：九个键里没有失败原因
+│   ├── jobs.py         GET /v1/jobs/{job_id}：十个键里没有失败原因（第十格是关联键）
 │   ├── knowledge_bases.py
 │   │                   知识库读写四枚：`kb_id` 从此有读端（P8 第一轮步 A）
 │   ├── qa_sessions.py  问答历史两枚只读端点：只读自己，`owner_id` 不开查询串

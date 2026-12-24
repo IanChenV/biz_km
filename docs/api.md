@@ -72,7 +72,7 @@
 但**「已注册」不等于「已可检索」**：受理只保证作业进了队列，走完链路的时长取决于有没有 worker 在跑；
 拿 200 就以为「文档可被检索到」的调用方仍会等一个不确定的时刻。那个时刻**怎么读**从 2026-12-14 起
 有了答案（`GET /v1/jobs/{job_id}`），但**「为什么失败」不在那份答案里**——那一格是范围不是遗漏，
-判据写在端点小节的四条口径第一条。
+判据写在端点小节的五条口径第一条（第五条说的是 0010 起「关联」那一格外发什么，与「失败原因」不冲突）。
 
 每个端点一节，标题的字面格式是门禁的解析锚点（`### 方法 路径`），改格式会让
 `tests/test_api_docs.py` 直接红而不是静默放过。
@@ -383,16 +383,49 @@ docstring。只由 worker 抛出，与上一码同样不进任何端点的响应
 （用户那一问与模型那一答）由 `api/chat.py` 落库时各盖一次同一个串。它是**回显**而不是新信息——
 这一枚 id 本来就在同一次问答的 `x-request-id` 响应头上交到过客户端。三处要按现量读：
 
-- **列宽三枚同源而常量独立**：`audit_log.request_id`、`audit_log.target_id`、
-  `qa_message.request_id` 都按数值复制自 `services/agent/context.py:REQUEST_ID_MAX_CHARS`
-  （`db/models/**` 不 import `kb.services`，所以复制三次而不是引一次），漂移由
+- **列宽四枚同源而常量独立**：`audit_log.request_id`、`audit_log.target_id`、
+  `qa_message.request_id`、`ingest_job.request_id`（0010 起）都按数值复制自
+  `services/agent/context.py:REQUEST_ID_MAX_CHARS`
+  （`db/models/**` 不 import `kb.services`，所以复制四次而不是引一次），漂移由
   `tests/test_agent_context.py::test_the_local_constant_matches_the_column_width` 反射钉住。
 - **`qa_session` 今天仍无这一列**：所以「按请求 id 找一个会话」在库里仍 JOIN 不出来，
   能 JOIN 的是「按请求 id 找到那一次问答的两条消息」。这是射程不是漏撤，见下一条。
-- **射程只到「同一次问答链 + 它触发的作业能串起来」，不是全链路 trace 系统**。今天问答通路
-  **零入队**（问答链不产 `ingest_job`），所以「它触发的作业」那半句在问答通路上是**空集**——
-  这一格是射程声明而不是待办：真要把作业串进来，缺的是 `ingest_job` 侧的一列而那一列今天
-  没有任何生产者。`request_id` 也不跨进程传播（worker 领走的作业用的是自己的幂等键）。
+- **射程只到「同一次问答链」，不是全链路 trace 系统**。问答通路**零入队**（问答链不产
+  `ingest_job`），所以「问答那一发带出的作业」在库里根本不存在——这一格是射程声明而不是待办。
+  **而 0010 之前这里还写着第二句半假话**：那句「真要把作业串进来，缺的是 `ingest_job` 侧的一列
+  而那一列今天没有任何生产者，`request_id` 也不跨进程传播」在 2026-12-24 被本轮改掉——
+  作业侧现在有一列且有生产者，见下面那段。**它改掉的只是「跨进程」那一半**：worker 的四个调用点
+  继承的是**上游那一行**的 id，不是新造一枚，所以一条导入链现在从 HTTP 那一发一路挂到
+  `ACL_RECOMPUTE`；问答侧仍不产作业，那一句不变。
+
+**2026-12-24 起这一族在作业侧落了列**：迁移 `0010_ingest_job_request_id` 给 `ingest_job` 追加
+`request_id`（`varchar(64) NULL` + **单列**索引 `ix_ingest_job_request_id`，照 `audit_log` /
+`qa_message` 两枚同族列的形状；**索引单列不等于谓词可以不带租户**——规矩 14 钉的是查询条件，
+换一种索引形状换不回来）。**这是一次改口而不是补漏**：`0009_qa_message_request_id` 的模块口径 5
+当年明确**否掉**过这一列，原文是「为一格空集加列，会让 `ingest_job` 永久背上一枚**零写者的列**与
+一个『作业带请求 id』的**假承诺**」。它那两条前提今天都还在（问答链仍零入队），被现量否证的是
+中间那步推断——**排队那一侧本来就有请求**：每一条 `ingest_job` 都是某个 HTTP 调用（上传、
+加/撤授权）或某一条已带 id 的作业排出来的，而 `ActorContext.request_id` 在那些调用点的栈上
+早就在场，只是没人往下传。所以「继承上游那一行的 id」既不需要造新值也不需要盖空串。
+本轮落在链上的四格因此都是**透传**：
+
+- 三个入口（`POST /v1/documents` 的受理、两枚授权端点）把 `ActorContext.request_id` 交给
+  `enqueue` / `dispatch_acl_change`——这是 id 唯一的**来源**；
+- `dispatch_acl_change` 与 `accept_upload` 是**透传位**而不是判定，`None` 就写 `NULL`；
+- worker 四跳（PARSE→CHUNK→EMBED→INDEX）与 INDEX 再排的那条 `ACL_RECOMPUTE` 一律取
+  `job.request_id`（`workers/claim.py` 的领取快照多读一列，成本为零）——**不跨进程**那句话改成了
+  「跨跳」，进程之间传的仍是作业坐标而不是请求上下文；
+- 读端 `GET /v1/jobs/{job_id}` 外发它（见该节第五条口径）。
+
+**「漏传」与「留口子」在库里同形（都是 NULL），所以清点按 AST 扫全树**：十二处调用点
+（九处排点 + 三处端点）逐字点名，删掉任意一行、或新长一处未登记的排点，
+`tests/test_request_id_call_sites.py` 当场红；同文件另两条分别钉「关键字在场」与「传的不是字面量」
+——恒传 `None` 的接线在库里与漏传逐字同形，按规矩 10 这两种成因不许互相顶替。
+
+**这一列不改的东西**：`request_id` 不进任何判定（授权、状态机、幂等键都不看它），也不是
+跨进程 trace——worker 侧的运行期留痕仍不落 `audit_log`（`AuditLog(...)` 的构造点只有
+`services/auth/audit.py` 与 `services/agent/ledger.py` 两族），所以「这一跳为什么失败」今天仍只在
+日志与 `last_error` 里。**它买到的是「找回这一条链在哪一发请求上」，不是「找回失败原因」**。
 
 ## 身份来源：`IDENTITY_SOURCE`
 
@@ -1731,19 +1764,23 @@ curl -si localhost:8000/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
 | `finished_at` | string \| null | 落终态的时刻；未终态恒为 `null` |
 | `document_id` | int \| null | 作业所属文档。没有文档坐标的作业（`reindex_all`）为 `null` |
 | `version_id` | int \| null | 作业所属的文档版本；同上 |
+| `request_id` | string \| null | 排出这一条作业的请求 id（0010 起的列），与响应头 `x-request-id`、审计轨迹同源。**`null` 是合法值不是缺列**：0010 之前的历史行与没有请求上下文的通路都是空的 |
 
 两个时间列是 **naive UTC** 的 ISO 串，**不带 `Z` 也不带 `+00:00`**——库里存的就是裸值
 （`db/models/common.py` 的 `UTCDateTime`）。调用方按 UTC 解释即可；我方在这里补时区等于凭空造一个
 库里没有的事实。
 
-四条只在读侧成立的口径：
+五条只在读侧成立的口径：
 
-- **九个键里没有 `last_error`，「为什么失败」不在这份契约上。** 那一列的逐字形状是
+- **十个键里没有 `last_error`，「为什么失败」不在这份契约上。** 那一列的逐字形状是
   「异常类名: 消息 detail={…}」，里面**折进了对象存储坐标**（桶名与对象键）——那正是 2026-12-14
   从错误响应里摘掉的东西，没有理由从另一扇门放回来；且它**不含**可分支的 `AppError.code`，外发只给
-  得出内部结构、给不出信息。它的读者是运维（日志与 `ingest_job` 表），处置是拿 `job_id` 去 grep
-  那次的 `request_id`。所以「作业为什么判死」在本端点上只能问到 `status="rejected"` 为止——
-  **这是范围不是遗漏**，要让调用方按原因分支得先给留痕补一个码（规矩 10 那一族），另属一轮。
+  得出内部结构、给不出信息。它的读者是运维（日志与 `ingest_job` 表）。**0010 起处置分两段**：
+  「找回这一条链在哪发请求上」不再需要 grep——那一格由下面第五条口径接走；而「找回原因」今天
+  仍只能 grep 日志，因为 **worker 运行期的留痕不落 `audit_log`**（`AuditLog(...)` 的构造点只有
+  `services/auth/audit.py` 与 `services/agent/ledger.py` 两族）。所以「作业为什么判死」在本端点上
+  只能问到 `status="rejected"` 为止——**这是范围不是遗漏**，要让调用方按原因分支得先给留痕补一个码
+  （规矩 10 那一族），另属一轮。
   同理不外发的还有 `payload`（`batch` / `expected_chunks` 这类内部键名）与 `dedupe_key`
   （幂等键，`parse:36:a1` 形状）——把后者吐出去等于把「键怎么拼」升级成对外契约。
 - **不加角色闸，与三枚授权端点刻意相反。** 那三枚正面回答「谁能看这篇」，是裁决结果，必须管理员
@@ -1762,6 +1799,13 @@ curl -si localhost:8000/v1/jobs/36 -H 'x-tenant-id: 1' -H 'x-user-id: 9'
   锁的持有期等于整个响应期；而结算侧对同一行走的是**阻塞**的 `FOR UPDATE`（领取侧才是
   `SKIP LOCKED`）。于是一次慢客户端的轮询就能挡住 worker 给这条作业落终态——进度读端把自己读成
   队列的瓶颈。它要的答案是「刚才那一阵它走到哪儿」，不是「与结算逐字节一致」。
+- **`request_id` 外发，而它是这张表上唯一外发的关联键**（0010 起）。它与上面那三列的差别是**类别**
+  上的：`payload` / `dedupe_key` 记「我方怎么拼的键」，`last_error` 记「我方内部长什么样」，而它记
+  「哪一发请求」——**那枚串本来就在响应头 `x-request-id` 里回给过调用方**，外发它新增的不是信息而是
+  一条**反向往**的通路（拿作业行里的 id 去查审计轨迹）。那条不受影响：`GET /v1/audit/requests/{request_id}`
+  的角色闸调在服务层第一句，把 id 交给没有审计读权的人得到的仍是一句 403。同租户内「别人那发的 id」
+  因此**可知而不可用**——不可推导、不可枚举，这正是它适合当关联键而 `dedupe_key` 不适合的原因。
+  **`null` 照回 `null` 而不是空串**：并成一格就再也分不清历史行与 0010 之后漏接的那一发（规矩 10）。
 
 可能的失败：
 

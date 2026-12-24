@@ -412,6 +412,11 @@ function uploadDoc(request: DevRequest): DevResponse {
       finished_at: null,
       document_id: documentId,
       version_id: created.current_version_id,
+      // 0010 起真端点把**排它那一发的请求 id**抄进这一列，而经 HTTP 排出的作业恒不为 `null`
+      // （`main.py` 在请求头缺席时自己造一枚）。替身没有「一发请求」这个概念，所以按作业坐标
+      // 现造一枚稳定串——同一个 `jobId` 两次读到同一个值，不引入「两次跑出不同结论」那个性状。
+      // `null` 那一档由 `WORLD_JOBS` 的 702 行演（历史行），两档互补而不是重复。
+      request_id: `req-upload-${jobId}`,
     },
   ];
   return ok(uploadBody(reads, false));

@@ -322,6 +322,9 @@ def _queue_chunk(session: Session, *, job: ClaimedJob, version_id: int, document
         dedupe_key=hop_dedupe_key(JobKind.CHUNK, version_id, job.attempts),
         document_id=document_id,
         version_id=version_id,
+        # 继承上游那一行的请求 id（不是本轮造的）：四跳是同一次受理排出来的，
+        # 拿 job_id 找回整条链时，链上每一跳必须挂同一枚 id
+        request_id=job.request_id,
     )
 
 

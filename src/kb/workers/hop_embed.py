@@ -136,6 +136,7 @@ def _queue_index(session: Session, *, job: ClaimedJob, version_id: int, document
         dedupe_key=hop_dedupe_key(JobKind.INDEX, version_id, job.attempts),
         document_id=document_id,
         version_id=version_id,
+        request_id=job.request_id,
     )
 
 

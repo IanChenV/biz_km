@@ -1078,6 +1078,11 @@ def test_ingest_job_column_order_is_pinned() -> None:
     与 `chunk` / `qa_message` 那两条不同：那两条被放宽的是「新列只能追加到末尾」，这里被放宽的是
     「`MODIFY` 不改变位置」。折叠器按原地替换处理，所以把 `status` 挪到 `kind` 之前不会红——
     而 MySQL 侧 `upgrade head` 建出来的库里它仍在第 3 列，`SELECT *` 的形状就变了。
+
+    0010 让这里改口（加 `request_id`）。**这一列摆在 `dedupe_key` 之后是判定**：这两列都由调用方给、
+    都不参与领取判定，而 `attempts` 往下那一块是「跑起来之后发生了什么」的账。它在迁移后的库里是
+    **末列**——声明序与物理序分叉是预期（`rules/migrations-08.md`），位置由折叠器放宽，
+    所以这张清单钉的是「模型侧别把它塞进执行账那一块里」，不是库里第几列。
     """
     assert [column.name for column in Base.metadata.tables["ingest_job"].columns] == [
         "id",
@@ -1087,6 +1092,7 @@ def test_ingest_job_column_order_is_pinned() -> None:
         "version_id",
         "payload",
         "dedupe_key",
+        "request_id",
         "attempts",
         "max_attempts",
         "run_after",

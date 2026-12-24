@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from kb.db.models import AuditLog, QaMessage
+from kb.db.models import AuditLog, IngestJob, QaMessage
 from kb.services.agent.context import REQUEST_ID_MAX_CHARS, ActorContext
 from kb.services.retrieval.principals import PrincipalView
 
@@ -168,10 +168,16 @@ def test_the_local_constant_matches_the_column_width() -> None:
     `kb.services`，所以复制三次而不是引一次），它因此一并进这条反射：那一列的 `NULL` 有真语义
     （迁移前的历史行，`services/qanswer/traces.py` 口径 7），而宽度对不上时坏法是先炸在
     问答落库那一跳上——不在本层，也不在归因读端。
+
+    0010 加**第四枚**（`ingest_job.request_id`，`db/models/job.py:REQUEST_ID_MAX_LENGTH`）。这一枚
+    的坏法方向与前两枚都不同：`enqueue` 只 `flush`，所以列宽比常量窄时 1406 是在**上传那次请求的
+    事务里**浮出来的（`accept_upload` 已经写过 `document` / `document_version`），用户侧看到的是一
+    次失败的上传而不是「作业表那一列不对」——离因最远的那扇门先响，因此它必须和常量同批钉。
     """
     assert AuditLog.__table__.c.request_id.type.length == REQUEST_ID_MAX_CHARS
     assert AuditLog.__table__.c.target_id.type.length == REQUEST_ID_MAX_CHARS
     assert QaMessage.__table__.c.request_id.type.length == REQUEST_ID_MAX_CHARS
+    assert IngestJob.__table__.c.request_id.type.length == REQUEST_ID_MAX_CHARS
 
 
 # ---------------------------------------------------------------- 3. 值对象的形状

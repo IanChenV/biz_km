@@ -74,6 +74,9 @@ from storage_fakes import BUCKET, _StubStorage
 #: 领取时刻：naive UTC，与 `test_workers_parse.py` 同一基准
 T0 = datetime(2026, 5, 1, 9, 0, 0)
 WORKER = "worker-chunk"
+#: 领取快照带的请求 id（0010 起的列）；给非空值是让「下游继承上游」在断言里有可读的期望值，
+#: 理由逐字同 `tests/test_workers_parse.py` 那枚
+REQUEST = "req-chunk-seed"
 #: 注入的模型名。**刻意与 `factories.make_chunk` 的默认值不同**——两者相同会让「handler 内部
 #: 自己填了一个模型名」这个变异照样绿。列 NOT NULL 且无默认（`target.py` 的口径），必须显式给
 MODEL = "bge-m3-injected"
@@ -256,6 +259,7 @@ def job_for(seeded: Seeded, **overrides: object) -> ClaimedJob:
         "attempts": 2,
         "max_attempts": 3,
         "dedupe_key": f"chunk:{seeded.version_id}:a2",
+        "request_id": REQUEST,
         "started_at": T0,
         "worker_id": WORKER,
         "claimed_at": T0,
@@ -349,6 +353,7 @@ def queued_embed_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
             IngestJob.payload,
             IngestJob.status,
             IngestJob.run_after,
+            IngestJob.request_id,
         ).where(IngestJob.tenant_id == tenant_id, IngestJob.kind == JobKind.EMBED.value)
     ).all()
     names = (
@@ -360,6 +365,7 @@ def queued_embed_jobs(session: Session, tenant_id: int) -> list[dict[str, Any]]:
         "payload",
         "status",
         "run_after",
+        "request_id",
     )
     return [dict(zip(names, row, strict=True)) for row in rows]
 
@@ -746,6 +752,22 @@ def test_an_embed_job_is_queued_with_the_row_coordinates(session: Session) -> No
     assert job["version_id"] == seeded.version_id
     assert job["status"] == JobStatus.PENDING.value
     assert job["run_after"] is None
+
+
+def test_the_queued_embed_job_inherits_the_upstream_request(session: Session) -> None:
+    """`request_id` 走**继承**：CHUNK 行的那枚原样交给 EMBED 行（0010 的贯通）。
+
+    这一格是链上第二跳，所以它同时证两件事：`ClaimedJob` 真带了这一列（不是一跳的巧合），
+    且 `_queue_embed` 没有把它丢掉。与 `test_workers_parse.py` 同名的那一对成对读——
+    单看一跳证不出「整条链同一枚 id」。
+    """
+    storage = _StubStorage()
+    seeded = seed(session, storage)
+
+    run_chunk(session, storage, seeded)
+    session.flush()
+
+    assert queued_embed_jobs(session, seeded.tenant_id)[0]["request_id"] == REQUEST
 
 
 def test_the_queued_job_payload_carries_the_snapshot_count(session: Session) -> None:

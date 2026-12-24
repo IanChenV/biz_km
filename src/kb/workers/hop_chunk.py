@@ -334,6 +334,7 @@ def _queue_embed(
         document_id=document_id,
         version_id=version_id,
         payload={EXPECTED_CHUNKS_KEY: len(result.chunk_ids)},
+        request_id=job.request_id,
     )
 
 

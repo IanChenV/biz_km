@@ -64,7 +64,7 @@ paths:
   → 门禁对 SSE 的四条实测形状 / SQLAlchemy 2.1 删了 `is_false()` / `question=" "`（纯空白）过得了 `min_length=1` / 观测四格第一次有生产绑定 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步 / 本轮不主张的（范围，不是遗漏） / 授权写端（P6 第三轮 步 Q：`api/acl.py`） / 成功体是裸 dict `{success, data}`，不经 `error_envelope` / GET 也在角色闸后面
 - `http-entry-16.md`（6138 字节，命中 `src/kb/api/acl.py`, `src/kb/api/fields.py`, `src/kb/processes/bootstrap.py`，另 4 枚见片内）
   → 路径参数不带 `strict=True`，但双界照给 / `everyone` 走 pydantic 放行、走服务层 422 / 四种 `result` 全 200，`absent` 不是 404 / 这块的逐格读数与沿革抄录在 `docs/progress/rules-readings/http-entry.md`「步
-- `http-entry-17.md`（4265 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
+- `http-entry-17.md`（4759 字节，命中 `tests/test_app.py`, `src/kb/api/jobs.py`, `src/kb/workers/claim.py`，另 3 枚见片内）
   → 作业进度读端（P6 第四轮 步 W：`api/jobs.py` + `services/ingest/progress.py`） / 这枚端点是 `ingest_job` 的第一个 HTTP 读者，也是第一个「从 HTTP 读作业」的通路。 / 授权只到租户边界，不加角色闸，与三枚授权端点刻意相反。 / 四种读不到的下场逐字同句 `作业不存在` / 静默返回空串 / 本端点不给 `get_session` 添第三处提交点
 - `http-entry-18.md`（5916 字节，命中 `tests/test_api_docs.py`）
   → 加一枚端点的连带必改今天走的是七件 / 沿革那笔加法不成立（2026-12-17 步 F' 裁，清单保持七件）
@@ -82,7 +82,7 @@ paths:
   → 两枚游标不共用封装，且停不停只判 `has_more` / 排序键是 `qa_session.id` DESC，不是 `last_message_at` / 今天恒定的两格照样交，因为它们是账面事实而不是派生判断 / 加一枚端点的连带必改那七件，本格的落点里有两件是「没有目标」 / 零新提交点，且新文件不在配额表里正是想要的行为 / 状态：替身级 + 真 MySQL 两档已跑 / 真库那一档新增一条跨模块的库侧事实 / 审计账的 HTTP 读端（2026-12-20 P8 第二轮 格 5-A：`api/audit.py`）
 - `http-entry-25.md`（5734 字节，命中 `tests/test_api_audit.py`, `frontend/src/api/envelope.ts`, `tests/test_api_qa_sessions.py`，另 1 枚见片内）
   → 它是第一枚设角色闸的「非管理面」读端，也因此否证了本节此前那条口径 / 角色闸不在本层 / 规矩 11 那一族在本面不可达 / `meta` 键全集没变 / `created_at` 不是时间序 / 三种越界走三条路，合并任一条都会把客户端笔误说成业务事实 / 串坐标不 strip、不做长度早退 / 空轨迹是 200 + `[]`，本面没有 404 也没有 409
-- `http-entry-26.md`（7130 字节，命中 `tests/test_app.py`, `src/kb/api/ops.py`, `src/kb/api/audit.py`，另 3 枚见片内）
+- `http-entry-26.md`（9737 字节 / 94 行，命中 `tests/test_app.py`, `src/kb/api/ops.py`, `src/kb/api/audit.py`，另 3 枚见片内；**2026-12-24 格 48 §9 在「不许拿墙上时钟当夹具」那条之后追加同族第二例，非搬移**）
   → 加一枚端点的连带必改七件，本格落点 / 零新提交点，且新文件不在配额表里正是想要的行为 / 状态：替身级 + 真 MySQL 两档已跑 / 运维快照读端一族（2026-12-21 P8 第二轮 格 8：`api/ops.py` + `services/ops/reads.py`） / 第七枚角色闸，也是第一次「成员相同而常量分开」
 - `http-entry-27.md`（5459 字节，命中 `src/kb/services/ops/reads.py`, `tests/test_api_ops_metrics.py`, `tests/test_api_ops_metrics*.py`，另 3 枚见片内）
   → 闸在服务层第一句，端点侧零命中 / 「文档/docstring 按名字指一个测试文件」这种指针，全仓没有任何闸读 / 一次快照是同一个读视图，锚点是角色闸那条窄读 / 一致读视图冻在第一句触表读上，而 `select 1` 建不出视图 / ENUM 列在 `information_schema.columns` 上带串排序规则，且分组也吃大小写折叠 / 会话时区偏移在本面不止是「显示不准」

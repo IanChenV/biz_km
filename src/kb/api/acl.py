@@ -127,6 +127,10 @@ def create_document_grant(
     「你够不够格」是两件事，合成一句运维就分不清该加人还是该改角色。真正的承重断言是**次序**：
     非管理员拿一个不存在的 `document_id` 拿到的是 403 而不是 404，闸排在任何文档读之前。
     `document_id` 不在本租户下、已软删、根本不存在 → 404「文档不存在」同一句，同理别让 id 可枚举。
+
+    `actor.request_id` 透传给同事务排出的那条重算作业（0010 起的列），与另外两枚派发点同一形状。
+    **本端点不写审计行**（`AuditLog` 的构造点只有登录登出与 agent 工具账两族），所以那一枚 id 是
+    「这次重算由哪一发请求排出」目前唯一的库内锚点——它不等价于「授权操作本身留了痕」。
     """
     change = add_grant(
         session,
@@ -136,6 +140,7 @@ def create_document_grant(
         principal_type=principal_type,
         principal_id=principal_id,
         reason=reason,
+        request_id=actor.request_id,
     )
     return {"success": True, "data": _change_reads(change)}
 
@@ -165,6 +170,7 @@ def delete_document_grant(
         operator_id=actor.actor_user_id,
         document_id=document_id,
         grant_id=grant_id,
+        request_id=actor.request_id,
     )
     return {"success": True, "data": _change_reads(change)}
 

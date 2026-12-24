@@ -2,10 +2,11 @@ r"""`0006_im_layer_removed` 在真 MySQL 8.4 上落成了什么形状（默认 s
 
 `docs/progress/p7-round2.md` 步 A'-2 的读数本体。六发，按「写错了谁会静默」排序。
 
-**六发的判据仍属 0006，head 已经不姓 0006**：`0009_qa_message_request_id` 之后本文件会一路升到
-0009，其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的
-（改了就是 23 / 266——0008 建一张九列的新表所以表数抬一，0009 只给既有表追加一列所以表数不动，
-而那两个数今天**是推出来的**——见它们自己那段注释），
+**六发的判据仍属 0006，head 已经不姓 0006**：`0010_ingest_job_request_id` 之后本文件会一路升到
+0010，其中只有 `_TABLES_AT_HEAD` / `_COLUMNS_AT_HEAD` 那两枚字面量是按 head 说话的
+（改了就是 23 / 267——0008 建一张九列的新表所以表数抬一，0009 与 0010 各给既有表追加一列
+（`qa_message.request_id` / `ingest_job.request_id`）所以表数两回都不动，
+而那两个数已在一次性库上现量对上（2026-12-24 格 49）——见它们自己那段注释），
 其余五发（唯一索引塌缩、1553、模型合流、`downgrade base`、两枚 ENUM 值域）与 `user_session` 无关。
 「改了字面量」与「真库复核过」在这里仍是两件事——本文件默认 skip，`make test` 全绿不包含它。
 **2026-12-17 步 E' 复跑过这一档**（六发在 scratch 库 `kb_p7r3` 上 6 passed，读数在
@@ -100,21 +101,25 @@ _LOCK_WAIT_STATEMENT = "set session lock_wait_timeout = {seconds}"
 #: 0007 加回 `user_session`（十列）与 `user.password_hash`（一列）后回到 22 / 256。
 #: 完整对账（索引 / 外键 / 注释列三栏）写在 `.claude/rules/migrations.md`「0007 之后的库形状」。
 #:
-#: **下面这两个数是推出来的，不是量出来的**（0008 加了 `qa_retrieval_trace` 一张表九列，
-#: 0009 给 `qa_message` 追加一列 `request_id`——只加列不加表，故表数停在 23）：
-#: 23 = 22 张模型表 + `alembic_version`，266 = 265 列 + `alembic_version.version_num`。
-#: 按 0007 口径 3 同一句话，它得在真库 `information_schema` 上现量才算读数；兑现前
-#: 这一档的 skip 状态不变，故「字面量改了」与「真库复核过」今天仍是两件事。
-#: 0009 另带一枚 `ix_qa_message_request_id`（**索引数在本文件没有冻结字面量**，
-#: 它在 `rules/migrations.md` 那张带日期的表里，按日期锚点认）。
+#: **这两个数今天是推出来又量过的**（0008 加了 `qa_retrieval_trace` 一张表九列，
+#: 0009 给 `qa_message` 追加一列 `request_id`，0010 给 `ingest_job` 追加一列同名——
+#: 两回都只加列不加表，故表数停在 23）：
+#: 23 = 22 张模型表 + `alembic_version`，267 = 266 列 + `alembic_version.version_num`。
+#: 推导那一步一直在这里；**现量在 2026-12-24 兑现**（一次性库 `kb_g49rz`，8.4.13，
+#: `information_schema` 直接点数 23 / 267，与本文件那六发 6 passed 同一通；读数见
+#: `docs/progress/p8-round3.md` 格 49，口径见 `.claude/rules/migrations-08.md` 末格）。
+#: 那句「字面量改了」与「真库复核过」是两件事**不因量过而作废**——它说的是门禁形状：
+#: 本档默认 skip，`make test` 全绿不包含这两枚字面量被谁读过（与文件头那段同一读法）。
+#: 0009 带 `ix_qa_message_request_id`、0010 带 `ix_ingest_job_request_id`（**索引数在本文件没有
+#: 冻结字面量**，它在 `rules/migrations.md` 那张带日期的表里，按日期锚点认）。
 _TABLES_AT_HEAD = 23
-_COLUMNS_AT_HEAD = 266
+_COLUMNS_AT_HEAD = 267
 
 #: head 的 revision 名，与上面那两枚同一批现量。**不从迁移目录反查**（`script.get_current_head()`
 #: 与库里的戳同源，那样这一发就恒绿，只剩「alembic 自己认账」这一点信息）；写死之后它同时是
 #: 「本档复核的是哪一枚 revision」的登记处——日后读这条读数的人不需要再去猜当时 head 是谁。
 #: 每加一枚迁移这三枚都得改，不改就红，这是有意的耦合。
-_REVISION_AT_HEAD = "0009_qa_message_request_id"
+_REVISION_AT_HEAD = "0010_ingest_job_request_id"
 
 #: 0006 撤掉约束的那三张表，撤干净之后**各自剩下的唯一索引**。
 #: `department` 与 `qa_session` 是空集：这两张表的唯一约束全在撤掉的那几列上，
@@ -280,6 +285,13 @@ def test_downgrade_to_base_empties_the_database(engine: Engine) -> None:
     user.password_hash`，次序与 upgrade 相反）——**这一发只在真库上有意义**，离线模式下降级链的
     文本已由 `tests/test_migrations.py` 那条反向对拍钉住。库里有被摘那一档的行时降级撞 1265
     那一族今天仍然**不在射程内**（scratch 库零行，同 `rules/migrations.md` 那句「不在射程」）。
+
+    **「零行」因此是本发的一条射程边界，而不是一句环境说明**：2026-12-24 有一次手工现量走的是
+    **另一支**——`ingest_job` 里有 4 行（含 `NULL` 与 192 字节中文）时 `downgrade base` 仍通过
+    （0010 口径 7 的 `drop_index` → `drop_column` 次序），读数在
+    `docs/progress/p8-round3.md` 格 49。那一支与上面那句 1265 是两种事实，不许互相顶替：
+    本发既不证 1265，也不证「有数据时降级的形状」在 CI 里被复现——
+    它只在一次一次性库里被手工跑通过一次。
 
     **它必须排在文件末尾**：前面五发读的是「升完 head 之后库里是什么」，而这一发中途把库降到
     base。pytest 按声明序跑，所以顺序由文件位置决定——把任何一发挪到它后面，那一只红在

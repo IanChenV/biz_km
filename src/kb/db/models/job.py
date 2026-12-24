@@ -42,6 +42,12 @@ DEFAULT_MAX_ATTEMPTS = 3
 CLAIM_TIMEOUT_SECONDS = 900
 """领取后多久未回写即视为进程崩溃，可被其他 worker 重新领取。"""
 
+REQUEST_ID_MAX_LENGTH = 64
+"""`ingest_job.request_id` 的列宽，**按数值复制**自
+`services/agent/context.py:REQUEST_ID_MAX_CHARS`（与 `db/models/qa.py` 同一处来源、同一个理由：
+那一侧是写入方的上界，这一侧是列宽，两者必须同数）。由 `tests/test_agent_context.py` 反射核对。
+"""
+
 
 class IngestJob(TimestampMixin, TenantMixin, Base):
     """导入流水线的一个步骤。
@@ -69,6 +75,16 @@ class IngestJob(TimestampMixin, TenantMixin, Base):
     payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False, default=dict)
     # 幂等入队键：同一版本重复点导入只排一次队。作用域是**本租户**，见下面的唯一约束
     dedupe_key: Mapped[str | None] = mapped_column(String(128))
+    # 排这一条作业的请求 id，与审计账同源（0010）。**摆在 dedupe_key 之后是判定**：这两列都由
+    # 调用方给、都不参与 worker 的领取判定，而下面那一整块 attempts→last_error 是「跑起来之后
+    # 发生了什么」的账——把归因坐标塞进那一块会让人以为它也是执行状态的一格。
+    # 列在 0010 才出现，迁移侧只能 ADD COLUMN 追加到物理末尾，与这里的声明序分叉是**预期**：
+    # 位置由 `tests/test_migrations.py` 的折叠器放宽，定义不放宽（理由与 0009 逐字相同）。
+    request_id: Mapped[str | None] = mapped_column(
+        String(REQUEST_ID_MAX_LENGTH),
+        index=True,
+        comment="排这一条作业的请求 id，与审计账同源；0010 之前的历史行为 NULL",
+    )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=DEFAULT_MAX_ATTEMPTS)
     # 退避与延时都靠它，不在应用侧 sleep

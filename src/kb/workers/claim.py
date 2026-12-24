@@ -70,6 +70,17 @@ class ClaimedJob:
     反过来，只深拷贝不冻结也不够：写进去会「成功」再被丢掉。冻结后 handler 拿到的是 `TypeError`。
 
     `attempts` 是**本次领取之后**的计数（与库里那一行一致），所以「第 1 次跑」是 1。
+
+    `request_id`（0010 起）是**上一格那句裁决的例外，且是有意开的那一格**：`api/jobs.py` 那条读端
+    当年写明「不扩 `ClaimedJob`」，挡的是把**执行状态**（`status` / `finished_at` / `last_error`）
+    塞进领取快照——那些列在领取之后会被别人改，快照里的那份必然旧，而把它交出去就等于用一份
+    冻结的账回答「现在跑到哪儿了」。本列不同：**它是关联坐标不是状态**，领取之后没有任何人改它
+    （唯一的写者是 `queue._insert`，只在新建那一行时写），所以快照与库里那一行恒等。四跳要往下传
+    它就得以它为字段而不是让每跳自己去 `session.get(IngestJob, job_id)` 回读——那一读既多一次往返，
+    又要各跳自己想清楚「读的是不是我这一条」，是五个调用点各自重做同一件事。
+    原裁决登记在 `rules/http-entry.md`「作业进度读端」一节（那里那句「不扩 `ClaimedJob`」从今天起
+    要按「不扩**执行状态**」读），本字段同批在 `rules/workers.md`「领取循环的跨层规矩」补一格。
+    改它等于重新裁决这个 DTO 的边界。
     """
 
     job_id: int
@@ -81,6 +92,7 @@ class ClaimedJob:
     attempts: int
     max_attempts: int
     dedupe_key: str | None
+    request_id: str | None
     started_at: datetime | None
     worker_id: str
     claimed_at: datetime
@@ -97,6 +109,8 @@ def _snapshot(row: IngestJob, worker_id: str, now: datetime) -> ClaimedJob:
         attempts=row.attempts,
         max_attempts=row.max_attempts,
         dedupe_key=row.dedupe_key,
+        # 从**已加载的那一行**取，不多一次 SQL：`claim_next_jobs` 已经把实体读进 session 了
+        request_id=row.request_id,
         started_at=row.started_at,
         worker_id=worker_id,
         claimed_at=now,

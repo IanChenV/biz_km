@@ -195,8 +195,17 @@ def accept_upload(
     bucket: str,
     max_bytes: int,
     declared_mime: str | None = None,
+    request_id: str | None = None,
 ) -> IntakeResult:
     """落一份新上传。返回受理账目，不返回 ORM 对象。
+
+    `request_id` 是**排作业那一支的关联键**（0010 起），由调用点从 `ActorContext` 递给这里，
+    再往下透传给 `enqueue(PARSE)` 与 `dispatch_acl_change`——两条作业因此带同一枚 id，
+    与「一次上传排出两条作业」这件事对齐。**命中去重那一支根本不排作业**，所以它也不写 id：
+    第二发请求在 `ingest_job` 上没有任何痕迹，它的痕迹在审计账与那条中性回执里
+    （`job_id=None`）。这与 `enqueue` 那条「幂等命中不覆盖」是同一件决定的两半——
+    「谁排起了这条作业」的答案始终是第一次，不是最后一次。形状守卫不住在这里，
+    在 `workers/queue.py:_require_request_id`（同一个形状判据不写两份，见 `rules/ingest.md`）。
 
     参数全是标量（同 `build_embed_handler` 的口径），把 `Settings` 翻成标量是调用点的事——
     服务层 import `Settings` 会让 worker 里的一次配置错误长成一条没有「运维配错」形状的失败。
@@ -286,6 +295,7 @@ def accept_upload(
             dedupe_key=hop_dedupe_key(JobKind.PARSE, version.id, FIRST_ATTEMPT),
             document_id=document.id,
             version_id=version.id,
+            request_id=request_id,
         )
         # 第二条作业：首版主体集。少了它整条链在向量那一跳死掉——`services/indexing/vectorize.py`
         # 在烧第一颗 embedding **之前**读 `document_acl`，而生产里 `materialize_document_acl` 唯一的
@@ -300,6 +310,7 @@ def accept_upload(
             trigger=AclTrigger.DOCUMENT_LEVEL_CHANGED,
             document_id=document.id,
             batch=f"{_INTAKE_BATCH_PREFIX}:{version.id}",
+            request_id=request_id,
         )
     except BaseException as exc:
         # 对象已经在了，行没落住 → 摘掉对象再原样抛。删除本身失败不许盖掉原始异常：
