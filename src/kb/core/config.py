@@ -18,8 +18,17 @@ class Settings(BaseSettings):
     )
 
     app_env: Literal["local", "staging", "production"] = "local"
-    app_host: str = "0.0.0.0"
-    app_port: int = 8000
+    # 这里**曾经**有 `app_host` / `app_port`，2026-12-24 任务 1 步 6 摘掉：摘前按调用式扫
+    # 是零读取方（判据与两档现量在 `docs/progress/p8-round3.md` 格 44——本段刻意不举可跑的
+    # 判据原文，否则注释自己就是那条 grep 的第一枚命中，同 `run_tool_attempt` 那一课）。
+    # 端口与绑定地址在仓里**只有一个口径 8000**：`Makefile` 的 `run` / `run-web`、
+    # `Dockerfile` 的 `EXPOSE`、`run-image` 的宿主映射与 `tests/test_packaging.py` 的断言
+    # 都按它写。把它接进 Settings
+    # 不会多出能力，只会多一种分叉：`.env` 一行挪走开发端口，而镜像的 `HEALTHCHECK` 与
+    # 端口映射仍指 8000——那正是 `tests/test_packaging.py` 注释里「与 run 目标脱钩」要挡的事。
+    # 部署侧换端口已有两枚真旋钮（宿主的 `IMAGE_PORT` 与 compose 的映射），不需要第三枚。
+    # 老 `.env` 里那两行不会自己消失，而 `extra="ignore"` 让它们**静默在场**：
+    # 读起来像「还没接」，实际是「不再接」——与下面 `wecom_*` 那一族同形，故留话不静默。
     log_level: str = "INFO"
 
     # --- MySQL：唯一真相源 ---
@@ -82,7 +91,12 @@ class Settings(BaseSettings):
     embedding_model: str = "qwen3.7-text-embedding"
     embedding_dim: int = Field(default=1024, gt=0)
     rerank_model: str = "qwen3.7-text-rerank"
-    ocr_model: str = "qwen3.5-ocr"
+    # `ocr_model` 与上面两枚同批摘掉（2026-12-24 任务 1 步 6）：`llm/` 里没有 OCR 客户端
+    # （判据 `grep -rni "ocr" src/kb/llm/` 只回包 docstring 那一句），而解析层三处口径一致地
+    # 写着「P2 只检测、不 OCR」（`services/parsing/pdf.py`、`parsing/limits.py`、`parsing/ir.py`）。
+    # 它唯一的作用是让入库的 `.env.example` 多声明一行本仓没有的能力——对外声明未实现的通路，
+    # 与「配了没人读」是同一件事的两种写法，按规矩 10 不许互相顶替，所以两处一起摘。
+    # 真接 OCR 那天连同 `llm/` 的客户端一起加回，届时要连带 `make env-example` 与分节标题。
 
     # --- 模型调用的失败控制（默认档位的兜底，档位级覆盖见 model_profile 表）---
     # 分段超时：整段生成不设上限，改用「块间隔超时」，否则长答案会被误杀
