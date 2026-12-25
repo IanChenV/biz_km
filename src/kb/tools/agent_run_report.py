@@ -15,6 +15,9 @@ r"""探针的**打印层**：把已经折好的账目印成人抄得走的东西
 现量过一次：`scripts/probe_agent_real.sh` 按 stdout 里那枚中文锚串（`按题计费`）判「档位段
 有没有掉」，那枚串是本件的产物。改它的措辞会让**真**上游跑被误报成掉档（假警报，人会重跑、
 多烧一遍配额）。两侧合起来的锚见 `rules/agent-10.md`「shell 与 python 靠一枚中文锚串耦合」。
+**2026-12-24 起同一条耦合有了第二枚载体**：外壳复核 `--json` 出口时看的是探针 `main` 的在册键
+`upstream_measured`（不是本件的产物），咬法与锚串那一枚同向。两枚载体各自被一发用例钉住，
+键集漂移就红：`test_the_json_exit_carries_the_registered_keys_and_no_verdict_line`。
 
 **`_cell` 那一格不是排版洁癖**，所以它留在这里而不是被 `or "-"` 洗掉：`None` 在这一族里有两种
 来路（「这一维没有分母」与「这一维没跑到数」），f-string 直插会把两种都印成裸 `None`，
@@ -28,7 +31,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from kb.evaluation.agent_metrics import FIXED_ARM, TaskRecord, TaskReport
-from kb.evaluation.agent_tasks import AGENT_TASKS, shape_census
+from kb.evaluation.agent_tasks import AGENT_TASKS, ContentAxis, TaskVerdict, shape_census
+from kb.evaluation.miss_cause import MISS_CAUSE_READING, MissCause
 from kb.tools.agent_run_shapes import (
     FixedResult,
     TierResult,
@@ -44,13 +48,17 @@ __all__ = [
     "render_census",
     "render_env_note",
     "render_metrics",
+    "render_miss_causes",
     "render_problems",
     "render_rows",
     "render_tiers",
     "result_row",
 ]
 
-COLUMN_WIDTH = {"key": 34, "verdict": 13, "observed": 21}
+#: 窄表里**定宽**的那几列。宽度按现量最长值给（`forbidden_tool` 十四字符是判定列的最长者，
+#: `ask_missing_param` 是结局列的），内容列最短（`miss`）；新增枚举成员时要回这里看一眼，
+#: 列一错位整张窄表就没法竖着读了。
+COLUMN_WIDTH = {"key": 34, "verdict": 13, "content": 6, "observed": 21}
 
 
 def render_rows(result: TierResult | FixedResult) -> str:
@@ -62,9 +70,14 @@ def render_rows(result: TierResult | FixedResult) -> str:
     **对照臂上「步 / 跳 / capped」三列印 `-` 而不是 0**：那一臂的这三格是 `TaskRecord` 的
     占位默认值，不是读数（`build_fixed_record` 的 docstring 同句）。留 0 的话，台账抄表的人
     会把它读成「固定管线用了 0 跳」——那是这张对照表最容易顺手写下的一句假话。
+
+    **内容列另立一格而不并进判定**（2026-12-24 格 47）：最省的写法是把 `hit` 顶到判定那一格里，
+    那张表从此看不出「判定通过而正文没说出那个数」——而那一格正是这一列存在的理由。
+    两列在表上相邻、在算式上互不相干（规矩 10 的落点是**列名**而不是码）。
     """
     lines = [
         f"  {'题 key'.ljust(COLUMN_WIDTH['key'])} {'判定'.ljust(COLUMN_WIDTH['verdict'])} "
+        f"{'内容'.ljust(COLUMN_WIDTH['content'])} "
         f"{'结局'.ljust(COLUMN_WIDTH['observed'])} 步 跳 token  ms capped 码"
     ]
     for record in result.records:
@@ -88,6 +101,7 @@ def render_rows(result: TierResult | FixedResult) -> str:
         lines.append(
             f"  {record.key.ljust(COLUMN_WIDTH['key'])} "
             f"{record.verdict.value.ljust(COLUMN_WIDTH['verdict'])} "
+            f"{record.content.value.ljust(COLUMN_WIDTH['content'])} "
             f"{observed_label(record).ljust(COLUMN_WIDTH['observed'])} "
             f"{steps_cell} {calls_cell} "
             f"{'' if tokens is None else tokens:>6} "
@@ -116,10 +130,16 @@ def _record_row(record: TaskRecord) -> dict[str, object]:
     `TaskVerdict.PASS` 洗成 `"<TaskVerdict.PASS: 'pass'>"`——可读，但不可比对，
     而这份 JSON 的用途就是「下一通拿来 diff」，改一个成员名会伪装成读数变了。
     `arm` 那一格是格 30 新增的：两臂的逐题账进同一个 JSON 树，缺它就分不开是谁的。
+    `content` 那一格是格 47 新增的，同一律脱成 value——它与 `verdict` 两枚**不许互相顶替**，
+    所以 JSON 里也是两个键而不是把内容折进判定名。
     """
     return {
         "key": record.key,
         "verdict": record.verdict.value,
+        "content": record.content.value,
+        # 格 49：未量交 `None` 而不是 `"none"`——后者会让「没量成因」与「有一档叫 none」
+        # 在下一通的 diff 里同形（同一律见上面那段「枚举一律当场脱成 value」）。
+        "miss_cause": None if record.miss_cause is None else record.miss_cause.value,
         "observed": observed_label(record),
         "called": sorted(record.called),
         "expect": sorted(record.expect),
@@ -161,8 +181,15 @@ def result_row(result: TierResult | FixedResult) -> dict[str, object]:
     label = result.tier if isinstance(result, TierResult) else result.label
     row = dict(result.report.as_row())
     row.pop("verdict_counts", None)
+    row.pop("content_counts", None)
     row[label_key_of(label)] = label
     row["verdict_counts"] = result.verdict_counts()
+    # 内容那三列**从报表脱 value 而不是从记录重数**（与上一行刻意不同形）：判定那一枚要在
+    # 形状叶子上重数，是因为报表的键集按臂收窄；而内容轴两臂都全三档在场，报表那份映射
+    # 本身就是唯一权威读数——两处各数一遍迟早会分叉，而分叉时没人知道该信谁。
+    row["content_counts"] = {
+        axis.value: count for axis, count in result.report.content_counts.items()
+    }
     row["failures"] = sorted(record.key for record in result.failures())
     row["records"] = [_record_row(record) for record in result.records]
     # 洞进 JSON 而不是只进 stdout：2026-12-23 那通报废的 n=1 落盘件正是「读了 JSON 以为
@@ -216,6 +243,14 @@ def render_metrics(report: TaskReport) -> str:
             f" wrong_outcome={report.wrong_outcome_tasks}"
             f" unjudgable={report.unjudgable_tasks}",
             f"         forbidden_tool 题号：{forbidden_keys}",
+            # 内容轴挂在指标 1 之下而**不叫「指标 5」**：任务书 §3 的对外契约是四指标，
+            # 升成一枚就会被下一位拿去算进基线，而它的量纲是「有没有说出那个具名值」，
+            # 与通过/失败不是一回事。「不进」那三个字是这一行的牙，删掉它就只剩排版。
+            f"         内容轴（正交列，不进完成率也不进其余三枚）："
+            f"hit={report.content_counts[ContentAxis.HIT]}"
+            f" miss={report.content_counts[ContentAxis.MISS]}"
+            f" na={report.content_counts[ContentAxis.NA]}"
+            "；na = 这一题没有具名锚点，**不是答错**",
             f"  指标 2 工具选择：恰好 {_cell(report.tool_selection_accuracy)}"
             f"（多调 {_cell(report.over_called_tasks)} / 漏调 {_cell(report.under_called_tasks)}，"
             "两向分开）",
@@ -230,6 +265,48 @@ def render_metrics(report: TaskReport) -> str:
             f"秒 中位 {_cell(report.median_latency_ms)} 均值 {_cell(report.mean_latency_ms)}",
         )
     )
+
+
+def render_miss_causes(result: TierResult | FixedResult) -> str:
+    """把**漏调那一行**拆成因（2026-12-24 格 49）：档名 + 计数 + 该拧哪个旋钮。
+
+    为什么单列一段而不并进 `render_metrics` 的指标 2：那一行说的是「漏了几题」（分母），
+    这一段说的是「每一题该找谁改」（注脚）。并进去会让下一位拿它去算完成率，
+    而成因**不进任何分母**——它与内容轴同一律（`rules/agent-10.md`「内容轴是第二根轴」）。
+
+    三条形状是刻意的：
+    ① **五档全列在场上**，包括计数为 0 的那几档。「为 0」是一条读数而「这一档没有载体」不是，
+       省掉 0 那几枚就会让两件事同形（本文件头 `_cell` 那段与 `forbidden_tool` 同一格理由）。
+    ② **「未量」自成一列**，不并进 `anchorless_unseparable`。前者是「调用方没递结构量」，
+       后者是「递了，而这题压根没有锚点侧表」——把没接的量具写成载体缺口，
+       读起来就像「我方已查过，是我判不了」，而那格其实谁都没看过（规矩 10）。
+    ③ **对照臂不借这一列**：固定管线的判定值域里没有工具那两档（`fixed_verdict` 收窄成三档），
+       所以它交回的「全零」不是读数。这里明写「没有工具面」而不是印一张空表。
+    """
+    if any(record.arm == FIXED_ARM for record in result.records):
+        return (
+            "  漏调成因：这一臂**没有工具面**（固定管线压根没有「该不该调」这一维），"
+            "所以下面不是一张全零表，而是这一列对它不成立"
+        )
+    missed = [r for r in result.records if r.verdict is TaskVerdict.MISSING_TOOL]
+    counts = dict.fromkeys(MissCause, 0)
+    unmeasured = 0
+    for record in missed:
+        if record.miss_cause is None:
+            unmeasured += 1
+        else:
+            counts[record.miss_cause] += 1
+    cells = " ".join(f"{cause.value}={counts[cause]}" for cause in MissCause)
+    lines = [f"  漏调成因（漏调 {len(missed)} 题，**不进任何分母**）：{cells} 未量={unmeasured}"]
+    if not missed:
+        lines.append("    · 零漏调 → 本段没有成因可归；这一行是读数，不是「没量」")
+        return "\n".join(lines)
+    for cause in MissCause:
+        if counts[cause]:
+            lines.append(f"    · {cause.value} — {MISS_CAUSE_READING[cause]}")
+    if unmeasured:
+        lines.append("    · 未量 — 调用点没递声明结构量，**不是**「判不出成因」")
+    return "\n".join(lines)
 
 
 def render_env_note(injected: tuple[str, ...]) -> str:
@@ -263,7 +340,14 @@ def render_tiers(tiers: Sequence[str]) -> str:
     要修的是它**不声明自己没打网络**。
 
     「按题计费」那句话不是提示而是射程：真上游一跑 20 题 x 两臂，报出来的数是要拿去和账号
-    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`（`main` 里另有硬拦）。
+    账单对得上的，表头把它写死，下一位就不会顺手加 `--repeat`。
+
+    **原句到这里还写着「（`main` 里另有硬拦）」，2026-12-24 起改口**：那一格已经从硬拦换成
+    「未带 `--allow-upstream-repeat` 就申报预计成本并退 2」（见 `probe_agent_tasks.main` 与
+    `_refuse_an_upstream_repeat_without_authorization`），带旗标就放行。改的是**拦人的那把手**
+    而不是这句话的射程——放行之后那一跑的表头仍写着同一句，账单仍要对得上。载体用例各钉一头：
+    `test_the_upstream_repeat_is_refused_without_the_flag_and_costs_nothing`（旗标那一侧）与
+    `test_render_tiers_marks_whether_the_real_tier_was_measured`（这枚锚串那一侧）。
     """
     named = " / ".join(tiers)
     if UPSTREAM_TIER in tiers:

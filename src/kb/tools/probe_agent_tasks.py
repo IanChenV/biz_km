@@ -123,6 +123,7 @@ from kb.tools.agent_run_report import (
     render_census,
     render_env_note,
     render_metrics,
+    render_miss_causes,
     render_problems,
     render_rows,
     render_tiers,
@@ -149,6 +150,7 @@ from kb.tools.agent_stub_world import (
 from kb.tools.launch_env import import_injected_keys
 
 __all__ = [
+    "UPSTREAM_REPEAT_FLAG",
     "UpstreamClients",
     "build_parser",
     "collect",
@@ -157,6 +159,24 @@ __all__ = [
     "tree_anchor",
     "upstream_clients",
 ]
+
+#: 放开 upstream 档 `--repeat>1` 的那枚显式旗标。**源码侧只有一处字面量**：`build_parser` 用它建
+#: 选项、拦截话术用它教人怎么放开，两处都引这个名而不是各写一遍——分散成两份就是「改了旗标名而
+#: 拦截还在教旧名字」那种静默。
+#: **另有一枚刻意不在这里的**：载体用例持一份**独立的同名串**而不 import 本常数，那是正对照
+#: （改名必红，否则「话术教的名字」与「实际接受的名字」分叉时用例仍绿）。故「只有一处」这句
+#: 的射程是源码侧，不是全仓——2026-12-24 审查指出原措辞落笔即假，按本仓纪律就地改口。
+UPSTREAM_REPEAT_FLAG = "--allow-upstream-repeat"
+
+# 预计成本的四枚量级，来源是 2026-12-24 那通人跑读数（`docs/progress/p8-round3.md` 格 38 的
+# 落盘件）。**它们是估算而不是账单**（CLAUDE.md 规矩 18：token 是估算，只当弱信号），
+# 会随语料扩题、模型档位与账号改价变旧——换的是量级而不是断言：本仓用例刻意只断
+# 「话术里出现了量级与『估算』」，不把这些数钉成字面量（钉数就是把一条口径换成一份会过期的读数）。
+UPSTREAM_AGENT_PASS_EST_TOKENS = 9_460  # 20 题 x agent 臂 ≈ 473 token/题
+UPSTREAM_FIXED_PASS_EST_TOKENS = 12_340  # 20 题 x fixed 臂 ≈ 617 token/题
+UPSTREAM_RUN_EST_TOKENS = UPSTREAM_AGENT_PASS_EST_TOKENS + UPSTREAM_FIXED_PASS_EST_TOKENS
+#: `--repeat` 每多一遍只加重 agent 臂（对照臂不重复，见 `collect_fixed` 的 docstring）。
+UPSTREAM_EXTRA_REPEAT_EST_WALL_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -364,8 +384,16 @@ def tree_anchor(run: Callable[..., subprocess.CompletedProcess[bytes]] = subproc
 
 
 def build_parser() -> argparse.ArgumentParser:
+    # `allow_abbrev=False` 让**外壳的旗标语法等于本 parser 的旗标语法**（2026-12-24 审查抓到）：
+    # argparse 默认收无歧义前缀缩写，而 `scripts/probe_agent_real.sh` 按字面量扫 `-h|--help` 与
+    # `--json` 两枚合法出口。于是 `--jso` 在探针侧合法（真出 JSON、真退 0）而在外壳侧不被认出，
+    # 外壳就按表格判据复核 → `VERDICT` 不在场 → 把一张**真烧了钱的表**念成「量具或环境的问题」。
+    # 那是本仓一贯要防的**假警报**（代价是人重跑一遍、多烧一遍配额），
+    # 而它由「两处各认一套旗标语法」长出。选「钉死语法」而不是「让 shell 追随缩写」：
+    # 后者要把全部前缀枚举进 `case`，且每加一枚长选项就腐烂一次。
     parser = argparse.ArgumentParser(
-        description="在替身世界上按三档桩跑 agent 任务集，印四指标基线并自检"
+        description="在替身世界上按三档桩跑 agent 任务集，印四指标基线并自检",
+        allow_abbrev=False,
     )
     parser.add_argument(
         "--tiers",
@@ -385,7 +413,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--only", default=None, help="逗号分隔的题 key（调试用，窄集不构成基线）")
     parser.add_argument(
-        "--repeat", type=int, default=1, help="同一档跑几遍（验可复现性；替身档两遍必须同数）"
+        "--repeat",
+        type=int,
+        default=1,
+        help=(
+            "同一档跑几遍（验可复现性；替身档两遍必须同数）；"
+            f"点名 {UPSTREAM_TIER} 档时还需 {UPSTREAM_REPEAT_FLAG}"
+        ),
+    )
+    parser.add_argument(
+        UPSTREAM_REPEAT_FLAG,
+        action="store_true",
+        help=(
+            f"显式授权 {UPSTREAM_TIER} 档的 --repeat>1：这会真打上游、按题**多烧一遍**"
+            "（未带它时那一组合退 2 并申报预计成本，一分钱不花）"
+        ),
     )
     parser.add_argument(
         "--json", action="store_true", help="只印四指标表的字典（台账抄表时省一次手敲）"
@@ -434,10 +476,61 @@ def _refuse_an_unmeasurable_run(exc: ModelCallError) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _refuse_an_upstream_repeat_without_authorization(repeat: int) -> str:
+    """未授权的 `upstream + --repeat>1`：把这一通**要花的钱**先说出来，再退 2。
+
+    为什么申报而不是拒绝（2026-12-24 裁决，收掉那格一路承接的未裁项）：这一格的下游判据早已在场
+    （`agent_run_integrity.repeat_conflicts` 与四问共退 1、逐题点名、不作废这一跑），所以拦着的
+    理由不是「数会算错」而是「预算翻倍而无人申报」。既然真正的分歧在成本，正确的形状就是把成本
+    交给人看再让人放开，而不是让下一位为了跑这一格去改源码。
+
+    为什么退码仍是 2 而不新开一枚：它归在 `main` docstring 说的「旗标」那一枚成因下
+    （旗标组合未授权），与「无效档名」「无效题 key」同一格。**退 2 的成因数在册是四枚**，
+    新开第五枚要连 `scripts/probe_agent_real.sh` 那句归因与 `rules/agent-10.md` 一起改。
+
+    为什么这里只报量级不报账单：规矩 18——token 是估算不是计费口径。所以话术里必须自带「估算」二字，
+    否则人会拿它去对账号账单并对不上，然后回头怀疑的是探针而不是这句估算。
+
+    位置是承重的：这一判排在 `open_world()` 与凭据判定**之前**，于是不论 key 在不在场，
+    未授权那一跑都**一分钱不花**（载体用例里那枚假 `open_world` 断的就是这件事）。
+    """
+    extra_passes = repeat - 1
+    extra_tokens = extra_passes * UPSTREAM_AGENT_PASS_EST_TOKENS
+    percent = round(extra_tokens * 100 / UPSTREAM_RUN_EST_TOKENS)
+    extra_minutes = (
+        extra_passes * UPSTREAM_EXTRA_REPEAT_EST_WALL_SECONDS // 60
+        or "不到 1"  # 半分钟量级宁可写成「不到 1 分钟」也不要报 0——0 读起来像不要钱
+    )
+    lines = [
+        f"{UPSTREAM_TIER} 档的 --repeat>1 需要显式授权：加上 {UPSTREAM_REPEAT_FLAG} 才放行。",
+        (
+            f"  预计成本（**估算**，不是计费口径）：一遍真上游两臂"
+            f" ≈ {UPSTREAM_RUN_EST_TOKENS} token（{len(AGENT_TASKS)} 题 x agent ≈ "
+            f"{UPSTREAM_AGENT_PASS_EST_TOKENS} + fixed ≈ {UPSTREAM_FIXED_PASS_EST_TOKENS}）"
+        ),
+        (
+            f"  --repeat {repeat} 只加重 agent 臂（对照臂不重复，见 `collect_fixed`）："
+            f"再花 ≈ +{extra_tokens} token（基线的 {percent}%）、墙钟约 +{extra_minutes} 分钟"
+        ),
+        (
+            "  为什么拦：方差那一问已有载体（`agent_run_integrity.repeat_conflicts`——"
+            "同题两通判定不同则与四问共退 1、逐题点名、不重跑也不作废），"
+            "所以拦的不是会算错的数而是没人申报的双倍预算。"
+        ),
+        "  一分钱不花：本判排在 open_world() 与凭据判定之前，退 2 且不印表。",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """退出码：**0** 四问都有结论；**1** 至少一问未成立（表不构成基线）；
     **2** 旗标无效、配置无效、上游档拿不到凭据（格 30 起第三枚）、或上游那一跳整体失败
     （格 31 起第四枚）。四枚成因共用一枚码，靠 stderr 那几句话分辨，不靠退码。
+
+    「旗标无效」那一枚从今天起含**旗标组合未授权**（`upstream` 档配 `--repeat>1` 而未带
+    `--allow-upstream-repeat`）：它不新开第五枚成因，因为它说的是「这一通被要的就是不该跑」，
+    与敲错档名同属一类；分辨仍靠 stderr 那几句话
+    （`_refuse_an_upstream_repeat_without_authorization`）。
     """
     args = build_parser().parse_args(list(argv) if argv is not None else None)
     try:
@@ -457,9 +550,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if bad_keys:
         sys.stderr.write(f"任务集里没有这些 key：{bad_keys}\n")
         return 2
-    if UPSTREAM_TIER in tiers and args.repeat > 1:
-        # 真上游跑两遍是拿同一份预算买两次方差，而那一格今天不在这一问里；先拦，别让它悄悄烧。
-        sys.stderr.write(f"{UPSTREAM_TIER} 档不支持 --repeat>1（真上游重复跑的方差归因另有一问）\n")
+    if UPSTREAM_TIER in tiers and args.repeat > 1 and not args.allow_upstream_repeat:
+        # 2026-12-24 裁决（原在册未裁项）：从「硬拦」改成「未授权就申报成本并退 2」。
+        # 拦的从来不是「会算错的数」——方差那一格早有载体（`agent_run_integrity.repeat_conflicts`，
+        # 与四问共退 1、逐题点名、不作废这一跑）；拦的是「没人申报就花掉的双倍预算」。
+        # 故放开的方式是**加一枚显式旗标**而不是拆这道门：门仍退 2，且仍排在建世界之前。
+        sys.stderr.write(_refuse_an_upstream_repeat_without_authorization(args.repeat))
         return 2
 
     # 构造 Settings **之前**先记下「import 链半路灌进来的键名」：世界件会在构造那一刻把它们
@@ -565,11 +661,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(f"[agent/{result.tier}] 判定分布 {result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(result.report) + "\n")
         sys.stdout.write(render_rows(result) + "\n")
+        sys.stdout.write(render_miss_causes(result) + "\n")
         sys.stdout.write(render_holes(result) + "\n\n" if result.unmeasured else "\n")
     for fixed_result in fixed:
         sys.stdout.write(f"[{fixed_result.label}] 判定分布 {fixed_result.verdict_counts()}\n")
         sys.stdout.write(render_metrics(fixed_result.report) + "\n")
         sys.stdout.write(render_rows(fixed_result) + "\n")
+        sys.stdout.write(render_miss_causes(fixed_result) + "\n")
         sys.stdout.write(render_holes(fixed_result) + "\n\n" if fixed_result.unmeasured else "\n")
     if fixed:
         sys.stdout.write(render_compare(results, fixed) + "\n\n")

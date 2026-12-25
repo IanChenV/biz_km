@@ -911,3 +911,7 @@ def test_the_compare_block_prints_the_split_and_declares_the_value_domain() -> N
     assert "两臂都没过 0" in block
     assert "不判答案内容" in block, "值域不对称那句话必须印在表上"
     assert "读法" in block
+    # 格 47 的连带：那句「还缺一枚内容判据（今天零载体）」在载体落地当天就过期了。
+    # 旧句在场 = 判据已存在而表还在申报它不存在，比缺锚更坏（它会劝人别再建这一列）。
+    assert "零载体" not in block, block
+    assert "内容轴" in block and "上游跑" in block, "改口后要留下「差额仍欠真上游」这一格"

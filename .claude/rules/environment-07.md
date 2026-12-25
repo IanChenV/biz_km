@@ -109,13 +109,27 @@ docstring 举的那个坏例子**空过**。新增一条 `.gitignore` 目录而�
 `ci.yml` 的 `integration-mysql.if` 首版按 `||` 对齐续行，经 PyYAML 解出的是含三枚换行的串——yml 不炸、
 lint 不炸、肉眼看也像对的。判据是把值真解出来打印一次（`换行数 == 0`），不是「文件能 parse」。
 Actions 的求值器能不能吃换行**未证**（`act` 不在依赖里），所以这条是避免一个未证风险，不是修一个已证 bug。
+**这条「解出来打印一次」从今天起不必靠人手动跑**（2026-12-24 格 40）：`tests/test_ci_workflow_shape.py`
+把 `folded_line_issues` 钉成常载体闸（值里含换行即红），同一件还钉 `on.pull_request` 无 `types`、
+标签名、`continue-on-error` 只许落在预检、`gate-teeth` 的 `needs`。所以本节剩下的「未证」只有一句——
+**runner 的求值器能不能吃换行**，本机没有任何量具能答它。
 另一格同族口径：`integration-mysql` 的第三入口走 **job 级 `if:` 加标签分支**，而不是给
 `on.pull_request` 加 `types: [labeled]`——后者按事件模型会让整份工作流在打标签那刻重跑，
 而需要的只是一枚 job 多一个入口。**这句写下时是推理，2026-12-23/24 已有读数**：标签先挂、
-之后再 push 那一通走进真库档（PR #4），而**标签与 PR 同时在场**时首通（`opened`）就走进
-真库档（PR #6，判据 `gh run view <id> --json jobs` → 该 job 不是 skipped 而是有结论）；
-「本分支至今未上 runner」那半句自 2026-12-23 起不再成立，逐 run 读数在
-`docs/progress/p8-round3.md` 格 29 §5 与格 34 §8。第四入口（`push` 到 `main`）的首通也在
+之后再 push 那一通走进真库档（PR #4）；「本分支至今未上 runner」那半句自 2026-12-23 起不再成立，
+逐 run 读数在 `docs/progress/p8-round3.md` 格 29 §5 与格 34 §8。
+**但同格另半句「标签与 PR 同时在场时首通（`opened`）就走进真库档」已被 2026-12-24 格 47 §8 否证并
+就地改口**：`gh pr create --label` 是 create **之后**的另一次调用，而 `if:` 读的是**事件 payload
+里那一刻的标签集**——现量 PR #21：PR 建 10:44:47Z、`labeled` 落地 10:44:50Z、`opened` 那通起于
+10:44:51Z 而 `integration` 仍 **skipped**（**早一秒挂上也不进那份 payload**）；同一分支第二次 push
+的 `synchronize` 通才拿到 PR 档首读（`51582539088` 的 `integration` = success）。
+**连带否证另一支**：那通的 base 是 `feat/p8r3-task4-two-rulings`（非默认分支，stacked），
+照样走进那一档，所以「stacked base 挡住真库档」不成立。
+**旧引证要一并降级**：PR #6 那两通 run 起于 01:53:27Z / 02:04:41Z 而 PR 建于 01:32:29Z
+（晚 21 与 32 分钟），与「`opened` 首通」不合；本格**未复算其事件类型**（用户止住了那条旧 PR 考古），
+故它不能再作为 opened 档的证据——旧判据 `gh run view <id> --json jobs` 只证得到「不是 skipped」，
+证不到它是哪一枚事件。**所以「建 PR 时带标签」这条配方不满足「首通跑真库档」那个前提**：要拿 PR 档
+真库读数仍只有三条——该分支**再推一次**、`gh workflow run ci.yml --ref <分支>` 手动 dispatch、或合并。第四入口（`push` 到 `main`）的首通也在
 同批现量到：main 的 merge commit 那一通四 job 全绿（`30714d0` 与 2026-12-24 的 `0909ceb`
 各一通，后者含真库档；读数与 `concurrency` **条件句**那一格（「会取消在跑那通」只在两通时间上有交集时成立）
 在 `docs/handoff/2026-12-22-在册未收口项.md` 的 CI 节，2026-12-24 第七次改口）。

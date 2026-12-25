@@ -42,8 +42,8 @@ paths:
   真服务端默认档（Bounded） / 解析后的值 / 门控泛化到四样前置，且它只判「配了没有」不判「连得上没有」（2026-12-13，L2）
 - `evaluation-02.md`（5538 字节，命中 `tests/roster_support.py`, `tests/test_server_gate.py`, `tests/test_documents_flow.py`，另 2 枚见片内）
   → 测试后缀 ↔ 前置环境 ↔ 门控的对照表
-- `evaluation-03.md`（11536 字节 / 107 行，命中 `tests/mcp_demo_child.py`, `tests/test_mcp_stdio.py`, `tests/test_server_gate.py`，另 3 枚见片内；**2026-12-24 格 37 §8 追加末段、格 38 §6 追加同族一例并把 `scripts/**` 纳入 `paths:`、格 39-d 追加该口径的闸件，非搬移**）
-  → CI 的射程与上面这张门控表是两把尺子，别互相顶替 / 写 CI 侧的任何「正对照 / 注入漂移」都得照抄 teeth 档那四条纪律 / 在册欠账
+- `evaluation-03.md`（17968 字节 / 161 行，命中 `tests/mcp_demo_child.py`, `tests/test_mcp_stdio.py`, `tests/test_server_gate.py`，另 4 枚见片内；**2026-12-24 格 37 §8 追加末段、格 38 §6 追加同族一例并把 `scripts/**` 纳入 `paths:`、格 39-d 追加该口径的闸件、格 40 追加 `ci.yml` 结构闸段并把该片的闸件纳入 `paths:`、格 41 追加「拿不到门禁读数时写未验，别用另一条命令的口径冒充它」一条（含 ruff 按显示宽度而 grep 按字符数那格），非搬移**）
+  → CI 的射程与上面这张门控表是两把尺子，别互相顶替 / `ci.yml` 从今天起有结构闸 / 写 CI 侧的任何「正对照 / 注入漂移」都得照抄 teeth 档那四条纪律 / 在册欠账
 - `evaluation-04.md`（6300 字节，命中 `tests/roster_support.py`, `tests/test_roster_flow.py`, `src/kb/db/models/common.py`，另 2 枚见片内）
   → 夹具搬进共用件之后，测试文件必须 import 整条依赖链而不是只 import 自己用到的名字 / 共用件只清库不清桶，而「删了」在这一族里能假成功 / 级联掩盖：清理件漏一张表，在真库上只有一半会红；两档不能互为见证 / 级联图本身必须现量，不能按表名猜 / 两档的 FK 语义不是同一套，别把「替身级也拦住了」写进结论 / 反证必须停容器，不能置空变量
 - `evaluation-05.md`（4502 字节，命中 `src/kb/processes/worker.py`, `tests/test_eval_layering.py`）
