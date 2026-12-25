@@ -1,6 +1,6 @@
 # 同源单进程的后端镜像：FastAPI 挂在 8000，MySQL 是唯一真相源，Milvus / RustFS 是外部依赖。
 #
-# 三件刻意的事，改之前请先读它们各自挡的是哪一种坏法：
+# 下面这些刻意的事，改之前请先读它们各自挡的是哪一种坏法（编号只在本文件内指代，别抄到别处）：
 #
 # 1. **基座名走 ARG，不写死 mirror 前缀**（与 `Makefile:LOCAL_MILVUS_IMAGE`、
 #    `docker/mirror.override.yml` 同一族规矩）。默认值是官方名，所以部署侧拉到的是上游；
@@ -11,6 +11,8 @@
 #    代价写在明处：这个镜像跑的是接口，不是那九个面。界面档另计。
 # 3. **不跑 alembic**。入口是 `uvicorn`，迁移是显式动作（`make migrate`）——把 DDL 塞进
 #    容器启动序里，等于让「起了一个副本」自动改库，多副本时是互相踩。
+# 4. **交付的是最后一枚阶段（`runtime`），`testbed` 只是本机与排障用的第二枚**。它排在
+#    `runtime` 之前、带 dev 依赖、且不 COPY 仓库内容——三条各有闸读，理由见那一节的注释。
 #
 # 依赖装法用 `uv sync --no-install-project` + `PYTHONPATH=/app/src`，与仓内唯一的运行口径
 # （`Makefile:run` 的 `uv run uvicorn kb.main:app`）同一套解析后的 lock，不走第二套装包路径。
@@ -41,6 +43,34 @@ RUN python -m pip install --no-cache-dir "uv==${UV_VERSION}" \
 COPY src ./src
 COPY migrations ./migrations
 COPY alembic.ini ./alembic.ini
+
+# ---------- 测试档：dev 依赖只进这一层，而它不是交付物 ----------
+# 验收要的那句是「`make test` 在容器内跑一遍」，而运行阶段**结构上给不了**：`builder` 那发是
+# `--no-dev`，pytest 压根不在层里。加一枚阶段而不是往运行层塞工具链，是为了让交付口径一字不动，
+# 所以它必须排在 `runtime` **之前**——`docker build .` 默认建最后一枚阶段，而
+# `tests/test_packaging.py` 里一族判据都按「最后一枚」取（USER / HEALTHCHECK），阶段一挪它们会
+# **继续变绿而判错对象**。
+#
+# 刻意**不 COPY** tests / docs / .claude：本仓的测试不只测代码（`test_api_docs.py` 读
+# `docs/api.md`，`test_rules_index_sizes.py` 读 `.claude/rules/`，交付面那一族闸读 `Dockerfile`
+# 自己），把它们送进层得先拆 `.dockerignore` 里那两行——用一堵墙的可靠性换一档便利不值。
+# 树由 `make test-image` 在运行期 `tar` 一份**快照**进来，且排除名单挡掉 `./src`——于是
+# `/app/src` 留的就是本文件 `COPY` 进去的那一枚，这一档**同时**证「镜像的依赖集」与
+# 「镜像自带的 src」。首版是挂载到 `/app`，两件事都是实测才知道的：挂载把 src 盖住（那一档
+# 于是压根没跑交付那份代码），且把 I/O 全压在 virtiofs 上——同 47 发用例宿主 10.9s /
+# 挂载 84.6s / 快照 32.1s，全库那一通按挂载版推是小时级。快照的口径与边界在
+# `rules/environment-07.md`「容器内测试档」一节。
+FROM builder AS testbed
+
+# builder 没设 PATH（那是运行阶段的事），这里补上，否则 /opt/venv 里的 pytest 点不到名。
+ENV PATH=/opt/venv/bin:/usr/local/bin:$PATH \
+    PYTHONPATH=/app/src \
+    PYTHONDONTWRITEBYTECODE=1
+
+# 与 builder 同一套「不装自己」：`kb` 由 PYTHONPATH 提供，别为测试档开出第二套装包路径。
+# 这一发在同一个 venv 上**增量补** dev 组，于是「测试档 = 生产依赖集 + dev 依赖集」，
+# 而不是另起一套解析——否则容器里绿不代表镜像里那套解析够用。
+RUN uv sync --frozen --no-install-project
 
 # ---------- 运行阶段：非 root、只带 venv 与源码 ----------
 FROM ${BASE_IMAGE} AS runtime

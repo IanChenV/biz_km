@@ -28,10 +28,13 @@ SECTION_TITLES: dict[str, str] = {
     "redis_url": "Redis（队列与缓存）",
     "milvus_uri": "Milvus（派生索引，留空则使用嵌入式 Lite）",
     "s3_endpoint": "对象存储（原始文件）",
-    "dashscope_api_key": "阿里云百炼（LLM / Embedding / Rerank / OCR）",
+    "dashscope_api_key": "阿里云百炼（LLM / Embedding / Rerank）",
     # 「企业微信（登录、通讯录、回调）」那一节随 `Settings` 六项 `wecom_*` 一起摘掉（2026-12-15）。
     # 这个字典按**字段名** keyed，字段没了那一行就是死键：不会报错，只会留在模板注释里
     # 指向一个不存在的分节——所以删键而不是留个空标题。
+    # 上面那行的「/ OCR」随 `ocr_model` 一起摘（2026-12-24 任务 1 步 6）：分节标题是模板里唯一
+    # 提到 OCR 的地方，而仓里没有 OCR 客户端、解析层明写「只检测不 OCR」。留着它不是笔误，
+    # 是拿一把 key 的作用域替一个不存在的通路背书。key 本身仍可覆盖 OCR，那要等通路在场再写回来。
 }
 
 
@@ -86,7 +89,7 @@ def is_secret(field_name: str, annotation: object) -> bool:
     2. 其余名字命中 markers 的字段，还要**类型装得下密钥**才算。只看名字会误伤数值预算——
        `SECRET_MARKERS` 里的 `"token"` 命中 `CHUNK_MAX_TOKENS`，渲染成空值后 `int` 收空串报
        `int_parsing`，`cp .env.example .env` 之后应用直接起不来（本轮实测，四条 `chunk_*`
-       里两条中招）。反过来只看类型会漏掉凭据本身：全仓凭据都是裸 `str`，与 `app_host`、
+       里两条中招）。反过来只看类型会漏掉凭据本身：全仓凭据都是裸 `str`，与 `redis_url`、
        `s3_bucket` 同类型，类型分不出谁是凭据。
     3. 名字命中而注解不可解析 → 当作凭据。**假阴性是把密钥交出去，假阳性只是让人手填一行**，
        兜底只能取后者。
